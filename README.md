@@ -26,7 +26,7 @@
   <img src="https://img.shields.io/badge/store-model%20checked%20with%20loom-8A2BE2" alt="Store model checked with loom">
   <img src="https://img.shields.io/badge/local%20transport-shared%20memory-2E8B57" alt="Shared memory between local components">
   <img src="https://img.shields.io/badge/large%20messages-zero--copy-2E8B57" alt="Zero-copy reads of large messages">
-  <img src="https://img.shields.io/badge/API-Rust%20%7C%20C%2B%2B%20%7C%20C-CE422B" alt="Rust, C++ and C APIs">
+  <img src="https://img.shields.io/badge/API-Rust%20%7C%20C%2B%2B%20%7C%20Python%20%7C%20C-CE422B" alt="Rust, C++, Python and C APIs">
 </p>
 <p align="center">
   <a href="https://github.com/fmrico/CROM/commits/main"><img src="https://img.shields.io/github/last-commit/fmrico/CROM" alt="Last commit"></a>
@@ -61,6 +61,8 @@ to grow next to the ROS 2 software you already have, not instead of it.
   without copies.
 - **A small API.** A topic holds a value: `set` writes it, `get` reads the latest one.
   No callbacks, executors or queues to configure for the common case.
+- **Rust, C++ and Python**, with the same model in the three; components written in
+  different languages talk to each other.
 - **Part of the ROS 2 graph.** The `cromd` daemon connects a CROM system with ROS 2 nodes
   running `rmw_zenoh`, in both directions, and announces every component as a node.
 - **Several writers and readers per topic**, mixing CROM components and ROS 2 nodes.
@@ -121,6 +123,7 @@ It also builds with `colcon build` in a regular ROS 2 Rolling workspace.
 [Features](docs/features.md) ·
 [The `crom` command](docs/cli.md) ·
 [C++ API](docs/api-cpp.md) ·
+[Python API](docs/api-python.md) ·
 [Rust API](docs/api-rust.md) ·
 [C interface](docs/api-c.md)
 
@@ -130,6 +133,7 @@ It also builds with `colcon build` in a regular ROS 2 Rolling workspace.
 |---|---|
 | [`crom`](src/crom) | The core, the `cromd` daemon and the `crom` command |
 | [`crom_cpp`](src/crom_cpp) | The C++ API |
+| [`crom_py`](src/crom_py) | The Python API |
 | [`crom_examples`](src/crom_examples) | Small components that talk to each other and to ROS 2 nodes |
 | [`crom_bench`](src/crom_bench) | The same publisher and subscriber as CROM components and as ROS 2 nodes, to measure |
 

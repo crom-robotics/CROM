@@ -84,7 +84,8 @@ detail. See [the `crom` command](cli.md).
 
 ## Languages and platforms
 
-- **Rust** and **C++** APIs. **C** interface as the stable boundary they share; the
-  **Python** API is being built on it.
+- **Rust**, **C++** and **Python** APIs, with the same model in the three, and a **C**
+  interface as the stable boundary underneath. A component in one language talks to
+  components in the others.
 - **Linux**. macOS and Windows are planned, without real-time guarantees.
 - ROS 2 **Rolling**.

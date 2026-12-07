@@ -19,13 +19,17 @@
 # the arguments given by crom_cargo_args(), which point cargo at those sources:
 # no network and no path to another package in the source tree.
 
-find_program(CARGO_EXECUTABLE cargo REQUIRED)
+# Only packages with Rust code need cargo: it is looked for when they ask for it.
+find_program(CARGO_EXECUTABLE cargo)
 
 # Where the CROM cargo workspace is installed
 get_filename_component(crom_CARGO_DIR "${crom_DIR}/../cargo" ABSOLUTE)
 
 # crom_cargo_args(<variable>): cargo arguments to build against the installed CROM crates.
 function(crom_cargo_args variable)
+  if(NOT CARGO_EXECUTABLE)
+    message(FATAL_ERROR "cargo was not found: a package with Rust code needs <build_depend>cargo</build_depend>")
+  endif()
   set(${variable}
     "--locked"
     "--offline"

@@ -1,0 +1,157 @@
+# Copyright 2026 Intelligent Robotics Lab
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The C interface of CROM (libcrom_c), loaded with ctypes."""
+
+import ctypes
+import enum
+import os
+
+ABI_VERSION = 1
+
+
+class Status(enum.IntEnum):
+    """What went wrong. The values are those of ``crom_status_t``."""
+
+    ARGUMENT = 1
+    NAME = 2
+    DOMAIN = 3
+    TYPE = 4
+    TYPE_MISMATCH = 5
+    TOO_LARGE = 6
+    MESSAGE = 7
+    SHM = 8
+    IO = 9
+    INTERNAL = 10
+
+
+class Error(Exception):
+    """Every failure of the CROM API. ``status`` says what kind it is."""
+
+    def __init__(self, status, text):
+        super().__init__(text)
+        self.status = Status(status)
+
+
+class COptions(ctypes.Structure):
+    _fields_ = [
+        ('capacity', ctypes.c_size_t),
+        ('max_readers', ctypes.c_uint32),
+        ('depth', ctypes.c_uint32),
+        ('reliable', ctypes.c_bool),
+        ('transient_local', ctypes.c_bool),
+    ]
+
+
+class CSampleInfo(ctypes.Structure):
+    _fields_ = [
+        ('seq', ctypes.c_uint64),
+        ('stamp_ns', ctypes.c_int64),
+        ('writer', ctypes.c_uint64),
+    ]
+
+
+SAMPLE_FN = ctypes.CFUNCTYPE(
+    None, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(CSampleInfo), ctypes.c_void_p)
+
+
+def _load():
+    name = 'libcrom_c.so.0'
+    # The loader's own search first; then next to the packages of the ROS environment,
+    # for a process whose library path was not set up (an IDE, a service).
+    candidates = [name]
+    for variable in ('AMENT_PREFIX_PATH', 'CONDA_PREFIX'):
+        for prefix in os.environ.get(variable, '').split(os.pathsep):
+            if prefix:
+                candidates.append(os.path.join(prefix, 'lib', name))
+    failure = None
+    for candidate in candidates:
+        try:
+            return ctypes.CDLL(candidate)
+        except OSError as error:
+            failure = failure or error
+    raise ImportError(f'cannot load the CROM library ({name}): {failure}')
+
+
+def _declare(lib):
+    c = ctypes
+    void_p, char_p, size_t = c.c_void_p, c.c_char_p, c.c_size_t
+    out_ptr = c.POINTER(void_p)
+    signatures = {
+        'crom_abi_version': (c.c_uint32, []),
+        'crom_last_error': (char_p, []),
+        'crom_component_create': (c.c_int, [char_p, char_p, out_ptr]),
+        'crom_component_create_in': (c.c_int, [char_p, char_p, c.c_uint32, char_p, out_ptr]),
+        'crom_component_destroy': (None, [void_p]),
+        'crom_describe_type': (c.c_int, [char_p, c.POINTER(void_p)]),
+        'crom_string_free': (None, [void_p]),
+        'crom_connect_in': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
+        'crom_connect_out': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
+        'crom_in_destroy': (None, [void_p]),
+        'crom_out_destroy': (None, [void_p]),
+        'crom_in_topic': (char_p, [void_p]),
+        'crom_out_topic': (char_p, [void_p]),
+        'crom_in_updated': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
+        'crom_in_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_bool)]),
+        'crom_in_take': (c.c_int, [
+            void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(CSampleInfo),
+            c.POINTER(c.c_bool)]),
+        'crom_in_latest': (c.c_int, [
+            void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(CSampleInfo),
+            c.POINTER(c.c_bool)]),
+        'crom_in_drain': (c.c_int, [void_p, SAMPLE_FN, void_p, c.POINTER(size_t)]),
+        'crom_in_remap': (c.c_int, [void_p, char_p, c.c_int64, c.POINTER(c.c_bool)]),
+        'crom_in_has_writer': (c.c_bool, [void_p]),
+        'crom_in_writers': (size_t, [void_p]),
+        'crom_out_capacity': (size_t, [void_p]),
+        'crom_out_set': (c.c_int, [void_p, char_p, size_t, c.POINTER(c.c_uint64)]),
+        'crom_out_remap': (c.c_int, [void_p, char_p]),
+    }
+    for name, (result, arguments) in signatures.items():
+        function = getattr(lib, name)
+        function.restype = result
+        function.argtypes = arguments
+
+
+lib = _load()
+_declare(lib)
+if lib.crom_abi_version() != ABI_VERSION:
+    raise ImportError(
+        f'the CROM library implements interface {lib.crom_abi_version()}, '
+        f'but this module was written for interface {ABI_VERSION}')
+
+
+def check(status):
+    """Turn a failed call of the C interface into an exception."""
+    if status != 0:
+        raise Error(status, lib.crom_last_error().decode('utf-8', 'replace'))
+
+
+def text(value, what):
+    """Text argument for the C interface; anything that is not text is refused here."""
+    if not isinstance(value, str):
+        raise Error(Status.ARGUMENT, f'{what} must be a string, not {type(value).__name__}')
+    if '\0' in value:
+        raise Error(Status.ARGUMENT, f'{what} contains a NUL character')
+    return value.encode('utf-8')
+
+
+def describe_type(ros_type):
+    """JSON description of an installed message type."""
+    pointer = ctypes.c_void_p()
+    check(lib.crom_describe_type(text(ros_type, 'the type'), ctypes.byref(pointer)))
+    try:
+        return ctypes.string_at(pointer).decode('utf-8')
+    finally:
+        lib.crom_string_free(pointer)

@@ -1,0 +1,363 @@
+# Copyright 2026 Intelligent Robotics Lab
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The Python API: components that read and write topics through shared memory."""
+
+import itertools
+import os
+import shutil
+import threading
+import time
+
+import crom
+import pytest
+
+String = crom.message('std_msgs/msg/String')
+Image = crom.message('sensor_msgs/msg/Image')
+_counter = itertools.count()
+
+
+class Domain:
+    """A private domain directory per test, removed at the end."""
+
+    def __init__(self):
+        self.dir = f'/dev/shm/crom-py-test-{os.getpid()}-{next(_counter)}'
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def component(self, name, namespace='/'):
+        return crom.Component(name, namespace, domain_id=8, shm_dir=self.dir)
+
+    def slots(self):
+        if not os.path.isdir(self.dir):
+            return 0
+        return sum(1 for name in os.listdir(self.dir) if name.endswith('.data'))
+
+
+@pytest.fixture
+def domain():
+    d = Domain()
+    yield d
+    shutil.rmtree(d.dir, ignore_errors=True)
+
+
+def status_of(function, *arguments, **keywords):
+    with pytest.raises(crom.Error) as caught:
+        function(*arguments, **keywords)
+    assert str(caught.value)
+    return caught.value.status
+
+
+def test_set_then_get(domain):
+    component = domain.component('node')
+    out = component.connect_out(String, '/chatter')
+    reader = component.connect('std_msgs/msg/String', 'chatter')
+    assert (out.topic, reader.topic, out.capacity) == ('/chatter', '/chatter', 64 * 1024)
+    # Nothing to read before anyone writes.
+    assert reader.get() is None and not reader.updated() and reader.info is None
+    assert reader.has_writer
+
+    assert out.set(String(data='hello')) == 1
+    assert reader.updated()
+    assert reader.get().data == 'hello'
+    assert not reader.updated()
+    assert reader.info.seq == 1 and reader.info.age() < 10
+    assert reader.get().data == 'hello', 'without news, the same value again'
+    assert out.set(String(data='ñandú €')) == 2
+    assert reader.get().data == 'ñandú €' and reader.info.seq == 2
+
+
+def test_values_outlive_their_writer_and_freshness_tells(domain):
+    component = domain.component('node')
+    reader = component.connect(String, '/t')
+    out = component.connect_out(String, '/t')
+    assert not reader.updated()
+    out.set(String(data='last words'))
+    assert reader.get().data == 'last words' and reader.writers == 1
+    out.close()
+    assert not reader.updated() and not reader.has_writer
+    assert reader.get().data == 'last words'
+    assert reader.get_fresh(3600).data == 'last words'
+    time.sleep(0.002)
+    assert reader.get_fresh(1e-9) is None
+    assert domain.slots() == 0
+
+
+def test_several_writers_and_drain(domain):
+    component = domain.component('node')
+    reader = component.connect(String, '/tf')
+    assert reader.drain() == []
+    outs = [component.connect_out(String, '/tf') for _ in range(3)]
+    outs[1].set(String(data='b1'))
+    outs[0].set(String(data='a1'))
+    outs[1].set(String(data='b2'))
+    outs[2].set(String(data='c1'))
+    taken = reader.drain()
+    assert [m.data for m, _ in taken] == ['a1', 'b2', 'c1'], 'one per writer, oldest first'
+    assert len({info.writer for _, info in taken}) == 3
+    assert reader.writers == 3 and not reader.updated()
+    assert reader.get().data == 'c1'
+    # get() is the value published last, whoever wrote it.
+    outs[2].set(String(data='c2'))
+    outs[0].set(String(data='a2'))
+    assert reader.get().data == 'a2' and reader.drain() == []
+    # With a callback, it returns how many there were.
+    outs[1].set(String(data='b3'))
+    seen = []
+    assert reader.drain(lambda message, info: seen.append((message.data, info.seq))) == 1
+    assert seen == [('b3', 3)]
+
+
+def test_an_exception_in_drain_is_raised_after_the_rest_is_delivered(domain):
+    component = domain.component('node')
+    reader = component.connect(String, '/t')
+    outs = [component.connect_out(String, '/t') for _ in range(3)]
+    for out, text in zip(outs, ('one', 'boom', 'three')):
+        out.set(String(data=text))
+    seen = []
+
+    def receive(message, _info):
+        if message.data == 'boom':
+            raise KeyError('the user\'s own exception')
+        seen.append(message.data)
+
+    with pytest.raises(KeyError):
+        reader.drain(receive)
+    assert seen == ['one', 'three']
+    assert reader.drain() == [], 'everything counts as taken'
+    outs[0].set(String(data='after'))
+    assert reader.get().data == 'after'
+
+
+def test_waiting(domain):
+    component = domain.component('node')
+    reader = component.connect(String, '/t')
+    start = time.monotonic()
+    assert not reader.wait(0.06)
+    assert time.monotonic() - start >= 0.05
+    assert not reader.wait(0) and not reader.wait(-5)
+    # Longer than one slice of the wait: still on time.
+    start = time.monotonic()
+    assert not reader.wait(0.25)
+    assert 0.2 <= time.monotonic() - start < 2.0
+
+    # A writer that appears and publishes while we wait wakes us.
+    def writer():
+        other = domain.component('writer')
+        time.sleep(0.05)
+        out = other.connect_out(String, '/t')
+        out.set(String(data='woken'))
+        time.sleep(0.3)
+
+    thread = threading.Thread(target=writer)
+    start = time.monotonic()
+    thread.start()
+    assert reader.wait(20)
+    assert time.monotonic() - start < 5
+    assert reader.get().data == 'woken'
+    thread.join()
+    for bad in ('1', None, float('nan'), True):
+        assert status_of(reader.wait, bad) == crom.Status.ARGUMENT
+
+
+def test_remapping_while_running(domain):
+    component = domain.component('driver', '/robot')
+    out = component.connect_out(String, 'cmd')
+    reader = component.connect(String, '/other')
+    assert out.topic == '/robot/cmd'
+    out.set(String(data='one'))
+    assert not reader.remap_when_ready('/nothing', 0.02) and reader.topic == '/other'
+    assert reader.remap_when_ready('/robot/cmd', 5) and reader.topic == '/robot/cmd'
+    assert reader.get().data == 'one'
+
+    out.remap('/moved')
+    assert out.topic == '/moved' and out.set(String(data='two')) == 1
+    assert reader.get().data == 'one'
+    reader.remap('/moved')
+    assert reader.get().data == 'two'
+    reader.remap('/empty')
+    assert reader.get() is None and reader.info is None
+    assert status_of(out.remap, 'bad name') == crom.Status.NAME
+    assert status_of(reader.remap, 'a//b') == crom.Status.NAME
+    assert status_of(reader.remap, 5) == crom.Status.ARGUMENT
+    assert (out.topic, reader.topic) == ('/moved', '/empty')
+
+
+def test_failures_are_exceptions_with_their_kind(domain):
+    component = domain.component('node')
+    assert status_of(domain.component, 'bad name') == crom.Status.NAME
+    assert status_of(domain.component, 'node', 'no_slash') == crom.Status.NAME
+    assert status_of(crom.Component, 'node', domain_id=999, shm_dir='/dev/shm/x') == crom.Status.DOMAIN
+    assert status_of(crom.Component, 'node', domain_id=-1) == crom.Status.DOMAIN
+    assert status_of(crom.Component, 'node', domain_id=1, shm_dir='relative') == crom.Status.DOMAIN
+    assert status_of(crom.Component, 'node', shm_dir='/dev/shm/x') == crom.Status.ARGUMENT
+    assert status_of(crom.Component, 5) == crom.Status.ARGUMENT
+    assert status_of(crom.Component, 'a\0b') == crom.Status.ARGUMENT
+    assert status_of(component.connect, String, '') == crom.Status.NAME
+    assert status_of(component.connect_out, String, '/a b') == crom.Status.NAME
+    assert status_of(component.connect, String, None) == crom.Status.ARGUMENT
+    assert status_of(component.connect, 'std_msgs/msg/Nope', '/t') == crom.Status.TYPE
+    for not_a_type in (None, 5, str, crom.Message, String()):
+        assert status_of(component.connect, not_a_type, '/t') == crom.Status.ARGUMENT
+    assert status_of(component.connect, String, '/t', options={'capacity': 1}) == crom.Status.ARGUMENT
+    for bad in (crom.Options(capacity=-1), crom.Options(max_readers=2**32), crom.Options(depth=1.5),
+                crom.Options(capacity=True)):
+        assert status_of(component.connect_out, String, '/t', bad) == crom.Status.ARGUMENT
+
+    # A topic that exists with another type.
+    out = component.connect_out(String, '/typed')
+    assert status_of(component.connect, 'std_msgs/msg/Empty', '/typed') == crom.Status.TYPE_MISMATCH
+
+    # A message larger than the topic: refused with both sizes, nothing published.
+    small = component.connect_out(String, '/small', crom.Options(capacity=16))
+    reader = component.connect(String, '/small')
+    with pytest.raises(crom.Error, match='16') as caught:
+        small.set(String(data='this text does not fit in sixteen bytes'))
+    assert caught.value.status == crom.Status.TOO_LARGE
+    assert reader.get() is None
+    assert small.set(String(data='1234567')) == 1, 'exactly the capacity fits'
+    assert status_of(small.set, String(data='12345678')) == crom.Status.TOO_LARGE
+    assert reader.get().data == '1234567'
+
+    # Values that are not the message of the topic, or cannot be encoded.
+    for wrong in (None, 'text', Image(), {'data': 'x'}):
+        assert status_of(out.set, wrong) == crom.Status.MESSAGE
+    assert status_of(out.set, String(data=5)) == crom.Status.MESSAGE
+    assert out.set(String(data='fine')) == 1, 'the output keeps working'
+
+    # No reader place left.
+    narrow = component.connect_out(String, '/narrow', crom.Options(max_readers=1))
+    first = component.connect(String, '/narrow')
+    assert status_of(component.connect, String, '/narrow') == crom.Status.SHM
+    del narrow, first
+
+
+def test_a_message_that_cannot_be_decoded_is_reported_once(domain):
+    component = domain.component('node')
+    Bool = crom.message('std_msgs/msg/Bool')
+    reader = component.connect(Bool, '/garbled')
+    good = component.connect_out(Bool, '/garbled')
+    good.set(Bool(data=True))
+    assert reader.get().data is True
+    # Another writer of the same topic publishes bytes that are not a Bool: through the
+    # library directly, as a faulty program in any language could.
+    from crom import _lib
+    import ctypes
+    raw = component.connect_out(Bool, '/garbled')
+    garbage = bytes([0, 1, 0, 0, 7])
+    _lib.check(_lib.lib.crom_out_set(raw._get(), garbage, len(garbage), ctypes.byref(ctypes.c_uint64())))
+    assert reader.updated()
+    assert status_of(reader.get) == crom.Status.MESSAGE
+    assert not reader.updated(), 'it counts as taken'
+    assert reader.get().data is True, 'the value read before is still there'
+    # In a drain, the good ones are delivered and the bad one is reported at the end.
+    _lib.check(_lib.lib.crom_out_set(raw._get(), garbage[:3], 3, ctypes.byref(ctypes.c_uint64())))
+    good.set(Bool(data=False))
+    seen = []
+    assert status_of(reader.drain, lambda message, _info: seen.append(message.data)) == crom.Status.MESSAGE
+    assert seen == [False] and reader.get().data is False
+
+
+def test_images_travel_whole(domain):
+    component = domain.component('camera')
+    options = crom.Options(capacity=4 * 1024 * 1024)
+    out = component.connect_out(Image, '/image', options)
+    reader = component.connect(Image, '/image', options)
+    image = Image(height=720, width=1280, encoding='rgb8', step=1280 * 3)
+    image.header.frame_id = 'camera'
+    image.header.stamp.sec = 12
+    image.data = bytes(i * 31 % 256 for i in range(4096)) * (720 * 1280 * 3 // 4096)
+    for round_number in range(3):
+        image.header.stamp.nanosec = round_number
+        assert out.set(image) == round_number + 1
+        assert reader.get() == image
+    # The value handed out does not live in shared memory: it survives the next publication.
+    kept = reader.get()
+    image.encoding = 'bgr8'
+    out.set(image)
+    reader.get()
+    assert kept.encoding == 'rgb8' and len(kept.data) == len(image.data)
+    exact = component.connect_out(Image, '/exact', crom.Options(capacity=len(image.encode()) - 1))
+    assert status_of(exact.set, image) == crom.Status.TOO_LARGE
+
+
+def test_closing_and_lifetime(domain):
+    component = domain.component('node')
+    out = component.connect_out(String, '/t')
+    reader = component.connect(String, '/t')
+    # Endpoints outlive their component.
+    component.close()
+    component.close()
+    assert out.set(String(data='still here')) == 1
+    assert reader.get().data == 'still here'
+    assert status_of(component.connect, String, '/t') == crom.Status.ARGUMENT
+    # A closed endpoint refuses every use instead of crashing.
+    reader.close()
+    for use in (reader.get, reader.updated, reader.drain, lambda: reader.topic, lambda: reader.writers,
+                lambda: reader.wait(0.01), lambda: reader.remap('/x')):
+        assert status_of(use) == crom.Status.ARGUMENT
+    out.close()
+    out.close()
+    assert status_of(out.set, String()) == crom.Status.ARGUMENT
+    assert domain.slots() == 0
+    # As context managers.
+    with domain.component('scoped') as scoped, scoped.connect_out(String, '/s') as scoped_out:
+        scoped_out.set(String(data='x'))
+        assert domain.slots() == 1
+    assert domain.slots() == 0
+    # Dropping the last reference releases it too.
+    lost = domain.component('lost').connect_out(String, '/lost')
+    assert domain.slots() == 1
+    del lost
+    assert domain.slots() == 0
+
+
+def test_a_writer_and_a_reader_in_other_threads(domain):
+    samples = 2000
+
+    def writer():
+        out = domain.component('writer').connect_out(String, '/load')
+        for n in range(1, samples + 1):
+            out.set(String(data=str(n)))
+        time.sleep(0.5)
+
+    thread = threading.Thread(target=writer)
+    reader = domain.component('reader').connect(String, '/load')
+    thread.start()
+    last, deadline = 0, time.monotonic() + 30
+    while last < samples:
+        assert time.monotonic() < deadline, f'stuck at {last}'
+        reader.wait(0.05)
+        if reader.updated():
+            value = int(reader.get().data)
+            assert value > last and value == reader.info.seq
+            last = value
+    thread.join()
+
+
+def test_rate():
+    rate = crom.Rate(200.0)
+    assert rate.period == pytest.approx(0.005)
+    start = time.monotonic()
+    for _ in range(10):
+        rate.sleep()
+    assert 0.045 <= time.monotonic() - start < 2.0
+    assert rate.missed == 0
+    time.sleep(0.022)
+    rate.sleep()
+    assert rate.missed >= 4, 'ticks that passed are counted, not caught up in a burst'
+    assert crom.Rate(period=0.004).period == 0.004
+    for bad in (0, -1.0, float('nan'), float('inf'), '10', None, True):
+        assert status_of(crom.Rate, bad) == crom.Status.ARGUMENT
+    assert status_of(crom.Rate, 10, period=0.1) == crom.Status.ARGUMENT
+    assert status_of(crom.Rate, period=0) == crom.Status.ARGUMENT

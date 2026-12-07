@@ -44,4 +44,16 @@ foreach(program talker listener)
   install(TARGETS ${program}_cpp DESTINATION lib/${PROJECT_NAME})
 endforeach()
 
+# And in Python: `ros2 run crom_examples talker_py`, `listener_py`
+foreach(program talker listener)
+  install(PROGRAMS py/${program}.py DESTINATION lib/${PROJECT_NAME} RENAME ${program}_py)
+endforeach()
+
+if(BUILD_TESTING)
+  # The examples are also the test that the three languages, and ROS 2, understand each other.
+  # They run from the installation: `colcon test` after `colcon build`.
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_languages test/test_languages.py TIMEOUT 300)
+endif()
+
 ament_package()

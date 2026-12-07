@@ -45,7 +45,7 @@ crom_out_set(out, bytes, len, NULL);
 | `crom_in_has_writer`, `crom_in_writers`, `crom_in_topic`, `crom_out_topic`, `crom_out_capacity` | state |
 | `crom_out_set` | publish a copy of some bytes |
 | `crom_out_set_with` | publish what a callback writes straight into shared memory |
-| `crom_type_description`, `crom_string_free` | the description of a message type, as JSON |
+| `crom_type_description`, `crom_describe_type`, `crom_string_free` | the description of a message type, as JSON |
 | `crom_options_default`, `crom_abi_version`, `crom_last_error` | |
 
 The header documents each one. `CROM_ABI_VERSION` in the header must match

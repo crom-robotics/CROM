@@ -1,0 +1,452 @@
+# Copyright 2026 Intelligent Robotics Lab
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Message classes built at run time from the ROS 2 definitions, and their CDR encoding.
+
+``message('geometry_msgs/msg/Twist')`` returns a class. There is no generation step: the
+definition is read from the installed message package the first time the type is asked for.
+"""
+
+import json
+import math
+import struct
+import threading
+
+from ._lib import describe_type, Error, Status
+
+HEADER = b'\x00\x01\x00\x00'
+
+# keyword -> (struct code, size, is integer, lowest, highest)
+_NUMBERS = {
+    'int8': ('b', 1, True, -2**7, 2**7 - 1),
+    'uint8': ('B', 1, True, 0, 2**8 - 1),
+    'byte': ('B', 1, True, 0, 2**8 - 1),
+    'char': ('B', 1, True, 0, 2**8 - 1),
+    'int16': ('h', 2, True, -2**15, 2**15 - 1),
+    'uint16': ('H', 2, True, 0, 2**16 - 1),
+    'int32': ('i', 4, True, -2**31, 2**31 - 1),
+    'uint32': ('I', 4, True, 0, 2**32 - 1),
+    'int64': ('q', 8, True, -2**63, 2**63 - 1),
+    'uint64': ('Q', 8, True, 0, 2**64 - 1),
+    'float32': ('f', 4, False, None, None),
+    'float64': ('d', 8, False, None, None),
+}
+_BYTES = ('uint8', 'byte', 'char')
+
+_lock = threading.Lock()
+_classes = {}
+
+
+def _fail(text):
+    raise Error(Status.MESSAGE, text)
+
+
+class _Field:
+    __slots__ = ('name', 'base', 'nested', 'arity', 'size', 'string_bound', 'default', 'cls')
+
+    def __init__(self, description):
+        self.name = description['name']
+        self.base = description['base']
+        self.nested = description['nested']
+        self.arity = description['arity']
+        self.size = description['size']
+        self.string_bound = description['string_bound']
+        self.default = description['default']
+        self.cls = None
+
+    def element_default(self):
+        if self.base == 'nested':
+            return self.cls()
+        if self.base == 'bool':
+            return False
+        if self.base == 'string':
+            return ''
+        return 0 if _NUMBERS[self.base][2] else 0.0
+
+    def initial(self):
+        if self.arity == 'single':
+            if self.default is None or self.base == 'nested':
+                return self.element_default()
+            return self._written_default()
+        if self.base in _BYTES:
+            return bytes(self.size) if self.arity == 'array' else b''
+        if self.arity == 'array':
+            return [self.element_default() for _ in range(self.size)]
+        return []
+
+    def _written_default(self):
+        text = self.default
+        if self.base == 'bool':
+            if text in ('true', 'True', '1'):
+                return True
+            if text in ('false', 'False', '0'):
+                return False
+        elif self.base == 'string':
+            quoted = len(text) >= 2 and text[0] == text[-1] and text[0] in '"\''
+            return text[1:-1] if quoted else text
+        else:
+            try:
+                return int(text) if _NUMBERS[self.base][2] else float(text)
+            except ValueError:
+                pass
+        raise Error(Status.TYPE, f"field '{self.name}': cannot use the default value '{text}'")
+
+
+class _Writer:
+    """Builds a message; alignment counts from the end of the header."""
+
+    __slots__ = ('data',)
+
+    def __init__(self):
+        self.data = bytearray(HEADER)
+
+    def align(self, size):
+        misplaced = (len(self.data) - 4) % size
+        if misplaced:
+            self.data.extend(bytes(size - misplaced))
+
+    def length(self, count):
+        if count > 0xffffffff:
+            _fail('a sequence is too long for a message')
+        self.align(4)
+        self.data.extend(struct.pack('<I', count))
+
+
+class _Reader:
+    __slots__ = ('view', 'position', 'end')
+
+    def __init__(self, data):
+        self.view = memoryview(data).cast('B')
+        self.end = len(self.view)
+        if self.end < 4:
+            _fail('the message is shorter than its header')
+        if self.view[0] != 0 or self.view[1] != 1:
+            _fail('unsupported message encoding')
+        self.position = 4
+
+    def align(self, size):
+        misplaced = (self.position - 4) % size
+        if misplaced:
+            self.position += size - misplaced
+            if self.position > self.end:
+                _fail('the message is truncated')
+
+    def take(self, size):
+        start = self.position
+        if size > self.end - start:
+            _fail('the message is truncated')
+        self.position = start + size
+        return start
+
+    def count(self, min_size):
+        self.align(4)
+        (count,) = struct.unpack_from('<I', self.view, self.take(4))
+        if count > (self.end - self.position) // max(min_size, 1):
+            _fail('the message is truncated')
+        return count
+
+
+def _put_number(writer, field, value, where):
+    code, size, integer, lowest, highest = _NUMBERS[field.base]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        _fail(f'{where}: expected a number, got {type(value).__name__}')
+    if integer:
+        if not isinstance(value, int):
+            _fail(f'{where}: expected an integer, got {type(value).__name__}')
+        if not lowest <= value <= highest:
+            _fail(f'{where}: {value} does not fit in {field.base}')
+    writer.align(size)
+    try:
+        writer.data.extend(struct.pack('<' + code, value))
+    except (struct.error, OverflowError):
+        _fail(f'{where}: {value!r} does not fit in {field.base}')
+
+
+def _put_string(writer, field, value, where):
+    if not isinstance(value, str):
+        _fail(f'{where}: expected a string, got {type(value).__name__}')
+    if '\0' in value:
+        _fail(f'{where}: a string cannot contain a NUL character')
+    if field.string_bound is not None and len(value) > field.string_bound:
+        _fail(f'{where}: length {len(value)} exceeds the bound {field.string_bound}')
+    try:
+        encoded = value.encode('utf-8')
+    except UnicodeEncodeError:
+        _fail(f'{where}: the string cannot be encoded as UTF-8')
+    writer.length(len(encoded) + 1)
+    writer.data.extend(encoded)
+    writer.data.append(0)
+
+
+def _put_element(writer, field, value, where):
+    if field.base == 'nested':
+        if not isinstance(value, field.cls):
+            _fail(f'{where}: expected {field.nested}, got {type(value).__name__}')
+        _encode_fields(writer, value)
+    elif field.base == 'bool':
+        if not isinstance(value, bool):
+            _fail(f'{where}: expected a boolean, got {type(value).__name__}')
+        writer.data.append(1 if value else 0)
+    elif field.base == 'string':
+        _put_string(writer, field, value, where)
+    else:
+        _put_number(writer, field, value, where)
+
+
+def _encode_fields(writer, message):
+    fields = message._fields
+    if not fields:
+        # Placeholder member of an empty structure.
+        writer.data.append(0)
+        return
+    for field in fields:
+        value = getattr(message, field.name)
+        where = f'{message.TYPE}.{field.name}'
+        if field.arity == 'single':
+            _put_element(writer, field, value, where)
+            continue
+        if field.base in _BYTES:
+            if isinstance(value, (bytes, bytearray, memoryview)):
+                raw = bytes(value)
+            else:
+                try:
+                    raw = bytes(value)
+                except (TypeError, ValueError):
+                    _fail(f'{where}: expected bytes or integers from 0 to 255')
+            count = len(raw)
+        else:
+            if isinstance(value, (str, bytes)) or not hasattr(value, '__len__'):
+                _fail(f'{where}: expected a sequence, got {type(value).__name__}')
+            count = len(value)
+        if field.arity == 'array':
+            if count != field.size:
+                _fail(f'{where}: length {count}, expected {field.size}')
+        else:
+            if field.arity == 'bounded' and count > field.size:
+                _fail(f'{where}: length {count} exceeds the bound {field.size}')
+            writer.length(count)
+        if field.base in _BYTES:
+            writer.data.extend(raw)
+        elif field.base in _NUMBERS and count:
+            code, size, integer, lowest, highest = _NUMBERS[field.base]
+            for item in value:
+                if isinstance(item, bool) or not isinstance(item, (int, float)) or (
+                        integer and not isinstance(item, int)):
+                    _fail(f'{where}: expected numbers, got {type(item).__name__}')
+                if integer and not lowest <= item <= highest:
+                    _fail(f'{where}: {item} does not fit in {field.base}')
+            writer.align(size)
+            try:
+                writer.data.extend(struct.pack(f'<{count}{code}', *value))
+            except (struct.error, OverflowError):
+                _fail(f'{where}: a value does not fit in {field.base}')
+        else:
+            for item in value:
+                _put_element(writer, field, item, where)
+
+
+def _get_string(reader, field, where):
+    count = reader.count(1)
+    start = reader.take(count)
+    raw = bytes(reader.view[start:start + count])
+    # The length counts a terminating NUL; zero means an empty string without one.
+    if count:
+        if raw[-1] != 0:
+            _fail('string without terminator')
+        raw = raw[:-1]
+    try:
+        value = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        _fail('string is not UTF-8')
+    if field.string_bound is not None and len(value) > field.string_bound:
+        _fail(f'{where}: length {len(value)} exceeds the bound {field.string_bound}')
+    return value
+
+
+def _get_bool(reader):
+    byte = reader.view[reader.take(1)]
+    if byte > 1:
+        _fail('invalid boolean')
+    return byte == 1
+
+
+def _get_element(reader, field, where):
+    if field.base == 'nested':
+        return _decode_fields(reader, field.cls)
+    if field.base == 'bool':
+        return _get_bool(reader)
+    if field.base == 'string':
+        return _get_string(reader, field, where)
+    code, size = _NUMBERS[field.base][:2]
+    reader.align(size)
+    return struct.unpack_from('<' + code, reader.view, reader.take(size))[0]
+
+
+def _min_size(field):
+    if field.base in _NUMBERS:
+        return _NUMBERS[field.base][1]
+    return 4 if field.base == 'string' else 1
+
+
+def _decode_fields(reader, cls):
+    message = cls.__new__(cls)
+    fields = cls._fields
+    if not fields:
+        reader.take(1)
+        return message
+    for field in fields:
+        where = f'{cls.TYPE}.{field.name}'
+        if field.arity == 'single':
+            value = _get_element(reader, field, where)
+        else:
+            if field.arity == 'array':
+                count = field.size
+            else:
+                count = reader.count(_min_size(field))
+                if field.arity == 'bounded' and count > field.size:
+                    _fail(f'{where}: length {count} exceeds the bound {field.size}')
+            if field.base in _BYTES:
+                start = reader.take(count)
+                value = bytes(reader.view[start:start + count])
+            elif field.base in _NUMBERS:
+                code, size = _NUMBERS[field.base][:2]
+                if count:
+                    reader.align(size)
+                    start = reader.take(count * size)
+                    value = list(struct.unpack_from(f'<{count}{code}', reader.view, start))
+                else:
+                    value = []
+            else:
+                value = [_get_element(reader, field, where) for _ in range(count)]
+        object.__setattr__(message, field.name, value)
+    return message
+
+
+class Message:
+    """Base of every message class. Fields are attributes; constants are class attributes."""
+
+    __slots__ = ()
+    TYPE = ''
+    TYPE_HASH = ''
+    _fields = ()
+
+    def __init__(self, **values):
+        for field in self._fields:
+            object.__setattr__(self, field.name, field.initial())
+        for name, value in values.items():
+            setattr(self, name, value)
+
+    def __setattr__(self, name, value):
+        # A misspelled field must not pass silently.
+        if name not in self.__slots__:
+            raise AttributeError(f"{self.TYPE} has no field '{name}'")
+        object.__setattr__(self, name, value)
+
+    def __eq__(self, other):
+        if type(other) is not type(self):
+            return NotImplemented
+        return all(_same(getattr(self, f.name), getattr(other, f.name)) for f in self._fields)
+
+    __hash__ = None
+
+    def __repr__(self):
+        fields = ', '.join(f'{f.name}={getattr(self, f.name)!r}' for f in self._fields)
+        return f'{self.TYPE}({fields})'
+
+    def encode(self):
+        """The message in CDR, as ROS 2 sends it."""
+        return encode(self)
+
+    @classmethod
+    def decode(cls, data):
+        """Build a message from CDR. Raises ``crom.Error`` if the bytes are not one."""
+        return decode(cls, data)
+
+
+def encode(message):
+    """A message in CDR. A function, because a field may be called ``encode``."""
+    if not isinstance(message, Message):
+        raise Error(Status.MESSAGE, f'expected a message, got {type(message).__name__}')
+    writer = _Writer()
+    _encode_fields(writer, message)
+    return bytes(writer.data)
+
+
+def decode(cls, data):
+    """Build a message of class ``cls`` from CDR."""
+    try:
+        return _decode_fields(_Reader(data), cls)
+    except (struct.error, IndexError, ValueError, TypeError) as error:
+        raise Error(Status.MESSAGE, f'{cls.TYPE}: malformed message ({error})') from None
+
+
+def _same(a, b):
+    # NaN is not equal to itself, but a message equals its copy.
+    if isinstance(a, float) and isinstance(b, float):
+        return a == b or (math.isnan(a) and math.isnan(b))
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def _constant(description):
+    value = description['value']
+    if description['base'] in ('float32', 'float64') and isinstance(value, str):
+        return float(value)
+    return value
+
+
+def _build(name, description, building):
+    if name in _classes:
+        return _classes[name]
+    if name in building:
+        raise Error(Status.TYPE, f'{name} contains itself')
+    building.add(name)
+    fields = [_Field(f) for f in description['types'][name]['fields']]
+    namespace = {
+        '__slots__': tuple(f.name for f in fields),
+        'TYPE': name,
+        'TYPE_HASH': description['hash'] if name == description['type'] else '',
+        '_fields': tuple(fields),
+        '__doc__': f'The ROS 2 message {name}.',
+    }
+    for field in fields:
+        if field.base == 'wstring':
+            raise Error(Status.TYPE, f"{name}: field '{field.name}': wstring is not supported")
+        if field.base == 'nested':
+            field.cls = _build(field.nested, description, building)
+    for constant in description['types'][name]['constants']:
+        if constant['name'] not in namespace['__slots__']:
+            namespace[constant['name']] = _constant(constant)
+    cls = type(name.rsplit('/', 1)[-1], (Message,), namespace)
+    cls.__qualname__ = cls.__name__
+    cls.__module__ = name.split('/', 1)[0]
+    building.discard(name)
+    _classes[name] = cls
+    return cls
+
+
+def message(ros_type):
+    """The class of a ROS 2 message type, given as ``'package/msg/Name'``."""
+    with _lock:
+        cls = _classes.get(ros_type)
+        if cls is not None and cls.TYPE_HASH:
+            return cls
+        description = json.loads(describe_type(ros_type))
+        cls = _build(description['type'], description, set())
+        # A class first built as part of another one learns its own hash here.
+        if not cls.TYPE_HASH:
+            cls.TYPE_HASH = description['hash']
+        _classes[ros_type] = cls
+        return cls

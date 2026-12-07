@@ -1,0 +1,123 @@
+# Python API
+
+The `crom_py` package: `import crom`. Every failure is a `crom.Error` with a `status`
+(`crom.Status`) that says what kind it is.
+
+## A talker and a listener
+
+```python
+import crom
+
+String = crom.message('example_interfaces/msg/String')
+component = crom.Component('talker')
+chatter = component.connect_out(String, '/chatter')
+rate = crom.Rate(1.0)
+count = 0
+while True:
+    count += 1
+    chatter.set(String(data=f'Hello World: {count}'))
+    rate.sleep()
+```
+
+```python
+import crom
+
+String = crom.message('example_interfaces/msg/String')
+component = crom.Component('listener')
+chatter = component.connect(String, '/chatter')
+rate = crom.Rate(100.0)
+while True:
+    for message, info in chatter.drain():
+        print(f'I heard: [{message.data}]')
+    rate.sleep()
+```
+
+These are `talker_py` and `listener_py` in `crom_examples`. They talk to the Rust and C++
+ones and to ROS 2 nodes.
+
+## Messages
+
+`crom.message('package/msg/Name')` returns the class of a ROS 2 message. There is no
+generation step: the class is built from the installed definition the first time it is
+asked for.
+
+```python
+Twist = crom.message('geometry_msgs/msg/Twist')
+Vector3 = crom.message('geometry_msgs/msg/Vector3')
+
+twist = Twist(linear=Vector3(x=0.5))
+twist.angular.z = 0.1
+```
+
+| In the definition | In Python |
+|---|---|
+| `float64 x`, `int32 n` | `float`, `int` |
+| `bool flag` | `bool` |
+| `string name` | `str` |
+| `uint8[] data`, `uint8[16] uuid` | `bytes` |
+| `float64[9] k`, `float32[] ranges` | `list` |
+| `geometry_msgs/Point p` | an instance of that message class |
+| `uint8 KIND=1` | the class attribute `KIND` |
+| a default value | the initial value of the field |
+
+A class has `TYPE` and `TYPE_HASH`; instances compare with `==` and print their fields.
+Assigning to a field that does not exist is an `AttributeError`, so a typo does not pass
+silently. Values are checked when a message is sent: a number that does not fit its type,
+text where a number goes or a sequence longer than its bound is a `crom.Error`, and nothing
+is published. `wstring` fields are not supported yet.
+
+`message.encode()` gives the bytes ROS 2 puts on the wire, and `Class.decode(data)` reads them.
+
+## Components
+
+```python
+component = crom.Component('planner')                  # root namespace
+component = crom.Component('planner', '/robot1')
+```
+
+| | |
+|---|---|
+| `connect(message_type, topic, options=None)` | open a topic for reading: an `In` |
+| `connect_out(message_type, topic, options=None)` | open a topic for writing: an `Out` |
+
+`message_type` is a class from `crom.message()` or the type name. `crom.Options`:
+`capacity` (largest message, 64 KiB by default), `max_readers` (8), and the QoS announced
+to ROS 2 (`depth`, `reliable`, `transient_local`).
+
+## Inputs
+
+| | |
+|---|---|
+| `get()` | the latest value, or `None` if nothing was ever written |
+| `updated()` | whether a value newer than the last one read is available |
+| `wait(timeout)` | sleep until there is one, for at most that many seconds |
+| `get_fresh(max_age)` | the value only if it is at most that many seconds old |
+| `drain()` | the new value of every writer, oldest first, as a list of `(message, info)` |
+| `drain(receive)` | the same through `receive(message, info)`; returns how many there were |
+| `info` | sequence number, source timestamp and writer of the value last read |
+| `has_writer`, `writers` | whether the topic has live writers, and how many |
+| `remap(topic)`, `remap_when_ready(topic, timeout)` | point the input at another topic |
+
+A value returned by `get()` is yours: it does not change when the next one arrives.
+
+## Outputs
+
+| | |
+|---|---|
+| `set(message)` | publish; returns the sequence number |
+| `capacity` | largest message it accepts |
+| `remap(topic)` | move the output to another topic |
+
+## Lifetime and threads
+
+Components, inputs and outputs are released when they are no longer referenced, with
+`close()`, or at the end of a `with` block. Using one after closing it is a `crom.Error`.
+Inputs and outputs keep working after their component is closed.
+
+An object is used by one thread at a time; different objects may be used from different
+threads. Waiting does not hold the interpreter: other threads run, and Ctrl-C is answered.
+
+## `crom.Rate`
+
+`crom.Rate(100.0)` (hertz) or `crom.Rate(period=0.01)`. `sleep()` waits until the next tick
+without drift; `missed` counts the ticks it could not keep.
