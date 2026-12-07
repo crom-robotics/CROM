@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/fmrico/CROM/actions/workflows/ci.yml"><img src="https://github.com/fmrico/CROM/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://codecov.io/gh/fmrico/CROM"><img src="https://codecov.io/gh/fmrico/CROM/branch/main/graph/badge.svg" alt="Coverage"></a>
+  <img src="https://img.shields.io/badge/coverage-94%25-brightgreen.svg" alt="Line coverage: 94%">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/status-early%20development-orange.svg" alt="Status: early development">
 </p>
@@ -21,11 +21,9 @@
   <img src="https://img.shields.io/badge/packaging-Pixi%20%2B%20RoboStack-FFD43B" alt="Pixi and RoboStack">
   <img src="https://img.shields.io/badge/third--party%20crates-1%20(vendored)-success" alt="One vendored third-party crate">
   <img src="https://img.shields.io/badge/store-model%20checked%20with%20loom-8A2BE2" alt="Store model checked with loom">
-  <a href="https://github.com/fmrico/CROM/commits/main"><img src="https://img.shields.io/github/last-commit/fmrico/CROM" alt="Last commit"></a>
-  <a href="https://github.com/fmrico/CROM/issues"><img src="https://img.shields.io/github/issues/fmrico/CROM" alt="Issues"></a>
-  <img src="https://img.shields.io/github/languages/top/fmrico/CROM" alt="Top language">
-  <img src="https://img.shields.io/github/repo-size/fmrico/CROM" alt="Repository size">
-  <a href="https://github.com/fmrico/CROM/stargazers"><img src="https://img.shields.io/github/stars/fmrico/CROM?style=flat" alt="Stars"></a>
+  <img src="https://img.shields.io/badge/local%20transport-shared%20memory-2E8B57" alt="Shared memory between local components">
+  <img src="https://img.shields.io/badge/large%20messages-zero--copy-2E8B57" alt="Zero-copy reads of large messages">
+  <img src="https://img.shields.io/badge/API-Rust%20%7C%20C%2B%2B%20and%20Python%20planned-CE422B" alt="Rust API; C++ and Python planned">
 </p>
 
 # CROM
