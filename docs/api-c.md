@@ -1,0 +1,52 @@
+# C interface
+
+`libcrom_c` and `<crom/crom.h>`: the stable boundary that other languages are built on.
+At this level messages are encoded bytes (CDR, as ROS 2 sends them); the language on top
+brings the message types. If you write application code, use a language API instead.
+
+```cmake
+find_package(crom REQUIRED)
+target_link_libraries(my_program crom::c)
+```
+
+```c
+#include <crom/crom.h>
+
+crom_component_t * component = NULL;
+if (crom_component_create("my_node", NULL, &component) != CROM_OK) {
+  fprintf(stderr, "%s\n", crom_last_error());
+  return 1;
+}
+crom_out_t * out = NULL;
+crom_connect_out(component, "/chatter", "std_msgs/msg/String", NULL, &out);
+crom_out_set(out, bytes, len, NULL);
+```
+
+## Rules that hold for every function
+
+- It returns a `crom_status_t`. On failure, `crom_last_error()` describes it (per thread),
+  and the output arguments are left untouched.
+- A null pointer where one is required, or text that is not UTF-8, is `CROM_ERR_ARGUMENT`:
+  never a crash.
+- A handle is used by one thread at a time; different handles may be used from different threads.
+- Destroying a null handle does nothing. Inputs and outputs outlive their component.
+- Callbacks must not throw or long-jump.
+
+## Functions
+
+| | |
+|---|---|
+| `crom_component_create`, `crom_component_create_in`, `crom_component_destroy` | components |
+| `crom_connect_in`, `crom_connect_out`, `crom_in_destroy`, `crom_out_destroy` | topics |
+| `crom_in_updated`, `crom_in_wait` | is there something new |
+| `crom_in_take`, `crom_in_latest` | the newest sample, borrowed from shared memory until the next call on that input |
+| `crom_in_drain` | the new sample of every writer, through a callback |
+| `crom_in_remap`, `crom_out_remap` | change topic at run time |
+| `crom_in_has_writer`, `crom_in_writers`, `crom_in_topic`, `crom_out_topic`, `crom_out_capacity` | state |
+| `crom_out_set` | publish a copy of some bytes |
+| `crom_out_set_with` | publish what a callback writes straight into shared memory |
+| `crom_type_description`, `crom_string_free` | the description of a message type, as JSON |
+| `crom_options_default`, `crom_abi_version`, `crom_last_error` | |
+
+The header documents each one. `CROM_ABI_VERSION` in the header must match
+`crom_abi_version()` in the library.

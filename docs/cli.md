@@ -1,0 +1,109 @@
+# The `crom` command
+
+```
+crom ps [--json]                       components and nodes
+crom top [--once] [--period S] [--json]  topics, live
+crom graph [--dot]                     who is connected to whom
+crom why <topic>                       what is going on with a topic
+crom node list
+crom topic list [-t]
+crom topic info <topic>
+crom topic echo <topic> [<type>] [--once | --count N] [--timeout S]
+crom topic hz <topic> [<type>] [--window N] [--timeout S]
+crom service list [-t]
+crom action list [-t]
+```
+
+The domain is taken from `ROS_DOMAIN_ID` and `CROM_SHM_DIR`, like the components do.
+
+## Two kinds of information
+
+**This machine, in detail.** `ps`, `top`, `graph` and `why` read the shared memory and the
+records of the domain. They do not subscribe, do not take a reader place and do not copy
+data: looking at a topic does not change it, and the answer is immediate.
+
+**Outside the machine, with less detail.** While `cromd` runs, it keeps track of the ROS 2
+nodes and of the CROM components of other machines, with their topics and services. They
+are listed with their names and types, but without figures. A component of another CROM
+system is shown as `crom@<machine>`; a ROS 2 node as `ros2` (it does not say where it runs).
+
+Without `cromd` the commands still work for this machine, and say so.
+
+## `crom ps`
+
+The outputs on this page are examples.
+
+```
+COMPONENT    WHERE         PID     STATE  IN  OUT  SRV
+/listener    local         495188  alive  1   0    -
+/talker      local         495216  alive  0   1    -
+/driver      crom@robot-b  -       alive  1   1    0
+/rviz        ros2          -       alive  3   1    7
+```
+
+`STATE` is `dead` for a component whose process is gone and has not been cleaned up yet
+(`cromd` does it). `IN`/`OUT` count topics; `SRV`, services of nodes outside.
+
+## `crom top`
+
+```
+TOPIC     TYPE                           WR   RD   HZ    AGE     SIZE     MEM      LAG
+/chatter  example_interfaces/msg/String  1+1  2+1  2.0   769 ms  24 B     1.8 MiB  0
+/cloud    sensor_msgs/msg/PointCloud2    1    1    30.0  12 ms   9.4 MiB  38 MiB   0
+```
+
+| Column | Meaning |
+|---|---|
+| `WR`, `RD` | writers and readers: on this machine `+` outside it |
+| `HZ` | publications per second seen on this machine, between two looks |
+| `AGE` | time since the last publication |
+| `SIZE` | size of the newest message |
+| `MEM` | shared memory the topic takes |
+| `LAG` | how many messages the slowest reader is behind |
+
+It refreshes every second (`--period`). `--once` prints one table; `--json` is for scripts.
+
+## `crom graph`
+
+```
+FROM            TOPIC     TO                VIA
+/talker         /chatter  /listener         shm
+/talker         /chatter  /listener [ros2]  cromd
+/talker [ros2]  /chatter  /listener         cromd
+```
+
+The connections this machine takes part in. `shm` is a reader really attached to the memory
+of a writer, not just two endpoints with the same topic name; `cromd` goes through the
+gateway. A writer nobody reads, or a reader nothing feeds, shows `(nobody)` on the other
+side. `--dot` prints Graphviz.
+
+## `crom why <topic>`
+
+A diagnosis in sentences: problems first (`!`), then facts (`-`).
+
+```
+/scan: problems found
+  ! reader /planner is 40 samples behind writer /lidar
+  ! writer /lidar has no reader places left (8 of 8): another reader cannot connect
+  - type sensor_msgs/msg/LaserScan
+  - writer /lidar: 5120 publications, the last one 3 ms ago, 8.2 KiB
+  - read by /planner, /rviz [ros2]
+```
+
+It reports, among others: nobody writing, a writer that is gone, a writer that never
+published, endpoints that disagree on the type, no reader places left, readers that fall
+behind, publishers outside whose data has not arrived, and `cromd` not running.
+
+## `crom topic echo` and `crom topic hz`
+
+They read the messages, so unlike the commands above they join the topic as a reader.
+For a local writer the data comes straight from shared memory, with no network involved.
+The type is only needed when nobody declares the topic.
+
+`echo` prints the newest message of each writer; if a writer publishes several times
+between two reads, the intermediate ones are not shown (a topic holds its latest value).
+
+## `crom service list`, `crom action list`
+
+Services and actions offered by ROS 2 nodes and other machines (`-t` adds the types).
+Hidden services and the ones that make up an action are left out of `service list`.

@@ -115,6 +115,14 @@ crom top                              # what the system is doing
 
 It also builds with `colcon build` in a regular ROS 2 Rolling workspace.
 
+## Documentation
+
+[Getting started](docs/getting-started.md) ·
+[Features](docs/features.md) ·
+[The `crom` command](docs/cli.md) ·
+[Rust API](docs/api-rust.md) ·
+[C interface](docs/api-c.md)
+
 ## Packages
 
 | Package | Contents |

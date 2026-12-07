@@ -1,0 +1,90 @@
+# Features
+
+What CROM does today and how it behaves. Things that are planned but not done are marked as such.
+
+## Components and topics
+
+A **component** is a participant with a name. It connects to **topics** for reading or for
+writing, by name and message type. Names follow the ROS rules and resolve the same way
+(relative names against the namespace, `~` against the node name).
+
+A topic holds **the latest value**: `set` writes it and `get` reads it. There is no queue
+between them. If a writer publishes twice before a reader looks, the reader sees the second
+value; this is what state-like data (a scan, an odometry, a velocity command) needs.
+Message history, for data where every message matters, is planned.
+
+| A reader asks | With |
+|---|---|
+| the latest value | `get()` |
+| whether there is a newer one | `updated()` |
+| to sleep until there is | `wait(timeout)` |
+| the value only if it is recent enough | `get_fresh(max_age)` |
+| the value in place, without copying it | `view()` |
+| where it comes from | `info()`: sequence number, source timestamp, writer |
+
+## Shared memory
+
+Between components on the same machine the data never leaves shared memory.
+
+- **No copies for large data.** A writer can encode straight into shared memory, and a
+  reader can look at an image or a point cloud in place.
+- **No daemon in the data path.** Components keep exchanging data if `cromd` is not running.
+- **Waiting does not poll.** A reader that waits sleeps in the kernel and is woken by the
+  publication.
+- **Bounded messages.** A writer declares the largest message it will publish (64 KiB by
+  default). A larger one is refused with an error that says both sizes; nothing is published.
+
+## Several writers, several readers
+
+A topic can have any number of writers and readers, CROM components and ROS 2 nodes alike.
+
+- `get()` returns the value published last, whoever wrote it.
+- `drain()` gives the new value of **each** writer, oldest first: what a topic fed by
+  several sources with different data needs. Each value says which writer it comes from.
+- Each writer admits a maximum number of readers (8 by default, configurable).
+
+## Isolation and failures
+
+- **Each writer owns its memory**; readers map it read-only. A component cannot corrupt the
+  data of another one.
+- **A reader never blocks a writer**, and a slow or stopped reader does not make it wait.
+- **When a component dies** (even with `kill -9`), `cromd` removes it from the ROS 2 graph,
+  frees what it held and deletes its records, within a fraction of a second. The other
+  writers and readers of its topics are not disturbed.
+- **A reader keeps the last value** of a writer that is gone, and can tell that it has no
+  writer. A reader that arrives later does not get values left by a writer that is gone.
+- **A writer of another type on the same topic** is an error for the readers while it is
+  there, not silent garbage.
+
+## Part of the ROS 2 graph
+
+`cromd` connects a CROM system with ROS 2 nodes that use `rmw_zenoh`.
+
+- Every component appears as a **node**, with its publishers and subscriptions: `ros2 node
+  list`, `ros2 topic list|info|echo|hz` work on them.
+- Data flows **both ways**, and only when needed: a topic is sent to the network only while
+  somebody outside subscribes to it.
+- Messages are the standard ROS 2 ones (`.msg` definitions), with the same type identity.
+- Two CROM systems on different machines see each other the same way.
+
+Services, actions, parameters and TF are planned.
+
+## Changing connections at run time
+
+An input or an output can be pointed to another topic of the same type while the component
+runs: `remap()`. An input can also switch only once the new topic has data
+(`remap_when_ready`), so it is never left without a value. The ROS 2 graph follows.
+
+## Knowing what is going on
+
+The `crom` command shows the system without taking part in it: rates, ages, sizes, memory,
+real connections, and how far behind each reader is. It also lists what exists outside the
+machine (ROS 2 nodes, other CROM systems, their topics, services and actions), with less
+detail. See [the `crom` command](cli.md).
+
+## Languages and platforms
+
+- **Rust** API today. **C** interface as the stable boundary; **C++** and **Python** APIs
+  are being built on it.
+- **Linux**. macOS and Windows are planned, without real-time guarantees.
+- ROS 2 **Rolling**.

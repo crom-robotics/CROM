@@ -7,5 +7,5 @@ target-*/
 .vscode/
 __pycache__/
 # Internal documents, not published
-docs/
+internal/
 lcov.info
