@@ -534,3 +534,66 @@ def test_stretches_of_a_step_with_a_name(domain):
     report = component.run(step, hz=1000, max_cycles=3, handle_signals=False)
     assert (steps, report.steps) == ([1, 2, 3], 3)
 
+
+def test_a_sequence_runs_its_components_in_order_on_fresh_pictures(domain):
+    sensor, filt, control = (domain.component(n) for n in ('sensor', 'filter', 'control'))
+    raw = sensor.connect_out(String, '/raw')
+    raw_in = filt.connect(String, '/raw')
+    filtered = filt.connect_out(String, '/filtered')
+    filtered_in = control.connect(String, '/filtered')
+    starving = control.connect(String, '/nobody')
+    starving.max_age = 1.0
+    seen, order = [], []
+
+    def read(cycle):
+        order.append(('sensor', cycle.number))
+        raw.set(String(data=str(cycle.number)))
+
+    def pass_on(cycle):
+        order.append(('filter', cycle.number))
+        filtered.set(raw_in.get())
+
+    def decide(cycle):
+        order.append(('control', cycle.number))
+        seen.append((cycle.number, int(filtered_in.get().data)))
+        if cycle.number == 4:
+            cycle.stop()
+
+    sequence = crom.Sequence()
+    sequence.add(sensor, read)
+    sequence.add(filt, pass_on, inputs=[raw_in])
+    sequence.add(control, decide, inputs=[filtered_in])
+    sequence.add(control, lambda cycle: seen.append('ran'), inputs=[starving])
+    assert len(sequence) == 4
+    whole, stages = sequence.run(period=0.002, handle_signals=False)
+    # What the sensor reads in a cycle reaches the controller in it.
+    assert seen == [(1, 1), (2, 2), (3, 3), (4, 4)]
+    assert order[:3] == [('sensor', 1), ('filter', 1), ('control', 1)] and len(order) == 12
+    # The cycle in which a step asks to stop is finished by everyone.
+    assert (whole.stop, whole.steps) == (crom.Stop.STEP, 4)
+    assert [s.steps for s in stages] == [4, 4, 4, 0] and stages[3].held == 4
+
+    # An exception of a step leaves run(); who comes after it does not run that cycle.
+    ran = []
+
+    def failing(cycle):
+        raise ValueError('the step failed')
+
+    sequence = crom.Sequence()
+    sequence.add(sensor, lambda cycle: ran.append('first'))
+    sequence.add(filt, failing, inputs=[raw_in])
+    sequence.add(control, lambda cycle: ran.append('last'))
+    with pytest.raises(ValueError, match='the step failed'):
+        sequence.run(hz=1000, handle_signals=False)
+    assert ran == ['first']
+    raw.set(String(data='after'))
+    assert raw_in.updated() and raw_in.get().data == 'after', 'the input is not left frozen'
+
+    # Misuse, and a sequence with nothing in it.
+    assert status_of(crom.Sequence().add, 'not a component', read) == crom.Status.ARGUMENT
+    assert status_of(crom.Sequence().add, sensor, 'not callable') == crom.Status.ARGUMENT
+    assert status_of(crom.Sequence().add, sensor, read, inputs=['x']) == crom.Status.ARGUMENT
+    assert status_of(crom.Sequence().run) == crom.Status.ARGUMENT
+    whole, stages = crom.Sequence().run(hz=1000, max_cycles=3, handle_signals=False)
+    assert (whole.steps, stages) == (3, [])
+

@@ -289,6 +289,37 @@ def test_a_metronome_in_every_language_with_and_without_real_time(tmp_path):
         shutil.rmtree(shm, ignore_errors=True)
 
 
+# Sequences of components are not offered in Ada yet.
+SEQUENCE_LANGUAGES = {name: suffix for name, suffix in LANGUAGES.items() if name != 'ada'}
+
+
+def test_a_pipeline_in_one_process_runs_in_the_order_it_was_given():
+    # Sensor, filter and controller in one process. In that order a reading reaches the
+    # controller in the cycle it was taken; the other way round, two cycles later.
+    for language, suffix in SEQUENCE_LANGUAGES.items():
+        for arguments, age in ((['12'], 0), (['reverse', '12'], 2)):
+            shm = pathlib.Path(f'/dev/shm/crom-pipeline-{os.getpid()}-{language}-{age}')
+            shutil.rmtree(shm, ignore_errors=True)
+            try:
+                done = subprocess.run(
+                    [required('crom_examples', 'pipeline' + suffix)] + arguments,
+                    env=domain_env(shm, 30), capture_output=True, text=True, timeout=TIMEOUT)
+                what = f'{language} {arguments}:\n{done.stdout}{done.stderr}'
+                assert done.returncode == 0, what
+                lines = done.stdout.splitlines()
+                work = [line for line in lines if 'the controller works on reading' in line]
+                assert lines[-1].startswith('Stopped: 12 cycles, longest '), what
+                # Every cycle from the first one that has something to work on.
+                assert len(work) == 12 - age, what
+                for number, line in enumerate(work, start=1 + age):
+                    expected = (
+                        f'Cycle {number}: the controller works on reading {number - age} '
+                        f'({age} cycles old)')
+                    assert line == expected, what
+            finally:
+                shutil.rmtree(shm, ignore_errors=True)
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))

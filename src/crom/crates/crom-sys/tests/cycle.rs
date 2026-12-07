@@ -378,7 +378,7 @@ fn misuse_is_an_error_and_changes_nothing() {
 
     assert_eq!(unsafe { crom_cycle_create(t.component, null(), &mut cycle) }, CROM_ERR_ARGUMENT);
     assert_eq!(unsafe { crom_cycle_create(t.component, &good, null_mut()) }, CROM_ERR_ARGUMENT);
-    assert_eq!(unsafe { crom_cycle_create(null_mut(), &good, &mut cycle) }, CROM_ERR_ARGUMENT);
+
     assert!(cycle.is_null());
 
     let cycle = create(t.component, good);
@@ -490,4 +490,61 @@ fn stretches_of_a_step_go_to_the_trace() {
     assert_eq!(spans[3].0, "step");
     unsafe { crom_cycle_destroy(cycle) };
     assert!(crom_shm::scan_traces(&t.dir.join("trace")).unwrap().is_empty());
+}
+
+#[test]
+fn stages_of_one_cycle_run_in_order_on_fresh_pictures() {
+    let t = Test::new();
+    let (first_out, second_in) = (t.output("/a"), t.input("/a"));
+    // The cycle that keeps the time has no component; each stage has its own.
+    let whole = create(null_mut(), schedule(2, 3));
+    let (first, second) = (create(t.component, schedule(2, 0)), create(t.component, schedule(2, 0)));
+    let mut seen = Vec::new();
+    loop {
+        let tick = begin(whole, &[]);
+        if tick.kind == CROM_TICK_STOP {
+            break;
+        }
+        let mut stage = crom_tick_t { kind: -1, stop: -1, cycle: 0, now_ns: 0, late_ns: 0 };
+        // First stage: publishes the number of the cycle.
+        assert_eq!(
+            unsafe { crom_cycle_begin_within(first, whole, null(), 0, &mut stage) },
+            CROM_OK,
+            "{}",
+            last_error()
+        );
+        assert_eq!((stage.kind, stage.cycle), (CROM_TICK_STEP, tick.cycle));
+        set(first_out, &tick.cycle.to_string());
+        end(first, &[]);
+        // Second stage: its picture already holds what the first one just published.
+        let inputs = [second_in];
+        assert_eq!(unsafe { crom_cycle_begin_within(second, whole, inputs.as_ptr(), 1, &mut stage) }, CROM_OK);
+        seen.push(read(crom_in_latest, second_in).unwrap());
+        end(second, &inputs);
+        end(whole, &[]);
+    }
+    assert_eq!(seen, ["1", "2", "3"]);
+    assert_eq!((report(whole).steps, report(first).steps, report(second).steps), (3, 3, 3));
+    // Misuse.
+    let mut tick = crom_tick_t { kind: 7, stop: 7, cycle: 7, now_ns: 7, late_ns: 7 };
+    let calls = unsafe {
+        [
+            ("no stage", crom_cycle_begin_within(null_mut(), whole, null(), 0, &mut tick)),
+            ("no whole", crom_cycle_begin_within(first, null(), null(), 0, &mut tick)),
+            ("itself", crom_cycle_begin_within(first, first, null(), 0, &mut tick)),
+            ("no tick", crom_cycle_begin_within(first, whole, null(), 0, null_mut())),
+            ("no inputs", crom_cycle_begin_within(first, whole, null(), 1, &mut tick)),
+        ]
+    };
+    for (what, status) in calls {
+        assert_eq!(status, CROM_ERR_ARGUMENT, "{what}");
+    }
+    assert_eq!(tick.kind, 7);
+    unsafe {
+        crom_cycle_destroy(first);
+        crom_cycle_destroy(second);
+        crom_cycle_destroy(whole);
+        crom_in_destroy(second_in);
+        crom_out_destroy(first_out);
+    }
 }

@@ -159,6 +159,25 @@ The ports are one input or output, a tuple of up to twelve, or a `Vec<&mut dyn P
 Inside the step, `ctx` gives the cycle number, its time (the same for the whole step), the
 period and how late it started.
 
+### Several components in a fixed order: `Sequence`
+
+```rust
+let mut sequence = crom::Sequence::new();
+sequence.add(&sensor, &mut raw, |ctx, raw| raw.set(&read(ctx)).map(|_| ()))?;
+sequence.add(&filter, (&mut raw_in, &mut filtered), |_, (raw_in, filtered)| { /* ... */ Ok(()) })?;
+sequence.add(&controller, (&mut filtered_in, &mut command), |_, (input, command)| { /* ... */ Ok(()) })?;
+let report = sequence.run(Schedule::hz(100.0).expect("a valid rate"))?;
+```
+
+Every cycle runs the step of each component in the order they were added, in one thread.
+A component takes the picture of its inputs right before its own step: it works on what
+the components before it published in this same cycle. Each one keeps its freshness
+contracts (its step is held if they do not hold; the others still run), its counters
+(`report.stages`), and its line in `crom ps` and `crom trace`. The rate, the deadline (which
+counts for every component from the start of the cycle), the real-time scheduling and the
+end of the run are those of the sequence (`report.whole`). `pipeline.rs` in `crom_examples`
+is a complete program.
+
 `crom::Cycle` gives the same cycles one at a time (`begin`, `end`), for code that has to
 drive the loop itself.
 

@@ -253,6 +253,9 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
 `Cycle.Now_Ns` and `Cycle.Late` tell the step about its cycle. `Crom.Request_Shutdown`
 ends every run of the program.
 
+Sequences of several components in one process (`Sequence` in the other languages) are
+not offered in Ada yet.
+
 ## Exceptions
 
 `Argument_Error`, `Name_Error`, `Domain_Error`, `Type_Error`, `Type_Mismatch_Error`,

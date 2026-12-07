@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -436,6 +437,7 @@ public:
 
 private:
   friend class Component;
+  friend class Sequence;
   Schedule() = default;
   crom_schedule_t c_{0, 0, 0, true, false, CROM_REALTIME_OFF, 0};
 };
@@ -452,6 +454,7 @@ public:
 
 private:
   friend class Component;
+  friend class Sequence;
   std::vector<crom_in_t *> handles_;
 };
 
@@ -509,14 +512,17 @@ public:
   std::chrono::nanoseconds late() const {return std::chrono::nanoseconds(tick_.late_ns);}
 
   /// Makes this cycle the last one.
-  void stop() {detail::check(crom_cycle_stop(handle_));}
+  void stop() {detail::check(crom_cycle_stop(stops_ != nullptr ? stops_ : handle_));}
 
 private:
   friend class Component;
+  friend class Sequence;
   Cycle(crom_cycle_t * handle, const crom_tick_t & tick)
   : handle_(handle), tick_(tick) {}
 
   crom_cycle_t * handle_;
+  // In a sequence, the cycle that ends the run.
+  crom_cycle_t * stops_{nullptr};
   crom_tick_t tick_;
 };
 
@@ -654,8 +660,16 @@ public:
         step(context);
       }
     }
+    return report_of(cycle.get());
+  }
+
+private:
+  friend class Sequence;
+
+  static RunReport report_of(crom_cycle_t * cycle)
+  {
     crom_run_report_t c{};
-    detail::check(crom_cycle_report(cycle.get(), &c));
+    detail::check(crom_cycle_report(cycle, &c));
     RunReport report;
     report.stop = static_cast<Stop>(c.stop);
     report.steps = c.steps;
@@ -670,7 +684,6 @@ public:
     return report;
   }
 
-private:
   // The header this was compiled with and the library in use must speak the same interface.
   static void check_library()
   {
@@ -683,6 +696,116 @@ private:
   }
 
   std::unique_ptr<crom_component_t, detail::ComponentDeleter> handle_;
+};
+
+/// What happened during the run of a Sequence.
+struct SequenceReport
+{
+  /// The sequence as a whole: why it ended, its cycles, its deadline and its lateness.
+  RunReport whole;
+  /// Each component, in the order it ran.
+  std::vector<RunReport> stages;
+};
+
+/// Several components of one process that run one after the other, in a fixed order, in
+/// every cycle:
+///
+///     crom::Sequence sequence;
+///     sequence.add(sensor, crom::Inputs(), [&](crom::Cycle &) {raw.set(read());});
+///     sequence.add(filter, crom::Inputs(raw_in), [&](crom::Cycle &) {...});
+///     sequence.add(control, crom::Inputs(filtered_in), [&](crom::Cycle &) {...});
+///     const auto report = sequence.run(crom::Schedule::hz(100.0));
+///
+/// A component takes the picture of its inputs right before its own step, so it works on
+/// what the components before it published in this very cycle. Each one keeps its own
+/// freshness contracts (its step is held if they do not hold; the others still run), its
+/// counters, and its line in `crom ps` and `crom trace`. The rate, the deadline, the
+/// real-time scheduling and the end of the run are those of the sequence. The components
+/// and their inputs must outlive the run.
+class Sequence
+{
+public:
+  /// Adds a component at the end of the sequence, with its inputs and its step, as in
+  /// Component::run(). A step that calls Cycle::stop() ends the run of the sequence once
+  /// its cycle is finished by everyone.
+  template<typename Step>
+  void add(Component & component, const Inputs & inputs, Step && step)
+  {
+    stages_.push_back(Stage{component.handle_.get(), inputs.handles_, std::forward<Step>(step)});
+  }
+
+  std::size_t size() const {return stages_.size();}
+
+  /// Runs the sequence at the rate of `schedule` until it is told to stop, as
+  /// Component::run() does. An exception of a step ends the cycle where it happens and
+  /// leaves run().
+  SequenceReport run(const Schedule & schedule)
+  {
+    struct Deleter
+    {
+      void operator()(crom_cycle_t * handle) const noexcept {crom_cycle_destroy(handle);}
+    };
+    using Handle = std::unique_ptr<crom_cycle_t, Deleter>;
+    struct Closer
+    {
+      crom_cycle_t * cycle;
+      const std::vector<crom_in_t *> * handles;
+      ~Closer() {crom_cycle_end(cycle, handles->data(), handles->size());}
+    };
+    static const std::vector<crom_in_t *> none;
+
+    crom_cycle_t * created = nullptr;
+    detail::check(crom_cycle_create(nullptr, &schedule.c_, &created));
+    const Handle whole(created);
+    // The stages follow the sequence: they neither wait, nor end, nor ask for real time.
+    crom_schedule_t stage_schedule = schedule.c_;
+    stage_schedule.max_cycles = 0;
+    stage_schedule.handle_signals = false;
+    stage_schedule.realtime = CROM_REALTIME_OFF;
+    stage_schedule.pin_cpu = false;
+    std::vector<Handle> cycles;
+    for (const auto & stage : stages_) {
+      detail::check(crom_cycle_create(stage.component, &stage_schedule, &created));
+      cycles.emplace_back(created);
+    }
+    for (;; ) {
+      crom_tick_t tick{};
+      detail::check(crom_cycle_begin(whole.get(), nullptr, 0, &tick));
+      if (tick.kind == CROM_TICK_STOP) {
+        break;
+      }
+      Closer whole_closer{whole.get(), &none};
+      for (std::size_t i = 0; i < stages_.size(); ++i) {
+        auto & stage = stages_[i];
+        crom_tick_t own{};
+        detail::check(
+          crom_cycle_begin_within(cycles[i].get(), whole.get(), stage.inputs.data(), stage.inputs.size(), &own));
+        if (own.kind != CROM_TICK_STEP) {
+          continue;
+        }
+        Closer closer{cycles[i].get(), &stage.inputs};
+        // Stopping from a stage stops the sequence.
+        Cycle context(cycles[i].get(), own);
+        context.stops_ = whole.get();
+        stage.step(context);
+      }
+    }
+    SequenceReport report;
+    report.whole = Component::report_of(whole.get());
+    for (const auto & cycle : cycles) {
+      report.stages.push_back(Component::report_of(cycle.get()));
+    }
+    return report;
+  }
+
+private:
+  struct Stage
+  {
+    crom_component_t * component;
+    std::vector<crom_in_t *> inputs;
+    std::function<void(Cycle &)> step;
+  };
+  std::vector<Stage> stages_;
 };
 
 /// Keeps a period without drift: sleep() waits until the next tick, not "what is left".

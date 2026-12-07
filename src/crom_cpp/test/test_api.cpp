@@ -672,6 +672,80 @@ TEST(Run, stretches_of_a_step_with_a_name)
   EXPECT_EQ(report.steps, 3u);
 }
 
+TEST(Run, a_sequence_runs_its_components_in_order_on_fresh_pictures)
+{
+  Domain domain;
+  auto sensor = domain.component("sensor");
+  auto filter = domain.component("filter");
+  auto control = domain.component("control");
+  auto raw = sensor.connect_out<String>("/raw");
+  auto raw_in = filter.connect<String>("/raw");
+  auto filtered = filter.connect_out<String>("/filtered");
+  auto filtered_in = control.connect<String>("/filtered");
+  auto starving = control.connect<String>("/nobody");
+  starving.set_max_age(1s);
+  std::vector<std::pair<std::uint64_t, std::string>> seen;
+  std::vector<std::string> order;
+  int starved = 0;
+
+  crom::Sequence sequence;
+  sequence.add(sensor, crom::Inputs(), [&](crom::Cycle & cycle) {
+      order.push_back("sensor");
+      raw.set(text(std::to_string(cycle.number())));
+    });
+  sequence.add(filter, crom::Inputs(raw_in), [&](crom::Cycle &) {
+      order.push_back("filter");
+      filtered.set(*raw_in.get());
+    });
+  sequence.add(control, crom::Inputs(filtered_in), [&](crom::Cycle & cycle) {
+      order.push_back("control");
+      seen.emplace_back(cycle.number(), filtered_in.get()->data);
+      if (cycle.number() == 4) {
+        cycle.stop();
+      }
+    });
+  sequence.add(control, crom::Inputs(starving), [&](crom::Cycle &) {++starved;});
+  EXPECT_EQ(sequence.size(), 4u);
+  const auto report = sequence.run(every(2ms));
+  // What the sensor reads in a cycle reaches the controller in it.
+  ASSERT_EQ(seen.size(), 4u);
+  for (std::size_t i = 0; i < seen.size(); ++i) {
+    EXPECT_EQ(seen[i].first, i + 1);
+    EXPECT_EQ(seen[i].second, std::to_string(i + 1));
+  }
+  ASSERT_EQ(order.size(), 12u);
+  EXPECT_EQ(order[0], "sensor");
+  EXPECT_EQ(order[1], "filter");
+  EXPECT_EQ(order[2], "control");
+  // The cycle in which a step asks to stop is finished by everyone.
+  EXPECT_EQ(report.whole.stop, crom::Stop::Step);
+  EXPECT_EQ(report.whole.steps, 4u);
+  ASSERT_EQ(report.stages.size(), 4u);
+  EXPECT_EQ(report.stages[0].steps, 4u);
+  EXPECT_EQ(report.stages[2].steps, 4u);
+  EXPECT_EQ(report.stages[3].steps, 0u);
+  EXPECT_EQ(report.stages[3].held, 4u);
+  EXPECT_EQ(starved, 0);
+
+  // An exception of a step leaves run(); who comes after it does not run that cycle.
+  std::vector<std::string> ran;
+  crom::Sequence failing;
+  failing.add(sensor, crom::Inputs(), [&](crom::Cycle &) {ran.push_back("first");});
+  failing.add(filter, crom::Inputs(raw_in), [&](crom::Cycle &) {throw std::runtime_error("the step failed");});
+  failing.add(control, crom::Inputs(), [&](crom::Cycle &) {ran.push_back("last");});
+  EXPECT_THROW(failing.run(every(1ms)), std::runtime_error);
+  EXPECT_EQ(ran, std::vector<std::string>{"first"});
+  raw.set(text("after"));
+  EXPECT_TRUE(raw_in.updated());
+  EXPECT_EQ(raw_in.get()->data, "after");
+
+  // A sequence with nothing in it keeps its rate and ends like any other.
+  crom::Sequence empty;
+  const auto nothing = empty.run(every(1ms).max_cycles(3));
+  EXPECT_EQ(nothing.whole.steps, 3u);
+  EXPECT_TRUE(nothing.stages.empty());
+}
+
 TEST(Run, real_time_when_asked_for)
 {
   Domain domain;

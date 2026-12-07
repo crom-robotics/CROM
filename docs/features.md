@@ -104,6 +104,12 @@ be, and the step does not run while that does not hold, so it never works on sta
 Late and skipped cycles are counted, and SIGINT or SIGTERM end the loop in order. See the
 API page of each language.
 
+Several components can share a process and run one after the other, in an order the
+program gives, in every cycle (`Sequence`, in Rust, C++ and Python). A component takes the
+picture of its inputs right before its own step, so data crosses the whole sequence in one
+cycle, and the order of execution never depends on which thread wakes up first. Each
+component keeps its own contracts, counters and traces.
+
 A component can ask for real-time scheduling of its cycles (Rust, C++, Ada and C). The
 priority is derived from its deadline, the shorter the higher, and is the same rule in
 every process; the memory of the process is kept in RAM, and the cycles can be tied to a

@@ -372,6 +372,8 @@ pub struct Cycle {
     // The execution trace of the component, and the clock of its spans seen from `Instant`.
     trace: Option<TraceWriter>,
     origin: (Instant, u64),
+    // Its cycles start when another cycle says: see `begin_within`.
+    driven: bool,
 }
 
 impl Cycle {
@@ -403,6 +405,7 @@ impl Cycle {
             rt: None,
             trace: None,
             origin: (Instant::now(), crom_shm::monotonic_now_ns()),
+            driven: false,
         })
     }
 
@@ -474,7 +477,7 @@ impl Cycle {
         if let Some(stop) = self.over {
             return Ok(Begin::Stop(stop));
         }
-        if self.number == 0 {
+        if self.number == 0 && !self.driven {
             // Real time belongs to the thread that runs the cycles: this one.
             if self.rt.is_none() && self.schedule.realtime != Realtime::Off {
                 let ns = u64::try_from(self.deadline.as_nanos()).unwrap_or(u64::MAX);
@@ -536,6 +539,21 @@ impl Cycle {
         Ok(Begin::Held(tick))
     }
 
+    /// Like [`Cycle::begin`], for a cycle that is one stage of the cycle in progress of
+    /// `whole`: it starts now, with nothing to wait for, and its deadline counts from the
+    /// moment the cycle of `whole` had to start. The picture of its inputs is taken now:
+    /// it shows what the stages before it published in this same cycle.
+    ///
+    /// The rate, the real-time scheduling and the end of the run are those of `whole`.
+    pub fn begin_within<P: Ports + ?Sized>(&mut self, whole: &Cycle, ports: &mut P) -> Result<Begin, Error> {
+        if self.step.is_some() {
+            self.end(ports);
+        }
+        self.driven = true;
+        self.scheduled = whole.scheduled;
+        self.begin(ports)
+    }
+
     /// Closes the cycle whose step just ran: the ports follow their topics again.
     /// Does nothing if no step is in progress.
     pub fn end<P: Ports + ?Sized>(&mut self, ports: &mut P) {
@@ -585,6 +603,11 @@ impl Cycle {
         if self.over.is_none() && self.schedule.max_cycles.is_some_and(|max| self.number >= max) {
             self.finish(Stop::MaxCycles);
         }
+        if self.driven {
+            // Whoever drives these cycles says when the next one starts.
+            self.publish(if self.over.is_some() { CYCLE_STOPPED } else { state });
+            return;
+        }
         // The next cycle at its fixed instant; the ones that already passed are not replayed.
         let period = self.schedule.period;
         self.scheduled += period;
@@ -602,6 +625,148 @@ impl Cycle {
             };
         }
         self.publish(if self.over.is_some() { CYCLE_STOPPED } else { state });
+    }
+}
+
+// One component of a sequence: its cycles, its ports and its step.
+trait Stage {
+    // Runs its part of the cycle in progress of `whole`; tells whether it asked to stop.
+    fn run_once(&mut self, whole: &Cycle) -> Result<bool, Error>;
+    fn report(&self) -> RunReport;
+}
+
+struct StageOf<P, F> {
+    cycle: Cycle,
+    ports: P,
+    step: F,
+}
+
+impl<P: Ports, F: FnMut(&Ctx<'_>, &mut P) -> Result<(), Error>> Stage for StageOf<P, F> {
+    fn run_once(&mut self, whole: &Cycle) -> Result<bool, Error> {
+        match self.cycle.begin_within(whole, &mut self.ports)? {
+            Begin::Step(tick) => {
+                let ctx =
+                    Ctx { tick, period: self.cycle.period(), stop: Cell::new(false), trace: self.cycle.trace.as_ref() };
+                let result = (self.step)(&ctx, &mut self.ports);
+                let stop = ctx.stop.get();
+                self.cycle.end(&mut self.ports);
+                result.map(|()| stop)
+            }
+            // The end of the run is the business of the sequence, which sees the same request.
+            Begin::Held(_) | Begin::Stop(_) => Ok(false),
+        }
+    }
+
+    fn report(&self) -> RunReport {
+        self.cycle.report()
+    }
+}
+
+type MakeStage<'a> = Box<dyn FnOnce(Schedule) -> Result<Box<dyn Stage + 'a>, Error> + 'a>;
+
+/// Several components of one process that run one after the other, in a fixed order,
+/// in every cycle.
+///
+/// ```ignore
+/// let mut sequence = Sequence::new();
+/// sequence.add(&sensor, &mut reading_out, |_, out| out.set(&read()).map(|_| ()))?;
+/// sequence.add(&filter, (&mut reading_in, &mut filtered_out), |_, (input, out)| { ... })?;
+/// sequence.add(&control, (&mut filtered_in, &mut command), |_, (input, out)| { ... })?;
+/// let report = sequence.run(Schedule::hz(100.0).unwrap())?;
+/// ```
+///
+/// Each cycle runs the step of every component in the order they were added, in one
+/// thread. A component takes the picture of its inputs right before its own step, so
+/// it works on what the components before it published in this very cycle: data
+/// crosses the whole sequence in one cycle, with nothing left to chance.
+///
+/// Each component keeps its own freshness contracts (its step is held if they do not
+/// hold; the others still run), its own counters, and its own line in `crom ps` and in
+/// `crom trace`. The rate, the deadline, the real-time scheduling and the end of the run
+/// are those of the sequence.
+#[derive(Default)]
+pub struct Sequence<'a> {
+    stages: Vec<(String, MakeStage<'a>)>,
+}
+
+impl std::fmt::Debug for Sequence<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.stages.iter().map(|(name, _)| name)).finish()
+    }
+}
+
+/// What happened during the run of a [`Sequence`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SequenceReport {
+    /// The sequence as a whole: why it ended, its cycles, its deadline and its lateness.
+    pub whole: RunReport,
+    /// Each component, by its name, in the order it ran.
+    pub stages: Vec<(String, RunReport)>,
+}
+
+impl<'a> Sequence<'a> {
+    /// A sequence with nothing in it yet.
+    pub fn new() -> Self {
+        Sequence { stages: Vec::new() }
+    }
+
+    /// Adds a component at the end of the sequence, with its ports and its step, as in
+    /// [`Component::run`].
+    pub fn add<S, P, F>(&mut self, component: &'a Component<S>, ports: P, step: F) -> Result<(), Error>
+    where
+        S: Source,
+        P: Ports + 'a,
+        F: FnMut(&Ctx<'_>, &mut P) -> Result<(), Error> + 'a,
+    {
+        let name = crom_core::names::node_fqn(component.namespace(), component.name())?;
+        let make: MakeStage<'a> = Box::new(move |schedule| {
+            let cycle = Cycle::for_component(component, schedule)?;
+            Ok(Box::new(StageOf { cycle, ports, step }) as Box<dyn Stage + 'a>)
+        });
+        self.stages.push((name, make));
+        Ok(())
+    }
+
+    /// How many components it has.
+    pub fn len(&self) -> usize {
+        self.stages.len()
+    }
+
+    /// Whether it has no components.
+    pub fn is_empty(&self) -> bool {
+        self.stages.is_empty()
+    }
+
+    /// Runs the sequence at the rate of `schedule` until it is told to stop: by a step
+    /// calling [`Ctx::stop`], by SIGINT or SIGTERM, after [`Schedule::max_cycles`], or by
+    /// the first error, which ends the cycle where it happens.
+    pub fn run(self, schedule: Schedule) -> Result<SequenceReport, Error> {
+        // The stages follow the sequence: they neither wait, nor end, nor ask for real time.
+        let stage_schedule =
+            Schedule { max_cycles: None, signals: false, realtime: Realtime::Off, cpu: None, ..schedule };
+        let mut stages = Vec::with_capacity(self.stages.len());
+        for (name, make) in self.stages {
+            stages.push((name, make(stage_schedule)?));
+        }
+        let mut whole = Cycle::new(schedule)?;
+        loop {
+            match whole.begin(&mut ())? {
+                Begin::Step(_) => {
+                    let mut stop = false;
+                    for (_, stage) in &mut stages {
+                        stop |= stage.run_once(&whole)?;
+                    }
+                    whole.end(&mut ());
+                    if stop {
+                        whole.stop();
+                    }
+                }
+                Begin::Held(_) => {}
+                Begin::Stop(_) => break,
+            }
+        }
+        let stages = stages.into_iter().map(|(name, stage)| (name, stage.report())).collect();
+        Ok(SequenceReport { whole: whole.report(), stages })
     }
 }
 

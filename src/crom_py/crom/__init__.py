@@ -42,7 +42,8 @@ from ._messages import decode as _decode, encode as _encode, message, Message
 
 __all__ = [
     'clear_shutdown', 'Component', 'Cycle', 'Error', 'In', 'Message', 'Options', 'Out', 'Rate',
-    'request_shutdown', 'RunReport', 'SampleInfo', 'shutdown_requested', 'Status', 'Stop',
+    'request_shutdown', 'RunReport', 'SampleInfo', 'Sequence', 'shutdown_requested', 'Status',
+    'Stop',
     'message',
 ]
 
@@ -486,9 +487,7 @@ def _positive_ns(seconds, what, limit=86400.0):
     return max(1, int(round(seconds * 1e9)))
 
 
-def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signals):
-    if not callable(step):
-        raise Error(Status.ARGUMENT, 'the step must be callable')
+def _schedule(hz, period, deadline, max_cycles):
     if (hz is None) == (period is None):
         raise Error(Status.ARGUMENT, 'a run takes either hertz or a period')
     if period is None:
@@ -504,45 +503,160 @@ def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signa
                 0 < max_cycles < 2**64):
             raise Error(Status.ARGUMENT, 'max_cycles must be a positive whole number')
         schedule.max_cycles = max_cycles
+    return schedule
+
+
+def _handles(step, inputs):
+    if not callable(step):
+        raise Error(Status.ARGUMENT, 'the step must be callable')
     inputs = tuple(inputs)
     if not all(isinstance(i, In) for i in inputs):
         raise Error(Status.ARGUMENT, 'the inputs of a run must be crom.In objects')
-    count = len(inputs)
-    handles = (ctypes.c_void_p * count)(*(i._get() for i in inputs))
+    return (ctypes.c_void_p * len(inputs))(*(i._get() for i in inputs)), len(inputs)
 
-    # The library takes the signals during the run, and the interpreter gets them back
-    # afterwards. Only the main thread can do that.
-    takes_signals = bool(handle_signals) and threading.current_thread() is threading.main_thread()
-    schedule.handle_signals = takes_signals
-    previous = {}
-    if takes_signals:
-        previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
 
-    pointer = ctypes.c_void_p()
-    tick, lib = _lib.CTick(), _lib.lib
-    try:
-        _lib.check(lib.crom_cycle_create(component, ctypes.byref(schedule), ctypes.byref(pointer)))
-        while True:
-            _lib.check(lib.crom_cycle_begin(pointer, handles, count, ctypes.byref(tick)))
-            if tick.kind == _lib.TICK_STOP:
-                break
-            if tick.kind == _lib.TICK_STEP:
-                try:
-                    step(Cycle(pointer, tick))
-                finally:
-                    # Also when the step raises: the inputs follow their topics again.
-                    lib.crom_cycle_end(pointer, handles, count)
-        report = _lib.CRunReport()
-        _lib.check(lib.crom_cycle_report(pointer, ctypes.byref(report)))
-        return RunReport(
-            Stop(report.stop), report.steps, report.held, report.deadline_misses,
-            report.skipped, report.max_step_ns / 1e9, report.max_late_ns / 1e9)
-    finally:
-        if pointer:
-            lib.crom_cycle_destroy(pointer)
-        for number, handler in previous.items():
+class _Signals:
+    """The library takes the signals during a run; the interpreter gets them back after.
+
+    Only the main thread can do that.
+    """
+
+    def __init__(self, schedule, handle_signals):
+        self._previous = {}
+        takes = bool(handle_signals) and threading.current_thread() is threading.main_thread()
+        schedule.handle_signals = takes
+        if takes:
+            self._previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        for number, handler in self._previous.items():
             if handler is not None:
                 signal.signal(number, handler)
+
+
+def _report(pointer):
+    report = _lib.CRunReport()
+    _lib.check(_lib.lib.crom_cycle_report(pointer, ctypes.byref(report)))
+    return RunReport(
+        Stop(report.stop), report.steps, report.held, report.deadline_misses,
+        report.skipped, report.max_step_ns / 1e9, report.max_late_ns / 1e9)
+
+
+def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signals):
+    handles, count = _handles(step, inputs)
+    schedule = _schedule(hz, period, deadline, max_cycles)
+    pointer = ctypes.c_void_p()
+    tick, lib = _lib.CTick(), _lib.lib
+    with _Signals(schedule, handle_signals):
+        try:
+            _lib.check(lib.crom_cycle_create(
+                component, ctypes.byref(schedule), ctypes.byref(pointer)))
+            while True:
+                _lib.check(lib.crom_cycle_begin(pointer, handles, count, ctypes.byref(tick)))
+                if tick.kind == _lib.TICK_STOP:
+                    break
+                if tick.kind == _lib.TICK_STEP:
+                    try:
+                        step(Cycle(pointer, tick))
+                    finally:
+                        # Also when the step raises: the inputs follow their topics again.
+                        lib.crom_cycle_end(pointer, handles, count)
+            return _report(pointer)
+        finally:
+            if pointer:
+                lib.crom_cycle_destroy(pointer)
+
+
+class Sequence:
+    """Several components of one process that run one after the other in every cycle.
+
+    ::
+
+        sequence = crom.Sequence()
+        sequence.add(sensor, read)
+        sequence.add(filter, smooth, inputs=[raw])
+        sequence.add(control, decide, inputs=[filtered])
+        whole, stages = sequence.run(hz=20.0)
+
+    Each cycle runs the step of every component in the order they were added. A component
+    takes the picture of its inputs right before its own step, so it works on what the
+    components before it published in this very cycle. Each one keeps its own freshness
+    contracts (its step is held if they do not hold; the others still run), its counters,
+    and its line in ``crom ps`` and ``crom trace``.
+    """
+
+    def __init__(self):
+        self._stages = []
+
+    def add(self, component, step, inputs=()):
+        """Add a component at the end of the sequence, with its step and its inputs."""
+        if not isinstance(component, Component):
+            raise Error(Status.ARGUMENT, 'a sequence is made of crom.Component objects')
+        handles, count = _handles(step, inputs)
+        self._stages.append((component, step, handles, count))
+
+    def __len__(self):
+        return len(self._stages)
+
+    def run(self, *, hz=None, period=None, deadline=None, max_cycles=None, handle_signals=True):
+        """Run the sequence until it is told to stop; return its report and one per component.
+
+        The arguments and the ways of ending are those of :meth:`Component.run`; a step
+        that calls ``cycle.stop()`` ends the run once its cycle is finished by everyone.
+        """
+        schedule = _schedule(hz, period, deadline, max_cycles)
+        # The stages follow the sequence: they neither wait nor end on their own.
+        stage_schedule = _lib.CSchedule(schedule.period_ns, schedule.deadline_ns, 0, False)
+        lib, tick = _lib.lib, _lib.CTick()
+        whole = ctypes.c_void_p()
+        cycles = []
+        with _Signals(schedule, handle_signals):
+            try:
+                _lib.check(lib.crom_cycle_create(None, ctypes.byref(schedule), ctypes.byref(whole)))
+                for component, _step, _handles_, _count in self._stages:
+                    pointer = ctypes.c_void_p()
+                    _lib.check(lib.crom_cycle_create(
+                        component._get(), ctypes.byref(stage_schedule), ctypes.byref(pointer)))
+                    cycles.append(pointer)
+                while True:
+                    _lib.check(lib.crom_cycle_begin(whole, None, 0, ctypes.byref(tick)))
+                    if tick.kind == _lib.TICK_STOP:
+                        break
+                    try:
+                        for (_c, step, handles, count), pointer in zip(self._stages, cycles):
+                            stage = _lib.CTick()
+                            _lib.check(lib.crom_cycle_begin_within(
+                                pointer, whole, handles, count, ctypes.byref(stage)))
+                            if stage.kind != _lib.TICK_STEP:
+                                continue
+                            context = _StageCycle(pointer, stage, whole)
+                            try:
+                                step(context)
+                            finally:
+                                lib.crom_cycle_end(pointer, handles, count)
+                    finally:
+                        lib.crom_cycle_end(whole, None, 0)
+                return _report(whole), [_report(pointer) for pointer in cycles]
+            finally:
+                for pointer in cycles:
+                    lib.crom_cycle_destroy(pointer)
+                if whole:
+                    lib.crom_cycle_destroy(whole)
+
+
+class _StageCycle(Cycle):
+    """The cycle of one component of a sequence: stopping it stops the sequence."""
+
+    def __init__(self, pointer, tick, whole):
+        super().__init__(pointer, tick)
+        self._whole = whole
+
+    def stop(self):
+        """Make this cycle the last one of the sequence."""
+        _lib.check(_lib.lib.crom_cycle_stop(self._whole))
 
 
 class Rate:

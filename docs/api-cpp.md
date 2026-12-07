@@ -183,6 +183,25 @@ const auto report = component.run(
 `cycle.number()`, `cycle.now_ns()` (the same for the whole step) and `cycle.late()` tell
 the step about its cycle. `crom::request_shutdown()` ends every run of the process.
 
+### Several components in a fixed order: `crom::Sequence`
+
+```cpp
+crom::Sequence sequence;
+sequence.add(sensor, crom::Inputs(), [&](crom::Cycle & cycle) {raw.set(read(cycle));});
+sequence.add(filter, crom::Inputs(raw_in), [&](crom::Cycle &) {/* ... */});
+sequence.add(controller, crom::Inputs(filtered_in), [&](crom::Cycle &) {/* ... */});
+const auto report = sequence.run(crom::Schedule::hz(100.0));
+```
+
+Every cycle runs the step of each component in the order they were added, in one thread.
+A component takes the picture of its inputs right before its own step: it works on what
+the components before it published in this same cycle. Each one keeps its freshness
+contracts (its step is held if they do not hold; the others still run), its counters
+(`report.stages`, in order), and its line in `crom ps` and `crom trace`. The rate, the
+deadline, the real-time scheduling and the end of the run are those of the sequence
+(`report.whole`). The components and their inputs must outlive the run. `pipeline.cpp` in
+`crom_examples` is a complete program.
+
 ## Threads and lifetime
 
 An object is used by one thread at a time; different objects (even of the same topic) may

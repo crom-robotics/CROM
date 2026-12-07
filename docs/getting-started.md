@@ -246,6 +246,47 @@ end` per line): its Gantt and histogram scripts read it, and `crom trace ... --f
 trace.txt` reads it back, as it reads the traces YAETS writes. The second one opens in
 [Perfetto](https://ui.perfetto.dev).
 
+## 9. Several components, in a fixed order
+
+`pipeline` has three components in one process: a sensor that publishes a reading, a
+filter that passes it on and a controller that works on it, ten times per second. They run
+one after the other, in the order the program gives:
+
+```bash
+ros2 run crom_examples pipeline
+```
+```
+Cycle 1: the controller works on reading 1 (0 cycles old)
+Cycle 2: the controller works on reading 2 (0 cycles old)
+```
+
+Each component takes the picture of its inputs right before its own step, so what the
+sensor reads in a cycle reaches the controller in that same cycle. Nothing here depends on
+luck: no executor, no callback queue, no thread that happens to wake up first. Run them the
+other way round, and each one works on what the next one left the cycle before:
+
+```bash
+ros2 run crom_examples pipeline reverse
+```
+```
+Cycle 3: the controller works on reading 1 (2 cycles old)
+Cycle 4: the controller works on reading 2 (2 cycles old)
+```
+
+They are still three components for everything else: three nodes for ROS 2, three lines
+in `crom ps`, three rows in `crom trace stats`, each with its own counters and its own
+freshness contracts.
+
+```
+COMPONENT    WHERE  PID      STATE  IN  OUT  SRV  CYCLE
+/controller  local  1016078  alive  1   0    -    running: 10 Hz, 16 steps, 0 held, 0 late, 0 skipped, step 9 us (max 10 us)
+/filter      local  1016078  alive  1   1    -    running: 10 Hz, 16 steps, 0 held, 0 late, 0 skipped, step 3 us (max 6 us)
+/sensor      local  1016078  alive  0   1    -    running: 10 Hz, 16 steps, 0 held, 0 late, 0 skipped, step 6 us (max 8 us)
+```
+
+`pipeline_cpp` and `pipeline_py` are the same program. A number as argument is how many
+cycles it runs.
+
 ## Notes
 
 - Everything uses domain 0 unless `ROS_DOMAIN_ID` says otherwise; set it the same in every

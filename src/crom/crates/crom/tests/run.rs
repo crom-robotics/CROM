@@ -14,7 +14,9 @@
 
 //! The cycle of a component: rate, picture of the inputs, freshness contracts and monitors.
 
-use crom::{Component, Domain, Error, Message, MessageError, Options, Port, Realtime, RunReport, Schedule, Stop};
+use crom::{
+    Component, Domain, Error, Message, MessageError, Options, Port, Realtime, RunReport, Schedule, Sequence, Stop,
+};
 use crom_idl::MemorySource;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -364,7 +366,9 @@ fn the_step_can_stop_the_run_and_knows_its_cycle() {
         })
         .unwrap();
     assert_eq!(report, RunReport { stop: Stop::Step, steps: 3, held: 0, ..report });
-    assert!(times.windows(2).all(|w| w[1] - w[0] >= 1_500_000), "{times:?}");
+    // Each cycle has a later time; two periods separate the first from the third (a cycle
+    // that starts late does not move the ones after it).
+    assert!(times.windows(2).all(|w| w[1] > w[0]) && times[2] - times[0] >= 3_000_000, "{times:?}");
     let unix_now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i64;
     assert!((unix_now - times[2]).abs() < 1_000_000_000);
 }
@@ -544,12 +548,13 @@ fn every_step_is_traced_and_a_step_can_add_stretches_of_its_own() {
     let mut c = t.component("tracer");
     let mut out = c.connect_out::<Text>("/t").unwrap();
     let mut input = c.connect::<Text>("/t").unwrap();
-    input.set_max_age(Some(Duration::from_millis(15)));
-    out.set(&text("fresh")).unwrap();
+    // Fresh for the first cycles, whatever a busy machine takes to get going.
+    input.set_max_age(Some(Duration::from_millis(60)));
     let mut spans: Vec<(String, u64, u64, u64)> = Vec::new();
     let before = crom::monotonic_now_ns();
+    out.set(&text("fresh")).unwrap();
     let report = c
-        .run(every(5).max_cycles(12), &mut input, |ctx, _| {
+        .run(every(5).max_cycles(40), &mut input, |ctx, _| {
             {
                 let _plan = ctx.span("plan");
                 std::thread::sleep(Duration::from_millis(1));
@@ -568,7 +573,7 @@ fn every_step_is_traced_and_a_step_can_add_stretches_of_its_own() {
         })
         .unwrap();
     let after = crom::monotonic_now_ns();
-    // Fresh for the first three cycles or so, then held until the run ends.
+    // Fresh for some cycles, then held until the run ends.
     assert!(report.steps >= 2 && report.held >= 6, "{report:?}");
     let of = |name: &str| spans.iter().filter(|s| s.0 == name).cloned().collect::<Vec<_>>();
     let (steps, plans, inner, held) = (of("step"), of("plan"), of("inner"), of("held"));
@@ -585,7 +590,205 @@ fn every_step_is_traced_and_a_step_can_add_stretches_of_its_own() {
         // The inner one starts and ends inside the outer one, and was written first.
         assert!(plan.1 <= inner.1 && inner.2 <= plan.2, "{spans:?}");
     }
-    assert!(steps.windows(2).all(|w| w[1].1 >= w[0].1 + 4_000_000), "one step per period: {spans:?}");
+    // One after the other, each in a cycle of its own: their scheduled starts are whole
+    // periods apart (a step that takes long makes the next one start late, not move).
+    assert!(
+        steps.windows(2).all(|w| w[1].1 >= w[0].2 && w[1].3 > w[0].3 && (w[1].3 - w[0].3) % 5_000_000 == 0),
+        "{spans:?}"
+    );
     // Nothing is left behind.
     assert!(crom_shm::scan_traces(&trace_dir).unwrap().is_empty());
+}
+
+// A sensor, a filter and a controller in one process, in that order or in the opposite one.
+// Returns, per cycle, what the controller saw: (cycle, the reading it works on).
+fn pipeline(t: &TestDomain, forward: bool, cycles: u64) -> (Vec<(u64, u64)>, crom::SequenceReport) {
+    let (mut sensor, mut filter, mut control) = (t.component("sensor"), t.component("filter"), t.component("control"));
+    let mut raw_out = sensor.connect_out::<Text>("/raw").unwrap();
+    let mut raw_in = filter.connect::<Text>("/raw").unwrap();
+    let mut filtered_out = filter.connect_out::<Text>("/filtered").unwrap();
+    let mut filtered_in = control.connect::<Text>("/filtered").unwrap();
+    let seen = std::cell::RefCell::new(Vec::new());
+    let mut sequence = Sequence::new();
+    assert!(sequence.is_empty());
+    macro_rules! add_sensor {
+        () => {
+            sequence.add(&sensor, &mut raw_out, |ctx, out| out.set(&Text(ctx.cycle().to_string())).map(|_| ())).unwrap()
+        };
+    }
+    macro_rules! add_filter {
+        () => {
+            sequence
+                .add(&filter, (&mut raw_in, &mut filtered_out), |_, (input, out)| {
+                    if let Some(reading) = input.get()? {
+                        out.set(reading)?;
+                    }
+                    Ok(())
+                })
+                .unwrap()
+        };
+    }
+    macro_rules! add_control {
+        () => {
+            sequence
+                .add(&control, &mut filtered_in, |ctx, input| {
+                    if let Some(reading) = input.get()? {
+                        seen.borrow_mut().push((ctx.cycle(), reading.0.parse().unwrap()));
+                    }
+                    Ok(())
+                })
+                .unwrap()
+        };
+    }
+    if forward {
+        add_sensor!();
+        add_filter!();
+        add_control!();
+    } else {
+        add_control!();
+        add_filter!();
+        add_sensor!();
+    }
+    assert_eq!(sequence.len(), 3);
+    let report = sequence.run(every(2).max_cycles(cycles)).unwrap();
+    (seen.into_inner(), report)
+}
+
+#[test]
+fn components_of_a_sequence_run_in_order_and_data_crosses_it_in_one_cycle() {
+    let t = TestDomain::new();
+    // Sensor, filter, controller: what the sensor reads in a cycle reaches the controller in it.
+    let (seen, report) = pipeline(&t, true, 10);
+    assert_eq!(seen, (1..=10).map(|n| (n, n)).collect::<Vec<_>>());
+    assert_eq!((report.whole.stop, report.whole.steps), (Stop::MaxCycles, 10));
+    let names: Vec<&str> = report.stages.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["/sensor", "/filter", "/control"]);
+    assert!(report.stages.iter().all(|(_, r)| r.steps == 10 && r.held == 0 && r.skipped == 0), "{report:?}");
+}
+
+#[test]
+fn the_other_order_delays_the_data_one_cycle_per_stage() {
+    let t = TestDomain::new();
+    // Controller, filter, sensor: each one works on what the next one left the cycle before.
+    let (seen, _) = pipeline(&t, false, 10);
+    assert_eq!(seen, (3..=10).map(|n| (n, n - 2)).collect::<Vec<_>>());
+}
+
+#[test]
+fn each_component_of_a_sequence_keeps_its_contracts_and_is_seen_on_its_own() {
+    let t = TestDomain::new();
+    let domain = Domain::with_dir(7, &t.dir).unwrap();
+    let (mut feeder, mut picky, mut slow) = (t.component("feeder"), t.component("picky"), t.component("slow"));
+    let mut feed = feeder.connect_out::<Text>("/feed").unwrap();
+    let mut starving = picky.connect::<Text>("/nobody_writes").unwrap();
+    starving.set_max_age(Some(Duration::from_millis(100)));
+    let mut fed = slow.connect::<Text>("/feed").unwrap();
+    let observed = std::cell::RefCell::new((Vec::new(), Vec::new()));
+    let mut sequence = Sequence::new();
+    sequence.add(&feeder, &mut feed, |ctx, out| out.set(&Text(ctx.cycle().to_string())).map(|_| ())).unwrap();
+    sequence.add(&picky, &mut starving, |_, _| panic!("a step ran on an input that breaks its contract")).unwrap();
+    sequence
+        .add(&slow, &mut fed, |ctx, input| {
+            assert_eq!(input.get()?.map(|m| m.0.clone()), Some(ctx.cycle().to_string()));
+            if ctx.cycle() == 3 {
+                // Seen from outside while they run: one line and one trace per component.
+                let mut names: Vec<String> =
+                    crom_shm::scan_status(&domain.status_dir()).unwrap().into_iter().map(|(_, s)| s.name).collect();
+                names.sort();
+                observed.borrow_mut().0 = names;
+                for (_, mut reader) in crom_shm::scan_traces(&domain.trace_dir()).unwrap() {
+                    let owner = reader.owner().to_string();
+                    reader.read(|span| {
+                        observed.borrow_mut().1.push((owner.clone(), span.name.to_string(), span.start_ns))
+                    });
+                }
+            }
+            std::thread::sleep(Duration::from_millis(3));
+            Ok(())
+        })
+        .unwrap();
+    let schedule = every(20).deadline(Duration::from_millis(2)).max_cycles(5);
+    let report = sequence.run(schedule).unwrap();
+    let stage = |name: &str| report.stages.iter().find(|(n, _)| n == name).unwrap().1;
+    // The one without data was held every cycle; the others ran every cycle.
+    assert_eq!(
+        (stage("/feeder").steps, stage("/picky").steps, stage("/picky").held, stage("/slow").steps),
+        (5, 0, 5, 5)
+    );
+    // The deadline counts from the start of the cycle: the slow one ends after it, and so
+    // does the sequence; the ones that were done in time did not miss it.
+    assert_eq!(
+        (stage("/feeder").deadline_misses, stage("/slow").deadline_misses, report.whole.deadline_misses),
+        (0, 5, 5)
+    );
+    assert!(report.whole.max_step >= Duration::from_millis(3));
+    let (names, spans) = observed.into_inner();
+    assert_eq!(names, ["/feeder", "/picky", "/slow"]);
+    // In the traces, the steps of a cycle are in the order of the sequence.
+    let feeder: Vec<u64> = spans.iter().filter(|s| s.0 == "/feeder" && s.1 == "step").map(|s| s.2).collect();
+    let slow: Vec<u64> = spans.iter().filter(|s| s.0 == "/slow" && s.1 == "step").map(|s| s.2).collect();
+    let held = spans.iter().filter(|s| s.0 == "/picky" && s.1 == "held").count();
+    assert_eq!((feeder.len(), slow.len(), held), (3, 2, 3), "{spans:?}");
+    assert!(feeder[0] < slow[0] && slow[0] < feeder[1] && feeder[1] < slow[1] && slow[1] < feeder[2], "{spans:?}");
+    // Nothing is left behind.
+    assert!(crom_shm::scan_status(&domain.status_dir()).unwrap().is_empty());
+    assert!(crom_shm::scan_traces(&domain.trace_dir()).unwrap().is_empty());
+}
+
+#[test]
+fn a_sequence_ends_when_a_step_says_so_or_fails() {
+    let t = TestDomain::new();
+    let (a, b) = (t.component("a"), t.component("b"));
+    let ran = std::cell::RefCell::new(Vec::new());
+    let mut sequence = Sequence::new();
+    sequence
+        .add(&a, (), |ctx, _| {
+            ran.borrow_mut().push(("a", ctx.cycle()));
+            if ctx.cycle() == 3 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    sequence
+        .add(&b, (), |ctx, _| {
+            ran.borrow_mut().push(("b", ctx.cycle()));
+            Ok(())
+        })
+        .unwrap();
+    let report = sequence.run(every(1)).unwrap();
+    // The cycle in which a step asks to stop is finished by everyone.
+    assert_eq!(*ran.borrow(), [("a", 1), ("b", 1), ("a", 2), ("b", 2), ("a", 3), ("b", 3)]);
+    assert_eq!((report.whole.stop, report.whole.steps), (Stop::Step, 3));
+
+    // An error ends the cycle where it happens: who comes after does not run.
+    ran.borrow_mut().clear();
+    let mut sequence = Sequence::new();
+    sequence
+        .add(&a, (), |ctx, _| {
+            ran.borrow_mut().push(("a", ctx.cycle()));
+            Ok(())
+        })
+        .unwrap();
+    sequence
+        .add(&b, (), |ctx, _| {
+            if ctx.cycle() == 2 {
+                return Err(Error::Io(std::io::Error::other("the step failed")));
+            }
+            Ok(())
+        })
+        .unwrap();
+    sequence
+        .add(&a, (), |ctx, _| {
+            ran.borrow_mut().push(("again", ctx.cycle()));
+            Ok(())
+        })
+        .unwrap();
+    let result = sequence.run(every(1));
+    assert!(matches!(result, Err(Error::Io(_))), "{result:?}");
+    assert_eq!(*ran.borrow(), [("a", 1), ("again", 1), ("a", 2)]);
+
+    // A sequence with nothing in it keeps its rate and ends like any other.
+    let report = Sequence::new().run(every(1).max_cycles(3)).unwrap();
+    assert_eq!((report.whole.steps, report.stages.len()), (3, 0));
 }

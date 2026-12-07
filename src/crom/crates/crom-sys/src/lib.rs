@@ -824,8 +824,9 @@ pub unsafe extern "C" fn crom_cycle_create(
 ) -> crom_status_t {
     guard(|| {
         let out = required(cycle, "cycle")?;
-        // SAFETY: forwarded from the caller.
-        let component = unsafe { handle(component, "component") }?;
+        // Without a component: cycles that only keep time, for a sequence of components.
+        // SAFETY: a non-null handle was created by this library and is used by one thread at a time.
+        let component = unsafe { component.as_mut() };
         if schedule.is_null() {
             return Err(argument("schedule is null"));
         }
@@ -871,7 +872,10 @@ pub unsafe extern "C" fn crom_cycle_create(
         if pin == 1 {
             built = built.cpu(usize::try_from(cpu).unwrap_or(usize::MAX));
         }
-        let inner = Cycle::for_component(&component.inner, built)?;
+        let inner = match component {
+            Some(component) => Cycle::for_component(&component.inner, built)?,
+            None => Cycle::new(built)?,
+        };
         // SAFETY: `out` was checked to be non-null.
         unsafe { out.write(Box::into_raw(Box::new(crom_cycle_t { inner }))) };
         Ok(())
@@ -903,6 +907,39 @@ pub unsafe extern "C" fn crom_cycle_begin(
         // SAFETY: forwarded from the caller.
         let cycle = unsafe { handle(cycle, "cycle") }?;
         let found = match cycle.inner.begin(&mut ports)? {
+            Begin::Step(t) => (CROM_TICK_STEP, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
+            Begin::Held(t) => (CROM_TICK_HELD, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
+            Begin::Stop(stop) => (CROM_TICK_STOP, stop_code(stop), 0, 0, 0),
+        };
+        let (kind, stop, number, now_ns, late_ns) = found;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(crom_tick_t { kind, stop, cycle: number, now_ns, late_ns }) };
+        Ok(())
+    })
+}
+
+/// Like `crom_cycle_begin`, for a cycle that is one stage of the cycle in progress of `whole`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_cycle_begin_within(
+    cycle: *mut crom_cycle_t,
+    whole: *const crom_cycle_t,
+    inputs_list: *const *mut crom_in_t,
+    count: usize,
+    tick: *mut crom_tick_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(tick, "tick")?;
+        if std::ptr::eq(cycle.cast_const(), whole) {
+            return Err(argument("a cycle cannot be a stage of itself"));
+        }
+        // SAFETY: forwarded from the caller.
+        let mut ports = unsafe { inputs(inputs_list, count) }?;
+        // SAFETY: a non-null handle was created by this library; it is only read here, and
+        // it is not `cycle` (checked above).
+        let whole = unsafe { whole.as_ref() }.ok_or_else(|| argument("whole is null"))?;
+        // SAFETY: forwarded from the caller.
+        let cycle = unsafe { handle(cycle, "cycle") }?;
+        let found = match cycle.inner.begin_within(&whole.inner, &mut ports)? {
             Begin::Step(t) => (CROM_TICK_STEP, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
             Begin::Held(t) => (CROM_TICK_HELD, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
             Begin::Stop(stop) => (CROM_TICK_STOP, stop_code(stop), 0, 0, 0),

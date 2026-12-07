@@ -158,6 +158,8 @@ def _declare(lib):
         'crom_cycle_create': (c.c_int, [void_p, c.POINTER(CSchedule), out_ptr]),
         'crom_cycle_destroy': (None, [void_p]),
         'crom_cycle_begin': (c.c_int, [void_p, c.POINTER(void_p), size_t, c.POINTER(CTick)]),
+        'crom_cycle_begin_within': (c.c_int, [
+            void_p, void_p, c.POINTER(void_p), size_t, c.POINTER(CTick)]),
         'crom_cycle_end': (c.c_int, [void_p, c.POINTER(void_p), size_t]),
         'crom_cycle_stop': (c.c_int, [void_p]),
         'crom_cycle_report': (c.c_int, [void_p, c.POINTER(CRunReport)]),

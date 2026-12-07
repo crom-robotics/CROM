@@ -319,7 +319,9 @@ typedef struct crom_run_report_t
 typedef struct crom_cycle_t crom_cycle_t;
 
 /* Prepares the cycles of `component` with `schedule`. The first one starts at the first
- * crom_cycle_begin(). While they exist, `crom ps` shows what they are doing. */
+ * crom_cycle_begin(). While they exist, `crom ps` shows what they are doing.
+ * `component` may be null for cycles that only keep time: the ones of a sequence of
+ * components (see crom_cycle_begin_within()). */
 crom_status_t crom_cycle_create(
   crom_component_t * component, const crom_schedule_t * schedule, crom_cycle_t ** cycle);
 
@@ -330,6 +332,16 @@ void crom_cycle_destroy(crom_cycle_t * cycle);
  * (`inputs` may be null if `count` is zero). On failure the cycle did not start. */
 crom_status_t crom_cycle_begin(
   crom_cycle_t * cycle, crom_in_t * const * inputs, size_t count, crom_tick_t * tick);
+
+/* For several components of one process that run one after the other in every cycle:
+ * one cycle without a component keeps the time (`whole`), and each component has a cycle
+ * of its own that is begun, inside the step of `whole`, with this function instead of
+ * crom_cycle_begin(). It does not wait; its deadline counts from the moment the cycle of
+ * `whole` had to start; and the picture of its inputs is taken now, so it shows what the
+ * components before it published in this same cycle. Close it with crom_cycle_end(). */
+crom_status_t crom_cycle_begin_within(
+  crom_cycle_t * cycle, const crom_cycle_t * whole, crom_in_t * const * inputs, size_t count,
+  crom_tick_t * tick);
 
 /* Closes the cycle whose step just ran: the inputs follow their topics again. */
 crom_status_t crom_cycle_end(crom_cycle_t * cycle, crom_in_t * const * inputs, size_t count);

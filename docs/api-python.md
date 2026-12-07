@@ -150,6 +150,23 @@ report = component.run(step, hz=20.0, inputs=[scan])
 real-time scheduling is not offered in it: expect a jitter of the order of a millisecond
 (`metronome_py` in `crom_examples` measures it).
 
+### Several components in a fixed order: `crom.Sequence`
+
+```python
+sequence = crom.Sequence()
+sequence.add(sensor, read)
+sequence.add(filter_, pass_on, inputs=[raw_in])
+sequence.add(controller, decide, inputs=[filtered_in])
+whole, stages = sequence.run(hz=20.0)
+```
+
+Every cycle runs the step of each component in the order they were added. A component
+takes the picture of its inputs right before its own step: it works on what the components
+before it published in this same cycle. Each one keeps its freshness contracts (its step is
+held if they do not hold; the others still run), its counters (`stages`, in order) and its
+line in `crom ps` and `crom trace`. `run` takes the arguments of `Component.run` and ends
+the same ways. `pipeline.py` in `crom_examples` is a complete program.
+
 ## Lifetime and threads
 
 Components, inputs and outputs are released when they are no longer referenced, with

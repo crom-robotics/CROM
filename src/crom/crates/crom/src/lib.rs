@@ -71,7 +71,10 @@ pub use crom_shm::shutdown;
 pub use error::{Error, MessageError};
 pub use io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, SampleInfo, Viewable};
 pub use rate::Rate;
-pub use run::{Begin, Ctx, Cycle, Port, PortState, Ports, Realtime, RunReport, Schedule, SpanGuard, Stop, Tick};
+pub use run::{
+    Begin, Ctx, Cycle, Port, PortState, Ports, Realtime, RunReport, Schedule, Sequence, SequenceReport, SpanGuard,
+    Stop, Tick,
+};
 
 /// Describes an installed message type as JSON, without a component: fields, constants
 /// and default values of the type and of every type it contains.
