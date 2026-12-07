@@ -6,6 +6,7 @@
 #   2. ROS 2 talker -> CROM listener
 #   3. The crom command line
 #   4. One topic written by a ROS 2 node and a CROM component at once
+#   5. The monitoring commands
 #
 # Usage (inside `pixi shell`, after `tools/cargo.sh build --release --bins` and
 # `CROM_PKG=crom_examples tools/cargo.sh build --release`):
@@ -69,4 +70,14 @@ sleep 5
 timeout -s KILL 10 ros2 topic info /chatter --no-daemon > "$out/shared.log" 2>&1
 echo "   in 5 s at 1 Hz each: CROM listener heard $(grep -c 'I heard' "$out/crom_listener3.log"), ROS 2 listener heard $(grep -c 'I heard' "$out/ros_listener2.log")"
 grep -E 'count' "$out/shared.log" | sed 's/^/   /'
+echo "== 5. Monitoring: the same system seen from the store, plus what is outside the machine"
+bg ros_service.log "$ros_lib/demo_nodes_cpp/add_two_ints_server"
+sleep 2
+{ echo "## crom ps"; timeout -s KILL 10 "$bin/crom" ps
+  echo "## crom top --once"; timeout -s KILL 10 "$bin/crom" top --once
+  echo "## crom graph"; timeout -s KILL 10 "$bin/crom" graph
+  echo "## crom why /chatter"; timeout -s KILL 10 "$bin/crom" why /chatter
+  echo "## crom service list -t"; timeout -s KILL 10 "$bin/crom" service list -t
+} > "$out/crom_monitor.log" 2>&1
+sed 's/^/   /' "$out/crom_monitor.log"
 echo "logs in $out"

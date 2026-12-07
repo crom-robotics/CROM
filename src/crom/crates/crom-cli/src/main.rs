@@ -15,7 +15,7 @@
 //! The `crom` command.
 
 use crom::{Component, Domain};
-use crom_cli::{node_list, parse, topic_echo, topic_hz, topic_info, topic_list, Command, USAGE};
+use crom_cli::{monitor, node_list, parse, topic_echo, topic_hz, topic_info, topic_list, Command, View, USAGE};
 use crom_idl::{Registry, ShareDirs};
 use std::io::Write;
 
@@ -36,6 +36,37 @@ fn run() -> Result<(), String> {
     };
     match command {
         Command::Help => {}
+        Command::Ps { json } => {
+            let view = View::take(&domain)?;
+            print!("{}", if json { monitor::ps_json(&view) } else { monitor::ps(&view) });
+        }
+        Command::Top { once, period, json } => {
+            let mut before = View::take(&domain)?;
+            loop {
+                std::thread::sleep(period);
+                let now = View::take(&domain)?;
+                let text =
+                    if json { monitor::top_json(Some(&before), &now) } else { monitor::top(Some(&before), &now) };
+                if once || json {
+                    print!("{text}");
+                } else {
+                    // Clear the screen and start at the top, like `top`.
+                    print!("\x1b[2J\x1b[H{text}");
+                }
+                let _ = std::io::stdout().flush();
+                if once {
+                    break;
+                }
+                before = now;
+            }
+        }
+        Command::Graph { dot } => print!("{}", monitor::graph(&View::take(&domain)?, dot)),
+        Command::Why { topic } => {
+            let topic = crom_core::names::resolve("/", "crom", &topic).map_err(|e| e.to_string())?;
+            print!("{}", monitor::why(&View::take(&domain)?, &topic));
+        }
+        Command::ServiceList { with_types } => print!("{}", monitor::service_list(&View::take(&domain)?, with_types)),
+        Command::ActionList { with_types } => print!("{}", monitor::action_list(&View::take(&domain)?, with_types)),
         Command::NodeList => print!("{}", node_list(&domain)?),
         Command::TopicList { with_types } => print!("{}", topic_list(&domain, with_types)?),
         Command::TopicInfo { topic } => print!("{}", topic_info(&domain, &topic)?),

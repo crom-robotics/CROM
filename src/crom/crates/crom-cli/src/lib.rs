@@ -28,18 +28,30 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+pub mod monitor;
+pub use monitor::View;
+
 /// Usage text.
 pub const USAGE: &str = "\
 usage: crom <command>
 
+  ps [--json]                       components and nodes: where they run, state, inputs and outputs
+  top [--once] [--period S] [--json]
+                                    topics: writers, readers, rate, age, size, memory, reader lag
+  graph [--dot]                     who is really connected to whom
+  why <topic>                       what is going on with a topic
   node list                         nodes of the domain
   topic list [-t]                   topics; -t adds their types
+  service list [-t]                 services outside this machine (ROS 2 nodes, other machines)
+  action list [-t]                  actions outside this machine
   topic info <topic>                type, publishers and subscribers of a topic
   topic echo <topic> [<type>] [--once | --count N] [--timeout S]
                                     print the messages of a topic
   topic hz <topic> [<type>] [--window N] [--timeout S]
                                     measure the publishing rate of a topic
 
+Monitoring reads the shared memory of this machine: it subscribes to nothing.
+What runs elsewhere (ROS 2 nodes, other machines) is listed while cromd is running.
 The domain is taken from ROS_DOMAIN_ID and CROM_SHM_DIR.
 <type> is only needed when no component of the domain declares the topic.
 ";
@@ -54,16 +66,17 @@ fn records(domain: &Domain) -> Result<Vec<EndpointRecord>, String> {
     Ok(found.into_iter().filter_map(|(_, r)| r.ok()).collect())
 }
 
-/// `crom node list`
+/// `crom node list`: the components of this machine and, with cromd running, the nodes outside it.
 pub fn node_list(domain: &Domain) -> Result<String, String> {
-    let nodes: BTreeSet<String> =
+    let mut nodes: BTreeSet<String> =
         records(domain)?.iter().filter_map(|r| node_fqn(&r.namespace, &r.node).ok()).collect();
+    nodes.extend(monitor::outside_nodes(&View::take(domain)?));
     Ok(nodes.into_iter().map(|n| n + "\n").collect())
 }
 
-/// `crom topic list`
+/// `crom topic list`: the topics of this machine and, with cromd running, those outside it.
 pub fn topic_list(domain: &Domain, with_types: bool) -> Result<String, String> {
-    let mut topics: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut topics: BTreeMap<String, BTreeSet<String>> = monitor::outside_topics(&View::take(domain)?);
     for r in records(domain)? {
         topics.entry(r.topic).or_default().insert(r.ros_type);
     }
@@ -389,6 +402,40 @@ pub enum Command {
         /// When to stop.
         limits: Limits,
     },
+    /// `ps [--json]`
+    Ps {
+        /// Machine-readable output.
+        json: bool,
+    },
+    /// `top [--once] [--period S] [--json]`
+    Top {
+        /// Print one table and stop.
+        once: bool,
+        /// Time between two looks at the system.
+        period: Duration,
+        /// Machine-readable output.
+        json: bool,
+    },
+    /// `graph [--dot]`
+    Graph {
+        /// Graphviz output.
+        dot: bool,
+    },
+    /// `why <topic>`
+    Why {
+        /// Topic name.
+        topic: String,
+    },
+    /// `service list [-t]`
+    ServiceList {
+        /// Show types.
+        with_types: bool,
+    },
+    /// `action list [-t]`
+    ActionList {
+        /// Show types.
+        with_types: bool,
+    },
     /// `help`, `--help` or no arguments.
     Help,
 }
@@ -404,6 +451,34 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     };
     match words.as_slice() {
         [] | ["help"] | ["--help"] | ["-h"] => Ok(Command::Help),
+        ["ps"] => Ok(Command::Ps { json: false }),
+        ["ps", "--json"] => Ok(Command::Ps { json: true }),
+        ["top", rest @ ..] => {
+            let (mut once, mut json, mut period) = (false, false, Duration::from_secs(1));
+            let mut it = rest.iter();
+            while let Some(word) = it.next() {
+                match *word {
+                    "--once" => once = true,
+                    "--json" => json = true,
+                    "--period" => {
+                        let seconds = number("--period", it.next())?;
+                        if seconds < 0.01 {
+                            return Err("--period needs at least 0.01 seconds".to_string());
+                        }
+                        period = Duration::from_secs_f64(seconds);
+                    }
+                    w => return Err(format!("unexpected argument '{w}'")),
+                }
+            }
+            Ok(Command::Top { once, period, json })
+        }
+        ["graph"] => Ok(Command::Graph { dot: false }),
+        ["graph", "--dot"] => Ok(Command::Graph { dot: true }),
+        ["why", topic] if !topic.starts_with('-') => Ok(Command::Why { topic: topic.to_string() }),
+        ["service", "list"] => Ok(Command::ServiceList { with_types: false }),
+        ["service", "list", "-t"] => Ok(Command::ServiceList { with_types: true }),
+        ["action", "list"] => Ok(Command::ActionList { with_types: false }),
+        ["action", "list", "-t"] => Ok(Command::ActionList { with_types: true }),
         ["node", "list"] => Ok(Command::NodeList),
         ["topic", "list"] => Ok(Command::TopicList { with_types: false }),
         ["topic", "list", "-t"] => Ok(Command::TopicList { with_types: true }),

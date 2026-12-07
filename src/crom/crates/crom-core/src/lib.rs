@@ -17,9 +17,11 @@
 //! - [`names`]: ROS name rules and resolution.
 //! - [`domain`]: which CROM system a process belongs to and where its shared memory lives.
 //! - [`endpoint`]: the records components leave for the daemon to find their endpoints.
+//! - [`graph`]: what the daemon sees outside the machine, for the tools.
 
 #![forbid(unsafe_code)]
 
 pub mod domain;
 pub mod endpoint;
+pub mod graph;
 pub mod names;

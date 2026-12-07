@@ -16,6 +16,7 @@
 //! No router, no ROS, no multicast: the gateway listens on a private loopback port.
 
 use crom::{Component, Domain, Message, MessageError, Options};
+use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
 use crom_idl::{MemorySource, Registry, TypeHash};
 use crom_zenoh::protocol::{
     topic_key, Attachment, Durability, Endpoint, Entity, EntityKind, Qos, Reliability, LIVELINESS_PREFIX,
@@ -95,6 +96,8 @@ struct Fixture {
     ext: Session,
     graph: Graph,
     _graph_sub: Subscriber,
+    // Where the gateway listens, for other peers to join.
+    endpoint: String,
 }
 
 impl Fixture {
@@ -112,6 +115,7 @@ impl Fixture {
                 let domain = Domain::with_dir(DOMAIN, &dir).unwrap();
                 let mut config = GatewayConfig::new(domain, Config::listening_peer(&endpoint));
                 config.scan_period = Duration::from_millis(10);
+                config.host = Some("machine a".into());
                 Gateway::start(config).ok().map(|g| (g, endpoint))
             })
             .expect("gateway");
@@ -132,7 +136,7 @@ impl Fixture {
                 }
             })
             .unwrap();
-        Fixture { dir, gateway: Some(gateway), ext, graph, _graph_sub: graph_sub }
+        Fixture { dir, gateway: Some(gateway), ext, graph, _graph_sub: graph_sub, endpoint }
     }
 
     fn component(&self, namespace: &str, name: &str) -> Component<MemorySource> {
@@ -872,4 +876,142 @@ fn starting_without_a_reachable_configuration_is_an_error() {
     let err = Gateway::start(config).expect_err("invalid Zenoh configuration");
     assert!(err.to_string().contains("mode"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// What the gateway has written about the outside, once it satisfies `f`.
+fn outside(dir: &std::path::Path, what: &str, f: impl Fn(&GraphSnapshot) -> bool) -> GraphSnapshot {
+    eventually(what, || GraphSnapshot::read(dir).unwrap().filter(|g| f(g)))
+}
+
+fn external_entity(f: &Fixture, kind: EntityKind, entity_id: u32, endpoint: Option<(&str, &str)>) -> Entity {
+    Entity {
+        domain_id: DOMAIN,
+        zid: f.ext.zid(),
+        node_id: 0,
+        entity_id,
+        kind,
+        enclave: "/".into(),
+        namespace: "/ros".into(),
+        node_name: "outsider".into(),
+        endpoint: endpoint.map(|(name, ros_type)| Endpoint {
+            name: name.into(),
+            ros_type: ros_type.into(),
+            type_hash: TypeHash([3; 32]),
+            qos: Qos::default(),
+            backends: vec![],
+        }),
+    }
+}
+
+#[test]
+fn what_exists_outside_is_kept_in_a_file_for_the_tools() {
+    let mut f = Fixture::new();
+    // The file is there from the start, even with nothing outside.
+    let empty = outside(&f.dir, "the first snapshot", |_| true);
+    assert_eq!((empty.daemon_pid, empty.host.as_str()), (std::process::id(), "machine_a"));
+    assert!(empty.entries.is_empty(), "{empty:?}");
+
+    // Local components are not "outside".
+    let mut c = f.component("/", "local");
+    let _out = c.connect_out::<Text>("/local_topic").unwrap();
+    f.wait_stats("the local endpoint", |s| s.endpoints == 1);
+    f.settle();
+    assert!(GraphSnapshot::read(&f.dir).unwrap().unwrap().entries.is_empty());
+
+    // A ROS 2 process appears: a node with a publisher, a subscription, a service and a client.
+    let service = "example_interfaces/srv/AddTwoInts";
+    let entities = [
+        external_entity(&f, EntityKind::Node, 0, None),
+        external_entity(&f, EntityKind::Publisher, 1, Some(("/from_ros", TEXT))),
+        external_entity(&f, EntityKind::Subscription, 2, Some(("/local_topic", TEXT))),
+        external_entity(&f, EntityKind::ServiceServer, 3, Some(("/ros/add", service))),
+        external_entity(&f, EntityKind::ServiceClient, 4, Some(("/other/add", service))),
+    ];
+    let tokens: Vec<Token> = entities.iter().map(|e| f.ext.declare_token(&e.token().unwrap()).unwrap()).collect();
+    let seen = outside(&f.dir, "the five entities", |g| g.entries.len() == 5);
+    let mut expected: Vec<GraphEntry> = [
+        (GraphKind::Node, "", ""),
+        (GraphKind::Publisher, "/from_ros", TEXT),
+        (GraphKind::Subscription, "/local_topic", TEXT),
+        (GraphKind::ServiceServer, "/ros/add", service),
+        (GraphKind::ServiceClient, "/other/add", service),
+    ]
+    .into_iter()
+    .map(|(kind, name, ros_type)| GraphEntry {
+        kind,
+        // A ROS 2 node does not say which machine it is on.
+        host: String::new(),
+        session: f.ext.zid(),
+        node: "/ros/outsider".into(),
+        name: name.into(),
+        ros_type: ros_type.into(),
+    })
+    .collect();
+    expected.sort();
+    assert_eq!(seen.entries, expected);
+    assert!(seen.entries.iter().all(|e| !e.is_crom()));
+
+    // What goes away outside goes away from the file.
+    drop(tokens);
+    outside(&f.dir, "the entities to leave", |g| g.entries.is_empty());
+    assert_eq!(f.stats().errors, 0);
+
+    // Without a gateway nobody keeps the file true: it is removed.
+    f.gateway = None;
+    assert_eq!(GraphSnapshot::read(&f.dir).unwrap(), None);
+}
+
+#[test]
+fn gateways_tell_each_other_which_machine_they_are() {
+    let a = Fixture::new();
+    // A second CROM system, as on another machine: its own shared memory and its own gateway.
+    let dir_b = PathBuf::from(format!("{}-b", a.dir.display()));
+    let _ = std::fs::remove_dir_all(&dir_b);
+    let domain_b = Domain::with_dir(DOMAIN, &dir_b).unwrap();
+    let mut config = GatewayConfig::new(domain_b.clone(), Config::connecting_peer(&a.endpoint));
+    config.scan_period = Duration::from_millis(10);
+    config.host = Some("robot-b".into());
+    let gateway_b = Gateway::start(config).unwrap();
+
+    let mut on_a = a.component("/", "planner");
+    let _plan = on_a.connect_out::<Text>("/plan").unwrap();
+    let mut on_b =
+        Component::builder("driver").namespace("/base").domain(domain_b).interfaces(interfaces()).build().unwrap();
+    let mut plan_in = on_b.connect::<Text>("/plan").unwrap();
+    let _odom = on_b.connect_out::<Text>("/odom").unwrap();
+
+    // Machine A sees the component of B, and knows where it runs.
+    let seen_a = outside(&a.dir, "B's component from A", |g| g.entries.len() == 3);
+    assert_eq!(seen_a.host, "machine_a");
+    for e in &seen_a.entries {
+        assert_eq!(
+            (e.host.as_str(), e.node.as_str(), e.session.as_str()),
+            ("robot-b", "/base/driver", gateway_b.zid())
+        );
+        assert!(e.is_crom());
+    }
+    let mut kinds: Vec<(GraphKind, &str)> = seen_a.entries.iter().map(|e| (e.kind, e.name.as_str())).collect();
+    kinds.sort();
+    assert_eq!(kinds, [(GraphKind::Node, ""), (GraphKind::Publisher, "/odom"), (GraphKind::Subscription, "/plan")]);
+
+    // And B sees the component of A.
+    let seen_b = outside(&dir_b, "A's component from B", |g| g.entries.len() == 2);
+    assert_eq!(seen_b.host, "robot-b");
+    assert!(seen_b.entries.iter().all(|e| e.host == "machine_a" && e.node == "/planner"), "{seen_b:?}");
+
+    // The data crosses between the two systems too.
+    let mut plan = _plan;
+    let got = eventually("data from the other machine", || {
+        plan.set(&Text("go".into())).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        plan_in.get().unwrap().cloned()
+    });
+    assert_eq!(got.0, "go");
+
+    // B stops: A forgets its components, and B's file goes with its gateway.
+    drop(gateway_b);
+    outside(&a.dir, "B to leave A's view", |g| g.entries.is_empty());
+    assert_eq!(GraphSnapshot::read(&dir_b).unwrap(), None);
+    drop((plan_in, _odom, on_b));
+    let _ = std::fs::remove_dir_all(&dir_b);
 }

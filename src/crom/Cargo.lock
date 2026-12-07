@@ -18,6 +18,7 @@ dependencies = [
  "crom",
  "crom-core",
  "crom-idl",
+ "crom-shm",
 ]
 
 [[package]]

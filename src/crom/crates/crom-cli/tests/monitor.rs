@@ -1,0 +1,614 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Tests of the monitoring commands: `crom ps`, `top`, `graph`, `why` and the listings of what is outside.
+
+use crom::{Component, Domain, Options, Value};
+use crom_cli::monitor::{self, Edge};
+use crom_cli::{node_list, parse, topic_list, Command, View};
+use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
+use crom_idl::MemorySource;
+use std::path::PathBuf;
+use std::process::{Command as Process, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+const TEXT: &str = "t/msg/Text";
+const NO_DAEMON: &str = "cromd is not running";
+
+struct TestDomain {
+    dir: PathBuf,
+}
+
+impl TestDomain {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-monitor-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TestDomain { dir }
+    }
+
+    fn domain(&self) -> Domain {
+        Domain::with_dir(5, &self.dir).unwrap()
+    }
+
+    fn component(&self, namespace: &str, name: &str) -> Component<MemorySource> {
+        Component::builder(name).namespace(namespace).domain(self.domain()).interfaces(interfaces()).build().unwrap()
+    }
+
+    fn view(&self) -> View {
+        View::take(&self.domain()).unwrap()
+    }
+
+    // Pretends a daemon (this process) sees `entries` outside the machine.
+    fn outside(&self, entries: Vec<GraphEntry>) {
+        let mut entries = entries;
+        entries.sort();
+        GraphSnapshot { daemon_pid: std::process::id(), host: "here".into(), entries }.write(&self.dir).unwrap();
+    }
+}
+
+impl Drop for TestDomain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn interfaces() -> MemorySource {
+    let mut s = MemorySource::new();
+    s.insert(TEXT, "string data").insert("t/msg/Count", "uint64 value");
+    s
+}
+
+fn text(s: &str) -> Value {
+    Value::Struct(vec![Value::String(s.to_string())])
+}
+
+fn entry(kind: GraphKind, host: &str, node: &str, name: &str, ros_type: &str) -> GraphEntry {
+    GraphEntry {
+        kind,
+        host: host.into(),
+        session: format!("session-of-{node}"),
+        node: node.into(),
+        name: name.into(),
+        ros_type: ros_type.into(),
+    }
+}
+
+fn row<'a, T>(rows: &'a [T], name: &str, key: impl Fn(&T) -> &str) -> &'a T {
+    rows.iter().find(|r| key(r) == name).unwrap_or_else(|| panic!("no row for {name}"))
+}
+
+fn edge(from: &str, topic: &str, to: &str, via: &'static str) -> Edge {
+    Edge { from: from.into(), topic: topic.into(), to: to.into(), via }
+}
+
+#[test]
+fn command_line() {
+    let args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    assert_eq!(parse(&args(&["ps"])), Ok(Command::Ps { json: false }));
+    assert_eq!(parse(&args(&["ps", "--json"])), Ok(Command::Ps { json: true }));
+    assert_eq!(parse(&args(&["top"])), Ok(Command::Top { once: false, period: Duration::from_secs(1), json: false }));
+    assert_eq!(
+        parse(&args(&["top", "--json", "--period", "0.25", "--once"])),
+        Ok(Command::Top { once: true, period: Duration::from_millis(250), json: true })
+    );
+    assert_eq!(parse(&args(&["graph"])), Ok(Command::Graph { dot: false }));
+    assert_eq!(parse(&args(&["graph", "--dot"])), Ok(Command::Graph { dot: true }));
+    assert_eq!(parse(&args(&["why", "/scan"])), Ok(Command::Why { topic: "/scan".into() }));
+    assert_eq!(parse(&args(&["service", "list"])), Ok(Command::ServiceList { with_types: false }));
+    assert_eq!(parse(&args(&["service", "list", "-t"])), Ok(Command::ServiceList { with_types: true }));
+    assert_eq!(parse(&args(&["action", "list"])), Ok(Command::ActionList { with_types: false }));
+    assert_eq!(parse(&args(&["action", "list", "-t"])), Ok(Command::ActionList { with_types: true }));
+    for bad in [
+        &["ps", "-x"][..],
+        &["ps", "--json", "more"],
+        &["top", "--period"],
+        &["top", "--period", "0"],
+        &["top", "--period", "x"],
+        &["top", "--fast"],
+        &["graph", "--svg"],
+        &["why"],
+        &["why", "--all"],
+        &["why", "/a", "/b"],
+        &["service"],
+        &["service", "call", "/x"],
+        &["action", "list", "-x"],
+    ] {
+        assert!(parse(&args(bad)).is_err(), "{bad:?} should be rejected");
+    }
+    for word in ["ps", "top", "graph", "why", "service list", "action list"] {
+        assert!(crom_cli::USAGE.contains(word), "usage lacks {word}");
+    }
+}
+
+#[test]
+fn an_empty_domain() {
+    let t = TestDomain::new();
+    let view = t.view();
+    assert!(view.outside.is_none());
+    assert!(monitor::nodes(&view).is_empty() && monitor::topics(None, &view).is_empty());
+    assert!(monitor::edges(&view).is_empty());
+    let ps = monitor::ps(&view);
+    assert!(ps.starts_with("COMPONENT  WHERE  PID  STATE  IN  OUT  SRV\n") && ps.contains(NO_DAEMON), "{ps}");
+    assert!(monitor::top(None, &view).starts_with("TOPIC  TYPE  WR  RD  HZ  AGE  SIZE  MEM  LAG\n"));
+    assert!(monitor::graph(&view, false).starts_with("FROM  TOPIC  TO  VIA\n"));
+    assert_eq!(monitor::graph(&view, true), "digraph crom {\n  rankdir=LR;\n  node [shape=box];\n}\n");
+    let why = monitor::why(&view, "/nothing");
+    assert!(why.starts_with("/nothing: nobody declares this topic") && why.contains(NO_DAEMON), "{why}");
+    assert_eq!(monitor::ps_json(&view), "{\"daemon\":false,\"nodes\":[]}\n");
+    assert_eq!(monitor::top_json(None, &view), "{\"daemon\":false,\"topics\":[]}\n");
+    assert_eq!((monitor::service_list(&view, true), monitor::action_list(&view, true)), (String::new(), String::new()));
+    // A domain directory that does not exist yet is an empty domain, not an error.
+    let missing = Domain::with_dir(5, t.dir.join("missing")).unwrap();
+    assert!(View::take(&missing).unwrap().records.is_empty());
+}
+
+#[test]
+fn components_of_this_machine() {
+    let t = TestDomain::new();
+    let mut talker = t.component("/", "talker");
+    let mut listener = t.component("/robot", "listener");
+    let _out = talker.connect_out_dyn("/chatter", TEXT, Options::default()).unwrap();
+    let _status = talker.connect_out_dyn("/status", TEXT, Options::default()).unwrap();
+    let _in = listener.connect_dyn("/chatter", TEXT, Options::default()).unwrap();
+
+    let view = t.view();
+    let nodes = monitor::nodes(&view);
+    assert_eq!(nodes.len(), 2);
+    let talker_row = row(&nodes, "/talker", |n| &n.node);
+    assert_eq!(
+        (talker_row.place.as_str(), talker_row.pid, talker_row.alive, talker_row.inputs, talker_row.outputs),
+        ("local", Some(std::process::id()), true, 0, 2)
+    );
+    let listener_row = row(&nodes, "/robot/listener", |n| &n.node);
+    assert_eq!((listener_row.inputs, listener_row.outputs), (1, 0));
+
+    let ps = monitor::ps(&view);
+    let pid = std::process::id();
+    assert!(ps.contains(&format!("/talker          local  {pid}")), "{ps}");
+    assert!(ps.lines().any(|l| l.starts_with("/robot/listener  local") && l.ends_with("alive  1   0    -")), "{ps}");
+    let json = monitor::ps_json(&view);
+    assert!(
+        json.starts_with("{\"daemon\":false,\"nodes\":[{\"node\":\"/robot/listener\",\"where\":\"local\""),
+        "{json}"
+    );
+    assert!(
+        json.contains(&format!("\"pid\":{pid},\"alive\":true,\"inputs\":1,\"outputs\":0,\"services\":0}}")),
+        "{json}"
+    );
+    // The node listing is the same set of names.
+    assert_eq!(node_list(&t.domain()).unwrap(), "/robot/listener\n/talker\n");
+}
+
+#[test]
+fn topics_with_their_figures() {
+    let t = TestDomain::new();
+    let mut talker = t.component("/", "talker");
+    let mut listener = t.component("/", "listener");
+    let options = Options::with_capacity(1000);
+    let mut out = talker.connect_out_dyn("/chatter", TEXT, options).unwrap();
+    let mut input = listener.connect_dyn("/chatter", TEXT, options).unwrap();
+    let _idle = listener.connect_dyn("/silent", TEXT, options).unwrap();
+    let _quiet = talker.connect_out_dyn("/quiet", TEXT, options).unwrap();
+
+    // Before anything is published.
+    let rows = monitor::topics(None, &t.view());
+    assert_eq!(rows.iter().map(|r| r.topic.as_str()).collect::<Vec<_>>(), ["/chatter", "/quiet", "/silent"]);
+    let chatter = row(&rows, "/chatter", |r| &r.topic);
+    assert_eq!((chatter.writers, chatter.readers, chatter.outside_writers, chatter.outside_readers), (1, 1, 0, 0));
+    assert_eq!((chatter.hz, chatter.age_s, chatter.size), (None, None, None));
+    assert_eq!(chatter.ros_type, TEXT);
+    assert!(chatter.memory > 1000, "{chatter:?}");
+    let silent = row(&rows, "/silent", |r| &r.topic);
+    assert_eq!((silent.writers, silent.readers, silent.memory, silent.lag), (0, 1, 0, None));
+    let quiet = row(&rows, "/quiet", |r| &r.topic);
+    assert_eq!((quiet.writers, quiet.readers, quiet.lag), (1, 0, None));
+
+    // Published and read: fresh, with its size, and the reader up to date.
+    out.set(&text("hello")).unwrap();
+    assert!(input.get().unwrap().is_some());
+    let before = t.view();
+    let rows = monitor::topics(None, &before);
+    let chatter = row(&rows, "/chatter", |r| &r.topic);
+    assert_eq!((chatter.size, chatter.lag, chatter.hz), (Some(14), Some(0), None));
+    assert!(chatter.age_s.unwrap() < 5.0);
+
+    // The rate is the publications between two views over the time between them, exactly.
+    for i in 0..25 {
+        out.set(&text(&format!("message {i}"))).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    let now = t.view();
+    let rows = monitor::topics(Some(&before), &now);
+    let chatter = row(&rows, "/chatter", |r| &r.topic);
+    let seconds = (now.mono_ns - before.mono_ns) as f64 / 1e9;
+    assert!((chatter.hz.unwrap() * seconds - 25.0).abs() < 1e-6, "{chatter:?} over {seconds} s");
+    // Nobody read those: the reader is 25 behind. And it did not take watching to know.
+    assert_eq!(chatter.lag, Some(25));
+    assert_eq!(row(&rows, "/quiet", |r| &r.topic).hz, Some(0.0));
+    assert_eq!(row(&rows, "/silent", |r| &r.topic).hz, None, "no local data to count");
+    assert!(input.get().unwrap().is_some());
+    assert_eq!(row(&monitor::topics(None, &t.view()), "/chatter", |r| &r.topic).lag, Some(0));
+
+    let top = monitor::top(Some(&before), &now);
+    let line = top.lines().find(|l| l.starts_with("/chatter")).unwrap();
+    let cells: Vec<&str> = line.split_whitespace().collect();
+    assert_eq!((cells[1], cells[2], cells[3]), (TEXT, "1", "1"), "{line}");
+    assert_eq!(cells.last(), Some(&"25"), "{line}");
+    assert!(top.contains("KiB") && top.contains(NO_DAEMON), "{top}");
+    let json = monitor::top_json(Some(&before), &now);
+    assert!(json.contains("{\"topic\":\"/silent\",\"type\":\"t/msg/Text\",\"writers\":0,\"outside_writers\":0,\"readers\":1,\"outside_readers\":0,\"hz\":null,\"age_s\":null,\"size\":null,\"memory\":0,\"lag\":null}"), "{json}");
+    assert!(json.contains("\"topic\":\"/chatter\"") && json.contains("\"lag\":25"), "{json}");
+}
+
+#[test]
+fn watching_does_not_take_part() {
+    let t = TestDomain::new();
+    let mut talker = t.component("/", "talker");
+    // A single reader place: an observer that subscribed would take it.
+    let mut out = talker.connect_out_dyn("/narrow", TEXT, Options { max_readers: 1, ..Options::default() }).unwrap();
+    out.set(&text("x")).unwrap();
+    let files = || {
+        let mut names: Vec<String> =
+            std::fs::read_dir(&t.dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    let before = files();
+    for _ in 0..20 {
+        let view = t.view();
+        let _ = (
+            monitor::ps(&view),
+            monitor::top(None, &view),
+            monitor::graph(&view, false),
+            monitor::why(&view, "/narrow"),
+        );
+    }
+    assert_eq!(files(), before, "the tools left nothing behind");
+    let view = t.view();
+    assert_eq!(view.slots.len(), 1);
+    assert!(view.slots[0].info.readers.is_empty(), "nobody registered as a reader");
+    assert_eq!(view.records.len(), 1, "nor announced an endpoint");
+    let mut listener = t.component("/", "listener");
+    assert!(listener.connect_dyn("/narrow", TEXT, Options::default()).is_ok(), "the only place is still free");
+}
+
+#[test]
+fn the_graph_shows_real_connections() {
+    let t = TestDomain::new();
+    let mut talker = t.component("/", "talker");
+    let mut other = t.component("/", "other_talker");
+    let mut listener = t.component("/", "listener");
+    let mut second = t.component("/", "second_listener");
+    let mut out = talker.connect_out_dyn("/chatter", TEXT, Options::default()).unwrap();
+    let _out2 = other.connect_out_dyn("/chatter", TEXT, Options::default()).unwrap();
+    let _lonely = talker.connect_out_dyn("/unread", TEXT, Options::default()).unwrap();
+    let mut a = listener.connect_dyn("/chatter", TEXT, Options::default()).unwrap();
+    let _b = second.connect_dyn("/chatter", TEXT, Options::default()).unwrap();
+    let _waiting = second.connect_dyn("/unwritten", TEXT, Options::default()).unwrap();
+    out.set(&text("x")).unwrap();
+    assert!(a.get().unwrap().is_some());
+
+    let edges = monitor::edges(&t.view());
+    let mut expected = vec![
+        edge("/talker", "/chatter", "/listener", "shm"),
+        edge("/talker", "/chatter", "/second_listener", "shm"),
+        edge("/other_talker", "/chatter", "/listener", "shm"),
+        edge("/other_talker", "/chatter", "/second_listener", "shm"),
+        edge("/talker", "/unread", "(nobody)", "-"),
+        edge("(nobody)", "/unwritten", "/second_listener", "-"),
+    ];
+    expected.sort();
+    assert_eq!(edges, expected);
+
+    let text_form = monitor::graph(&t.view(), false);
+    assert!(
+        text_form
+            .lines()
+            .any(|l| l.split_whitespace().collect::<Vec<_>>() == ["/talker", "/chatter", "/listener", "shm"]),
+        "{text_form}"
+    );
+    let dot = monitor::graph(&t.view(), true);
+    assert!(dot.contains("  \"/talker\" -> \"/listener\" [label=\"/chatter (shm)\"];\n"), "{dot}");
+    assert!(
+        dot.contains("  \"(nobody)\" -> \"/second_listener\" [label=\"/unwritten (-)\", style=dashed];\n"),
+        "{dot}"
+    );
+    assert!(dot.starts_with("digraph crom {") && dot.ends_with("}\n"));
+}
+
+#[test]
+fn why_explains_a_healthy_topic_and_its_problems() {
+    let t = TestDomain::new();
+    t.outside(vec![]);
+    let mut talker = t.component("/", "talker");
+    let mut listener = t.component("/", "listener");
+    let mut out = talker.connect_out_dyn("/chatter", TEXT, Options { max_readers: 2, ..Options::default() }).unwrap();
+    let mut input = listener.connect_dyn("/chatter", TEXT, Options::default()).unwrap();
+    out.set(&text("hello")).unwrap();
+    assert!(input.get().unwrap().is_some());
+
+    let healthy = monitor::why(&t.view(), "/chatter");
+    assert!(healthy.starts_with("/chatter: nothing wrong found\n"), "{healthy}");
+    assert!(!healthy.contains("  ! "), "{healthy}");
+    assert!(healthy.contains("  - type t/msg/Text\n"), "{healthy}");
+    assert!(
+        healthy.contains("  - writer /talker: 1 publications, the last one ") && healthy.contains("14 B"),
+        "{healthy}"
+    );
+    assert!(healthy.contains("  - read by /listener\n"), "{healthy}");
+
+    // The reader stops reading.
+    for _ in 0..7 {
+        out.set(&text("more")).unwrap();
+    }
+    let lagging = monitor::why(&t.view(), "/chatter");
+    assert!(lagging.starts_with("/chatter: problems found\n"), "{lagging}");
+    assert!(lagging.contains("  ! reader /listener is 7 samples behind writer /talker\n"), "{lagging}");
+
+    // Every reader place is taken.
+    let _second = listener.connect_dyn("/chatter", TEXT, Options::default()).unwrap();
+    let full = monitor::why(&t.view(), "/chatter");
+    assert!(
+        full.contains("  ! writer /talker has no reader places left (2 of 2): another reader cannot connect\n"),
+        "{full}"
+    );
+
+    // A writer that says nothing, and nobody listening.
+    let _quiet = talker.connect_out_dyn("/quiet", TEXT, Options::default()).unwrap();
+    let quiet = monitor::why(&t.view(), "/quiet");
+    assert!(quiet.contains("  ! writer /talker is alive but has not published anything\n"), "{quiet}");
+    assert!(quiet.contains("  - nobody reads it\n"), "{quiet}");
+
+    // Readers without a writer.
+    let _orphan = listener.connect_dyn("/orphan", TEXT, Options::default()).unwrap();
+    let orphan = monitor::why(&t.view(), "/orphan");
+    assert!(orphan.contains("  ! nobody is writing it; 1 reader(s) wait\n"), "{orphan}");
+
+    // Endpoints that disagree on the type.
+    let _one = listener.connect_dyn("/clash", TEXT, Options::default()).unwrap();
+    let _two = talker.connect_dyn("/clash", "t/msg/Count", Options::default()).unwrap();
+    let clash = monitor::why(&t.view(), "/clash");
+    assert!(clash.contains("  ! its endpoints do not agree on the type: t/msg/Count, t/msg/Text\n"), "{clash}");
+
+    // Without a daemon, that is a problem of every topic.
+    GraphSnapshot::remove(&t.dir);
+    let alone = monitor::why(&t.view(), "/quiet");
+    assert!(
+        alone
+            .contains("  ! cromd is not running: ROS 2 nodes and other machines neither see this topic nor reach it\n"),
+        "{alone}"
+    );
+}
+
+// Entry point of the helper process of the next test. Does nothing in a normal run.
+#[test]
+fn doomed_writer_entry() {
+    let Ok(dir) = std::env::var("CROM_MONITOR_TEST_CHILD_DIR") else { return };
+    let t = TestDomain { dir: PathBuf::from(dir) };
+    let mut c = t.component("/", "doomed");
+    let mut out = c.connect_out_dyn("/doomed_topic", TEXT, Options::default()).unwrap();
+    for n in 0..30_000 {
+        out.set(&text(&format!("alive {n}"))).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // The parent forgot about us: do not remove its directory.
+    std::mem::forget(t);
+    std::process::exit(3);
+}
+
+#[test]
+fn a_dead_component_is_shown_as_dead() {
+    let t = TestDomain::new();
+    let mut listener = t.component("/", "listener");
+    let mut input = listener.connect_dyn("/doomed_topic", TEXT, Options::default()).unwrap();
+    let mut child = Process::new(std::env::current_exe().unwrap())
+        .args(["--exact", "doomed_writer_entry", "--nocapture", "--test-threads=1"])
+        .env("CROM_MONITOR_TEST_CHILD_DIR", &t.dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while input.get().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "no data from the child");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let nodes = monitor::nodes(&t.view());
+    let doomed = row(&nodes, "/doomed", |n| &n.node);
+    assert_eq!((doomed.pid, doomed.alive), (Some(child.id()), true));
+    assert_eq!(row(&monitor::topics(None, &t.view()), "/doomed_topic", |r| &r.topic).writers, 1);
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // No daemon cleans up here: the tools show exactly what is left.
+    let view = t.view();
+    let nodes = monitor::nodes(&view);
+    assert!(!row(&nodes, "/doomed", |n| &n.node).alive);
+    assert!(monitor::ps(&view).lines().any(|l| l.starts_with("/doomed ") && l.contains(" dead ")));
+    let topics = monitor::topics(None, &view);
+    let topic = row(&topics, "/doomed_topic", |r| &r.topic);
+    assert_eq!((topic.writers, topic.readers), (0, 1));
+    let why = monitor::why(&view, "/doomed_topic");
+    assert!(why.contains(&format!("  ! writer /doomed (pid {}) is gone; its last value is ", child.id())), "{why}");
+    assert!(why.contains("  ! nobody is writing it; 1 reader(s) wait\n"), "{why}");
+    // A dead writer feeds nobody.
+    assert_eq!(monitor::edges(&view), [edge("(nobody)", "/doomed_topic", "/listener", "-")]);
+}
+
+fn outside_world() -> Vec<GraphEntry> {
+    let add = "example_interfaces/srv/AddTwoInts";
+    let fib = "example_interfaces/srv/Fibonacci_SendGoal";
+    vec![
+        entry(GraphKind::Node, "", "/ros_talker", "", ""),
+        entry(GraphKind::Publisher, "", "/ros_talker", "/from_ros", TEXT),
+        entry(GraphKind::Publisher, "", "/ros_talker", "/rosout", "rcl_interfaces/msg/Log"),
+        entry(GraphKind::ServiceServer, "", "/ros_talker", "/add_two_ints", add),
+        entry(GraphKind::ServiceServer, "", "/ros_talker", "/ros_talker/_hidden/describe", add),
+        entry(GraphKind::ServiceServer, "", "/ros_talker", "/fibonacci/_action/send_goal", fib),
+        entry(
+            GraphKind::ServiceServer,
+            "",
+            "/ros_talker",
+            "/fibonacci/_action/get_result",
+            "example_interfaces/srv/Fibonacci_GetResult",
+        ),
+        entry(GraphKind::ServiceClient, "", "/ros_talker", "/elsewhere", add),
+        entry(GraphKind::Node, "", "/ros_listener", "", ""),
+        entry(GraphKind::Subscription, "", "/ros_listener", "/to_ros", TEXT),
+        entry(GraphKind::Node, "robot-b", "/base/driver", "", ""),
+        entry(GraphKind::Publisher, "robot-b", "/base/driver", "/odom", TEXT),
+        entry(GraphKind::Subscription, "robot-b", "/base/driver", "/to_ros", TEXT),
+    ]
+}
+
+#[test]
+fn what_is_outside_the_machine_is_listed_with_less_detail() {
+    let t = TestDomain::new();
+    t.outside(outside_world());
+    let mut local = t.component("/", "local");
+    let _out = local.connect_out_dyn("/to_ros", TEXT, Options::default()).unwrap();
+    let _in = local.connect_dyn("/from_ros", TEXT, Options::default()).unwrap();
+    let view = t.view();
+    assert!(view.outside.is_some());
+
+    // Nodes: local first, then the ones outside with where they are.
+    let nodes = monitor::nodes(&view);
+    assert_eq!(
+        nodes.iter().map(|n| (n.node.as_str(), n.place.as_str())).collect::<Vec<_>>(),
+        [("/local", "local"), ("/base/driver", "crom@robot-b"), ("/ros_listener", "ros2"), ("/ros_talker", "ros2")]
+    );
+    let ros_talker = row(&nodes, "/ros_talker", |n| &n.node);
+    assert_eq!(
+        (ros_talker.pid, ros_talker.alive, ros_talker.inputs, ros_talker.outputs, ros_talker.services),
+        (None, true, 0, 2, 4)
+    );
+    let driver = row(&nodes, "/base/driver", |n| &n.node);
+    assert_eq!((driver.inputs, driver.outputs, driver.services), (1, 1, 0));
+    let ps = monitor::ps(&view);
+    assert!(!ps.contains(NO_DAEMON), "{ps}");
+    assert!(
+        ps.lines().any(|l| l.split_whitespace().collect::<Vec<_>>()
+            == ["/base/driver", "crom@robot-b", "-", "alive", "1", "1", "0"]),
+        "{ps}"
+    );
+    assert!(monitor::ps_json(&view).starts_with("{\"daemon\":true,"));
+
+    // Topics: all of them, with who is outside counted apart and no figures for what is not here.
+    let rows = monitor::topics(None, &view);
+    assert_eq!(rows.iter().map(|r| r.topic.as_str()).collect::<Vec<_>>(), ["/from_ros", "/odom", "/rosout", "/to_ros"]);
+    let to_ros = row(&rows, "/to_ros", |r| &r.topic);
+    assert_eq!((to_ros.writers, to_ros.outside_writers, to_ros.readers, to_ros.outside_readers), (1, 0, 0, 2));
+    let odom = row(&rows, "/odom", |r| &r.topic);
+    assert_eq!((odom.writers, odom.outside_writers, odom.readers, odom.outside_readers), (0, 1, 0, 0));
+    assert_eq!((odom.hz, odom.age_s, odom.size, odom.memory, odom.lag), (None, None, None, 0, None));
+    assert_eq!(odom.ros_type, TEXT);
+    let top = monitor::top(None, &view);
+    assert!(
+        top.lines().any(|l| l.split_whitespace().take(4).collect::<Vec<_>>() == ["/to_ros", TEXT, "1", "0+2"]),
+        "{top}"
+    );
+    assert!(
+        top.lines().any(|l| l.split_whitespace().take(4).collect::<Vec<_>>() == ["/from_ros", TEXT, "0+1", "1"]),
+        "{top}"
+    );
+
+    // Listings include what is outside.
+    assert_eq!(node_list(&t.domain()).unwrap(), "/base/driver\n/local\n/ros_listener\n/ros_talker\n");
+    assert_eq!(topic_list(&t.domain(), false).unwrap(), "/from_ros\n/odom\n/rosout\n/to_ros\n");
+    assert!(topic_list(&t.domain(), true).unwrap().contains("/rosout [rcl_interfaces/msg/Log]\n"));
+
+    // Services, without the ones that make up actions or are hidden; and the actions.
+    assert_eq!(monitor::service_list(&view, false), "/add_two_ints\n");
+    assert_eq!(monitor::service_list(&view, true), "/add_two_ints [example_interfaces/srv/AddTwoInts]\n");
+    assert_eq!(monitor::action_list(&view, false), "/fibonacci\n");
+    assert_eq!(monitor::action_list(&view, true), "/fibonacci [example_interfaces/action/Fibonacci]\n");
+
+    // Why: a topic that only exists outside, and one whose outside data has not arrived.
+    let odom_why = monitor::why(&view, "/odom");
+    assert!(odom_why.contains("  - written outside this machine by /base/driver [crom@robot-b]\n"), "{odom_why}");
+    assert!(odom_why.starts_with("/odom: nothing wrong found\n"), "{odom_why}");
+    let from_ros = monitor::why(&view, "/from_ros");
+    assert!(
+        from_ros.contains("  ! it has publishers outside, but none of their data has arrived here yet\n"),
+        "{from_ros}"
+    );
+    assert!(monitor::why(&view, "/to_ros").contains("read by /ros_listener [ros2], /base/driver [crom@robot-b]"));
+}
+
+#[test]
+fn connections_with_the_outside_go_through_the_daemon() {
+    let t = TestDomain::new();
+    t.outside(outside_world());
+    let mut local = t.component("/", "local");
+    let mut out = local.connect_out_dyn("/to_ros", TEXT, Options::default()).unwrap();
+    let mut input = local.connect_dyn("/from_ros", TEXT, Options::default()).unwrap();
+    out.set(&text("out")).unwrap();
+    // What the daemon does: it writes the slot `gw` of a topic that comes from outside,
+    // and reads the slot of a local writer to send it out.
+    let hash = interfaces_hash(TEXT);
+    let mut gw = crom_shm::Writer::create(
+        &t.dir,
+        &crom_shm::slot_name("/from_ros", "gw").unwrap(),
+        &hash,
+        crom_shm::WriterConfig::new(100, 4),
+    )
+    .unwrap();
+    gw.set(&[0, 1, 0, 0, 2, 0, 0, 0, b'x', 0], 0).unwrap();
+    assert!(input.get().unwrap().is_some());
+    let record = t.view().records.into_iter().find(|r| r.topic == "/to_ros").unwrap();
+    let _forwarder =
+        crom_shm::Reader::connect(&t.dir, &crom_shm::slot_name("/to_ros", &record.slot).unwrap(), &hash).unwrap();
+
+    let view = t.view();
+    let mut expected = vec![
+        edge("/ros_talker [ros2]", "/from_ros", "/local", "cromd"),
+        edge("/local", "/to_ros", "/ros_listener [ros2]", "cromd"),
+        edge("/local", "/to_ros", "/base/driver [crom@robot-b]", "cromd"),
+    ];
+    expected.sort();
+    assert_eq!(monitor::edges(&view), expected);
+    // The gateway's slot is not a local writer, and brings no problem to report.
+    let rows = monitor::topics(None, &view);
+    let from_ros = row(&rows, "/from_ros", |r| &r.topic);
+    assert_eq!((from_ros.writers, from_ros.outside_writers, from_ros.size), (0, 1, Some(10)));
+    assert!(monitor::why(&view, "/from_ros").starts_with("/from_ros: nothing wrong found\n"));
+}
+
+fn interfaces_hash(ros_type: &str) -> [u8; 32] {
+    crom_idl::Registry::new(interfaces()).description(ros_type).unwrap().hash().0
+}
+
+#[test]
+fn a_snapshot_left_by_a_dead_daemon_is_ignored() {
+    let t = TestDomain::new();
+    let mut entries = outside_world();
+    entries.sort();
+    // Above the kernel's maximum pid: no such process.
+    GraphSnapshot { daemon_pid: 4_194_305, host: "gone".into(), entries }.write(&t.dir).unwrap();
+    let view = t.view();
+    assert!(view.outside.is_none());
+    assert!(monitor::nodes(&view).is_empty());
+    assert!(monitor::ps(&view).contains(NO_DAEMON));
+    assert_eq!(node_list(&t.domain()).unwrap(), "");
+    // Garbage in its place is no snapshot either.
+    std::fs::write(GraphSnapshot::path(&t.dir), "not a snapshot").unwrap();
+    assert!(t.view().outside.is_none());
+}

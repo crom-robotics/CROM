@@ -16,6 +16,7 @@
 
 use crom_core::domain::Domain;
 use crom_core::endpoint::{scan, Direction, EndpointRecord};
+use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
 use crom_core::names::node_fqn;
 use crom_idl::sha256;
 use crom_shm::{Reader, Writer, WriterConfig};
@@ -39,6 +40,8 @@ const RETRY: Duration = Duration::from_millis(20);
 const INBOUND_MAX_READERS: u32 = 16;
 /// Writer id of the gateway in the topics it brings in: external publishers share its slot.
 pub const GATEWAY_WRITER: &str = "gw";
+/// Where gateways tell each other which machine they are: `@crom/<domain>/<session>/<host>`.
+pub const DAEMON_PREFIX: &str = "@crom";
 
 /// Gateway settings.
 #[derive(Debug, Clone)]
@@ -51,12 +54,14 @@ pub struct GatewayConfig {
     pub scan_period: Duration,
     /// Print what happens to stderr.
     pub verbose: bool,
+    /// Name of this machine for the other gateways; by default, the host name.
+    pub host: Option<String>,
 }
 
 impl GatewayConfig {
     /// Default settings: records read every 100 ms, quiet.
     pub fn new(domain: Domain, zenoh: Config) -> Self {
-        GatewayConfig { domain, zenoh, scan_period: Duration::from_millis(100), verbose: false }
+        GatewayConfig { domain, zenoh, scan_period: Duration::from_millis(100), verbose: false, host: None }
     }
 }
 
@@ -158,6 +163,31 @@ impl Gateway {
             })
             .map_err(GatewayError::Session)?;
 
+        // Which machine each of the other gateways is, by its session.
+        let host = host_label(config.host.as_deref());
+        let hosts: Arc<Mutex<BTreeMap<String, String>>> = Arc::new(Mutex::new(BTreeMap::new()));
+        let daemons_key = format!("{DAEMON_PREFIX}/{}", config.domain.id());
+        let (known, own_zid) = (hosts.clone(), zid.clone());
+        let daemons = session
+            .declare_liveliness_subscriber(&format!("{daemons_key}/**"), true, move |s| {
+                let mut parts = s.key.rsplitn(3, '/');
+                let (Some(host), Some(session)) = (parts.next(), parts.next()) else { return };
+                if session == own_zid {
+                    return;
+                }
+                let mut map = known.lock().unwrap_or_else(|e| e.into_inner());
+                match s.kind {
+                    SampleKind::Put => {
+                        map.insert(session.to_string(), host.to_string());
+                    }
+                    SampleKind::Delete => {
+                        map.remove(session);
+                    }
+                }
+            })
+            .map_err(GatewayError::Session)?;
+        let presence = session.declare_token(&format!("{daemons_key}/{zid}/{host}")).map_err(GatewayError::Session)?;
+
         let mut state = State {
             config,
             session,
@@ -165,6 +195,11 @@ impl Gateway {
             counters: counters.clone(),
             external,
             _liveliness: liveliness,
+            hosts,
+            host,
+            _daemons: daemons,
+            _presence: presence,
+            written_graph: None,
             next_id: 0,
             nodes: BTreeMap::new(),
             locals: BTreeMap::new(),
@@ -261,6 +296,13 @@ struct State {
     counters: Arc<Counters>,
     external: Arc<Mutex<BTreeMap<String, Entity>>>,
     _liveliness: Subscriber,
+    // Machine of each other gateway, by session.
+    hosts: Arc<Mutex<BTreeMap<String, String>>>,
+    host: String,
+    _daemons: Subscriber,
+    _presence: Token,
+    // Text of the graph snapshot on disk, to rewrite it only when it changes.
+    written_graph: Option<String>,
     next_id: u32,
     nodes: BTreeMap<String, NodeEntry>,
     locals: BTreeMap<PathBuf, Local>,
@@ -294,6 +336,7 @@ impl State {
         self.clean_orphans();
         self.sync_outbound();
         self.sync_inbound();
+        self.write_graph();
         let c = &self.counters;
         c.nodes.store(self.nodes.len() as u64, Ordering::SeqCst);
         c.endpoints.store(self.locals.len() as u64, Ordering::SeqCst);
@@ -378,6 +421,42 @@ impl State {
                 }
             }
             self.orphans.remove(&orphan);
+        }
+    }
+
+    // Keeps on disk what exists outside this machine, for the tools.
+    fn write_graph(&mut self) {
+        let hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut entries: Vec<GraphEntry> = {
+            let external = self.external.lock().unwrap_or_else(|e| e.into_inner());
+            external
+                .values()
+                .map(|e| GraphEntry {
+                    kind: match e.kind {
+                        EntityKind::Node => GraphKind::Node,
+                        EntityKind::Publisher => GraphKind::Publisher,
+                        EntityKind::Subscription => GraphKind::Subscription,
+                        EntityKind::ServiceServer => GraphKind::ServiceServer,
+                        EntityKind::ServiceClient => GraphKind::ServiceClient,
+                    },
+                    host: hosts.get(&e.zid).cloned().unwrap_or_default(),
+                    session: e.zid.clone(),
+                    node: e.node_fqn(),
+                    name: e.endpoint.as_ref().map(|ep| ep.name.clone()).unwrap_or_default(),
+                    ros_type: e.endpoint.as_ref().map(|ep| ep.ros_type.clone()).unwrap_or_default(),
+                })
+                .collect()
+        };
+        entries.sort();
+        entries.dedup();
+        let snapshot = GraphSnapshot { daemon_pid: std::process::id(), host: self.host.clone(), entries };
+        let text = snapshot.to_text();
+        if self.written_graph.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        match snapshot.write(self.config.domain.shm_dir()) {
+            Ok(()) => self.written_graph = Some(text),
+            Err(e) => self.problem("graph".into(), &format!("cannot write the graph snapshot: {e}")),
         }
     }
 
@@ -607,6 +686,33 @@ impl State {
     }
 }
 
+impl Drop for State {
+    fn drop(&mut self) {
+        // Without a daemon nobody keeps the snapshot true.
+        if self.written_graph.is_some() {
+            GraphSnapshot::remove(self.config.domain.shm_dir());
+        }
+    }
+}
+
+// The name this machine gives the other gateways: only characters that fit in a key.
+fn host_label(given: Option<&str>) -> String {
+    let name = match given {
+        Some(name) => name.to_string(),
+        None => std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default(),
+    };
+    let label: String = name
+        .trim()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+        .collect();
+    if label.is_empty() {
+        "unknown".to_string()
+    } else {
+        label
+    }
+}
+
 // Linux: a process is alive while it has a /proc entry. Elsewhere, assume it is.
 fn process_alive(pid: u32) -> bool {
     if cfg!(target_os = "linux") {
@@ -768,6 +874,15 @@ mod tests {
         assert_eq!(gid("abc", u32::MAX)[..GID_SESSION_LEN], gid_prefix("abc"));
         assert_ne!(gid("abd", 1)[..GID_SESSION_LEN], gid_prefix("abc"));
         assert_ne!(gid("abc", 1), gid("abc", 1 << 24));
+    }
+
+    #[test]
+    fn host_labels_fit_in_a_key() {
+        assert_eq!(host_label(Some("robot-a.lab_1")), "robot-a.lab_1");
+        assert_eq!(host_label(Some(" my host/1*\n")), "my_host_1_");
+        assert_eq!(host_label(Some("")), "unknown");
+        assert_eq!(host_label(Some("  \n")), "unknown");
+        assert!(!host_label(None).is_empty());
     }
 
     #[test]

@@ -18,3 +18,4 @@ path = "src/main.rs"
 crom = { path = "../crom" }
 crom-core = { path = "../crom-core" }
 crom-idl = { path = "../crom-idl" }
+crom-shm = { path = "../crom-shm" }
