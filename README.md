@@ -138,6 +138,8 @@ It also builds with `colcon build` in a regular ROS 2 Rolling workspace.
 | [`crom_cpp`](src/crom_cpp) | The C++ API |
 | [`crom_py`](src/crom_py) | The Python API |
 | [`crom_ada`](src/crom_ada) | The Ada API, built where an Ada compiler is installed |
+| [`crom_idl`](src/crom_idl) | Generates the types of a package of ROS 2 interfaces, once, and installs them |
+| [`crom_interfaces`](src/crom_interfaces) | The types of the usual ROS 2 interface packages: `crom_std_msgs`, `crom_sensor_msgs`... |
 | [`crom_examples`](src/crom_examples) | Small components that talk to each other and to ROS 2 nodes |
 | [`crom_bench`](src/crom_bench) | The same publisher and subscriber as CROM components and as ROS 2 nodes, to measure |
 

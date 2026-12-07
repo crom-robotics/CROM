@@ -19,6 +19,7 @@
   <!-- The ROS 2 counterpart programs -->
   <depend>rclcpp</depend>
   <depend>sensor_msgs</depend>
+  <depend>crom_sensor_msgs</depend>
 
   <export>
     <build_type>ament_cmake</build_type>

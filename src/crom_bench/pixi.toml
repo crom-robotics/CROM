@@ -7,8 +7,10 @@ workspace = true
 ros-rolling-crom = { path = "../crom" }
 ros-rolling-crom-cpp = { path = "../crom_cpp" }
 ros-rolling-crom-py = { path = "../crom_py" }
+ros-rolling-crom-sensor-msgs = { path = "../crom_interfaces/crom_sensor_msgs" }
 
 [package.run-dependencies]
 ros-rolling-crom = { path = "../crom" }
 ros-rolling-crom-cpp = { path = "../crom_cpp" }
 ros-rolling-crom-py = { path = "../crom_py" }
+ros-rolling-crom-sensor-msgs = { path = "../crom_interfaces/crom_sensor_msgs" }

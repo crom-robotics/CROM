@@ -15,8 +15,10 @@ endif()
 find_package(ament_cmake REQUIRED)
 # Brings CARGO_EXECUTABLE and crom_cargo_args(): cargo against the installed CROM crates
 find_package(crom REQUIRED)
-# The C++ API and crom_generate_interfaces()
+# The C++ API
 find_package(crom_cpp REQUIRED)
+# The types of example_interfaces, generated once by its companion package
+find_package(crom_example_interfaces REQUIRED)
 
 crom_cargo_args(CROM_EXAMPLES_CARGO_ARGS)
 set(CROM_EXAMPLES_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo")
@@ -50,24 +52,21 @@ install(PROGRAMS
 # The same programs in C++: `ros2 run crom_examples talker_cpp`, `listener_cpp`...
 foreach(program talker listener relay metronome pipeline heater cruise)
   add_executable(${program}_cpp cpp/${program}.cpp)
-  target_link_libraries(${program}_cpp crom_cpp::crom_cpp)
-  crom_generate_interfaces(${program}_cpp example_interfaces/msg/String)
+  target_link_libraries(${program}_cpp crom_cpp::crom_cpp crom::example_interfaces)
   install(TARGETS ${program}_cpp DESTINATION lib/${PROJECT_NAME})
 endforeach()
 
 # A service has a type of its own: its request and its response come with it.
 foreach(program add_two_ints_server add_two_ints_client)
   add_executable(${program}_cpp cpp/${program}.cpp)
-  target_link_libraries(${program}_cpp crom_cpp::crom_cpp)
-  crom_generate_interfaces(${program}_cpp example_interfaces/srv/AddTwoInts)
+  target_link_libraries(${program}_cpp crom_cpp::crom_cpp crom::example_interfaces)
   install(TARGETS ${program}_cpp DESTINATION lib/${PROJECT_NAME})
 endforeach()
 
 # And an action has its goal, its result and its news.
 foreach(program fibonacci_action_server fibonacci_action_client)
   add_executable(${program}_cpp cpp/${program}.cpp)
-  target_link_libraries(${program}_cpp crom_cpp::crom_cpp)
-  crom_generate_interfaces(${program}_cpp example_interfaces/action/Fibonacci)
+  target_link_libraries(${program}_cpp crom_cpp::crom_cpp crom::example_interfaces)
   install(TARGETS ${program}_cpp DESTINATION lib/${PROJECT_NAME})
 endforeach()
 

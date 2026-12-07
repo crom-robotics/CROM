@@ -21,6 +21,8 @@
   <depend>crom_ada</depend>
   <!-- The message the talker and the listener exchange; its definition is read when building -->
   <depend>example_interfaces</depend>
+  <!-- Its CROM types, for the examples in C++ -->
+  <depend>crom_example_interfaces</depend>
 
   <test_depend>ament_cmake_pytest</test_depend>
   <test_depend>python3-pytest</test_depend>

@@ -8,9 +8,11 @@ ros-rolling-crom = { path = "../crom" }
 ros-rolling-crom-cpp = { path = "../crom_cpp" }
 ros-rolling-crom-ada = { path = "../crom_ada" }
 ros-rolling-crom-py = { path = "../crom_py" }
+ros-rolling-crom-example-interfaces = { path = "../crom_interfaces/crom_example_interfaces" }
 
 [package.run-dependencies]
 ros-rolling-crom = { path = "../crom" }
 ros-rolling-crom-cpp = { path = "../crom_cpp" }
 ros-rolling-crom-ada = { path = "../crom_ada" }
 ros-rolling-crom-py = { path = "../crom_py" }
+ros-rolling-crom-example-interfaces = { path = "../crom_interfaces/crom_example_interfaces" }

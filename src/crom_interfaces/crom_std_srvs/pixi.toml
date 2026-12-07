@@ -1,0 +1,18 @@
+[package.build.backend]
+name = "pixi-build-ros"
+workspace = true
+
+# Sibling packages, built from source
+[package.host-dependencies]
+ros-rolling-crom = { path = "../../crom" }
+ros-rolling-crom-cpp = { path = "../../crom_cpp" }
+ros-rolling-crom-idl = { path = "../../crom_idl" }
+ros-rolling-crom-builtin-interfaces = { path = "../crom_builtin_interfaces" }
+ros-rolling-crom-service-msgs = { path = "../crom_service_msgs" }
+
+[package.run-dependencies]
+ros-rolling-crom = { path = "../../crom" }
+ros-rolling-crom-cpp = { path = "../../crom_cpp" }
+ros-rolling-crom-idl = { path = "../../crom_idl" }
+ros-rolling-crom-builtin-interfaces = { path = "../crom_builtin_interfaces" }
+ros-rolling-crom-service-msgs = { path = "../crom_service_msgs" }

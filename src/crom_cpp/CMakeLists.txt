@@ -45,8 +45,53 @@ if(BUILD_TESTING)
 
   crom_cpp_test(test_cdr)
 
+  # crom_cpp_generate_for_tests(<target> <type>...)
+  #
+  # Only for the tests of this package: everybody else gets the types of an interface
+  # package from the package that generates them once (crom_interface_package() of
+  # crom_idl), which this package cannot depend on, because it depends on this one.
+  # Generates the C++ headers of the given types (and of every type they contain) and
+  # makes them available to <target>:
+  #
+  #   crom_cpp_generate_for_tests(my_node sensor_msgs/msg/LaserScan geometry_msgs/msg/Twist)
+  #
+  #   #include "sensor_msgs/msg/laser_scan.hpp"     // struct sensor_msgs::msg::LaserScan
+  #
+  # The definitions are read from the installed message packages, so those must be found
+  # (a <depend> on them in package.xml is enough).
+  function(crom_cpp_generate_for_tests target)
+    set(types ${ARGN})
+    if(NOT TARGET ${target})
+      message(FATAL_ERROR "crom_cpp_generate_for_tests: '${target}' is not a target")
+    endif()
+    if(NOT types)
+      message(FATAL_ERROR "crom_cpp_generate_for_tests(${target}): no message types given")
+    endif()
+    set(dir "${CMAKE_CURRENT_BINARY_DIR}/crom_generated/${target}")
+    # Now, so that a type that does not exist stops the configuration with its reason...
+    execute_process(
+      COMMAND ${CROM_EXECUTABLE} generate cpp --out ${dir} ${types}
+      RESULT_VARIABLE result ERROR_VARIABLE error OUTPUT_QUIET)
+    if(NOT result EQUAL 0)
+      message(FATAL_ERROR "crom_cpp_generate_for_tests(${target}): ${error}")
+    endif()
+    # ...and on every build, so that a changed definition is picked up. Unchanged headers
+    # are not rewritten, so nothing is recompiled for them.
+    add_custom_target(${target}_crom_interfaces
+      COMMAND ${CROM_EXECUTABLE} generate cpp --out ${dir} ${types} > ${dir}/generated.txt
+      COMMENT "Generating CROM message headers for ${target}"
+      VERBATIM)
+    add_dependencies(${target} ${target}_crom_interfaces)
+    get_target_property(kind ${target} TYPE)
+    if(kind STREQUAL "INTERFACE_LIBRARY")
+      target_include_directories(${target} INTERFACE "$<BUILD_INTERFACE:${dir}>")
+    else()
+      target_include_directories(${target} PRIVATE "${dir}")
+    endif()
+  endfunction()
+
   crom_cpp_test(test_api)
-  crom_generate_interfaces(test_api
+  crom_cpp_generate_for_tests(test_api
     std_msgs/msg/String sensor_msgs/msg/Image geometry_msgs/msg/PoseWithCovariance
     rcl_interfaces/msg/ParameterDescriptor sensor_msgs/msg/NavSatStatus std_msgs/msg/Empty
     example_interfaces/srv/AddTwoInts example_interfaces/action/Fibonacci)
