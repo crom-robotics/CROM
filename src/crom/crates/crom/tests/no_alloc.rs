@@ -1,0 +1,199 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The data path of a component in steady state does not allocate: reading, writing,
+//! the picture of a cycle, its status and its trace.
+
+use crom::{Begin, Component, Cycle, Domain, Message, MessageError, Options, Schedule};
+use crom_idl::MemorySource;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::time::Duration;
+
+thread_local! {
+    // Counting is on only for the thread under test, and each thread counts its own.
+    static TRACKING: Cell<bool> = const { Cell::new(false) };
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+struct Counting;
+
+fn note() {
+    if TRACKING.try_with(Cell::get).unwrap_or(false) {
+        let _ = ALLOCATIONS.try_with(|n| n.set(n.get() + 1));
+    }
+}
+
+// SAFETY: forwards every call to the system allocator unchanged.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        note();
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        note();
+        unsafe { System.alloc_zeroed(layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        note();
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: Counting = Counting;
+
+fn allocations_in(body: impl FnOnce()) -> usize {
+    let before = ALLOCATIONS.with(Cell::get);
+    TRACKING.with(|t| t.set(true));
+    body();
+    TRACKING.with(|t| t.set(false));
+    ALLOCATIONS.with(Cell::get) - before
+}
+
+// A message of fixed size, written straight into the buffer it is given.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Reading {
+    count: u64,
+    value: f64,
+}
+
+impl Message for Reading {
+    const TYPE: &'static str = "test_msgs/msg/Reading";
+    const IN_PLACE: bool = true;
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        out.resize(20, 0);
+        self.encode_into(out).map(|_| ())
+    }
+
+    fn encode_into(&self, buf: &mut [u8]) -> Result<usize, MessageError> {
+        if let Some(dst) = buf.get_mut(..20) {
+            dst[..4].copy_from_slice(&crom::cdr::HEADER_LE);
+            dst[4..12].copy_from_slice(&self.count.to_le_bytes());
+            dst[12..20].copy_from_slice(&self.value.to_le_bytes());
+        }
+        Ok(20)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        let field = |o: usize| -> Result<[u8; 8], MessageError> {
+            bytes.get(o..o + 8).and_then(|b| b.try_into().ok()).ok_or(MessageError(String::new()))
+        };
+        Ok(Reading { count: u64::from_le_bytes(field(4)?), value: f64::from_le_bytes(field(12)?) })
+    }
+}
+
+fn component(dir: &str, name: &str) -> Component<MemorySource> {
+    let mut source = MemorySource::new();
+    source.insert(Reading::TYPE, "uint64 count\nfloat64 value");
+    let domain = Domain::with_dir(7, std::path::Path::new(dir)).unwrap();
+    Component::builder(name).domain(domain).interfaces(source).build().unwrap()
+}
+
+#[test]
+fn reading_and_writing_do_not_allocate() {
+    let dir = format!("/dev/shm/crom-noalloc-{}-io", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = component(&dir, "node");
+    let mut out = c.connect_out::<Reading>("/reading").unwrap();
+    let mut other = c.connect_out::<Reading>("/reading").unwrap();
+    let mut input = c.connect::<Reading>("/reading").unwrap();
+    let mut bytes = c.connect_bytes("/reading", Reading::TYPE, Options::default()).unwrap();
+    // The first round finds the writers and sizes what is reused afterwards.
+    let round = |n: u64,
+                 out: &mut crom::Out<Reading>,
+                 other: &mut crom::Out<Reading>,
+                 input: &mut crom::In<Reading>,
+                 bytes: &mut crom::BytesIn| {
+        out.set(&Reading { count: n, value: 0.5 }).unwrap();
+        assert!(input.updated().unwrap());
+        assert_eq!(input.get().unwrap().unwrap().count, n);
+        assert_eq!(input.get().unwrap().unwrap().count, n);
+        assert!(input.get_fresh(Duration::from_secs(60)).unwrap().is_some());
+        // This writer publishes twice per round.
+        assert_eq!(input.info().unwrap().seq, 2 * n - 1);
+        assert!(bytes.take().unwrap().is_some());
+        assert!(bytes.latest().unwrap().is_some() && !bytes.updated().unwrap());
+        // Two writers at once, and one value from each.
+        out.set(&Reading { count: n, value: 1.5 }).unwrap();
+        other.set(&Reading { count: n, value: 2.5 }).unwrap();
+        let mut sum = 0.0;
+        assert_eq!(input.drain(|m, _| sum += m.value).unwrap(), 2);
+        assert_eq!(sum, 4.0);
+        assert!(input.has_writer() && input.writers() == 2);
+    };
+    round(1, &mut out, &mut other, &mut input, &mut bytes);
+    let allocations = allocations_in(|| {
+        for n in 2..=200 {
+            round(n, &mut out, &mut other, &mut input, &mut bytes);
+        }
+    });
+    assert_eq!(allocations, 0, "the data path allocated");
+    drop((out, other, input, bytes, c));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_cycles_of_a_component_do_not_allocate() {
+    let dir = format!("/dev/shm/crom-noalloc-{}-cycle", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = component(&dir, "node");
+    let mut out = c.connect_out::<Reading>("/reading").unwrap();
+    let mut input = c.connect::<Reading>("/reading").unwrap();
+    let mut starving = c.connect::<Reading>("/nobody").unwrap();
+    input.set_max_age(Some(Duration::from_secs(60)));
+    let schedule = Schedule::every(Duration::from_micros(200)).unwrap().handle_signals(false);
+    let mut cycle = Cycle::for_component(&c, schedule).unwrap();
+    let mut held = Cycle::for_component(&c, schedule).unwrap();
+    starving.set_max_age(Some(Duration::from_secs(60)));
+    let one = |n: u64,
+               cycle: &mut Cycle,
+               held: &mut Cycle,
+               out: &mut crom::Out<Reading>,
+               input: &mut crom::In<Reading>,
+               starving: &mut crom::In<Reading>| {
+        out.set(&Reading { count: n, value: 0.25 }).unwrap();
+        let mut ports = (&mut *input,);
+        match cycle.begin(&mut ports).unwrap() {
+            Begin::Step(tick) => {
+                assert!(tick.cycle >= 1);
+                // A stretch with a name that was used before.
+                let span = cycle.span("work");
+                assert_eq!(ports.0.get().unwrap().unwrap().count, n);
+                drop(span);
+                cycle.end(&mut ports);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        // A cycle that is held: its input never had a value.
+        assert!(matches!(held.begin(&mut &mut *starving).unwrap(), Begin::Held(_)));
+    };
+    // The first cycles make the transitions to the starting state and name the stretch.
+    one(1, &mut cycle, &mut held, &mut out, &mut input, &mut starving);
+    one(2, &mut cycle, &mut held, &mut out, &mut input, &mut starving);
+    let allocations = allocations_in(|| {
+        for n in 3..=300 {
+            one(n, &mut cycle, &mut held, &mut out, &mut input, &mut starving);
+        }
+    });
+    assert_eq!(allocations, 0, "a cycle allocated");
+    let report = cycle.report();
+    assert_eq!((report.steps, report.held, held.report().held), (300, 0, 300));
+    drop((cycle, held, out, input, starving, c));
+    let _ = std::fs::remove_dir_all(&dir);
+}

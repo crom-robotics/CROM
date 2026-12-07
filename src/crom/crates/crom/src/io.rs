@@ -29,6 +29,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How often a reader that found a writer of another type looks again.
 const ATTACH_PERIOD: Duration = Duration::from_millis(20);
+/// How long a reader trusts what it last found out about its writers being alive.
+/// Finding out reads the process table: not something to do on every call.
+const LIVENESS_PERIOD: Duration = Duration::from_millis(100);
 /// Longest uninterrupted sleep of a waiting reader before checking that its writers are alive.
 const ORPHAN_CHECK: Duration = Duration::from_millis(200);
 
@@ -135,6 +138,8 @@ struct Sources {
     // (publication time, index) of the sources with something new; reused between calls.
     fresh: Vec<(u64, usize)>,
     next_attempt: Instant,
+    // How many writers were alive, and when that was found out; `None` after a change.
+    alive: std::cell::Cell<Option<(Instant, usize)>>,
 }
 
 impl Sources {
@@ -151,6 +156,7 @@ impl Sources {
             current: None,
             fresh: Vec::new(),
             next_attempt: Instant::now(),
+            alive: std::cell::Cell::new(None),
         };
         // A type clash is a programming error worth reporting at connect time.
         sources.refresh()?;
@@ -211,6 +217,8 @@ impl Sources {
             };
         }
         self.seen = Some(epoch);
+        // The writers may have changed: what was known about them is forgotten.
+        self.alive.set(None);
         Ok(())
     }
 
@@ -300,11 +308,21 @@ impl Sources {
     }
 
     fn has_writer(&self) -> bool {
-        self.list.iter().any(|s| s.reader.writer_alive())
+        self.writers() > 0
     }
 
+    // No system call unless the writers changed or what is known is older than
+    // `LIVENESS_PERIOD`.
     fn writers(&self) -> usize {
-        self.list.iter().filter(|s| s.reader.writer_alive()).count()
+        let now = Instant::now();
+        if let Some((at, count)) = self.alive.get() {
+            if now.saturating_duration_since(at) < LIVENESS_PERIOD {
+                return count;
+            }
+        }
+        let count = self.list.iter().filter(|s| s.reader.writer_alive()).count();
+        self.alive.set(Some((now, count)));
+        count
     }
 }
 
@@ -350,6 +368,8 @@ impl Snapshot {
 /// Byte-level reader: follows every writer of its topic, as they come and go.
 #[derive(Debug)]
 pub(crate) struct RawIn {
+    // The topic once more, to name it in an error without copying it on every call.
+    topic: std::sync::Arc<str>,
     endpoints: PathBuf,
     base: PathBuf,
     record: EndpointRecord,
@@ -362,6 +382,7 @@ impl RawIn {
         let sources = Sources::open(domain.shm_dir(), &record.topic, &record.ros_type, record.type_hash)?;
         let file = EndpointFile::publish(&domain.endpoints_dir(), &record)?;
         Ok(RawIn {
+            topic: record.topic.as_str().into(),
             endpoints: domain.endpoints_dir(),
             base: domain.shm_dir().to_path_buf(),
             record,
@@ -372,6 +393,11 @@ impl RawIn {
 
     pub(crate) fn topic(&self) -> &str {
         &self.record.topic
+    }
+
+    /// The topic name, shared: taking it costs no allocation.
+    pub(crate) fn topic_shared(&self) -> std::sync::Arc<str> {
+        self.topic.clone()
     }
 
     /// Points this reader at another topic of the same type. On error nothing changes.
@@ -393,6 +419,7 @@ impl RawIn {
         let record = EndpointRecord { topic, ..self.record.clone() };
         // The new record appears before the old one goes: the daemon never sees neither.
         let file = EndpointFile::publish(&self.endpoints, &record)?;
+        self.topic = record.topic.as_str().into();
         self.record = record;
         self.sources = candidate;
         self._file = file;
@@ -575,8 +602,10 @@ impl<T: Message> In<T> {
     pub fn get(&mut self) -> Result<Option<&T>, Error> {
         self.settle()?;
         if !self.cycle.frozen {
-            let topic = self.raw.topic().to_string();
-            let taken = self.raw.take(|bytes| T::decode(bytes).map_err(|e| Error::Message { topic, reason: e.0 }))?;
+            let topic = self.raw.topic_shared();
+            let taken = self
+                .raw
+                .take(|bytes| T::decode(bytes).map_err(|e| Error::Message { topic: topic.to_string(), reason: e.0 }))?;
             if let Some((value, info)) = taken {
                 self.value = Some(value);
                 self.info = Some(info);
@@ -698,10 +727,10 @@ impl<T: Message> In<T> {
     /// picture taken when the cycle began.
     pub fn drain(&mut self, mut f: impl FnMut(&T, SampleInfo)) -> Result<usize, Error> {
         self.settle()?;
-        let topic = self.raw.topic().to_string();
+        let topic = self.raw.topic_shared();
         let (value, last) = (&mut self.value, &mut self.info);
         self.raw.take_each(|bytes, info| {
-            let decoded = T::decode(bytes).map_err(|e| Error::Message { topic: topic.clone(), reason: e.0 })?;
+            let decoded = T::decode(bytes).map_err(|e| Error::Message { topic: topic.to_string(), reason: e.0 })?;
             f(&decoded, info);
             *value = Some(decoded);
             *last = Some(info);
@@ -719,7 +748,7 @@ impl<T: Viewable> In<T> {
     ///
     /// Inside a cycle it is the value the topic held when the cycle began.
     pub fn view(&mut self) -> Result<Option<T::View<'_>>, Error> {
-        let topic = self.raw.topic().to_string();
+        let topic = self.raw.topic_shared();
         let sample = if self.cycle.frozen {
             self.raw.held()
         } else {
@@ -729,7 +758,7 @@ impl<T: Viewable> In<T> {
         };
         let Some((bytes, info)) = sample else { return Ok(None) };
         self.info = Some(info);
-        T::view(bytes).map(Some).map_err(|e| Error::Message { topic, reason: e.0 })
+        T::view(bytes).map(Some).map_err(|e| Error::Message { topic: topic.to_string(), reason: e.0 })
     }
 }
 
@@ -818,10 +847,10 @@ impl DynIn {
     pub fn get(&mut self) -> Result<Option<&Value>, Error> {
         self.settle()?;
         if !self.cycle.frozen {
-            let (codec, topic) = (&self.codec, self.raw.topic().to_string());
-            let taken = self
-                .raw
-                .take(|bytes| codec.decode(bytes).map_err(|e| Error::Message { topic, reason: e.to_string() }))?;
+            let (codec, topic) = (&self.codec, self.raw.topic_shared());
+            let taken = self.raw.take(|bytes| {
+                codec.decode(bytes).map_err(|e| Error::Message { topic: topic.to_string(), reason: e.to_string() })
+            })?;
             if let Some((value, info)) = taken {
                 self.value = Some(value);
                 self.info = Some(info);
@@ -901,11 +930,11 @@ impl DynIn {
     /// Calls `f` with the new value of every writer of the topic, oldest first. See [`In::drain`].
     pub fn drain(&mut self, mut f: impl FnMut(&Value, SampleInfo)) -> Result<usize, Error> {
         self.settle()?;
-        let (codec, topic) = (&self.codec, self.raw.topic().to_string());
+        let (codec, topic) = (&self.codec, self.raw.topic_shared());
         let (value, last) = (&mut self.value, &mut self.info);
         self.raw.take_each(|bytes, info| {
             let decoded =
-                codec.decode(bytes).map_err(|e| Error::Message { topic: topic.clone(), reason: e.to_string() })?;
+                codec.decode(bytes).map_err(|e| Error::Message { topic: topic.to_string(), reason: e.to_string() })?;
             f(&decoded, info);
             *value = Some(decoded);
             *last = Some(info);

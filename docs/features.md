@@ -104,6 +104,16 @@ be, and the step does not run while that does not hold, so it never works on sta
 Late and skipped cycles are counted, and SIGINT or SIGTERM end the loop in order. See the
 API page of each language.
 
+## A data path that does not allocate
+
+In steady state, reading and writing a topic, taking the picture of a cycle, publishing
+the status of the component and tracing its steps reserve no memory and make no system
+call besides reading the clock: a test counts the allocations of thousands of cycles and
+fails on the first one. (A message type that itself allocates when it is decoded, like one
+with strings, still does; and so does the moment a writer of a topic appears or leaves.)
+`has_writer` and `writers` tell what was true at most a tenth of a second ago, instead of
+asking the system on every call.
+
 ## A life cycle for every component
 
 Every component that hands its loop to CROM has the life cycle of a ROS 2 managed node

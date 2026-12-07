@@ -68,7 +68,7 @@ writes it.
 | `view()` | the value in place, borrowed from shared memory (types that support it) |
 | `drain(f)` | call `f` with the new value of every writer, oldest first |
 | `info()` | sequence number, source timestamp and writer of the value last read |
-| `has_writer()`, `writers()` | whether the topic has live writers, and how many |
+| `has_writer()`, `writers()` (as of at most 0.1 s ago) | whether the topic has live writers, and how many |
 | `remap(name)`, `remap_when_ready(name, timeout)` | point the input at another topic |
 
 A value stays available after its writer is gone; `has_writer()` and `get_fresh()` tell
