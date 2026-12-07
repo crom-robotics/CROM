@@ -548,7 +548,10 @@ pub struct Cycle {
     step: Option<Instant>,
     over: Option<Stop>,
     // Where the monitoring tools read what these cycles are doing.
-    status: Option<StatusWriter>,
+    status: Option<Arc<StatusWriter>>,
+    // The cycles this one keeps time for: the stages of a sequence. It speaks for them
+    // to a source of time in lockstep.
+    led: Vec<Arc<StatusWriter>>,
     last_step: Duration,
     last_late: Duration,
     // Real-time scheduling of the thread that runs the cycles, once it was asked for.
@@ -638,6 +641,7 @@ impl Cycle {
             params_served: None,
             clock: None,
             logical: None,
+            led: Vec::new(),
         })
     }
 
@@ -647,7 +651,7 @@ impl Cycle {
         let mut cycle = Self::new(schedule)?;
         let name = crom_core::names::node_fqn(component.namespace(), component.name())?;
         let writer = StatusWriter::create(&component.domain().status_dir(), &name).map_err(Error::Shm)?;
-        cycle.status = Some(writer);
+        cycle.status = Some(Arc::new(writer));
         let trace = TraceWriter::create(&component.domain().trace_dir(), &name, crom_shm::DEFAULT_TRACE_CAPACITY);
         cycle.trace = Some(trace.map_err(Error::Shm)?);
         cycle.params = Some(component.params().clone());
@@ -658,6 +662,36 @@ impl Cycle {
         }
         cycle.publish(CYCLE_RUNNING);
         Ok(cycle)
+    }
+
+    /// Makes this cycle keep time for `stage`, a cycle that starts with
+    /// [`Cycle::begin_within`] this one: a sequence of components. This cycle then goes
+    /// by the clock of the domain of the stage, and answers for it to a source of time
+    /// that runs the cycles in lockstep. Call it before the first [`Cycle::begin`].
+    pub fn lead(&mut self, stage: &Cycle) {
+        if self.clock.is_none() {
+            self.clock.clone_from(&stage.clock);
+        }
+        if let Some(status) = &stage.status {
+            self.led.push(status.clone());
+        }
+    }
+
+    // Tells a source of time in lockstep that what the clock said was seen and when the
+    // next cycle is due. Returns the number these cycles wait for their turn with. A
+    // cycle that keeps time for others speaks for them: the first is due when it is,
+    // and the others never on their own.
+    fn acknowledge(&self, sequence: u32, next_ns: i64) -> Option<u64> {
+        if let Some(status) = &self.status {
+            status.acknowledge(sequence, next_ns);
+            return Some(status.id());
+        }
+        let (first, others) = self.led.split_first()?;
+        for other in others {
+            other.acknowledge(sequence, i64::MAX);
+        }
+        first.acknowledge(sequence, next_ns);
+        Some(first.id())
     }
 
     // The clock and what it says, if its source runs the cycles of the domain in lockstep.
@@ -767,9 +801,7 @@ impl Cycle {
                 // In lockstep, the source of time is told that no cycle of ours is due.
                 match self.lockstep_clock() {
                     Some((clock, state)) => {
-                        if let Some(status) = &self.status {
-                            status.acknowledge(state.sequence(), i64::MAX);
-                        }
+                        self.acknowledge(state.sequence(), i64::MAX);
                         clock.wait_change(&state, self.schedule.period.min(SLEEP_SLICE))?;
                     }
                     None => std::thread::sleep(self.schedule.period.min(SLEEP_SLICE)),
@@ -794,10 +826,7 @@ impl Cycle {
                     // The source of time is told when our next cycle is due, and the
                     // cycle that is due waits for its turn: one at a time, in an order
                     // that is always the same.
-                    let turn = self.status.as_ref().map(|status| {
-                        status.acknowledge(state.sequence(), next);
-                        status.id()
-                    });
+                    let turn = self.acknowledge(state.sequence(), next);
                     if now >= next && turn == Some(state.turn) {
                         self.scheduled = Instant::now();
                         break;
@@ -865,7 +894,7 @@ impl Cycle {
         loop {
             let (request, transition) = if let Some(first) = self.startup.iter_mut().find_map(Option::take) {
                 (Asker::Startup, first)
-            } else if let Some((seq, code)) = self.status.as_ref().and_then(StatusWriter::pending) {
+            } else if let Some((seq, code)) = self.status.as_ref().and_then(|status| status.pending()) {
                 let Some(transition) = Transition::from_code(code) else {
                     self.answer(Asker::Mailbox(seq), TRANSITION_UNKNOWN);
                     continue;
@@ -1071,6 +1100,7 @@ trait Stage {
     // Runs its part of the cycle in progress of `whole`; tells whether it asked to stop.
     fn run_once(&mut self, whole: &Cycle) -> Result<bool, Error>;
     fn report(&self) -> RunReport;
+    fn cycle(&self) -> &Cycle;
 }
 
 struct StageOf<P, F> {
@@ -1098,6 +1128,10 @@ impl<P: Ports, F: FnMut(&Ctx<'_>, &mut P) -> Result<(), Error>> Stage for StageO
 
     fn report(&self) -> RunReport {
         self.cycle.report()
+    }
+
+    fn cycle(&self) -> &Cycle {
+        &self.cycle
     }
 }
 
@@ -1194,6 +1228,10 @@ impl<'a> Sequence<'a> {
             stages.push((name, make(stage_schedule)?));
         }
         let mut whole = Cycle::new(schedule)?;
+        // The time of the sequence is the time of its components.
+        for (_, stage) in &stages {
+            whole.lead(stage.cycle());
+        }
         loop {
             match whole.begin(&mut ())? {
                 Begin::Step(_) => {

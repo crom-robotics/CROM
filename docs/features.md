@@ -217,8 +217,8 @@ nothing else: not on the load of the machine, nor on which process woke up first
 `crom bag play --lockstep` plays a recording that way, as fast as the components can
 follow or as slowly as they need, and every replay is the same replay. A component that
 does not answer is named, and time does not go on without it. (Who takes part: the
-components that hand their loop to CROM. A program with a loop of its own, and a
-`Sequence` of components, still go by themselves.)
+components that hand their loop to CROM, on their own or several in a `Sequence`, which
+takes one turn for all of them. A program with a loop of its own still goes by itself.)
 
 Not there yet: a simulator advanced in lockstep the same way, and a common time for
 machines whose clocks are not synchronised.

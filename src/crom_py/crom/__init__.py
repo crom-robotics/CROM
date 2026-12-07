@@ -1812,6 +1812,8 @@ class Sequence:
                     _lib.check(lib.crom_cycle_create(
                         component._get(), ctypes.byref(stage_schedule), ctypes.byref(pointer)))
                     cycles.append(pointer)
+                    # The time of the sequence is the time of its components.
+                    _lib.check(lib.crom_cycle_lead(whole, pointer))
                 while True:
                     _lib.check(lib.crom_cycle_begin(whole, None, 0, ctypes.byref(tick)))
                     if tick.kind == _lib.TICK_STOP:

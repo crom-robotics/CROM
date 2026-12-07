@@ -1983,6 +1983,8 @@ public:
     for (const auto & stage : stages_) {
       detail::check(crom_cycle_create(stage.component, &stage_schedule, &created));
       cycles.emplace_back(created);
+      // The time of the sequence is the time of its components.
+      detail::check(crom_cycle_lead(whole.get(), created));
     }
     for (;; ) {
       crom_tick_t tick{};

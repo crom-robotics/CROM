@@ -697,6 +697,12 @@ crom_status_t crom_log(crom_component_t * component, int32_t level, const char *
  * CROM_LOG_LEVEL says). */
 crom_status_t crom_log_set_level(crom_component_t * component, int32_t level);
 
+/* Makes `cycle` keep time for `stage`, a cycle that starts with crom_cycle_begin_within()
+ * it: a sequence of components. `cycle` then goes by the clock of the domain of the stage,
+ * and answers for it to a source of time that runs the cycles in lockstep. To be called
+ * for every stage before the first crom_cycle_begin() of `cycle`. */
+crom_status_t crom_cycle_lead(crom_cycle_t * cycle, const crom_cycle_t * stage);
+
 /* ---- Time ----
  *
  * The time of the application is the clock of the domain. Usually it is the clock of the

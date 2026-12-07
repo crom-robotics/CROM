@@ -1047,6 +1047,22 @@ pub unsafe extern "C" fn crom_cycle_begin_within(
     })
 }
 
+/// Makes `cycle` keep time for `stage`, which starts with `crom_cycle_begin_within` it.
+#[no_mangle]
+pub unsafe extern "C" fn crom_cycle_lead(cycle: *mut crom_cycle_t, stage: *const crom_cycle_t) -> crom_status_t {
+    guard(|| {
+        if std::ptr::eq(cycle.cast_const(), stage) {
+            return Err(argument("a cycle cannot be a stage of itself"));
+        }
+        // SAFETY: a non-null handle was created by this library; it is only read here, and
+        // it is not `cycle` (checked above).
+        let stage = unsafe { stage.as_ref() }.ok_or_else(|| argument("stage is null"))?;
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(cycle, "cycle") }?.inner.lead(&stage.inner);
+        Ok(())
+    })
+}
+
 /// Closes the cycle whose step just ran.
 #[no_mangle]
 pub unsafe extern "C" fn crom_cycle_end(

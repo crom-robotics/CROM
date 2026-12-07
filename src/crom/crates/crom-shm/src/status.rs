@@ -154,6 +154,9 @@ impl std::fmt::Debug for StatusWriter {
     }
 }
 
+// SAFETY: once created, the page is only read and written through atomics.
+unsafe impl Sync for StatusWriter {}
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 

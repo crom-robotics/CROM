@@ -525,3 +525,88 @@ fn lockstep_goes_on_without_who_is_not_there_and_gives_up_on_who_does_not_answer
         running.join().unwrap();
     });
 }
+
+#[test]
+fn a_sequence_of_components_goes_by_the_clock_of_the_domain_and_takes_its_turn() {
+    let t = TestDomain::new();
+    let lockstep = Lockstep::claim(&t.domain(), ClockSource::Simulation, T0).unwrap().unwrap();
+    let (first, second, alone) = (t.component("first"), t.component("second"), t.component("alone"));
+    let seen: Mutex<Vec<(&str, i64)>> = Mutex::new(Vec::new());
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        // Whatever happens below, everybody is let go: first told to end, then left to
+        // run by the clock of the system, where they see it.
+        let mut lockstep = lockstep;
+        let _let_go = OnDrop(|| done.store(true, Ordering::SeqCst));
+        // Two components in one thread, one after the other, and another on its own.
+        let sequence = scope.spawn(|| {
+            let mut sequence = crom::Sequence::new();
+            for (name, component) in [("first", &first), ("second", &second)] {
+                let (seen, done) = (&seen, &done);
+                sequence
+                    .add(component, (), move |ctx, _| {
+                        if done.load(Ordering::SeqCst) {
+                            ctx.stop();
+                        } else {
+                            seen.lock().unwrap().push((name, ctx.now_ns()));
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            sequence.run(schedule(10)).unwrap()
+        });
+        let single = scope.spawn(|| {
+            let mut cycle = Cycle::for_component(&alone, schedule(20)).unwrap();
+            loop {
+                match cycle.begin(&mut ()).unwrap() {
+                    Begin::Step(tick) => {
+                        if done.load(Ordering::SeqCst) {
+                            cycle.stop();
+                        } else {
+                            seen.lock().unwrap().push(("alone", tick.now_ns));
+                        }
+                        cycle.end(&mut ());
+                    }
+                    Begin::Stop(_) => return,
+                    _ => {}
+                }
+            }
+        });
+        // Until the three are there, nobody is asked to run.
+        let begun = Instant::now();
+        while crom_shm::scan_status(&t.domain().status_dir()).map_or(0, |found| found.len()) < 3 {
+            assert!(begun.elapsed() < Duration::from_secs(20), "the components never ran cycles");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut now = T0;
+        for _ in 0..5 {
+            lockstep.advance(now);
+            now = lockstep.run_due(&|| false).unwrap().expect("somebody runs cycles");
+        }
+        // Each instant: the component on its own (its name comes first), then the
+        // sequence, whose two components run in their order; at the rate of each.
+        let expected = [
+            ("alone", T0),
+            ("first", T0),
+            ("second", T0),
+            ("first", T0 + 10 * MS),
+            ("second", T0 + 10 * MS),
+            ("alone", T0 + 20 * MS),
+            ("first", T0 + 20 * MS),
+            ("second", T0 + 20 * MS),
+            ("first", T0 + 30 * MS),
+            ("second", T0 + 30 * MS),
+            ("alone", T0 + 40 * MS),
+            ("first", T0 + 40 * MS),
+            ("second", T0 + 40 * MS),
+        ];
+        assert_eq!(*seen.lock().unwrap(), expected);
+        done.store(true, Ordering::SeqCst);
+        drop(lockstep);
+        let report = sequence.join().unwrap();
+        single.join().unwrap();
+        assert_eq!(report.stages.len(), 2);
+        assert!(report.stages.iter().all(|(_, stage)| stage.steps >= 5), "{report:?}");
+    });
+}

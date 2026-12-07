@@ -272,6 +272,7 @@ def _declare(lib):
         'crom_param_set': (c.c_int, [void_p, c.POINTER(CParamValue)]),
         'crom_component_serve_parameters': (c.c_int, [void_p]),
         'crom_now_ns': (c.c_int, [void_p, c.POINTER(c.c_int64)]),
+        'crom_cycle_lead': (c.c_int, [void_p, void_p]),
         'crom_tf_create': (c.c_int, [void_p, out_ptr]),
         'crom_tf_destroy': (None, [void_p]),
         'crom_tf_update': (c.c_int, [void_p]),
