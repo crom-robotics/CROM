@@ -253,7 +253,14 @@ answer = service.take()             # (number, response), or None
 # Or, in a program that may block, one call: it waits for the server, asks, and returns
 # the answer (a crom.Error with Status.UNANSWERED says what was missing).
 response = service.ask(AddTwoInts.Request(a=2, b=3))               # timeout=5.0 by default
+
+# In a step, which must not wait: ask in one cycle, look in the ones that follow.
+service.call(AddTwoInts.Request(a=2, b=3))
+response = service.answer()         # the answer to the last request, once; None until then
 ```
+
+Inside a step, `ask`, `call_wait` and `wait` are refused (`crom.Status.WOULD_BLOCK`), and
+nothing is sent: a step has a pace to keep, and a slow server must not take it away.
 
 `crom.service()` gives the type of a service, with its `Request` and `Response` classes.
 

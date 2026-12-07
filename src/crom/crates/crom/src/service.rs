@@ -248,6 +248,10 @@ impl BytesClient {
         if !self.inbox.items.is_empty() {
             return Ok(true);
         }
+        // Looking without waiting is always allowed.
+        if !timeout.is_zero() {
+            crate::run::may_wait(&self.name, "wait()", "answer() in a later cycle")?;
+        }
         self.replies.wait(timeout)
     }
 
@@ -256,6 +260,7 @@ impl BytesClient {
     /// is an [`Error::Unanswered`] that says what was missing. Not for a step that must
     /// not block: there, [`BytesClient::call`] and [`BytesClient::answer`].
     pub fn ask(&mut self, request: &[u8], timeout: Duration) -> Result<&[u8], Error> {
+        crate::run::may_wait(&self.name, "ask()", "call() and, in a later cycle, answer()")?;
         let deadline = Instant::now() + timeout;
         let unanswered = |name: &str, reason: String| Error::Unanswered { name: name.to_string(), reason };
         while !self.server_ready() {
@@ -464,6 +469,7 @@ impl<S: Service> Client<S> {
     /// not arrive in time (it may still arrive: [`Client::take`] hands it out then). Not
     /// for a step that must not block.
     pub fn call_wait(&mut self, request: &S::Request, timeout: Duration) -> Result<Option<S::Response>, Error> {
+        crate::run::may_wait(self.raw.name(), "call_wait()", "call() and, in a later cycle, answer()")?;
         let number = self.call(request)?;
         let deadline = Instant::now() + timeout;
         loop {

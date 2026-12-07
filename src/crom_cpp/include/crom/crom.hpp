@@ -758,13 +758,33 @@ public:
     return arrived;
   }
 
+  /// The answer to the last request sent with call(), once, when it has arrived; nothing
+  /// until then, and afterwards. For a step, which must not wait:
+  ///
+  ///   add.call(request);                          // in one cycle
+  ///   if (auto response = add.answer()) { ... }   // in the ones that follow
+  std::optional<Response> answer()
+  {
+    const std::uint8_t * data = nullptr;
+    std::size_t size = 0;
+    bool available = false;
+    detail::check(crom_client_answer(handle_.get(), &data, &size, &available));
+    if (!available) {
+      return std::nullopt;
+    }
+    Response response;
+    cdr::decode(data, size, response);
+    return response;
+  }
+
   /// Asks and waits for the answer, all in one: waits for a server if there is none yet,
   /// sends the request and returns its answer, within `timeout` in all. Otherwise it
   /// throws a crom::Error (Status::Unanswered) that says what was missing.
   ///
   ///   const auto response = add.ask(request);
   ///
-  /// Not for a step that must not block: there, call() and take().
+  /// For a program without a cycle. Inside a step it is refused (Status::WouldBlock): a
+  /// step must not wait, or it loses its pace. There, call() and answer().
   Response ask(const Request & request, std::chrono::nanoseconds timeout = std::chrono::seconds(5))
   {
     detail::encode_into(request, buffer_);
@@ -783,6 +803,11 @@ public:
   /// that must not block.
   std::optional<Response> call_wait(const Request & request, std::chrono::nanoseconds timeout)
   {
+    if (crom_in_step()) {
+      throw Error(
+              Status::WouldBlock,
+              "call_wait() waits; in a step use call() and, in a later cycle, answer()");
+    }
     const std::uint64_t number = call(request);
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     for (;; ) {

@@ -1056,6 +1056,42 @@ TEST(Service, asking_and_waiting_for_the_answer_all_in_one)
   worker.join();
 }
 
+TEST(Service, a_step_does_not_wait_it_asks_and_looks_later)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  auto server = node.serve<AddTwoInts>("/add");
+  auto client = node.client<AddTwoInts>("/add");
+  EXPECT_FALSE(client.answer());
+  std::vector<crom::Status> refused;
+  std::optional<std::pair<std::uint64_t, std::int64_t>> answered;
+  const auto report = node.run(
+    crom::Schedule::every(2ms).max_cycles(40).handle_signals(false), crom::Inputs(),
+    [&](crom::Cycle & cycle) {
+      if (cycle.number() == 1) {
+        // What waits is refused, with what to use instead, and sends nothing.
+        refused.push_back(status_of([&] {client.ask(numbers(1, 1), 20s);}));
+        refused.push_back(status_of([&] {client.call_wait(numbers(1, 1), 20s);}));
+        refused.push_back(status_of([&] {client.wait(1s);}));
+        // The way of a step: ask now...
+        EXPECT_EQ(client.call(numbers(20, 22)), 1u);
+      }
+      // ...and look in the cycles that follow, without waiting.
+      if (auto response = client.answer()) {
+        answered = std::make_pair(cycle.number(), response->sum);
+      }
+      server.serve(add);
+    });
+  EXPECT_EQ(
+    refused, (std::vector<crom::Status>(3, crom::Status::WouldBlock)));
+  ASSERT_TRUE(answered);
+  EXPECT_GT(answered->first, 1u);
+  EXPECT_EQ(answered->second, 42);
+  EXPECT_EQ(report.steps, 40u);
+  EXPECT_EQ(report.deadline_misses, 0u);
+  EXPECT_FALSE(client.answer()) << "an answer is given once";
+}
+
 TEST(Service, what_is_wrong_is_reported_and_harms_nobody)
 {
   Domain domain;

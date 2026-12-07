@@ -237,6 +237,10 @@ if let Some((answered, response)) = service.take()? { /* `answered == number` */
 // One call: it waits for the server, asks, and returns the answer (an
 // `Error::Unanswered` says what was missing).
 let response = service.ask(&request, Duration::from_secs(5))?;
+
+// In a step, which must not wait: ask in one cycle, look in the ones that follow.
+service.call(&request)?;
+if let Some(response) = service.answer()? { /* the answer to the last request, once */ }
 ```
 
 There are no callbacks. `Server::serve` answers every request that arrived, in order;
@@ -245,6 +249,10 @@ request goes with its answer). `Client::server_ready` tells whether somebody ser
 request made while nobody does is asked to nobody, and a server does not do what was asked
 before it started. An answer is not lost because the server that gave it has left. Every client gets only its own answers. `Options::capacity` is the
 largest request and the largest response.
+
+Inside a step (`crom::in_step()`), the calls that wait for somebody else (`ask`,
+`call_wait`, `wait`, and `ask` and `wait` of an action client) are refused with
+`Error::WouldBlock`, and nothing is sent: a step has a pace to keep.
 
 A service type implements `crom::Service` (its name, `pkg/srv/Name`, and its request and
 response messages); `serve_bytes` and `client_bytes` work with encoded messages for a type

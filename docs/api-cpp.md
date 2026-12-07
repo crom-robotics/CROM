@@ -302,7 +302,14 @@ if (auto answer = service.take()) { /* answer->first == number, answer->second.s
 // Or, in a program that may block, one call: it waits for the server, asks, and
 // returns the answer (a crom::Error with Status::Unanswered says what was missing).
 const auto response = service.ask(request);       // 5 s by default; ask(request, 1s)
+
+// In a step, which must not wait: ask in one cycle, look in the ones that follow.
+service.call(request);
+if (auto response = service.answer()) { /* the answer to the last request, once */ }
 ```
+
+Inside a step, `ask`, `call_wait` and `wait` are refused (`crom::Status::WouldBlock`), and
+nothing is sent: a step has a pace to keep, and a slow server must not take it away.
 
 `crom_generate_interfaces(my_node example_interfaces/srv/AddTwoInts)` generates the type
 of the service, with its `Request` and its `Response`.

@@ -34,7 +34,8 @@ enum class Status : int
   Shm = 8,           ///< Shared memory failure (for example, no reader place left).
   Io = 9,            ///< File system failure.
   Internal = 10,     ///< A defect inside CROM was contained.
-  Unanswered = 11    ///< A request got no answer: nobody serves, or it did not come in time.
+  Unanswered = 11,   ///< A request got no answer: nobody serves, or it did not come in time.
+  WouldBlock = 12    ///< A call that waits was made inside a step, which must not wait.
 };
 
 /// Every failure of the CROM API.

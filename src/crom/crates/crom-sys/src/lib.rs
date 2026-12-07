@@ -61,6 +61,8 @@ pub const CROM_ERR_IO: crom_status_t = 9;
 pub const CROM_ERR_INTERNAL: crom_status_t = 10;
 /// A request got no answer: nobody serves, or the answer did not come in time.
 pub const CROM_ERR_UNANSWERED: crom_status_t = 11;
+/// A call that waits was made inside a step, which must not wait.
+pub const CROM_ERR_WOULD_BLOCK: crom_status_t = 12;
 
 /// A component.
 pub struct crom_component_t {
@@ -133,6 +135,7 @@ impl From<Error> for Fail {
             Error::TooLarge { .. } => CROM_ERR_TOO_LARGE,
             Error::Message { .. } => CROM_ERR_MESSAGE,
             Error::Unanswered { .. } => CROM_ERR_UNANSWERED,
+            Error::WouldBlock { .. } => CROM_ERR_WOULD_BLOCK,
             Error::Parameter { .. } => CROM_ERR_ARGUMENT,
             Error::Shm(_) => CROM_ERR_SHM,
             Error::Io(_) => CROM_ERR_IO,
@@ -1432,6 +1435,43 @@ pub unsafe extern "C" fn crom_client_ask(
         }
         Ok(())
     })
+}
+
+/// The answer to the last request sent, once, when it has arrived.
+#[no_mangle]
+pub unsafe extern "C" fn crom_client_answer(
+    client: *mut crom_client_t,
+    data: *mut *const u8,
+    len: *mut usize,
+    available: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        required(data, "data")?;
+        required(len, "len")?;
+        required(available, "available")?;
+        // SAFETY: forwarded from the caller; the output pointers were checked above.
+        unsafe {
+            match handle(client, "client")?.inner.answer()? {
+                Some(bytes) => {
+                    data.write(bytes.as_ptr());
+                    len.write(bytes.len());
+                    available.write(true);
+                }
+                None => {
+                    data.write(std::ptr::null());
+                    len.write(0);
+                    available.write(false);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Whether the calling thread is running the step of a component right now.
+#[no_mangle]
+pub extern "C" fn crom_in_step() -> bool {
+    crom::in_step()
 }
 
 /// Blocks until an answer may have arrived.

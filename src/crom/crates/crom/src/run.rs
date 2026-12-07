@@ -27,6 +27,31 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+thread_local! {
+    // How many steps this thread is inside of (a stage of a sequence is inside two).
+    static STEPS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Whether this thread is running the step of a component right now.
+///
+/// A step has a pace to keep: the calls that wait for somebody else (asking a service
+/// and waiting for its answer, waiting for a goal to end) are refused inside one, with
+/// [`Error::WouldBlock`]. A step asks in one cycle and looks at the answer in a later one.
+pub fn in_step() -> bool {
+    STEPS.with(|steps| steps.get() > 0)
+}
+
+// Refuses a call that waits when it is made inside a step. `instead` is what to use there.
+pub(crate) fn may_wait(name: &str, call: &str, instead: &str) -> Result<(), Error> {
+    if in_step() {
+        return Err(Error::WouldBlock {
+            name: name.to_string(),
+            what: format!("{call} waits; in a step use {instead}"),
+        });
+    }
+    Ok(())
+}
+
 /// How often what is asked from outside is looked at while cycles run: a fast cycle does
 /// not pay for it every time.
 const SERVE_PERIOD: Duration = Duration::from_millis(10);
@@ -544,6 +569,15 @@ pub struct Cycle {
     params_served: Option<Instant>,
 }
 
+impl Drop for Cycle {
+    fn drop(&mut self) {
+        // A cycle that goes away in the middle of a step leaves the thread out of it.
+        if self.step.take().is_some() {
+            STEPS.with(|steps| steps.set(steps.get().saturating_sub(1)));
+        }
+    }
+}
+
 // Who asked for a transition, to tell it how it went.
 #[derive(Debug, Clone, Copy)]
 enum Asker {
@@ -747,6 +781,7 @@ impl Cycle {
         }
         if state == PortState::Ready {
             self.step = Some(Instant::now());
+            STEPS.with(|steps| steps.set(steps.get() + 1));
             return Ok(Begin::Step(tick));
         }
         ports.each(&mut |port| port.end_cycle());
@@ -868,6 +903,7 @@ impl Cycle {
     pub fn end<P: Ports + ?Sized>(&mut self, ports: &mut P) {
         ports.each(&mut |port| port.end_cycle());
         let Some(started) = self.step.take() else { return };
+        STEPS.with(|steps| steps.set(steps.get().saturating_sub(1)));
         self.last_step = started.elapsed();
         if let Some(trace) = &self.trace {
             let start = self.mono_ns(started);

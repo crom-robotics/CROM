@@ -330,6 +330,74 @@ fn asking_and_waiting_for_the_answer_all_in_one() {
 }
 
 #[test]
+fn a_step_does_not_wait_for_an_answer_it_asks_and_looks_later() {
+    let t = TestDomain::new();
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+    let mut server = server_side.serve::<Add>("/add").unwrap();
+    let mut client = client_side.client::<Add>("/add").unwrap();
+    assert!(!crom::in_step());
+    let schedule = crom::Schedule::every(Duration::from_millis(2)).unwrap().handle_signals(false).max_cycles(40);
+    let mut refused = Vec::new();
+    let mut answers = Vec::new();
+    let report = client_side
+        .run(schedule, &mut client, |ctx, client| {
+            assert!(crom::in_step());
+            if ctx.cycle() == 1 {
+                // What waits is refused, with what to use instead, and sends nothing.
+                for result in [
+                    client.ask(&AddRequest { a: 1, b: 1 }, LONG).map(|_| ()),
+                    client.call_wait(&AddRequest { a: 1, b: 1 }, LONG).map(|_| ()),
+                ] {
+                    match result {
+                        Err(Error::WouldBlock { name, what }) => refused.push(format!("{name}: {what}")),
+                        other => panic!("not refused: {other:?}"),
+                    }
+                }
+                // The way of a step: ask now...
+                assert_eq!(client.call(&AddRequest { a: 20, b: 22 })?, 1, "the refused calls sent nothing");
+            }
+            // ...and look in the cycles that follow, without waiting.
+            if let Some(answer) = client.answer()? {
+                answers.push((ctx.cycle(), answer.sum));
+            }
+            // The server of this test lives in the same thread: it serves between looks.
+            server.serve(add)?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!crom::in_step());
+    assert_eq!(refused.len(), 2);
+    assert!(refused[0].contains("/add: ask() waits; in a step use call()"), "{refused:?}");
+    assert!(refused[1].contains("call_wait() waits"), "{refused:?}");
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0].1, 42);
+    assert!(answers[0].0 > 1, "the answer came in a later cycle");
+    // The step never waited: no cycle was late for it.
+    assert_eq!((report.steps, report.deadline_misses), (40, 0));
+    // Outside a step, waiting is allowed again.
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let stop = &stop;
+        let server = &mut server;
+        scope.spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                server.serve(add).unwrap();
+                std::thread::yield_now();
+            }
+        });
+        let asked = client.ask(&AddRequest { a: 2, b: 3 }, LONG);
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(asked.unwrap(), AddResponse { sum: 5 });
+    });
+    // A cycle that goes away in the middle of a step leaves the thread out of it.
+    let mut cycle = crom::Cycle::new(schedule).unwrap();
+    assert!(matches!(cycle.begin(&mut ()).unwrap(), crom::Begin::Step(_)));
+    assert!(crom::in_step());
+    drop(cycle);
+    assert!(!crom::in_step());
+}
+
+#[test]
 fn every_client_gets_its_own_answers() {
     let t = TestDomain::new();
     let mut c = t.component("node");

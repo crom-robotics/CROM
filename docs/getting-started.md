@@ -385,8 +385,20 @@ There is no callback in the server. A hundred times per second its step looks at
 requests that arrived and answers them, like it would read any input: when a request is
 served is decided by the component, not by whoever happens to ask. `ask` waits for the
 server if it is not there yet, sends the request and returns the answer, or says what was
-missing; a component whose step must not wait sends the request (`call`) and looks for the
-answer in a later cycle.
+missing.
+
+`ask` is for a program like this client, which has nothing else to do. A component that
+runs cycles must not wait for anybody, or a slow server would take its pace away: inside a
+step `ask` is refused, and the step does this instead:
+
+```python
+def step(cycle):
+    if cycle.number == 1:
+        service.call(AddTwoInts.Request(a=2, b=3))   # ask, and go on
+    response = service.answer()                      # None until the answer is there
+    if response is not None:
+        ...
+```
 
 Requests are not lost when several arrive between two looks of the server, and every
 client gets its own answers. `add_two_ints_server_cpp`, `add_two_ints_server_py`,

@@ -67,6 +67,14 @@ pub enum Error {
         /// What happened.
         reason: String,
     },
+    /// A call that waits was made inside a step, which must not wait: it would break the
+    /// pace of the component. Nothing was sent.
+    WouldBlock {
+        /// Service, action or topic involved.
+        name: String,
+        /// The call, and what to use in a step instead.
+        what: String,
+    },
     /// A parameter cannot be declared or set like that.
     Parameter {
         /// Parameter involved.
@@ -94,6 +102,9 @@ impl fmt::Display for Error {
             }
             Error::Message { topic, reason } => write!(f, "topic '{topic}': {reason}"),
             Error::Unanswered { name, reason } => write!(f, "{name}: {reason}"),
+            Error::WouldBlock { name, what } => {
+                write!(f, "{name}: {what}: a step must not wait, or it loses its pace")
+            }
             Error::Parameter { name, reason } => write!(f, "parameter '{name}': {reason}"),
             Error::Shm(e) => write!(f, "shared memory: {e}"),
             Error::Io(e) => write!(f, "{e}"),

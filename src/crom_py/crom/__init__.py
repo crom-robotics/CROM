@@ -544,6 +544,15 @@ class Ticket:
     seq: int
 
 
+def _refuse_in_step(name, call):
+    # A step has a pace to keep: what waits for somebody else is not for it.
+    if _lib.lib.crom_in_step():
+        raise Error(
+            Status.WOULD_BLOCK,
+            f'{name}: {call} waits; in a step use call() and, in a later cycle, answer(): '
+            'a step must not wait, or it loses its pace')
+
+
 def _view(data, size):
     # Decoded straight from memory that stays untouched until the next call.
     return (ctypes.c_ubyte * size.value).from_address(data.value) if size.value else b''
@@ -702,9 +711,13 @@ class Client(_Handle):
 
         Waits for a server if there is none yet, sends the request and returns its
         answer, within ``timeout`` seconds in all. Otherwise it raises a ``crom.Error``
-        (``Status.UNANSWERED``) that says what was missing. Not for a step that must not
-        block: there, :meth:`call` and :meth:`take`.
+        (``Status.UNANSWERED``) that says what was missing.
+
+        For a program without a cycle. Inside a step it is refused
+        (``Status.WOULD_BLOCK``): a step must not wait, or it loses its pace. There,
+        :meth:`call` and :meth:`answer`.
         """
+        _refuse_in_step(self.name, 'ask()')
         if not isinstance(request, self._service.Request):
             raise Error(
                 Status.MESSAGE,
@@ -736,6 +749,7 @@ class Client(_Handle):
         Returns ``None`` if it did not arrive in time (it may still arrive: :meth:`take`
         hands it out then). Not for a step that must not block.
         """
+        _refuse_in_step(self.name, 'call_wait()')
         deadline = time.monotonic() + _seconds_to_ns(timeout, 'timeout') / 1e9
         number = self.call(request)
         while True:
@@ -749,6 +763,21 @@ class Client(_Handle):
             if left <= 0:
                 return None
             self.wait(left)
+
+    def answer(self):
+        """Return the answer to the last request sent with :meth:`call`, once.
+
+        ``None`` until it has arrived, and afterwards. For a step, which must not wait:
+
+            add.call(request)            # in one cycle
+            response = add.answer()      # in the ones that follow: None until it is there
+        """
+        data, size, available = ctypes.c_void_p(), ctypes.c_size_t(), ctypes.c_bool()
+        _lib.check(_lib.lib.crom_client_answer(
+            self._get(), ctypes.byref(data), ctypes.byref(size), ctypes.byref(available)))
+        if not available.value:
+            return None
+        return _decode(self._service.Response, _view(data, size))
 
 
 class Component(_Handle):

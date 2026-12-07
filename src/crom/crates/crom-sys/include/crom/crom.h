@@ -67,7 +67,9 @@ typedef enum crom_status_t
   /* A defect inside CROM was contained; the handle involved should be destroyed. */
   CROM_ERR_INTERNAL = 10,
   /* A request got no answer: nobody serves, or the answer did not come in time. */
-  CROM_ERR_UNANSWERED = 11
+  CROM_ERR_UNANSWERED = 11,
+  /* A call that waits was made inside a step, which must not wait. Nothing was sent. */
+  CROM_ERR_WOULD_BLOCK = 12
 } crom_status_t;
 
 /* A component: it appears on the ROS graph as a node. */
@@ -462,10 +464,22 @@ crom_status_t crom_client_call(crom_client_t * client, const uint8_t * data, siz
 crom_status_t crom_client_take(
   crom_client_t * client, const uint8_t ** data, size_t * len, uint64_t * seq, bool * available);
 
+/* The answer to the last request sent with crom_client_call, once, when it has arrived:
+ * `*available` tells. Answers to older requests are dropped. For a step, which must not
+ * wait: it asks in one cycle and looks here in the ones that follow. `*data` stays valid
+ * until the next call on this client. */
+crom_status_t crom_client_answer(
+  crom_client_t * client, const uint8_t ** data, size_t * len, bool * available);
+
+/* Whether the calling thread is running the step of a component right now (between a
+ * crom_cycle_begin that gave a step and its crom_cycle_end). The calls that wait for
+ * somebody else are refused there with CROM_ERR_WOULD_BLOCK: a step has a pace to keep. */
+bool crom_in_step(void);
+
 /* Asks and waits for the answer, all in one: waits for a server if there is none yet,
  * sends the request and gives its answer, within `timeout_ns` in all. Otherwise it is
  * CROM_ERR_UNANSWERED, and crom_last_error() says what was missing. `*answer` stays valid
- * until the next call on this client. Not for a step that must not block. */
+ * until the next call on this client. Refused inside a step (CROM_ERR_WOULD_BLOCK). */
 crom_status_t crom_client_ask(
   crom_client_t * client, const uint8_t * data, size_t len, int64_t timeout_ns,
   const uint8_t ** answer, size_t * answer_len);

@@ -648,6 +648,9 @@ impl BytesActionClient {
         if !self.events.is_empty() {
             return Ok(true);
         }
+        if !timeout.is_zero() {
+            crate::run::may_wait(&self.name, "wait()", "feedback() and result() in the cycles that follow")?;
+        }
         // News and answers come by different ways: short waits on one, looking at all.
         let deadline = Instant::now() + timeout;
         loop {
@@ -1187,6 +1190,11 @@ impl<A: Action> ActionClient<A> {
         timeout: Duration,
         mut news: impl FnMut(&A::Feedback),
     ) -> Result<Outcome<A>, Error> {
+        crate::run::may_wait(
+            self.raw.name(),
+            "ask()",
+            "send() and, in the cycles that follow, feedback() and result()",
+        )?;
         let deadline = Instant::now() + timeout;
         while !self.server_ready() {
             if Instant::now() >= deadline {

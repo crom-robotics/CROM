@@ -134,6 +134,13 @@ answers a request). A client is one call (`ask`): it waits for the server if it 
 there yet, sends the request and returns the answer, or says what was missing. Nothing to
 spin, no futures, and no way to deadlock by asking from the wrong place.
 
+**A step never waits for somebody else.** A component that runs cycles has a pace to keep,
+and a server that is slow to answer must not take it away. So inside a step the calls
+that wait (`ask`, and waiting for a goal to end) are refused, by CROM and not by
+convention, with an error that says what to use: the step asks in one cycle (`call`) and
+looks at the answer in the ones that follow (`answer()`), like it reads any input. `ask`
+is for what has no cycle: a tool, a script, the start of a program.
+
 Between components of one machine the requests and the answers travel in shared memory,
 without `cromd`. With `cromd`, the same service is one more service of ROS 2: nodes
 outside call it, and a client whose service nobody serves on its machine is answered by

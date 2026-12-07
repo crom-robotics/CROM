@@ -811,6 +811,36 @@ def test_asking_and_waiting_for_the_answer_all_in_one(domain):
         worker.join()
 
 
+def test_a_step_does_not_wait_it_asks_and_looks_later(domain):
+    node = domain.component('node')
+    server = node.serve(AddTwoInts, '/add')
+    client = node.client(AddTwoInts, '/add')
+    assert client.answer() is None
+    refused, answered = [], []
+
+    def step(cycle):
+        if cycle.number == 1:
+            # What waits is refused, with what to use instead, and sends nothing.
+            refused.append(status_of(client.ask, AddTwoInts.Request(a=1, b=1), 20))
+            refused.append(status_of(client.call_wait, AddTwoInts.Request(a=1, b=1), 20))
+            refused.append(status_of(client.wait, 1.0))
+            # The way of a step: ask now...
+            assert client.call(AddTwoInts.Request(a=20, b=22)) == 1
+        # ...and look in the cycles that follow, without waiting.
+        response = client.answer()
+        if response is not None:
+            answered.append((cycle.number, response.sum))
+        server.serve(add)
+
+    report = node.run(step, period=0.002, max_cycles=40, handle_signals=False)
+    assert refused == [crom.Status.WOULD_BLOCK] * 3
+    assert len(answered) == 1 and answered[0][1] == 42 and answered[0][0] > 1, answered
+    assert report.steps == 40
+    assert client.answer() is None, 'an answer is given once'
+    # Outside a step, the same calls wait as they say.
+    assert client.call_wait(AddTwoInts.Request(a=1, b=1), 0.01) is None
+
+
 def test_what_is_wrong_with_a_service_is_reported_and_harms_nobody(domain):
     node = domain.component('node')
     # Types that are not service types.

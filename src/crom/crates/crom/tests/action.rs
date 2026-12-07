@@ -653,3 +653,37 @@ fn asking_for_a_goal_and_waiting_until_it_ends_all_in_one() {
     stop.store(true, Ordering::SeqCst);
     runner.join().unwrap();
 }
+
+#[test]
+fn a_step_does_not_wait_for_a_goal_it_sends_it_and_looks_later() {
+    let t = TestDomain::new();
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+    let mut server = server_side.serve_action::<Fibonacci>("/fibonacci").unwrap();
+    let mut client = client_side.action_client::<Fibonacci>("/fibonacci").unwrap();
+    let mut sequence = Vec::new();
+    let schedule = crom::Schedule::every(Duration::from_millis(2)).unwrap().handle_signals(false).max_cycles(60);
+    let (mut news, mut ended) = (0, None);
+    let report = client_side
+        .run(schedule, &mut client, |ctx, client| {
+            if ctx.cycle() == 1 {
+                // Waiting for a goal to end is not for a step: refused, and nothing is sent.
+                let refused = client.ask(&FibonacciGoal { order: 3 }, LONG, |_| {});
+                assert!(matches!(refused, Err(Error::WouldBlock { what, .. }) if what.contains("send()")));
+                assert!(matches!(client.wait(Duration::from_millis(5)), Err(Error::WouldBlock { .. })));
+                assert!(!client.busy());
+                // The way of a step: send it...
+                client.send(&FibonacciGoal { order: 3 })?;
+            }
+            // ...and look in the cycles that follow.
+            news += usize::from(client.feedback()?.is_some());
+            if let Some(outcome) = client.result()? {
+                ended = Some((ctx.cycle(), outcome));
+            }
+            simple_step(&mut server, &mut sequence)
+        })
+        .unwrap();
+    let (cycle, outcome) = ended.expect("the goal ended");
+    assert!(cycle > 1 && news >= 1);
+    assert_eq!(outcome, Outcome { status: GoalStatus::Succeeded, result: result(&[0, 1, 1, 2, 3]) });
+    assert_eq!((report.steps, report.deadline_misses), (60, 0));
+}
