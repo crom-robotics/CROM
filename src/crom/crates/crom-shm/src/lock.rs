@@ -34,18 +34,41 @@ fn open(path: &Path) -> io::Result<File> {
     OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(path)
 }
 
+// A write lock on the whole file, owned by the open file and not by the process
+// (an "open file description" lock): two handles exclude each other also inside one
+// process, and it goes away when the last copy of the handle is closed.
+fn whole_file() -> libc::flock {
+    // SAFETY: flock is plain data; all zeroes is a valid value (and l_pid must be zero).
+    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+    lock.l_type = libc::F_WRLCK as _;
+    lock.l_whence = libc::SEEK_SET as _;
+    lock
+}
+
 fn try_lock(file: &File) -> io::Result<bool> {
-    // SAFETY: flock on a descriptor this process owns; it touches no memory.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+    let lock = whole_file();
+    // SAFETY: fcntl on a descriptor this process owns, with a valid pointer to a lock.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &lock) } == 0 {
         return Ok(true);
     }
     let err = io::Error::last_os_error();
     match err.raw_os_error() {
-        Some(libc::EWOULDBLOCK) => Ok(false),
+        Some(libc::EAGAIN) | Some(libc::EACCES) => Ok(false),
         // Interrupted by a signal: not taken, and not an error either.
         Some(libc::EINTR) => Ok(false),
         _ => Err(err),
     }
+}
+
+// Whether somebody else holds it. Nothing is taken: asking never gets in the way of
+// whoever is acquiring it at the same time.
+fn is_locked(file: &File) -> io::Result<bool> {
+    let mut lock = whole_file();
+    // SAFETY: as above; the kernel writes the answer into `lock`.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_GETLK, &mut lock) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(i32::from(lock.l_type) != libc::F_UNLCK)
 }
 
 impl FileLock {
@@ -64,7 +87,6 @@ impl FileLock {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e),
         };
-        // Taken for an instant and released when `file` closes at the end of this call.
-        Ok(!try_lock(&file)?)
+        is_locked(&file)
     }
 }

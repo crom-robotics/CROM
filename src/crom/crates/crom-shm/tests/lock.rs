@@ -57,8 +57,49 @@ fn errors_are_reported() {
     std::fs::remove_file(dir.path().join("file")).unwrap();
 }
 
+// A process started while a lock is held carries a copy of its handle until it runs its
+// own program, and the lock lasts that little longer. Tests that count on a lock being
+// free the moment it is dropped do not overlap with tests that start processes.
+static NO_PROCESS_STARTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    NO_PROCESS_STARTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// Asking whether it is held takes nothing: it never makes the one acquiring it fail.
+#[test]
+fn asking_does_not_get_in_the_way_of_acquiring() {
+    let _alone = alone();
+    let dir = TestDir::new("lock-ask");
+    let path = dir.path().join("the.lock");
+    drop(FileLock::try_acquire(&path).unwrap().expect("free"));
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let askers: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut asked = 0u64;
+                    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                        FileLock::is_held(&path).unwrap();
+                        asked += 1;
+                    }
+                    asked
+                })
+            })
+            .collect();
+        let refused = (0..5000).find(|_| FileLock::try_acquire(&path).unwrap().is_none());
+        // The askers are stopped before anything is asserted: a failure must not leave them running.
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        let asked: u64 = askers.into_iter().map(|h| h.join().unwrap()).sum();
+        assert_eq!(refused, None, "somebody asking made the lock look taken");
+        assert!(asked > 1000, "the askers hardly ran: {asked}");
+    });
+    std::fs::remove_file(&path).unwrap();
+}
+
 #[test]
 fn many_threads_race_for_it_and_one_wins() {
+    let _alone = alone();
     let dir = TestDir::new("lock-race");
     let path = dir.path().join("the.lock");
     for _ in 0..20 {
@@ -90,6 +131,7 @@ fn lock_holder_entry() {
 
 #[test]
 fn the_lock_of_a_killed_process_is_free() {
+    let _alone = alone();
     let dir = TestDir::new("lock-kill");
     let path = dir.path().join("the.lock");
     let mut child = Command::new(std::env::current_exe().unwrap())

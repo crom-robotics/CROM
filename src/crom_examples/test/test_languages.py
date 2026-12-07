@@ -21,6 +21,7 @@ import pathlib
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import time
 
@@ -116,14 +117,13 @@ def domain_env(shm_dir, domain_id):
 
 
 def daemon_running(shm_dir):
-    # The daemon of a domain keeps this file locked for as long as it lives.
+    # The daemon of a domain keeps this file locked for as long as it lives. Asked
+    # without taking the lock (F_OFD_GETLK), so that the daemon is never disturbed.
     try:
         with open(pathlib.Path(shm_dir) / '.cromd.lock', 'r+') as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                return True
-            return False
+            probe = struct.pack('hhqqi', fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0)
+            answer = fcntl.fcntl(lock, fcntl.F_OFD_GETLK, probe)
+            return struct.unpack('hhqqi', answer)[0] != fcntl.F_UNLCK
     except FileNotFoundError:
         return False
 
