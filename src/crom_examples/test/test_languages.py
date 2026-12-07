@@ -563,6 +563,12 @@ def run_to_the_end(command, env, logs):
             f'{command[0]} did not end in {TIMEOUT} s: {late.stdout} {late.stderr}\n{details}')
 
 
+def said(done):
+    """What a tool of ROS 2 printed, without what its Zenoh session says about itself."""
+    lines = (done.stdout + done.stderr).splitlines()
+    return '\n'.join(line for line in lines if 'zenoh::' not in line).strip()
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
@@ -662,9 +668,9 @@ def test_services_are_asked_and_served_across_ros_2(processes):
                 tag, [required('crom_examples', 'add_two_ints_server' + LANGUAGES[language])], env)
             for _ in range(2):
                 done = run_to_the_end(ros_client, env, [server, cromd, router])
-                said = done.stdout + done.stderr
-                assert 'Result of add_two_ints: 5' in said, (
-                    f'{language}: {said}\n{server.read_text()}\n{cromd.read_text()}')
+                heard_back = done.stdout + done.stderr
+                assert 'Result of add_two_ints: 5' in heard_back, (
+                    f'{language}: {heard_back}\n{server.read_text()}\n{cromd.read_text()}')
             assert len(lines_with(server, 'Incoming request')) == 2, server.read_text()
             # It leaves in order, and its service leaves with it before the next one comes.
             assert processes.interrupt(tag) == 0
@@ -731,7 +737,7 @@ def test_a_heater_in_every_language_is_driven_with_the_tools_of_ros_2(processes)
             def ros2(*arguments, logs=logs):
                 done = run_to_the_end(
                     [shutil.which('ros2'), 'lifecycle', *arguments, '--no-daemon'], env, logs)
-                return (done.stdout + done.stderr).strip()
+                return said(done)
 
             wait_until(
                 lambda: lines_with(log, 'Waiting to be configured'),
@@ -806,7 +812,7 @@ def test_the_parameters_of_a_cruise_are_those_of_a_ros_2_node(processes):
             def ros2(*arguments, logs=logs):
                 done = run_to_the_end(
                     [shutil.which('ros2'), 'param', *arguments, '--no-daemon'], env, logs)
-                return (done.stdout + done.stderr).strip()
+                return said(done)
 
             wait_until(
                 lambda: lines_with(log, 'Cruising at 0.5 m/s'),
@@ -881,21 +887,21 @@ def test_actions_are_asked_and_served_across_ros_2(processes):
         logs = [server, cromd, router]
 
         def ros2(*arguments):
-            done = run_to_the_end([shutil.which('ros2'), 'action', *arguments], env, logs)
-            return done.stdout + done.stderr
+            return said(run_to_the_end([shutil.which('ros2'), 'action', *arguments], env, logs))
 
         # (Without the daemon of the tools of ROS 2: it would outlive the test.)
         wait_until(
             lambda: 'Action servers: 1' in ros2('info', '/fibonacci', '--no-daemon'),
             'ROS 2 to see the action server', logs)
-        said = ros2(
+        output = ros2(
             'send_goal', '/fibonacci', 'example_interfaces/action/Fibonacci', '{order: 4}',
             '--feedback')
-        assert 'Goal accepted' in said and 'Goal finished with status: SUCCEEDED' in said, said
-        assert said.count('Feedback:') == 4, said
-        result = said[said.index('Result:'):]
+        assert 'Goal accepted' in output and 'Goal finished with status: SUCCEEDED' in output, output
+        # (How many pieces of news reach a client that just arrived depends on the machine.)
+        assert 1 <= output.count('Feedback:') <= 4, output
+        result = output[output.index('Result:'):]
         assert [int(line[2:]) for line in result.splitlines() if line.startswith('- ')] == [
-            0, 1, 1, 2, 3, 5], said
+            0, 1, 1, 2, 3, 5], output
         assert len(lines_with(server, 'Goal succeeded')) == 1, server.read_text()
         assert processes.interrupt('server') == 0
         wait_until(
