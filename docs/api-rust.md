@@ -318,6 +318,43 @@ services and two topics ROS 2 gives it, under `<name>/_action`.
 `fibonacci_action_server.rs` and `fibonacci_action_client.rs` in `crom_examples` are
 complete programs.
 
+## Transforms: TF
+
+```rust
+use crom::Transform;
+
+// Telling where frames are.
+let mut tf = component.tf_broadcaster()?;
+tf.send_static("base_link", "laser", Transform::from_translation(0.2, 0.0, 0.3))?;   // once
+tf.send("odom", "base_link", ctx.now_ns(), Transform::from_xy_yaw(x, y, yaw))?;       // in the step
+
+// Asking.
+let mut tf = component.tf()?;
+component.run(schedule, &mut tf, |ctx, tf| {
+    match tf.at("map", "laser", ctx.now_ns()) {
+        Ok(found) => { /* found.transform, found.stamp_ns, found.extrapolated */ }
+        Err(why) => { /* TfError::UnknownFrame, NotConnected or Extrapolation: ask again later */ }
+    }
+    Ok(())
+})?;
+```
+
+`tf.at(target, source, when)` is what takes data in `source` to `target` at an instant,
+interpolated between the two transforms that surround it, as `tf2` does;
+`tf.latest(target, source)` is the latest there is; `tf.tree().at_through(...)` goes
+through a frame that does not move, for "where is now what I saw then". `Transform` has
+`then`, `inverse`, `apply`, `yaw`, `from_translation`, `from_xy_yaw`.
+
+A lookup never waits. Handed to `run`, the buffer takes in what arrived when each cycle
+begins and holds still during the step; with a loop of its own a component calls
+`tf.update()`. Up to 50 ms ahead of the latest transform a lookup is answered by going on
+at the speed the frames had (`found.extrapolated` tells):
+`tf.tree_mut().set_future_extrapolation(..)` changes how far, and zero turns it off;
+`set_extrapolation_window` is the stretch of the past the speed is measured over, and
+`set_cache` how long transforms are kept (ten seconds). `TfTree` is the same without
+topics, for transforms that come from elsewhere. `tf_broadcaster.rs` and `tf_listener.rs`
+in `crom_examples` are complete programs.
+
 ## Parameters
 
 ```rust

@@ -42,6 +42,8 @@ install(PROGRAMS
   ${CROM_EXAMPLES_TARGET_DIR}/release/cruise
   ${CROM_EXAMPLES_TARGET_DIR}/release/fibonacci_action_server
   ${CROM_EXAMPLES_TARGET_DIR}/release/fibonacci_action_client
+  ${CROM_EXAMPLES_TARGET_DIR}/release/tf_broadcaster
+  ${CROM_EXAMPLES_TARGET_DIR}/release/tf_listener
   DESTINATION lib/${PROJECT_NAME}
 )
 

@@ -514,6 +514,49 @@ def test_an_action_is_served_and_asked(processes, server):
         shutil.rmtree(shm, ignore_errors=True)
 
 
+def where(log, frame='moon'):
+    """Return the (x, y) a tf_listener printed, and whether each was a guess ahead."""
+    found = []
+    for line in lines_with(log, f'{frame} is at ('):
+        x, y, _ = line.split('(')[1].split(')')[0].split(',')
+        found.append((float(x), float(y), 'a little ahead' in line))
+    return found
+
+
+def test_transforms_are_told_and_asked(processes):
+    # A planet goes round the origin, a moon hangs from it: one component tells where
+    # they are, another asks. No daemon, no network.
+    shm = pathlib.Path(f'/dev/shm/crom-tf-{os.getpid()}')
+    shutil.rmtree(shm, ignore_errors=True)
+    env = domain_env(shm, 36)
+    try:
+        told = processes.start('broadcaster', [required('crom_examples', 'tf_broadcaster')], env)
+        log = processes.start('listener', [required('crom_examples', 'tf_listener')], env)
+        wait_until(lambda: len(where(log)) >= 4, 'the listener to find the moon', [log, told])
+        seen = where(log)
+        # The moon is half a metre from a planet that is two from the origin, and moves.
+        for x, y, _ in seen:
+            assert 1.4 < (x * x + y * y) ** 0.5 < 2.6, seen
+        assert len({(x, y) for x, y, _ in seen}) == len(seen), seen
+        # "Now" is ahead of the last transform told: the answer says that it is a guess.
+        assert any(ahead for _, _, ahead in seen), log.read_text()
+        # Frames that are not there: said, cycle after cycle, without waiting.
+        other = processes.start(
+            'nowhere', [required('crom_examples', 'tf_listener'), 'world', 'nowhere'], env)
+        wait_until(
+            lambda: len(lines_with(other, "not known yet: frame 'nowhere' does not exist")) >= 2,
+            'the listener to say that a frame is missing', [other])
+        # The topics of TF are topics like any other.
+        topics = subprocess.run(
+            [required('bin', 'crom'), 'topic', 'list', '-t'], env=env, capture_output=True,
+            text=True, timeout=TIMEOUT)
+        assert '/tf [tf2_msgs/msg/TFMessage]' in topics.stdout, topics.stdout
+        assert '/tf_static [tf2_msgs/msg/TFMessage]' in topics.stdout, topics.stdout
+    finally:
+        processes.stop()
+        shutil.rmtree(shm, ignore_errors=True)
+
+
 # Rust, C++ and Python have services; every server is asked by every client.
 SERVICE_LANGUAGES = [name for name in LANGUAGES if name != 'ada']
 
@@ -937,6 +980,57 @@ def test_actions_are_asked_and_served_across_ros_2(processes):
         assert done.stdout.splitlines()[-1].startswith('Canceled, with: 0 1 1 2 3'), done.stdout
         wait_until(
             lambda: lines_with(ros_server, 'Goal canceled'), 'the ROS 2 server to stop', logs)
+    finally:
+        processes.stop()
+        shutil.rmtree(shm, ignore_errors=True)
+
+
+@pytest.mark.skipif(
+    executable('rmw_zenoh_cpp', 'rmw_zenohd') is None or executable('tf2_ros', 'tf2_echo') is None
+    or executable('tf2_ros', 'static_transform_publisher') is None,
+    reason='needs rmw_zenoh_cpp and tf2_ros')
+def test_transforms_are_shared_with_ros_2(processes):
+    port = free_port()
+    shm = pathlib.Path(f'/dev/shm/crom-ros-tf-{os.getpid()}')
+    shutil.rmtree(shm, ignore_errors=True)
+    env = domain_env(shm, 26)
+    env.update(
+        RMW_IMPLEMENTATION='rmw_zenoh_cpp', ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST',
+        CROM_ZENOH_ROUTER=f'tcp/127.0.0.1:{port}', ROS_LOG_DIR=str(processes.tmp_path / 'ros_log'))
+    router_env = dict(env, ZENOH_CONFIG_OVERRIDE=(
+        f'listen/endpoints=["tcp/127.0.0.1:{port}"];scouting/multicast/enabled=false'))
+    env['ZENOH_CONFIG_OVERRIDE'] = (
+        f'connect/endpoints=["tcp/127.0.0.1:{port}"];scouting/multicast/enabled=false')
+    try:
+        router = processes.start('router', [required('rmw_zenoh_cpp', 'rmw_zenohd')], router_env)
+        time.sleep(2.0)
+        # A ROS 2 node says, once and before anybody of CROM is there, where `world` is.
+        static = processes.start('static', [
+            required('tf2_ros', 'static_transform_publisher'), '--x', '10', '--frame-id', 'galaxy',
+            '--child-frame-id', 'world'], env)
+        time.sleep(1.5)
+        cromd = processes.start('cromd', [required('crom', 'cromd')], env)
+        time.sleep(0.5)
+        told = processes.start('broadcaster', [required('crom_examples', 'tf_broadcaster')], env)
+
+        # ROS 2 sees what the component tells, what moves and what does not.
+        echo = processes.start('tf2_echo', [required('tf2_ros', 'tf2_echo'), 'world', 'moon'], env)
+        wait_until(
+            lambda: len(lines_with(echo, '- Translation: [')) >= 2,
+            'tf2_echo to see the moon', [echo, told, cromd, router])
+        x, y, z = (
+            float(v) for v in lines_with(echo, '- Translation: [')[-1].split('[')[1].split(']')[0]
+            .split(','))
+        assert 1.4 < (x * x + y * y) ** 0.5 < 2.6 and abs(z) < 1e-6, echo.read_text()
+
+        # And a component sees, through its own chain, what the ROS 2 node said before
+        # it existed: the moon is ten metres further in `galaxy`.
+        log = processes.start(
+            'listener', [required('crom_examples', 'tf_listener'), 'galaxy', 'moon'], env)
+        logs = [log, static, told, cromd, router]
+        wait_until(lambda: len(where(log)) >= 3, 'the listener to find the moon in galaxy', logs)
+        for x, y, _ in where(log):
+            assert 1.4 < ((x - 10.0) ** 2 + y * y) ** 0.5 < 2.6, log.read_text()
     finally:
         processes.stop()
         shutil.rmtree(shm, ignore_errors=True)

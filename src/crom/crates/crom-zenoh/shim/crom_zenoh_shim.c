@@ -416,6 +416,13 @@ static void on_reply_drop(void *arg) {
 int crom_z_get(crom_z_session *s, const char *key, const uint8_t *payload, size_t payload_len,
                const uint8_t *att, size_t att_len, uint64_t timeout_ms,
                crom_z_reply_fn call, crom_z_drop_fn drop, void *ctx) {
+  return crom_z_ask(s, key, NULL, payload, payload_len, att, att_len, timeout_ms, 0, 0, call, drop, ctx);
+}
+
+int crom_z_ask(crom_z_session *s, const char *key, const char *parameters,
+                 const uint8_t *payload, size_t payload_len,
+                 const uint8_t *att, size_t att_len, uint64_t timeout_ms, int all, int any_key,
+                 crom_z_reply_fn call, crom_z_drop_fn drop, void *ctx) {
   z_view_keyexpr_t ke;
   crom_z_reply_closure *c = (crom_z_reply_closure *)malloc(sizeof(crom_z_reply_closure));
   z_owned_bytes_t body;
@@ -430,7 +437,10 @@ int crom_z_get(crom_z_session *s, const char *key, const uint8_t *payload, size_
   c->ctx = ctx;
   z_get_options_t options;
   z_get_options_default(&options);
-  options.target = Z_QUERY_TARGET_ALL_COMPLETE;
+  options.target = all ? Z_QUERY_TARGET_ALL : Z_QUERY_TARGET_ALL_COMPLETE;
+  if (any_key) {
+    options.accept_replies = Z_REPLY_KEYEXPR_ANY;
+  }
   options.consolidation = z_query_consolidation_none();
   options.timeout_ms = timeout_ms;
   options.payload = z_move(body);
@@ -447,5 +457,6 @@ int crom_z_get(crom_z_session *s, const char *key, const uint8_t *payload, size_
   z_owned_closure_reply_t closure;
   z_closure(&closure, on_reply, on_reply_drop, c);
   // On failure zenoh-c already ran the closure's drop, which released c and ctx.
-  return z_get(z_loan(s->session), z_loan(ke), "", z_move(closure), &options) < 0 ? -1 : 0;
+  return z_get(z_loan(s->session), z_loan(ke), parameters != NULL ? parameters : "", z_move(closure),
+               &options) < 0 ? -1 : 0;
 }

@@ -1092,3 +1092,101 @@ fn gateways_tell_each_other_which_machine_they_are() {
     drop((plan_in, _odom, on_b));
     let _ = std::fs::remove_dir_all(&dir_b);
 }
+
+// What a ROS 2 publisher that keeps its messages does: announces itself as one, and
+// answers with what it keeps to whoever asks under `<key>/@adv`.
+fn latched_publisher(
+    f: &Fixture,
+    topic: &str,
+    kept: Vec<(String, Attachment)>,
+) -> (Token, crom_zenoh::session::Queryable, Arc<std::sync::atomic::AtomicUsize>) {
+    let hash = hash_of(TEXT);
+    let key = topic_key(DOMAIN, topic, TEXT, &hash, None).unwrap();
+    let entity = Entity {
+        domain_id: DOMAIN,
+        zid: f.ext.zid(),
+        node_id: 0,
+        entity_id: 7,
+        kind: EntityKind::Publisher,
+        enclave: "/".into(),
+        namespace: "/".into(),
+        node_name: "external".into(),
+        endpoint: Some(Endpoint {
+            name: topic.into(),
+            ros_type: TEXT.into(),
+            type_hash: hash,
+            qos: Qos { durability: Durability::TransientLocal, ..Qos::default() },
+            backends: vec![],
+        }),
+    };
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (count, answer_on) = (asked.clone(), key.clone());
+    let queryable = f
+        .ext
+        .declare_queryable(&format!("{key}/@adv/pub/{}/7/_", f.ext.zid()), move |query| {
+            count.fetch_add(1, Ordering::SeqCst);
+            if let Some(query) = query.keep() {
+                for (text, attachment) in &kept {
+                    let _ = query.reply(&answer_on, &encode_text(text), Some(&attachment.encode()));
+                }
+            }
+        })
+        .unwrap();
+    let token = f.ext.declare_token(&entity.token().unwrap()).unwrap();
+    (token, queryable, asked)
+}
+
+#[test]
+fn a_reader_that_wants_the_past_gets_what_was_published_outside_before_it_arrived() {
+    let f = Fixture::new();
+    let stamp = |sequence| Attachment { sequence, timestamp_ns: 1_000 + sequence, gid: [9; 16] };
+    let kept = vec![("first".to_string(), stamp(1)), ("second".to_string(), stamp(2))];
+    let (_token, _queryable, asked) = latched_publisher(&f, "/latched", kept);
+    // The publisher was there, with its messages, long before anybody read here.
+    eventually("the publisher to be seen", || {
+        f.graph.lock().unwrap().values().any(|e| e.kind == EntityKind::Publisher).then_some(())
+    });
+    f.settle();
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "nobody reads: nothing is asked");
+
+    // A reader that does not want the past: nothing is asked for it.
+    let mut c = f.component("/", "listener");
+    let mut plain = c.connect::<Text>("/latched").unwrap();
+    f.wait_stats("the inbound bridge", |s| s.inbound == 1);
+    f.settle();
+    assert_eq!((asked.load(Ordering::SeqCst), plain.get().unwrap()), (0, None));
+
+    // One that does: the publisher is asked, once, and every message it kept arrives, in order.
+    let latched = Options { transient_local: true, depth: 5, ..Options::default() };
+    let mut input = c.connect_with::<Text>("/latched", latched).unwrap();
+    let mut got = Vec::new();
+    eventually("the past", || {
+        input.drain(|text, info| got.push((text.0.clone(), info.stamp_ns))).unwrap();
+        (got.len() >= 2).then_some(())
+    });
+    assert_eq!(got, [("first".to_string(), 1_001), ("second".to_string(), 1_002)]);
+    f.settle();
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "asked once, not at every scan");
+    assert_eq!(f.stats().errors, 0);
+
+    // What it publishes from now on arrives as always; a message that comes twice (it
+    // was in the past that was asked for, and is sent again) is written once.
+    let key = topic_key(DOMAIN, "/latched", TEXT, &hash_of(TEXT), None).unwrap();
+    let publisher = f.ext.declare_publisher(&key).unwrap();
+    let before = f.stats().forwarded_in;
+    publisher.put(&encode_text("second"), Some(&stamp(2).encode())).unwrap();
+    publisher.put(&encode_text("third"), Some(&stamp(3).encode())).unwrap();
+    let mut more = Vec::new();
+    eventually("the new message", || {
+        input.drain(|text, _| more.push(text.0.clone())).unwrap();
+        (!more.is_empty()).then_some(())
+    });
+    assert_eq!(more, ["third"]);
+    assert_eq!(f.stats().forwarded_in, before + 1);
+
+    // A reader that arrives even later finds the past in shared memory.
+    let mut late = c.connect_with::<Text>("/latched", latched).unwrap();
+    let mut found = Vec::new();
+    late.drain(|text, _| found.push(text.0.clone())).unwrap();
+    assert_eq!(found, ["first", "second", "third"]);
+}

@@ -111,14 +111,17 @@ extern "C" {
         att_len: usize,
     ) -> c_int;
     fn crom_z_query_drop(q: *mut RawQuery);
-    fn crom_z_get(
+    fn crom_z_ask(
         s: *mut RawSession,
         key: *const c_char,
+        parameters: *const c_char,
         payload: *const u8,
         len: usize,
         att: *const u8,
         att_len: usize,
         timeout_ms: u64,
+        all: c_int,
+        any_key: c_int,
         call: ReplyFn,
         drop: DropFn,
         ctx: *mut c_void,
@@ -409,7 +412,41 @@ impl Session {
     where
         F: Fn(Reply<'_>) + Send + Sync + 'static,
     {
+        self.query(key, None, payload, attachment, timeout, false, callback)
+    }
+
+    /// Asks every queryable of `key`, complete or not, for what it keeps, with the
+    /// `parameters` of a selector (the text after its `?`), and takes answers on any
+    /// key: what a subscriber does to get what was published before it arrived.
+    pub fn get_kept<F>(
+        &self,
+        key: &str,
+        parameters: &str,
+        timeout: Option<std::time::Duration>,
+        callback: F,
+    ) -> Result<(), SessionError>
+    where
+        F: Fn(Reply<'_>) + Send + Sync + 'static,
+    {
+        self.query(key, Some(parameters), &[], None, timeout, true, callback)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn query<F>(
+        &self,
+        key: &str,
+        parameters: Option<&str>,
+        payload: &[u8],
+        attachment: Option<&[u8]>,
+        timeout: Option<std::time::Duration>,
+        everything: bool,
+        callback: F,
+    ) -> Result<(), SessionError>
+    where
+        F: Fn(Reply<'_>) + Send + Sync + 'static,
+    {
         let ckey = cstring(key)?;
+        let cparameters = parameters.map(cstring).transpose()?;
         let (att, att_len) = match attachment {
             Some(a) => (a.as_ptr(), a.len()),
             None => (std::ptr::null(), 0),
@@ -421,14 +458,17 @@ impl Session {
         // the shim. `ctx` is a leaked Box<F> that the shim drops exactly once through
         // `drop_closure::<F>`, also when the query cannot be sent.
         let r = unsafe {
-            crom_z_get(
+            crom_z_ask(
                 self.inner.raw,
                 ckey.as_ptr(),
+                cparameters.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
                 payload.as_ptr(),
                 payload.len(),
                 att,
                 att_len,
                 timeout_ms,
+                c_int::from(everything),
+                c_int::from(everything),
                 call_reply_closure::<F>,
                 drop_closure::<F>,
                 ctx,

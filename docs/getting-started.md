@@ -533,6 +533,45 @@ ros2 action send_goal /fibonacci example_interfaces/action/Fibonacci "{order: 4}
 and `fibonacci_action_client` asks a ROS 2 action server (written with `rclcpp_action` or
 `rclpy`) the same way it asks the CROM one.
 
+## 14. Where things are: TF
+
+A planet goes round the origin of `world`, and a moon hangs half a metre from it. One
+component tells where they are; another asks where the moon is right now:
+
+```bash
+ros2 run crom_examples tf_broadcaster
+```
+```bash
+ros2 run crom_examples tf_listener
+```
+```
+Cycle 2: moon is at (1.12, 1.73, 0.00) in world, turned 2.32 rad (a little ahead of what was told)
+Cycle 3: moon is at (0.65, 1.95, 0.00) in world, turned 2.57 rad (a little ahead of what was told)
+```
+
+It is the TF of ROS 2: the transforms travel on `/tf` and `/tf_static`, and a lookup
+between two transforms is interpolated, as `tf2` does. Two things are different, and both
+are about keeping the pace of a component:
+
+- **A lookup never waits.** The transform is there or it is not; when it is not, the step
+  is told why (`tf_listener world nowhere`) and asks again in its next cycle.
+- **"Now" is always a little ahead** of the last transform that was told. Up to 50 ms
+  ahead, the answer is where the frames would be by going on at the speed they had, and
+  it says that it is a guess. Further ahead it is an error, as in `tf2`, and the guessing
+  can be turned off.
+
+Each component that asks keeps its own picture of the frames, fed from those topics:
+nothing else has to be running. With the router of section 2, ROS 2 shares them:
+
+```bash
+ros2 run tf2_ros tf2_echo world moon
+ros2 run tf2_ros static_transform_publisher --x 10 --frame-id galaxy --child-frame-id world
+ros2 run crom_examples tf_listener galaxy moon
+```
+
+The last one composes a transform told once by a ROS 2 node, before the listener
+existed, with the ones the CROM broadcaster tells twenty times per second.
+
 ## Notes
 
 - Everything uses domain 0 unless `ROS_DOMAIN_ID` says otherwise; set it the same in every

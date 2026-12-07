@@ -106,6 +106,14 @@ int crom_z_get(crom_z_session *s, const char *key, const uint8_t *payload, size_
                const uint8_t *att, size_t att_len, uint64_t timeout_ms,
                crom_z_reply_fn call, crom_z_drop_fn drop, void *ctx);
 
+// Like crom_z_get, saying more: `parameters` is the text after the `?` of a selector (may
+// be NULL), `all` != 0 asks every queryable and not only the complete ones, and `any_key`
+// != 0 takes answers on keys other than the one asked.
+int crom_z_ask(crom_z_session *s, const char *key, const char *parameters,
+                 const uint8_t *payload, size_t payload_len,
+                 const uint8_t *att, size_t att_len, uint64_t timeout_ms, int all, int any_key,
+                 crom_z_reply_fn call, crom_z_drop_fn drop, void *ctx);
+
 #ifdef __cplusplus
 }
 #endif

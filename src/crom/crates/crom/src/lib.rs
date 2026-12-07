@@ -64,6 +64,7 @@ pub mod param;
 mod rate;
 mod run;
 mod service;
+pub mod tf;
 
 pub mod daemon;
 
@@ -88,6 +89,7 @@ pub use run::{
     SpanGuard, State, Stop, Tick, Transition, TRANSITION_FAILED, TRANSITION_INVALID, TRANSITION_OK, TRANSITION_UNKNOWN,
 };
 pub use service::{BytesClient, BytesServer, Client, Server, Service, Ticket};
+pub use tf::{Stamped, TfBroadcaster, TfBuffer, TfError, TfTree, Transform};
 
 /// Describes an installed message type as JSON, without a component: fields, constants
 /// and default values of the type and of every type it contains.

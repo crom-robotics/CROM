@@ -24,8 +24,8 @@ use crom_shm::{Writer, WriterConfig};
 use crom_zenoh::protocol::{
     topic_key, Attachment, Durability, Endpoint, Entity, EntityKind, Qos, Reliability, CPU_BACKEND, LIVELINESS_PREFIX,
 };
-use crom_zenoh::session::{Config, Payload, Publisher, SampleKind, Session, SessionError, Subscriber, Token};
-use std::collections::{BTreeMap, BTreeSet};
+use crom_zenoh::session::{Config, Publisher, SampleKind, Session, SessionError, Subscriber, Token};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -337,6 +337,14 @@ impl Drop for Outbound {
 struct Inbound {
     ros_type: String,
     capacity: u64,
+    depth: u32,
+    // A local reader wants what was published before it arrived.
+    latched: bool,
+    // Where the samples travel on Zenoh, and the publishers outside already asked for
+    // what they keep.
+    key: String,
+    asked: BTreeSet<String>,
+    sink: Arc<InboundSink>,
     // Dropped first, so that no callback runs while the writer goes away.
     _subscriber: Subscriber,
 }
@@ -755,8 +763,13 @@ impl State {
                 continue;
             }
             match wanted.get_mut(&r.topic) {
-                // Readers of one topic may ask for different sizes: the largest wins.
-                Some(first) if first.ros_type == r.ros_type => first.capacity = first.capacity.max(r.capacity),
+                // Readers of one topic may ask for different sizes: the largest wins. One
+                // that wants the past is enough for the past to be asked for.
+                Some(first) if first.ros_type == r.ros_type => {
+                    first.capacity = first.capacity.max(r.capacity);
+                    first.depth = first.depth.max(r.depth);
+                    first.transient_local |= r.transient_local;
+                }
                 Some(_) => {}
                 None => {
                     wanted.insert(r.topic.clone(), r.clone());
@@ -767,7 +780,12 @@ impl State {
             .inbound
             .iter()
             .filter(|(topic, i)| {
-                wanted.get(*topic).map_or(true, |r| r.ros_type != i.ros_type || r.capacity != i.capacity)
+                wanted.get(*topic).map_or(true, |r| {
+                    r.ros_type != i.ros_type
+                        || r.capacity != i.capacity
+                        || r.depth != i.depth
+                        || r.transient_local != i.latched
+                })
             })
             .map(|(topic, _)| topic.clone())
             .collect();
@@ -781,26 +799,88 @@ impl State {
             let Ok(key) = Self::data_key(self.config.domain.id(), &record) else {
                 continue;
             };
-            let sink = InboundSink {
+            let sink = Arc::new(InboundSink {
                 base: self.config.domain.shm_dir().to_path_buf(),
                 record: record.clone(),
-                writer: Mutex::new(None),
+                slot: Mutex::new(None),
+                seen: Mutex::new(VecDeque::new()),
                 own: gid_prefix(&self.zid),
                 counters: self.counters.clone(),
-            };
+            });
+            let live = sink.clone();
             match self.session.declare_subscriber_raw(&key, move |s| {
                 if s.kind == SampleKind::Put {
-                    sink.write(&s.payload, s.attachment);
+                    let len = s.payload.len();
+                    live.write(len, s.attachment, |buffer| s.payload.read_into(buffer) == len);
                 }
             }) {
                 Ok(subscriber) => {
                     self.inbound.insert(
                         topic,
-                        Inbound { ros_type: record.ros_type, capacity: record.capacity, _subscriber: subscriber },
+                        Inbound {
+                            ros_type: record.ros_type,
+                            capacity: record.capacity,
+                            depth: record.depth,
+                            latched: record.transient_local,
+                            key,
+                            asked: BTreeSet::new(),
+                            sink,
+                            _subscriber: subscriber,
+                        },
                     );
                 }
                 Err(_) => self.problem(format!("subscriber {topic}"), &format!("cannot subscribe to {topic} on Zenoh")),
             }
+        }
+        self.ask_for_the_past();
+    }
+
+    // A local reader that wants what was published before it arrived: every publisher
+    // outside that keeps its messages is asked for them, once, as a subscriber of
+    // rmw_zenoh does.
+    fn ask_for_the_past(&mut self) {
+        let external = self.external.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut failed = Vec::new();
+        for (topic, inbound) in self.inbound.iter_mut().filter(|(_, inbound)| inbound.latched) {
+            let keepers: Vec<&String> = external
+                .iter()
+                .filter(|(_, e)| {
+                    e.kind == EntityKind::Publisher
+                        && e.endpoint.as_ref().is_some_and(|ep| {
+                            ep.name == *topic
+                                && ep.ros_type == inbound.ros_type
+                                && ep.qos.durability == Durability::TransientLocal
+                        })
+                })
+                .map(|(token, _)| token)
+                .collect();
+            // The ones that left may come back with something new to ask for.
+            inbound.asked.retain(|token| external.contains_key(token));
+            if keepers.iter().all(|token| inbound.asked.contains(*token)) {
+                continue;
+            }
+            let sink = inbound.sink.clone();
+            let asked = self.session.get_kept(
+                &format!("{}/@adv/**", inbound.key),
+                &format!("_max={}", inbound.depth.max(1)),
+                None,
+                move |reply| {
+                    if reply.ok {
+                        let bytes = reply.payload;
+                        sink.write(bytes.len(), reply.attachment, |buffer| {
+                            buffer.copy_from_slice(bytes);
+                            true
+                        });
+                    }
+                },
+            );
+            match asked {
+                Ok(()) => inbound.asked.extend(keepers.into_iter().cloned()),
+                Err(_) => failed.push(topic.clone()),
+            }
+        }
+        for topic in failed {
+            self.problem(format!("past {topic}"), &format!("cannot ask for what was published on {topic}"));
         }
     }
 }
@@ -922,32 +1002,59 @@ struct InboundSink {
     base: PathBuf,
     record: EndpointRecord,
     // Created with the first sample, so an external topic nobody publishes costs nothing.
-    writer: Mutex<Option<Writer>>,
+    // With the last messages kept, where they fit: a reader that drains gets every one,
+    // and one that wants the past finds it.
+    slot: Mutex<Option<(Writer, Option<crom_shm::HistoryWriter>)>>,
+    // The last samples written, by who published them and their number: one that comes
+    // twice (live, and again as part of the past that was asked for) is written once.
+    seen: Mutex<VecDeque<([u8; 16], i64)>>,
     // Start of the publisher ids of this gateway: what it sent comes back and is not external.
     own: [u8; GID_SESSION_LEN],
     counters: Arc<Counters>,
 }
 
+/// Memory the last messages of an external topic may take, at most.
+const INBOUND_HISTORY_BYTES: u64 = 8 * 1024 * 1024;
+/// How many samples are remembered to tell the ones that come twice.
+const INBOUND_SEEN: usize = 256;
+
 impl InboundSink {
-    // One copy: from Zenoh's buffers straight into a shared memory buffer.
-    fn write(&self, payload: &Payload<'_>, attachment: Option<&[u8]>) {
+    // One copy: `fill` writes the sample straight into a shared memory buffer of `len`
+    // bytes, and says whether it did.
+    fn write(&self, len: usize, attachment: Option<&[u8]>, fill: impl FnOnce(&mut [u8]) -> bool) {
         let attachment = attachment.and_then(|a| Attachment::decode(a).ok());
         if attachment.as_ref().is_some_and(|a| a.gid[..GID_SESSION_LEN] == self.own) {
             // Forwarded by this gateway for a local writer: local readers already have it.
             return;
         }
         let stamp = attachment.map_or_else(now_ns, |a| a.timestamp_ns);
-        let mut guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let (Some(a), true) = (attachment, self.record.transient_local) {
+            // Only where the past is asked for can a sample come twice.
+            let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+            if seen.contains(&(a.gid, a.sequence)) {
+                return;
+            }
+            seen.push_back((a.gid, a.sequence));
+            if seen.len() > INBOUND_SEEN {
+                seen.pop_front();
+            }
+        }
         if guard.is_none() {
             *guard = self.create();
         }
-        let Some(writer) = guard.as_mut() else {
+        let Some((writer, history)) = guard.as_mut() else {
             self.counters.errors.fetch_add(1, Ordering::SeqCst);
             return;
         };
-        match writer.loan(payload.len()) {
+        let number = writer.seq() + 1;
+        match writer.loan(len) {
             Ok(mut loan) => {
-                if payload.read_into(&mut loan) == payload.len() {
+                if fill(&mut loan) {
+                    if let Some(history) = history {
+                        // It fits: the topic is about to take it.
+                        let _ = history.push(&loan, number, stamp);
+                    }
                     loan.commit(stamp);
                     self.counters.forwarded_in.fetch_add(1, Ordering::SeqCst);
                 } else {
@@ -964,12 +1071,23 @@ impl InboundSink {
         }
     }
 
-    fn create(&self) -> Option<Writer> {
+    fn create(&self) -> Option<(Writer, Option<crom_shm::HistoryWriter>)> {
         let capacity = usize::try_from(self.record.capacity).unwrap_or(usize::MAX);
         let config = WriterConfig::new(capacity, INBOUND_MAX_READERS);
         let slot = crom_shm::slot_name(&self.record.topic, GATEWAY_WRITER).ok()?;
+        // As many of the last messages as the readers asked for, while they fit in what
+        // a topic may take: a topic of large messages keeps fewer, or only the latest.
+        let fit = INBOUND_HISTORY_BYTES / self.record.capacity.max(1);
+        let depth = u64::from(self.record.depth).min(fit);
         // Replaces what an earlier gateway left; readers are told by the store.
-        Writer::create(&self.base, &slot, &self.record.type_hash.0, config).ok()
+        if depth >= 2 {
+            let depth = usize::try_from(depth).unwrap_or(2);
+            let made = Writer::create_with_history(&self.base, &slot, &self.record.type_hash.0, config, depth);
+            if let Ok((writer, history)) = made {
+                return Some((writer, Some(history)));
+            }
+        }
+        Writer::create(&self.base, &slot, &self.record.type_hash.0, config).ok().map(|writer| (writer, None))
     }
 }
 

@@ -94,7 +94,8 @@ if it is not running: only the ROS 2 side and the cleaning up after crashes need
 - **Actions** work both ways: `ros2 action send_goal` drives a server written with CROM,
   and a CROM client asks a ROS 2 action server.
 
-TF is planned.
+- **TF**: the transforms a component tells are seen by `tf2_echo`, RViz and every ROS 2
+  node, and a component asks for transforms that ROS 2 nodes tell.
 
 ## Changing connections at run time
 
@@ -165,6 +166,21 @@ of: its step asks for the goal to work on (`goal()`), and says how it is going
 (`feedback`) or how it ended (`succeed`, `abort`, `canceled`). A newer goal replaces the
 one in progress, waits its turn or is rejected, as the server chooses. The usual client
 is one call, `ask`, with what to do with each piece of news.
+
+## Transforms between frames
+
+The TF of ROS 2, on its topics (`/tf`, `/tf_static`), with lookups interpolated between
+transforms as `tf2` does. A component that asks keeps its own picture of the frames, taken
+in when each cycle begins and still during the step; no daemon and no other process takes
+part. A lookup never waits: the transform is there, or the step is told why not. And
+because a control loop asks "now", which is always a little ahead of the last transform
+told, a lookup up to 50 ms ahead (it can be changed, or turned off) is answered by going
+on at the speed the frames had, and says that it is a guess. (In Rust for now.)
+
+A reader that wants what was published before it arrived gets it from ROS 2 nodes too:
+the daemon asks the publishers outside that keep their messages, as a ROS 2 subscriber
+does, so a `/tf_static` told once by `robot_state_publisher` reaches a component that
+starts later.
 
 ## Parameters with a type and limits
 
