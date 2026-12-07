@@ -93,7 +93,7 @@ if let Some(message) = chatter.get()? {
 
 A ROS 2 `listener` hears this talker, and this listener hears a ROS 2 `talker`.
 
-## Try it
+## By Crom! Try it
 
 The workspace uses [Pixi](https://pixi.sh) with ROS 2 Rolling from RoboStack:
 
@@ -122,6 +122,19 @@ It also builds with `colcon build` in a regular ROS 2 Rolling workspace.
 | [`crom`](src/crom) | The core, the `cromd` daemon and the `crom` command |
 | [`crom_examples`](src/crom_examples) | Small components that talk to each other and to ROS 2 nodes |
 | [`crom_bench`](src/crom_bench) | The same publisher and subscriber as CROM components and as ROS 2 nodes, to measure |
+
+## The name
+
+Crom is the god of Conan the Cimmerian in Robert E. Howard's stories: a grim god who lives
+on a mountain, gives a man courage and strength at birth, and expects him to do the rest
+himself. That is also what a robot should get from its middleware: what it needs to stand
+on its own, and no interference. It explains the mountain in the logo, the otter on its
+stone throne, and why things here get done *by Crom!*
+
+Conan rarely asks him for anything. When he does, before the battle in
+*Conan the Barbarian* (1982), his prayer ends:
+
+> "And if you do not listen, then to hell with you!"
 
 ## License
 

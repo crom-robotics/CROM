@@ -19,23 +19,24 @@ mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
 use common::{TestDir, HASH};
 use crom_shm::{Reader, Writer, WriterConfig};
 
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-
 thread_local! {
     /// Counting is on only for the thread under test.
     static TRACKING: Cell<bool> = const { Cell::new(false) };
+    /// Allocations of this thread while counting. Per thread: tests run in
+    /// parallel, and one must not see the allocations of another.
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
 }
 
 struct Counting;
 
 fn note() {
     if TRACKING.try_with(Cell::get).unwrap_or(false) {
-        ALLOCATIONS.fetch_add(1, Ordering::SeqCst);
+        let _ = ALLOCATIONS.try_with(|n| n.set(n.get() + 1));
     }
 }
 
@@ -63,11 +64,11 @@ static GLOBAL: Counting = Counting;
 
 /// Runs `body` counting the allocations of this thread.
 fn allocations_in(body: impl FnOnce()) -> usize {
-    let before = ALLOCATIONS.load(Ordering::SeqCst);
+    let before = ALLOCATIONS.with(Cell::get);
     TRACKING.with(|t| t.set(true));
     body();
     TRACKING.with(|t| t.set(false));
-    ALLOCATIONS.load(Ordering::SeqCst) - before
+    ALLOCATIONS.with(Cell::get) - before
 }
 
 #[test]
