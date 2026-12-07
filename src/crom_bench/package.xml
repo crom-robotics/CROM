@@ -13,6 +13,9 @@
 
   <!-- The CROM crates (installed as sources) and cromd -->
   <depend>crom</depend>
+  <!-- The same programs in C++ and Python -->
+  <depend>crom_cpp</depend>
+  <exec_depend>crom_py</exec_depend>
   <!-- The ROS 2 counterpart programs -->
   <depend>rclcpp</depend>
   <depend>sensor_msgs</depend>

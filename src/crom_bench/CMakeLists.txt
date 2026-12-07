@@ -14,6 +14,8 @@ endif()
 find_package(ament_cmake REQUIRED)
 # Brings CARGO_EXECUTABLE and crom_cargo_args(): cargo against the installed CROM crates
 find_package(crom REQUIRED)
+# The C++ API and crom_generate_interfaces()
+find_package(crom_cpp REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 
@@ -39,6 +41,17 @@ install(PROGRAMS
   ${CROM_BENCH_TARGET_DIR}/release/crom_bench_sub
   DESTINATION lib/${PROJECT_NAME}
 )
+
+# The same programs with the C++ API: crom_bench_pub_cpp, crom_bench_sub_cpp
+foreach(role pub sub)
+  add_executable(crom_bench_${role}_cpp cpp/crom_bench_${role}.cpp)
+  target_link_libraries(crom_bench_${role}_cpp crom_cpp::crom_cpp)
+  crom_generate_interfaces(crom_bench_${role}_cpp sensor_msgs/msg/Image sensor_msgs/msg/PointCloud2)
+  install(TARGETS crom_bench_${role}_cpp DESTINATION lib/${PROJECT_NAME})
+endforeach()
+
+# And with the Python API: crom_bench_py pub|sub
+install(PROGRAMS py/crom_bench.py DESTINATION lib/${PROJECT_NAME} RENAME crom_bench_py)
 
 if(BUILD_TESTING)
   find_package(ament_cmake_test REQUIRED)

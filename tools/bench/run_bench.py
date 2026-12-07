@@ -63,6 +63,13 @@ FULL_FANOUT = [('blob:1024', 100, [4, 16]), ('image_vga', 30, [4, 16])]
 QUICK = [('blob:1024', [1000]), ('cloud_rgbd', [30])]
 QUICK_FANOUT = [('blob:1024', 100, [4])]
 
+# The cost of each language API: every pair of languages through shared memory, reading
+# a copy of the message in all of them, and Rust reading in place as the reference.
+LANGUAGES = {'crom': 'Rust', 'crom_cpp': 'C++', 'crom_py': 'Python'}
+LANGUAGE_COMBOS = [(p, s, None, f'{LANGUAGES[p]} -> {LANGUAGES[s]}') for p in LANGUAGES for s in LANGUAGES]
+LANGUAGE_COMBOS.append(('crom', 'crom_view', None, 'Rust -> Rust (in place)'))
+LANGUAGE_SIZES = [('blob:1024', [1000]), ('image_vga', [30]), ('cloud_rgbd', [30])]
+
 
 def free_port():
     with socket.socket() as s:
@@ -127,9 +134,15 @@ class Session:
         return p
 
     def program(self, impl, role):
-        if impl == 'crom':
-            return BENCH_BIN / f'crom_bench_{role}'
-        return self.prefix / 'lib' / 'crom_bench' / f'ros_bench_{role}'
+        """Command of the publisher or subscriber of an implementation."""
+        installed = self.prefix / 'lib' / 'crom_bench'
+        if impl in ('crom', 'crom_view'):
+            return [BENCH_BIN / f'crom_bench_{role}']
+        if impl == 'crom_cpp':
+            return [installed / f'crom_bench_{role}_cpp']
+        if impl == 'crom_py':
+            return [installed / 'crom_bench_py', role]
+        return [installed / f'ros_bench_{role}']
 
     def close(self):
         for p in self.children:
@@ -162,17 +175,21 @@ def run_one(session, index, combo, workload, rate, subs, duration, warmup):
               'workload': workload, 'rate': rate, 'subs': subs, 'duration_s': duration}
     sub_procs = []
     for i in range(subs):
-        cmd = [session.program(sub_impl, 'sub'), '--workload', workload, '--topic', topic, '--warmup', warmup,
-               '--idle', 1.5, '--timeout', total + 15, '--node', f'bench_sub_{index}_{i}']
+        cmd = session.program(sub_impl, 'sub') + [
+            '--workload', workload, '--topic', topic, '--warmup', warmup,
+            '--idle', 1.5, '--timeout', total + 15, '--node', f'bench_sub_{index}_{i}']
         if sub_impl == 'crom':
             cmd += ['--read', session.crom_read]
+        elif sub_impl == 'crom_view':
+            cmd += ['--read', 'view']
         sub_procs.append(session.spawn(cmd, env, capture=True))
     # Discovery: the subscribers must be known before the first message.
     time.sleep(2.0)
     daemons = (cpu_seconds(session.cromd.pid), cpu_seconds(session.router.pid))
-    cmd = [session.program(pub_impl, 'pub'), '--workload', workload, '--rate', rate, '--duration', total,
-           '--topic', topic, '--node', f'bench_pub_{index}']
-    if pub_impl == 'crom':
+    cmd = session.program(pub_impl, 'pub') + [
+        '--workload', workload, '--rate', rate, '--duration', total,
+        '--topic', topic, '--node', f'bench_pub_{index}']
+    if pub_impl.startswith('crom'):
         # The subscribers, the daemon's forwarder and one spare.
         cmd += ['--readers', subs + 2]
     pub = session.spawn(cmd, env, capture=True)
@@ -255,18 +272,23 @@ def machine_info():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--plan', choices=['quick', 'full'], default='quick')
+    parser.add_argument('--plan', choices=['quick', 'full', 'languages'], default='quick')
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--duration', type=float, default=None, help='seconds measured per run')
     parser.add_argument('--crom-read', choices=['view', 'copy'], default='view',
                         help='how CROM subscribers read: in place (view) or decoding a copy')
     parser.add_argument('--only', default=None, help='comma-separated workloads to keep from the plan')
     args = parser.parse_args()
-    duration = args.duration or (10.0 if args.plan == 'full' else 3.0)
+    duration = args.duration or (3.0 if args.plan == 'quick' else 10.0)
     warmup = 1.0
-    sizes, fanout = (FULL, FULL_FANOUT) if args.plan == 'full' else (QUICK, QUICK_FANOUT)
-    runs = [(c, w, r, 1) for w, rates in sizes for r in rates for c in COMBOS]
-    runs += [(c, w, r, n) for w, r, counts in fanout for n in counts for c in COMBOS]
+    if args.plan == 'languages':
+        # Like with like: every subscriber decodes a copy, except the one that says otherwise.
+        args.crom_read = 'copy'
+        runs = [(c, w, r, 1) for w, rates in LANGUAGE_SIZES for r in rates for c in LANGUAGE_COMBOS]
+    else:
+        sizes, fanout = (FULL, FULL_FANOUT) if args.plan == 'full' else (QUICK, QUICK_FANOUT)
+        runs = [(c, w, r, 1) for w, rates in sizes for r in rates for c in COMBOS]
+        runs += [(c, w, r, n) for w, r, counts in fanout for n in counts for c in COMBOS]
     if args.only:
         keep = set(args.only.split(','))
         runs = [r for r in runs if r[1] in keep]
