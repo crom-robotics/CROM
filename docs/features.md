@@ -157,6 +157,11 @@ is active, and that is enforced by CROM, not left to the component. `crom lifecy
 the states and asks for transitions from outside; a component can have code of its own for
 each transition, and refuse it (Rust, C++ and Python for now).
 
+A component written to be driven (one with code for its transitions, or one that does not
+start active) is also a managed node for ROS 2: it offers the services and the topic of
+`lifecycle_msgs`, so `ros2 lifecycle nodes|get|list|set` and the lifecycle managers of
+ROS 2 work on it. They are answered between cycles, never inside a step.
+
 ## More than one component in a process
 
 Several components can share a process and run one after the other, in an order the

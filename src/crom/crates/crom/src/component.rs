@@ -22,6 +22,7 @@ use crom_core::endpoint::{Direction, EndpointFile, EndpointRecord};
 use crom_core::names;
 use crom_idl::cdr::Codec;
 use crom_idl::{Registry, ShareDirs, Source, TypeHash};
+use std::sync::Mutex;
 
 /// Per-connection settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,7 +126,12 @@ impl<S: Source> ComponentBuilder<S> {
             // It cannot fail the component: without a daemon, components still talk to each other.
             crate::daemon::ensure_running(&domain);
         }
-        Ok(Component { name: self.name, namespace: self.namespace, domain, registry: Registry::new(self.source) })
+        Ok(Component {
+            name: self.name,
+            namespace: self.namespace,
+            domain,
+            registry: Mutex::new(Registry::new(self.source)),
+        })
     }
 }
 
@@ -135,7 +141,9 @@ pub struct Component<S = ShareDirs> {
     name: String,
     namespace: String,
     domain: Domain,
-    registry: Registry<S>,
+    // Behind a lock so that what the library itself connects for a component (the
+    // services of its life cycle) does not need the component to be handed over whole.
+    registry: Mutex<Registry<S>>,
 }
 
 impl Component<ShareDirs> {
@@ -171,15 +179,19 @@ impl<S: Source> Component<S> {
         Ok(names::resolve(&self.namespace, &self.name, name)?)
     }
 
+    fn registry(&self) -> std::sync::MutexGuard<'_, Registry<S>> {
+        self.registry.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn record(
-        &mut self,
+        &self,
         direction: Direction,
         name: &str,
         ros_type: &str,
         options: &Options,
     ) -> Result<EndpointRecord, Error> {
         let topic = self.resolve(name)?;
-        let description = self.registry.description(ros_type)?;
+        let description = self.registry().description(ros_type)?;
         let type_hash: TypeHash = description.hash();
         Ok(EndpointRecord {
             direction,
@@ -248,6 +260,16 @@ impl<S: Source> Component<S> {
 
     /// Connects for writing a topic as encoded bytes, with the type given by name.
     pub fn connect_out_bytes(&mut self, name: &str, ros_type: &str, options: Options) -> Result<BytesOut, Error> {
+        self.connect_out_bytes_shared(name, ros_type, options)
+    }
+
+    // Like `connect_out_bytes`, for what the library connects on behalf of a component.
+    pub(crate) fn connect_out_bytes_shared(
+        &self,
+        name: &str,
+        ros_type: &str,
+        options: Options,
+    ) -> Result<BytesOut, Error> {
         let record = self.record(Direction::Publisher, name, ros_type, &options)?;
         Ok(BytesOut::new(RawOut::create(&self.domain, record, &options)?))
     }
@@ -255,13 +277,13 @@ impl<S: Source> Component<S> {
     /// The description of a type and of every type it uses, as the JSON text ROS 2
     /// hashes to identify it. Bindings build their message classes from it.
     pub fn type_description_json(&mut self, ros_type: &str) -> Result<String, Error> {
-        Ok(self.registry.description(ros_type)?.hashable_json())
+        Ok(self.registry().description(ros_type)?.hashable_json())
     }
 
     /// A type and every type it contains described as JSON: fields, constants and default
     /// values (see `crom_idl::describe`). Bindings that build messages at run time use it.
     pub fn describe_type(&mut self, ros_type: &str) -> Result<String, Error> {
-        Ok(crom_idl::describe::describe(&mut self.registry, ros_type)?)
+        Ok(crom_idl::describe::describe(&mut self.registry(), ros_type)?)
     }
 
     /// Serves a service: the requests of every client arrive here. Several servers of
@@ -288,7 +310,7 @@ impl<S: Source> Component<S> {
 
     // The records of the two hidden topics of a service and of the service itself.
     fn service_records(
-        &mut self,
+        &self,
         direction: Direction,
         name: &str,
         service_type: &str,
@@ -310,6 +332,16 @@ impl<S: Source> Component<S> {
 
     /// Serves a service whose type is only known by name (`pkg/srv/Name`), as encoded messages.
     pub fn serve_bytes(&mut self, name: &str, service_type: &str, options: Options) -> Result<BytesServer, Error> {
+        self.serve_bytes_shared(name, service_type, options)
+    }
+
+    // Like `serve_bytes`, for what the library serves on behalf of a component.
+    pub(crate) fn serve_bytes_shared(
+        &self,
+        name: &str,
+        service_type: &str,
+        options: Options,
+    ) -> Result<BytesServer, Error> {
         let (service, request, reply, inner) =
             self.service_records(Direction::ServiceServer, name, service_type, &options)?;
         let history = if options.history == 0 { crate::service::REPLY_HISTORY } else { options.history };
@@ -336,7 +368,7 @@ impl<S: Source> Component<S> {
     }
 
     fn codec(&mut self, name: &str, ros_type: &str) -> Result<Codec, Error> {
-        Codec::new(&mut self.registry, ros_type).map_err(|e| match e {
+        Codec::new(&mut self.registry(), ros_type).map_err(|e| match e {
             crom_idl::cdr::CdrError::Idl(e) => Error::Type(e),
             other => Error::Message { topic: name.to_string(), reason: other.to_string() },
         })

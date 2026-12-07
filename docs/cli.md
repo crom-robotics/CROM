@@ -185,7 +185,8 @@ crom lifecycle set <component> configure|activate|deactivate|cleanup|shutdown [-
 ```
 
 The life cycle of the local components that hand their loop to CROM: the states and
-transitions of a ROS 2 managed node.
+transitions of a ROS 2 managed node. (`ros2 lifecycle` works too, on the components
+written to be driven: see the tutorial.)
 
 | Transition | From | To |
 |---|---|---|

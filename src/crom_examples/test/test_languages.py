@@ -569,3 +569,77 @@ def test_services_are_asked_and_served_across_ros_2(processes):
         processes.stop()
         shutil.rmtree(shm, ignore_errors=True)
 
+
+def has_ros2_lifecycle():
+    prefixes = os.environ.get('AMENT_PREFIX_PATH', '').split(os.pathsep)
+    return shutil.which('ros2') is not None and any(
+        (pathlib.Path(prefix) / 'share' / 'ros2lifecycle').is_dir() for prefix in prefixes if prefix)
+
+
+@pytest.mark.skipif(
+    executable('rmw_zenoh_cpp', 'rmw_zenohd') is None or not has_ros2_lifecycle(),
+    reason='needs rmw_zenoh_cpp and ros2 lifecycle')
+def test_a_heater_in_every_language_is_driven_with_the_tools_of_ros_2(processes):
+    # The same component, told what to do by `ros2 lifecycle`: it is a managed node of
+    # ROS 2 for whoever looks from there.
+    port = free_port()
+    shm = pathlib.Path(f'/dev/shm/crom-ros-life-{os.getpid()}')
+    shutil.rmtree(shm, ignore_errors=True)
+    env = domain_env(shm, 23)
+    env.update(
+        RMW_IMPLEMENTATION='rmw_zenoh_cpp', ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST',
+        CROM_ZENOH_ROUTER=f'tcp/127.0.0.1:{port}', ROS_LOG_DIR=str(processes.tmp_path / 'ros_log'))
+    router_env = dict(env, ZENOH_CONFIG_OVERRIDE=(
+        f'listen/endpoints=["tcp/127.0.0.1:{port}"];scouting/multicast/enabled=false'))
+    env['ZENOH_CONFIG_OVERRIDE'] = (
+        f'connect/endpoints=["tcp/127.0.0.1:{port}"];scouting/multicast/enabled=false')
+    try:
+        router = processes.start('router', [required('rmw_zenoh_cpp', 'rmw_zenohd')], router_env)
+        time.sleep(2.0)
+        cromd = processes.start('cromd', [required('crom', 'cromd')], env)
+        time.sleep(0.5)
+        first = True
+        for language, suffix in SEQUENCE_LANGUAGES.items():
+            tag = f'heater-{language}'
+            log = processes.start(tag, [required('crom_examples', 'heater' + suffix)], env)
+            logs = [log, cromd, router]
+
+            def ros2(*arguments, logs=logs):
+                done = run_to_the_end(
+                    [shutil.which('ros2'), 'lifecycle', *arguments, '--no-daemon'], env, logs)
+                return (done.stdout + done.stderr).strip()
+
+            wait_until(
+                lambda: lines_with(log, 'Waiting to be configured'),
+                f'the {language} heater to be there', logs)
+            if first:
+                # Listed among the managed nodes, with what it can do from where it is.
+                wait_until(
+                    lambda: '/heater' in ros2('nodes').split(), 'the heater among the nodes', logs)
+                assert ros2('get', '/heater') == 'unconfigured [1]'
+                listed = ros2('list', '/heater')
+                assert '- configure [1]' in listed and '- shutdown [5]' in listed, listed
+                assert 'activate' not in listed, listed
+            wait_until(
+                lambda: 'Transitioning successful' in ros2('set', '/heater', 'configure'),
+                f'the {language} heater to be configured from ROS 2', logs)
+            assert 'Transitioning successful' in ros2('set', '/heater', 'activate')
+            wait_until(
+                lambda: len(lines_with(log, 'degrees')) >= 4, f'the {language} heater to heat', logs)
+            assert ros2('get', '/heater') == 'active [3]'
+            if first:
+                assert 'Transitioning successful' in ros2('set', '/heater', 'deactivate')
+                # Its own code refuses to clean up while hot: ROS 2 is told, and it stays.
+                assert 'Transitioning failed' in ros2('set', '/heater', 'cleanup')
+                assert ros2('get', '/heater') == 'inactive [2]'
+            assert 'Transitioning successful' in ros2('set', '/heater', 'shutdown')
+            assert processes.by_tag[tag].wait(timeout=10) == 0
+            assert lines_with(log, 'Shutting down'), log.read_text()
+            wait_until(
+                lambda: not list(shm.glob('**/*_crom_reply*')),
+                f'the services of the {language} heater to be gone', logs)
+            first = False
+    finally:
+        processes.stop()
+        shutil.rmtree(shm, ignore_errors=True)
+

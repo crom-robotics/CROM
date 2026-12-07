@@ -168,6 +168,9 @@ component.run(step, hz=10.0, on_transition=on_transition, start='unconfigured')
 The run ends with `crom.Stop.FINALIZED` when the component is shut down. `heater.py` in
 `crom_examples` is a complete program.
 
+A component with `on_transition`, or with a `start` other than `'active'`, is a managed
+node for ROS 2 as well: `ros2 lifecycle nodes|get|list|set` work on it.
+
 ### Several components in a fixed order: `crom.Sequence`
 
 ```python

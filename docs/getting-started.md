@@ -338,6 +338,26 @@ This works on any component that hands its loop to CROM, whether it has code for
 transitions or not: try `crom lifecycle set /relay deactivate` on the relay of section 6.
 `heater_cpp` and `heater_py` are the same program.
 
+With the router of section 2 running, the heater is a managed node for ROS 2 too:
+
+```bash
+ros2 lifecycle nodes
+ros2 lifecycle get /heater
+ros2 lifecycle list /heater
+ros2 lifecycle set /heater configure
+```
+```
+/heater
+unconfigured [1]
+- configure [1]
+	Start: unconfigured
+	Goal: configuring
+- shutdown [5]
+	Start: unconfigured
+	Goal: shuttingdown
+Transitioning successful
+```
+
 ## 11. A service
 
 The service of the ROS 2 demos, between CROM components:

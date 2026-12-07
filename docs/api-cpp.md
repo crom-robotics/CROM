@@ -204,6 +204,9 @@ Returning `false` refuses the transition: the component stays in the state it wa
 whoever asked is told. The run ends with `crom::Stop::Finalized` when the component is shut
 down. `heater.cpp` in `crom_examples` is a complete program.
 
+A component with code for its transitions, or that does not start active, is a managed
+node for ROS 2 as well: `ros2 lifecycle nodes|get|list|set` work on it.
+
 ### Several components in a fixed order: `crom::Sequence`
 
 ```cpp

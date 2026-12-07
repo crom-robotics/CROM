@@ -17,6 +17,8 @@
 use crate::component::Component;
 use crate::error::Error;
 use crate::io::now_ns;
+use crate::lifecycle::LifecycleServices;
+use crate::service::Ticket;
 use crom_idl::Source;
 use crom_shm::rt::{self, RealTime};
 use crom_shm::{shutdown, CycleStatus, StatusWriter, TraceWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED};
@@ -236,6 +238,7 @@ pub struct Schedule {
     cpu: Option<usize>,
     start: State,
     managed: bool,
+    lifecycle_services: Option<bool>,
 }
 
 impl Schedule {
@@ -266,6 +269,7 @@ impl Schedule {
             cpu: None,
             start: State::Active,
             managed: false,
+            lifecycle_services: None,
         })
     }
 
@@ -323,6 +327,21 @@ impl Schedule {
     pub fn managed(mut self, managed: bool) -> Self {
         self.managed = managed;
         self
+    }
+
+    /// Whether the component offers the services of a managed node of ROS 2
+    /// (`change_state`, `get_state`... of `lifecycle_msgs`, and `transition_event`), so
+    /// that `ros2 lifecycle` and the lifecycle managers of ROS 2 drive it. By default,
+    /// a component that takes part in its transitions ([`Schedule::managed`]) or that
+    /// does not start active offers them, and the others do not: they are the ones
+    /// written to be driven. `crom lifecycle` works on every component either way.
+    pub fn lifecycle_services(mut self, offered: bool) -> Self {
+        self.lifecycle_services = Some(offered);
+        self
+    }
+
+    fn offers_lifecycle_services(&self) -> bool {
+        self.lifecycle_services.unwrap_or(self.managed || self.start != State::Active)
     }
 
     /// Time between two cycles.
@@ -512,7 +531,20 @@ pub struct Cycle {
     // state, and the one handed to the caller and not answered yet (with its request).
     state: State,
     startup: [Option<Transition>; 2],
-    awaiting: Option<(Option<u64>, Transition, State)>,
+    awaiting: Option<(Asker, Transition, State)>,
+    // The life cycle as ROS 2 asks about it, where its interfaces are installed.
+    lifecycle: Option<LifecycleServices>,
+}
+
+// Who asked for a transition, to tell it how it went.
+#[derive(Debug, Clone, Copy)]
+enum Asker {
+    // Nobody: one of the transitions to the starting state.
+    Startup,
+    // A request left in the status of the component (`crom lifecycle set`).
+    Mailbox(u64),
+    // A request to the `change_state` service (`ros2 lifecycle set`).
+    Service(Ticket),
 }
 
 impl Cycle {
@@ -553,6 +585,7 @@ impl Cycle {
                 State::Unconfigured => [None, None],
             },
             awaiting: None,
+            lifecycle: None,
         })
     }
 
@@ -565,6 +598,10 @@ impl Cycle {
         cycle.status = Some(writer);
         let trace = TraceWriter::create(&component.domain().trace_dir(), &name, crom_shm::DEFAULT_TRACE_CAPACITY);
         cycle.trace = Some(trace.map_err(Error::Shm)?);
+        if schedule.offers_lifecycle_services() {
+            // Where `lifecycle_msgs` is not installed there are none, and nothing else changes.
+            cycle.lifecycle = LifecycleServices::create(component);
+        }
         cycle.publish(CYCLE_RUNNING);
         Ok(cycle)
     }
@@ -715,14 +752,22 @@ impl Cycle {
     fn next_transition(&mut self) -> Option<Transition> {
         loop {
             let (request, transition) = if let Some(first) = self.startup.iter_mut().find_map(Option::take) {
-                (None, first)
-            } else {
-                let (seq, code) = self.status.as_ref()?.pending()?;
+                (Asker::Startup, first)
+            } else if let Some((seq, code)) = self.status.as_ref().and_then(StatusWriter::pending) {
                 let Some(transition) = Transition::from_code(code) else {
-                    self.answer(Some(seq), TRANSITION_UNKNOWN);
+                    self.answer(Asker::Mailbox(seq), TRANSITION_UNKNOWN);
                     continue;
                 };
-                (Some(seq), transition)
+                (Asker::Mailbox(seq), transition)
+            } else {
+                // While it works, a look now and then is enough; at rest, every time.
+                let (state, often) = (self.state, self.state != State::Active);
+                let (ticket, transition) = self.lifecycle.as_mut()?.poll(state, often)?;
+                let Some(transition) = transition else {
+                    self.answer(Asker::Service(ticket), TRANSITION_UNKNOWN);
+                    continue;
+                };
+                (Asker::Service(ticket), transition)
             };
             let Some(target) = transition.from(self.state) else {
                 self.answer(request, TRANSITION_INVALID);
@@ -736,9 +781,19 @@ impl Cycle {
         }
     }
 
-    fn answer(&self, request: Option<u64>, result: u64) {
-        if let (Some(seq), Some(status)) = (request, &self.status) {
-            status.complete(seq, result);
+    fn answer(&mut self, request: Asker, result: u64) {
+        match request {
+            Asker::Startup => {}
+            Asker::Mailbox(seq) => {
+                if let Some(status) = &self.status {
+                    status.complete(seq, result);
+                }
+            }
+            Asker::Service(ticket) => {
+                if let Some(lifecycle) = &mut self.lifecycle {
+                    lifecycle.changed(ticket, result == TRANSITION_OK);
+                }
+            }
         }
     }
 
@@ -746,8 +801,11 @@ impl Cycle {
     /// component is in its new state; refused, it stays where it was, and whoever asked
     /// for the transition is told.
     pub fn transition_done(&mut self, accepted: bool) {
-        let Some((request, _, target)) = self.awaiting.take() else { return };
+        let Some((request, transition, target)) = self.awaiting.take() else { return };
         if accepted {
+            if let Some(lifecycle) = &mut self.lifecycle {
+                lifecycle.event(transition, self.state, target, now_ns());
+            }
             self.state = target;
             // Starting to work: the schedule starts now, with nothing owed.
             self.scheduled = Instant::now();

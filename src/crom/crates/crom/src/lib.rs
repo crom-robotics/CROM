@@ -56,6 +56,7 @@
 mod component;
 mod error;
 mod io;
+mod lifecycle;
 mod log;
 pub mod msg;
 mod rate;
