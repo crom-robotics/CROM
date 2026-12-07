@@ -60,6 +60,10 @@ impl RealTime {
         if !(1..=MAX_PRIORITY).contains(&priority) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("priority {priority} is not 1 to 90")));
         }
+        // What makes no sense is refused before the system is asked anything.
+        if cpu.is_some_and(|cpu| cpu >= libc::CPU_SETSIZE as usize) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "there is no such processor"));
+        }
         // SAFETY: plain system calls on the calling thread, with valid pointers to
         // fully initialized structures that live for the call.
         unsafe {
@@ -93,9 +97,6 @@ impl RealTime {
             }
             let mut affinity = None;
             if let Some(cpu) = cpu {
-                if cpu >= libc::CPU_SETSIZE as usize {
-                    return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("there is no processor {cpu}")));
-                }
                 let mut before: libc::cpu_set_t = std::mem::zeroed();
                 if libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut before) != 0 {
                     return Err(last_error("cannot read the processors of this thread"));

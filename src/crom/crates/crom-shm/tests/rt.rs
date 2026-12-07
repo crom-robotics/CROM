@@ -108,7 +108,9 @@ fn forbidden_entry() {
     let before = current_cpu();
     let error = RealTime::enter(50, before).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::PermissionDenied, "{error}");
-    assert!(error.to_string().contains("ulimit -r"), "the error does not say what to do: {error}");
+    // Which limit is named depends on which one this machine hits first.
+    let text = error.to_string();
+    assert!(text.contains("ulimit -r") || text.contains("ulimit -l"), "the error does not say what to do: {error}");
     assert_eq!(current_priority(), None);
     println!("refused as expected");
 }
