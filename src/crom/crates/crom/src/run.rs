@@ -113,6 +113,105 @@ ports_for_tuple!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9);
 ports_for_tuple!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10);
 ports_for_tuple!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11);
 
+/// Where a component is in its life: the states of a ROS 2 managed node, with the
+/// numbers `lifecycle_msgs` gives them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Just created: nothing set up yet.
+    Unconfigured = 1,
+    /// Set up, and not working: its step does not run.
+    Inactive = 2,
+    /// Working: its step runs every cycle.
+    Active = 3,
+    /// Over: its cycles end.
+    Finalized = 4,
+}
+
+impl State {
+    /// The state a number stands for, as the monitoring tools get it.
+    pub fn from_code(code: u64) -> Option<Self> {
+        [State::Unconfigured, State::Inactive, State::Active, State::Finalized].into_iter().find(|s| *s as u64 == code)
+    }
+
+    /// `unconfigured`, `inactive`, `active` or `finalized`.
+    pub fn name(self) -> &'static str {
+        match self {
+            State::Unconfigured => "unconfigured",
+            State::Inactive => "inactive",
+            State::Active => "active",
+            State::Finalized => "finalized",
+        }
+    }
+}
+
+/// A change of state of a component, with the numbers `lifecycle_msgs` gives them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transition {
+    /// From unconfigured to inactive.
+    Configure = 1,
+    /// From inactive to active.
+    Activate = 3,
+    /// From active to inactive.
+    Deactivate = 4,
+    /// From inactive to unconfigured.
+    Cleanup = 2,
+    /// From any state to finalized.
+    Shutdown = 5,
+}
+
+/// A request for a transition was done.
+pub const TRANSITION_OK: u64 = 0;
+/// The transition does not start from the state the component is in.
+pub const TRANSITION_INVALID: u64 = 1;
+/// The component refused it: its code for the transition failed.
+pub const TRANSITION_FAILED: u64 = 2;
+/// The request is not a transition.
+pub const TRANSITION_UNKNOWN: u64 = 3;
+
+impl Transition {
+    /// Every transition.
+    pub const ALL: [Transition; 5] = [
+        Transition::Configure,
+        Transition::Activate,
+        Transition::Deactivate,
+        Transition::Cleanup,
+        Transition::Shutdown,
+    ];
+
+    /// The transition a request code stands for.
+    pub fn from_code(code: u64) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| *t as u64 == code)
+    }
+
+    /// `configure`, `activate`, `deactivate`, `cleanup` or `shutdown`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Transition::Configure => "configure",
+            Transition::Activate => "activate",
+            Transition::Deactivate => "deactivate",
+            Transition::Cleanup => "cleanup",
+            Transition::Shutdown => "shutdown",
+        }
+    }
+
+    /// The transition with that name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.name() == name)
+    }
+
+    /// Where it leads from `state`; `None` if it does not start there.
+    pub fn from(self, state: State) -> Option<State> {
+        match (self, state) {
+            (Transition::Configure, State::Unconfigured) => Some(State::Inactive),
+            (Transition::Activate, State::Inactive) => Some(State::Active),
+            (Transition::Deactivate, State::Active) => Some(State::Inactive),
+            (Transition::Cleanup, State::Inactive) => Some(State::Unconfigured),
+            (Transition::Shutdown, s) if s != State::Finalized => Some(State::Finalized),
+            _ => None,
+        }
+    }
+}
+
 /// Whether the cycles of a component run under real-time scheduling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Realtime {
@@ -135,6 +234,8 @@ pub struct Schedule {
     signals: bool,
     realtime: Realtime,
     cpu: Option<usize>,
+    start: State,
+    managed: bool,
 }
 
 impl Schedule {
@@ -156,7 +257,16 @@ impl Schedule {
         if period.is_zero() || period > Duration::from_secs(86_400) {
             return None;
         }
-        Some(Schedule { period, deadline: None, max_cycles: None, signals: true, realtime: Realtime::Off, cpu: None })
+        Some(Schedule {
+            period,
+            deadline: None,
+            max_cycles: None,
+            signals: true,
+            realtime: Realtime::Off,
+            cpu: None,
+            start: State::Active,
+            managed: false,
+        })
     }
 
     /// How long a cycle may take, counted from the moment it had to start, before it
@@ -195,6 +305,23 @@ impl Schedule {
     /// Ties the cycles to one processor, by its number. Only with [`Schedule::realtime`].
     pub fn cpu(mut self, cpu: usize) -> Self {
         self.cpu = Some(cpu);
+        self
+    }
+
+    /// The state the component starts in. By default it is active from the first cycle;
+    /// one that starts unconfigured or inactive waits to be taken further from outside
+    /// (`crom lifecycle set`). The transitions that lead to the starting state are made
+    /// at the start, one by one, like any other.
+    pub fn start_in(mut self, state: State) -> Self {
+        self.start = state;
+        self
+    }
+
+    /// Whether whoever drives the cycles wants to be told of every transition, to run
+    /// code of its own and accept or refuse it ([`Begin::Transition`]). Otherwise the
+    /// transitions are simply made.
+    pub fn managed(mut self, managed: bool) -> Self {
+        self.managed = managed;
         self
     }
 
@@ -287,6 +414,8 @@ pub enum Stop {
     Shutdown,
     /// The cycles given to [`Schedule::max_cycles`] were done.
     MaxCycles,
+    /// The component was shut down: its life cycle reached the final state.
+    Finalized,
 }
 
 /// What happened during a run.
@@ -330,6 +459,10 @@ pub enum Begin {
     Held(Tick),
     /// The run is over.
     Stop(Stop),
+    /// Only with [`Schedule::managed`]: the component is asked to make this transition.
+    /// Whoever drives the cycles runs its code for it and calls
+    /// [`Cycle::transition_done`] to accept or refuse it.
+    Transition(Transition),
 }
 
 /// The cycles of a component, one at a time: what [`Component::run`] is made of, for
@@ -346,7 +479,8 @@ pub enum Begin {
 ///             // ... the step ...
 ///             cycle.end(&mut &mut scan);
 ///         }
-///         Begin::Held(_) => {}
+///         // (Transitions only come to whoever asks for them: `Schedule::managed`.)
+///         Begin::Held(_) | Begin::Transition(_) => {}
 ///         Begin::Stop(_) => break,
 ///     }
 /// }
@@ -374,6 +508,11 @@ pub struct Cycle {
     origin: (Instant, u64),
     // Its cycles start when another cycle says: see `begin_within`.
     driven: bool,
+    // The life cycle: where it is, the transitions still to make to reach the starting
+    // state, and the one handed to the caller and not answered yet (with its request).
+    state: State,
+    startup: [Option<Transition>; 2],
+    awaiting: Option<(Option<u64>, Transition, State)>,
 }
 
 impl Cycle {
@@ -406,6 +545,14 @@ impl Cycle {
             trace: None,
             origin: (Instant::now(), crom_shm::monotonic_now_ns()),
             driven: false,
+            state: State::Unconfigured,
+            startup: match schedule.start {
+                State::Active => [Some(Transition::Configure), Some(Transition::Activate)],
+                State::Inactive => [Some(Transition::Configure), None],
+                State::Finalized => [Some(Transition::Shutdown), None],
+                State::Unconfigured => [None, None],
+            },
+            awaiting: None,
         })
     }
 
@@ -461,6 +608,7 @@ impl Cycle {
             updated_mono_ns: crom_shm::monotonic_now_ns(),
             state,
             rt_priority: self.report.realtime.and_then(|p| u64::try_from(p).ok()).unwrap_or(0),
+            lifecycle: self.state as u64,
         });
     }
 
@@ -494,9 +642,32 @@ impl Cycle {
             // The first cycle starts when it is asked for, not when the object was made.
             self.scheduled = Instant::now();
         }
+        // A transition that was handed out and never answered counts as refused.
+        if self.awaiting.is_some() {
+            self.transition_done(false);
+        }
         loop {
-            if shutdown::requested() {
+            if shutdown::requested() && !self.driven {
                 return Ok(self.finish(Stop::Shutdown));
+            }
+            // The life cycle first: what is still to do to reach the starting state, then
+            // what was asked from outside.
+            if let Some(transition) = self.next_transition() {
+                return Ok(Begin::Transition(transition));
+            }
+            if self.state == State::Finalized {
+                return Ok(if self.driven { Begin::Stop(Stop::Finalized) } else { self.finish(Stop::Finalized) });
+            }
+            if self.state != State::Active {
+                if self.driven {
+                    // A stage that is not active sits this cycle out.
+                    return Ok(Begin::Stop(Stop::Finalized));
+                }
+                // Nothing runs; requests are looked at often, and the schedule starts
+                // afresh when the component is activated.
+                std::thread::sleep(self.schedule.period.min(SLEEP_SLICE));
+                self.scheduled = Instant::now();
+                continue;
             }
             let left = self.scheduled.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -537,6 +708,61 @@ impl Cycle {
         }
         self.advance(CYCLE_HELD);
         Ok(Begin::Held(tick))
+    }
+
+    // The next transition to make, if any. One the caller has to answer is returned;
+    // the others are made here.
+    fn next_transition(&mut self) -> Option<Transition> {
+        loop {
+            let (request, transition) = if let Some(first) = self.startup.iter_mut().find_map(Option::take) {
+                (None, first)
+            } else {
+                let (seq, code) = self.status.as_ref()?.pending()?;
+                let Some(transition) = Transition::from_code(code) else {
+                    self.answer(Some(seq), TRANSITION_UNKNOWN);
+                    continue;
+                };
+                (Some(seq), transition)
+            };
+            let Some(target) = transition.from(self.state) else {
+                self.answer(request, TRANSITION_INVALID);
+                continue;
+            };
+            self.awaiting = Some((request, transition, target));
+            if self.schedule.managed {
+                return Some(transition);
+            }
+            self.transition_done(true);
+        }
+    }
+
+    fn answer(&self, request: Option<u64>, result: u64) {
+        if let (Some(seq), Some(status)) = (request, &self.status) {
+            status.complete(seq, result);
+        }
+    }
+
+    /// Accepts or refuses the transition [`Cycle::begin`] handed out. Accepted, the
+    /// component is in its new state; refused, it stays where it was, and whoever asked
+    /// for the transition is told.
+    pub fn transition_done(&mut self, accepted: bool) {
+        let Some((request, _, target)) = self.awaiting.take() else { return };
+        if accepted {
+            self.state = target;
+            // Starting to work: the schedule starts now, with nothing owed.
+            self.scheduled = Instant::now();
+        } else {
+            // What was left to reach the starting state makes no sense any more.
+            self.startup = [None, None];
+        }
+        // The state first: whoever asked reads it as soon as it has the answer.
+        self.publish(if self.over.is_some() { CYCLE_STOPPED } else { CYCLE_RUNNING });
+        self.answer(request, if accepted { TRANSITION_OK } else { TRANSITION_FAILED });
+    }
+
+    /// The state of the life cycle of the component.
+    pub fn state(&self) -> State {
+        self.state
     }
 
     /// Like [`Cycle::begin`], for a cycle that is one stage of the cycle in progress of
@@ -628,6 +854,15 @@ impl Cycle {
     }
 }
 
+/// What a managed component is called with: see [`Component::run_managed`].
+#[derive(Debug)]
+pub enum Event<'a, 'b> {
+    /// A cycle: the step has to run.
+    Step(&'a Ctx<'b>),
+    /// A change of state is asked for: `Ok` accepts it, an error refuses it.
+    Transition(Transition),
+}
+
 // One component of a sequence: its cycles, its ports and its step.
 trait Stage {
     // Runs its part of the cycle in progress of `whole`; tells whether it asked to stop.
@@ -653,7 +888,8 @@ impl<P: Ports, F: FnMut(&Ctx<'_>, &mut P) -> Result<(), Error>> Stage for StageO
                 result.map(|()| stop)
             }
             // The end of the run is the business of the sequence, which sees the same request.
-            Begin::Held(_) | Begin::Stop(_) => Ok(false),
+            // (The stages are not managed: their transitions are made without asking.)
+            Begin::Held(_) | Begin::Stop(_) | Begin::Transition(_) => Ok(false),
         }
     }
 
@@ -742,8 +978,14 @@ impl<'a> Sequence<'a> {
     /// the first error, which ends the cycle where it happens.
     pub fn run(self, schedule: Schedule) -> Result<SequenceReport, Error> {
         // The stages follow the sequence: they neither wait, nor end, nor ask for real time.
-        let stage_schedule =
-            Schedule { max_cycles: None, signals: false, realtime: Realtime::Off, cpu: None, ..schedule };
+        let stage_schedule = Schedule {
+            max_cycles: None,
+            signals: false,
+            realtime: Realtime::Off,
+            cpu: None,
+            managed: false,
+            ..schedule
+        };
         let mut stages = Vec::with_capacity(self.stages.len());
         for (name, make) in self.stages {
             stages.push((name, make(stage_schedule)?));
@@ -761,7 +1003,7 @@ impl<'a> Sequence<'a> {
                         whole.stop();
                     }
                 }
-                Begin::Held(_) => {}
+                Begin::Held(_) | Begin::Transition(_) => {}
                 Begin::Stop(_) => break,
             }
         }
@@ -807,8 +1049,39 @@ impl<S: Source> Component<S> {
     pub fn run<P: Ports>(
         &mut self,
         schedule: Schedule,
-        mut ports: P,
+        ports: P,
         mut step: impl FnMut(&Ctx<'_>, &mut P) -> Result<(), Error>,
+    ) -> Result<RunReport, Error> {
+        self.run_managed(schedule.managed(false), ports, |event, ports| match event {
+            Event::Step(ctx) => step(ctx, ports),
+            Event::Transition(_) => Ok(()),
+        })
+    }
+
+    /// Like [`Component::run`], for a component that has code of its own for the
+    /// transitions of its life cycle: `on_event` is called with every step and with
+    /// every transition.
+    ///
+    /// ```ignore
+    /// let schedule = schedule.managed(true).start_in(State::Unconfigured);
+    /// component.run_managed(schedule, &mut input, |event, input| match event {
+    ///     Event::Transition(Transition::Configure) => open_the_device(),
+    ///     Event::Transition(Transition::Cleanup) => close_the_device(),
+    ///     Event::Transition(_) => Ok(()),
+    ///     Event::Step(ctx) => work(ctx, input),
+    /// })?;
+    /// ```
+    ///
+    /// The states are those of a ROS 2 managed node. The step only runs while the
+    /// component is active. A transition is asked for from outside (`crom lifecycle
+    /// set`); returning an error from its code refuses it, and the component stays in
+    /// the state it was in. The run ends when the component is shut down, besides the
+    /// ways [`Component::run`] ends.
+    pub fn run_managed<P: Ports>(
+        &mut self,
+        schedule: Schedule,
+        mut ports: P,
+        mut on_event: impl FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>,
     ) -> Result<RunReport, Error> {
         let mut cycle = Cycle::for_component(self, schedule)?;
         loop {
@@ -816,13 +1089,18 @@ impl<S: Source> Component<S> {
                 Begin::Step(tick) => {
                     let ctx =
                         Ctx { tick, period: schedule.period, stop: Cell::new(false), trace: cycle.trace.as_ref() };
-                    let result = step(&ctx, &mut ports);
+                    let result = on_event(Event::Step(&ctx), &mut ports);
                     let stop = ctx.stop.get();
                     cycle.end(&mut ports);
                     result?;
                     if stop {
                         cycle.stop();
                     }
+                }
+                Begin::Transition(transition) => {
+                    // An error here refuses the transition; it does not end the run.
+                    let accepted = on_event(Event::Transition(transition), &mut ports).is_ok();
+                    cycle.transition_done(accepted);
                 }
                 Begin::Held(_) => {}
                 Begin::Stop(_) => return Ok(cycle.report()),

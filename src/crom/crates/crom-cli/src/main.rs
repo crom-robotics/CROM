@@ -117,6 +117,14 @@ fn run() -> Result<(), String> {
                 }
             }
         }
+        Command::LifecycleList => print!("{}", monitor::lifecycle_list(&View::take(&domain)?)),
+        Command::LifecycleGet { node } => {
+            let node = crom_core::names::resolve("/", "crom", &node).map_err(|e| e.to_string())?;
+            println!("{}", monitor::lifecycle_get(&View::take(&domain)?, &node)?);
+        }
+        Command::LifecycleSet { node, transition, timeout } => {
+            print!("{}", crom_cli::lifecycle_set(&domain, &node, transition, timeout)?);
+        }
         Command::NodeList => print!("{}", node_list(&domain)?),
         Command::TopicList { with_types } => print!("{}", topic_list(&domain, with_types)?),
         Command::TopicInfo { topic } => print!("{}", topic_info(&domain, &topic)?),

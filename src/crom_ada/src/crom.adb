@@ -225,7 +225,9 @@ package body Crom is
          Handle_Signals => Boolean'Pos (S.Handle_Signals),
          Pin_Cpu        => Boolean'Pos (S.Cpu >= 0),
          Realtime       => Realtime_Mode'Pos (S.Realtime),
-         Cpu            => Interfaces.Unsigned_32 (Integer'Max (S.Cpu, 0)));
+         Cpu            => Interfaces.Unsigned_32 (Integer'Max (S.Cpu, 0)),
+         Start_State    => 0,
+         Managed        => 0);
       for Index in 1 .. Inputs.Count loop
          Handles (Index) := Open_Handle (Inputs.Items (Index).all);
       end loop;

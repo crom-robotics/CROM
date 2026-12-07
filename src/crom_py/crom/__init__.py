@@ -360,7 +360,7 @@ class Component(_Handle):
         return self._connect(_lib.lib.crom_connect_out, Out, message_type, topic, options)
 
     def run(self, step, *, hz=None, period=None, inputs=(), deadline=None, max_cycles=None,
-            handle_signals=True):
+            handle_signals=True, on_transition=None, start='active'):
         """Run ``step(cycle)`` at a fixed rate until it is told to stop; return a RunReport.
 
         The rate is ``hz`` cycles per second or one cycle every ``period`` seconds. Each
@@ -375,9 +375,19 @@ class Component(_Handle):
 
         The run ends when the step calls ``cycle.stop()``, on SIGINT or SIGTERM (the cycle
         in progress finishes first; ``handle_signals=False`` leaves them alone), after
-        ``max_cycles``, or when the step raises: the exception leaves ``run``.
+        ``max_cycles``, when the component is shut down, or when the step raises: the
+        exception leaves ``run``.
+
+        Every component has the life cycle of a ROS 2 managed node, and its step only runs
+        while it is active. ``start`` is the state it starts in (``'active'`` by default;
+        ``'unconfigured'`` or ``'inactive'`` to wait for ``crom lifecycle set``).
+        ``on_transition(name)`` is called with ``'configure'``, ``'activate'``,
+        ``'deactivate'``, ``'cleanup'`` or ``'shutdown'`` when the component is asked to
+        change state; returning ``False`` refuses the change.
         """
-        return _run(self._get(), step, hz, period, inputs, deadline, max_cycles, handle_signals)
+        return _run(
+            self._get(), step, hz, period, inputs, deadline, max_cycles, handle_signals,
+            on_transition, start)
 
     def _connect(self, function, wrapper, message_type, topic, options):
         cls = _message_class(message_type)
@@ -391,6 +401,12 @@ class Component(_Handle):
         return wrapper(pointer, cls)
 
 
+#: The states of the life cycle of a component, with the numbers the library gives them.
+_STATES = {'unconfigured': 1, 'inactive': 2, 'active': 3, 'finalized': 4}
+#: The transitions, by the number the library hands out.
+_TRANSITIONS = {1: 'configure', 2: 'cleanup', 3: 'activate', 4: 'deactivate', 5: 'shutdown'}
+
+
 class Stop(enum.IntEnum):
     """Why a run ended."""
 
@@ -400,6 +416,8 @@ class Stop(enum.IntEnum):
     SHUTDOWN = 1
     #: The cycles given as ``max_cycles`` were done.
     MAX_CYCLES = 2
+    #: The component was shut down: its life cycle reached the final state.
+    FINALIZED = 3
 
 
 @dataclasses.dataclass(frozen=True)
@@ -545,9 +563,16 @@ def _report(pointer):
         report.skipped, report.max_step_ns / 1e9, report.max_late_ns / 1e9)
 
 
-def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signals):
+def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signals,
+         on_transition=None, start='active'):
     handles, count = _handles(step, inputs)
     schedule = _schedule(hz, period, deadline, max_cycles)
+    if start not in _STATES:
+        raise Error(Status.ARGUMENT, f'the starting state is one of {", ".join(_STATES)}')
+    if on_transition is not None and not callable(on_transition):
+        raise Error(Status.ARGUMENT, 'on_transition must be callable')
+    schedule.start_state = _STATES[start]
+    schedule.managed = on_transition is not None
     pointer = ctypes.c_void_p()
     tick, lib = _lib.CTick(), _lib.lib
     with _Signals(schedule, handle_signals):
@@ -564,6 +589,13 @@ def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signa
                     finally:
                         # Also when the step raises: the inputs follow their topics again.
                         lib.crom_cycle_end(pointer, handles, count)
+                elif tick.kind == _lib.TICK_TRANSITION:
+                    accepted = False
+                    try:
+                        # Refused by returning False; an exception refuses it and goes on its way.
+                        accepted = on_transition(_TRANSITIONS.get(tick.stop, 'unknown')) is not False
+                    finally:
+                        lib.crom_cycle_transition_done(pointer, accepted)
             return _report(pointer)
         finally:
             if pointer:

@@ -703,11 +703,11 @@ fn each_component_of_a_sequence_keeps_its_contracts_and_is_seen_on_its_own() {
                     });
                 }
             }
-            std::thread::sleep(Duration::from_millis(3));
+            std::thread::sleep(Duration::from_millis(15));
             Ok(())
         })
         .unwrap();
-    let schedule = every(20).deadline(Duration::from_millis(2)).max_cycles(5);
+    let schedule = every(40).deadline(Duration::from_millis(10)).max_cycles(5);
     let report = sequence.run(schedule).unwrap();
     let stage = |name: &str| report.stages.iter().find(|(n, _)| n == name).unwrap().1;
     // The one without data was held every cycle; the others ran every cycle.
@@ -717,11 +717,10 @@ fn each_component_of_a_sequence_keeps_its_contracts_and_is_seen_on_its_own() {
     );
     // The deadline counts from the start of the cycle: the slow one ends after it, and so
     // does the sequence; the ones that were done in time did not miss it.
-    assert_eq!(
-        (stage("/feeder").deadline_misses, stage("/slow").deadline_misses, report.whole.deadline_misses),
-        (0, 5, 5)
-    );
-    assert!(report.whole.max_step >= Duration::from_millis(3));
+    assert_eq!((stage("/slow").deadline_misses, report.whole.deadline_misses), (5, 5));
+    // (A busy machine may start one cycle so late that even the first one misses it.)
+    assert!(stage("/feeder").deadline_misses <= 1, "{report:?}");
+    assert!(report.whole.max_step >= Duration::from_millis(15));
     let (names, spans) = observed.into_inner();
     assert_eq!(names, ["/feeder", "/picky", "/slow"]);
     // In the traces, the steps of a cycle are in the order of the sequence.

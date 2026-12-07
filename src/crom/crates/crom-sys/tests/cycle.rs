@@ -95,6 +95,8 @@ fn schedule(period_ms: i64, max_cycles: u64) -> crom_schedule_t {
         pin_cpu: false,
         realtime: CROM_REALTIME_OFF,
         cpu: 0,
+        start_state: 0,
+        managed: false,
     }
 }
 
@@ -277,6 +279,8 @@ fn stopping_deadlines_and_reports() {
             pin_cpu: false,
             realtime: CROM_REALTIME_OFF,
             cpu: 0,
+            start_state: 0,
+            managed: false,
         },
     );
     for number in 1..=3u64 {
@@ -312,6 +316,8 @@ fn a_request_to_shut_down_ends_the_cycles() {
         pin_cpu: false,
         realtime: CROM_REALTIME_OFF,
         cpu: 0,
+        start_state: 0,
+        managed: false,
     };
     let cycle = create(t.component, slow);
     assert!(!crom_shutdown_requested());

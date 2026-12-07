@@ -134,7 +134,7 @@ int main(int argc, char ** argv)
   CHECK(crom_in_take(in, &data, &len, &info, &flag) == CROM_OK && flag && info.seq == 3);
 
   /* Three cycles at 1 kHz on a picture of the input. */
-  crom_schedule_t schedule = {1000000, 0, 3, false, false, CROM_REALTIME_OFF, 0};
+  crom_schedule_t schedule = {1000000, 0, 3, false, false, CROM_REALTIME_OFF, 0, 0, false};
   crom_cycle_t * cycle = NULL;
   crom_tick_t tick;
   crom_run_report_t report;

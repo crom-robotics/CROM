@@ -159,6 +159,30 @@ The ports are one input or output, a tuple of up to twelve, or a `Vec<&mut dyn P
 Inside the step, `ctx` gives the cycle number, its time (the same for the whole step), the
 period and how late it started.
 
+### A life cycle: `run_managed`
+
+Every component has the life cycle of a ROS 2 managed node, and its step only runs while it
+is active. With `run` the transitions are simply made when they are asked for (`crom
+lifecycle set`). A component with code of its own for them uses `run_managed`:
+
+```rust
+use crom::{Event, State, Transition};
+
+let schedule = schedule.managed(true).start_in(State::Unconfigured);
+component.run_managed(schedule, &mut input, |event, input| match event {
+    Event::Transition(Transition::Configure) => open_the_device(),
+    Event::Transition(Transition::Cleanup) => close_the_device(),
+    Event::Transition(_) => Ok(()),
+    Event::Step(ctx) => work(ctx, input),
+})?;
+```
+
+An error from the code of a transition refuses it: the component stays in the state it was
+in, and whoever asked is told. `Schedule::start_in` is the state the component starts in
+(active by default); the transitions that lead there are made at the start, like any other.
+The run ends with `Stop::Finalized` when the component is shut down. `heater.rs` in
+`crom_examples` is a complete program.
+
 ### Several components in a fixed order: `Sequence`
 
 ```rust

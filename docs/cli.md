@@ -6,6 +6,7 @@ crom top [--once] [--period S] [--json]  topics, live
 crom graph [--dot]                     who is connected to whom
 crom why <topic>                       what is going on with a topic
 crom trace stats|gantt|hist|record     what the components executed, and when
+crom lifecycle list|get|set            the life cycle of the components
 crom node list
 crom topic list [-t]
 crom topic info <topic>
@@ -51,6 +52,7 @@ what happened so far.
 
 | | |
 |---|---|
+| `unconfigured`, `inactive`, `finalized` | the component is not active: its step does not run |
 | `running` | the last cycle ran its step |
 | `rt80` | after the state: the cycles run under real-time scheduling, with that priority |
 | `held` | the last cycle did not: an input has no data recent enough for its contract |
@@ -171,3 +173,28 @@ nanoseconds), whoever wrote it. `record --format perfetto` writes JSON trace eve
 A ring holds the last 16383 spans of its component: older ones are overwritten, and a
 recording that cannot keep up says how many it missed. The trace of a component goes away
 when its cycles end.
+
+## `crom lifecycle`
+
+```bash
+crom lifecycle list
+crom lifecycle get <component>
+crom lifecycle set <component> configure|activate|deactivate|cleanup|shutdown [--timeout S]
+```
+
+The life cycle of the local components that hand their loop to CROM: the states and
+transitions of a ROS 2 managed node.
+
+| Transition | From | To |
+|---|---|---|
+| `configure` | unconfigured | inactive |
+| `activate` | inactive | active |
+| `deactivate` | active | inactive |
+| `cleanup` | inactive | unconfigured |
+| `shutdown` | any | finalized: the component ends its cycles |
+
+`set` leaves the request in the shared memory of the component, which looks at it between
+two cycles (at least twenty times per second), and waits for the answer for `--timeout`
+seconds (5 by default). It prints the change (`/heater: inactive -> active`), or fails with
+the reason: the transition does not start from the state the component is in, the component
+refused it, or it did not answer. The step of a component only runs while it is active.

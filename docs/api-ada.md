@@ -253,8 +253,9 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
 `Cycle.Now_Ns` and `Cycle.Late` tell the step about its cycle. `Crom.Request_Shutdown`
 ends every run of the program.
 
-Sequences of several components in one process (`Sequence` in the other languages) are
-not offered in Ada yet.
+An Ada component has the same life cycle as the others, and `crom lifecycle` drives it from
+outside; code of its own for the transitions, and sequences of several components in one
+process (`Sequence` in the other languages), are not offered in Ada yet.
 
 ## Exceptions
 

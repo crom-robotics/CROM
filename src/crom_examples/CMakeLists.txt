@@ -36,11 +36,12 @@ install(PROGRAMS
   ${CROM_EXAMPLES_TARGET_DIR}/release/relay
   ${CROM_EXAMPLES_TARGET_DIR}/release/metronome
   ${CROM_EXAMPLES_TARGET_DIR}/release/pipeline
+  ${CROM_EXAMPLES_TARGET_DIR}/release/heater
   DESTINATION lib/${PROJECT_NAME}
 )
 
 # The same programs in C++: `ros2 run crom_examples talker_cpp`, `listener_cpp`...
-foreach(program talker listener relay metronome pipeline)
+foreach(program talker listener relay metronome pipeline heater)
   add_executable(${program}_cpp cpp/${program}.cpp)
   target_link_libraries(${program}_cpp crom_cpp::crom_cpp)
   crom_generate_interfaces(${program}_cpp example_interfaces/msg/String)
@@ -48,7 +49,7 @@ foreach(program talker listener relay metronome pipeline)
 endforeach()
 
 # And in Python: `ros2 run crom_examples talker_py`, `listener_py`...
-foreach(program talker listener relay metronome pipeline)
+foreach(program talker listener relay metronome pipeline heater)
   install(PROGRAMS py/${program}.py DESTINATION lib/${PROJECT_NAME} RENAME ${program}_py)
 endforeach()
 

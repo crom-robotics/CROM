@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
 const MAGIC: u32 = 0x5453_5243; // "CRST"
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const SIZE: usize = 4096;
 const EXTENSION: &str = "status";
 /// Longest component name a status file holds.
@@ -42,7 +42,13 @@ const OFF_START: usize = 24;
 const OFF_NAME_LEN: usize = 32;
 const OFF_NAME: usize = 40;
 const OFF_WORDS: usize = 304;
-const WORDS: usize = 14;
+const WORDS: usize = 15;
+// The mailbox for requests to the component: who holds it, the request, and the answer.
+const OFF_CLAIM: usize = 512;
+const OFF_REQUEST_SEQ: usize = 520;
+const OFF_REQUEST_CODE: usize = 528;
+const OFF_DONE_SEQ: usize = 536;
+const OFF_RESULT: usize = 544;
 
 /// How a reader tries to get a copy that no update touched, before giving up.
 const READ_ATTEMPTS: usize = 64;
@@ -85,6 +91,8 @@ pub struct CycleStatus {
     pub state: u64,
     /// Real-time priority the cycles run with; zero under ordinary scheduling.
     pub rt_priority: u64,
+    /// State of the life cycle of the component; what the numbers mean is up to it.
+    pub lifecycle: u64,
 }
 
 impl CycleStatus {
@@ -104,6 +112,7 @@ impl CycleStatus {
             self.updated_mono_ns,
             self.state,
             self.rt_priority,
+            self.lifecycle,
         ]
     }
 
@@ -123,6 +132,7 @@ impl CycleStatus {
             updated_mono_ns: w[11],
             state: w[12],
             rt_priority: w[13],
+            lifecycle: w[14],
         }
     }
 }
@@ -202,10 +212,120 @@ impl StatusWriter {
         seq.fetch_add(1, SeqCst);
     }
 
+    /// A request somebody left for the component and that was not answered yet: its
+    /// number and its code. No system call.
+    pub fn pending(&self) -> Option<(u64, u64)> {
+        let seq = self.word64(OFF_REQUEST_SEQ).load(SeqCst);
+        (seq != self.word64(OFF_DONE_SEQ).load(SeqCst)).then(|| (seq, self.word64(OFF_REQUEST_CODE).load(SeqCst)))
+    }
+
+    /// Answers request `seq` with `result`.
+    pub fn complete(&self, seq: u64, result: u64) {
+        self.word64(OFF_RESULT).store(result, SeqCst);
+        // Last: whoever asked takes the answer as there from here on.
+        self.word64(OFF_DONE_SEQ).store(seq, SeqCst);
+    }
+
     /// Where the file is.
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+/// Why a request to a component got no answer.
+#[derive(Debug)]
+pub enum RequestError {
+    /// The file is not the status of a component.
+    NotAStatus,
+    /// The component is gone.
+    Dead,
+    /// Somebody else is asking it something and did not finish in time.
+    Busy,
+    /// The component did not answer in time.
+    Timeout,
+    /// The file could not be opened or mapped.
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAStatus => write!(f, "not the status of a component"),
+            Self::Dead => write!(f, "the component is gone"),
+            Self::Busy => write!(f, "somebody else is asking the component something"),
+            Self::Timeout => write!(f, "the component did not answer in time"),
+            Self::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for RequestError {}
+
+/// Asks the component whose status is at `path` to do `code`, and waits for its answer
+/// for at most `timeout`. The component looks at its requests between two cycles.
+///
+/// Requests from several processes are served one at a time; a requester that dies
+/// in the middle does not block the others.
+pub fn request(path: &Path, code: u64, timeout: std::time::Duration) -> std::result::Result<u64, RequestError> {
+    let file = OpenOptions::new().read(true).write(true).open(path).map_err(RequestError::Io)?;
+    if file.metadata().map_err(RequestError::Io)?.len() < SIZE as u64 {
+        return Err(RequestError::NotAStatus);
+    }
+    let map = Map::new(&file, SIZE, true).map_err(RequestError::Io)?;
+    // SAFETY (all `at` below): inside the mapping, aligned, only used atomically.
+    let word32 = |offset: usize| unsafe { map.at::<AtomicU32>(offset) };
+    let word64 = |offset: usize| unsafe { map.at::<AtomicU64>(offset) };
+    if word32(OFF_MAGIC).load(SeqCst) != MAGIC || word32(OFF_VERSION).load(SeqCst) != VERSION {
+        return Err(RequestError::NotAStatus);
+    }
+    let owner = u32::try_from(word64(OFF_PID).load(SeqCst)).map_err(|_| RequestError::NotAStatus)?;
+    let alive = || proc::is_alive(owner, word64(OFF_START).load(SeqCst));
+    let deadline = std::time::Instant::now() + timeout;
+    let pause = std::time::Duration::from_micros(200);
+    // The mailbox is held by one requester at a time: its pid and when it started.
+    let me = proc::own_pid();
+    let token = (u64::from(me) << 32) | (proc::start_time(me).unwrap_or(1) & 0xffff_ffff).max(1);
+    let claim = word64(OFF_CLAIM);
+    loop {
+        if !alive() {
+            return Err(RequestError::Dead);
+        }
+        match claim.compare_exchange(0, token, SeqCst, SeqCst) {
+            Ok(_) => break,
+            Err(holder) => {
+                // A holder that died is not waited for.
+                let pid = (holder >> 32) as u32;
+                let gone =
+                    proc::start_time(pid).map_or(true, |start| (start & 0xffff_ffff).max(1) != holder & 0xffff_ffff);
+                if gone && claim.compare_exchange(holder, token, SeqCst, SeqCst).is_ok() {
+                    break;
+                }
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(RequestError::Busy);
+        }
+        std::thread::sleep(pause);
+    }
+    // What a requester that died left unanswered is not ours: the next number is.
+    let seq = word64(OFF_REQUEST_SEQ).load(SeqCst).max(word64(OFF_DONE_SEQ).load(SeqCst)) + 1;
+    word64(OFF_REQUEST_CODE).store(code, SeqCst);
+    word64(OFF_REQUEST_SEQ).store(seq, SeqCst);
+    let outcome = loop {
+        if word64(OFF_DONE_SEQ).load(SeqCst) == seq {
+            break Ok(word64(OFF_RESULT).load(SeqCst));
+        }
+        if !alive() {
+            break Err(RequestError::Dead);
+        }
+        if std::time::Instant::now() >= deadline {
+            break Err(RequestError::Timeout);
+        }
+        std::thread::sleep(pause);
+    };
+    // Released only if it is still ours.
+    let _ = claim.compare_exchange(token, 0, SeqCst, SeqCst);
+    outcome
 }
 
 impl Drop for StatusWriter {

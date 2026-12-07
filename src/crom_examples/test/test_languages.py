@@ -320,6 +320,59 @@ def test_a_pipeline_in_one_process_runs_in_the_order_it_was_given():
                 shutil.rmtree(shm, ignore_errors=True)
 
 
+def test_a_heater_in_every_language_is_taken_through_its_life_from_outside(processes):
+    # A component that starts unconfigured and is told what to do with `crom lifecycle`.
+    for language, suffix in SEQUENCE_LANGUAGES.items():
+        shm = pathlib.Path(f'/dev/shm/crom-heater-{os.getpid()}-{language}')
+        shutil.rmtree(shm, ignore_errors=True)
+        env = domain_env(shm, 32)
+
+        def crom_command(*arguments, env=env):
+            done = subprocess.run(
+                [required('bin', 'crom'), 'lifecycle', *arguments], env=env,
+                capture_output=True, text=True, timeout=TIMEOUT)
+            return done.returncode, (done.stdout + done.stderr).strip()
+
+        try:
+            log = processes.start(
+                f'heater-{language}', [required('crom_examples', 'heater' + suffix)], env)
+            wait_until(
+                lambda: crom_command('get', '/heater') == (0, 'unconfigured'),
+                f'the {language} heater to be there, unconfigured', [log])
+            assert crom_command('list')[1].split()[-3:] == ['/heater', str(
+                processes.by_tag[f'heater-{language}'].pid), 'unconfigured']
+            # What does not start from where it is is refused, and nothing runs.
+            code, text = crom_command('set', '/heater', 'activate')
+            assert code == 1 and 'cannot activate from there' in text, text
+            assert crom_command('set', '/heater', 'configure') == (0, '/heater: unconfigured -> inactive')
+            assert crom_command('set', '/heater', 'activate') == (0, '/heater: inactive -> active')
+            wait_until(
+                lambda: len(lines_with(log, 'degrees')) >= 4, f'the {language} heater to heat', [log])
+            assert crom_command('set', '/heater', 'deactivate') == (0, '/heater: active -> inactive')
+            heated = len(lines_with(log, 'Cycle'))
+            # Its own code refuses to clean up while hot: it stays inactive.
+            code, text = crom_command('set', '/heater', 'cleanup')
+            assert code == 1 and text.endswith('/heater refused to cleanup: it stays inactive'), text
+            assert crom_command('get', '/heater') == (0, 'inactive')
+            time.sleep(1.2)
+            assert len(lines_with(log, 'Cycle')) == heated, 'a step ran while inactive'
+            assert crom_command('set', '/heater', 'shutdown') == (0, '/heater: inactive -> finalized')
+            assert processes.by_tag[f'heater-{language}'].wait(timeout=10) == 0
+            text = log.read_text()
+            order = [
+                'Waiting to be configured', 'Configured: the target is 23.0 degrees',
+                'Activated: heating', 'Cycle 1: 20.8 degrees', 'Deactivated: not heating',
+                'Refusing to clean up: still at', 'Shutting down', 'Stopped: ']
+            positions = [text.find(piece) for piece in order]
+            assert all(p >= 0 for p in positions) and positions == sorted(positions), (
+                f'{language}:\n{text}')
+            code, text = crom_command('get', '/heater')
+            assert code == 1 and 'no local component' in text, text
+        finally:
+            processes.stop()
+            shutil.rmtree(shm, ignore_errors=True)
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))

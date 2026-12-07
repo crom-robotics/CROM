@@ -183,6 +183,27 @@ const auto report = component.run(
 `cycle.number()`, `cycle.now_ns()` (the same for the whole step) and `cycle.late()` tell
 the step about its cycle. `crom::request_shutdown()` ends every run of the process.
 
+### A life cycle
+
+Every component has the life cycle of a ROS 2 managed node, and its step only runs while it
+is active. With `run(schedule, inputs, step)` the transitions are simply made when they are
+asked for (`crom lifecycle set`). A fourth argument is the code of the component for them:
+
+```cpp
+auto schedule = crom::Schedule::hz(10.0);
+schedule.start_in(crom::State::Unconfigured);
+component.run(
+  schedule, crom::Inputs(input), [&](crom::Cycle & cycle) {work(cycle);},
+  [&](crom::Transition transition) {
+    if (transition == crom::Transition::Configure) {return open_the_device();}
+    return true;
+  });
+```
+
+Returning `false` refuses the transition: the component stays in the state it was in, and
+whoever asked is told. The run ends with `crom::Stop::Finalized` when the component is shut
+down. `heater.cpp` in `crom_examples` is a complete program.
+
 ### Several components in a fixed order: `crom::Sequence`
 
 ```cpp

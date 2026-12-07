@@ -104,6 +104,17 @@ be, and the step does not run while that does not hold, so it never works on sta
 Late and skipped cycles are counted, and SIGINT or SIGTERM end the loop in order. See the
 API page of each language.
 
+## A life cycle for every component
+
+Every component that hands its loop to CROM has the life cycle of a ROS 2 managed node
+(unconfigured, inactive, active, finalized), without being a different kind of component
+for it. One that says nothing is active from its first cycle. Its step only runs while it
+is active, and that is enforced by CROM, not left to the component. `crom lifecycle` shows
+the states and asks for transitions from outside; a component can have code of its own for
+each transition, and refuse it (Rust, C++ and Python for now).
+
+## More than one component in a process
+
 Several components can share a process and run one after the other, in an order the
 program gives, in every cycle (`Sequence`, in Rust, C++ and Python). A component takes the
 picture of its inputs right before its own step, so data crosses the whole sequence in one

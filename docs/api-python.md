@@ -150,6 +150,24 @@ report = component.run(step, hz=20.0, inputs=[scan])
 real-time scheduling is not offered in it: expect a jitter of the order of a millisecond
 (`metronome_py` in `crom_examples` measures it).
 
+### A life cycle
+
+Every component has the life cycle of a ROS 2 managed node, and its step only runs while it
+is active. By default the transitions are simply made when they are asked for (`crom
+lifecycle set`). `on_transition` is the code of the component for them, and `start` the
+state it starts in:
+
+```python
+def on_transition(name):          # 'configure', 'activate', 'deactivate', 'cleanup', 'shutdown'
+    if name == 'configure':
+        return open_the_device()  # False refuses the transition
+
+component.run(step, hz=10.0, on_transition=on_transition, start='unconfigured')
+```
+
+The run ends with `crom.Stop.FINALIZED` when the component is shut down. `heater.py` in
+`crom_examples` is a complete program.
+
 ### Several components in a fixed order: `crom.Sequence`
 
 ```python

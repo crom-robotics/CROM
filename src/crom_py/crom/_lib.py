@@ -71,6 +71,8 @@ class CSchedule(ctypes.Structure):
         ('pin_cpu', ctypes.c_bool),
         ('realtime', ctypes.c_int32),
         ('cpu', ctypes.c_uint32),
+        ('start_state', ctypes.c_int32),
+        ('managed', ctypes.c_bool),
     ]
 
 
@@ -97,7 +99,7 @@ class CRunReport(ctypes.Structure):
     ]
 
 
-TICK_STEP, TICK_HELD, TICK_STOP = 0, 1, 2
+TICK_STEP, TICK_HELD, TICK_STOP, TICK_TRANSITION = 0, 1, 2, 3
 
 SAMPLE_FN = ctypes.CFUNCTYPE(
     None, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(CSampleInfo), ctypes.c_void_p)
@@ -162,6 +164,7 @@ def _declare(lib):
             void_p, void_p, c.POINTER(void_p), size_t, c.POINTER(CTick)]),
         'crom_cycle_end': (c.c_int, [void_p, c.POINTER(void_p), size_t]),
         'crom_cycle_stop': (c.c_int, [void_p]),
+        'crom_cycle_transition_done': (c.c_int, [void_p, c.c_bool]),
         'crom_cycle_report': (c.c_int, [void_p, c.POINTER(CRunReport)]),
         'crom_monotonic_ns': (c.c_uint64, []),
         'crom_cycle_trace': (c.c_int, [void_p, char_p, c.c_uint64, c.c_uint64]),

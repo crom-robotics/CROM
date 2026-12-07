@@ -72,8 +72,8 @@ pub use error::{Error, MessageError};
 pub use io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, SampleInfo, Viewable};
 pub use rate::Rate;
 pub use run::{
-    Begin, Ctx, Cycle, Port, PortState, Ports, Realtime, RunReport, Schedule, Sequence, SequenceReport, SpanGuard,
-    Stop, Tick,
+    Begin, Ctx, Cycle, Event, Port, PortState, Ports, Realtime, RunReport, Schedule, Sequence, SequenceReport,
+    SpanGuard, State, Stop, Tick, Transition, TRANSITION_FAILED, TRANSITION_INVALID, TRANSITION_OK, TRANSITION_UNKNOWN,
 };
 
 /// Describes an installed message type as JSON, without a component: fields, constants

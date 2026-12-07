@@ -287,6 +287,49 @@ COMPONENT    WHERE  PID      STATE  IN  OUT  SRV  CYCLE
 `pipeline_cpp` and `pipeline_py` are the same program. A number as argument is how many
 cycles it runs.
 
+## 10. A life cycle, driven from outside
+
+Every component has the life cycle of a ROS 2 managed node: unconfigured, inactive, active,
+finalized. One that does not say otherwise is active from its first cycle. `heater` starts
+unconfigured and has code of its own for each change of state:
+
+```bash
+ros2 run crom_examples heater
+```
+```bash
+crom lifecycle list
+crom lifecycle set /heater configure
+crom lifecycle set /heater activate
+```
+```
+COMPONENT  PID      STATE
+/heater    1051120  unconfigured
+/heater: unconfigured -> inactive
+/heater: inactive -> active
+```
+
+The heater then prints a temperature twice per second. Its step only runs while it is
+active:
+
+```bash
+crom lifecycle set /heater deactivate      # the temperature stops moving
+crom lifecycle set /heater cleanup
+```
+```
+/heater: active -> inactive
+crom: /heater refused to cleanup: it stays inactive
+```
+
+The second one is the heater saying no: its code for that transition refuses while it is
+hot. A transition that does not start from the state the component is in is refused before
+it reaches the component (`/heater is inactive: it cannot configure from there`).
+`crom lifecycle set /heater shutdown` ends it in order. `crom ps` shows the state of every
+component next to its cycles.
+
+This works on any component that hands its loop to CROM, whether it has code for the
+transitions or not: try `crom lifecycle set /relay deactivate` on the relay of section 6.
+`heater_cpp` and `heater_py` are the same program.
+
 ## Notes
 
 - Everything uses domain 0 unless `ROS_DOMAIN_ID` says otherwise; set it the same in every

@@ -147,6 +147,8 @@ private package Crom.C is
       Pin_Cpu        : unsigned_char;
       Realtime       : Integer_32;
       Cpu            : Unsigned_32;
+      Start_State    : Integer_32;
+      Managed        : unsigned_char;
    end record
      with Convention => C;
 

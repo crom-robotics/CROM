@@ -684,7 +684,9 @@ fn the_cycles_of_a_component_are_seen_while_they_run() {
     assert!(line.contains("running: 200 Hz, ") && line.contains(" steps, 0 held, "), "{ps}");
     let json = monitor::ps_json(&view);
     assert!(
-        json.contains("\"cycle\":{\"state\":\"running\",\"rt_priority\":null,\"period\":0.005,\"deadline\":0.002,"),
+        json.contains(
+            "\"cycle\":{\"state\":\"running\",\"lifecycle\":\"active\",\"rt_priority\":null,\"period\":0.005,"
+        ),
         "{json}"
     );
     // The component that runs no cycles says nothing about them.
@@ -758,4 +760,76 @@ fn a_component_that_only_runs_cycles_is_listed() {
     assert!(monitor::ps(&t.view()).contains("running: 2.0 Hz, "), "{}", monitor::ps(&t.view()));
     go_tx.send(()).unwrap();
     assert_eq!(thread.join().unwrap().stop, crom::Stop::Step);
+}
+
+#[test]
+fn the_life_cycle_of_a_component_is_seen_and_changed_from_outside() {
+    use crom::{Error, Event, Schedule, State, Transition};
+    let t = TestDomain::new();
+    let words = |text: &str| parse(&text.split_whitespace().map(String::from).collect::<Vec<_>>());
+    assert_eq!(words("lifecycle list"), Ok(Command::LifecycleList));
+    assert_eq!(words("lifecycle get /pump"), Ok(Command::LifecycleGet { node: "/pump".into() }));
+    assert_eq!(
+        words("lifecycle set /pump activate --timeout 2"),
+        Ok(Command::LifecycleSet {
+            node: "/pump".into(),
+            transition: Transition::Activate,
+            timeout: Duration::from_secs(2)
+        })
+    );
+    for bad in [
+        "lifecycle",
+        "lifecycle get",
+        "lifecycle set /pump",
+        "lifecycle set /pump explode",
+        "lifecycle set /pump activate now",
+        "lifecycle set /pump activate --timeout",
+        "lifecycle set /pump activate --timeout -3",
+        "lifecycle list extra",
+    ] {
+        assert!(words(bad).is_err(), "`{bad}` was accepted");
+    }
+
+    let set = |node: &str, transition| crom_cli::lifecycle_set(&t.domain(), node, transition, Duration::from_secs(20));
+    // Nobody there yet.
+    assert_eq!(monitor::lifecycle_list(&t.view()), "COMPONENT  PID  STATE\n");
+    assert!(set("/pump", Transition::Configure).unwrap_err().contains("no local component called '/pump'"));
+    assert!(monitor::lifecycle_get(&t.view(), "/pump").is_err());
+
+    let mut pump = t.component("/", "pump");
+    let thread = std::thread::spawn(move || {
+        let schedule = Schedule::hz(500.0).unwrap().handle_signals(false).managed(true).start_in(State::Unconfigured);
+        pump.run_managed(schedule, (), |event, _| match event {
+            // It has no water to pump until it is configured twice.
+            Event::Transition(Transition::Cleanup) => Err(Error::Io(std::io::Error::other("stuck"))),
+            _ => Ok(()),
+        })
+        .unwrap()
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while monitor::lifecycle_get(&t.view(), "/pump").is_err() {
+        assert!(Instant::now() < deadline, "the pump never appeared");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let pid = std::process::id();
+    assert_eq!(monitor::lifecycle_get(&t.view(), "/pump").unwrap(), "unconfigured");
+    assert_eq!(
+        monitor::lifecycle_list(&t.view()),
+        format!("COMPONENT  PID{0}STATE\n/pump      {pid}  unconfigured\n", " ".repeat(pid.to_string().len() - 1))
+    );
+    assert!(monitor::ps(&t.view()).contains("unconfigured: 500 Hz, 0 steps"), "{}", monitor::ps(&t.view()));
+
+    assert_eq!(set("/pump", Transition::Configure).unwrap(), "/pump: unconfigured -> inactive\n");
+    // A name without its slash is the same component.
+    assert_eq!(set("pump", Transition::Activate).unwrap(), "/pump: inactive -> active\n");
+    assert_eq!(monitor::lifecycle_get(&t.view(), "/pump").unwrap(), "active");
+    assert_eq!(set("/pump", Transition::Configure).unwrap_err(), "/pump is active: it cannot configure from there");
+    assert_eq!(set("/pump", Transition::Deactivate).unwrap(), "/pump: active -> inactive\n");
+    assert!(monitor::ps(&t.view()).contains("inactive: 500 Hz, "), "{}", monitor::ps(&t.view()));
+    assert!(monitor::ps_json(&t.view()).contains("\"state\":\"inactive\",\"lifecycle\":\"inactive\""));
+    assert_eq!(set("/pump", Transition::Cleanup).unwrap_err(), "/pump refused to cleanup: it stays inactive");
+    assert!(set("bad name!", Transition::Activate).is_err());
+    assert_eq!(set("/pump", Transition::Shutdown).unwrap(), "/pump: inactive -> finalized\n");
+    assert_eq!(thread.join().unwrap().stop, crom::Stop::Finalized);
+    assert!(set("/pump", Transition::Activate).unwrap_err().contains("no local component"));
 }

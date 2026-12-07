@@ -597,3 +597,30 @@ def test_a_sequence_runs_its_components_in_order_on_fresh_pictures(domain):
     whole, stages = crom.Sequence().run(hz=1000, max_cycles=3, handle_signals=False)
     assert (whole.steps, stages) == (3, [])
 
+
+def test_the_life_cycle_of_a_run(domain):
+    component = domain.component('node')
+    log = []
+    report = component.run(
+        lambda cycle: log.append('step'), hz=1000, max_cycles=2, handle_signals=False,
+        on_transition=log.append)
+    # Active by default: configured and activated, then the steps.
+    assert log == ['configure', 'activate', 'step', 'step'] and report.steps == 2
+
+    # Refused on the way up: it stays where it got to. Over before it starts: it ends.
+    log.clear()
+    report = component.run(
+        lambda cycle: log.append('step'), hz=1000, handle_signals=False, start='finalized',
+        on_transition=lambda name: log.append(name))
+    assert (log, report.stop, report.steps) == (['shutdown'], crom.Stop.FINALIZED, 0)
+
+    def failing(name):
+        raise ValueError('in the transition')
+
+    with pytest.raises(ValueError, match='in the transition'):
+        component.run(lambda cycle: None, hz=1000, handle_signals=False, on_transition=failing)
+    for bad in ('running', None, 3):
+        assert status_of(component.run, lambda c: None, hz=10, start=bad) == crom.Status.ARGUMENT
+    assert status_of(
+        component.run, lambda c: None, hz=10, on_transition='x') == crom.Status.ARGUMENT
+

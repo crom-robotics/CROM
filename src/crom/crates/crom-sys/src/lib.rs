@@ -25,7 +25,7 @@
 
 use crom::{
     Begin, BytesIn, BytesOut, Component, Cycle, Domain, Error, MessageError, Options, Port, Ports, Realtime,
-    SampleInfo, Schedule, Stop,
+    SampleInfo, Schedule, State, Stop,
 };
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -693,6 +693,10 @@ pub struct crom_schedule_t {
     pub realtime: i32,
     /// The processor the cycles are tied to, if `pin_cpu`.
     pub cpu: u32,
+    /// The state the component starts in: a `CROM_STATE_` value, or zero for active.
+    pub start_state: i32,
+    /// Whether the caller is told of every transition (`CROM_TICK_TRANSITION`).
+    pub managed: bool,
 }
 
 /// Ordinary scheduling.
@@ -708,6 +712,33 @@ pub const CROM_TICK_STEP: i32 = 0;
 pub const CROM_TICK_HELD: i32 = 1;
 /// The cycles are over.
 pub const CROM_TICK_STOP: i32 = 2;
+
+/// The component is asked to make a transition of its life cycle: `stop` says which
+/// (a `CROM_TRANSITION_` value). Answer with `crom_cycle_transition_done`.
+pub const CROM_TICK_TRANSITION: i32 = 3;
+
+/// From unconfigured to inactive.
+pub const CROM_TRANSITION_CONFIGURE: i32 = 1;
+/// From inactive to active.
+pub const CROM_TRANSITION_ACTIVATE: i32 = 3;
+/// From active to inactive.
+pub const CROM_TRANSITION_DEACTIVATE: i32 = 4;
+/// From inactive to unconfigured.
+pub const CROM_TRANSITION_CLEANUP: i32 = 2;
+/// From any state to finalized.
+pub const CROM_TRANSITION_SHUTDOWN: i32 = 5;
+
+/// Just created.
+pub const CROM_STATE_UNCONFIGURED: i32 = 1;
+/// Set up and not working.
+pub const CROM_STATE_INACTIVE: i32 = 2;
+/// Working.
+pub const CROM_STATE_ACTIVE: i32 = 3;
+/// Over.
+pub const CROM_STATE_FINALIZED: i32 = 4;
+
+/// The component was shut down.
+pub const CROM_STOP_FINALIZED: i32 = 3;
 
 /// The step asked for the end.
 pub const CROM_STOP_STEP: i32 = 0;
@@ -801,6 +832,7 @@ fn stop_code(stop: Stop) -> i32 {
         Stop::Step => CROM_STOP_STEP,
         Stop::Shutdown => CROM_STOP_SHUTDOWN,
         Stop::MaxCycles => CROM_STOP_MAX_CYCLES,
+        Stop::Finalized => CROM_STOP_FINALIZED,
     }
 }
 
@@ -830,8 +862,26 @@ pub unsafe extern "C" fn crom_cycle_create(
         if schedule.is_null() {
             return Err(argument("schedule is null"));
         }
-        // Field by field and the flag as a byte, as with the options.
+        // Field by field and the flags as bytes, as with the options.
         // SAFETY: a non-null pointer refers to a readable crom_schedule_t, as the header requires.
+        let (start_state, managed) = unsafe {
+            (
+                std::ptr::addr_of!((*schedule).start_state).read(),
+                std::ptr::addr_of!((*schedule).managed).cast::<u8>().read(),
+            )
+        };
+        if managed > 1 {
+            return Err(argument("schedule: managed is neither true nor false"));
+        }
+        let start = match start_state {
+            // What a structure of zeroes asks for: a component that simply works.
+            0 => State::Active,
+            other => u64::try_from(other)
+                .ok()
+                .and_then(State::from_code)
+                .ok_or_else(|| argument(&format!("schedule: {other} is not a state")))?,
+        };
+        // SAFETY: as above.
         let (period_ns, deadline_ns, max_cycles, signals, pin, realtime, cpu) = unsafe {
             (
                 std::ptr::addr_of!((*schedule).period_ns).read(),
@@ -868,7 +918,7 @@ pub unsafe extern "C" fn crom_cycle_create(
         if max_cycles > 0 {
             built = built.max_cycles(max_cycles);
         }
-        built = built.realtime(realtime);
+        built = built.realtime(realtime).start_in(start).managed(managed == 1);
         if pin == 1 {
             built = built.cpu(usize::try_from(cpu).unwrap_or(usize::MAX));
         }
@@ -910,6 +960,7 @@ pub unsafe extern "C" fn crom_cycle_begin(
             Begin::Step(t) => (CROM_TICK_STEP, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
             Begin::Held(t) => (CROM_TICK_HELD, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
             Begin::Stop(stop) => (CROM_TICK_STOP, stop_code(stop), 0, 0, 0),
+            Begin::Transition(t) => (CROM_TICK_TRANSITION, t as i32, 0, 0, 0),
         };
         let (kind, stop, number, now_ns, late_ns) = found;
         // SAFETY: `out` was checked to be non-null.
@@ -943,6 +994,7 @@ pub unsafe extern "C" fn crom_cycle_begin_within(
             Begin::Step(t) => (CROM_TICK_STEP, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
             Begin::Held(t) => (CROM_TICK_HELD, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
             Begin::Stop(stop) => (CROM_TICK_STOP, stop_code(stop), 0, 0, 0),
+            Begin::Transition(t) => (CROM_TICK_TRANSITION, t as i32, 0, 0, 0),
         };
         let (kind, stop, number, now_ns, late_ns) = found;
         // SAFETY: `out` was checked to be non-null.
@@ -963,6 +1015,29 @@ pub unsafe extern "C" fn crom_cycle_end(
         let mut ports = unsafe { inputs(inputs_list, count) }?;
         // SAFETY: forwarded from the caller.
         unsafe { handle(cycle, "cycle") }?.inner.end(&mut ports);
+        Ok(())
+    })
+}
+
+/// Accepts or refuses the transition the last `crom_cycle_begin` handed out.
+#[no_mangle]
+pub unsafe extern "C" fn crom_cycle_transition_done(cycle: *mut crom_cycle_t, accepted: bool) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(cycle, "cycle") }?.inner.transition_done(accepted);
+        Ok(())
+    })
+}
+
+/// The state of the life cycle of the component of these cycles.
+#[no_mangle]
+pub unsafe extern "C" fn crom_cycle_state(cycle: *mut crom_cycle_t, state: *mut i32) -> crom_status_t {
+    guard(|| {
+        let out = required(state, "state")?;
+        // SAFETY: forwarded from the caller.
+        let value = unsafe { handle(cycle, "cycle") }?.inner.state() as i32;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(value) };
         Ok(())
     })
 }

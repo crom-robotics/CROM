@@ -257,7 +257,38 @@ typedef struct crom_schedule_t
   int32_t realtime;
   /* The processor the cycles are tied to, if `pin_cpu`. */
   uint32_t cpu;
+  /* The state the component starts in: a crom_state_t, or zero for active. One that
+   * starts unconfigured or inactive waits to be taken further (`crom lifecycle set`). */
+  int32_t start_state;
+  /* Whether the caller is told of every transition of the life cycle (CROM_TICK_TRANSITION),
+   * to run code of its own and accept or refuse it. Otherwise they are simply made. */
+  bool managed;
 } crom_schedule_t;
+
+/* Where a component is in its life: the states of a ROS 2 managed node, with the numbers
+ * lifecycle_msgs gives them. The step only runs while the component is active. */
+typedef enum crom_state_t
+{
+  CROM_STATE_UNCONFIGURED = 1,
+  CROM_STATE_INACTIVE = 2,
+  CROM_STATE_ACTIVE = 3,
+  CROM_STATE_FINALIZED = 4
+} crom_state_t;
+
+/* A change of state. */
+typedef enum crom_transition_t
+{
+  /* From unconfigured to inactive. */
+  CROM_TRANSITION_CONFIGURE = 1,
+  /* From inactive to unconfigured. */
+  CROM_TRANSITION_CLEANUP = 2,
+  /* From inactive to active. */
+  CROM_TRANSITION_ACTIVATE = 3,
+  /* From active to inactive. */
+  CROM_TRANSITION_DEACTIVATE = 4,
+  /* From any state to finalized: the cycles end. */
+  CROM_TRANSITION_SHUTDOWN = 5
+} crom_transition_t;
 
 typedef enum crom_tick_kind_t
 {
@@ -266,7 +297,11 @@ typedef enum crom_tick_kind_t
   /* An input broke its freshness contract: the cycle was held and is over. */
   CROM_TICK_HELD = 1,
   /* The cycles are over. */
-  CROM_TICK_STOP = 2
+  CROM_TICK_STOP = 2,
+  /* Only with a managed schedule: the component is asked to make a transition (`stop`
+   * holds which, a crom_transition_t). Run the code for it and call
+   * crom_cycle_transition_done(). */
+  CROM_TICK_TRANSITION = 3
 } crom_tick_kind_t;
 
 typedef enum crom_stop_t
@@ -276,7 +311,9 @@ typedef enum crom_stop_t
   /* SIGINT, SIGTERM or crom_shutdown_request(). */
   CROM_STOP_SHUTDOWN = 1,
   /* The cycles of the schedule were done. */
-  CROM_STOP_MAX_CYCLES = 2
+  CROM_STOP_MAX_CYCLES = 2,
+  /* The component was shut down: its life cycle reached the final state. */
+  CROM_STOP_FINALIZED = 3
 } crom_stop_t;
 
 /* What crom_cycle_begin() found. */
@@ -284,7 +321,7 @@ typedef struct crom_tick_t
 {
   /* A crom_tick_kind_t. */
   int32_t kind;
-  /* With CROM_TICK_STOP, a crom_stop_t. */
+  /* With CROM_TICK_STOP, a crom_stop_t; with CROM_TICK_TRANSITION, a crom_transition_t. */
   int32_t stop;
   /* Number of the cycle, starting at 1. Held cycles count. */
   uint64_t cycle;
@@ -345,6 +382,13 @@ crom_status_t crom_cycle_begin_within(
 
 /* Closes the cycle whose step just ran: the inputs follow their topics again. */
 crom_status_t crom_cycle_end(crom_cycle_t * cycle, crom_in_t * const * inputs, size_t count);
+
+/* Accepts or refuses the transition the last crom_cycle_begin() handed out. Refused, the
+ * component stays in the state it was in, and whoever asked for the transition is told. */
+crom_status_t crom_cycle_transition_done(crom_cycle_t * cycle, bool accepted);
+
+/* The state of the life cycle of the component: a crom_state_t. */
+crom_status_t crom_cycle_state(crom_cycle_t * cycle, int32_t * state);
 
 /* Makes the cycle in progress the last one: the next crom_cycle_begin() says CROM_TICK_STOP. */
 crom_status_t crom_cycle_stop(crom_cycle_t * cycle);

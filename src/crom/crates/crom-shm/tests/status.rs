@@ -19,7 +19,9 @@
 mod common;
 
 use common::TestDir;
-use crom_shm::{read_status, scan_status, CycleStatus, StatusWriter, CYCLE_HELD, MAX_STATUS_NAME};
+use crom_shm::{
+    read_status, request, scan_status, CycleStatus, RequestError, StatusWriter, CYCLE_HELD, MAX_STATUS_NAME,
+};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -40,6 +42,7 @@ fn all(value: u64) -> CycleStatus {
         updated_mono_ns: value,
         state: value,
         rt_priority: value,
+        lifecycle: value,
     }
 }
 
@@ -72,6 +75,7 @@ fn what_is_written_is_what_is_read() {
         updated_mono_ns: 123_456_789,
         state: CYCLE_HELD,
         rt_priority: 80,
+        lifecycle: 2,
     };
     writer.write(&status);
     assert_eq!(read_status(writer.path()).unwrap().unwrap().status, status);
@@ -238,4 +242,80 @@ fn the_status_of_a_killed_process_says_it_is_dead() {
     assert!(!info.alive);
     assert_eq!(info.status, all(4));
     std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn requests_reach_the_component_and_come_back_answered() {
+    let dir = TestDir::new("status-request");
+    let writer = StatusWriter::create(dir.path(), "/node").unwrap();
+    let path = writer.path().to_path_buf();
+    assert_eq!(writer.pending(), None);
+    // Nobody answers: the requester gives up, and its request stays for the component.
+    let error = request(&path, 7, Duration::from_millis(30)).unwrap_err();
+    assert!(matches!(error, RequestError::Timeout), "{error}");
+    assert_eq!(writer.pending(), Some((1, 7)));
+    writer.complete(1, 0);
+    assert_eq!(writer.pending(), None);
+
+    // Several requesters at once: each one gets the answer to its own request.
+    let done = AtomicBool::new(false);
+    let (done, path) = (&done, &path);
+    std::thread::scope(|scope| {
+        let requesters: Vec<_> = (0..4u64)
+            .map(|who| {
+                scope.spawn(move || {
+                    (0..50u64)
+                        .map(|n| (who * 1000 + n, request(path, who * 1000 + n, Duration::from_secs(20))))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let mut served = 0;
+        let mut last = 1;
+        while served < 200 {
+            // The component, between two cycles: twice the code is the answer.
+            if let Some((seq, code)) = writer.pending() {
+                assert!(seq > last, "a request was seen twice or went back: {seq} after {last}");
+                last = seq;
+                writer.complete(seq, code * 2);
+                served += 1;
+            }
+            std::hint::spin_loop();
+        }
+        done.store(true, Ordering::Relaxed);
+        for requester in requesters {
+            for (code, answer) in requester.join().unwrap() {
+                assert_eq!(answer.unwrap(), code * 2, "the answer to another request");
+            }
+        }
+    });
+    assert_eq!(writer.pending(), None);
+    assert!(done.load(Ordering::Relaxed));
+
+    // A requester that died holding the mailbox does not block the next one.
+    let mut bytes = std::fs::read(path).unwrap();
+    bytes[512..520].copy_from_slice(&((1u64 << 32) | 12345).to_le_bytes());
+    let stuck = dir.path().join("0-9.status");
+    std::fs::write(&stuck, &bytes).unwrap();
+    // (That copy says it belongs to this process, which is alive, and nobody answers it.)
+    let error = request(&stuck, 3, Duration::from_millis(30)).unwrap_err();
+    assert!(matches!(error, RequestError::Timeout), "the stale claim was not taken over: {error}");
+    // A holder that is alive is waited for.
+    let me = u64::from(std::process::id());
+    let start = std::fs::read_to_string(format!("/proc/{me}/stat")).unwrap();
+    let start: u64 = start[start.rfind(')').unwrap() + 2..].split(' ').nth(19).unwrap().parse().unwrap();
+    bytes[512..520].copy_from_slice(&((me << 32) | (start & 0xffff_ffff).max(1)).to_le_bytes());
+    std::fs::write(&stuck, &bytes).unwrap();
+    let error = request(&stuck, 3, Duration::from_millis(30)).unwrap_err();
+    assert!(matches!(error, RequestError::Busy), "{error}");
+    // The status of a process that is gone, and files that are not a status.
+    bytes[16..24].copy_from_slice(&1u64.to_le_bytes());
+    std::fs::write(&stuck, &bytes).unwrap();
+    assert!(matches!(request(&stuck, 3, Duration::from_millis(30)), Err(RequestError::Dead)));
+    std::fs::write(&stuck, b"junk").unwrap();
+    assert!(matches!(request(&stuck, 3, Duration::from_millis(30)), Err(RequestError::NotAStatus)));
+    std::fs::write(&stuck, vec![0u8; 4096]).unwrap();
+    assert!(matches!(request(&stuck, 3, Duration::from_millis(30)), Err(RequestError::NotAStatus)));
+    std::fs::remove_file(&stuck).unwrap();
+    assert!(matches!(request(&stuck, 3, Duration::from_millis(30)), Err(RequestError::Io(_))));
 }

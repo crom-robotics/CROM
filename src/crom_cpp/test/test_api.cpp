@@ -746,6 +746,44 @@ TEST(Run, a_sequence_runs_its_components_in_order_on_fresh_pictures)
   EXPECT_TRUE(nothing.stages.empty());
 }
 
+TEST(Run, the_life_cycle_of_a_run)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  std::vector<std::string> log;
+  const auto name = [](crom::Transition transition) -> std::string {
+      switch (transition) {
+        case crom::Transition::Configure: return "configure";
+        case crom::Transition::Cleanup: return "cleanup";
+        case crom::Transition::Activate: return "activate";
+        case crom::Transition::Deactivate: return "deactivate";
+        case crom::Transition::Shutdown: return "shutdown";
+      }
+      return "unknown";
+    };
+  // Active by default: configured and activated, then the steps.
+  auto report = component.run(
+    every(1ms).max_cycles(2), crom::Inputs(), [&](crom::Cycle &) {log.push_back("step");},
+    [&](crom::Transition transition) {log.push_back(name(transition)); return true;});
+  EXPECT_EQ(log, (std::vector<std::string>{"configure", "activate", "step", "step"}));
+  EXPECT_EQ(report.steps, 2u);
+
+  // Over before it starts: the run ends by itself.
+  log.clear();
+  report = component.run(
+    every(1ms).start_in(crom::State::Finalized), crom::Inputs(), [&](crom::Cycle &) {log.push_back("step");},
+    [&](crom::Transition transition) {log.push_back(name(transition)); return true;});
+  EXPECT_EQ(log, std::vector<std::string>{"shutdown"});
+  EXPECT_EQ(report.stop, crom::Stop::Finalized);
+
+  // An exception in the code of a transition refuses it and leaves run().
+  EXPECT_THROW(
+    component.run(
+      every(1ms), crom::Inputs(), [](crom::Cycle &) {},
+      [](crom::Transition) -> bool {throw std::runtime_error("in the transition");}),
+    std::runtime_error);
+}
+
 TEST(Run, real_time_when_asked_for)
 {
   Domain domain;

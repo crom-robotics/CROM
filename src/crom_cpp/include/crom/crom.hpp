@@ -348,6 +348,31 @@ private:
   std::unique_ptr<crom_out_t, detail::OutDeleter> handle_;
 };
 
+/// Where a component is in its life: the states of a ROS 2 managed node. Its step only
+/// runs while it is active.
+enum class State
+{
+  Unconfigured = CROM_STATE_UNCONFIGURED,
+  Inactive = CROM_STATE_INACTIVE,
+  Active = CROM_STATE_ACTIVE,
+  Finalized = CROM_STATE_FINALIZED,
+};
+
+/// A change of state of a component.
+enum class Transition
+{
+  /// From unconfigured to inactive.
+  Configure = CROM_TRANSITION_CONFIGURE,
+  /// From inactive to unconfigured.
+  Cleanup = CROM_TRANSITION_CLEANUP,
+  /// From inactive to active.
+  Activate = CROM_TRANSITION_ACTIVATE,
+  /// From active to inactive.
+  Deactivate = CROM_TRANSITION_DEACTIVATE,
+  /// From any state to finalized: the run ends.
+  Shutdown = CROM_TRANSITION_SHUTDOWN,
+};
+
 /// Whether the cycles of a component run under real-time scheduling.
 enum class Realtime
 {
@@ -425,6 +450,14 @@ public:
     return *this;
   }
 
+  /// The state the component starts in. By default it is active from the first cycle; one
+  /// that starts unconfigured or inactive waits to be taken further (`crom lifecycle set`).
+  Schedule & start_in(State state)
+  {
+    c_.start_state = static_cast<std::int32_t>(state);
+    return *this;
+  }
+
   /// Ties the cycles to one processor, by its number. Only with realtime().
   Schedule & cpu(unsigned cpu)
   {
@@ -439,7 +472,7 @@ private:
   friend class Component;
   friend class Sequence;
   Schedule() = default;
-  crom_schedule_t c_{0, 0, 0, true, false, CROM_REALTIME_OFF, 0};
+  crom_schedule_t c_{0, 0, 0, true, false, CROM_REALTIME_OFF, 0, 0, false};
 };
 
 /// The inputs whose picture a cycle takes: `crom::Inputs(scan, odom)`.
@@ -535,6 +568,8 @@ enum class Stop
   Shutdown = CROM_STOP_SHUTDOWN,
   /// The cycles given to Schedule::max_cycles() were done.
   MaxCycles = CROM_STOP_MAX_CYCLES,
+  /// The component was shut down: its life cycle reached the final state.
+  Finalized = CROM_STOP_FINALIZED,
 };
 
 /// What happened during a run.
@@ -633,6 +668,27 @@ public:
   template<typename Step>
   RunReport run(const Schedule & schedule, const Inputs & inputs, Step && step)
   {
+    return run_cycles(schedule.c_, inputs, step, [](Transition) {return true;});
+  }
+
+  /// Like run(), for a component that has code of its own for the transitions of its
+  /// life cycle: `on_transition(crom::Transition)` is called when the component is asked
+  /// to change state (`crom lifecycle set`), and returns whether it accepts. Refused, the
+  /// component stays in the state it was in. An exception refuses it and leaves run().
+  /// The run also ends when the component is shut down.
+  template<typename Step, typename OnTransition>
+  RunReport run(const Schedule & schedule, const Inputs & inputs, Step && step, OnTransition && on_transition)
+  {
+    crom_schedule_t managed = schedule.c_;
+    managed.managed = true;
+    return run_cycles(managed, inputs, step, on_transition);
+  }
+
+private:
+  template<typename Step, typename OnTransition>
+  RunReport run_cycles(
+    const crom_schedule_t & schedule, const Inputs & inputs, Step & step, OnTransition && on_transition)
+  {
     struct Deleter
     {
       void operator()(crom_cycle_t * handle) const noexcept {crom_cycle_destroy(handle);}
@@ -644,8 +700,15 @@ public:
       const std::vector<crom_in_t *> & handles;
       ~Closer() {crom_cycle_end(cycle, handles.data(), handles.size());}
     };
+    // Answers a transition also when the code for it throws.
+    struct Answer
+    {
+      crom_cycle_t * cycle;
+      bool accepted;
+      ~Answer() {crom_cycle_transition_done(cycle, accepted);}
+    };
     crom_cycle_t * created = nullptr;
-    detail::check(crom_cycle_create(handle_.get(), &schedule.c_, &created));
+    detail::check(crom_cycle_create(handle_.get(), &schedule, &created));
     const std::unique_ptr<crom_cycle_t, Deleter> cycle(created);
     const auto & handles = inputs.handles_;
     for (;; ) {
@@ -658,12 +721,14 @@ public:
         Closer closer{cycle.get(), handles};
         Cycle context(cycle.get(), tick);
         step(context);
+      } else if (tick.kind == CROM_TICK_TRANSITION) {
+        Answer answer{cycle.get(), false};
+        answer.accepted = on_transition(static_cast<Transition>(tick.stop));
       }
     }
     return report_of(cycle.get());
   }
 
-private:
   friend class Sequence;
 
   static RunReport report_of(crom_cycle_t * cycle)

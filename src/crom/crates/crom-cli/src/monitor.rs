@@ -224,11 +224,23 @@ impl CycleRow {
         // Three periods and at least a second without news.
         let patience = status.period_ns.saturating_mul(3).max(1_000_000_000);
         let quiet = now_mono_ns.saturating_sub(status.updated_mono_ns);
-        CycleRow { status, stalled: status.state != CYCLE_STOPPED && quiet > patience }
+        // Only a component that is working can be stuck in a step.
+        let working = matches!(crom::State::from_code(status.lifecycle), Some(crom::State::Active) | None);
+        CycleRow { status, stalled: working && status.state != CYCLE_STOPPED && quiet > patience }
     }
 
-    /// `running`, `held` (waiting for fresh data), `stopped` or `stalled`.
+    /// The state of its life cycle, if it is one of the known ones.
+    pub fn lifecycle(&self) -> Option<crom::State> {
+        crom::State::from_code(self.status.lifecycle)
+    }
+
+    /// `running`, `held` (waiting for fresh data), `stopped` or `stalled`; or, for a
+    /// component that is not active, the state of its life cycle.
     pub fn state(&self) -> &'static str {
+        match self.lifecycle() {
+            Some(crom::State::Active) | None => {}
+            Some(other) => return other.name(),
+        }
         match self.status.state {
             _ if self.stalled => "stalled",
             CYCLE_HELD => "held",
@@ -373,9 +385,10 @@ fn cycle_json(c: &CycleRow) -> String {
     let s = &c.status;
     let seconds = |ns: u64| ns as f64 / 1e9;
     format!(
-        "{{\"state\":{},\"rt_priority\":{},\"period\":{},\"deadline\":{},\"cycle\":{},\"steps\":{},\"held\":{},\"deadline_misses\":{},\
+        "{{\"state\":{},\"lifecycle\":{},\"rt_priority\":{},\"period\":{},\"deadline\":{},\"cycle\":{},\"steps\":{},\"held\":{},\"deadline_misses\":{},\
          \"skipped\":{},\"last_step\":{},\"max_step\":{},\"last_late\":{},\"max_late\":{}}}",
         json_string(c.state()),
+        c.lifecycle().map_or("null".into(), |l| json_string(l.name())),
         if s.rt_priority > 0 { s.rt_priority.to_string() } else { "null".into() },
         seconds(s.period_ns),
         seconds(s.deadline_ns),
@@ -822,4 +835,30 @@ pub fn outside_topics(view: &View) -> BTreeMap<String, BTreeSet<String>> {
         }
     }
     found
+}
+
+/// `crom lifecycle list`: every local component that runs cycles, and its state.
+pub fn lifecycle_list(view: &View) -> String {
+    let mut rows = vec![vec!["COMPONENT".to_string(), "PID".to_string(), "STATE".to_string()]];
+    for info in &view.cycles {
+        let state = crom::State::from_code(info.status.lifecycle).map_or("unknown", crom::State::name);
+        rows.push(vec![info.name.clone(), info.pid.to_string(), state.to_string()]);
+    }
+    rows[1..].sort();
+    table(&rows)
+}
+
+/// The state of the life cycle of component `node`, as text; an error if it does not
+/// run cycles or several processes have that name.
+pub fn lifecycle_get(view: &View, node: &str) -> Result<String, String> {
+    let found: Vec<&StatusInfo> = view.cycles.iter().filter(|info| info.name == node).collect();
+    match found.as_slice() {
+        [] => Err(format!("no local component called '{node}' is running cycles")),
+        [one] => Ok(crom::State::from_code(one.status.lifecycle).map_or("unknown", crom::State::name).to_string()),
+        many => Err(format!(
+            "{} processes have a component called '{node}': {}",
+            many.len(),
+            many.iter().map(|i| i.pid.to_string()).collect::<Vec<_>>().join(", ")
+        )),
+    }
 }

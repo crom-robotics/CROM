@@ -45,6 +45,10 @@ usage: crom <command>
   topic list [-t]                   topics; -t adds their types
   service list [-t]                 services outside this machine (ROS 2 nodes, other machines)
   action list [-t]                  actions outside this machine
+  lifecycle list                    the state of every component that runs cycles
+  lifecycle get <component>         the state of one
+  lifecycle set <component> configure|activate|deactivate|cleanup|shutdown [--timeout S]
+                                    ask a component for a transition and wait for its answer
   trace stats [--seconds S] [--file F]
                                     what the components executed: how often, how long, how regular
   trace gantt [--seconds S] [--file F] [--width N]
@@ -482,6 +486,22 @@ pub enum Command {
         /// A trace recorded before, instead of the running system.
         file: Option<String>,
     },
+    /// `lifecycle list`
+    LifecycleList,
+    /// `lifecycle get <component>`
+    LifecycleGet {
+        /// The component.
+        node: String,
+    },
+    /// `lifecycle set <component> <transition> [--timeout S]`
+    LifecycleSet {
+        /// The component.
+        node: String,
+        /// The transition asked for.
+        transition: crom::Transition,
+        /// How long to wait for the answer.
+        timeout: Duration,
+    },
     /// `help`, `--help` or no arguments.
     Help,
 }
@@ -551,6 +571,23 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         ["service", "list", "-t"] => Ok(Command::ServiceList { with_types: true }),
         ["action", "list"] => Ok(Command::ActionList { with_types: false }),
         ["action", "list", "-t"] => Ok(Command::ActionList { with_types: true }),
+        ["lifecycle", "list"] => Ok(Command::LifecycleList),
+        ["lifecycle", "get", node] if !node.starts_with('-') => Ok(Command::LifecycleGet { node: node.to_string() }),
+        ["lifecycle", "set", node, transition, rest @ ..] if !node.starts_with('-') => {
+            let transition = crom::Transition::from_name(transition).ok_or_else(|| {
+                format!("'{transition}' is not a transition: configure, activate, deactivate, cleanup or shutdown")
+            })?;
+            let timeout = match rest {
+                [] => 5.0,
+                ["--timeout", value] => number("--timeout", Some(value))?,
+                _ => return Err("lifecycle set: unexpected arguments".to_string()),
+            };
+            Ok(Command::LifecycleSet {
+                node: node.to_string(),
+                transition,
+                timeout: Duration::from_secs_f64(timeout.min(86_400.0)),
+            })
+        }
         ["trace", verb @ ("stats" | "gantt" | "hist" | "record"), rest @ ..] => {
             let (mut seconds, mut file, mut out, mut width, mut elapsed) = (None, None, None, 100usize, false);
             let (mut perfetto, mut name) = (false, None);
@@ -719,4 +756,37 @@ pub fn installed_types(dirs: &crom_idl::ShareDirs) -> Vec<String> {
         }
     }
     out
+}
+
+/// `crom lifecycle set`: asks component `node` of `domain` for `transition`, waits for
+/// its answer and says what happened.
+pub fn lifecycle_set(
+    domain: &Domain,
+    node: &str,
+    transition: crom::Transition,
+    timeout: Duration,
+) -> Result<String, String> {
+    let node = crom_core::names::resolve("/", "crom", node).map_err(|e| e.to_string())?;
+    let found = crom_shm::scan_status(&domain.status_dir()).map_err(|e| e.to_string())?;
+    let found: Vec<_> = found.into_iter().filter(|(_, info)| info.alive && info.name == node).collect();
+    let (path, info) = match found.as_slice() {
+        [] => return Err(format!("no local component called '{node}' is running cycles")),
+        [one] => one,
+        many => return Err(format!("{} processes have a component called '{node}'", many.len())),
+    };
+    let state = crom::State::from_code(info.status.lifecycle);
+    let before = state.map_or("unknown", crom::State::name);
+    let name = transition.name();
+    match crom_shm::request(path, transition as u64, timeout) {
+        Ok(crom::TRANSITION_OK) => {
+            // Where an accepted transition leads is known; the component may already be
+            // gone (after a shutdown) when we look.
+            let after = state.and_then(|s| transition.from(s)).map_or("unknown", crom::State::name);
+            Ok(format!("{node}: {before} -> {after}\n"))
+        }
+        Ok(crom::TRANSITION_INVALID) => Err(format!("{node} is {before}: it cannot {name} from there")),
+        Ok(crom::TRANSITION_FAILED) => Err(format!("{node} refused to {name}: it stays {before}")),
+        Ok(other) => Err(format!("{node} did not understand the request (answer {other})")),
+        Err(e) => Err(format!("{node}: {e}")),
+    }
 }
