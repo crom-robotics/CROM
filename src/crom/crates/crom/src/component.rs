@@ -230,6 +230,12 @@ impl<S: Source> Component<S> {
         Ok(self.registry.description(ros_type)?.hashable_json())
     }
 
+    /// A type and every type it contains described as JSON: fields, constants and default
+    /// values (see `crom_idl::describe`). Bindings that build messages at run time use it.
+    pub fn describe_type(&mut self, ros_type: &str) -> Result<String, Error> {
+        Ok(crom_idl::describe::describe(&mut self.registry, ros_type)?)
+    }
+
     fn codec(&mut self, name: &str, ros_type: &str) -> Result<Codec, Error> {
         Codec::new(&mut self.registry, ros_type).map_err(|e| match e {
             crom_idl::cdr::CdrError::Idl(e) => Error::Type(e),

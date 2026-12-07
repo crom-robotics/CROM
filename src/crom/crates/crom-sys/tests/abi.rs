@@ -560,6 +560,23 @@ fn type_descriptions() {
     assert!(text.starts_with("{\"type_description\": {\"type_name\": \"std_msgs/msg/Header\""), "{text}");
     assert!(text.contains("\"name\": \"frame_id\"") && text.contains("builtin_interfaces/msg/Time"), "{text}");
     unsafe { crom_component_destroy(component) };
+
+    // The description for run-time bindings needs no component.
+    let mut json: *mut c_char = null_mut();
+    assert_eq!(unsafe { crom_describe_type(ty.as_ptr(), &mut json) }, CROM_OK, "{}", last_error());
+    let text = unsafe { CStr::from_ptr(json) }.to_str().unwrap().to_string();
+    unsafe { crom_string_free(json) };
+    assert!(text.starts_with("{\"type\": \"std_msgs/msg/Header\", \"hash\": \"RIHS01_"), "{text}");
+    assert!(text.contains("\"name\": \"frame_id\", \"base\": \"string\""), "{text}");
+    assert!(text.contains("\"builtin_interfaces/msg/Time\": {\"fields\""), "{text}");
+    let mut untouched: *mut c_char = null_mut();
+    let missing = c("std_msgs/msg/NoSuchType");
+    unsafe {
+        assert_eq!(crom_describe_type(missing.as_ptr(), &mut untouched), CROM_ERR_TYPE);
+        assert_eq!(crom_describe_type(null(), &mut untouched), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_describe_type(ty.as_ptr(), null_mut()), CROM_ERR_ARGUMENT);
+    }
+    assert!(untouched.is_null());
 }
 
 #[test]

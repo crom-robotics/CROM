@@ -7,7 +7,8 @@ CROM is in its first steps: these pages describe what works today, and they chan
 | [Getting started](getting-started.md) | Install, run a talker and a listener, mix them with ROS 2 nodes, look at the system |
 | [Features](features.md) | What CROM does and how it behaves: topics, writers and readers, ROS 2 graph, failures |
 | [The `crom` command](cli.md) | Monitoring and inspection from the terminal |
+| [C++ API](api-cpp.md) | Components, inputs and outputs, generated messages |
 | [Rust API](api-rust.md) | Components, inputs and outputs, messages |
 | [C interface](api-c.md) | The boundary other languages are built on |
 
-C++ and Python APIs are in the works.
+The Python API is in the works.

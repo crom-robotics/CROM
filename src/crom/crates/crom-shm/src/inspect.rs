@@ -67,6 +67,8 @@ pub struct SlotInfo {
     /// Logical time of the newest sample, as given by the writer.
     pub stamp: i64,
     /// Monotonic time of its publication, in nanoseconds (see [`monotonic_now_ns`]).
+    /// Zero, like `stamp` and `len`, when the writer publishes too fast for them to be
+    /// read without taking part in the slot; `seq` is exact even then.
     pub write_time: u64,
     /// Size of the newest sample in bytes.
     pub len: usize,
@@ -105,21 +107,26 @@ pub fn inspect(base: &Path, name: &str) -> Result<SlotInfo> {
         return Err(Error::Truncated);
     }
 
-    // The newest buffer is not pinned: its header is only trusted if `latest` did not move meanwhile.
+    // The newest buffer is not pinned (that would be taking part): its header is only
+    // trusted if `latest` did not move while it was read. With a writer so fast that this
+    // never happens in a few tries, the sequence number is still exact and the figures of
+    // the sample are reported as unknown (zero) rather than mixed from two samples.
     let mut newest = BufHeader { seq: 0, stamp: 0, write_mono: 0, len: 0 };
-    for _attempt in 0..16 {
+    for _attempt in 0..64 {
         let word = header.latest.load(SeqCst);
         let (seq, idx) = (seq_of(word), idx_of(word));
+        newest = BufHeader { seq, stamp: 0, write_mono: 0, len: 0 };
         if seq == 0 || idx >= geometry.n_buffers {
             break;
         }
         // SAFETY: idx < n_buffers keeps the header inside the mapping, aligned to 64 bytes;
         // every bit pattern is a valid BufHeader, and a torn one is discarded below.
         let read = unsafe { data.ptr().add(geometry.buf_offset(idx)).cast::<BufHeader>().read_volatile() };
-        newest = BufHeader { seq, ..read };
         if header.latest.load(SeqCst) == word && read.seq == seq {
+            newest = read;
             break;
         }
+        std::hint::spin_loop();
     }
 
     let mut readers = Vec::new();

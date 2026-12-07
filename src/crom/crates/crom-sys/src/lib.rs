@@ -331,6 +331,21 @@ pub unsafe extern "C" fn crom_type_description(
     })
 }
 
+/// The fields, constants and defaults of an installed type, as JSON.
+#[no_mangle]
+pub unsafe extern "C" fn crom_describe_type(ros_type: *const c_char, json: *mut *mut c_char) -> crom_status_t {
+    guard(|| {
+        let out = required(json, "json")?;
+        // SAFETY: forwarded from the caller.
+        let ros_type = unsafe { text(ros_type, "type") }?;
+        let description = crom::describe_type(ros_type)?;
+        let c = CString::new(description).map_err(|_| Fail(CROM_ERR_TYPE, "description contains NUL".into()))?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(c.into_raw()) };
+        Ok(())
+    })
+}
+
 /// Frees text returned by this library.
 #[no_mangle]
 pub unsafe extern "C" fn crom_string_free(text: *mut c_char) {

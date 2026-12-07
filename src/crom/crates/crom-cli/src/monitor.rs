@@ -325,7 +325,9 @@ pub fn topics(before: Option<&View>, now: &View) -> Vec<TopicRow> {
         let mut types: BTreeSet<&str> = records.iter().map(|r| r.ros_type.as_str()).collect();
         types.extend(outside_pubs.iter().chain(&outside_subs).map(|e| e.ros_type.as_str()));
 
-        let newest = slots.iter().filter(|s| s.info.seq > 0).max_by_key(|s| s.info.write_time);
+        // A sample whose figures could not be read (a writer in a tight loop) has no time or size to show.
+        let newest =
+            slots.iter().filter(|s| s.info.seq > 0 && s.info.write_time != 0).max_by_key(|s| s.info.write_time);
         let hz = before.and_then(|b| {
             let seconds = now.mono_ns.saturating_sub(b.mono_ns) as f64 / 1e9;
             if seconds <= 0.0 || slots.is_empty() {
@@ -581,7 +583,11 @@ pub fn why(view: &View, topic: &str) -> String {
     let live: Vec<&&LocalSlot> = slots.iter().filter(|s| s.info.writer_alive).collect();
     for slot in &slots {
         let who = view.writer_node(slot);
-        let age = human_seconds(view.mono_ns.saturating_sub(slot.info.write_time) as f64 / 1e9);
+        let age = if slot.info.write_time == 0 {
+            "0 ms".to_string()
+        } else {
+            human_seconds(view.mono_ns.saturating_sub(slot.info.write_time) as f64 / 1e9)
+        };
         if !slot.info.writer_alive {
             let last = if slot.info.seq == 0 {
                 "it never published".to_string()

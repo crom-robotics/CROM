@@ -328,7 +328,10 @@ fn forwarding_starts_and_stops_with_external_subscribers() {
         assert!(a.timestamp_ns >= before, "the stamp is the time of writing");
         assert_eq!(*gid.get_or_insert(a.gid), a.gid, "one publisher, one gid");
     }
-    assert_eq!(f.stats().forwarded_out, 5);
+    // The counter is updated after the sample leaves: it may trail what already arrived.
+    f.wait_stats("the five samples to be counted", |s| s.forwarded_out == 5);
+    f.settle();
+    assert_eq!(f.stats().forwarded_out, 5, "and no more than five");
 
     drop(token);
     f.wait_stats("the forwarder to stop", |s| s.outbound == 0);
@@ -387,8 +390,8 @@ fn external_data_reaches_local_readers() {
     assert_eq!(first, Text("from outside".into()));
     assert_eq!(input.info().unwrap().stamp_ns, 1_234_567_890_123, "the source timestamp is kept");
     assert!(input.has_writer());
-    let received = f.stats().forwarded_in;
-    assert!(received >= 1);
+    // Counted after the sample is in shared memory: the count may trail the reader.
+    f.wait_stats("the sample to be counted", |s| s.forwarded_in >= 1);
 
     // Larger than the reader asked for: discarded and counted, nothing breaks.
     publisher.put(&encode_text(&"x".repeat(500)), Some(&stamped.encode())).unwrap();
@@ -523,12 +526,14 @@ fn every_local_writer_of_a_topic_is_forwarded() {
     let mut out_a = a.connect_out::<Text>("/chatter").unwrap();
     let mut out_b = b.connect_out::<Text>("/chatter").unwrap();
     f.wait_stats("a forwarder per writer", |s| s.outbound == 2);
-    // The graph shows two publishers of the topic, one per node.
-    let entities = f.gateway_entities();
-    let publishers: Vec<&Entity> = entities
-        .iter()
-        .filter(|e| e.kind == EntityKind::Publisher && e.endpoint.as_ref().is_some_and(|ep| ep.name == "/chatter"))
-        .collect();
+    // The graph shows two publishers of the topic, one per node (once the announcements,
+    // which travel on their own, have reached the external peer).
+    let is_publisher =
+        |e: &Entity| e.kind == EntityKind::Publisher && e.endpoint.as_ref().is_some_and(|ep| ep.name == "/chatter");
+    let entities = eventually("both publishers on the graph", || {
+        Some(f.gateway_entities()).filter(|all| all.iter().filter(|e| is_publisher(e)).count() == 2)
+    });
+    let publishers: Vec<&Entity> = entities.iter().filter(|e| is_publisher(e)).collect();
     let mut nodes: Vec<&str> = publishers.iter().map(|e| e.node_name.as_str()).collect();
     nodes.sort_unstable();
     assert_eq!(nodes, ["talker_a", "talker_b"]);

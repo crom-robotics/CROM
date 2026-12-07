@@ -170,23 +170,30 @@ fn inspecting_while_the_writer_publishes_gives_consistent_figures() {
     let path = dir.path().to_path_buf();
     std::thread::scope(|scope| {
         let observer = scope.spawn(move || {
-            let mut last = 0;
+            let (mut last, mut known) = (0, 0u32);
             for _ in 0..3000 {
                 let info = inspect(&path, SLOT).unwrap();
                 assert!(info.seq >= last, "the sequence went back");
                 last = info.seq;
-                if info.seq > 0 {
-                    // The writer stamps each sample with its own sequence number and a fixed size.
+                // Against a writer in a tight loop the figures of the sample may be unknown
+                // (zero), but they are never those of two different samples.
+                if info.write_time != 0 {
+                    known += 1;
                     assert_eq!(info.len, 8);
                     assert_eq!(info.stamp as u64, info.seq, "figures of two different samples");
+                } else {
+                    assert_eq!((info.stamp, info.len), (0, 0));
                 }
             }
+            known
         });
         let mut n = 0i64;
         while !observer.is_finished() {
             n += 1;
             writer.set(&n.to_le_bytes(), n).unwrap();
         }
-        observer.join().unwrap();
+        // Even against a writer that never pauses, most looks get the whole picture.
+        let known = observer.join().unwrap();
+        assert!(known > 300, "only {known} of 3000 looks were consistent");
     });
 }

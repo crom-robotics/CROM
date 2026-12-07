@@ -33,7 +33,15 @@ fn library_dir() -> PathBuf {
 fn build_and_run(compiler: &str, extra: &[&str], tag: &str) {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let lib = library_dir();
-    let work = PathBuf::from(format!("/dev/shm/crom-sys-c-{}-{tag}", std::process::id()));
+    // Removed at the end even when an assertion fails.
+    struct Work(PathBuf);
+    impl Drop for Work {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let guard = Work(PathBuf::from(format!("/dev/shm/crom-sys-c-{}-{tag}", std::process::id())));
+    let work = guard.0.clone();
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).unwrap();
     let program = work.join("smoke");
@@ -62,7 +70,6 @@ fn build_and_run(compiler: &str, extra: &[&str], tag: &str) {
         .filter(|n| n.ends_with(".data"))
         .collect();
     assert!(left.is_empty(), "{left:?}");
-    let _ = std::fs::remove_dir_all(&work);
 }
 
 #[test]

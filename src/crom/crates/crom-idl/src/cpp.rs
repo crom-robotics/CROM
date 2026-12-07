@@ -1,0 +1,673 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! C++ code generation for messages.
+//!
+//! For each type, and for every type it contains, one header `<package>/<Name>.hpp`
+//! with a plain structure `<package>::<Name>`: its fields (as `std::string`,
+//! `std::vector` and `std::array`), its constants, the default values of the
+//! definition, comparison, and `encode`/`decode` in CDR over the small runtime
+//! of `crom/cdr.hpp`. Headers only: there is nothing to link.
+//!
+//! The structures are not the ones `rosidl` generates (`<package>::msg::<Name>`):
+//! both can be used in the same program.
+
+use crate::{Arity, BaseType, ConstValue, Error, Field, MessageSpec, Primitive, Registry, Source, TypeName};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+const KEYWORDS: &[&str] = &[
+    "alignas",
+    "alignof",
+    "and",
+    "and_eq",
+    "asm",
+    "auto",
+    "bitand",
+    "bitor",
+    "bool",
+    "break",
+    "case",
+    "catch",
+    "char",
+    "char8_t",
+    "char16_t",
+    "char32_t",
+    "class",
+    "compl",
+    "concept",
+    "const",
+    "consteval",
+    "constexpr",
+    "constinit",
+    "const_cast",
+    "continue",
+    "co_await",
+    "co_return",
+    "co_yield",
+    "decltype",
+    "default",
+    "delete",
+    "do",
+    "double",
+    "dynamic_cast",
+    "else",
+    "enum",
+    "explicit",
+    "export",
+    "extern",
+    "false",
+    "float",
+    "for",
+    "friend",
+    "goto",
+    "if",
+    "inline",
+    "int",
+    "long",
+    "mutable",
+    "namespace",
+    "new",
+    "noexcept",
+    "not",
+    "not_eq",
+    "nullptr",
+    "operator",
+    "or",
+    "or_eq",
+    "private",
+    "protected",
+    "public",
+    "register",
+    "reinterpret_cast",
+    "requires",
+    "return",
+    "short",
+    "signed",
+    "sizeof",
+    "static",
+    "static_assert",
+    "static_cast",
+    "struct",
+    "switch",
+    "template",
+    "this",
+    "thread_local",
+    "throw",
+    "true",
+    "try",
+    "typedef",
+    "typeid",
+    "typename",
+    "union",
+    "unsigned",
+    "using",
+    "virtual",
+    "void",
+    "volatile",
+    "wchar_t",
+    "while",
+    "xor",
+    "xor_eq",
+    // Names the generated structure uses itself.
+    "encode",
+    "decode",
+    "TYPE",
+];
+
+// A field name as a C++ identifier.
+fn ident(name: &str) -> String {
+    if KEYWORDS.contains(&name) || name == "TYPE_HASH" {
+        format!("{name}_")
+    } else {
+        name.to_string()
+    }
+}
+
+fn prim_type(p: Primitive) -> &'static str {
+    match p {
+        Primitive::Bool => "bool",
+        Primitive::Byte | Primitive::Char | Primitive::Uint8 => "std::uint8_t",
+        Primitive::Int8 => "std::int8_t",
+        Primitive::Int16 => "std::int16_t",
+        Primitive::Uint16 => "std::uint16_t",
+        Primitive::Int32 => "std::int32_t",
+        Primitive::Uint32 => "std::uint32_t",
+        Primitive::Int64 => "std::int64_t",
+        Primitive::Uint64 => "std::uint64_t",
+        Primitive::Float32 => "float",
+        Primitive::Float64 => "double",
+    }
+}
+
+fn err(interface: &str, message: String) -> Error {
+    Error::Parse { interface: interface.to_string(), line: 0, message }
+}
+
+// A C++ string literal.
+fn literal(text: &str) -> String {
+    let mut out = String::from("\"");
+    for b in text.bytes() {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\t' => out.push_str("\\t"),
+            // Octal escapes end after three digits whatever follows, unlike hexadecimal ones.
+            0x20..=0x7e => out.push(b as char),
+            other => {
+                let _ = write!(out, "\\{other:03o}");
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn float_literal(v: f64, single: bool) -> String {
+    if v.is_nan() {
+        return format!("std::numeric_limits<{}>::quiet_NaN()", if single { "float" } else { "double" });
+    }
+    if v.is_infinite() {
+        let sign = if v < 0.0 { "-" } else { "" };
+        return format!("{sign}std::numeric_limits<{}>::infinity()", if single { "float" } else { "double" });
+    }
+    // `{:?}` always has a decimal point or an exponent: a valid floating literal.
+    format!("{v:?}{}", if single { "f" } else { "" })
+}
+
+fn int_literal(v: i128, p: Primitive) -> String {
+    match p {
+        // The most negative 64-bit value has no literal of its own.
+        Primitive::Int64 if v == i128::from(i64::MIN) => "(-9223372036854775807LL - 1)".to_string(),
+        Primitive::Int64 => format!("{v}LL"),
+        Primitive::Uint64 => format!("{v}ULL"),
+        Primitive::Uint32 => format!("{v}U"),
+        _ => v.to_string(),
+    }
+}
+
+/// Where the header of a type goes, relative to the output directory.
+pub fn header_path(full_name: &str) -> Result<String, Error> {
+    let t = TypeName::parse(full_name)?;
+    Ok(format!("{}/{}.hpp", t.package, t.name))
+}
+
+// `<package>::<Name>`, usable from any namespace.
+fn cpp_name(full_name: &str) -> String {
+    let t = TypeName::parse(full_name).expect("names come from the registry");
+    format!("::{}::{}", t.package, t.name)
+}
+
+struct Generator {
+    specs: BTreeMap<String, MessageSpec>,
+    hashes: BTreeMap<String, String>,
+}
+
+impl Generator {
+    fn elem_type(base: &BaseType) -> String {
+        match base {
+            BaseType::Primitive(p) => prim_type(*p).to_string(),
+            BaseType::String { .. } | BaseType::WString { .. } => "std::string".to_string(),
+            BaseType::Nested(n) => cpp_name(n),
+        }
+    }
+
+    fn field_type(f: &Field) -> String {
+        let base = Self::elem_type(&f.ty.base);
+        match f.ty.arity {
+            Arity::Single => base,
+            Arity::Array(n) => format!("std::array<{base}, {n}>"),
+            Arity::BoundedSequence(_) | Arity::UnboundedSequence => format!("std::vector<{base}>"),
+        }
+    }
+
+    // Initialiser of a field: the default of the definition for a single primitive
+    // or string, zero (or empty) otherwise.
+    fn initialiser(type_name: &str, f: &Field) -> Result<String, Error> {
+        let (Some(text), Arity::Single) = (&f.default, f.ty.arity) else { return Ok("{}".to_string()) };
+        let bad = || err(type_name, format!("field '{}': cannot use the default value '{text}'", f.name));
+        Ok(match &f.ty.base {
+            BaseType::Primitive(Primitive::Bool) => match text.as_str() {
+                "true" | "True" | "1" => "{true}".to_string(),
+                "false" | "False" | "0" => "{false}".to_string(),
+                _ => return Err(bad()),
+            },
+            BaseType::Primitive(p @ (Primitive::Float32 | Primitive::Float64)) => {
+                let v: f64 = text.parse().map_err(|_| bad())?;
+                format!("{{{}}}", float_literal(v, *p == Primitive::Float32))
+            }
+            BaseType::Primitive(p) => {
+                let v: i128 = text.parse().map_err(|_| bad())?;
+                format!("{{{}}}", int_literal(v, *p))
+            }
+            BaseType::String { .. } | BaseType::WString { .. } => {
+                let t = text.as_str();
+                let quoted = t.len() >= 2
+                    && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')));
+                format!("{{{}}}", literal(if quoted { &t[1..t.len() - 1] } else { t }))
+            }
+            BaseType::Nested(_) => "{}".to_string(),
+        })
+    }
+
+    fn constant(c: &crate::Constant) -> String {
+        let name = ident(&c.name);
+        match (&c.ty, &c.value) {
+            (BaseType::Primitive(p), ConstValue::Bool(v)) => {
+                format!("  static constexpr {} {name} = {v};\n", prim_type(*p))
+            }
+            (BaseType::Primitive(p), ConstValue::Int(v)) => {
+                format!("  static constexpr {} {name} = {};\n", prim_type(*p), int_literal(i128::from(*v), *p))
+            }
+            (BaseType::Primitive(p), ConstValue::Uint(v)) => {
+                format!("  static constexpr {} {name} = {};\n", prim_type(*p), int_literal(i128::from(*v), *p))
+            }
+            (BaseType::Primitive(p), ConstValue::Float(v)) => {
+                // Not constexpr-friendly in every case (NaN, infinity go through <limits>, which is).
+                format!(
+                    "  static constexpr {} {name} = {};\n",
+                    prim_type(*p),
+                    float_literal(*v, *p == Primitive::Float32)
+                )
+            }
+            (_, ConstValue::Str(v)) => format!("  static constexpr const char * {name} = {};\n", literal(v)),
+            // The parser only pairs primitives with their own kind of value.
+            (_, other) => format!("  static constexpr const char * {name} = {};\n", literal(&format!("{other:?}"))),
+        }
+    }
+
+    // Statement writing one element named `x`. Names the generated code introduces end in
+    // an underscore, which no field name can: a field may be called `w`, `r` or `x`.
+    fn write_elem(base: &BaseType, x: &str, what: &str) -> String {
+        match base {
+            BaseType::Primitive(_) => format!("writer_.put({x});"),
+            BaseType::String { bound: Some(b) } | BaseType::WString { bound: Some(b) } => {
+                format!("writer_.bound(::crom::cdr::utf8_length({x}), {b}ULL, {}); writer_.string({x});", literal(what))
+            }
+            BaseType::String { .. } | BaseType::WString { .. } => format!("writer_.string({x});"),
+            BaseType::Nested(_) => format!("{x}.encode(writer_);"),
+        }
+    }
+
+    fn write_field(f: &Field) -> String {
+        let name = ident(&f.name);
+        let primitive = matches!(f.ty.base, BaseType::Primitive(_));
+        let bound = match f.ty.arity {
+            Arity::BoundedSequence(b) => format!("writer_.bound({name}.size(), {b}ULL, {}); ", literal(&f.name)),
+            _ => String::new(),
+        };
+        match f.ty.arity {
+            Arity::Single => Self::write_elem(&f.ty.base, &name, &f.name),
+            // Blocks of numbers go in one piece.
+            Arity::Array(_) if primitive => format!("writer_.put_array({name}.data(), {name}.size());"),
+            Arity::Array(_) => {
+                format!("for (const auto & item_ : {name}) {{ {} }}", Self::write_elem(&f.ty.base, "item_", &f.name))
+            }
+            _ if primitive => format!("{bound}writer_.put_sequence({name});"),
+            _ => format!(
+                "{bound}writer_.length({name}.size()); for (const auto & item_ : {name}) {{ {} }}",
+                Self::write_elem(&f.ty.base, "item_", &f.name)
+            ),
+        }
+    }
+
+    fn read_elem(base: &BaseType, x: &str, what: &str) -> String {
+        match base {
+            BaseType::Primitive(_) => format!("reader_.get({x});"),
+            BaseType::String { bound: Some(b) } | BaseType::WString { bound: Some(b) } => {
+                format!("reader_.string({x}); reader_.bound(::crom::cdr::utf8_length({x}), {b}ULL, {});", literal(what))
+            }
+            BaseType::String { .. } | BaseType::WString { .. } => format!("reader_.string({x});"),
+            BaseType::Nested(_) => format!("{x}.decode(reader_);"),
+        }
+    }
+
+    fn min_size(base: &BaseType) -> usize {
+        match base {
+            BaseType::Primitive(p) => p.size(),
+            BaseType::String { .. } | BaseType::WString { .. } => 4,
+            BaseType::Nested(_) => 1,
+        }
+    }
+
+    fn read_field(f: &Field) -> String {
+        let name = ident(&f.name);
+        let primitive = matches!(f.ty.base, BaseType::Primitive(_));
+        let bound = match f.ty.arity {
+            Arity::BoundedSequence(b) => format!(" reader_.bound({name}.size(), {b}ULL, {});", literal(&f.name)),
+            _ => String::new(),
+        };
+        match f.ty.arity {
+            Arity::Single => Self::read_elem(&f.ty.base, &name, &f.name),
+            Arity::Array(_) if primitive => format!("reader_.get_array({name}.data(), {name}.size());"),
+            Arity::Array(_) => {
+                format!("for (auto & item_ : {name}) {{ {} }}", Self::read_elem(&f.ty.base, "item_", &f.name))
+            }
+            _ if primitive => format!("reader_.get_sequence({name});{bound}"),
+            _ => format!(
+                "{name}.clear(); {name}.resize(reader_.count({})); for (auto & item_ : {name}) {{ {} }}{bound}",
+                Self::min_size(&f.ty.base),
+                Self::read_elem(&f.ty.base, "item_", &f.name)
+            ),
+        }
+    }
+
+    fn header(&self, spec: &MessageSpec) -> Result<String, Error> {
+        let t = TypeName::parse(&spec.name)?;
+        let guard = format!("CROM_GENERATED__{}__{}_HPP_", t.package.to_uppercase(), t.name.to_uppercase());
+        let mut out = String::new();
+        let _ = writeln!(out, "// Generated by crom-idl from {}. Do not edit.\n", spec.name);
+        let _ = writeln!(out, "#ifndef {guard}\n#define {guard}\n");
+        out.push_str(
+            "#include <array>\n#include <cstdint>\n#include <limits>\n#include <string>\n#include <vector>\n\n",
+        );
+        out.push_str("#include \"crom/cdr.hpp\"\n");
+        let mut nested: Vec<&str> = spec
+            .fields
+            .iter()
+            .filter_map(|f| match &f.ty.base {
+                BaseType::Nested(n) => Some(n.as_str()),
+                _ => None,
+            })
+            .collect();
+        nested.sort_unstable();
+        nested.dedup();
+        for n in nested {
+            let _ = writeln!(out, "#include \"{}\"", header_path(n)?);
+        }
+        let _ = writeln!(out, "\nnamespace {}\n{{\n", t.package);
+        let _ = writeln!(out, "/// `{}`\nstruct {}\n{{", spec.name, t.name);
+        let _ =
+            writeln!(out, "  /// ROS 2 type name.\n  static constexpr const char * TYPE = {};", literal(&spec.name));
+        let _ = writeln!(
+            out,
+            "  /// ROS 2 type hash.\n  static constexpr const char * TYPE_HASH = {};",
+            literal(&self.hashes[&spec.name])
+        );
+        if !spec.constants.is_empty() {
+            out.push('\n');
+        }
+        for c in &spec.constants {
+            out.push_str(&Self::constant(c));
+        }
+        if !spec.fields.is_empty() {
+            out.push('\n');
+        }
+        for f in &spec.fields {
+            let _ = writeln!(out, "  {} {}{};", Self::field_type(f), ident(&f.name), Self::initialiser(&spec.name, f)?);
+        }
+
+        out.push_str("\n  /// Writes the fields in CDR.\n  void encode(::crom::cdr::Writer & writer_) const\n  {\n");
+        if spec.fields.is_empty() {
+            // Placeholder member of an empty structure.
+            out.push_str("    writer_.put(std::uint8_t{0});\n");
+        }
+        for f in &spec.fields {
+            let _ = writeln!(out, "    {}", Self::write_field(f));
+        }
+        out.push_str("  }\n\n  /// Reads the fields from CDR.\n  void decode(::crom::cdr::Reader & reader_)\n  {\n");
+        if spec.fields.is_empty() {
+            out.push_str("    std::uint8_t placeholder_{0}; reader_.get(placeholder_);\n");
+        }
+        for f in &spec.fields {
+            let _ = writeln!(out, "    {}", Self::read_field(f));
+        }
+        out.push_str("  }\n\n");
+
+        let t_name = &t.name;
+        if spec.fields.is_empty() {
+            let _ = writeln!(out, "  bool operator==(const {t_name} &) const {{return true;}}");
+        } else {
+            let _ = writeln!(out, "  bool operator==(const {t_name} & other_) const\n  {{");
+            let terms: Vec<String> = spec.fields.iter().map(|f| format!("{0} == other_.{0}", ident(&f.name))).collect();
+            let _ = writeln!(out, "    return {};\n  }}", terms.join(" &&\n           "));
+        }
+        let _ = writeln!(out, "  bool operator!=(const {t_name} & other_) const {{return !(*this == other_);}}");
+        let _ = writeln!(out, "}};\n\n}}  // namespace {}\n\n#endif  // {guard}", t.package);
+        Ok(out)
+    }
+}
+
+/// Generates the headers of `types` and of every type they contain.
+///
+/// Returns the text of each header by its path relative to an include directory
+/// (`<package>/<Name>.hpp`). They include `crom/cdr.hpp`, the runtime of the C++ API.
+pub fn generate<S: Source>(registry: &mut Registry<S>, types: &[&str]) -> Result<BTreeMap<String, String>, Error> {
+    let mut g = Generator { specs: BTreeMap::new(), hashes: BTreeMap::new() };
+    for name in types {
+        let description = registry.description(name)?;
+        let names = std::iter::once(&description.type_description).chain(&description.referenced_type_descriptions);
+        for n in names.map(|t| t.type_name.clone()).collect::<Vec<_>>() {
+            if g.specs.contains_key(&n) {
+                continue;
+            }
+            let spec = registry.spec(&n)?.clone();
+            for f in &spec.fields {
+                if matches!(f.ty.base, BaseType::WString { .. }) {
+                    return Err(err(&n, format!("field '{}': wstring is not supported by the C++ generator", f.name)));
+                }
+            }
+            g.hashes.insert(n.clone(), registry.hash(&n)?.to_string());
+            g.specs.insert(n, spec);
+        }
+    }
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    let mut owner: BTreeMap<String, String> = BTreeMap::new();
+    for (name, spec) in &g.specs {
+        let path = header_path(name)?;
+        // A message and a part of a service or action of one package may not share a name.
+        if let Some(other) = owner.insert(path.clone(), name.clone()) {
+            return Err(err(name, format!("its header {path} is also the one of {other}")));
+        }
+        out.insert(path, g.header(spec)?);
+    }
+    Ok(out)
+}
+
+/// Generates the headers into `dir` (created if missing) and returns their paths.
+/// A header whose text did not change is left alone, so that nothing is rebuilt for it.
+pub fn generate_to_dir<S: Source>(
+    registry: &mut Registry<S>,
+    types: &[&str],
+    dir: &Path,
+) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    let mut written = Vec::new();
+    for (relative, text) in generate(registry, types)? {
+        let path = dir.join(&relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+            std::fs::write(&path, text)?;
+        }
+        written.push(path);
+    }
+    Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MemorySource;
+
+    fn registry() -> Registry<MemorySource> {
+        let mut s = MemorySource::new();
+        s.insert("a/msg/Time", "int32 sec\nuint32 nanosec")
+            .insert("a/msg/Header", "Time stamp\nstring frame_id")
+            .insert(
+                "b/msg/Everything",
+                "uint8 KIND_A=1\nint64 LOWEST=-9223372036854775808\nuint64 HIGHEST=18446744073709551615\n\
+                 float32 HALF=0.5\nstring GREETING=\"hi there\"\nbool YES=true\n\
+                 a/Header header\nbool flag true\nint8 small -3\nfloat64 ratio 1.5\nstring name \"abc\"\n\
+                 string<=5 short_name\nfloat64[9] matrix\nuint8[] data\nuint8[4] quad\na/Time[] times\n\
+                 a/Time[2] pair\nint32[<=3] few\nstring[] words\nstring<=2[<=4] codes\nuint32 class\nint16 namespace",
+            )
+            .insert("b/msg/Empty", "")
+            .insert("b/msg/Wide", "wstring text")
+            .insert("b/srv/Do", "int32 x\n---\nbool ok");
+        Registry::new(s)
+    }
+
+    #[test]
+    fn one_header_per_type_and_per_contained_type() {
+        let headers = generate(&mut registry(), &["b/msg/Everything"]).unwrap();
+        assert_eq!(headers.keys().collect::<Vec<_>>(), ["a/Header.hpp", "a/Time.hpp", "b/Everything.hpp"]);
+        let h = &headers["b/Everything.hpp"];
+        assert!(h.starts_with("// Generated by crom-idl from b/msg/Everything. Do not edit.\n"));
+        assert!(h.contains("#ifndef CROM_GENERATED__B__EVERYTHING_HPP_"));
+        assert!(h.contains("#include \"crom/cdr.hpp\"\n#include \"a/Header.hpp\"\n#include \"a/Time.hpp\"\n"));
+        assert!(h.contains("namespace b\n{"));
+        assert!(h.contains("struct Everything\n{"));
+        assert!(h.contains("static constexpr const char * TYPE = \"b/msg/Everything\";"));
+        assert!(h.contains("static constexpr const char * TYPE_HASH = \"RIHS01_"));
+        // Asking for a contained type too does not duplicate anything.
+        let again = generate(&mut registry(), &["a/msg/Time", "b/msg/Everything", "a/msg/Header"]).unwrap();
+        assert_eq!(again, headers);
+        assert_eq!(header_path("b/srv/Do_Request").unwrap(), "b/Do_Request.hpp");
+    }
+
+    #[test]
+    fn fields_constants_and_defaults() {
+        let headers = generate(&mut registry(), &["b/msg/Everything"]).unwrap();
+        let h = &headers["b/Everything.hpp"];
+        for expected in [
+            "  static constexpr std::uint8_t KIND_A = 1;\n",
+            "  static constexpr std::int64_t LOWEST = (-9223372036854775807LL - 1);\n",
+            "  static constexpr std::uint64_t HIGHEST = 18446744073709551615ULL;\n",
+            "  static constexpr float HALF = 0.5f;\n",
+            "  static constexpr const char * GREETING = \"hi there\";\n",
+            "  static constexpr bool YES = true;\n",
+            "  ::a::Header header{};\n",
+            "  bool flag{true};\n",
+            "  std::int8_t small{-3};\n",
+            "  double ratio{1.5};\n",
+            "  std::string name{\"abc\"};\n",
+            "  std::string short_name{};\n",
+            "  std::array<double, 9> matrix{};\n",
+            "  std::vector<std::uint8_t> data{};\n",
+            "  std::array<std::uint8_t, 4> quad{};\n",
+            "  std::vector<::a::Time> times{};\n",
+            "  std::array<::a::Time, 2> pair{};\n",
+            "  std::vector<std::int32_t> few{};\n",
+            "  std::vector<std::string> words{};\n",
+            // Names that are C++ keywords get a trailing underscore.
+            "  std::uint32_t class_{};\n",
+            "  std::int16_t namespace_{};\n",
+        ] {
+            assert!(h.contains(expected), "missing {expected:?} in:\n{h}");
+        }
+    }
+
+    #[test]
+    fn encoding_and_decoding_statements() {
+        let headers = generate(&mut registry(), &["b/msg/Everything"]).unwrap();
+        let h = &headers["b/Everything.hpp"];
+        for expected in [
+            "    header.encode(writer_);\n",
+            "    writer_.put(flag);\n",
+            "    writer_.string(name);\n",
+            "    writer_.bound(::crom::cdr::utf8_length(short_name), 5ULL, \"short_name\"); writer_.string(short_name);\n",
+            "    writer_.put_array(matrix.data(), matrix.size());\n",
+            "    writer_.put_sequence(data);\n",
+            "    writer_.length(times.size()); for (const auto & item_ : times) { item_.encode(writer_); }\n",
+            "    for (const auto & item_ : pair) { item_.encode(writer_); }\n",
+            "    writer_.bound(few.size(), 3ULL, \"few\"); writer_.put_sequence(few);\n",
+            "    writer_.bound(codes.size(), 4ULL, \"codes\"); writer_.length(codes.size()); for (const auto & item_ : codes) { writer_.bound(::crom::cdr::utf8_length(item_), 2ULL, \"codes\"); writer_.string(item_); }\n",
+            "    header.decode(reader_);\n",
+            "    reader_.get(flag);\n",
+            "    reader_.string(short_name); reader_.bound(::crom::cdr::utf8_length(short_name), 5ULL, \"short_name\");\n",
+            "    reader_.get_array(matrix.data(), matrix.size());\n",
+            "    reader_.get_sequence(data);\n",
+            "    times.clear(); times.resize(reader_.count(1)); for (auto & item_ : times) { item_.decode(reader_); }\n",
+            "    reader_.get_sequence(few); reader_.bound(few.size(), 3ULL, \"few\");\n",
+            "    words.clear(); words.resize(reader_.count(4)); for (auto & item_ : words) { reader_.string(item_); }\n",
+            "    return header == other_.header &&\n           flag == other_.flag &&",
+        ] {
+            assert!(h.contains(expected), "missing {expected:?} in:\n{h}");
+        }
+    }
+
+    #[test]
+    fn an_empty_message_carries_its_placeholder_byte() {
+        let headers = generate(&mut registry(), &["b/msg/Empty"]).unwrap();
+        let h = &headers["b/Empty.hpp"];
+        assert!(h.contains("    writer_.put(std::uint8_t{0});\n"));
+        assert!(h.contains("    std::uint8_t placeholder_{0}; reader_.get(placeholder_);\n"));
+        assert!(h.contains("  bool operator==(const Empty &) const {return true;}\n"));
+    }
+
+    #[test]
+    fn parts_of_services_are_types_too() {
+        let headers = generate(&mut registry(), &["b/srv/Do_Request", "b/srv/Do_Response"]).unwrap();
+        assert_eq!(headers.keys().collect::<Vec<_>>(), ["b/Do_Request.hpp", "b/Do_Response.hpp"]);
+        assert!(headers["b/Do_Response.hpp"].contains("struct Do_Response\n{"));
+        assert!(headers["b/Do_Response.hpp"].contains("TYPE = \"b/srv/Do_Response\""));
+    }
+
+    #[test]
+    fn what_cannot_be_generated_is_an_error() {
+        let e = generate(&mut registry(), &["b/msg/Wide"]).unwrap_err();
+        assert!(e.to_string().contains("wstring"), "{e}");
+        assert!(generate(&mut registry(), &["b/msg/Nope"]).is_err());
+        assert!(generate(&mut registry(), &["not a type"]).is_err());
+        let mut s = MemorySource::new();
+        s.insert("c/msg/Bad", "bool flag maybe").insert("c/msg/BadInt", "int8 x 1.5");
+        let mut r = Registry::new(s);
+        for t in ["c/msg/Bad", "c/msg/BadInt"] {
+            let e = generate(&mut r, &[t]).unwrap_err();
+            assert!(e.to_string().contains("default value"), "{e}");
+        }
+    }
+
+    #[test]
+    fn literals() {
+        assert_eq!(literal("a\"b\\c\n\t"), "\"a\\\"b\\\\c\\n\\t\"");
+        // Bytes outside printable ASCII become octal escapes of fixed width.
+        assert_eq!(literal("é1"), "\"\\303\\2511\"");
+        assert_eq!(literal("\u{1}"), "\"\\001\"");
+        assert_eq!(float_literal(1.0, false), "1.0");
+        assert_eq!(float_literal(1e300, false), "1e300");
+        assert_eq!(float_literal(-0.25, true), "-0.25f");
+        assert_eq!(float_literal(f64::NAN, true), "std::numeric_limits<float>::quiet_NaN()");
+        assert_eq!(float_literal(f64::NEG_INFINITY, false), "-std::numeric_limits<double>::infinity()");
+        assert_eq!(int_literal(-5, Primitive::Int8), "-5");
+        assert_eq!(int_literal(4_000_000_000, Primitive::Uint32), "4000000000U");
+        assert_eq!(ident("delete"), "delete_");
+        assert_eq!(ident("encode"), "encode_");
+        assert_eq!(ident("TYPE_HASH"), "TYPE_HASH_");
+        assert_eq!(ident("range"), "range");
+    }
+
+    #[test]
+    fn writing_to_a_directory_touches_only_what_changed() {
+        let dir = std::env::temp_dir().join(format!("crom-idl-cpp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = generate_to_dir(&mut registry(), &["a/msg/Header"], &dir).unwrap();
+        assert_eq!(paths, [dir.join("a/Header.hpp"), dir.join("a/Time.hpp")]);
+        let stamp = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap();
+        let before = stamp(&paths[0]);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        generate_to_dir(&mut registry(), &["a/msg/Header"], &dir).unwrap();
+        assert_eq!(stamp(&paths[0]), before, "an unchanged header must not be rewritten");
+        std::fs::write(&paths[0], "stale").unwrap();
+        generate_to_dir(&mut registry(), &["a/msg/Header"], &dir).unwrap();
+        assert!(std::fs::read_to_string(&paths[0]).unwrap().contains("struct Header"));
+        // A path that cannot be created is an error.
+        std::fs::write(dir.join("file"), "x").unwrap();
+        assert!(generate_to_dir(&mut registry(), &["a/msg/Header"], &dir.join("file")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

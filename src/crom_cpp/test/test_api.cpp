@@ -1,0 +1,508 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// The C++ API: components that read and write topics through shared memory.
+
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <limits>
+#include <optional>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "gtest/gtest.h"
+
+#include "crom/crom.hpp"
+#include "geometry_msgs/PoseWithCovariance.hpp"
+#include "rcl_interfaces/ParameterDescriptor.hpp"
+#include "sensor_msgs/Image.hpp"
+#include "sensor_msgs/NavSatStatus.hpp"
+#include "std_msgs/Empty.hpp"
+#include "std_msgs/String.hpp"
+
+using namespace std::chrono_literals;
+using std_msgs::String;
+
+namespace
+{
+
+// A private domain directory per test, removed at the end.
+class Domain
+{
+public:
+  Domain()
+  {
+    static std::atomic<int> next{0};
+    dir_ = "/dev/shm/crom-cpp-test-" + std::to_string(getpid()) + "-" + std::to_string(next++);
+    std::filesystem::remove_all(dir_);
+  }
+  ~Domain() {std::filesystem::remove_all(dir_);}
+
+  const std::string & dir() const {return dir_;}
+
+  crom::Component component(const std::string & name, const std::string & ns = "/") const
+  {
+    return crom::Component(name, ns, 6, dir_);
+  }
+
+  // Shared memory slots left in the directory.
+  std::size_t slots() const
+  {
+    std::size_t n = 0;
+    if (std::filesystem::exists(dir_)) {
+      for (const auto & entry : std::filesystem::directory_iterator(dir_)) {
+        n += entry.path().extension() == ".data";
+      }
+    }
+    return n;
+  }
+
+private:
+  std::string dir_;
+};
+
+String text(const std::string & data)
+{
+  String message;
+  message.data = data;
+  return message;
+}
+
+crom::Status status_of(const std::function<void()> & body)
+{
+  try {
+    body();
+  } catch (const crom::Error & e) {
+    EXPECT_STRNE(e.what(), "");
+    return e.status();
+  }
+  return static_cast<crom::Status>(0);
+}
+
+}  // namespace
+
+TEST(Api, set_then_get)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  auto out = component.connect_out<String>("/chatter");
+  auto input = component.connect<String>("chatter");
+  EXPECT_EQ(out.topic(), "/chatter");
+  EXPECT_EQ(input.topic(), "/chatter");
+  EXPECT_EQ(out.capacity(), 64u * 1024u);
+
+  // Nothing to read before anyone writes.
+  EXPECT_EQ(input.get(), nullptr);
+  EXPECT_FALSE(input.updated());
+  EXPECT_FALSE(input.info().has_value());
+  EXPECT_TRUE(input.has_writer());
+
+  EXPECT_EQ(out.set(text("hello")), 1u);
+  EXPECT_TRUE(input.updated());
+  const String * got = input.get();
+  ASSERT_NE(got, nullptr);
+  EXPECT_EQ(got->data, "hello");
+  EXPECT_FALSE(input.updated());
+  ASSERT_TRUE(input.info().has_value());
+  EXPECT_EQ(input.info()->seq, 1u);
+  EXPECT_LT(input.info()->age(), 10s);
+  // Without news, the same value again.
+  ASSERT_NE(input.get(), nullptr);
+  EXPECT_EQ(input.get()->data, "hello");
+
+  EXPECT_EQ(out.set(text("ñandú €")), 2u);
+  EXPECT_EQ(input.get()->data, "ñandú €");
+  EXPECT_EQ(input.info()->seq, 2u);
+}
+
+TEST(Api, values_outlive_their_writer_and_freshness_tells)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  auto input = component.connect<String>("/t");
+  {
+    auto out = component.connect_out<String>("/t");
+    EXPECT_FALSE(input.updated());
+    out.set(text("last words"));
+    ASSERT_NE(input.get(), nullptr);
+    EXPECT_EQ(input.writers(), 1u);
+  }
+  EXPECT_FALSE(input.updated());
+  EXPECT_FALSE(input.has_writer());
+  ASSERT_NE(input.get(), nullptr);
+  EXPECT_EQ(input.get()->data, "last words");
+  // Fresh enough for an hour, not for a nanosecond.
+  EXPECT_NE(input.get_fresh(1h), nullptr);
+  std::this_thread::sleep_for(2ms);
+  EXPECT_EQ(input.get_fresh(1ns), nullptr);
+  EXPECT_EQ(domain.slots(), 0u);
+}
+
+TEST(Api, several_writers_and_drain)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  auto input = component.connect<String>("/tf");
+  std::vector<crom::Out<String>> outs;
+  for (int i = 0; i < 3; ++i) {
+    outs.push_back(component.connect_out<String>("/tf"));
+  }
+  std::vector<std::string> seen;
+  std::vector<std::uint64_t> writers;
+  const auto collect = [&](const String & m, const crom::SampleInfo & info) {
+      seen.push_back(m.data);
+      writers.push_back(info.writer);
+    };
+  EXPECT_EQ(input.drain(collect), 0u);
+
+  outs[1].set(text("b1"));
+  outs[0].set(text("a1"));
+  outs[1].set(text("b2"));
+  outs[2].set(text("c1"));
+  EXPECT_EQ(input.drain(collect), 3u);
+  EXPECT_EQ(seen, (std::vector<std::string>{"a1", "b2", "c1"}));
+  EXPECT_NE(writers[0], writers[1]);
+  EXPECT_NE(writers[1], writers[2]);
+  EXPECT_EQ(input.writers(), 3u);
+  // All taken; get() holds the last one.
+  EXPECT_FALSE(input.updated());
+  EXPECT_EQ(input.get()->data, "c1");
+
+  // get() is the value published last, whoever wrote it.
+  outs[2].set(text("c2"));
+  outs[0].set(text("a2"));
+  EXPECT_EQ(input.get()->data, "a2");
+  EXPECT_EQ(input.drain(collect), 0u);
+}
+
+TEST(Api, an_exception_in_drain_does_not_cross_the_library_and_the_rest_is_delivered)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  auto input = component.connect<String>("/t");
+  auto a = component.connect_out<String>("/t");
+  auto b = component.connect_out<String>("/t");
+  auto c = component.connect_out<String>("/t");
+  a.set(text("one"));
+  b.set(text("boom"));
+  c.set(text("three"));
+  std::vector<std::string> seen;
+  try {
+    input.drain(
+      [&](const String & m, const crom::SampleInfo &) {
+        if (m.data == "boom") {
+          throw std::logic_error("the user's own exception");
+        }
+        seen.push_back(m.data);
+      });
+    FAIL() << "the exception was swallowed";
+  } catch (const std::logic_error & e) {
+    EXPECT_STREQ(e.what(), "the user's own exception");
+  }
+  EXPECT_EQ(seen, (std::vector<std::string>{"one", "three"}));
+  // Everything counts as taken, and the input keeps working.
+  EXPECT_EQ(input.drain([](const String &, const crom::SampleInfo &) {FAIL();}), 0u);
+  a.set(text("after"));
+  EXPECT_EQ(input.get()->data, "after");
+}
+
+TEST(Api, waiting)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  auto input = component.connect<String>("/t");
+  auto start = std::chrono::steady_clock::now();
+  EXPECT_FALSE(input.wait(60ms));
+  EXPECT_GE(std::chrono::steady_clock::now() - start, 50ms);
+  EXPECT_FALSE(input.wait(0ns));
+  EXPECT_FALSE(input.wait(-5s));
+
+  // A writer that appears and publishes while we wait wakes us.
+  start = std::chrono::steady_clock::now();
+  std::thread writer(
+    [&] {
+      auto other = domain.component("writer");
+      std::this_thread::sleep_for(50ms);
+      auto out = other.connect_out<String>("/t");
+      out.set(text("woken"));
+      std::this_thread::sleep_for(300ms);
+    });
+  EXPECT_TRUE(input.wait(20s));
+  EXPECT_LT(std::chrono::steady_clock::now() - start, 5s);
+  ASSERT_NE(input.get(), nullptr);
+  EXPECT_EQ(input.get()->data, "woken");
+  writer.join();
+}
+
+TEST(Api, remapping_while_running)
+{
+  Domain domain;
+  auto component = domain.component("driver", "/robot");
+  auto out = component.connect_out<String>("cmd");
+  auto input = component.connect<String>("/other");
+  EXPECT_EQ(out.topic(), "/robot/cmd");
+  out.set(text("one"));
+
+  // Not there yet with data: no switch, nothing changes.
+  EXPECT_FALSE(input.remap_when_ready("/nothing", 20ms));
+  EXPECT_EQ(input.topic(), "/other");
+  EXPECT_TRUE(input.remap_when_ready("/robot/cmd", 5s));
+  EXPECT_EQ(input.topic(), "/robot/cmd");
+  EXPECT_EQ(input.get()->data, "one");
+
+  out.remap("/moved");
+  EXPECT_EQ(out.topic(), "/moved");
+  EXPECT_EQ(out.set(text("two")), 1u);
+  // The old name keeps its last value; the input follows by name and forgets it.
+  EXPECT_EQ(input.get()->data, "one");
+  input.remap("/moved");
+  EXPECT_EQ(input.get()->data, "two");
+  input.remap("/empty");
+  EXPECT_EQ(input.get(), nullptr);
+  EXPECT_FALSE(input.info().has_value());
+
+  // Bad names are refused and nothing moves.
+  EXPECT_EQ(status_of([&] {out.remap("bad name");}), crom::Status::Name);
+  EXPECT_EQ(status_of([&] {input.remap("a//b");}), crom::Status::Name);
+  EXPECT_EQ(out.topic(), "/moved");
+  EXPECT_EQ(input.topic(), "/empty");
+}
+
+TEST(Api, failures_are_exceptions_with_their_kind)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  EXPECT_EQ(status_of([&] {domain.component("bad name");}), crom::Status::Name);
+  EXPECT_EQ(status_of([&] {domain.component("node", "no_slash");}), crom::Status::Name);
+  EXPECT_EQ(status_of([] {crom::Component c("node", "/", 999, "/dev/shm/x");}), crom::Status::Domain);
+  EXPECT_EQ(status_of([] {crom::Component c("node", "/", 1, "relative");}), crom::Status::Domain);
+  EXPECT_EQ(status_of([&] {component.connect<String>("");}), crom::Status::Name);
+  EXPECT_EQ(status_of([&] {component.connect_out<String>("/a b");}), crom::Status::Name);
+
+  // A topic that exists with another type.
+  auto out = component.connect_out<String>("/typed");
+  EXPECT_EQ(status_of([&] {component.connect<std_msgs::Empty>("/typed");}), crom::Status::TypeMismatch);
+
+  // A message larger than the topic: refused with both sizes, nothing published.
+  auto small = component.connect_out<String>("/small", crom::Options::with_capacity(16));
+  auto input = component.connect<String>("/small");
+  EXPECT_EQ(small.capacity(), 16u);
+  try {
+    small.set(text("this text does not fit in sixteen bytes"));
+    FAIL();
+  } catch (const crom::Error & e) {
+    EXPECT_EQ(e.status(), crom::Status::TooLarge);
+    EXPECT_NE(std::string(e.what()).find("16"), std::string::npos) << e.what();
+  }
+  EXPECT_EQ(input.get(), nullptr);
+  EXPECT_EQ(small.set(text("fits")), 1u);
+  EXPECT_EQ(input.get()->data, "fits");
+  // Exactly the capacity fits: header 4 + length 4 + 7 characters + terminator.
+  EXPECT_EQ(small.set(text("1234567")), 2u);
+  EXPECT_EQ(status_of([&] {small.set(text("12345678"));}), crom::Status::TooLarge);
+
+  // A message that cannot be encoded: nothing is published and the output keeps working.
+  EXPECT_EQ(status_of([&] {out.set(text(std::string("a\0b", 3)));}), crom::Status::Message);
+  EXPECT_EQ(out.set(text("fine")), 1u);
+
+  // No reader place left.
+  crom::Options one;
+  one.max_readers = 1;
+  auto narrow = component.connect_out<String>("/narrow", one);
+  auto first = component.connect<String>("/narrow");
+  EXPECT_EQ(status_of([&] {component.connect<String>("/narrow");}), crom::Status::Shm);
+}
+
+TEST(Api, a_message_that_cannot_be_decoded_is_reported_once)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  auto input = component.connect<String>("/garbled");
+  auto good = component.connect_out<String>("/garbled");
+  good.set(text("fine"));
+  ASSERT_NE(input.get(), nullptr);
+
+  // Another writer of the same topic and type publishes bytes that are not a String,
+  // straight through the C interface.
+  crom_component_t * raw = nullptr;
+  ASSERT_EQ(crom_component_create_in("raw", nullptr, 6, domain.dir().c_str(), &raw), CROM_OK);
+  crom_out_t * bad = nullptr;
+  ASSERT_EQ(crom_connect_out(raw, "/garbled", String::TYPE, nullptr, &bad), CROM_OK);
+  const std::uint8_t garbage[] = {0x00, 0x01, 0x00, 0x00, 0xff, 0xff, 0xff, 0x7f, 'x'};
+  ASSERT_EQ(crom_out_set(bad, garbage, sizeof(garbage), nullptr), CROM_OK);
+
+  EXPECT_TRUE(input.updated());
+  EXPECT_EQ(status_of([&] {input.get();}), crom::Status::Message);
+  // Reported once: it counts as taken, and the value read before is still there.
+  EXPECT_FALSE(input.updated());
+  ASSERT_NE(input.get(), nullptr);
+  EXPECT_EQ(input.get()->data, "fine");
+  // In a drain, the good ones are delivered and the bad one is reported at the end.
+  ASSERT_EQ(crom_out_set(bad, garbage, 3, nullptr), CROM_OK);
+  good.set(text("good again"));
+  std::vector<std::string> seen;
+  EXPECT_EQ(
+    status_of([&] {input.drain([&](const String & m, const crom::SampleInfo &) {seen.push_back(m.data);});}),
+    crom::Status::Message);
+  EXPECT_EQ(seen, (std::vector<std::string>{"good again"}));
+  EXPECT_EQ(input.get()->data, "good again");
+  crom_out_destroy(bad);
+  crom_component_destroy(raw);
+}
+
+TEST(Api, generated_messages)
+{
+  // Defaults written in the definitions.
+  geometry_msgs::PoseWithCovariance pose;
+  EXPECT_EQ(pose.pose.orientation.w, 1.0);
+  EXPECT_EQ(pose.pose.orientation.x, 0.0);
+  EXPECT_EQ(pose.covariance.size(), 36u);
+  EXPECT_EQ(pose.covariance[35], 0.0);
+  // Constants, names and identity.
+  EXPECT_EQ(sensor_msgs::NavSatStatus::STATUS_NO_FIX, -1);
+  EXPECT_STREQ(sensor_msgs::Image::TYPE, "sensor_msgs/msg/Image");
+  EXPECT_EQ(std::string(sensor_msgs::Image::TYPE_HASH).rfind("RIHS01_", 0), 0u);
+  // Comparison.
+  geometry_msgs::PoseWithCovariance same = pose;
+  EXPECT_TRUE(pose == same);
+  same.covariance[7] = 0.5;
+  EXPECT_TRUE(pose != same);
+  EXPECT_TRUE(std_msgs::Empty() == std_msgs::Empty());
+
+  // Bounds are enforced when writing and when reading.
+  rcl_interfaces::ParameterDescriptor descriptor;
+  descriptor.floating_point_range.resize(2);
+  try {
+    crom::cdr::encode(descriptor);
+    FAIL();
+  } catch (const crom::Error & e) {
+    EXPECT_EQ(e.status(), crom::Status::Message);
+    EXPECT_NE(std::string(e.what()).find("floating_point_range"), std::string::npos) << e.what();
+  }
+  descriptor.floating_point_range.resize(1);
+  const auto bytes = crom::cdr::encode(descriptor);
+  EXPECT_TRUE(crom::cdr::decode<rcl_interfaces::ParameterDescriptor>(bytes.data(), bytes.size()) == descriptor);
+}
+
+TEST(Api, images_travel_whole)
+{
+  Domain domain;
+  auto component = domain.component("camera");
+  const auto options = crom::Options::with_capacity(4 * 1024 * 1024);
+  auto out = component.connect_out<sensor_msgs::Image>("/image", options);
+  auto input = component.connect<sensor_msgs::Image>("/image", options);
+  sensor_msgs::Image image;
+  image.header.frame_id = "camera";
+  image.header.stamp.sec = 12;
+  image.height = 720;
+  image.width = 1280;
+  image.encoding = "rgb8";
+  image.step = 1280 * 3;
+  image.data.resize(720 * 1280 * 3);
+  for (std::size_t i = 0; i < image.data.size(); ++i) {
+    image.data[i] = static_cast<std::uint8_t>(i * 31);
+  }
+  for (int round = 0; round < 5; ++round) {
+    image.header.stamp.nanosec = static_cast<std::uint32_t>(round);
+    EXPECT_EQ(out.set(image), static_cast<std::uint64_t>(round + 1));
+    const sensor_msgs::Image * got = input.get();
+    ASSERT_NE(got, nullptr);
+    EXPECT_TRUE(*got == image);
+  }
+  // One byte more than the topic takes is refused.
+  auto exact = component.connect_out<sensor_msgs::Image>("/exact", crom::Options::with_capacity(crom::cdr::encode(image).size() - 1));
+  EXPECT_EQ(status_of([&] {exact.set(image);}), crom::Status::TooLarge);
+}
+
+TEST(Api, objects_can_be_moved_and_outlive_their_component)
+{
+  Domain domain;
+  std::optional<crom::Out<String>> out;
+  std::optional<crom::In<String>> input;
+  {
+    auto component = domain.component("node");
+    auto moved = std::move(component);
+    out.emplace(moved.connect_out<String>("/t"));
+    input.emplace(moved.connect<String>("/t"));
+  }
+  crom::Out<String> other = std::move(*out);
+  EXPECT_EQ(other.set(text("still here")), 1u);
+  crom::In<String> reader = std::move(*input);
+  ASSERT_NE(reader.get(), nullptr);
+  EXPECT_EQ(reader.get()->data, "still here");
+  out.reset();
+  input.reset();
+  EXPECT_EQ(domain.slots(), 1u);
+}
+
+TEST(Api, a_writer_and_a_reader_in_other_threads)
+{
+  Domain domain;
+  const std::uint64_t samples = 3000;
+  std::thread writer(
+    [&] {
+      auto component = domain.component("writer");
+      auto out = component.connect_out<String>("/load");
+      for (std::uint64_t n = 1; n <= samples; ++n) {
+        out.set(text(std::to_string(n)));
+      }
+      std::this_thread::sleep_for(500ms);
+    });
+  auto component = domain.component("reader");
+  auto input = component.connect<String>("/load");
+  std::uint64_t last = 0;
+  const auto deadline = std::chrono::steady_clock::now() + 30s;
+  while (last < samples) {
+    ASSERT_LT(std::chrono::steady_clock::now(), deadline) << "stuck at " << last;
+    input.wait(50ms);
+    if (input.updated()) {
+      const std::uint64_t value = std::stoull(input.get()->data);
+      ASSERT_GT(value, last);
+      ASSERT_EQ(value, input.info()->seq);
+      last = value;
+    }
+  }
+  writer.join();
+}
+
+TEST(Api, rate)
+{
+  crom::Rate rate(200.0);
+  EXPECT_EQ(rate.period(), 5ms);
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < 10; ++i) {
+    rate.sleep();
+  }
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  EXPECT_GE(elapsed, 45ms);
+  EXPECT_LT(elapsed, 2s);
+  EXPECT_EQ(rate.missed(), 0u);
+  // Work longer than the period: the ticks that passed are counted, not caught up in a burst.
+  std::this_thread::sleep_for(22ms);
+  rate.sleep();
+  EXPECT_GE(rate.missed(), 4u);
+  EXPECT_EQ(crom::Rate(4ms).period(), 4ms);
+  for (double bad : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(), 1e12}) {
+    EXPECT_EQ(status_of([&] {crom::Rate r(bad);}), crom::Status::Argument) << bad;
+  }
+  EXPECT_EQ(status_of([] {crom::Rate r(0ns);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([] {crom::Rate r(-1ms);}), crom::Status::Argument);
+}

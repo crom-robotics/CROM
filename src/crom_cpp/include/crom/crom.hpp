@@ -1,0 +1,454 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#ifndef CROM__CROM_HPP_
+#define CROM__CROM_HPP_
+
+// CROM for C++: components that read and write topics.
+//
+//   crom::Component component("talker");
+//   auto chatter = component.connect_out<example_interfaces::String>("/chatter");
+//   chatter.set(message);
+//
+//   auto input = component.connect<example_interfaces::String>("/chatter");
+//   if (const auto * message = input.get()) { ... }
+//
+// Message types are generated from the ROS 2 definitions with crom_generate_interfaces()
+// in CMake. Every failure is a crom::Error. An object is used by one thread at a time;
+// different objects may be used from different threads.
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <memory>
+#include <optional>
+#include <string>
+#include <thread>
+#include <utility>
+
+#include "crom/cdr.hpp"
+#include "crom/crom.h"
+#include "crom/error.hpp"
+
+namespace crom
+{
+
+/// Settings of one connection.
+struct Options
+{
+  /// Largest message in bytes. Writers size their buffers with it.
+  std::size_t capacity{64 * 1024};
+  /// How many readers a written topic admits at once.
+  std::uint32_t max_readers{8};
+  /// History depth announced on the ROS graph.
+  std::uint32_t depth{10};
+  /// Reliable (default) or best effort, as announced on the ROS graph.
+  bool reliable{true};
+  /// Transient local or volatile (default), as announced on the ROS graph.
+  bool transient_local{false};
+
+  /// Default options with another message capacity.
+  static Options with_capacity(std::size_t capacity)
+  {
+    Options options;
+    options.capacity = capacity;
+    return options;
+  }
+};
+
+/// Where a value comes from.
+struct SampleInfo
+{
+  /// Sequence number given by its writer, starting at 1. Each writer counts on its own.
+  std::uint64_t seq{0};
+  /// Source timestamp, nanoseconds since the Unix epoch.
+  std::int64_t stamp_ns{0};
+  /// Which writer of the topic it comes from, among those this input has seen.
+  std::uint64_t writer{0};
+
+  /// Time elapsed since the source timestamp; zero if the stamp is in the future.
+  std::chrono::nanoseconds age() const
+  {
+    const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+    return std::chrono::nanoseconds(now > stamp_ns ? now - stamp_ns : 0);
+  }
+};
+
+namespace detail
+{
+
+// Turns a failed call of the C interface into an exception.
+inline void check(crom_status_t status)
+{
+  if (status != CROM_OK) {
+    throw Error(static_cast<Status>(status), crom_last_error());
+  }
+}
+
+inline crom_options_t to_c(const Options & options)
+{
+  crom_options_t c = crom_options_default();
+  c.capacity = options.capacity;
+  c.max_readers = options.max_readers;
+  c.depth = options.depth;
+  c.reliable = options.reliable;
+  c.transient_local = options.transient_local;
+  return c;
+}
+
+inline std::int64_t to_ns(std::chrono::nanoseconds duration)
+{
+  return duration.count() < 0 ? 0 : static_cast<std::int64_t>(duration.count());
+}
+
+struct InDeleter
+{
+  void operator()(crom_in_t * handle) const noexcept {crom_in_destroy(handle);}
+};
+
+struct OutDeleter
+{
+  void operator()(crom_out_t * handle) const noexcept {crom_out_destroy(handle);}
+};
+
+struct ComponentDeleter
+{
+  void operator()(crom_component_t * handle) const noexcept {crom_component_destroy(handle);}
+};
+
+}  // namespace detail
+
+/// A topic open for reading.
+template<typename T>
+class In
+{
+public:
+  In(In &&) noexcept = default;
+  In & operator=(In &&) noexcept = default;
+
+  /// Fully qualified topic name.
+  std::string topic() const {return crom_in_topic(handle_.get());}
+
+  /// The latest value, or null if nothing was ever written.
+  ///
+  /// The pointer is valid until the next call on this input. The value stays available
+  /// after its writer is gone. With several writers it is the value published last,
+  /// whoever wrote it; see drain() to get one from each.
+  const T * get()
+  {
+    const std::uint8_t * data = nullptr;
+    std::size_t size = 0;
+    crom_sample_info_t info{};
+    bool available = false;
+    detail::check(crom_in_take(handle_.get(), &data, &size, &info, &available));
+    if (available) {
+      // The sample counts as taken even if it cannot be decoded: a bad one is not retried forever.
+      T decoded;
+      cdr::decode(data, size, decoded);
+      value_ = std::move(decoded);
+      info_ = SampleInfo{info.seq, info.stamp_ns, info.writer};
+    }
+    return value_ ? &*value_ : nullptr;
+  }
+
+  /// Like get(), but only if the value is at most `max_age` old by its source timestamp.
+  const T * get_fresh(std::chrono::nanoseconds max_age)
+  {
+    get();
+    return (info_ && info_->age() <= max_age && value_) ? &*value_ : nullptr;
+  }
+
+  /// Whether a value newer than the one last returned by get() is available.
+  bool updated()
+  {
+    bool updated = false;
+    detail::check(crom_in_updated(handle_.get(), &updated));
+    return updated;
+  }
+
+  /// Blocks until updated() would be true, for at most `timeout`. Returns false on timeout.
+  /// Not for a thread that must not block.
+  bool wait(std::chrono::nanoseconds timeout)
+  {
+    bool updated = false;
+    detail::check(crom_in_wait(handle_.get(), detail::to_ns(timeout), &updated));
+    return updated;
+  }
+
+  /// Calls `receive(const T &, const SampleInfo &)` with the new value of every writer of
+  /// the topic, oldest first, and returns how many there were. Afterwards get() returns
+  /// the last one. If a value cannot be decoded, or `receive` throws, the others are still
+  /// delivered and the first exception is thrown at the end.
+  template<typename F>
+  std::size_t drain(F && receive)
+  {
+    struct Context
+    {
+      In * self;
+      typename std::remove_reference<F>::type * receive;
+      std::exception_ptr failure;
+    };
+    Context context{this, &receive, nullptr};
+    const crom_sample_fn callback =
+      [](const std::uint8_t * data, std::size_t size, const crom_sample_info_t * info, void * user) {
+        Context * c = static_cast<Context *>(user);
+        // Nothing may be thrown through the C interface.
+        try {
+          T decoded;
+          cdr::decode(data, size, decoded);
+          const SampleInfo sample{info->seq, info->stamp_ns, info->writer};
+          (*c->receive)(static_cast<const T &>(decoded), sample);
+          c->self->value_ = std::move(decoded);
+          c->self->info_ = sample;
+        } catch (...) {
+          if (!c->failure) {
+            c->failure = std::current_exception();
+          }
+        }
+      };
+    std::size_t count = 0;
+    detail::check(crom_in_drain(handle_.get(), callback, &context, &count));
+    if (context.failure) {
+      std::rethrow_exception(context.failure);
+    }
+    return count;
+  }
+
+  /// Sequence, timestamp and writer of the value last returned by get().
+  std::optional<SampleInfo> info() const {return info_;}
+
+  /// Whether the topic currently has a live writer, and how many, as of the last read.
+  bool has_writer() const {return crom_in_has_writer(handle_.get());}
+  std::size_t writers() const {return crom_in_writers(handle_.get());}
+
+  /// Points this input at another topic of the same type, while running. The value read
+  /// from the old topic is forgotten. On failure nothing changes.
+  void remap(const std::string & topic)
+  {
+    const std::string before = this->topic();
+    detail::check(crom_in_remap(handle_.get(), topic.c_str(), -1, nullptr));
+    forget_if_moved(before);
+  }
+
+  /// Like remap(), but switches only once the new topic has data, so that the input is never
+  /// left without a value. Returns false, changing nothing, if none arrives within `timeout`.
+  bool remap_when_ready(const std::string & topic, std::chrono::nanoseconds timeout)
+  {
+    const std::string before = this->topic();
+    bool switched = false;
+    detail::check(crom_in_remap(handle_.get(), topic.c_str(), detail::to_ns(timeout), &switched));
+    forget_if_moved(before);
+    return switched;
+  }
+
+private:
+  friend class Component;
+  explicit In(crom_in_t * handle)
+  : handle_(handle) {}
+
+  void forget_if_moved(const std::string & before)
+  {
+    if (topic() != before) {
+      value_.reset();
+      info_.reset();
+    }
+  }
+
+  std::unique_ptr<crom_in_t, detail::InDeleter> handle_;
+  std::optional<T> value_;
+  std::optional<SampleInfo> info_;
+};
+
+/// A topic open for writing.
+template<typename T>
+class Out
+{
+public:
+  Out(Out &&) noexcept = default;
+  Out & operator=(Out &&) noexcept = default;
+
+  /// Fully qualified topic name.
+  std::string topic() const {return crom_out_topic(handle_.get());}
+
+  /// Largest encoded message this topic accepts.
+  std::size_t capacity() const {return crom_out_capacity(handle_.get());}
+
+  /// Publishes a value and returns its sequence number. The message is encoded straight
+  /// into shared memory. If it does not fit, or cannot be encoded, nothing is published.
+  std::uint64_t set(const T & value)
+  {
+    struct Context
+    {
+      const T * value;
+      std::exception_ptr failure;
+    };
+    Context context{&value, nullptr};
+    const crom_fill_fn fill = [](std::uint8_t * buffer, std::size_t capacity, void * user) -> std::int64_t {
+        Context * c = static_cast<Context *>(user);
+        // Nothing may be thrown through the C interface.
+        try {
+          const std::size_t size = cdr::encode(*c->value, buffer, capacity);
+          return size > static_cast<std::size_t>(INT64_MAX) ? INT64_MAX : static_cast<std::int64_t>(size);
+        } catch (...) {
+          c->failure = std::current_exception();
+          return -1;
+        }
+      };
+    std::uint64_t seq = 0;
+    const crom_status_t status = crom_out_set_with(handle_.get(), fill, &context, &seq);
+    if (context.failure) {
+      std::rethrow_exception(context.failure);
+    }
+    detail::check(status);
+    return seq;
+  }
+
+  /// Moves this output to another topic name, while running. On failure nothing changes.
+  void remap(const std::string & topic)
+  {
+    detail::check(crom_out_remap(handle_.get(), topic.c_str()));
+  }
+
+private:
+  friend class Component;
+  explicit Out(crom_out_t * handle)
+  : handle_(handle) {}
+
+  std::unique_ptr<crom_out_t, detail::OutDeleter> handle_;
+};
+
+/// A component. It appears on the ROS graph as a node with this name.
+class Component
+{
+public:
+  /// A component in the domain given by the environment (ROS_DOMAIN_ID, CROM_SHM_DIR).
+  explicit Component(const std::string & name, const std::string & node_namespace = "/")
+  {
+    check_library();
+    crom_component_t * handle = nullptr;
+    detail::check(crom_component_create(name.c_str(), node_namespace.c_str(), &handle));
+    handle_.reset(handle);
+  }
+
+  /// A component in domain `domain_id`, with its shared memory in `shm_dir` (empty for the
+  /// default directory of the domain).
+  Component(
+    const std::string & name, const std::string & node_namespace, std::uint32_t domain_id,
+    const std::string & shm_dir)
+  {
+    check_library();
+    crom_component_t * handle = nullptr;
+    detail::check(
+      crom_component_create_in(
+        name.c_str(), node_namespace.c_str(), domain_id, shm_dir.empty() ? nullptr : shm_dir.c_str(),
+        &handle));
+    handle_.reset(handle);
+  }
+
+  Component(Component &&) noexcept = default;
+  Component & operator=(Component &&) noexcept = default;
+
+  /// Connects to a topic for reading. The topic does not need to exist yet: get() returns
+  /// null until someone writes it.
+  template<typename T>
+  In<T> connect(const std::string & topic, const Options & options = Options())
+  {
+    const crom_options_t c = detail::to_c(options);
+    crom_in_t * handle = nullptr;
+    detail::check(crom_connect_in(handle_.get(), topic.c_str(), T::TYPE, &c, &handle));
+    return In<T>(handle);
+  }
+
+  /// Connects to a topic for writing. A topic admits several writers.
+  template<typename T>
+  Out<T> connect_out(const std::string & topic, const Options & options = Options())
+  {
+    const crom_options_t c = detail::to_c(options);
+    crom_out_t * handle = nullptr;
+    detail::check(crom_connect_out(handle_.get(), topic.c_str(), T::TYPE, &c, &handle));
+    return Out<T>(handle);
+  }
+
+private:
+  // The header this was compiled with and the library in use must speak the same interface.
+  static void check_library()
+  {
+    if (crom_abi_version() != CROM_ABI_VERSION) {
+      throw Error(
+              Status::Internal,
+              "libcrom_c implements interface " + std::to_string(crom_abi_version()) +
+              ", but this program was built for interface " + std::to_string(CROM_ABI_VERSION));
+    }
+  }
+
+  std::unique_ptr<crom_component_t, detail::ComponentDeleter> handle_;
+};
+
+/// Keeps a period without drift: sleep() waits until the next tick, not "what is left".
+class Rate
+{
+public:
+  /// A rate of `hz` cycles per second: a positive, finite number.
+  explicit Rate(double hz)
+  : Rate(period_of(hz)) {}
+
+  /// A rate given by its period, which must be greater than zero.
+  explicit Rate(std::chrono::nanoseconds period)
+  : period_(period), next_(std::chrono::steady_clock::now() + period)
+  {
+    if (period.count() <= 0) {
+      throw Error(Status::Argument, "the period of a rate must be greater than zero");
+    }
+  }
+
+  std::chrono::nanoseconds period() const {return period_;}
+
+  /// Sleeps until the next tick. If one or more ticks already passed, it does not sleep,
+  /// counts them as missed and schedules from now.
+  void sleep()
+  {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= next_) {
+      missed_ += static_cast<std::uint64_t>((now - next_) / period_) + 1;
+      next_ = now + period_;
+      return;
+    }
+    std::this_thread::sleep_until(next_);
+    next_ += period_;
+  }
+
+  /// Ticks that could not be kept.
+  std::uint64_t missed() const {return missed_;}
+
+private:
+  static std::chrono::nanoseconds period_of(double hz)
+  {
+    // Written so that NaN fails the test too.
+    if (!(hz > 0.0) || !(hz <= 1e9)) {
+      throw Error(Status::Argument, "a rate must be a positive number of hertz, at most 1e9");
+    }
+    const auto period = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(1.0 / hz));
+    return period.count() > 0 ? period : std::chrono::nanoseconds(1);
+  }
+
+  std::chrono::nanoseconds period_;
+  std::chrono::steady_clock::time_point next_;
+  std::uint64_t missed_{0};
+};
+
+}  // namespace crom
+
+#endif  // CROM__CROM_HPP_

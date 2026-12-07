@@ -32,6 +32,8 @@ jobs:
         run: pixi run lint
       - name: Test
         run: pixi run test
+      - name: Test, optimized
+        run: pixi run test-release
       - name: Test against ROS 2 nodes
         run: pixi run interop
 

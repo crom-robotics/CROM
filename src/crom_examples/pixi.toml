@@ -5,6 +5,8 @@ workspace = true
 # Sibling package of this workspace, built from source
 [package.host-dependencies]
 ros-rolling-crom = { path = "../crom" }
+ros-rolling-crom-cpp = { path = "../crom_cpp" }
 
 [package.run-dependencies]
 ros-rolling-crom = { path = "../crom" }
+ros-rolling-crom-cpp = { path = "../crom_cpp" }

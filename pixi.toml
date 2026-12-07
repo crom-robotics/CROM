@@ -20,6 +20,8 @@ RMW_IMPLEMENTATION = "rmw_zenoh_cpp"
 router = "ros2 run rmw_zenoh_cpp rmw_zenohd"
 # Rust workspace, through a wrapper that cleans the environment and caps memory
 test = "tools/cargo.sh build -p crom-sys && tools/cargo.sh test --workspace && CROM_PKG=crom_examples tools/cargo.sh test && CROM_PKG=crom_bench tools/cargo.sh test"
+# The same tests optimized, as the ROS build runs them: timing bugs show up here
+test-release = "tools/cargo.sh build --release -p crom-sys && tools/cargo.sh test --release --workspace"
 lint = "tools/cargo.sh clippy --workspace --all-targets -- -D warnings && CROM_PKG=crom_examples tools/cargo.sh clippy --all-targets -- -D warnings && CROM_PKG=crom_bench tools/cargo.sh clippy --all-targets -- -D warnings"
 coverage = "tools/cargo.sh llvm-cov --workspace --summary-only"
 coverage-lcov = "tools/cargo.sh llvm-cov --workspace --lcov --output-path lcov.info"
@@ -57,6 +59,7 @@ ninja = "*"
 #   ros-rolling-<name> = { path = "src/<name>" }
 [feature.pkg.dependencies]
 ros-rolling-crom = { path = "src/crom" }
+ros-rolling-crom-cpp = { path = "src/crom_cpp" }
 ros-rolling-crom-examples = { path = "src/crom_examples" }
 
 # Benchmark: CROM and its ROS 2 counterpart programs, plus sensor messages

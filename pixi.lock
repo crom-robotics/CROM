@@ -7171,7 +7171,8 @@ environments:
       - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-yaml-cpp-vendor-9.3.0-np2py314h53a0733_32.conda
       - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-zenoh-cpp-vendor-0.14.0-np2py314h1179416_36.conda
       - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-zstd-cmake-module-0.35.0-np2py314h53a0733_32.conda
-      - conda_source: ros-rolling-crom-examples[669dabdc] @ src/crom_examples
+      - conda_source: ros-rolling-crom-cpp[0c8a2334] @ src/crom_cpp
+      - conda_source: ros-rolling-crom-examples[f8033b45] @ src/crom_examples
       - conda_source: ros-rolling-crom[2320d889] @ src/crom
       linux-aarch64:
       - conda: https://prefix.dev/conda-forge/linux-aarch64/_openmp_mutex-4.5-20_gnu.conda
@@ -7611,7 +7612,8 @@ environments:
       - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-yaml-cpp-vendor-9.3.0-np2py314h36e155a_32.conda
       - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-zenoh-cpp-vendor-0.14.0-np2py314h0fbd2fa_36.conda
       - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-zstd-cmake-module-0.35.0-np2py314h36e155a_32.conda
-      - conda_source: ros-rolling-crom-examples[7bcd73f7] @ src/crom_examples
+      - conda_source: ros-rolling-crom-cpp[93fd1dfd] @ src/crom_cpp
+      - conda_source: ros-rolling-crom-examples[06238635] @ src/crom_examples
       - conda_source: ros-rolling-crom[7fb778fe] @ src/crom
       osx-arm64:
       - conda: https://prefix.dev/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
@@ -7996,7 +7998,8 @@ environments:
       - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-zenoh-cpp-vendor-0.11.0-np2py314hfaa5aa4_23.conda
       - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-zstd-cmake-module-0.34.0-np2py314h1e5664e_23.conda
       - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros2-distro-mutex-0.18.0-rolling_23.conda
-      - conda_source: ros-rolling-crom-examples[adeff445] @ src/crom_examples
+      - conda_source: ros-rolling-crom-cpp[dff643f8] @ src/crom_cpp
+      - conda_source: ros-rolling-crom-examples[7c0ad9a4] @ src/crom_examples
       - conda_source: ros-rolling-crom[396f7708] @ src/crom
       win-64:
       - conda: https://prefix.dev/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
@@ -8385,7 +8388,8 @@ environments:
       - conda: https://prefix.dev/robostack-rolling/win-64/ros2-yaml-cpp-vendor-9.3.0-np2py314hf807026_32.conda
       - conda: https://prefix.dev/robostack-rolling/win-64/ros2-zenoh-cpp-vendor-0.14.0-np2py314hcd79cd3_36.conda
       - conda: https://prefix.dev/robostack-rolling/win-64/ros2-zstd-cmake-module-0.35.0-np2py314hf807026_32.conda
-      - conda_source: ros-rolling-crom-examples[7e0a2aef] @ src/crom_examples
+      - conda_source: ros-rolling-crom-cpp[c8f49942] @ src/crom_cpp
+      - conda_source: ros-rolling-crom-examples[1f2e7845] @ src/crom_examples
       - conda_source: ros-rolling-crom[1552ee79] @ src/crom
 packages:
 - conda: https://prefix.dev/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda
@@ -19700,6 +19704,15 @@ packages:
   run_exports: {}
   size: 2061
   timestamp: 1792840458050
+- conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-ament-cmake-gtest-2.9.2-hb0f4dca_32.conda
+  sha256: 763768ded06ee31f3dbfbfba583e266ea5d7456be31ba26c68adaa635e12da66
+  md5: b8933c87b24450473c180c64c6d1ea70
+  depends:
+  - ros2-ament-cmake-gtest ==2.9.2
+  - ros2-distro-mutex 0.23.* rolling_*
+  run_exports: {}
+  size: 2088
+  timestamp: 1792840457840
 - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-builtin-interfaces-2.5.1-hb0f4dca_32.conda
   sha256: 362226e19ab7a64e0d6905d396b3f96a5334098c1c1cde644bffaf80ea7962e8
   md5: 5e024c9dc555796a354e3d2faa99867e
@@ -24531,6 +24544,15 @@ packages:
   run_exports: {}
   size: 2061
   timestamp: 1792840421676
+- conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-ament-cmake-gtest-2.9.2-he8cfe8b_32.conda
+  sha256: 107b1bcd07af749ca07564afdc783c2c8496bf5e6053bcd612c7c9b826eff73f
+  md5: 84b7d98e2a7fff6813ec12ed304d7406
+  depends:
+  - ros2-ament-cmake-gtest ==2.9.2
+  - ros2-distro-mutex 0.23.* rolling_*
+  run_exports: {}
+  size: 2098
+  timestamp: 1792840421481
 - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-builtin-interfaces-2.5.1-he8cfe8b_32.conda
   sha256: d60c5ab2e3755a6e480f5b767f3dff4c48fd400703f08fee80f74ebb29e83610
   md5: 311e8910d072c5efa68ed228093ebf63
@@ -33768,6 +33790,15 @@ packages:
   run_exports: {}
   size: 2060
   timestamp: 1792842272182
+- conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-ament-cmake-gtest-2.9.2-h9490d1a_32.conda
+  sha256: 5e2e4803bc10ecdfa58bc801015d0bbe93fe1d2094902c9a29f12a7c3cdb4ef9
+  md5: 136ea6090cb9c6a6aabcce5133a95739
+  depends:
+  - ros2-ament-cmake-gtest ==2.9.2
+  - ros2-distro-mutex 0.23.* rolling_*
+  run_exports: {}
+  size: 2085
+  timestamp: 1792841662108
 - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-builtin-interfaces-2.5.1-h9490d1a_32.conda
   sha256: ef0347b4de5da0d7ee56f6190804da87d4dcf2205e7a01a12d21a0c2c415a3cc
   md5: 299adab9d2fa4b925337bb8a76451f57
@@ -39780,7 +39811,7 @@ packages:
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-unique-identifier-msgs-2.9.0-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-zenoh-cpp-vendor-0.14.0-np2py314h1179416_36.conda
   - conda_source: ros-rolling-crom[2320d889] @ src/crom
-- conda_source: ros-rolling-crom-examples[669dabdc] @ src/crom_examples
+- conda_source: ros-rolling-crom-cpp[0c8a2334] @ src/crom_cpp
   variants:
     build_platform: linux-64
     c_stdlib: sysroot
@@ -39789,7 +39820,6 @@ packages:
   depends:
   - ros-rolling-crom
   - python
-  - ros-rolling-example-interfaces
   - ros-rolling-ros-workspace
   - ros2-distro-mutex * rolling_*
   - ros2-distro-mutex >=0.23.0,<0.24.0a0
@@ -39800,8 +39830,7 @@ packages:
   - numpy >=1.25,<3
   - python_abi 3.14.* *_cp314
   constrains:
-  - ros2-crom-examples <0a0
-  - __glibc >=2.17
+  - ros2-crom-cpp <0a0
   license: Apache-2.0
   source_depends:
     ros-rolling-crom:
@@ -39867,16 +39896,18 @@ packages:
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-distro-mutex-0.23.0-rolling_32.conda
   host_packages:
   - conda: https://prefix.dev/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda
-  - conda: https://prefix.dev/conda-forge/linux-64/binutils_impl_linux-64-2.46.1-bootstrap_h59bd682_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/ast-serialize-0.13.1-py311hf77984d_0.conda
   - conda: https://prefix.dev/conda-forge/linux-64/bzip2-1.0.8-hda65f42_10.conda
   - conda: https://prefix.dev/conda-forge/linux-64/cmake-3.5.0-3.tar.bz2
-  - conda: https://prefix.dev/conda-forge/linux-64/gcc_impl_linux-64-16.2.0-h9891192_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/cppcheck-2.22.0-py314h79bcd83_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/gtest-1.18.0-h171cf75_1.conda
   - conda: https://prefix.dev/conda-forge/linux-64/ld_impl_linux-64-2.46.1-bootstrap_ha15bf96_3.conda
   - conda: https://prefix.dev/conda-forge/linux-64/libblas-3.11.0-12_h4a7cf45_openblas.conda
   - conda: https://prefix.dev/conda-forge/linux-64/libcblas-3.11.0-12_h0358290_openblas.conda
   - conda: https://prefix.dev/conda-forge/linux-64/libexpat-2.11.0-hd2095e1_0.conda
   - conda: https://prefix.dev/conda-forge/linux-64/libffi-3.7.0-h81df57d_1.conda
   - conda: https://prefix.dev/conda-forge/linux-64/libgcc-16.2.0-ha9f2e26_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libgcc-ng-16.2.0-h69a702a_7.conda
   - conda: https://prefix.dev/conda-forge/linux-64/libgfortran-16.2.0-h69a702a_7.conda
   - conda: https://prefix.dev/conda-forge/linux-64/libgfortran5-16.2.0-h6b99dfc_7.conda
   - conda: https://prefix.dev/conda-forge/linux-64/libgomp-16.2.0-he0feb66_7.conda
@@ -39885,64 +39916,155 @@ packages:
   - conda: https://prefix.dev/conda-forge/linux-64/libmpdec-4.0.0-hb03c661_2.conda
   - conda: https://prefix.dev/conda-forge/linux-64/libopenblas-0.3.34-pthreads_hf13c14d_2.conda
   - conda: https://prefix.dev/conda-forge/linux-64/libpython-3.14.10-hd51c5da_101_cp314.conda
-  - conda: https://prefix.dev/conda-forge/linux-64/libsanitizer-16.2.0-h3048135_7.conda
   - conda: https://prefix.dev/conda-forge/linux-64/libsqlite-3.54.1-h0737f62_101.conda
   - conda: https://prefix.dev/conda-forge/linux-64/libstdcxx-16.2.0-h934c35e_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libstdcxx-ng-16.2.0-hdf11a46_7.conda
   - conda: https://prefix.dev/conda-forge/linux-64/libuuid-2.42.4-hcfc3c73_1.conda
   - conda: https://prefix.dev/conda-forge/linux-64/libzenohc-1.10.2-h7ca0754_0.conda
   - conda: https://prefix.dev/conda-forge/linux-64/libzlib-1.3.2-hc0fcb76_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/mypy-2.4.1-py314hfe1a184_0.conda
   - conda: https://prefix.dev/conda-forge/linux-64/ncurses-6.6-hdb14827_1.conda
   - conda: https://prefix.dev/conda-forge/linux-64/numpy-2.5.5-py314hd3a7d6b_1.conda
   - conda: https://prefix.dev/conda-forge/linux-64/openssl-3.6.5-h781a0a9_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/pcre-8.45-h9c3ff4c_0.tar.bz2
   - conda: https://prefix.dev/conda-forge/linux-64/pkg-config-0.29.2-h1114479_1013.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/psutil-7.2.2-py314hfe1a184_4.conda
   - conda: https://prefix.dev/conda-forge/linux-64/python-3.14.10-heae1dce_101_cp314.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/python-librt-0.17.0-py314hfe1a184_0.conda
   - conda: https://prefix.dev/conda-forge/linux-64/readline-8.3-hd6e31c0_1.conda
-  - conda: https://prefix.dev/conda-forge/linux-64/rust-1.100.1-h7b7a376_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/tinyxml2-11.0.0-hee9eb32_1.conda
   - conda: https://prefix.dev/conda-forge/linux-64/tk-8.6.13-noxft_h1df4ec4_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/uncrustify-0.84.0-hee9eb32_0.conda
   - conda: https://prefix.dev/conda-forge/linux-64/zenoh-rust-abi-1.10.2.1.97.1-py311hcf3f0e6_0.conda
   - conda: https://prefix.dev/conda-forge/linux-64/zstd-1.6.0-h5c3369b_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
+  - conda: https://prefix.dev/conda-forge/noarch/argcomplete-3.8.0-pyh5ded981_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/catkin_pkg-1.1.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/cpython-3.14.10-py314hd8ed1ab_101.conda
   - conda: https://prefix.dev/conda-forge/noarch/docutils-0.23.1-pyh5ded981_0.conda
-  - conda: https://prefix.dev/conda-forge/noarch/kernel-headers_linux-64-4.18.0-he073ed8_9.conda
-  - conda: https://prefix.dev/conda-forge/noarch/libgcc-devel_linux-64-16.2.0-he3ce08f_107.conda
-  - conda: https://prefix.dev/conda-forge/noarch/libstdcxx-devel_linux-64-16.2.0-h86e191b_107.conda
+  - conda: https://prefix.dev/conda-forge/noarch/empy-4.2.1-pyhcf101f3_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-7.5.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-builtins-3.2.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-comprehensions-3.17.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-import-order-0.19.2-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-quotes-3.4.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/lark-parser-0.12.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/mccabe-0.7.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/mypy_extensions-1.2.0-pyh5ded981_1.conda
   - conda: https://prefix.dev/conda-forge/noarch/packaging-26.4-pyhc364b38_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pathspec-1.1.1-pyhd8ed1ab_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/pip-26.3-pyh145f28c_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pycodestyle-2.15.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pydocstyle-6.3.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pyflakes-4.1.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pygments-2.21.0-pyhcf101f3_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/pyparsing-3.3.3-pyh5ded981_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/python-dateutil-4.0.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python-gil-3.14.10-h4df99d1_101.conda
   - conda: https://prefix.dev/conda-forge/noarch/python-tzdata-2026.6-pyh5ded981_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/python_abi-3.14-9_cp314.conda
-  - conda: https://prefix.dev/conda-forge/noarch/rust-std-x86_64-unknown-linux-gnu-1.100.1-h480d76f_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/setuptools-84.2.1-pyhe730653_0.conda
-  - conda: https://prefix.dev/conda-forge/noarch/sysroot_linux-64-2.28-h4ee821c_9.conda
+  - conda: https://prefix.dev/conda-forge/noarch/snowballstemmer-3.2.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/tomli-2.5.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/typing_extensions-4.16.0-pyhcf101f3_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-action-msgs-2.5.1-hb0f4dca_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-ament-cmake-2.9.2-hb0f4dca_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-ament-cmake-gtest-2.9.2-hb0f4dca_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-builtin-interfaces-2.5.1-hb0f4dca_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-example-interfaces-0.15.0-hb0f4dca_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-geometry-msgs-5.10.2-hb0f4dca_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-nav-msgs-5.10.2-hb0f4dca_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-rcl-interfaces-2.5.1-hb0f4dca_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-ros-environment-5.0.0-hb0f4dca_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-ros-workspace-1.0.3-hb0f4dca_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-sensor-msgs-5.10.2-hb0f4dca_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-std-msgs-5.10.2-hb0f4dca_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-std-srvs-5.10.2-hb0f4dca_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-tf2-msgs-0.46.4-hb0f4dca_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-zenoh-cpp-vendor-0.14.0-hb0f4dca_36.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-action-msgs-2.5.1-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-2.9.2-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-core-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-cppcheck-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-cpplint-0.21.3-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-export-definitions-2.9.2-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-export-dependencies-2.9.2-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-export-include-directories-2.9.2-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-export-libraries-2.9.2-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-export-link-flags-2.9.2-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-export-targets-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-flake8-0.21.3-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-gen-version-h-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-gtest-2.9.2-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-include-directories-2.9.2-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-libraries-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-mypy-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-pep257-0.21.3-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-python-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-ros-core-0.16.0-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-target-dependencies-2.9.2-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-test-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-uncrustify-0.21.3-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-version-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cppcheck-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cpplint-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-flake8-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-index-python-1.14.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-lint-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-mypy-0.21.3-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-package-0.19.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-pep257-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-uncrustify-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-builtin-interfaces-2.5.1-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-distro-mutex-0.23.0-rolling_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-example-interfaces-0.15.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-fastcdr-2.3.7-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-geometry-msgs-5.10.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-nav-msgs-5.10.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rcl-interfaces-2.5.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rcpputils-2.15.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rcutils-7.2.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rmw-7.11.2-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ros-environment-5.0.0-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ros-workspace-1.0.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-adapter-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-buffer-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-buffer-backend-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-buffer-py-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-cli-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-cmake-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-core-runtime-0.5.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-default-runtime-1.9.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-dynamic-typesupport-0.5.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-generator-c-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-generator-cpp-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-generator-py-0.28.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-generator-rs-0.5.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-generator-type-description-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-parser-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-pycommon-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-runtime-c-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-runtime-cpp-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-typesupport-c-3.5.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-typesupport-cpp-3.5.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-typesupport-fastrtps-c-3.10.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-typesupport-fastrtps-cpp-3.10.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-typesupport-interface-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-typesupport-introspection-c-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-typesupport-introspection-cpp-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rpyutils-0.8.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-sensor-msgs-5.10.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-service-msgs-2.5.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-std-msgs-5.10.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-std-srvs-5.10.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-tf2-msgs-0.46.4-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-uncrustify-vendor-3.3.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-unique-identifier-msgs-2.9.0-np2py314h53a0733_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-zenoh-cpp-vendor-0.14.0-np2py314h1179416_36.conda
   - conda_source: ros-rolling-crom[2320d889] @ src/crom
-- conda_source: ros-rolling-crom-examples[7bcd73f7] @ src/crom_examples
+- conda_source: ros-rolling-crom-cpp[93fd1dfd] @ src/crom_cpp
   variants:
     build_platform: linux-aarch64
     c_stdlib: sysroot
@@ -39951,7 +40073,6 @@ packages:
   depends:
   - ros-rolling-crom
   - python
-  - ros-rolling-example-interfaces
   - ros-rolling-ros-workspace
   - ros2-distro-mutex * rolling_*
   - ros2-distro-mutex >=0.23.0,<0.24.0a0
@@ -39962,8 +40083,7 @@ packages:
   - numpy >=1.25,<3
   - python_abi 3.14.* *_cp314
   constrains:
-  - ros2-crom-examples <0a0
-  - __glibc >=2.17
+  - ros2-crom-cpp <0a0
   license: Apache-2.0
   source_depends:
     ros-rolling-crom:
@@ -40029,11 +40149,12 @@ packages:
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-distro-mutex-0.23.0-rolling_32.conda
   host_packages:
   - conda: https://prefix.dev/conda-forge/linux-aarch64/_openmp_mutex-4.5-20_gnu.conda
-  - conda: https://prefix.dev/conda-forge/linux-aarch64/binutils_impl_linux-aarch64-2.46.1-bootstrap_h7a78c10_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/ast-serialize-0.13.1-py311h8ca180e_0.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/bzip2-1.0.8-h4777abc_10.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/c-ares-1.34.9-h29ee22c_0.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/cmake-4.5.1-h22eea1b_1.conda
-  - conda: https://prefix.dev/conda-forge/linux-aarch64/gcc_impl_linux-aarch64-16.2.0-h5425ead_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/cppcheck-2.22.0-py314h2285323_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/gtest-1.18.0-hdc560ac_1.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/icu-79.1-py313h6ffeb17_0.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/keyutils-1.6.3-h5bc82ec_1.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/krb5-1.22.3-h21943a6_1.conda
@@ -40046,6 +40167,7 @@ packages:
   - conda: https://prefix.dev/conda-forge/linux-aarch64/libexpat-2.11.0-h4154aff_0.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/libffi-3.7.0-hdaad0be_1.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/libgcc-16.2.0-h205dda4_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libgcc-ng-16.2.0-he9431aa_7.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/libgfortran-16.2.0-he9431aa_7.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/libgfortran5-16.2.0-hc864f27_7.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/libgomp-16.2.0-h8acb6b2_7.conda
@@ -40056,67 +40178,158 @@ packages:
   - conda: https://prefix.dev/conda-forge/linux-aarch64/libopenblas-0.3.34-pthreads_h4148b7d_2.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/libpsl-0.23.1-h37fd031_2.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/libpython-3.14.10-h150030a_101_cp314.conda
-  - conda: https://prefix.dev/conda-forge/linux-aarch64/libsanitizer-16.2.0-h73cac2c_7.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/libsqlite-3.54.1-hd30aa83_1.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/libssh2-1.11.1-h82fc6c2_3.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/libstdcxx-16.2.0-hef695bb_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libstdcxx-ng-16.2.0-hdbbeba8_7.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/libuuid-2.42.4-hd6fdeab_1.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/libuv-1.52.1-h80f16a2_1.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/libzenohc-1.10.2-h5180570_0.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/libzlib-1.3.2-hef77f89_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/mypy-2.4.1-py314ha22a00f_0.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/ncurses-6.6-h2b6f883_1.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/numpy-2.5.5-py314h6cbe925_1.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/openssl-3.6.5-he6ad1d5_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/pcre-8.45-h01db608_0.tar.bz2
   - conda: https://prefix.dev/conda-forge/linux-aarch64/pkg-config-0.29.2-hfbd14cd_1013.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/psutil-7.2.2-py314ha22a00f_4.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/python-3.14.10-hdb0ee52_101_cp314.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/python-librt-0.17.0-py314ha22a00f_0.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/readline-8.3-ha7194a6_1.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/rhash-1.4.6-he30d5cf_2.conda
-  - conda: https://prefix.dev/conda-forge/linux-aarch64/rust-1.100.1-h14c0543_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/tinyxml2-11.0.0-hfb11796_1.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/tk-8.6.13-noxft_hf03c496_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/uncrustify-0.84.0-hfb11796_0.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/zenoh-rust-abi-1.10.2.1.97.1-py311hb6f9d40_0.conda
   - conda: https://prefix.dev/conda-forge/linux-aarch64/zstd-1.6.0-hb4c5c4e_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
+  - conda: https://prefix.dev/conda-forge/noarch/argcomplete-3.8.0-pyh5ded981_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/catkin_pkg-1.1.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/cpython-3.14.10-py314hd8ed1ab_101.conda
   - conda: https://prefix.dev/conda-forge/noarch/docutils-0.23.1-pyh5ded981_0.conda
-  - conda: https://prefix.dev/conda-forge/noarch/kernel-headers_linux-aarch64-4.18.0-h05a177a_9.conda
-  - conda: https://prefix.dev/conda-forge/noarch/libgcc-devel_linux-aarch64-16.2.0-hc0c2482_107.conda
-  - conda: https://prefix.dev/conda-forge/noarch/libstdcxx-devel_linux-aarch64-16.2.0-h082e5f6_107.conda
+  - conda: https://prefix.dev/conda-forge/noarch/empy-4.2.1-pyhcf101f3_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-7.5.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-builtins-3.2.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-comprehensions-3.17.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-import-order-0.19.2-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-quotes-3.4.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/lark-parser-0.12.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/mccabe-0.7.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/mypy_extensions-1.2.0-pyh5ded981_1.conda
   - conda: https://prefix.dev/conda-forge/noarch/packaging-26.4-pyhc364b38_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pathspec-1.1.1-pyhd8ed1ab_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/pip-26.3-pyh145f28c_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pycodestyle-2.15.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pydocstyle-6.3.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pyflakes-4.1.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pygments-2.21.0-pyhcf101f3_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/pyparsing-3.3.3-pyh5ded981_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/python-dateutil-4.0.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python-gil-3.14.10-h4df99d1_101.conda
   - conda: https://prefix.dev/conda-forge/noarch/python-tzdata-2026.6-pyh5ded981_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/python_abi-3.14-9_cp314.conda
-  - conda: https://prefix.dev/conda-forge/noarch/rust-std-aarch64-unknown-linux-gnu-1.100.1-hb0489cc_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/setuptools-84.2.1-pyhe730653_0.conda
-  - conda: https://prefix.dev/conda-forge/noarch/sysroot_linux-aarch64-2.28-h585391f_9.conda
+  - conda: https://prefix.dev/conda-forge/noarch/snowballstemmer-3.2.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/tomli-2.5.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/typing_extensions-4.16.0-pyhcf101f3_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-action-msgs-2.5.1-he8cfe8b_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-ament-cmake-2.9.2-he8cfe8b_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-ament-cmake-gtest-2.9.2-he8cfe8b_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-builtin-interfaces-2.5.1-he8cfe8b_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-example-interfaces-0.15.0-he8cfe8b_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-geometry-msgs-5.10.2-he8cfe8b_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-nav-msgs-5.10.2-he8cfe8b_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-rcl-interfaces-2.5.1-he8cfe8b_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-ros-environment-5.0.0-he8cfe8b_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-ros-workspace-1.0.3-he8cfe8b_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-sensor-msgs-5.10.2-he8cfe8b_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-std-msgs-5.10.2-he8cfe8b_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-std-srvs-5.10.2-he8cfe8b_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-tf2-msgs-0.46.4-he8cfe8b_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-zenoh-cpp-vendor-0.14.0-he8cfe8b_36.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-action-msgs-2.5.1-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-2.9.2-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-core-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-cppcheck-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-cpplint-0.21.3-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-export-definitions-2.9.2-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-export-dependencies-2.9.2-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-export-include-directories-2.9.2-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-export-libraries-2.9.2-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-export-link-flags-2.9.2-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-export-targets-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-flake8-0.21.3-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-gen-version-h-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-gtest-2.9.2-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-include-directories-2.9.2-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-libraries-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-mypy-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-pep257-0.21.3-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-python-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-ros-core-0.16.0-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-target-dependencies-2.9.2-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-test-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-uncrustify-0.21.3-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-version-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cppcheck-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cpplint-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-flake8-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-index-python-1.14.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-lint-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-mypy-0.21.3-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-package-0.19.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-pep257-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-uncrustify-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-builtin-interfaces-2.5.1-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-distro-mutex-0.23.0-rolling_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-example-interfaces-0.15.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-fastcdr-2.3.7-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-geometry-msgs-5.10.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-nav-msgs-5.10.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rcl-interfaces-2.5.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rcpputils-2.15.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rcutils-7.2.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rmw-7.11.2-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ros-environment-5.0.0-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ros-workspace-1.0.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-adapter-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-buffer-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-buffer-backend-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-buffer-py-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-cli-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-cmake-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-core-runtime-0.5.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-default-runtime-1.9.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-dynamic-typesupport-0.5.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-generator-c-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-generator-cpp-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-generator-py-0.28.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-generator-rs-0.5.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-generator-type-description-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-parser-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-pycommon-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-runtime-c-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-runtime-cpp-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-typesupport-c-3.5.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-typesupport-cpp-3.5.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-typesupport-fastrtps-c-3.10.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-typesupport-fastrtps-cpp-3.10.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-typesupport-interface-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-typesupport-introspection-c-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-typesupport-introspection-cpp-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rpyutils-0.8.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-sensor-msgs-5.10.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-service-msgs-2.5.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-std-msgs-5.10.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-std-srvs-5.10.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-tf2-msgs-0.46.4-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-uncrustify-vendor-3.3.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-unique-identifier-msgs-2.9.0-np2py314h36e155a_32.conda
   - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-zenoh-cpp-vendor-0.14.0-np2py314h0fbd2fa_36.conda
   - conda_source: ros-rolling-crom[7fb778fe] @ src/crom
-- conda_source: ros-rolling-crom-examples[7e0a2aef] @ src/crom_examples
+- conda_source: ros-rolling-crom-cpp[c8f49942] @ src/crom_cpp
   variants:
     build_platform: win-64
     c_compiler: vs2022
@@ -40125,7 +40338,6 @@ packages:
   depends:
   - ros-rolling-crom
   - python
-  - ros-rolling-example-interfaces
   - ros-rolling-ros-workspace
   - ros2-distro-mutex * rolling_*
   - ros2-distro-mutex >=0.23.0,<0.24.0a0
@@ -40135,7 +40347,7 @@ packages:
   - numpy >=1.25,<3
   - python_abi 3.14.* *_cp314
   constrains:
-  - ros2-crom-examples <0a0
+  - ros2-crom-cpp <0a0
   license: Apache-2.0
   source_depends:
     ros-rolling-crom:
@@ -40179,20 +40391,43 @@ packages:
   - conda: https://prefix.dev/conda-forge/win-64/zstd-1.6.0-h49982e4_0.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-distro-mutex-0.23.0-rolling_32.conda
   host_packages:
+  - conda: https://prefix.dev/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
+  - conda: https://prefix.dev/conda-forge/noarch/argcomplete-3.8.0-pyh5ded981_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/ca-certificates-2026.11.20-h4c7d964_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/catkin_pkg-1.1.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/cpython-3.14.10-py314hd8ed1ab_101.conda
   - conda: https://prefix.dev/conda-forge/noarch/docutils-0.23.1-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/empy-4.2.1-pyhcf101f3_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-7.5.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-builtins-3.2.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-comprehensions-3.17.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-import-order-0.19.2-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-quotes-3.4.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/lark-parser-0.12.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/mccabe-0.7.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/mypy_extensions-1.2.0-pyh5ded981_1.conda
   - conda: https://prefix.dev/conda-forge/noarch/packaging-26.4-pyhc364b38_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pathspec-1.1.1-pyhd8ed1ab_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/pip-26.3-pyh145f28c_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pycodestyle-2.15.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pydocstyle-6.3.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pyflakes-4.1.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pygments-2.21.0-pyhcf101f3_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/pyparsing-3.3.3-pyh5ded981_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/python-dateutil-4.0.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python-gil-3.14.10-h4df99d1_101.conda
   - conda: https://prefix.dev/conda-forge/noarch/python-tzdata-2026.6-pyh5ded981_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/python_abi-3.14-9_cp314.conda
-  - conda: https://prefix.dev/conda-forge/noarch/rust-std-x86_64-pc-windows-msvc-1.100.1-h5a2a77e_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/setuptools-84.2.1-pyhe730653_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/snowballstemmer-3.2.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/tomli-2.5.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/typing_extensions-4.16.0-pyhcf101f3_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/ast-serialize-0.13.1-py311h66afae6_0.conda
   - conda: https://prefix.dev/conda-forge/win-64/bzip2-1.0.8-h0ad9c76_10.conda
   - conda: https://prefix.dev/conda-forge/win-64/cmake-4.5.1-hfcf3192_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/cppcheck-2.22.0-py314h7ae7f31_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/gtest-1.18.0-h477610d_1.conda
   - conda: https://prefix.dev/conda-forge/win-64/icu-79.1-h5112557_0.conda
   - conda: https://prefix.dev/conda-forge/win-64/krb5-1.22.3-h88049bf_1.conda
   - conda: https://prefix.dev/conda-forge/win-64/libblas-3.11.0-12_h8455456_mkl.conda
@@ -40219,47 +40454,123 @@ packages:
   - conda: https://prefix.dev/conda-forge/win-64/libzlib-1.3.2-h6590445_4.conda
   - conda: https://prefix.dev/conda-forge/win-64/llvm-openmp-23.1.7-ha52be66_0.conda
   - conda: https://prefix.dev/conda-forge/win-64/mkl-2026.2.1-h5461014_12.conda
+  - conda: https://prefix.dev/conda-forge/win-64/mypy-2.4.1-py314hc5dbbe4_0.conda
   - conda: https://prefix.dev/conda-forge/win-64/numpy-2.5.5-py314h02f10f6_1.conda
   - conda: https://prefix.dev/conda-forge/win-64/openssl-3.6.5-hf411b9b_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/pcre-8.45-h0e60522_0.tar.bz2
   - conda: https://prefix.dev/conda-forge/win-64/pcre2-10.49-h8466c1e_0.conda
   - conda: https://prefix.dev/conda-forge/win-64/pkg-config-0.29.2-hffdb5b9_1013.conda
+  - conda: https://prefix.dev/conda-forge/win-64/psutil-7.2.2-py314hc5dbbe4_4.conda
   - conda: https://prefix.dev/conda-forge/win-64/python-3.14.10-h13615cc_101_cp314.conda
-  - conda: https://prefix.dev/conda-forge/win-64/rust-1.100.1-h72017ee_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/python-librt-0.17.0-py314hccb96ef_0.conda
   - conda: https://prefix.dev/conda-forge/win-64/tbb-2023.2.0-hdd624b6_0.conda
   - conda: https://prefix.dev/conda-forge/win-64/tcm-1.6.0-hdd624b6_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/tinyxml2-11.0.0-h5112557_1.conda
   - conda: https://prefix.dev/conda-forge/win-64/tk-8.6.13-h967ab96_4.conda
   - conda: https://prefix.dev/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/uncrustify-0.84.0-he7359fe_0.conda
   - conda: https://prefix.dev/conda-forge/win-64/vc-14.5-h17caf24_45.conda
   - conda: https://prefix.dev/conda-forge/win-64/vc14_runtime-14.52.37029-hfcedb63_45.conda
   - conda: https://prefix.dev/conda-forge/win-64/vcomp14-14.52.37029-h54d7a3b_45.conda
+  - conda: https://prefix.dev/conda-forge/win-64/vs2015_runtime-14.52.37029-h17caf24_45.conda
   - conda: https://prefix.dev/conda-forge/win-64/zenoh-rust-abi-1.10.2.1.97.1-py311h2ce373e_0.conda
   - conda: https://prefix.dev/conda-forge/win-64/zstd-1.6.0-h49982e4_0.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-action-msgs-2.5.1-h9490d1a_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-ament-cmake-2.9.2-h9490d1a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-ament-cmake-gtest-2.9.2-h9490d1a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-builtin-interfaces-2.5.1-h9490d1a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-example-interfaces-0.15.0-h9490d1a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-geometry-msgs-5.10.2-h9490d1a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-nav-msgs-5.10.2-h9490d1a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-rcl-interfaces-2.5.1-h9490d1a_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-ros-environment-5.0.0-h9490d1a_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-ros-workspace-1.0.3-h9490d1a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-sensor-msgs-5.10.2-h9490d1a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-std-msgs-5.10.2-h9490d1a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-std-srvs-5.10.2-h9490d1a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-tf2-msgs-0.46.4-h9490d1a_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-zenoh-cpp-vendor-0.14.0-h9490d1a_36.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-action-msgs-2.5.1-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-2.9.2-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-core-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-cppcheck-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-cpplint-0.21.3-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-export-definitions-2.9.2-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-export-dependencies-2.9.2-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-export-include-directories-2.9.2-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-export-libraries-2.9.2-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-export-link-flags-2.9.2-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-export-targets-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-flake8-0.21.3-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-gen-version-h-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-gtest-2.9.2-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-include-directories-2.9.2-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-libraries-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-mypy-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-pep257-0.21.3-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-python-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-ros-core-0.16.0-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-target-dependencies-2.9.2-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-test-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-uncrustify-0.21.3-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-version-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cppcheck-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cpplint-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-flake8-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-index-python-1.14.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-lint-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-mypy-0.21.3-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-package-0.19.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-pep257-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-uncrustify-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-builtin-interfaces-2.5.1-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-distro-mutex-0.23.0-rolling_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-example-interfaces-0.15.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-fastcdr-2.3.7-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-geometry-msgs-5.10.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-nav-msgs-5.10.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rcl-interfaces-2.5.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rcpputils-2.15.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rcutils-7.2.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rmw-7.11.2-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ros-environment-5.0.0-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ros-workspace-1.0.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-adapter-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-buffer-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-buffer-backend-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-buffer-py-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-cli-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-cmake-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-core-runtime-0.5.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-default-runtime-1.9.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-dynamic-typesupport-0.5.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-generator-c-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-generator-cpp-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-generator-py-0.28.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-generator-rs-0.5.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-generator-type-description-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-parser-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-pycommon-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-runtime-c-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-runtime-cpp-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-typesupport-c-3.5.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-typesupport-cpp-3.5.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-typesupport-fastrtps-c-3.10.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-typesupport-fastrtps-cpp-3.10.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-typesupport-interface-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-typesupport-introspection-c-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-typesupport-introspection-cpp-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rpyutils-0.8.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-sensor-msgs-5.10.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-service-msgs-2.5.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-std-msgs-5.10.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-std-srvs-5.10.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-tf2-msgs-0.46.4-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-uncrustify-vendor-3.3.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-unique-identifier-msgs-2.9.0-np2py314hf807026_32.conda
   - conda: https://prefix.dev/robostack-rolling/win-64/ros2-zenoh-cpp-vendor-0.14.0-np2py314hcd79cd3_36.conda
   - conda_source: ros-rolling-crom[1552ee79] @ src/crom
-- conda_source: ros-rolling-crom-examples[adeff445] @ src/crom_examples
+- conda_source: ros-rolling-crom-cpp[dff643f8] @ src/crom_cpp
   variants:
     build_platform: osx-arm64
     c_stdlib: macosx_deployment_target
@@ -40268,7 +40579,6 @@ packages:
   depends:
   - ros-rolling-crom
   - python
-  - ros-rolling-example-interfaces
   - ros-rolling-ros-workspace
   - ros2-distro-mutex * rolling_*
   - ros2-distro-mutex >=0.18.0,<0.19.0a0
@@ -40277,7 +40587,7 @@ packages:
   - numpy >=1.25,<3
   - python_abi 3.14.* *_cp314
   constrains:
-  - ros2-crom-examples <0a0
+  - ros2-crom-cpp <0a0
   license: Apache-2.0
   source_depends:
     ros-rolling-crom:
@@ -40356,22 +40666,45 @@ packages:
   - conda: https://prefix.dev/conda-forge/osx-arm64/zstd-1.6.0-hc9dc16f_0.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros2-distro-mutex-0.23.0-rolling_32.conda
   host_packages:
+  - conda: https://prefix.dev/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
+  - conda: https://prefix.dev/conda-forge/noarch/argcomplete-3.8.0-pyh5ded981_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/catkin_pkg-1.1.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/cpython-3.14.10-py314hd8ed1ab_101.conda
   - conda: https://prefix.dev/conda-forge/noarch/docutils-0.23.1-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/empy-4.2.1-pyhcf101f3_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-7.5.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-builtins-3.2.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-comprehensions-3.17.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-import-order-0.19.2-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-quotes-3.4.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/lark-parser-0.12.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/mccabe-0.7.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/mypy_extensions-1.2.0-pyh5ded981_1.conda
   - conda: https://prefix.dev/conda-forge/noarch/packaging-26.4-pyhc364b38_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pathspec-1.1.1-pyhd8ed1ab_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/pip-26.3-pyh145f28c_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pycodestyle-2.15.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pydocstyle-6.3.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pyflakes-4.1.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pygments-2.21.0-pyhcf101f3_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/pyparsing-3.3.3-pyh5ded981_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/python-dateutil-4.0.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python-gil-3.14.10-h4df99d1_101.conda
   - conda: https://prefix.dev/conda-forge/noarch/python-tzdata-2026.6-pyh5ded981_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/python_abi-3.14-9_cp314.conda
-  - conda: https://prefix.dev/conda-forge/noarch/rust-std-aarch64-apple-darwin-1.100.1-h4899003_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/setuptools-84.2.1-pyhe730653_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/snowballstemmer-3.2.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/tomli-2.5.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/typing_extensions-4.16.0-pyhcf101f3_0.conda
   - conda: https://prefix.dev/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/_openmp_mutex-4.5-8_kmp_llvm.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/ast-serialize-0.13.1-py311hfcb3ee1_0.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/bzip2-1.0.8-h4e30115_10.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/c-ares-1.34.9-h74c22ad_0.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/cmake-4.5.1-hc2e00b1_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/cppcheck-2.22.0-py314h16e8f3b_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/gtest-1.17.0-h3feff0a_2.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/icu-79.1-py311h7f96da7_0.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/krb5-1.22.3-hb6bde72_1.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/libblas-3.11.0-12_h51639a9_openblas.conda
@@ -40399,38 +40732,1101 @@ packages:
   - conda: https://prefix.dev/conda-forge/osx-arm64/libzenohc-1.9.0-h389a063_0.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/libzlib-1.3.2-hd9a3630_4.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/llvm-openmp-23.1.7-ha11b98b_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/mypy-2.4.1-py314hef190fd_0.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/ncurses-6.6-he64c551_1.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/numpy-2.5.5-py314h041c38f_1.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/openssl-3.6.5-h55eecbc_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/pcre-8.45-hbdafb3b_0.tar.bz2
   - conda: https://prefix.dev/conda-forge/osx-arm64/pkg-config-0.29.2-he0b766d_1013.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/psutil-7.2.2-py314hef190fd_4.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/python-3.14.10-h44ed58d_101_cp314.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/python-librt-0.17.0-py314hb910c9e_0.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/readline-8.3-h8b90a29_1.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/rhash-1.4.6-h84a0fba_2.conda
-  - conda: https://prefix.dev/conda-forge/osx-arm64/rust-1.100.1-h3594120_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/tinyxml2-11.0.0-hdca3b7d_1.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/tk-8.6.13-hbeba79b_4.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/uncrustify-0.84.0-hea3bae8_0.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/zenoh-rust-abi-1.9.0.1.93.1-h3c1fe20_0.conda
   - conda: https://prefix.dev/conda-forge/osx-arm64/zstd-1.6.0-hc9dc16f_0.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-action-msgs-2.5.0-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-2.9.0-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-core-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-cppcheck-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-cpplint-0.21.1-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-export-definitions-2.9.0-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-export-dependencies-2.9.0-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-export-include-directories-2.9.0-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-export-libraries-2.9.0-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-export-link-flags-2.9.0-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-export-targets-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-flake8-0.21.1-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-gen-version-h-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-gtest-2.9.0-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-include-directories-2.9.0-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-libraries-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-mypy-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-pep257-0.21.1-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-python-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-ros-core-0.16.0-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-target-dependencies-2.9.0-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-test-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-uncrustify-0.21.1-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-version-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cppcheck-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cpplint-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-flake8-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-index-python-1.14.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-lint-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-mypy-0.21.1-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-package-0.19.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-pep257-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-uncrustify-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-builtin-interfaces-2.5.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-example-interfaces-0.15.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-fastcdr-2.3.6-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-geometry-msgs-5.10.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-nav-msgs-5.10.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rcl-interfaces-2.5.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rcpputils-2.15.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rcutils-7.2.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rmw-7.11.0-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ros-environment-5.0.0-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ros-workspace-1.0.3-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-adapter-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-buffer-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-buffer-backend-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-buffer-py-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-cli-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-cmake-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-core-runtime-0.5.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-default-runtime-1.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-dynamic-typesupport-0.5.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-generator-c-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-generator-cpp-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-generator-py-0.28.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-generator-rs-0.4.12-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-generator-type-description-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-parser-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-pycommon-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-runtime-c-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-runtime-cpp-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-typesupport-c-3.5.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-typesupport-cpp-3.5.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-typesupport-fastrtps-c-3.10.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-typesupport-fastrtps-cpp-3.10.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-typesupport-interface-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-typesupport-introspection-c-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-typesupport-introspection-cpp-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rpyutils-0.8.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-sensor-msgs-5.10.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-service-msgs-2.5.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-std-msgs-5.10.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-std-srvs-5.10.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-tf2-msgs-0.46.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-uncrustify-vendor-3.3.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-unique-identifier-msgs-2.9.0-np2py314h1e5664e_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-zenoh-cpp-vendor-0.11.0-np2py314hfaa5aa4_23.conda
   - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros2-distro-mutex-0.18.0-rolling_23.conda
   - conda_source: ros-rolling-crom[396f7708] @ src/crom
+- conda_source: ros-rolling-crom-examples[06238635] @ src/crom_examples
+  variants:
+    build_platform: linux-aarch64
+    c_stdlib: sysroot
+    c_stdlib_version: '2.28'
+    target_platform: linux-aarch64
+  depends:
+  - ros-rolling-crom
+  - ros-rolling-crom-cpp
+  - python
+  - ros-rolling-example-interfaces
+  - ros-rolling-ros-workspace
+  - ros2-distro-mutex * rolling_*
+  - ros2-distro-mutex >=0.23.0,<0.24.0a0
+  - libstdcxx >=16
+  - libgcc >=16
+  - libgcc >=16
+  - __glibc >=2.28,<3.0.a0
+  - numpy >=1.25,<3
+  - python_abi 3.14.* *_cp314
+  constrains:
+  - ros2-crom-examples <0a0
+  - __glibc >=2.17
+  license: Apache-2.0
+  source_depends:
+    ros-rolling-crom:
+      path: ../crom
+    ros-rolling-crom-cpp:
+      path: ../crom_cpp
+  build_packages:
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/_openmp_mutex-4.5-20_gnu.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/binutils_impl_linux-aarch64-2.46.1-bootstrap_h7a78c10_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/binutils_linux-aarch64-2.46.1-bootstrap_hf1166c9_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/bzip2-1.0.8-h4777abc_10.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/c-ares-1.34.9-h29ee22c_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/cmake-4.5.1-h22eea1b_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/coreutils-9.12-h29ee22c_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/cython-3.3.2-py315h8f0813b_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/gcc_impl_linux-aarch64-16.2.0-h5425ead_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/gcc_linux-aarch64-16.2.0-h25cc031_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/git-2.56.1-pl5440he8b3b7f_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/git-lfs-3.8.1-hcf061c0_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/gxx_impl_linux-aarch64-16.2.0-h1e3c31f_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/gxx_linux-aarch64-16.2.0-hf0d1358_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/icu-79.1-py313h6ffeb17_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/keyutils-1.6.3-h5bc82ec_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/krb5-1.22.3-h21943a6_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/ld_impl_linux-aarch64-2.46.1-bootstrap_h5389653_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libcurl-8.23.0-h89b859c_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libedit-3.1.20260512-pl5321hc48eb74_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libev-4.33-h80f16a2_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libexpat-2.11.0-h4154aff_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libffi-3.7.0-hdaad0be_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libgcc-16.2.0-h205dda4_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libgomp-16.2.0-h8acb6b2_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libiconv-1.18-h1ea5142_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/liblzma-5.8.5-h5bc82ec_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libmpdec-4.0.0-he30d5cf_2.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libnghttp2-1.71.0-h0d23a54_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libpsl-0.23.1-h37fd031_2.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libsanitizer-16.2.0-h73cac2c_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libsqlite-3.54.1-hd30aa83_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libssh2-1.11.1-h82fc6c2_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libstdcxx-16.2.0-hef695bb_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libuuid-2.42.4-hd6fdeab_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libuv-1.52.1-h80f16a2_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libxcrypt-4.4.38-h80f16a2_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libzlib-1.3.2-hef77f89_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/make-4.4.1-hfbd14cd_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/ncurses-6.6-h2b6f883_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/ninja-1.13.2-hdc560ac_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/openssl-3.6.5-he6ad1d5_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/patch-2.8-h80f16a2_1003.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/pcre2-10.49-he574923_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/perl-5.44.0-1_h5bc82ec_perl5.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/python-3.15.2-h1c0d211_103_cp315.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/rhash-1.4.6-he30d5cf_2.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/tk-8.6.13-noxft_hf03c496_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/zstd-1.6.0-hb4c5c4e_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/kernel-headers_linux-aarch64-4.18.0-h05a177a_9.conda
+  - conda: https://prefix.dev/conda-forge/noarch/libgcc-devel_linux-aarch64-16.2.0-hc0c2482_107.conda
+  - conda: https://prefix.dev/conda-forge/noarch/libstdcxx-devel_linux-aarch64-16.2.0-h082e5f6_107.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python_abi-3.15-9_cp315.conda
+  - conda: https://prefix.dev/conda-forge/noarch/setuptools-84.2.1-pyhe730653_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/sysroot_linux-aarch64-2.28-h585391f_9.conda
+  - conda: https://prefix.dev/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-distro-mutex-0.23.0-rolling_32.conda
+  host_packages:
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/_openmp_mutex-4.5-20_gnu.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/ast-serialize-0.13.1-py311h8ca180e_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/binutils_impl_linux-aarch64-2.46.1-bootstrap_h7a78c10_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/bzip2-1.0.8-h4777abc_10.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/c-ares-1.34.9-h29ee22c_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/cmake-4.5.1-h22eea1b_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/cppcheck-2.22.0-py314h2285323_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/gcc_impl_linux-aarch64-16.2.0-h5425ead_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/gtest-1.18.0-hdc560ac_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/icu-79.1-py313h6ffeb17_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/keyutils-1.6.3-h5bc82ec_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/krb5-1.22.3-h21943a6_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/ld_impl_linux-aarch64-2.46.1-bootstrap_h5389653_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libblas-3.11.0-12_haddc8a3_openblas.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libcblas-3.11.0-12_hd72aa62_openblas.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libcurl-8.23.0-h89b859c_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libedit-3.1.20260512-pl5321hc48eb74_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libev-4.33-h80f16a2_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libexpat-2.11.0-h4154aff_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libffi-3.7.0-hdaad0be_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libgcc-16.2.0-h205dda4_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libgcc-ng-16.2.0-he9431aa_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libgfortran-16.2.0-he9431aa_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libgfortran5-16.2.0-hc864f27_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libgomp-16.2.0-h8acb6b2_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/liblapack-3.11.0-12_h88aeb00_openblas.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/liblzma-5.8.5-h5bc82ec_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libmpdec-4.0.0-he30d5cf_2.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libnghttp2-1.71.0-h0d23a54_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libopenblas-0.3.34-pthreads_h4148b7d_2.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libpsl-0.23.1-h37fd031_2.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libpython-3.14.10-h150030a_101_cp314.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libsanitizer-16.2.0-h73cac2c_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libsqlite-3.54.1-hd30aa83_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libssh2-1.11.1-h82fc6c2_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libstdcxx-16.2.0-hef695bb_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libstdcxx-ng-16.2.0-hdbbeba8_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libuuid-2.42.4-hd6fdeab_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libuv-1.52.1-h80f16a2_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libzenohc-1.10.2-h5180570_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/libzlib-1.3.2-hef77f89_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/mypy-2.4.1-py314ha22a00f_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/ncurses-6.6-h2b6f883_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/numpy-2.5.5-py314h6cbe925_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/openssl-3.6.5-he6ad1d5_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/pcre-8.45-h01db608_0.tar.bz2
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/pkg-config-0.29.2-hfbd14cd_1013.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/psutil-7.2.2-py314ha22a00f_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/python-3.14.10-hdb0ee52_101_cp314.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/python-librt-0.17.0-py314ha22a00f_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/readline-8.3-ha7194a6_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/rhash-1.4.6-he30d5cf_2.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/rust-1.100.1-h14c0543_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/tinyxml2-11.0.0-hfb11796_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/tk-8.6.13-noxft_hf03c496_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/uncrustify-0.84.0-hfb11796_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/zenoh-rust-abi-1.10.2.1.97.1-py311hb6f9d40_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-aarch64/zstd-1.6.0-hb4c5c4e_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
+  - conda: https://prefix.dev/conda-forge/noarch/argcomplete-3.8.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/catkin_pkg-1.1.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/cpython-3.14.10-py314hd8ed1ab_101.conda
+  - conda: https://prefix.dev/conda-forge/noarch/docutils-0.23.1-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/empy-4.2.1-pyhcf101f3_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-7.5.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-builtins-3.2.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-comprehensions-3.17.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-import-order-0.19.2-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-quotes-3.4.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/kernel-headers_linux-aarch64-4.18.0-h05a177a_9.conda
+  - conda: https://prefix.dev/conda-forge/noarch/lark-parser-0.12.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/libgcc-devel_linux-aarch64-16.2.0-hc0c2482_107.conda
+  - conda: https://prefix.dev/conda-forge/noarch/libstdcxx-devel_linux-aarch64-16.2.0-h082e5f6_107.conda
+  - conda: https://prefix.dev/conda-forge/noarch/mccabe-0.7.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/mypy_extensions-1.2.0-pyh5ded981_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/packaging-26.4-pyhc364b38_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pathspec-1.1.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pip-26.3-pyh145f28c_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pycodestyle-2.15.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pydocstyle-6.3.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pyflakes-4.1.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pygments-2.21.0-pyhcf101f3_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pyparsing-3.3.3-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python-dateutil-4.0.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python-gil-3.14.10-h4df99d1_101.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python-tzdata-2026.6-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python_abi-3.14-9_cp314.conda
+  - conda: https://prefix.dev/conda-forge/noarch/rust-std-aarch64-unknown-linux-gnu-1.100.1-hb0489cc_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/setuptools-84.2.1-pyhe730653_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/snowballstemmer-3.2.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/sysroot_linux-aarch64-2.28-h585391f_9.conda
+  - conda: https://prefix.dev/conda-forge/noarch/tomli-2.5.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/typing_extensions-4.16.0-pyhcf101f3_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-ament-cmake-2.9.2-he8cfe8b_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-example-interfaces-0.15.0-he8cfe8b_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-ros-environment-5.0.0-he8cfe8b_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-ros-workspace-1.0.3-he8cfe8b_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros-rolling-zenoh-cpp-vendor-0.14.0-he8cfe8b_36.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-action-msgs-2.5.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-core-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-cppcheck-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-cpplint-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-export-definitions-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-export-dependencies-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-export-include-directories-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-export-libraries-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-export-link-flags-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-export-targets-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-flake8-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-gen-version-h-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-include-directories-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-libraries-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-mypy-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-pep257-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-python-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-ros-core-0.16.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-target-dependencies-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-test-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-uncrustify-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cmake-version-2.9.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cppcheck-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-cpplint-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-flake8-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-index-python-1.14.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-lint-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-mypy-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-package-0.19.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-pep257-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ament-uncrustify-0.21.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-builtin-interfaces-2.5.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-distro-mutex-0.23.0-rolling_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-example-interfaces-0.15.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-fastcdr-2.3.7-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rcpputils-2.15.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rcutils-7.2.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rmw-7.11.2-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ros-environment-5.0.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-ros-workspace-1.0.3-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-adapter-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-buffer-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-buffer-backend-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-buffer-py-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-cli-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-cmake-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-core-runtime-0.5.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-default-runtime-1.9.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-dynamic-typesupport-0.5.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-generator-c-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-generator-cpp-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-generator-py-0.28.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-generator-rs-0.5.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-generator-type-description-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-parser-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-pycommon-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-runtime-c-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-runtime-cpp-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-typesupport-c-3.5.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-typesupport-cpp-3.5.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-typesupport-fastrtps-c-3.10.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-typesupport-fastrtps-cpp-3.10.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-typesupport-interface-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-typesupport-introspection-c-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rosidl-typesupport-introspection-cpp-5.3.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-rpyutils-0.8.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-service-msgs-2.5.1-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-uncrustify-vendor-3.3.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-unique-identifier-msgs-2.9.0-np2py314h36e155a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-aarch64/ros2-zenoh-cpp-vendor-0.14.0-np2py314h0fbd2fa_36.conda
+  - conda_source: ros-rolling-crom-cpp[93fd1dfd] @ src/crom_cpp
+  - conda_source: ros-rolling-crom[7fb778fe] @ src/crom
+- conda_source: ros-rolling-crom-examples[1f2e7845] @ src/crom_examples
+  variants:
+    build_platform: win-64
+    c_compiler: vs2022
+    cxx_compiler: vs2022
+    target_platform: win-64
+  depends:
+  - ros-rolling-crom
+  - ros-rolling-crom-cpp
+  - python
+  - ros-rolling-example-interfaces
+  - ros-rolling-ros-workspace
+  - ros2-distro-mutex * rolling_*
+  - ros2-distro-mutex >=0.23.0,<0.24.0a0
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35211
+  - ucrt >=10.0.20348.0
+  - numpy >=1.25,<3
+  - python_abi 3.14.* *_cp314
+  constrains:
+  - ros2-crom-examples <0a0
+  license: Apache-2.0
+  source_depends:
+    ros-rolling-crom:
+      path: ../crom
+    ros-rolling-crom-cpp:
+      path: ../crom_cpp
+  build_packages:
+  - conda: https://prefix.dev/conda-forge/noarch/ca-certificates-2026.11.20-h4c7d964_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/m2-msys2-runtime-3.6.11.4-ha3ae583_11.conda
+  - conda: https://prefix.dev/conda-forge/noarch/m2-patch-2.8.1.1-ha3ae583_11.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python_abi-3.15-9_cp315.conda
+  - conda: https://prefix.dev/conda-forge/noarch/setuptools-84.2.1-pyhe730653_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/vswhere-3.1.7-h40126e0_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/brush-0.5.0-h5d0c3f9_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/bzip2-1.0.8-h0ad9c76_10.conda
+  - conda: https://prefix.dev/conda-forge/win-64/cmake-4.5.1-hfcf3192_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/cython-3.3.2-py315h3f77323_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/git-2.56.1-h57928b3_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/git-lfs-3.8.1-ha70c05e_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/icu-75.1-he0c23c2_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/krb5-1.22.3-h88049bf_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libcurl-8.23.0-hbbc124c_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libexpat-2.11.0-h5461014_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libffi-3.7.0-h3d046cb_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/liblzma-5.8.5-h6590445_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libmpdec-4.0.0-hfd05255_2.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libpsl-0.23.1-h68b289e_3.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libsqlite-3.54.1-hf5d6505_101.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libssh2-1.11.1-h7d29b90_3.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libuv-1.52.1-h6a83c73_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libzlib-1.3.2-h6590445_4.conda
+  - conda: https://prefix.dev/conda-forge/win-64/m2-conda-epoch-20261029-0_x86_64.conda
+  - conda: https://prefix.dev/conda-forge/win-64/ninja-1.13.2-h477610d_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/openssl-3.6.5-hf411b9b_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/python-3.15.2-h13615cc_103_cp315.conda
+  - conda: https://prefix.dev/conda-forge/win-64/tk-8.6.13-h967ab96_4.conda
+  - conda: https://prefix.dev/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/vc-14.5-h17caf24_45.conda
+  - conda: https://prefix.dev/conda-forge/win-64/vc14_runtime-14.52.37029-hfcedb63_45.conda
+  - conda: https://prefix.dev/conda-forge/win-64/vcomp14-14.52.37029-h54d7a3b_45.conda
+  - conda: https://prefix.dev/conda-forge/win-64/vs2022_win-64-19.44.35207-h549d598_45.conda
+  - conda: https://prefix.dev/conda-forge/win-64/zstd-1.6.0-h49982e4_0.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-distro-mutex-0.23.0-rolling_32.conda
+  host_packages:
+  - conda: https://prefix.dev/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
+  - conda: https://prefix.dev/conda-forge/noarch/argcomplete-3.8.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/ca-certificates-2026.11.20-h4c7d964_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/catkin_pkg-1.1.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/cpython-3.14.10-py314hd8ed1ab_101.conda
+  - conda: https://prefix.dev/conda-forge/noarch/docutils-0.23.1-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/empy-4.2.1-pyhcf101f3_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-7.5.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-builtins-3.2.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-comprehensions-3.17.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-import-order-0.19.2-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-quotes-3.4.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/lark-parser-0.12.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/mccabe-0.7.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/mypy_extensions-1.2.0-pyh5ded981_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/packaging-26.4-pyhc364b38_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pathspec-1.1.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pip-26.3-pyh145f28c_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pycodestyle-2.15.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pydocstyle-6.3.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pyflakes-4.1.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pygments-2.21.0-pyhcf101f3_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pyparsing-3.3.3-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python-dateutil-4.0.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python-gil-3.14.10-h4df99d1_101.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python-tzdata-2026.6-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python_abi-3.14-9_cp314.conda
+  - conda: https://prefix.dev/conda-forge/noarch/rust-std-x86_64-pc-windows-msvc-1.100.1-h5a2a77e_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/setuptools-84.2.1-pyhe730653_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/snowballstemmer-3.2.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/tomli-2.5.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/typing_extensions-4.16.0-pyhcf101f3_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/ast-serialize-0.13.1-py311h66afae6_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/bzip2-1.0.8-h0ad9c76_10.conda
+  - conda: https://prefix.dev/conda-forge/win-64/cmake-4.5.1-hfcf3192_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/cppcheck-2.22.0-py314h7ae7f31_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/gtest-1.18.0-h477610d_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/icu-79.1-h5112557_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/krb5-1.22.3-h88049bf_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libblas-3.11.0-12_h8455456_mkl.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libcblas-3.11.0-12_h2a3cdd5_mkl.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libcurl-8.23.0-hbbc124c_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libexpat-2.11.0-h5461014_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libffi-3.7.0-h3d046cb_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libglib-2.90.2-h7c262e9_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libhwloc-2.15.0-default_hae90fe0_1001.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libiconv-1.18-hc1393d2_3.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libintl-0.22.5-h5728263_4.conda
+  - conda: https://prefix.dev/conda-forge/win-64/liblapack-3.11.0-12_hf9ab0e9_mkl.conda
+  - conda: https://prefix.dev/conda-forge/win-64/liblzma-5.8.5-h6590445_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libmpdec-4.0.0-hfd05255_2.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libpsl-0.23.1-h4dcadd6_2.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libpython-3.14.10-h33ed8cb_101_cp314.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libsqlite-3.54.1-hf5d6505_101.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libssh2-1.11.1-h7d29b90_3.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libuv-1.52.1-h6a83c73_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libwinpthread-12.0.0.r688.g6b2176247.1-h57928b3_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libxml2-16-2.15.4-hff74698_2.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libxml2-2.15.4-hf08daa0_2.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libzenohc-1.10.2-h7a25a18_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/libzlib-1.3.2-h6590445_4.conda
+  - conda: https://prefix.dev/conda-forge/win-64/llvm-openmp-23.1.7-ha52be66_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/mkl-2026.2.1-h5461014_12.conda
+  - conda: https://prefix.dev/conda-forge/win-64/mypy-2.4.1-py314hc5dbbe4_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/numpy-2.5.5-py314h02f10f6_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/openssl-3.6.5-hf411b9b_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/pcre-8.45-h0e60522_0.tar.bz2
+  - conda: https://prefix.dev/conda-forge/win-64/pcre2-10.49-h8466c1e_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/pkg-config-0.29.2-hffdb5b9_1013.conda
+  - conda: https://prefix.dev/conda-forge/win-64/psutil-7.2.2-py314hc5dbbe4_4.conda
+  - conda: https://prefix.dev/conda-forge/win-64/python-3.14.10-h13615cc_101_cp314.conda
+  - conda: https://prefix.dev/conda-forge/win-64/python-librt-0.17.0-py314hccb96ef_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/rust-1.100.1-h72017ee_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/tbb-2023.2.0-hdd624b6_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/tcm-1.6.0-hdd624b6_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/tinyxml2-11.0.0-h5112557_1.conda
+  - conda: https://prefix.dev/conda-forge/win-64/tk-8.6.13-h967ab96_4.conda
+  - conda: https://prefix.dev/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/uncrustify-0.84.0-he7359fe_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/vc-14.5-h17caf24_45.conda
+  - conda: https://prefix.dev/conda-forge/win-64/vc14_runtime-14.52.37029-hfcedb63_45.conda
+  - conda: https://prefix.dev/conda-forge/win-64/vcomp14-14.52.37029-h54d7a3b_45.conda
+  - conda: https://prefix.dev/conda-forge/win-64/vs2015_runtime-14.52.37029-h17caf24_45.conda
+  - conda: https://prefix.dev/conda-forge/win-64/zenoh-rust-abi-1.10.2.1.97.1-py311h2ce373e_0.conda
+  - conda: https://prefix.dev/conda-forge/win-64/zstd-1.6.0-h49982e4_0.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-ament-cmake-2.9.2-h9490d1a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-example-interfaces-0.15.0-h9490d1a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-ros-environment-5.0.0-h9490d1a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-ros-workspace-1.0.3-h9490d1a_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros-rolling-zenoh-cpp-vendor-0.14.0-h9490d1a_36.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-action-msgs-2.5.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-core-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-cppcheck-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-cpplint-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-export-definitions-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-export-dependencies-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-export-include-directories-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-export-libraries-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-export-link-flags-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-export-targets-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-flake8-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-gen-version-h-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-include-directories-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-libraries-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-mypy-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-pep257-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-python-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-ros-core-0.16.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-target-dependencies-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-test-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-uncrustify-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cmake-version-2.9.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cppcheck-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-cpplint-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-flake8-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-index-python-1.14.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-lint-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-mypy-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-package-0.19.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-pep257-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ament-uncrustify-0.21.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-builtin-interfaces-2.5.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-distro-mutex-0.23.0-rolling_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-example-interfaces-0.15.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-fastcdr-2.3.7-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rcpputils-2.15.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rcutils-7.2.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rmw-7.11.2-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ros-environment-5.0.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-ros-workspace-1.0.3-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-adapter-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-buffer-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-buffer-backend-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-buffer-py-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-cli-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-cmake-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-core-runtime-0.5.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-default-runtime-1.9.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-dynamic-typesupport-0.5.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-generator-c-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-generator-cpp-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-generator-py-0.28.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-generator-rs-0.5.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-generator-type-description-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-parser-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-pycommon-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-runtime-c-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-runtime-cpp-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-typesupport-c-3.5.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-typesupport-cpp-3.5.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-typesupport-fastrtps-c-3.10.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-typesupport-fastrtps-cpp-3.10.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-typesupport-interface-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-typesupport-introspection-c-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rosidl-typesupport-introspection-cpp-5.3.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-rpyutils-0.8.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-service-msgs-2.5.1-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-uncrustify-vendor-3.3.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-unique-identifier-msgs-2.9.0-np2py314hf807026_32.conda
+  - conda: https://prefix.dev/robostack-rolling/win-64/ros2-zenoh-cpp-vendor-0.14.0-np2py314hcd79cd3_36.conda
+  - conda_source: ros-rolling-crom-cpp[c8f49942] @ src/crom_cpp
+  - conda_source: ros-rolling-crom[1552ee79] @ src/crom
+- conda_source: ros-rolling-crom-examples[7c0ad9a4] @ src/crom_examples
+  variants:
+    build_platform: osx-arm64
+    c_stdlib: macosx_deployment_target
+    c_stdlib_version: '13.0'
+    target_platform: osx-arm64
+  depends:
+  - ros-rolling-crom
+  - ros-rolling-crom-cpp
+  - python
+  - ros-rolling-example-interfaces
+  - ros-rolling-ros-workspace
+  - ros2-distro-mutex * rolling_*
+  - ros2-distro-mutex >=0.18.0,<0.19.0a0
+  - libcxx >=23
+  - __osx >=13.0
+  - numpy >=1.25,<3
+  - python_abi 3.14.* *_cp314
+  constrains:
+  - ros2-crom-examples <0a0
+  license: Apache-2.0
+  source_depends:
+    ros-rolling-crom:
+      path: ../crom
+    ros-rolling-crom-cpp:
+      path: ../crom_cpp
+  build_packages:
+  - conda: https://prefix.dev/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/compiler-rt23_osx-arm64-23.1.6-hb8825d9_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/compiler-rt_osx-arm64-23.1.6-hce30654_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/libcxx-headers-23.1.7-h707e725_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/macosx_deployment_target_osx-arm64-13.0-h95484f9_7.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python_abi-3.15-9_cp315.conda
+  - conda: https://prefix.dev/conda-forge/noarch/sdkroot_env_osx-arm64-26.0-ha3f98da_7.conda
+  - conda: https://prefix.dev/conda-forge/noarch/setuptools-84.2.1-pyhe730653_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/bzip2-1.0.8-h4e30115_10.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/c-ares-1.34.9-h74c22ad_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/cctools_impl_osx-arm64-1030.6.3-llvm23_1_hf5e010b_7.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/cctools_osx-arm64-1030.6.3-llvm23_1_h54b4f4b_7.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/clang-23-23.1.6-default_hd4fdf73_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/clang-format-23-23.1.6-default_h4132f09_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/clang-format-23.1.6-default_h3c91f63_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/clang-scan-deps-23.1.6-default_h4132f09_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/clang-tools-23.1.6-default_h531feaa_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/clang_impl_osx-arm64-23.1.6-default_h4132f09_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/clang_osx-arm64-23.1.6-hd39dd73_36.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/clangxx_impl_osx-arm64-23.1.6-default_h6ad5f0d_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/clangxx_osx-arm64-23.1.6-hd39dd73_36.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/cmake-4.5.1-hc2e00b1_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/compiler-rt-23.1.6-hce30654_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/compiler-rt23-23.1.6-hdb3d66b_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/coreutils-9.12-h74c22ad_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/cython-3.3.2-py315h16b0618_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/git-2.56.1-pl5440h9d5d2b8_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/git-lfs-3.8.1-hc1ac0ee_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/icu-79.1-py311h7f96da7_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/krb5-1.22.3-hb6bde72_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/ld64_osx-arm64-956.6-llvm23_1_hc8058f9_7.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libclang-cpp23.1-23.1.6-default_h4132f09_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libclang13-23.1.6-default_hd4fdf73_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libcompiler-rt-23.1.6-hdb3d66b_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libcurl-8.23.0-h48bb406_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libcxx-23.1.7-hc645fd0_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libcxx-devel-23.1.7-h6dc3340_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libedit-3.1.20260512-pl5321h26f1114_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libev-4.33-h1a92334_3.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libexpat-2.11.0-h367fcd6_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libffi-3.7.0-h47dc5ef_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libiconv-1.18-he4c29f2_3.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libintl-1.0-hae62183_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libllvm23-23.1.6-hf2e99a3_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/liblzma-5.8.5-hd9a3630_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libmpdec-4.0.0-h84a0fba_2.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libnghttp2-1.71.0-hf8569fa_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libpsl-0.23.1-h08d577c_2.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libsigtool-0.1.3-h98dc951_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libsqlite-3.54.1-h9f98c0b_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libssh2-1.11.1-hbf2880b_3.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libuv-1.52.1-h1a92334_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libxml2-16-2.15.4-ha49afa4_2.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libxml2-2.15.4-h70d4af1_2.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libzlib-1.3.2-hd9a3630_4.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/llvm-tools-23-23.1.6-hdfa3884_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/llvm-tools-23.1.6-ha11b98b_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/make-4.4.1-h63fc045_4.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/ncurses-6.6-he64c551_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/ninja-1.13.2-h3feff0a_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/openssl-3.6.5-h55eecbc_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/patch-2.8-h1a92334_1003.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/pcre2-10.49-he63d830_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/perl-5.44.0-1_hb001647_perl5.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/python-3.15.2-h3dc335a_103_cp315.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/rhash-1.4.6-h84a0fba_2.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/sigtool-codesign-0.1.3-h98dc951_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/tapi-1600.0.11.8-hb561403_4.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/tk-8.6.13-hbeba79b_4.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/zstd-1.6.0-hc9dc16f_0.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros2-distro-mutex-0.23.0-rolling_32.conda
+  host_packages:
+  - conda: https://prefix.dev/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
+  - conda: https://prefix.dev/conda-forge/noarch/argcomplete-3.8.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/catkin_pkg-1.1.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/cpython-3.14.10-py314hd8ed1ab_101.conda
+  - conda: https://prefix.dev/conda-forge/noarch/docutils-0.23.1-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/empy-4.2.1-pyhcf101f3_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-7.5.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-builtins-3.2.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-comprehensions-3.17.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-import-order-0.19.2-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-quotes-3.4.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/lark-parser-0.12.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/mccabe-0.7.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/mypy_extensions-1.2.0-pyh5ded981_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/packaging-26.4-pyhc364b38_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pathspec-1.1.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pip-26.3-pyh145f28c_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pycodestyle-2.15.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pydocstyle-6.3.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pyflakes-4.1.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pygments-2.21.0-pyhcf101f3_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pyparsing-3.3.3-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python-dateutil-4.0.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python-gil-3.14.10-h4df99d1_101.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python-tzdata-2026.6-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python_abi-3.14-9_cp314.conda
+  - conda: https://prefix.dev/conda-forge/noarch/rust-std-aarch64-apple-darwin-1.100.1-h4899003_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/setuptools-84.2.1-pyhe730653_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/snowballstemmer-3.2.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/tomli-2.5.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/typing_extensions-4.16.0-pyhcf101f3_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/_openmp_mutex-4.5-8_kmp_llvm.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/ast-serialize-0.13.1-py311hfcb3ee1_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/bzip2-1.0.8-h4e30115_10.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/c-ares-1.34.9-h74c22ad_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/cmake-4.5.1-hc2e00b1_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/cppcheck-2.22.0-py314h16e8f3b_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/gtest-1.17.0-h3feff0a_2.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/icu-79.1-py311h7f96da7_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/krb5-1.22.3-hb6bde72_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libblas-3.11.0-12_h51639a9_openblas.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libcblas-3.11.0-12_hb0561ab_openblas.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libcurl-8.23.0-h48bb406_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libcxx-23.1.7-hc645fd0_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libedit-3.1.20260512-pl5321h26f1114_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libev-4.33-h1a92334_3.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libexpat-2.11.0-h367fcd6_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libffi-3.7.0-h47dc5ef_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libgcc-16.2.0-h3cf6597_7.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libgfortran-16.2.0-h07b0088_7.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libgfortran5-16.2.0-hdb7a957_7.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libiconv-1.18-he4c29f2_3.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/liblapack-3.11.0-12_hd9741b5_openblas.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/liblzma-5.8.5-hd9a3630_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libmpdec-4.0.0-h84a0fba_2.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libnghttp2-1.71.0-hf8569fa_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libopenblas-0.3.34-openmp_h5e6e99c_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libpsl-0.23.1-h08d577c_2.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libpython-3.14.10-h0af5753_101_cp314.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libsqlite-3.54.1-h9f98c0b_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libssh2-1.11.1-hbf2880b_3.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libuv-1.52.1-h1a92334_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libzenohc-1.9.0-h389a063_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/libzlib-1.3.2-hd9a3630_4.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/llvm-openmp-23.1.7-ha11b98b_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/mypy-2.4.1-py314hef190fd_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/ncurses-6.6-he64c551_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/numpy-2.5.5-py314h041c38f_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/openssl-3.6.5-h55eecbc_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/pcre-8.45-hbdafb3b_0.tar.bz2
+  - conda: https://prefix.dev/conda-forge/osx-arm64/pkg-config-0.29.2-he0b766d_1013.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/psutil-7.2.2-py314hef190fd_4.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/python-3.14.10-h44ed58d_101_cp314.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/python-librt-0.17.0-py314hb910c9e_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/readline-8.3-h8b90a29_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/rhash-1.4.6-h84a0fba_2.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/rust-1.100.1-h3594120_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/tinyxml2-11.0.0-hdca3b7d_1.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/tk-8.6.13-hbeba79b_4.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/uncrustify-0.84.0-hea3bae8_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/zenoh-rust-abi-1.9.0.1.93.1-h3c1fe20_0.conda
+  - conda: https://prefix.dev/conda-forge/osx-arm64/zstd-1.6.0-hc9dc16f_0.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-action-msgs-2.5.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-core-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-cppcheck-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-cpplint-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-export-definitions-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-export-dependencies-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-export-include-directories-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-export-libraries-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-export-link-flags-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-export-targets-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-flake8-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-gen-version-h-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-include-directories-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-libraries-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-mypy-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-pep257-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-python-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-ros-core-0.16.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-target-dependencies-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-test-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-uncrustify-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cmake-version-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cppcheck-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-cpplint-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-flake8-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-index-python-1.14.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-lint-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-mypy-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-package-0.19.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-pep257-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ament-uncrustify-0.21.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-builtin-interfaces-2.5.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-example-interfaces-0.15.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-fastcdr-2.3.6-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rcpputils-2.15.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rcutils-7.2.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rmw-7.11.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ros-environment-5.0.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-ros-workspace-1.0.3-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-adapter-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-buffer-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-buffer-backend-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-buffer-py-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-cli-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-cmake-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-core-runtime-0.5.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-default-runtime-1.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-dynamic-typesupport-0.5.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-generator-c-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-generator-cpp-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-generator-py-0.28.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-generator-rs-0.4.12-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-generator-type-description-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-parser-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-pycommon-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-runtime-c-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-runtime-cpp-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-typesupport-c-3.5.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-typesupport-cpp-3.5.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-typesupport-fastrtps-c-3.10.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-typesupport-fastrtps-cpp-3.10.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-typesupport-interface-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-typesupport-introspection-c-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rosidl-typesupport-introspection-cpp-5.3.1-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-rpyutils-0.8.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-service-msgs-2.5.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-uncrustify-vendor-3.3.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-unique-identifier-msgs-2.9.0-np2py314h1e5664e_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros-rolling-zenoh-cpp-vendor-0.11.0-np2py314hfaa5aa4_23.conda
+  - conda: https://prefix.dev/robostack-rolling/osx-arm64/ros2-distro-mutex-0.18.0-rolling_23.conda
+  - conda_source: ros-rolling-crom-cpp[dff643f8] @ src/crom_cpp
+  - conda_source: ros-rolling-crom[396f7708] @ src/crom
+- conda_source: ros-rolling-crom-examples[f8033b45] @ src/crom_examples
+  variants:
+    build_platform: linux-64
+    c_stdlib: sysroot
+    c_stdlib_version: '2.28'
+    target_platform: linux-64
+  depends:
+  - ros-rolling-crom
+  - ros-rolling-crom-cpp
+  - python
+  - ros-rolling-example-interfaces
+  - ros-rolling-ros-workspace
+  - ros2-distro-mutex * rolling_*
+  - ros2-distro-mutex >=0.23.0,<0.24.0a0
+  - libstdcxx >=16
+  - libgcc >=16
+  - libgcc >=16
+  - __glibc >=2.28,<3.0.a0
+  - numpy >=1.25,<3
+  - python_abi 3.14.* *_cp314
+  constrains:
+  - ros2-crom-examples <0a0
+  - __glibc >=2.17
+  license: Apache-2.0
+  source_depends:
+    ros-rolling-crom:
+      path: ../crom
+    ros-rolling-crom-cpp:
+      path: ../crom_cpp
+  build_packages:
+  - conda: https://prefix.dev/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/binutils_impl_linux-64-2.46.1-bootstrap_h59bd682_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/binutils_linux-64-2.46.1-bootstrap_h4852527_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/bzip2-1.0.8-hda65f42_10.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/c-ares-1.34.9-hebe6cf0_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/cmake-4.5.1-h35f8eb4_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/coreutils-9.12-hebe6cf0_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/cython-3.3.2-py315h1a5dd60_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/gcc_impl_linux-64-16.2.0-h9891192_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/gcc_linux-64-16.2.0-h0ab548f_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/git-2.56.1-pl5440hd619e0c_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/git-lfs-3.8.1-h2c09266_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/gxx_impl_linux-64-16.2.0-h0d273dc_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/gxx_linux-64-16.2.0-h223162a_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/icu-79.1-py314hb486520_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/keyutils-1.6.3-h7cc23a3_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/krb5-1.22.3-hcdfc7bb_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/ld_impl_linux-64-2.46.1-bootstrap_ha15bf96_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libcurl-8.23.0-h4c5f8ca_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libedit-3.1.20260512-pl5321h373387f_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libev-4.33-h280c20c_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libexpat-2.11.0-hd2095e1_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libffi-3.7.0-h81df57d_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libgcc-16.2.0-ha9f2e26_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libgomp-16.2.0-he0feb66_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libiconv-1.18-h0cb94f2_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/liblzma-5.8.5-h7cc23a3_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libmpdec-4.0.0-hb03c661_2.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libnghttp2-1.71.0-hc5e5977_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libpsl-0.23.1-h7fe8442_2.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libsanitizer-16.2.0-h3048135_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libsqlite-3.54.1-hf739112_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libssh2-1.11.1-h1814cea_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libstdcxx-16.2.0-h934c35e_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libuuid-2.42.4-hcfc3c73_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libuv-1.52.1-h280c20c_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libxcrypt-4.4.38-h280c20c_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libzlib-1.3.2-hc0fcb76_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/make-4.4.1-h1114479_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/ncurses-6.6-hdb14827_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/ninja-1.13.2-h171cf75_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/openssl-3.6.5-h781a0a9_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/patch-2.8-h280c20c_1003.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/pcre2-10.49-h8b3dc9c_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/perl-5.44.0-1_h7cc23a3_perl5.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/python-3.15.2-hbb36913_103_cp315.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/rhash-1.4.6-hb03c661_2.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/tk-8.6.13-noxft_h1df4ec4_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/zstd-1.6.0-h5c3369b_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/kernel-headers_linux-64-4.18.0-he073ed8_9.conda
+  - conda: https://prefix.dev/conda-forge/noarch/libgcc-devel_linux-64-16.2.0-he3ce08f_107.conda
+  - conda: https://prefix.dev/conda-forge/noarch/libstdcxx-devel_linux-64-16.2.0-h86e191b_107.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python_abi-3.15-9_cp315.conda
+  - conda: https://prefix.dev/conda-forge/noarch/setuptools-84.2.1-pyhe730653_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/sysroot_linux-64-2.28-h4ee821c_9.conda
+  - conda: https://prefix.dev/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-distro-mutex-0.23.0-rolling_32.conda
+  host_packages:
+  - conda: https://prefix.dev/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/ast-serialize-0.13.1-py311hf77984d_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/binutils_impl_linux-64-2.46.1-bootstrap_h59bd682_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/bzip2-1.0.8-hda65f42_10.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/cmake-3.5.0-3.tar.bz2
+  - conda: https://prefix.dev/conda-forge/linux-64/cppcheck-2.22.0-py314h79bcd83_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/gcc_impl_linux-64-16.2.0-h9891192_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/gtest-1.18.0-h171cf75_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/ld_impl_linux-64-2.46.1-bootstrap_ha15bf96_3.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libblas-3.11.0-12_h4a7cf45_openblas.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libcblas-3.11.0-12_h0358290_openblas.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libexpat-2.11.0-hd2095e1_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libffi-3.7.0-h81df57d_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libgcc-16.2.0-ha9f2e26_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libgcc-ng-16.2.0-h69a702a_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libgfortran-16.2.0-h69a702a_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libgfortran5-16.2.0-h6b99dfc_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libgomp-16.2.0-he0feb66_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/liblapack-3.11.0-12_h47877c9_openblas.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/liblzma-5.8.5-h7cc23a3_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libmpdec-4.0.0-hb03c661_2.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libopenblas-0.3.34-pthreads_hf13c14d_2.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libpython-3.14.10-hd51c5da_101_cp314.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libsanitizer-16.2.0-h3048135_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libsqlite-3.54.1-h0737f62_101.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libstdcxx-16.2.0-h934c35e_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libstdcxx-ng-16.2.0-hdf11a46_7.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libuuid-2.42.4-hcfc3c73_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libzenohc-1.10.2-h7ca0754_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/libzlib-1.3.2-hc0fcb76_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/mypy-2.4.1-py314hfe1a184_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/ncurses-6.6-hdb14827_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/numpy-2.5.5-py314hd3a7d6b_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/openssl-3.6.5-h781a0a9_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/pcre-8.45-h9c3ff4c_0.tar.bz2
+  - conda: https://prefix.dev/conda-forge/linux-64/pkg-config-0.29.2-h1114479_1013.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/psutil-7.2.2-py314hfe1a184_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/python-3.14.10-heae1dce_101_cp314.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/python-librt-0.17.0-py314hfe1a184_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/readline-8.3-hd6e31c0_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/rust-1.100.1-h7b7a376_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/tinyxml2-11.0.0-hee9eb32_1.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/tk-8.6.13-noxft_h1df4ec4_4.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/uncrustify-0.84.0-hee9eb32_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/zenoh-rust-abi-1.10.2.1.97.1-py311hcf3f0e6_0.conda
+  - conda: https://prefix.dev/conda-forge/linux-64/zstd-1.6.0-h5c3369b_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/_python_abi3_support-1.0-hd8ed1ab_3.conda
+  - conda: https://prefix.dev/conda-forge/noarch/argcomplete-3.8.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/catkin_pkg-1.1.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/cpython-3.14.10-py314hd8ed1ab_101.conda
+  - conda: https://prefix.dev/conda-forge/noarch/docutils-0.23.1-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/empy-4.2.1-pyhcf101f3_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-7.5.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-builtins-3.2.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-comprehensions-3.17.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-import-order-0.19.2-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/flake8-quotes-3.4.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/kernel-headers_linux-64-4.18.0-he073ed8_9.conda
+  - conda: https://prefix.dev/conda-forge/noarch/lark-parser-0.12.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/libgcc-devel_linux-64-16.2.0-he3ce08f_107.conda
+  - conda: https://prefix.dev/conda-forge/noarch/libstdcxx-devel_linux-64-16.2.0-h86e191b_107.conda
+  - conda: https://prefix.dev/conda-forge/noarch/mccabe-0.7.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/mypy_extensions-1.2.0-pyh5ded981_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/packaging-26.4-pyhc364b38_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pathspec-1.1.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pip-26.3-pyh145f28c_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pycodestyle-2.15.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pydocstyle-6.3.0-pyhd8ed1ab_1.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pyflakes-4.1.0-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pygments-2.21.0-pyhcf101f3_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/pyparsing-3.3.3-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python-dateutil-4.0.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python-gil-3.14.10-h4df99d1_101.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python-tzdata-2026.6-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/python_abi-3.14-9_cp314.conda
+  - conda: https://prefix.dev/conda-forge/noarch/rust-std-x86_64-unknown-linux-gnu-1.100.1-h480d76f_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/setuptools-84.2.1-pyhe730653_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/snowballstemmer-3.2.1-pyhd8ed1ab_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/sysroot_linux-64-2.28-h4ee821c_9.conda
+  - conda: https://prefix.dev/conda-forge/noarch/tomli-2.5.0-pyh5ded981_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/typing_extensions-4.16.0-pyhcf101f3_0.conda
+  - conda: https://prefix.dev/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-ament-cmake-2.9.2-hb0f4dca_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-example-interfaces-0.15.0-hb0f4dca_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-ros-environment-5.0.0-hb0f4dca_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-ros-workspace-1.0.3-hb0f4dca_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros-rolling-zenoh-cpp-vendor-0.14.0-hb0f4dca_36.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-action-msgs-2.5.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-core-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-cppcheck-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-cpplint-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-export-definitions-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-export-dependencies-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-export-include-directories-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-export-libraries-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-export-link-flags-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-export-targets-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-flake8-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-gen-version-h-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-include-directories-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-libraries-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-mypy-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-pep257-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-python-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-ros-core-0.16.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-target-dependencies-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-test-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-uncrustify-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cmake-version-2.9.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cppcheck-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-cpplint-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-flake8-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-index-python-1.14.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-lint-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-mypy-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-package-0.19.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-pep257-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ament-uncrustify-0.21.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-builtin-interfaces-2.5.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-distro-mutex-0.23.0-rolling_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-example-interfaces-0.15.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-fastcdr-2.3.7-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rcpputils-2.15.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rcutils-7.2.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rmw-7.11.2-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ros-environment-5.0.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-ros-workspace-1.0.3-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-adapter-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-buffer-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-buffer-backend-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-buffer-py-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-cli-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-cmake-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-core-runtime-0.5.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-default-runtime-1.9.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-dynamic-typesupport-0.5.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-generator-c-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-generator-cpp-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-generator-py-0.28.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-generator-rs-0.5.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-generator-type-description-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-parser-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-pycommon-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-runtime-c-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-runtime-cpp-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-typesupport-c-3.5.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-typesupport-cpp-3.5.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-typesupport-fastrtps-c-3.10.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-typesupport-fastrtps-cpp-3.10.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-typesupport-interface-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-typesupport-introspection-c-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rosidl-typesupport-introspection-cpp-5.3.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-rpyutils-0.8.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-service-msgs-2.5.1-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-uncrustify-vendor-3.3.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-unique-identifier-msgs-2.9.0-np2py314h53a0733_32.conda
+  - conda: https://prefix.dev/robostack-rolling/linux-64/ros2-zenoh-cpp-vendor-0.14.0-np2py314h1179416_36.conda
+  - conda_source: ros-rolling-crom-cpp[0c8a2334] @ src/crom_cpp
+  - conda_source: ros-rolling-crom[2320d889] @ src/crom
 - conda_source: ros-rolling-crom[1552ee79] @ src/crom
   variants:
     build_platform: win-64

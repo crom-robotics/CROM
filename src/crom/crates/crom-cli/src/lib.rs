@@ -44,6 +44,8 @@ usage: crom <command>
   topic list [-t]                   topics; -t adds their types
   service list [-t]                 services outside this machine (ROS 2 nodes, other machines)
   action list [-t]                  actions outside this machine
+  generate cpp --out <dir> (<type>... | --all)
+                                    C++ headers for message types and the types they contain
   topic info <topic>                type, publishers and subscribers of a topic
   topic echo <topic> [<type>] [--once | --count N] [--timeout S]
                                     print the messages of a topic
@@ -443,6 +445,15 @@ pub enum Command {
         /// Show types.
         with_types: bool,
     },
+    /// `generate cpp --out <dir> (<type>... | --all)`
+    GenerateCpp {
+        /// Directory the headers are written to.
+        out: String,
+        /// Types asked for; empty with `all`.
+        types: Vec<String>,
+        /// Every installed interface that can be generated.
+        all: bool,
+    },
     /// `help`, `--help` or no arguments.
     Help,
 }
@@ -486,6 +497,27 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         ["service", "list", "-t"] => Ok(Command::ServiceList { with_types: true }),
         ["action", "list"] => Ok(Command::ActionList { with_types: false }),
         ["action", "list", "-t"] => Ok(Command::ActionList { with_types: true }),
+        ["generate", "cpp", rest @ ..] => {
+            let (mut out, mut types, mut all) = (None, Vec::new(), false);
+            let mut it = rest.iter();
+            while let Some(word) = it.next() {
+                match *word {
+                    "--out" => {
+                        out = Some(
+                            it.next().filter(|d| !d.starts_with('-')).ok_or("--out needs a directory")?.to_string(),
+                        )
+                    }
+                    "--all" => all = true,
+                    w if w.starts_with('-') => return Err(format!("unexpected argument '{w}'")),
+                    w => types.push(w.to_string()),
+                }
+            }
+            let out = out.ok_or("generate cpp needs --out <dir>")?;
+            if all != types.is_empty() {
+                return Err("generate cpp needs either type names or --all".to_string());
+            }
+            Ok(Command::GenerateCpp { out, types, all })
+        }
         ["node", "list"] => Ok(Command::NodeList),
         ["topic", "list"] => Ok(Command::TopicList { with_types: false }),
         ["topic", "list", "-t"] => Ok(Command::TopicList { with_types: true }),
@@ -513,4 +545,51 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         }
         other => Err(format!("unknown command '{}'", other.join(" "))),
     }
+}
+
+/// `crom generate cpp`: writes the C++ headers of `types` (or, with `all`, of every installed
+/// interface that can be generated) into `out`. Returns the names of the types generated,
+/// one per line; with `all`, the ones that cannot be generated are reported to `skipped`.
+pub fn generate_cpp<S: Source>(
+    source: S,
+    installed: &[String],
+    out: &std::path::Path,
+    types: &[String],
+    all: bool,
+    mut skipped: impl FnMut(&str),
+) -> Result<String, String> {
+    let mut registry = Registry::new(source);
+    let wanted: Vec<String> = if all { installed.to_vec() } else { types.to_vec() };
+    let mut done = String::new();
+    for name in &wanted {
+        match crom_idl::cpp::generate_to_dir(&mut registry, &[name.as_str()], out) {
+            Ok(_) => {
+                let _ = writeln!(done, "{name}");
+            }
+            // Asked for by name, a type that cannot be generated is an error; among all, it is skipped.
+            Err(e) if all => skipped(&format!("{name}: {e}")),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(done)
+}
+
+/// Every message-like type installed: messages, and the parts of services and actions.
+pub fn installed_types(dirs: &crom_idl::ShareDirs) -> Vec<String> {
+    let mut out = Vec::new();
+    for t in dirs.list() {
+        match t.kind {
+            crom_idl::InterfaceKind::Msg => out.push(t.to_string()),
+            crom_idl::InterfaceKind::Srv => {
+                out.push(format!("{t}_Request"));
+                out.push(format!("{t}_Response"));
+            }
+            crom_idl::InterfaceKind::Action => {
+                for part in ["Goal", "Result", "Feedback"] {
+                    out.push(format!("{t}_{part}"));
+                }
+            }
+        }
+    }
+    out
 }

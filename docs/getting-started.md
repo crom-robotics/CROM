@@ -18,8 +18,8 @@ pixi run test          # optional: builds the core and runs its test suite
 pixi shell -e pkg      # a shell with ROS 2 Rolling and the CROM packages installed
 ```
 
-The first `pixi shell -e pkg` builds and installs the three packages (`crom`,
-`crom_examples`, `crom_bench`). Open that shell in every terminal you use below.
+The first `pixi shell -e pkg` builds and installs the packages (`crom`,
+`crom_cpp`, `crom_examples`, `crom_bench`). Open that shell in every terminal you use below.
 
 > Building in a regular ROS 2 Rolling workspace also works: clone into `src/` and run
 > `colcon build`. You need `cargo` and `rmw_zenoh_cpp` installed.
@@ -33,7 +33,8 @@ ros2 run crom_examples talker
 ros2 run crom_examples listener
 ```
 
-The listener prints what the talker publishes. The data goes through shared memory: no
+The listener prints what the talker publishes. `talker_cpp` and `listener_cpp` are the
+same programs in C++, and any of them talks to any other. The data goes through shared memory: no
 network, no daemon, nothing else running.
 
 ## 2. Join the ROS 2 graph

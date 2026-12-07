@@ -24,6 +24,8 @@
 #![forbid(unsafe_code)]
 
 pub mod cdr;
+pub mod cpp;
+pub mod describe;
 mod error;
 mod parse;
 mod registry;

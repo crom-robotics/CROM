@@ -13,8 +13,10 @@
 
   <!-- The CROM crates (installed as sources) and cromd -->
   <depend>crom</depend>
-  <!-- The message the talker and the listener exchange -->
-  <exec_depend>example_interfaces</exec_depend>
+  <!-- The C++ API -->
+  <depend>crom_cpp</depend>
+  <!-- The message the talker and the listener exchange; its definition is read when building -->
+  <depend>example_interfaces</depend>
 
   <export>
     <build_type>ament_cmake</build_type>

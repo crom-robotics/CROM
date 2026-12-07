@@ -67,6 +67,14 @@ fn run() -> Result<(), String> {
         }
         Command::ServiceList { with_types } => print!("{}", monitor::service_list(&View::take(&domain)?, with_types)),
         Command::ActionList { with_types } => print!("{}", monitor::action_list(&View::take(&domain)?, with_types)),
+        Command::GenerateCpp { out, types, all } => {
+            let dirs = ShareDirs::from_env();
+            let installed = crom_cli::installed_types(&dirs);
+            let done = crom_cli::generate_cpp(dirs, &installed, std::path::Path::new(&out), &types, all, |why| {
+                eprintln!("crom: skipped {why}")
+            })?;
+            print!("{done}");
+        }
         Command::NodeList => print!("{}", node_list(&domain)?),
         Command::TopicList { with_types } => print!("{}", topic_list(&domain, with_types)?),
         Command::TopicInfo { topic } => print!("{}", topic_info(&domain, &topic)?),

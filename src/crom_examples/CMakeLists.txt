@@ -1,9 +1,22 @@
 cmake_minimum_required(VERSION 3.16)
-project(crom_examples NONE)
+project(crom_examples CXX)
+
+if(NOT CMAKE_CXX_STANDARD)
+  set(CMAKE_CXX_STANDARD 17)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+endif()
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
 
 find_package(ament_cmake REQUIRED)
 # Brings CARGO_EXECUTABLE and crom_cargo_args(): cargo against the installed CROM crates
 find_package(crom REQUIRED)
+# The C++ API and crom_generate_interfaces()
+find_package(crom_cpp REQUIRED)
 
 crom_cargo_args(CROM_EXAMPLES_CARGO_ARGS)
 set(CROM_EXAMPLES_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo")
@@ -22,5 +35,13 @@ install(PROGRAMS
   ${CROM_EXAMPLES_TARGET_DIR}/release/listener
   DESTINATION lib/${PROJECT_NAME}
 )
+
+# The same two programs in C++: `ros2 run crom_examples talker_cpp`, `listener_cpp`
+foreach(program talker listener)
+  add_executable(${program}_cpp cpp/${program}.cpp)
+  target_link_libraries(${program}_cpp crom_cpp::crom_cpp)
+  crom_generate_interfaces(${program}_cpp example_interfaces/msg/String)
+  install(TARGETS ${program}_cpp DESTINATION lib/${PROJECT_NAME})
+endforeach()
 
 ament_package()

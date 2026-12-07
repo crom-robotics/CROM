@@ -65,3 +65,10 @@ pub use crom_idl::cdr::{self, Value};
 pub use error::{Error, MessageError};
 pub use io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, SampleInfo, Viewable};
 pub use rate::Rate;
+
+/// Describes an installed message type as JSON, without a component: fields, constants
+/// and default values of the type and of every type it contains.
+pub fn describe_type(ros_type: &str) -> Result<String, Error> {
+    let mut registry = crom_idl::Registry::new(crom_idl::ShareDirs::from_env());
+    Ok(crom_idl::describe::describe(&mut registry, ros_type)?)
+}

@@ -54,6 +54,9 @@ install(DIRECTORY crates/crom-sys/include/ DESTINATION include)
 ament_export_include_directories(include)
 ament_export_libraries(crom_c)
 
+# Messages serialized by ROS 2 itself, for the tests of the language APIs
+install(FILES crates/crom-idl/tests/data/cdr_fixtures.txt DESTINATION share/${PROJECT_NAME}/test)
+
 # The sources of the crates, for other packages with Rust code (see cmake/crom-extras.cmake)
 install(FILES Cargo.toml Cargo.lock DESTINATION share/${PROJECT_NAME}/cargo)
 # Without the tests of the crates and their data, which a dependent build never reads

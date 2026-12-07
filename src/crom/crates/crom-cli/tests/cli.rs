@@ -401,3 +401,62 @@ fn hz_without_enough_messages_says_so() {
     assert_eq!(none.report(), "no rate: 0 message(s) received\n");
     assert!(topic_hz(&mut cli, "/undeclared", None, limits).is_err());
 }
+
+#[test]
+fn generating_cpp_headers() {
+    use crom_cli::generate_cpp;
+    assert_eq!(
+        parse(&args(&["generate", "cpp", "--out", "/tmp/x", "t/msg/Scan", "t/msg/Text"])),
+        Ok(Command::GenerateCpp {
+            out: "/tmp/x".into(),
+            types: vec!["t/msg/Scan".into(), "t/msg/Text".into()],
+            all: false
+        })
+    );
+    assert_eq!(
+        parse(&args(&["generate", "cpp", "--all", "--out", "d"])),
+        Ok(Command::GenerateCpp { out: "d".into(), types: vec![], all: true })
+    );
+    for bad in [
+        &["generate"][..],
+        &["generate", "rust", "--out", "d", "t/msg/Text"],
+        &["generate", "cpp"],
+        &["generate", "cpp", "t/msg/Text"],
+        &["generate", "cpp", "--out"],
+        &["generate", "cpp", "--out", "--all"],
+        &["generate", "cpp", "--out", "d"],
+        &["generate", "cpp", "--out", "d", "--all", "t/msg/Text"],
+        &["generate", "cpp", "--out", "d", "--fast", "t/msg/Text"],
+    ] {
+        assert!(parse(&args(bad)).is_err(), "{bad:?} should be rejected");
+    }
+
+    let dir = PathBuf::from(format!("/dev/shm/crom-cli-gen-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let none = |why: &str| panic!("nothing should be skipped: {why}");
+    // By name: the types asked for, with the ones they contain.
+    let done = generate_cpp(interfaces(), &[], &dir, &["t/msg/Scan".to_string()], false, none).unwrap();
+    assert_eq!(done, "t/msg/Scan\n");
+    let mut files: Vec<String> = std::fs::read_dir(dir.join("t"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["Point.hpp", "Scan.hpp", "Stamp.hpp"]);
+    assert!(std::fs::read_to_string(dir.join("t/Scan.hpp")).unwrap().contains("struct Scan"));
+    // By name, a type that cannot be generated is an error.
+    let err = generate_cpp(interfaces(), &[], &dir, &["t/msg/Missing".to_string()], false, none).unwrap_err();
+    assert!(err.contains("t/msg/Missing"), "{err}");
+
+    // All: what cannot be generated is reported and the rest is done.
+    let mut source = interfaces();
+    source.insert("t/msg/Wide", "wstring text");
+    let installed: Vec<String> = ["t/msg/Text", "t/msg/Wide", "t/msg/Point"].iter().map(|s| s.to_string()).collect();
+    let mut skipped = Vec::new();
+    let done = generate_cpp(source, &installed, &dir, &[], true, |why| skipped.push(why.to_string())).unwrap();
+    assert_eq!(done, "t/msg/Text\nt/msg/Point\n");
+    assert_eq!(skipped.len(), 1);
+    assert!(skipped[0].starts_with("t/msg/Wide: ") && skipped[0].contains("wstring"), "{skipped:?}");
+    assert!(dir.join("t/Text.hpp").exists() && !dir.join("t/Wide.hpp").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

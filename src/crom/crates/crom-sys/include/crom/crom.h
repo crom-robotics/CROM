@@ -136,6 +136,11 @@ void crom_component_destroy(crom_component_t * component);
 /* The description of a type and of every type it uses, as JSON text. Free it with crom_string_free(). */
 crom_status_t crom_type_description(crom_component_t * component, const char * ros_type, char ** json);
 
+/* The fields, constants and default values of an installed type and of every type it
+ * contains, as JSON text: what a language that builds its message classes at run time
+ * needs. Free it with crom_string_free(). */
+crom_status_t crom_describe_type(const char * ros_type, char ** json);
+
 /* Frees text returned by this library. */
 void crom_string_free(char * text);
 
