@@ -1,0 +1,223 @@
+# Ada API
+
+The `crom_ada` package: an Ada 2012 library, built with GNAT and `gprbuild`. Every failure
+is an exception of the `Crom` package, with a message that explains it.
+
+Ada is optional in CROM. `crom_ada` is built by `colcon build` where `gprbuild` is
+installed (`sudo apt install gnat gprbuild` on Ubuntu), and skipped with a warning where it
+is not. The rest of the workspace builds either way. The Pixi packages do not include it.
+
+## A talker and a listener
+
+```ada
+with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
+with Crom.Topics;
+with Example_Interfaces.String_Msg;
+
+procedure Talker is
+   package Strings is new Crom.Topics
+     (Example_Interfaces.String_Msg.Message, Example_Interfaces.String_Msg.Type_Name,
+      Example_Interfaces.String_Msg.Encode, Example_Interfaces.String_Msg.Decode);
+
+   Component : Crom.Component;
+   Chatter   : Strings.Output;
+   Rate      : Crom.Rate;
+   Message   : Example_Interfaces.String_Msg.Message;
+   Count     : Natural := 1;
+begin
+   Crom.Create (Component, "talker");
+   Strings.Connect (Chatter, Component, "/chatter");
+   Crom.Start (Rate, 1.0);
+   loop
+      Message.data := To_Unbounded_String ("Hello World:" & Natural'Image (Count));
+      Strings.Set (Chatter, Message);
+      Count := Count + 1;
+      Crom.Sleep (Rate);
+   end loop;
+end Talker;
+```
+
+```ada
+with Ada.Strings.Unbounded;
+with Ada.Text_IO;
+with Crom.Topics;
+with Example_Interfaces.String_Msg;
+
+procedure Listener is
+   package Strings is new Crom.Topics
+     (Example_Interfaces.String_Msg.Message, Example_Interfaces.String_Msg.Type_Name,
+      Example_Interfaces.String_Msg.Encode, Example_Interfaces.String_Msg.Decode);
+
+   procedure Print (Message : Example_Interfaces.String_Msg.Message; Info : Crom.Sample_Info) is
+      pragma Unreferenced (Info);
+   begin
+      Ada.Text_IO.Put_Line ("I heard: [" & Ada.Strings.Unbounded.To_String (Message.data) & "]");
+   end Print;
+
+   procedure Drain is new Strings.Drain (Print);
+
+   Component : Crom.Component;
+   Chatter   : Strings.Input;
+   Rate      : Crom.Rate;
+   Count     : Natural;
+begin
+   Crom.Create (Component, "listener");
+   Strings.Connect (Chatter, Component, "/chatter");
+   Crom.Start (Rate, 100.0);
+   loop
+      Drain (Chatter, Count);
+      Crom.Sleep (Rate);
+   end loop;
+end Listener;
+```
+
+These are `talker_ada` and `listener_ada` in `crom_examples`. They talk to the ones in the
+other languages and to ROS 2 nodes.
+
+## Building
+
+In a ROS package:
+
+```cmake
+find_package(crom_ada REQUIRED)
+
+if(crom_ada_AVAILABLE)   # false where crom_ada was built without an Ada compiler
+  crom_ada_add_executable(my_node ada/my_node.adb
+    TYPES sensor_msgs/msg/LaserScan geometry_msgs/msg/Twist)
+  install(PROGRAMS ${my_node_PROGRAM} DESTINATION lib/${PROJECT_NAME})
+endif()
+```
+
+```xml
+<depend>crom_ada</depend>
+<depend>sensor_msgs</depend>
+<depend>geometry_msgs</depend>
+```
+
+`crom_ada_add_executable(<name> <main.adb> [TYPES <type>...] [SOURCE_DIRS <dir>...])`
+builds the program whose main procedure is in `<main.adb>`, with the sources next to it and
+in `SOURCE_DIRS`, and with the packages of the message types.
+
+With `gprbuild` by hand, in a shell where the workspace is sourced:
+
+```bash
+crom generate ada --out generated sensor_msgs/msg/LaserScan
+```
+
+```ada
+with "crom_ada";
+
+project My_Robot is
+   for Source_Dirs use ("src", "generated");
+   for Main use ("my_node.adb");
+end My_Robot;
+```
+
+## Messages
+
+`crom generate ada` writes one package per message type, and per type it contains, from the
+installed ROS 2 definitions. The package is `<Package>.<Name>`, and the type in it is
+`Message`:
+
+```ada
+with Sensor_Msgs.LaserScan;
+
+Scan : Sensor_Msgs.LaserScan.Message;                        --  a plain record
+...
+Scan.header.frame_id := To_Unbounded_String ("laser");
+Scan.ranges.Set_Length (360);                                --  an Ada.Containers vector
+```
+
+| In the definition | In Ada |
+|---|---|
+| `float64 x` | `x : Interfaces.IEEE_Float_64` |
+| `int32 n`, `uint8 b` | `Interfaces.Integer_32`, `Interfaces.Unsigned_8` |
+| `string name` | `Ada.Strings.Unbounded.Unbounded_String`, in UTF-8 |
+| `float64[9] k` | `k_Array`, an `array (1 .. 9)` |
+| `float32[] ranges`, `int32[<=3] few` | `ranges_Vectors.Vector`, an instance of `Ada.Containers.Vectors` |
+| `uint8[] data` | `Crom.Bytes.Buffer`, copied in one piece (images, point clouds) |
+| `geometry_msgs/Point p` | `Geometry_Msgs.Point.Message` |
+| `uint8 KIND=1` | `KIND : constant Interfaces.Unsigned_8 := 1` |
+| a default value | the initial value of the field |
+
+Each package also has `Type_Name`, `Type_Hash`, `Encode` and `Decode`, and records compare
+with `=`. Field names are kept as they are in the definition. A name that Ada reserves, or
+that would clash, gets a suffix: `String_Msg` for a type, `_Field` for a field, `_Const`
+for a constant. `crom generate ada` prints the package of every type it writes. Bounds
+(`<=N`) are checked when a message is sent and when it is received. Floating-point fields
+carry infinities and not-a-number as they come. `wstring` fields are not supported yet.
+
+They are the same messages on the wire as in the other languages and in ROS 2.
+
+## Components
+
+```ada
+Crom.Create (Component, "planner");               --  root namespace
+Crom.Create (Component, "planner", "/robot1");
+```
+
+`Crom.Topics` is instantiated once per message type. It gives `Input` and `Output`, and
+both are connected through a component:
+
+```ada
+Scans.Connect (Laser, Component, "/scan");
+Scans.Connect (Laser, Component, "/scan", (Capacity => 1024 * 1024, others => <>));
+```
+
+`Crom.Options`: `Capacity` (largest message, 64 KiB by default), `Max_Readers` (8), and the
+QoS announced to ROS 2.
+
+## Inputs
+
+| | |
+|---|---|
+| `Get (I, M, Available)` | the latest value; `Available` is `False`, and `M` untouched, if nothing was ever written |
+| `Updated (I)` | whether a value newer than the last one read is available |
+| `Wait (I, Timeout)` | sleep until there is one; not for a task that must not block |
+| `Get_Fresh (I, Max_Age, M, Available)` | the value only if it is at most that old |
+| `Drain` (generic) | calls `Receive (M, Info)` with the new value of every writer, oldest first |
+| `Info (I)`, `Has_Value (I)` | sequence number, source timestamp and writer of the value last read |
+| `Has_Writer (I)`, `Writers (I)` | whether the topic has live writers, and how many |
+| `Remap (I, Topic)`, `Remap_When_Ready (I, Topic, Timeout)` | point the input at another topic |
+
+```ada
+Scans.Get (Laser, Scan, Fresh);
+if Fresh then
+   Use_It (Scan);
+end if;
+```
+
+The value handed out is a copy that belongs to the caller.
+
+## Outputs
+
+| | |
+|---|---|
+| `Set (O, M)`, `Set (O, M, Seq)` | publish, optionally getting the sequence number. Encoded straight into shared memory |
+| `Capacity (O)` | largest message it accepts |
+| `Remap (O, Topic)` | move the output to another topic |
+
+A message larger than the capacity raises `Crom.Too_Large_Error`, and nothing is published.
+
+## Exceptions
+
+`Argument_Error`, `Name_Error`, `Domain_Error`, `Type_Error`, `Type_Mismatch_Error`,
+`Too_Large_Error`, `Message_Error` (a message that cannot be encoded or decoded),
+`Shm_Error`, `IO_Error` and `Internal_Error`, all declared in `Crom`. An exception raised
+inside a `Drain` procedure reaches the caller of `Drain` after the remaining values have
+been delivered.
+
+## Tasks and lifetime
+
+An object is used by one task at a time; different objects (even of the same topic) may be
+used from different tasks. Components, inputs and outputs release what they hold when they
+go out of scope, or earlier with `Close`. Inputs and outputs keep working after their
+component is closed.
+
+The library is compiled with run-time checks and assertions on, and does not need an
+executable stack.
+
+## `Crom.Rate`
+
+`Crom.Start (Rate, 100.0)` (hertz). `Crom.Sleep (Rate)` waits until the next tick without
+drift; `Crom.Missed (Rate)` counts the ticks it could not keep.

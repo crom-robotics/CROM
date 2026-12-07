@@ -1,0 +1,143 @@
+--  Copyright 2026 Intelligent Robotics Lab
+--
+--  Licensed under the Apache License, Version 2.0 (the "License");
+--  you may not use this file except in compliance with the License.
+--  You may obtain a copy of the License at
+--
+--      http://www.apache.org/licenses/LICENSE-2.0
+--
+--  Unless required by applicable law or agreed to in writing, software
+--  distributed under the License is distributed on an "AS IS" BASIS,
+--  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+--  See the License for the specific language governing permissions and
+--  limitations under the License.
+
+--  Topics of one message type. Instantiate it with a generated message package:
+--
+--     package Scans is new Crom.Topics
+--       (Sensor_Msgs.LaserScan.Message, Sensor_Msgs.LaserScan.Type_Name,
+--        Sensor_Msgs.LaserScan.Encode, Sensor_Msgs.LaserScan.Decode);
+--
+--     Laser : Scans.Input;
+--     Scan  : Sensor_Msgs.LaserScan.Message;
+--     Fresh : Boolean;
+--     ...
+--     Scans.Connect (Laser, Node, "/scan");
+--     Scans.Get (Laser, Scan, Fresh);
+
+with Crom.CDR;
+with Interfaces;
+
+generic
+   type Message is private;
+   Type_Name : String;
+   with procedure Encode (M : Message; W : in out Crom.CDR.Writer);
+   with procedure Decode (M : out Message; R : in out Crom.CDR.Reader);
+package Crom.Topics is
+
+   --------------------------------
+   -- A topic open for writing --
+   --------------------------------
+
+   type Output is tagged limited private;
+
+   --  Connects to a topic for writing. A topic admits several writers.
+   procedure Connect
+     (O     : in out Output;
+      C     : in out Component'Class;
+      Topic : String;
+      Opt   : Options := Default_Options);
+
+   --  Publishes a value. The message is encoded straight into shared memory. If it does
+   --  not fit, or cannot be encoded, nothing is published.
+   procedure Set (O : in out Output; M : Message);
+
+   --  The same, giving the sequence number of the publication.
+   procedure Set (O : in out Output; M : Message; Seq : out Interfaces.Unsigned_64);
+
+   --  Fully qualified topic name.
+   function Topic (O : Output) return String;
+
+   --  Largest encoded message the topic accepts.
+   function Capacity (O : Output) return Natural;
+
+   --  Moves the output to another topic name, while running. On failure nothing changes.
+   procedure Remap (O : in out Output; Topic : String);
+
+   --  Releases it now. Closing twice is harmless; using it afterwards is an Argument_Error.
+   procedure Close (O : in out Output);
+
+   --------------------------------
+   -- A topic open for reading --
+   --------------------------------
+
+   type Input is tagged limited private;
+
+   --  Connects to a topic for reading. The topic does not need to exist yet.
+   procedure Connect
+     (I     : in out Input;
+      C     : in out Component'Class;
+      Topic : String;
+      Opt   : Options := Default_Options);
+
+   --  The latest value; Available is False if nothing was ever written (M is then left
+   --  as it was). The value stays available after its writer is gone. With several
+   --  writers it is the value published last, whoever wrote it; see Drain.
+   procedure Get (I : in out Input; M : in out Message; Available : out Boolean);
+
+   --  Like Get, but only if the value is at most Max_Age old by its source timestamp.
+   procedure Get_Fresh (I : in out Input; Max_Age : Duration; M : in out Message; Available : out Boolean);
+
+   --  Whether a value newer than the one last returned by Get is available.
+   function Updated (I : in out Input) return Boolean;
+
+   --  Blocks until Updated would be True, for at most Timeout. False on timeout.
+   --  Not for a task that must not block.
+   function Wait (I : in out Input; Timeout : Duration) return Boolean;
+
+   --  Calls Receive with the new value of every writer of the topic, oldest first;
+   --  Count is how many there were. Afterwards Get returns the last one. If a value
+   --  cannot be decoded, or Receive raises, the others are still delivered and the first
+   --  exception is raised at the end.
+   generic
+      with procedure Receive (M : Message; Info : Sample_Info);
+   procedure Drain (I : in out Input; Count : out Natural);
+
+   --  Whether Get has ever had a value, and where the last one came from.
+   function Has_Value (I : Input) return Boolean;
+   function Info (I : Input) return Sample_Info;
+
+   --  Whether the topic has a live writer, and how many, as of the last read.
+   function Has_Writer (I : Input) return Boolean;
+   function Writers (I : Input) return Natural;
+
+   function Topic (I : Input) return String;
+
+   --  Points the input at another topic of the same type, while running. The value read
+   --  from the old topic is forgotten. On failure nothing changes.
+   procedure Remap (I : in out Input; Topic : String);
+
+   --  Like Remap, but switches only once the new topic has data, so that the input is
+   --  never left without a value. False, changing nothing, if none arrives in Timeout.
+   function Remap_When_Ready (I : in out Input; Topic : String; Timeout : Duration) return Boolean;
+
+   procedure Close (I : in out Input);
+
+private
+
+   type Output is new Ada.Finalization.Limited_Controlled with record
+      Handle : System.Address := System.Null_Address;
+   end record;
+
+   overriding procedure Finalize (O : in out Output);
+
+   type Input is new Ada.Finalization.Limited_Controlled with record
+      Handle    : System.Address := System.Null_Address;
+      Value     : Message;
+      Has_Value : Boolean := False;
+      Last      : Sample_Info;
+   end record;
+
+   overriding procedure Finalize (I : in out Input);
+
+end Crom.Topics;

@@ -1,0 +1,25 @@
+--  CROM for Ada. With this project to use it:
+--
+--     with "crom_ada.gpr";
+--     project My_Robot is ... end My_Robot;
+
+library project Crom_Ada is
+
+   for Library_Name use "crom_ada";
+   for Library_Kind use "static";
+   for Source_Dirs use ("src");
+   for Object_Dir use external ("CROM_ADA_OUT", "build") & "/obj";
+   for Library_Dir use external ("CROM_ADA_OUT", "build") & "/lib";
+   for Create_Missing_Dirs use "True";
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat2012", "-gnatwa", "-gnatwe", "-gnatVcdimoprst", "-gnato", "-gnata", "-O2", "-g", "-fstack-check");
+   end Compiler;
+
+   package Linker is
+      --  The C interface of CROM, from the `crom` package.
+      for Linker_Options use ("-lcrom_c");
+   end Linker;
+
+end Crom_Ada;

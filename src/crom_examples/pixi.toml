@@ -6,9 +6,11 @@ workspace = true
 [package.host-dependencies]
 ros-rolling-crom = { path = "../crom" }
 ros-rolling-crom-cpp = { path = "../crom_cpp" }
+ros-rolling-crom-ada = { path = "../crom_ada" }
 ros-rolling-crom-py = { path = "../crom_py" }
 
 [package.run-dependencies]
 ros-rolling-crom = { path = "../crom" }
 ros-rolling-crom-cpp = { path = "../crom_cpp" }
+ros-rolling-crom-ada = { path = "../crom_ada" }
 ros-rolling-crom-py = { path = "../crom_py" }

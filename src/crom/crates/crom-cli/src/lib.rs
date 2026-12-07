@@ -44,8 +44,9 @@ usage: crom <command>
   topic list [-t]                   topics; -t adds their types
   service list [-t]                 services outside this machine (ROS 2 nodes, other machines)
   action list [-t]                  actions outside this machine
-  generate cpp --out <dir> (<type>... | --all)
-                                    C++ headers for message types and the types they contain
+  generate cpp|ada --out <dir> (<type>... | --all)
+                                    C++ headers, or Ada packages, for message types and the
+                                    types they contain
   topic info <topic>                type, publishers and subscribers of a topic
   topic echo <topic> [<type>] [--once | --count N] [--timeout S]
                                     print the messages of a topic
@@ -454,6 +455,15 @@ pub enum Command {
         /// Every installed interface that can be generated.
         all: bool,
     },
+    /// `generate ada --out <dir> (<type>... | --all)`
+    GenerateAda {
+        /// Directory the sources are written to.
+        out: String,
+        /// Types asked for; empty with `all`.
+        types: Vec<String>,
+        /// Every installed interface that can be generated.
+        all: bool,
+    },
     /// `help`, `--help` or no arguments.
     Help,
 }
@@ -497,7 +507,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         ["service", "list", "-t"] => Ok(Command::ServiceList { with_types: true }),
         ["action", "list"] => Ok(Command::ActionList { with_types: false }),
         ["action", "list", "-t"] => Ok(Command::ActionList { with_types: true }),
-        ["generate", "cpp", rest @ ..] => {
+        ["generate", language @ ("cpp" | "ada"), rest @ ..] => {
             let (mut out, mut types, mut all) = (None, Vec::new(), false);
             let mut it = rest.iter();
             while let Some(word) = it.next() {
@@ -512,11 +522,15 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                     w => types.push(w.to_string()),
                 }
             }
-            let out = out.ok_or("generate cpp needs --out <dir>")?;
+            let out = out.ok_or("generate needs --out <dir>")?;
             if all != types.is_empty() {
-                return Err("generate cpp needs either type names or --all".to_string());
+                return Err("generate needs either type names or --all".to_string());
             }
-            Ok(Command::GenerateCpp { out, types, all })
+            Ok(if *language == "cpp" {
+                Command::GenerateCpp { out, types, all }
+            } else {
+                Command::GenerateAda { out, types, all }
+            })
         }
         ["node", "list"] => Ok(Command::NodeList),
         ["topic", "list"] => Ok(Command::TopicList { with_types: false }),
@@ -569,6 +583,35 @@ pub fn generate_cpp<S: Source>(
             // Asked for by name, a type that cannot be generated is an error; among all, it is skipped.
             Err(e) if all => skipped(&format!("{name}: {e}")),
             Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(done)
+}
+
+/// `crom generate ada`: writes the Ada packages of `types` (or, with `all`, of every installed
+/// interface that can be generated) into `out`. Returns one line per type generated, with its
+/// name and its Ada package; with `all`, what cannot be generated is reported to `skipped`.
+pub fn generate_ada<S: Source>(
+    source: S,
+    installed: &[String],
+    out: &std::path::Path,
+    types: &[String],
+    all: bool,
+    mut skipped: impl FnMut(&str),
+) -> Result<String, String> {
+    let mut registry = Registry::new(source);
+    let wanted: Vec<String> = if all { installed.to_vec() } else { types.to_vec() };
+    let mut done = String::new();
+    for name in &wanted {
+        let generated = crom_idl::ada::generate_to_dir(&mut registry, &[name.as_str()], out)
+            .map_err(|e| e.to_string())
+            .and_then(|_| crom_idl::ada::unit_name(name).map_err(|e| e.to_string()));
+        match generated {
+            Ok(unit) => {
+                let _ = writeln!(done, "{name} {unit}");
+            }
+            Err(e) if all => skipped(&format!("{name}: {e}")),
+            Err(e) => return Err(e),
         }
     }
     Ok(done)

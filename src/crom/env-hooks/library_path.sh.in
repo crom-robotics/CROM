@@ -1,0 +1,2 @@
+# Where linkers started by hand (gcc, gprbuild) find the C interface of CROM
+ament_prepend_unique_value LIBRARY_PATH "$AMENT_CURRENT_PREFIX/lib"

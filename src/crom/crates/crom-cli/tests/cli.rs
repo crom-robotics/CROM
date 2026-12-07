@@ -417,6 +417,10 @@ fn generating_cpp_headers() {
         parse(&args(&["generate", "cpp", "--all", "--out", "d"])),
         Ok(Command::GenerateCpp { out: "d".into(), types: vec![], all: true })
     );
+    assert_eq!(
+        parse(&args(&["generate", "ada", "--out", "d", "t/msg/Text"])),
+        Ok(Command::GenerateAda { out: "d".into(), types: vec!["t/msg/Text".into()], all: false })
+    );
     for bad in [
         &["generate"][..],
         &["generate", "rust", "--out", "d", "t/msg/Text"],
@@ -458,5 +462,27 @@ fn generating_cpp_headers() {
     assert_eq!(skipped.len(), 1);
     assert!(skipped[0].starts_with("t/msg/Wide: ") && skipped[0].contains("wstring"), "{skipped:?}");
     assert!(dir.join("t/Text.hpp").exists() && !dir.join("t/Wide.hpp").exists());
+
+    // Ada: the same, with the package of each type next to its name.
+    let ada = dir.join("ada");
+    let mut skipped = Vec::new();
+    let done = crom_cli::generate_ada(
+        {
+            let mut s = interfaces();
+            s.insert("t/msg/Wide", "wstring text");
+            s
+        },
+        &installed,
+        &ada,
+        &[],
+        true,
+        |why| skipped.push(why.to_string()),
+    )
+    .unwrap();
+    assert_eq!(done, "t/msg/Text T.Text\nt/msg/Point T.Point\n");
+    assert_eq!(skipped.len(), 1);
+    assert!(ada.join("t-text.ads").exists() && ada.join("t-text.adb").exists() && ada.join("t.ads").exists());
+    let none = |why: &str| panic!("nothing should be skipped: {why}");
+    assert!(crom_cli::generate_ada(interfaces(), &[], &ada, &["t/msg/Missing".to_string()], false, none).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }

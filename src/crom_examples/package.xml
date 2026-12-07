@@ -17,6 +17,8 @@
   <depend>crom_cpp</depend>
   <!-- The Python API -->
   <exec_depend>crom_py</exec_depend>
+  <!-- The Ada API; its examples are built only where it found an Ada compiler -->
+  <depend>crom_ada</depend>
   <!-- The message the talker and the listener exchange; its definition is read when building -->
   <depend>example_interfaces</depend>
 

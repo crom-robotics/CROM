@@ -75,6 +75,14 @@ fn run() -> Result<(), String> {
             })?;
             print!("{done}");
         }
+        Command::GenerateAda { out, types, all } => {
+            let dirs = ShareDirs::from_env();
+            let installed = crom_cli::installed_types(&dirs);
+            let done = crom_cli::generate_ada(dirs, &installed, std::path::Path::new(&out), &types, all, |why| {
+                eprintln!("crom: skipped {why}")
+            })?;
+            print!("{done}");
+        }
         Command::NodeList => print!("{}", node_list(&domain)?),
         Command::TopicList { with_types } => print!("{}", topic_list(&domain, with_types)?),
         Command::TopicInfo { topic } => print!("{}", topic_info(&domain, &topic)?),

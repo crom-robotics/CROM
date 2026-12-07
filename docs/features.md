@@ -104,7 +104,7 @@ detail. See [the `crom` command](cli.md).
 
 ## Languages and platforms
 
-- **Rust**, **C++** and **Python** APIs, with the same model in the three, and a **C**
+- **Rust**, **C++**, **Python** and **Ada** APIs, with the same model in all of them, and a **C**
   interface as the stable boundary underneath. A component in one language talks to
   components in the others.
 - **Linux**. macOS and Windows are planned, without real-time guarantees.

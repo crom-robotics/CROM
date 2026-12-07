@@ -23,6 +23,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod ada;
 pub mod cdr;
 pub mod cpp;
 pub mod describe;

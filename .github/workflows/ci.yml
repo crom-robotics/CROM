@@ -74,7 +74,12 @@ jobs:
           environments: colcon
           locked: true
           cache: true
+      - name: Ada compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gnat gprbuild
       - name: Build
+        env:
+          # Here Ada must be built: without this, a missing compiler only skips it.
+          CROM_REQUIRE_ADA: "1"
         run: pixi run -e colcon colcon build --base-paths src --event-handlers console_direct+
       - name: Test
         run: |

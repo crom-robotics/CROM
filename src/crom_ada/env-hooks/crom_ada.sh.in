@@ -1,0 +1,2 @@
+# Where gprbuild finds crom_ada.gpr
+ament_prepend_unique_value GPR_PROJECT_PATH "$AMENT_CURRENT_PREFIX/share/gpr"

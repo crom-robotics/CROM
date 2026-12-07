@@ -34,7 +34,7 @@ ros2 run crom_examples listener
 ```
 
 The listener prints what the talker publishes, through shared memory. `talker_cpp`, `listener_cpp`, `talker_py` and
-`listener_py` are the same programs in C++ and Python, and any of them talks to any other. The first component of a domain also starts `cromd`, the CROM daemon, if it is not
+`listener_py` are the same programs in C++ and Python (and `talker_ada` and `listener_ada` in Ada, where the workspace was built with an Ada compiler), and any of them talks to any other. The first component of a domain also starts `cromd`, the CROM daemon, if it is not
 running. It is what makes the components visible to ROS 2 and cleans up after the ones that
 die. It leaves by itself when the domain has had no components for a while.
 

@@ -49,8 +49,21 @@ foreach(program talker listener)
   install(PROGRAMS py/${program}.py DESTINATION lib/${PROJECT_NAME} RENAME ${program}_py)
 endforeach()
 
+# And in Ada, where there is a compiler for it: `ros2 run crom_examples talker_ada`, `listener_ada`
+find_package(crom_ada QUIET)
+set(test_languages "rust:cpp:python")
+if(crom_ada_AVAILABLE)
+  foreach(program talker listener)
+    crom_ada_add_executable(${program}_ada ada/${program}.adb TYPES example_interfaces/msg/String)
+    install(PROGRAMS ${${program}_ada_PROGRAM} DESTINATION lib/${PROJECT_NAME})
+  endforeach()
+  string(APPEND test_languages ":ada")
+else()
+  message(STATUS "CROM for Ada is not available: the Ada examples are not built")
+endif()
+
 if(BUILD_TESTING)
-  # The examples are also the test that the three languages, and ROS 2, understand each other.
+  # The examples are also the test that the languages, and ROS 2, understand each other.
   # They run from the installation: `colcon test` after `colcon build`.
   find_package(ament_cmake_pytest REQUIRED)
   # Where each program is, told explicitly so that the test does not depend on how the
@@ -66,7 +79,7 @@ if(BUILD_TESTING)
   endforeach()
   list(JOIN program_dirs ":" program_dirs)
   ament_add_pytest_test(test_languages test/test_languages.py TIMEOUT 300
-    ENV "CROM_TEST_PROGRAM_DIRS=${program_dirs}")
+    ENV "CROM_TEST_PROGRAM_DIRS=${program_dirs}" "CROM_TEST_LANGUAGES=${test_languages}")
 endif()
 
 ament_package()

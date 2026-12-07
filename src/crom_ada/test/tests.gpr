@@ -1,0 +1,24 @@
+--  Tests of CROM for Ada. The generated sources and where to build come from outside:
+--  see CMakeLists.txt.
+
+with "../crom_ada.gpr";
+
+project Tests is
+
+   for Source_Dirs use (".", external ("CROM_ADA_GENERATED"), external ("CROM_ADA_DISPATCH"));
+   for Object_Dir use external ("CROM_ADA_OUT", "build") & "/test_obj";
+   for Exec_Dir use external ("CROM_ADA_OUT", "build") & "/test";
+   for Create_Missing_Dirs use "True";
+   for Main use ("test_fixtures.adb", "test_api.adb");
+
+   package Compiler is
+      --  Every check on: a defect must show as an exception, not as a wrong answer.
+      for Default_Switches ("Ada") use
+        ("-gnat2012", "-gnatwa", "-gnatwe", "-gnatVcdimoprst", "-gnato", "-gnata", "-O1", "-g", "-fstack-check");
+   end Compiler;
+
+   package Binder is
+      for Default_Switches ("Ada") use ("-Es");
+   end Binder;
+
+end Tests;

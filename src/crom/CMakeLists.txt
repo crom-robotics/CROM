@@ -53,6 +53,8 @@ install(CODE "execute_process(COMMAND \${CMAKE_COMMAND} -E create_symlink libcro
 install(DIRECTORY crates/crom-sys/include/ DESTINATION include)
 ament_export_include_directories(include)
 ament_export_libraries(crom_c)
+set(AMENT_CMAKE_ENVIRONMENT_HOOKS_DESC_library_path "prepend-non-duplicate;LIBRARY_PATH;lib")
+ament_environment_hooks(env-hooks/library_path.sh.in)
 
 # Messages serialized by ROS 2 itself, for the tests of the language APIs
 install(FILES crates/crom-idl/tests/data/cdr_fixtures.txt DESTINATION share/${PROJECT_NAME}/test)

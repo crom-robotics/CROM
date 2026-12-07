@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The same talker and listener in Rust, C++ and Python: every pair talks, and each of
+"""The same talker and listener in Rust, C++, Python and Ada: every pair talks, and each of
 them talks with the ROS 2 demo nodes through cromd."""
 
 import fcntl
@@ -26,7 +26,11 @@ import time
 
 import pytest
 
-LANGUAGES = {'rust': '', 'cpp': '_cpp', 'python': '_py'}
+SUFFIXES = {'rust': '', 'cpp': '_cpp', 'python': '_py', 'ada': '_ada'}
+# The languages the build says it has; they must all be there. Ada is optional in a build.
+LANGUAGES = {
+    name: SUFFIXES[name]
+    for name in os.environ.get('CROM_TEST_LANGUAGES', 'rust:cpp:python').split(':')}
 TIMEOUT = 30.0
 
 
@@ -125,7 +129,7 @@ def daemon_running(shm_dir):
 
 
 def test_every_pair_of_languages_talks_through_shared_memory(processes):
-    # Nine pairs at once, each in its own shared memory directory. No daemon, no network.
+    # Every pair at once, each in its own shared memory directory. No daemon, no network.
     pairs = {}
     dirs = []
     for (talker, t_suffix), (listener, l_suffix) in (

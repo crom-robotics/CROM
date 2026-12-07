@@ -61,6 +61,8 @@ ninja = "*"
 ros-rolling-crom = { path = "src/crom" }
 ros-rolling-crom-cpp = { path = "src/crom_cpp" }
 ros-rolling-crom-py = { path = "src/crom_py" }
+# Without an Ada compiler in conda-forge this one only carries its CMake files
+ros-rolling-crom-ada = { path = "src/crom_ada" }
 ros-rolling-crom-examples = { path = "src/crom_examples" }
 
 # Benchmark: CROM and its ROS 2 counterpart programs, plus sensor messages

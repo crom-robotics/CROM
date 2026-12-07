@@ -1,0 +1,714 @@
+--  Copyright 2026 Intelligent Robotics Lab
+--
+--  Licensed under the Apache License, Version 2.0 (the "License");
+--  you may not use this file except in compliance with the License.
+--  You may obtain a copy of the License at
+--
+--      http://www.apache.org/licenses/LICENSE-2.0
+--
+--  Unless required by applicable law or agreed to in writing, software
+--  distributed under the License is distributed on an "AS IS" BASIS,
+--  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+--  See the License for the specific language governing permissions and
+--  limitations under the License.
+
+--  The Ada API: components that read and write topics through shared memory.
+--
+--  The test domains live in a directory of their own under /dev/shm.
+
+with Ada.Calendar;
+with Ada.Command_Line;
+with Ada.Directories;
+with Ada.Exceptions;
+with Ada.Strings.Fixed;
+with Ada.Strings.Unbounded;
+with Ada.Text_IO;
+with Ada.Unchecked_Conversion;
+with Crom.Bytes;
+with Crom.CDR;
+with Crom.Topics;
+with Interfaces;
+with Interfaces.C;
+with Sensor_Msgs.Image;
+with Std_Msgs.Empty;
+with Std_Msgs.Float64;
+with Std_Msgs.String_Msg;
+
+procedure Test_Api is
+
+   use Ada.Strings.Unbounded;
+   use type Ada.Calendar.Time;
+   use type Interfaces.Unsigned_8;
+   use type Interfaces.Unsigned_32;
+   use type Interfaces.Unsigned_64;
+   use type Sensor_Msgs.Image.Message;
+   use type Std_Msgs.String_Msg.Message;
+
+   package Strings is new Crom.Topics
+     (Std_Msgs.String_Msg.Message, Std_Msgs.String_Msg.Type_Name,
+      Std_Msgs.String_Msg.Encode, Std_Msgs.String_Msg.Decode);
+
+   package Empties is new Crom.Topics
+     (Std_Msgs.Empty.Message, Std_Msgs.Empty.Type_Name, Std_Msgs.Empty.Encode, Std_Msgs.Empty.Decode);
+
+   package Images is new Crom.Topics
+     (Sensor_Msgs.Image.Message, Sensor_Msgs.Image.Type_Name,
+      Sensor_Msgs.Image.Encode, Sensor_Msgs.Image.Decode);
+
+   --  A writer of strings that puts on the wire bytes that are not a string: what a
+   --  faulty program in any language could do.
+   procedure Encode_Garbage (M : Std_Msgs.String_Msg.Message; W : in out Crom.CDR.Writer) is
+      pragma Unreferenced (M);
+   begin
+      Crom.CDR.Put (W, Interfaces.Unsigned_32'(16#7FFF_FFFF#));
+      Crom.CDR.Put (W, Interfaces.Unsigned_8'(120));
+   end Encode_Garbage;
+
+   package Garbled is new Crom.Topics
+     (Std_Msgs.String_Msg.Message, Std_Msgs.String_Msg.Type_Name, Encode_Garbage, Std_Msgs.String_Msg.Decode);
+
+   function Getpid return Interfaces.C.int
+     with Import, Convention => C, External_Name => "getpid";
+
+   Failures : Natural := 0;
+   Current  : Unbounded_String;
+   Root     : Unbounded_String;
+   Domains  : Natural := 0;
+
+   procedure Check (Condition : Boolean; What : String) is
+   begin
+      if not Condition then
+         Failures := Failures + 1;
+         Ada.Text_IO.Put_Line ("FAILED in " & To_String (Current) & ": " & What);
+      end if;
+   end Check;
+
+   function Text (S : String) return Std_Msgs.String_Msg.Message is
+     (data => To_Unbounded_String (S));
+
+   --  A private domain directory per test.
+   function New_Domain return String is
+   begin
+      Domains := Domains + 1;
+      return To_String (Root) & "/d" & Ada.Strings.Fixed.Trim (Natural'Image (Domains), Ada.Strings.Left);
+   end New_Domain;
+
+   procedure Create (C : in out Crom.Component; Dir : String; Name : String; Namespace : String := "/") is
+   begin
+      Crom.Create_In (C, Name, Namespace, 12, Dir);
+   end Create;
+
+   generic
+      with procedure Run;
+   procedure Test (Name : String);
+
+   procedure Test (Name : String) is
+   begin
+      Current := To_Unbounded_String (Name);
+      Run;
+   exception
+      when Error : others =>
+         Check (False, "unexpected " & Ada.Exceptions.Exception_Information (Error));
+   end Test;
+
+   ------------------------------------------------------------------
+
+   procedure Set_Then_Get is
+      Node  : Crom.Component;
+      Out_1 : Strings.Output;
+      In_1  : Strings.Input;
+      M     : Std_Msgs.String_Msg.Message := Text ("untouched");
+      Fresh : Boolean;
+      Seq   : Interfaces.Unsigned_64;
+   begin
+      Create (Node, New_Domain, "node");
+      Strings.Connect (Out_1, Node, "/chatter");
+      Strings.Connect (In_1, Node, "chatter");
+      Check (Strings.Topic (Out_1) = "/chatter" and then Strings.Topic (In_1) = "/chatter", "topic names");
+      Check (Strings.Capacity (Out_1) = 64 * 1024, "default capacity");
+      --  Nothing to read before anyone writes.
+      Strings.Get (In_1, M, Fresh);
+      Check (not Fresh and then M = Text ("untouched"), "nothing before anyone writes");
+      Check (not Strings.Updated (In_1) and then not Strings.Has_Value (In_1), "not updated");
+      Check (Strings.Has_Writer (In_1), "the writer is seen");
+
+      Strings.Set (Out_1, Text ("hello"), Seq);
+      Check (Seq = 1, "first sequence number");
+      Check (Strings.Updated (In_1), "updated after a publication");
+      Strings.Get (In_1, M, Fresh);
+      Check (Fresh and then M = Text ("hello"), "the value arrives");
+      Check (not Strings.Updated (In_1), "taken");
+      Check (Strings.Info (In_1).Seq = 1 and then Crom.Age (Strings.Info (In_1)) < 10.0, "its information");
+      M := Text ("");
+      Strings.Get (In_1, M, Fresh);
+      Check (Fresh and then M = Text ("hello"), "without news, the same value again");
+      Strings.Set (Out_1, Text ("ñandú €"), Seq);
+      Strings.Get (In_1, M, Fresh);
+      Check (Seq = 2 and then M = Text ("ñandú €") and then Strings.Info (In_1).Seq = 2, "text beyond ASCII");
+   end Set_Then_Get;
+
+   procedure Values_Outlive_Their_Writer is
+      Node  : Crom.Component;
+      In_1  : Strings.Input;
+      M     : Std_Msgs.String_Msg.Message;
+      Fresh : Boolean;
+   begin
+      Create (Node, New_Domain, "node");
+      Strings.Connect (In_1, Node, "/t");
+      declare
+         Out_1 : Strings.Output;
+      begin
+         Strings.Connect (Out_1, Node, "/t");
+         Check (not Strings.Updated (In_1), "looked at the topic");
+         Strings.Set (Out_1, Text ("last words"));
+         Strings.Get (In_1, M, Fresh);
+         Check (Fresh and then Strings.Writers (In_1) = 1, "read while the writer lives");
+      end;
+      Check (not Strings.Updated (In_1) and then not Strings.Has_Writer (In_1), "the writer is gone");
+      Strings.Get (In_1, M, Fresh);
+      Check (Fresh and then M = Text ("last words"), "the value outlives its writer");
+      Strings.Get_Fresh (In_1, 3600.0, M, Fresh);
+      Check (Fresh, "fresh enough for an hour");
+      delay 0.002;
+      Strings.Get_Fresh (In_1, 0.000_001, M, Fresh);
+      Check (not Fresh, "not fresh enough for a microsecond");
+   end Values_Outlive_Their_Writer;
+
+   Seen       : Unbounded_String;
+   Seen_Count : Natural := 0;
+   Writers_Seen : array (1 .. 8) of Interfaces.Unsigned_64 := (others => 0);
+   Boom       : exception;
+
+   procedure Collect (M : Std_Msgs.String_Msg.Message; Info : Crom.Sample_Info) is
+   begin
+      if M.data = "boom" then
+         raise Boom with "the user's own exception";
+      end if;
+      Append (Seen, M.data);
+      Append (Seen, ",");
+      Seen_Count := Seen_Count + 1;
+      Writers_Seen (Seen_Count) := Info.Writer;
+   end Collect;
+
+   procedure Drain is new Strings.Drain (Collect);
+
+   procedure Several_Writers_And_Drain is
+      Node  : Crom.Component;
+      In_1  : Strings.Input;
+      Outs  : array (1 .. 3) of Strings.Output;
+      Count : Natural;
+      M     : Std_Msgs.String_Msg.Message;
+      Fresh : Boolean;
+   begin
+      Create (Node, New_Domain, "node");
+      Strings.Connect (In_1, Node, "/tf");
+      Seen := Null_Unbounded_String;
+      Seen_Count := 0;
+      Drain (In_1, Count);
+      Check (Count = 0, "nothing before anyone writes");
+      for O of Outs loop
+         Strings.Connect (O, Node, "/tf");
+      end loop;
+      Strings.Set (Outs (2), Text ("b1"));
+      Strings.Set (Outs (1), Text ("a1"));
+      Strings.Set (Outs (2), Text ("b2"));
+      Strings.Set (Outs (3), Text ("c1"));
+      Drain (In_1, Count);
+      Check (Count = 3 and then Seen = "a1,b2,c1,", "one per writer, oldest first: " & To_String (Seen));
+      Check
+        (Writers_Seen (1) /= Writers_Seen (2) and then Writers_Seen (2) /= Writers_Seen (3)
+         and then Writers_Seen (1) /= Writers_Seen (3), "each sample says its writer");
+      Check (Strings.Writers (In_1) = 3 and then not Strings.Updated (In_1), "all taken");
+      Strings.Get (In_1, M, Fresh);
+      Check (Fresh and then M = Text ("c1"), "get holds the last one");
+      --  Get is the value published last, whoever wrote it.
+      Strings.Set (Outs (3), Text ("c2"));
+      Strings.Set (Outs (1), Text ("a2"));
+      Strings.Get (In_1, M, Fresh);
+      Check (M = Text ("a2"), "the last publication wins");
+      Drain (In_1, Count);
+      Check (Count = 0, "the older one was skipped");
+
+      --  An exception in the callback does not cross the library, and the rest is delivered.
+      Seen := Null_Unbounded_String;
+      Seen_Count := 0;
+      Strings.Set (Outs (1), Text ("one"));
+      Strings.Set (Outs (2), Text ("boom"));
+      Strings.Set (Outs (3), Text ("three"));
+      begin
+         Drain (In_1, Count);
+         Check (False, "the exception was swallowed");
+      exception
+         when Error : Boom =>
+            Check (Ada.Exceptions.Exception_Message (Error) = "the user's own exception", "the exception itself");
+      end;
+      Check (Seen = "one,three,", "the others were delivered: " & To_String (Seen));
+      Drain (In_1, Count);
+      Check (Count = 0, "everything counts as taken");
+      Strings.Set (Outs (1), Text ("after"));
+      Strings.Get (In_1, M, Fresh);
+      Check (M = Text ("after"), "the input keeps working");
+   end Several_Writers_And_Drain;
+
+   procedure Waiting is
+      Dir   : constant String := New_Domain;
+      Node  : Crom.Component;
+      In_1  : Strings.Input;
+      Start : Ada.Calendar.Time := Ada.Calendar.Clock;
+      M     : Std_Msgs.String_Msg.Message;
+      Fresh : Boolean;
+
+      task Writer is
+         entry Go;
+      end Writer;
+
+      task body Writer is
+         Other : Crom.Component;
+         Out_1 : Strings.Output;
+      begin
+         accept Go;
+         delay 0.05;
+         Create (Other, Dir, "writer");
+         Strings.Connect (Out_1, Other, "/t");
+         Strings.Set (Out_1, Text ("woken"));
+         delay 0.3;
+      exception
+         when Error : others =>
+            Check (False, "writer task: " & Ada.Exceptions.Exception_Information (Error));
+      end Writer;
+   begin
+      Create (Node, Dir, "node");
+      Strings.Connect (In_1, Node, "/t");
+      Check (not Strings.Wait (In_1, 0.06), "nothing comes");
+      Check (Ada.Calendar.Clock - Start >= 0.05, "it really waited");
+      Check (not Strings.Wait (In_1, 0.0) and then not Strings.Wait (In_1, -5.0), "zero and negative timeouts");
+      --  A writer that appears and publishes while we wait wakes us.
+      Start := Ada.Calendar.Clock;
+      Writer.Go;
+      Check (Strings.Wait (In_1, 20.0), "woken by the publication");
+      Check (Ada.Calendar.Clock - Start < 5.0, "woken promptly");
+      Strings.Get (In_1, M, Fresh);
+      Check (Fresh and then M = Text ("woken"), "the value that woke us");
+   end Waiting;
+
+   procedure Remapping is
+      Node  : Crom.Component;
+      Out_1 : Strings.Output;
+      In_1  : Strings.Input;
+      M     : Std_Msgs.String_Msg.Message;
+      Fresh : Boolean;
+      Seq   : Interfaces.Unsigned_64;
+   begin
+      Create (Node, New_Domain, "driver", "/robot");
+      Strings.Connect (Out_1, Node, "cmd");
+      Strings.Connect (In_1, Node, "/other");
+      Check (Strings.Topic (Out_1) = "/robot/cmd", "relative names resolve against the namespace");
+      Strings.Set (Out_1, Text ("one"));
+      Check (not Strings.Remap_When_Ready (In_1, "/nothing", 0.02), "no data there: no switch");
+      Check (Strings.Topic (In_1) = "/other", "nothing changed");
+      Check (Strings.Remap_When_Ready (In_1, "/robot/cmd", 5.0), "data there: switched");
+      Strings.Get (In_1, M, Fresh);
+      Check (Fresh and then M = Text ("one"), "reads the new topic");
+
+      Strings.Remap (Out_1, "/moved");
+      Strings.Set (Out_1, Text ("two"), Seq);
+      Check (Strings.Topic (Out_1) = "/moved" and then Seq = 1, "the output moved");
+      Strings.Remap (In_1, "/moved");
+      Strings.Get (In_1, M, Fresh);
+      Check (M = Text ("two"), "the input follows by name");
+      Strings.Remap (In_1, "/empty");
+      Strings.Get (In_1, M, Fresh);
+      Check (not Fresh and then not Strings.Has_Value (In_1), "the old value is forgotten");
+      begin
+         Strings.Remap (Out_1, "bad name");
+         Check (False, "a bad name was accepted");
+      exception
+         when Crom.Name_Error => null;
+      end;
+      Check (Strings.Topic (Out_1) = "/moved" and then Strings.Topic (In_1) = "/empty", "nothing moved");
+   end Remapping;
+
+   procedure Failures_Are_Exceptions is
+      Dir     : constant String := New_Domain;
+      Node    : Crom.Component;
+      Out_1   : Strings.Output;
+      Small   : Strings.Output;
+      In_1    : Strings.Input;
+      M       : Std_Msgs.String_Msg.Message;
+      Fresh   : Boolean;
+      Seq     : Interfaces.Unsigned_64;
+      Closed  : Strings.Output;
+      Missing : Crom.Component;
+
+      generic
+         with procedure Action;
+      function Raised return String;
+
+      function Raised return String is
+      begin
+         Action;
+         return "nothing";
+      exception
+         when Error : others =>
+            --  Every failure explains itself.
+            Check (Ada.Exceptions.Exception_Message (Error) /= "", "an exception without text");
+            return Ada.Exceptions.Exception_Name (Error);
+      end Raised;
+
+      procedure Bad_Node is
+         C : Crom.Component;
+      begin
+         Create (C, Dir, "bad name");
+      end Bad_Node;
+      procedure Bad_Namespace is
+         C : Crom.Component;
+      begin
+         Create (C, Dir, "node", "no_slash");
+      end Bad_Namespace;
+      procedure Bad_Domain is
+         C : Crom.Component;
+      begin
+         Crom.Create_In (C, "node", "/", 999, Dir);
+      end Bad_Domain;
+      procedure Bad_Dir is
+         C : Crom.Component;
+      begin
+         Crom.Create_In (C, "node", "/", 1, "relative");
+      end Bad_Dir;
+      procedure Foreign_Dir is
+         C : Crom.Component;
+      begin
+         Crom.Create_In (C, "node", "/", 1, "/dev/shm");
+      end Foreign_Dir;
+      procedure Nul_In_Name is
+         C : Crom.Component;
+      begin
+         Create (C, Dir, "a" & ASCII.NUL & "b");
+      end Nul_In_Name;
+      procedure Bad_Topic is
+         I : Strings.Input;
+      begin
+         Strings.Connect (I, Node, "/a b");
+      end Bad_Topic;
+      procedure Other_Type is
+         I : Empties.Input;
+      begin
+         Empties.Connect (I, Node, "/typed");
+      end Other_Type;
+      procedure Too_Large is
+      begin
+         Strings.Set (Small, Text ("this text does not fit in sixteen bytes"), Seq);
+      end Too_Large;
+      procedure One_Too_Many is
+      begin
+         Strings.Set (Small, Text ("12345678"), Seq);
+      end One_Too_Many;
+      procedure Nul_In_Text is
+      begin
+         Strings.Set (Out_1, Text ("a" & ASCII.NUL & "b"), Seq);
+      end Nul_In_Text;
+      procedure Not_Connected is
+      begin
+         Strings.Set (Closed, Text ("x"));
+      end Not_Connected;
+      procedure Not_Created is
+         I : Strings.Input;
+      begin
+         Strings.Connect (I, Missing, "/t");
+      end Not_Created;
+      procedure No_Place is
+         Narrow : Strings.Output;
+         First  : Strings.Input;
+         Second : Strings.Input;
+      begin
+         Strings.Connect (Narrow, Node, "/narrow", (Max_Readers => 1, others => <>));
+         Strings.Connect (First, Node, "/narrow");
+         Strings.Connect (Second, Node, "/narrow");
+      end No_Place;
+
+      function R1 is new Raised (Bad_Node);
+      function R2 is new Raised (Bad_Namespace);
+      function R3 is new Raised (Bad_Domain);
+      function R4 is new Raised (Bad_Dir);
+      function R5 is new Raised (Foreign_Dir);
+      function R6 is new Raised (Nul_In_Name);
+      function R7 is new Raised (Bad_Topic);
+      function R8 is new Raised (Other_Type);
+      function R9 is new Raised (Too_Large);
+      function R10 is new Raised (One_Too_Many);
+      function R11 is new Raised (Nul_In_Text);
+      function R12 is new Raised (Not_Connected);
+      function R13 is new Raised (Not_Created);
+      function R14 is new Raised (No_Place);
+   begin
+      Create (Node, Dir, "node");
+      Strings.Connect (Out_1, Node, "/typed");
+      Strings.Connect (Small, Node, "/small", (Capacity => 16, others => <>));
+      Strings.Connect (In_1, Node, "/small");
+      Check (R1 = "CROM.NAME_ERROR", "bad node name: " & R1);
+      Check (R2 = "CROM.NAME_ERROR", "bad namespace: " & R2);
+      Check (R3 = "CROM.DOMAIN_ERROR", "bad domain: " & R3);
+      Check (R4 = "CROM.DOMAIN_ERROR", "relative directory: " & R4);
+      Check (R5 = "CROM.DOMAIN_ERROR", "a directory that is not ours: " & R5);
+      Check (R6 = "CROM.ARGUMENT_ERROR", "NUL in a name: " & R6);
+      Check (R7 = "CROM.NAME_ERROR", "bad topic: " & R7);
+      Check (R8 = "CROM.TYPE_MISMATCH_ERROR", "another type: " & R8);
+      Seq := 77;
+      Check (R9 = "CROM.TOO_LARGE_ERROR" and then Seq = 77, "too large, and nothing touched: " & R9);
+      Strings.Get (In_1, M, Fresh);
+      Check (not Fresh, "nothing was published");
+      --  Exactly the capacity fits: header 4 + length 4 + 7 characters + terminator.
+      Strings.Set (Small, Text ("1234567"), Seq);
+      Check (Seq = 1, "exactly the capacity fits");
+      Check (R10 = "CROM.TOO_LARGE_ERROR", "one byte more does not: " & R10);
+      Check (R11 = "CROM.MESSAGE_ERROR", "a message that cannot be encoded: " & R11);
+      Strings.Set (Out_1, Text ("fine"), Seq);
+      Check (Seq = 1, "the output keeps working");
+      Check (R12 = "CROM.ARGUMENT_ERROR", "an output that was never connected: " & R12);
+      Check (R13 = "CROM.ARGUMENT_ERROR", "a component that was never created: " & R13);
+      Check (R14 = "CROM.SHM_ERROR", "no reader place left: " & R14);
+   end Failures_Are_Exceptions;
+
+   procedure Collect_Quietly (M : Std_Msgs.String_Msg.Message; Info : Crom.Sample_Info) is
+      pragma Unreferenced (Info);
+   begin
+      Append (Seen, M.data);
+      Append (Seen, ",");
+   end Collect_Quietly;
+
+   procedure Drain_Quietly is new Strings.Drain (Collect_Quietly);
+
+   procedure A_Bad_Message_Is_Reported_Once is
+      Node  : Crom.Component;
+      Good  : Strings.Output;
+      Bad   : Garbled.Output;
+      In_1  : Strings.Input;
+      M     : Std_Msgs.String_Msg.Message;
+      Fresh : Boolean;
+      Count : Natural;
+   begin
+      Create (Node, New_Domain, "node");
+      Strings.Connect (In_1, Node, "/garbled");
+      Strings.Connect (Good, Node, "/garbled");
+      Garbled.Connect (Bad, Node, "/garbled");
+      Strings.Set (Good, Text ("fine"));
+      Strings.Get (In_1, M, Fresh);
+      Garbled.Set (Bad, Text ("ignored"));
+      Check (Strings.Updated (In_1), "the bad sample is there");
+      begin
+         Strings.Get (In_1, M, Fresh);
+         Check (False, "garbage was decoded");
+      exception
+         when Crom.Message_Error => null;
+      end;
+      Check (not Strings.Updated (In_1), "it counts as taken");
+      M := Text ("");
+      Strings.Get (In_1, M, Fresh);
+      Check (Fresh and then M = Text ("fine"), "the value read before is still there");
+      --  In a drain, the good ones are delivered and the bad one is reported at the end.
+      Garbled.Set (Bad, Text ("ignored"));
+      Strings.Set (Good, Text ("good again"));
+      Seen := Null_Unbounded_String;
+      begin
+         Drain_Quietly (In_1, Count);
+         Check (False, "garbage was decoded in a drain");
+      exception
+         when Crom.Message_Error => null;
+      end;
+      Check (Seen = "good again,", "the good one was delivered: " & To_String (Seen));
+   end A_Bad_Message_Is_Reported_Once;
+
+   procedure Images_Travel_Whole is
+      Node  : Crom.Component;
+      Opt   : constant Crom.Options := (Capacity => 4 * 1024 * 1024, others => <>);
+      Out_1 : Images.Output;
+      In_1  : Images.Input;
+      Image : Sensor_Msgs.Image.Message;
+      Got   : Sensor_Msgs.Image.Message;
+      Fresh : Boolean;
+      Seq   : Interfaces.Unsigned_64;
+      Size  : constant := 720 * 1280 * 3;
+   begin
+      Create (Node, New_Domain, "camera");
+      Images.Connect (Out_1, Node, "/image", Opt);
+      Images.Connect (In_1, Node, "/image", Opt);
+      Image.header.frame_id := To_Unbounded_String ("camera");
+      Image.header.stamp.sec := 12;
+      Image.height := 720;
+      Image.width := 1280;
+      Image.encoding := To_Unbounded_String ("rgb8");
+      Image.step := 1280 * 3;
+      Crom.Bytes.Set_Length (Image.data, Size);
+      for I in 1 .. Size loop
+         if I mod 997 = 0 then
+            Crom.Bytes.Replace_Element (Image.data, I, Interfaces.Unsigned_8 (I mod 251));
+         end if;
+      end loop;
+      for Round in 1 .. 3 loop
+         Image.header.stamp.nanosec := Interfaces.Unsigned_32 (Round);
+         Images.Set (Out_1, Image, Seq);
+         Images.Get (In_1, Got, Fresh);
+         Check (Fresh and then Seq = Interfaces.Unsigned_64 (Round) and then Got = Image, "the image arrives whole");
+      end loop;
+      --  The value handed out is ours: it does not change when the next one arrives.
+      Image.encoding := To_Unbounded_String ("bgr8");
+      Images.Set (Out_1, Image);
+      Check (Got.encoding = "rgb8" and then Crom.Bytes.Length (Got.data) = Size, "a copy, not a view");
+   end Images_Travel_Whole;
+
+   procedure Closing_And_Lifetime is
+      Dir   : constant String := New_Domain;
+      Out_1 : Strings.Output;
+      In_1  : Strings.Input;
+      M     : Std_Msgs.String_Msg.Message;
+      Fresh : Boolean;
+
+      function Slots return Natural is
+         Search : Ada.Directories.Search_Type;
+         Item   : Ada.Directories.Directory_Entry_Type;
+         Count  : Natural := 0;
+      begin
+         Ada.Directories.Start_Search (Search, Dir, "*.data");
+         while Ada.Directories.More_Entries (Search) loop
+            Ada.Directories.Get_Next_Entry (Search, Item);
+            Count := Count + 1;
+         end loop;
+         Ada.Directories.End_Search (Search);
+         return Count;
+      end Slots;
+   begin
+      declare
+         Node : Crom.Component;
+      begin
+         Create (Node, Dir, "node");
+         Check (Crom.Is_Open (Node), "created");
+         Strings.Connect (Out_1, Node, "/t");
+         Strings.Connect (In_1, Node, "/t");
+         Crom.Close (Node);
+         Crom.Close (Node);
+         Check (not Crom.Is_Open (Node), "closed, twice without harm");
+      end;
+      --  Inputs and outputs outlive their component.
+      Strings.Set (Out_1, Text ("still here"));
+      Strings.Get (In_1, M, Fresh);
+      Check (Fresh and then M = Text ("still here"), "endpoints outlive their component");
+      Check (Slots = 1, "one slot");
+      Strings.Close (In_1);
+      Strings.Close (Out_1);
+      Strings.Close (Out_1);
+      Check (Slots = 0, "closing releases the shared memory");
+      begin
+         Strings.Get (In_1, M, Fresh);
+         Check (False, "a closed input was used");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      --  Leaving a scope releases too.
+      declare
+         Node   : Crom.Component;
+         Scoped : Strings.Output;
+      begin
+         Create (Node, Dir, "scoped");
+         Strings.Connect (Scoped, Node, "/s");
+         Strings.Set (Scoped, Text ("x"));
+         Check (Slots = 1, "a slot while in scope");
+      end;
+      Check (Slots = 0, "released at the end of the scope");
+   end Closing_And_Lifetime;
+
+   --  Not-a-number and the infinities are values like any other: laser scans carry them.
+   procedure Numbers_That_Are_Not_Numbers is
+      function Bits is new Ada.Unchecked_Conversion (Interfaces.IEEE_Float_64, Interfaces.Unsigned_64);
+      function Number is new Ada.Unchecked_Conversion (Interfaces.Unsigned_64, Interfaces.IEEE_Float_64);
+      package Floats is new Crom.Topics
+        (Std_Msgs.Float64.Message, Std_Msgs.Float64.Type_Name, Std_Msgs.Float64.Encode, Std_Msgs.Float64.Decode);
+      type Patterns is array (Positive range <>) of Interfaces.Unsigned_64;
+      --  Infinity, minus infinity, quiet and signalling NaN, minus zero, the smallest denormal.
+      Special : constant Patterns :=
+        (16#7FF0_0000_0000_0000#, 16#FFF0_0000_0000_0000#, 16#7FF8_0000_0000_0001#,
+         16#7FF0_0000_0000_0001#, 16#8000_0000_0000_0000#, 16#0000_0000_0000_0001#);
+      Node  : Crom.Component;
+      Out_1 : Floats.Output;
+      In_1  : Floats.Input;
+      M     : Std_Msgs.Float64.Message;
+      Fresh : Boolean;
+   begin
+      Create (Node, New_Domain, "node");
+      Floats.Connect (Out_1, Node, "/f");
+      Floats.Connect (In_1, Node, "/f");
+      for Pattern of Special loop
+         Floats.Set (Out_1, (data => Number (Pattern)));
+         Floats.Get (In_1, M, Fresh);
+         Check (Fresh and then Bits (M.data) = Pattern, "bit pattern" & Interfaces.Unsigned_64'Image (Pattern));
+      end loop;
+   end Numbers_That_Are_Not_Numbers;
+
+   procedure Rates is
+      type Bad_Rates is array (1 .. 3) of Long_Float;
+      Rate  : Crom.Rate;
+      Start : constant Ada.Calendar.Time := Ada.Calendar.Clock;
+   begin
+      Crom.Start (Rate, 200.0);
+      for I in 1 .. 10 loop
+         Crom.Sleep (Rate);
+      end loop;
+      Check (Ada.Calendar.Clock - Start >= 0.045 and then Ada.Calendar.Clock - Start < 2.0, "ten ticks of 5 ms");
+      Check (Crom.Missed (Rate) = 0, "none missed");
+      delay 0.022;
+      Crom.Sleep (Rate);
+      Check (Crom.Missed (Rate) >= 4, "ticks that passed are counted, not caught up in a burst");
+      for Bad of Bad_Rates'(0.0, -1.0, 1.0E12) loop
+         begin
+            Crom.Start (Rate, Bad);
+            Check (False, "a bad rate was accepted");
+         exception
+            when Crom.Argument_Error => null;
+         end;
+      end loop;
+      declare
+         Unset : Crom.Rate;
+      begin
+         Crom.Sleep (Unset);
+         Check (False, "a rate that was not started slept");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end Rates;
+
+   procedure T1 is new Test (Set_Then_Get);
+   procedure T2 is new Test (Values_Outlive_Their_Writer);
+   procedure T3 is new Test (Several_Writers_And_Drain);
+   procedure T4 is new Test (Waiting);
+   procedure T5 is new Test (Remapping);
+   procedure T6 is new Test (Failures_Are_Exceptions);
+   procedure T7 is new Test (A_Bad_Message_Is_Reported_Once);
+   procedure T8 is new Test (Images_Travel_Whole);
+   procedure T9 is new Test (Closing_And_Lifetime);
+   procedure T10 is new Test (Rates);
+   procedure T11 is new Test (Numbers_That_Are_Not_Numbers);
+
+begin
+   --  Our own directory in shared memory, removed at the end.
+   Root :=
+     To_Unbounded_String
+       ("/dev/shm/crom-ada-test-" & Ada.Strings.Fixed.Trim (Interfaces.C.int'Image (Getpid), Ada.Strings.Left));
+   Ada.Directories.Create_Path (To_String (Root));
+   T1 ("set then get");
+   T2 ("values outlive their writer");
+   T3 ("several writers and drain");
+   T4 ("waiting");
+   T5 ("remapping");
+   T6 ("failures are exceptions");
+   T7 ("a bad message is reported once");
+   T8 ("images travel whole");
+   T9 ("closing and lifetime");
+   T10 ("rates");
+   T11 ("numbers that are not numbers");
+   Ada.Directories.Delete_Tree (To_String (Root));
+   if Failures = 0 then
+      Ada.Text_IO.Put_Line ("ok");
+   else
+      Ada.Text_IO.Put_Line (Natural'Image (Failures) & " failures");
+      Ada.Command_Line.Set_Exit_Status (1);
+   end if;
+end Test_Api;

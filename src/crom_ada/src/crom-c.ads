@@ -1,0 +1,140 @@
+--  Copyright 2026 Intelligent Robotics Lab
+--
+--  Licensed under the Apache License, Version 2.0 (the "License");
+--  you may not use this file except in compliance with the License.
+--  You may obtain a copy of the License at
+--
+--      http://www.apache.org/licenses/LICENSE-2.0
+--
+--  Unless required by applicable law or agreed to in writing, software
+--  distributed under the License is distributed on an "AS IS" BASIS,
+--  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+--  See the License for the specific language governing permissions and
+--  limitations under the License.
+
+--  The C interface of CROM (libcrom_c), declaration by declaration. See crom/crom.h.
+
+with Interfaces.C;
+with Interfaces.C.Strings;
+
+private package Crom.C is
+
+   use Interfaces;
+   use Interfaces.C;
+
+   type Options is record
+      Capacity        : size_t;
+      Max_Readers     : Unsigned_32;
+      Depth           : Unsigned_32;
+      Reliable        : unsigned_char;
+      Transient_Local : unsigned_char;
+   end record
+     with Convention => C;
+
+   type Sample_Info is record
+      Seq      : Unsigned_64;
+      Stamp_Ns : Integer_64;
+      Writer   : Unsigned_64;
+   end record
+     with Convention => C;
+
+   type Fill_Fn is access function
+     (Buffer : System.Address; Capacity : size_t; User : System.Address) return Integer_64
+     with Convention => C;
+
+   type Sample_Fn is access procedure
+     (Data : System.Address; Len : size_t; Info : access constant Sample_Info; User : System.Address)
+     with Convention => C;
+
+   function Abi_Version return unsigned
+     with Import, Convention => C, External_Name => "crom_abi_version";
+
+   function Last_Error return Strings.chars_ptr
+     with Import, Convention => C, External_Name => "crom_last_error";
+
+   function Component_Create
+     (Name : char_array; Node_Namespace : char_array; Component : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_component_create";
+
+   function Component_Create_In
+     (Name           : char_array;
+      Node_Namespace : char_array;
+      Domain_Id      : Unsigned_32;
+      Shm_Dir        : System.Address;
+      Component      : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_component_create_in";
+
+   procedure Component_Destroy (Component : System.Address)
+     with Import, Convention => C, External_Name => "crom_component_destroy";
+
+   function Connect_In
+     (Component : System.Address;
+      Topic     : char_array;
+      Ros_Type  : char_array;
+      Opts      : access constant Options;
+      Input     : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_connect_in";
+
+   function Connect_Out
+     (Component : System.Address;
+      Topic     : char_array;
+      Ros_Type  : char_array;
+      Opts      : access constant Options;
+      Output    : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_connect_out";
+
+   procedure In_Destroy (Input : System.Address)
+     with Import, Convention => C, External_Name => "crom_in_destroy";
+
+   procedure Out_Destroy (Output : System.Address)
+     with Import, Convention => C, External_Name => "crom_out_destroy";
+
+   function In_Topic (Input : System.Address) return Strings.chars_ptr
+     with Import, Convention => C, External_Name => "crom_in_topic";
+
+   function Out_Topic (Output : System.Address) return Strings.chars_ptr
+     with Import, Convention => C, External_Name => "crom_out_topic";
+
+   function In_Updated (Input : System.Address; Updated : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_in_updated";
+
+   function In_Wait
+     (Input : System.Address; Timeout_Ns : Integer_64; Updated : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_in_wait";
+
+   function In_Take
+     (Input     : System.Address;
+      Data      : access System.Address;
+      Len       : access size_t;
+      Info      : access Sample_Info;
+      Available : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_in_take";
+
+   function In_Drain
+     (Input : System.Address; Receive : Sample_Fn; User : System.Address; Count : access size_t)
+      return int
+     with Import, Convention => C, External_Name => "crom_in_drain";
+
+   function In_Remap
+     (Input : System.Address; Topic : char_array; Wait_Ns : Integer_64; Switched : access unsigned_char)
+      return int
+     with Import, Convention => C, External_Name => "crom_in_remap";
+
+   function In_Has_Writer (Input : System.Address) return unsigned_char
+     with Import, Convention => C, External_Name => "crom_in_has_writer";
+
+   function In_Writers (Input : System.Address) return size_t
+     with Import, Convention => C, External_Name => "crom_in_writers";
+
+   function Out_Capacity (Output : System.Address) return size_t
+     with Import, Convention => C, External_Name => "crom_out_capacity";
+
+   function Out_Set_With
+     (Output : System.Address; Fill : Fill_Fn; User : System.Address; Seq : access Unsigned_64)
+      return int
+     with Import, Convention => C, External_Name => "crom_out_set_with";
+
+   function Out_Remap (Output : System.Address; Topic : char_array) return int
+     with Import, Convention => C, External_Name => "crom_out_remap";
+
+end Crom.C;

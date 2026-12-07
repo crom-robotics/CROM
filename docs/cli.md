@@ -107,3 +107,17 @@ between two reads, the intermediate ones are not shown (a topic holds its latest
 
 Services and actions offered by ROS 2 nodes and other machines (`-t` adds the types).
 Hidden services and the ones that make up an action are left out of `service list`.
+
+## `crom generate cpp`, `crom generate ada`
+
+```bash
+crom generate cpp --out generated sensor_msgs/msg/LaserScan geometry_msgs/msg/Twist
+crom generate ada --out generated sensor_msgs/msg/LaserScan
+crom generate ada --out generated --all
+```
+
+Writes the message code of the given types, and of every type they contain, from the
+installed ROS 2 definitions: C++ headers or Ada packages. `--all` does it for every
+installed type. It prints what it wrote (for Ada, the package of each type), and files that
+did not change are left untouched. The build of a package normally runs it for you: see
+the [C++](api-cpp.md) and [Ada](api-ada.md) pages.
