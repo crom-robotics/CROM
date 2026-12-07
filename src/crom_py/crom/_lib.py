@@ -102,6 +102,12 @@ class CRunReport(ctypes.Structure):
 
 TICK_STEP, TICK_HELD, TICK_STOP, TICK_TRANSITION = 0, 1, 2, 3
 
+class CTicket(ctypes.Structure):
+    """crom_ticket_t."""
+
+    _fields_ = [('client', ctypes.c_uint64), ('seq', ctypes.c_uint64)]
+
+
 SAMPLE_FN = ctypes.CFUNCTYPE(
     None, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(CSampleInfo), ctypes.c_void_p)
 
@@ -171,6 +177,20 @@ def _declare(lib):
         'crom_log_set_level': (c.c_int, [void_p, c.c_int32]),
         'crom_monotonic_ns': (c.c_uint64, []),
         'crom_cycle_trace': (c.c_int, [void_p, char_p, c.c_uint64, c.c_uint64]),
+        'crom_serve': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
+        'crom_server_destroy': (None, [void_p]),
+        'crom_server_take': (c.c_int, [
+            void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(CTicket),
+            c.POINTER(c.c_bool)]),
+        'crom_server_reply': (c.c_int, [void_p, c.POINTER(CTicket), char_p, size_t]),
+        'crom_client_create': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
+        'crom_client_destroy': (None, [void_p]),
+        'crom_client_ready': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
+        'crom_client_call': (c.c_int, [void_p, char_p, size_t, c.POINTER(c.c_uint64)]),
+        'crom_client_take': (c.c_int, [
+            void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(c.c_uint64),
+            c.POINTER(c.c_bool)]),
+        'crom_client_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_bool)]),
         'crom_shutdown_requested': (c.c_bool, []),
         'crom_shutdown_request': (None, []),
         'crom_shutdown_clear': (None, []),

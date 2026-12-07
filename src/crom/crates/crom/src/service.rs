@@ -55,6 +55,18 @@ pub struct Ticket {
     seq: u64,
 }
 
+impl Ticket {
+    /// The two numbers a ticket is made of, for code that carries it across a boundary.
+    pub fn parts(self) -> (u64, u64) {
+        (self.client, self.seq)
+    }
+
+    /// The ticket made of the two numbers [`Ticket::parts`] gave.
+    pub fn from_parts(client: u64, seq: u64) -> Self {
+        Ticket { client, seq }
+    }
+}
+
 fn header(client: u64, seq: u64) -> [u8; HEADER] {
     let mut bytes = [0u8; HEADER];
     bytes[..8].copy_from_slice(&client.to_le_bytes());
@@ -114,10 +126,7 @@ pub struct BytesServer {
 }
 
 impl BytesServer {
-    pub(crate) fn new(mut requests: RawIn, replies: RawOut, name: String, file: EndpointFile) -> Self {
-        // What was asked before this server was there is not its business: a server that
-        // starts again must not do once more what another one may have done.
-        let _ = requests.take_each(|_, _| Ok(()));
+    pub(crate) fn new(requests: RawIn, replies: RawOut, name: String, file: EndpointFile) -> Self {
         BytesServer { requests, replies, inbox: Inbox::default(), buffer: Vec::new(), name, _file: file }
     }
 
@@ -204,6 +213,9 @@ impl BytesClient {
         self.buffer.extend_from_slice(request);
         self.requests.set(&self.buffer)?;
         self.next += 1;
+        // Whoever can answer this request is there by now: looking attaches to it, so that
+        // its answer is not lost if it leaves before the answer is looked for.
+        let _ = self.replies.updated();
         Ok(seq)
     }
 

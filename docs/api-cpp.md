@@ -246,6 +246,48 @@ auto events = component.connect_out<Event>("/events", options);
 With `history`, the output keeps its last messages and `drain` on any input of the topic
 delivers every one of them, oldest first. Without it a topic holds its latest value only.
 
+## Services
+
+```cpp
+#include "example_interfaces/AddTwoInts.hpp"
+using example_interfaces::AddTwoInts;
+
+// A server: its step answers what arrived.
+auto service = component.serve<AddTwoInts>("/add_two_ints");
+component.run(crom::Schedule::hz(100.0), crom::Inputs(), [&](crom::Cycle &) {
+    service.serve([](const AddTwoInts::Request & request) {
+        AddTwoInts::Response response;
+        response.sum = request.a + request.b;
+        return response;
+      });
+  });
+```
+
+```cpp
+// A client: ask now, look for the answer later.
+auto service = component.client<AddTwoInts>("/add_two_ints");
+AddTwoInts::Request request;
+const std::uint64_t number = service.call(request);
+// ...in a later cycle:
+if (auto answer = service.take()) { /* answer->first == number, answer->second.sum */ }
+
+// Or, in a program that may block:
+auto response = service.call_wait(request, 1s);   // empty on timeout
+```
+
+`crom_generate_interfaces(my_node example_interfaces/srv/AddTwoInts)` generates the type
+of the service, with its `Request` and its `Response`.
+
+There are no callbacks. `Server::serve` answers every request that arrived, in order;
+`take` and `reply` do it one at a time, for a server that answers later (the `crom::Ticket`
+of a request goes with its answer). If the answer of one request throws, that request
+gets no answer, the others are answered, and the exception is thrown at the end.
+`Client::server_ready` tells whether somebody serves: a request made while nobody does is
+asked to nobody, and a server does not do what was asked before it started. Every client
+gets only its own answers. `Options::capacity` is the largest request and the largest
+response. `add_two_ints_server.cpp` and `add_two_ints_client.cpp` in `crom_examples` are
+complete programs.
+
 ## Threads and lifetime
 
 An object is used by one thread at a time; different objects (even of the same topic) may

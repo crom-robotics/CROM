@@ -197,6 +197,65 @@ fn a_request_is_answered_and_the_answer_reaches_who_asked() {
 }
 
 #[test]
+fn an_answer_outlives_the_server_that_gave_it() {
+    let t = TestDomain::new();
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+    let mut client = client_side.client::<Add>("/add").unwrap();
+    // The client never looked for a server: it asks as soon as one is there, and the
+    // server answers and leaves before the client looks for the answer.
+    for round in 0..5 {
+        let mut server = server_side.serve::<Add>("/add").unwrap();
+        let number = client.call(&AddRequest { a: round, b: 1 }).unwrap();
+        let more = client.call(&AddRequest { a: round, b: 2 }).unwrap();
+        assert_eq!(server.serve(add).unwrap(), 2);
+        drop(server);
+        assert_eq!(client.take().unwrap(), Some((number, AddResponse { sum: round + 1 })), "round {round}");
+        assert_eq!(client.take().unwrap(), Some((more, AddResponse { sum: round + 2 })), "round {round}");
+        assert_eq!(client.take().unwrap(), None);
+        assert!(!client.server_ready());
+    }
+    drop(client);
+    assert_eq!(t.data_files(), 0);
+}
+
+#[test]
+fn what_is_asked_as_soon_as_a_server_is_seen_is_answered() {
+    // A client that waits for the server and asks at once, against servers that are
+    // just starting: the request must not fall in the gap of the start of the server.
+    let t = TestDomain::new();
+    let mut client_side = t.component("client");
+    let mut client = client_side.client::<Add>("/add").unwrap();
+    for round in 0..200 {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (domain, stopped) = (t.dir.clone(), stop.clone());
+        let server = std::thread::spawn(move || {
+            let t = TestDomain { dir: domain };
+            let mut component = t.component("server");
+            let mut server = component.serve::<Add>("/add").unwrap();
+            let mut served = 0;
+            while !stopped.load(Ordering::Relaxed) {
+                served += server.serve(add).unwrap();
+                std::thread::yield_now();
+            }
+            std::mem::forget(t);
+            served
+        });
+        let deadline = Instant::now() + LONG;
+        while !client.server_ready() {
+            assert!(Instant::now() < deadline, "no server in round {round}");
+            std::hint::spin_loop();
+        }
+        let answer = client.call_wait(&AddRequest { a: round, b: 1 }, LONG).unwrap();
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(server.join().unwrap(), 1, "round {round}");
+        assert_eq!(answer, Some(AddResponse { sum: round + 1 }), "round {round}");
+        while client.server_ready() {
+            assert!(Instant::now() < deadline, "the server of round {round} stays");
+        }
+    }
+}
+
+#[test]
 fn every_client_gets_its_own_answers() {
     let t = TestDomain::new();
     let mut c = t.component("node");

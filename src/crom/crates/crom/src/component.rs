@@ -313,9 +313,13 @@ impl<S: Source> Component<S> {
         let (service, request, reply, inner) =
             self.service_records(Direction::ServiceServer, name, service_type, &options)?;
         let history = if options.history == 0 { crate::service::REPLY_HISTORY } else { options.history };
-        // The replies first: a client takes the server as there once it can be answered.
+        // What was asked before this server was there is not its business: a server that
+        // starts again must not do once more what another one may have done.
+        let mut requests = RawIn::open(&self.domain, request)?;
+        let _ = requests.take_each(|_, _| Ok(()));
+        // Only then the replies, which is what tells a client that the server is there:
+        // nothing asked once the server can be seen is thrown away.
         let replies = RawOut::create(&self.domain, reply, &Options { history, ..inner })?;
-        let requests = RawIn::open(&self.domain, request)?;
         let file = EndpointFile::publish(&self.domain.endpoints_dir(), &service)?;
         Ok(BytesServer::new(requests, replies, service.topic, file))
     }

@@ -361,8 +361,10 @@ request and waits for the answer, because it is a program that has nothing else 
 component with a step sends it and looks for the answer in a later cycle.
 
 Requests are not lost when several arrive between two looks of the server, and every
-client gets its own answers. For now services work between CROM components of one
-machine, and in Rust; ROS 2 nodes do not see them yet.
+client gets its own answers. `add_two_ints_server_cpp`, `add_two_ints_server_py`,
+`add_two_ints_client_cpp` and `add_two_ints_client_py` are the same programs in C++ and
+Python: any client can ask any server. For now services work between CROM components of
+one machine; ROS 2 nodes do not see them yet.
 
 ## Notes
 

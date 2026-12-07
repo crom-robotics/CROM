@@ -23,6 +23,7 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -31,6 +32,7 @@
 #include "gtest/gtest.h"
 
 #include "crom/crom.hpp"
+#include "example_interfaces/AddTwoInts.hpp"
 #include "geometry_msgs/PoseWithCovariance.hpp"
 #include "rcl_interfaces/ParameterDescriptor.hpp"
 #include "sensor_msgs/Image.hpp"
@@ -875,3 +877,198 @@ TEST(Run, a_request_to_shut_down_ends_the_run)
   crom::clear_shutdown();
   EXPECT_FALSE(crom::shutdown_requested());
 }
+
+using example_interfaces::AddTwoInts;
+
+namespace
+{
+
+AddTwoInts::Request numbers(std::int64_t a, std::int64_t b)
+{
+  AddTwoInts::Request request;
+  request.a = a;
+  request.b = b;
+  return request;
+}
+
+// A message type given as if it were a service type.
+struct NotAService
+{
+  static constexpr const char * TYPE = "std_msgs/msg/String";
+  using Request = String;
+  using Response = String;
+};
+
+// The service, asked with something that is not its request.
+struct Short
+{
+  static constexpr const char * TYPE = "example_interfaces/srv/AddTwoInts";
+  using Request = std_msgs::Empty;
+  using Response = AddTwoInts::Response;
+};
+
+AddTwoInts::Response add(const AddTwoInts::Request & request)
+{
+  AddTwoInts::Response response;
+  response.sum = request.a + request.b;
+  return response;
+}
+
+}  // namespace
+
+TEST(Service, a_request_is_answered_and_the_answer_reaches_who_asked)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  auto one = node.client<AddTwoInts>("/add");
+  auto other = node.client<AddTwoInts>("/add");
+  EXPECT_FALSE(one.server_ready());
+  EXPECT_FALSE(one.take());
+  auto server = node.serve<AddTwoInts>("/add");
+  EXPECT_TRUE(one.server_ready());
+  EXPECT_FALSE(server.take());
+  EXPECT_EQ(server.serve(add), 0u);
+
+  const std::uint64_t first = one.call(numbers(2, 3));
+  const std::uint64_t second = one.call(numbers(10, 20));
+  EXPECT_EQ(other.call(numbers(-4, 4)), 1u);
+  EXPECT_EQ(first, 1u);
+  EXPECT_EQ(second, 2u);
+  EXPECT_EQ(server.serve(add), 3u);
+  auto answer = one.take();
+  ASSERT_TRUE(answer);
+  EXPECT_EQ(answer->first, first);
+  EXPECT_EQ(answer->second.sum, 5);
+  answer = one.take();
+  ASSERT_TRUE(answer);
+  EXPECT_EQ(answer->first, second);
+  EXPECT_EQ(answer->second.sum, 30);
+  EXPECT_FALSE(one.take());
+  answer = other.take();
+  ASSERT_TRUE(answer);
+  EXPECT_EQ(answer->second.sum, 0);
+  EXPECT_FALSE(other.take());
+
+  // One request at a time, with its ticket.
+  one.call(numbers(7, 8));
+  auto request = server.take();
+  ASSERT_TRUE(request);
+  EXPECT_EQ(request->first, numbers(7, 8));
+  EXPECT_EQ(request->second.seq, 3u);
+  EXPECT_FALSE(one.take());
+  server.reply(request->second, add(request->first));
+  // A second answer to one request is not handed out.
+  server.reply(request->second, add(numbers(1, 1)));
+  answer = one.take();
+  ASSERT_TRUE(answer);
+  EXPECT_EQ(answer->second.sum, 15);
+  EXPECT_FALSE(one.take());
+  // An answer to what nobody asked reaches nobody.
+  server.reply(crom::Ticket{99, 1}, add(numbers(1, 1)));
+  EXPECT_FALSE(one.take());
+  EXPECT_FALSE(other.take());
+
+  // Servers and clients can be moved, and outlive their component.
+  auto moved_server = std::move(server);
+  auto moved_client = std::move(one);
+  {
+    auto gone = std::move(node);
+  }
+  moved_client.call(numbers(20, 22));
+  EXPECT_EQ(moved_server.serve(add), 1u);
+  answer = moved_client.take();
+  ASSERT_TRUE(answer);
+  EXPECT_EQ(answer->second.sum, 42);
+}
+
+TEST(Service, waiting_for_an_answer)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  auto client = node.client<AddTwoInts>("/add");
+  // Nobody serves: the wait ends by itself, and so does a negative one.
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_FALSE(client.call_wait(numbers(1, 1), 50ms));
+  EXPECT_GE(std::chrono::steady_clock::now() - start, 50ms);
+  EXPECT_FALSE(client.call_wait(numbers(1, 1), -1s));
+  EXPECT_FALSE(client.wait(0ms));
+
+  std::atomic<bool> stop{false};
+  std::atomic<int> served{0};
+  std::thread worker([&] {
+      auto other = domain.component("server");
+      auto server = other.serve<AddTwoInts>("/add");
+      while (!stop) {
+        served += static_cast<int>(server.serve(add));
+        std::this_thread::sleep_for(1ms);
+      }
+    });
+  const auto deadline = std::chrono::steady_clock::now() + 20s;
+  while (!client.server_ready() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(1ms);
+  }
+  ASSERT_TRUE(client.server_ready());
+  for (std::int64_t n = 0; n < 50; ++n) {
+    const auto response = client.call_wait(numbers(n, 1000), 20s);
+    ASSERT_TRUE(response) << n;
+    EXPECT_EQ(response->sum, n + 1000);
+  }
+  stop = true;
+  worker.join();
+  EXPECT_EQ(served, 50);
+  EXPECT_FALSE(client.server_ready());
+}
+
+TEST(Service, what_is_wrong_is_reported_and_harms_nobody)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  EXPECT_EQ(status_of([&] {node.serve<AddTwoInts>("not a name");}), crom::Status::Name);
+  EXPECT_EQ(status_of([&] {node.client<AddTwoInts>("not a name");}), crom::Status::Name);
+  // A message type is not a service type.
+  EXPECT_NE(status_of([&] {node.serve<NotAService>("/text");}), static_cast<crom::Status>(0));
+
+  auto server = node.serve<AddTwoInts>("/add");
+  auto client = node.client<AddTwoInts>("/add");
+  // An exception in the answer of one request does not cross the library, and the
+  // other requests are answered.
+  client.call(numbers(1, 1));
+  client.call(numbers(13, 0));
+  client.call(numbers(2, 2));
+  std::size_t answered = 0;
+  EXPECT_THROW(
+    server.serve(
+      [&](const AddTwoInts::Request & request) {
+        if (request.a == 13) {
+          throw std::runtime_error("unlucky");
+        }
+        ++answered;
+        return add(request);
+      }), std::runtime_error);
+  EXPECT_EQ(answered, 2u);
+  auto answer = client.take();
+  ASSERT_TRUE(answer);
+  EXPECT_EQ(answer->first, 1u);
+  answer = client.take();
+  ASSERT_TRUE(answer);
+  EXPECT_EQ(answer->first, 3u);
+  EXPECT_EQ(answer->second.sum, 4);
+  EXPECT_FALSE(client.take());
+
+  // A request that is not one is reported, and the next one is served.
+  auto broken = node.client<Short>("/add");
+  broken.call(std_msgs::Empty{});
+  client.call(numbers(5, 5));
+  EXPECT_EQ(status_of([&] {server.serve(add);}), crom::Status::Message);
+  answer = client.take();
+  ASSERT_TRUE(answer);
+  EXPECT_EQ(answer->second.sum, 10);
+  EXPECT_FALSE(broken.take());
+
+  // A request that does not fit is refused and uses no number.
+  crom::Options small;
+  small.capacity = 16;
+  auto tight = node.client<AddTwoInts>("/tight", small);
+  EXPECT_EQ(status_of([&] {tight.call(numbers(1, 2));}), crom::Status::TooLarge);
+}
+

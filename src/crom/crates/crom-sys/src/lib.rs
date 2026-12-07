@@ -24,8 +24,8 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crom::{
-    Begin, BytesIn, BytesOut, Component, Cycle, Domain, Error, Level, Logger, MessageError, Options, Port, Ports,
-    Realtime, SampleInfo, Schedule, State, Stop,
+    Begin, BytesClient, BytesIn, BytesOut, BytesServer, Component, Cycle, Domain, Error, Level, Logger, MessageError,
+    Options, Port, Ports, Realtime, SampleInfo, Schedule, State, Stop, Ticket,
 };
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -1187,6 +1187,234 @@ pub unsafe extern "C" fn crom_log_set_level(component: *mut crom_component_t, lo
         if let Some(logger) = &mut component.logger {
             logger.set_level(log_level);
         }
+        Ok(())
+    })
+}
+
+/// The server of a service.
+pub struct crom_server_t {
+    inner: BytesServer,
+}
+
+/// A client of a service.
+pub struct crom_client_t {
+    inner: BytesClient,
+}
+
+/// A request a server took: it goes back with the answer.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct crom_ticket_t {
+    /// Who asked.
+    pub client: u64,
+    /// Which of its requests it is.
+    pub seq: u64,
+}
+
+/// Serves a service.
+#[no_mangle]
+pub unsafe extern "C" fn crom_serve(
+    component: *mut crom_component_t,
+    name: *const c_char,
+    service_type: *const c_char,
+    opts: *const crom_options_t,
+    server: *mut *mut crom_server_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(server, "server")?;
+        // SAFETY: forwarded from the caller.
+        let (name, service_type) = unsafe { (text(name, "name")?, text(service_type, "service_type")?) };
+        let opts = options(opts)?;
+        // SAFETY: forwarded from the caller.
+        let inner = unsafe { handle(component, "component") }?.inner.serve_bytes(name, service_type, opts)?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(Box::into_raw(Box::new(crom_server_t { inner }))) };
+        Ok(())
+    })
+}
+
+/// Destroys a server.
+#[no_mangle]
+pub unsafe extern "C" fn crom_server_destroy(server: *mut crom_server_t) {
+    if !server.is_null() {
+        // SAFETY: a non-null handle was created by crom_serve and is not used again.
+        let owned = unsafe { Box::from_raw(server) };
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(owned)));
+    }
+}
+
+/// The next request that was not taken yet.
+#[no_mangle]
+pub unsafe extern "C" fn crom_server_take(
+    server: *mut crom_server_t,
+    data: *mut *const u8,
+    len: *mut usize,
+    ticket: *mut crom_ticket_t,
+    available: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        required(data, "data")?;
+        required(len, "len")?;
+        required(ticket, "ticket")?;
+        required(available, "available")?;
+        // SAFETY: forwarded from the caller; the output pointers were checked above.
+        unsafe {
+            match handle(server, "server")?.inner.take()? {
+                Some((bytes, taken)) => {
+                    let (client, seq) = taken.parts();
+                    data.write(bytes.as_ptr());
+                    len.write(bytes.len());
+                    ticket.write(crom_ticket_t { client, seq });
+                    available.write(true);
+                }
+                None => {
+                    data.write(std::ptr::null());
+                    len.write(0);
+                    available.write(false);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Answers the request a ticket came with.
+#[no_mangle]
+pub unsafe extern "C" fn crom_server_reply(
+    server: *mut crom_server_t,
+    ticket: *const crom_ticket_t,
+    data: *const u8,
+    len: usize,
+) -> crom_status_t {
+    guard(|| {
+        if ticket.is_null() {
+            return Err(argument("ticket is null"));
+        }
+        if data.is_null() && len > 0 {
+            return Err(argument("data is null"));
+        }
+        // SAFETY: a non-null pointer refers to a readable ticket, and `data` to `len` bytes.
+        let (ticket, bytes) =
+            unsafe { (ticket.read(), if len == 0 { &[][..] } else { std::slice::from_raw_parts(data, len) }) };
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(server, "server") }?.inner.reply(Ticket::from_parts(ticket.client, ticket.seq), bytes)?;
+        Ok(())
+    })
+}
+
+/// Makes requests to a service.
+#[no_mangle]
+pub unsafe extern "C" fn crom_client_create(
+    component: *mut crom_component_t,
+    name: *const c_char,
+    service_type: *const c_char,
+    opts: *const crom_options_t,
+    client: *mut *mut crom_client_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(client, "client")?;
+        // SAFETY: forwarded from the caller.
+        let (name, service_type) = unsafe { (text(name, "name")?, text(service_type, "service_type")?) };
+        let opts = options(opts)?;
+        // SAFETY: forwarded from the caller.
+        let inner = unsafe { handle(component, "component") }?.inner.client_bytes(name, service_type, opts)?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(Box::into_raw(Box::new(crom_client_t { inner }))) };
+        Ok(())
+    })
+}
+
+/// Destroys a client.
+#[no_mangle]
+pub unsafe extern "C" fn crom_client_destroy(client: *mut crom_client_t) {
+    if !client.is_null() {
+        // SAFETY: a non-null handle was created by crom_client_create and is not used again.
+        let owned = unsafe { Box::from_raw(client) };
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(owned)));
+    }
+}
+
+/// Whether a server of the service is there.
+#[no_mangle]
+pub unsafe extern "C" fn crom_client_ready(client: *mut crom_client_t, ready: *mut bool) -> crom_status_t {
+    guard(|| {
+        let out = required(ready, "ready")?;
+        // SAFETY: forwarded from the caller.
+        let value = unsafe { handle(client, "client") }?.inner.server_ready();
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(value) };
+        Ok(())
+    })
+}
+
+/// Sends a request.
+#[no_mangle]
+pub unsafe extern "C" fn crom_client_call(
+    client: *mut crom_client_t,
+    data: *const u8,
+    len: usize,
+    seq: *mut u64,
+) -> crom_status_t {
+    guard(|| {
+        if data.is_null() && len > 0 {
+            return Err(argument("data is null"));
+        }
+        // SAFETY: a non-null pointer refers to `len` readable bytes, as the header requires.
+        let bytes = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len) } };
+        // SAFETY: forwarded from the caller.
+        let number = unsafe { handle(client, "client") }?.inner.call(bytes)?;
+        seq_out(seq, number);
+        Ok(())
+    })
+}
+
+/// The next answer that arrived.
+#[no_mangle]
+pub unsafe extern "C" fn crom_client_take(
+    client: *mut crom_client_t,
+    data: *mut *const u8,
+    len: *mut usize,
+    seq: *mut u64,
+    available: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        required(data, "data")?;
+        required(len, "len")?;
+        required(seq, "seq")?;
+        required(available, "available")?;
+        // SAFETY: forwarded from the caller; the output pointers were checked above.
+        unsafe {
+            match handle(client, "client")?.inner.take()? {
+                Some((number, bytes)) => {
+                    data.write(bytes.as_ptr());
+                    len.write(bytes.len());
+                    seq.write(number);
+                    available.write(true);
+                }
+                None => {
+                    data.write(std::ptr::null());
+                    len.write(0);
+                    available.write(false);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Blocks until an answer may have arrived.
+#[no_mangle]
+pub unsafe extern "C" fn crom_client_wait(
+    client: *mut crom_client_t,
+    timeout_ns: i64,
+    arrived: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(arrived, "arrived")?;
+        // SAFETY: forwarded from the caller.
+        let value = unsafe { handle(client, "client") }?.inner.wait(timeout(timeout_ns))?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(value) };
         Ok(())
     })
 }

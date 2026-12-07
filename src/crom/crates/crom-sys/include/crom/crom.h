@@ -399,6 +399,71 @@ crom_status_t crom_cycle_stop(crom_cycle_t * cycle);
 /* What happened so far. */
 crom_status_t crom_cycle_report(crom_cycle_t * cycle, crom_run_report_t * report);
 
+/* ---- Services: a request, and the answer to it ----
+ *
+ * No callbacks: a server looks at the requests that arrived when it wants to (in its
+ * step) and answers them; a client sends a request and looks later for the answer.
+ * Requests and answers are encoded messages (CDR, with its header) of the types
+ * `<service type>_Request` and `<service type>_Response`.
+ *
+ *   crom_serve(component, "/add_two_ints", "example_interfaces/srv/AddTwoInts", NULL, &server);
+ *   while (crom_server_take(server, &data, &len, &ticket, &available) == CROM_OK && available) {
+ *     ... decode the request, encode the answer ...
+ *     crom_server_reply(server, &ticket, answer, answer_len);
+ *   }
+ */
+
+typedef struct crom_server_t crom_server_t;
+typedef struct crom_client_t crom_client_t;
+
+/* A request a server took: give it back with the answer. */
+typedef struct crom_ticket_t
+{
+  uint64_t client;
+  uint64_t seq;
+} crom_ticket_t;
+
+/* Serves service `name` of type `service_type` (`pkg/srv/Name`). `options` may be null;
+ * its capacity is the largest request and the largest response. A server does not get
+ * what was asked before it started. */
+crom_status_t crom_serve(
+  crom_component_t * component, const char * name, const char * service_type,
+  const crom_options_t * options, crom_server_t ** server);
+void crom_server_destroy(crom_server_t * server);
+
+/* The next request that was not taken yet, oldest first: `*available` tells. `*data`
+ * stays valid until the next call on this server. */
+crom_status_t crom_server_take(
+  crom_server_t * server, const uint8_t ** data, size_t * len, crom_ticket_t * ticket,
+  bool * available);
+
+/* Answers the request `ticket` came with. */
+crom_status_t crom_server_reply(
+  crom_server_t * server, const crom_ticket_t * ticket, const uint8_t * data, size_t len);
+
+/* Makes requests to service `name`. The service does not need to be served yet. */
+crom_status_t crom_client_create(
+  crom_component_t * component, const char * name, const char * service_type,
+  const crom_options_t * options, crom_client_t ** client);
+void crom_client_destroy(crom_client_t * client);
+
+/* Whether a server of the service is there. A request sent while there is none is not
+ * answered. */
+crom_status_t crom_client_ready(crom_client_t * client, bool * ready);
+
+/* Sends a request, without waiting. `seq` (may be null) gets its number, which its
+ * answer will carry. */
+crom_status_t crom_client_call(crom_client_t * client, const uint8_t * data, size_t len, uint64_t * seq);
+
+/* The next answer that arrived, with the number of the request it answers: `*available`
+ * tells. `*data` stays valid until the next call on this client. */
+crom_status_t crom_client_take(
+  crom_client_t * client, const uint8_t ** data, size_t * len, uint64_t * seq, bool * available);
+
+/* Blocks until an answer may have arrived, for at most `timeout_ns`. Not for a step that
+ * must not block. */
+crom_status_t crom_client_wait(crom_client_t * client, int64_t timeout_ns, bool * arrived);
+
 /* ---- Messages for people ----
  *
  * On the standard error of the program, in the format of ROS 2, and on /rosout. */

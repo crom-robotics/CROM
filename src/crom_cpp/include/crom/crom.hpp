@@ -120,6 +120,14 @@ inline std::int64_t to_ns(std::chrono::nanoseconds duration)
   return duration.count() < 0 ? 0 : static_cast<std::int64_t>(duration.count());
 }
 
+// Encodes a message into a buffer that is kept from one message to the next.
+template<typename T>
+void encode_into(const T & message, std::vector<std::uint8_t> & buffer)
+{
+  buffer.resize(cdr::encode(message, nullptr, 0));
+  cdr::encode(message, buffer.data(), buffer.size());
+}
+
 struct InDeleter
 {
   void operator()(crom_in_t * handle) const noexcept {crom_in_destroy(handle);}
@@ -133,6 +141,16 @@ struct OutDeleter
 struct ComponentDeleter
 {
   void operator()(crom_component_t * handle) const noexcept {crom_component_destroy(handle);}
+};
+
+struct ServerDeleter
+{
+  void operator()(crom_server_t * handle) const noexcept {crom_server_destroy(handle);}
+};
+
+struct ClientDeleter
+{
+  void operator()(crom_client_t * handle) const noexcept {crom_client_destroy(handle);}
 };
 
 }  // namespace detail
@@ -350,6 +368,199 @@ private:
   : handle_(handle) {}
 
   std::unique_ptr<crom_out_t, detail::OutDeleter> handle_;
+};
+
+/// A request a server took and has not answered yet: it goes back with the answer.
+struct Ticket
+{
+  std::uint64_t client = 0;
+  std::uint64_t seq = 0;
+};
+
+/// The server of a service. `S` is a generated service type, such as
+/// `example_interfaces::AddTwoInts`, with its `Request` and its `Response`.
+///
+/// There is no callback: the step of the component looks at the requests that arrived
+/// and answers them.
+///
+///   auto add = component.serve<example_interfaces::AddTwoInts>("/add_two_ints");
+///   // In the step:
+///   add.serve([](const auto & request) {
+///     example_interfaces::AddTwoInts::Response response;
+///     response.sum = request.a + request.b;
+///     return response;
+///   });
+template<typename S>
+class Server
+{
+public:
+  using Request = typename S::Request;
+  using Response = typename S::Response;
+
+  Server(Server &&) noexcept = default;
+  Server & operator=(Server &&) noexcept = default;
+
+  /// The next request that was not taken yet, oldest first, with the ticket its answer
+  /// has to carry. Nothing when there is none. A request that cannot be decoded is
+  /// taken, and reported with an exception.
+  std::optional<std::pair<Request, Ticket>> take()
+  {
+    const std::uint8_t * data = nullptr;
+    std::size_t size = 0;
+    crom_ticket_t ticket{};
+    bool available = false;
+    detail::check(crom_server_take(handle_.get(), &data, &size, &ticket, &available));
+    if (!available) {
+      return std::nullopt;
+    }
+    Request request;
+    cdr::decode(data, size, request);
+    return std::make_pair(std::move(request), Ticket{ticket.client, ticket.seq});
+  }
+
+  /// Answers the request `ticket` came with.
+  void reply(const Ticket & ticket, const Response & response)
+  {
+    detail::encode_into(response, buffer_);
+    const crom_ticket_t c{ticket.client, ticket.seq};
+    detail::check(crom_server_reply(handle_.get(), &c, buffer_.data(), buffer_.size()));
+  }
+
+  /// Answers every request that arrived with `answer(const Request &) -> Response`, and
+  /// returns how many there were. A request that cannot be decoded, or for which
+  /// `answer` throws, gets no answer: the others are still answered and the first
+  /// exception is thrown at the end.
+  template<typename F>
+  std::size_t serve(F && answer)
+  {
+    std::size_t count = 0;
+    std::exception_ptr failure;
+    for (;; ) {
+      try {
+        auto request = take();
+        if (!request) {
+          break;
+        }
+        reply(request->second, answer(static_cast<const Request &>(request->first)));
+        ++count;
+      } catch (const Error & e) {
+        // Only what one request did wrong lets the others go on.
+        if (e.status() != Status::Message) {
+          throw;
+        }
+        if (!failure) {
+          failure = std::current_exception();
+        }
+      } catch (...) {
+        if (!failure) {
+          failure = std::current_exception();
+        }
+      }
+    }
+    if (failure) {
+      std::rethrow_exception(failure);
+    }
+    return count;
+  }
+
+private:
+  friend class Component;
+  explicit Server(crom_server_t * handle)
+  : handle_(handle) {}
+
+  std::unique_ptr<crom_server_t, detail::ServerDeleter> handle_;
+  std::vector<std::uint8_t> buffer_;
+};
+
+/// A client of a service. `S` is a generated service type.
+///
+///   auto add = component.client<example_interfaces::AddTwoInts>("/add_two_ints");
+///   example_interfaces::AddTwoInts::Request request;
+///   const std::uint64_t number = add.call(request);
+///   // Later, in a step:
+///   if (auto answer = add.take()) { /* answer->first == number, answer->second.sum */ }
+template<typename S>
+class Client
+{
+public:
+  using Request = typename S::Request;
+  using Response = typename S::Response;
+
+  Client(Client &&) noexcept = default;
+  Client & operator=(Client &&) noexcept = default;
+
+  /// Whether a server of the service is there. A request sent while there is none is
+  /// not answered.
+  bool server_ready()
+  {
+    bool ready = false;
+    detail::check(crom_client_ready(handle_.get(), &ready));
+    return ready;
+  }
+
+  /// Sends a request and returns its number, which its answer will carry. It does not wait.
+  std::uint64_t call(const Request & request)
+  {
+    detail::encode_into(request, buffer_);
+    std::uint64_t seq = 0;
+    detail::check(crom_client_call(handle_.get(), buffer_.data(), buffer_.size(), &seq));
+    return seq;
+  }
+
+  /// The next answer that arrived, with the number of the request it answers. Nothing
+  /// when there is none yet.
+  std::optional<std::pair<std::uint64_t, Response>> take()
+  {
+    const std::uint8_t * data = nullptr;
+    std::size_t size = 0;
+    std::uint64_t seq = 0;
+    bool available = false;
+    detail::check(crom_client_take(handle_.get(), &data, &size, &seq, &available));
+    if (!available) {
+      return std::nullopt;
+    }
+    Response response;
+    cdr::decode(data, size, response);
+    return std::make_pair(seq, std::move(response));
+  }
+
+  /// Blocks until an answer may have arrived, for at most `timeout`. Not for a step that
+  /// must not block.
+  bool wait(std::chrono::nanoseconds timeout)
+  {
+    bool arrived = false;
+    detail::check(crom_client_wait(handle_.get(), detail::to_ns(timeout), &arrived));
+    return arrived;
+  }
+
+  /// Sends a request and waits for its answer, for at most `timeout`. Nothing if it did
+  /// not arrive in time (it may still arrive: take() hands it out then). Not for a step
+  /// that must not block.
+  std::optional<Response> call_wait(const Request & request, std::chrono::nanoseconds timeout)
+  {
+    const std::uint64_t number = call(request);
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;; ) {
+      while (auto answer = take()) {
+        if (answer->first == number) {
+          return std::move(answer->second);
+        }
+      }
+      const auto left = deadline - std::chrono::steady_clock::now();
+      if (left <= std::chrono::nanoseconds::zero()) {
+        return std::nullopt;
+      }
+      wait(std::chrono::duration_cast<std::chrono::nanoseconds>(left));
+    }
+  }
+
+private:
+  friend class Component;
+  explicit Client(crom_client_t * handle)
+  : handle_(handle) {}
+
+  std::unique_ptr<crom_client_t, detail::ClientDeleter> handle_;
+  std::vector<std::uint8_t> buffer_;
 };
 
 /// How serious a message for people is.
@@ -665,6 +876,28 @@ public:
     crom_out_t * handle = nullptr;
     detail::check(crom_connect_out(handle_.get(), topic.c_str(), T::TYPE, &c, &handle));
     return Out<T>(handle);
+  }
+
+  /// Serves a service: the requests of every client arrive here. `S` is a generated
+  /// service type; the capacity of `options` is the largest request and the largest
+  /// response. A server does not get what was asked before it started.
+  template<typename S>
+  Server<S> serve(const std::string & name, const Options & options = Options())
+  {
+    const crom_options_t c = detail::to_c(options);
+    crom_server_t * handle = nullptr;
+    detail::check(crom_serve(handle_.get(), name.c_str(), S::TYPE, &c, &handle));
+    return Server<S>(handle);
+  }
+
+  /// Makes requests to a service. The service does not need to be served yet.
+  template<typename S>
+  Client<S> client(const std::string & name, const Options & options = Options())
+  {
+    const crom_options_t c = detail::to_c(options);
+    crom_client_t * handle = nullptr;
+    detail::check(crom_client_create(handle_.get(), name.c_str(), S::TYPE, &c, &handle));
+    return Client<S>(handle);
   }
 
   /// Says something for people: on the standard error of the program, in the format of

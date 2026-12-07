@@ -205,6 +205,41 @@ events = component.connect_out(Event, '/events', crom.Options(history=32))
 With `history`, the output keeps its last messages and `drain()` on any input of the topic
 returns every one of them, oldest first. Without it a topic holds its latest value only.
 
+## Services
+
+```python
+AddTwoInts = crom.service('example_interfaces/srv/AddTwoInts')
+
+# A server: its step answers what arrived.
+service = component.serve(AddTwoInts, '/add_two_ints')
+component.run(
+    lambda cycle: service.serve(lambda request: AddTwoInts.Response(sum=request.a + request.b)),
+    hz=100.0)
+```
+
+```python
+# A client: ask now, look for the answer later.
+service = component.client(AddTwoInts, '/add_two_ints')
+number = service.call(AddTwoInts.Request(a=2, b=3))
+# ...in a later cycle:
+answer = service.take()             # (number, response), or None
+
+# Or, in a program that may block:
+response = service.call_wait(AddTwoInts.Request(a=2, b=3), 1.0)   # None on timeout
+```
+
+`crom.service()` gives the type of a service, with its `Request` and `Response` classes.
+
+There are no callbacks. `Server.serve` answers every request that arrived, in order;
+`take` and `reply` do it one at a time, for a server that answers later (the `crom.Ticket`
+of a request goes with its answer). If the answer of one request raises, that request gets
+no answer, the others are answered, and the exception is raised at the end.
+`Client.server_ready()` tells whether somebody serves: a request made while nobody does is
+asked to nobody, and a server does not do what was asked before it started. Every client
+gets only its own answers. `Options.capacity` is the largest request and the largest
+response. `add_two_ints_server.py` and `add_two_ints_client.py` in `crom_examples` are
+complete programs.
+
 ## Lifetime and threads
 
 Components, inputs and outputs are released when they are no longer referenced, with

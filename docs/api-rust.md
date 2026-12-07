@@ -233,7 +233,7 @@ There are no callbacks. `Server::serve` answers every request that arrived, in o
 `take` and `reply` do it one at a time, for a server that answers later (the `Ticket` of a
 request goes with its answer). `Client::server_ready` tells whether somebody serves: a
 request made while nobody does is asked to nobody, and a server does not do what was asked
-before it started. Every client gets only its own answers. `Options::capacity` is the
+before it started. An answer is not lost because the server that gave it has left. Every client gets only its own answers. `Options::capacity` is the
 largest request and the largest response.
 
 A service type implements `crom::Service` (its name, `pkg/srv/Name`, and its request and

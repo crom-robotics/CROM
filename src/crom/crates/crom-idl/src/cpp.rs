@@ -23,7 +23,9 @@
 //! The structures are not the ones `rosidl` generates (`<package>::msg::<Name>`):
 //! both can be used in the same program.
 
-use crate::{Arity, BaseType, ConstValue, Error, Field, MessageSpec, Primitive, Registry, Source, TypeName};
+use crate::{
+    Arity, BaseType, ConstValue, Error, Field, InterfaceKind, MessageSpec, Primitive, Registry, Source, TypeName,
+};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -397,6 +399,14 @@ impl Generator {
             "  /// ROS 2 type hash.\n  static constexpr const char * TYPE_HASH = {};",
             literal(&self.hashes[&spec.name])
         );
+        if t.kind == InterfaceKind::Srv && t.base_name() == t.name {
+            // What crom::Server and crom::Client need to know of a service.
+            let _ = writeln!(
+                out,
+                "  /// What is asked, and what is answered.\n  using Request = {0}_Request;\n  using Response = {0}_Response;",
+                t.name
+            );
+        }
         if !spec.constants.is_empty() {
             out.push('\n');
         }
@@ -615,6 +625,31 @@ mod tests {
         assert_eq!(headers.keys().collect::<Vec<_>>(), ["b/Do_Request.hpp", "b/Do_Response.hpp"]);
         assert!(headers["b/Do_Response.hpp"].contains("struct Do_Response\n{"));
         assert!(headers["b/Do_Response.hpp"].contains("TYPE = \"b/srv/Do_Response\""));
+    }
+
+    #[test]
+    fn a_service_names_its_request_and_its_response() {
+        let mut s = MemorySource::new();
+        s.insert("builtin_interfaces/msg/Time", "int32 sec\nuint32 nanosec")
+            .insert(
+                "service_msgs/msg/ServiceEventInfo",
+                "uint8 event_type\nbuiltin_interfaces/Time stamp\nchar[16] client_gid\nint64 sequence_number",
+            )
+            .insert("b/srv/Do", "int32 x\n---\nbool ok")
+            .insert("b/msg/Plain", "int32 x");
+        let mut r = Registry::new(s);
+        let headers = generate(&mut r, &["b/srv/Do", "b/msg/Plain"]).unwrap();
+        for part in ["b/Do.hpp", "b/Do_Request.hpp", "b/Do_Response.hpp", "b/Do_Event.hpp"] {
+            assert!(headers.contains_key(part), "{part} in {:?}", headers.keys());
+        }
+        let h = &headers["b/Do.hpp"];
+        assert!(h.contains("TYPE = \"b/srv/Do\""));
+        assert!(h.contains("#include \"b/Do_Request.hpp\""));
+        assert!(h.contains("  using Request = Do_Request;\n  using Response = Do_Response;\n"));
+        // Only a service has them.
+        for other in ["b/Do_Request.hpp", "b/Do_Event.hpp", "b/Plain.hpp"] {
+            assert!(!headers[other].contains("using Request"), "{other}");
+        }
     }
 
     #[test]

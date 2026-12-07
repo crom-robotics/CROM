@@ -119,8 +119,9 @@ A component serves a service by looking, in its step, at the requests that arriv
 answering them; a client sends a request and takes the answer when it is there. When each
 request is served is decided by the schedule of the server, not by its clients. Every
 request is served once, in order, and every client gets its own answers. A server does not
-do what was asked before it started. (Between CROM components of one machine and in Rust,
-for now.)
+do what was asked before it started, and an answer is not lost because the server that
+gave it has left. In Rust, C++, Python and C. (Between CROM components of one machine, for
+now.)
 
 ## Messages for people
 

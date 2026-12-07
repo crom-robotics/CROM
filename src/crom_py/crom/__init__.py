@@ -41,10 +41,10 @@ from ._lib import Error, Status
 from ._messages import decode as _decode, encode as _encode, message, Message
 
 __all__ = [
-    'clear_shutdown', 'Component', 'Cycle', 'Error', 'In', 'Message', 'Options', 'Out', 'Rate',
-    'request_shutdown', 'RunReport', 'SampleInfo', 'Sequence', 'shutdown_requested', 'Status',
-    'Stop',
-    'message',
+    'clear_shutdown', 'Client', 'Component', 'Cycle', 'Error', 'In', 'Message', 'Options', 'Out',
+    'Rate', 'request_shutdown', 'RunReport', 'SampleInfo', 'Sequence', 'Server', 'Service',
+    'shutdown_requested', 'Status', 'Stop', 'Ticket',
+    'message', 'service',
 ]
 
 # Longest uninterrupted sleep inside the library, so that Ctrl-C is answered promptly.
@@ -330,6 +330,223 @@ class Out(_Handle):
         _lib.check(_lib.lib.crom_out_remap(self._get(), _lib.text(topic, 'the topic')))
 
 
+@dataclasses.dataclass(frozen=True)
+class Service:
+    """A service type: what ``package/srv/Name`` describes. See :func:`service`."""
+
+    #: ROS type name, ``package/srv/Name``.
+    TYPE: str
+    #: The class of what is asked.
+    Request: type
+    #: The class of what is answered.
+    Response: type
+
+
+_services = {}
+_services_lock = threading.Lock()
+
+
+def service(ros_type):
+    """Return the request and response classes of a service, given as ``'package/srv/Name'``.
+
+        AddTwoInts = crom.service('example_interfaces/srv/AddTwoInts')
+        request = AddTwoInts.Request(a=2, b=3)
+    """
+    parts = _lib.text(ros_type, 'the service type').decode().split('/')
+    if len(parts) != 3 or parts[1] != 'srv' or '_' in parts[2] or not all(parts):
+        raise Error(Status.TYPE, f"'{ros_type}' is not a service type (package/srv/Name)")
+    with _services_lock:
+        found = _services.get(ros_type)
+        if found is None:
+            found = Service(
+                ros_type, message(ros_type + '_Request'), message(ros_type + '_Response'))
+            _services[ros_type] = found
+        return found
+
+
+def _service_type(service_type):
+    if isinstance(service_type, str):
+        return service(service_type)
+    if isinstance(service_type, Service):
+        return service_type
+    raise Error(
+        Status.ARGUMENT, 'the service type must come from crom.service() or be a type name')
+
+
+@dataclasses.dataclass(frozen=True)
+class Ticket:
+    """A request a server took and has not answered yet: it goes back with the answer."""
+
+    client: int
+    seq: int
+
+
+def _view(data, size):
+    # Decoded straight from memory that stays untouched until the next call.
+    return (ctypes.c_ubyte * size.value).from_address(data.value) if size.value else b''
+
+
+class Server(_Handle):
+    """The server of a service.
+
+    There is no callback: the step of the component looks at the requests that arrived
+    and answers them.
+
+        add = component.serve(AddTwoInts, '/add_two_ints')
+        # In the step:
+        add.serve(lambda request: AddTwoInts.Response(sum=request.a + request.b))
+    """
+
+    _destroy = _lib.lib.crom_server_destroy
+
+    def __init__(self, pointer, service_type):
+        super().__init__(pointer)
+        self._service = service_type
+
+    @property
+    def service(self):
+        """The type of the service."""
+        return self._service
+
+    def take(self):
+        """Return the next request not taken yet and its ticket, or ``None``.
+
+        Requests come oldest first. One that cannot be decoded is taken, and reported
+        with an exception.
+        """
+        data, size = ctypes.c_void_p(), ctypes.c_size_t()
+        ticket, available = _lib.CTicket(), ctypes.c_bool()
+        _lib.check(_lib.lib.crom_server_take(
+            self._get(), ctypes.byref(data), ctypes.byref(size), ctypes.byref(ticket),
+            ctypes.byref(available)))
+        if not available.value:
+            return None
+        taken = Ticket(ticket.client, ticket.seq)
+        return _decode(self._service.Request, _view(data, size)), taken
+
+    def reply(self, ticket, response):
+        """Answer the request ``ticket`` came with."""
+        if not isinstance(ticket, Ticket):
+            raise Error(Status.ARGUMENT, 'the ticket must be the one that came with the request')
+        if not isinstance(response, self._service.Response):
+            raise Error(
+                Status.MESSAGE,
+                f'expected {self._service.Response.TYPE}, got {type(response).__name__}')
+        data = _encode(response)
+        c_ticket = _lib.CTicket(ticket.client, ticket.seq)
+        _lib.check(_lib.lib.crom_server_reply(
+            self._get(), ctypes.byref(c_ticket), data, len(data)))
+
+    def serve(self, answer):
+        """Answer every request that arrived with ``answer(request)``; return how many.
+
+        A request that cannot be decoded, or for which ``answer`` raises, gets no answer:
+        the others are still answered and the first exception is raised at the end.
+        """
+        if not callable(answer):
+            raise Error(Status.ARGUMENT, 'answer must be callable')
+        count, failure = 0, None
+        while True:
+            try:
+                taken = self.take()
+                if taken is None:
+                    break
+                request, ticket = taken
+                self.reply(ticket, answer(request))
+                count += 1
+            except Error as error:
+                # Only what one request did wrong lets the others go on.
+                if error.status != Status.MESSAGE:
+                    raise
+                failure = failure or error
+            except Exception as error:  # noqa: B902 - reported after the others are answered
+                failure = failure or error
+        if failure is not None:
+            raise failure
+        return count
+
+
+class Client(_Handle):
+    """A client of a service.
+
+        add = component.client(AddTwoInts, '/add_two_ints')
+        number = add.call(AddTwoInts.Request(a=2, b=3))
+        # Later, in a step:
+        answer = add.take()         # (number, response), or None
+    """
+
+    _destroy = _lib.lib.crom_client_destroy
+
+    def __init__(self, pointer, service_type):
+        super().__init__(pointer)
+        self._service = service_type
+
+    @property
+    def service(self):
+        """The type of the service."""
+        return self._service
+
+    def server_ready(self):
+        """Whether a server is there. A request sent while there is none is not answered."""
+        ready = ctypes.c_bool()
+        _lib.check(_lib.lib.crom_client_ready(self._get(), ctypes.byref(ready)))
+        return ready.value
+
+    def call(self, request):
+        """Send a request, without waiting; return its number, which its answer carries."""
+        if not isinstance(request, self._service.Request):
+            raise Error(
+                Status.MESSAGE,
+                f'expected {self._service.Request.TYPE}, got {type(request).__name__}')
+        data = _encode(request)
+        seq = ctypes.c_uint64()
+        _lib.check(_lib.lib.crom_client_call(self._get(), data, len(data), ctypes.byref(seq)))
+        return seq.value
+
+    def take(self):
+        """Return the next answer that arrived, as ``(number, response)``, or ``None``."""
+        data, size = ctypes.c_void_p(), ctypes.c_size_t()
+        seq, available = ctypes.c_uint64(), ctypes.c_bool()
+        _lib.check(_lib.lib.crom_client_take(
+            self._get(), ctypes.byref(data), ctypes.byref(size), ctypes.byref(seq),
+            ctypes.byref(available)))
+        if not available.value:
+            return None
+        return seq.value, _decode(self._service.Response, _view(data, size))
+
+    def wait(self, timeout):
+        """Block until an answer may have arrived, for at most ``timeout`` seconds."""
+        deadline = time.monotonic() + _seconds_to_ns(timeout, 'timeout') / 1e9
+        arrived = ctypes.c_bool()
+        while True:
+            # In slices, so that Ctrl-C is answered promptly.
+            left = deadline - time.monotonic()
+            _lib.check(_lib.lib.crom_client_wait(
+                self._get(), int(max(min(left, _WAIT_SLICE), 0.0) * 1e9), ctypes.byref(arrived)))
+            if arrived.value or left <= 0:
+                return arrived.value
+
+    def call_wait(self, request, timeout):
+        """Send a request and wait for its answer, for at most ``timeout`` seconds.
+
+        Returns ``None`` if it did not arrive in time (it may still arrive: :meth:`take`
+        hands it out then). Not for a step that must not block.
+        """
+        deadline = time.monotonic() + _seconds_to_ns(timeout, 'timeout') / 1e9
+        number = self.call(request)
+        while True:
+            while True:
+                answer = self.take()
+                if answer is None:
+                    break
+                if answer[0] == number:
+                    return answer[1]
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            self.wait(left)
+
+
 class Component(_Handle):
     """A component. It appears on the ROS graph as a node with this name.
 
@@ -362,6 +579,30 @@ class Component(_Handle):
     def connect_out(self, message_type, topic, options=None):
         """Connect to a topic for writing. A topic admits several writers."""
         return self._connect(_lib.lib.crom_connect_out, Out, message_type, topic, options)
+
+    def serve(self, service_type, name, options=None):
+        """Serve a service: the requests of every client arrive at the returned server.
+
+        ``service_type`` comes from :func:`service` (or is its name). The capacity of
+        ``options`` is the largest request and the largest response. A server does not
+        get what was asked before it started.
+        """
+        return self._service(_lib.lib.crom_serve, Server, service_type, name, options)
+
+    def client(self, service_type, name, options=None):
+        """Make requests to a service. It does not need to be served yet."""
+        return self._service(_lib.lib.crom_client_create, Client, service_type, name, options)
+
+    def _service(self, function, wrapper, service_type, name, options):
+        found = _service_type(service_type)
+        if options is not None and not isinstance(options, Options):
+            raise Error(Status.ARGUMENT, 'options must be a crom.Options')
+        c_options = (options or Options())._to_c()
+        pointer = ctypes.c_void_p()
+        _lib.check(function(
+            self._get(), _lib.text(name, 'the name of the service'), found.TYPE.encode(),
+            ctypes.byref(c_options), ctypes.byref(pointer)))
+        return wrapper(pointer, found)
 
     def run(self, step, *, hz=None, period=None, inputs=(), deadline=None, max_cycles=None,
             handle_signals=True, on_transition=None, start='active'):

@@ -656,3 +656,153 @@ def test_messages_for_people_and_outputs_that_keep_their_messages(domain, capfd)
     assert reader.drain() == [] and reader.get().data == 'event 4'
     assert status_of(component.connect_out, String, '/x', crom.Options(history=-1)) == crom.Status.ARGUMENT
 
+
+
+AddTwoInts = crom.service('example_interfaces/srv/AddTwoInts')
+
+
+def add(request):
+    return AddTwoInts.Response(sum=request.a + request.b)
+
+
+def test_a_request_is_answered_and_the_answer_reaches_who_asked(domain):
+    node = domain.component('node')
+    one = node.client(AddTwoInts, '/add')
+    other = node.client('example_interfaces/srv/AddTwoInts', '/add')
+    assert not one.server_ready()
+    assert one.take() is None
+    server = node.serve(AddTwoInts, '/add')
+    assert one.server_ready()
+    assert server.take() is None
+    assert server.serve(add) == 0
+    assert server.service is AddTwoInts and one.service is AddTwoInts
+
+    first = one.call(AddTwoInts.Request(a=2, b=3))
+    second = one.call(AddTwoInts.Request(a=10, b=20))
+    assert other.call(AddTwoInts.Request(a=-4, b=4)) == 1
+    assert (first, second) == (1, 2)
+    assert server.serve(add) == 3
+    assert one.take() == (1, AddTwoInts.Response(sum=5))
+    assert one.take() == (2, AddTwoInts.Response(sum=30))
+    assert one.take() is None
+    assert other.take() == (1, AddTwoInts.Response(sum=0))
+    assert other.take() is None
+
+    # One request at a time, with its ticket.
+    one.call(AddTwoInts.Request(a=7, b=8))
+    request, ticket = server.take()
+    assert request == AddTwoInts.Request(a=7, b=8)
+    assert ticket.seq == 3
+    assert one.take() is None
+    server.reply(ticket, add(request))
+    # A second answer to one request is not handed out.
+    server.reply(ticket, AddTwoInts.Response(sum=-1))
+    assert one.take() == (3, AddTwoInts.Response(sum=15))
+    assert one.take() is None
+    # An answer to what nobody asked reaches nobody.
+    server.reply(crom.Ticket(99, 1), AddTwoInts.Response(sum=1))
+    assert one.take() is None and other.take() is None
+
+    # A server does not get what was asked before it started.
+    one.call(AddTwoInts.Request(a=1, b=1))
+    server.close()
+    assert not one.server_ready()
+    with node.serve(AddTwoInts, '/add') as again:
+        assert again.take() is None
+        one.call(AddTwoInts.Request(a=20, b=22))
+        assert again.serve(add) == 1
+    assert one.take() == (5, AddTwoInts.Response(sum=42))
+
+
+def test_waiting_for_an_answer(domain):
+    node = domain.component('node')
+    client = node.client(AddTwoInts, '/add')
+    # Nobody serves: the wait ends by itself, and so does one of no time at all.
+    start = time.monotonic()
+    assert client.call_wait(AddTwoInts.Request(a=1, b=1), 0.05) is None
+    assert time.monotonic() - start >= 0.05
+    assert client.call_wait(AddTwoInts.Request(a=1, b=1), 0) is None
+    assert client.wait(0) is False
+
+    stop, served = threading.Event(), []
+
+    def work():
+        with domain.component('server') as other, other.serve(AddTwoInts, '/add') as server:
+            while not stop.is_set():
+                served.append(server.serve(add))
+                time.sleep(0.001)
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    try:
+        deadline = time.monotonic() + 20
+        while not client.server_ready() and time.monotonic() < deadline:
+            time.sleep(0.001)
+        assert client.server_ready()
+        for n in range(50):
+            assert client.call_wait(AddTwoInts.Request(a=n, b=1000), 20) == (
+                AddTwoInts.Response(sum=n + 1000))
+    finally:
+        stop.set()
+        worker.join()
+    assert sum(served) == 50
+    assert not client.server_ready()
+
+
+def test_what_is_wrong_with_a_service_is_reported_and_harms_nobody(domain):
+    node = domain.component('node')
+    # Types that are not service types.
+    for bad in ('std_msgs/msg/String', 'example_interfaces/srv/AddTwoInts_Request', 'srv', ''):
+        assert status_of(crom.service, bad) == crom.Status.TYPE
+    assert status_of(crom.service, 7) == crom.Status.ARGUMENT
+    assert status_of(crom.service, 'nothing/srv/Nothing') == crom.Status.TYPE
+    assert status_of(node.serve, String, '/add') == crom.Status.ARGUMENT
+    assert status_of(node.client, None, '/add') == crom.Status.ARGUMENT
+    assert status_of(node.serve, AddTwoInts, 'not a name') == crom.Status.NAME
+    assert status_of(node.client, AddTwoInts, 'not a name') == crom.Status.NAME
+    assert status_of(node.serve, AddTwoInts, 5) == crom.Status.ARGUMENT
+    assert status_of(node.serve, AddTwoInts, '/add', options=3) == crom.Status.ARGUMENT
+    assert crom.service('example_interfaces/srv/AddTwoInts') is AddTwoInts
+
+    server = node.serve(AddTwoInts, '/add')
+    client = node.client(AddTwoInts, '/add')
+    assert status_of(client.call, AddTwoInts.Response(sum=1)) == crom.Status.MESSAGE
+    assert status_of(client.call, 'two and three') == crom.Status.MESSAGE
+    assert status_of(server.reply, crom.Ticket(1, 1), AddTwoInts.Request()) == crom.Status.MESSAGE
+    assert status_of(server.reply, (1, 1), AddTwoInts.Response()) == crom.Status.ARGUMENT
+    assert status_of(server.serve, None) == crom.Status.ARGUMENT
+    assert status_of(client.wait, 'soon') == crom.Status.ARGUMENT
+    # None of that used a number.
+    assert client.call(AddTwoInts.Request(a=1, b=1)) == 1
+
+    # An exception in the answer of one request is raised after the others are answered.
+    client.call(AddTwoInts.Request(a=13, b=0))
+    client.call(AddTwoInts.Request(a=2, b=2))
+
+    def unlucky(request):
+        if request.a == 13:
+            raise ValueError('unlucky')
+        return add(request)
+
+    with pytest.raises(ValueError, match='unlucky'):
+        server.serve(unlucky)
+    assert client.take() == (1, AddTwoInts.Response(sum=2))
+    assert client.take() == (3, AddTwoInts.Response(sum=4))
+    assert client.take() is None
+    # An answer of the wrong kind is no answer, and the next request is served.
+    client.call(AddTwoInts.Request(a=1, b=1))
+    client.call(AddTwoInts.Request(a=5, b=5))
+    answers = iter(['five', AddTwoInts.Response(sum=10)])
+    assert status_of(server.serve, lambda _request: next(answers)) == crom.Status.MESSAGE
+    assert client.take() == (5, AddTwoInts.Response(sum=10))
+
+    # A request that does not fit is refused and uses no number.
+    tight = node.client(AddTwoInts, '/tight', crom.Options(capacity=16))
+    assert status_of(tight.call, AddTwoInts.Request(a=1, b=2)) == crom.Status.TOO_LARGE
+
+    # Closed, they refuse to work.
+    server.close()
+    client.close()
+    assert status_of(server.take) == crom.Status.ARGUMENT
+    assert status_of(client.call, AddTwoInts.Request()) == crom.Status.ARGUMENT
+    assert status_of(client.server_ready) == crom.Status.ARGUMENT

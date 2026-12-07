@@ -377,27 +377,43 @@ def test_a_heater_in_every_language_is_taken_through_its_life_from_outside(proce
             shutil.rmtree(shm, ignore_errors=True)
 
 
-def test_a_service_is_served_and_asked(processes):
+# Rust, C++ and Python have services; every server is asked by every client.
+SERVICE_LANGUAGES = [name for name in LANGUAGES if name != 'ada']
+
+
+@pytest.mark.parametrize('server', SERVICE_LANGUAGES)
+def test_a_service_is_served_and_asked(processes, server):
     # The service of the ROS 2 demos, between CROM components: no daemon, no network.
     shm = pathlib.Path(f'/dev/shm/crom-service-{os.getpid()}')
     shutil.rmtree(shm, ignore_errors=True)
     env = domain_env(shm, 33)
-    client = [required('crom_examples', 'add_two_ints_client')]
+    clients = {
+        name: [required('crom_examples', 'add_two_ints_client' + LANGUAGES[name])]
+        for name in SERVICE_LANGUAGES}
     try:
-        log = processes.start('server', [required('crom_examples', 'add_two_ints_server')], env)
-        for a, b in ((2, 3), (-7, 7), (2**40, 1)):
-            done = subprocess.run(
-                client + [str(a), str(b)], env=env, capture_output=True, text=True, timeout=TIMEOUT)
-            assert done.returncode == 0, done.stdout + done.stderr
-            assert done.stdout.strip() == f'Result of add_two_ints: {a + b}', done.stdout
-        # Several clients at once: each one gets its own answer.
+        log = processes.start(
+            'server', [required('crom_examples', 'add_two_ints_server' + LANGUAGES[server])], env)
+        asked = 0
+        for client in clients.values():
+            # The last one wraps around, as the sum of two 64-bit numbers does.
+            for a, b, total in ((2, 3, 5), (-7, 7, 0), (2**40, 1, 2**40 + 1), (2**63 - 1, 1, -2**63)):
+                done = subprocess.run(
+                    client + [str(a), str(b)], env=env, capture_output=True, text=True,
+                    timeout=TIMEOUT)
+                assert done.returncode == 0, done.stdout + done.stderr
+                assert done.stdout.strip() == f'Result of add_two_ints: {total}', done.stdout
+                asked += 1
+        # Several clients at once, of every language: each one gets its own answer.
         several = [
-            subprocess.Popen(client + [str(n), '1000'], env=env, stdout=subprocess.PIPE, text=True)
-            for n in range(8)]
+            subprocess.Popen(
+                clients[SERVICE_LANGUAGES[n % len(SERVICE_LANGUAGES)]] + [str(n), '1000'], env=env,
+                stdout=subprocess.PIPE, text=True)
+            for n in range(9)]
         for n, running in enumerate(several):
             out, _ = running.communicate(timeout=TIMEOUT)
             assert running.returncode == 0 and out.strip() == f'Result of add_two_ints: {n + 1000}', out
-        assert len(lines_with(log, 'Incoming request')) == 11, log.read_text()
+        asked += len(several)
+        assert len(lines_with(log, 'Incoming request')) == asked, log.read_text()
         # The service is listed as one; the topics it is made of are not shown.
         listed = subprocess.run(
             [required('bin', 'crom'), 'service', 'list', '-t'], env=env, capture_output=True,
