@@ -12,7 +12,7 @@ edition = "2021"
 rust-version = "1.75"
 license = "Apache-2.0"
 authors = ["Francisco Martín Rico <fmrico@gmail.com>"]
-repository = "https://github.com/fmrico/crom"
+repository = "https://github.com/crom-robotics/CROM"
 
 [workspace.lints.rust]
 missing_docs = "warn"

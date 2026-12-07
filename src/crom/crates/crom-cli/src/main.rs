@@ -121,6 +121,28 @@ fn run() -> Result<(), String> {
             let view = View::take(&domain)?;
             print!("{}", crom_cli::param::run(&mut component()?, &view, &action, timeout)?);
         }
+        Command::BagInfo { file } => print!("{}", crom_cli::bag::info(&file)?.report(&file)),
+        Command::BagRecord { out, topics, all, duration } => {
+            use crom_cli::bag;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            let out = out.unwrap_or_else(|| bag::default_name(u64::try_from(now).unwrap_or(0)));
+            // Ctrl-C ends the recording in order: the file is closed.
+            crom::shutdown::install().map_err(|e| e.to_string())?;
+            let mut registry = Registry::new(ShareDirs::from_env());
+            let options = bag::RecordOptions { out, topics, all, duration };
+            println!("Recording to {} (Ctrl-C to stop)", options.out);
+            let done = bag::record(&mut component()?, &mut registry, &options, &crom::shutdown::requested, |line| {
+                println!("{line}");
+            })?;
+            print!("{}", done.report());
+        }
+        Command::BagPlay(options) => {
+            crom::shutdown::install().map_err(|e| e.to_string())?;
+            let done = crom_cli::bag::play(&mut component()?, &options, &crom::shutdown::requested, |line| {
+                println!("{line}");
+            })?;
+            println!("{} messages of {} topics played", done.messages, done.topics);
+        }
         Command::LifecycleList => print!("{}", monitor::lifecycle_list(&View::take(&domain)?)),
         Command::LifecycleGet { node } => {
             let node = crom_core::names::resolve("/", "crom", &node).map_err(|e| e.to_string())?;

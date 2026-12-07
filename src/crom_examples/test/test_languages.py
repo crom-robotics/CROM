@@ -566,6 +566,69 @@ def test_transforms_are_told_and_asked(processes, teller):
         shutil.rmtree(shm, ignore_errors=True)
 
 
+def recorded(text, topic='/chatter'):
+    """Return how many messages of a topic `crom bag` says there are."""
+    for line in text.splitlines():
+        words = line.replace('Topics:', '').split()
+        if words and words[0] == topic:
+            return int(words[-1])
+    raise AssertionError(f'{topic} is not in:\n{text}')
+
+
+def test_what_a_system_says_is_recorded_and_played_back(processes):
+    # A talker is recorded for a while. Later, with the talker gone, the recording is
+    # played to a listener, which hears what the talker said. No daemon, no network.
+    shm = pathlib.Path(f'/dev/shm/crom-bag-{os.getpid()}')
+    shutil.rmtree(shm, ignore_errors=True)
+    env = domain_env(shm, 37)
+    crom = required('bin', 'crom')
+    file = str(processes.tmp_path / 'run.mcap')
+    try:
+        talker = processes.start('talker', [required('crom_examples', 'talker')], env)
+        record = processes.start('record', [crom, 'bag', 'record', '-o', file, '/chatter'], env)
+        wait_until(
+            lambda: lines_with(record, 'Recording /chatter [example_interfaces/msg/String]'),
+            'the recorder to find the topic', [record, talker])
+        time.sleep(3.2)
+        # Ctrl-C ends the recording in order: the file is closed, and it says what it holds.
+        assert processes.interrupt('record') == 0, record.read_text()
+        written = lines_with(record, 'messages of 1 topics written to')
+        assert written, record.read_text()
+        count = int(written[0].split()[0])
+        assert 3 <= count <= 6, record.read_text()
+        processes.kill('talker')
+
+        info = subprocess.run(
+            [crom, 'bag', 'info', file], env=env, capture_output=True, text=True, timeout=TIMEOUT)
+        assert info.returncode == 0, info.stderr
+        assert f'Messages:  {count}\n' in info.stdout, info.stdout
+        assert recorded(info.stdout) == count
+        assert 'Cut short' not in info.stdout
+
+        # A recording is never written over.
+        again = subprocess.run(
+            [crom, 'bag', 'record', '-o', file, '/chatter', '--duration', '0.1'], env=env,
+            capture_output=True, text=True, timeout=TIMEOUT)
+        assert again.returncode != 0 and 'cannot write' in again.stderr, again
+
+        listener = processes.start('listener', [required('crom_examples', 'listener')], env)
+        time.sleep(0.5)
+        began = time.monotonic()
+        play = run_to_the_end([crom, 'bag', 'play', file], env, [listener])
+        assert play.returncode == 0, play.stderr
+        assert f'{count} messages of 1 topics played' in play.stdout, play.stdout
+        # With the pace it was recorded at: one message per second.
+        assert time.monotonic() - began >= count - 1.5
+        wait_until(lambda: len(heard(listener)) >= count, 'the listener to hear it', [listener])
+        said_then = [line.split('I heard: ')[1] for line in heard(listener)]
+        assert len(said_then) == count, said_then
+        numbers = [int(text.strip('[]').split(': ')[1]) for text in said_then]
+        assert numbers == list(range(numbers[0], numbers[0] + count)), said_then
+    finally:
+        processes.stop()
+        shutil.rmtree(shm, ignore_errors=True)
+
+
 # Rust, C++ and Python have services; every server is asked by every client.
 SERVICE_LANGUAGES = [name for name in LANGUAGES if name != 'ada']
 
@@ -1040,6 +1103,88 @@ def test_transforms_are_shared_with_ros_2(processes):
         wait_until(lambda: len(where(log)) >= 3, 'the listener to find the moon in galaxy', logs)
         for x, y, _ in where(log):
             assert 1.4 < ((x - 10.0) ** 2 + y * y) ** 0.5 < 2.6, log.read_text()
+    finally:
+        processes.stop()
+        shutil.rmtree(shm, ignore_errors=True)
+
+
+@pytest.mark.skipif(
+    executable('rmw_zenoh_cpp', 'rmw_zenohd') is None or not has_ros2('ros2bag')
+    or not has_ros2('rosbag2_storage_mcap'),
+    reason='needs rmw_zenoh_cpp and ros2 bag with MCAP')
+def test_recordings_are_shared_with_ros_2(processes):
+    port = free_port()
+    shm = pathlib.Path(f'/dev/shm/crom-ros-bag-{os.getpid()}')
+    shutil.rmtree(shm, ignore_errors=True)
+    env = domain_env(shm, 27)
+    env.update(
+        RMW_IMPLEMENTATION='rmw_zenoh_cpp', ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST',
+        CROM_ZENOH_ROUTER=f'tcp/127.0.0.1:{port}', ROS_LOG_DIR=str(processes.tmp_path / 'ros_log'))
+    router_env = dict(env, ZENOH_CONFIG_OVERRIDE=(
+        f'listen/endpoints=["tcp/127.0.0.1:{port}"];scouting/multicast/enabled=false'))
+    env['ZENOH_CONFIG_OVERRIDE'] = (
+        f'connect/endpoints=["tcp/127.0.0.1:{port}"];scouting/multicast/enabled=false')
+    crom = required('bin', 'crom')
+    ours = str(processes.tmp_path / 'crom.mcap')
+    theirs = processes.tmp_path / 'rosbag'
+    try:
+        router = processes.start('router', [required('rmw_zenoh_cpp', 'rmw_zenohd')], router_env)
+        time.sleep(2.0)
+        cromd = processes.start('cromd', [required('crom', 'cromd')], env)
+        time.sleep(0.5)
+        talker = processes.start('talker', [required('crom_examples', 'talker')], env)
+
+        # The same system recorded by both, at the same time.
+        rosbag = processes.start(
+            'rosbag', ['ros2', 'bag', 'record', '-o', str(theirs), '--topics', '/chatter'], env)
+        logs = [rosbag, talker, cromd, router]
+        wait_until(
+            lambda: lines_with(rosbag, 'All requested topics are subscribed'),
+            'ros2 bag to subscribe', logs)
+        made = run_to_the_end(
+            [crom, 'bag', 'record', '-o', ours, '/chatter', '--duration', '3.5'], env, logs)
+        assert made.returncode == 0, made.stderr
+        assert processes.interrupt('rosbag', timeout=30.0) == 0, rosbag.read_text()
+        processes.kill('talker')
+        count = recorded(made.stdout)
+        assert 3 <= count <= 6, made.stdout
+
+        # ROS 2 reads what CROM recorded, and plays it to a component.
+        info = run_to_the_end(['ros2', 'bag', 'info', ours], env, logs)
+        assert (
+            f'Topic: /chatter | Type: example_interfaces/msg/String | Count: {count} |'
+            in said(info)), said(info)
+        listener = processes.start('listener', [required('crom_examples', 'listener')], env)
+        time.sleep(1.0)
+        played = run_to_the_end(['ros2', 'bag', 'play', ours], env, logs + [listener])
+        assert played.returncode == 0, said(played)
+        wait_until(
+            lambda: len(heard(listener)) >= count, 'the listener to hear what ROS 2 plays',
+            logs + [listener])
+        time.sleep(0.5)
+        assert len(heard(listener)) == count, listener.read_text()
+        processes.kill('listener')
+
+        # CROM reads what ROS 2 recorded, and plays it to a node of ROS 2.
+        file = sorted(theirs.glob('*.mcap'))[0]
+        info = subprocess.run(
+            [crom, 'bag', 'info', str(file)], env=env, capture_output=True, text=True,
+            timeout=TIMEOUT)
+        assert info.returncode == 0, info.stderr
+        theirs_count = recorded(info.stdout)
+        assert 3 <= theirs_count <= 8, info.stdout
+        echo = processes.start('echo', [
+            'ros2', 'topic', 'echo', '--no-daemon', '/chatter', 'example_interfaces/msg/String'],
+            env)
+        time.sleep(2.0)
+        played = run_to_the_end([crom, 'bag', 'play', str(file), '--delay', '2'], env, logs + [echo])
+        assert played.returncode == 0, played.stderr
+        assert f'{theirs_count} messages of 1 topics played' in played.stdout, played.stdout
+        wait_until(
+            lambda: len(lines_with(echo, 'data: ')) >= theirs_count,
+            'ros2 topic echo to print what CROM plays', logs + [echo])
+        time.sleep(0.5)
+        assert len(lines_with(echo, 'data: ')) == theirs_count, echo.read_text()
     finally:
         processes.stop()
         shutil.rmtree(shm, ignore_errors=True)

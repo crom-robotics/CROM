@@ -150,6 +150,35 @@ text. `set` is refused, with the reason the node gives, if the value breaks what
 declared (another type, out of its range, a parameter that is read only). `--timeout S`
 (5 by default) is how long to wait for a node that does not answer.
 
+## `crom bag`
+
+```bash
+crom bag record -o run.mcap /scan /odom     # these topics, until Ctrl-C
+crom bag record -a --duration 30            # every topic, for 30 seconds
+crom bag info run.mcap
+crom bag play run.mcap
+crom bag play run.mcap --rate 2 --loop --topics /scan
+```
+
+`record` writes what the topics carry to an MCAP file, the format of `ros2 bag`. Without
+`-o` the file is `crom_bag_<date>-<time>.mcap`; a file that exists is never written over.
+`-a` is every topic that is not hidden (no part of its name starts with `_`), also the
+ones that appear while it records; a topic given by name is waited for. It reads the
+shared memory of this machine, and what ROS 2 nodes publish while `cromd` is running. When
+it ends it says how many messages of each topic it wrote, and how many it could not read
+in time: a topic keeps its latest value, and its last messages only if its writer asked
+for it (`Options::history`).
+
+`play` publishes the messages with the pace they were recorded at, each topic as it was
+announced (type, reliability, whether late readers get the past). `--rate` changes the
+pace, `--loop` starts again at the end, `--topics` plays only some, and `--delay` is how
+long after announcing the topics the first message is published (half a second by
+default), so that whoever wants them is connected. Messages are published now: what they
+say about time inside (a stamp in a header) is still that of the recording.
+
+`info` reads the whole file and says what it holds; for a recording that was cut short,
+what could be read.
+
 ## `crom generate cpp`, `crom generate ada`
 
 ```bash

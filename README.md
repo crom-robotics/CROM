@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/fmrico/CROM/actions/workflows/ci.yml"><img src="https://github.com/fmrico/CROM/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://codecov.io/gh/fmrico/CROM"><img src="https://codecov.io/gh/fmrico/CROM/branch/main/graph/badge.svg" alt="Coverage"></a>
+  <a href="https://github.com/crom-robotics/CROM/actions/workflows/ci.yml"><img src="https://github.com/crom-robotics/CROM/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://codecov.io/gh/crom-robotics/CROM"><img src="https://codecov.io/gh/crom-robotics/CROM/branch/main/graph/badge.svg" alt="Coverage"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/status-early%20development-orange.svg" alt="Status: early development">
 </p>
@@ -29,13 +29,13 @@
   <img src="https://img.shields.io/badge/API-Rust%20%7C%20C%2B%2B%20%7C%20Python%20%7C%20Ada%20%7C%20C-CE422B" alt="Rust, C++, Python, Ada and C APIs">
 </p>
 <p align="center">
-  <a href="https://github.com/fmrico/CROM/commits/main"><img src="https://img.shields.io/github/last-commit/fmrico/CROM" alt="Last commit"></a>
-  <a href="https://github.com/fmrico/CROM/commits/main"><img src="https://img.shields.io/github/commit-activity/m/fmrico/CROM" alt="Commit activity"></a>
-  <a href="https://github.com/fmrico/CROM/issues"><img src="https://img.shields.io/github/issues/fmrico/CROM" alt="Issues"></a>
-  <a href="https://github.com/fmrico/CROM/pulls"><img src="https://img.shields.io/github/issues-pr/fmrico/CROM" alt="Pull requests"></a>
-  <img src="https://img.shields.io/github/languages/top/fmrico/CROM" alt="Top language">
-  <img src="https://img.shields.io/github/languages/code-size/fmrico/CROM" alt="Code size">
-  <a href="https://github.com/fmrico/CROM/stargazers"><img src="https://img.shields.io/github/stars/fmrico/CROM?style=flat" alt="Stars"></a>
+  <a href="https://github.com/crom-robotics/CROM/commits/main"><img src="https://img.shields.io/github/last-commit/crom-robotics/CROM" alt="Last commit"></a>
+  <a href="https://github.com/crom-robotics/CROM/commits/main"><img src="https://img.shields.io/github/commit-activity/m/crom-robotics/CROM" alt="Commit activity"></a>
+  <a href="https://github.com/crom-robotics/CROM/issues"><img src="https://img.shields.io/github/issues/crom-robotics/CROM" alt="Issues"></a>
+  <a href="https://github.com/crom-robotics/CROM/pulls"><img src="https://img.shields.io/github/issues-pr/crom-robotics/CROM" alt="Pull requests"></a>
+  <img src="https://img.shields.io/github/languages/top/crom-robotics/CROM" alt="Top language">
+  <img src="https://img.shields.io/github/languages/code-size/crom-robotics/CROM" alt="Code size">
+  <a href="https://github.com/crom-robotics/CROM/stargazers"><img src="https://img.shields.io/github/stars/crom-robotics/CROM?style=flat" alt="Stars"></a>
 </p>
 
 # CROM
@@ -100,7 +100,7 @@ A ROS 2 `listener` hears this talker, and this listener hears a ROS 2 `talker`.
 The workspace uses [Pixi](https://pixi.sh) with ROS 2 Rolling from RoboStack:
 
 ```bash
-git clone https://github.com/fmrico/CROM.git && cd CROM
+git clone https://github.com/crom-robotics/CROM.git && cd CROM
 pixi run test          # build the core and run its test suite
 pixi shell -e pkg      # a shell with ROS 2 Rolling and the CROM packages installed
 ```

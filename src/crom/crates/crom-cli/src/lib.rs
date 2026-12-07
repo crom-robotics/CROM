@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+pub mod bag;
 pub mod monitor;
 pub mod param;
 pub mod trace;
@@ -67,6 +68,11 @@ usage: crom <command>
   generate cpp|ada --out <dir> (<type>... | --all)
                                     C++ headers, or Ada packages, for message types and the
                                     types they contain
+  bag record [-o <file>] (-a | <topic>...) [--duration S]
+                                    write what the topics carry to an MCAP file, until Ctrl-C
+  bag play <file> [--rate R] [--loop] [--delay S] [--topics <topic>...]
+                                    publish a recording with the pace it was recorded at
+  bag info <file>                   what a recording holds
   topic info <topic>                type, publishers and subscribers of a topic
   topic echo <topic> [<type>] [--once | --count N] [--timeout S]
                                     print the messages of a topic
@@ -528,6 +534,24 @@ pub enum Command {
         /// How long to wait for the answer.
         timeout: Duration,
     },
+    /// `bag record ...`
+    BagRecord {
+        /// The file, if one was given.
+        out: Option<String>,
+        /// The topics; empty with `all`.
+        topics: Vec<String>,
+        /// Every topic that is not hidden.
+        all: bool,
+        /// Stop after this long.
+        duration: Option<Duration>,
+    },
+    /// `bag play ...`
+    BagPlay(bag::PlayOptions),
+    /// `bag info <file>`
+    BagInfo {
+        /// The recording.
+        file: String,
+    },
     /// `help`, `--help` or no arguments.
     Help,
 }
@@ -708,6 +732,61 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             } else {
                 Command::GenerateAda { out, types, all }
             })
+        }
+        ["bag", "info", file] if !file.starts_with('-') => Ok(Command::BagInfo { file: file.to_string() }),
+        ["bag", "record", rest @ ..] => {
+            let (mut out, mut topics, mut all, mut duration) = (None, Vec::new(), false, None);
+            let mut it = rest.iter();
+            while let Some(word) = it.next() {
+                match *word {
+                    "-o" | "--output" => {
+                        out = Some(it.next().filter(|f| !f.starts_with('-')).ok_or("-o needs a file")?.to_string());
+                    }
+                    "-a" | "--all" => all = true,
+                    "--duration" => {
+                        let seconds = number("--duration", it.next())?;
+                        duration = Some(Duration::from_secs_f64(seconds.min(86_400.0 * 365.0)));
+                    }
+                    w if w.starts_with('-') => return Err(format!("bag record: unexpected argument '{w}'")),
+                    w => topics.push(w.to_string()),
+                }
+            }
+            if all != topics.is_empty() {
+                return Err("bag record needs either topic names or -a".to_string());
+            }
+            Ok(Command::BagRecord { out, topics, all, duration })
+        }
+        ["bag", "play", file, rest @ ..] if !file.starts_with('-') => {
+            let mut options = bag::PlayOptions {
+                file: file.to_string(),
+                rate: 1.0,
+                looping: false,
+                delay: Duration::from_millis(500),
+                topics: Vec::new(),
+            };
+            let mut it = rest.iter().peekable();
+            while let Some(word) = it.next() {
+                match *word {
+                    "--rate" => {
+                        options.rate = number("--rate", it.next())?;
+                        if !(0.001..=1000.0).contains(&options.rate) {
+                            return Err("--rate is between 0.001 and 1000".to_string());
+                        }
+                    }
+                    "--loop" => options.looping = true,
+                    "--delay" => options.delay = Duration::from_secs_f64(number("--delay", it.next())?.min(3600.0)),
+                    "--topics" => {
+                        while let Some(topic) = it.next_if(|w| !w.starts_with('-')) {
+                            options.topics.push(topic.to_string());
+                        }
+                        if options.topics.is_empty() {
+                            return Err("--topics needs topic names".to_string());
+                        }
+                    }
+                    w => return Err(format!("bag play: unexpected argument '{w}'")),
+                }
+            }
+            Ok(Command::BagPlay(options))
         }
         ["node", "list"] => Ok(Command::NodeList),
         ["topic", "list"] => Ok(Command::TopicList { with_types: false }),

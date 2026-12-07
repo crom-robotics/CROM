@@ -94,6 +94,8 @@ if it is not running: only the ROS 2 side and the cleaning up after crashes need
 - **Actions** work both ways: `ros2 action send_goal` drives a server written with CROM,
   and a CROM client asks a ROS 2 action server.
 
+- **Recordings** are those of `ros2 bag` (MCAP): each side plays what the other recorded.
+
 - **TF**: the transforms a component tells are seen by `tf2_echo`, RViz and every ROS 2
   node, and a component asks for transforms that ROS 2 nodes tell.
 
@@ -181,6 +183,24 @@ A reader that wants what was published before it arrived gets it from ROS 2 node
 the daemon asks the publishers outside that keep their messages, as a ROS 2 subscriber
 does, so a `/tf_static` told once by `robot_state_publisher` reaches a component that
 starts later.
+
+## Recording and playing back
+
+`crom bag record` writes what the topics carry to a file, and `crom bag play` publishes it
+again with the pace it had; `crom bag info` says what a file holds. The recorder reads the
+shared memory of the machine, with a thread per topic that sleeps until something is
+published: nothing goes through the network, and no daemon takes part. It finds the
+topics that appear while it records, and takes what their writers still keep from just
+before it found them. Every message of a topic that keeps its last messages is recorded;
+of one that only holds its latest value, the recorder says how many were gone before it
+could read them, instead of leaving it to be guessed. A recording that was cut short (the
+recorder was killed) is still read up to where it reaches.
+
+The files are MCAP with the profile of ROS 2, what `ros2 bag` writes by default: ROS 2
+plays and inspects what CROM records, and CROM plays what ROS 2 records. And `ros2 bag
+record` records a CROM system like any other. Not there yet: recordings compressed by
+`ros2 bag` (it says how to convert them), and a clock that follows the recording, so that
+a component asking for "now" lives in the time of the recording.
 
 ## Parameters with a type and limits
 

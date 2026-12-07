@@ -12,7 +12,7 @@ nodes, and shows the tools to look at the running system.
 ## Build
 
 ```bash
-git clone https://github.com/fmrico/CROM.git
+git clone https://github.com/crom-robotics/CROM.git
 cd CROM
 pixi run test          # optional: builds the core and runs its test suite
 pixi shell -e pkg      # a shell with ROS 2 Rolling and the CROM packages installed
@@ -574,6 +574,46 @@ ros2 run crom_examples tf_listener galaxy moon
 
 The last one composes a transform told once by a ROS 2 node, before the listener
 existed, with the ones the CROM broadcaster tells twenty times per second.
+
+## 15. Record a system, and play it back
+
+With the talker of section 1 running, record what it says for a few seconds, and stop
+with Ctrl-C:
+
+```bash
+crom bag record -o run.mcap /chatter
+```
+```
+Recording to run.mcap (Ctrl-C to stop)
+Recording /chatter [example_interfaces/msg/String]
+^C
+5 messages of 1 topics written to run.mcap
+  /chatter  5
+```
+
+Stop the talker, start a listener, and play the recording: the listener hears what the
+talker said, with the pace it said it.
+
+```bash
+crom bag info run.mcap
+crom bag play run.mcap
+```
+
+`crom bag record -a` records every topic, also the ones that appear later. The recorder
+reads the shared memory of the machine, so it needs no daemon, and a topic that keeps its
+last messages ("Events that are not lost" in the [features](features.md)) is recorded without missing one; for a topic
+that only holds its latest value, the recorder says at the end how many it could not read
+in time.
+
+The file is MCAP, the format `ros2 bag` uses: with the router of section 2, any of these
+works on what the other recorded.
+
+```bash
+ros2 bag info run.mcap
+ros2 bag play run.mcap
+ros2 bag record --topics /chatter      # a CROM system, recorded by ROS 2
+crom bag play rosbag2_*/*.mcap
+```
 
 ## Notes
 
