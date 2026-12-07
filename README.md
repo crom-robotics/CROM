@@ -109,11 +109,13 @@ Inside that shell, one command per terminal:
 
 ```bash
 ros2 run rmw_zenoh_cpp rmw_zenohd     # the Zenoh router ROS 2 uses
-ros2 run crom cromd                   # connects CROM with the ROS 2 graph
 ros2 run crom_examples talker         # a CROM component
 ros2 run demo_nodes_cpp listener      # a ROS 2 node that hears it
 crom top                              # what the system is doing
 ```
+
+The first component starts the `cromd` daemon, which connects CROM with the ROS 2 graph:
+there is nothing to launch for it.
 
 It also builds with `colcon build` in a regular ROS 2 Rolling workspace.
 
