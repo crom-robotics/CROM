@@ -59,6 +59,8 @@ pub const CROM_ERR_SHM: crom_status_t = 8;
 pub const CROM_ERR_IO: crom_status_t = 9;
 /// A defect inside CROM was contained.
 pub const CROM_ERR_INTERNAL: crom_status_t = 10;
+/// A request got no answer: nobody serves, or the answer did not come in time.
+pub const CROM_ERR_UNANSWERED: crom_status_t = 11;
 
 /// A component.
 pub struct crom_component_t {
@@ -130,6 +132,7 @@ impl From<Error> for Fail {
             Error::TypeMismatch { .. } => CROM_ERR_TYPE_MISMATCH,
             Error::TooLarge { .. } => CROM_ERR_TOO_LARGE,
             Error::Message { .. } => CROM_ERR_MESSAGE,
+            Error::Unanswered { .. } => CROM_ERR_UNANSWERED,
             Error::Parameter { .. } => CROM_ERR_ARGUMENT,
             Error::Shm(_) => CROM_ERR_SHM,
             Error::Io(_) => CROM_ERR_IO,
@@ -1398,6 +1401,34 @@ pub unsafe extern "C" fn crom_client_take(
                     available.write(false);
                 }
             }
+        }
+        Ok(())
+    })
+}
+
+/// Asks and waits for the answer, all in one.
+#[no_mangle]
+pub unsafe extern "C" fn crom_client_ask(
+    client: *mut crom_client_t,
+    data: *const u8,
+    len: usize,
+    timeout_ns: i64,
+    answer: *mut *const u8,
+    answer_len: *mut usize,
+) -> crom_status_t {
+    guard(|| {
+        required(answer, "answer")?;
+        required(answer_len, "answer_len")?;
+        if data.is_null() && len > 0 {
+            return Err(argument("data is null"));
+        }
+        // SAFETY: a non-null pointer refers to `len` readable bytes, as the header requires.
+        let request = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len) } };
+        // SAFETY: forwarded from the caller; the output pointers were checked above.
+        unsafe {
+            let bytes = handle(client, "client")?.inner.ask(request, timeout(timeout_ns))?;
+            answer.write(bytes.as_ptr());
+            answer_len.write(bytes.len());
         }
         Ok(())
     })

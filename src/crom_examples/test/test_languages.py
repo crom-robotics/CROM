@@ -458,7 +458,7 @@ def test_an_action_is_served_and_asked(processes):
         done = ask(6)
         assert done.returncode == 0, done.stdout + done.stderr
         lines = done.stdout.splitlines()
-        assert lines[:2] == ['Sending goal: order 6', 'Goal accepted'], done.stdout
+        assert lines[0] == 'Sending goal: order 6', done.stdout
         # One piece of news per number, each one number longer, and the result at the end.
         news = [line for line in lines if line.startswith('Feedback: ')]
         assert news == [
@@ -467,7 +467,7 @@ def test_an_action_is_served_and_asked(processes):
         assert lines[-1] == 'Result: 0 1 1 2 3 5 8 13', done.stdout
         # A goal the server does not take.
         done = ask(-1)
-        assert done.returncode == 1 and done.stdout.splitlines()[-1] == 'Goal rejected', done.stdout
+        assert done.returncode == 1 and 'the server rejected the goal' in done.stderr, done.stderr
         # A long one, stopped after three pieces of news.
         done = ask(40, 3)
         assert done.returncode == 0, done.stdout + done.stderr
@@ -475,18 +475,14 @@ def test_an_action_is_served_and_asked(processes):
         assert 'Asking the server to stop' in lines, done.stdout
         assert lines[-1].startswith('Canceled, with: 0 1 1 2 3'), done.stdout
         assert len(lines[-1].split()) < 20, done.stdout
-        # Several clients at once: the server pursues their goals side by side.
-        several = [
-            subprocess.Popen(client + [str(n)], env=env, stdout=subprocess.PIPE, text=True)
-            for n in (3, 4, 5)]
-        for n, running in zip((3, 4, 5), several):
-            out, _ = running.communicate(timeout=TIMEOUT)
-            assert running.returncode == 0, out
-            assert len(out.splitlines()[-1].split()) == n + 3, out
-        assert len(lines_with(log, 'Accepted a goal')) == 5, log.read_text()
-        assert len(lines_with(log, 'Rejected a goal')) == 1, log.read_text()
-        assert len(lines_with(log, 'Goal canceled')) == 1, log.read_text()
-        assert len(lines_with(log, 'Goal succeeded')) == 4, log.read_text()
+        # One after the other: the server is free again as soon as a goal ends.
+        for n in (3, 4, 5):
+            done = ask(n)
+            assert done.returncode == 0, done.stdout + done.stderr
+            assert len(done.stdout.splitlines()[-1].split()) == n + 3, done.stdout
+        assert len(lines_with(log, 'Working on a goal')) == 5, log.read_text()
+        assert len(lines_with(log, 'Stopped after')) == 1, log.read_text()
+        assert len(lines_with(log, 'Goal reached')) == 4, log.read_text()
         # The action is listed as one; what it is made of is not shown.
         crom = required('bin', 'crom')
         listed = subprocess.run(
@@ -902,7 +898,7 @@ def test_actions_are_asked_and_served_across_ros_2(processes):
         result = output[output.index('Result:'):]
         assert [int(line[2:]) for line in result.splitlines() if line.startswith('- ')] == [
             0, 1, 1, 2, 3, 5], output
-        assert len(lines_with(server, 'Goal succeeded')) == 1, server.read_text()
+        assert len(lines_with(server, 'Goal reached')) == 1, server.read_text()
         assert processes.interrupt('server') == 0
         wait_until(
             lambda: not list(shm.glob('**/*_crom_reply*')), 'the action to be gone', logs)
@@ -917,7 +913,7 @@ def test_actions_are_asked_and_served_across_ros_2(processes):
         done = run_to_the_end(client + ['6'], env, logs)
         assert done.returncode == 0, done.stdout + done.stderr + ros_server.read_text()
         lines = done.stdout.splitlines()
-        assert lines[1] == 'Goal accepted' and lines[-1] == 'Result: 0 1 1 2 3 5 8 13', done.stdout
+        assert lines[-1] == 'Result: 0 1 1 2 3 5 8 13', done.stdout
         assert len([line for line in lines if line.startswith('Feedback: ')]) >= 1, done.stdout
         done = run_to_the_end(client + ['200', '3'], env, logs)
         assert done.returncode == 0, done.stdout + done.stderr + ros_server.read_text()

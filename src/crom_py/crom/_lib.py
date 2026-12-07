@@ -34,6 +34,7 @@ class Status(enum.IntEnum):
     SHM = 8
     IO = 9
     INTERNAL = 10
+    UNANSWERED = 11
 
 
 class Error(Exception):
@@ -217,6 +218,8 @@ def _declare(lib):
             void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(c.c_uint64),
             c.POINTER(c.c_bool)]),
         'crom_client_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_bool)]),
+        'crom_client_ask': (c.c_int, [
+            void_p, char_p, size_t, c.c_int64, c.POINTER(void_p), c.POINTER(size_t)]),
         'crom_param_declare': (c.c_int, [
             void_p, char_p, c.POINTER(CParamValue), c.POINTER(CParamOptions), out_ptr]),
         'crom_param_destroy': (None, [void_p]),

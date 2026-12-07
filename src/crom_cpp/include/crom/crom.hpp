@@ -758,6 +758,26 @@ public:
     return arrived;
   }
 
+  /// Asks and waits for the answer, all in one: waits for a server if there is none yet,
+  /// sends the request and returns its answer, within `timeout` in all. Otherwise it
+  /// throws a crom::Error (Status::Unanswered) that says what was missing.
+  ///
+  ///   const auto response = add.ask(request);
+  ///
+  /// Not for a step that must not block: there, call() and take().
+  Response ask(const Request & request, std::chrono::nanoseconds timeout = std::chrono::seconds(5))
+  {
+    detail::encode_into(request, buffer_);
+    const std::uint8_t * data = nullptr;
+    std::size_t size = 0;
+    detail::check(
+      crom_client_ask(
+        handle_.get(), buffer_.data(), buffer_.size(), detail::to_ns(timeout), &data, &size));
+    Response response;
+    cdr::decode(data, size, response);
+    return response;
+  }
+
   /// Sends a request and waits for its answer, for at most `timeout`. Nothing if it did
   /// not arrive in time (it may still arrive: take() hands it out then). Not for a step
   /// that must not block.

@@ -268,6 +268,68 @@ fn what_is_asked_as_soon_as_a_server_is_seen_is_answered() {
 }
 
 #[test]
+fn asking_and_waiting_for_the_answer_all_in_one() {
+    let t = TestDomain::new();
+    let mut client_side = t.component("client");
+    let mut client = client_side.client::<Add>("/add").unwrap();
+    // Nobody serves: said after the time given, not for ever.
+    let started = Instant::now();
+    let nobody = client.ask(&AddRequest { a: 1, b: 1 }, Duration::from_millis(60));
+    assert!(
+        matches!(&nobody, Err(Error::Unanswered { name, reason }) if name == "/add" && reason.contains("nobody serves"))
+    );
+    assert!(started.elapsed() >= Duration::from_millis(60) && started.elapsed() < LONG);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let (domain, stopped) = (t.dir.clone(), stop.clone());
+    let server = std::thread::spawn(move || {
+        let t = TestDomain { dir: domain };
+        // The server arrives while the client is already asking.
+        std::thread::sleep(Duration::from_millis(30));
+        let mut component = t.component("server");
+        let mut server = component.serve::<Add>("/add").unwrap();
+        while !stopped.load(Ordering::Relaxed) {
+            // Slow to answer when asked to be.
+            server
+                .serve(|request| {
+                    if request.a < 0 {
+                        std::thread::sleep(Duration::from_millis(80));
+                    }
+                    add(request)
+                })
+                .unwrap();
+            std::thread::yield_now();
+        }
+        std::mem::forget(t);
+    });
+    for n in 0..50 {
+        assert_eq!(client.ask(&AddRequest { a: n, b: 1000 }, LONG).unwrap(), AddResponse { sum: n + 1000 });
+    }
+    // An answer that does not come in time is said too; the late answer bothers nobody.
+    let late = client.ask(&AddRequest { a: -1, b: 0 }, Duration::from_millis(20));
+    assert!(matches!(late, Err(Error::Unanswered { reason, .. }) if reason.contains("no answer")));
+    assert_eq!(client.ask(&AddRequest { a: 2, b: 3 }, LONG).unwrap(), AddResponse { sum: 5 });
+
+    // In a step: ask in one cycle, look for the answer in the next ones. Only the answer
+    // to the last request counts.
+    assert_eq!(client.answer().unwrap(), None);
+    client.call(&AddRequest { a: 1, b: 1 }).unwrap();
+    client.call(&AddRequest { a: 20, b: 22 }).unwrap();
+    let deadline = Instant::now() + LONG;
+    let answer = loop {
+        if let Some(answer) = client.answer().unwrap() {
+            break answer;
+        }
+        assert!(Instant::now() < deadline, "no answer");
+        std::thread::yield_now();
+    };
+    assert_eq!(answer, AddResponse { sum: 42 });
+    assert_eq!(client.answer().unwrap(), None, "an answer is given once");
+    stop.store(true, Ordering::Relaxed);
+    server.join().unwrap();
+}
+
+#[test]
 fn every_client_gets_its_own_answers() {
     let t = TestDomain::new();
     let mut c = t.component("node");

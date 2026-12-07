@@ -234,7 +234,9 @@ let number = service.call(&AddTwoIntsRequest { a: 2, b: 3 })?;
 if let Some((answered, response)) = service.take()? { /* `answered == number` */ }
 
 // Or, where waiting is allowed:
-let response = service.call_wait(&request, Duration::from_secs(1))?;   // `None` on timeout
+// One call: it waits for the server, asks, and returns the answer (an
+// `Error::Unanswered` says what was missing).
+let response = service.ask(&request, Duration::from_secs(5))?;
 ```
 
 There are no callbacks. `Server::serve` answers every request that arrived, in order;
@@ -254,42 +256,52 @@ that is only known by name. `add_two_ints_server.rs` and `add_two_ints_client.rs
 ```rust
 use crom::msg::{Fibonacci, FibonacciFeedback, FibonacciResult};
 
-// A server: its step decides on the goals, and moves the ones it pursues forward.
+// A server, one goal at a time: its step asks for the goal and works on it.
 let mut fibonacci = component.serve_action::<Fibonacci>("/fibonacci")?;
+fibonacci.accept_if(|goal| goal.order >= 0);          // optional: the goals it takes
 component.run(schedule, &mut fibonacci, |_, fibonacci| {
-    while let Some((id, goal)) = fibonacci.take_goal()? {
-        if goal.order >= 0 { fibonacci.accept(id)? } else { fibonacci.reject(id)? }
+    let Some(goal) = fibonacci.goal()? else { return Ok(()) };
+    if fibonacci.started() { /* a new goal: start from scratch */ }
+    if fibonacci.stop_requested()? {
+        fibonacci.canceled(&so_far)
+    } else if done {
+        fibonacci.succeed(&result)
+    } else {
+        fibonacci.feedback(&news)
     }
-    // For each goal it pursues:
-    //   fibonacci.cancel_requested(id)?   whether it was asked to stop
-    //   fibonacci.feedback(id, &news)?    how it is going
-    //   fibonacci.succeed(id, &result)?   or abort(), or canceled() if it was asked to stop
-    Ok(())
 })?;
 ```
 
 ```rust
-// A client: send a goal, and look later at what happened to it.
+// A client: one call that waits for the server, sends the goal, hears the news and
+// returns how it ended.
 let mut fibonacci = component.action_client::<Fibonacci>("/fibonacci")?;
-let id = fibonacci.send_goal(&FibonacciGoal { order: 10 })?;
-// ...in a later cycle:
-while let Some(event) = fibonacci.take()? {
-    match event {
-        ActionEvent::Accepted(id) | ActionEvent::Rejected(id) => { /* ... */ }
-        ActionEvent::Feedback(id, news) => { /* ... */ }
-        ActionEvent::Finished(id, status, result) => { /* GoalStatus::Succeeded, Canceled or Aborted */ }
-    }
-}
-fibonacci.cancel(id)?;                       // ask the server to stop
-fibonacci.wait(Duration::from_millis(100))?; // in a program that may block
+let outcome = fibonacci.ask(&FibonacciGoal { order: 10 }, Duration::from_secs(60), |news| {
+    println!("so far: {:?}", news);
+})?;                                   // outcome.status, outcome.result
+
+// In a step that must not wait: send, and look in the cycles that follow.
+fibonacci.send(&goal)?;
+if let Some(news) = fibonacci.feedback()? { /* the latest news */ }
+if let Some(outcome) = fibonacci.result()? { /* it ended */ }
+fibonacci.stop()?;                     // ask the server to stop
 ```
 
-There are no callbacks, and no thread per goal: a server pursues several goals side by
-side in its step (`pursued()` lists them). A goal that was taken must be accepted or
-rejected. A goal asked to stop keeps being pursued until the server says how it ended:
-`canceled`, or reached all the same. The result of a goal is kept ten seconds after it
-ended, for whoever asks late. `client.server_ready()` tells whether somebody serves: a
-goal sent while nobody does is asked of nobody.
+There is nothing to keep track of: no goal handles, no identifiers, no callbacks, no
+thread. `goal()` gives the goal to work on and is what attends whoever asks for results or
+asks to stop: call it in every step. A goal that arrives while another is pursued replaces
+it (the server is told to stop, `stop_requested()`), waits its turn or is rejected:
+`when_busy(WhenBusy::Replace | Queue | Reject)`, the first by default. `ask` gives an
+`Error::Unanswered` that says why if nobody serves, the goal is not taken, or it does not
+end in time (the server is then asked to stop).
+
+A server that pursues **several goals at once** has them by name:
+`component.serve_action_goals::<A>()` gives a `GoalsServer` (`take_goal`, `accept(id)`,
+`reject(id)`, `feedback(id, ..)`, `succeed(id, ..)`, `cancel_requested(id)`,
+`pursued()`), and a client follows several goals with `send_goal` (which gives the
+`GoalId`), `cancel(id)` and `take()` (`ActionEvent::Accepted`, `Rejected`, `Feedback`,
+`Finished`). The result of a goal is kept ten seconds after it ended, for whoever asks
+late.
 
 An action type implements `crom::Action` (its name, `pkg/action/Name`, and its goal,
 result and feedback messages); `serve_action_bytes` and `action_client_bytes` work with

@@ -250,8 +250,9 @@ number = service.call(AddTwoInts.Request(a=2, b=3))
 # ...in a later cycle:
 answer = service.take()             # (number, response), or None
 
-# Or, in a program that may block:
-response = service.call_wait(AddTwoInts.Request(a=2, b=3), 1.0)   # None on timeout
+# Or, in a program that may block, one call: it waits for the server, asks, and returns
+# the answer (a crom.Error with Status.UNANSWERED says what was missing).
+response = service.ask(AddTwoInts.Request(a=2, b=3))               # timeout=5.0 by default
 ```
 
 `crom.service()` gives the type of a service, with its `Request` and `Response` classes.

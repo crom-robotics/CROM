@@ -20,61 +20,64 @@
 //! asks the server to stop after that many news: `fibonacci_action_client 30 3`.
 
 use crom::msg::{Fibonacci, FibonacciGoal};
-use crom::{ActionEvent, Component, GoalStatus};
-use std::time::{Duration, Instant};
+use crom::{Component, GoalStatus};
+use std::time::Duration;
 
 fn text(sequence: &[i32]) -> String {
     sequence.iter().map(i32::to_string).collect::<Vec<_>>().join(" ")
 }
 
-fn main() -> Result<(), crom::Error> {
+fn run() -> Result<GoalStatus, crom::Error> {
     let numbers: Vec<i32> = std::env::args().skip(1).filter_map(|a| a.parse().ok()).collect();
-    let order = *numbers.first().unwrap_or(&10);
+    let goal = FibonacciGoal { order: *numbers.first().unwrap_or(&10) };
     let stop_after = numbers.get(1).copied();
 
     let mut component = Component::new("fibonacci_action_client")?;
     let mut fibonacci = component.action_client::<Fibonacci>("/fibonacci")?;
-    // A goal sent while nobody serves is asked of nobody: wait for the server first.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !fibonacci.server_ready() {
-        if Instant::now() >= deadline {
-            eprintln!("fibonacci_action_client: no server of /fibonacci after 10 s");
-            std::process::exit(1);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let goal = fibonacci.send_goal(&FibonacciGoal { order })?;
-    println!("Sending goal: order {order}");
-    let mut news = 0;
-    loop {
-        // This program has nothing else to do: it waits. A component with a step looks
-        // at what happened to its goals in each cycle instead.
-        fibonacci.wait(Duration::from_millis(100))?;
-        while let Some(event) = fibonacci.take()? {
-            match event {
-                ActionEvent::Accepted(_) => println!("Goal accepted"),
-                ActionEvent::Rejected(_) => {
-                    println!("Goal rejected");
-                    std::process::exit(1);
-                }
-                ActionEvent::Feedback(_, feedback) => {
-                    println!("Feedback: {}", text(&feedback.0.sequence));
-                    news += 1;
-                    if stop_after == Some(news) {
+    println!("Sending goal: order {}", goal.order);
+    let outcome = match stop_after {
+        // One call: wait for the server, send the goal, hear the news, get the result.
+        None => fibonacci.ask(&goal, Duration::from_secs(60), |news| {
+            println!("Feedback: {}", text(&news.0.sequence));
+        })?,
+        // Or send it and look now and then, as the step of a component would.
+        Some(count) => {
+            while !fibonacci.server_ready() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            fibonacci.send(&goal)?;
+            let mut heard = 0;
+            loop {
+                fibonacci.wait(Duration::from_millis(50))?;
+                if let Some(news) = fibonacci.feedback()? {
+                    println!("Feedback: {}", text(&news.0.sequence));
+                    heard += 1;
+                    if heard == count {
                         println!("Asking the server to stop");
-                        fibonacci.cancel(goal)?;
+                        fibonacci.stop()?;
                     }
                 }
-                ActionEvent::Finished(_, status, result) => {
-                    let how = match status {
-                        GoalStatus::Succeeded => "Result",
-                        GoalStatus::Canceled => "Canceled, with",
-                        _ => "Aborted, with",
-                    };
-                    println!("{how}: {}", text(&result.0.sequence));
-                    std::process::exit(i32::from(status == GoalStatus::Aborted));
+                if let Some(outcome) = fibonacci.result()? {
+                    break outcome;
                 }
             }
+        }
+    };
+    let how = match outcome.status {
+        GoalStatus::Succeeded => "Result",
+        GoalStatus::Canceled => "Canceled, with",
+        _ => "Aborted, with",
+    };
+    println!("{how}: {}", text(&outcome.result.0.sequence));
+    Ok(outcome.status)
+}
+
+fn main() {
+    match run() {
+        Ok(status) => std::process::exit(i32::from(status == GoalStatus::Aborted)),
+        Err(e) => {
+            eprintln!("fibonacci_action_client: {e}");
+            std::process::exit(1);
         }
     }
 }

@@ -65,7 +65,9 @@ typedef enum crom_status_t
   /* File system failure. */
   CROM_ERR_IO = 9,
   /* A defect inside CROM was contained; the handle involved should be destroyed. */
-  CROM_ERR_INTERNAL = 10
+  CROM_ERR_INTERNAL = 10,
+  /* A request got no answer: nobody serves, or the answer did not come in time. */
+  CROM_ERR_UNANSWERED = 11
 } crom_status_t;
 
 /* A component: it appears on the ROS graph as a node. */
@@ -459,6 +461,14 @@ crom_status_t crom_client_call(crom_client_t * client, const uint8_t * data, siz
  * tells. `*data` stays valid until the next call on this client. */
 crom_status_t crom_client_take(
   crom_client_t * client, const uint8_t ** data, size_t * len, uint64_t * seq, bool * available);
+
+/* Asks and waits for the answer, all in one: waits for a server if there is none yet,
+ * sends the request and gives its answer, within `timeout_ns` in all. Otherwise it is
+ * CROM_ERR_UNANSWERED, and crom_last_error() says what was missing. `*answer` stays valid
+ * until the next call on this client. Not for a step that must not block. */
+crom_status_t crom_client_ask(
+  crom_client_t * client, const uint8_t * data, size_t len, int64_t timeout_ns,
+  const uint8_t ** answer, size_t * answer_len);
 
 /* Blocks until an answer may have arrived, for at most `timeout_ns`. Not for a step that
  * must not block. */

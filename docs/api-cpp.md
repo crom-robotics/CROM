@@ -299,8 +299,9 @@ const std::uint64_t number = service.call(request);
 // ...in a later cycle:
 if (auto answer = service.take()) { /* answer->first == number, answer->second.sum */ }
 
-// Or, in a program that may block:
-auto response = service.call_wait(request, 1s);   // empty on timeout
+// Or, in a program that may block, one call: it waits for the server, asks, and
+// returns the answer (a crom::Error with Status::Unanswered says what was missing).
+const auto response = service.ask(request);       // 5 s by default; ask(request, 1s)
 ```
 
 `crom_generate_interfaces(my_node example_interfaces/srv/AddTwoInts)` generates the type

@@ -21,7 +21,6 @@ answer.
 """
 
 import sys
-import time
 
 import crom
 
@@ -34,17 +33,8 @@ def main():
 
     component = crom.Component('add_two_ints_client')
     service = component.client(AddTwoInts, '/add_two_ints')
-    # A request made while nobody serves is asked to nobody: wait for the server first.
-    deadline = time.monotonic() + 10.0
-    while not service.server_ready():
-        if time.monotonic() >= deadline:
-            print('add_two_ints_client: no server of /add_two_ints after 10 s', file=sys.stderr)
-            return 1
-        time.sleep(0.02)
-    response = service.call_wait(request, 5.0)
-    if response is None:
-        print('add_two_ints_client: no answer after 5 s', file=sys.stderr)
-        return 1
+    # One call: wait for the server, ask, and get the answer.
+    response = service.ask(request, timeout=10.0)
     print(f'Result of add_two_ints: {response.sum}', flush=True)
     return 0
 

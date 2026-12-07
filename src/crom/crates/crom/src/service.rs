@@ -170,6 +170,8 @@ pub struct BytesClient {
     // The last request whose answer was handed out: a second answer to it (two servers)
     // is not handed out again.
     answered: u64,
+    // The answer `ask` and `answer` hand out.
+    answer: Vec<u8>,
     name: String,
     _file: EndpointFile,
 }
@@ -186,6 +188,7 @@ impl BytesClient {
             id,
             next: 1,
             answered: 0,
+            answer: Vec::new(),
             name,
             _file: file,
         }
@@ -246,6 +249,61 @@ impl BytesClient {
             return Ok(true);
         }
         self.replies.wait(timeout)
+    }
+
+    /// Asks and waits for the answer, all in one: waits for a server if there is none
+    /// yet, sends the request and returns its answer. Within `timeout` in all, or it
+    /// is an [`Error::Unanswered`] that says what was missing. Not for a step that must
+    /// not block: there, [`BytesClient::call`] and [`BytesClient::answer`].
+    pub fn ask(&mut self, request: &[u8], timeout: Duration) -> Result<&[u8], Error> {
+        let deadline = Instant::now() + timeout;
+        let unanswered = |name: &str, reason: String| Error::Unanswered { name: name.to_string(), reason };
+        while !self.server_ready() {
+            if Instant::now() >= deadline {
+                return Err(unanswered(&self.name, format!("nobody serves it (waited {:?})", timeout)));
+            }
+            std::thread::sleep(Duration::from_millis(2).min(deadline.saturating_duration_since(Instant::now())));
+        }
+        let number = self.call(request)?;
+        loop {
+            if self.keep_answer_to(number)? {
+                return Ok(&self.answer);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(unanswered(&self.name, format!("no answer in {:?}", timeout)));
+            }
+            self.wait(left)?;
+        }
+    }
+
+    /// The answer to the last request sent with [`BytesClient::call`], once, when it
+    /// has arrived: `None` until then, and afterwards. Answers to older requests are
+    /// dropped: for a step that asks, goes on, and looks in a later cycle.
+    pub fn answer(&mut self) -> Result<Option<&[u8]>, Error> {
+        let found = self.keep_answer_to(self.next - 1)?;
+        Ok(found.then_some(self.answer.as_slice()))
+    }
+
+    // Takes what arrived; whether the answer to request `number` was there. If it was,
+    // it is kept to be handed out; the others are dropped.
+    fn keep_answer_to(&mut self, number: u64) -> Result<bool, Error> {
+        let mut kept = std::mem::take(&mut self.answer);
+        let mut found = false;
+        let taken = loop {
+            match self.take() {
+                Ok(Some((answered, bytes))) if answered == number => {
+                    kept.clear();
+                    kept.extend_from_slice(bytes);
+                    found = true;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break Ok(found),
+                Err(e) => break Err(e),
+            }
+        };
+        self.answer = kept;
+        taken
     }
 
     /// Largest request and largest response, in bytes.
@@ -365,6 +423,39 @@ impl<S: Service> Client<S> {
         let name = self.raw.name.clone();
         match self.raw.take()? {
             Some((seq, bytes)) => Ok(Some((seq, S::Response::decode(bytes).map_err(|e| message_error(&name, e))?))),
+            None => Ok(None),
+        }
+    }
+
+    /// Asks and waits for the answer, all in one: waits for a server if there is none
+    /// yet, sends the request and returns its answer. Within `timeout` in all, or it is
+    /// an [`Error::Unanswered`] that says what was missing.
+    ///
+    /// ```ignore
+    /// let response = add.ask(&AddTwoIntsRequest { a: 2, b: 3 }, Duration::from_secs(5))?;
+    /// ```
+    ///
+    /// Not for a step that must not block: there, [`Client::call`] and [`Client::answer`].
+    pub fn ask(&mut self, request: &S::Request, timeout: Duration) -> Result<S::Response, Error> {
+        self.buffer.clear();
+        request.encode(&mut self.buffer).map_err(|e| message_error(self.raw.name(), e))?;
+        let name = self.raw.name.clone();
+        let bytes = self.raw.ask(&self.buffer, timeout)?;
+        S::Response::decode(bytes).map_err(|e| message_error(&name, e))
+    }
+
+    /// The answer to the last request sent with [`Client::call`], once, when it has
+    /// arrived: `None` until then, and afterwards. For a step that asks, goes on, and
+    /// looks in a later cycle:
+    ///
+    /// ```ignore
+    /// add.call(&request)?;                              // in one cycle
+    /// if let Some(response) = add.answer()? { /* ... */ }   // in the ones that follow
+    /// ```
+    pub fn answer(&mut self) -> Result<Option<S::Response>, Error> {
+        let name = self.raw.name.clone();
+        match self.raw.answer()? {
+            Some(bytes) => Ok(Some(S::Response::decode(bytes).map_err(|e| message_error(&name, e))?)),
             None => Ok(None),
         }
     }

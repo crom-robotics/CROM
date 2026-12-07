@@ -374,11 +374,19 @@ Result of add_two_ints: 5
 /add_two_ints [example_interfaces/srv/AddTwoInts]
 ```
 
+The server is one line in its step, and the client one call:
+
+```python
+service.serve(lambda request: AddTwoInts.Response(sum=request.a + request.b))   # server
+response = service.ask(AddTwoInts.Request(a=2, b=3))                            # client
+```
+
 There is no callback in the server. A hundred times per second its step looks at the
 requests that arrived and answers them, like it would read any input: when a request is
-served is decided by the component, not by whoever happens to ask. The client sends its
-request and waits for the answer, because it is a program that has nothing else to do; a
-component with a step sends it and looks for the answer in a later cycle.
+served is decided by the component, not by whoever happens to ask. `ask` waits for the
+server if it is not there yet, sends the request and returns the answer, or says what was
+missing; a component whose step must not wait sends the request (`call`) and looks for the
+answer in a later cycle.
 
 Requests are not lost when several arrive between two looks of the server, and every
 client gets its own answers. `add_two_ints_server_cpp`, `add_two_ints_server_py`,
@@ -478,12 +486,28 @@ Result: 0 1 1 2 3 5 8 13
 /fibonacci [example_interfaces/action/Fibonacci]
 ```
 
-There is no callback and no thread per goal in the server. Five times per second its step
-looks at the goals that were asked for and accepts or rejects each, moves the ones it
-pursues one number forward, and stops the ones that were asked to stop: several goals are
-pursued side by side by one loop. `fibonacci_action_client 30 3` asks the server to stop
-after three pieces of news, and `fibonacci_action_client -1` asks for something the server
-rejects.
+The whole server is its step: ask for the goal to work on, move it forward, and say how it
+is going or how it ended.
+
+```rust
+let Some(goal) = fibonacci.goal()? else { return Ok(()) };
+if fibonacci.started() { sequence = vec![0, 1]; }          // a new goal
+if fibonacci.stop_requested()? {
+    fibonacci.canceled(&so_far)
+} else if sequence.len() >= goal.order as usize + 2 {
+    fibonacci.succeed(&so_far)
+} else {
+    sequence.push(next);
+    fibonacci.feedback(&so_far)
+}
+```
+
+There is no callback, no thread, and nothing to keep track of: no goal handles, no
+identifiers. The client is one call, `fibonacci.ask(&goal, timeout, |news| ...)`, which
+waits for the server, sends the goal, hears the news and returns how it ended.
+`fibonacci_action_client 30 3` asks the server to stop after three pieces of news, and
+`fibonacci_action_client -1` asks for something the server does not take. (A server that
+pursues several goals at once has them by name: `serve_action_goals`.)
 
 With the router of section 2 running it is an action of ROS 2, in both directions:
 

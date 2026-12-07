@@ -749,6 +749,68 @@ def test_waiting_for_an_answer(domain):
     assert not client.server_ready()
 
 
+def test_asking_and_waiting_for_the_answer_all_in_one(domain):
+    node = domain.component('node')
+    client = node.client(AddTwoInts, '/add')
+    # Nobody serves: said after the time given, not for ever.
+    start = time.monotonic()
+    assert status_of(client.ask, AddTwoInts.Request(a=1, b=1), 0.06) == crom.Status.UNANSWERED
+    assert time.monotonic() - start >= 0.06
+    assert status_of(client.ask, 'two and three') == crom.Status.MESSAGE
+    assert status_of(client.ask, AddTwoInts.Request(), 'soon') == crom.Status.ARGUMENT
+    stop = threading.Event()
+
+    def slow(request):
+        if request.a < 0:
+            time.sleep(0.08)
+        return add(request)
+
+    def work():
+        # The server arrives while the client is already asking.
+        time.sleep(0.03)
+        with domain.component('server') as other, other.serve(AddTwoInts, '/add') as server:
+            while not stop.is_set():
+                server.serve(slow)
+                time.sleep(0.001)
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    try:
+        for n in range(30):
+            assert client.ask(AddTwoInts.Request(a=n, b=1000), 20).sum == n + 1000
+        # A server that takes its time is asked once, however long the client waits.
+        asked = []
+        slow_stop = threading.Event()
+
+        def count(request):
+            asked.append(request.a)
+            time.sleep(0.35)
+            return add(request)
+
+        def slow_work():
+            with domain.component('slow') as other, other.serve(AddTwoInts, '/slow') as server:
+                while not slow_stop.is_set():
+                    server.serve(count)
+                    time.sleep(0.001)
+
+        slow_worker = threading.Thread(target=slow_work)
+        slow_worker.start()
+        try:
+            patient = node.client(AddTwoInts, '/slow')
+            assert patient.name == '/slow'
+            assert patient.ask(AddTwoInts.Request(a=7, b=1), 20).sum == 8
+            assert asked == [7]
+        finally:
+            slow_stop.set()
+            slow_worker.join()
+        # An answer that does not come in time is said too; the late one bothers nobody.
+        assert status_of(client.ask, AddTwoInts.Request(a=-1, b=0), 0.02) == crom.Status.UNANSWERED
+        assert client.ask(AddTwoInts.Request(a=2, b=3)).sum == 5
+    finally:
+        stop.set()
+        worker.join()
+
+
 def test_what_is_wrong_with_a_service_is_reported_and_harms_nobody(domain):
     node = domain.component('node')
     # Types that are not service types.

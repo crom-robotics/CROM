@@ -17,54 +17,40 @@
 //!
 //! Serves `example_interfaces/action/Fibonacci` on `/fibonacci`: asked for an order, it
 //! computes that many numbers of the sequence, one per cycle, and tells each as news.
-//! There is no callback and no thread per goal: five times per second the step looks at
-//! the goals that were asked for, moves the ones it pursues one number forward, and
-//! stops the ones that were asked to stop.
+//! There is no callback and no thread: five times per second the step asks for the goal
+//! to work on, moves it one number forward, and says how it is going or how it ended.
 
 use crom::msg::{Fibonacci, FibonacciFeedback, FibonacciResult, FibonacciSequence};
-use crom::{Component, GoalId, Schedule};
-
-// The largest order whose numbers fit in the message.
-const MAX_ORDER: i32 = 45;
+use crom::{Component, Schedule};
 
 fn main() -> Result<(), crom::Error> {
     let mut component = Component::new("fibonacci_action_server")?;
     let mut fibonacci = component.serve_action::<Fibonacci>("/fibonacci")?;
+    // The orders whose numbers fit in the message: the others never reach the step.
+    fibonacci.accept_if(|goal| (0..=45).contains(&goal.order));
     let mut log = component.logger();
     log.info("Ready to compute Fibonacci sequences");
-    // The goals being pursued: how long each sequence has to get, and how far it is.
-    let mut goals: Vec<(GoalId, usize, Vec<i32>)> = Vec::new();
+    let mut sequence = Vec::new();
 
     let schedule = Schedule::hz(5.0).expect("a valid rate");
     component.run(schedule, &mut fibonacci, |_, fibonacci| {
-        while let Some((id, goal)) = fibonacci.take_goal()? {
-            if (0..=MAX_ORDER).contains(&goal.order) {
-                log.info(&format!("Accepted a goal: order {}", goal.order));
-                fibonacci.accept(id)?;
-                goals.push((id, goal.order as usize + 2, vec![0, 1]));
-            } else {
-                log.warn(&format!("Rejected a goal: order {} is not between 0 and {MAX_ORDER}", goal.order));
-                fibonacci.reject(id)?;
-            }
+        let Some(goal) = fibonacci.goal()? else { return Ok(()) };
+        let length = goal.order as usize + 2;
+        if fibonacci.started() {
+            log.info(&format!("Working on a goal: order {}", length - 2));
+            sequence = vec![0, 1];
         }
-        let mut ended = Vec::new();
-        for (id, length, sequence) in &mut goals {
-            let so_far = FibonacciSequence { sequence: sequence.clone() };
-            if fibonacci.cancel_requested(*id)? {
-                log.info(&format!("Goal canceled after {} numbers", sequence.len()));
-                fibonacci.canceled(*id, &FibonacciResult(so_far))?;
-                ended.push(*id);
-            } else if sequence.len() >= *length {
-                log.info("Goal succeeded");
-                fibonacci.succeed(*id, &FibonacciResult(so_far))?;
-                ended.push(*id);
-            } else {
-                sequence.push(sequence[sequence.len() - 1] + sequence[sequence.len() - 2]);
-                fibonacci.feedback(*id, &FibonacciFeedback(FibonacciSequence { sequence: sequence.clone() }))?;
-            }
+        let so_far = FibonacciSequence { sequence: sequence.clone() };
+        if fibonacci.stop_requested()? {
+            log.info(&format!("Stopped after {} numbers", sequence.len()));
+            fibonacci.canceled(&FibonacciResult(so_far))
+        } else if sequence.len() >= length {
+            log.info("Goal reached");
+            fibonacci.succeed(&FibonacciResult(so_far))
+        } else {
+            sequence.push(sequence[sequence.len() - 1] + sequence[sequence.len() - 2]);
+            fibonacci.feedback(&FibonacciFeedback(FibonacciSequence { sequence: sequence.clone() }))
         }
-        goals.retain(|(id, _, _)| !ended.contains(id));
-        Ok(())
     })?;
     Ok(())
 }

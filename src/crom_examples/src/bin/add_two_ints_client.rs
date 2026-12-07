@@ -19,29 +19,23 @@
 
 use crom::msg::{AddTwoInts, AddTwoIntsRequest};
 use crom::Component;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-fn main() -> Result<(), crom::Error> {
+fn run() -> Result<(), crom::Error> {
     let numbers: Vec<i64> = std::env::args().skip(1).filter_map(|a| a.parse().ok()).collect();
     let request = AddTwoIntsRequest { a: *numbers.first().unwrap_or(&2), b: *numbers.get(1).unwrap_or(&3) };
 
     let mut component = Component::new("add_two_ints_client")?;
     let mut service = component.client::<AddTwoInts>("/add_two_ints")?;
-    // A request made while nobody serves is asked to nobody: wait for the server first.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !service.server_ready() {
-        if Instant::now() >= deadline {
-            eprintln!("add_two_ints_client: no server of /add_two_ints after 10 s");
-            std::process::exit(1);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    match service.call_wait(&request, Duration::from_secs(5))? {
-        Some(response) => println!("Result of add_two_ints: {}", response.sum),
-        None => {
-            eprintln!("add_two_ints_client: no answer after 5 s");
-            std::process::exit(1);
-        }
-    }
+    // One call: wait for the server, ask, and get the answer.
+    let response = service.ask(&request, Duration::from_secs(10))?;
+    println!("Result of add_two_ints: {}", response.sum);
     Ok(())
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("add_two_ints_client: {e}");
+        std::process::exit(1);
+    }
 }

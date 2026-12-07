@@ -33,7 +33,8 @@ enum class Status : int
   Message = 7,       ///< The message could not be encoded or decoded.
   Shm = 8,           ///< Shared memory failure (for example, no reader place left).
   Io = 9,            ///< File system failure.
-  Internal = 10      ///< A defect inside CROM was contained.
+  Internal = 10,     ///< A defect inside CROM was contained.
+  Unanswered = 11    ///< A request got no answer: nobody serves, or it did not come in time.
 };
 
 /// Every failure of the CROM API.

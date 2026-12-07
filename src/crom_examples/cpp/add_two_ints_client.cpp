@@ -19,7 +19,6 @@
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
-#include <thread>
 
 #include "crom/crom.hpp"
 #include "example_interfaces/AddTwoInts.hpp"
@@ -34,21 +33,9 @@ int main(int argc, char ** argv)
   try {
     crom::Component component("add_two_ints_client");
     auto service = component.client<AddTwoInts>("/add_two_ints");
-    // A request made while nobody serves is asked to nobody: wait for the server first.
-    const auto deadline = std::chrono::steady_clock::now() + 10s;
-    while (!service.server_ready()) {
-      if (std::chrono::steady_clock::now() >= deadline) {
-        std::cerr << "add_two_ints_client: no server of /add_two_ints after 10 s" << std::endl;
-        return 1;
-      }
-      std::this_thread::sleep_for(20ms);
-    }
-    const auto response = service.call_wait(request, 5s);
-    if (!response) {
-      std::cerr << "add_two_ints_client: no answer after 5 s" << std::endl;
-      return 1;
-    }
-    std::cout << "Result of add_two_ints: " << response->sum << std::endl;
+    // One call: wait for the server, ask, and get the answer.
+    const auto response = service.ask(request, 10s);
+    std::cout << "Result of add_two_ints: " << response.sum << std::endl;
   } catch (const crom::Error & error) {
     std::cerr << "add_two_ints_client: " << error.what() << std::endl;
     return 1;

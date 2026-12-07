@@ -129,6 +129,11 @@ request is served once, in order, and every client gets its own answers. A serve
 do what was asked before it started, and an answer is not lost because the server that
 gave it has left. In Rust, C++, Python and C.
 
+They are meant to be easy to write. A server is one line in its step (`serve`, with what
+answers a request). A client is one call (`ask`): it waits for the server if it is not
+there yet, sends the request and returns the answer, or says what was missing. Nothing to
+spin, no futures, and no way to deadlock by asking from the wrong place.
+
 Between components of one machine the requests and the answers travel in shared memory,
 without `cromd`. With `cromd`, the same service is one more service of ROS 2: nodes
 outside call it, and a client whose service nobody serves on its machine is answered by
@@ -145,6 +150,12 @@ asked to stop. Several goals are pursued side by side by one loop, at the pace t
 schedule of the component sets, without a thread per goal. A client sends a goal and looks
 later at what happened to it. An action is what it is in ROS 2 (three services and two
 topics, with the same messages), so the two worlds ask each other. (In Rust for now.)
+
+The usual server pursues one goal at a time, and for it there is nothing to keep track
+of: its step asks for the goal to work on (`goal()`), and says how it is going
+(`feedback`) or how it ended (`succeed`, `abort`, `canceled`). A newer goal replaces the
+one in progress, waits its turn or is rejected, as the server chooses. The usual client
+is one call, `ask`, with what to do with each piece of news.
 
 ## Parameters with a type and limits
 

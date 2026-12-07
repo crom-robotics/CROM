@@ -60,6 +60,13 @@ pub enum Error {
         /// What went wrong.
         reason: String,
     },
+    /// A request got no answer: nobody serves, or the answer did not come in time.
+    Unanswered {
+        /// Service or action involved.
+        name: String,
+        /// What happened.
+        reason: String,
+    },
     /// A parameter cannot be declared or set like that.
     Parameter {
         /// Parameter involved.
@@ -86,6 +93,7 @@ impl fmt::Display for Error {
                 write!(f, "message of {len} bytes does not fit in topic '{topic}' (capacity {capacity})")
             }
             Error::Message { topic, reason } => write!(f, "topic '{topic}': {reason}"),
+            Error::Unanswered { name, reason } => write!(f, "{name}: {reason}"),
             Error::Parameter { name, reason } => write!(f, "parameter '{name}': {reason}"),
             Error::Shm(e) => write!(f, "shared memory: {e}"),
             Error::Io(e) => write!(f, "{e}"),

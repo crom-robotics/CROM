@@ -15,7 +15,10 @@
 //! Actions: goals that are accepted or not, news while they are pursued, and how they end.
 
 use crom::msg::{Fibonacci, FibonacciFeedback, FibonacciGoal, FibonacciResult, FibonacciSequence};
-use crom::{ActionClient, ActionEvent, ActionServer, Component, Domain, Error, GoalId, GoalStatus, Options, Value};
+use crom::{
+    ActionClient, ActionEvent, Component, Domain, Error, GoalId, GoalStatus, GoalsServer, Options, Outcome, Value,
+    WhenBusy,
+};
 use crom_core::endpoint::{scan, Direction};
 use crom_idl::MemorySource;
 use std::path::PathBuf;
@@ -111,7 +114,7 @@ fn a_goal_is_accepted_pursued_and_reached() {
     assert_eq!(client.name(), "/fibonacci");
     assert!(!client.server_ready());
     assert_eq!(events(&mut client), []);
-    let mut server = server_side.serve_action::<Fibonacci>("fibonacci").unwrap();
+    let mut server = server_side.serve_action_goals::<Fibonacci>("fibonacci").unwrap();
     assert_eq!(server.name(), "/fibonacci");
     assert!(client.server_ready());
     assert!(server.take_goal().unwrap().is_none());
@@ -178,9 +181,9 @@ fn a_goal_is_accepted_pursued_and_reached() {
 fn a_goal_can_be_rejected_given_up_or_stopped() {
     let t = TestDomain::new();
     let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
-    let mut server = server_side.serve_action::<Fibonacci>("/fibonacci").unwrap();
+    let mut server = server_side.serve_action_goals::<Fibonacci>("/fibonacci").unwrap();
     let mut client = client_side.action_client::<Fibonacci>("/fibonacci").unwrap();
-    let accepted = |client: &mut ActionClient<Fibonacci>, server: &mut ActionServer<Fibonacci>, order: i32| {
+    let accepted = |client: &mut ActionClient<Fibonacci>, server: &mut GoalsServer<Fibonacci>, order: i32| {
         let id = client.send_goal(&FibonacciGoal { order }).unwrap();
         assert_eq!(server.take_goal().unwrap().map(|(id, _)| id), Some(id));
         server.accept(id).unwrap();
@@ -247,7 +250,7 @@ fn a_goal_can_be_rejected_given_up_or_stopped() {
 fn every_client_follows_its_own_goals() {
     let t = TestDomain::new();
     let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
-    let mut server = server_side.serve_action::<Fibonacci>("/fibonacci").unwrap();
+    let mut server = server_side.serve_action_goals::<Fibonacci>("/fibonacci").unwrap();
     let mut one = client_side.action_client::<Fibonacci>("/fibonacci").unwrap();
     let mut other = client_side.action_client::<Fibonacci>("/fibonacci").unwrap();
     // Several goals between two looks of the server: all offered, oldest first per client.
@@ -302,7 +305,7 @@ fn every_client_follows_its_own_goals() {
 fn the_status_topic_tells_where_every_goal_is() {
     let t = TestDomain::new();
     let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
-    let mut server = server_side.serve_action::<Fibonacci>("/fibonacci").unwrap();
+    let mut server = server_side.serve_action_goals::<Fibonacci>("/fibonacci").unwrap();
     let mut client = client_side.action_client::<Fibonacci>("/fibonacci").unwrap();
     let latched = Options { transient_local: true, ..Options::default() };
     let mut status =
@@ -343,12 +346,12 @@ fn what_is_wrong_is_reported_and_harms_nobody() {
         assert!(c.action_client_bytes("/x", bad, Options::default()).is_err(), "{bad}");
     }
     assert!(matches!(c.serve_action_bytes("/x", "nothing/action/Nothing", Options::default()), Err(Error::Type(_))));
-    assert!(matches!(c.serve_action::<Fibonacci>("not a name"), Err(Error::Name(_))));
+    assert!(matches!(c.serve_action_goals::<Fibonacci>("not a name"), Err(Error::Name(_))));
     assert!(matches!(c.action_client::<Fibonacci>("not a name"), Err(Error::Name(_))));
     // None of that left anything behind.
     assert!(scan(&t.domain().endpoints_dir()).unwrap().is_empty());
 
-    let mut server = c.serve_action::<Fibonacci>("/fibonacci").unwrap();
+    let mut server = c.serve_action_goals::<Fibonacci>("/fibonacci").unwrap();
     let mut client = c.action_client::<Fibonacci>("/fibonacci").unwrap();
     // Asked with the messages of another action: not a goal. It is ignored and reported,
     // and the next one is offered.
@@ -394,7 +397,7 @@ fn a_server_and_a_client_each_in_its_own_cycle() {
     let runner = {
         let (mut c, stop) = (t.component("server"), stop.clone());
         std::thread::spawn(move || {
-            let mut server = c.serve_action::<Fibonacci>("/fibonacci").unwrap();
+            let mut server = c.serve_action_goals::<Fibonacci>("/fibonacci").unwrap();
             let mut goals: Vec<(GoalId, i32, Vec<i32>)> = Vec::new();
             let schedule = crom::Schedule::every(Duration::from_millis(1)).unwrap().handle_signals(false);
             c.run(schedule, &mut server, |ctx, server| {
@@ -479,6 +482,174 @@ fn a_server_and_a_client_each_in_its_own_cycle() {
         }
         other => panic!("not stopped: {other:?}"),
     }
+    stop.store(true, Ordering::SeqCst);
+    runner.join().unwrap();
+}
+
+// One step of a server that pursues one goal at a time: a number per step.
+fn simple_step(server: &mut crom::ActionServer<Fibonacci>, sequence: &mut Vec<i32>) -> Result<(), Error> {
+    let Some(goal) = server.goal()? else { return Ok(()) };
+    let length = goal.order as usize + 2;
+    if server.started() {
+        *sequence = vec![0, 1];
+    }
+    if server.stop_requested()? {
+        server.canceled(&result(sequence))
+    } else if sequence.len() >= length {
+        server.succeed(&result(sequence))
+    } else {
+        sequence.push(sequence[sequence.len() - 1] + sequence[sequence.len() - 2]);
+        server.feedback(&news(sequence))
+    }
+}
+
+#[test]
+fn the_simple_way_one_goal_at_a_time_and_nothing_to_keep_track_of() {
+    let t = TestDomain::new();
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+    let mut server = server_side.serve_action::<Fibonacci>("/fibonacci").unwrap();
+    server.accept_if(|goal| goal.order >= 0);
+    let mut client = client_side.action_client::<Fibonacci>("/fibonacci").unwrap();
+    let mut sequence = Vec::new();
+    // Nothing to do, and nothing that can be said about no goal.
+    assert_eq!(server.goal().unwrap(), None);
+    assert!(!server.started() && !server.stop_requested().unwrap());
+    assert!(reason(server.feedback(&news(&[1])).unwrap_err()).contains("no goal"));
+    assert!(reason(server.succeed(&result(&[1])).unwrap_err()).contains("no goal"));
+    assert!(!client.busy());
+    assert_eq!((client.feedback().unwrap(), client.result().unwrap()), (None, None));
+    client.stop().unwrap();
+
+    // A goal: sent, followed step by step, and reached.
+    client.send(&FibonacciGoal { order: 3 }).unwrap();
+    assert!(client.busy());
+    let mut seen = Vec::new();
+    let mut ended = None;
+    for _ in 0..20 {
+        simple_step(&mut server, &mut sequence).unwrap();
+        if let Some(news) = client.feedback().unwrap() {
+            seen.push(news.0.sequence.len());
+        }
+        if let Some(outcome) = client.result().unwrap() {
+            ended = Some(outcome);
+            break;
+        }
+    }
+    assert_eq!(seen, [3, 4, 5]);
+    assert_eq!(ended, Some(Outcome { status: GoalStatus::Succeeded, result: result(&[0, 1, 1, 2, 3]) }));
+    assert!(!client.busy());
+    assert_eq!(client.result().unwrap(), None, "the end of a goal is told once");
+
+    // A goal the server does not take never reaches its step.
+    client.send(&FibonacciGoal { order: -1 }).unwrap();
+    simple_step(&mut server, &mut sequence).unwrap();
+    assert_eq!(server.goal().unwrap(), None);
+    assert!(matches!(client.result(), Err(Error::Unanswered { reason, .. }) if reason.contains("rejected")));
+    assert!(!client.busy());
+
+    // Stopped by whoever asked for it.
+    client.send(&FibonacciGoal { order: 30 }).unwrap();
+    simple_step(&mut server, &mut sequence).unwrap();
+    simple_step(&mut server, &mut sequence).unwrap();
+    client.stop().unwrap();
+    simple_step(&mut server, &mut sequence).unwrap();
+    let outcome = (0..5).find_map(|_| {
+        server.goal().unwrap();
+        client.result().unwrap()
+    });
+    assert_eq!(outcome, Some(Outcome { status: GoalStatus::Canceled, result: result(&[0, 1, 1, 2]) }));
+    // Only the latest news is kept for a client that looks now and then.
+    client.send(&FibonacciGoal { order: 30 }).unwrap();
+    for _ in 0..6 {
+        simple_step(&mut server, &mut sequence).unwrap();
+    }
+    assert_eq!(client.feedback().unwrap().map(|news| news.0.sequence.len()), Some(8));
+    assert_eq!(client.feedback().unwrap(), None);
+    server.abort(&result(&[])).unwrap();
+    server.goal().unwrap();
+    assert_eq!(client.result().unwrap().map(|o| o.status), Some(GoalStatus::Aborted));
+}
+
+#[test]
+fn a_goal_that_arrives_while_the_server_is_busy() {
+    for policy in [WhenBusy::Reject, WhenBusy::Queue, WhenBusy::Replace] {
+        let t = TestDomain::new();
+        let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+        let mut server = server_side.serve_action::<Fibonacci>("/fibonacci").unwrap();
+        server.when_busy(policy);
+        let mut first = client_side.action_client::<Fibonacci>("/fibonacci").unwrap();
+        let mut second = client_side.action_client::<Fibonacci>("/fibonacci").unwrap();
+        let mut sequence = Vec::new();
+        first.send(&FibonacciGoal { order: 4 }).unwrap();
+        simple_step(&mut server, &mut sequence).unwrap();
+        second.send(&FibonacciGoal { order: 1 }).unwrap();
+        let (mut one, mut other) = (None, None);
+        for _ in 0..30 {
+            simple_step(&mut server, &mut sequence).unwrap();
+            one = one.or(first.result().unwrap().map(|o| (o.status, o.result.0.sequence.len())));
+            other = other.or(match second.result() {
+                Ok(ended) => ended.map(|o| Some((o.status, o.result.0.sequence.len()))),
+                Err(Error::Unanswered { .. }) => Some(None),
+                Err(e) => panic!("{e}"),
+            });
+        }
+        let reached = |length| Some((GoalStatus::Succeeded, length));
+        match policy {
+            // Told no; the first one goes on to its end.
+            WhenBusy::Reject => assert_eq!((one, other), (reached(6), Some(None)), "{policy:?}"),
+            // Waits its turn.
+            WhenBusy::Queue => assert_eq!((one, other), (reached(6), Some(reached(3))), "{policy:?}"),
+            // The first one is told to stop, which is not what its client asked: given up.
+            WhenBusy::Replace => {
+                assert_eq!(one.map(|(status, _)| status), Some(GoalStatus::Aborted), "{policy:?}");
+                assert_eq!(other, Some(reached(3)), "{policy:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn asking_for_a_goal_and_waiting_until_it_ends_all_in_one() {
+    let t = TestDomain::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut client_side = t.component("client");
+    let mut client = client_side.action_client::<Fibonacci>("/fibonacci").unwrap();
+    // Nobody serves: said after the time given, not for ever.
+    let started = Instant::now();
+    let nobody = client.ask(&FibonacciGoal { order: 1 }, Duration::from_millis(100), |_| {});
+    assert!(matches!(nobody, Err(Error::Unanswered { reason, .. }) if reason.contains("nobody serves")));
+    assert!(started.elapsed() >= Duration::from_millis(100) && started.elapsed() < LONG);
+
+    let runner = {
+        let (mut c, stop) = (t.component("server"), stop.clone());
+        std::thread::spawn(move || {
+            let mut server = c.serve_action::<Fibonacci>("/fibonacci").unwrap();
+            server.accept_if(|goal| goal.order >= 0);
+            let mut sequence = Vec::new();
+            let schedule = crom::Schedule::every(Duration::from_millis(2)).unwrap().handle_signals(false);
+            c.run(schedule, &mut server, |ctx, server| {
+                if stop.load(Ordering::SeqCst) {
+                    ctx.stop();
+                }
+                simple_step(server, &mut sequence)
+            })
+            .unwrap()
+        })
+    };
+    // The server appears while the client waits for it: one call does it all.
+    let mut lengths = Vec::new();
+    let outcome = client.ask(&FibonacciGoal { order: 6 }, LONG, |news| lengths.push(news.0.sequence.len())).unwrap();
+    assert_eq!(outcome, Outcome { status: GoalStatus::Succeeded, result: result(&[0, 1, 1, 2, 3, 5, 8, 13]) });
+    assert!(!lengths.is_empty() && lengths.windows(2).all(|w| w[0] < w[1]), "{lengths:?}");
+    assert_eq!(lengths.last(), Some(&8));
+    // Rejected, and too slow for the time given: both said, and the slow one is stopped.
+    let rejected = client.ask(&FibonacciGoal { order: -1 }, LONG, |_| {});
+    assert!(matches!(rejected, Err(Error::Unanswered { reason, .. }) if reason.contains("rejected")));
+    let slow = client.ask(&FibonacciGoal { order: 40 }, Duration::from_millis(30), |_| {});
+    assert!(matches!(slow, Err(Error::Unanswered { reason, .. }) if reason.contains("did not end")));
+    // The server is free again: it was told to stop.
+    let again = client.ask(&FibonacciGoal { order: 0 }, LONG, |_| {}).unwrap();
+    assert_eq!(again.result, result(&[0, 1]));
     stop.store(true, Ordering::SeqCst);
     runner.join().unwrap();
 }

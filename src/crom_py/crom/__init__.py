@@ -640,14 +640,20 @@ class Client(_Handle):
 
     _destroy = _lib.lib.crom_client_destroy
 
-    def __init__(self, pointer, service_type):
+    def __init__(self, pointer, service_type, name=''):
         super().__init__(pointer)
         self._service = service_type
+        self._name = name
 
     @property
     def service(self):
         """The type of the service."""
         return self._service
+
+    @property
+    def name(self):
+        """Fully qualified name of the service."""
+        return self._name
 
     def server_ready(self):
         """Whether a server is there. A request sent while there is none is not answered."""
@@ -688,6 +694,41 @@ class Client(_Handle):
                 self._get(), int(max(min(left, _WAIT_SLICE), 0.0) * 1e9), ctypes.byref(arrived)))
             if arrived.value or left <= 0:
                 return arrived.value
+
+    def ask(self, request, timeout=5.0):
+        """Ask and wait for the answer, all in one.
+
+            response = add.ask(AddTwoInts.Request(a=2, b=3))
+
+        Waits for a server if there is none yet, sends the request and returns its
+        answer, within ``timeout`` seconds in all. Otherwise it raises a ``crom.Error``
+        (``Status.UNANSWERED``) that says what was missing. Not for a step that must not
+        block: there, :meth:`call` and :meth:`take`.
+        """
+        if not isinstance(request, self._service.Request):
+            raise Error(
+                Status.MESSAGE,
+                f'expected {self._service.Request.TYPE}, got {type(request).__name__}')
+        limit = _seconds_to_ns(timeout, 'timeout') / 1e9
+        deadline = time.monotonic() + limit
+        # In slices, so that Ctrl-C is answered promptly. The request is sent once.
+        while not self.server_ready():
+            if time.monotonic() >= deadline:
+                raise Error(
+                    Status.UNANSWERED, f'{self.name}: nobody serves it (waited {limit:g} s)')
+            time.sleep(min(0.002, max(deadline - time.monotonic(), 0.0)))
+        number = self.call(request)
+        while True:
+            while True:
+                answer = self.take()
+                if answer is None:
+                    break
+                if answer[0] == number:
+                    return answer[1]
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise Error(Status.UNANSWERED, f'{self.name}: no answer in {limit:g} s')
+            self.wait(left)
 
     def call_wait(self, request, timeout):
         """Send a request and wait for its answer, for at most ``timeout`` seconds.
@@ -809,6 +850,8 @@ class Component(_Handle):
         _lib.check(function(
             self._get(), _lib.text(name, 'the name of the service'), found.TYPE.encode(),
             ctypes.byref(c_options), ctypes.byref(pointer)))
+        if wrapper is Client:
+            return Client(pointer, found, name)
         return wrapper(pointer, found)
 
     def run(self, step, *, hz=None, period=None, inputs=(), deadline=None, max_cycles=None,

@@ -1019,6 +1019,43 @@ TEST(Service, waiting_for_an_answer)
   EXPECT_FALSE(client.server_ready());
 }
 
+TEST(Service, asking_and_waiting_for_the_answer_all_in_one)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  auto client = node.client<AddTwoInts>("/add");
+  // Nobody serves: said after the time given, not for ever.
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_EQ(status_of([&] {client.ask(numbers(1, 1), 60ms);}), crom::Status::Unanswered);
+  EXPECT_GE(std::chrono::steady_clock::now() - start, 60ms);
+
+  std::atomic<bool> stop{false};
+  std::thread worker([&] {
+      // The server arrives while the client is already asking.
+      std::this_thread::sleep_for(30ms);
+      auto other = domain.component("server");
+      auto server = other.serve<AddTwoInts>("/add");
+      while (!stop) {
+        server.serve(
+          [](const AddTwoInts::Request & request) {
+            if (request.a < 0) {
+              std::this_thread::sleep_for(80ms);
+            }
+            return add(request);
+          });
+        std::this_thread::sleep_for(1ms);
+      }
+    });
+  for (std::int64_t n = 0; n < 30; ++n) {
+    EXPECT_EQ(client.ask(numbers(n, 1000), 20s).sum, n + 1000);
+  }
+  // An answer that does not come in time is said too, and the late answer bothers nobody.
+  EXPECT_EQ(status_of([&] {client.ask(numbers(-1, 0), 20ms);}), crom::Status::Unanswered);
+  EXPECT_EQ(client.ask(numbers(2, 3)).sum, 5);
+  stop = true;
+  worker.join();
+}
+
 TEST(Service, what_is_wrong_is_reported_and_harms_nobody)
 {
   Domain domain;
