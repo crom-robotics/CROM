@@ -151,7 +151,7 @@ def _declare(lib):
         'crom_out_set': (c.c_int, [void_p, char_p, size_t, c.POINTER(c.c_uint64)]),
         'crom_out_remap': (c.c_int, [void_p, char_p]),
         'crom_in_set_max_age': (c.c_int, [void_p, c.c_int64]),
-        'crom_cycle_create': (c.c_int, [c.POINTER(CSchedule), out_ptr]),
+        'crom_cycle_create': (c.c_int, [void_p, c.POINTER(CSchedule), out_ptr]),
         'crom_cycle_destroy': (None, [void_p]),
         'crom_cycle_begin': (c.c_int, [void_p, c.POINTER(void_p), size_t, c.POINTER(CTick)]),
         'crom_cycle_end': (c.c_int, [void_p, c.POINTER(void_p), size_t]),

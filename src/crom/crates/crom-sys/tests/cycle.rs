@@ -90,9 +90,9 @@ fn schedule(period_ms: i64, max_cycles: u64) -> crom_schedule_t {
     crom_schedule_t { period_ns: period_ms * MS, deadline_ns: 0, max_cycles, handle_signals: false }
 }
 
-fn create(schedule: crom_schedule_t) -> *mut crom_cycle_t {
+fn create(component: *mut crom_component_t, schedule: crom_schedule_t) -> *mut crom_cycle_t {
     let mut cycle = null_mut();
-    assert_eq!(unsafe { crom_cycle_create(&schedule, &mut cycle) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_cycle_create(component, &schedule, &mut cycle) }, CROM_OK, "{}", last_error());
     assert!(!cycle.is_null());
     cycle
 }
@@ -142,8 +142,8 @@ fn updated(input: *mut crom_in_t) -> bool {
 
 #[test]
 fn cycles_at_a_fixed_rate_until_the_schedule_is_done() {
-    let _t = Test::new();
-    let cycle = create(schedule(5, 20));
+    let t = Test::new();
+    let cycle = create(t.component, schedule(5, 20));
     let start = Instant::now();
     let mut numbers = Vec::new();
     let mut last_time = 0;
@@ -175,7 +175,7 @@ fn a_cycle_shows_a_picture_of_its_inputs() {
     let t = Test::new();
     let (out, input, other) = (t.output("/t"), t.input("/t"), t.input("/other"));
     let inputs = [input, other];
-    let cycle = create(schedule(1, 0));
+    let cycle = create(t.component, schedule(1, 0));
     set(out, "zero");
     let tick = begin(cycle, &inputs);
     assert_eq!((tick.kind, tick.cycle), (CROM_TICK_STEP, 1));
@@ -218,7 +218,7 @@ fn a_step_does_not_run_on_inputs_that_break_their_contract() {
     let (out, input) = (t.output("/sensor"), t.input("/sensor"));
     let inputs = [input];
     assert_eq!(unsafe { crom_in_set_max_age(input, 30 * MS) }, CROM_OK);
-    let cycle = create(schedule(2, 0));
+    let cycle = create(t.component, schedule(2, 0));
     for number in 1..=3 {
         let tick = begin(cycle, &inputs);
         assert_eq!((tick.kind, tick.cycle), (CROM_TICK_HELD, number), "nothing was ever written");
@@ -257,9 +257,11 @@ fn a_step_does_not_run_on_inputs_that_break_their_contract() {
 
 #[test]
 fn stopping_deadlines_and_reports() {
-    let _t = Test::new();
-    let cycle =
-        create(crom_schedule_t { period_ns: 20 * MS, deadline_ns: 5 * MS, max_cycles: 0, handle_signals: false });
+    let t = Test::new();
+    let cycle = create(
+        t.component,
+        crom_schedule_t { period_ns: 20 * MS, deadline_ns: 5 * MS, max_cycles: 0, handle_signals: false },
+    );
     for number in 1..=3u64 {
         let tick = begin(cycle, &[]);
         assert_eq!((tick.kind, tick.cycle), (CROM_TICK_STEP, number));
@@ -284,9 +286,9 @@ fn stopping_deadlines_and_reports() {
 
 #[test]
 fn a_request_to_shut_down_ends_the_cycles() {
-    let _t = Test::new();
+    let t = Test::new();
     let slow = crom_schedule_t { period_ns: 5_000 * MS, deadline_ns: 0, max_cycles: 0, handle_signals: true };
-    let cycle = create(slow);
+    let cycle = create(t.component, slow);
     assert!(!crom_shutdown_requested());
     assert_eq!(begin(cycle, &[]).kind, CROM_TICK_STEP);
     end(cycle, &[]);
@@ -302,10 +304,10 @@ fn a_request_to_shut_down_ends_the_cycles() {
     assert!(crom_shutdown_requested());
     assert_eq!(report(cycle).stop, CROM_STOP_SHUTDOWN);
     // New cycles do not start while the request stands, and do once it is cleared.
-    let second = create(schedule(1, 0));
+    let second = create(t.component, schedule(1, 0));
     assert_eq!(begin(second, &[]).kind, CROM_TICK_STOP);
     crom_shutdown_clear();
-    let third = create(schedule(1, 0));
+    let third = create(t.component, schedule(1, 0));
     assert_eq!(begin(third, &[]).kind, CROM_TICK_STEP);
     unsafe {
         crom_cycle_destroy(cycle);
@@ -330,7 +332,7 @@ fn misuse_is_an_error_and_changes_nothing() {
         ("more than a day", crom_schedule_t { period_ns: 86_401 * 1000 * MS, ..good }),
         ("negative deadline", crom_schedule_t { deadline_ns: -1, ..good }),
     ] {
-        assert_eq!(unsafe { crom_cycle_create(&bad, &mut cycle) }, CROM_ERR_ARGUMENT, "{what}");
+        assert_eq!(unsafe { crom_cycle_create(t.component, &bad, &mut cycle) }, CROM_ERR_ARGUMENT, "{what}");
         assert!(cycle.is_null() && !last_error().is_empty(), "{what}");
     }
     // A flag that is neither true nor false, as C code may leave it.
@@ -338,14 +340,15 @@ fn misuse_is_an_error_and_changes_nothing() {
     raw[..8].copy_from_slice(&MS.to_ne_bytes());
     // period (8 bytes), deadline (8) and max_cycles (8) come first.
     raw[24] = 7;
-    assert_eq!(unsafe { crom_cycle_create(raw.as_ptr().cast(), &mut cycle) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_cycle_create(t.component, raw.as_ptr().cast(), &mut cycle) }, CROM_ERR_ARGUMENT);
     assert!(last_error().contains("handle_signals"), "{}", last_error());
 
-    assert_eq!(unsafe { crom_cycle_create(null(), &mut cycle) }, CROM_ERR_ARGUMENT);
-    assert_eq!(unsafe { crom_cycle_create(&good, null_mut()) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_cycle_create(t.component, null(), &mut cycle) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_cycle_create(t.component, &good, null_mut()) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_cycle_create(null_mut(), &good, &mut cycle) }, CROM_ERR_ARGUMENT);
     assert!(cycle.is_null());
 
-    let cycle = create(good);
+    let cycle = create(t.component, good);
     let inputs = [input];
     let with_null = [input, null_mut()];
     let calls = unsafe {

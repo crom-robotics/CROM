@@ -17,12 +17,17 @@
 //! Twice per second it reads `/chatter` and writes what it heard on `/relay`. It asks
 //! for data at most 2.5 s old: start it with a talker, stop the talker, and the step
 //! stops running (the cycles are held) until a talker is back. Ctrl-C ends it in order.
+//!
+//! `crom ps` shows what its cycles are doing while it runs. With a number of
+//! milliseconds as argument, every step takes that long: `relay 700` is always late.
 
 use crom::msg::ExampleString;
 use crom::{Component, Schedule};
 use std::time::Duration;
 
 fn main() -> Result<(), crom::Error> {
+    // Pretended work per step, to see what a step that takes too long looks like.
+    let work = std::env::args().nth(1).and_then(|ms| ms.parse().ok()).map(Duration::from_millis);
     let mut component = Component::new("relay")?;
     let mut chatter = component.connect::<ExampleString>("/chatter")?;
     let mut relay = component.connect_out::<ExampleString>("/relay")?;
@@ -42,6 +47,9 @@ fn main() -> Result<(), crom::Error> {
         if let Some(message) = chatter.get()? {
             println!("Cycle {}: heard '{}' ({})", ctx.cycle(), message.data, if news { "new" } else { "again" });
             relay.set(&ExampleString::new(format!("Relayed: {}", message.data)))?;
+        }
+        if let Some(work) = work {
+            std::thread::sleep(work);
         }
         Ok(())
     })?;

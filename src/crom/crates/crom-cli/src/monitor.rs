@@ -24,7 +24,7 @@ use crom::Domain;
 use crom_core::endpoint::{scan, Direction, EndpointRecord};
 use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
 use crom_core::names::node_fqn;
-use crom_shm::SlotInfo;
+use crom_shm::{CycleStatus, SlotInfo, StatusInfo, CYCLE_HELD, CYCLE_STOPPED};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -54,6 +54,8 @@ pub struct View {
     pub slots: Vec<LocalSlot>,
     /// What the daemon sees outside; `None` if no daemon is serving the domain.
     pub outside: Option<GraphSnapshot>,
+    /// What the cycles of the components of this machine are doing.
+    pub cycles: Vec<StatusInfo>,
 }
 
 fn alive(pid: u32) -> bool {
@@ -93,7 +95,14 @@ impl View {
         }
         // A snapshot whose daemon is gone describes the past.
         let outside = GraphSnapshot::read(base).ok().flatten().filter(|g| alive(g.daemon_pid));
-        Ok(View { mono_ns: crom_shm::monotonic_now_ns(), records, slots, outside })
+        // Of processes that are gone only the endpoints are shown, as dead; their cycles are not.
+        let cycles = crom_shm::scan_status(&domain.status_dir())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, info)| info)
+            .filter(|info| info.alive)
+            .collect();
+        Ok(View { mono_ns: crom_shm::monotonic_now_ns(), records, slots, outside, cycles })
     }
 
     fn outside_entries(&self) -> &[GraphEntry] {
@@ -196,6 +205,65 @@ pub struct NodeRow {
     pub outputs: usize,
     /// Services it serves (only known for what is outside).
     pub services: usize,
+    /// What its cycles are doing, if it runs some.
+    pub cycle: Option<CycleRow>,
+}
+
+/// The cycles of a component, as `crom ps` shows them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CycleRow {
+    /// The figures the component published.
+    pub status: CycleStatus,
+    /// The component says it is running, but has not finished a cycle for far longer
+    /// than its period: a step that does not return.
+    pub stalled: bool,
+}
+
+impl CycleRow {
+    fn new(status: CycleStatus, now_mono_ns: u64) -> Self {
+        // Three periods and at least a second without news.
+        let patience = status.period_ns.saturating_mul(3).max(1_000_000_000);
+        let quiet = now_mono_ns.saturating_sub(status.updated_mono_ns);
+        CycleRow { status, stalled: status.state != CYCLE_STOPPED && quiet > patience }
+    }
+
+    /// `running`, `held` (waiting for fresh data), `stopped` or `stalled`.
+    pub fn state(&self) -> &'static str {
+        match self.status.state {
+            _ if self.stalled => "stalled",
+            CYCLE_HELD => "held",
+            CYCLE_STOPPED => "stopped",
+            _ => "running",
+        }
+    }
+
+    fn text(&self) -> String {
+        let s = &self.status;
+        let hz = if s.period_ns == 0 { 0.0 } else { 1e9 / s.period_ns as f64 };
+        let rate = if hz >= 10.0 { format!("{hz:.0} Hz") } else { format!("{hz:.1} Hz") };
+        format!(
+            "{}: {rate}, {} steps, {} held, {} late, {} skipped, step {} (max {})",
+            self.state(),
+            s.steps,
+            s.held,
+            s.deadline_misses,
+            s.skipped,
+            human_short(s.last_step_ns),
+            human_short(s.max_step_ns)
+        )
+    }
+}
+
+// A short time, from nanoseconds.
+fn human_short(ns: u64) -> String {
+    let seconds = ns as f64 / 1e9;
+    if seconds >= 1.0 {
+        format!("{seconds:.1} s")
+    } else if seconds >= 1e-3 {
+        format!("{:.1} ms", seconds * 1e3)
+    } else {
+        format!("{:.0} us", seconds * 1e6)
+    }
 }
 
 /// `crom ps`: every component and node, local first.
@@ -210,11 +278,26 @@ pub fn nodes(view: &View) -> Vec<NodeRow> {
             inputs: 0,
             outputs: 0,
             services: 0,
+            cycle: None,
         });
         match r.direction {
             Direction::Publisher => row.outputs += 1,
             Direction::Subscription => row.inputs += 1,
         }
+    }
+    // A component that runs cycles is listed even if it reads and writes nothing.
+    for info in &view.cycles {
+        let row = local.entry((info.name.clone(), info.pid)).or_insert_with(|| NodeRow {
+            node: info.name.clone(),
+            place: "local".into(),
+            pid: Some(info.pid),
+            alive: true,
+            inputs: 0,
+            outputs: 0,
+            services: 0,
+            cycle: None,
+        });
+        row.cycle = Some(CycleRow::new(info.status, view.mono_ns));
     }
     let mut outside: BTreeMap<(String, String, String), NodeRow> = BTreeMap::new();
     for e in view.outside_entries() {
@@ -226,6 +309,7 @@ pub fn nodes(view: &View) -> Vec<NodeRow> {
             inputs: 0,
             outputs: 0,
             services: 0,
+            cycle: None,
         });
         match e.kind {
             GraphKind::Publisher => row.outputs += 1,
@@ -239,7 +323,7 @@ pub fn nodes(view: &View) -> Vec<NodeRow> {
 
 /// `crom ps`, as text.
 pub fn ps(view: &View) -> String {
-    let mut rows = vec![vec!["COMPONENT", "WHERE", "PID", "STATE", "IN", "OUT", "SRV"]
+    let mut rows = vec![vec!["COMPONENT", "WHERE", "PID", "STATE", "IN", "OUT", "SRV", "CYCLE"]
         .into_iter()
         .map(String::from)
         .collect::<Vec<_>>()];
@@ -252,6 +336,7 @@ pub fn ps(view: &View) -> String {
             n.inputs.to_string(),
             n.outputs.to_string(),
             if n.pid.is_some() { "-".into() } else { n.services.to_string() },
+            n.cycle.as_ref().map_or("-".into(), CycleRow::text),
         ]);
     }
     let mut out = table(&rows);
@@ -267,18 +352,40 @@ pub fn ps_json(view: &View) -> String {
         .iter()
         .map(|n| {
             format!(
-                "{{\"node\":{},\"where\":{},\"pid\":{},\"alive\":{},\"inputs\":{},\"outputs\":{},\"services\":{}}}",
+                "{{\"node\":{},\"where\":{},\"pid\":{},\"alive\":{},\"inputs\":{},\"outputs\":{},\"services\":{},\"cycle\":{}}}",
                 json_string(&n.node),
                 json_string(&n.place),
                 n.pid.map_or("null".into(), |p| p.to_string()),
                 n.alive,
                 n.inputs,
                 n.outputs,
-                n.services
+                n.services,
+                n.cycle.as_ref().map_or("null".into(), cycle_json)
             )
         })
         .collect();
     format!("{{\"daemon\":{},\"nodes\":[{}]}}\n", view.outside.is_some(), items.join(","))
+}
+
+fn cycle_json(c: &CycleRow) -> String {
+    let s = &c.status;
+    let seconds = |ns: u64| ns as f64 / 1e9;
+    format!(
+        "{{\"state\":{},\"period\":{},\"deadline\":{},\"cycle\":{},\"steps\":{},\"held\":{},\"deadline_misses\":{},\
+         \"skipped\":{},\"last_step\":{},\"max_step\":{},\"last_late\":{},\"max_late\":{}}}",
+        json_string(c.state()),
+        seconds(s.period_ns),
+        seconds(s.deadline_ns),
+        s.cycle,
+        s.steps,
+        s.held,
+        s.deadline_misses,
+        s.skipped,
+        seconds(s.last_step_ns),
+        seconds(s.max_step_ns),
+        seconds(s.last_late_ns),
+        seconds(s.max_late_ns)
+    )
 }
 
 /// A topic, as `crom top` shows it.

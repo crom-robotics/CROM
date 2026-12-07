@@ -568,7 +568,7 @@ public:
       ~Closer() {crom_cycle_end(cycle, handles.data(), handles.size());}
     };
     crom_cycle_t * created = nullptr;
-    detail::check(crom_cycle_create(&schedule.c_, &created));
+    detail::check(crom_cycle_create(handle_.get(), &schedule.c_, &created));
     const std::unique_ptr<crom_cycle_t, Deleter> cycle(created);
     const auto & handles = inputs.handles_;
     for (;; ) {

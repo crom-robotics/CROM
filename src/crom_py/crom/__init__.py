@@ -376,8 +376,7 @@ class Component(_Handle):
         in progress finishes first; ``handle_signals=False`` leaves them alone), after
         ``max_cycles``, or when the step raises: the exception leaves ``run``.
         """
-        self._get()
-        return _run(step, hz, period, inputs, deadline, max_cycles, handle_signals)
+        return _run(self._get(), step, hz, period, inputs, deadline, max_cycles, handle_signals)
 
     def _connect(self, function, wrapper, message_type, topic, options):
         cls = _message_class(message_type)
@@ -461,7 +460,7 @@ def _positive_ns(seconds, what, limit=86400.0):
     return max(1, int(round(seconds * 1e9)))
 
 
-def _run(step, hz, period, inputs, deadline, max_cycles, handle_signals):
+def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signals):
     if not callable(step):
         raise Error(Status.ARGUMENT, 'the step must be callable')
     if (hz is None) == (period is None):
@@ -496,7 +495,7 @@ def _run(step, hz, period, inputs, deadline, max_cycles, handle_signals):
     pointer = ctypes.c_void_p()
     tick, lib = _lib.CTick(), _lib.lib
     try:
-        _lib.check(lib.crom_cycle_create(ctypes.byref(schedule), ctypes.byref(pointer)))
+        _lib.check(lib.crom_cycle_create(component, ctypes.byref(schedule), ctypes.byref(pointer)))
         while True:
             _lib.check(lib.crom_cycle_begin(pointer, handles, count, ctypes.byref(tick)))
             if tick.kind == _lib.TICK_STOP:

@@ -206,7 +206,7 @@ crom_status_t crom_out_remap(crom_out_t * output, const char * topic);
 
 /* ---- Cycles: a step at a fixed rate, on a picture of its inputs ----
  *
- *   crom_cycle_create(&schedule, &cycle);
+ *   crom_cycle_create(component, &schedule, &cycle);
  *   for (;;) {
  *     crom_tick_t tick;
  *     if (crom_cycle_begin(cycle, inputs, count, &tick) != CROM_OK) { ... }
@@ -297,8 +297,10 @@ typedef struct crom_run_report_t
 /* The cycles of a component. */
 typedef struct crom_cycle_t crom_cycle_t;
 
-/* Prepares the cycles of `schedule`. The first one starts at the first crom_cycle_begin(). */
-crom_status_t crom_cycle_create(const crom_schedule_t * schedule, crom_cycle_t ** cycle);
+/* Prepares the cycles of `component` with `schedule`. The first one starts at the first
+ * crom_cycle_begin(). While they exist, `crom ps` shows what they are doing. */
+crom_status_t crom_cycle_create(
+  crom_component_t * component, const crom_schedule_t * schedule, crom_cycle_t ** cycle);
 
 /* The inputs are not touched. */
 void crom_cycle_destroy(crom_cycle_t * cycle);

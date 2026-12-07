@@ -178,7 +178,8 @@ package Crom is
       Max_Late : Duration := 0.0;
    end record;
 
-   --  Runs Step at the rate of the schedule until it is told to stop.
+   --  Runs Step, the step of component Node, at the rate of the schedule until it is told
+   --  to stop.
    --
    --  Each cycle works on a picture of the inputs: what each of them held when the cycle
    --  began is what Get gives during the whole step, whatever is published meanwhile. The
@@ -189,14 +190,15 @@ package Crom is
    --  The run ends when the step calls Stop, on SIGINT or SIGTERM (the cycle in progress
    --  finishes first), after Max_Cycles, or when the step raises: the exception leaves
    --  Run once the inputs follow their topics again.
+   --  While it runs, `crom ps` shows what the cycles of the component are doing.
    generic
       with procedure Step (C : in out Cycle);
-   procedure Run (S : Schedule; Inputs : Input_Set; Report : out Run_Report);
+   procedure Run (Node : in out Component'Class; S : Schedule; Inputs : Input_Set; Report : out Run_Report);
 
    --  The same, for a step that reads no inputs.
    generic
       with procedure Step (C : in out Cycle);
-   procedure Run_Alone (S : Schedule; Report : out Run_Report);
+   procedure Run_Alone (Node : in out Component'Class; S : Schedule; Report : out Run_Report);
 
    --  Whether the program was asked to shut down: by a signal while a run handles them,
    --  or by Request_Shutdown.

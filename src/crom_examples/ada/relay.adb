@@ -17,6 +17,9 @@
 --  Twice per second it reads /chatter and writes what it heard on /relay. It asks for
 --  data at most 2.5 s old: start it with a talker, stop the talker, and the step stops
 --  running (the cycles are held) until a talker is back. Ctrl-C ends it in order.
+--
+--  `crom ps` shows what its cycles are doing while it runs. With a number of milliseconds
+--  as argument, every step takes that long: `relay_ada 700` is always late.
 
 with Ada.Command_Line;
 with Ada.Exceptions;
@@ -51,6 +54,8 @@ procedure Relay is
    Inputs    : Crom.Input_Set;
    Report    : Crom.Run_Report;
    Previous  : Interfaces.Unsigned_64 := 0;
+   --  Pretended work per step, to see what a step that takes too long looks like.
+   Work      : Duration := 0.0;
 
    procedure Step (Cycle : in out Crom.Cycle) is
       Held    : constant Interfaces.Unsigned_64 := Cycle.Number - Previous - 1;
@@ -70,18 +75,24 @@ procedure Relay is
             & (if News then "new" else "again") & ")");
          Strings.Set (Relayed, (data => "Relayed: " & Message.data));
       end if;
+      if Work > 0.0 then
+         delay Work;
+      end if;
    end Step;
 
    procedure Run is new Crom.Run (Step);
 
 begin
+   if Ada.Command_Line.Argument_Count >= 1 then
+      Work := Duration (Natural'Value (Ada.Command_Line.Argument (1))) / 1000.0;
+   end if;
    Crom.Create (Component, "relay");
    Strings.Connect (Chatter, Component, "/chatter");
    Strings.Connect (Relayed, Component, "/relay");
    --  The contract: the step only runs on data this recent.
    Crom.Set_Max_Age (Chatter, 2.5);
    Crom.Watch (Inputs, Chatter);
-   Run (Crom.Hz (2.0), Inputs, Report);
+   Run (Component, Crom.Hz (2.0), Inputs, Report);
    Say
      ("Stopped: " & Image (Report.Steps) & " steps, " & Image (Report.Held) & " held cycles, "
       & Image (Report.Deadline_Misses) & " late");

@@ -139,7 +139,7 @@ int main(int argc, char ** argv)
   crom_tick_t tick;
   crom_run_report_t report;
   uint64_t steps = 0;
-  CHECK(crom_cycle_create(&schedule, &cycle) == CROM_OK && cycle != NULL);
+  CHECK(crom_cycle_create(component, &schedule, &cycle) == CROM_OK && cycle != NULL);
   CHECK(crom_out_set(out, (const uint8_t *)"cycle", 5, NULL) == CROM_OK);
   for (;; ) {
     CHECK(crom_cycle_begin(cycle, &in, 1, &tick) == CROM_OK);

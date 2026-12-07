@@ -34,15 +34,33 @@ Without `cromd` the commands still work for this machine, and say so.
 The outputs on this page are examples.
 
 ```
-COMPONENT    WHERE         PID     STATE  IN  OUT  SRV
-/listener    local         495188  alive  1   0    -
-/talker      local         495216  alive  0   1    -
-/driver      crom@robot-b  -       alive  1   1    0
-/rviz        ros2          -       alive  3   1    7
+COMPONENT    WHERE         PID     STATE  IN  OUT  SRV  CYCLE
+/listener    local         495188  alive  1   0    -    -
+/relay       local         495201  alive  1   1    -    running: 2.0 Hz, 9 steps, 1 held, 0 late, 0 skipped, step 24 us (max 34 us)
+/talker      local         495216  alive  0   1    -    -
+/driver      crom@robot-b  -       alive  1   1    0    -
+/rviz        ros2          -       alive  3   1    7    -
 ```
 
 `STATE` is `dead` for a component whose process is gone and has not been cleaned up yet
 (`cromd` does it). `IN`/`OUT` count topics; `SRV`, services of nodes outside.
+
+`CYCLE` is there for a local component that hands its loop to CROM (`run`): its rate and
+what happened so far.
+
+| | |
+|---|---|
+| `running` | the last cycle ran its step |
+| `held` | the last cycle did not: an input has no data recent enough for its contract |
+| `stalled` | no cycle finished for much longer than the period: a step that does not return |
+| `steps`, `held` | cycles that ran their step, and cycles that were held |
+| `late` | cycles that finished after their deadline |
+| `skipped` | scheduled cycles that never started because the previous ones took too long |
+| `step` | how long the last step took, and the longest one |
+
+The component writes these figures in shared memory as it goes, without system calls;
+`crom ps` reads them without the component noticing. `--json` has them under `cycle`, in
+seconds, with `last_late` and `max_late` (how late a cycle started) besides.
 
 ## `crom top`
 

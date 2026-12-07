@@ -345,6 +345,7 @@ impl State {
         self.sync_locals(&records);
         self.clean_after(&dead);
         self.clean_orphans();
+        self.clean_status();
         self.sync_outbound();
         self.sync_inbound();
         self.write_graph();
@@ -415,6 +416,16 @@ impl State {
 
     fn is_read_locally(&self, topic: &str) -> bool {
         self.locals.values().any(|l| l.record.direction == Direction::Subscription && l.record.topic == topic)
+    }
+
+    // Removes what components that died left about their cycles.
+    fn clean_status(&mut self) {
+        let Ok(found) = crom_shm::scan_status(&self.config.domain.status_dir()) else { return };
+        for (path, info) in found {
+            if !info.alive && std::fs::remove_file(&path).is_ok() {
+                self.log(&format!("removing the cycle status of dead process {}: {}", info.pid, path.display()));
+            }
+        }
     }
 
     // Removes the slots of dead writers that nobody reads any more.

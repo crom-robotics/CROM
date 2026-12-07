@@ -146,7 +146,7 @@ fn an_empty_domain() {
     assert!(monitor::nodes(&view).is_empty() && monitor::topics(None, &view).is_empty());
     assert!(monitor::edges(&view).is_empty());
     let ps = monitor::ps(&view);
-    assert!(ps.starts_with("COMPONENT  WHERE  PID  STATE  IN  OUT  SRV\n") && ps.contains(NO_DAEMON), "{ps}");
+    assert!(ps.starts_with("COMPONENT  WHERE  PID  STATE  IN  OUT  SRV  CYCLE\n") && ps.contains(NO_DAEMON), "{ps}");
     assert!(monitor::top(None, &view).starts_with("TOPIC  TYPE  WR  RD  HZ  AGE  SIZE  MEM  LAG\n"));
     assert!(monitor::graph(&view, false).starts_with("FROM  TOPIC  TO  VIA\n"));
     assert_eq!(monitor::graph(&view, true), "digraph crom {\n  rankdir=LR;\n  node [shape=box];\n}\n");
@@ -183,14 +183,19 @@ fn components_of_this_machine() {
     let ps = monitor::ps(&view);
     let pid = std::process::id();
     assert!(ps.contains(&format!("/talker          local  {pid}")), "{ps}");
-    assert!(ps.lines().any(|l| l.starts_with("/robot/listener  local") && l.ends_with("alive  1   0    -")), "{ps}");
+    assert!(
+        ps.lines().any(|l| l.starts_with("/robot/listener  local") && l.ends_with("alive  1   0    -    -")),
+        "{ps}"
+    );
     let json = monitor::ps_json(&view);
     assert!(
         json.starts_with("{\"daemon\":false,\"nodes\":[{\"node\":\"/robot/listener\",\"where\":\"local\""),
         "{json}"
     );
     assert!(
-        json.contains(&format!("\"pid\":{pid},\"alive\":true,\"inputs\":1,\"outputs\":0,\"services\":0}}")),
+        json.contains(&format!(
+            "\"pid\":{pid},\"alive\":true,\"inputs\":1,\"outputs\":0,\"services\":0,\"cycle\":null}}"
+        )),
         "{json}"
     );
     // The node listing is the same set of names.
@@ -506,7 +511,7 @@ fn what_is_outside_the_machine_is_listed_with_less_detail() {
     assert!(!ps.contains(NO_DAEMON), "{ps}");
     assert!(
         ps.lines().any(|l| l.split_whitespace().collect::<Vec<_>>()
-            == ["/base/driver", "crom@robot-b", "-", "alive", "1", "1", "0"]),
+            == ["/base/driver", "crom@robot-b", "-", "alive", "1", "1", "0", "-"]),
         "{ps}"
     );
     assert!(monitor::ps_json(&view).starts_with("{\"daemon\":true,"));
@@ -618,4 +623,136 @@ fn a_snapshot_left_by_a_dead_daemon_is_ignored() {
     // Garbage in its place is no snapshot either.
     std::fs::write(GraphSnapshot::path(&t.dir), "not a snapshot").unwrap();
     assert!(t.view().outside.is_none());
+}
+
+#[test]
+fn the_cycles_of_a_component_are_seen_while_they_run() {
+    use std::sync::mpsc;
+    let t = TestDomain::new();
+    // Told what to do in each phase: run steps, hold for lack of data, or get stuck.
+    let (phase_tx, phase_rx) = mpsc::channel::<&'static str>();
+    let (done_tx, done_rx) = mpsc::channel::<crom::RunReport>();
+    let mut worker = t.component("/robot", "worker");
+    let mut feeder = t.component("/", "feeder");
+    let mut feed = feeder.connect_out_dyn("/feed", TEXT, Options::default()).unwrap();
+    let message = Value::Struct(vec![Value::String("x".into())]);
+    feed.set(&message).unwrap();
+    let thread = std::thread::spawn(move || {
+        let mut input = worker.connect_dyn("/feed", TEXT, Options::default()).unwrap();
+        let schedule = crom::Schedule::hz(200.0).unwrap().deadline(Duration::from_millis(2)).handle_signals(false);
+        let mut phase = "run";
+        let report = worker
+            .run(schedule, &mut input, |ctx, input| {
+                if let Ok(next) = phase_rx.try_recv() {
+                    phase = next;
+                }
+                match phase {
+                    "contract" => input.set_max_age(Some(Duration::from_millis(20))),
+                    "slow" => std::thread::sleep(Duration::from_millis(12)),
+                    "stuck" => {
+                        phase = "run";
+                        std::thread::sleep(Duration::from_millis(1600));
+                    }
+                    "stop" => ctx.stop(),
+                    _ => {}
+                }
+                Ok(())
+            })
+            .unwrap();
+        done_tx.send(report).unwrap();
+    });
+    let cycle_of =
+        |view: &View| monitor::nodes(view).into_iter().find(|n| n.node == "/robot/worker").and_then(|n| n.cycle);
+    let wait_for = |what: &str, wanted: &dyn Fn(&monitor::CycleRow) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let view = t.view();
+            if let Some(cycle) = cycle_of(&view).filter(|c| wanted(c)) {
+                return (view, cycle);
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}: {}", monitor::ps(&view));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    // Running: the figures grow, and the listing shows them.
+    let (view, cycle) = wait_for("some steps", &|c| c.status.steps >= 5);
+    assert_eq!((cycle.state(), cycle.status.period_ns, cycle.status.deadline_ns), ("running", 5_000_000, 2_000_000));
+    assert_eq!((cycle.status.held, cycle.stalled), (0, false));
+    let ps = monitor::ps(&view);
+    let line = ps.lines().find(|l| l.starts_with("/robot/worker ")).unwrap_or_else(|| panic!("{ps}"));
+    assert!(line.contains("running: 200 Hz, ") && line.contains(" steps, 0 held, "), "{ps}");
+    let json = monitor::ps_json(&view);
+    assert!(json.contains("\"cycle\":{\"state\":\"running\",\"period\":0.005,\"deadline\":0.002,"), "{json}");
+    // The component that runs no cycles says nothing about them.
+    assert!(ps.lines().any(|l| l.starts_with("/feeder ") && l.ends_with("  -")), "{ps}");
+
+    // Late: steps of 12 ms on a period of 5 are counted as they happen.
+    phase_tx.send("slow").unwrap();
+    let (_, cycle) = wait_for("late cycles", &|c| c.status.deadline_misses >= 3 && c.status.skipped >= 3);
+    assert!(cycle.status.max_step_ns >= 12_000_000 && cycle.status.last_step_ns >= 12_000_000, "{cycle:?}");
+    assert_eq!(cycle.state(), "running");
+
+    // Held: the input now asks for data at most 20 ms old, and nobody feeds it.
+    phase_tx.send("contract").unwrap();
+    let (view, cycle) = wait_for("held cycles", &|c| c.state() == "held" && c.status.held >= 5);
+    let steps = cycle.status.steps;
+    assert!(monitor::ps(&view).contains("held: 200 Hz, "), "{}", monitor::ps(&view));
+    // Fresh data brings the steps back.
+    feed.set(&message).unwrap();
+    wait_for("steps again", &|c| c.status.steps > steps);
+
+    // Stuck: a step that does not return is told apart from one that runs.
+    phase_tx.send("stuck").unwrap();
+    feed.set(&message).unwrap();
+    let (view, cycle) = wait_for("a stalled step", &|c| c.stalled);
+    assert_eq!(cycle.state(), "stalled");
+    assert!(monitor::ps(&view).contains("stalled: 200 Hz, "), "{}", monitor::ps(&view));
+    assert!(monitor::ps_json(&view).contains("\"state\":\"stalled\""));
+
+    // Stopped: once the run is over, nothing is left behind.
+    phase_tx.send("stop").unwrap();
+    let report = loop {
+        feed.set(&message).unwrap();
+        if let Ok(report) = done_rx.recv_timeout(Duration::from_millis(10)) {
+            break report;
+        }
+    };
+    thread.join().unwrap();
+    assert!(report.steps >= 5 && report.held >= 5 && report.deadline_misses >= 3, "{report:?}");
+    assert!(cycle_of(&t.view()).is_none());
+    assert!(crom_shm::scan_status(&t.domain().status_dir()).unwrap().is_empty());
+}
+
+#[test]
+fn a_component_that_only_runs_cycles_is_listed() {
+    let t = TestDomain::new();
+    let mut lonely = t.component("/", "lonely");
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let thread = std::thread::spawn(move || {
+        let schedule = crom::Schedule::hz(2.0).unwrap().handle_signals(false);
+        lonely
+            .run(schedule, (), |ctx, _| {
+                if go_rx.try_recv().is_ok() {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap()
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let row = loop {
+        if let Some(row) = monitor::nodes(&t.view()).into_iter().find(|n| n.node == "/lonely") {
+            break row;
+        }
+        assert!(Instant::now() < deadline, "the component never appeared");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(
+        (row.place.as_str(), row.pid, row.alive, row.inputs, row.outputs),
+        ("local", Some(std::process::id()), true, 0, 0)
+    );
+    assert!(monitor::ps(&t.view()).contains("running: 2.0 Hz, "), "{}", monitor::ps(&t.view()));
+    go_tx.send(()).unwrap();
+    assert_eq!(thread.join().unwrap().stop, crom::Stop::Step);
 }

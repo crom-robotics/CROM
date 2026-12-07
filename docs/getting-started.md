@@ -128,6 +128,32 @@ Stopped: 13 steps, 8 held cycles, 0 late
   cycles are *held*. The program has no check for that; the contract on the input does it.
 - Ctrl-C lets the cycle in progress finish, and the relay says what happened and leaves.
 
+While the relay runs, `crom ps` shows what its cycles are doing, without asking the relay
+anything:
+
+```
+COMPONENT  WHERE  PID     STATE  IN  OUT  SRV  CYCLE
+/relay     local  872106  alive  1   1    -    running: 2.0 Hz, 9 steps, 1 held, 0 late, 0 skipped, step 24 us (max 34 us)
+/talker    local  872108  alive  0   1    -    -
+```
+
+With the talker stopped, the same line says `held: 2.0 Hz, 15 steps, 7 held, ...`: the
+relay is alive and on schedule, waiting for data that is recent enough.
+
+To see a component that does not keep its rate, give the relay some pretended work per
+step, in milliseconds. With 700 ms of work on a period of 500 ms every cycle ends late,
+and some never start:
+
+```bash
+ros2 run crom_examples relay 700
+```
+```
+/relay     local  872240  alive  1   1    -    running: 2.0 Hz, 8 steps, 0 held, 8 late, 3 skipped, step 700.2 ms (max 700.2 ms)
+```
+
+A step that does not return at all shows as `stalled`. `crom ps --json` gives the same
+figures to a program.
+
 `relay_cpp`, `relay_py` and `relay_ada` are the same program in the other languages; the
 source of each is in [`src/crom_examples`](../src/crom_examples) (`src/bin/relay.rs`,
 `cpp/relay.cpp`, `py/relay.py`, `ada/relay.adb`). While it runs, `crom topic echo /relay`

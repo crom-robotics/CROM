@@ -204,7 +204,7 @@ package body Crom is
       Check (Integer (Crom.C.Cycle_Stop (C.Handle)));
    end Stop;
 
-   procedure Run (S : Schedule; Inputs : Input_Set; Report : out Run_Report) is
+   procedure Run (Node : in out Component'Class; S : Schedule; Inputs : Input_Set; Report : out Run_Report) is
       use type Interfaces.Integer_32;
       Handles  : aliased array (Inputs.Items'Range) of System.Address := (others => System.Null_Address);
       Count    : constant Interfaces.C.size_t := Interfaces.C.size_t (Inputs.Count);
@@ -227,7 +227,10 @@ package body Crom is
          Handles (Index) := Open_Handle (Inputs.Items (Index).all);
       end loop;
       Check_Library;
-      Check (Integer (Crom.C.Cycle_Create (Settings'Access, Handle'Access)));
+      if Node.Handle = System.Null_Address then
+         raise Argument_Error with "this component was not created, or was closed";
+      end if;
+      Check (Integer (Crom.C.Cycle_Create (Node.Handle, Settings'Access, Handle'Access)));
       begin
          loop
             Check (Integer (Crom.C.Cycle_Begin (Handle, Handles'Address, Count, Tick'Access)));
@@ -265,11 +268,11 @@ package body Crom is
          Max_Late        => To_Duration (Result.Max_Late_Ns));
    end Run;
 
-   procedure Run_Alone (S : Schedule; Report : out Run_Report) is
+   procedure Run_Alone (Node : in out Component'Class; S : Schedule; Report : out Run_Report) is
       procedure Run_It is new Run (Step);
       Nothing : Input_Set;
    begin
-      Run_It (S, Nothing, Report);
+      Run_It (Node, S, Nothing, Report);
    end Run_Alone;
 
    function Shutdown_Requested return Boolean is

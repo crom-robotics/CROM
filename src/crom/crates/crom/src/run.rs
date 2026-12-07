@@ -18,7 +18,7 @@ use crate::component::Component;
 use crate::error::Error;
 use crate::io::now_ns;
 use crom_idl::Source;
-use crom_shm::shutdown;
+use crom_shm::{shutdown, CycleStatus, StatusWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED};
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
@@ -287,6 +287,10 @@ pub struct Cycle {
     // When the step in progress started.
     step: Option<Instant>,
     over: Option<Stop>,
+    // Where the monitoring tools read what these cycles are doing.
+    status: Option<StatusWriter>,
+    last_step: Duration,
+    last_late: Duration,
 }
 
 impl Cycle {
@@ -311,7 +315,42 @@ impl Cycle {
             scheduled: Instant::now(),
             step: None,
             over: None,
+            status: None,
+            last_step: Duration::ZERO,
+            last_late: Duration::ZERO,
         })
+    }
+
+    /// Like [`Cycle::new`], for the cycles of `component`: what they do can be seen
+    /// from outside while they run (`crom ps`).
+    pub fn for_component<S: Source>(component: &Component<S>, schedule: Schedule) -> Result<Self, Error> {
+        let mut cycle = Self::new(schedule)?;
+        let name = crom_core::names::node_fqn(component.namespace(), component.name())?;
+        let writer = StatusWriter::create(&component.domain().status_dir(), &name).map_err(Error::Shm)?;
+        cycle.status = Some(writer);
+        cycle.publish(CYCLE_RUNNING);
+        Ok(cycle)
+    }
+
+    // Tells the monitoring tools. Words in shared memory: no system call but the clock.
+    fn publish(&self, state: u64) {
+        let Some(status) = &self.status else { return };
+        let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+        status.write(&CycleStatus {
+            period_ns: ns(self.schedule.period),
+            deadline_ns: ns(self.deadline),
+            cycle: self.number,
+            steps: self.report.steps,
+            held: self.report.held,
+            deadline_misses: self.report.deadline_misses,
+            skipped: self.report.skipped,
+            last_step_ns: ns(self.last_step),
+            max_step_ns: ns(self.report.max_step),
+            last_late_ns: ns(self.last_late),
+            max_late_ns: ns(self.report.max_late),
+            updated_mono_ns: crom_shm::monotonic_now_ns(),
+            state,
+        });
     }
 
     /// Waits until the next cycle has to start and takes the picture of the inputs.
@@ -344,6 +383,7 @@ impl Cycle {
         self.number += 1;
         let started = Instant::now();
         let late = started.saturating_duration_since(self.scheduled);
+        self.last_late = late;
         self.report.max_late = self.report.max_late.max(late);
         let tick = Tick { cycle: self.number, now_ns: now_ns(), late };
 
@@ -358,7 +398,7 @@ impl Cycle {
         });
         if let Some(e) = failure {
             ports.each(&mut |port| port.end_cycle());
-            self.advance();
+            self.advance(CYCLE_HELD);
             return Err(e);
         }
         if state == PortState::Ready {
@@ -367,7 +407,7 @@ impl Cycle {
         }
         ports.each(&mut |port| port.end_cycle());
         self.report.held += 1;
-        self.advance();
+        self.advance(CYCLE_HELD);
         Ok(Begin::Held(tick))
     }
 
@@ -376,9 +416,10 @@ impl Cycle {
     pub fn end<P: Ports + ?Sized>(&mut self, ports: &mut P) {
         ports.each(&mut |port| port.end_cycle());
         let Some(started) = self.step.take() else { return };
-        self.report.max_step = self.report.max_step.max(started.elapsed());
+        self.last_step = started.elapsed();
+        self.report.max_step = self.report.max_step.max(self.last_step);
         self.report.steps += 1;
-        self.advance();
+        self.advance(CYCLE_RUNNING);
     }
 
     /// Makes the cycle in progress the last one: the next [`Cycle::begin`] says so.
@@ -401,11 +442,12 @@ impl Cycle {
     fn finish(&mut self, stop: Stop) -> Begin {
         self.over = Some(stop);
         self.report.stop = stop;
+        self.publish(CYCLE_STOPPED);
         Begin::Stop(stop)
     }
 
     // Accounts for the cycle that just finished and schedules the next one.
-    fn advance(&mut self) {
+    fn advance(&mut self, state: u64) {
         let finished = Instant::now();
         if finished.saturating_duration_since(self.scheduled) > self.deadline {
             self.report.deadline_misses += 1;
@@ -429,6 +471,7 @@ impl Cycle {
                 None => finished,
             };
         }
+        self.publish(if self.over.is_some() { CYCLE_STOPPED } else { state });
     }
 }
 
@@ -472,7 +515,7 @@ impl<S: Source> Component<S> {
         mut ports: P,
         mut step: impl FnMut(&Ctx, &mut P) -> Result<(), Error>,
     ) -> Result<RunReport, Error> {
-        let mut cycle = Cycle::new(schedule)?;
+        let mut cycle = Cycle::for_component(self, schedule)?;
         loop {
             match cycle.begin(&mut ports)? {
                 Begin::Step(tick) => {

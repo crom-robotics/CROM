@@ -120,6 +120,8 @@ mod registry;
 #[cfg(not(loom))]
 pub mod shutdown;
 #[cfg(not(loom))]
+mod status;
+#[cfg(not(loom))]
 mod topic;
 #[cfg(not(loom))]
 mod writer;
@@ -136,6 +138,11 @@ pub use lock::FileLock;
 pub use reader::{Reader, Sample};
 #[cfg(not(loom))]
 pub use registry::reclaim_dead_readers;
+#[cfg(not(loom))]
+pub use status::{
+    read_status, scan_status, CycleStatus, StatusInfo, StatusWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED,
+    MAX_STATUS_NAME,
+};
 #[cfg(not(loom))]
 pub use topic::{slot_name, valid_writer_id, writers, Epoch, MAX_WRITER_ID_LEN, WRITER_SEPARATOR};
 #[cfg(not(loom))]

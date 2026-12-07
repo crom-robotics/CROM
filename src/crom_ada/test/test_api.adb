@@ -684,6 +684,7 @@ procedure Test_Api is
      (Period => Period, Max_Cycles => Max_Cycles, Handle_Signals => False, others => <>);
 
    procedure Schedules_That_Make_No_Sense_Are_Refused is
+      Node   : Crom.Component;
       type Rates is array (Positive range <>) of Long_Float;
       function Not_A_Number is new Ada.Unchecked_Conversion (Interfaces.Unsigned_64, Long_Float);
       Report : Crom.Run_Report;
@@ -697,6 +698,7 @@ procedure Test_Api is
 
       procedure Run is new Crom.Run_Alone (Step);
    begin
+      Create (Node, New_Domain, "node");
       for Bad of Rates'(0.0, -1.0, 1.0E12, 1.0E-9, Not_A_Number (16#7FF8_0000_0000_0001#)) loop
          declare
             S : Crom.Schedule;
@@ -718,7 +720,7 @@ procedure Test_Api is
                when 3 => S.Period := 86_401.0;
                when others => S.Deadline := -0.001;
             end case;
-            Run (S, Report);
+            Run (Node, S, Report);
             Check (False, "a bad schedule was accepted:" & Integer'Image (Index));
          exception
             when Crom.Argument_Error => null;
@@ -771,7 +773,7 @@ procedure Test_Api is
       Crom.Watch (Inputs, In_1);
       Crom.Watch (Inputs, Other);
       Strings.Set (Out_1, Text ("zero"));
-      Run (Every (0.005, 20), Inputs, Report);
+      Run (Node, Every (0.005, 20), Inputs, Report);
       Check (Ada.Calendar.Clock - Start >= 0.095 and then Ada.Calendar.Clock - Start < 2.0, "twenty cycles of 5 ms");
       Check (Log = "zero,from 1,", "what the first cycles saw: " & To_String (Log));
       Check
@@ -812,17 +814,17 @@ procedure Test_Api is
       Crom.Watch (Inputs, In_1);
       Crom.Set_Max_Age (In_1, 0.03);
       --  Nothing was ever written: every cycle is held.
-      Run (Every (0.002, 5), Inputs, Report);
+      Run (Node, Every (0.002, 5), Inputs, Report);
       Check (Ran = 0 and then Report.Steps = 0 and then Report.Held = 5, "held while there is nothing");
       Strings.Set (Out_1, Text ("reading"));
       Published := Ada.Calendar.Clock;
-      Run (Every (0.005, 20), Inputs, Report);
+      Run (Node, Every (0.005, 20), Inputs, Report);
       Check
         (Report.Steps >= 3 and then Report.Held >= 10 and then Report.Steps + Report.Held = 20,
          "runs while fresh, held afterwards:" & Interfaces.Unsigned_64'Image (Report.Steps));
       Crom.Clear_Max_Age (In_1);
       Published := Ada.Calendar.Clock;
-      Run (Every (0.001, 2), Inputs, Report);
+      Run (Node, Every (0.001, 2), Inputs, Report);
       Check (Report.Steps = 2, "without a contract an old value is as good as any");
       begin
          Crom.Set_Max_Age (In_1, -1.0);
@@ -840,7 +842,7 @@ procedure Test_Api is
          Bad : Crom.Input_Set;
       begin
          Crom.Watch (Bad, Unset);
-         Run (Every (0.001, 1), Bad, Report);
+         Run (Node, Every (0.001, 1), Bad, Report);
          Check (False, "a run took an input that is not connected");
       exception
          when Crom.Argument_Error => null;
@@ -895,7 +897,7 @@ procedure Test_Api is
       Strings.Connect (Out_1, Node, "/t");
       Strings.Connect (In_1, Node, "/t");
       Crom.Watch (Inputs, In_1);
-      Run_Slow ((Period => 0.02, Deadline => 0.005, Handle_Signals => False, others => <>), Report);
+      Run_Slow (Node, (Period => 0.02, Deadline => 0.005, Handle_Signals => False, others => <>), Report);
       Check
         (Report.Reason = Crom.By_Step and then Report.Steps = 3 and then Report.Skipped = 1
          and then Report.Deadline_Misses = 2 and then Report.Max_Step >= 0.05 and then Report.Max_Late >= 0.005,
@@ -903,7 +905,7 @@ procedure Test_Api is
       --  An exception of the step leaves the run, and the input is not left with the picture.
       Strings.Set (Out_1, Text ("one"));
       begin
-         Run_Failing (Every (0.001), Inputs, Report);
+         Run_Failing (Node, Every (0.001), Inputs, Report);
          Check (False, "the exception was swallowed");
       exception
          when Error : Step_Failed =>
@@ -917,6 +919,7 @@ procedure Test_Api is
    end Stopping_Deadlines_And_Exceptions;
 
    procedure A_Request_To_Shut_Down_Ends_The_Run is
+      Node   : Crom.Component;
       Report : Crom.Run_Report;
       Steps  : Natural := 0;
       Start  : constant Ada.Calendar.Time := Ada.Calendar.Clock;
@@ -937,7 +940,8 @@ procedure Test_Api is
          Crom.Request_Shutdown;
       end Asker;
    begin
-      Run (Every (5.0), Report);
+      Create (Node, New_Domain, "node");
+      Run (Node, Every (5.0), Report);
       Check (Report.Reason = Crom.By_Shutdown and then Steps = 1, "ended by the request");
       Check (Ada.Calendar.Clock - Start < 2.0, "the request did not wait for the next cycle");
       Check (Crom.Shutdown_Requested, "the request stands");

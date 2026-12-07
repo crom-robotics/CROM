@@ -17,17 +17,24 @@
 // Twice per second it reads /chatter and writes what it heard on /relay. It asks for
 // data at most 2.5 s old: start it with a talker, stop the talker, and the step stops
 // running (the cycles are held) until a talker is back. Ctrl-C ends it in order.
+//
+// `crom ps` shows what its cycles are doing while it runs. With a number of milliseconds
+// as argument, every step takes that long: `relay_cpp 700` is always late.
 
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
+#include <thread>
 
 #include "crom/crom.hpp"
 #include "example_interfaces/String.hpp"
 
-int main()
+int main(int argc, char ** argv)
 {
   using namespace std::chrono_literals;
+  // Pretended work per step, to see what a step that takes too long looks like.
+  const std::chrono::milliseconds work(argc > 1 ? std::atol(argv[1]) : 0);
   try {
     crom::Component component("relay");
     auto chatter = component.connect<example_interfaces::String>("/chatter");
@@ -51,6 +58,9 @@ int main()
           example_interfaces::String out;
           out.data = "Relayed: " + message->data;
           relay.set(out);
+        }
+        if (work > 0ms) {
+          std::this_thread::sleep_for(work);
         }
       });
     std::cout << "Stopped: " << report.steps << " steps, " << report.held << " held cycles, " <<

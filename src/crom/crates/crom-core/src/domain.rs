@@ -107,6 +107,11 @@ impl Domain {
         self.shm_dir.join("endpoints")
     }
 
+    /// Directory where the components say what their cycles are doing.
+    pub fn status_dir(&self) -> PathBuf {
+        self.shm_dir.join("status")
+    }
+
     /// File the daemon of the domain keeps locked while it runs: there is never more than one.
     pub fn daemon_lock(&self) -> PathBuf {
         self.shm_dir.join(".cromd.lock")
@@ -126,7 +131,8 @@ impl Domain {
     /// hand) is closed.
     pub fn ensure_private(&self) -> Result<(), DomainError> {
         private_dir(&self.shm_dir)?;
-        private_dir(&self.endpoints_dir())
+        private_dir(&self.endpoints_dir())?;
+        private_dir(&self.status_dir())
     }
 }
 

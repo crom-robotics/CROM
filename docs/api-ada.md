@@ -219,7 +219,7 @@ Report : Crom.Run_Report;
 ...
 Crom.Set_Max_Age (Laser, 0.15);
 Crom.Watch (Inputs, Laser);
-Run (Crom.Hz (100.0), Inputs, Report);
+Run (Component, Crom.Hz (100.0), Inputs, Report);
 ```
 
 - **A picture of the inputs.** What each input of the set held when the cycle began is

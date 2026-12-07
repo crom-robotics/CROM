@@ -803,11 +803,14 @@ pub unsafe extern "C" fn crom_in_set_max_age(input: *mut crom_in_t, max_age_ns: 
 /// Prepares the cycles of a schedule.
 #[no_mangle]
 pub unsafe extern "C" fn crom_cycle_create(
+    component: *mut crom_component_t,
     schedule: *const crom_schedule_t,
     cycle: *mut *mut crom_cycle_t,
 ) -> crom_status_t {
     guard(|| {
         let out = required(cycle, "cycle")?;
+        // SAFETY: forwarded from the caller.
+        let component = unsafe { handle(component, "component") }?;
         if schedule.is_null() {
             return Err(argument("schedule is null"));
         }
@@ -837,7 +840,7 @@ pub unsafe extern "C" fn crom_cycle_create(
         if max_cycles > 0 {
             built = built.max_cycles(max_cycles);
         }
-        let inner = Cycle::new(built)?;
+        let inner = Cycle::for_component(&component.inner, built)?;
         // SAFETY: `out` was checked to be non-null.
         unsafe { out.write(Box::into_raw(Box::new(crom_cycle_t { inner }))) };
         Ok(())

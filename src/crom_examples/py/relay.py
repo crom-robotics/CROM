@@ -18,15 +18,21 @@
 Twice per second it reads /chatter and writes what it heard on /relay. It asks for data
 at most 2.5 s old: start it with a talker, stop the talker, and the step stops running
 (the cycles are held) until a talker is back. Ctrl-C ends it in order.
+
+``crom ps`` shows what its cycles are doing while it runs. With a number of milliseconds
+as argument, every step takes that long: ``relay_py 700`` is always late.
 """
 
 import sys
+import time
 
 import crom
 
 
 def main():
     String = crom.message('example_interfaces/msg/String')
+    # Pretended work per step, to see what a step that takes too long looks like.
+    work = float(sys.argv[1]) / 1000.0 if len(sys.argv) > 1 else 0.0
     component = crom.Component('relay')
     chatter = component.connect(String, '/chatter')
     relay = component.connect_out(String, '/relay')
@@ -47,6 +53,8 @@ def main():
             kind = 'new' if news else 'again'
             print(f"Cycle {cycle.number}: heard '{message.data}' ({kind})", flush=True)
             relay.set(String(data=f'Relayed: {message.data}'))
+        if work > 0:
+            time.sleep(work)
 
     report = component.run(step, hz=2.0, inputs=[chatter])
     print(

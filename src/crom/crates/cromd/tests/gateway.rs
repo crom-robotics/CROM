@@ -609,13 +609,16 @@ fn victim_component_entry() {
         .unwrap();
     let mut out = c.connect_out::<Text>("/victim_out").unwrap();
     let mut input = c.connect::<Text>("/shared").unwrap();
-    // Bounded even if the parent forgets about us.
-    for n in 0..15_000 {
-        out.set(&Text(format!("alive {n}"))).unwrap();
+    // Bounded even if the parent forgets about us. It runs cycles, so it also says what
+    // they are doing in a file of its own.
+    let schedule = crom::Schedule::every(Duration::from_millis(2)).unwrap().max_cycles(15_000).handle_signals(false);
+    c.run(schedule, (&mut out, &mut input), |ctx, (out, input)| {
+        out.set(&Text(format!("alive {}", ctx.cycle())))?;
         // Holding the value keeps a buffer of /shared pinned.
-        let _ = input.get().unwrap();
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        let _ = input.get()?;
+        Ok(())
+    })
+    .unwrap();
     std::process::exit(3);
 }
 
@@ -648,9 +651,18 @@ fn a_killed_component_leaves_no_trace() {
     // ...and it holds the only reader place of /shared.
     assert!(matches!(owner.connect::<Text>("/shared"), Err(crom::Error::Shm(crom_shm::Error::TooManyReaders))));
 
+    // ...and it says what its cycles are doing.
+    let status_dir = Domain::with_dir(DOMAIN, &f.dir).unwrap().status_dir();
+    let status = eventually("the status of the victim", || {
+        crom_shm::scan_status(&status_dir).unwrap().into_iter().find(|(_, s)| s.name == "/doomed/victim")
+    });
+    assert!(status.1.alive && status.1.pid == victim.id());
+
     victim.kill().unwrap();
     victim.wait().unwrap();
 
+    // What it said about its cycles is removed.
+    eventually("the status of the victim to be removed", || (!status.0.exists()).then_some(()));
     // Graph: node, publisher and subscription are withdrawn.
     eventually("the victim to leave the graph", || {
         f.gateway_entities().iter().all(|e| e.node_name != "victim").then_some(())

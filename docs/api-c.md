@@ -47,7 +47,7 @@ crom_out_set(out, bytes, len, NULL);
 | `crom_out_set_with` | publish what a callback writes straight into shared memory |
 | `crom_type_description`, `crom_describe_type`, `crom_string_free` | the description of a message type, as JSON |
 | `crom_in_set_max_age` | the freshness contract of an input |
-| `crom_cycle_create`, `crom_cycle_begin`, `crom_cycle_end`, `crom_cycle_stop`, `crom_cycle_report`, `crom_cycle_destroy` | cycles at a fixed rate on a picture of the inputs |
+| `crom_cycle_create` (of a component), `crom_cycle_begin`, `crom_cycle_end`, `crom_cycle_stop`, `crom_cycle_report`, `crom_cycle_destroy` | cycles at a fixed rate on a picture of the inputs |
 | `crom_shutdown_requested`, `crom_shutdown_request`, `crom_shutdown_clear` | ending the cycles of the process in order |
 | `crom_options_default`, `crom_abi_version`, `crom_last_error` | |
 

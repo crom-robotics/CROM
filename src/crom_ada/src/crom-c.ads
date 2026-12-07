@@ -173,7 +173,8 @@ private package Crom.C is
    function In_Set_Max_Age (Input : System.Address; Max_Age_Ns : Integer_64) return int
      with Import, Convention => C, External_Name => "crom_in_set_max_age";
 
-   function Cycle_Create (S : access constant Schedule; Cycle : access System.Address) return int
+   function Cycle_Create
+     (Component : System.Address; S : access constant Schedule; Cycle : access System.Address) return int
      with Import, Convention => C, External_Name => "crom_cycle_create";
 
    procedure Cycle_Destroy (Cycle : System.Address)
