@@ -1387,6 +1387,17 @@ class Component(_Handle):
             ctypes.byref(pointer)))
         return Param(pointer, name, kind)
 
+    def now_ns(self):
+        """Return what time it is, in nanoseconds since the Unix epoch.
+
+        By the clock of the domain: the clock of the system, or what a simulator or a
+        recording that is played back say. Inside a step, ``cycle.now_ns`` is the one to
+        use: it is the same for the whole step.
+        """
+        now = ctypes.c_int64()
+        _lib.check(_lib.lib.crom_now_ns(self._get(), ctypes.byref(now)))
+        return now.value
+
     def tf(self):
         """Return the transforms between frames, to ask where things are: a :class:`Tf`."""
         pointer = ctypes.c_void_p()

@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -1246,6 +1247,21 @@ TEST(Tf, the_cycles_take_the_transforms_in_and_hold_them_still)
     });
   EXPECT_EQ(report.steps, 3u);
   EXPECT_EQ(seen, (std::vector<double>{1.0, 2.0, 3.0}));
+}
+
+TEST(Clock, the_time_is_the_one_of_the_domain)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  const auto wall = std::chrono::duration_cast<std::chrono::nanoseconds>(
+    std::chrono::system_clock::now().time_since_epoch()).count();
+  EXPECT_LT(std::abs(node.now_ns() - wall), 1'000'000'000);
+  // Nobody drives the clock: the instant of a cycle is the time of the system too.
+  std::int64_t seen = 0;
+  node.run(
+    crom::Schedule::every(1ms).max_cycles(1), crom::Inputs(),
+    [&](crom::Cycle & cycle) {seen = cycle.now_ns();});
+  EXPECT_LT(std::abs(seen - wall), 5'000'000'000);
 }
 
 TEST(Tf, transforms_compose_undo_and_move_points)

@@ -1716,6 +1716,16 @@ public:
   /// a loop of its own calls it there.
   void serve_parameters() {detail::check(crom_component_serve_parameters(handle_.get()));}
 
+  /// What time it is, nanoseconds since the Unix epoch, by the clock of the domain: the
+  /// clock of the system, or what a simulator or a recording that is played back say.
+  /// Inside a step, Cycle::now_ns() is the one to use: it is the same for the whole step.
+  std::int64_t now_ns()
+  {
+    std::int64_t now = 0;
+    detail::check(crom_now_ns(handle_.get(), &now));
+    return now;
+  }
+
   /// The transforms between frames, to ask where things are. See Tf.
   Tf tf()
   {

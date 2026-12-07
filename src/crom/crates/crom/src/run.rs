@@ -14,6 +14,7 @@
 
 //! The cycle of a component: a step that runs at a fixed rate on a picture of its inputs.
 
+use crate::clock::{Clock, ClockSource};
 use crate::component::Component;
 use crate::error::Error;
 use crate::io::now_ns;
@@ -567,6 +568,11 @@ pub struct Cycle {
     // The parameters of the component, served between cycles, and when they last were.
     params: Option<Arc<ParamShared>>,
     params_served: Option<Instant>,
+    // The clock of the domain, for the cycles of a component. While something other
+    // than the system drives it, the cycles start at instants of that clock: when the
+    // next one does, and the epoch of the clock that instant belongs to.
+    clock: Option<Clock>,
+    logical: Option<(i64, u32)>,
 }
 
 impl Drop for Cycle {
@@ -630,6 +636,8 @@ impl Cycle {
             lifecycle: None,
             params: None,
             params_served: None,
+            clock: None,
+            logical: None,
         })
     }
 
@@ -643,6 +651,7 @@ impl Cycle {
         let trace = TraceWriter::create(&component.domain().trace_dir(), &name, crom_shm::DEFAULT_TRACE_CAPACITY);
         cycle.trace = Some(trace.map_err(Error::Shm)?);
         cycle.params = Some(component.params().clone());
+        cycle.clock = Some(component.clock().clone());
         if schedule.offers_lifecycle_services() {
             // Where `lifecycle_msgs` is not installed there are none, and nothing else changes.
             cycle.lifecycle = LifecycleServices::create(component);
@@ -750,7 +759,32 @@ impl Cycle {
                 // afresh when the component is activated.
                 std::thread::sleep(self.schedule.period.min(SLEEP_SLICE));
                 self.scheduled = Instant::now();
+                self.logical = None;
                 continue;
+            }
+            // A simulator or a recording drives the clock: the cycles are its instants,
+            // as many per second of that time as the schedule says, none while it stands
+            // still. A stage of another cycle starts when that one says.
+            let driven = self.clock.as_ref().filter(|_| !self.driven).map(Clock::state);
+            if let (Some(state), Some(clock)) = (driven.filter(|s| s.source != ClockSource::System), &self.clock) {
+                let now = state.at(crom_shm::monotonic_now_ns());
+                // The first cycle, or the first after time was reset, starts at once.
+                let next = match self.logical {
+                    Some((next, epoch)) if epoch == state.epoch => next,
+                    _ => now,
+                };
+                self.logical = Some((next, state.epoch));
+                if now >= next {
+                    // Its deadline counts from here: computing is measured on the wall.
+                    self.scheduled = Instant::now();
+                    break;
+                }
+                clock.sleep_until(next, SLEEP_SLICE)?;
+                continue;
+            }
+            if self.logical.take().is_some() {
+                // The clock is the system's again: the schedule starts afresh.
+                self.scheduled = Instant::now();
             }
             let left = self.scheduled.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -763,7 +797,7 @@ impl Cycle {
         let late = started.saturating_duration_since(self.scheduled);
         self.last_late = late;
         self.report.max_late = self.report.max_late.max(late);
-        let tick = Tick { cycle: self.number, now_ns: now_ns(), late };
+        let tick = Tick { cycle: self.number, now_ns: self.clock.as_ref().map_or_else(now_ns, Clock::now_ns), late };
 
         // The picture of the inputs, and whether their contracts hold.
         let mut state = PortState::Ready;
@@ -864,7 +898,7 @@ impl Cycle {
         let Some((request, transition, target)) = self.awaiting.take() else { return };
         if accepted {
             if let Some(lifecycle) = &mut self.lifecycle {
-                lifecycle.event(transition, self.state, target, now_ns());
+                lifecycle.event(transition, self.state, target, self.clock.as_ref().map_or_else(now_ns, Clock::now_ns));
             }
             self.state = target;
             // Starting to work: the schedule starts now, with nothing owed.
@@ -953,8 +987,27 @@ impl Cycle {
             self.publish(if self.over.is_some() { CYCLE_STOPPED } else { state });
             return;
         }
-        // The next cycle at its fixed instant; the ones that already passed are not replayed.
         let period = self.schedule.period;
+        if let (Some((next, epoch)), Some(clock)) = (self.logical, &self.clock) {
+            // The same on the clock that is driven: the next instant of that time, and
+            // the ones it already went past are not replayed.
+            let step = i64::try_from(period.as_nanos()).unwrap_or(i64::MAX).max(1);
+            let mut next = next.saturating_add(step);
+            let clock = clock.state();
+            let behind = clock.at(crom_shm::monotonic_now_ns()).saturating_sub(next);
+            if behind >= 0 {
+                // Time that stands still does not bring the instant it is at twice.
+                let passed = behind / step + i64::from(clock.pace == 0.0);
+                if self.over.is_none() {
+                    self.report.skipped = self.report.skipped.saturating_add(passed.unsigned_abs());
+                }
+                next = next.saturating_add(passed.saturating_mul(step));
+            }
+            self.logical = Some((next, epoch));
+            self.publish(if self.over.is_some() { CYCLE_STOPPED } else { state });
+            return;
+        }
+        // The next cycle at its fixed instant; the ones that already passed are not replayed.
         self.scheduled += period;
         if finished >= self.scheduled {
             // Whole periods that went by are dropped; the phase of the schedule is kept.

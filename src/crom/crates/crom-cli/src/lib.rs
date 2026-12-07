@@ -70,8 +70,10 @@ usage: crom <command>
                                     types they contain
   bag record [-o <file>] (-a | <topic>...) [--duration S]
                                     write what the topics carry to an MCAP file, until Ctrl-C
-  bag play <file> [--rate R] [--loop] [--delay S] [--topics <topic>...]
-                                    publish a recording with the pace it was recorded at
+  bag play <file> [--rate R] [--loop] [--delay S] [--clock] [--topics <topic>...]
+                                    publish a recording with the pace it was recorded at;
+                                    --clock makes its time the time of the whole domain
+  clock                             what time it is in the domain, and who says so
   bag info <file>                   what a recording holds
   topic info <topic>                type, publishers and subscribers of a topic
   topic echo <topic> [<type>] [--once | --count N] [--timeout S]
@@ -552,6 +554,8 @@ pub enum Command {
         /// The recording.
         file: String,
     },
+    /// `clock`
+    Clock,
     /// `help`, `--help` or no arguments.
     Help,
 }
@@ -763,6 +767,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 looping: false,
                 delay: Duration::from_millis(500),
                 topics: Vec::new(),
+                clock: false,
             };
             let mut it = rest.iter().peekable();
             while let Some(word) = it.next() {
@@ -774,6 +779,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                         }
                     }
                     "--loop" => options.looping = true,
+                    "--clock" => options.clock = true,
                     "--delay" => options.delay = Duration::from_secs_f64(number("--delay", it.next())?.min(3600.0)),
                     "--topics" => {
                         while let Some(topic) = it.next_if(|w| !w.starts_with('-')) {
@@ -788,6 +794,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             }
             Ok(Command::BagPlay(options))
         }
+        ["clock"] => Ok(Command::Clock),
         ["node", "list"] => Ok(Command::NodeList),
         ["topic", "list"] => Ok(Command::TopicList { with_types: false }),
         ["topic", "list", "-t"] => Ok(Command::TopicList { with_types: true }),
@@ -815,6 +822,25 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         }
         other => Err(format!("unknown command '{}'", other.join(" "))),
     }
+}
+
+/// `crom clock`: what time it is in the domain, and who says so.
+pub fn clock_report(domain: &Domain) -> Result<String, String> {
+    let clock = crom::Clock::of(domain).map_err(|e| e.to_string())?;
+    let (state, now) = (clock.state(), clock.now_ns());
+    let mut out = String::new();
+    let _ = writeln!(out, "Source: {}", state.source.name());
+    let _ = writeln!(out, "Now:    {}.{:09}", now.div_euclid(1_000_000_000), now.rem_euclid(1_000_000_000));
+    if state.source != crom::ClockSource::System {
+        let pace = if state.pace == 0.0 {
+            "advances when its source says".to_string()
+        } else {
+            format!("{} times the clock on the wall", state.pace)
+        };
+        let _ = writeln!(out, "Pace:   {pace}");
+        let _ = writeln!(out, "Resets: {}", state.epoch);
+    }
+    Ok(out)
 }
 
 /// `crom generate cpp`: writes the C++ headers of `types` (or, with `all`, of every installed

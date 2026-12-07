@@ -480,6 +480,7 @@ fn what_is_published_is_recorded_and_played_back() {
             looping: false,
             delay: Duration::from_millis(50),
             topics: vec![],
+            clock: false,
         };
         let begun = Instant::now();
         let mut said = Vec::new();
@@ -575,6 +576,7 @@ fn playing_some_topics_again_and_again_until_told_to_stop() {
         looping: true,
         delay: Duration::ZERO,
         topics: vec!["kept".into()],
+        clock: false,
     };
     // Told to stop a while later, in the middle of a pass. Somebody listens meanwhile.
     let begun = Instant::now();
@@ -628,6 +630,93 @@ fn playing_some_topics_again_and_again_until_told_to_stop() {
 }
 
 #[test]
+fn a_recording_that_is_played_can_be_the_time_of_the_domain() {
+    let t = TestDomain::new();
+    let file = t.file("timed.mcap");
+    let mut registry = Registry::new(interfaces());
+    let codec = crom::cdr::Codec::new(&mut registry, "t/msg/Text").unwrap();
+    let mut bag = BagWriter::new(std::fs::File::create(&file).unwrap(), "test").unwrap();
+    let data = bag.add_channel(Channel { qos: Qos::default(), ..channel("/data", "t/msg/Text") }).unwrap();
+    // Recorded long ago: twenty messages, one every 10 ms.
+    let start = 1_500_000_000_000_000_000u64;
+    for i in 0..20u64 {
+        let bytes = codec.encode(&text(&format!("data {i}"))).unwrap();
+        bag.write(data, i as u32, start + i * 10_000_000, 0, &bytes).unwrap();
+    }
+    bag.finish().unwrap();
+    let (first, last) = (start as i64, (start + 190_000_000) as i64);
+
+    let listener_component = t.component("listener");
+    let clock = listener_component.clock().clone();
+    assert_eq!(crom_cli::clock_report(&t.domain()).unwrap().lines().next(), Some("Source: system"));
+    let mut listener = t.component("reader");
+    let input = std::cell::RefCell::new(listener.connect_bytes("/data", "t/msg/Text", Options::default()).unwrap());
+    let seen = std::cell::RefCell::new((Vec::new(), Vec::new(), String::new()));
+    let begun = Instant::now();
+    // What the listener sees while it is played: the stamps, and what "now" is.
+    let watch = || {
+        let mut seen = seen.borrow_mut();
+        input.borrow_mut().drain(|_, info| seen.0.push(info.stamp_ns)).unwrap();
+        if clock.source() == crom::ClockSource::Replay {
+            seen.1.push(clock.now_ns());
+            if seen.2.is_empty() {
+                seen.2 = crom_cli::clock_report(&t.domain()).unwrap();
+            }
+        }
+        false
+    };
+    let options = PlayOptions {
+        file: file.clone(),
+        rate: 0.5,
+        looping: false,
+        delay: Duration::from_millis(50),
+        topics: vec![],
+        clock: true,
+    };
+    let mut said = Vec::new();
+    let done = bag::play(&mut t.component("player"), &options, &watch, |line| said.push(line.to_string())).unwrap();
+    assert_eq!((done.messages, done.passes), (20, 1));
+    assert!(said.contains(&"The clock of the domain follows the recording".to_string()), "{said:?}");
+    // Half the pace: 190 ms of the recording take 380 on the wall.
+    assert!(begun.elapsed() >= Duration::from_millis(380 + 50), "{:?}", begun.elapsed());
+    watch();
+    let (stamps, nows, report) = seen.into_inner();
+    // Each message is published at its instant of the recording, and is stamped with it.
+    assert_eq!(stamps.len(), 20);
+    for (i, stamp) in stamps.iter().enumerate() {
+        let due = first + i as i64 * 10_000_000;
+        assert!(*stamp >= due && *stamp < due + 8_000_000, "message {i}: {} ns after its instant", stamp - due);
+    }
+    // "Now" was the time of the recording all along, and never went back.
+    assert!(nows.len() > 5, "{nows:?}");
+    assert!(nows.iter().all(|now| *now >= first && *now <= last + 10_000_000), "{nows:?}");
+    assert!(nows.windows(2).all(|w| w[1] >= w[0]), "{nows:?}");
+    assert!(report.starts_with("Source: replay\nNow:    1500000000."), "{report}");
+    assert!(
+        report.contains("Pace:   0.5 times the clock on the wall") || report.contains("advances when its source says"),
+        "{report}"
+    );
+    // When it ends, the clock is the one of the system again.
+    assert_eq!(clock.source(), crom::ClockSource::System);
+
+    // The clock has one source: a second recording cannot be the time as well.
+    let simulator = crom::ClockDriver::claim(&t.domain(), crom::ClockSource::Simulation, 0, 0.0).unwrap().unwrap();
+    let refused = bag::play(&mut t.component("p2"), &options, &|| false, |_| {}).unwrap_err();
+    assert!(refused.contains("already has a source"), "{refused}");
+    drop(simulator);
+
+    // Played again and again, time starts again each time: a reset, told to everybody.
+    let before = clock.state().epoch;
+    let begun = Instant::now();
+    let looping = PlayOptions { rate: 4.0, looping: true, delay: Duration::ZERO, ..options.clone() };
+    let done =
+        bag::play(&mut t.component("p3"), &looping, &|| begun.elapsed() > Duration::from_millis(170), |_| {}).unwrap();
+    assert!(done.passes >= 2, "{done:?}");
+    assert!(clock.state().epoch > before + done.passes as u32, "{done:?}: {} -> {}", before, clock.state().epoch);
+    assert_eq!(clock.source(), crom::ClockSource::System);
+}
+
+#[test]
 fn a_recording_that_was_cut_short_is_still_played() {
     let t = TestDomain::new();
     let bytes = sample();
@@ -667,6 +756,7 @@ fn the_command_line_of_bag() {
             looping: false,
             delay: Duration::from_millis(500),
             topics: vec![],
+            clock: false,
         }))
     );
     assert_eq!(
@@ -677,10 +767,16 @@ fn the_command_line_of_bag() {
             looping: true,
             delay: Duration::ZERO,
             topics: vec!["/a".into(), "/b".into()],
+            clock: false,
         }))
+    );
+    assert_eq!(parse(&args(&["clock"])), Ok(Command::Clock));
+    assert!(
+        matches!(parse(&args(&["bag", "play", "x.mcap", "--clock"])), Ok(Command::BagPlay(o)) if o.clock && !o.looping)
     );
     for wrong in [
         &["bag"][..],
+        &["clock", "now"],
         &["bag", "info"],
         &["bag", "info", "--x"],
         &["bag", "record"],

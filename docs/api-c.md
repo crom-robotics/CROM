@@ -58,6 +58,7 @@ crom_out_set(out, bytes, len, NULL);
 | `crom_tf_create`, `crom_tf_at`, `crom_tf_latest`, `crom_tf_at_through`, `crom_tf_update`, `crom_tf_set_future_extrapolation`, `crom_tf_set_extrapolation_window`, `crom_tf_set_cache`, `crom_tf_destroy` | TF: the transform between two frames at an instant, interpolated; a lookup never waits (`CROM_ERR_TRANSFORM` when it is not known) |
 | `crom_tf_broadcaster_create`, `crom_tf_send`, `crom_tf_send_static`, `crom_tf_broadcaster_destroy` | TF: telling where frames are |
 | `crom_transform_then`, `crom_transform_inverse`, `crom_transform_apply`, `crom_transform_from_xy_yaw`, `crom_transform_yaw` | composing transforms and moving points |
+| `crom_now_ns` | the time of the domain: the system's, or what a simulator or a recording say |
 | `crom_log`, `crom_log_set_level` | messages for people: console and `/rosout` |
 | `crom_monotonic_ns`, `crom_cycle_trace` | a stretch of a step with a name, in the execution trace |
 | `crom_shutdown_requested`, `crom_shutdown_request`, `crom_shutdown_clear` | ending the cycles of the process in order |

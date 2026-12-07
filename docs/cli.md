@@ -176,6 +176,26 @@ long after announcing the topics the first message is published (half a second b
 default), so that whoever wants them is connected. Messages are published now: what they
 say about time inside (a stamp in a header) is still that of the recording.
 
+With `--clock` the recording is the time of the whole domain while it is played: each
+message is published at its instant of that time, and every component (its cycles, its
+stamps, its transforms) lives in it. The time is also told on `/clock`, for ROS 2 nodes
+with `use_sim_time`. It is refused if the clock already has a source.
+
+## `crom clock`
+
+```
+$ crom clock
+Source: replay
+Now:    1796665687.198475345
+Pace:   1 times the clock on the wall
+Resets: 2
+```
+
+What time it is in the domain and who says so: `system`, `sim` (the daemon follows
+`/clock`: start it with `CROM_CLOCK=sim`) or `replay` (`crom bag play --clock`). A pace
+of zero is time that advances only when its source says so; the resets count the times
+time was set back.
+
 `info` reads the whole file and says what it holds; for a recording that was cut short,
 what could be read.
 

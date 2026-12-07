@@ -1,0 +1,317 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The clock of a domain when something other than the system drives it: stamps, cycles,
+//! freshness and transforms go by it.
+
+use crom::{Begin, ClockDriver, ClockSource, Component, Cycle, Domain, Options, Schedule, Stop, Transform};
+use crom_idl::MemorySource;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+const TEXT: &str = "test_msgs/msg/Text";
+const T0: i64 = 1_000_000_000_000_000_000;
+const MS: i64 = 1_000_000;
+
+struct TestDomain {
+    dir: PathBuf,
+}
+
+impl TestDomain {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-clock-api-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        TestDomain { dir }
+    }
+
+    fn domain(&self) -> Domain {
+        Domain::with_dir(7, &self.dir).unwrap()
+    }
+
+    fn component(&self, name: &str) -> Component<MemorySource> {
+        let mut s = MemorySource::new();
+        s.insert(TEXT, "string data")
+            .insert("builtin_interfaces/msg/Time", "int32 sec\nuint32 nanosec")
+            .insert("std_msgs/msg/Header", "builtin_interfaces/Time stamp\nstring frame_id")
+            .insert("geometry_msgs/msg/Vector3", "float64 x\nfloat64 y\nfloat64 z")
+            .insert("geometry_msgs/msg/Quaternion", "float64 x 0\nfloat64 y 0\nfloat64 z 0\nfloat64 w 1")
+            .insert("geometry_msgs/msg/Transform", "Vector3 translation\nQuaternion rotation")
+            .insert(
+                "geometry_msgs/msg/TransformStamped",
+                "std_msgs/Header header\nstring child_frame_id\nTransform transform",
+            )
+            .insert("tf2_msgs/msg/TFMessage", "geometry_msgs/TransformStamped[] transforms");
+        Component::builder(name).domain(self.domain()).interfaces(s).build().unwrap()
+    }
+
+    fn simulator(&self, now_ns: i64) -> ClockDriver {
+        ClockDriver::claim(&self.domain(), ClockSource::Simulation, now_ns, 0.0).unwrap().unwrap()
+    }
+}
+
+impl Drop for TestDomain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn schedule(period_ms: u64) -> Schedule {
+    Schedule::every(Duration::from_millis(period_ms)).unwrap().handle_signals(false)
+}
+
+// Runs cycles until told to stop, and says the instant of each step.
+fn stepping(component: &Component<MemorySource>, period_ms: u64, steps: mpsc::Sender<i64>) -> crom::RunReport {
+    let mut cycle = Cycle::for_component(component, schedule(period_ms)).unwrap();
+    loop {
+        match cycle.begin(&mut ()).unwrap() {
+            Begin::Step(tick) => {
+                if steps.send(tick.now_ns).is_err() {
+                    cycle.stop();
+                }
+                cycle.end(&mut ());
+            }
+            Begin::Held(_) | Begin::Transition(_) => {}
+            Begin::Stop(_) => return cycle.report(),
+        }
+    }
+}
+
+// The steps that arrive within a while.
+fn steps_within(rx: &mpsc::Receiver<i64>, wait: Duration) -> Vec<i64> {
+    let until = Instant::now() + wait;
+    let mut seen = Vec::new();
+    while let Ok(step) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        seen.push(step);
+    }
+    seen
+}
+
+#[test]
+fn the_clock_is_the_systems_until_somebody_drives_it() {
+    let t = TestDomain::new();
+    let component = t.component("node");
+    let clock = component.clock().clone();
+    assert_eq!(clock.source(), ClockSource::System);
+    let wall = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i64;
+    assert!((clock.now_ns() - wall()).abs() < 1_000_000_000);
+
+    // The system needs nobody, and a clock has one source.
+    assert!(ClockDriver::claim(&t.domain(), ClockSource::System, 0, 1.0).is_err());
+    let simulator = t.simulator(T0);
+    assert!(ClockDriver::claim(&t.domain(), ClockSource::Replay, 0, 1.0).unwrap().is_none());
+    // Every copy of the clock says the same, also the ones taken before.
+    assert_eq!((clock.source(), clock.now_ns()), (ClockSource::Simulation, T0));
+    assert_eq!(t.component("other").now_ns(), T0);
+    assert_eq!(clock.age_of(T0 - 5 * MS), Duration::from_millis(5));
+    assert_eq!(clock.age_of(T0 + 5 * MS), Duration::ZERO);
+    drop(simulator);
+    assert_eq!(clock.source(), ClockSource::System);
+    assert!((clock.now_ns() - wall()).abs() < 1_000_000_000);
+}
+
+#[test]
+fn what_is_published_is_stamped_with_the_clock_of_the_domain() {
+    let t = TestDomain::new();
+    let simulator = t.simulator(T0);
+    let (mut writer, mut reader) = (t.component("writer"), t.component("reader"));
+    let mut out = writer.connect_out_bytes("/data", TEXT, Options { history: 8, ..Options::default() }).unwrap();
+    let mut input = reader.connect_bytes("/data", TEXT, Options::default()).unwrap();
+    let message = [0u8, 1, 0, 0, 1, 0, 0, 0, 0];
+    out.set(&message).unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    out.set(&message).unwrap();
+    simulator.set(T0 + 7 * MS, 0.0);
+    out.set(&message).unwrap();
+    let mut stamps = Vec::new();
+    input.drain(|_, info| stamps.push(info.stamp_ns)).unwrap();
+    assert_eq!(stamps, [T0, T0, T0 + 7 * MS]);
+    // Once nobody drives the clock, the stamps are those of the system again.
+    drop(simulator);
+    out.set(&message).unwrap();
+    let mut stamps = Vec::new();
+    input.drain(|_, info| stamps.push(info.stamp_ns)).unwrap();
+    assert_eq!(stamps.len(), 1);
+    assert!(stamps[0] > T0 / 2 && stamps[0] != T0 + 7 * MS, "{stamps:?}");
+}
+
+#[test]
+fn cycles_are_instants_of_the_clock_that_is_driven() {
+    let t = TestDomain::new();
+    let simulator = t.simulator(T0);
+    let component = t.component("node");
+    let (tx, rx) = mpsc::channel();
+    let report = std::thread::scope(|scope| {
+        let running = scope.spawn(|| stepping(&component, 10, tx));
+        // The first cycle starts at once; then time stands still, and so do the cycles.
+        assert_eq!(steps_within(&rx, Duration::from_millis(150)), [T0]);
+        // One cycle per 10 ms of that time, whatever the clock on the wall says.
+        for tick in 1..=5 {
+            simulator.set(T0 + tick * 10 * MS, 0.0);
+            assert_eq!(steps_within(&rx, Duration::from_millis(60)), [T0 + tick * 10 * MS], "tick {tick}");
+        }
+        // Time that advances less than a period brings no cycle.
+        simulator.set(T0 + 55 * MS, 0.0);
+        assert_eq!(steps_within(&rx, Duration::from_millis(60)), [] as [i64; 0]);
+        simulator.set(T0 + 60 * MS, 0.0);
+        assert_eq!(steps_within(&rx, Duration::from_millis(60)), [T0 + 60 * MS]);
+        // A simulator with coarser steps than the period: one cycle per step of its time,
+        // and the instants in between are counted as skipped, not replayed.
+        simulator.set(T0 + 100 * MS, 0.0);
+        assert_eq!(steps_within(&rx, Duration::from_millis(60)), [T0 + 100 * MS]);
+        simulator.set(T0 + 135 * MS, 0.0);
+        assert_eq!(steps_within(&rx, Duration::from_millis(60)), [T0 + 135 * MS]);
+        simulator.set(T0 + 140 * MS, 0.0);
+        assert_eq!(steps_within(&rx, Duration::from_millis(60)), [T0 + 140 * MS]);
+
+        // The simulator starts again: time goes back, and the cycles go on from there.
+        simulator.set(T0 - 1000 * MS, 0.0);
+        assert_eq!(steps_within(&rx, Duration::from_millis(60)), [T0 - 1000 * MS]);
+        simulator.set(T0 - 990 * MS, 0.0);
+        assert_eq!(steps_within(&rx, Duration::from_millis(60)), [T0 - 990 * MS]);
+
+        // The simulator leaves: the same cycles, by the clock of the system.
+        drop(simulator);
+        let wall = steps_within(&rx, Duration::from_millis(250));
+        assert!((15..=27).contains(&wall.len()), "{} steps in 250 ms at 100 Hz", wall.len());
+        assert!(wall.iter().all(|now| (now - T0).abs() > 1000 * MS && *now > T0 / 2), "{wall:?}");
+        assert!(wall.windows(2).all(|w| w[1] > w[0]));
+        drop(rx);
+        running.join().unwrap()
+    });
+    assert_eq!(report.stop, Stop::Step);
+    // From 60 to 100 one cycle ran for four instants, from 100 to 135 one for three.
+    assert!(report.skipped >= 5, "{report:?}");
+    assert_eq!(report.deadline_misses, 0, "a clock that stands still makes nobody late: {report:?}");
+}
+
+#[test]
+fn a_clock_with_a_pace_brings_the_cycles_by_itself() {
+    let t = TestDomain::new();
+    // A recording played ten times faster than it was made.
+    let player = ClockDriver::claim(&t.domain(), ClockSource::Replay, T0, 10.0).unwrap().unwrap();
+    let component = t.component("node");
+    let (tx, rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| stepping(&component, 10, tx));
+        let begun = Instant::now();
+        let steps = steps_within(&rx, Duration::from_millis(300));
+        let took = begun.elapsed();
+        // 100 Hz of a time that goes ten times faster: about a thousand per second.
+        let expected = took.as_millis() as usize;
+        assert!(steps.len() >= expected * 6 / 10 && steps.len() <= expected + 20, "{} steps in {took:?}", steps.len());
+        // Each at its instant of that time, never more often than the schedule says.
+        assert_eq!(steps[0] / (100 * MS), T0 / (100 * MS));
+        assert!(steps.windows(2).all(|w| w[1] > w[0]), "{steps:?}");
+        let lasted = (steps[steps.len() - 1] - steps[0]) / MS;
+        assert!(lasted >= 10 * (steps.len() as i64 - 2), "{} steps in {lasted} ms of that time", steps.len());
+        // Paused: no cycles. Going on: cycles again, from where it was.
+        let paused_at = component.now_ns();
+        player.set(paused_at, 0.0);
+        steps_within(&rx, Duration::from_millis(50));
+        assert_eq!(steps_within(&rx, Duration::from_millis(100)), [] as [i64; 0]);
+        player.set(paused_at, 1.0);
+        let after = steps_within(&rx, Duration::from_millis(200));
+        assert!((10..=22).contains(&after.len()), "{} steps in 200 ms at 100 Hz", after.len());
+        assert!(after[0] >= paused_at && after[0] < paused_at + 50 * MS, "{after:?} after {paused_at}");
+        drop(rx);
+        running.join().unwrap();
+    });
+}
+
+#[test]
+fn freshness_is_judged_by_the_clock_of_the_domain() {
+    let t = TestDomain::new();
+    let simulator = t.simulator(T0);
+    let (mut writer, mut reader) = (t.component("writer"), t.component("reader"));
+    let mut out = writer.connect_out_bytes("/data", TEXT, Options::default()).unwrap();
+    let mut input = reader.connect_bytes("/data", TEXT, Options::default()).unwrap();
+    input.set_max_age(Some(Duration::from_millis(50)));
+    out.set(&[0, 1, 0, 0, 1, 0, 0, 0, 0]).unwrap();
+    let mut cycle = Cycle::for_component(&reader, schedule(10)).unwrap();
+    let mut next = |simulator: &ClockDriver, now: i64| {
+        simulator.set(now, 0.0);
+        let begun = cycle.begin(&mut (&mut input,)).unwrap();
+        cycle.end(&mut (&mut input,));
+        match begun {
+            Begin::Step(tick) => (true, tick.now_ns),
+            Begin::Held(tick) => (false, tick.now_ns),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(next(&simulator, T0), (true, T0));
+    // A long while on the wall with the simulator paused: the value is as fresh as it was.
+    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(next(&simulator, T0 + 10 * MS), (true, T0 + 10 * MS));
+    assert_eq!(next(&simulator, T0 + 50 * MS), (true, T0 + 50 * MS));
+    // 60 ms of simulated time without a new value: the contract does not hold.
+    assert_eq!(next(&simulator, T0 + 60 * MS), (false, T0 + 60 * MS));
+    out.set(&[0, 1, 0, 0, 1, 0, 0, 0, 0]).unwrap();
+    assert_eq!(next(&simulator, T0 + 70 * MS), (true, T0 + 70 * MS));
+    assert_eq!(cycle.report().held, 1);
+}
+
+#[test]
+fn transforms_start_afresh_when_time_is_reset() {
+    let t = TestDomain::new();
+    let simulator = t.simulator(T0);
+    let (mut teller, mut asker) = (t.component("teller"), t.component("asker"));
+    let mut told = teller.tf_broadcaster().unwrap();
+    let mut tf = asker.tf().unwrap();
+    told.send_static("base", "laser", Transform::from_translation(0.5, 0.0, 0.0)).unwrap();
+    for i in 0..=10 {
+        told.send("odom", "base", T0 + i * 10 * MS, Transform::from_translation(i as f64, 0.0, 0.0)).unwrap();
+    }
+    tf.update().unwrap();
+    simulator.set(T0 + 100 * MS, 0.0);
+    // "Now" is the time of the simulator: the transforms told at its instants answer it.
+    let now = asker.now_ns();
+    assert_eq!(tf.at("odom", "laser", now).unwrap().transform.translation[0], 10.5);
+
+    // The simulation starts again, an hour before: what was known about the frames that
+    // move belongs to a time that is gone. What never moves is still true.
+    simulator.set(T0 - 3_600_000 * MS, 0.0);
+    told.send("odom", "base", T0 - 3_600_000 * MS, Transform::from_translation(-7.0, 0.0, 0.0)).unwrap();
+    tf.update().unwrap();
+    let now = asker.now_ns();
+    assert_eq!(tf.at("odom", "laser", now).unwrap().transform.translation[0], -6.5);
+    assert!(tf.at("odom", "base", T0 + 50 * MS).is_err(), "the old time is not answered");
+    assert_eq!(tf.latest("base", "laser").unwrap().transform.translation[0], 0.5);
+    // Time that only passes forgets nothing.
+    simulator.set(T0 - 3_600_000 * MS + 20 * MS, 0.0);
+    tf.update().unwrap();
+    assert!(tf.at("odom", "base", T0 - 3_600_000 * MS).is_ok());
+}
+
+#[test]
+fn a_source_of_time_that_was_killed_is_not_obeyed_for_ever() {
+    let t = TestDomain::new();
+    // A page as a killed simulator leaves it: claimed, and nobody holding it.
+    let simulator = t.simulator(T0);
+    let page = std::fs::read(t.dir.join(".clock")).unwrap();
+    drop(simulator);
+    std::fs::write(t.dir.join(".clock"), page).unwrap();
+    let clock = crom::Clock::of(&t.domain()).unwrap();
+    assert_eq!((clock.source(), clock.now_ns()), (ClockSource::Simulation, T0));
+    // The next component that starts gives the clock back to the system.
+    let _component = t.component("node");
+    assert_eq!(clock.source(), ClockSource::System);
+    assert!(clock.now_ns() > T0 / 2 && clock.now_ns() != T0);
+}

@@ -54,6 +54,7 @@
 #![forbid(unsafe_code)]
 
 mod action;
+mod clock;
 mod component;
 mod error;
 mod io;
@@ -72,6 +73,7 @@ pub use action::{
     Action, ActionClient, ActionEvent, ActionServer, BytesActionClient, BytesActionEvent, BytesActionServer,
     BytesGoalServer, GoalId, GoalStatus, GoalsServer, Outcome, WhenBusy,
 };
+pub use clock::{Clock, ClockDriver, ClockSource, ClockState};
 pub use component::{Component, ComponentBuilder, Options};
 pub use crom_core::domain::Domain;
 pub use crom_idl::cdr::{self, Value};

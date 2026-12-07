@@ -2131,6 +2131,19 @@ pub unsafe extern "C" fn crom_action_client_wait(
     })
 }
 
+/// What time it is by the clock of the domain of a component.
+#[no_mangle]
+pub unsafe extern "C" fn crom_now_ns(component: *mut crom_component_t, now_ns: *mut i64) -> crom_status_t {
+    guard(|| {
+        let out = required(now_ns, "now_ns")?;
+        // SAFETY: forwarded from the caller.
+        let now = unsafe { handle(component, "component") }?.inner.now_ns();
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(now) };
+        Ok(())
+    })
+}
+
 /// A rigid transform: a rotation (a unit quaternion: x, y, z, w), then a translation.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]

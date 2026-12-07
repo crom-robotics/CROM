@@ -100,6 +100,7 @@
 pub mod protocol;
 
 #[cfg(not(loom))]
+mod clock;
 mod error;
 #[cfg(not(loom))]
 mod futex;
@@ -133,6 +134,7 @@ mod trace;
 mod writer;
 
 #[cfg(not(loom))]
+pub use clock::{release_abandoned_clock, system_now_ns, ClockReader, ClockSource, ClockState, ClockWriter};
 pub use error::{Error, Result};
 #[cfg(not(loom))]
 pub use history::{history_path, HistoryReader, HistoryWriter, Past, MAX_HISTORY_DEPTH, MAX_HISTORY_PAYLOAD};

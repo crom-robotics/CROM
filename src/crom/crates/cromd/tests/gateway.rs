@@ -22,7 +22,7 @@ use crom_zenoh::protocol::{
     topic_key, Attachment, Durability, Endpoint, Entity, EntityKind, Qos, Reliability, LIVELINESS_PREFIX,
 };
 use crom_zenoh::session::{Config, SampleKind, Session, Subscriber, Token};
-use cromd::{Gateway, GatewayConfig, Stats};
+use cromd::{Gateway, GatewayConfig, GatewayError, Stats};
 use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -102,6 +102,11 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_clock(false)
+    }
+
+    // With `sim`, a gateway that makes the clock of the domain follow `/clock`.
+    fn with_clock(sim: bool) -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         let dir =
             PathBuf::from(format!("/dev/shm/cromd-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
@@ -116,6 +121,7 @@ impl Fixture {
                 let mut config = GatewayConfig::new(domain, Config::listening_peer(&endpoint));
                 config.scan_period = Duration::from_millis(10);
                 config.host = Some("machine a".into());
+                config.sim_time = sim;
                 Gateway::start(config).ok().map(|g| (g, endpoint))
             })
             .expect("gateway");
@@ -1189,4 +1195,106 @@ fn a_reader_that_wants_the_past_gets_what_was_published_outside_before_it_arrive
     let mut found = Vec::new();
     late.drain(|text, _| found.push(text.0.clone())).unwrap();
     assert_eq!(found, ["first", "second", "third"]);
+}
+
+// A `rosgraph_msgs/msg/Clock`, little endian.
+fn clock_message(sec: i32, nanosec: u32) -> Vec<u8> {
+    let mut message = vec![0, 1, 0, 0];
+    message.extend_from_slice(&sec.to_le_bytes());
+    message.extend_from_slice(&nanosec.to_le_bytes());
+    message
+}
+
+#[test]
+fn the_clock_of_the_domain_follows_clock_when_asked() {
+    use crom_shm::{ClockReader, ClockSource};
+    let mut f = Fixture::with_clock(true);
+    let clock = ClockReader::open(&f.dir).unwrap();
+    // Until somebody says what time it is, it is zero and it stands still, as in ROS 2.
+    assert_eq!((clock.state().source, clock.now_ns()), (ClockSource::Simulation, 0));
+    let key = format!("{DOMAIN}/clock/rosgraph_msgs::msg::dds_::Clock_/RIHS01_00");
+    let simulator = f.ext.declare_publisher(&key).unwrap();
+    // The first samples may leave before the peers are connected: repeat until one lands.
+    eventually("the first tick", || {
+        simulator.put(&clock_message(100, 5), None).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        (clock.now_ns() == 100_000_000_005).then_some(())
+    });
+    let epoch = clock.state().epoch;
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(clock.now_ns(), 100_000_000_005, "between two ticks time does not advance");
+    simulator.put(&clock_message(100, 20_000_000), None).unwrap();
+    eventually("the second tick", || (clock.now_ns() == 100_020_000_000).then_some(()));
+    assert_eq!(clock.state().epoch, epoch, "time that passes is not a reset");
+
+    // What is not the time is not taken for it: a message cut short, nanoseconds that
+    // are not, another topic under the same name, another type on the same topic.
+    simulator.put(&clock_message(200, 0)[..9], None).unwrap();
+    simulator.put(&clock_message(200, 1_000_000_000), None).unwrap();
+    simulator.put(&[], None).unwrap();
+    let other_topic = format!("{DOMAIN}/clock/skew/rosgraph_msgs::msg::dds_::Clock_/RIHS01_00");
+    f.ext.declare_publisher(&other_topic).unwrap().put(&clock_message(300, 0), None).unwrap();
+    let other_type = format!("{DOMAIN}/clock/std_msgs::msg::dds_::Header_/RIHS01_00");
+    f.ext.declare_publisher(&other_type).unwrap().put(&clock_message(400, 0), None).unwrap();
+    // Big endian is a way of saying it too.
+    let mut big = vec![0, 0, 0, 0];
+    big.extend_from_slice(&100i32.to_be_bytes());
+    big.extend_from_slice(&30_000_000u32.to_be_bytes());
+    simulator.put(&big, None).unwrap();
+    eventually("the tick after the noise", || (clock.now_ns() == 100_030_000_000).then_some(()));
+    assert_eq!(clock.state().epoch, epoch);
+
+    // What arrives from outside is stamped with the time of the domain when it arrived:
+    // the clock of whoever sent it is another one.
+    let mut c = f.component("/", "listener");
+    let mut input = c.connect_with::<Text>("/chatter", Options::with_capacity(64)).unwrap();
+    f.wait_stats("the inbound bridge", |s| s.inbound == 1);
+    let publisher =
+        f.ext.declare_publisher(&topic_key(DOMAIN, "/chatter", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
+    let stamped = Attachment { sequence: 1, timestamp_ns: 1_796_000_000_000_000_000, gid: [7; 16] };
+    eventually("an external sample", || {
+        publisher.put(&encode_text("from outside"), Some(&stamped.encode())).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        input.get().unwrap().cloned()
+    });
+    assert_eq!(input.info().unwrap().stamp_ns, 100_030_000_000);
+    // And what a component publishes, with it too.
+    let mut out = c.connect_out::<Text>("/said").unwrap();
+    let mut back = c.connect::<Text>("/said").unwrap();
+    out.set(&Text("now".into())).unwrap();
+    back.get().unwrap();
+    assert_eq!(back.info().unwrap().stamp_ns, 100_030_000_000);
+
+    // The simulator starts again: time goes back, and everybody is told it was reset.
+    simulator.put(&clock_message(1, 0), None).unwrap();
+    eventually("the reset", || (clock.now_ns() == 1_000_000_000).then_some(()));
+    assert_eq!(clock.state().epoch, epoch + 1);
+
+    // The gateway leaves: the clock is the one of the system again.
+    f.gateway.take();
+    assert_eq!(clock.state().source, ClockSource::System);
+    assert!(clock.now_ns() > 1_700_000_000_000_000_000);
+}
+
+#[test]
+fn a_clock_with_another_source_is_not_taken_over() {
+    use crom_shm::{ClockReader, ClockSource, ClockWriter};
+    let dir = PathBuf::from(format!("/dev/shm/cromd-test-{}-clock-taken", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let domain = Domain::with_dir(DOMAIN, &dir).unwrap();
+    // A recording is being played with its clock.
+    let player = ClockWriter::claim(&dir, ClockSource::Replay, 5_000, 1.0).unwrap().unwrap();
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut config = GatewayConfig::new(domain.clone(), Config::listening_peer(&format!("tcp/127.0.0.1:{port}")));
+    config.sim_time = true;
+    let refused = Gateway::start(config.clone()).map(|_| ()).unwrap_err();
+    assert!(matches!(refused, GatewayError::ClockTaken), "{refused}");
+    assert!(refused.to_string().contains("already has a source"), "{refused}");
+    assert_eq!(ClockReader::open(&dir).unwrap().state().source, ClockSource::Replay, "it is left as it was");
+    // And the domain is not left taken by a gateway that did not start.
+    drop(player);
+    let gateway = Gateway::start(config).expect("a gateway, once the clock is free");
+    assert_eq!(ClockReader::open(&dir).unwrap().state().source, ClockSource::Simulation);
+    drop(gateway);
+    let _ = std::fs::remove_dir_all(&dir);
 }

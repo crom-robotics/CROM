@@ -184,6 +184,33 @@ the daemon asks the publishers outside that keep their messages, as a ROS 2 subs
 does, so a `/tf_static` told once by `robot_state_publisher` reaches a component that
 starts later.
 
+## One clock for the whole system
+
+The time of the application is the clock of the domain, a page of shared memory that
+every component reads. Usually it is the clock of the system. When a simulator or a
+recording is the source of time, it is so for every component at once, with nothing to
+set in each of them (no `use_sim_time` per node, no subscription to `/clock`, no thread):
+
+- what is published is stamped with that time, and "now" (`cycle.now_ns`) is that time;
+- **cycles are instants of that time**: a component at 100 Hz runs a hundred times per
+  second of simulation, slower if the simulation is slow, and not at all while it is
+  paused;
+- **freshness is judged by that time**: pausing a simulator makes no data stale;
+- **deadlines are still measured on the wall**: computing takes what it takes;
+- when time is reset (a simulator that starts again, a recording played from its start)
+  everybody is told: cycles start afresh and transforms of the old time are forgotten.
+
+`crom bag play --clock` makes a recording the source of time. Started with
+`CROM_CLOCK=sim`, the daemon makes the clock follow `/clock`, as a ROS 2 node with
+`use_sim_time` does: a simulator, or `ros2 bag play --clock`, then say what time it is
+for CROM components and ROS 2 nodes alike. The clock has one source at a time, and if its
+source is killed the clock goes back to the system's. `crom clock` shows who says what
+time it is.
+
+Not there yet: a simulator advanced step by step when every component has finished its
+cycle (which is what replaying a recording bit for bit needs), and a common time for
+machines whose clocks are not synchronised.
+
 ## Recording and playing back
 
 `crom bag record` writes what the topics carry to a file, and `crom bag play` publishes it
@@ -199,8 +226,7 @@ recorder was killed) is still read up to where it reaches.
 The files are MCAP with the profile of ROS 2, what `ros2 bag` writes by default: ROS 2
 plays and inspects what CROM records, and CROM plays what ROS 2 records. And `ros2 bag
 record` records a CROM system like any other. Not there yet: recordings compressed by
-`ros2 bag` (it says how to convert them), and a clock that follows the recording, so that
-a component asking for "now" lives in the time of the recording.
+`ros2 bag` (it says how to convert them).
 
 ## Parameters with a type and limits
 

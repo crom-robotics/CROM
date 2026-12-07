@@ -629,6 +629,58 @@ def test_what_a_system_says_is_recorded_and_played_back(processes):
         shutil.rmtree(shm, ignore_errors=True)
 
 
+def clock_says(crom, env):
+    done = subprocess.run([crom, 'clock'], env=env, capture_output=True, text=True, timeout=TIMEOUT)
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def record_the_moon(processes, crom, env, file):
+    """Record a planet and its moon going round for a while, and leave nothing running."""
+    told = processes.start('broadcaster', [required('crom_examples', 'tf_broadcaster')], env)
+    time.sleep(0.5)
+    made = run_to_the_end([crom, 'bag', 'record', '-o', file, '-a', '--duration', '3'], env, [told])
+    assert made.returncode == 0, made.stderr
+    assert recorded(made.stdout, '/tf') >= 40 and recorded(made.stdout, '/tf_static') == 1, made.stdout
+    processes.kill('broadcaster')
+
+
+@pytest.mark.parametrize('language', TF_LANGUAGES)
+def test_a_recording_played_with_its_clock_is_the_time_of_everybody(processes, language):
+    # Transforms are recorded. Played back later with the clock, a component that asks
+    # where the moon is "now" gets an answer: its now is the time of the recording.
+    shm = pathlib.Path(f'/dev/shm/crom-clock-{os.getpid()}')
+    shutil.rmtree(shm, ignore_errors=True)
+    env = domain_env(shm, 38)
+    crom = required('bin', 'crom')
+    file = str(processes.tmp_path / 'moon.mcap')
+    try:
+        record_the_moon(processes, crom, env, file)
+        assert clock_says(crom, env).startswith('Source: system\n')
+        log = processes.start(
+            'listener', [required('crom_examples', 'tf_listener' + LANGUAGES[language])], env)
+        time.sleep(0.5)
+        play = processes.start('play', [crom, 'bag', 'play', file, '--clock'], env)
+        wait_until(lambda: len(where(log)) >= 3, 'the listener to find the moon', [log, play])
+        said_now = clock_says(crom, env)
+        assert said_now.startswith('Source: replay\n') and 'Pace:   1 times' in said_now, said_now
+        wait_until(lambda: lines_with(play, 'topics played'), 'the recording to end', [play])
+        for x, y, _ in where(log):
+            assert 1.4 < (x * x + y * y) ** 0.5 < 2.6, log.read_text()
+        # When it ends, time is the one of the system again.
+        assert clock_says(crom, env).startswith('Source: system\n')
+        # Played without the clock, the transforms of then say nothing about now.
+        found = len(where(log))
+        again = run_to_the_end([crom, 'bag', 'play', file], env, [log])
+        assert again.returncode == 0, again.stderr
+        time.sleep(0.6)
+        assert len(where(log)) == found, log.read_text()
+        assert lines_with(log, 'would be a guess into the future'), log.read_text()
+    finally:
+        processes.stop()
+        shutil.rmtree(shm, ignore_errors=True)
+
+
 # Rust, C++ and Python have services; every server is asked by every client.
 SERVICE_LANGUAGES = [name for name in LANGUAGES if name != 'ada']
 
@@ -1185,6 +1237,56 @@ def test_recordings_are_shared_with_ros_2(processes):
             'ros2 topic echo to print what CROM plays', logs + [echo])
         time.sleep(0.5)
         assert len(lines_with(echo, 'data: ')) == theirs_count, echo.read_text()
+    finally:
+        processes.stop()
+        shutil.rmtree(shm, ignore_errors=True)
+
+
+@pytest.mark.skipif(
+    executable('rmw_zenoh_cpp', 'rmw_zenohd') is None or not has_ros2('ros2bag')
+    or not has_ros2('rosbag2_storage_mcap') or not has_ros2('rosgraph_msgs'),
+    reason='needs rmw_zenoh_cpp and ros2 bag with MCAP')
+def test_the_clock_of_ros_2_is_the_clock_of_the_components(processes):
+    # The daemon is told to follow /clock, as a node with use_sim_time does. ROS 2 plays
+    # a recording with its clock, and a component lives in that time.
+    port = free_port()
+    shm = pathlib.Path(f'/dev/shm/crom-ros-clock-{os.getpid()}')
+    shutil.rmtree(shm, ignore_errors=True)
+    env = domain_env(shm, 28)
+    crom = required('bin', 'crom')
+    file = str(processes.tmp_path / 'moon.mcap')
+    try:
+        record_the_moon(processes, crom, env, file)
+        env.update(
+            RMW_IMPLEMENTATION='rmw_zenoh_cpp', ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST',
+            CROM_ZENOH_ROUTER=f'tcp/127.0.0.1:{port}',
+            ROS_LOG_DIR=str(processes.tmp_path / 'ros_log'))
+        router_env = dict(env, ZENOH_CONFIG_OVERRIDE=(
+            f'listen/endpoints=["tcp/127.0.0.1:{port}"];scouting/multicast/enabled=false'))
+        env['ZENOH_CONFIG_OVERRIDE'] = (
+            f'connect/endpoints=["tcp/127.0.0.1:{port}"];scouting/multicast/enabled=false')
+        router = processes.start('router', [required('rmw_zenoh_cpp', 'rmw_zenohd')], router_env)
+        time.sleep(2.0)
+        cromd = processes.start('cromd', [required('crom', 'cromd')], dict(env, CROM_CLOCK='sim'))
+        wait_until(
+            lambda: clock_says(crom, env).startswith('Source: sim\n'),
+            'the daemon to take the clock', [cromd, router])
+        # Until somebody says what time it is, it is zero, and it stands still.
+        assert 'Now:    0.000000000\n' in clock_says(crom, env)
+        log = processes.start('listener', [required('crom_examples', 'tf_listener')], env)
+        time.sleep(1.0)
+        logs = [log, cromd, router]
+        played = run_to_the_end(['ros2', 'bag', 'play', file, '--clock'], env, logs)
+        assert played.returncode == 0, said(played)
+        wait_until(lambda: len(where(log)) >= 3, 'the listener to find the moon', logs)
+        for x, y, _ in where(log):
+            assert 1.4 < (x * x + y * y) ** 0.5 < 2.6, log.read_text()
+        # The time of the recording, where ROS 2 left it; nobody is told it goes on.
+        now = [line for line in clock_says(crom, env).splitlines() if line.startswith('Now:')]
+        assert float(now[0].split()[1]) > 1.7e9, now
+        steps = len(lines_with(log, 'Cycle '))
+        time.sleep(1.2)
+        assert len(lines_with(log, 'Cycle ')) == steps, 'a clock that stands still brings no cycles'
     finally:
         processes.stop()
         shutil.rmtree(shm, ignore_errors=True)

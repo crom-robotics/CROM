@@ -231,6 +231,14 @@ also what attends whoever asks for results or asks to stop: call it in every ste
 and is refused inside a step (`Status.WOULD_BLOCK`). `fibonacci_action_server.py` and
 `fibonacci_action_client.py` in `crom_examples` are complete programs.
 
+## Time
+
+`component.now_ns()` and, inside a step, `cycle.now_ns` (the same for the whole step) are
+the time of the domain: the clock of the system, or what a simulator or a recording that
+is played back say, for every component at once. What is published is stamped with it,
+cycles are its instants and freshness is judged by it; nothing has to be set in the
+component.
+
 ## Transforms: TF
 
 ```python

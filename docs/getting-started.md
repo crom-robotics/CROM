@@ -605,6 +605,23 @@ last messages ("Events that are not lost" in the [features](features.md)) is rec
 that only holds its latest value, the recorder says at the end how many it could not read
 in time.
 
+Played like that, the messages are published now. With `--clock`, the recording is also
+the time of the whole domain while it is played: every component lives at the instant
+that is being played, with nothing to set in any of them. Record the planet and the moon
+of section 14 (`crom bag record -o moon.mcap -a`), stop the broadcaster, and ask where the
+moon is "now":
+
+```bash
+ros2 run crom_examples tf_listener
+```
+```bash
+crom bag play moon.mcap --clock
+crom clock                            # in another terminal: who says what time it is
+```
+
+The listener finds the moon where the recording says it is; without `--clock` it would
+say that the transforms it gets are of a time long gone.
+
 The file is MCAP, the format `ros2 bag` uses: with the router of section 2, any of these
 works on what the other recorded.
 

@@ -200,6 +200,34 @@ fn the_cycles_of_a_component_take_the_transforms_in() {
 }
 
 #[test]
+fn the_time_is_the_one_of_the_domain() {
+    let t = Test::new();
+    let mut now = 0i64;
+    assert_eq!(unsafe { crom_now_ns(t.asker, &mut now) }, CROM_OK, "{}", last_error());
+    let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i64;
+    assert!((now - wall).abs() < 1_000_000_000);
+    // A simulator says what time it is: the component, its cycles and its stamps follow.
+    let simulator = crom_shm::ClockWriter::claim(&t.dir, crom_shm::ClockSource::Simulation, T0, 0.0).unwrap().unwrap();
+    assert_eq!(unsafe { crom_now_ns(t.asker, &mut now) }, CROM_OK);
+    assert_eq!(now, T0);
+    let schedule = crom_schedule_t { period_ns: MS, max_cycles: 2, ..unsafe { std::mem::zeroed() } };
+    let mut cycle = null_mut();
+    assert_eq!(unsafe { crom_cycle_create(t.asker, &schedule, &mut cycle) }, CROM_OK, "{}", last_error());
+    let mut tick: crom_tick_t = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { crom_cycle_begin(cycle, null(), 0, &mut tick) }, CROM_OK, "{}", last_error());
+    assert_eq!((tick.kind, tick.now_ns), (CROM_TICK_STEP, T0));
+    assert_eq!(unsafe { crom_cycle_end(cycle, null(), 0) }, CROM_OK);
+    simulator.set(T0 + 5 * MS, 0.0);
+    assert_eq!(unsafe { crom_cycle_begin(cycle, null(), 0, &mut tick) }, CROM_OK, "{}", last_error());
+    assert_eq!((tick.kind, tick.now_ns), (CROM_TICK_STEP, T0 + 5 * MS));
+    assert_eq!(unsafe { crom_cycle_end(cycle, null(), 0) }, CROM_OK);
+    unsafe { crom_cycle_destroy(cycle) };
+    drop(simulator);
+    assert_eq!(unsafe { crom_now_ns(null_mut(), &mut now) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_now_ns(t.asker, null_mut()) }, CROM_ERR_ARGUMENT);
+}
+
+#[test]
 fn transforms_compose_undo_and_move_points() {
     let quarter = std::f64::consts::FRAC_PI_2;
     let (a, b) = (planar(1.0, 0.0, quarter), planar(2.0, 0.0, 0.0));

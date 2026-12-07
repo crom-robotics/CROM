@@ -697,6 +697,18 @@ crom_status_t crom_log(crom_component_t * component, int32_t level, const char *
  * CROM_LOG_LEVEL says). */
 crom_status_t crom_log_set_level(crom_component_t * component, int32_t level);
 
+/* ---- Time ----
+ *
+ * The time of the application is the clock of the domain. Usually it is the clock of the
+ * system; in simulation, or while a recording is played back with its clock, it is what
+ * the simulator or the recording say, for every component at once. The stamps of what is
+ * published, the instants of the cycles (tick.now_ns), the freshness of the inputs and
+ * the transforms go by it. How long a step takes is measured with crom_monotonic_ns(). */
+
+/* What time it is, nanoseconds since the Unix epoch, by the clock of the domain. Inside
+ * a step, tick.now_ns is the one to use: it is the same for the whole step. */
+crom_status_t crom_now_ns(crom_component_t * component, int64_t * now_ns);
+
 /* ---- Transforms between frames: TF ----
  *
  * The TF of ROS 2, on /tf and /tf_static. A component that asks keeps its own picture of

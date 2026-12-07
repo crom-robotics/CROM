@@ -318,6 +318,23 @@ services and two topics ROS 2 gives it, under `<name>/_action`.
 `fibonacci_action_server.rs` and `fibonacci_action_client.rs` in `crom_examples` are
 complete programs.
 
+## Time
+
+```rust
+let now = component.now_ns();          // outside a step
+component.run(schedule, (), |ctx, _| {
+    let now = ctx.now_ns();            // the instant of the cycle: the same for the whole step
+    Ok(())
+})?;
+```
+
+The time is that of the clock of the domain (`component.clock()`): the clock of the
+system, or what a simulator or a recording that is played back say, for every component
+at once. Outputs stamp what they publish with it, cycles are its instants, and freshness
+(`set_max_age`, `get_fresh`, `clock.age_of(info.stamp_ns)`) is judged by it. How long a
+step takes is measured with the monotonic clock. `crom::ClockDriver` is for whoever is a
+source of time (a bridge to a simulator): `claim`, then `set(now_ns, pace)`.
+
 ## Transforms: TF
 
 ```rust

@@ -60,12 +60,22 @@ pub struct GatewayConfig {
     pub verbose: bool,
     /// Name of this machine for the other gateways; by default, the host name.
     pub host: Option<String>,
+    /// The clock of the domain follows `/clock`, as a node of ROS 2 with `use_sim_time`
+    /// does: time is what a simulator, or a recording played with its clock, says.
+    pub sim_time: bool,
 }
 
 impl GatewayConfig {
     /// Default settings: records read every 100 ms, quiet.
     pub fn new(domain: Domain, zenoh: Config) -> Self {
-        GatewayConfig { domain, zenoh, scan_period: Duration::from_millis(100), verbose: false, host: None }
+        GatewayConfig {
+            domain,
+            zenoh,
+            scan_period: Duration::from_millis(100),
+            verbose: false,
+            host: None,
+            sim_time: false,
+        }
     }
 }
 
@@ -78,6 +88,8 @@ pub enum GatewayError {
     Io(std::io::Error),
     /// Another gateway already serves the domain on this machine.
     AlreadyRunning,
+    /// The clock of the domain was to follow `/clock`, and something else drives it.
+    ClockTaken,
 }
 
 impl fmt::Display for GatewayError {
@@ -86,6 +98,9 @@ impl fmt::Display for GatewayError {
             GatewayError::Session(e) => write!(f, "{e}"),
             GatewayError::Io(e) => write!(f, "{e}"),
             GatewayError::AlreadyRunning => write!(f, "another cromd already serves this domain"),
+            GatewayError::ClockTaken => {
+                write!(f, "the clock of the domain already has a source: it cannot follow /clock")
+            }
         }
     }
 }
@@ -224,8 +239,22 @@ impl Gateway {
             .map_err(GatewayError::Session)?;
         let presence = session.declare_token(&format!("{daemons_key}/{zid}/{host}")).map_err(GatewayError::Session)?;
 
+        // The clock of the domain: read to stamp what comes from outside, and driven by
+        // `/clock` where that was asked for.
+        let shm = |e: crom_shm::Error| GatewayError::Io(std::io::Error::other(e.to_string()));
+        let clock = Arc::new(crom_shm::ClockReader::open(config.domain.shm_dir()).map_err(shm)?);
+        let sim_clock = match config.sim_time {
+            false => None,
+            true => Some(follow_clock(&session, &config.domain, gid_prefix(&zid)).map_err(|e| match e {
+                Some(e) => e,
+                None => GatewayError::ClockTaken,
+            })?),
+        };
+
         let mut state = State {
             config,
+            clock,
+            _sim_clock: sim_clock,
             session,
             zid: zid.clone(),
             counters: counters.clone(),
@@ -351,6 +380,9 @@ struct Inbound {
 
 struct State {
     config: GatewayConfig,
+    clock: Arc<crom_shm::ClockReader>,
+    // Dropped before the session: the clock is the one of the system again.
+    _sim_clock: Option<Subscriber>,
     session: Session,
     zid: String,
     counters: Arc<Counters>,
@@ -806,6 +838,7 @@ impl State {
                 seen: Mutex::new(VecDeque::new()),
                 own: gid_prefix(&self.zid),
                 counters: self.counters.clone(),
+                clock: self.clock.clone(),
             });
             let live = sink.clone();
             match self.session.declare_subscriber_raw(&key, move |s| {
@@ -1011,6 +1044,57 @@ struct InboundSink {
     // Start of the publisher ids of this gateway: what it sent comes back and is not external.
     own: [u8; GID_SESSION_LEN],
     counters: Arc<Counters>,
+    clock: Arc<crom_shm::ClockReader>,
+}
+
+/// The type of `/clock` as it appears in the key its samples travel on.
+const CLOCK_DDS_TYPE: &str = "rosgraph_msgs::msg::dds_::Clock_";
+
+// Makes the clock of the domain follow `/clock`: it stands still at zero until somebody
+// says what time it is, and advances when they say so, as in ROS 2. `Err(None)` if the
+// clock already has a source.
+fn follow_clock(
+    session: &Session,
+    domain: &Domain,
+    own: [u8; GID_SESSION_LEN],
+) -> Result<Subscriber, Option<GatewayError>> {
+    let shm = |e: crom_shm::Error| Some(GatewayError::Io(std::io::Error::other(e.to_string())));
+    let driver = crom_shm::ClockWriter::claim(domain.shm_dir(), crom_shm::ClockSource::Simulation, 0, 0.0)
+        .map_err(shm)?
+        .ok_or(None)?;
+    let driver = Mutex::new(driver);
+    let prefix = format!("{}/clock/", domain.id());
+    session
+        .declare_subscriber(&format!("{prefix}**"), move |s| {
+            // Only the topic `/clock` itself, with its type, and what somebody said.
+            let is_clock = s.key.strip_prefix(prefix.as_str()).is_some_and(|rest| rest.starts_with(CLOCK_DDS_TYPE));
+            if !is_clock || s.kind != SampleKind::Put {
+                return;
+            }
+            // What a component of this machine says about time it says to the clock itself.
+            let ours = s.attachment.and_then(|a| Attachment::decode(a).ok());
+            if ours.is_some_and(|a| a.gid[..GID_SESSION_LEN] == own) {
+                return;
+            }
+            // A `rosgraph_msgs/msg/Clock`: the CDR header, seconds and nanoseconds.
+            let (Some(header), Some(sec), Some(nanosec)) =
+                (s.payload.get(..4), s.payload.get(4..8), s.payload.get(8..12))
+            else {
+                return;
+            };
+            let read = |b: &[u8]| <[u8; 4]>::try_from(b).unwrap_or_default();
+            let little = header[1] & 1 == 1;
+            let (sec, nanosec) = match little {
+                true => (i32::from_le_bytes(read(sec)), u32::from_le_bytes(read(nanosec))),
+                false => (i32::from_be_bytes(read(sec)), u32::from_be_bytes(read(nanosec))),
+            };
+            if nanosec >= 1_000_000_000 {
+                return;
+            }
+            let now = i64::from(sec) * 1_000_000_000 + i64::from(nanosec);
+            driver.lock().unwrap_or_else(|e| e.into_inner()).set(now, 0.0);
+        })
+        .map_err(|e| Some(GatewayError::Session(e)))
 }
 
 /// Memory the last messages of an external topic may take, at most.
@@ -1027,7 +1111,13 @@ impl InboundSink {
             // Forwarded by this gateway for a local writer: local readers already have it.
             return;
         }
-        let stamp = attachment.map_or_else(now_ns, |a| a.timestamp_ns);
+        // By the clock of whoever published it, as long as it is the clock of everybody
+        // (the system's). With a simulator or a recording as the source of time, what
+        // arrives is stamped with the instant of that time it arrived at.
+        let stamp = match self.clock.state().source {
+            crom_shm::ClockSource::System => attachment.map_or_else(now_ns, |a| a.timestamp_ns),
+            _ => self.clock.now_ns(),
+        };
         let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         if let (Some(a), true) = (attachment, self.record.transient_local) {
             // Only where the past is asked for can a sample come twice.

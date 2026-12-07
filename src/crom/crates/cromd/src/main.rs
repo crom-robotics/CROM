@@ -54,6 +54,15 @@ fn main() {
     let router = std::env::var("CROM_ZENOH_ROUTER").unwrap_or_else(|_| "tcp/localhost:7447".to_string());
     let mut config = GatewayConfig::new(domain.clone(), Config::ros_peer(&router));
     config.verbose = true;
+    // CROM_CLOCK=sim: time is what /clock says, for every component of the domain.
+    config.sim_time = match std::env::var("CROM_CLOCK").ok().as_deref() {
+        None | Some("") | Some("system") => false,
+        Some("sim") => true,
+        Some(other) => {
+            eprintln!("cromd: CROM_CLOCK is 'system' or 'sim', not '{other}'");
+            std::process::exit(2);
+        }
+    };
     let idle_limit = Duration::from_secs_f64(seconds("CROM_IDLE_EXIT").unwrap_or(30.0));
 
     // Started on demand, the router may not be there yet: keep trying while the domain

@@ -1103,6 +1103,17 @@ def test_the_cycles_take_the_transforms_in_and_hold_them_still(domain):
     assert seen == [1.0, 2.0, 3.0]
 
 
+def test_the_time_is_the_one_of_the_domain(domain):
+    node = domain.component('node')
+    assert abs(node.now_ns() - time.time_ns()) < 1_000_000_000
+    seen = []
+    node.run(lambda cycle: seen.append(cycle.now_ns), period=0.001, max_cycles=1,
+             handle_signals=False)
+    assert abs(seen[0] - time.time_ns()) < 5_000_000_000
+    node.close()
+    assert status_of(node.now_ns) == crom.Status.ARGUMENT
+
+
 def test_transforms_compose_undo_and_move_points():
     quarter = 1.5707963267948966
     a = crom.Transform.from_xy_yaw(1.0, 0.0, quarter)

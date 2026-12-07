@@ -14,6 +14,7 @@
 
 //! A component: a named participant that connects to topics.
 
+use crate::clock::Clock;
 use crate::io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, RawIn, RawOut};
 use crate::param::ParamShared;
 use crate::service::{BytesClient, BytesServer, Client, Server, Service};
@@ -133,6 +134,8 @@ impl<S: Source> ComponentBuilder<S> {
             None => Domain::from_env()?,
         };
         domain.ensure_private()?;
+        // A source of time that was killed left the clock claimed: it is the system's again.
+        let _ = crom_shm::release_abandoned_clock(domain.shm_dir());
         if autostart {
             // It cannot fail the component: without a daemon, components still talk to each other.
             crate::daemon::ensure_running(&domain);
@@ -143,6 +146,7 @@ impl<S: Source> ComponentBuilder<S> {
         Ok(Component {
             name: self.name,
             namespace: self.namespace,
+            clock: Clock::of(&domain)?,
             domain,
             registry: Mutex::new(Registry::new(self.source)),
             params,
@@ -156,6 +160,7 @@ pub struct Component<S = ShareDirs> {
     name: String,
     namespace: String,
     domain: Domain,
+    clock: Clock,
     // Behind a lock so that what the library itself connects for a component (the
     // services of its life cycle) does not need the component to be handed over whole.
     registry: Mutex<Registry<S>>,
@@ -188,6 +193,19 @@ impl<S: Source> Component<S> {
     /// Domain the component belongs to.
     pub fn domain(&self) -> &Domain {
         &self.domain
+    }
+
+    /// The clock of the domain: the time of the application, which a simulator or a
+    /// recording that is played back may drive. See [`Clock`].
+    pub fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
+    /// What time it is, nanoseconds since the Unix epoch, by the clock of the domain.
+    /// Inside a step, the instant of the cycle (`ctx.now_ns()`) is the one to use: it is
+    /// the same for the whole step.
+    pub fn now_ns(&self) -> i64 {
+        self.clock.now_ns()
     }
 
     /// Resolves a topic name against this component's namespace and name.

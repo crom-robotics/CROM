@@ -93,6 +93,8 @@ pub struct Logger {
     out: Option<Out<Log>>,
     level: Level,
     console: bool,
+    // The clock of the domain, where it could be opened.
+    clock: Option<crate::Clock>,
 }
 
 /// The line the console gets for a message: `[INFO] [1700000000.123456789] [name]: text`.
@@ -132,7 +134,8 @@ impl<S: Source> Component<S> {
         };
         let out = self.connect_out_with::<Log>("/rosout", options).ok();
         let level = std::env::var("CROM_LOG_LEVEL").ok().and_then(|l| Level::from_name(&l)).unwrap_or(Level::Info);
-        Logger { name: logger_name(self.namespace(), self.name()), out, level, console: true }
+        let clock = Some(self.clock().clone());
+        Logger { name: logger_name(self.namespace(), self.name()), out, level, console: true, clock }
     }
 }
 
@@ -167,7 +170,7 @@ impl Logger {
         if level < self.level {
             return false;
         }
-        let stamp_ns = now_ns();
+        let stamp_ns = self.clock.as_ref().map_or_else(now_ns, crate::Clock::now_ns);
         if self.console {
             // A console that is gone is no reason to fail.
             let _ = writeln!(std::io::stderr().lock(), "{}", console_line(level, stamp_ns, &self.name, text));

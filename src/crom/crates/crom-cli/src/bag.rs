@@ -1029,6 +1029,9 @@ pub struct PlayOptions {
     pub delay: Duration,
     /// Only these topics; empty for all of them.
     pub topics: Vec<String>,
+    /// Drive the clock of the domain with the time of the recording: for every
+    /// component, "now" is the instant that is being played.
+    pub clock: bool,
 }
 
 /// What `crom bag play` did.
@@ -1040,6 +1043,50 @@ pub struct PlayReport {
     pub topics: usize,
     /// Times the recording was played to its end.
     pub passes: u64,
+}
+
+/// The topic simulated time is told on, for the nodes of ROS 2 that follow it.
+const CLOCK_TOPIC: &str = "/clock";
+const CLOCK_TYPE: &str = "rosgraph_msgs/msg/Clock";
+/// How often, on the wall, the time of the recording is told on `/clock`.
+const CLOCK_PERIOD: Duration = Duration::from_millis(10);
+
+// A `rosgraph_msgs/msg/Clock` that says `now_ns`.
+fn clock_message(now_ns: i64) -> [u8; 12] {
+    let mut message = [0u8; 12];
+    message[..4].copy_from_slice(&crom::cdr::HEADER_LE);
+    let seconds = i32::try_from(now_ns.div_euclid(1_000_000_000)).unwrap_or(i32::MAX);
+    message[4..8].copy_from_slice(&seconds.to_le_bytes());
+    message[8..].copy_from_slice(&(now_ns.rem_euclid(1_000_000_000) as u32).to_le_bytes());
+    message
+}
+
+// The time of a recording that is played: the clock of the domain, and `/clock`.
+struct Replayed {
+    driver: crom::ClockDriver,
+    clock: crom::Clock,
+    told: Option<crom::BytesOut>,
+}
+
+impl Replayed {
+    // Sleeps until the clock says `until_ns`, telling the time meanwhile; false if told
+    // to stop first.
+    fn sleep_until(&mut self, until_ns: i64, stop: &dyn Fn() -> bool) -> Result<bool, String> {
+        loop {
+            if stop() {
+                return Ok(false);
+            }
+            let now = self.clock.now_ns();
+            if let Some(told) = &mut self.told {
+                // Nobody listening is no reason to stop playing.
+                let _ = told.set(&clock_message(now));
+            }
+            if now >= until_ns {
+                return Ok(true);
+            }
+            self.clock.sleep_until(until_ns, CLOCK_PERIOD).map_err(|e| e.to_string())?;
+        }
+    }
 }
 
 // Sleeps until `until`; false if told to stop first.
@@ -1079,6 +1126,11 @@ pub fn play<S: Source>(
     let mut outputs = Vec::new();
     for t in &found.topics {
         let chosen = (only.is_empty() || only.contains(&t.topic)) && t.messages > 0;
+        if chosen && options.clock && t.topic == CLOCK_TOPIC {
+            say("/clock of the recording is not played: the time is told as it is played");
+            outputs.push(None);
+            continue;
+        }
         if chosen && t.encoding != "cdr" {
             say(&format!("{} is not played: its messages are encoded as '{}'", t.topic, t.encoding));
         }
@@ -1106,12 +1158,37 @@ pub fn play<S: Source>(
     }
     let topics = outputs.iter().filter(|o| o.is_some()).count();
     let mut report = PlayReport { messages: 0, topics, passes: 0 };
-    if topics == 0 || !sleep_until(Instant::now() + options.delay, stop) {
+    if topics == 0 {
+        return Ok(report);
+    }
+    let start_ns = i64::try_from(found.start_ns).unwrap_or(i64::MAX);
+    // The time of the recording, standing still at its first instant until it starts.
+    let mut replayed = match options.clock {
+        false => None,
+        true => {
+            let domain = component.domain().clone();
+            let driver = crom::ClockDriver::claim(&domain, crom::ClockSource::Replay, start_ns, 0.0)
+                .map_err(|e| e.to_string())?
+                .ok_or("the clock of the domain already has a source: a simulator, or another recording")?;
+            // Where the type of `/clock` is not installed, only the components follow.
+            let told = component.connect_out_bytes(CLOCK_TOPIC, CLOCK_TYPE, Options::with_capacity(64)).ok();
+            if told.is_none() {
+                say("/clock is not published: rosgraph_msgs is not installed");
+            }
+            say("The clock of the domain follows the recording");
+            Some(Replayed { driver, clock: component.clock().clone(), told })
+        }
+    };
+    if !sleep_until(Instant::now() + options.delay, stop) {
         return Ok(report);
     }
     loop {
         let begun = Instant::now();
         let mut stopped = false;
+        if let Some(replayed) = &replayed {
+            // From its first instant, at its pace: again when it is played again.
+            replayed.driver.reset(start_ns, options.rate);
+        }
         read_file(&options.file, |record| {
             let Record::Message { channel, log_ns, data, .. } = record else {
                 return Ok(ControlFlow::Continue(()));
@@ -1120,7 +1197,12 @@ pub fn play<S: Source>(
                 return Ok(ControlFlow::Continue(()));
             };
             let after = log_ns.saturating_sub(found.start_ns) as f64 / options.rate;
-            if !sleep_until(begun + Duration::from_nanos(after as u64), stop) {
+            let reached = match &mut replayed {
+                // Each message at its instant of the clock it drives.
+                Some(replayed) => replayed.sleep_until(i64::try_from(log_ns).unwrap_or(i64::MAX), stop)?,
+                None => sleep_until(begun + Duration::from_nanos(after as u64), stop),
+            };
+            if !reached {
                 stopped = true;
                 return Ok(ControlFlow::Break(()));
             }

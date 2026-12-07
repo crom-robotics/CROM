@@ -14,6 +14,7 @@
 
 //! Reading and writing topics.
 
+use crate::clock::Clock;
 use crate::component::Options;
 use crate::error::{Error, MessageError};
 use crate::run::{Port, PortState};
@@ -89,7 +90,9 @@ pub struct SampleInfo {
 }
 
 impl SampleInfo {
-    /// Time elapsed since the source timestamp; zero if the stamp is in the future.
+    /// Time elapsed since the source timestamp by the clock of the system; zero if the
+    /// stamp is in the future. In a domain whose clock is driven by a simulator or a
+    /// recording, [`crate::Clock::age_of`] is the age that means something.
     pub fn age(&self) -> Duration {
         Duration::from_nanos(u64::try_from(now_ns().saturating_sub(self.stamp_ns)).unwrap_or(0))
     }
@@ -473,6 +476,8 @@ pub(crate) struct RawIn {
     base: PathBuf,
     record: EndpointRecord,
     sources: Sources,
+    // The clock of the domain: how old a value is, is told by it.
+    clock: Clock,
     _file: EndpointFile,
 }
 
@@ -487,8 +492,14 @@ impl RawIn {
             base: domain.shm_dir().to_path_buf(),
             record,
             sources,
+            clock: Clock::of(domain)?,
             _file: file,
         })
+    }
+
+    /// The clock of the domain of this input.
+    pub(crate) fn clock(&self) -> &Clock {
+        &self.clock
     }
 
     pub(crate) fn topic(&self) -> &str {
@@ -602,13 +613,16 @@ pub(crate) struct RawOut {
     writer: Writer,
     // The messages before the latest one, if the options ask for them.
     history: Option<HistoryWriter>,
+    // The clock of the domain: what is published is stamped with it.
+    clock: Clock,
     _file: EndpointFile,
 }
 
 impl RawOut {
     pub(crate) fn create(domain: &Domain, record: EndpointRecord, options: &Options) -> Result<Self, Error> {
         let (record, writer, history, file) = Self::open(domain, record, options)?;
-        Ok(RawOut { domain: domain.clone(), options: *options, record, writer, history, _file: file })
+        let clock = Clock::of(domain)?;
+        Ok(RawOut { domain: domain.clone(), options: *options, record, writer, history, clock, _file: file })
     }
 
     fn open(
@@ -665,7 +679,7 @@ impl RawOut {
     }
 
     pub(crate) fn set(&mut self, bytes: &[u8]) -> Result<u64, Error> {
-        let stamp = now_ns();
+        let stamp = self.clock.now_ns();
         let seq = self.writer.set(bytes, stamp).map_err(|e| shm_error(&self.record.topic, &self.record.ros_type, e))?;
         if let Some(history) = &self.history {
             // It fits: the topic just took it.
@@ -690,7 +704,7 @@ impl RawOut {
             return Err(Error::TooLarge { topic: topic.clone(), len, capacity });
         }
         loan.truncate(len);
-        let stamp = now_ns();
+        let stamp = self.clock.now_ns();
         if let Some(history) = &self.history {
             // This writer is the only one of its slot: the number the commit gives is known.
             let _ = history.push(&loan, loan_seq, stamp);
@@ -777,7 +791,7 @@ impl<T: Message> In<T> {
     pub fn get_fresh(&mut self, max_age: Duration) -> Result<Option<&T>, Error> {
         self.get()?;
         Ok(match self.info {
-            Some(info) if info.age() <= max_age => self.value.as_ref(),
+            Some(info) if self.raw.clock().age_of(info.stamp_ns) <= max_age => self.value.as_ref(),
             _ => None,
         })
     }

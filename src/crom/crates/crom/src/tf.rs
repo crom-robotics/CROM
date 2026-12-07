@@ -399,6 +399,14 @@ impl TfTree {
         }
     }
 
+    /// Forgets where the frames that move were; what never moves is kept. For when
+    /// time itself is reset, and instants of before say nothing about now.
+    pub fn forget_moving(&mut self) {
+        for frame in &mut self.frames {
+            frame.samples.clear();
+        }
+    }
+
     /// How long transforms are kept.
     pub fn set_cache(&mut self, cache: Duration) {
         self.cache_ns = nanos(cache).max(1);
@@ -649,11 +657,21 @@ pub struct TfBuffer {
     tree: TfTree,
     moving: BytesIn,
     fixed: BytesIn,
+    // The clock of the domain, and its epoch when the transforms were last taken in.
+    clock: crate::Clock,
+    epoch: u32,
 }
 
 impl TfBuffer {
     /// Takes in the transforms that arrived. Returns how many messages there were.
     pub fn update(&mut self) -> Result<usize, Error> {
+        // Time was reset (a simulator that starts again, a recording played from its
+        // start): where things were at instants of another time says nothing now.
+        let epoch = self.clock.state().epoch;
+        if epoch != self.epoch {
+            self.epoch = epoch;
+            self.tree.forget_moving();
+        }
         let tree = &mut self.tree;
         let mut first_error = None;
         let mut take = |input: &mut BytesIn, fixed: bool| {
@@ -766,7 +784,10 @@ impl<S: Source> Component<S> {
     pub fn tf(&mut self) -> Result<TfBuffer, Error> {
         let moving = Options { depth: TF_DEPTH, ..Options::default() };
         let fixed = Options { transient_local: true, ..moving };
+        let clock = self.clock().clone();
         Ok(TfBuffer {
+            epoch: clock.state().epoch,
+            clock,
             tree: TfTree::new(),
             moving: self.connect_bytes("/tf", "tf2_msgs/msg/TFMessage", moving)?,
             fixed: self.connect_bytes("/tf_static", "tf2_msgs/msg/TFMessage", fixed)?,
