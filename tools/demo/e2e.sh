@@ -20,6 +20,8 @@ port=17461
 export ROS_DOMAIN_ID=44 ROS_LOG_DIR="$out/ros_log" ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 export RMW_IMPLEMENTATION=rmw_zenoh_cpp
 export CROM_SHM_DIR="/dev/shm/crom-e2e-$$" CROM_ZENOH_ROUTER="tcp/127.0.0.1:$port"
+# The daemon is started here, explicitly
+export CROM_AUTOSTART=0
 ros_lib="${CONDA_PREFIX:-/opt/ros/rolling}/lib"
 
 pids=()

@@ -29,4 +29,4 @@
 
 mod gateway;
 
-pub use gateway::{Gateway, GatewayConfig, GatewayError, Stats, DAEMON_PREFIX, GATEWAY_WRITER};
+pub use gateway::{live_endpoints, Gateway, GatewayConfig, GatewayError, Stats, DAEMON_PREFIX, GATEWAY_WRITER};

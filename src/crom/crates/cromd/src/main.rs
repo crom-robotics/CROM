@@ -12,18 +12,38 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `cromd`: runs the gateway until killed.
+//! `cromd`: runs the gateway of a domain.
+//!
+//! Started by hand or by a service manager, it runs until killed. Started by a
+//! component that found none (`--autostarted`), it waits for the router if it is not
+//! there yet, and leaves by itself once the domain has had no component for a while.
 //!
 //! Environment: `ROS_DOMAIN_ID` (default 0), `CROM_SHM_DIR` (default
-//! `/dev/shm/crom-<domain>`), `CROM_ZENOH_ROUTER` (default `tcp/localhost:7447`,
-//! where `rmw_zenohd` listens), `CROM_STATS_PERIOD` (seconds between counter
-//! reports on stderr; off by default).
+//! `/dev/shm/crom-<uid>-<domain>`), `CROM_ZENOH_ROUTER` (default `tcp/localhost:7447`,
+//! where `rmw_zenohd` listens), `CROM_STATS_PERIOD` (seconds between counter reports on
+//! stderr; off by default), `CROM_IDLE_EXIT` (seconds without components after which an
+//! autostarted daemon leaves; 30 by default).
 
 use crom_core::domain::Domain;
 use crom_zenoh::session::Config;
-use cromd::{Gateway, GatewayConfig};
+use cromd::{live_endpoints, Gateway, GatewayConfig, GatewayError};
+use std::time::{Duration, Instant};
+
+const TICK: Duration = Duration::from_millis(250);
+
+fn seconds(variable: &str) -> Option<f64> {
+    std::env::var(variable).ok().and_then(|v| v.parse::<f64>().ok()).filter(|p| p.is_finite() && *p > 0.0)
+}
 
 fn main() {
+    let autostarted = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        [] => false,
+        [flag] if flag == "--autostarted" => true,
+        other => {
+            eprintln!("cromd: unexpected arguments {other:?} (usage: cromd [--autostarted])");
+            std::process::exit(2);
+        }
+    };
     let domain = match Domain::from_env() {
         Ok(d) => d,
         Err(e) => {
@@ -34,24 +54,52 @@ fn main() {
     let router = std::env::var("CROM_ZENOH_ROUTER").unwrap_or_else(|_| "tcp/localhost:7447".to_string());
     let mut config = GatewayConfig::new(domain.clone(), Config::ros_peer(&router));
     config.verbose = true;
-    let gateway = match Gateway::start(config) {
-        Ok(g) => g,
-        Err(e) => {
-            eprintln!("cromd: {e} (router expected at {router})");
-            std::process::exit(1);
+    let idle_limit = Duration::from_secs_f64(seconds("CROM_IDLE_EXIT").unwrap_or(30.0));
+
+    // Started on demand, the router may not be there yet: keep trying while the domain
+    // has components. Started by hand, a failure is reported at once.
+    let mut idle_since = Instant::now();
+    let gateway = loop {
+        match Gateway::start(config.clone()) {
+            Ok(g) => break g,
+            Err(GatewayError::AlreadyRunning) if autostarted => return,
+            Err(e) if autostarted => {
+                if live_endpoints(&domain) > 0 {
+                    idle_since = Instant::now();
+                } else if idle_since.elapsed() >= idle_limit {
+                    return;
+                }
+                eprintln!("cromd: {e} (router expected at {router}); trying again");
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            Err(e) => {
+                eprintln!("cromd: {e} (router expected at {router})");
+                std::process::exit(1);
+            }
         }
     };
     eprintln!("cromd: domain {} at {}, router {router}", domain.id(), domain.shm_dir().display());
+
     // CROM_STATS_PERIOD=<seconds> prints the gateway counters periodically.
-    let period = std::env::var("CROM_STATS_PERIOD").ok().and_then(|v| v.parse::<f64>().ok()).filter(|p| *p > 0.0);
+    let stats_period = seconds("CROM_STATS_PERIOD").map(Duration::from_secs_f64);
+    let mut last_stats = Instant::now();
+    let mut idle_since = Instant::now();
     // Zenoh withdraws our liveliness tokens when the process ends; nothing to clean up.
     loop {
-        match period {
-            Some(p) => {
-                std::thread::sleep(std::time::Duration::from_secs_f64(p));
-                eprintln!("cromd: {:?}", gateway.stats());
+        std::thread::sleep(TICK);
+        if stats_period.is_some_and(|p| last_stats.elapsed() >= p) {
+            eprintln!("cromd: {:?}", gateway.stats());
+            last_stats = Instant::now();
+        }
+        if autostarted {
+            if live_endpoints(&domain) > 0 {
+                idle_since = Instant::now();
+            } else if idle_since.elapsed() >= idle_limit {
+                eprintln!("cromd: no components for {idle_limit:?}: leaving");
+                // Dropping the gateway withdraws everything and releases the domain.
+                drop(gateway);
+                return;
             }
-            None => std::thread::park(),
         }
     }
 }

@@ -40,9 +40,9 @@ impl Registry {
     /// Creates the registry file of a new slot incarnation.
     pub fn create(path: &Path, max_readers: u32, nonce: u64) -> Result<Self> {
         let size = registry_size(max_readers);
-        let file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o666).open(path)?;
-        // Every reader must be able to register, whatever the umask says.
-        file.set_permissions(std::fs::Permissions::from_mode(0o666))?;
+        let file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(path)?;
+        // Readers of this user register here; the mode does not depend on the umask.
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         file.set_len(size as u64)?;
         let map = Map::new(&file, size, true)?;
         // SAFETY: the mapping holds a whole header, is page aligned and still private to us.

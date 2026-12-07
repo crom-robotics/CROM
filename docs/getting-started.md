@@ -33,21 +33,20 @@ ros2 run crom_examples talker
 ros2 run crom_examples listener
 ```
 
-The listener prints what the talker publishes. `talker_cpp`, `listener_cpp`, `talker_py` and
-`listener_py` are the same programs in C++ and Python, and any of them talks to any other. The data goes through shared memory: no
-network, no daemon, nothing else running.
+The listener prints what the talker publishes, through shared memory. `talker_cpp`, `listener_cpp`, `talker_py` and
+`listener_py` are the same programs in C++ and Python, and any of them talks to any other. The first component of a domain also starts `cromd`, the CROM daemon, if it is not
+running. It is what makes the components visible to ROS 2 and cleans up after the ones that
+die. It leaves by itself when the domain has had no components for a while.
 
 ## 2. Join the ROS 2 graph
 
-CROM talks to ROS 2 nodes that use `rmw_zenoh`. Start the Zenoh router ROS 2 uses and the
-CROM daemon, each in its own terminal:
+CROM talks to ROS 2 nodes that use `rmw_zenoh`. Start the Zenoh router ROS 2 uses:
 
 ```bash
 ros2 run rmw_zenoh_cpp rmw_zenohd
 ```
-```bash
-ros2 run crom cromd
-```
+
+That is all: `cromd` is already running, and it connects to the router as soon as it is there.
 
 Now the CROM components are ROS 2 nodes for every tool:
 
@@ -91,14 +90,19 @@ to anything, so looking does not change what you look at. See [the `crom` comman
 
 - Kill the CROM talker with `kill -9` and run `crom ps` and `ros2 node list`: it is gone
   from both within a fraction of a second, and the listeners keep running.
-- Stop `cromd`: the CROM components keep talking to each other; `crom ps` tells you that
-  ROS 2 no longer sees them. Start it again and they are back on the graph.
+- Kill `cromd`: the CROM components keep talking to each other; `crom ps` tells you that
+  ROS 2 no longer sees them. Start it again (`ros2 run crom cromd`) and they are back on
+  the graph.
 
 ## Notes
 
 - Everything uses domain 0 unless `ROS_DOMAIN_ID` says otherwise; set it the same in every
   terminal.
 - `cromd` looks for the router at `tcp/localhost:7447`; `CROM_ZENOH_ROUTER` changes it.
-- The shared memory of a domain lives in `/dev/shm/crom-<domain>`; `CROM_SHM_DIR` changes it.
+- The shared memory of a domain lives in `/dev/shm/crom-<uid>-<domain>`, private to your
+  user; `CROM_SHM_DIR` changes it.
+- `CROM_AUTOSTART=0` stops components from starting `cromd`: run it yourself, for example
+  as a service. A `cromd` you start does not leave by itself, and there is never more than
+  one per domain.
 
 Next: [how it behaves](features.md), and how to [write a component](api-rust.md).

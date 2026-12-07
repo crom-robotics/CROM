@@ -21,8 +21,10 @@
 //! |---|---|---|
 //! | `<slot>.data` | writer, mapped read-write | readers map it `PROT_READ` |
 //! | `<slot>.<nonce>.h<id>` | one per reader, read-write | writer maps it read-only |
-//! | `<slot>.<nonce>.reg` | control registry, read-write for all | |
-//! | `.epoch` | one per directory: change counter, read-write for all | |
+//! | `<slot>.<nonce>.reg` | control registry, read-write for the participants | |
+//! | `.epoch` | one per directory: change counter, read-write for the participants | |
+//!
+//! Every file is created with mode 600: other users of the machine can open none of them.
 //!
 //! Readers can never write into the data segment: the kernel enforces it.
 //! A reader pins the buffer it is reading by writing the buffer index in its
@@ -106,6 +108,8 @@ mod inspect;
 #[cfg(not(loom))]
 mod layout;
 #[cfg(not(loom))]
+mod lock;
+#[cfg(not(loom))]
 mod map;
 #[cfg(not(loom))]
 mod proc;
@@ -124,6 +128,8 @@ pub use error::{Error, Result};
 pub use inspect::{inspect, monotonic_now_ns, ReaderInfo, SlotInfo};
 #[cfg(not(loom))]
 pub use layout::{MAX_BUFFERS, MAX_NAME_LEN, MAX_READERS, PAYLOAD_ALIGN, TYPE_HASH_LEN};
+#[cfg(not(loom))]
+pub use lock::FileLock;
 #[cfg(not(loom))]
 pub use reader::{Reader, Sample};
 #[cfg(not(loom))]

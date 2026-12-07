@@ -169,9 +169,9 @@ impl Reader {
 
     fn create_hazard(paths: &Paths, nonce: u64, id: u64) -> Result<Map> {
         let path = paths.hazard(nonce, id);
-        let file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o644).open(&path)?;
+        let file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path)?;
         let built = (|| -> Result<Map> {
-            file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
             file.set_len(HAZ_SIZE as u64)?;
             let map = Map::new(&file, HAZ_SIZE, true)?;
             // SAFETY: the mapping holds a whole HazHeader and the writer does

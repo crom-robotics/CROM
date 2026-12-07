@@ -59,6 +59,8 @@ mod io;
 pub mod msg;
 mod rate;
 
+pub mod daemon;
+
 pub use component::{Component, ComponentBuilder, Options};
 pub use crom_core::domain::Domain;
 pub use crom_idl::cdr::{self, Value};

@@ -208,6 +208,14 @@ impl EndpointRecord {
 
 static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 
+// A file only this user can read or write, whatever the umask says.
+pub(crate) fn write_private(path: &Path, text: &str) -> io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    file.write_all(text.as_bytes())
+}
+
 /// A record present on disk for as long as this value lives.
 #[derive(Debug)]
 pub struct EndpointFile {
@@ -223,7 +231,7 @@ impl EndpointFile {
         let stem = format!("{}-{}", std::process::id(), n);
         let tmp = dir.join(format!(".{stem}.tmp"));
         let path = dir.join(format!("{stem}.{EXTENSION}"));
-        std::fs::write(&tmp, record.to_text())?;
+        write_private(&tmp, &record.to_text())?;
         if let Err(e) = std::fs::rename(&tmp, &path) {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);

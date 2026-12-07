@@ -158,9 +158,9 @@ impl Writer {
         let tmp_path = paths.tmp(nonce);
         let registry = Registry::create(&reg_path, max_readers, nonce)?;
         let built = (|| -> Result<(Map, (u64, u64))> {
-            let file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o644).open(&tmp_path)?;
-            // Readers of any user may map it read-only; only the owner writes.
-            file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+            let file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&tmp_path)?;
+            // Only this user opens it; readers map it read-only, so stray writes fault.
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
             file.set_len(geometry.total as u64)?;
             let map = Map::new(&file, geometry.total, true)?;
             // SAFETY: the mapping holds a whole header, is page aligned, zero

@@ -56,6 +56,26 @@ A topic can have any number of writers and readers, CROM components and ROS 2 no
 - **A writer of another type on the same topic** is an error for the readers while it is
   there, not silent garbage.
 
+## Private by default
+
+The shared memory of a domain belongs to the user who runs it: no other user of the machine
+can read a topic, write one, or prepare the directory in advance to receive the data. There
+is nothing to configure, and it costs nothing per message: access is decided once, by the
+operating system, when a component connects.
+
+Components do not open network connections. Only `cromd` does, so there is a single place
+where what leaves and enters the machine is decided.
+
+Not there yet: restricting what each component of the same user may read and write, and
+encrypted, authenticated connections to other machines (planned, through Zenoh).
+
+## The daemon takes care of itself
+
+`cromd` is started by the first component of a domain and leaves when the domain has been
+empty for a while. There is never more than one per domain. Components keep exchanging data
+if it is not running: only the ROS 2 side and the cleaning up after crashes need it.
+`CROM_AUTOSTART=0` leaves it to you, as a deployed system does.
+
 ## Part of the ROS 2 graph
 
 `cromd` connects a CROM system with ROS 2 nodes that use `rmw_zenoh`.

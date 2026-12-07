@@ -97,6 +97,8 @@ class Session:
             'ROS_AUTOMATIC_DISCOVERY_RANGE': 'LOCALHOST',
             'CROM_SHM_DIR': str(self.shm),
             'CROM_ZENOH_ROUTER': endpoint,
+            # The gateway runs only in the runs that measure it
+            'CROM_AUTOSTART': '0',
         })
         base.pop('ZENOH_CONFIG_OVERRIDE', None)
         self.env_zenoh = dict(base, RMW_IMPLEMENTATION='rmw_zenoh_cpp', ZENOH_CONFIG_OVERRIDE=(

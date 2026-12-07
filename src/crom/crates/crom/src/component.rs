@@ -57,6 +57,7 @@ pub struct ComponentBuilder<S> {
     name: String,
     namespace: String,
     domain: Option<Domain>,
+    autostart: Option<bool>,
     source: S,
 }
 
@@ -66,6 +67,7 @@ impl ComponentBuilder<ShareDirs> {
             name: name.to_string(),
             namespace: "/".to_string(),
             domain: None,
+            autostart: None,
             source: ShareDirs::from_env(),
         }
     }
@@ -84,19 +86,38 @@ impl<S: Source> ComponentBuilder<S> {
         self
     }
 
+    /// Whether to start the daemon of the domain (`cromd`) if none is running. By default
+    /// it is started when the domain comes from the environment, and not when it was
+    /// given with [`ComponentBuilder::domain`]. `CROM_AUTOSTART=0` turns it off for good.
+    pub fn autostart(mut self, autostart: bool) -> Self {
+        self.autostart = Some(autostart);
+        self
+    }
+
     /// Where message definitions come from; by default the installed ROS packages.
     pub fn interfaces<T: Source>(self, source: T) -> ComponentBuilder<T> {
-        ComponentBuilder { name: self.name, namespace: self.namespace, domain: self.domain, source }
+        ComponentBuilder {
+            name: self.name,
+            namespace: self.namespace,
+            domain: self.domain,
+            autostart: self.autostart,
+            source,
+        }
     }
 
     /// Creates the component.
     pub fn build(self) -> Result<Component<S>, Error> {
         names::node_fqn(&self.namespace, &self.name)?;
+        let autostart = self.autostart.unwrap_or(self.domain.is_none());
         let domain = match self.domain {
             Some(d) => d,
             None => Domain::from_env()?,
         };
-        std::fs::create_dir_all(domain.shm_dir())?;
+        domain.ensure_private()?;
+        if autostart {
+            // It cannot fail the component: without a daemon, components still talk to each other.
+            crate::daemon::ensure_running(&domain);
+        }
         Ok(Component { name: self.name, namespace: self.namespace, domain, registry: Registry::new(self.source) })
     }
 }

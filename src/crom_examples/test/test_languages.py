@@ -15,6 +15,7 @@
 """The same talker and listener in Rust, C++ and Python: every pair talks, and each of
 them talks with the ROS 2 demo nodes through cromd."""
 
+import fcntl
 import os
 import pathlib
 import shutil
@@ -103,8 +104,24 @@ def wait_until(condition, what, logs=()):
 
 def domain_env(shm_dir, domain_id):
     env = dict(os.environ)
-    env.update(ROS_DOMAIN_ID=str(domain_id), CROM_SHM_DIR=str(shm_dir), PYTHONUNBUFFERED='1')
+    # The daemon is started by the tests that want one, never as a side effect.
+    env.update(
+        ROS_DOMAIN_ID=str(domain_id), CROM_SHM_DIR=str(shm_dir), PYTHONUNBUFFERED='1',
+        CROM_AUTOSTART='0')
     return env
+
+
+def daemon_running(shm_dir):
+    # The daemon of a domain keeps this file locked for as long as it lives.
+    try:
+        with open(pathlib.Path(shm_dir) / '.cromd.lock', 'r+') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return True
+            return False
+    except FileNotFoundError:
+        return False
 
 
 def test_every_pair_of_languages_talks_through_shared_memory(processes):
@@ -175,19 +192,29 @@ def test_every_language_talks_with_ros_2_nodes(processes):
                 f'the {language} listener to hear the ROS 2 talker', [log, cromd, router])
         processes.stop()
 
-        # And the talker of every language is heard by a ROS 2 listener.
+        # And the talker of every language is heard by a ROS 2 listener. Nobody starts the
+        # daemon here: the talker does, as the first component of its domain, and the
+        # daemon leaves by itself once the talker is gone.
+        auto = dict(env, CROM_AUTOSTART='1', CROM_CROMD=required('crom', 'cromd'), CROM_IDLE_EXIT='1')
         for language, suffix in LANGUAGES.items():
             shutil.rmtree(shm, ignore_errors=True)
             router = processes.start('router', [required('rmw_zenoh_cpp', 'rmw_zenohd')], router_env)
             time.sleep(2.0)
-            cromd = processes.start(f'cromd_{language}', [required('crom', 'cromd')], env)
             ros_listener = processes.start(
                 f'ros_listener_{language}', [required('demo_nodes_cpp', 'listener')], env)
-            processes.start(f'talker_{language}', [required('crom_examples', 'talker' + suffix)], env)
+            assert not daemon_running(shm)
+            processes.start(f'talker_{language}', [required('crom_examples', 'talker' + suffix)], auto)
+            wait_until(lambda: daemon_running(shm), f'the {language} talker to start the daemon')
             wait_until(
                 lambda: len(heard(ros_listener)) >= 2,
-                f'the ROS 2 listener to hear the {language} talker', [ros_listener, cromd, router])
+                f'the ROS 2 listener to hear the {language} talker',
+                [ros_listener, shm / '.cromd.log', router])
             processes.stop()
+            wait_until(lambda: not daemon_running(shm), 'the daemon to leave with its last component')
     finally:
         processes.stop()
+        # A daemon started on demand is not ours to kill: it leaves by itself.
+        deadline = time.monotonic() + TIMEOUT
+        while daemon_running(shm) and time.monotonic() < deadline:
+            time.sleep(0.1)
         shutil.rmtree(shm, ignore_errors=True)

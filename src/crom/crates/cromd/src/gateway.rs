@@ -72,6 +72,8 @@ pub enum GatewayError {
     Session(SessionError),
     /// File system failure.
     Io(std::io::Error),
+    /// Another gateway already serves the domain on this machine.
+    AlreadyRunning,
 }
 
 impl fmt::Display for GatewayError {
@@ -79,6 +81,7 @@ impl fmt::Display for GatewayError {
         match self {
             GatewayError::Session(e) => write!(f, "{e}"),
             GatewayError::Io(e) => write!(f, "{e}"),
+            GatewayError::AlreadyRunning => write!(f, "another cromd already serves this domain"),
         }
     }
 }
@@ -136,7 +139,12 @@ pub struct Gateway {
 impl Gateway {
     /// Opens the Zenoh session and starts serving the domain.
     pub fn start(config: GatewayConfig) -> Result<Self, GatewayError> {
-        std::fs::create_dir_all(config.domain.endpoints_dir()).map_err(GatewayError::Io)?;
+        config.domain.ensure_private().map_err(|e| GatewayError::Io(std::io::Error::other(e.to_string())))?;
+        // One gateway per domain and machine: two would announce everything twice. The
+        // kernel releases the lock when this process ends, however it ends.
+        let lock = crom_shm::FileLock::try_acquire(&config.domain.daemon_lock())
+            .map_err(GatewayError::Io)?
+            .ok_or(GatewayError::AlreadyRunning)?;
         let session = Session::open(&config.zenoh).map_err(GatewayError::Session)?;
         let zid = session.zid();
         let stop = Arc::new(AtomicBool::new(false));
@@ -199,6 +207,7 @@ impl Gateway {
             host,
             _daemons: daemons,
             _presence: presence,
+            _lock: lock,
             written_graph: None,
             next_id: 0,
             nodes: BTreeMap::new(),
@@ -301,6 +310,8 @@ struct State {
     host: String,
     _daemons: Subscriber,
     _presence: Token,
+    // Held for as long as the gateway runs.
+    _lock: crom_shm::FileLock,
     // Text of the graph snapshot on disk, to rewrite it only when it changes.
     written_graph: Option<String>,
     next_id: u32,
@@ -711,6 +722,13 @@ fn host_label(given: Option<&str>) -> String {
     } else {
         label
     }
+}
+
+/// How many endpoints of live processes the domain has on this machine.
+pub fn live_endpoints(domain: &Domain) -> usize {
+    scan(&domain.endpoints_dir())
+        .map(|found| found.into_iter().filter(|(_, r)| r.as_ref().is_ok_and(|r| process_alive(r.pid))).count())
+        .unwrap_or(0)
 }
 
 // Linux: a process is alive while it has a /proc entry. Elsewhere, assume it is.

@@ -109,11 +109,11 @@ impl Epoch {
             .write(true)
             .create(true)
             .truncate(false)
-            .mode(0o666)
+            .mode(0o600)
             .open(&path)
             .map_err(Error::Io)?;
-        // Every participant bumps it, whatever the umask says; only the owner can fix the mode.
-        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o666));
+        // Every participant of this user bumps it; only the owner can fix the mode.
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
         // Growing to the same size from several processes at once is harmless.
         if file.metadata().map_err(Error::Io)?.len() < EPOCH_SIZE as u64 {
             file.set_len(EPOCH_SIZE as u64).map_err(Error::Io)?;

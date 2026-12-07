@@ -155,7 +155,7 @@ impl GraphSnapshot {
     /// Writes the snapshot; readers see the old one or the new one, never a part.
     pub fn write(&self, domain_dir: &Path) -> io::Result<()> {
         let tmp = domain_dir.join(format!("{FILE}.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, self.to_text())?;
+        crate::endpoint::write_private(&tmp, &self.to_text())?;
         std::fs::rename(&tmp, Self::path(domain_dir)).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             e

@@ -875,6 +875,26 @@ fn stopping_the_gateway_withdraws_everything() {
 }
 
 #[test]
+fn a_domain_admits_one_gateway() {
+    let mut f = Fixture::new();
+    let second = || {
+        let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+        Gateway::start(GatewayConfig::new(domain, Config::connecting_peer(&f.endpoint)))
+    };
+    // While one runs, another is refused, and the first is not disturbed.
+    let err = second().expect_err("a second gateway on the same domain");
+    assert!(matches!(err, cromd::GatewayError::AlreadyRunning), "{err}");
+    assert_eq!(err.to_string(), "another cromd already serves this domain");
+    let mut c = f.component("/", "node");
+    let _out = c.connect_out::<Text>("/t").unwrap();
+    f.wait_stats("the first gateway still working", |s| s.endpoints == 1);
+    // Once it stops, the domain is free again.
+    f.gateway = None;
+    let replacement = second().expect("the domain is free");
+    drop(replacement);
+}
+
+#[test]
 fn starting_without_a_reachable_configuration_is_an_error() {
     let dir = PathBuf::from(format!("/dev/shm/cromd-test-{}-badcfg", std::process::id()));
     let config = GatewayConfig::new(Domain::with_dir(DOMAIN, &dir).unwrap(), Config::new().set("mode", "\"bogus\""));

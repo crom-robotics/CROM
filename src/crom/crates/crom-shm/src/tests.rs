@@ -212,9 +212,10 @@ fn file_permissions_enforce_who_writes() {
     let _reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
     let paths = Paths::new(dir.path(), "/s").unwrap();
     let mode = |p: PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(paths.data()), 0o644);
-    assert_eq!(mode(paths.registry(writer.nonce())), 0o666);
-    assert_eq!(mode(paths.hazard(writer.nonce(), 1)), 0o644);
+    // Only their owner can open them: other users of the machine read nothing.
+    assert_eq!(mode(paths.data()), 0o600);
+    assert_eq!(mode(paths.registry(writer.nonce())), 0o600);
+    assert_eq!(mode(paths.hazard(writer.nonce(), 1)), 0o600);
 }
 
 #[test]

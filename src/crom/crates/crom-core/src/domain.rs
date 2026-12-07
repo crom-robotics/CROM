@@ -30,6 +30,8 @@ pub enum DomainError {
     InvalidId(String),
     /// `CROM_SHM_DIR` is empty or not absolute.
     InvalidDir(String),
+    /// The domain directory cannot be made private to this user.
+    Insecure(String),
 }
 
 impl fmt::Display for DomainError {
@@ -37,6 +39,7 @@ impl fmt::Display for DomainError {
         match self {
             DomainError::InvalidId(v) => write!(f, "invalid ROS_DOMAIN_ID '{v}' (expected 0..={MAX_DOMAIN_ID})"),
             DomainError::InvalidDir(v) => write!(f, "invalid CROM_SHM_DIR '{v}' (expected an absolute path)"),
+            DomainError::Insecure(why) => write!(f, "the domain directory is not private to this user: {why}"),
         }
     }
 }
@@ -51,7 +54,7 @@ pub struct Domain {
 }
 
 impl Domain {
-    /// Domain `id` in its default directory, `/dev/shm/crom-<id>`.
+    /// Domain `id` in its default directory, `/dev/shm/crom-<uid>-<id>`: one per user.
     pub fn new(id: u32) -> Result<Self, DomainError> {
         Self::from_values(Some(&id.to_string()), None)
     }
@@ -62,7 +65,7 @@ impl Domain {
         Self::from_values(Some(&id.to_string()), Some(&dir.to_string_lossy()))
     }
 
-    /// Reads `ROS_DOMAIN_ID` (default 0) and `CROM_SHM_DIR` (default `/dev/shm/crom-<id>`).
+    /// Reads `ROS_DOMAIN_ID` (default 0) and `CROM_SHM_DIR` (default `/dev/shm/crom-<uid>-<id>`).
     pub fn from_env() -> Result<Self, DomainError> {
         let id = std::env::var("ROS_DOMAIN_ID").ok();
         let dir = std::env::var("CROM_SHM_DIR").ok();
@@ -82,7 +85,7 @@ impl Domain {
             }
         };
         let shm_dir = match shm_dir {
-            None => PathBuf::from(format!("/dev/shm/crom-{id}")),
+            None => PathBuf::from(format!("/dev/shm/crom-{}-{id}", own_uid())),
             Some(d) if Path::new(d).is_absolute() => PathBuf::from(d),
             Some(d) => return Err(DomainError::InvalidDir(d.to_string())),
         };
@@ -103,6 +106,60 @@ impl Domain {
     pub fn endpoints_dir(&self) -> PathBuf {
         self.shm_dir.join("endpoints")
     }
+
+    /// File the daemon of the domain keeps locked while it runs: there is never more than one.
+    pub fn daemon_lock(&self) -> PathBuf {
+        self.shm_dir.join(".cromd.lock")
+    }
+
+    /// Where a daemon started on demand writes what it has to say.
+    pub fn daemon_log(&self) -> PathBuf {
+        self.shm_dir.join(".cromd.log")
+    }
+
+    /// Creates the directories of the domain if missing and makes sure they are private
+    /// to this user: nobody else can read the topics, and nobody else can have prepared
+    /// the directory to receive them.
+    ///
+    /// A directory that belongs to another user, or a symbolic link in its place, is
+    /// refused. One of ours that is open to others (left by an older version, or made by
+    /// hand) is closed.
+    pub fn ensure_private(&self) -> Result<(), DomainError> {
+        private_dir(&self.shm_dir)?;
+        private_dir(&self.endpoints_dir())
+    }
+}
+
+/// User id of this process.
+pub fn own_uid() -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    // The owner of /proc/self is the effective user of the process.
+    std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(0)
+}
+
+fn private_dir(dir: &Path) -> Result<(), DomainError> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let fail = |why: String| DomainError::Insecure(format!("{}: {why}", dir.display()));
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| fail(e.to_string()))?;
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(fail(e.to_string())),
+    }
+    // Without following links: a link planted here could point anywhere.
+    let meta = std::fs::symlink_metadata(dir).map_err(|e| fail(e.to_string()))?;
+    if !meta.file_type().is_dir() {
+        return Err(fail("it is not a directory".into()));
+    }
+    if meta.uid() != own_uid() {
+        return Err(fail(format!("it belongs to user {}", meta.uid())));
+    }
+    if meta.mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| fail(e.to_string()))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -112,15 +169,17 @@ mod tests {
     #[test]
     fn defaults() {
         let d = Domain::from_values(None, None).unwrap();
-        assert_eq!((d.id(), d.shm_dir()), (0, Path::new("/dev/shm/crom-0")));
-        assert_eq!(d.endpoints_dir(), Path::new("/dev/shm/crom-0/endpoints"));
+        let dir = format!("/dev/shm/crom-{}-0", own_uid());
+        assert_eq!((d.id(), d.shm_dir()), (0, Path::new(&dir)));
+        assert_eq!(d.endpoints_dir(), Path::new(&dir).join("endpoints"));
         assert_eq!(Domain::from_values(Some(""), None).unwrap(), d);
         assert_eq!(Domain::new(0).unwrap(), d);
     }
 
     #[test]
     fn ids_at_the_limits() {
-        assert_eq!(Domain::from_values(Some("232"), None).unwrap().shm_dir(), Path::new("/dev/shm/crom-232"));
+        let dir = format!("/dev/shm/crom-{}-232", own_uid());
+        assert_eq!(Domain::from_values(Some("232"), None).unwrap().shm_dir(), Path::new(&dir));
         assert_eq!(Domain::new(42).unwrap().id(), 42);
         for bad in ["233", "-1", "+1", "1.0", "abc", " 1", "1 ", "0x1", "4294967296", "99999999999999999999"] {
             assert_eq!(Domain::from_values(Some(bad), None), Err(DomainError::InvalidId(bad.into())), "{bad:?}");
@@ -147,8 +206,66 @@ mod tests {
     }
 
     #[test]
+    fn the_directory_of_a_domain_is_made_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("crom-domain-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+        // Created, with its parents, closed to everybody else.
+        let d = Domain::with_dir(1, root.join("nested/domain")).unwrap();
+        d.ensure_private().unwrap();
+        assert_eq!((mode(d.shm_dir()), mode(&d.endpoints_dir())), (0o700, 0o700));
+        // Again: nothing to do.
+        d.ensure_private().unwrap();
+
+        // One of ours that is open to others is closed.
+        for open in [0o755, 0o775, 0o777, 0o701, 0o710] {
+            std::fs::set_permissions(d.shm_dir(), std::fs::Permissions::from_mode(open)).unwrap();
+            std::fs::set_permissions(d.endpoints_dir(), std::fs::Permissions::from_mode(open)).unwrap();
+            d.ensure_private().unwrap();
+            assert_eq!((mode(d.shm_dir()), mode(&d.endpoints_dir())), (0o700, 0o700), "{open:o}");
+        }
+
+        // A symbolic link in its place is refused, even to a directory of ours.
+        let link = root.join("link");
+        std::os::unix::fs::symlink(d.shm_dir(), &link).unwrap();
+        let e = Domain::with_dir(1, &link).unwrap().ensure_private().unwrap_err();
+        assert!(matches!(&e, DomainError::Insecure(why) if why.contains("not a directory")), "{e}");
+        // So is a file.
+        std::fs::write(root.join("file"), "x").unwrap();
+        assert!(matches!(
+            Domain::with_dir(1, root.join("file")).unwrap().ensure_private(),
+            Err(DomainError::Insecure(_))
+        ));
+        // And a directory that belongs to somebody else (here: root's).
+        if own_uid() != 0 {
+            for foreign in ["/dev/shm", "/"] {
+                let e = Domain::with_dir(1, foreign).unwrap().ensure_private().unwrap_err();
+                assert!(
+                    matches!(&e, DomainError::Insecure(why) if why.contains("belongs to user 0")),
+                    "{foreign}: {e}"
+                );
+            }
+            // Where we cannot even create it.
+            assert!(Domain::with_dir(1, "/proc/crom-no-such-place").unwrap().ensure_private().is_err());
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_user_id_is_the_owner_of_what_we_create() {
+        use std::os::unix::fs::MetadataExt;
+        let file = std::env::temp_dir().join(format!("crom-uid-{}", std::process::id()));
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().uid(), own_uid());
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
     fn error_texts() {
         assert!(DomainError::InvalidId("x".into()).to_string().contains("ROS_DOMAIN_ID"));
         assert!(DomainError::InvalidDir("x".into()).to_string().contains("CROM_SHM_DIR"));
+        assert!(DomainError::Insecure("x".into()).to_string().contains("not private"));
     }
 }

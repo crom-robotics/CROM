@@ -1364,6 +1364,58 @@ fn what_a_dead_writer_of_another_type_left_is_not_a_clash() {
 }
 
 #[test]
+fn the_domain_is_private_to_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = TestDomain::new();
+    // The directory exists already and is open to everybody, as an older version left it.
+    std::fs::create_dir_all(&t.dir).unwrap();
+    std::fs::set_permissions(&t.dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let mut c = t.component("node");
+    let mut out = c.connect_out::<Text>("/secret").unwrap();
+    let mut input = c.connect::<Text>("/secret").unwrap();
+    out.set(&Text("for my eyes only".into())).unwrap();
+    assert!(input.get().unwrap().is_some());
+
+    // Nothing in the domain can be opened by another user: directories 700, files 600.
+    fn walk(dir: &std::path::Path, found: &mut Vec<(String, u32, bool)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let meta = entry.metadata().unwrap();
+            found.push((entry.path().display().to_string(), meta.permissions().mode() & 0o777, meta.is_dir()));
+            if meta.is_dir() {
+                walk(&entry.path(), found);
+            }
+        }
+    }
+    let mode = std::fs::metadata(&t.dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "the domain directory was closed");
+    let mut found = Vec::new();
+    walk(&t.dir, &mut found);
+    assert!(found.len() >= 6, "{found:?}");
+    for (path, mode, is_dir) in &found {
+        assert_eq!(*mode, if *is_dir { 0o700 } else { 0o600 }, "{path}");
+    }
+
+    // A directory that belongs to somebody else is refused, and nothing is written into it.
+    if crom_core::domain::own_uid() != 0 {
+        let foreign = Component::builder("node")
+            .domain(Domain::with_dir(7, "/dev/shm").unwrap())
+            .interfaces(interfaces())
+            .build();
+        assert!(matches!(&foreign, Err(Error::Domain(crom_core::domain::DomainError::Insecure(_)))), "{foreign:?}");
+        assert!(!std::path::Path::new("/dev/shm/endpoints").exists());
+    }
+    // So is a symbolic link where the directory should be.
+    let link = PathBuf::from(format!("{}-link", t.dir.display()));
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&t.dir, &link).unwrap();
+    let linked =
+        Component::builder("node").domain(Domain::with_dir(7, &link).unwrap()).interfaces(interfaces()).build();
+    assert!(matches!(linked, Err(Error::Domain(_))), "{linked:?}");
+    std::fs::remove_file(&link).unwrap();
+}
+
+#[test]
 fn defaults() {
     let o = Options::default();
     assert_eq!((o.capacity, o.max_readers, o.depth, o.reliable, o.transient_local), (65536, 8, 10, true, false));
