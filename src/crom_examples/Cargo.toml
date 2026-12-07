@@ -1,0 +1,25 @@
+[package]
+name = "crom-examples"
+description = "CROM examples: small components that talk to each other and to ROS 2 nodes"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.75"
+license = "Apache-2.0"
+authors = ["Francisco Martín Rico <fmrico@gmail.com>"]
+publish = false
+
+# Its own workspace: this is a separate ROS package
+[workspace]
+
+[dependencies]
+# Provided by the ROS package `crom`, which installs the sources of its crates
+crom = "0.0.1"
+
+[lints.rust]
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+debug = 1

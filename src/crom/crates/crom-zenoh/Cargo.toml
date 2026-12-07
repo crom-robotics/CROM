@@ -1,0 +1,24 @@
+[package]
+name = "crom-zenoh"
+description = "CROM gateway to Zenoh: the rmw_zenoh wire protocol and a session over libzenohc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+build = "build.rs"
+# Lets dependents read where libzenohc lives (DEP_CROM_ZENOH_SHIM_LIBDIR)
+links = "crom_zenoh_shim"
+
+[lints]
+workspace = true
+
+[dependencies]
+crom-idl = { path = "../crom-idl" }
+crom-core = { path = "../crom-core" }
+
+[features]
+default = ["zenohc"]
+# Session over libzenohc (from the ROS package zenoh_cpp_vendor). Without it,
+# only the protocol module is built and nothing native is needed.
+zenohc = []

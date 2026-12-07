@@ -1,0 +1,436 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Session tests between two peers in this process, over loopback TCP.
+//! No router, no ROS, no multicast: nothing outside the test can interfere.
+
+#![cfg(feature = "zenohc")]
+
+use crom_zenoh::session::{Config, Publisher, SampleKind, Session, SessionError};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+const QUIET: Duration = Duration::from_millis(300);
+
+#[derive(Debug, Clone, PartialEq)]
+struct Got {
+    key: String,
+    payload: Vec<u8>,
+    attachment: Option<Vec<u8>>,
+    kind: SampleKind,
+}
+
+// A port nobody is listening on right now.
+fn free_endpoint() -> String {
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    format!("tcp/127.0.0.1:{port}")
+}
+
+fn pair() -> (Session, Session) {
+    // The port is free when we ask, but another test may take it first: try again.
+    let (a, endpoint) = (0..10)
+        .find_map(|_| {
+            let endpoint = free_endpoint();
+            Session::open(&Config::listening_peer(&endpoint)).ok().map(|s| (s, endpoint))
+        })
+        .expect("listening peer");
+    let b = Session::open(&Config::connecting_peer(&endpoint)).expect("connecting peer");
+    (a, b)
+}
+
+fn collect(session: &Session, key: &str) -> (crom_zenoh::session::Subscriber, Receiver<Got>) {
+    let (tx, rx) = channel();
+    let tx = std::sync::Mutex::new(tx);
+    let sub = session
+        .declare_subscriber(key, move |s| {
+            let _ = tx.lock().unwrap().send(Got {
+                key: s.key.to_string(),
+                payload: s.payload.to_vec(),
+                attachment: s.attachment.map(<[u8]>::to_vec),
+                kind: s.kind,
+            });
+        })
+        .unwrap();
+    (sub, rx)
+}
+
+fn collect_liveliness(session: &Session, key: &str, history: bool) -> (crom_zenoh::session::Subscriber, Receiver<Got>) {
+    let (tx, rx) = channel();
+    let tx = std::sync::Mutex::new(tx);
+    let sub = session
+        .declare_liveliness_subscriber(key, history, move |s| {
+            let _ = tx.lock().unwrap().send(Got {
+                key: s.key.to_string(),
+                payload: s.payload.to_vec(),
+                attachment: s.attachment.map(<[u8]>::to_vec),
+                kind: s.kind,
+            });
+        })
+        .unwrap();
+    (sub, rx)
+}
+
+// Publishes a probe until the subscriber sees it: the peers need a moment to connect.
+fn wait_connected(publisher: &Publisher, rx: &Receiver<Got>) {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        publisher.put(b"probe", None).unwrap();
+        if rx.recv_timeout(Duration::from_millis(50)).is_ok() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "peers never connected");
+    }
+    // Drain probes still in flight.
+    while rx.recv_timeout(QUIET).is_ok() {}
+}
+
+fn assert_silent(rx: &Receiver<Got>) {
+    assert_eq!(rx.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout));
+}
+
+#[test]
+fn zid_is_hex_and_unique() {
+    let (a, b) = pair();
+    for z in [a.zid(), b.zid()] {
+        assert!(!z.is_empty() && z.len() <= 32, "{z}");
+        assert!(z.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)), "{z}");
+    }
+    assert_ne!(a.zid(), b.zid());
+    assert_eq!(a.zid(), a.clone().zid());
+}
+
+#[test]
+fn payload_and_attachment_arrive_intact() {
+    let (a, b) = pair();
+    let (_sub, rx) = collect(&b, "crom/test/data");
+    let publisher = a.declare_publisher("crom/test/data").unwrap();
+    wait_connected(&publisher, &rx);
+
+    let big: Vec<u8> = (0..1_048_576u32).map(|i| (i % 251) as u8).collect();
+    let cases: [(&[u8], Option<&[u8]>); 5] = [
+        (b"hello", Some(b"meta")),
+        (b"no attachment", None),
+        (b"", Some(b"only attachment")),
+        (b"empty attachment", Some(b"")),
+        (&big, Some(&[0xff; 33])),
+    ];
+    for (payload, attachment) in cases {
+        publisher.put(payload, attachment).unwrap();
+        let got = rx.recv_timeout(TIMEOUT).expect("sample");
+        assert_eq!(got.key, "crom/test/data");
+        assert_eq!(got.kind, SampleKind::Put);
+        assert_eq!(got.payload.len(), payload.len());
+        assert!(got.payload == payload, "payload differs");
+        // Zenoh does not distinguish an empty attachment from none.
+        match attachment {
+            Some(a) if !a.is_empty() => assert_eq!(got.attachment.as_deref(), Some(a)),
+            _ => assert!(got.attachment.as_deref().map_or(true, <[u8]>::is_empty)),
+        }
+    }
+    assert_silent(&rx);
+}
+
+// The raw subscriber hands over the payload uncopied; reading it gives the same bytes.
+#[test]
+fn raw_subscriber_reads_the_payload_itself() {
+    let (a, b) = pair();
+    let (tx, rx) = channel();
+    let tx = std::sync::Mutex::new(tx);
+    let _raw = b
+        .declare_subscriber_raw("crom/test/raw", move |s| {
+            // Whole, a prefix, and into a buffer larger than the payload.
+            let whole = s.payload.to_vec();
+            let mut prefix = [0xaau8; 4];
+            let n_prefix = s.payload.read_into(&mut prefix);
+            let mut big = vec![0xaau8; s.payload.len() + 8];
+            let n_big = s.payload.read_into(&mut big);
+            let report = (
+                s.payload.len(),
+                s.payload.is_empty(),
+                whole,
+                prefix,
+                n_prefix,
+                n_big,
+                big,
+                s.attachment.map(<[u8]>::to_vec),
+            );
+            let _ = tx.lock().unwrap().send(report);
+        })
+        .unwrap();
+    let (_plain, plain_rx) = collect(&b, "crom/test/raw");
+    let publisher = a.declare_publisher("crom/test/raw").unwrap();
+    wait_connected(&publisher, &plain_rx);
+    while rx.recv_timeout(QUIET).is_ok() {}
+
+    let large: Vec<u8> = (0..3_000_000u32).map(|i| (i % 253) as u8).collect();
+    for payload in [&b"hello raw"[..], &b""[..], &b"abc"[..], &large[..]] {
+        publisher.put(payload, Some(b"meta")).unwrap();
+        let (len, empty, whole, prefix, n_prefix, n_big, big, attachment) =
+            rx.recv_timeout(TIMEOUT).expect("raw sample");
+        assert_eq!((len, empty), (payload.len(), payload.is_empty()));
+        assert!(whole == payload, "payload of {} bytes differs", payload.len());
+        let expect_prefix = payload.len().min(4);
+        assert_eq!(n_prefix, expect_prefix);
+        assert_eq!(prefix[..expect_prefix], payload[..expect_prefix]);
+        assert!(prefix[expect_prefix..].iter().all(|b| *b == 0xaa), "bytes past what was read are untouched");
+        assert_eq!(n_big, payload.len());
+        assert!(big[..n_big] == *payload && big[n_big..].iter().all(|b| *b == 0xaa));
+        assert_eq!(attachment.as_deref(), Some(&b"meta"[..]));
+        // The ordinary subscriber on the same key sees the same sample.
+        assert!(plain_rx.recv_timeout(TIMEOUT).unwrap().payload == payload);
+    }
+    assert!(matches!(b.declare_subscriber_raw("a//b", |_| {}), Err(SessionError::DeclareFailed(_))));
+}
+
+#[test]
+fn samples_keep_their_order() {
+    let (a, b) = pair();
+    let (_sub, rx) = collect(&b, "crom/test/order");
+    let publisher = a.declare_publisher("crom/test/order").unwrap();
+    wait_connected(&publisher, &rx);
+    for i in 0..500u32 {
+        publisher.put(&i.to_le_bytes(), None).unwrap();
+    }
+    for i in 0..500u32 {
+        let got = rx.recv_timeout(TIMEOUT).unwrap_or_else(|_| panic!("sample {i} missing"));
+        assert_eq!(got.payload, i.to_le_bytes());
+    }
+    assert_silent(&rx);
+}
+
+#[test]
+fn wildcard_subscription_and_key_isolation() {
+    let (a, b) = pair();
+    let (_all, rx_all) = collect(&b, "crom/wild/**");
+    let (_one, rx_one) = collect(&b, "crom/wild/x");
+    let px = a.declare_publisher("crom/wild/x").unwrap();
+    let py = a.declare_publisher("crom/wild/deep/y").unwrap();
+    let outside = a.declare_publisher("crom/other").unwrap();
+    wait_connected(&px, &rx_all);
+    while rx_one.recv_timeout(QUIET).is_ok() {}
+
+    py.put(b"y", None).unwrap();
+    outside.put(b"z", None).unwrap();
+    px.put(b"x", None).unwrap();
+    let first = rx_all.recv_timeout(TIMEOUT).unwrap();
+    let second = rx_all.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!((first.key.as_str(), second.key.as_str()), ("crom/wild/deep/y", "crom/wild/x"));
+    assert_silent(&rx_all);
+    assert_eq!(rx_one.recv_timeout(TIMEOUT).unwrap().payload, b"x");
+    assert_silent(&rx_one);
+}
+
+#[test]
+fn same_session_delivers_to_its_own_subscriber() {
+    let (a, _b) = pair();
+    let (_sub, rx) = collect(&a, "crom/test/local");
+    let publisher = a.declare_publisher("crom/test/local").unwrap();
+    publisher.put(b"local", None).unwrap();
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap().payload, b"local");
+}
+
+#[test]
+fn dropping_a_subscriber_stops_and_frees_its_callback() {
+    let (a, b) = pair();
+    let (_keep, rx_keep) = collect(&b, "crom/test/drop");
+    let alive = Arc::new(());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (alive2, calls2) = (alive.clone(), calls.clone());
+    let sub = b
+        .declare_subscriber("crom/test/drop", move |_| {
+            let _keep = &alive2;
+            calls2.fetch_add(1, Ordering::SeqCst);
+        })
+        .unwrap();
+    let publisher = a.declare_publisher("crom/test/drop").unwrap();
+    wait_connected(&publisher, &rx_keep);
+    assert!(calls.load(Ordering::SeqCst) >= 1);
+    assert_eq!(Arc::strong_count(&alive), 2);
+
+    drop(sub);
+    assert_eq!(Arc::strong_count(&alive), 1, "the closure must be dropped with the subscriber");
+    let before = calls.load(Ordering::SeqCst);
+    publisher.put(b"after", None).unwrap();
+    assert_eq!(rx_keep.recv_timeout(TIMEOUT).unwrap().payload, b"after");
+    assert_eq!(calls.load(Ordering::SeqCst), before, "no call after drop");
+}
+
+#[test]
+fn a_panicking_callback_does_not_take_the_process_down() {
+    let (a, b) = pair();
+    let (_sub, rx) = collect(&b, "crom/test/panic");
+    let _bad = b
+        .declare_subscriber("crom/test/panic", |s| {
+            if s.payload == b"boom" {
+                panic!("expected test panic");
+            }
+        })
+        .unwrap();
+    let publisher = a.declare_publisher("crom/test/panic").unwrap();
+    wait_connected(&publisher, &rx);
+    publisher.put(b"boom", None).unwrap();
+    publisher.put(b"still alive", None).unwrap();
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap().payload, b"boom");
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap().payload, b"still alive");
+}
+
+#[test]
+fn liveliness_tokens_appear_and_disappear() {
+    let (a, b) = pair();
+    let key = "@ros2_lv/0/abc/0/0/NN/%/%/crom_node";
+    let (_sub, rx) = collect_liveliness(&b, "@ros2_lv/**", false);
+    // Give the peers time to connect before the token exists.
+    let (_s, probe_rx) = collect(&b, "crom/test/probe");
+    wait_connected(&a.declare_publisher("crom/test/probe").unwrap(), &probe_rx);
+
+    let token = a.declare_token(key).unwrap();
+    let got = rx.recv_timeout(TIMEOUT).expect("token appearing");
+    assert_eq!((got.key.as_str(), got.kind), (key, SampleKind::Put));
+    assert_silent(&rx);
+
+    drop(token);
+    let got = rx.recv_timeout(TIMEOUT).expect("token disappearing");
+    assert_eq!((got.key.as_str(), got.kind), (key, SampleKind::Delete));
+    assert_silent(&rx);
+}
+
+#[test]
+fn liveliness_history_reports_tokens_declared_before() {
+    let (a, b) = pair();
+    let (_s, probe_rx) = collect(&b, "crom/test/probe");
+    wait_connected(&a.declare_publisher("crom/test/probe").unwrap(), &probe_rx);
+    let _t1 = a.declare_token("@ros2_lv/0/abc/0/0/NN/%/%/one").unwrap();
+    let _t2 = a.declare_token("@ros2_lv/0/abc/1/1/NN/%/%/two").unwrap();
+    std::thread::sleep(QUIET);
+
+    let (_with, rx_with) = collect_liveliness(&b, "@ros2_lv/**", true);
+    let mut seen = vec![rx_with.recv_timeout(TIMEOUT).unwrap().key, rx_with.recv_timeout(TIMEOUT).unwrap().key];
+    seen.sort();
+    assert_eq!(seen, ["@ros2_lv/0/abc/0/0/NN/%/%/one", "@ros2_lv/0/abc/1/1/NN/%/%/two"]);
+    assert_silent(&rx_with);
+
+    let (_without, rx_without) = collect_liveliness(&b, "@ros2_lv/**", false);
+    assert_silent(&rx_without);
+}
+
+#[test]
+fn losing_the_session_withdraws_its_tokens() {
+    let (a, b) = pair();
+    let (_s, probe_rx) = collect(&a, "crom/test/probe");
+    wait_connected(&b.declare_publisher("crom/test/probe").unwrap(), &probe_rx);
+    let (_sub, rx) = collect_liveliness(&a, "@ros2_lv/**", false);
+    let token = b.declare_token("@ros2_lv/0/abc/0/0/NN/%/%/gone").unwrap();
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap().kind, SampleKind::Put);
+    // The token keeps the session alive; dropping both closes it.
+    drop(token);
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap().kind, SampleKind::Delete);
+    drop(b);
+    assert_silent(&rx);
+}
+
+#[test]
+fn handles_outlive_the_session_value() {
+    let (a, b) = pair();
+    let (sub, rx) = collect(&b, "crom/test/outlive");
+    let publisher = a.declare_publisher("crom/test/outlive").unwrap();
+    // The handles keep their sessions open.
+    drop(a);
+    drop(b);
+    wait_connected(&publisher, &rx);
+    publisher.put(b"still open", None).unwrap();
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap().payload, b"still open");
+    drop(sub);
+    drop(publisher);
+}
+
+#[test]
+fn invalid_arguments_are_errors() {
+    let (a, _b) = pair();
+    for bad in ["", "a//b", "/a", "a/", "a b#", "a/**/**"] {
+        match a.declare_publisher(bad) {
+            Err(SessionError::DeclareFailed(k)) => assert_eq!(k, bad),
+            Ok(_) => panic!("publisher on {bad:?} should fail"),
+            Err(e) => panic!("{bad:?}: unexpected {e}"),
+        }
+        assert!(matches!(a.declare_token(bad), Err(SessionError::DeclareFailed(_))), "{bad:?}");
+        assert!(matches!(a.declare_subscriber(bad, |_| {}), Err(SessionError::DeclareFailed(_))), "{bad:?}");
+        assert!(
+            matches!(a.declare_liveliness_subscriber(bad, true, |_| {}), Err(SessionError::DeclareFailed(_))),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(a.declare_publisher("a\0b").err(), Some(SessionError::InteriorNul("a\0b".into())));
+    assert!(matches!(a.declare_token("a\0"), Err(SessionError::InteriorNul(_))));
+    assert!(matches!(a.declare_subscriber("\0", |_| {}), Err(SessionError::InteriorNul(_))));
+}
+
+// A failed declaration must still free the callback.
+#[test]
+fn failed_subscription_frees_its_callback() {
+    let (a, _b) = pair();
+    let alive = Arc::new(());
+    let alive2 = alive.clone();
+    let r = a.declare_subscriber("a//b", move |_| {
+        let _keep = &alive2;
+    });
+    assert!(r.is_err());
+    assert_eq!(Arc::strong_count(&alive), 1);
+}
+
+#[test]
+fn invalid_configuration_names_the_entry() {
+    let endpoint = free_endpoint();
+    let bad_mode = Config::listening_peer(&endpoint).set("mode", "\"bogus\"");
+    assert_eq!(Session::open(&bad_mode).err(), Some(SessionError::InvalidConfig("mode".into())));
+    let bad_key = Config::listening_peer(&endpoint).set("no/such/key", "1");
+    assert_eq!(Session::open(&bad_key).err(), Some(SessionError::InvalidConfig("no/such/key".into())));
+    let bad_json = Config::new().set("listen/endpoints", "[not json");
+    assert_eq!(Session::open(&bad_json).err(), Some(SessionError::InvalidConfig("listen/endpoints".into())));
+    let nul = Config::new().set("mode", "\"peer\"\0");
+    assert!(matches!(Session::open(&nul), Err(SessionError::InteriorNul(_))));
+}
+
+#[test]
+fn publishing_from_several_threads() {
+    let (a, b) = pair();
+    let (_sub, rx) = collect(&b, "crom/test/threads");
+    let publisher = Arc::new(a.declare_publisher("crom/test/threads").unwrap());
+    wait_connected(&publisher, &rx);
+    let threads: Vec<_> = (0..4u8)
+        .map(|t| {
+            let p = publisher.clone();
+            std::thread::spawn(move || {
+                for i in 0..100u8 {
+                    p.put(&[t, i], None).unwrap();
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    let mut next = [0u8; 4];
+    for _ in 0..400 {
+        let got = rx.recv_timeout(TIMEOUT).expect("sample");
+        let (t, i) = (got.payload[0] as usize, got.payload[1]);
+        assert_eq!(i, next[t], "thread {t} out of order");
+        next[t] += 1;
+    }
+    assert_eq!(next, [100; 4]);
+    assert_silent(&rx);
+}

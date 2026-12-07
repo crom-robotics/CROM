@@ -1,0 +1,8 @@
+.pixi/
+target/
+build/
+install/
+log/
+target-*/
+.vscode/
+__pycache__/

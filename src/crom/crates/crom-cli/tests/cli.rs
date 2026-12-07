@@ -1,0 +1,403 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Tests of the `crom` command, subcommand by subcommand.
+
+use crom::{Component, Domain, Options, Value};
+use crom_cli::{
+    format_message, node_list, parse, topic_echo, topic_hz, topic_info, topic_list, Command, Limits, USAGE,
+};
+use crom_idl::{MemorySource, Registry};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+struct TestDomain {
+    dir: PathBuf,
+}
+
+impl TestDomain {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-cli-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        TestDomain { dir }
+    }
+
+    fn domain(&self) -> Domain {
+        Domain::with_dir(5, &self.dir).unwrap()
+    }
+
+    fn component(&self, namespace: &str, name: &str) -> Component<MemorySource> {
+        Component::builder(name).namespace(namespace).domain(self.domain()).interfaces(interfaces()).build().unwrap()
+    }
+}
+
+impl Drop for TestDomain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn interfaces() -> MemorySource {
+    let mut s = MemorySource::new();
+    s.insert("t/msg/Text", "string data")
+        .insert("t/msg/Stamp", "int32 sec\nuint32 nanosec")
+        .insert("t/msg/Point", "float64 x\nfloat64 y")
+        .insert("t/msg/Scan", "Stamp stamp\nstring frame_id\nfloat32[] ranges\nuint8[] raw\nPoint[] points\nPoint[] none\nbool ok\nint8 level");
+    s
+}
+
+fn text(s: &str) -> Value {
+    Value::Struct(vec![Value::String(s.into())])
+}
+
+fn args(words: &[&str]) -> Vec<String> {
+    words.iter().map(|s| s.to_string()).collect()
+}
+
+const NO_LIMIT: Limits = Limits { count: None, timeout: None };
+
+#[test]
+fn command_line_parsing() {
+    assert_eq!(parse(&args(&[])), Ok(Command::Help));
+    for help in ["help", "--help", "-h"] {
+        assert_eq!(parse(&args(&[help])), Ok(Command::Help));
+    }
+    assert_eq!(parse(&args(&["node", "list"])), Ok(Command::NodeList));
+    assert_eq!(parse(&args(&["topic", "list"])), Ok(Command::TopicList { with_types: false }));
+    assert_eq!(parse(&args(&["topic", "list", "-t"])), Ok(Command::TopicList { with_types: true }));
+    assert_eq!(parse(&args(&["topic", "info", "/scan"])), Ok(Command::TopicInfo { topic: "/scan".into() }));
+    assert_eq!(
+        parse(&args(&["topic", "echo", "/scan"])),
+        Ok(Command::TopicEcho { topic: "/scan".into(), ros_type: None, limits: NO_LIMIT })
+    );
+    assert_eq!(
+        parse(&args(&["topic", "echo", "/scan", "t/msg/Scan", "--once", "--timeout", "2.5"])),
+        Ok(Command::TopicEcho {
+            topic: "/scan".into(),
+            ros_type: Some("t/msg/Scan".into()),
+            limits: Limits { count: Some(1), timeout: Some(Duration::from_millis(2500)) },
+        })
+    );
+    assert_eq!(
+        parse(&args(&["topic", "echo", "/scan", "--count", "7"])),
+        Ok(Command::TopicEcho {
+            topic: "/scan".into(),
+            ros_type: None,
+            limits: Limits { count: Some(7), timeout: None }
+        })
+    );
+    assert_eq!(
+        parse(&args(&["topic", "hz", "/scan", "--window", "50"])),
+        Ok(Command::TopicHz {
+            topic: "/scan".into(),
+            ros_type: None,
+            limits: Limits { count: Some(50), timeout: None }
+        })
+    );
+    for bad in [
+        &["topic"][..],
+        &["topic", "info"],
+        &["topic", "info", "--x"],
+        &["topic", "list", "-x"],
+        &["topic", "echo"],
+        &["topic", "echo", "/a", "--count"],
+        &["topic", "echo", "/a", "--count", "x"],
+        &["topic", "echo", "/a", "--count", "-1"],
+        &["topic", "echo", "/a", "--window", "3"],
+        &["topic", "hz", "/a", "--once"],
+        &["topic", "echo", "/a", "t/msg/A", "t/msg/B"],
+        &["topic", "echo", "/a", "--timeout"],
+        &["topic", "echo", "/a", "--bogus"],
+        &["node"],
+        &["nodes", "list"],
+        &["topic", "delete", "/a"],
+    ] {
+        assert!(parse(&args(bad)).is_err(), "{bad:?} should be rejected");
+    }
+    assert!(USAGE.contains("topic echo") && USAGE.contains("ROS_DOMAIN_ID"));
+}
+
+#[test]
+fn listing_nodes_and_topics() {
+    let t = TestDomain::new();
+    assert_eq!(node_list(&t.domain()).unwrap(), "", "an empty domain lists nothing");
+    assert_eq!(topic_list(&t.domain(), true).unwrap(), "");
+
+    let mut driver = t.component("/robot", "driver");
+    let mut planner = t.component("/", "planner");
+    let _scan = driver.connect_out_dyn("scan", "t/msg/Scan", Options::default()).unwrap();
+    let _status = driver.connect_out_dyn("/status", "t/msg/Text", Options::default()).unwrap();
+    let _in = planner.connect_dyn("/robot/scan", "t/msg/Scan", Options::default()).unwrap();
+
+    assert_eq!(node_list(&t.domain()).unwrap(), "/planner\n/robot/driver\n");
+    assert_eq!(topic_list(&t.domain(), false).unwrap(), "/robot/scan\n/status\n");
+    assert_eq!(topic_list(&t.domain(), true).unwrap(), "/robot/scan [t/msg/Scan]\n/status [t/msg/Text]\n");
+}
+
+#[test]
+fn topic_information() {
+    let t = TestDomain::new();
+    let mut driver = t.component("/robot", "driver");
+    let mut planner = t.component("/", "planner");
+    let options = Options { capacity: 4096, depth: 5, reliable: false, transient_local: true, ..Options::default() };
+    let _out = driver.connect_out_dyn("/scan", "t/msg/Scan", options).unwrap();
+    let _a = planner.connect_dyn("/scan", "t/msg/Scan", Options::default()).unwrap();
+    let _b = planner.connect_dyn("/scan", "t/msg/Scan", Options::default()).unwrap();
+
+    let info = topic_info(&t.domain(), "/scan").unwrap();
+    let pid = std::process::id();
+    assert!(info.starts_with("Type: t/msg/Scan\nType hash: RIHS01_"), "{info}");
+    assert!(info.contains("Publishers: 1\n"), "{info}");
+    assert!(
+        info.contains(&format!(
+            "  /robot/driver (pid {pid}, capacity 4096 B, best effort, transient local, depth 5)\n"
+        )),
+        "{info}"
+    );
+    assert!(info.contains("Subscribers: 2\n"), "{info}");
+    assert_eq!(
+        info.matches(&format!("  /planner (pid {pid}, capacity 65536 B, reliable, volatile, depth 10)\n")).count(),
+        2
+    );
+
+    let err = topic_info(&t.domain(), "/nothing").unwrap_err();
+    assert!(err.contains("/nothing"), "{err}");
+}
+
+#[test]
+fn message_formatting() {
+    let mut registry = Registry::new(interfaces());
+    let point = |x: f64, y: f64| Value::Struct(vec![Value::F64(x), Value::F64(y)]);
+    let scan = Value::Struct(vec![
+        Value::Struct(vec![Value::I32(12), Value::U32(500)]),
+        Value::String("base \"laser\"".into()),
+        Value::List(vec![Value::F32(0.5), Value::F32(1.0)]),
+        Value::Bytes((0..40).collect()),
+        Value::List(vec![point(1.0, -2.5), point(3.0, 4.0)]),
+        Value::List(vec![]),
+        Value::Bool(true),
+        Value::I8(-3),
+    ]);
+    let expected = "\
+stamp:
+  sec: 12
+  nanosec: 500
+frame_id: \"base \\\"laser\\\"\"
+ranges: [0.5, 1.0]
+raw: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, ... (40 in total)]
+points:
+- x: 1.0
+  y: -2.5
+- x: 3.0
+  y: 4.0
+none: []
+ok: true
+level: -3
+";
+    assert_eq!(format_message(&mut registry, "t/msg/Scan", &scan).unwrap(), expected);
+
+    // Long lists of structures are cut too, saying how many there were.
+    let many = Value::Struct(vec![
+        Value::Struct(vec![Value::I32(0), Value::U32(0)]),
+        Value::String(String::new()),
+        Value::List(vec![]),
+        Value::Bytes(vec![]),
+        Value::List((0..20).map(|i| point(i as f64, 0.0)).collect()),
+        Value::List(vec![]),
+        Value::Bool(false),
+        Value::I8(0),
+    ]);
+    let out = format_message(&mut registry, "t/msg/Scan", &many).unwrap();
+    assert_eq!(out.matches("- x: ").count(), 16);
+    assert!(out.contains("# ... 20 elements in total\n"), "{out}");
+    assert!(out.contains("raw: []\n"));
+
+    assert!(format_message(&mut registry, "t/msg/Missing", &scan).is_err());
+    assert!(format_message(&mut registry, "t/msg/Scan", &Value::U8(1)).is_err());
+}
+
+// A writer publishing texts at a fixed rate until told to stop.
+fn talker(t: &TestDomain, topic: &'static str, period: Duration) -> (Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    named_talker(t, "talker", "message", topic, period)
+}
+
+// The same, with the node name and the text of its messages given.
+fn named_talker(
+    t: &TestDomain,
+    name: &str,
+    word: &'static str,
+    topic: &'static str,
+    period: Duration,
+) -> (Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop2 = stop.clone();
+    let mut c = t.component("/", name);
+    let mut out = c.connect_out_dyn(topic, "t/msg/Text", Options::default()).unwrap();
+    let handle = std::thread::spawn(move || {
+        let mut rate = crom::Rate::from_period(period);
+        let mut n = 0u64;
+        while !stop2.load(Ordering::SeqCst) {
+            n += 1;
+            out.set(&text(&format!("{word} {n}"))).unwrap();
+            rate.sleep();
+        }
+    });
+    (stop, handle)
+}
+
+#[test]
+fn echo_prints_messages_until_its_limit() {
+    let t = TestDomain::new();
+    let (stop, handle) = talker(&t, "/chatter", Duration::from_millis(5));
+    let mut cli = t.component("/", "cli");
+    let mut registry = Registry::new(interfaces());
+
+    let mut printed = Vec::new();
+    let limits = Limits { count: Some(3), timeout: Some(Duration::from_secs(10)) };
+    let n = topic_echo(&mut cli, &mut registry, "/chatter", None, limits, |s| printed.push(s.to_string())).unwrap();
+    assert_eq!(n, 3);
+    assert_eq!(printed.len(), 3);
+    for block in &printed {
+        assert!(block.starts_with("data: \"message "), "{block}");
+        assert!(block.ends_with("\"\n---\n"), "{block}");
+    }
+    // The command left the domain: its subscription is gone.
+    assert!(topic_info(&t.domain(), "/chatter").unwrap().contains("Subscribers: 0\n"));
+    stop.store(true, Ordering::SeqCst);
+    handle.join().unwrap();
+}
+
+#[test]
+fn echo_prints_every_writer_of_a_topic() {
+    let t = TestDomain::new();
+    // Two writers with the same period: their messages come in pairs, almost at once.
+    let (stop_a, handle_a) = named_talker(&t, "left", "left", "/shared", Duration::from_millis(10));
+    let (stop_b, handle_b) = named_talker(&t, "right", "right", "/shared", Duration::from_millis(10));
+    let mut cli = t.component("/", "cli");
+    let mut registry = Registry::new(interfaces());
+    let mut printed = Vec::new();
+    let limits = Limits { count: Some(80), timeout: Some(Duration::from_secs(20)) };
+    let n = topic_echo(&mut cli, &mut registry, "/shared", None, limits, |s| printed.push(s.to_string())).unwrap();
+    for stop in [stop_a, stop_b] {
+        stop.store(true, Ordering::SeqCst);
+    }
+    handle_a.join().unwrap();
+    handle_b.join().unwrap();
+    assert_eq!((n, printed.len()), (80, 80), "the limit holds even when messages come in pairs");
+
+    // Each writer is printed without gaps: neither hides the other.
+    for word in ["left", "right"] {
+        let prefix = format!("data: \"{word} ");
+        let numbers: Vec<u64> =
+            printed.iter().filter_map(|block| block.strip_prefix(&prefix)?.split('"').next()?.parse().ok()).collect();
+        assert!(numbers.len() >= 20, "{word}: {numbers:?}");
+        assert!(numbers.windows(2).all(|w| w[1] == w[0] + 1), "{word} skipped messages: {numbers:?}");
+    }
+    // Writers and command are gone: nothing declares the topic any more.
+    assert!(topic_info(&t.domain(), "/shared").is_err());
+}
+
+#[test]
+fn hz_adds_up_the_writers_of_a_topic() {
+    let t = TestDomain::new();
+    let (stop_a, handle_a) = named_talker(&t, "left", "left", "/both", Duration::from_millis(20));
+    let (stop_b, handle_b) = named_talker(&t, "right", "right", "/both", Duration::from_millis(20));
+    let info = topic_info(&t.domain(), "/both").unwrap();
+    assert!(info.contains("Publishers: 2\n") && info.contains("/left (") && info.contains("/right ("), "{info}");
+    let mut cli = t.component("/", "cli");
+    let rate =
+        topic_hz(&mut cli, "/both", None, Limits { count: Some(100), timeout: Some(Duration::from_secs(20)) }).unwrap();
+    for stop in [stop_a, stop_b] {
+        stop.store(true, Ordering::SeqCst);
+    }
+    handle_a.join().unwrap();
+    handle_b.join().unwrap();
+    // Two writers at 50 Hz are a topic at 100 Hz, and their independent sequences are not gaps.
+    assert_eq!(rate.messages, 100);
+    assert_eq!(rate.skipped, 0, "{rate:?}");
+    assert!((80.0..=120.0).contains(&rate.hz), "expected about 100 Hz, measured {}", rate.hz);
+    assert!(rate.max_period < 0.2, "{rate:?}");
+}
+
+#[test]
+fn echo_without_data_ends_at_the_timeout() {
+    let t = TestDomain::new();
+    let mut cli = t.component("/", "cli");
+    let mut registry = Registry::new(interfaces());
+    let limits = Limits { count: Some(1), timeout: Some(Duration::from_millis(150)) };
+    let start = std::time::Instant::now();
+    // Nobody declares the topic: the type must be given.
+    let n = topic_echo(&mut cli, &mut registry, "/silent", Some("t/msg/Text"), limits, |_| panic!("nothing to print"))
+        .unwrap();
+    assert_eq!(n, 0);
+    assert!(start.elapsed() >= Duration::from_millis(150) && start.elapsed() < Duration::from_secs(3));
+
+    let err = topic_echo(&mut cli, &mut registry, "/silent", None, limits, |_| {}).unwrap_err();
+    assert!(err.contains("give its type"), "{err}");
+    let err = topic_echo(&mut cli, &mut registry, "/silent", Some("t/msg/Nope"), limits, |_| {}).unwrap_err();
+    assert!(err.contains("t/msg/Nope"), "{err}");
+    let err = topic_echo(&mut cli, &mut registry, "bad name!", Some("t/msg/Text"), limits, |_| {}).unwrap_err();
+    assert!(err.contains("bad name!"), "{err}");
+}
+
+#[test]
+fn hz_measures_the_publishing_rate() {
+    let t = TestDomain::new();
+    let (stop, handle) = talker(&t, "/fast", Duration::from_millis(10));
+    let mut cli = t.component("/", "cli");
+    let rate =
+        topic_hz(&mut cli, "/fast", None, Limits { count: Some(60), timeout: Some(Duration::from_secs(20)) }).unwrap();
+    stop.store(true, Ordering::SeqCst);
+    handle.join().unwrap();
+
+    assert_eq!(rate.messages, 60);
+    assert!((80.0..=120.0).contains(&rate.hz), "expected about 100 Hz, measured {}", rate.hz);
+    assert!(rate.min_period > 0.0 && rate.min_period <= rate.max_period, "{rate:?}");
+    assert!(rate.max_period < 0.2, "{rate:?}");
+    let report = rate.report();
+    assert!(report.starts_with("average rate: ") && report.contains("messages: 60"), "{report}");
+}
+
+#[test]
+fn hz_without_enough_messages_says_so() {
+    let t = TestDomain::new();
+    let mut c = t.component("/", "once");
+    let mut out = c.connect_out_dyn("/once", "t/msg/Text", Options::default()).unwrap();
+    out.set(&text("only one")).unwrap();
+    let mut cli = t.component("/", "cli");
+    let limits = Limits { count: None, timeout: Some(Duration::from_millis(150)) };
+    // What was published before the command started is not a message of the measurement.
+    let rate = topic_hz(&mut cli, "/once", None, limits).unwrap();
+    assert_eq!((rate.messages, rate.skipped, rate.hz), (0, 0, 0.0));
+    // One message during it is not enough for a rate.
+    let rate = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            out.set(&text("one more")).unwrap();
+        });
+        topic_hz(&mut cli, "/once", None, limits).unwrap()
+    });
+    assert_eq!((rate.messages, rate.skipped, rate.hz), (1, 0, 0.0));
+    assert_eq!(rate.report(), "no rate: 1 message(s) received\n");
+    let none = topic_hz(&mut cli, "/empty", Some("t/msg/Text"), limits).unwrap();
+    assert_eq!(none.report(), "no rate: 0 message(s) received\n");
+    assert!(topic_hz(&mut cli, "/undeclared", None, limits).is_err());
+}

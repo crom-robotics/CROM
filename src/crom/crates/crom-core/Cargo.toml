@@ -1,0 +1,14 @@
+[package]
+name = "crom-core"
+description = "CROM core model shared by components and the daemon: names, domain and endpoint records"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crom-idl = { path = "../crom-idl" }

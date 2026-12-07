@@ -1,0 +1,833 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The gateway: local endpoint records on one side, Zenoh on the other.
+
+use crom_core::domain::Domain;
+use crom_core::endpoint::{scan, Direction, EndpointRecord};
+use crom_core::names::node_fqn;
+use crom_idl::sha256;
+use crom_shm::{Reader, Writer, WriterConfig};
+use crom_zenoh::protocol::{
+    topic_key, Attachment, Durability, Endpoint, Entity, EntityKind, Qos, Reliability, CPU_BACKEND, LIVELINESS_PREFIX,
+};
+use crom_zenoh::session::{Config, Payload, Publisher, SampleKind, Session, SessionError, Subscriber, Token};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// How long a forwarder sleeps at most before checking whether it must stop.
+const FORWARD_WAIT: Duration = Duration::from_millis(100);
+/// Pause between attempts to attach to a topic whose writer is not there.
+const RETRY: Duration = Duration::from_millis(20);
+/// Readers a topic brought in from outside admits.
+const INBOUND_MAX_READERS: u32 = 16;
+/// Writer id of the gateway in the topics it brings in: external publishers share its slot.
+pub const GATEWAY_WRITER: &str = "gw";
+
+/// Gateway settings.
+#[derive(Debug, Clone)]
+pub struct GatewayConfig {
+    /// Domain served.
+    pub domain: Domain,
+    /// Zenoh session configuration.
+    pub zenoh: Config,
+    /// How often the endpoint records are read.
+    pub scan_period: Duration,
+    /// Print what happens to stderr.
+    pub verbose: bool,
+}
+
+impl GatewayConfig {
+    /// Default settings: records read every 100 ms, quiet.
+    pub fn new(domain: Domain, zenoh: Config) -> Self {
+        GatewayConfig { domain, zenoh, scan_period: Duration::from_millis(100), verbose: false }
+    }
+}
+
+/// Why the gateway could not start.
+#[derive(Debug)]
+pub enum GatewayError {
+    /// Zenoh session failure.
+    Session(SessionError),
+    /// File system failure.
+    Io(std::io::Error),
+}
+
+impl fmt::Display for GatewayError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GatewayError::Session(e) => write!(f, "{e}"),
+            GatewayError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for GatewayError {}
+
+#[derive(Debug, Default)]
+struct Counters {
+    scans: AtomicU64,
+    forwarded_out: AtomicU64,
+    forwarded_in: AtomicU64,
+    dropped_in: AtomicU64,
+    bad_records: AtomicU64,
+    errors: AtomicU64,
+    nodes: AtomicU64,
+    endpoints: AtomicU64,
+    outbound: AtomicU64,
+    inbound: AtomicU64,
+}
+
+/// A snapshot of what the gateway has done and currently holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Stats {
+    /// Complete passes over the endpoint records.
+    pub scans: u64,
+    /// Samples sent from shared memory to Zenoh.
+    pub forwarded_out: u64,
+    /// Samples written from Zenoh into shared memory.
+    pub forwarded_in: u64,
+    /// External samples discarded (too large for the readers' capacity).
+    pub dropped_in: u64,
+    /// Record files that could not be understood.
+    pub bad_records: u64,
+    /// Other failures (declarations refused, shared memory errors).
+    pub errors: u64,
+    /// Local nodes announced right now.
+    pub nodes: u64,
+    /// Local endpoints announced right now.
+    pub endpoints: u64,
+    /// Local writers being forwarded to Zenoh right now.
+    pub outbound: u64,
+    /// External topics being brought into shared memory right now.
+    pub inbound: u64,
+}
+
+/// A running gateway. Stops when dropped.
+#[derive(Debug)]
+pub struct Gateway {
+    stop: Arc<AtomicBool>,
+    counters: Arc<Counters>,
+    thread: Option<JoinHandle<()>>,
+    zid: String,
+}
+
+impl Gateway {
+    /// Opens the Zenoh session and starts serving the domain.
+    pub fn start(config: GatewayConfig) -> Result<Self, GatewayError> {
+        std::fs::create_dir_all(config.domain.endpoints_dir()).map_err(GatewayError::Io)?;
+        let session = Session::open(&config.zenoh).map_err(GatewayError::Session)?;
+        let zid = session.zid();
+        let stop = Arc::new(AtomicBool::new(false));
+        let counters = Arc::new(Counters::default());
+
+        // Every graph entity that is not ours, by its token.
+        let external: Arc<Mutex<BTreeMap<String, Entity>>> = Arc::new(Mutex::new(BTreeMap::new()));
+        let (ext, own_zid) = (external.clone(), zid.clone());
+        let liveliness = session
+            .declare_liveliness_subscriber(&format!("{LIVELINESS_PREFIX}/{}/**", config.domain.id()), true, move |s| {
+                let Ok(entity) = Entity::parse(s.key) else { return };
+                if entity.zid == own_zid {
+                    return;
+                }
+                let mut map = ext.lock().unwrap_or_else(|e| e.into_inner());
+                match s.kind {
+                    SampleKind::Put => {
+                        map.insert(s.key.to_string(), entity);
+                    }
+                    SampleKind::Delete => {
+                        map.remove(s.key);
+                    }
+                }
+            })
+            .map_err(GatewayError::Session)?;
+
+        let mut state = State {
+            config,
+            session,
+            zid: zid.clone(),
+            counters: counters.clone(),
+            external,
+            _liveliness: liveliness,
+            next_id: 0,
+            nodes: BTreeMap::new(),
+            locals: BTreeMap::new(),
+            outbound: BTreeMap::new(),
+            inbound: BTreeMap::new(),
+            reported: BTreeSet::new(),
+            orphans: BTreeSet::new(),
+        };
+        let stop_flag = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("cromd-control".into())
+            .spawn(move || {
+                while !stop_flag.load(Ordering::SeqCst) {
+                    state.tick();
+                    std::thread::sleep(state.config.scan_period);
+                }
+                // Dropping the state stops the forwarders and withdraws every token.
+            })
+            .map_err(GatewayError::Io)?;
+        Ok(Gateway { stop, counters, thread: Some(thread), zid })
+    }
+
+    /// Zenoh session id of the gateway.
+    pub fn zid(&self) -> &str {
+        &self.zid
+    }
+
+    /// What the gateway has done so far.
+    pub fn stats(&self) -> Stats {
+        let c = &self.counters;
+        let get = |a: &AtomicU64| a.load(Ordering::SeqCst);
+        Stats {
+            scans: get(&c.scans),
+            forwarded_out: get(&c.forwarded_out),
+            forwarded_in: get(&c.forwarded_in),
+            dropped_in: get(&c.dropped_in),
+            bad_records: get(&c.bad_records),
+            errors: get(&c.errors),
+            nodes: get(&c.nodes),
+            endpoints: get(&c.endpoints),
+            outbound: get(&c.outbound),
+            inbound: get(&c.inbound),
+        }
+    }
+}
+
+impl Drop for Gateway {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+struct NodeEntry {
+    id: u32,
+    refs: usize,
+    _token: Token,
+}
+
+struct Local {
+    record: EndpointRecord,
+    node: String,
+    entity_id: u32,
+    _token: Token,
+}
+
+struct Outbound {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Outbound {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+struct Inbound {
+    ros_type: String,
+    capacity: u64,
+    // Dropped first, so that no callback runs while the writer goes away.
+    _subscriber: Subscriber,
+}
+
+struct State {
+    config: GatewayConfig,
+    session: Session,
+    zid: String,
+    counters: Arc<Counters>,
+    external: Arc<Mutex<BTreeMap<String, Entity>>>,
+    _liveliness: Subscriber,
+    next_id: u32,
+    nodes: BTreeMap<String, NodeEntry>,
+    locals: BTreeMap<PathBuf, Local>,
+    // One forwarder per local writer, by the path of its record.
+    outbound: BTreeMap<PathBuf, Outbound>,
+    inbound: BTreeMap<String, Inbound>,
+    // Problems already printed, so a persistent one is not repeated every scan.
+    reported: BTreeSet<String>,
+    // Slots of dead writers kept because someone was reading them: (topic, writer id).
+    orphans: BTreeSet<(String, String)>,
+}
+
+impl State {
+    fn log(&self, text: &str) {
+        if self.config.verbose {
+            eprintln!("cromd: {text}");
+        }
+    }
+
+    fn problem(&mut self, key: String, text: &str) {
+        if self.reported.insert(key) {
+            self.counters.errors.fetch_add(1, Ordering::SeqCst);
+            self.log(text);
+        }
+    }
+
+    fn tick(&mut self) {
+        let (records, dead) = self.read_records();
+        self.sync_locals(&records);
+        self.clean_after(&dead);
+        self.clean_orphans();
+        self.sync_outbound();
+        self.sync_inbound();
+        let c = &self.counters;
+        c.nodes.store(self.nodes.len() as u64, Ordering::SeqCst);
+        c.endpoints.store(self.locals.len() as u64, Ordering::SeqCst);
+        c.outbound.store(self.outbound.len() as u64, Ordering::SeqCst);
+        c.inbound.store(self.inbound.len() as u64, Ordering::SeqCst);
+        c.scans.fetch_add(1, Ordering::SeqCst);
+    }
+
+    // Valid records of live processes, and the records of dead ones (already removed from disk).
+    fn read_records(&mut self) -> (BTreeMap<PathBuf, EndpointRecord>, Vec<EndpointRecord>) {
+        let mut out = BTreeMap::new();
+        let mut dead = Vec::new();
+        let found = match scan(&self.config.domain.endpoints_dir()) {
+            Ok(f) => f,
+            Err(e) => {
+                self.problem("scan".into(), &format!("cannot read the endpoint records: {e}"));
+                return (out, dead);
+            }
+        };
+        for (path, record) in found {
+            match record {
+                Ok(r) if process_alive(r.pid) => {
+                    out.insert(path, r);
+                }
+                Ok(r) => {
+                    self.log(&format!("removing the record of dead process {}: {}", r.pid, path.display()));
+                    let _ = std::fs::remove_file(&path);
+                    dead.push(r);
+                }
+                Err(e) => {
+                    if self.reported.insert(path.to_string_lossy().into_owned()) {
+                        self.counters.bad_records.fetch_add(1, Ordering::SeqCst);
+                        self.log(&format!("{}: {e}", path.display()));
+                    }
+                }
+            }
+        }
+        (out, dead)
+    }
+
+    // Frees what a process that died without cleaning up still holds in shared memory.
+    fn clean_after(&mut self, dead: &[EndpointRecord]) {
+        let base = self.config.domain.shm_dir().to_path_buf();
+        for record in dead {
+            match record.direction {
+                // Its place among the readers of every writer of the topic, and the buffers it had pinned.
+                Direction::Subscription => {
+                    let mut n = 0;
+                    for writer in crom_shm::writers(&base, &record.topic).unwrap_or_default() {
+                        if let Ok(slot) = crom_shm::slot_name(&record.topic, &writer) {
+                            n += crom_shm::reclaim_dead_readers(&base, &slot).unwrap_or(0);
+                        }
+                    }
+                    if n > 0 {
+                        self.log(&format!("reclaimed {n} dead reader place(s) of {}", record.topic));
+                    }
+                }
+                // Its slot of the topic, once no local reader holds its last value.
+                Direction::Publisher => {
+                    self.orphans.insert((record.topic.clone(), record.slot.clone()));
+                }
+            }
+        }
+    }
+
+    fn is_read_locally(&self, topic: &str) -> bool {
+        self.locals.values().any(|l| l.record.direction == Direction::Subscription && l.record.topic == topic)
+    }
+
+    // Removes the slots of dead writers that nobody reads any more.
+    fn clean_orphans(&mut self) {
+        if self.orphans.is_empty() {
+            return;
+        }
+        let base = self.config.domain.shm_dir().to_path_buf();
+        let free: Vec<(String, String)> =
+            self.orphans.iter().filter(|(topic, _)| !self.is_read_locally(topic)).cloned().collect();
+        for orphan in free {
+            if let Ok(slot) = crom_shm::slot_name(&orphan.0, &orphan.1) {
+                if matches!(crom_shm::remove_stale(&base, &slot), Ok(true)) {
+                    self.log(&format!("removed the slot of a dead writer of {}", orphan.0));
+                }
+            }
+            self.orphans.remove(&orphan);
+        }
+    }
+
+    fn next_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        id
+    }
+
+    fn qos(record: &EndpointRecord) -> Qos {
+        Qos {
+            reliability: if record.reliable { Reliability::Reliable } else { Reliability::BestEffort },
+            durability: if record.transient_local { Durability::TransientLocal } else { Durability::Volatile },
+            depth: record.depth,
+            ..Qos::default()
+        }
+    }
+
+    // Where the samples of an endpoint travel on Zenoh.
+    fn data_key(domain_id: u32, record: &EndpointRecord) -> Result<String, crom_zenoh::protocol::ProtocolError> {
+        let backend = record.byte_buffer.then_some(CPU_BACKEND);
+        topic_key(domain_id, &record.topic, &record.ros_type, &record.type_hash, backend)
+    }
+
+    // Announces new endpoints (and their nodes) and withdraws the ones that are gone.
+    fn sync_locals(&mut self, records: &BTreeMap<PathBuf, EndpointRecord>) {
+        let gone: Vec<PathBuf> = self.locals.keys().filter(|p| !records.contains_key(*p)).cloned().collect();
+        for path in gone {
+            if let Some(local) = self.locals.remove(&path) {
+                self.release_node(&local.node);
+            }
+        }
+        for (path, record) in records {
+            if self.locals.contains_key(path) {
+                continue;
+            }
+            let Ok(node) = node_fqn(&record.namespace, &record.node) else { continue };
+            let node_id = match self.acquire_node(&node, record) {
+                Some(id) => id,
+                None => continue,
+            };
+            let entity_id = self.next_id();
+            let entity = Entity {
+                domain_id: self.config.domain.id(),
+                zid: self.zid.clone(),
+                node_id,
+                entity_id,
+                kind: match record.direction {
+                    Direction::Publisher => EntityKind::Publisher,
+                    Direction::Subscription => EntityKind::Subscription,
+                },
+                enclave: "/".into(),
+                namespace: record.namespace.clone(),
+                node_name: record.node.clone(),
+                endpoint: Some(Endpoint {
+                    name: record.topic.clone(),
+                    ros_type: record.ros_type.clone(),
+                    type_hash: record.type_hash,
+                    qos: Self::qos(record),
+                    backends: if record.byte_buffer { vec![CPU_BACKEND.to_string()] } else { vec![] },
+                }),
+            };
+            let token = entity.token().ok().and_then(|t| self.session.declare_token(&t).ok());
+            match token {
+                Some(token) => {
+                    self.locals.insert(path.clone(), Local { record: record.clone(), node, entity_id, _token: token });
+                }
+                None => {
+                    self.release_node(&node);
+                    self.problem(format!("token {}", path.display()), &format!("cannot announce {}", record.topic));
+                }
+            }
+        }
+    }
+
+    fn acquire_node(&mut self, node: &str, record: &EndpointRecord) -> Option<u32> {
+        if let Some(entry) = self.nodes.get_mut(node) {
+            entry.refs += 1;
+            return Some(entry.id);
+        }
+        let id = self.next_id();
+        let entity = Entity {
+            domain_id: self.config.domain.id(),
+            zid: self.zid.clone(),
+            node_id: id,
+            entity_id: id,
+            kind: EntityKind::Node,
+            enclave: "/".into(),
+            namespace: record.namespace.clone(),
+            node_name: record.node.clone(),
+            endpoint: None,
+        };
+        match entity.token().ok().and_then(|t| self.session.declare_token(&t).ok()) {
+            Some(token) => {
+                self.nodes.insert(node.to_string(), NodeEntry { id, refs: 1, _token: token });
+                Some(id)
+            }
+            None => {
+                self.problem(format!("node {node}"), &format!("cannot announce node {node}"));
+                None
+            }
+        }
+    }
+
+    fn release_node(&mut self, node: &str) {
+        let remove = match self.nodes.get_mut(node) {
+            Some(entry) => {
+                entry.refs -= 1;
+                entry.refs == 0
+            }
+            None => false,
+        };
+        if remove {
+            self.nodes.remove(node);
+        }
+    }
+
+    // The records of the local writers: (path, record, entity id).
+    fn local_publishers(&self) -> Vec<(PathBuf, EndpointRecord, u32)> {
+        self.locals
+            .iter()
+            .filter(|(_, local)| local.record.direction == Direction::Publisher)
+            .map(|(path, local)| (path.clone(), local.record.clone(), local.entity_id))
+            .collect()
+    }
+
+    fn has_external_subscriber(&self, record: &EndpointRecord) -> bool {
+        let map = self.external.lock().unwrap_or_else(|e| e.into_inner());
+        map.values().any(|e| {
+            e.kind == EntityKind::Subscription
+                && e.endpoint.as_ref().is_some_and(|ep| ep.name == record.topic && ep.ros_type == record.ros_type)
+        })
+    }
+
+    // A forwarder per local writer of a topic that someone outside subscribes to.
+    fn sync_outbound(&mut self) {
+        let wanted: Vec<(PathBuf, EndpointRecord, u32)> =
+            self.local_publishers().into_iter().filter(|(_, record, _)| self.has_external_subscriber(record)).collect();
+        // A record that is gone (its writer left, died or moved) takes its forwarder with it.
+        self.outbound.retain(|path, _| wanted.iter().any(|(p, _, _)| p == path));
+        for (path, record, entity_id) in wanted {
+            if self.outbound.contains_key(&path) {
+                continue;
+            }
+            let topic = record.topic.clone();
+            let key = Self::data_key(self.config.domain.id(), &record);
+            let publisher = key.ok().and_then(|k| self.session.declare_publisher(&k).ok());
+            let Some(publisher) = publisher else {
+                self.problem(format!("publisher {}", path.display()), &format!("cannot publish {topic} on Zenoh"));
+                continue;
+            };
+            let stop = Arc::new(AtomicBool::new(false));
+            let job = Forwarder {
+                base: self.config.domain.shm_dir().to_path_buf(),
+                record,
+                publisher,
+                gid: gid(&self.zid, entity_id),
+                stop: stop.clone(),
+                counters: self.counters.clone(),
+            };
+            match std::thread::Builder::new().name("cromd-forward".into()).spawn(move || job.run()) {
+                Ok(thread) => {
+                    self.outbound.insert(path, Outbound { stop, thread: Some(thread) });
+                }
+                Err(e) => self.problem(format!("thread {topic}"), &format!("cannot start a forwarder: {e}")),
+            }
+        }
+    }
+
+    // A Zenoh subscription per topic that is read locally. The gateway is one more
+    // writer of the topic, next to the local ones.
+    fn sync_inbound(&mut self) {
+        let mut wanted: BTreeMap<String, EndpointRecord> = BTreeMap::new();
+        for local in self.locals.values() {
+            let r = &local.record;
+            if r.direction != Direction::Subscription {
+                continue;
+            }
+            match wanted.get_mut(&r.topic) {
+                // Readers of one topic may ask for different sizes: the largest wins.
+                Some(first) if first.ros_type == r.ros_type => first.capacity = first.capacity.max(r.capacity),
+                Some(_) => {}
+                None => {
+                    wanted.insert(r.topic.clone(), r.clone());
+                }
+            }
+        }
+        let stale: Vec<String> = self
+            .inbound
+            .iter()
+            .filter(|(topic, i)| {
+                wanted.get(*topic).map_or(true, |r| r.ros_type != i.ros_type || r.capacity != i.capacity)
+            })
+            .map(|(topic, _)| topic.clone())
+            .collect();
+        for topic in stale {
+            self.inbound.remove(&topic);
+        }
+        for (topic, record) in wanted {
+            if self.inbound.contains_key(&topic) {
+                continue;
+            }
+            let Ok(key) = Self::data_key(self.config.domain.id(), &record) else {
+                continue;
+            };
+            let sink = InboundSink {
+                base: self.config.domain.shm_dir().to_path_buf(),
+                record: record.clone(),
+                writer: Mutex::new(None),
+                own: gid_prefix(&self.zid),
+                counters: self.counters.clone(),
+            };
+            match self.session.declare_subscriber_raw(&key, move |s| {
+                if s.kind == SampleKind::Put {
+                    sink.write(&s.payload, s.attachment);
+                }
+            }) {
+                Ok(subscriber) => {
+                    self.inbound.insert(
+                        topic,
+                        Inbound { ros_type: record.ros_type, capacity: record.capacity, _subscriber: subscriber },
+                    );
+                }
+                Err(_) => self.problem(format!("subscriber {topic}"), &format!("cannot subscribe to {topic} on Zenoh")),
+            }
+        }
+    }
+}
+
+// Linux: a process is alive while it has a /proc entry. Elsewhere, assume it is.
+fn process_alive(pid: u32) -> bool {
+    if cfg!(target_os = "linux") {
+        Path::new("/proc").join(pid.to_string()).exists()
+    } else {
+        true
+    }
+}
+
+/// Bytes of a publisher id that name the session.
+const GID_SESSION_LEN: usize = 12;
+
+// What every publisher id of one session starts with.
+fn gid_prefix(zid: &str) -> [u8; GID_SESSION_LEN] {
+    let digest = sha256::digest(zid.as_bytes());
+    let mut prefix = [0u8; GID_SESSION_LEN];
+    prefix.copy_from_slice(&digest[..GID_SESSION_LEN]);
+    prefix
+}
+
+// A stable 16-byte publisher id: the session, then the entity.
+fn gid(zid: &str, entity_id: u32) -> [u8; 16] {
+    let mut gid = [0u8; 16];
+    gid[..GID_SESSION_LEN].copy_from_slice(&gid_prefix(zid));
+    gid[GID_SESSION_LEN..].copy_from_slice(&entity_id.to_be_bytes());
+    gid
+}
+
+fn now_ns() -> i64 {
+    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)
+}
+
+// Reads the slot of one local writer and publishes each new sample on Zenoh.
+struct Forwarder {
+    base: PathBuf,
+    record: EndpointRecord,
+    publisher: Publisher,
+    gid: [u8; 16],
+    stop: Arc<AtomicBool>,
+    counters: Arc<Counters>,
+}
+
+impl Forwarder {
+    fn run(self) {
+        let mut reader: Option<Reader> = None;
+        let mut sequence = 0i64;
+        let Ok(slot) = crom_shm::slot_name(&self.record.topic, &self.record.slot) else { return };
+        while !self.stop.load(Ordering::SeqCst) {
+            let Some(r) = reader.as_mut() else {
+                match Reader::connect(&self.base, &slot, &self.record.type_hash.0) {
+                    Ok(mut r) if r.writer_alive() => {
+                        // A volatile topic starts from now; a latched one sends what it holds.
+                        if !self.record.transient_local {
+                            let _ = r.get();
+                        }
+                        reader = Some(r);
+                    }
+                    _ => std::thread::sleep(RETRY),
+                }
+                continue;
+            };
+            match r.wait(FORWARD_WAIT) {
+                Ok(true) => match r.try_get() {
+                    Ok(Some(sample)) => {
+                        sequence += 1;
+                        let attachment = Attachment { sequence, timestamp_ns: sample.stamp(), gid: self.gid };
+                        if self.publisher.put(sample.bytes(), Some(&attachment.encode())).is_ok() {
+                            self.counters.forwarded_out.fetch_add(1, Ordering::SeqCst);
+                        } else {
+                            self.counters.errors.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => reader = None,
+                },
+                // Nothing new: if the writer is gone, so will be its record, and this forwarder.
+                Ok(false) => {
+                    if !r.writer_alive() {
+                        reader = None;
+                        std::thread::sleep(RETRY);
+                    }
+                }
+                Err(_) => reader = None,
+            }
+        }
+    }
+}
+
+// Writes the samples of one external topic into shared memory.
+struct InboundSink {
+    base: PathBuf,
+    record: EndpointRecord,
+    // Created with the first sample, so an external topic nobody publishes costs nothing.
+    writer: Mutex<Option<Writer>>,
+    // Start of the publisher ids of this gateway: what it sent comes back and is not external.
+    own: [u8; GID_SESSION_LEN],
+    counters: Arc<Counters>,
+}
+
+impl InboundSink {
+    // One copy: from Zenoh's buffers straight into a shared memory buffer.
+    fn write(&self, payload: &Payload<'_>, attachment: Option<&[u8]>) {
+        let attachment = attachment.and_then(|a| Attachment::decode(a).ok());
+        if attachment.as_ref().is_some_and(|a| a.gid[..GID_SESSION_LEN] == self.own) {
+            // Forwarded by this gateway for a local writer: local readers already have it.
+            return;
+        }
+        let stamp = attachment.map_or_else(now_ns, |a| a.timestamp_ns);
+        let mut guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = self.create();
+        }
+        let Some(writer) = guard.as_mut() else {
+            self.counters.errors.fetch_add(1, Ordering::SeqCst);
+            return;
+        };
+        match writer.loan(payload.len()) {
+            Ok(mut loan) => {
+                if payload.read_into(&mut loan) == payload.len() {
+                    loan.commit(stamp);
+                    self.counters.forwarded_in.fetch_add(1, Ordering::SeqCst);
+                } else {
+                    // A short read: the loan is dropped and nothing is published.
+                    self.counters.errors.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            Err(crom_shm::Error::PayloadTooLarge { .. }) => {
+                self.counters.dropped_in.fetch_add(1, Ordering::SeqCst);
+            }
+            Err(_) => {
+                self.counters.errors.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn create(&self) -> Option<Writer> {
+        let capacity = usize::try_from(self.record.capacity).unwrap_or(usize::MAX);
+        let config = WriterConfig::new(capacity, INBOUND_MAX_READERS);
+        let slot = crom_shm::slot_name(&self.record.topic, GATEWAY_WRITER).ok()?;
+        // Replaces what an earlier gateway left; readers are told by the store.
+        Writer::create(&self.base, &slot, &self.record.type_hash.0, config).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gids_are_stable_and_distinct() {
+        assert_eq!(gid("abc", 1), gid("abc", 1));
+        assert_ne!(gid("abc", 1), gid("abc", 2));
+        assert_ne!(gid("abc", 1), gid("abd", 1));
+        // "ab" + 12 must not collide with "ab1" + 2.
+        assert_ne!(gid("ab", 12), gid("ab1", 2));
+        // Ids of one session share their start; other sessions do not.
+        assert_eq!(gid("abc", 1)[..GID_SESSION_LEN], gid_prefix("abc"));
+        assert_eq!(gid("abc", u32::MAX)[..GID_SESSION_LEN], gid_prefix("abc"));
+        assert_ne!(gid("abd", 1)[..GID_SESSION_LEN], gid_prefix("abc"));
+        assert_ne!(gid("abc", 1), gid("abc", 1 << 24));
+    }
+
+    #[test]
+    fn liveness_of_processes() {
+        assert!(process_alive(std::process::id()));
+        if cfg!(target_os = "linux") {
+            // Above the kernel's maximum pid.
+            assert!(!process_alive(4_194_305));
+        }
+    }
+
+    #[test]
+    fn record_qos_maps_to_ros_qos() {
+        let record = |reliable, transient_local, depth| EndpointRecord {
+            direction: Direction::Publisher,
+            pid: 1,
+            namespace: "/".into(),
+            node: "n".into(),
+            topic: "/t".into(),
+            ros_type: "a/msg/B".into(),
+            type_hash: crom_idl::TypeHash([0; 32]),
+            capacity: 1,
+            depth,
+            reliable,
+            transient_local,
+            byte_buffer: false,
+            slot: "1-0".into(),
+        };
+        assert_eq!(State::qos(&record(true, false, 10)), Qos::default());
+        let q = State::qos(&record(false, true, 3));
+        assert_eq!((q.reliability, q.durability, q.depth), (Reliability::BestEffort, Durability::TransientLocal, 3));
+        assert_eq!(q.encode(), "2:1:,3:,:,:,,");
+    }
+
+    #[test]
+    fn data_keys_follow_the_byte_buffer_flag() {
+        let record = |byte_buffer| EndpointRecord {
+            direction: Direction::Publisher,
+            pid: 1,
+            namespace: "/".into(),
+            node: "n".into(),
+            topic: "/camera/image".into(),
+            ros_type: "sensor_msgs/msg/Image".into(),
+            type_hash: crom_idl::TypeHash([0xab; 32]),
+            capacity: 1,
+            depth: 10,
+            reliable: true,
+            transient_local: false,
+            byte_buffer,
+            slot: "1-0".into(),
+        };
+        let plain = State::data_key(7, &record(false)).unwrap();
+        assert!(plain.starts_with("7/camera/image/sensor_msgs::msg::dds_::Image_/RIHS01_abab"), "{plain}");
+        assert_eq!(State::data_key(7, &record(true)).unwrap(), format!("{plain}/_buf_cpu"));
+    }
+
+    #[test]
+    fn errors_have_text() {
+        assert!(!GatewayError::Session(SessionError::OpenFailed).to_string().is_empty());
+        assert!(!GatewayError::Io(std::io::Error::other("x")).to_string().is_empty());
+        let _ = format!("{:?}", GatewayConfig::new(Domain::new(0).unwrap(), Config::new()));
+    }
+}

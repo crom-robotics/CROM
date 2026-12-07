@@ -1,0 +1,21 @@
+[package]
+name = "crom-shm-verify"
+description = "Model checking (loom) and property tests (proptest) of crom-shm; not part of the released package"
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
+
+# Property tests use the real crate. Under cfg(loom) it must not be built:
+# RUSTFLAGS reach every dependency, and crom-shm knows nothing about loom.
+[target.'cfg(not(loom))'.dependencies]
+crom-shm = { path = "../crates/crom-shm" }
+libc = "0.2"
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+# Model checker, only when building with RUSTFLAGS="--cfg loom".
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"

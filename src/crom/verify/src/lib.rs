@@ -1,0 +1,26 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Heavy verification of `crom-shm`, kept out of the released workspace.
+//!
+//! - `tests/model.rs`: random operation sequences against a reference model (proptest).
+//! - `tests/loom.rs`: every interleaving of the pin/publish protocol (loom), run with
+//!   `RUSTFLAGS="--cfg loom"`.
+//!
+//! The protocol source is compiled here a second time so that, under `cfg(loom)`,
+//! its atomics are loom's. `crom-shm` itself never depends on loom.
+
+#[allow(missing_docs, dead_code)]
+#[path = "../../crates/crom-shm/src/protocol.rs"]
+pub mod protocol;

@@ -1,0 +1,70 @@
+[workspace]
+name = "crom_ws"
+version = "0.1.0"
+description = "CROM - Critical Robotics Open Middleware"
+authors = ["Francisco Martín Rico <fmrico@gmail.com>"]
+channels = ["https://prefix.dev/robostack-rolling", "conda-forge"]
+platforms = ["linux-64", "linux-aarch64", "osx-arm64", "win-64"]
+
+# Packages in src/ are built from source by Pixi (no colcon, no overlay)
+preview = ["pixi-build"]
+
+[workspace.dependencies]
+pixi-build-ros = ">=0.7.5"
+
+# ROS 2 side talks rmw_zenoh, the protocol CROM implements
+[activation.env]
+RMW_IMPLEMENTATION = "rmw_zenoh_cpp"
+
+[tasks]
+router = "ros2 run rmw_zenoh_cpp rmw_zenohd"
+# Rust workspace, through a wrapper that cleans the environment and caps memory
+test = "tools/cargo.sh test --workspace && CROM_PKG=crom_examples tools/cargo.sh test && CROM_PKG=crom_bench tools/cargo.sh test"
+lint = "tools/cargo.sh clippy --workspace --all-targets -- -D warnings && CROM_PKG=crom_examples tools/cargo.sh clippy --all-targets -- -D warnings && CROM_PKG=crom_bench tools/cargo.sh clippy --all-targets -- -D warnings"
+coverage = "tools/cargo.sh llvm-cov --workspace --summary-only"
+# Heavy verification of the store, in a crate outside the released workspace
+verify-model = "tools/cargo.sh test --manifest-path verify/Cargo.toml --test model"
+verify-loom = { cmd = "tools/cargo.sh test --manifest-path verify/Cargo.toml --release --test loom", env = { RUSTFLAGS = "--cfg loom", LOOM_MAX_PREEMPTIONS = "3", CARGO_TARGET_DIR = "verify/target-loom" } }
+# Generated message code: compiled for every installed interface and checked against ROS
+verify-gen = "tools/cargo.sh test --manifest-path gentest/Cargo.toml"
+# Tests against real ROS 2 nodes (own router on a private port)
+interop = "tools/cargo.sh test -p crom-zenoh -p cromd --test ros_interop -- --ignored"
+
+[dependencies]
+ros-rolling-ros-base = "*"
+ros-rolling-rmw-zenoh-cpp = "*"
+ros-rolling-demo-nodes-cpp = "*"
+
+# Development toolchain (latest stable Rust)
+[feature.dev.dependencies]
+rust = "*"
+cargo-llvm-cov = "*"
+
+# Oldest toolchain we promise to build with: Ubuntu Noble's rustc/cargo
+[feature.msrv.dependencies]
+rust = "1.75.*"
+
+# Only to check that the workspace also builds with colcon, as on the buildfarm
+[feature.colcon.dependencies]
+colcon-common-extensions = "*"
+cmake = "*"
+ninja = "*"
+
+# CROM packages built from source by Pixi, exactly as a user would get them.
+# One line per package in src/, each with its own pixi.toml:
+#   ros-rolling-<name> = { path = "src/<name>" }
+[feature.pkg.dependencies]
+ros-rolling-crom = { path = "src/crom" }
+ros-rolling-crom-examples = { path = "src/crom_examples" }
+
+# Benchmark: CROM and its ROS 2 counterpart programs, plus sensor messages
+[feature.bench.dependencies]
+ros-rolling-sensor-msgs = "*"
+ros-rolling-crom-bench = { path = "src/crom_bench" }
+
+[environments]
+default = { features = ["dev"], solve-group = "default" }
+msrv = { features = ["msrv"] }
+colcon = { features = ["dev", "colcon"], solve-group = "default" }
+pkg = { features = ["dev", "pkg"], solve-group = "default" }
+bench = { features = ["dev", "bench"], solve-group = "default" }

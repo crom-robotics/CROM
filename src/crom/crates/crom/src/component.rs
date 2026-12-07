@@ -1,0 +1,221 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A component: a named participant that connects to topics.
+
+use crate::io::{DynIn, DynOut, In, Message, Out, RawIn, RawOut};
+use crate::Error;
+use crom_core::domain::Domain;
+use crom_core::endpoint::{Direction, EndpointRecord};
+use crom_core::names;
+use crom_idl::cdr::Codec;
+use crom_idl::{Registry, ShareDirs, Source, TypeHash};
+
+/// Per-connection settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    /// Largest message in bytes. Writers size their buffers with it.
+    pub capacity: usize,
+    /// How many readers a written topic admits at once.
+    pub max_readers: u32,
+    /// History depth announced on the ROS graph.
+    pub depth: u32,
+    /// Reliable (default) or best effort, as announced on the ROS graph.
+    pub reliable: bool,
+    /// Transient local or volatile (default), as announced on the ROS graph.
+    pub transient_local: bool,
+}
+
+impl Default for Options {
+    /// 64 KiB messages, 8 readers, ROS default QoS.
+    fn default() -> Self {
+        Options { capacity: 64 * 1024, max_readers: 8, depth: 10, reliable: true, transient_local: false }
+    }
+}
+
+impl Options {
+    /// Default options with another message capacity.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Options { capacity, ..Self::default() }
+    }
+}
+
+/// Configures a [`Component`].
+#[derive(Debug)]
+pub struct ComponentBuilder<S> {
+    name: String,
+    namespace: String,
+    domain: Option<Domain>,
+    source: S,
+}
+
+impl ComponentBuilder<ShareDirs> {
+    fn new(name: &str) -> Self {
+        ComponentBuilder {
+            name: name.to_string(),
+            namespace: "/".to_string(),
+            domain: None,
+            source: ShareDirs::from_env(),
+        }
+    }
+}
+
+impl<S: Source> ComponentBuilder<S> {
+    /// Node namespace; `/` by default.
+    pub fn namespace(mut self, namespace: &str) -> Self {
+        self.namespace = namespace.to_string();
+        self
+    }
+
+    /// Domain to join; by default the one in the environment.
+    pub fn domain(mut self, domain: Domain) -> Self {
+        self.domain = Some(domain);
+        self
+    }
+
+    /// Where message definitions come from; by default the installed ROS packages.
+    pub fn interfaces<T: Source>(self, source: T) -> ComponentBuilder<T> {
+        ComponentBuilder { name: self.name, namespace: self.namespace, domain: self.domain, source }
+    }
+
+    /// Creates the component.
+    pub fn build(self) -> Result<Component<S>, Error> {
+        names::node_fqn(&self.namespace, &self.name)?;
+        let domain = match self.domain {
+            Some(d) => d,
+            None => Domain::from_env()?,
+        };
+        std::fs::create_dir_all(domain.shm_dir())?;
+        Ok(Component { name: self.name, namespace: self.namespace, domain, registry: Registry::new(self.source) })
+    }
+}
+
+/// A component. It appears on the ROS graph as a node with this name.
+#[derive(Debug)]
+pub struct Component<S = ShareDirs> {
+    name: String,
+    namespace: String,
+    domain: Domain,
+    registry: Registry<S>,
+}
+
+impl Component<ShareDirs> {
+    /// A component in the root namespace, in the domain given by the environment.
+    pub fn new(name: &str) -> Result<Self, Error> {
+        Self::builder(name).build()
+    }
+
+    /// Starts configuring a component.
+    pub fn builder(name: &str) -> ComponentBuilder<ShareDirs> {
+        ComponentBuilder::new(name)
+    }
+}
+
+impl<S: Source> Component<S> {
+    /// Node name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Node namespace.
+    pub fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
+    /// Domain the component belongs to.
+    pub fn domain(&self) -> &Domain {
+        &self.domain
+    }
+
+    /// Resolves a topic name against this component's namespace and name.
+    pub fn resolve(&self, name: &str) -> Result<String, Error> {
+        Ok(names::resolve(&self.namespace, &self.name, name)?)
+    }
+
+    fn record(
+        &mut self,
+        direction: Direction,
+        name: &str,
+        ros_type: &str,
+        options: &Options,
+    ) -> Result<EndpointRecord, Error> {
+        let topic = self.resolve(name)?;
+        let description = self.registry.description(ros_type)?;
+        let type_hash: TypeHash = description.hash();
+        Ok(EndpointRecord {
+            direction,
+            pid: std::process::id(),
+            namespace: self.namespace.clone(),
+            node: self.name.clone(),
+            topic,
+            ros_type: ros_type.to_string(),
+            type_hash,
+            capacity: options.capacity as u64,
+            depth: options.depth,
+            reliable: options.reliable,
+            transient_local: options.transient_local,
+            byte_buffer: description.has_byte_buffer(),
+            // Given when the slot is created.
+            slot: String::new(),
+        })
+    }
+
+    /// Connects to a topic for reading, with default options.
+    pub fn connect<T: Message>(&mut self, name: &str) -> Result<In<T>, Error> {
+        self.connect_with(name, Options::default())
+    }
+
+    /// Connects to a topic for reading.
+    ///
+    /// The topic does not need to exist yet: [`In::get`] returns `None` until someone writes it.
+    pub fn connect_with<T: Message>(&mut self, name: &str, options: Options) -> Result<In<T>, Error> {
+        let record = self.record(Direction::Subscription, name, T::TYPE, &options)?;
+        Ok(In::new(RawIn::open(&self.domain, record)?))
+    }
+
+    /// Connects to a topic for writing, with default options.
+    pub fn connect_out<T: Message>(&mut self, name: &str) -> Result<Out<T>, Error> {
+        self.connect_out_with(name, Options::default())
+    }
+
+    /// Connects to a topic for writing.
+    ///
+    /// A topic admits several writers, of this or other components; each one
+    /// writes its own memory. Readers get the value published last, or one per writer.
+    pub fn connect_out_with<T: Message>(&mut self, name: &str, options: Options) -> Result<Out<T>, Error> {
+        let record = self.record(Direction::Publisher, name, T::TYPE, &options)?;
+        Ok(Out::new(RawOut::create(&self.domain, record, &options)?))
+    }
+
+    /// Connects for reading a topic whose type is only known by name.
+    pub fn connect_dyn(&mut self, name: &str, ros_type: &str, options: Options) -> Result<DynIn, Error> {
+        let record = self.record(Direction::Subscription, name, ros_type, &options)?;
+        let codec = self.codec(name, ros_type)?;
+        Ok(DynIn::new(RawIn::open(&self.domain, record)?, codec))
+    }
+
+    /// Connects for writing a topic whose type is only known by name.
+    pub fn connect_out_dyn(&mut self, name: &str, ros_type: &str, options: Options) -> Result<DynOut, Error> {
+        let record = self.record(Direction::Publisher, name, ros_type, &options)?;
+        let codec = self.codec(name, ros_type)?;
+        Ok(DynOut::new(RawOut::create(&self.domain, record, &options)?, codec))
+    }
+
+    fn codec(&mut self, name: &str, ros_type: &str) -> Result<Codec, Error> {
+        Codec::new(&mut self.registry, ros_type).map_err(|e| match e {
+            crom_idl::cdr::CdrError::Idl(e) => Error::Type(e),
+            other => Error::Message { topic: name.to_string(), reason: other.to_string() },
+        })
+    }
+}

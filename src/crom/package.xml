@@ -1,0 +1,35 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>crom</name>
+  <version>0.0.1</version>
+  <description>CROM (Critical Robotics Open Middleware): Rust core.</description>
+  <maintainer email="fmrico@gmail.com">Francisco Martín Rico</maintainer>
+  <license>Apache-2.0</license>
+  <author email="fmrico@gmail.com">Francisco Martín Rico</author>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <build_depend>cargo</build_depend>
+
+  <!-- libzenohc and its headers; the same Zenoh rmw_zenoh_cpp uses -->
+  <depend>zenoh_cpp_vendor</depend>
+
+  <!-- Interfaces whose ROS-generated type hashes the tests compare against -->
+  <test_depend>action_msgs</test_depend>
+  <test_depend>builtin_interfaces</test_depend>
+  <test_depend>example_interfaces</test_depend>
+  <test_depend>geometry_msgs</test_depend>
+  <test_depend>nav_msgs</test_depend>
+  <test_depend>rcl_interfaces</test_depend>
+  <test_depend>sensor_msgs</test_depend>
+  <test_depend>service_msgs</test_depend>
+  <test_depend>std_msgs</test_depend>
+  <test_depend>std_srvs</test_depend>
+  <test_depend>tf2_msgs</test_depend>
+  <test_depend>type_description_interfaces</test_depend>
+  <test_depend>unique_identifier_msgs</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

@@ -1,0 +1,17 @@
+[package]
+name = "crom-gentest"
+description = "Compiles the generated Rust code of every installed ROS interface and checks it against ROS; not part of the released package"
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+build = "build.rs"
+
+[dependencies]
+crom = { path = "../crates/crom" }
+
+[dev-dependencies]
+crom-idl = { path = "../crates/crom-idl" }
+
+[build-dependencies]
+crom-idl = { path = "../crates/crom-idl" }

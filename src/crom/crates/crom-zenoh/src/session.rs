@@ -1,0 +1,588 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A Zenoh session over `libzenohc`, through the C shim in `shim/`.
+//!
+//! This is the only module of the crate with `unsafe`: the FFI calls. Zenoh
+//! runs its own threads; callbacks are invoked from them.
+
+#![allow(unsafe_code)]
+
+use std::ffi::{c_char, c_int, c_void, CString};
+use std::fmt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Arc;
+
+#[repr(C)]
+struct RawSession {
+    _private: [u8; 0],
+}
+#[repr(C)]
+struct RawPublisher {
+    _private: [u8; 0],
+}
+#[repr(C)]
+struct RawSubscriber {
+    _private: [u8; 0],
+}
+#[repr(C)]
+struct RawToken {
+    _private: [u8; 0],
+}
+
+type SampleFn = unsafe extern "C" fn(*mut c_void, *const c_char, usize, *const u8, usize, *const u8, usize, c_int);
+type RawFn = unsafe extern "C" fn(*mut c_void, *const c_char, usize, *const c_void, usize, *const u8, usize, c_int);
+type DropFn = unsafe extern "C" fn(*mut c_void);
+
+extern "C" {
+    fn crom_z_open(
+        keys: *const *const c_char,
+        values: *const *const c_char,
+        n: usize,
+        bad_entry: *mut c_int,
+    ) -> *mut RawSession;
+    fn crom_z_close(s: *mut RawSession);
+    fn crom_z_zid(s: *const RawSession, out: *mut c_char, out_len: usize) -> c_int;
+    fn crom_z_declare_publisher(s: *mut RawSession, key: *const c_char) -> *mut RawPublisher;
+    fn crom_z_put(p: *mut RawPublisher, payload: *const u8, len: usize, att: *const u8, att_len: usize) -> c_int;
+    fn crom_z_undeclare_publisher(p: *mut RawPublisher);
+    fn crom_z_declare_subscriber(
+        s: *mut RawSession,
+        key: *const c_char,
+        call: SampleFn,
+        drop: DropFn,
+        ctx: *mut c_void,
+    ) -> *mut RawSubscriber;
+    fn crom_z_declare_subscriber_raw(
+        s: *mut RawSession,
+        key: *const c_char,
+        call: RawFn,
+        drop: DropFn,
+        ctx: *mut c_void,
+    ) -> *mut RawSubscriber;
+    fn crom_z_payload_read(payload: *const c_void, dst: *mut u8, len: usize) -> usize;
+    fn crom_z_declare_liveliness_subscriber(
+        s: *mut RawSession,
+        key: *const c_char,
+        history: c_int,
+        call: SampleFn,
+        drop: DropFn,
+        ctx: *mut c_void,
+    ) -> *mut RawSubscriber;
+    fn crom_z_undeclare_subscriber(sub: *mut RawSubscriber);
+    fn crom_z_declare_token(s: *mut RawSession, key: *const c_char) -> *mut RawToken;
+    fn crom_z_undeclare_token(t: *mut RawToken);
+}
+
+/// Session errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionError {
+    /// A configuration entry was rejected by Zenoh.
+    InvalidConfig(String),
+    /// The session could not be opened (for example, no router to connect to).
+    OpenFailed,
+    /// A key expression is not valid or the declaration was refused.
+    DeclareFailed(String),
+    /// A sample could not be sent.
+    PutFailed,
+    /// A string contains a NUL byte and cannot cross to C.
+    InteriorNul(String),
+}
+
+impl fmt::Display for SessionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SessionError::InvalidConfig(k) => write!(f, "Zenoh rejected the configuration entry '{k}'"),
+            SessionError::OpenFailed => write!(f, "cannot open the Zenoh session"),
+            SessionError::DeclareFailed(k) => write!(f, "cannot declare on key expression '{k}'"),
+            SessionError::PutFailed => write!(f, "cannot send the sample"),
+            SessionError::InteriorNul(s) => write!(f, "string with a NUL byte: {s:?}"),
+        }
+    }
+}
+
+impl std::error::Error for SessionError {}
+
+fn cstring(s: &str) -> Result<CString, SessionError> {
+    CString::new(s).map_err(|_| SessionError::InteriorNul(s.to_string()))
+}
+
+/// Session configuration: JSON5 entries applied over Zenoh's defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Config {
+    entries: Vec<(String, String)>,
+}
+
+impl Config {
+    /// Zenoh defaults.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A client of the router at `endpoint` (e.g. `tcp/localhost:7447`), the
+    /// way ROS 2 nodes connect to `rmw_zenohd`. Multicast scouting is disabled.
+    pub fn client(endpoint: &str) -> Self {
+        Self::new()
+            .set("mode", "\"client\"")
+            .set("connect/endpoints", &format!("[{}]", json_string(endpoint)))
+            .set("scouting/multicast/enabled", "false")
+    }
+
+    /// A peer set up like a ROS 2 node under `rmw_zenoh`: it reaches the router at
+    /// `router` to discover the others, listens on a free local port, and then
+    /// exchanges data with each peer directly instead of through the router.
+    pub fn ros_peer(router: &str) -> Self {
+        Self::new()
+            .set("mode", "\"peer\"")
+            .set("connect/endpoints", &format!("[{}]", json_string(router)))
+            .set("listen/endpoints", "[\"tcp/localhost:0\"]")
+            .set("scouting/multicast/enabled", "false")
+    }
+
+    /// A peer that listens on `endpoint` and finds nobody by itself.
+    pub fn listening_peer(endpoint: &str) -> Self {
+        Self::new()
+            .set("mode", "\"peer\"")
+            .set("listen/endpoints", &format!("[{}]", json_string(endpoint)))
+            .set("scouting/multicast/enabled", "false")
+    }
+
+    /// A peer that connects to `endpoint` and finds nobody else by itself.
+    pub fn connecting_peer(endpoint: &str) -> Self {
+        Self::new()
+            .set("mode", "\"peer\"")
+            .set("connect/endpoints", &format!("[{}]", json_string(endpoint)))
+            .set("scouting/multicast/enabled", "false")
+    }
+
+    /// Sets a configuration entry; `value` is JSON5 text.
+    pub fn set(mut self, key: &str, value: &str) -> Self {
+        self.entries.retain(|(k, _)| k != key);
+        self.entries.push((key.to_string(), value.to_string()));
+        self
+    }
+
+    /// The entries, in the order they will be applied.
+    pub fn entries(&self) -> &[(String, String)] {
+        &self.entries
+    }
+}
+
+// JSON string literal for text without control characters.
+fn json_string(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+struct SessionInner {
+    raw: *mut RawSession,
+}
+
+// SAFETY: zenoh-c sessions are thread-safe; the pointer is only freed in Drop.
+unsafe impl Send for SessionInner {}
+// SAFETY: as above; every shim call takes the session by shared reference in zenoh-c.
+unsafe impl Sync for SessionInner {}
+
+impl Drop for SessionInner {
+    fn drop(&mut self) {
+        // SAFETY: `raw` came from crom_z_open and is dropped once; every handle
+        // that uses it holds an Arc to this value, so none is alive.
+        unsafe { crom_z_close(self.raw) }
+    }
+}
+
+/// An open Zenoh session. Cheap to clone; closed when the last clone and the
+/// last publisher, subscriber and token are dropped.
+#[derive(Clone)]
+pub struct Session {
+    inner: Arc<SessionInner>,
+}
+
+impl Session {
+    /// Opens a session.
+    pub fn open(config: &Config) -> Result<Self, SessionError> {
+        let keys: Vec<CString> = config.entries.iter().map(|(k, _)| cstring(k)).collect::<Result<_, _>>()?;
+        let values: Vec<CString> = config.entries.iter().map(|(_, v)| cstring(v)).collect::<Result<_, _>>()?;
+        let key_ptrs: Vec<*const c_char> = keys.iter().map(|k| k.as_ptr()).collect();
+        let value_ptrs: Vec<*const c_char> = values.iter().map(|v| v.as_ptr()).collect();
+        let mut bad: c_int = -1;
+        // SAFETY: both arrays hold `len` valid NUL-terminated strings that outlive the call.
+        let raw = unsafe { crom_z_open(key_ptrs.as_ptr(), value_ptrs.as_ptr(), key_ptrs.len(), &mut bad) };
+        if raw.is_null() {
+            return Err(match usize::try_from(bad).ok().and_then(|i| config.entries.get(i)) {
+                Some((k, _)) => SessionError::InvalidConfig(k.clone()),
+                None => SessionError::OpenFailed,
+            });
+        }
+        Ok(Session { inner: Arc::new(SessionInner { raw }) })
+    }
+
+    /// Session id as lowercase hex, as used in liveliness tokens.
+    pub fn zid(&self) -> String {
+        let mut buf = [0 as c_char; 64];
+        // SAFETY: the session is alive and the buffer length is passed.
+        let n = unsafe { crom_z_zid(self.inner.raw, buf.as_mut_ptr(), buf.len()) };
+        let n = usize::try_from(n).unwrap_or(0);
+        buf[..n].iter().map(|c| *c as u8 as char).collect()
+    }
+
+    /// Declares a publisher on a key expression.
+    pub fn declare_publisher(&self, key: &str) -> Result<Publisher, SessionError> {
+        let ckey = cstring(key)?;
+        // SAFETY: the session is alive; the key is a valid C string for the call.
+        let raw = unsafe { crom_z_declare_publisher(self.inner.raw, ckey.as_ptr()) };
+        if raw.is_null() {
+            return Err(SessionError::DeclareFailed(key.to_string()));
+        }
+        Ok(Publisher { raw, _session: self.inner.clone() })
+    }
+
+    /// Declares a subscriber. `callback` runs on Zenoh threads, possibly concurrently.
+    pub fn declare_subscriber<F>(&self, key: &str, callback: F) -> Result<Subscriber, SessionError>
+    where
+        F: Fn(Sample<'_>) + Send + Sync + 'static,
+    {
+        self.subscribe(key, None, callback)
+    }
+
+    /// Declares a subscriber whose callback reads the payload itself, so it can go
+    /// straight into its destination (for example shared memory) with a single copy.
+    pub fn declare_subscriber_raw<F>(&self, key: &str, callback: F) -> Result<Subscriber, SessionError>
+    where
+        F: Fn(RawSample<'_>) + Send + Sync + 'static,
+    {
+        let ckey = cstring(key)?;
+        let ctx = Box::into_raw(Box::new(callback)) as *mut c_void;
+        // SAFETY: `ctx` is a leaked Box<F>; the shim calls `drop_closure::<F>` on it
+        // exactly once (also when the declaration fails), which frees it.
+        let raw = unsafe {
+            crom_z_declare_subscriber_raw(self.inner.raw, ckey.as_ptr(), call_raw_closure::<F>, drop_closure::<F>, ctx)
+        };
+        if raw.is_null() {
+            return Err(SessionError::DeclareFailed(key.to_string()));
+        }
+        Ok(Subscriber { raw, _session: self.inner.clone() })
+    }
+
+    /// Declares a liveliness subscriber: tokens appearing are `Put`, disappearing `Delete`.
+    /// With `history`, tokens already alive are reported first.
+    pub fn declare_liveliness_subscriber<F>(
+        &self,
+        key: &str,
+        history: bool,
+        callback: F,
+    ) -> Result<Subscriber, SessionError>
+    where
+        F: Fn(Sample<'_>) + Send + Sync + 'static,
+    {
+        self.subscribe(key, Some(history), callback)
+    }
+
+    fn subscribe<F>(&self, key: &str, liveliness: Option<bool>, callback: F) -> Result<Subscriber, SessionError>
+    where
+        F: Fn(Sample<'_>) + Send + Sync + 'static,
+    {
+        let ckey = cstring(key)?;
+        let ctx = Box::into_raw(Box::new(callback)) as *mut c_void;
+        // SAFETY: `ctx` is a leaked Box<F>; the shim calls `drop_closure::<F>` on it
+        // exactly once (also when the declaration fails), which frees it.
+        let raw = unsafe {
+            match liveliness {
+                None => {
+                    crom_z_declare_subscriber(self.inner.raw, ckey.as_ptr(), call_closure::<F>, drop_closure::<F>, ctx)
+                }
+                Some(history) => crom_z_declare_liveliness_subscriber(
+                    self.inner.raw,
+                    ckey.as_ptr(),
+                    history as c_int,
+                    call_closure::<F>,
+                    drop_closure::<F>,
+                    ctx,
+                ),
+            }
+        };
+        if raw.is_null() {
+            return Err(SessionError::DeclareFailed(key.to_string()));
+        }
+        Ok(Subscriber { raw, _session: self.inner.clone() })
+    }
+
+    /// Declares a liveliness token; it disappears when the returned value is dropped
+    /// or the session is lost.
+    pub fn declare_token(&self, key: &str) -> Result<Token, SessionError> {
+        let ckey = cstring(key)?;
+        // SAFETY: the session is alive; the key is a valid C string for the call.
+        let raw = unsafe { crom_z_declare_token(self.inner.raw, ckey.as_ptr()) };
+        if raw.is_null() {
+            return Err(SessionError::DeclareFailed(key.to_string()));
+        }
+        Ok(Token { raw, _session: self.inner.clone() })
+    }
+}
+
+/// Whether a sample adds or removes a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleKind {
+    /// A value was published, or a liveliness token appeared.
+    Put,
+    /// A value was deleted, or a liveliness token disappeared.
+    Delete,
+}
+
+/// A received sample; borrows Zenoh's buffers for the duration of the callback.
+#[derive(Debug, Clone, Copy)]
+pub struct Sample<'a> {
+    /// Key expression the sample was published on.
+    pub key: &'a str,
+    /// Payload bytes.
+    pub payload: &'a [u8],
+    /// Attachment bytes, if the publisher sent one.
+    pub attachment: Option<&'a [u8]>,
+    /// Put or delete.
+    pub kind: SampleKind,
+}
+
+/// The payload of a sample still inside Zenoh, possibly in several fragments.
+/// Valid only during the callback that received it.
+#[derive(Debug, Clone, Copy)]
+pub struct Payload<'a> {
+    raw: *const c_void,
+    len: usize,
+    _borrow: std::marker::PhantomData<&'a ()>,
+}
+
+impl Payload<'_> {
+    /// Size in bytes.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// True for an empty payload.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Copies the first `dst.len()` bytes into `dst`. Returns how many were copied
+    /// (fewer than `dst.len()` when the payload is shorter).
+    pub fn read_into(&self, dst: &mut [u8]) -> usize {
+        // SAFETY: `raw` is the loaned payload of the sample being delivered, alive for
+        // the lifetime 'a of this value; `dst` is valid for `dst.len()` bytes.
+        unsafe { crom_z_payload_read(self.raw, dst.as_mut_ptr(), dst.len()) }
+    }
+
+    /// Copies the whole payload into a new vector.
+    pub fn to_vec(&self) -> Vec<u8> {
+        let mut out = vec![0u8; self.len];
+        let n = self.read_into(&mut out);
+        out.truncate(n);
+        out
+    }
+}
+
+/// A received sample whose payload has not been copied out of Zenoh yet.
+#[derive(Debug, Clone, Copy)]
+pub struct RawSample<'a> {
+    /// Key expression the sample was published on.
+    pub key: &'a str,
+    /// Payload, to be read by the callback.
+    pub payload: Payload<'a>,
+    /// Attachment bytes, if the publisher sent one.
+    pub attachment: Option<&'a [u8]>,
+    /// Put or delete.
+    pub kind: SampleKind,
+}
+
+unsafe extern "C" fn call_raw_closure<F: Fn(RawSample<'_>)>(
+    ctx: *mut c_void,
+    key: *const c_char,
+    key_len: usize,
+    payload: *const c_void,
+    payload_len: usize,
+    att: *const u8,
+    att_len: usize,
+    kind: c_int,
+) {
+    // SAFETY: the shim passes pointers valid for the given lengths during this call.
+    let (key, attachment) =
+        unsafe { (slice(key as *const u8, key_len), (!att.is_null()).then(|| slice(att, att_len))) };
+    let Ok(key) = std::str::from_utf8(key) else { return };
+    let kind = if kind == 0 { SampleKind::Put } else { SampleKind::Delete };
+    let payload = Payload { raw: payload, len: payload_len, _borrow: std::marker::PhantomData };
+    // SAFETY: `ctx` is the Box<F> leaked in `declare_subscriber_raw`, alive until `drop_closure`.
+    let callback = unsafe { &*(ctx as *const F) };
+    // A panic must not unwind into C.
+    let _ = catch_unwind(AssertUnwindSafe(|| callback(RawSample { key, payload, attachment, kind })));
+}
+
+unsafe extern "C" fn call_closure<F: Fn(Sample<'_>)>(
+    ctx: *mut c_void,
+    key: *const c_char,
+    key_len: usize,
+    payload: *const u8,
+    payload_len: usize,
+    att: *const u8,
+    att_len: usize,
+    kind: c_int,
+) {
+    // SAFETY: the shim passes pointers valid for the given lengths during this call;
+    // empty buffers may come as NULL, which `slice` maps to an empty slice.
+    let (key, payload, attachment) = unsafe {
+        (slice(key as *const u8, key_len), slice(payload, payload_len), (!att.is_null()).then(|| slice(att, att_len)))
+    };
+    let Ok(key) = std::str::from_utf8(key) else { return };
+    let kind = if kind == 0 { SampleKind::Put } else { SampleKind::Delete };
+    // SAFETY: `ctx` is the Box<F> leaked in `subscribe`, alive until `drop_closure`.
+    let callback = unsafe { &*(ctx as *const F) };
+    // A panic must not unwind into C.
+    let _ = catch_unwind(AssertUnwindSafe(|| callback(Sample { key, payload, attachment, kind })));
+}
+
+unsafe extern "C" fn drop_closure<F>(ctx: *mut c_void) {
+    // SAFETY: called once by the shim with the pointer leaked in `subscribe`.
+    drop(unsafe { Box::from_raw(ctx as *mut F) });
+}
+
+// SAFETY (caller): `ptr` is valid for `len` bytes, or `len` is 0.
+unsafe fn slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    if ptr.is_null() || len == 0 {
+        &[]
+    } else {
+        // SAFETY: guaranteed by the caller.
+        unsafe { std::slice::from_raw_parts(ptr, len) }
+    }
+}
+
+/// A declared publisher; undeclared on drop.
+pub struct Publisher {
+    raw: *mut RawPublisher,
+    _session: Arc<SessionInner>,
+}
+
+// SAFETY: zenoh-c publishers can be used from any thread; freed once in Drop.
+unsafe impl Send for Publisher {}
+// SAFETY: `put` takes the zenoh-c publisher by shared reference.
+unsafe impl Sync for Publisher {}
+
+impl Publisher {
+    /// Sends a sample, with an optional attachment.
+    pub fn put(&self, payload: &[u8], attachment: Option<&[u8]>) -> Result<(), SessionError> {
+        let (att, att_len) = match attachment {
+            Some(a) => (a.as_ptr(), a.len()),
+            None => (std::ptr::null(), 0),
+        };
+        // SAFETY: the publisher is alive; buffers are valid for their lengths and copied by the shim.
+        let r = unsafe { crom_z_put(self.raw, payload.as_ptr(), payload.len(), att, att_len) };
+        if r == 0 {
+            Ok(())
+        } else {
+            Err(SessionError::PutFailed)
+        }
+    }
+}
+
+impl Drop for Publisher {
+    fn drop(&mut self) {
+        // SAFETY: `raw` came from crom_z_declare_publisher and is released once; the session is still alive.
+        unsafe { crom_z_undeclare_publisher(self.raw) }
+    }
+}
+
+/// A declared subscriber; undeclared on drop, after which the callback is never called again.
+pub struct Subscriber {
+    raw: *mut RawSubscriber,
+    _session: Arc<SessionInner>,
+}
+
+// SAFETY: the handle only undeclares; zenoh-c allows that from any thread.
+unsafe impl Send for Subscriber {}
+// SAFETY: it has no methods taking `&self`.
+unsafe impl Sync for Subscriber {}
+
+impl Drop for Subscriber {
+    fn drop(&mut self) {
+        // SAFETY: `raw` came from a declare call and is released once; the session is still alive.
+        unsafe { crom_z_undeclare_subscriber(self.raw) }
+    }
+}
+
+/// A liveliness token; withdrawn on drop.
+pub struct Token {
+    raw: *mut RawToken,
+    _session: Arc<SessionInner>,
+}
+
+// SAFETY: the handle only undeclares; zenoh-c allows that from any thread.
+unsafe impl Send for Token {}
+// SAFETY: it has no methods taking `&self`.
+unsafe impl Sync for Token {}
+
+impl Drop for Token {
+    fn drop(&mut self) {
+        // SAFETY: `raw` came from crom_z_declare_token and is released once; the session is still alive.
+        unsafe { crom_z_undeclare_token(self.raw) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_presets() {
+        let c = Config::client("tcp/localhost:7447");
+        assert_eq!(
+            c.entries(),
+            [
+                ("mode".to_string(), "\"client\"".to_string()),
+                ("connect/endpoints".to_string(), "[\"tcp/localhost:7447\"]".to_string()),
+                ("scouting/multicast/enabled".to_string(), "false".to_string()),
+            ]
+        );
+        assert_eq!(Config::listening_peer("tcp/127.0.0.1:1").entries()[1].0, "listen/endpoints");
+        assert_eq!(Config::connecting_peer("tcp/127.0.0.1:1").entries()[0].1, "\"peer\"");
+        assert!(Config::new().entries().is_empty());
+        let ros = Config::ros_peer("tcp/localhost:7447");
+        let get = |k: &str| ros.entries().iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("mode"), Some("\"peer\""));
+        assert_eq!(get("connect/endpoints"), Some("[\"tcp/localhost:7447\"]"));
+        assert_eq!(get("listen/endpoints"), Some("[\"tcp/localhost:0\"]"));
+        assert_eq!(get("scouting/multicast/enabled"), Some("false"));
+    }
+
+    #[test]
+    fn config_set_replaces_and_keeps_order() {
+        let c = Config::new().set("a", "1").set("b", "2").set("a", "3");
+        assert_eq!(c.entries(), [("b".to_string(), "2".to_string()), ("a".to_string(), "3".to_string())]);
+    }
+
+    #[test]
+    fn json_strings_are_escaped() {
+        assert_eq!(json_string("tcp/x:1"), "\"tcp/x:1\"");
+        assert_eq!(json_string("a\"b\\c"), "\"a\\\"b\\\\c\"");
+    }
+
+    #[test]
+    fn error_texts() {
+        let all = [
+            SessionError::InvalidConfig("k".into()),
+            SessionError::OpenFailed,
+            SessionError::DeclareFailed("k".into()),
+            SessionError::PutFailed,
+            SessionError::InteriorNul("a\0".into()),
+        ];
+        let mut texts: Vec<String> = all.iter().map(|e| e.to_string()).collect();
+        texts.sort();
+        texts.dedup();
+        assert_eq!(texts.len(), all.len());
+    }
+}

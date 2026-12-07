@@ -1,0 +1,519 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Endpoint records: how the daemon learns what components publish and read.
+//!
+//! A component writes one small text file per endpoint in the domain's
+//! `endpoints` directory and removes it when the endpoint goes away. The daemon
+//! reads the directory to announce the endpoints on the ROS graph and to bridge
+//! them with Zenoh. Records of processes that died are cleaned by the daemon.
+//!
+//! This file-based control plane is the F1 mechanism; the final design gives
+//! this role to a socket protocol with `cromd`.
+
+use crate::names::{validate_fqn, validate_token};
+use crom_idl::{TypeHash, TypeName};
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Extension of record files.
+pub const EXTENSION: &str = "ep";
+
+/// Which side of a topic an endpoint is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Direction {
+    /// The component writes the topic.
+    Publisher,
+    /// The component reads the topic.
+    Subscription,
+}
+
+/// One endpoint of a component.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointRecord {
+    /// Publisher or subscription.
+    pub direction: Direction,
+    /// Process that owns the endpoint.
+    pub pid: u32,
+    /// Node namespace.
+    pub namespace: String,
+    /// Node name.
+    pub node: String,
+    /// Fully qualified topic name.
+    pub topic: String,
+    /// ROS type, `pkg/msg/Name`.
+    pub ros_type: String,
+    /// Type hash.
+    pub type_hash: TypeHash,
+    /// Largest payload in bytes the endpoint handles.
+    pub capacity: u64,
+    /// History depth announced on the ROS graph.
+    pub depth: u32,
+    /// Reliable (true) or best effort.
+    pub reliable: bool,
+    /// Transient local (true) or volatile.
+    pub transient_local: bool,
+    /// The type carries a byte buffer (`TypeDescription::has_byte_buffer`), which
+    /// changes how ROS 2 names its data channel.
+    pub byte_buffer: bool,
+    /// Id of the writer among those of the topic: with the topic, it names the
+    /// shared memory slot the publisher writes. Empty for a subscription.
+    pub slot: String,
+}
+
+/// A record that cannot be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordError(pub String);
+
+impl fmt::Display for RecordError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid endpoint record: {}", self.0)
+    }
+}
+
+impl std::error::Error for RecordError {}
+
+impl EndpointRecord {
+    /// Checks every field against the ROS naming rules.
+    pub fn validate(&self) -> Result<(), RecordError> {
+        let err = |what: &str, value: &str| RecordError(format!("{what} '{value}'"));
+        validate_fqn(&self.namespace).map_err(|_| err("namespace", &self.namespace))?;
+        validate_token(&self.node).map_err(|_| err("node", &self.node))?;
+        validate_fqn(&self.topic).map_err(|_| err("topic", &self.topic))?;
+        if self.topic == "/" {
+            return Err(err("topic", &self.topic));
+        }
+        TypeName::parse(&self.ros_type).map_err(|_| err("type", &self.ros_type))?;
+        if self.pid == 0 {
+            return Err(err("pid", "0"));
+        }
+        let slot_ok = match self.direction {
+            Direction::Publisher => {
+                !self.slot.is_empty()
+                    && self.slot.len() <= 64
+                    && self.slot.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            }
+            Direction::Subscription => self.slot.is_empty(),
+        };
+        if !slot_ok {
+            return Err(err("slot", &self.slot));
+        }
+        Ok(())
+    }
+
+    /// Text form: one `key=value` per line.
+    pub fn to_text(&self) -> String {
+        format!(
+            "direction={}\npid={}\nnamespace={}\nnode={}\ntopic={}\ntype={}\nhash={}\ncapacity={}\ndepth={}\n\
+             reliable={}\ntransient_local={}\nbyte_buffer={}\nslot={}\n",
+            match self.direction {
+                Direction::Publisher => "pub",
+                Direction::Subscription => "sub",
+            },
+            self.pid,
+            self.namespace,
+            self.node,
+            self.topic,
+            self.ros_type,
+            self.type_hash,
+            self.capacity,
+            self.depth,
+            self.reliable,
+            self.transient_local,
+            self.byte_buffer,
+            self.slot,
+        )
+    }
+
+    /// Parses the text form. Every key must appear exactly once; unknown keys are errors.
+    pub fn parse(text: &str) -> Result<Self, RecordError> {
+        const KEYS: [&str; 13] = [
+            "direction",
+            "pid",
+            "namespace",
+            "node",
+            "topic",
+            "type",
+            "hash",
+            "capacity",
+            "depth",
+            "reliable",
+            "transient_local",
+            "byte_buffer",
+            "slot",
+        ];
+        let mut values: [Option<&str>; 13] = [None; 13];
+        for line in text.lines() {
+            let (key, value) = line.split_once('=').ok_or_else(|| RecordError(format!("line '{line}'")))?;
+            let i = KEYS.iter().position(|k| *k == key).ok_or_else(|| RecordError(format!("unknown key '{key}'")))?;
+            if values[i].replace(value).is_some() {
+                return Err(RecordError(format!("repeated key '{key}'")));
+            }
+        }
+        let get = |key: &str| -> Result<&str, RecordError> {
+            let i = KEYS.iter().position(|k| *k == key).expect("known key");
+            values[i].ok_or_else(|| RecordError(format!("missing key '{key}'")))
+        };
+        let number = |key: &str| -> Result<u64, RecordError> {
+            let v = get(key)?;
+            let digits = !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+            v.parse::<u64>().ok().filter(|_| digits).ok_or_else(|| RecordError(format!("{key} '{v}'")))
+        };
+        let flag = |key: &str| -> Result<bool, RecordError> {
+            match get(key)? {
+                "true" => Ok(true),
+                "false" => Ok(false),
+                v => Err(RecordError(format!("{key} '{v}'"))),
+            }
+        };
+        let narrow = |key: &str| -> Result<u32, RecordError> {
+            u32::try_from(number(key)?).map_err(|_| RecordError(format!("{key} out of range")))
+        };
+        let record = EndpointRecord {
+            direction: match get("direction")? {
+                "pub" => Direction::Publisher,
+                "sub" => Direction::Subscription,
+                v => return Err(RecordError(format!("direction '{v}'"))),
+            },
+            pid: narrow("pid")?,
+            namespace: get("namespace")?.to_string(),
+            node: get("node")?.to_string(),
+            topic: get("topic")?.to_string(),
+            ros_type: get("type")?.to_string(),
+            type_hash: TypeHash::parse(get("hash")?).ok_or_else(|| RecordError("hash".to_string()))?,
+            capacity: number("capacity")?,
+            depth: narrow("depth")?,
+            reliable: flag("reliable")?,
+            transient_local: flag("transient_local")?,
+            byte_buffer: flag("byte_buffer")?,
+            slot: get("slot")?.to_string(),
+        };
+        record.validate()?;
+        Ok(record)
+    }
+}
+
+static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
+
+/// A record present on disk for as long as this value lives.
+#[derive(Debug)]
+pub struct EndpointFile {
+    path: PathBuf,
+}
+
+impl EndpointFile {
+    /// Writes the record into `dir` (created if missing). The file appears complete or not at all.
+    pub fn publish(dir: &Path, record: &EndpointRecord) -> io::Result<Self> {
+        record.validate().map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        std::fs::create_dir_all(dir)?;
+        let n = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+        let stem = format!("{}-{}", std::process::id(), n);
+        let tmp = dir.join(format!(".{stem}.tmp"));
+        let path = dir.join(format!("{stem}.{EXTENSION}"));
+        std::fs::write(&tmp, record.to_text())?;
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        Ok(EndpointFile { path })
+    }
+
+    /// Where the record is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for EndpointFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Reads every record file in `dir`, sorted by path. A missing directory is empty.
+/// Unreadable or malformed files come back as errors, so the caller can report them.
+pub fn scan(dir: &Path) -> io::Result<Vec<(PathBuf, Result<EndpointRecord, RecordError>)>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().and_then(|e| e.to_str()) != Some(EXTENSION) {
+            continue;
+        }
+        let record = match std::fs::read_to_string(&path) {
+            Ok(text) => EndpointRecord::parse(&text),
+            // Removed between listing and reading: it is simply gone.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => Err(RecordError(format!("cannot read: {e}"))),
+        };
+        out.push((path, record));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HASH: &str = "RIHS01_5509d866a579951f2fc6c19577c32605ba16f308cae7b498341d79536d4eb06b";
+
+    fn record() -> EndpointRecord {
+        EndpointRecord {
+            direction: Direction::Publisher,
+            pid: 1234,
+            namespace: "/robot1".into(),
+            node: "talker".into(),
+            topic: "/robot1/chatter".into(),
+            ros_type: "example_interfaces/msg/String".into(),
+            type_hash: TypeHash::parse(HASH).unwrap(),
+            capacity: 65536,
+            depth: 10,
+            reliable: true,
+            transient_local: false,
+            byte_buffer: false,
+            slot: "1234-0".into(),
+        }
+    }
+
+    fn subscription() -> EndpointRecord {
+        EndpointRecord { direction: Direction::Subscription, slot: String::new(), ..record() }
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("crom-core-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn text_round_trip() {
+        let r = record();
+        assert_eq!(EndpointRecord::parse(&r.to_text()), Ok(r.clone()));
+        let other = EndpointRecord {
+            direction: Direction::Subscription,
+            pid: u32::MAX,
+            namespace: "/".into(),
+            capacity: u64::MAX,
+            depth: u32::MAX,
+            reliable: false,
+            transient_local: true,
+            byte_buffer: true,
+            slot: String::new(),
+            ..r
+        };
+        assert_eq!(EndpointRecord::parse(&other.to_text()), Ok(other));
+    }
+
+    #[test]
+    fn text_is_stable() {
+        assert_eq!(
+            record().to_text(),
+            format!(
+                "direction=pub\npid=1234\nnamespace=/robot1\nnode=talker\ntopic=/robot1/chatter\n\
+                 type=example_interfaces/msg/String\nhash={HASH}\ncapacity=65536\ndepth=10\nreliable=true\n\
+                 transient_local=false\nbyte_buffer=false\nslot=1234-0\n"
+            )
+        );
+        assert!(subscription().to_text().ends_with("byte_buffer=false\nslot=\n"));
+    }
+
+    #[test]
+    fn key_order_does_not_matter() {
+        let mut lines: Vec<String> = record().to_text().lines().map(str::to_string).collect();
+        lines.reverse();
+        assert_eq!(EndpointRecord::parse(&lines.join("\n")), Ok(record()));
+    }
+
+    #[test]
+    fn parse_rejects_bad_structure() {
+        let good = record().to_text();
+        let without = |key: &str| good.lines().filter(|l| !l.starts_with(key)).collect::<Vec<_>>().join("\n");
+        for key in [
+            "direction",
+            "pid",
+            "namespace",
+            "node",
+            "topic",
+            "type",
+            "hash",
+            "capacity",
+            "depth",
+            "reliable",
+            "transient_local",
+            "byte_buffer",
+            "slot",
+        ] {
+            let e = EndpointRecord::parse(&without(&format!("{key}="))).unwrap_err();
+            assert_eq!(e, RecordError(format!("missing key '{key}'")), "{key}");
+        }
+        assert_eq!(EndpointRecord::parse(""), Err(RecordError("missing key 'direction'".into())));
+        assert_eq!(EndpointRecord::parse(&format!("{good}pid=1\n")), Err(RecordError("repeated key 'pid'".into())));
+        assert_eq!(EndpointRecord::parse(&format!("{good}extra=1\n")), Err(RecordError("unknown key 'extra'".into())));
+        assert_eq!(EndpointRecord::parse(&format!("{good}garbage\n")), Err(RecordError("line 'garbage'".into())));
+        assert!(EndpointRecord::parse(&format!("{good}\n\n")).is_err(), "blank lines are not records");
+    }
+
+    #[test]
+    fn parse_rejects_bad_values() {
+        let good = record().to_text();
+        let with = |key: &str, value: &str| {
+            good.lines()
+                .map(|l| if l.starts_with(&format!("{key}=")) { format!("{key}={value}") } else { l.to_string() })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        for (key, value) in [
+            ("direction", "both"),
+            ("direction", ""),
+            ("pid", "0"),
+            ("pid", "-1"),
+            ("pid", "4294967296"),
+            ("pid", "12a"),
+            ("pid", ""),
+            ("namespace", "robot1"),
+            ("namespace", ""),
+            ("node", "a/b"),
+            ("node", ""),
+            ("topic", "/"),
+            ("topic", "chatter"),
+            ("topic", "/a//b"),
+            ("type", "String"),
+            ("type", "example_interfaces::msg::dds_::String_"),
+            ("hash", "RIHS01_00"),
+            ("hash", ""),
+            ("capacity", "-1"),
+            ("capacity", "1e3"),
+            ("capacity", "18446744073709551616"),
+            ("depth", "4294967296"),
+            ("depth", "+1"),
+            ("reliable", "yes"),
+            ("reliable", "True"),
+            ("transient_local", "1"),
+            ("byte_buffer", "cpu"),
+            ("byte_buffer", ""),
+            ("slot", ""),
+            ("slot", "a b"),
+            ("slot", "a.b"),
+            ("slot", "a#b"),
+            ("slot", "a/b"),
+        ] {
+            assert!(EndpointRecord::parse(&with(key, value)).is_err(), "{key}={value:?} should be rejected");
+        }
+        // Zero capacity and depth are legal values.
+        assert!(EndpointRecord::parse(&with("capacity", "0")).is_ok());
+        assert!(EndpointRecord::parse(&with("depth", "0")).is_ok());
+        // Slot ids: 1 to 64 letters, digits, '_' or '-'.
+        assert!(EndpointRecord::parse(&with("slot", &"a".repeat(64))).is_ok());
+        assert!(EndpointRecord::parse(&with("slot", &"a".repeat(65))).is_err());
+        assert!(EndpointRecord::parse(&with("slot", "gw_1-A")).is_ok());
+    }
+
+    #[test]
+    fn validate_catches_what_parse_would() {
+        assert_eq!(record().validate(), Ok(()));
+        for bad in [
+            EndpointRecord { namespace: "x".into(), ..record() },
+            EndpointRecord { node: "a b".into(), ..record() },
+            EndpointRecord { topic: "/".into(), ..record() },
+            EndpointRecord { topic: "rel".into(), ..record() },
+            EndpointRecord { ros_type: "bad".into(), ..record() },
+            EndpointRecord { pid: 0, ..record() },
+            EndpointRecord { slot: String::new(), ..record() },
+            EndpointRecord { slot: "a b".into(), ..record() },
+            // A subscription writes nothing, so it names no slot.
+            EndpointRecord { slot: "1-0".into(), ..subscription() },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+            assert!(EndpointRecord::parse(&bad.to_text()).is_err());
+        }
+    }
+
+    #[test]
+    fn file_lifecycle() {
+        let root = temp_dir("lifecycle");
+        let dir = root.join("nested/endpoints");
+        assert!(scan(&dir).unwrap().is_empty(), "a missing directory is empty");
+
+        let a = EndpointFile::publish(&dir, &record()).unwrap();
+        let b = EndpointFile::publish(&dir, &subscription()).unwrap();
+        assert_ne!(a.path(), b.path());
+        assert!(a.path().file_name().unwrap().to_str().unwrap().starts_with(&format!("{}-", std::process::id())));
+
+        let found = scan(&dir).unwrap();
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|(_, r)| r.is_ok()));
+        let directions: Vec<Direction> = found.iter().map(|(_, r)| r.as_ref().unwrap().direction).collect();
+        assert!(directions.contains(&Direction::Publisher) && directions.contains(&Direction::Subscription));
+
+        drop(a);
+        let found = scan(&dir).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, b.path());
+        drop(b);
+        assert!(scan(&dir).unwrap().is_empty());
+        // No temporary files left behind.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn scan_reports_malformed_files_and_ignores_others() {
+        let dir = temp_dir("scan");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _good = EndpointFile::publish(&dir, &record()).unwrap();
+        std::fs::write(dir.join("0-broken.ep"), "direction=pub\n").unwrap();
+        std::fs::write(dir.join("0-binary.ep"), [0xff, 0xfe, 0x00]).unwrap();
+        std::fs::write(dir.join(".999-0.tmp"), record().to_text()).unwrap();
+        std::fs::write(dir.join("notes.txt"), "hello").unwrap();
+        std::fs::create_dir(dir.join("subdir.ep")).unwrap();
+
+        let found = scan(&dir).unwrap();
+        let name = |p: &PathBuf| p.file_name().unwrap().to_str().unwrap().to_string();
+        let bad: Vec<String> = found.iter().filter(|(_, r)| r.is_err()).map(|(p, _)| name(p)).collect();
+        assert_eq!(bad, ["0-binary.ep", "0-broken.ep", "subdir.ep"]);
+        assert_eq!(found.iter().filter(|(_, r)| r.is_ok()).count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn publish_refuses_invalid_records() {
+        let dir = temp_dir("invalid");
+        let e = EndpointFile::publish(&dir, &EndpointRecord { topic: "bad".into(), ..record() }).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert!(!dir.exists(), "nothing is created for an invalid record");
+    }
+
+    #[test]
+    fn publish_into_a_path_that_is_a_file_fails_cleanly() {
+        let root = temp_dir("notdir");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("file");
+        std::fs::write(&file, "x").unwrap();
+        assert!(EndpointFile::publish(&file, &record()).is_err());
+        assert!(scan(&file).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn error_text() {
+        assert_eq!(RecordError("x".into()).to_string(), "invalid endpoint record: x");
+    }
+}

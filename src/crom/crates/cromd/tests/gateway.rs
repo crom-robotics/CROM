@@ -1,0 +1,875 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Gateway tests against an "external" Zenoh peer in this process.
+//! No router, no ROS, no multicast: the gateway listens on a private loopback port.
+
+use crom::{Component, Domain, Message, MessageError, Options};
+use crom_idl::{MemorySource, Registry, TypeHash};
+use crom_zenoh::protocol::{
+    topic_key, Attachment, Durability, Endpoint, Entity, EntityKind, Qos, Reliability, LIVELINESS_PREFIX,
+};
+use crom_zenoh::session::{Config, SampleKind, Session, Subscriber, Token};
+use cromd::{Gateway, GatewayConfig, Stats};
+use std::collections::BTreeMap;
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+const QUIET: Duration = Duration::from_millis(300);
+const DOMAIN: u32 = 9;
+const TEXT: &str = "test_msgs/msg/Text";
+
+fn interfaces() -> MemorySource {
+    let mut s = MemorySource::new();
+    s.insert(TEXT, "string data").insert("test_msgs/msg/Other", "uint8 x");
+    s
+}
+
+fn hash_of(ros_type: &str) -> TypeHash {
+    Registry::new(interfaces()).hash(ros_type).unwrap()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Text(String);
+
+impl Message for Text {
+    const TYPE: &'static str = TEXT;
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        out.extend_from_slice(&encode_text(&self.0));
+        Ok(())
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        let len = bytes.get(4..8).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+        match len.and_then(|l| bytes.get(8..8 + l.checked_sub(1)?)) {
+            Some(text) => Ok(Text(String::from_utf8_lossy(text).into_owned())),
+            None => Err(MessageError("truncated".into())),
+        }
+    }
+}
+
+fn encode_text(s: &str) -> Vec<u8> {
+    let mut out = crom::cdr::HEADER_LE.to_vec();
+    out.extend_from_slice(&(s.len() as u32 + 1).to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+    out.push(0);
+    out
+}
+
+fn eventually<R>(what: &str, mut f: impl FnMut() -> Option<R>) -> R {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        if let Some(r) = f() {
+            return r;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+type Graph = Arc<Mutex<BTreeMap<String, Entity>>>;
+// Payload and attachment of each sample an external subscriber received.
+type Samples = Receiver<(Vec<u8>, Option<Vec<u8>>)>;
+
+// A domain directory, a gateway on it and an external Zenoh peer.
+struct Fixture {
+    dir: PathBuf,
+    gateway: Option<Gateway>,
+    ext: Session,
+    graph: Graph,
+    _graph_sub: Subscriber,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir =
+            PathBuf::from(format!("/dev/shm/cromd-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&dir);
+        // The port is free when we ask, but another test may take it before the gateway
+        // listens on it: try again with another one.
+        let (gateway, endpoint) = (0..10)
+            .find_map(|_| {
+                let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+                let endpoint = format!("tcp/127.0.0.1:{port}");
+                let domain = Domain::with_dir(DOMAIN, &dir).unwrap();
+                let mut config = GatewayConfig::new(domain, Config::listening_peer(&endpoint));
+                config.scan_period = Duration::from_millis(10);
+                Gateway::start(config).ok().map(|g| (g, endpoint))
+            })
+            .expect("gateway");
+        let ext = Session::open(&Config::connecting_peer(&endpoint)).expect("external peer");
+
+        let graph: Graph = Arc::new(Mutex::new(BTreeMap::new()));
+        let g = graph.clone();
+        let graph_sub = ext
+            .declare_liveliness_subscriber(&format!("{LIVELINESS_PREFIX}/**"), true, move |s| {
+                let mut map = g.lock().unwrap();
+                match s.kind {
+                    SampleKind::Put => {
+                        map.insert(s.key.to_string(), Entity::parse(s.key).expect("the gateway emits valid tokens"));
+                    }
+                    SampleKind::Delete => {
+                        map.remove(s.key);
+                    }
+                }
+            })
+            .unwrap();
+        Fixture { dir, gateway: Some(gateway), ext, graph, _graph_sub: graph_sub }
+    }
+
+    fn component(&self, namespace: &str, name: &str) -> Component<MemorySource> {
+        Component::builder(name)
+            .namespace(namespace)
+            .domain(Domain::with_dir(DOMAIN, &self.dir).unwrap())
+            .interfaces(interfaces())
+            .build()
+            .unwrap()
+    }
+
+    fn stats(&self) -> Stats {
+        self.gateway.as_ref().unwrap().stats()
+    }
+
+    // Entities announced by the gateway, as the external peer sees them.
+    fn gateway_entities(&self) -> Vec<Entity> {
+        let zid = self.gateway.as_ref().unwrap().zid().to_string();
+        self.graph.lock().unwrap().values().filter(|e| e.zid == zid).cloned().collect()
+    }
+
+    fn wait_stats(&self, what: &str, f: impl Fn(&Stats) -> bool) -> Stats {
+        eventually(what, || Some(self.stats()).filter(|s| f(s)))
+    }
+
+    // Lets the gateway read the records at least twice more.
+    fn settle(&self) {
+        let now = self.stats().scans;
+        self.wait_stats("two more scans", |s| s.scans >= now + 2);
+    }
+
+    // What a ROS 2 subscriber would do: announce itself and subscribe to the data key.
+    fn external_subscriber(&self, topic: &str, ros_type: &str) -> (Token, Subscriber, Samples) {
+        let hash = hash_of(ros_type);
+        let entity = Entity {
+            domain_id: DOMAIN,
+            zid: self.ext.zid(),
+            node_id: 0,
+            entity_id: 1,
+            kind: EntityKind::Subscription,
+            enclave: "/".into(),
+            namespace: "/".into(),
+            node_name: "external".into(),
+            endpoint: Some(Endpoint {
+                name: topic.into(),
+                ros_type: ros_type.into(),
+                type_hash: hash,
+                qos: Qos::default(),
+                backends: vec![],
+            }),
+        };
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let sub = self
+            .ext
+            .declare_subscriber(&topic_key(DOMAIN, topic, ros_type, &hash, None).unwrap(), move |s| {
+                let _ = tx.lock().unwrap().send((s.payload.to_vec(), s.attachment.map(<[u8]>::to_vec)));
+            })
+            .unwrap();
+        let token = self.ext.declare_token(&entity.token().unwrap()).unwrap();
+        (token, sub, rx)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.gateway = None;
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn find<'a>(entities: &'a [Entity], kind: EntityKind, name: &str) -> Option<&'a Entity> {
+    entities.iter().find(|e| {
+        e.kind == kind
+            && match &e.endpoint {
+                Some(ep) => ep.name == name,
+                None => e.node_fqn() == name,
+            }
+    })
+}
+
+#[test]
+fn components_appear_on_the_graph_and_leave_it() {
+    let f = Fixture::new();
+    let mut c = f.component("/robot1", "driver");
+    let options = Options { depth: 3, reliable: false, transient_local: true, ..Options::default() };
+    let out = c.connect_out_with::<Text>("status", options).unwrap();
+    let input = c.connect::<Text>("/count").unwrap();
+
+    let entities =
+        eventually("node, publisher and subscription", || Some(f.gateway_entities()).filter(|e| e.len() == 3));
+    let node = find(&entities, EntityKind::Node, "/robot1/driver").expect("node token");
+    assert_eq!((node.domain_id, node.namespace.as_str(), node.node_name.as_str()), (DOMAIN, "/robot1", "driver"));
+    assert_eq!(node.node_id, node.entity_id);
+
+    let publisher = find(&entities, EntityKind::Publisher, "/robot1/status").expect("publisher token");
+    let ep = publisher.endpoint.as_ref().unwrap();
+    assert_eq!((ep.ros_type.as_str(), ep.type_hash), (TEXT, hash_of(TEXT)));
+    assert_eq!(
+        (ep.qos.reliability, ep.qos.durability, ep.qos.depth),
+        (Reliability::BestEffort, Durability::TransientLocal, 3)
+    );
+    assert_eq!((publisher.node_id, publisher.node_name.as_str()), (node.node_id, "driver"));
+
+    let subscription = find(&entities, EntityKind::Subscription, "/count").expect("subscription token");
+    assert_eq!(subscription.endpoint.as_ref().unwrap().qos, Qos::default());
+    let mut ids: Vec<u32> = entities.iter().map(|e| e.entity_id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 3, "entity ids are unique");
+    let s = f.stats();
+    assert_eq!((s.nodes, s.endpoints, s.errors, s.bad_records), (1, 2, 0, 0));
+
+    // The node stays while one of its endpoints does.
+    drop(out);
+    let entities = eventually("the publisher to leave", || Some(f.gateway_entities()).filter(|e| e.len() == 2));
+    assert!(find(&entities, EntityKind::Node, "/robot1/driver").is_some());
+    assert!(find(&entities, EntityKind::Publisher, "/robot1/status").is_none());
+    drop(input);
+    eventually("everything to leave", || f.gateway_entities().is_empty().then_some(()));
+    assert_eq!((f.stats().nodes, f.stats().endpoints), (0, 0));
+}
+
+#[test]
+fn two_components_are_two_nodes() {
+    let f = Fixture::new();
+    let mut a = f.component("/", "talker");
+    let mut b = f.component("/", "listener");
+    let _out = a.connect_out::<Text>("/chatter").unwrap();
+    let _in = b.connect::<Text>("/chatter").unwrap();
+    let entities = eventually("two nodes and two endpoints", || Some(f.gateway_entities()).filter(|e| e.len() == 4));
+    assert!(find(&entities, EntityKind::Node, "/talker").is_some());
+    assert!(find(&entities, EntityKind::Node, "/listener").is_some());
+    // Nobody outside reads: nothing goes out. The reader also listens to external
+    // publishers of its topic, which may join the local writer at any time.
+    let s = f.wait_stats("the inbound bridge", |s| s.inbound == 1);
+    assert_eq!((s.nodes, s.endpoints, s.outbound), (2, 2, 0));
+    f.settle();
+    let s = f.stats();
+    assert_eq!((s.forwarded_out, s.forwarded_in, s.errors), (0, 0, 0));
+    assert_eq!(crom_shm::writers(&f.dir, "/chatter").unwrap().len(), 1, "no slot until external data arrives");
+}
+
+#[test]
+fn nothing_leaves_without_an_external_subscriber() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "talker");
+    let mut out = c.connect_out::<Text>("/chatter").unwrap();
+    f.wait_stats("the publisher to be announced", |s| s.endpoints == 1);
+
+    // A raw Zenoh subscriber that does not announce itself is not a ROS subscriber.
+    let (tx, rx) = channel();
+    let tx = Mutex::new(tx);
+    let _spy = f
+        .ext
+        .declare_subscriber(&topic_key(DOMAIN, "/chatter", TEXT, &hash_of(TEXT), None).unwrap(), move |s| {
+            let _ = tx.lock().unwrap().send(s.payload.to_vec());
+        })
+        .unwrap();
+    for i in 0..20 {
+        out.set(&Text(format!("unheard {i}"))).unwrap();
+    }
+    f.settle();
+    assert_eq!(rx.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout));
+    let s = f.stats();
+    assert_eq!((s.forwarded_out, s.outbound), (0, 0));
+}
+
+#[test]
+fn forwarding_starts_and_stops_with_external_subscribers() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "talker");
+    let mut out = c.connect_out::<Text>("/chatter").unwrap();
+    out.set(&Text("before anyone listened".into())).unwrap();
+
+    let (token, _sub, rx) = f.external_subscriber("/chatter", TEXT);
+    f.wait_stats("the forwarder to start", |s| s.outbound == 1);
+    // A volatile topic starts from now: the old value is not sent.
+    assert_eq!(rx.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout));
+
+    let before = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i64;
+    let mut gid = None;
+    for i in 1..=5i64 {
+        out.set(&Text(format!("message {i}"))).unwrap();
+        let (payload, attachment) = rx.recv_timeout(TIMEOUT).expect("forwarded sample");
+        assert_eq!(payload, encode_text(&format!("message {i}")));
+        let a = Attachment::decode(&attachment.expect("attachment")).unwrap();
+        assert_eq!(a.sequence, i, "consecutive, starting at 1");
+        assert!(a.timestamp_ns >= before, "the stamp is the time of writing");
+        assert_eq!(*gid.get_or_insert(a.gid), a.gid, "one publisher, one gid");
+    }
+    assert_eq!(f.stats().forwarded_out, 5);
+
+    drop(token);
+    f.wait_stats("the forwarder to stop", |s| s.outbound == 0);
+    out.set(&Text("after they left".into())).unwrap();
+    f.settle();
+    assert_eq!(rx.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout));
+    assert_eq!(f.stats().forwarded_out, 5);
+}
+
+#[test]
+fn a_subscriber_of_another_type_does_not_start_forwarding() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "talker");
+    let mut out = c.connect_out::<Text>("/chatter").unwrap();
+    let (_token, _sub, rx) = f.external_subscriber("/chatter", "test_msgs/msg/Other");
+    let (_token2, _sub2, _rx2) = f.external_subscriber("/elsewhere", TEXT);
+    f.wait_stats("the publisher to be announced", |s| s.endpoints == 1);
+    out.set(&Text("x".into())).unwrap();
+    f.settle();
+    assert_eq!(f.stats().outbound, 0);
+    assert_eq!(rx.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout));
+}
+
+#[test]
+fn a_latched_topic_sends_its_value_to_a_late_subscriber() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "map_server");
+    let options = Options { transient_local: true, depth: 1, ..Options::default() };
+    let mut out = c.connect_out_with::<Text>("/map", options).unwrap();
+    out.set(&Text("the map".into())).unwrap();
+
+    let (_token, _sub, rx) = f.external_subscriber("/map", TEXT);
+    let (payload, attachment) = rx.recv_timeout(TIMEOUT).expect("the latched value");
+    assert_eq!(payload, encode_text("the map"));
+    assert_eq!(Attachment::decode(&attachment.unwrap()).unwrap().sequence, 1);
+    assert_eq!(rx.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout), "sent once");
+}
+
+#[test]
+fn external_data_reaches_local_readers() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "listener");
+    let mut input = c.connect_with::<Text>("/chatter", Options::with_capacity(64)).unwrap();
+    f.wait_stats("the inbound bridge", |s| s.inbound == 1);
+    assert_eq!(input.get().unwrap(), None);
+
+    let publisher =
+        f.ext.declare_publisher(&topic_key(DOMAIN, "/chatter", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
+    let stamped = Attachment { sequence: 41, timestamp_ns: 1_234_567_890_123, gid: [7; 16] };
+    // The first samples may leave before the peers are connected: repeat until one lands.
+    let first = eventually("an external sample", || {
+        publisher.put(&encode_text("from outside"), Some(&stamped.encode())).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        input.get().unwrap().cloned()
+    });
+    assert_eq!(first, Text("from outside".into()));
+    assert_eq!(input.info().unwrap().stamp_ns, 1_234_567_890_123, "the source timestamp is kept");
+    assert!(input.has_writer());
+    let received = f.stats().forwarded_in;
+    assert!(received >= 1);
+
+    // Larger than the reader asked for: discarded and counted, nothing breaks.
+    publisher.put(&encode_text(&"x".repeat(500)), Some(&stamped.encode())).unwrap();
+    f.wait_stats("the oversized sample to be dropped", |s| s.dropped_in == 1);
+    assert_eq!(input.get().unwrap(), Some(&Text("from outside".into())));
+
+    // Without attachment the stamp is the arrival time.
+    publisher.put(&encode_text("no metadata"), None).unwrap();
+    let got = eventually("the next sample", || input.get().unwrap().filter(|t| t.0 == "no metadata").cloned());
+    assert_eq!(got.0, "no metadata");
+    assert!(input.info().unwrap().age() < Duration::from_secs(5));
+    assert_eq!(f.stats().errors, 0);
+
+    // When the last local reader goes, so does the bridge.
+    drop(input);
+    f.wait_stats("the bridge to stop", |s| s.inbound == 0);
+    let quiet = f.stats().forwarded_in;
+    publisher.put(&encode_text("nobody home"), None).unwrap();
+    f.settle();
+    assert_eq!(f.stats().forwarded_in, quiet);
+}
+
+#[test]
+fn readers_of_one_external_topic_share_the_bridge_with_the_largest_size() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "listener");
+    let mut small = c.connect_with::<Text>("/chatter", Options::with_capacity(32)).unwrap();
+    f.wait_stats("the bridge", |s| s.inbound == 1);
+    let mut large = c.connect_with::<Text>("/chatter", Options::with_capacity(4096)).unwrap();
+    f.settle();
+    assert_eq!(f.stats().inbound, 1);
+
+    let publisher =
+        f.ext.declare_publisher(&topic_key(DOMAIN, "/chatter", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
+    let long = "y".repeat(1000);
+    let got = eventually("a sample only the larger size admits", || {
+        publisher.put(&encode_text(&long), None).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        large.get().unwrap().cloned()
+    });
+    assert_eq!(got.0, long);
+    let also = eventually("the other reader", || small.get().unwrap().cloned());
+    assert_eq!(also.0, long);
+}
+
+#[test]
+fn local_and_external_writers_share_a_topic() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "node");
+    let mut out = c.connect_out::<Text>("/chatter").unwrap();
+    let mut input = c.connect::<Text>("/chatter").unwrap();
+    f.wait_stats("both endpoints and the bridge", |s| s.endpoints == 2 && s.inbound == 1);
+    out.set(&Text("local".into())).unwrap();
+    assert_eq!(input.get().unwrap(), Some(&Text("local".into())));
+
+    // An external publisher is one more writer of the topic: the gateway writes for it.
+    let publisher =
+        f.ext.declare_publisher(&topic_key(DOMAIN, "/chatter", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
+    let got = eventually("an external sample next to the local ones", || {
+        publisher.put(&encode_text("external"), None).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        input.get().unwrap().filter(|t| t.0 == "external").cloned()
+    });
+    assert_eq!(got.0, "external");
+    assert_eq!(input.writers(), 2);
+    assert_eq!(crom_shm::writers(&f.dir, "/chatter").unwrap().len(), 2);
+    assert!(crom_shm::writers(&f.dir, "/chatter").unwrap().contains(&cromd::GATEWAY_WRITER.to_string()));
+
+    // Both keep arriving, each from its writer.
+    f.settle();
+    let _ = input.drain(|_, _| ()).unwrap();
+    out.set(&Text("local again".into())).unwrap();
+    let before = f.stats().forwarded_in;
+    publisher.put(&encode_text("external again"), None).unwrap();
+    f.wait_stats("the external sample", |s| s.forwarded_in > before);
+    let mut seen = Vec::new();
+    assert_eq!(input.drain(|t, _| seen.push(t.0.clone())).unwrap(), 2);
+    assert_eq!(seen, ["local again", "external again"]);
+    let s = f.stats();
+    assert_eq!((s.errors, s.dropped_in), (0, 0));
+
+    // The local writer leaves: the external data still flows.
+    drop(out);
+    let got = eventually("external data alone", || {
+        publisher.put(&encode_text("still external"), None).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        input.get().unwrap().filter(|t| t.0 == "still external").cloned()
+    });
+    assert_eq!(got.0, "still external");
+    assert_eq!(input.writers(), 1);
+}
+
+#[test]
+fn what_the_gateway_sends_out_does_not_come_back_in() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "node");
+    let mut out = c.connect_out::<Text>("/echo").unwrap();
+    let mut input = c.connect::<Text>("/echo").unwrap();
+    // Forwarded out for the external subscriber, and bridged in for the local reader.
+    let (_token, _sub, rx) = f.external_subscriber("/echo", TEXT);
+    f.wait_stats("both bridges", |s| s.outbound == 1 && s.inbound == 1);
+    eventually("the forwarding to work", || {
+        out.set(&Text("warm up".into())).unwrap();
+        rx.recv_timeout(Duration::from_millis(50)).ok()
+    });
+    while rx.recv_timeout(QUIET).is_ok() {}
+    let _ = input.drain(|_, _| ()).unwrap();
+
+    let mut received = 0;
+    for i in 0..20 {
+        out.set(&Text(format!("message {i}"))).unwrap();
+        let (payload, _) = rx.recv_timeout(TIMEOUT).expect("the sample outside");
+        assert_eq!(payload, encode_text(&format!("message {i}")));
+        // The local reader sees it once, from its writer, never again through the gateway.
+        received += input.drain(|t, _| assert_eq!(t.0, format!("message {i}"))).unwrap();
+    }
+    f.settle();
+    received += input.drain(|t, _| panic!("an echo came back: {}", t.0)).unwrap();
+    assert_eq!(received, 20);
+    let s = f.stats();
+    assert_eq!((s.forwarded_in, s.dropped_in, s.errors), (0, 0, 0));
+    assert_eq!(input.writers(), 1, "the gateway wrote nothing into the topic");
+    assert!(!crom_shm::writers(&f.dir, "/echo").unwrap().contains(&cromd::GATEWAY_WRITER.to_string()));
+}
+
+#[test]
+fn every_local_writer_of_a_topic_is_forwarded() {
+    let f = Fixture::new();
+    let mut a = f.component("/", "talker_a");
+    let mut b = f.component("/", "talker_b");
+    let (_token, _sub, rx) = f.external_subscriber("/chatter", TEXT);
+    let mut out_a = a.connect_out::<Text>("/chatter").unwrap();
+    let mut out_b = b.connect_out::<Text>("/chatter").unwrap();
+    f.wait_stats("a forwarder per writer", |s| s.outbound == 2);
+    // The graph shows two publishers of the topic, one per node.
+    let entities = f.gateway_entities();
+    let publishers: Vec<&Entity> = entities
+        .iter()
+        .filter(|e| e.kind == EntityKind::Publisher && e.endpoint.as_ref().is_some_and(|ep| ep.name == "/chatter"))
+        .collect();
+    let mut nodes: Vec<&str> = publishers.iter().map(|e| e.node_name.as_str()).collect();
+    nodes.sort_unstable();
+    assert_eq!(nodes, ["talker_a", "talker_b"]);
+    assert_ne!(publishers[0].entity_id, publishers[1].entity_id);
+
+    // Samples of both arrive, each stream with its own identity and sequence.
+    let mut streams: BTreeMap<[u8; 16], (Vec<u8>, Vec<i64>)> = BTreeMap::new();
+    eventually("samples from both writers", || {
+        out_a.set(&Text("from a".into())).unwrap();
+        out_b.set(&Text("from b".into())).unwrap();
+        while let Ok((payload, attachment)) = rx.recv_timeout(Duration::from_millis(30)) {
+            let a = Attachment::decode(&attachment.expect("an attachment")).unwrap();
+            let stream = streams.entry(a.gid).or_insert_with(|| (payload.clone(), Vec::new()));
+            assert_eq!(stream.0, payload, "one writer, one identity");
+            stream.1.push(a.sequence);
+        }
+        (streams.len() == 2 && streams.values().all(|(_, seqs)| seqs.len() >= 3)).then_some(())
+    });
+    let mut payloads: Vec<&Vec<u8>> = streams.values().map(|(p, _)| p).collect();
+    payloads.sort();
+    assert_eq!(payloads, [&encode_text("from a"), &encode_text("from b")]);
+    for (_, seqs) in streams.values() {
+        assert_eq!(seqs[0], 1);
+        assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "{seqs:?}");
+    }
+
+    // One writer leaves: its forwarder and its publisher go, the other stays.
+    drop(out_a);
+    f.wait_stats("one forwarder", |s| s.outbound == 1);
+    while rx.recv_timeout(QUIET).is_ok() {}
+    out_b.set(&Text("only b".into())).unwrap();
+    assert_eq!(rx.recv_timeout(TIMEOUT).expect("data from the one left").0, encode_text("only b"));
+    eventually("one publisher on the graph", || {
+        let n = f
+            .gateway_entities()
+            .iter()
+            .filter(|e| e.kind == EntityKind::Publisher && e.endpoint.as_ref().is_some_and(|ep| ep.name == "/chatter"))
+            .count();
+        (n == 1).then_some(())
+    });
+    assert_eq!(f.stats().errors, 0);
+}
+
+#[test]
+fn records_of_dead_processes_are_removed() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "alive");
+    let _out = c.connect_out::<Text>("/chatter").unwrap();
+    let dir = Domain::with_dir(DOMAIN, &f.dir).unwrap().endpoints_dir();
+    let own = crom_core::endpoint::scan(&dir).unwrap().remove(0).1.unwrap();
+    // The same record, claimed by a pid that cannot exist.
+    let ghost =
+        crom_core::endpoint::EndpointRecord { pid: 4_194_305, node: "ghost".into(), topic: "/haunted".into(), ..own };
+    let ghost_path = dir.join("4194305-0.ep");
+    std::fs::write(&ghost_path, ghost.to_text()).unwrap();
+
+    eventually("the ghost record to be removed", || (!ghost_path.exists()).then_some(()));
+    f.settle();
+    let entities = f.gateway_entities();
+    assert!(entities.iter().all(|e| e.node_name != "ghost"), "a dead process is never announced");
+    assert_eq!(f.stats().endpoints, 1);
+}
+
+// Entry point of the helper process of the test below. Does nothing in a normal run.
+#[test]
+fn victim_component_entry() {
+    let Ok(dir) = std::env::var("CROMD_TEST_VICTIM_DIR") else { return };
+    let mut c = Component::builder("victim")
+        .namespace("/doomed")
+        .domain(Domain::with_dir(DOMAIN, &dir).unwrap())
+        .interfaces(interfaces())
+        .build()
+        .unwrap();
+    let mut out = c.connect_out::<Text>("/victim_out").unwrap();
+    let mut input = c.connect::<Text>("/shared").unwrap();
+    // Bounded even if the parent forgets about us.
+    for n in 0..15_000 {
+        out.set(&Text(format!("alive {n}"))).unwrap();
+        // Holding the value keeps a buffer of /shared pinned.
+        let _ = input.get().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::process::exit(3);
+}
+
+#[test]
+fn a_killed_component_leaves_no_trace() {
+    let f = Fixture::new();
+    // A topic that admits a single reader: the victim will take that place.
+    let mut owner = f.component("/", "owner");
+    let mut shared =
+        owner.connect_out_with::<Text>("/shared", Options { max_readers: 1, ..Options::default() }).unwrap();
+    shared.set(&Text("pinned by the victim".into())).unwrap();
+
+    let mut victim = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "victim_component_entry", "--nocapture", "--test-threads=1"])
+        .env("CROMD_TEST_VICTIM_DIR", &f.dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+
+    // The victim is on the graph: node, publisher and subscription.
+    let entities = eventually("the victim to be announced", || {
+        Some(f.gateway_entities()).filter(|e| e.iter().filter(|x| x.node_name == "victim").count() == 3)
+    });
+    assert!(find(&entities, EntityKind::Node, "/doomed/victim").is_some());
+    // Its topic is being forwarded to an external subscriber...
+    let (_token, _sub, rx) = f.external_subscriber("/victim_out", TEXT);
+    rx.recv_timeout(TIMEOUT).expect("data from the victim");
+    assert_eq!(f.stats().outbound, 1);
+    // ...and it holds the only reader place of /shared.
+    assert!(matches!(owner.connect::<Text>("/shared"), Err(crom::Error::Shm(crom_shm::Error::TooManyReaders))));
+
+    victim.kill().unwrap();
+    victim.wait().unwrap();
+
+    // Graph: node, publisher and subscription are withdrawn.
+    eventually("the victim to leave the graph", || {
+        f.gateway_entities().iter().all(|e| e.node_name != "victim").then_some(())
+    });
+    let s = f.wait_stats("its forwarder to stop", |s| s.outbound == 0);
+    assert_eq!((s.nodes, s.endpoints), (1, 1), "only the owner and its publisher remain");
+    // Records: nothing of the dead process is left on disk.
+    let dir = Domain::with_dir(DOMAIN, &f.dir).unwrap().endpoints_dir();
+    let left = crom_core::endpoint::scan(&dir).unwrap();
+    assert!(left.iter().all(|(_, r)| r.as_ref().unwrap().pid == std::process::id()), "{left:?}");
+    // Shared memory: its reader place is free again...
+    let mut reader = eventually("the reader place to be reclaimed", || owner.connect::<Text>("/shared").ok());
+    assert_eq!(reader.get().unwrap(), Some(&Text("pinned by the victim".into())));
+    // ...the writer of /shared was never disturbed...
+    assert_eq!(shared.set(&Text("still publishing".into())).unwrap(), 2);
+    assert_eq!(reader.get().unwrap(), Some(&Text("still publishing".into())));
+    // ...and the topic it wrote, which nobody reads, is gone.
+    eventually("the orphan topic to be removed", || {
+        crom_shm::writers(&f.dir, "/victim_out").unwrap().is_empty().then_some(())
+    });
+    // The external subscriber simply stops receiving.
+    while rx.recv_timeout(QUIET).is_ok() {}
+    assert_eq!(f.stats().errors, 0);
+}
+
+#[test]
+fn a_dead_writers_last_value_is_kept_while_someone_reads_it() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "reader");
+    let mut input = c.connect::<Text>("/victim_out").unwrap();
+    let mut victim = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "victim_component_entry", "--nocapture", "--test-threads=1"])
+        .env("CROMD_TEST_VICTIM_DIR", &f.dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    eventually("data from the victim", || input.get().unwrap().cloned());
+    victim.kill().unwrap();
+    victim.wait().unwrap();
+    eventually("the victim to leave the graph", || {
+        f.gateway_entities().iter().all(|e| e.node_name != "victim").then_some(())
+    });
+    f.settle();
+    // The reader still holds its value and sees that the writer is gone.
+    assert!(input.get().unwrap().is_some_and(|t| t.0.starts_with("alive ")));
+    assert!(!input.has_writer());
+    assert_eq!(crom_shm::writers(&f.dir, "/victim_out").unwrap().len(), 1, "not removed under a live reader");
+    // A reader that arrives now does not get what the dead writer left: for it, the
+    // writer is gone, exactly as if it had left in order.
+    let mut late = c.connect::<Text>("/victim_out").unwrap();
+    assert_eq!(late.get().unwrap(), None);
+    assert!(!late.has_writer());
+    assert!(input.get().unwrap().is_some_and(|t| t.0.starts_with("alive ")), "the old reader keeps it");
+
+    // Once nobody reads the topic, the gateway removes the slot it had spared.
+    drop((input, late));
+    eventually("the spared slot to be removed", || {
+        crom_shm::writers(&f.dir, "/victim_out").unwrap().is_empty().then_some(())
+    });
+    assert_eq!(f.stats().errors, 0);
+}
+
+#[test]
+fn a_restarted_gateway_announces_everything_again() {
+    let mut f = Fixture::new();
+    let mut c = f.component("/", "survivor");
+    let mut out = c.connect_out::<Text>("/chatter").unwrap();
+    let mut input = c.connect::<Text>("/chatter").unwrap();
+    eventually("the announcements", || (f.gateway_entities().len() == 3).then_some(()));
+    let first_zid = f.gateway.as_ref().unwrap().zid().to_string();
+
+    // The gateway goes away: the graph forgets the component, local data keeps flowing.
+    f.gateway = None;
+    eventually("the tokens to disappear", || {
+        f.graph.lock().unwrap().values().all(|e| e.zid != first_zid).then_some(())
+    });
+    out.set(&Text("no gateway needed".into())).unwrap();
+    assert_eq!(input.get().unwrap(), Some(&Text("no gateway needed".into())));
+
+    // A new gateway on the same domain finds the records and announces them again.
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let endpoint = format!("tcp/127.0.0.1:{port}");
+    let mut config = GatewayConfig::new(Domain::with_dir(DOMAIN, &f.dir).unwrap(), Config::listening_peer(&endpoint));
+    config.scan_period = Duration::from_millis(10);
+    let second = Gateway::start(config).expect("second gateway");
+    let ext = Session::open(&Config::connecting_peer(&endpoint)).unwrap();
+    let (tx, rx) = channel();
+    let tx = Mutex::new(tx);
+    let _sub = ext
+        .declare_liveliness_subscriber(&format!("{LIVELINESS_PREFIX}/**"), true, move |s| {
+            if s.kind == SampleKind::Put {
+                let _ = tx.lock().unwrap().send(Entity::parse(s.key).unwrap());
+            }
+        })
+        .unwrap();
+    let mut seen = Vec::new();
+    while seen.len() < 3 {
+        let e: Entity = rx.recv_timeout(TIMEOUT).expect("re-announced entity");
+        assert_eq!(e.zid, second.zid());
+        assert_eq!(e.node_name, "survivor");
+        seen.push(e.kind);
+    }
+    assert!(
+        seen.contains(&EntityKind::Node)
+            && seen.contains(&EntityKind::Publisher)
+            && seen.contains(&EntityKind::Subscription)
+    );
+}
+
+#[test]
+fn remapping_moves_the_endpoints_on_the_graph_and_the_bridges() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "mover");
+    let mut out = c.connect_out::<Text>("/out_a").unwrap();
+    let mut input = c.connect::<Text>("/in_a").unwrap();
+    let topics = |f: &Fixture, kind: EntityKind| -> Vec<String> {
+        let mut v: Vec<String> = f
+            .gateway_entities()
+            .into_iter()
+            .filter(|e| e.kind == kind)
+            .filter_map(|e| e.endpoint.map(|ep| ep.name))
+            .collect();
+        v.sort();
+        v
+    };
+    eventually("the first announcements", || (f.gateway_entities().len() == 3).then_some(()));
+    f.wait_stats("the inbound bridge of /in_a", |s| s.inbound == 1);
+
+    // An external subscriber already waits on the name the output will move to.
+    let (_token, _sub, rx) = f.external_subscriber("/out_b", TEXT);
+    out.remap("/out_b").unwrap();
+    input.remap("/in_b").unwrap();
+
+    eventually("the graph to show the new names", || {
+        (topics(&f, EntityKind::Publisher) == ["/out_b"] && topics(&f, EntityKind::Subscription) == ["/in_b"])
+            .then_some(())
+    });
+    // Still one node: the component did not leave and come back.
+    assert_eq!(f.gateway_entities().iter().filter(|e| e.kind == EntityKind::Node).count(), 1);
+
+    // The output is forwarded under its new name...
+    f.wait_stats("the forwarder of /out_b", |s| s.outbound == 1);
+    let (payload, _) = eventually("a sample on the new name", || {
+        out.set(&Text("moved".into())).unwrap();
+        rx.recv_timeout(Duration::from_millis(50)).ok()
+    });
+    assert_eq!(payload, encode_text("moved"));
+
+    // ...and the input is fed from the new external topic, not from the old one.
+    let hash = hash_of(TEXT);
+    let old = f.ext.declare_publisher(&topic_key(DOMAIN, "/in_a", TEXT, &hash, None).unwrap()).unwrap();
+    let new = f.ext.declare_publisher(&topic_key(DOMAIN, "/in_b", TEXT, &hash, None).unwrap()).unwrap();
+    let got = eventually("external data on the new name", || {
+        old.put(&encode_text("stale route"), None).unwrap();
+        new.put(&encode_text("new route"), None).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        input.get().unwrap().cloned()
+    });
+    assert_eq!(got.0, "new route");
+    assert_eq!(f.stats().inbound, 1);
+    assert_eq!(f.stats().errors, 0);
+}
+
+#[test]
+fn malformed_records_are_counted_once_and_ignored() {
+    let f = Fixture::new();
+    let dir = Domain::with_dir(DOMAIN, &f.dir).unwrap().endpoints_dir();
+    std::fs::write(dir.join("1-broken.ep"), "direction=pub\nnonsense\n").unwrap();
+    std::fs::write(dir.join("ignored.txt"), "not a record").unwrap();
+    let mut c = f.component("/", "fine");
+    let _out = c.connect_out::<Text>("/chatter").unwrap();
+    f.wait_stats("the good record", |s| s.endpoints == 1);
+    for _ in 0..3 {
+        f.settle();
+    }
+    let s = f.stats();
+    assert_eq!((s.bad_records, s.endpoints, s.errors), (1, 1, 0));
+    assert!(dir.join("1-broken.ep").exists(), "a file we do not understand is not ours to delete");
+}
+
+#[test]
+fn forwarding_follows_a_writer_that_restarts() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "talker");
+    let (_token, _sub, rx) = f.external_subscriber("/chatter", TEXT);
+
+    let mut first = c.connect_out::<Text>("/chatter").unwrap();
+    f.wait_stats("the forwarder", |s| s.outbound == 1);
+    let gid_first = eventually("a sample from the first writer", || {
+        first.set(&Text("first".into())).unwrap();
+        rx.recv_timeout(Duration::from_millis(50)).ok().map(|(_, a)| Attachment::decode(&a.unwrap()).unwrap().gid)
+    });
+    drop(first);
+    f.wait_stats("the forwarder to stop", |s| s.outbound == 0);
+    while rx.recv_timeout(QUIET).is_ok() {}
+
+    let mut second = c.connect_out::<Text>("/chatter").unwrap();
+    f.wait_stats("a new forwarder", |s| s.outbound == 1);
+    let (payload, attachment) = eventually("a sample from the second writer", || {
+        second.set(&Text("second".into())).unwrap();
+        rx.recv_timeout(Duration::from_millis(50)).ok()
+    });
+    assert_eq!(payload, encode_text("second"));
+    let a = Attachment::decode(&attachment.unwrap()).unwrap();
+    assert_ne!(a.gid, gid_first, "a new publisher has a new identity");
+    assert_eq!(f.stats().errors, 0);
+}
+
+#[test]
+fn stopping_the_gateway_withdraws_everything() {
+    let mut f = Fixture::new();
+    let mut c = f.component("/", "talker");
+    let _out = c.connect_out::<Text>("/chatter").unwrap();
+    let _in = c.connect::<Text>("/other").unwrap();
+    eventually("the announcements", || (f.gateway_entities().len() == 3).then_some(()));
+    let zid = f.gateway.as_ref().unwrap().zid().to_string();
+    assert!(!zid.is_empty());
+
+    f.gateway = None;
+    eventually("every token to disappear", || f.graph.lock().unwrap().values().all(|e| e.zid != zid).then_some(()));
+}
+
+#[test]
+fn starting_without_a_reachable_configuration_is_an_error() {
+    let dir = PathBuf::from(format!("/dev/shm/cromd-test-{}-badcfg", std::process::id()));
+    let config = GatewayConfig::new(Domain::with_dir(DOMAIN, &dir).unwrap(), Config::new().set("mode", "\"bogus\""));
+    let err = Gateway::start(config).expect_err("invalid Zenoh configuration");
+    assert!(err.to_string().contains("mode"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

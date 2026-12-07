@@ -1,0 +1,434 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The `crom` command as a library, so that every subcommand can be tested.
+//!
+//! It looks at the local domain: the endpoint records components leave and the
+//! topics in shared memory. `echo` and `hz` join the domain as a component, so
+//! they also work on topics published by ROS 2 nodes while `cromd` is running.
+
+#![forbid(unsafe_code)]
+
+use crom::{Component, Domain, Options, SampleInfo, Value};
+use crom_core::endpoint::{scan, Direction, EndpointRecord};
+use crom_core::names::node_fqn;
+use crom_idl::{Arity, BaseType, Registry, Source};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
+/// Usage text.
+pub const USAGE: &str = "\
+usage: crom <command>
+
+  node list                         nodes of the domain
+  topic list [-t]                   topics; -t adds their types
+  topic info <topic>                type, publishers and subscribers of a topic
+  topic echo <topic> [<type>] [--once | --count N] [--timeout S]
+                                    print the messages of a topic
+  topic hz <topic> [<type>] [--window N] [--timeout S]
+                                    measure the publishing rate of a topic
+
+The domain is taken from ROS_DOMAIN_ID and CROM_SHM_DIR.
+<type> is only needed when no component of the domain declares the topic.
+";
+
+/// Largest sequence printed in full by `topic echo`.
+const MAX_ITEMS: usize = 16;
+
+// Valid records of the domain; unreadable ones are ignored here (cromd reports them).
+fn records(domain: &Domain) -> Result<Vec<EndpointRecord>, String> {
+    let found =
+        scan(&domain.endpoints_dir()).map_err(|e| format!("cannot read {}: {e}", domain.endpoints_dir().display()))?;
+    Ok(found.into_iter().filter_map(|(_, r)| r.ok()).collect())
+}
+
+/// `crom node list`
+pub fn node_list(domain: &Domain) -> Result<String, String> {
+    let nodes: BTreeSet<String> =
+        records(domain)?.iter().filter_map(|r| node_fqn(&r.namespace, &r.node).ok()).collect();
+    Ok(nodes.into_iter().map(|n| n + "\n").collect())
+}
+
+/// `crom topic list`
+pub fn topic_list(domain: &Domain, with_types: bool) -> Result<String, String> {
+    let mut topics: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for r in records(domain)? {
+        topics.entry(r.topic).or_default().insert(r.ros_type);
+    }
+    let mut out = String::new();
+    for (topic, types) in topics {
+        if with_types {
+            let _ = writeln!(out, "{topic} [{}]", types.into_iter().collect::<Vec<_>>().join(", "));
+        } else {
+            let _ = writeln!(out, "{topic}");
+        }
+    }
+    Ok(out)
+}
+
+/// `crom topic info <topic>`
+pub fn topic_info(domain: &Domain, topic: &str) -> Result<String, String> {
+    let all: Vec<EndpointRecord> = records(domain)?.into_iter().filter(|r| r.topic == topic).collect();
+    if all.is_empty() {
+        return Err(format!("no component of this domain declares '{topic}'"));
+    }
+    let mut out = String::new();
+    let types: BTreeSet<&str> = all.iter().map(|r| r.ros_type.as_str()).collect();
+    let _ = writeln!(out, "Type: {}", types.into_iter().collect::<Vec<_>>().join(", "));
+    let _ = writeln!(out, "Type hash: {}", all[0].type_hash);
+    for (title, direction) in [("Publishers", Direction::Publisher), ("Subscribers", Direction::Subscription)] {
+        let side: Vec<&EndpointRecord> = all.iter().filter(|r| r.direction == direction).collect();
+        let _ = writeln!(out, "{title}: {}", side.len());
+        for r in side {
+            let node = node_fqn(&r.namespace, &r.node).unwrap_or_else(|_| r.node.clone());
+            let qos = format!(
+                "{}, {}, depth {}",
+                if r.reliable { "reliable" } else { "best effort" },
+                if r.transient_local { "transient local" } else { "volatile" },
+                r.depth
+            );
+            let _ = writeln!(out, "  {node} (pid {}, capacity {} B, {qos})", r.pid, r.capacity);
+        }
+    }
+    Ok(out)
+}
+
+// The type and message size of a topic, from the records of the domain.
+fn declared(domain: &Domain, topic: &str) -> Result<Option<(String, u64)>, String> {
+    let all: Vec<EndpointRecord> = records(domain)?.into_iter().filter(|r| r.topic == topic).collect();
+    // A publisher knows best; otherwise any subscriber.
+    let pick = all.iter().find(|r| r.direction == Direction::Publisher).or(all.first());
+    Ok(pick.map(|r| (r.ros_type.clone(), all.iter().map(|r| r.capacity).max().unwrap_or(r.capacity))))
+}
+
+/// Where a subcommand finds the type of a topic and the size of its messages.
+fn resolve_type(domain: &Domain, topic: &str, given: Option<&str>) -> Result<(String, usize), String> {
+    let found = declared(domain, topic)?;
+    let capacity =
+        found.as_ref().map_or(Options::default().capacity, |(_, c)| usize::try_from(*c).unwrap_or(usize::MAX));
+    match (given, found) {
+        (Some(t), _) => Ok((t.to_string(), capacity)),
+        (None, Some((t, _))) => Ok((t, capacity)),
+        (None, None) => Err(format!("no component of this domain declares '{topic}': give its type")),
+    }
+}
+
+/// Prints a message in the style of `ros2 topic echo`.
+pub fn format_message<S: Source>(registry: &mut Registry<S>, ros_type: &str, value: &Value) -> Result<String, String> {
+    let mut out = String::new();
+    write_struct(registry, ros_type, value, 0, &mut out)?;
+    Ok(out)
+}
+
+fn write_struct<S: Source>(
+    registry: &mut Registry<S>,
+    ros_type: &str,
+    value: &Value,
+    depth: usize,
+    out: &mut String,
+) -> Result<(), String> {
+    let spec = registry.spec(ros_type).map_err(|e| e.to_string())?.clone();
+    let Value::Struct(values) = value else { return Err(format!("{ros_type}: not a structure")) };
+    let pad = "  ".repeat(depth);
+    for (field, v) in spec.fields.iter().zip(values) {
+        match (&field.ty.base, &field.ty.arity, v) {
+            (BaseType::Nested(nested), Arity::Single, v) => {
+                let _ = writeln!(out, "{pad}{}:", field.name);
+                write_struct(registry, nested, v, depth + 1, out)?;
+            }
+            (BaseType::Nested(nested), _, Value::List(items)) => {
+                if items.is_empty() {
+                    let _ = writeln!(out, "{pad}{}: []", field.name);
+                    continue;
+                }
+                let _ = writeln!(out, "{pad}{}:", field.name);
+                for item in items.iter().take(MAX_ITEMS) {
+                    // First line of each element starts with "- ".
+                    let mut block = String::new();
+                    write_struct(registry, nested, item, depth + 1, &mut block)?;
+                    let marker = format!("{pad}- ");
+                    out.push_str(&block.replacen(&"  ".repeat(depth + 1), &marker, 1));
+                }
+                if items.len() > MAX_ITEMS {
+                    let _ = writeln!(out, "{pad}# ... {} elements in total", items.len());
+                }
+            }
+            (_, _, v) => {
+                let _ = writeln!(out, "{pad}{}: {}", field.name, scalar(v));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn scalar(v: &Value) -> String {
+    let list = |items: Vec<String>, total: usize| {
+        let more = if total > MAX_ITEMS { format!(", ... ({total} in total)") } else { String::new() };
+        format!("[{}{more}]", items.join(", "))
+    };
+    match v {
+        Value::Bool(x) => x.to_string(),
+        Value::I8(x) => x.to_string(),
+        Value::U8(x) => x.to_string(),
+        Value::I16(x) => x.to_string(),
+        Value::U16(x) => x.to_string(),
+        Value::I32(x) => x.to_string(),
+        Value::U32(x) => x.to_string(),
+        Value::I64(x) => x.to_string(),
+        Value::U64(x) => x.to_string(),
+        Value::F32(x) => format!("{x:?}"),
+        Value::F64(x) => format!("{x:?}"),
+        Value::String(s) => format!("{s:?}"),
+        Value::Bytes(b) => list(b.iter().take(MAX_ITEMS).map(u8::to_string).collect(), b.len()),
+        Value::List(l) => list(l.iter().take(MAX_ITEMS).map(scalar).collect(), l.len()),
+        Value::Struct(_) => "{...}".to_string(),
+    }
+}
+
+/// What `echo` and `hz` stop on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limits {
+    /// Stop after this many messages; `None` means run until the timeout.
+    pub count: Option<u64>,
+    /// Stop after this long; `None` means run until the count.
+    pub timeout: Option<Duration>,
+}
+
+/// `crom topic echo`: prints each new message to `sink`. Returns how many it printed.
+pub fn topic_echo<S: Source>(
+    component: &mut Component<S>,
+    registry: &mut Registry<S>,
+    topic: &str,
+    given_type: Option<&str>,
+    limits: Limits,
+    mut sink: impl FnMut(&str),
+) -> Result<u64, String> {
+    let (ros_type, capacity) = resolve_type(component.domain(), topic, given_type)?;
+    let mut input =
+        component.connect_dyn(topic, &ros_type, Options::with_capacity(capacity)).map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    let mut printed = 0u64;
+    loop {
+        if limits.count.is_some_and(|n| printed >= n) {
+            break;
+        }
+        let left = match limits.timeout {
+            Some(t) if start.elapsed() >= t => break,
+            Some(t) => t - start.elapsed(),
+            None => Duration::from_secs(3600),
+        };
+        if !input.wait(left.min(Duration::from_millis(200))).map_err(|e| e.to_string())? {
+            continue;
+        }
+        // One message per writer that published: none is skipped when several write at once.
+        let mut failure = None;
+        input
+            .drain(|value, _| {
+                if failure.is_some() || limits.count.is_some_and(|n| printed >= n) {
+                    return;
+                }
+                match format_message(registry, &ros_type, value) {
+                    Ok(mut text) => {
+                        text.push_str("---\n");
+                        sink(&text);
+                        printed += 1;
+                    }
+                    Err(e) => failure = Some(e),
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        if let Some(e) = failure {
+            return Err(e);
+        }
+    }
+    Ok(printed)
+}
+
+/// Result of `crom topic hz`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rate {
+    /// Messages seen.
+    pub messages: u64,
+    /// Messages the writer published in between that were never seen (only the latest value is kept).
+    pub skipped: u64,
+    /// Average rate in hertz, by the writer's own timestamps.
+    pub hz: f64,
+    /// Shortest gap between consecutive publications, in seconds.
+    pub min_period: f64,
+    /// Longest gap between consecutive publications, in seconds.
+    pub max_period: f64,
+}
+
+impl Rate {
+    /// One line, like `ros2 topic hz`.
+    pub fn report(&self) -> String {
+        if self.messages < 2 {
+            return format!("no rate: {} message(s) received\n", self.messages);
+        }
+        format!(
+            "average rate: {:.3} Hz\n\tmin: {:.6}s max: {:.6}s messages: {} skipped: {}\n",
+            self.hz, self.min_period, self.max_period, self.messages, self.skipped
+        )
+    }
+}
+
+/// `crom topic hz`: measures the rate from the stamps and sequence numbers of the writers.
+pub fn topic_hz<S: Source>(
+    component: &mut Component<S>,
+    topic: &str,
+    given_type: Option<&str>,
+    limits: Limits,
+) -> Result<Rate, String> {
+    let (ros_type, capacity) = resolve_type(component.domain(), topic, given_type)?;
+    let mut input =
+        component.connect_dyn(topic, &ros_type, Options::with_capacity(capacity)).map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    // Stamps of the first and of the latest message seen, and the publications in between.
+    let mut first: Option<i64> = None;
+    let mut last: Option<i64> = None;
+    let mut published = 0u64;
+    // Latest sequence number of each writer: every writer counts on its own.
+    let mut sequences: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut rate = Rate { messages: 0, skipped: 0, hz: 0.0, min_period: f64::INFINITY, max_period: 0.0 };
+    let mut batch: Vec<SampleInfo> = Vec::new();
+    // What the topic already held says nothing about its rate: only where each writer was.
+    input
+        .drain(|_, info| {
+            sequences.insert(info.writer, info.seq);
+        })
+        .map_err(|e| e.to_string())?;
+    loop {
+        if limits.count.is_some_and(|n| rate.messages >= n) {
+            break;
+        }
+        let left = match limits.timeout {
+            Some(t) if start.elapsed() >= t => break,
+            Some(t) => t - start.elapsed(),
+            None => Duration::from_secs(3600),
+        };
+        if !input.wait(left.min(Duration::from_millis(200))).map_err(|e| e.to_string())? {
+            continue;
+        }
+        // The values themselves are not needed, only that they were taken.
+        batch.clear();
+        input.drain(|_, info| batch.push(info)).map_err(|e| e.to_string())?;
+        for info in &batch {
+            if limits.count.is_some_and(|n| rate.messages >= n) {
+                break;
+            }
+            rate.messages += 1;
+            // A gap in the sequence of a writer is that many publications we did not see.
+            let steps = match sequences.insert(info.writer, info.seq) {
+                Some(seq) => info.seq.saturating_sub(seq).max(1),
+                None => 1,
+            };
+            if let Some(stamp) = last {
+                rate.skipped += steps - 1;
+                published += steps;
+                let period = ((info.stamp_ns - stamp) as f64 / 1e9 / steps as f64).max(0.0);
+                rate.min_period = rate.min_period.min(period);
+                rate.max_period = rate.max_period.max(period);
+            }
+            first.get_or_insert(info.stamp_ns);
+            last = Some(info.stamp_ns);
+        }
+    }
+    if let (Some(t0), Some(t1)) = (first, last) {
+        if published > 0 && t1 > t0 {
+            rate.hz = published as f64 / ((t1 - t0) as f64 / 1e9);
+        }
+    }
+    if rate.messages < 2 {
+        rate.min_period = 0.0;
+    }
+    Ok(rate)
+}
+
+/// Parsed command line.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    /// `node list`
+    NodeList,
+    /// `topic list [-t]`
+    TopicList {
+        /// Show types.
+        with_types: bool,
+    },
+    /// `topic info <topic>`
+    TopicInfo {
+        /// Topic name.
+        topic: String,
+    },
+    /// `topic echo ...`
+    TopicEcho {
+        /// Topic name.
+        topic: String,
+        /// Type, if given.
+        ros_type: Option<String>,
+        /// When to stop.
+        limits: Limits,
+    },
+    /// `topic hz ...`
+    TopicHz {
+        /// Topic name.
+        topic: String,
+        /// Type, if given.
+        ros_type: Option<String>,
+        /// When to stop.
+        limits: Limits,
+    },
+    /// `help`, `--help` or no arguments.
+    Help,
+}
+
+/// Parses the arguments after the program name.
+pub fn parse(args: &[String]) -> Result<Command, String> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let number = |flag: &str, value: Option<&&str>| -> Result<f64, String> {
+        value
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .ok_or_else(|| format!("{flag} needs a non-negative number"))
+    };
+    match words.as_slice() {
+        [] | ["help"] | ["--help"] | ["-h"] => Ok(Command::Help),
+        ["node", "list"] => Ok(Command::NodeList),
+        ["topic", "list"] => Ok(Command::TopicList { with_types: false }),
+        ["topic", "list", "-t"] => Ok(Command::TopicList { with_types: true }),
+        ["topic", "info", topic] if !topic.starts_with('-') => Ok(Command::TopicInfo { topic: topic.to_string() }),
+        ["topic", verb @ ("echo" | "hz"), topic, rest @ ..] if !topic.starts_with('-') => {
+            let mut ros_type = None;
+            let mut limits = Limits { count: None, timeout: None };
+            let mut it = rest.iter();
+            while let Some(word) = it.next() {
+                match *word {
+                    "--once" if *verb == "echo" => limits.count = Some(1),
+                    "--count" if *verb == "echo" => limits.count = Some(number("--count", it.next())? as u64),
+                    "--window" if *verb == "hz" => limits.count = Some(number("--window", it.next())? as u64),
+                    "--timeout" => limits.timeout = Some(Duration::from_secs_f64(number("--timeout", it.next())?)),
+                    w if !w.starts_with('-') && ros_type.is_none() => ros_type = Some(w.to_string()),
+                    w => return Err(format!("unexpected argument '{w}'")),
+                }
+            }
+            let topic = topic.to_string();
+            Ok(if *verb == "echo" {
+                Command::TopicEcho { topic, ros_type, limits }
+            } else {
+                Command::TopicHz { topic, ros_type, limits }
+            })
+        }
+        other => Err(format!("unknown command '{}'", other.join(" "))),
+    }
+}

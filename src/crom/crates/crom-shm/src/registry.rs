@@ -1,0 +1,188 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Reader registry: the control segment where readers announce themselves.
+//!
+//! It is the only memory writable by every participant. In the final design
+//! `cromd` mediates registration; this segment is the F0 stand-in.
+
+use std::fs::{File, OpenOptions};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::sync::atomic::Ordering::SeqCst;
+
+use crate::error::{Error, Result};
+use crate::layout::{
+    entry_id, entry_pid, entry_state, entry_word, registry_size, DataHeader, RegEntry, RegHeader, DATA_MAGIC,
+    ENTRY_ACTIVE, ENTRY_CLAIMING, ENTRY_FREE, HEADER_SIZE, MAX_ID, MAX_PID, REG_HEADER_SIZE, REG_MAGIC, VERSION,
+};
+use crate::map::Map;
+use crate::proc::{self, Paths};
+
+/// A mapped registry segment.
+pub(crate) struct Registry {
+    map: Map,
+    max_readers: u32,
+}
+
+impl Registry {
+    /// Creates the registry file of a new slot incarnation.
+    pub fn create(path: &Path, max_readers: u32, nonce: u64) -> Result<Self> {
+        let size = registry_size(max_readers);
+        let file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o666).open(path)?;
+        // Every reader must be able to register, whatever the umask says.
+        file.set_permissions(std::fs::Permissions::from_mode(0o666))?;
+        file.set_len(size as u64)?;
+        let map = Map::new(&file, size, true)?;
+        // SAFETY: the mapping holds a whole header, is page aligned and still private to us.
+        unsafe {
+            let header = map.ptr().cast::<RegHeader>();
+            std::ptr::addr_of_mut!((*header).magic).write(REG_MAGIC);
+            std::ptr::addr_of_mut!((*header).version).write(VERSION);
+            std::ptr::addr_of_mut!((*header).max_readers).write(max_readers);
+            std::ptr::addr_of_mut!((*header).nonce).write(nonce);
+        }
+        Ok(Self { map, max_readers })
+    }
+
+    /// Opens the registry of the incarnation `nonce`, read-write.
+    pub fn open(path: &Path, nonce: u64) -> Result<Self> {
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        let len = usize::try_from(file.metadata()?.len()).map_err(|_| Error::Truncated)?;
+        if len < REG_HEADER_SIZE {
+            return Err(Error::Truncated);
+        }
+        let map = Map::new(&file, len, true)?;
+        // SAFETY: the mapping holds a whole header; its plain fields are immutable.
+        let header = unsafe { map.at::<RegHeader>(0) };
+        if header.magic != REG_MAGIC {
+            return Err(Error::BadMagic);
+        }
+        if header.version != VERSION {
+            return Err(Error::BadVersion { found: header.version });
+        }
+        if header.nonce != nonce {
+            return Err(Error::Corrupt("registry belongs to another incarnation"));
+        }
+        let max_readers = header.max_readers;
+        if max_readers > crate::layout::MAX_READERS {
+            return Err(Error::Corrupt("registry reader count out of range"));
+        }
+        if registry_size(max_readers) > len {
+            return Err(Error::Truncated);
+        }
+        Ok(Self { map, max_readers })
+    }
+
+    fn header(&self) -> &RegHeader {
+        // SAFETY: checked at creation/open; plain fields are immutable.
+        unsafe { self.map.at::<RegHeader>(0) }
+    }
+
+    /// Entry `index`; must be below `max_readers`.
+    pub fn entry(&self, index: u32) -> &RegEntry {
+        assert!(index < self.max_readers);
+        let offset = REG_HEADER_SIZE + index as usize * std::mem::size_of::<RegEntry>();
+        // SAFETY: the mapping was checked to hold `max_readers` entries of atomics.
+        unsafe { self.map.at::<RegEntry>(offset) }
+    }
+
+    /// Number of entries.
+    pub fn max_readers(&self) -> u32 {
+        self.max_readers
+    }
+
+    /// Current generation.
+    pub fn generation(&self) -> u64 {
+        self.header().generation.load(SeqCst)
+    }
+
+    /// Announces a registration change to the writer.
+    pub fn bump(&self) {
+        self.header().generation.fetch_add(1, SeqCst);
+    }
+
+    /// Takes a free entry for this process. Returns (index, word in CLAIMING state).
+    pub fn claim(&self, pid: u32) -> Result<(u32, u64)> {
+        if pid > MAX_PID {
+            return Err(Error::Corrupt("pid out of range"));
+        }
+        let id = self.header().next_id.fetch_add(1, SeqCst) + 1;
+        if id > MAX_ID {
+            return Err(Error::Corrupt("reader ids exhausted"));
+        }
+        let word = entry_word(id, pid, ENTRY_CLAIMING);
+        for index in 0..self.max_readers {
+            let entry = self.entry(index);
+            if entry.word.compare_exchange(ENTRY_FREE, word, SeqCst, SeqCst).is_ok() {
+                return Ok((index, word));
+            }
+        }
+        Err(Error::TooManyReaders)
+    }
+
+    /// Frees entry `index` if it still holds `word`. Returns whether it did.
+    pub fn free(&self, index: u32, word: u64) -> bool {
+        let freed = self.entry(index).word.compare_exchange(word, ENTRY_FREE, SeqCst, SeqCst).is_ok();
+        if freed {
+            self.bump();
+        }
+        freed
+    }
+}
+
+/// Opens the data file of a slot just to learn its registry nonce.
+fn read_nonce(paths: &Paths) -> Result<u64> {
+    let file = File::open(paths.data())?;
+    let len = usize::try_from(file.metadata()?.len()).map_err(|_| Error::Truncated)?;
+    if len < HEADER_SIZE {
+        return Err(Error::Truncated);
+    }
+    let map = Map::new(&file, HEADER_SIZE, false)?;
+    // SAFETY: the mapping holds a whole header; plain fields are immutable.
+    let header = unsafe { map.at::<DataHeader>(0) };
+    if header.magic != DATA_MAGIC {
+        return Err(Error::BadMagic);
+    }
+    Ok(header.nonce)
+}
+
+/// Frees the registry entries of readers whose process is gone.
+///
+/// A dead reader keeps its entry and may keep a buffer pinned forever; this
+/// releases both. Returns how many entries were reclaimed. This is the job
+/// `cromd` does when it sees a process die.
+pub fn reclaim_dead_readers(base: &Path, name: &str) -> Result<usize> {
+    let paths = Paths::new(base, name)?;
+    let nonce = read_nonce(&paths)?;
+    let registry = Registry::open(&paths.registry(nonce), nonce)?;
+    let mut reclaimed = 0;
+    for index in 0..registry.max_readers() {
+        let entry = registry.entry(index);
+        let word = entry.word.load(SeqCst);
+        let alive = match entry_state(word) {
+            ENTRY_FREE => continue,
+            // The start time may not be written yet: the pid alone decides.
+            ENTRY_CLAIMING => proc::start_time(entry_pid(word)).is_some(),
+            ENTRY_ACTIVE => proc::is_alive(entry_pid(word), entry.start.load(SeqCst)),
+            _ => false,
+        };
+        if !alive && registry.free(index, word) {
+            // The hazard file may not exist if the reader died while claiming.
+            let _ = std::fs::remove_file(paths.hazard(nonce, entry_id(word)));
+            reclaimed += 1;
+        }
+    }
+    Ok(reclaimed)
+}

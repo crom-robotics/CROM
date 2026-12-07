@@ -1,0 +1,152 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Topics with several writers: a topic is a set of single-writer slots.
+//!
+//! Each writer of a topic owns one slot, named `<topic>#<writer id>`, in its
+//! own segment: the isolation between processes is the one of a single slot.
+//! A reader of the topic connects to every slot and merges what it reads.
+//!
+//! Readers learn that the set of slots changed from the [`Epoch`] of the base
+//! directory: one shared counter that every writer bumps when it creates or
+//! closes a slot. Checking it is one atomic load, so a reader looks at the
+//! directory only when something really changed, and it can sleep on the
+//! counter to wake up when a writer appears.
+
+use std::fs::OpenOptions;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::sync::atomic::Ordering::SeqCst;
+use std::time::Duration;
+
+use crate::error::{Error, Result};
+use crate::futex;
+use crate::map::Map;
+use crate::proc::encode_name;
+use crate::protocol::AtomicU32;
+
+/// Separates the topic from the writer id in a slot name.
+pub const WRITER_SEPARATOR: char = '#';
+/// Longest writer id.
+pub const MAX_WRITER_ID_LEN: usize = 64;
+
+const EPOCH_FILE: &str = ".epoch";
+const EPOCH_SIZE: usize = 64;
+
+/// Whether `id` can name a writer: 1 to 64 ASCII letters, digits, `_` or `-`.
+#[must_use]
+pub fn valid_writer_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_WRITER_ID_LEN
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Name of the slot that writer `writer` owns in `topic`.
+pub fn slot_name(topic: &str, writer: &str) -> Result<String> {
+    if !valid_writer_id(writer) || topic.is_empty() || topic.contains(WRITER_SEPARATOR) {
+        return Err(Error::InvalidName);
+    }
+    let name = format!("{topic}{WRITER_SEPARATOR}{writer}");
+    encode_name(&name)?;
+    Ok(name)
+}
+
+/// Ids of the writers that have a slot in `topic`, sorted. Dead writers that
+/// were not cleaned up are included; a missing directory has none.
+pub fn writers(base: &Path, topic: &str) -> Result<Vec<String>> {
+    if topic.contains(WRITER_SEPARATOR) {
+        return Err(Error::InvalidName);
+    }
+    let prefix = format!("{}%{:02X}", encode_name(topic)?, WRITER_SEPARATOR as u8);
+    let entries = match std::fs::read_dir(base) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(Error::Io(err)),
+    };
+    let mut ids = Vec::new();
+    for entry in entries {
+        let name = entry.map_err(Error::Io)?.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let id = name.strip_prefix(&prefix).and_then(|rest| rest.strip_suffix(".data"));
+        if let Some(id) = id.filter(|id| valid_writer_id(id)) {
+            ids.push(id.to_string());
+        }
+    }
+    ids.sort();
+    Ok(ids)
+}
+
+/// The change counter of a base directory, shared by every process using it.
+pub struct Epoch {
+    map: Map,
+}
+
+impl std::fmt::Debug for Epoch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Epoch").field("value", &self.value()).finish()
+    }
+}
+
+impl Epoch {
+    /// Opens the counter of `base`, creating it (and the directory) if missing.
+    pub fn open(base: &Path) -> Result<Self> {
+        std::fs::create_dir_all(base).map_err(Error::Io)?;
+        let path = base.join(EPOCH_FILE);
+        // Never truncated: the counter belongs to everyone already using the directory.
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o666)
+            .open(&path)
+            .map_err(Error::Io)?;
+        // Every participant bumps it, whatever the umask says; only the owner can fix the mode.
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o666));
+        // Growing to the same size from several processes at once is harmless.
+        if file.metadata().map_err(Error::Io)?.len() < EPOCH_SIZE as u64 {
+            file.set_len(EPOCH_SIZE as u64).map_err(Error::Io)?;
+        }
+        Ok(Self { map: Map::new(&file, EPOCH_SIZE, true)? })
+    }
+
+    fn word(&self) -> &AtomicU32 {
+        // SAFETY: the mapping holds EPOCH_SIZE bytes, page aligned; the word is only used atomically.
+        unsafe { self.map.at::<AtomicU32>(0) }
+    }
+
+    /// Current value. It only tells whether something changed since an earlier load.
+    #[must_use]
+    pub fn value(&self) -> u32 {
+        self.word().load(SeqCst)
+    }
+
+    /// Announces that a slot appeared or went away, waking whoever sleeps on the counter.
+    pub fn bump(&self) {
+        self.word().fetch_add(1, SeqCst);
+        futex::wake_all(self.word());
+    }
+
+    /// Blocks while the counter is `seen`, for at most `timeout`. Returns whether it changed.
+    pub fn wait(&self, seen: u32, timeout: Duration) -> Result<bool> {
+        if self.value() == seen && !timeout.is_zero() {
+            futex::wait(self.word(), seen, timeout).map_err(Error::Io)?;
+        }
+        Ok(self.value() != seen)
+    }
+
+    pub(crate) fn futex_word(&self) -> &AtomicU32 {
+        self.word()
+    }
+}

@@ -1,0 +1,132 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Errors of the user API.
+
+use std::fmt;
+
+/// A message that cannot be encoded or decoded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageError(pub String);
+
+impl fmt::Display for MessageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for MessageError {}
+
+/// Everything the user API can report.
+#[derive(Debug)]
+pub enum Error {
+    /// A node, namespace or topic name breaks the ROS rules.
+    Name(crom_core::names::NameError),
+    /// Bad `ROS_DOMAIN_ID` or `CROM_SHM_DIR`.
+    Domain(crom_core::domain::DomainError),
+    /// The message type is not installed or its definition is invalid.
+    Type(crom_idl::Error),
+    /// The topic exists with another type.
+    TypeMismatch {
+        /// Topic involved.
+        topic: String,
+        /// Type this component asked for.
+        requested: String,
+    },
+    /// The message does not fit in the topic's buffers.
+    TooLarge {
+        /// Topic involved.
+        topic: String,
+        /// Size of the message.
+        len: usize,
+        /// Size of the buffers.
+        capacity: usize,
+    },
+    /// A message could not be encoded or decoded.
+    Message {
+        /// Topic involved.
+        topic: String,
+        /// What went wrong.
+        reason: String,
+    },
+    /// Shared memory failure.
+    Shm(crom_shm::Error),
+    /// File system failure.
+    Io(std::io::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Name(e) => write!(f, "{e}"),
+            Error::Domain(e) => write!(f, "{e}"),
+            Error::Type(e) => write!(f, "message type: {e}"),
+            Error::TypeMismatch { topic, requested } => {
+                write!(f, "topic '{topic}' exists with a type other than '{requested}'")
+            }
+            Error::TooLarge { topic, len, capacity } => {
+                write!(f, "message of {len} bytes does not fit in topic '{topic}' (capacity {capacity})")
+            }
+            Error::Message { topic, reason } => write!(f, "topic '{topic}': {reason}"),
+            Error::Shm(e) => write!(f, "shared memory: {e}"),
+            Error::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<crom_core::names::NameError> for Error {
+    fn from(e: crom_core::names::NameError) -> Self {
+        Error::Name(e)
+    }
+}
+
+impl From<crom_core::domain::DomainError> for Error {
+    fn from(e: crom_core::domain::DomainError) -> Self {
+        Error::Domain(e)
+    }
+}
+
+impl From<crom_idl::Error> for Error {
+    fn from(e: crom_idl::Error) -> Self {
+        Error::Type(e)
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error::Io(e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // `?` must turn each lower-level error into the matching variant.
+    #[test]
+    fn conversions_keep_the_cause() {
+        let e: Error = crom_core::names::NameError("x".into()).into();
+        assert!(matches!(e, Error::Name(_)));
+        let e: Error = crom_core::domain::DomainError::InvalidDir("x".into()).into();
+        assert!(matches!(e, Error::Domain(_)) && e.to_string().contains("CROM_SHM_DIR"));
+        let e: Error = crom_idl::Error::Cycle("a/msg/B".into()).into();
+        assert!(matches!(e, Error::Type(_)) && e.to_string().contains("a/msg/B"));
+        let e: Error = std::io::Error::other("disk full").into();
+        assert!(matches!(e, Error::Io(_)) && e.to_string().contains("disk full"));
+        let _: &dyn std::error::Error = &e;
+        let _: &dyn std::error::Error = &MessageError("m".into());
+    }
+}

@@ -1,0 +1,923 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! CDR (XCDR1) encoding and decoding of ROS 2 messages, driven by the type
+//! definition at run time.
+//!
+//! This is the generic path used by tools and by the gateway for types without
+//! generated code. It is not the fast path: it allocates.
+
+use crate::{Arity, BaseType, Error, Primitive, Registry, Source};
+use std::fmt;
+
+/// Encapsulation header of little-endian plain CDR, as ROS 2 writes it.
+pub const HEADER_LE: [u8; 4] = [0x00, 0x01, 0x00, 0x00];
+
+/// A message value.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(missing_docs)]
+pub enum Value {
+    Bool(bool),
+    I8(i8),
+    /// Also `byte` and `char`.
+    U8(u8),
+    I16(i16),
+    U16(u16),
+    I32(i32),
+    U32(u32),
+    I64(i64),
+    U64(u64),
+    F32(f32),
+    F64(f64),
+    String(String),
+    /// Array or sequence of `uint8`, `byte` or `char`.
+    Bytes(Vec<u8>),
+    /// Any other array or sequence.
+    List(Vec<Value>),
+    /// Fields in declaration order; empty for a structure without members.
+    Struct(Vec<Value>),
+}
+
+/// CDR errors. `at` is the dotted path of the offending field.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CdrError {
+    /// The type could not be resolved.
+    Idl(Error),
+    /// `wstring` is not supported yet.
+    UnsupportedWString(String),
+    /// Missing or unknown encapsulation header.
+    BadHeader,
+    /// The buffer ends before the value does.
+    Truncated {
+        /// Field being read.
+        at: String,
+    },
+    /// A boolean that is neither 0 nor 1.
+    InvalidBool {
+        /// Field being read.
+        at: String,
+    },
+    /// A string without terminator or that is not UTF-8.
+    InvalidString {
+        /// Field being read.
+        at: String,
+    },
+    /// The value does not have the shape of the type.
+    TypeMismatch {
+        /// Field being written.
+        at: String,
+        /// What the type requires.
+        expected: String,
+    },
+    /// Wrong array length, or a bound exceeded.
+    Length {
+        /// Field involved.
+        at: String,
+        /// Maximum or exact length allowed.
+        limit: u64,
+        /// Length found.
+        found: u64,
+    },
+}
+
+impl fmt::Display for CdrError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CdrError::Idl(e) => write!(f, "{e}"),
+            CdrError::UnsupportedWString(at) => write!(f, "{at}: wstring is not supported"),
+            CdrError::BadHeader => write!(f, "missing or unknown CDR header"),
+            CdrError::Truncated { at } => write!(f, "{at}: buffer too short"),
+            CdrError::InvalidBool { at } => write!(f, "{at}: invalid boolean"),
+            CdrError::InvalidString { at } => write!(f, "{at}: invalid string"),
+            CdrError::TypeMismatch { at, expected } => write!(f, "{at}: expected {expected}"),
+            CdrError::Length { at, limit, found } => write!(f, "{at}: length {found}, limit {limit}"),
+        }
+    }
+}
+
+impl std::error::Error for CdrError {}
+
+impl From<Error> for CdrError {
+    fn from(e: Error) -> Self {
+        CdrError::Idl(e)
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Elem {
+    Prim(Primitive),
+    Str(Option<u64>),
+    Struct(Vec<(String, Slot)>),
+}
+
+#[derive(Debug, Clone)]
+struct Slot {
+    elem: Elem,
+    arity: Arity,
+}
+
+impl Elem {
+    // Lower bound of the encoded size of one element; guards sequence counts.
+    fn min_size(&self) -> usize {
+        match self {
+            Elem::Prim(p) => p.size(),
+            Elem::Str(_) => 4,
+            Elem::Struct(_) => 1,
+        }
+    }
+
+    fn is_byte(&self) -> bool {
+        matches!(self, Elem::Prim(Primitive::Uint8 | Primitive::Byte | Primitive::Char))
+    }
+}
+
+/// Encoder and decoder for one message type.
+#[derive(Debug, Clone)]
+pub struct Codec {
+    type_name: String,
+    fields: Vec<(String, Slot)>,
+}
+
+impl Codec {
+    /// Resolves `type_name` and everything it contains.
+    pub fn new<S: Source>(registry: &mut Registry<S>, type_name: &str) -> Result<Self, CdrError> {
+        // Rejects cycles and missing types before the recursive walk.
+        registry.description(type_name)?;
+        let fields = plan(registry, type_name, type_name)?;
+        Ok(Codec { type_name: type_name.to_string(), fields })
+    }
+
+    /// The type this codec handles.
+    pub fn type_name(&self) -> &str {
+        &self.type_name
+    }
+
+    /// Encodes a value, header included.
+    pub fn encode(&self, value: &Value) -> Result<Vec<u8>, CdrError> {
+        let mut w = Writer { buf: HEADER_LE.to_vec() };
+        let mut path = vec![self.type_name.as_str()];
+        write_struct(&mut w, &self.fields, value, &mut path)?;
+        Ok(w.buf)
+    }
+
+    /// Decodes a message, header included. Accepts both byte orders.
+    ///
+    /// Bytes after the last field are ignored: ROS 2 sizes some buffers from an
+    /// estimate and leaves unused bytes at the end.
+    pub fn decode(&self, bytes: &[u8]) -> Result<Value, CdrError> {
+        self.decode_prefix(bytes).map(|(v, _)| v)
+    }
+
+    /// Like [`Codec::decode`], also returning how many bytes the message took.
+    pub fn decode_prefix(&self, bytes: &[u8]) -> Result<(Value, usize), CdrError> {
+        let big_endian = match bytes.get(..4) {
+            Some([0x00, 0x00, _, _]) => true,
+            Some([0x00, 0x01, _, _]) => false,
+            _ => return Err(CdrError::BadHeader),
+        };
+        let mut r = Reader { buf: &bytes[4..], pos: 0, big_endian };
+        let mut path = vec![self.type_name.as_str()];
+        let v = read_struct(&mut r, &self.fields, &mut path)?;
+        Ok((v, 4 + r.pos))
+    }
+}
+
+fn plan<S: Source>(registry: &mut Registry<S>, type_name: &str, at: &str) -> Result<Vec<(String, Slot)>, CdrError> {
+    let spec = registry.spec(type_name)?.clone();
+    let mut out = Vec::with_capacity(spec.fields.len());
+    for f in &spec.fields {
+        let at = format!("{}.{}", at, f.name);
+        let elem = match &f.ty.base {
+            BaseType::Primitive(p) => Elem::Prim(*p),
+            BaseType::String { bound } => Elem::Str(*bound),
+            BaseType::WString { .. } => return Err(CdrError::UnsupportedWString(at)),
+            BaseType::Nested(n) => Elem::Struct(plan(registry, n, &at)?),
+        };
+        out.push((f.name.clone(), Slot { elem, arity: f.ty.arity }));
+    }
+    Ok(out)
+}
+
+fn join(path: &[&str]) -> String {
+    path.join(".")
+}
+
+struct Writer {
+    buf: Vec<u8>,
+}
+
+impl Writer {
+    // Alignment is relative to the end of the 4-byte header.
+    fn align(&mut self, n: usize) {
+        while (self.buf.len() - 4) % n != 0 {
+            self.buf.push(0);
+        }
+    }
+
+    fn put(&mut self, bytes: &[u8]) {
+        self.align(bytes.len());
+        self.buf.extend_from_slice(bytes);
+    }
+
+    fn put_u32(&mut self, v: u32) {
+        self.put(&v.to_le_bytes());
+    }
+}
+
+fn len_u32(n: usize, path: &[&str]) -> Result<u32, CdrError> {
+    u32::try_from(n).map_err(|_| CdrError::Length { at: join(path), limit: u32::MAX as u64, found: n as u64 })
+}
+
+fn write_struct<'a>(
+    w: &mut Writer,
+    fields: &'a [(String, Slot)],
+    value: &Value,
+    path: &mut Vec<&'a str>,
+) -> Result<(), CdrError> {
+    let Value::Struct(values) = value else {
+        return Err(CdrError::TypeMismatch { at: join(path), expected: "struct".into() });
+    };
+    if values.len() != fields.len() {
+        return Err(CdrError::Length { at: join(path), limit: fields.len() as u64, found: values.len() as u64 });
+    }
+    if fields.is_empty() {
+        // Placeholder member of an empty structure.
+        w.buf.push(0);
+        return Ok(());
+    }
+    for ((name, slot), v) in fields.iter().zip(values) {
+        path.push(name);
+        write_slot(w, slot, v, path)?;
+        path.pop();
+    }
+    Ok(())
+}
+
+fn write_slot<'a>(w: &mut Writer, slot: &'a Slot, value: &Value, path: &mut Vec<&'a str>) -> Result<(), CdrError> {
+    if slot.arity == Arity::Single {
+        return write_elem(w, &slot.elem, value, path);
+    }
+    let found = match value {
+        Value::Bytes(b) if slot.elem.is_byte() => b.len(),
+        Value::List(l) if !slot.elem.is_byte() => l.len(),
+        _ => {
+            let expected = if slot.elem.is_byte() { "bytes" } else { "list" };
+            return Err(CdrError::TypeMismatch { at: join(path), expected: expected.into() });
+        }
+    };
+    match slot.arity {
+        Arity::Array(n) if found as u64 != n => {
+            return Err(CdrError::Length { at: join(path), limit: n, found: found as u64 });
+        }
+        Arity::BoundedSequence(n) if found as u64 > n => {
+            return Err(CdrError::Length { at: join(path), limit: n, found: found as u64 });
+        }
+        _ => {}
+    }
+    if !matches!(slot.arity, Arity::Array(_)) {
+        w.put_u32(len_u32(found, path)?);
+    }
+    match value {
+        Value::Bytes(b) => w.buf.extend_from_slice(b),
+        Value::List(l) => {
+            for v in l {
+                write_elem(w, &slot.elem, v, path)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn write_elem<'a>(w: &mut Writer, elem: &'a Elem, value: &Value, path: &mut Vec<&'a str>) -> Result<(), CdrError> {
+    let mismatch = |expected: &str| CdrError::TypeMismatch { at: join(path), expected: expected.into() };
+    match elem {
+        Elem::Struct(fields) => write_struct(w, fields, value, path),
+        Elem::Str(bound) => {
+            let Value::String(s) = value else { return Err(mismatch("string")) };
+            let chars = s.chars().count() as u64;
+            if let Some(b) = bound {
+                if chars > *b {
+                    return Err(CdrError::Length { at: join(path), limit: *b, found: chars });
+                }
+            }
+            if s.as_bytes().contains(&0) {
+                return Err(CdrError::InvalidString { at: join(path) });
+            }
+            // Length counts the terminating NUL.
+            w.put_u32(len_u32(s.len() + 1, path)?);
+            w.buf.extend_from_slice(s.as_bytes());
+            w.buf.push(0);
+            Ok(())
+        }
+        Elem::Prim(p) => {
+            match (p, value) {
+                (Primitive::Bool, Value::Bool(v)) => w.put(&[*v as u8]),
+                (Primitive::Int8, Value::I8(v)) => w.put(&v.to_le_bytes()),
+                (Primitive::Uint8 | Primitive::Byte | Primitive::Char, Value::U8(v)) => w.put(&[*v]),
+                (Primitive::Int16, Value::I16(v)) => w.put(&v.to_le_bytes()),
+                (Primitive::Uint16, Value::U16(v)) => w.put(&v.to_le_bytes()),
+                (Primitive::Int32, Value::I32(v)) => w.put(&v.to_le_bytes()),
+                (Primitive::Uint32, Value::U32(v)) => w.put(&v.to_le_bytes()),
+                (Primitive::Int64, Value::I64(v)) => w.put(&v.to_le_bytes()),
+                (Primitive::Uint64, Value::U64(v)) => w.put(&v.to_le_bytes()),
+                (Primitive::Float32, Value::F32(v)) => w.put(&v.to_le_bytes()),
+                (Primitive::Float64, Value::F64(v)) => w.put(&v.to_le_bytes()),
+                _ => return Err(mismatch(p.keyword())),
+            }
+            Ok(())
+        }
+    }
+}
+
+struct Reader<'b> {
+    buf: &'b [u8],
+    pos: usize,
+    big_endian: bool,
+}
+
+impl<'b> Reader<'b> {
+    fn take(&mut self, n: usize, align: usize, path: &[&str]) -> Result<&'b [u8], CdrError> {
+        let start = self.pos.checked_add((align - self.pos % align) % align);
+        let end = start.and_then(|s| s.checked_add(n));
+        match (start, end) {
+            (Some(s), Some(e)) if e <= self.buf.len() => {
+                self.pos = e;
+                Ok(&self.buf[s..e])
+            }
+            _ => Err(CdrError::Truncated { at: join(path) }),
+        }
+    }
+
+    fn array<const N: usize>(&mut self, path: &[&str]) -> Result<[u8; N], CdrError> {
+        let mut a = [0u8; N];
+        a.copy_from_slice(self.take(N, N, path)?);
+        if self.big_endian {
+            a.reverse();
+        }
+        Ok(a)
+    }
+
+    fn u32(&mut self, path: &[&str]) -> Result<u32, CdrError> {
+        Ok(u32::from_le_bytes(self.array(path)?))
+    }
+
+    fn remaining(&self) -> usize {
+        self.buf.len() - self.pos
+    }
+}
+
+fn read_struct<'a>(
+    r: &mut Reader<'_>,
+    fields: &'a [(String, Slot)],
+    path: &mut Vec<&'a str>,
+) -> Result<Value, CdrError> {
+    if fields.is_empty() {
+        r.take(1, 1, path)?;
+        return Ok(Value::Struct(vec![]));
+    }
+    let mut values = Vec::with_capacity(fields.len());
+    for (name, slot) in fields {
+        path.push(name);
+        values.push(read_slot(r, slot, path)?);
+        path.pop();
+    }
+    Ok(Value::Struct(values))
+}
+
+fn read_slot<'a>(r: &mut Reader<'_>, slot: &'a Slot, path: &mut Vec<&'a str>) -> Result<Value, CdrError> {
+    let count = match slot.arity {
+        Arity::Single => return read_elem(r, &slot.elem, path),
+        Arity::Array(n) => n,
+        Arity::BoundedSequence(_) | Arity::UnboundedSequence => r.u32(path)? as u64,
+    };
+    if let Arity::BoundedSequence(n) = slot.arity {
+        if count > n {
+            return Err(CdrError::Length { at: join(path), limit: n, found: count });
+        }
+    }
+    // A count the buffer cannot possibly hold is rejected before allocating.
+    let need = count.checked_mul(slot.elem.min_size() as u64);
+    if !matches!(need, Some(n) if n <= r.remaining() as u64) {
+        return Err(CdrError::Truncated { at: join(path) });
+    }
+    let count = count as usize;
+    if slot.elem.is_byte() {
+        return Ok(Value::Bytes(r.take(count, 1, path)?.to_vec()));
+    }
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        out.push(read_elem(r, &slot.elem, path)?);
+    }
+    Ok(Value::List(out))
+}
+
+fn read_elem<'a>(r: &mut Reader<'_>, elem: &'a Elem, path: &mut Vec<&'a str>) -> Result<Value, CdrError> {
+    match elem {
+        Elem::Struct(fields) => read_struct(r, fields, path),
+        Elem::Str(bound) => {
+            let len = r.u32(path)? as usize;
+            let raw = r.take(len, 1, path)?;
+            // Length 0 (no terminator at all) is accepted as an empty string.
+            let text = match raw.split_last() {
+                None => &raw[..0],
+                Some((0, text)) => text,
+                Some(_) => return Err(CdrError::InvalidString { at: join(path) }),
+            };
+            let s = std::str::from_utf8(text).map_err(|_| CdrError::InvalidString { at: join(path) })?;
+            if s.as_bytes().contains(&0) {
+                return Err(CdrError::InvalidString { at: join(path) });
+            }
+            if let Some(b) = bound {
+                let chars = s.chars().count() as u64;
+                if chars > *b {
+                    return Err(CdrError::Length { at: join(path), limit: *b, found: chars });
+                }
+            }
+            Ok(Value::String(s.to_string()))
+        }
+        Elem::Prim(p) => Ok(match p {
+            Primitive::Bool => match r.take(1, 1, path)?[0] {
+                0 => Value::Bool(false),
+                1 => Value::Bool(true),
+                _ => return Err(CdrError::InvalidBool { at: join(path) }),
+            },
+            Primitive::Int8 => Value::I8(r.take(1, 1, path)?[0] as i8),
+            Primitive::Uint8 | Primitive::Byte | Primitive::Char => Value::U8(r.take(1, 1, path)?[0]),
+            Primitive::Int16 => Value::I16(i16::from_le_bytes(r.array(path)?)),
+            Primitive::Uint16 => Value::U16(u16::from_le_bytes(r.array(path)?)),
+            Primitive::Int32 => Value::I32(i32::from_le_bytes(r.array(path)?)),
+            Primitive::Uint32 => Value::U32(u32::from_le_bytes(r.array(path)?)),
+            Primitive::Int64 => Value::I64(i64::from_le_bytes(r.array(path)?)),
+            Primitive::Uint64 => Value::U64(u64::from_le_bytes(r.array(path)?)),
+            Primitive::Float32 => Value::F32(f32::from_le_bytes(r.array(path)?)),
+            Primitive::Float64 => Value::F64(f64::from_le_bytes(r.array(path)?)),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MemorySource;
+
+    fn codec(defs: &[(&str, &str)], name: &str) -> Codec {
+        try_codec(defs, name).unwrap()
+    }
+
+    fn try_codec(defs: &[(&str, &str)], name: &str) -> Result<Codec, CdrError> {
+        let mut s = MemorySource::new();
+        for (n, t) in defs {
+            s.insert(n, t);
+        }
+        Codec::new(&mut Registry::new(s), name)
+    }
+
+    fn one(def: &str) -> Codec {
+        codec(&[("p/msg/M", def)], "p/msg/M")
+    }
+
+    fn st(v: Vec<Value>) -> Value {
+        Value::Struct(v)
+    }
+
+    fn round_trip(c: &Codec, v: &Value) -> Vec<u8> {
+        let bytes = c.encode(v).unwrap();
+        assert_eq!(&c.decode(&bytes).unwrap(), v);
+        bytes
+    }
+
+    #[test]
+    fn string_matches_ros_talker_bytes() {
+        // Captured from demo_nodes_cpp talker through rmw_zenoh.
+        let wire = [
+            0x00, 0x01, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x48, 0x65, 0x6c, 0x6c, 0x6f, 0x20, 0x57, 0x6f, 0x72, 0x6c,
+            0x64, 0x3a, 0x20, 0x33, 0x00,
+        ];
+        let c = one("string data");
+        let v = st(vec![Value::String("Hello World: 3".into())]);
+        assert_eq!(c.encode(&v).unwrap(), wire);
+        assert_eq!(c.decode(&wire).unwrap(), v);
+        assert_eq!(c.type_name(), "p/msg/M");
+    }
+
+    #[test]
+    fn primitive_extremes_round_trip() {
+        let c = one(concat!(
+            "bool a\nbyte b\nchar c\nint8 d\nuint8 e\nint16 f\nuint16 g\nint32 h\nuint32 i\n",
+            "int64 j\nuint64 k\nfloat32 l\nfloat64 m\n"
+        ));
+        for (lo, flag) in [(true, false), (false, true)] {
+            let v = st(vec![
+                Value::Bool(flag),
+                Value::U8(if lo { 0 } else { 255 }),
+                Value::U8(if lo { 0 } else { 255 }),
+                Value::I8(if lo { i8::MIN } else { i8::MAX }),
+                Value::U8(if lo { u8::MIN } else { u8::MAX }),
+                Value::I16(if lo { i16::MIN } else { i16::MAX }),
+                Value::U16(if lo { u16::MIN } else { u16::MAX }),
+                Value::I32(if lo { i32::MIN } else { i32::MAX }),
+                Value::U32(if lo { u32::MIN } else { u32::MAX }),
+                Value::I64(if lo { i64::MIN } else { i64::MAX }),
+                Value::U64(if lo { u64::MIN } else { u64::MAX }),
+                Value::F32(if lo { f32::MIN } else { f32::MAX }),
+                Value::F64(if lo { f64::MIN_POSITIVE } else { f64::INFINITY }),
+            ]);
+            round_trip(&c, &v);
+        }
+    }
+
+    #[test]
+    fn nan_keeps_its_bits() {
+        let c = one("float32 a\nfloat64 b");
+        let bytes = c.encode(&st(vec![Value::F32(f32::NAN), Value::F64(-0.0)])).unwrap();
+        let Value::Struct(v) = c.decode(&bytes).unwrap() else { panic!() };
+        assert!(matches!(v[0], Value::F32(x) if x.to_bits() == f32::NAN.to_bits()));
+        assert!(matches!(v[1], Value::F64(x) if x.to_bits() == (-0.0f64).to_bits()));
+    }
+
+    // Each primitive is aligned to its own size, relative to the end of the header.
+    #[test]
+    fn alignment_after_one_byte() {
+        for (ty, value, size) in [
+            ("int16", Value::I16(-2), 2usize),
+            ("uint32", Value::U32(7), 4),
+            ("float32", Value::F32(1.0), 4),
+            ("int64", Value::I64(-9), 8),
+            ("float64", Value::F64(2.5), 8),
+            ("string", Value::String("x".into()), 4),
+        ] {
+            let c = one(&format!("uint8 pad\n{ty} v"));
+            let bytes = round_trip(&c, &st(vec![Value::U8(0xff), value]));
+            let body = &bytes[4..];
+            assert_eq!(body[0], 0xff);
+            assert!(body[1..size].iter().all(|b| *b == 0), "{ty}: padding must be zero");
+            let payload = if ty == "string" { 4 + 2 } else { size };
+            assert_eq!(body.len(), size + payload, "{ty}");
+        }
+    }
+
+    #[test]
+    fn exact_layout_of_a_mixed_message() {
+        let c = one("uint8 a\nuint16 b\nuint8 c\nuint64 d\nbool e");
+        let bytes = c
+            .encode(&st(vec![
+                Value::U8(1),
+                Value::U16(0x0302),
+                Value::U8(4),
+                Value::U64(0x0c0b0a0908070605),
+                Value::Bool(true),
+            ]))
+            .unwrap();
+        assert_eq!(
+            bytes,
+            // a, pad, b (at 2), c (at 4), pad to 8, d, e.
+            [0, 1, 0, 0, 1, 0, 2, 3, 4, 0, 0, 0, 5, 6, 7, 8, 9, 10, 11, 12, 1]
+        );
+    }
+
+    #[test]
+    fn sequences_arrays_and_bounds() {
+        let c = one("int32[] seq\nint16[3] arr\nint8[<=2] bounded\nuint8[] blob\nbyte[2] two\nstring[] names");
+        let v = st(vec![
+            Value::List(vec![Value::I32(1), Value::I32(-1)]),
+            Value::List(vec![Value::I16(1), Value::I16(2), Value::I16(3)]),
+            Value::List(vec![Value::I8(-5)]),
+            Value::Bytes(vec![9, 8, 7]),
+            Value::Bytes(vec![1, 2]),
+            Value::List(vec![Value::String(String::new()), Value::String("ñ".into())]),
+        ]);
+        round_trip(&c, &v);
+        // Empty sequences everywhere they are allowed.
+        let empty = st(vec![
+            Value::List(vec![]),
+            Value::List(vec![Value::I16(0), Value::I16(0), Value::I16(0)]),
+            Value::List(vec![]),
+            Value::Bytes(vec![]),
+            Value::Bytes(vec![0, 0]),
+            Value::List(vec![]),
+        ]);
+        let bytes = round_trip(&c, &empty);
+        // seq count, 3 int16, pad, bounded count, blob count, 2 bytes, pad, names count.
+        assert_eq!(bytes.len(), 4 + 4 + 6 + 2 + 4 + 4 + 2 + 2 + 4);
+    }
+
+    #[test]
+    fn array_has_no_length_prefix_and_sequence_has() {
+        let arr = one("uint8[2] a").encode(&st(vec![Value::Bytes(vec![5, 6])])).unwrap();
+        assert_eq!(arr, [0, 1, 0, 0, 5, 6]);
+        let seq = one("uint8[] a").encode(&st(vec![Value::Bytes(vec![5, 6])])).unwrap();
+        assert_eq!(seq, [0, 1, 0, 0, 2, 0, 0, 0, 5, 6]);
+    }
+
+    #[test]
+    fn encode_length_errors() {
+        let c = one("int16[3] arr\nint8[<=2] bounded\nstring<=2 s\nuint8[2] two");
+        let ok = [
+            Value::List(vec![Value::I16(0); 3]),
+            Value::List(vec![]),
+            Value::String("ab".into()),
+            Value::Bytes(vec![0, 0]),
+        ];
+        assert!(c.encode(&st(ok.to_vec())).is_ok());
+        let with = |i: usize, v: Value| {
+            let mut f = ok.to_vec();
+            f[i] = v;
+            c.encode(&st(f)).unwrap_err()
+        };
+        assert_eq!(
+            with(0, Value::List(vec![Value::I16(0); 2])),
+            CdrError::Length { at: "p/msg/M.arr".into(), limit: 3, found: 2 }
+        );
+        assert_eq!(
+            with(0, Value::List(vec![Value::I16(0); 4])),
+            CdrError::Length { at: "p/msg/M.arr".into(), limit: 3, found: 4 }
+        );
+        assert_eq!(
+            with(1, Value::List(vec![Value::I8(0); 3])),
+            CdrError::Length { at: "p/msg/M.bounded".into(), limit: 2, found: 3 }
+        );
+        assert_eq!(
+            with(2, Value::String("abc".into())),
+            CdrError::Length { at: "p/msg/M.s".into(), limit: 2, found: 3 }
+        );
+        // The bound counts characters, not bytes.
+        assert!(c
+            .encode(&st({
+                let mut f = ok.to_vec();
+                f[2] = Value::String("ñ€".into());
+                f
+            }))
+            .is_ok());
+        assert_eq!(with(3, Value::Bytes(vec![0])), CdrError::Length { at: "p/msg/M.two".into(), limit: 2, found: 1 });
+    }
+
+    #[test]
+    fn encode_type_mismatches() {
+        let c = one("int32 a\nstring s\nuint8[] blob\nint32[] list\nbool b");
+        let ok = [
+            Value::I32(0),
+            Value::String(String::new()),
+            Value::Bytes(vec![]),
+            Value::List(vec![]),
+            Value::Bool(false),
+        ];
+        let with = |i: usize, v: Value| {
+            let mut f = ok.to_vec();
+            f[i] = v;
+            c.encode(&st(f)).unwrap_err()
+        };
+        let mismatch = |at: &str, expected: &str| CdrError::TypeMismatch {
+            at: format!("p/msg/M.{at}"),
+            expected: expected.into(),
+        };
+        assert_eq!(with(0, Value::U32(0)), mismatch("a", "int32"));
+        assert_eq!(with(0, Value::I64(0)), mismatch("a", "int32"));
+        assert_eq!(with(1, Value::Bytes(vec![])), mismatch("s", "string"));
+        assert_eq!(with(2, Value::List(vec![])), mismatch("blob", "bytes"));
+        assert_eq!(with(3, Value::Bytes(vec![])), mismatch("list", "list"));
+        assert_eq!(with(3, Value::List(vec![Value::U32(1)])), mismatch("list", "int32"));
+        assert_eq!(with(4, Value::U8(1)), mismatch("b", "bool"));
+        assert_eq!(
+            c.encode(&Value::I32(0)).unwrap_err(),
+            CdrError::TypeMismatch { at: "p/msg/M".into(), expected: "struct".into() }
+        );
+        assert_eq!(
+            c.encode(&st(ok[..4].to_vec())).unwrap_err(),
+            CdrError::Length { at: "p/msg/M".into(), limit: 5, found: 4 }
+        );
+        assert_eq!(with(1, Value::String("a\0b".into())), CdrError::InvalidString { at: "p/msg/M.s".into() });
+    }
+
+    #[test]
+    fn nested_and_empty_structures() {
+        let defs = [
+            ("p/msg/Empty", ""),
+            ("p/msg/Inner", "uint8 a\nfloat64 b"),
+            ("p/msg/Outer", "uint8 x\nInner one\nInner[] many\nEmpty e\nEmpty[2] es\nuint32 tail"),
+        ];
+        let c = codec(&defs, "p/msg/Outer");
+        let inner = |a, b| st(vec![Value::U8(a), Value::F64(b)]);
+        let v = st(vec![
+            Value::U8(1),
+            inner(2, 0.5),
+            Value::List(vec![inner(3, 1.5), inner(4, 2.5)]),
+            st(vec![]),
+            Value::List(vec![st(vec![]), st(vec![])]),
+            Value::U32(0xdeadbeef),
+        ]);
+        let bytes = round_trip(&c, &v);
+        // x@0, one{a@1, b@8}, count@16, many{a@20,b@24}{a@32,b@40}, e@48, es@49..50, tail@52.
+        assert_eq!(bytes.len(), 4 + 56);
+        assert_eq!(bytes[4 + 52..], 0xdeadbeefu32.to_le_bytes());
+        // An empty message is one zero byte.
+        let e = codec(&defs, "p/msg/Empty");
+        assert_eq!(e.encode(&st(vec![])).unwrap(), [0, 1, 0, 0, 0]);
+        assert_eq!(e.decode(&[0, 1, 0, 0, 0]).unwrap(), st(vec![]));
+        // ROS pads it to four bytes; the padding content is not ours to judge.
+        assert_eq!(e.decode(&[0, 1, 0, 0, 0, 0x5d, 0, 0]).unwrap(), st(vec![]));
+        assert_eq!(e.decode(&[0, 1, 0, 0]).unwrap_err(), CdrError::Truncated { at: "p/msg/Empty".into() });
+        // Errors name the nested field.
+        let bad = st(vec![
+            Value::U8(1),
+            inner(2, 0.5),
+            Value::List(vec![inner(3, 1.5), st(vec![Value::U8(4), Value::F32(2.5)])]),
+            st(vec![]),
+            Value::List(vec![st(vec![]), st(vec![])]),
+            Value::U32(0),
+        ]);
+        assert_eq!(
+            c.encode(&bad).unwrap_err(),
+            CdrError::TypeMismatch { at: "p/msg/Outer.many.b".into(), expected: "float64".into() }
+        );
+    }
+
+    #[test]
+    fn decode_header_errors() {
+        let c = one("uint8 a");
+        for bad in [&[][..], &[0], &[0, 1, 0], &[1, 0, 0, 0, 5], &[0, 2, 0, 0, 5], &[0xff, 0xff, 0, 0, 5]] {
+            assert_eq!(c.decode(bad).unwrap_err(), CdrError::BadHeader, "{bad:?}");
+        }
+        // Options bytes are ignored.
+        assert_eq!(c.decode(&[0, 1, 0xaa, 0xbb, 5]).unwrap(), st(vec![Value::U8(5)]));
+    }
+
+    #[test]
+    fn decode_big_endian() {
+        let c = one("uint8 a\nuint32 b\nint16 c\nfloat64 d\nstring s\nuint16[] l");
+        let mut be = vec![0, 0, 0, 0, 7, 0, 0, 0];
+        be.extend_from_slice(&0x01020304u32.to_be_bytes());
+        be.extend_from_slice(&(-2i16).to_be_bytes());
+        be.extend_from_slice(&[0; 6]);
+        be.extend_from_slice(&1.5f64.to_be_bytes());
+        be.extend_from_slice(&3u32.to_be_bytes());
+        be.extend_from_slice(b"hi\0");
+        be.push(0);
+        be.extend_from_slice(&2u32.to_be_bytes());
+        be.extend_from_slice(&0x0a0bu16.to_be_bytes());
+        be.extend_from_slice(&0x0c0du16.to_be_bytes());
+        assert_eq!(
+            c.decode(&be).unwrap(),
+            st(vec![
+                Value::U8(7),
+                Value::U32(0x01020304),
+                Value::I16(-2),
+                Value::F64(1.5),
+                Value::String("hi".into()),
+                Value::List(vec![Value::U16(0x0a0b), Value::U16(0x0c0d)]),
+            ])
+        );
+    }
+
+    // Every strict prefix of a valid message must fail cleanly, never panic.
+    #[test]
+    fn every_truncation_is_an_error() {
+        let defs = [
+            ("p/msg/In", "uint8 a\nfloat64 b\nstring s"),
+            ("p/msg/M", "In[] items\nuint16[2] arr\nstring name\nuint8[] blob\nint64 last"),
+        ];
+        let c = codec(&defs, "p/msg/M");
+        let v = st(vec![
+            Value::List(vec![st(vec![Value::U8(1), Value::F64(2.0), Value::String("abc".into())])]),
+            Value::List(vec![Value::U16(1), Value::U16(2)]),
+            Value::String("name".into()),
+            Value::Bytes(vec![1, 2, 3]),
+            Value::I64(-1),
+        ]);
+        let bytes = c.encode(&v).unwrap();
+        for cut in 0..bytes.len() {
+            let r = c.decode(&bytes[..cut]);
+            assert!(matches!(r, Err(CdrError::Truncated { .. }) | Err(CdrError::BadHeader)), "cut at {cut}: {r:?}");
+        }
+        assert_eq!(c.decode(&bytes).unwrap(), v);
+    }
+
+    // Flipping any single byte must never panic or allocate without bound.
+    #[test]
+    fn corrupted_bytes_never_panic() {
+        let defs =
+            [("p/msg/In", "bool a\nstring s"), ("p/msg/M", "In[] items\nstring[] names\nuint8[] blob\nfloat32[<=3] f")];
+        let c = codec(&defs, "p/msg/M");
+        let v = st(vec![
+            Value::List(vec![st(vec![Value::Bool(true), Value::String("x".into())])]),
+            Value::List(vec![Value::String("abc".into())]),
+            Value::Bytes(vec![1, 2, 3]),
+            Value::List(vec![Value::F32(1.0)]),
+        ]);
+        let bytes = c.encode(&v).unwrap();
+        for i in 0..bytes.len() {
+            for flip in [0x01u8, 0x80, 0xff] {
+                let mut b = bytes.clone();
+                b[i] ^= flip;
+                let _ = c.decode(&b);
+            }
+        }
+    }
+
+    #[test]
+    fn huge_counts_are_rejected_without_allocating() {
+        for def in ["uint8[] a", "float64[] a", "string[] a", "p/In[] a"] {
+            let c = codec(&[("p/msg/In", "uint8 x"), ("p/msg/M", def)], "p/msg/M");
+            let mut b = HEADER_LE.to_vec();
+            b.extend_from_slice(&u32::MAX.to_le_bytes());
+            b.extend_from_slice(&[0; 16]);
+            assert_eq!(c.decode(&b).unwrap_err(), CdrError::Truncated { at: "p/msg/M.a".into() }, "{def}");
+        }
+        // String length beyond the buffer.
+        let c = one("string s");
+        let mut b = HEADER_LE.to_vec();
+        b.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(c.decode(&b).unwrap_err(), CdrError::Truncated { at: "p/msg/M.s".into() });
+    }
+
+    #[test]
+    fn decode_value_errors() {
+        let c = one("bool b");
+        assert_eq!(c.decode(&[0, 1, 0, 0, 2]).unwrap_err(), CdrError::InvalidBool { at: "p/msg/M.b".into() });
+        let c = one("string s");
+        let msg = |len: u32, body: &[u8]| {
+            let mut b = HEADER_LE.to_vec();
+            b.extend_from_slice(&len.to_le_bytes());
+            b.extend_from_slice(body);
+            b
+        };
+        let bad = CdrError::InvalidString { at: "p/msg/M.s".into() };
+        assert_eq!(c.decode(&msg(2, b"ab")).unwrap_err(), bad, "no terminator");
+        assert_eq!(c.decode(&msg(3, &[0xff, 0xfe, 0])).unwrap_err(), bad, "not UTF-8");
+        assert_eq!(c.decode(&msg(3, b"a\0\0")).unwrap_err(), bad, "embedded NUL");
+        assert_eq!(c.decode(&msg(1, b"\0")).unwrap(), st(vec![Value::String(String::new())]));
+        assert_eq!(c.decode(&msg(0, b"")).unwrap(), st(vec![Value::String(String::new())]));
+        let c = one("string<=2 s");
+        assert_eq!(
+            c.decode(&msg(4, b"abc\0")).unwrap_err(),
+            CdrError::Length { at: "p/msg/M.s".into(), limit: 2, found: 3 }
+        );
+        let c = one("uint8[<=2] a");
+        assert_eq!(
+            c.decode(&msg(3, &[1, 2, 3])).unwrap_err(),
+            CdrError::Length { at: "p/msg/M.a".into(), limit: 2, found: 3 }
+        );
+    }
+
+    #[test]
+    fn trailing_bytes() {
+        let c = one("uint8 a");
+        let v = st(vec![Value::U8(5)]);
+        assert_eq!(c.decode_prefix(&[0, 1, 0, 0, 5]).unwrap(), (v.clone(), 5));
+        assert_eq!(c.decode_prefix(&[0, 1, 0, 0, 5, 9, 9, 9, 9, 9, 9, 9, 9, 9]).unwrap(), (v.clone(), 5));
+        assert_eq!(c.decode(&[0, 1, 0, 0, 5, 9]).unwrap(), v);
+        // The count includes alignment padding inside the message, not after it.
+        let c = one("uint8 a\nuint32 b");
+        let bytes = c.encode(&st(vec![Value::U8(1), Value::U32(2)])).unwrap();
+        assert_eq!(c.decode_prefix(&bytes).unwrap().1, bytes.len());
+        assert_eq!(bytes.len(), 12);
+    }
+
+    #[test]
+    fn construction_errors() {
+        assert_eq!(
+            try_codec(&[("p/msg/M", "wstring w")], "p/msg/M").unwrap_err(),
+            CdrError::UnsupportedWString("p/msg/M.w".into())
+        );
+        assert_eq!(
+            try_codec(&[("p/msg/M", "In i"), ("p/msg/In", "wstring<=3[] w")], "p/msg/M").unwrap_err(),
+            CdrError::UnsupportedWString("p/msg/M.i.w".into())
+        );
+        assert_eq!(try_codec(&[], "p/msg/M").unwrap_err(), CdrError::Idl(Error::NotFound("p/msg/M".into())));
+        assert_eq!(
+            try_codec(&[("p/msg/M", "M[] again")], "p/msg/M").unwrap_err(),
+            CdrError::Idl(Error::Cycle("p/msg/M".into()))
+        );
+        assert!(matches!(try_codec(&[("p/msg/M", "int8 Bad")], "p/msg/M"), Err(CdrError::Idl(Error::Parse { .. }))));
+    }
+
+    #[test]
+    fn errors_have_readable_text() {
+        let texts = [
+            CdrError::Idl(Error::NotFound("a/msg/B".into())).to_string(),
+            CdrError::UnsupportedWString("x".into()).to_string(),
+            CdrError::BadHeader.to_string(),
+            CdrError::Truncated { at: "x".into() }.to_string(),
+            CdrError::InvalidBool { at: "x".into() }.to_string(),
+            CdrError::InvalidString { at: "x".into() }.to_string(),
+            CdrError::TypeMismatch { at: "x".into(), expected: "int8".into() }.to_string(),
+            CdrError::Length { at: "x".into(), limit: 1, found: 2 }.to_string(),
+        ];
+        assert!(texts.iter().all(|t| !t.is_empty()));
+        let mut unique = texts.to_vec();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), texts.len());
+    }
+}

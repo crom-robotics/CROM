@@ -1,0 +1,399 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Reader side of a slot.
+
+use std::fs::{File, OpenOptions};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+use std::time::{Duration, Instant};
+
+use crate::error::{Error, Result};
+use crate::futex;
+use crate::layout::{
+    entry_id, entry_pid, entry_word, BufHeader, DataHeader, Geometry, HazHeader, DATA_MAGIC, ENTRY_ACTIVE, HAZ_MAGIC,
+    HAZ_SIZE, HEADER_SIZE, MAX_NAME_LEN, TYPE_HASH_LEN, VERSION,
+};
+use crate::map::Map;
+use crate::proc::{self, Paths};
+use crate::protocol::{self, idx_of, seq_of, AtomicU32, AtomicU64, NO_HAZARD};
+use crate::registry::Registry;
+use crate::topic::Epoch;
+
+/// Pause between looks when the kernel cannot sleep on several slots at once.
+const POLL_PERIOD: Duration = Duration::from_millis(1);
+
+/// A sample pinned by a [`Reader`]; valid until its next `get` or drop.
+#[derive(Clone, Copy, Debug)]
+pub struct Sample<'a> {
+    bytes: &'a [u8],
+    seq: u64,
+    stamp: i64,
+    write_time: u64,
+}
+
+impl<'a> Sample<'a> {
+    /// Payload, inside the writer segment (no copy).
+    #[must_use]
+    pub fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    /// Sequence number, starting at 1.
+    #[must_use]
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// Logical time given by the writer, in nanoseconds.
+    #[must_use]
+    pub fn stamp(&self) -> i64 {
+        self.stamp
+    }
+
+    /// Monotonic time of the publication, in nanoseconds.
+    #[must_use]
+    pub fn write_time(&self) -> u64 {
+        self.write_time
+    }
+}
+
+/// A reader of a slot. Maps the data segment read-only.
+pub struct Reader {
+    paths: Paths,
+    data: Map,
+    geometry: Geometry,
+    registry: Registry,
+    nonce: u64,
+    index: u32,
+    /// Registry word of this reader in ACTIVE state.
+    word: u64,
+    hazard: Map,
+    writer_pid: u32,
+    writer_start: u64,
+    last_seq: u64,
+}
+
+impl std::fmt::Debug for Reader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reader")
+            .field("data", &self.paths.data())
+            .field("geometry", &self.geometry)
+            .field("last_seq", &self.last_seq)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Checks a mapped data segment and returns its geometry.
+fn validate(map: &Map, name: &str, type_hash: &[u8; TYPE_HASH_LEN]) -> Result<Geometry> {
+    // SAFETY: the caller mapped at least HEADER_SIZE bytes; any bit pattern is
+    // valid for the header fields.
+    let header = unsafe { map.at::<DataHeader>(0) };
+    if header.magic != DATA_MAGIC {
+        return Err(Error::BadMagic);
+    }
+    if header.version != VERSION {
+        return Err(Error::BadVersion { found: header.version });
+    }
+    if header.header_size as usize != HEADER_SIZE {
+        return Err(Error::Corrupt("unexpected header size"));
+    }
+    let name_len = header.name_len as usize;
+    if name_len > MAX_NAME_LEN {
+        return Err(Error::Corrupt("name length out of range"));
+    }
+    if &header.name[..name_len] != name.as_bytes() {
+        return Err(Error::NameMismatch);
+    }
+    if &header.type_hash != type_hash {
+        return Err(Error::TypeMismatch);
+    }
+    let capacity = usize::try_from(header.capacity).map_err(|_| Error::Corrupt("capacity out of range"))?;
+    let geometry = Geometry::new(capacity, header.n_buffers).map_err(Error::Corrupt)?;
+    if header.stride != geometry.stride as u64 || header.total_size != geometry.total as u64 {
+        return Err(Error::Corrupt("inconsistent geometry"));
+    }
+    if geometry.total > map.len() {
+        return Err(Error::Truncated);
+    }
+    Ok(geometry)
+}
+
+impl Reader {
+    /// Connects to the slot `name` under `base`, checking its type.
+    pub fn connect(base: &Path, name: &str, type_hash: &[u8; TYPE_HASH_LEN]) -> Result<Self> {
+        let paths = Paths::new(base, name)?;
+        let file = File::open(paths.data())?;
+        let len = usize::try_from(file.metadata()?.len()).map_err(|_| Error::Truncated)?;
+        if len < HEADER_SIZE {
+            return Err(Error::Truncated);
+        }
+        // Read-only descriptor and mapping: this process cannot write the data.
+        let data = Map::new(&file, len, false)?;
+        let geometry = validate(&data, name, type_hash)?;
+        // SAFETY: validated above; plain fields are immutable.
+        let header = unsafe { data.at::<DataHeader>(0) };
+        let (nonce, writer_pid, writer_start) = (header.nonce, header.writer_pid, header.writer_start);
+        let registry = Registry::open(&paths.registry(nonce), nonce)?;
+
+        let pid = proc::own_pid();
+        let (index, claiming) = registry.claim(pid)?;
+        let id = entry_id(claiming);
+        let hazard = match Self::create_hazard(&paths, nonce, id) {
+            Ok(map) => map,
+            Err(err) => {
+                registry.free(index, claiming);
+                return Err(err);
+            }
+        };
+        let entry = registry.entry(index);
+        entry.start.store(proc::start_time(pid).unwrap_or(0), SeqCst);
+        // Registration is complete (and announced) before the first pin.
+        let word = entry_word(id, entry_pid(claiming), ENTRY_ACTIVE);
+        entry.word.store(word, SeqCst);
+        registry.bump();
+        Ok(Self { paths, data, geometry, registry, nonce, index, word, hazard, writer_pid, writer_start, last_seq: 0 })
+    }
+
+    fn create_hazard(paths: &Paths, nonce: u64, id: u64) -> Result<Map> {
+        let path = paths.hazard(nonce, id);
+        let file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o644).open(&path)?;
+        let built = (|| -> Result<Map> {
+            file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+            file.set_len(HAZ_SIZE as u64)?;
+            let map = Map::new(&file, HAZ_SIZE, true)?;
+            // SAFETY: the mapping holds a whole HazHeader and the writer does
+            // not open the file until the registry entry is ACTIVE.
+            unsafe {
+                let header = map.ptr().cast::<HazHeader>();
+                std::ptr::addr_of_mut!((*header).magic).write(HAZ_MAGIC);
+                std::ptr::addr_of_mut!((*header).version).write(VERSION);
+                std::ptr::addr_of_mut!((*header).id).write(id);
+                (*header).hazard.store(NO_HAZARD, SeqCst);
+            }
+            Ok(map)
+        })();
+        if built.is_err() {
+            let _ = std::fs::remove_file(&path);
+        }
+        built
+    }
+
+    fn header(&self) -> &DataHeader {
+        // SAFETY: validated at connect; plain fields are immutable.
+        unsafe { self.data.at::<DataHeader>(0) }
+    }
+
+    fn hazard(&self) -> &AtomicU64 {
+        // SAFETY: the hazard mapping holds a whole HazHeader.
+        unsafe { &self.hazard.at::<HazHeader>(0).hazard }
+    }
+
+    fn waiting(&self) -> &AtomicU32 {
+        // SAFETY: the hazard mapping holds a whole HazHeader.
+        unsafe { &self.hazard.at::<HazHeader>(0).waiting }
+    }
+
+    /// Pins and returns the latest sample, or `None` if nothing was published.
+    ///
+    /// Reports a corrupt segment as an error instead of hiding it.
+    pub fn try_get(&mut self) -> Result<Option<Sample<'_>>> {
+        let Some(word) = protocol::pin(&self.header().latest, self.hazard()) else {
+            return Ok(None);
+        };
+        let (seq, idx) = (seq_of(word), idx_of(word));
+        if idx >= self.geometry.n_buffers {
+            protocol::unpin(self.hazard());
+            return Err(Error::Corrupt("latest buffer index out of range"));
+        }
+        // SAFETY: idx < n_buffers keeps the header inside the mapping, aligned
+        // to 64 bytes; the buffer is pinned, so the writer does not touch it.
+        let header = unsafe { self.data.ptr().add(self.geometry.buf_offset(idx)).cast::<BufHeader>().read() };
+        let len = usize::try_from(header.len).unwrap_or(usize::MAX);
+        if header.seq != seq || len > self.geometry.capacity {
+            protocol::unpin(self.hazard());
+            return Err(Error::Corrupt("buffer header does not match"));
+        }
+        // SAFETY: len <= capacity keeps the slice inside buffer idx, which
+        // stays pinned (hence unmodified) while `self` is mutably borrowed.
+        let bytes = unsafe { std::slice::from_raw_parts(self.data.ptr().add(self.geometry.payload_offset(idx)), len) };
+        self.last_seq = seq;
+        // For the tools that show how far behind each reader is; nothing depends on it.
+        // SAFETY: the hazard mapping holds a whole HazHeader.
+        unsafe { &self.hazard.at::<HazHeader>(0).read_seq }.store(seq, Relaxed);
+        Ok(Some(Sample { bytes, seq, stamp: header.stamp, write_time: header.write_mono }))
+    }
+
+    /// Pins and returns the latest sample; `None` if there is none (or the segment is corrupt).
+    pub fn get(&mut self) -> Option<Sample<'_>> {
+        self.try_get().ok().flatten()
+    }
+
+    /// Whether a sample newer than the last one returned by `get` exists.
+    #[must_use]
+    pub fn updated(&self) -> bool {
+        seq_of(self.header().latest.load(SeqCst)) != self.last_seq
+    }
+
+    /// Blocks until [`Reader::updated`] is true, for at most `timeout`.
+    ///
+    /// Returns `Ok(true)` as soon as a sample newer than the last one returned
+    /// by `get` exists (at once if it already does: without a `get` in between,
+    /// every call returns `true` immediately). Returns `Ok(false)` on timeout,
+    /// and promptly when the writer closes the slot. If the writer is killed,
+    /// nothing wakes the reader: the timeout is the bound.
+    ///
+    /// Sleeps in the kernel (no polling). The pinned sample, if any, stays pinned.
+    /// Not for a real-time thread that must not block.
+    pub fn wait(&mut self, timeout: Duration) -> Result<bool> {
+        let start = Instant::now();
+        loop {
+            if self.updated() {
+                return Ok(true);
+            }
+            let slot = self.header();
+            if slot.closed.load(SeqCst) != 0 {
+                return Ok(false);
+            }
+            // Remaining time from the monotonic clock, whatever woke us.
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return Ok(false);
+            }
+            let last_seq = self.last_seq;
+            let pending = || seq_of(slot.latest.load(SeqCst)) != last_seq || slot.closed.load(SeqCst) != 0;
+            if let Some(expected) = protocol::prepare_wait(self.waiting(), &slot.notify, pending) {
+                let slept = futex::wait(&slot.notify, expected, remaining);
+                protocol::finish_wait(self.waiting());
+                slept?;
+            }
+        }
+    }
+
+    /// The sample pinned by the last `get`, without looking for a newer one.
+    ///
+    /// `None` after [`Reader::release`] or before the first `get`.
+    #[must_use]
+    pub fn current(&self) -> Option<Sample<'_>> {
+        let idx = match self.hazard().load(SeqCst) {
+            NO_HAZARD => return None,
+            idx => u32::try_from(idx).ok().filter(|idx| *idx < self.geometry.n_buffers)?,
+        };
+        // SAFETY: idx < n_buffers keeps the header inside the mapping; the
+        // buffer was validated when it was pinned and stays unmodified since.
+        let header = unsafe { self.data.ptr().add(self.geometry.buf_offset(idx)).cast::<BufHeader>().read() };
+        let len = usize::try_from(header.len).ok().filter(|len| *len <= self.geometry.capacity)?;
+        // SAFETY: len <= capacity keeps the slice inside the pinned buffer.
+        let bytes = unsafe { std::slice::from_raw_parts(self.data.ptr().add(self.geometry.payload_offset(idx)), len) };
+        Some(Sample { bytes, seq: header.seq, stamp: header.stamp, write_time: header.write_mono })
+    }
+
+    /// Blocks until any of `readers` is [`Reader::updated`], for at most `timeout`.
+    ///
+    /// With `epoch` (the counter and the value the caller last saw), a change
+    /// of the directory also ends the wait. Returns `Ok(true)` only when a
+    /// reader has something new; `Ok(false)` on timeout, when the epoch moved
+    /// or when a writer closed its slot, so that the caller can look again.
+    /// Slots already closed are not waited on.
+    ///
+    /// Sleeps in the kernel on every slot at once (Linux 5.16 or newer);
+    /// otherwise it polls every millisecond.
+    pub fn wait_any(readers: &[&Reader], epoch: Option<(&Epoch, u32)>, timeout: Duration) -> Result<bool> {
+        let start = Instant::now();
+        let updated = || readers.iter().any(|r| r.updated());
+        let open: Vec<&Reader> = readers.iter().copied().filter(|r| r.header().closed.load(SeqCst) == 0).collect();
+        loop {
+            if updated() {
+                return Ok(true);
+            }
+            let moved = epoch.is_some_and(|(e, seen)| e.value() != seen);
+            let closed = open.iter().any(|r| r.header().closed.load(SeqCst) != 0);
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if moved || closed || remaining.is_zero() {
+                return Ok(false);
+            }
+            // Announce the sleep on every slot, then load what to sleep on, then look again.
+            for r in &open {
+                r.waiting().store(1, SeqCst);
+            }
+            protocol::barrier();
+            let mut words: Vec<(&AtomicU32, u32)> = Vec::with_capacity(open.len() + 1);
+            for r in &open {
+                let notify = &r.header().notify;
+                words.push((notify, notify.load(SeqCst)));
+            }
+            if let Some((e, seen)) = epoch {
+                words.push((e.futex_word(), seen));
+            }
+            let slept = if updated() || open.iter().any(|r| r.header().closed.load(SeqCst) != 0) {
+                Ok(true)
+            } else if words.is_empty() {
+                std::thread::sleep(remaining);
+                Ok(true)
+            } else {
+                futex::wait_many(&words, remaining)
+            };
+            for r in &open {
+                protocol::finish_wait(r.waiting());
+            }
+            if !slept? {
+                std::thread::sleep(remaining.min(POLL_PERIOD));
+            }
+        }
+    }
+
+    /// Sequence number of the last sample returned by `get` (0 if none).
+    #[must_use]
+    pub fn seq(&self) -> u64 {
+        self.last_seq
+    }
+
+    /// Releases the pinned buffer without reading a new one.
+    pub fn release(&mut self) {
+        protocol::unpin(self.hazard());
+    }
+
+    /// Index of the pinned buffer, if any.
+    #[must_use]
+    pub fn pinned_buffer(&self) -> Option<u32> {
+        match self.hazard().load(SeqCst) {
+            NO_HAZARD => None,
+            idx => Some(idx as u32),
+        }
+    }
+
+    /// Whether the writer process is running and has not closed the slot.
+    ///
+    /// Reads `/proc`: not for the real-time path.
+    #[must_use]
+    pub fn writer_alive(&self) -> bool {
+        self.header().closed.load(SeqCst) == 0 && proc::is_alive(self.writer_pid, self.writer_start)
+    }
+
+    /// Largest payload of the slot.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.geometry.capacity
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        protocol::unpin(self.hazard());
+        // Fails only if the entry was reclaimed; nothing else to undo then.
+        self.registry.free(self.index, self.word);
+        let _ = std::fs::remove_file(self.paths.hazard(self.nonce, entry_id(self.word)));
+    }
+}

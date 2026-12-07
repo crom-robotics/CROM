@@ -1,0 +1,487 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Writer side of a slot.
+
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::sync::atomic::Ordering::SeqCst;
+
+use crate::error::{Error, Result};
+use crate::futex;
+use crate::layout::{
+    entry_id, entry_state, BufHeader, DataHeader, Geometry, HazHeader, DATA_MAGIC, ENTRY_ACTIVE, HAZ_MAGIC, HAZ_SIZE,
+    HEADER_SIZE, MAX_READERS, TYPE_HASH_LEN, VERSION,
+};
+use crate::map::Map;
+use crate::proc::{self, Paths};
+use crate::protocol::{self, AtomicU32, AtomicU64, MAX_SEQ};
+use crate::registry::Registry;
+use crate::topic::Epoch;
+
+/// Sizing of a slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WriterConfig {
+    /// Largest payload, in bytes.
+    pub capacity: usize,
+    /// Most readers that can be registered at once.
+    pub max_readers: u32,
+    /// Buffers of the slot; `None` means `max_readers + 2` (wait-free writer).
+    pub n_buffers: Option<u32>,
+}
+
+impl WriterConfig {
+    /// Slot of `capacity` bytes for up to `max_readers` readers.
+    #[must_use]
+    pub fn new(capacity: usize, max_readers: u32) -> Self {
+        Self { capacity, max_readers, n_buffers: None }
+    }
+
+    /// Overrides the number of buffers (fewer than `max_readers + 2` can fail to publish).
+    #[must_use]
+    pub fn with_buffers(mut self, n_buffers: u32) -> Self {
+        self.n_buffers = Some(n_buffers);
+        self
+    }
+
+    fn geometry(&self) -> Result<Geometry> {
+        if self.max_readers > MAX_READERS {
+            return Err(Error::InvalidConfig("too many readers"));
+        }
+        let n_buffers = self.n_buffers.unwrap_or(self.max_readers + 2);
+        Geometry::new(self.capacity, n_buffers).map_err(Error::InvalidConfig)
+    }
+}
+
+/// Hazard segment of one registered reader, as seen by the writer.
+struct ReaderView {
+    id: u64,
+    map: Map,
+}
+
+impl ReaderView {
+    fn hazard(&self) -> &AtomicU64 {
+        // SAFETY: the mapping was checked to hold a whole HazHeader.
+        unsafe { &self.map.at::<HazHeader>(0).hazard }
+    }
+
+    fn waiting(&self) -> &AtomicU32 {
+        // SAFETY: the mapping was checked to hold a whole HazHeader.
+        unsafe { &self.map.at::<HazHeader>(0).waiting }
+    }
+}
+
+/// The single writer of a slot. Owns the data segment.
+pub struct Writer {
+    paths: Paths,
+    data: Map,
+    /// (device, inode) of the data file, to recognise it on drop.
+    identity: (u64, u64),
+    geometry: Geometry,
+    registry: Registry,
+    nonce: u64,
+    /// Reader segments mapped so far, by registry index.
+    readers: Vec<Option<ReaderView>>,
+    /// Registry generation the `readers` table corresponds to.
+    seen_generation: Option<u64>,
+    /// Scratch bitmap for the hazard scan (no allocation when publishing).
+    busy: Vec<u64>,
+    seq: u64,
+    latest_idx: u32,
+    /// Publications that had to wake blocked readers (a system call each).
+    wakes: u64,
+    /// Change counter of the directory, bumped when the slot appears and goes.
+    epoch: Epoch,
+}
+
+impl std::fmt::Debug for Writer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Writer")
+            .field("data", &self.paths.data())
+            .field("geometry", &self.geometry)
+            .field("seq", &self.seq)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Writer {
+    /// Creates the slot `name` under `base`, replacing one left by a dead writer.
+    ///
+    /// Fails with [`Error::AlreadyExists`] if a live writer owns it.
+    pub fn create(base: &Path, name: &str, type_hash: &[u8; TYPE_HASH_LEN], config: WriterConfig) -> Result<Self> {
+        let paths = Paths::new(base, name)?;
+        let geometry = config.geometry()?;
+        for _attempt in 0..2 {
+            let epoch = Epoch::open(base)?;
+            match Self::try_create(&paths, name, type_hash, geometry, config.max_readers, epoch) {
+                Err(Error::AlreadyExists) => {
+                    if !remove_stale(base, name)? {
+                        return Err(Error::AlreadyExists);
+                    }
+                }
+                Ok(writer) => {
+                    // Readers of the topic find the new slot without polling.
+                    writer.epoch.bump();
+                    return Ok(writer);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(Error::AlreadyExists)
+    }
+
+    fn try_create(
+        paths: &Paths,
+        name: &str,
+        type_hash: &[u8; TYPE_HASH_LEN],
+        geometry: Geometry,
+        max_readers: u32,
+        epoch: Epoch,
+    ) -> Result<Self> {
+        let nonce = proc::nonce();
+        let pid = proc::own_pid();
+        let start = proc::start_time(pid).ok_or(Error::Corrupt("cannot read own start time"))?;
+        let reg_path = paths.registry(nonce);
+        let tmp_path = paths.tmp(nonce);
+        let registry = Registry::create(&reg_path, max_readers, nonce)?;
+        let built = (|| -> Result<(Map, (u64, u64))> {
+            let file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o644).open(&tmp_path)?;
+            // Readers of any user may map it read-only; only the owner writes.
+            file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+            file.set_len(geometry.total as u64)?;
+            let map = Map::new(&file, geometry.total, true)?;
+            // SAFETY: the mapping holds a whole header, is page aligned, zero
+            // filled, and nobody else can see the file before the link below.
+            unsafe {
+                let header = map.ptr().cast::<DataHeader>();
+                std::ptr::addr_of_mut!((*header).magic).write(DATA_MAGIC);
+                std::ptr::addr_of_mut!((*header).version).write(VERSION);
+                std::ptr::addr_of_mut!((*header).header_size).write(HEADER_SIZE as u32);
+                std::ptr::addr_of_mut!((*header).type_hash).write(*type_hash);
+                std::ptr::addr_of_mut!((*header).name_len).write(name.len() as u32);
+                std::ptr::addr_of_mut!((*header).n_buffers).write(geometry.n_buffers);
+                std::ptr::addr_of_mut!((*header).capacity).write(geometry.capacity as u64);
+                std::ptr::addr_of_mut!((*header).stride).write(geometry.stride as u64);
+                std::ptr::addr_of_mut!((*header).total_size).write(geometry.total as u64);
+                std::ptr::addr_of_mut!((*header).writer_pid).write(pid);
+                std::ptr::addr_of_mut!((*header).writer_start).write(start);
+                std::ptr::addr_of_mut!((*header).nonce).write(nonce);
+                std::ptr::copy_nonoverlapping(
+                    name.as_ptr(),
+                    std::ptr::addr_of_mut!((*header).name).cast::<u8>(),
+                    name.len(),
+                );
+            }
+            // Atomic and exclusive publication of the fully initialised file.
+            std::fs::hard_link(&tmp_path, paths.data()).map_err(|err| {
+                if err.kind() == io::ErrorKind::AlreadyExists {
+                    Error::AlreadyExists
+                } else {
+                    Error::from(err)
+                }
+            })?;
+            let meta = file.metadata()?;
+            Ok((map, (meta.dev(), meta.ino())))
+        })();
+        let _ = std::fs::remove_file(&tmp_path);
+        let (data, identity) = match built {
+            Ok(built) => built,
+            Err(err) => {
+                let _ = std::fs::remove_file(&reg_path);
+                return Err(err);
+            }
+        };
+        let mut readers = Vec::new();
+        readers.resize_with(max_readers as usize, || None);
+        Ok(Self {
+            paths: paths.clone(),
+            data,
+            identity,
+            geometry,
+            registry,
+            nonce,
+            readers,
+            seen_generation: None,
+            busy: vec![0; protocol::busy_words(geometry.n_buffers)],
+            seq: 0,
+            latest_idx: 0,
+            wakes: 0,
+            epoch,
+        })
+    }
+
+    fn header(&self) -> &DataHeader {
+        // SAFETY: the mapping holds a whole header; plain fields are immutable.
+        unsafe { self.data.at::<DataHeader>(0) }
+    }
+
+    /// Largest payload of the slot.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.geometry.capacity
+    }
+
+    /// Number of buffers of the slot.
+    #[must_use]
+    pub fn n_buffers(&self) -> u32 {
+        self.geometry.n_buffers
+    }
+
+    /// Sequence number of the last published sample (0 if none).
+    #[must_use]
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// Publications so far that issued a wake-up system call for blocked readers.
+    ///
+    /// Stays at 0 while no reader blocks in [`crate::Reader::wait`] (apart from
+    /// the first publication after a reader registers or leaves).
+    #[must_use]
+    pub fn wake_count(&self) -> u64 {
+        self.wakes
+    }
+
+    /// Total bytes of the data segment.
+    #[must_use]
+    pub fn segment_size(&self) -> usize {
+        self.geometry.total
+    }
+
+    /// Maps the segments of new readers and drops those of readers that left.
+    ///
+    /// Only does work (and system calls) when the registry generation changed.
+    fn sync_readers(&mut self) -> Result<()> {
+        // The generation is loaded before the scan: later changes are seen next time.
+        let generation = self.registry.generation();
+        if self.seen_generation == Some(generation) {
+            return Ok(());
+        }
+        for index in 0..self.registry.max_readers() {
+            let word = self.registry.entry(index).word.load(SeqCst);
+            let view = &mut self.readers[index as usize];
+            if entry_state(word) != ENTRY_ACTIVE {
+                *view = None;
+                continue;
+            }
+            let id = entry_id(word);
+            if view.as_ref().map(|v| v.id) == Some(id) {
+                continue;
+            }
+            match open_hazard(&self.paths, self.nonce, id) {
+                Ok(map) => *view = Some(ReaderView { id, map }),
+                Err(err) => {
+                    // The reader may have left or been reclaimed meanwhile.
+                    if self.registry.entry(index).word.load(SeqCst) == word {
+                        return Err(err);
+                    }
+                    *view = None;
+                }
+            }
+        }
+        self.seen_generation = Some(generation);
+        Ok(())
+    }
+
+    /// Borrows a free buffer of `len` bytes to be filled in place.
+    ///
+    /// The buffer holds leftover bytes of an older sample; write all of it.
+    /// Nothing is published until [`Loan::commit`]; dropping the loan cancels.
+    pub fn loan(&mut self, len: usize) -> Result<Loan<'_>> {
+        if len > self.geometry.capacity {
+            return Err(Error::PayloadTooLarge { len, capacity: self.geometry.capacity });
+        }
+        if self.seq >= MAX_SEQ {
+            return Err(Error::SeqExhausted);
+        }
+        self.sync_readers()?;
+        let hazards = self.readers.iter().flatten().map(ReaderView::hazard);
+        let idx = protocol::pick_free(self.geometry.n_buffers, self.latest_idx, hazards, &mut self.busy)
+            .ok_or(Error::NoFreeBuffer)?;
+        Ok(Loan { writer: self, idx, len })
+    }
+
+    /// Publishes a copy of `bytes` with logical time `stamp`. Returns its sequence number.
+    pub fn set(&mut self, bytes: &[u8], stamp: i64) -> Result<u64> {
+        let mut loan = self.loan(bytes.len())?;
+        loan.copy_from_slice(bytes);
+        Ok(loan.commit(stamp))
+    }
+
+    /// Test hook: jumps the sequence counter (only without readers).
+    #[cfg(test)]
+    pub(crate) fn force_seq(&mut self, seq: u64) {
+        self.seq = seq;
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // Orderly close: readers see it at once, without looking at /proc,
+        // and the blocked ones are woken to find out.
+        let slot = self.header();
+        slot.closed.store(1, SeqCst);
+        slot.notify.fetch_add(1, SeqCst);
+        futex::wake_all(&slot.notify);
+        // Another writer may have replaced the slot: only remove our own file.
+        let ours =
+            std::fs::metadata(self.paths.data()).map(|meta| (meta.dev(), meta.ino()) == self.identity).unwrap_or(false);
+        if ours {
+            let _ = std::fs::remove_file(self.paths.data());
+        }
+        let _ = std::fs::remove_file(self.paths.registry(self.nonce));
+        self.epoch.bump();
+    }
+}
+
+/// Maps the hazard segment of reader `id` read-only and validates it.
+pub(crate) fn open_hazard(paths: &Paths, nonce: u64, id: u64) -> Result<Map> {
+    let file = File::open(paths.hazard(nonce, id)).map_err(|err| {
+        if err.kind() == io::ErrorKind::NotFound {
+            Error::Corrupt("hazard segment of a registered reader is missing")
+        } else {
+            Error::Io(err)
+        }
+    })?;
+    if file.metadata()?.len() < HAZ_SIZE as u64 {
+        return Err(Error::Corrupt("hazard segment is truncated"));
+    }
+    let map = Map::new(&file, HAZ_SIZE, false)?;
+    // SAFETY: the mapping holds a whole HazHeader; plain fields are immutable.
+    let header = unsafe { map.at::<HazHeader>(0) };
+    if header.magic != HAZ_MAGIC || header.version != VERSION || header.id != id {
+        return Err(Error::Corrupt("hazard segment header is invalid"));
+    }
+    Ok(map)
+}
+
+/// A buffer being filled; dereferences to its `len` payload bytes.
+pub struct Loan<'a> {
+    writer: &'a mut Writer,
+    idx: u32,
+    len: usize,
+}
+
+impl Loan<'_> {
+    /// Publishes the buffer with logical time `stamp`. Returns its sequence number.
+    pub fn commit(self, stamp: i64) -> u64 {
+        let writer = self.writer;
+        let seq = writer.seq + 1;
+        let header = BufHeader { seq, stamp, write_mono: proc::monotonic_ns(), len: self.len as u64 };
+        // SAFETY: idx < n_buffers, so the header is inside the mapping and
+        // aligned; the buffer is free (not latest, not pinned), so no reader
+        // reads it until the publish below.
+        unsafe {
+            writer.data.ptr().add(writer.geometry.buf_offset(self.idx)).cast::<BufHeader>().write(header);
+        }
+        let slot = writer.header();
+        protocol::publish(&slot.latest, seq, self.idx);
+        let waiters = writer.readers.iter().flatten().map(ReaderView::waiting);
+        let mut wake = protocol::notify_publish(&slot.notify, waiters);
+        // A reader registered since the last scan is not mapped yet and may
+        // already be blocked: wake without looking. Loaded after the bump.
+        wake |= writer.seen_generation != Some(writer.registry.generation());
+        if wake {
+            futex::wake_all(&slot.notify);
+            writer.wakes += 1;
+        }
+        writer.seq = seq;
+        writer.latest_idx = self.idx;
+        seq
+    }
+
+    /// Shortens the payload to its first `len` bytes; a longer `len` changes nothing.
+    ///
+    /// Lets a writer borrow the full capacity, encode in place and publish
+    /// exactly what it wrote.
+    pub fn truncate(&mut self, len: usize) {
+        self.len = self.len.min(len);
+    }
+
+    /// Index of the borrowed buffer.
+    #[must_use]
+    pub fn buffer_index(&self) -> u32 {
+        self.idx
+    }
+}
+
+impl std::ops::Deref for Loan<'_> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        let offset = self.writer.geometry.payload_offset(self.idx);
+        // SAFETY: len <= capacity keeps the slice inside buffer idx; the buffer
+        // is free, so only this loan (which borrows the writer) touches it.
+        unsafe { std::slice::from_raw_parts(self.writer.data.ptr().add(offset), self.len) }
+    }
+}
+
+impl std::ops::DerefMut for Loan<'_> {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        let offset = self.writer.geometry.payload_offset(self.idx);
+        // SAFETY: as in deref, and the loan is borrowed mutably.
+        unsafe { std::slice::from_raw_parts_mut(self.writer.data.ptr().add(offset), self.len) }
+    }
+}
+
+/// Removes the files of slot `name` if its writer is dead or closed.
+///
+/// Returns `Ok(true)` if a stale slot was removed, `Ok(false)` if there is
+/// nothing to remove or the writer is alive.
+pub fn remove_stale(base: &Path, name: &str) -> Result<bool> {
+    let paths = Paths::new(base, name)?;
+    let file = match File::open(paths.data()) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(Error::Io(err)),
+    };
+    let len = file.metadata()?.len();
+    if len >= HEADER_SIZE as u64 {
+        let map = Map::new(&file, HEADER_SIZE, false)?;
+        // SAFETY: the mapping holds a whole header; plain fields are immutable.
+        let header = unsafe { map.at::<DataHeader>(0) };
+        let alive = header.magic == DATA_MAGIC
+            && header.closed.load(SeqCst) == 0
+            && proc::is_alive(header.writer_pid, header.writer_start);
+        if alive {
+            return Ok(false);
+        }
+    }
+    // Garbage or orphaned: every file of the slot goes (prefix is unambiguous).
+    let prefix = paths.prefix();
+    for entry in std::fs::read_dir(paths.base())? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    if let Ok(epoch) = Epoch::open(paths.base()) {
+        epoch.bump();
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+impl Writer {
+    pub(crate) fn nonce(&self) -> u64 {
+        self.nonce
+    }
+    pub(crate) fn mapped_readers(&self) -> usize {
+        self.readers.iter().flatten().count()
+    }
+    pub(crate) fn payload_addr(&self, idx: u32) -> usize {
+        self.data.ptr() as usize + self.geometry.payload_offset(idx)
+    }
+}

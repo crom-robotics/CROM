@@ -1,0 +1,794 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Reading and writing topics.
+
+use crate::component::Options;
+use crate::error::{Error, MessageError};
+use crom_core::domain::Domain;
+use crom_core::endpoint::{EndpointFile, EndpointRecord};
+use crom_idl::cdr::{Codec, Value};
+use crom_idl::TypeHash;
+use crom_shm::{Epoch, Reader, Writer, WriterConfig};
+use std::marker::PhantomData;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// How often a reader that found a writer of another type looks again.
+const ATTACH_PERIOD: Duration = Duration::from_millis(20);
+/// Longest uninterrupted sleep of a waiting reader before checking that its writers are alive.
+const ORPHAN_CHECK: Duration = Duration::from_millis(200);
+
+/// A message type that can travel on a topic.
+///
+/// For now the wire form is CDR and implementations are written by hand;
+/// generated code will provide them.
+pub trait Message: Sized {
+    /// ROS type name, `pkg/msg/Name`.
+    const TYPE: &'static str;
+
+    /// Appends the encoded message to `out` (which arrives empty).
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError>;
+
+    /// Decodes a message.
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError>;
+
+    /// True when [`Message::encode_into`] writes straight into the destination.
+    /// [`Out::set`] then encodes into shared memory, saving one copy of the message.
+    const IN_PLACE: bool = false;
+
+    /// Encodes into `buf` and returns the size of the encoded message. If the
+    /// size is larger than `buf`, the message did not fit and `buf` holds garbage.
+    ///
+    /// The default goes through [`Message::encode`] and copies.
+    fn encode_into(&self, buf: &mut [u8]) -> Result<usize, MessageError> {
+        let mut bytes = Vec::new();
+        self.encode(&mut bytes)?;
+        if let Some(dst) = buf.get_mut(..bytes.len()) {
+            dst.copy_from_slice(&bytes);
+        }
+        Ok(bytes.len())
+    }
+}
+
+/// A message type that can be read in place, without copying its contents.
+pub trait Viewable: Message {
+    /// A view of the message that borrows the bytes it was decoded from.
+    type View<'a>;
+
+    /// Reads the fixed fields and borrows the variable ones.
+    fn view(bytes: &[u8]) -> Result<Self::View<'_>, MessageError>;
+}
+
+/// Metadata of the sample a reader currently holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SampleInfo {
+    /// Sequence number given by its writer, starting at 1. Each writer of a topic counts on its own.
+    pub seq: u64,
+    /// Source timestamp, nanoseconds since the Unix epoch.
+    pub stamp_ns: i64,
+    /// Which writer of the topic it comes from: a number that tells the writers
+    /// this reader has seen apart. It means nothing to other readers.
+    pub writer: u64,
+}
+
+impl SampleInfo {
+    /// Time elapsed since the source timestamp; zero if the stamp is in the future.
+    pub fn age(&self) -> Duration {
+        Duration::from_nanos(u64::try_from(now_ns().saturating_sub(self.stamp_ns)).unwrap_or(0))
+    }
+}
+
+pub(crate) fn now_ns() -> i64 {
+    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)
+}
+
+fn shm_error(topic: &str, ros_type: &str, e: crom_shm::Error) -> Error {
+    match e {
+        crom_shm::Error::TypeMismatch => {
+            Error::TypeMismatch { topic: topic.to_string(), requested: ros_type.to_string() }
+        }
+        crom_shm::Error::PayloadTooLarge { len, capacity } => {
+            Error::TooLarge { topic: topic.to_string(), len, capacity }
+        }
+        other => Error::Shm(other),
+    }
+}
+
+/// One writer of a topic, as a reader sees it.
+#[derive(Debug)]
+struct Source {
+    writer: String,
+    // Number given to this writer in `SampleInfo`.
+    key: u64,
+    reader: Reader,
+}
+
+/// The writers of one topic, merged: every writer has its own slot (see `crom_shm::slot_name`).
+#[derive(Debug)]
+struct Sources {
+    base: PathBuf,
+    topic: String,
+    ros_type: String,
+    type_hash: TypeHash,
+    epoch: Epoch,
+    // Epoch the list corresponds to; `None` until a scan succeeds.
+    seen: Option<u32>,
+    list: Vec<Source>,
+    next_key: u64,
+    // Writer whose sample was handed out last (it stays pinned).
+    current: Option<usize>,
+    // (publication time, index) of the sources with something new; reused between calls.
+    fresh: Vec<(u64, usize)>,
+    next_attempt: Instant,
+}
+
+impl Sources {
+    fn open(base: &Path, topic: &str, ros_type: &str, type_hash: TypeHash) -> Result<Self, Error> {
+        let mut sources = Sources {
+            base: base.to_path_buf(),
+            topic: topic.to_string(),
+            ros_type: ros_type.to_string(),
+            type_hash,
+            epoch: Epoch::open(base).map_err(Error::Shm)?,
+            seen: None,
+            list: Vec::new(),
+            next_key: 0,
+            current: None,
+            fresh: Vec::new(),
+            next_attempt: Instant::now(),
+        };
+        // A type clash is a programming error worth reporting at connect time.
+        sources.refresh()?;
+        Ok(sources)
+    }
+
+    // Brings the list in line with the directory. Costs one atomic load unless a writer came or went.
+    fn refresh(&mut self) -> Result<(), Error> {
+        // Loaded before looking: a change during the scan is seen next time.
+        let epoch = self.epoch.value();
+        if self.seen == Some(epoch) {
+            return Ok(());
+        }
+        // A scan that keeps failing (a writer of another type) is not repeated on every call.
+        let now = Instant::now();
+        if now < self.next_attempt {
+            return Err(Error::TypeMismatch { topic: self.topic.clone(), requested: self.ros_type.clone() });
+        }
+        let present = crom_shm::writers(&self.base, &self.topic).map_err(Error::Shm)?;
+        for writer in &present {
+            if self.list.iter().any(|s| s.writer == *writer) {
+                continue;
+            }
+            let slot = crom_shm::slot_name(&self.topic, writer).map_err(Error::Shm)?;
+            match Reader::connect(&self.base, &slot, &self.type_hash.0) {
+                // What a writer that died left behind is not shown to a reader that arrives
+                // later, as if the writer had left in order. Whoever was reading it keeps it.
+                Ok(reader) if !reader.writer_alive() => {}
+                Ok(reader) => {
+                    self.list.push(Source { writer: writer.clone(), key: self.next_key, reader });
+                    self.next_key += 1;
+                }
+                // Gone between the listing and now.
+                Err(crom_shm::Error::NotFound) => {}
+                Err(crom_shm::Error::TypeMismatch) => {
+                    // What a dead writer of another type left behind is not a clash.
+                    if !matches!(crom_shm::remove_stale(&self.base, &slot), Ok(true)) {
+                        self.next_attempt = now + ATTACH_PERIOD;
+                        return Err(shm_error(&self.topic, &self.ros_type, crom_shm::Error::TypeMismatch));
+                    }
+                }
+                Err(e) => return Err(shm_error(&self.topic, &self.ros_type, e)),
+            }
+        }
+        // Slots that are gone are forgotten, unless they still hold what the caller has or has not read yet.
+        let mut index = 0;
+        while index < self.list.len() {
+            let source = &self.list[index];
+            let keep = present.contains(&source.writer) || source.reader.updated() || self.current == Some(index);
+            if keep {
+                index += 1;
+                continue;
+            }
+            self.list.remove(index);
+            self.current = match self.current {
+                Some(c) if c > index => Some(c - 1),
+                other => other,
+            };
+        }
+        self.seen = Some(epoch);
+        Ok(())
+    }
+
+    fn updated(&mut self) -> Result<bool, Error> {
+        self.refresh()?;
+        Ok(self.list.iter().any(|s| s.reader.updated()))
+    }
+
+    // Takes the new sample of every source that has one, into `fresh`, oldest first.
+    fn collect(&mut self, only_updated: bool) -> Result<(), Error> {
+        self.refresh()?;
+        self.fresh.clear();
+        for (index, source) in self.list.iter_mut().enumerate() {
+            if only_updated && !source.reader.updated() {
+                continue;
+            }
+            match source.reader.try_get() {
+                Ok(Some(sample)) => self.fresh.push((sample.write_time(), index)),
+                Ok(None) => {}
+                Err(e) => return Err(Error::Shm(e)),
+            }
+        }
+        self.fresh.sort_unstable();
+        Ok(())
+    }
+
+    fn sample(&self, index: usize) -> Option<(&[u8], SampleInfo)> {
+        let source = self.list.get(index)?;
+        let sample = source.reader.current()?;
+        Some((sample.bytes(), SampleInfo { seq: sample.seq(), stamp_ns: sample.stamp(), writer: source.key }))
+    }
+
+    /// The newest sample not taken yet, whoever wrote it. Older ones waiting
+    /// from other writers are skipped: a topic holds its latest value.
+    fn take(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
+        self.collect(true)?;
+        let Some(&(_, index)) = self.fresh.last() else { return Ok(None) };
+        self.current = Some(index);
+        Ok(self.sample(index))
+    }
+
+    /// Calls `f` with the new sample of each writer, oldest first. Returns how many there were.
+    fn take_each(&mut self, mut f: impl FnMut(&[u8], SampleInfo) -> Result<(), Error>) -> Result<usize, Error> {
+        self.collect(true)?;
+        let mut first_error = None;
+        for i in 0..self.fresh.len() {
+            let index = self.fresh[i].1;
+            self.current = Some(index);
+            if let Some((bytes, info)) = self.sample(index) {
+                // A bad sample does not hide the others; it counts as taken.
+                if let Err(e) = f(bytes, info) {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        match first_error {
+            Some(e) => Err(e),
+            None => Ok(self.fresh.len()),
+        }
+    }
+
+    /// The newest sample the topic holds, taken before or not.
+    fn latest(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
+        self.collect(false)?;
+        let Some(&(_, index)) = self.fresh.last() else { return Ok(None) };
+        self.current = Some(index);
+        Ok(self.sample(index))
+    }
+
+    /// Blocks until a newer sample is available, for at most `timeout`.
+    fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.updated()? {
+                return Ok(true);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(false);
+            }
+            // Sleeps in the kernel until any writer publishes or a writer appears; in
+            // slices, so that a writer that was killed stops counting.
+            let live: Vec<&Reader> = self.list.iter().map(|s| &s.reader).filter(|r| r.writer_alive()).collect();
+            let epoch = self.seen.map(|seen| (&self.epoch, seen));
+            Reader::wait_any(&live, epoch, left.min(ORPHAN_CHECK)).map_err(Error::Shm)?;
+        }
+    }
+
+    fn has_writer(&self) -> bool {
+        self.list.iter().any(|s| s.reader.writer_alive())
+    }
+
+    fn writers(&self) -> usize {
+        self.list.iter().filter(|s| s.reader.writer_alive()).count()
+    }
+}
+
+/// Byte-level reader: follows every writer of its topic, as they come and go.
+#[derive(Debug)]
+pub(crate) struct RawIn {
+    endpoints: PathBuf,
+    base: PathBuf,
+    record: EndpointRecord,
+    sources: Sources,
+    _file: EndpointFile,
+}
+
+impl RawIn {
+    pub(crate) fn open(domain: &Domain, record: EndpointRecord) -> Result<Self, Error> {
+        let sources = Sources::open(domain.shm_dir(), &record.topic, &record.ros_type, record.type_hash)?;
+        let file = EndpointFile::publish(&domain.endpoints_dir(), &record)?;
+        Ok(RawIn {
+            endpoints: domain.endpoints_dir(),
+            base: domain.shm_dir().to_path_buf(),
+            record,
+            sources,
+            _file: file,
+        })
+    }
+
+    pub(crate) fn topic(&self) -> &str {
+        &self.record.topic
+    }
+
+    /// Points this reader at another topic of the same type. On error nothing changes.
+    /// With `wait_for_data`, the switch only happens once the new topic has a
+    /// sample, within `timeout`; returns whether it happened.
+    pub(crate) fn remap(&mut self, name: &str, wait_for_data: Option<Duration>) -> Result<bool, Error> {
+        let topic = crom_core::names::resolve(&self.record.namespace, &self.record.node, name)?;
+        if topic == self.record.topic {
+            return Ok(true);
+        }
+        // A topic of another type is refused here, before anything is touched.
+        let mut candidate = Sources::open(&self.base, &topic, &self.record.ros_type, self.record.type_hash)?;
+        if let Some(timeout) = wait_for_data {
+            if !candidate.wait(timeout)? {
+                // Nothing arrived in time: the candidate is dropped, the old topic stays.
+                return Ok(false);
+            }
+        }
+        let record = EndpointRecord { topic, ..self.record.clone() };
+        // The new record appears before the old one goes: the daemon never sees neither.
+        let file = EndpointFile::publish(&self.endpoints, &record)?;
+        self.record = record;
+        self.sources = candidate;
+        self._file = file;
+        Ok(true)
+    }
+
+    /// True when a sample newer than the last one taken is available.
+    pub(crate) fn updated(&mut self) -> Result<bool, Error> {
+        self.sources.updated()
+    }
+
+    /// Calls `f` with the newest sample if it has not been taken yet.
+    pub(crate) fn take<R>(
+        &mut self,
+        f: impl FnOnce(&[u8]) -> Result<R, Error>,
+    ) -> Result<Option<(R, SampleInfo)>, Error> {
+        // The sample counts as taken even if `f` fails: a bad one must not be retried forever.
+        match self.sources.take()? {
+            Some((bytes, info)) => Ok(Some((f(bytes)?, info))),
+            None => Ok(None),
+        }
+    }
+
+    /// Calls `f` with the sample of each writer that has not been taken yet, oldest first.
+    pub(crate) fn take_each(&mut self, f: impl FnMut(&[u8], SampleInfo) -> Result<(), Error>) -> Result<usize, Error> {
+        self.sources.take_each(f)
+    }
+
+    /// Blocks until a newer sample is available, for at most `timeout`.
+    pub(crate) fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+        self.sources.wait(timeout)
+    }
+
+    /// The newest sample, borrowed from shared memory. It stays pinned (and so
+    /// unchanged) until the next call on this reader.
+    pub(crate) fn latest(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
+        self.sources.latest()
+    }
+
+    /// Whether some writer of the topic is attached and its process is alive.
+    pub(crate) fn has_writer(&self) -> bool {
+        self.sources.has_writer()
+    }
+
+    /// How many live writers the topic has, as of the last look.
+    pub(crate) fn writers(&self) -> usize {
+        self.sources.writers()
+    }
+}
+
+static NEXT_WRITER: AtomicU64 = AtomicU64::new(0);
+
+// An id no other writer of the machine has: the process and a counter within it.
+fn writer_id() -> String {
+    format!("{}-{}", std::process::id(), NEXT_WRITER.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Byte-level writer: owns one slot of its topic.
+#[derive(Debug)]
+pub(crate) struct RawOut {
+    domain: Domain,
+    options: Options,
+    record: EndpointRecord,
+    writer: Writer,
+    _file: EndpointFile,
+}
+
+impl RawOut {
+    pub(crate) fn create(domain: &Domain, record: EndpointRecord, options: &Options) -> Result<Self, Error> {
+        let (record, writer, file) = Self::open(domain, record, options)?;
+        Ok(RawOut { domain: domain.clone(), options: *options, record, writer, _file: file })
+    }
+
+    fn open(
+        domain: &Domain,
+        record: EndpointRecord,
+        options: &Options,
+    ) -> Result<(EndpointRecord, Writer, EndpointFile), Error> {
+        let record = EndpointRecord { slot: writer_id(), ..record };
+        let base = domain.shm_dir();
+        let wrap = |e| shm_error(&record.topic, &record.ros_type, e);
+        // What writers that died left in the topic goes away when a new one arrives.
+        for other in crom_shm::writers(base, &record.topic).map_err(wrap)? {
+            if let Ok(slot) = crom_shm::slot_name(&record.topic, &other) {
+                let _ = crom_shm::remove_stale(base, &slot);
+            }
+        }
+        let slot = crom_shm::slot_name(&record.topic, &record.slot).map_err(wrap)?;
+        let config = WriterConfig::new(options.capacity, options.max_readers);
+        let writer = Writer::create(base, &slot, &record.type_hash.0, config).map_err(wrap)?;
+        // Announced only once the slot really exists.
+        let file = EndpointFile::publish(&domain.endpoints_dir(), &record)?;
+        Ok((record, writer, file))
+    }
+
+    /// Moves this writer to another topic name. The new slot is created first; the
+    /// old one is closed, and its readers see that it lost this writer. On error
+    /// nothing changes.
+    pub(crate) fn remap(&mut self, name: &str) -> Result<(), Error> {
+        let topic = crom_core::names::resolve(&self.record.namespace, &self.record.node, name)?;
+        if topic == self.record.topic {
+            return Ok(());
+        }
+        let record = EndpointRecord { topic, ..self.record.clone() };
+        let (record, writer, file) = Self::open(&self.domain, record, &self.options)?;
+        self.record = record;
+        self.writer = writer;
+        self._file = file;
+        Ok(())
+    }
+
+    pub(crate) fn topic(&self) -> &str {
+        &self.record.topic
+    }
+
+    pub(crate) fn set(&mut self, bytes: &[u8]) -> Result<u64, Error> {
+        self.writer.set(bytes, now_ns()).map_err(|e| shm_error(&self.record.topic, &self.record.ros_type, e))
+    }
+
+    /// Lends a buffer of the full capacity to `encode`, which returns how many
+    /// bytes the message takes; publishes exactly those. Nothing is published
+    /// if `encode` fails or the message does not fit.
+    pub(crate) fn set_in_place(
+        &mut self,
+        encode: impl FnOnce(&mut [u8]) -> Result<usize, MessageError>,
+    ) -> Result<u64, Error> {
+        let capacity = self.writer.capacity();
+        let (topic, ros_type) = (&self.record.topic, &self.record.ros_type);
+        let mut loan = self.writer.loan(capacity).map_err(|e| shm_error(topic, ros_type, e))?;
+        let len = encode(&mut loan).map_err(|e| Error::Message { topic: topic.clone(), reason: e.0 })?;
+        if len > capacity {
+            return Err(Error::TooLarge { topic: topic.clone(), len, capacity });
+        }
+        loan.truncate(len);
+        Ok(loan.commit(now_ns()))
+    }
+
+    pub(crate) fn capacity(&self) -> usize {
+        self.writer.capacity()
+    }
+}
+
+/// A topic open for reading.
+#[derive(Debug)]
+pub struct In<T> {
+    raw: RawIn,
+    value: Option<T>,
+    info: Option<SampleInfo>,
+}
+
+impl<T: Message> In<T> {
+    pub(crate) fn new(raw: RawIn) -> Self {
+        In { raw, value: None, info: None }
+    }
+
+    /// Fully qualified topic name.
+    pub fn topic(&self) -> &str {
+        self.raw.topic()
+    }
+
+    /// The latest value, or `None` if nothing was ever written.
+    ///
+    /// The reference is valid until the next call. The value stays available
+    /// after its writer is gone. If the topic has several writers, this is the
+    /// value published last, whoever wrote it; see [`In::drain`] to get one from each.
+    pub fn get(&mut self) -> Result<Option<&T>, Error> {
+        let topic = self.raw.topic().to_string();
+        let taken = self.raw.take(|bytes| T::decode(bytes).map_err(|e| Error::Message { topic, reason: e.0 }))?;
+        if let Some((value, info)) = taken {
+            self.value = Some(value);
+            self.info = Some(info);
+        }
+        Ok(self.value.as_ref())
+    }
+
+    /// Like [`In::get`], but only if the value is at most `max_age` old by its
+    /// source timestamp. A value that outlived its writer, or a writer that
+    /// stalled, gives `None` instead of stale data.
+    ///
+    /// The age compares the writer's clock with this machine's: across machines
+    /// it is only as good as their clock synchronization.
+    pub fn get_fresh(&mut self, max_age: Duration) -> Result<Option<&T>, Error> {
+        self.get()?;
+        Ok(match self.info {
+            Some(info) if info.age() <= max_age => self.value.as_ref(),
+            _ => None,
+        })
+    }
+
+    /// True when a value newer than the one last returned by [`In::get`] is available.
+    pub fn updated(&mut self) -> Result<bool, Error> {
+        self.raw.updated()
+    }
+
+    /// Blocks until [`In::updated`] would be true, for at most `timeout`.
+    ///
+    /// Returns `false` on timeout. Sleeps in the kernel without polling while the
+    /// topic has a writer. Not for a real-time thread that must not block.
+    pub fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+        self.raw.wait(timeout)
+    }
+
+    /// Sequence and timestamp of the value last returned by [`In::get`].
+    pub fn info(&self) -> Option<SampleInfo> {
+        self.info
+    }
+
+    /// Points this input at another topic of the same type, while running.
+    ///
+    /// The name is resolved like in `connect`. The value read from the old topic
+    /// is forgotten: [`In::get`] returns `None` until the new topic has data. If
+    /// the new topic exists with another type, an error is returned and nothing changes.
+    pub fn remap(&mut self, name: &str) -> Result<(), Error> {
+        let before = self.raw.topic().to_string();
+        self.raw.remap(name, None)?;
+        if self.raw.topic() != before {
+            self.value = None;
+            self.info = None;
+        }
+        Ok(())
+    }
+
+    /// Like [`In::remap`], but switches only once the new topic has data, so the
+    /// input is never left without a value. Returns `false`, changing nothing,
+    /// if no data arrives within `timeout`.
+    pub fn remap_when_ready(&mut self, name: &str, timeout: Duration) -> Result<bool, Error> {
+        let before = self.raw.topic().to_string();
+        let switched = self.raw.remap(name, Some(timeout))?;
+        if switched && self.raw.topic() != before {
+            self.value = None;
+            self.info = None;
+        }
+        Ok(switched)
+    }
+
+    /// Whether the topic currently has a live writer.
+    pub fn has_writer(&self) -> bool {
+        self.raw.has_writer()
+    }
+
+    /// How many live writers the topic has, as of the last read.
+    pub fn writers(&self) -> usize {
+        self.raw.writers()
+    }
+
+    /// Calls `f` with the new value of every writer of the topic, oldest first,
+    /// and returns how many there were. Afterwards [`In::get`] returns the last one.
+    ///
+    /// Where [`In::get`] keeps only the value published last, this gives the
+    /// latest of each writer: what a topic like `/tf`, fed by several
+    /// components with different data, needs. A writer that publishes twice
+    /// between two calls still contributes only its newest value.
+    pub fn drain(&mut self, mut f: impl FnMut(&T, SampleInfo)) -> Result<usize, Error> {
+        let topic = self.raw.topic().to_string();
+        let (value, last) = (&mut self.value, &mut self.info);
+        self.raw.take_each(|bytes, info| {
+            let decoded = T::decode(bytes).map_err(|e| Error::Message { topic: topic.clone(), reason: e.0 })?;
+            f(&decoded, info);
+            *value = Some(decoded);
+            *last = Some(info);
+            Ok(())
+        })
+    }
+}
+
+impl<T: Viewable> In<T> {
+    /// The latest value read in place, or `None` if nothing was ever written.
+    ///
+    /// Unlike [`In::get`], nothing is copied: the view borrows shared memory,
+    /// which stays untouched until the next call on this reader. For images and
+    /// point clouds this avoids copying the data.
+    pub fn view(&mut self) -> Result<Option<T::View<'_>>, Error> {
+        let topic = self.raw.topic().to_string();
+        let Some((bytes, info)) = self.raw.latest()? else { return Ok(None) };
+        self.info = Some(info);
+        T::view(bytes).map(Some).map_err(|e| Error::Message { topic, reason: e.0 })
+    }
+}
+
+/// A topic open for writing.
+#[derive(Debug)]
+pub struct Out<T> {
+    raw: RawOut,
+    buffer: Vec<u8>,
+    _type: PhantomData<fn(&T)>,
+}
+
+impl<T: Message> Out<T> {
+    pub(crate) fn new(raw: RawOut) -> Self {
+        Out { raw, buffer: Vec::new(), _type: PhantomData }
+    }
+
+    /// Fully qualified topic name.
+    pub fn topic(&self) -> &str {
+        self.raw.topic()
+    }
+
+    /// Largest encoded message this topic accepts.
+    pub fn capacity(&self) -> usize {
+        self.raw.capacity()
+    }
+
+    /// Moves this output to another topic name, while running.
+    ///
+    /// This output joins the writers of the new topic and leaves the old one,
+    /// whose readers keep their last value. Sequence numbers start again at 1.
+    /// On error nothing changes.
+    pub fn remap(&mut self, name: &str) -> Result<(), Error> {
+        self.raw.remap(name)
+    }
+
+    /// Publishes a value. Returns its sequence number.
+    pub fn set(&mut self, value: &T) -> Result<u64, Error> {
+        if T::IN_PLACE {
+            return self.raw.set_in_place(|buf| value.encode_into(buf));
+        }
+        self.buffer.clear();
+        let topic = self.raw.topic();
+        value.encode(&mut self.buffer).map_err(|e| Error::Message { topic: topic.to_string(), reason: e.0 })?;
+        self.raw.set(&self.buffer)
+    }
+}
+
+/// A topic open for reading, with values decoded from the type definition at run time.
+#[derive(Debug)]
+pub struct DynIn {
+    raw: RawIn,
+    codec: Codec,
+    value: Option<Value>,
+    info: Option<SampleInfo>,
+}
+
+impl DynIn {
+    pub(crate) fn new(raw: RawIn, codec: Codec) -> Self {
+        DynIn { raw, codec, value: None, info: None }
+    }
+
+    /// Fully qualified topic name.
+    pub fn topic(&self) -> &str {
+        self.raw.topic()
+    }
+
+    /// The latest value, or `None` if nothing was ever written.
+    pub fn get(&mut self) -> Result<Option<&Value>, Error> {
+        let (codec, topic) = (&self.codec, self.raw.topic().to_string());
+        let taken =
+            self.raw.take(|bytes| codec.decode(bytes).map_err(|e| Error::Message { topic, reason: e.to_string() }))?;
+        if let Some((value, info)) = taken {
+            self.value = Some(value);
+            self.info = Some(info);
+        }
+        Ok(self.value.as_ref())
+    }
+
+    /// True when a value newer than the one last returned by [`DynIn::get`] is available.
+    pub fn updated(&mut self) -> Result<bool, Error> {
+        self.raw.updated()
+    }
+
+    /// Blocks until [`DynIn::updated`] would be true, for at most `timeout`.
+    ///
+    /// Returns `false` on timeout. Sleeps in the kernel without polling while the
+    /// topic has a writer. Not for a real-time thread that must not block.
+    pub fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+        self.raw.wait(timeout)
+    }
+
+    /// Sequence and timestamp of the value last returned by [`DynIn::get`].
+    pub fn info(&self) -> Option<SampleInfo> {
+        self.info
+    }
+
+    /// Points this input at another topic of the same type, while running. See [`In::remap`].
+    pub fn remap(&mut self, name: &str) -> Result<(), Error> {
+        let before = self.raw.topic().to_string();
+        self.raw.remap(name, None)?;
+        if self.raw.topic() != before {
+            self.value = None;
+            self.info = None;
+        }
+        Ok(())
+    }
+
+    /// Whether the topic currently has a live writer.
+    pub fn has_writer(&self) -> bool {
+        self.raw.has_writer()
+    }
+
+    /// How many live writers the topic has, as of the last read.
+    pub fn writers(&self) -> usize {
+        self.raw.writers()
+    }
+
+    /// Calls `f` with the new value of every writer of the topic, oldest first. See [`In::drain`].
+    pub fn drain(&mut self, mut f: impl FnMut(&Value, SampleInfo)) -> Result<usize, Error> {
+        let (codec, topic) = (&self.codec, self.raw.topic().to_string());
+        let (value, last) = (&mut self.value, &mut self.info);
+        self.raw.take_each(|bytes, info| {
+            let decoded =
+                codec.decode(bytes).map_err(|e| Error::Message { topic: topic.clone(), reason: e.to_string() })?;
+            f(&decoded, info);
+            *value = Some(decoded);
+            *last = Some(info);
+            Ok(())
+        })
+    }
+}
+
+/// A topic open for writing, with values encoded from the type definition at run time.
+#[derive(Debug)]
+pub struct DynOut {
+    raw: RawOut,
+    codec: Codec,
+}
+
+impl DynOut {
+    pub(crate) fn new(raw: RawOut, codec: Codec) -> Self {
+        DynOut { raw, codec }
+    }
+
+    /// Fully qualified topic name.
+    pub fn topic(&self) -> &str {
+        self.raw.topic()
+    }
+
+    /// Moves this output to another topic name, while running. See [`Out::remap`].
+    pub fn remap(&mut self, name: &str) -> Result<(), Error> {
+        self.raw.remap(name)
+    }
+
+    /// Publishes a value. Returns its sequence number.
+    pub fn set(&mut self, value: &Value) -> Result<u64, Error> {
+        let bytes = self
+            .codec
+            .encode(value)
+            .map_err(|e| Error::Message { topic: self.raw.topic().to_string(), reason: e.to_string() })?;
+        self.raw.set(&bytes)
+    }
+}

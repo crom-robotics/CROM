@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>crom_bench</name>
+  <version>0.0.1</version>
+  <description>CROM benchmark: the same publisher and subscriber as CROM components and as ROS 2 nodes.</description>
+  <maintainer email="fmrico@gmail.com">Francisco Martín Rico</maintainer>
+  <license>Apache-2.0</license>
+  <author email="fmrico@gmail.com">Francisco Martín Rico</author>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <build_depend>cargo</build_depend>
+
+  <!-- The CROM crates (installed as sources) and cromd -->
+  <depend>crom</depend>
+  <!-- The ROS 2 counterpart programs -->
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

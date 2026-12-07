@@ -1,0 +1,137 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! CROM shared-memory store (F0): single-writer slots with cross-process pinning.
+//!
+//! A *slot* holds the latest value of one resource. It is made of three kinds
+//! of files under a base directory (normally below `/dev/shm`):
+//!
+//! | File | Owner | Others |
+//! |---|---|---|
+//! | `<slot>.data` | writer, mapped read-write | readers map it `PROT_READ` |
+//! | `<slot>.<nonce>.h<id>` | one per reader, read-write | writer maps it read-only |
+//! | `<slot>.<nonce>.reg` | control registry, read-write for all | |
+//! | `.epoch` | one per directory: change counter, read-write for all | |
+//!
+//! Readers can never write into the data segment: the kernel enforces it.
+//! A reader pins the buffer it is reading by writing the buffer index in its
+//! own hazard file; the writer checks every hazard before reusing a buffer.
+//! See [`protocol`] for the algorithm and its correctness argument.
+//!
+//! The registry is the only memory writable by every participant. In the final
+//! design `cromd` mediates registration instead (this is the F0 stand-in).
+//!
+//! # Layers
+//!
+//! [`protocol`] and the segment layout only use `core` (no `std`, no
+//! allocation) so a `no_std` profile can reuse them over static memory. The
+//! mapping, registry and process code is `std` + `libc` and lives apart.
+//!
+//! # Real-time behaviour
+//!
+//! `loan`, `commit`, `set`, `get`, `updated` and `release` never allocate and
+//! make no system call, except `clock_gettime` in `commit` (vDSO) and, on the
+//! first publication after a reader registers or leaves, the mapping of its
+//! hazard segment. The writer is wait-free and readers are lock-free.
+//! `writer_alive`, `connect`, `create` and the cleanup functions are not for
+//! the real-time path.
+//!
+//! [`Reader::wait`] blocks until the next publication (a futex, no polling).
+//! It costs the writer one atomic increment and one atomic load per registered
+//! reader on every publication, and a wake-up system call only when a reader
+//! is actually blocked (or registered since the previous publication).
+//!
+//! # Memory overhead
+//!
+//! | Item | Bytes |
+//! |---|---|
+//! | Slot: data header | 384 (256 of them the name; 376 used) |
+//! | Slot: registry header | 64 |
+//! | Buffer: header | 64, plus the payload rounded up to 64 |
+//! | Reader: registry entry + hazard segment | 16 + 64 |
+//!
+//! A slot has `max_readers + 2` buffers. Each file takes whole pages of
+//! tmpfs, so on Linux a hazard segment really costs one page per reader.
+//!
+//! # Limits of this version
+//!
+//! - One writer per slot, latest value only (no history). A topic with several
+//!   writers is a set of slots, one per writer: see [`slot_name`], [`writers`],
+//!   [`Epoch`] and [`Reader::wait_any`].
+//! - A blocked reader whose writer is killed wakes at its timeout, not before.
+//! - A reader must connect after the writer created the slot; readers of a
+//!   dead or closed writer keep its last sample and must reconnect to follow
+//!   a new one.
+//! - Read-only mapping stops stray writes. Processes of the same user could
+//!   still open the file for writing on purpose; different users or sealed
+//!   memory passed by `cromd` are needed against that.
+//! - Truncating a mapped file from outside kills its users with `SIGBUS`.
+//! - Cleanup after `SIGKILL` is explicit: [`reclaim_dead_readers`] and
+//!   [`remove_stale`]. Two processes replacing the same stale slot at once
+//!   are not serialised (the job of `cromd`).
+//!
+//! # Example
+//!
+//! ```no_run
+//! use crom_shm::{Reader, Writer, WriterConfig};
+//! let dir = std::path::Path::new("/dev/shm/crom-demo");
+//! let hash = [0u8; 32];
+//! let mut writer = Writer::create(dir, "/scan", &hash, WriterConfig::new(1024, 4))?;
+//! writer.set(b"hello", 42)?;
+//! let mut reader = Reader::connect(dir, "/scan", &hash)?;
+//! let sample = reader.get().unwrap();
+//! assert_eq!(sample.bytes(), b"hello");
+//! # Ok::<(), crom_shm::Error>(())
+//! ```
+
+pub mod protocol;
+
+#[cfg(not(loom))]
+mod error;
+#[cfg(not(loom))]
+mod futex;
+#[cfg(not(loom))]
+mod inspect;
+#[cfg(not(loom))]
+mod layout;
+#[cfg(not(loom))]
+mod map;
+#[cfg(not(loom))]
+mod proc;
+#[cfg(not(loom))]
+mod reader;
+#[cfg(not(loom))]
+mod registry;
+#[cfg(not(loom))]
+mod topic;
+#[cfg(not(loom))]
+mod writer;
+
+#[cfg(not(loom))]
+pub use error::{Error, Result};
+#[cfg(not(loom))]
+pub use inspect::{inspect, monotonic_now_ns, ReaderInfo, SlotInfo};
+#[cfg(not(loom))]
+pub use layout::{MAX_BUFFERS, MAX_NAME_LEN, MAX_READERS, PAYLOAD_ALIGN, TYPE_HASH_LEN};
+#[cfg(not(loom))]
+pub use reader::{Reader, Sample};
+#[cfg(not(loom))]
+pub use registry::reclaim_dead_readers;
+#[cfg(not(loom))]
+pub use topic::{slot_name, valid_writer_id, writers, Epoch, MAX_WRITER_ID_LEN, WRITER_SEPARATOR};
+#[cfg(not(loom))]
+pub use writer::{remove_stale, Loan, Writer, WriterConfig};
+
+#[cfg(all(test, not(loom)))]
+mod tests;

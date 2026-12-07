@@ -1,0 +1,23 @@
+[package]
+name = "crom-shm"
+description = "CROM shared-memory store: per-writer segments, read-only readers, cross-process pinning"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+# Already a runtime dependency; the process tests name signals.
+libc = "0.2"

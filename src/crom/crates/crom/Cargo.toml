@@ -1,0 +1,16 @@
+[package]
+name = "crom"
+description = "CROM user API for Rust: components that read and write topics through shared memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crom-core = { path = "../crom-core" }
+crom-idl = { path = "../crom-idl" }
+crom-shm = { path = "../crom-shm" }

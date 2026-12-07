@@ -1,0 +1,10 @@
+# Development inside the CROM workspace: use the crates next door, and the third-party
+# crates vendored there. The CMake build points both at the installed `crom` package instead.
+[patch.crates-io]
+crom = { path = "../crom/crates/crom" }
+
+[source.crates-io]
+replace-with = "crom-vendor"
+
+[source.crom-vendor]
+directory = "../crom/vendor"

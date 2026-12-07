@@ -1,0 +1,933 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! White-box tests: layout, packing, corruption and liveness.
+
+use std::io::{Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+
+use crate::layout::*;
+use crate::proc::{encode_name, parse_stat, Paths};
+use crate::protocol::{idx_of, pack, pick_free, pin, publish, seq_of, unpin, AtomicU64, MAX_SEQ, NO_HAZARD};
+use crate::registry::Registry;
+use crate::{reclaim_dead_readers, remove_stale, Error, Reader, Writer, WriterConfig};
+
+const HASH: [u8; 32] = [7; 32];
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+/// Unique directory under /dev/shm; must be empty when dropped.
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(tag: &str) -> Self {
+        let n = COUNTER.fetch_add(1, SeqCst);
+        let path = PathBuf::from(format!("/dev/shm/crom-shm-unit-{}-{n}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn files(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            // The change counter of the directory stays for as long as the directory.
+            .filter(|name| name != ".epoch")
+            .collect();
+        names.sort();
+        names
+    }
+    fn data(&self, name: &str) -> PathBuf {
+        Paths::new(&self.0, name).unwrap().data()
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let left = self.files();
+        let _ = std::fs::remove_dir_all(&self.0);
+        if !std::thread::panicking() {
+            assert!(left.is_empty(), "leftover files: {left:?}");
+        }
+    }
+}
+
+/// Offset of a field of a repr(C) struct (offset_of! needs Rust 1.77).
+macro_rules! off {
+    ($t:ty, $f:ident) => {{
+        let uninit = std::mem::MaybeUninit::<$t>::uninit();
+        let base = uninit.as_ptr();
+        // SAFETY: only the address of the field is computed, nothing is read.
+        unsafe { std::ptr::addr_of!((*base).$f) as usize - base as usize }
+    }};
+}
+
+/// Overwrites bytes of a file, as a faulty or hostile process would.
+fn patch(path: &Path, offset: usize, bytes: &[u8]) {
+    let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.seek(SeekFrom::Start(offset as u64)).unwrap();
+    file.write_all(bytes).unwrap();
+}
+
+/// Pid of a process that has already exited.
+fn dead_pid() -> u32 {
+    let mut child = std::process::Command::new("/bin/true").spawn().unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    assert!(crate::proc::start_time(pid).is_none());
+    pid
+}
+
+fn slot(dir: &TestDir, max_readers: u32) -> Writer {
+    Writer::create(dir.path(), "/s", &HASH, WriterConfig::new(64, max_readers)).unwrap()
+}
+
+// ---------- packing and layout ----------
+
+#[test]
+fn latest_word_packing_round_trips_at_the_edges() {
+    for seq in [0, 1, 2, 0xFFFF, 0x1_0000, MAX_SEQ - 1, MAX_SEQ] {
+        for idx in [0, 1, 2, 255, 256, MAX_BUFFERS - 1, MAX_BUFFERS] {
+            let word = pack(seq, idx);
+            assert_eq!((seq_of(word), idx_of(word)), (seq, idx));
+        }
+    }
+    // Distinct inputs give distinct words: no field bleeds into the other.
+    assert_ne!(pack(1, 0), pack(0, 1));
+    assert_eq!(seq_of(pack(MAX_SEQ, 0)), MAX_SEQ);
+    assert_eq!(pack(0, 0), 0);
+    assert_eq!(idx_of(pack(0, 0x1_0000)), 0, "index is masked to 16 bits");
+}
+
+#[test]
+fn entry_word_packing_round_trips_at_the_edges() {
+    for id in [1, 2, MAX_ID] {
+        for pid in [1, 2, 4_194_303, MAX_PID] {
+            for state in [ENTRY_CLAIMING, ENTRY_ACTIVE] {
+                let word = entry_word(id, pid, state);
+                assert_eq!((entry_id(word), entry_pid(word), entry_state(word)), (id, pid, state));
+                assert_ne!(word, ENTRY_FREE);
+            }
+        }
+    }
+    assert_eq!(MAX_PID, (1 << 22) - 1, "covers the Linux pid_max limit");
+}
+
+#[test]
+fn geometry_strides_and_offsets() {
+    for (capacity, payload) in [(0, 0), (1, 64), (63, 64), (64, 64), (65, 128), (4096, 4096), (4097, 4160)] {
+        let g = Geometry::new(capacity, 3).unwrap();
+        assert_eq!(g.stride, BUF_HEADER_SIZE + payload, "capacity {capacity}");
+        assert_eq!(g.total, HEADER_SIZE + 3 * g.stride);
+        assert_eq!(g.buf_offset(0), HEADER_SIZE);
+        assert_eq!(g.buf_offset(2), HEADER_SIZE + 2 * g.stride);
+        for idx in 0..3 {
+            assert_eq!(g.payload_offset(idx) % PAYLOAD_ALIGN, 0);
+            assert!(g.payload_offset(idx) + capacity <= g.total);
+        }
+    }
+}
+
+#[test]
+fn geometry_rejects_out_of_range_values() {
+    assert!(Geometry::new(8, 0).is_err());
+    assert!(Geometry::new(8, 1).is_err());
+    assert!(Geometry::new(8, 2).is_ok());
+    assert!(Geometry::new(8, MAX_BUFFERS).is_ok());
+    assert!(Geometry::new(8, MAX_BUFFERS + 1).is_err());
+    assert!(Geometry::new(8, u32::MAX).is_err());
+    assert!(Geometry::new(MAX_CAPACITY, 2).is_ok());
+    assert!(Geometry::new(MAX_CAPACITY + 1, 2).is_err());
+    assert!(Geometry::new(usize::MAX, 2).is_err());
+    // Largest legal geometry does not overflow.
+    let g = Geometry::new(MAX_CAPACITY, MAX_BUFFERS).unwrap();
+    assert!(g.total > MAX_CAPACITY);
+}
+
+#[test]
+fn header_layout_is_stable_and_small() {
+    // Fixed ABI between processes: changing any of these needs a version bump.
+    assert_eq!(off!(DataHeader, magic), 0);
+    assert_eq!(off!(DataHeader, version), 8);
+    assert_eq!(off!(DataHeader, header_size), 12);
+    assert_eq!(off!(DataHeader, type_hash), 16);
+    assert_eq!(off!(DataHeader, name_len), 48);
+    assert_eq!(off!(DataHeader, n_buffers), 52);
+    assert_eq!(off!(DataHeader, capacity), 56);
+    assert_eq!(off!(DataHeader, stride), 64);
+    assert_eq!(off!(DataHeader, total_size), 72);
+    assert_eq!(off!(DataHeader, writer_pid), 80);
+    assert_eq!(off!(DataHeader, closed), 84);
+    assert_eq!(off!(DataHeader, writer_start), 88);
+    assert_eq!(off!(DataHeader, nonce), 96);
+    assert_eq!(off!(DataHeader, latest), 104);
+    assert_eq!(off!(DataHeader, name), 112);
+    assert_eq!(off!(DataHeader, notify), 368);
+    assert_eq!(std::mem::size_of::<DataHeader>(), 376);
+    assert_eq!(std::mem::size_of::<BufHeader>(), 32);
+    assert_eq!(std::mem::size_of::<RegHeader>(), 40);
+    assert_eq!(off!(RegHeader, generation), 24);
+    assert_eq!(off!(HazHeader, waiting), 12);
+    assert_eq!(off!(HazHeader, hazard), 24);
+    assert_eq!(off!(HazHeader, read_seq), 32);
+    assert_eq!(VERSION, 3);
+    // Per-slot overhead, reported in the crate docs.
+    assert_eq!((HEADER_SIZE, BUF_HEADER_SIZE, REG_HEADER_SIZE, REG_ENTRY_SIZE, HAZ_SIZE), (384, 64, 64, 16, 64));
+    assert_eq!(registry_size(0), 64);
+    assert_eq!(registry_size(10), 224);
+}
+
+#[test]
+fn real_segment_matches_the_geometry() {
+    let dir = TestDir::new("geom");
+    let writer = Writer::create(dir.path(), "/s", &HASH, WriterConfig::new(100, 3)).unwrap();
+    let g = Geometry::new(100, 5).unwrap();
+    assert_eq!(writer.segment_size(), g.total);
+    assert_eq!(std::fs::metadata(dir.data("/s")).unwrap().len(), g.total as u64);
+    for idx in 0..5 {
+        assert_eq!(writer.payload_addr(idx) % PAYLOAD_ALIGN, 0);
+    }
+    let reg = Paths::new(dir.path(), "/s").unwrap().registry(writer.nonce());
+    assert_eq!(std::fs::metadata(reg).unwrap().len(), registry_size(3) as u64);
+}
+
+#[test]
+fn file_permissions_enforce_who_writes() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TestDir::new("perms");
+    let writer = slot(&dir, 1);
+    let _reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    let paths = Paths::new(dir.path(), "/s").unwrap();
+    let mode = |p: PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(paths.data()), 0o644);
+    assert_eq!(mode(paths.registry(writer.nonce())), 0o666);
+    assert_eq!(mode(paths.hazard(writer.nonce(), 1)), 0o644);
+}
+
+#[test]
+fn names_encode_without_dots_or_slashes() {
+    assert_eq!(encode_name("/scan").unwrap(), "%2Fscan");
+    assert_eq!(encode_name("a-b_c9").unwrap(), "a-b_c9");
+    assert_eq!(encode_name("/a.b").unwrap(), "%2Fa%2Eb");
+    assert_eq!(encode_name("%").unwrap(), "%25");
+    let names = ["/a", "/a/b", "/a.b", "a", "/a%2Fb", "%2Fa", "/A", "/ñ"];
+    let encoded: std::collections::BTreeSet<_> = names.iter().map(|n| encode_name(n).unwrap()).collect();
+    assert_eq!(encoded.len(), names.len(), "encoding is injective");
+    assert!(encoded.iter().all(|e| !e.contains('.') && !e.contains('/')));
+    // Length limits: raw 256 bytes, encoded 200 bytes.
+    assert!(encode_name(&"a".repeat(200)).is_ok());
+    assert!(matches!(encode_name(&"a".repeat(201)), Err(Error::InvalidName)));
+    assert!(encode_name(&"/".repeat(66)).is_ok());
+    assert!(matches!(encode_name(&"/".repeat(67)), Err(Error::InvalidName)));
+    assert!(matches!(encode_name(""), Err(Error::InvalidName)));
+    assert!(matches!(encode_name("\0"), Err(Error::InvalidName)));
+}
+
+#[test]
+fn proc_stat_parsing() {
+    let line = |comm: &str, state: &str| {
+        format!("123 ({comm}) {state} 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 4242 20 21")
+    };
+    assert_eq!(parse_stat(&line("cat", "R")), Some(4242));
+    assert_eq!(parse_stat(&line("a b) c (d", "S")), Some(4242), "command with spaces and parens");
+    assert_eq!(parse_stat(&line("cat", "Z")), None, "zombie counts as dead");
+    assert_eq!(parse_stat(&line("cat", "X")), None);
+    assert_eq!(parse_stat("123 (cat) R 1 2"), None, "short line");
+    assert_eq!(parse_stat("garbage"), None);
+    assert_eq!(parse_stat(""), None);
+    let own = crate::proc::own_pid();
+    let start = crate::proc::start_time(own).unwrap();
+    assert!(crate::proc::is_alive(own, start));
+    assert!(!crate::proc::is_alive(own, start + 1), "pid reuse is detected by the start time");
+    assert!(crate::proc::monotonic_ns() > 0);
+    assert_ne!(crate::proc::nonce(), crate::proc::nonce());
+}
+
+// ---------- protocol, single thread ----------
+
+#[test]
+fn pin_on_empty_slot_clears_the_hazard() {
+    let latest = AtomicU64::new(0);
+    let hazard = AtomicU64::new(3);
+    assert_eq!(pin(&latest, &hazard), None);
+    assert_eq!(hazard.load(SeqCst), NO_HAZARD);
+    publish(&latest, 5, 2);
+    assert_eq!(pin(&latest, &hazard), Some(pack(5, 2)));
+    assert_eq!(hazard.load(SeqCst), 2);
+    unpin(&hazard);
+    assert_eq!(hazard.load(SeqCst), NO_HAZARD);
+}
+
+#[test]
+fn pick_free_skips_latest_and_hazards() {
+    let mut busy = [u64::MAX; 4];
+    let none: [AtomicU64; 0] = [];
+    assert_eq!(pick_free(2, 0, none.iter(), &mut busy), Some(1));
+    assert_eq!(pick_free(2, 1, none.iter(), &mut busy), Some(0));
+    assert_eq!(pick_free(1, 0, none.iter(), &mut busy), None);
+    assert_eq!(pick_free(0, 0, none.iter(), &mut busy), None);
+    let hazards = [AtomicU64::new(0), AtomicU64::new(NO_HAZARD), AtomicU64::new(2)];
+    assert_eq!(pick_free(4, 1, hazards.iter(), &mut busy), Some(3));
+    assert_eq!(pick_free(3, 1, hazards.iter(), &mut busy), None);
+    // Two readers on the same buffer use one buffer, not two.
+    let same = [AtomicU64::new(0), AtomicU64::new(0)];
+    assert_eq!(pick_free(3, 1, same.iter(), &mut busy), Some(2));
+    // A hazard beyond the buffer count (garbage) blocks nothing.
+    let garbage = [AtomicU64::new(99), AtomicU64::new(2), AtomicU64::new(u64::MAX - 1)];
+    assert_eq!(pick_free(2, 0, garbage.iter(), &mut busy), Some(1));
+}
+
+#[test]
+fn pick_free_across_bitmap_word_boundaries() {
+    use crate::protocol::busy_words;
+    assert_eq!(
+        (busy_words(0), busy_words(1), busy_words(64), busy_words(65), busy_words(MAX_BUFFERS)),
+        (0, 1, 1, 2, 1024)
+    );
+    for n in [63u32, 64, 65, 127, 128, 129, 200] {
+        let mut busy = vec![0xDEAD_BEEFu64; busy_words(n)];
+        // Everything pinned except the last buffer.
+        let hazards: Vec<AtomicU64> = (1..n - 1).map(|i| AtomicU64::new(u64::from(i))).collect();
+        assert_eq!(pick_free(n, 0, hazards.iter(), &mut busy), Some(n - 1), "n {n}");
+        // Everything busy: no phantom buffer beyond n in the last word.
+        let all: Vec<AtomicU64> = (1..n).map(|i| AtomicU64::new(u64::from(i))).collect();
+        assert_eq!(pick_free(n, 0, all.iter(), &mut busy), None, "n {n}");
+        // Scratch space too small is an error, not an out-of-bounds write.
+        let mut short = vec![0u64; busy_words(n) - 1];
+        assert_eq!(pick_free(n, 0, hazards.iter(), &mut short), None, "n {n}");
+    }
+}
+
+#[test]
+fn stale_tentative_hazard_cannot_starve_the_writer() {
+    // Regression: with one reader and 3 buffers the writer always finds one,
+    // whatever single value the reader's hazard holds.
+    let mut busy = [0u64; 1];
+    for latest in 0..3 {
+        for hazard in [0, 1, 2, NO_HAZARD] {
+            let hazards = [AtomicU64::new(hazard)];
+            let picked = pick_free(3, latest, hazards.iter(), &mut busy).unwrap();
+            assert!(picked != latest && u64::from(picked) != hazard);
+        }
+    }
+}
+
+// ---------- sequence exhaustion ----------
+
+#[test]
+fn sequence_counter_stops_at_its_maximum_instead_of_wrapping() {
+    let dir = TestDir::new("seqmax");
+    let mut writer = slot(&dir, 1);
+    writer.force_seq(MAX_SEQ - 2);
+    assert_eq!(writer.set(b"a", 0).unwrap(), MAX_SEQ - 1);
+    let mut reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    assert_eq!(reader.get().unwrap().seq(), MAX_SEQ - 1);
+    assert_eq!(writer.set(b"b", 0).unwrap(), MAX_SEQ);
+    let sample = reader.get().unwrap();
+    assert_eq!((sample.seq(), sample.bytes()), (MAX_SEQ, &b"b"[..]));
+    assert!(matches!(writer.set(b"c", 0), Err(Error::SeqExhausted)));
+    assert!(matches!(writer.loan(0), Err(Error::SeqExhausted)));
+    // The last sample stays readable and nothing wrapped to "empty".
+    assert_eq!(writer.seq(), MAX_SEQ);
+    assert!(!reader.updated());
+    assert_eq!(reader.get().unwrap().bytes(), b"b");
+}
+
+// ---------- corrupt data segments ----------
+
+/// Creates a slot, lets `damage` alter its data file, and returns the connect error.
+fn connect_after(tag: &str, damage: impl FnOnce(&Path)) -> Error {
+    let dir = TestDir::new(tag);
+    // Never dropped: its mapping may be truncated under it (SIGBUS on access).
+    let mut writer = std::mem::ManuallyDrop::new(slot(&dir, 1));
+    writer.set(b"x", 0).unwrap();
+    damage(&dir.data("/s"));
+    let err = Reader::connect(dir.path(), "/s", &HASH).unwrap_err();
+    // A rejected connection registers nothing: only data + registry remain.
+    assert_eq!(dir.files().len(), 2, "{:?}", dir.files());
+    for file in dir.files() {
+        std::fs::remove_file(dir.path().join(file)).unwrap();
+    }
+    err
+}
+
+#[test]
+fn corrupt_magic_is_rejected() {
+    let err = connect_after("magic", |p| patch(p, off!(DataHeader, magic), b"NOTCROM!"));
+    assert!(matches!(err, Error::BadMagic));
+    let err = connect_after("magic1", |p| patch(p, 7, &[0]));
+    assert!(matches!(err, Error::BadMagic), "single byte off");
+}
+
+#[test]
+fn other_versions_are_rejected() {
+    for version in [0u32, VERSION - 1, VERSION + 1, u32::MAX] {
+        let err = connect_after("version", |p| patch(p, off!(DataHeader, version), &version.to_le_bytes()));
+        assert!(matches!(err, Error::BadVersion { found } if found == version));
+    }
+}
+
+#[test]
+fn truncated_files_are_rejected() {
+    let truncate =
+        |len: u64| move |p: &Path| std::fs::OpenOptions::new().write(true).open(p).unwrap().set_len(len).unwrap();
+    for len in [0, 1, HEADER_SIZE as u64 - 1] {
+        assert!(matches!(connect_after("trunc-head", truncate(len)), Error::Truncated), "len {len}");
+    }
+    let full = Geometry::new(64, 3).unwrap().total as u64;
+    for len in [HEADER_SIZE as u64, full - 1] {
+        assert!(matches!(connect_after("trunc-body", truncate(len)), Error::Truncated), "len {len}");
+    }
+}
+
+#[test]
+fn inconsistent_headers_are_rejected() {
+    let cases: [(&str, usize, Vec<u8>); 8] = [
+        ("header_size", off!(DataHeader, header_size), 0u32.to_le_bytes().to_vec()),
+        ("name_len", off!(DataHeader, name_len), 257u32.to_le_bytes().to_vec()),
+        ("n_buffers 0", off!(DataHeader, n_buffers), 0u32.to_le_bytes().to_vec()),
+        ("n_buffers 1", off!(DataHeader, n_buffers), 1u32.to_le_bytes().to_vec()),
+        ("n_buffers huge", off!(DataHeader, n_buffers), u32::MAX.to_le_bytes().to_vec()),
+        ("capacity huge", off!(DataHeader, capacity), u64::MAX.to_le_bytes().to_vec()),
+        ("stride", off!(DataHeader, stride), 65u64.to_le_bytes().to_vec()),
+        ("total", off!(DataHeader, total_size), 1u64.to_le_bytes().to_vec()),
+    ];
+    for (what, offset, bytes) in cases {
+        let err = connect_after("incons", |p| patch(p, offset, &bytes));
+        assert!(matches!(err, Error::Corrupt(_)), "{what}: {err}");
+    }
+    // More buffers than the file holds, but otherwise consistent: truncated.
+    let bigger = Geometry::new(64, 4).unwrap();
+    let err = connect_after("grown", |p| {
+        patch(p, off!(DataHeader, n_buffers), &4u32.to_le_bytes());
+        patch(p, off!(DataHeader, total_size), &(bigger.total as u64).to_le_bytes());
+    });
+    assert!(matches!(err, Error::Truncated));
+}
+
+#[test]
+fn name_stored_in_the_segment_must_match() {
+    let err = connect_after("name", |p| patch(p, off!(DataHeader, name), b"/z"));
+    assert!(matches!(err, Error::NameMismatch));
+    // Same prefix, different length.
+    let err = connect_after("namelen", |p| patch(p, off!(DataHeader, name_len), &1u32.to_le_bytes()));
+    assert!(matches!(err, Error::NameMismatch));
+    // A segment copied under another slot's file name is not accepted.
+    let dir = TestDir::new("copy");
+    let _writer = slot(&dir, 1);
+    std::fs::copy(dir.data("/s"), dir.data("/other")).unwrap();
+    assert!(matches!(Reader::connect(dir.path(), "/other", &HASH), Err(Error::NameMismatch)));
+    std::fs::remove_file(dir.data("/other")).unwrap();
+}
+
+#[test]
+fn type_hash_differing_in_any_byte_is_rejected() {
+    for byte in [0, 15, 31] {
+        let err = connect_after("hash", |p| patch(p, off!(DataHeader, type_hash) + byte, &[0xAA]));
+        assert!(matches!(err, Error::TypeMismatch), "byte {byte}");
+    }
+}
+
+#[test]
+fn corrupt_latest_word_is_reported_not_followed() {
+    let dir = TestDir::new("latest");
+    let mut writer = slot(&dir, 1);
+    writer.set(b"good", 0).unwrap();
+    let mut reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    assert_eq!(reader.get().unwrap().bytes(), b"good");
+    // Index beyond the buffers: must not be dereferenced.
+    patch(&dir.data("/s"), off!(DataHeader, latest), &pack(9, 60_000).to_le_bytes());
+    assert!(matches!(reader.try_get(), Err(Error::Corrupt(_))));
+    assert!(reader.get().is_none());
+    assert_eq!(reader.pinned_buffer(), None, "nothing stays pinned after an error");
+    // Valid index but a sequence the buffer does not carry.
+    patch(&dir.data("/s"), off!(DataHeader, latest), &pack(9, 1).to_le_bytes());
+    assert!(matches!(reader.try_get(), Err(Error::Corrupt(_))));
+    assert_eq!(reader.seq(), 1, "last good sequence is kept");
+}
+
+#[test]
+fn buffer_length_beyond_capacity_is_reported() {
+    let dir = TestDir::new("buflen");
+    let mut writer = slot(&dir, 1);
+    writer.set(b"good", 0).unwrap();
+    let mut reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    let idx = idx_of(writer_latest(&dir));
+    let g = Geometry::new(64, 3).unwrap();
+    for len in [65u64, u64::MAX] {
+        patch(&dir.data("/s"), g.buf_offset(idx) + off!(BufHeader, len), &len.to_le_bytes());
+        assert!(matches!(reader.try_get(), Err(Error::Corrupt(_))), "len {len}");
+    }
+    // Exactly the capacity is legal.
+    patch(&dir.data("/s"), g.buf_offset(idx) + off!(BufHeader, len), &64u64.to_le_bytes());
+    assert_eq!(reader.try_get().unwrap().unwrap().bytes().len(), 64);
+}
+
+fn writer_latest(dir: &TestDir) -> u64 {
+    let bytes = std::fs::read(dir.data("/s")).unwrap();
+    let at = off!(DataHeader, latest);
+    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+// ---------- corrupt registry and hazard segments ----------
+
+#[test]
+fn corrupt_registry_is_rejected() {
+    let reg_path = |dir: &TestDir, w: &Writer| Paths::new(dir.path(), "/s").unwrap().registry(w.nonce());
+    let attempt = |damage: &dyn Fn(&Path)| {
+        let dir = TestDir::new("reg");
+        let writer = slot(&dir, 2);
+        damage(&reg_path(&dir, &writer));
+        let err = Reader::connect(dir.path(), "/s", &HASH).unwrap_err();
+        let reclaim = reclaim_dead_readers(dir.path(), "/s").unwrap_err();
+        assert_eq!(std::mem::discriminant(&err), std::mem::discriminant(&reclaim));
+        // The writer does not create the registry file again on drop.
+        drop(writer);
+        let _ = std::fs::remove_dir_all(dir.path());
+        std::fs::create_dir_all(dir.path()).unwrap();
+        err
+    };
+    assert!(matches!(attempt(&|p| patch(p, 0, b"XXXXXXXX")), Error::BadMagic));
+    assert!(matches!(
+        attempt(&|p| patch(p, off!(RegHeader, version), &7u32.to_le_bytes())),
+        Error::BadVersion { found: 7 }
+    ));
+    assert!(matches!(attempt(&|p| patch(p, off!(RegHeader, nonce), &[1; 8])), Error::Corrupt(_)));
+    assert!(matches!(attempt(&|p| patch(p, off!(RegHeader, max_readers), &u32::MAX.to_le_bytes())), Error::Corrupt(_)));
+    assert!(matches!(attempt(&|p| patch(p, off!(RegHeader, max_readers), &3u32.to_le_bytes())), Error::Truncated));
+    let truncate =
+        |len: u64| move |p: &Path| std::fs::OpenOptions::new().write(true).open(p).unwrap().set_len(len).unwrap();
+    assert!(matches!(attempt(&truncate(0)), Error::Truncated));
+    assert!(matches!(attempt(&truncate(REG_HEADER_SIZE as u64 + 8)), Error::Truncated));
+    assert!(matches!(attempt(&|p| std::fs::remove_file(p).unwrap()), Error::NotFound));
+}
+
+#[test]
+fn missing_or_bad_hazard_segment_stops_the_writer() {
+    for case in ["missing", "magic", "short", "id"] {
+        let dir = TestDir::new("haz");
+        let mut writer = slot(&dir, 1);
+        writer.set(b"before", 0).unwrap();
+        let mut reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+        let haz = Paths::new(dir.path(), "/s").unwrap().hazard(writer.nonce(), 1);
+        match case {
+            "missing" => std::fs::remove_file(&haz).unwrap(),
+            "magic" => patch(&haz, 0, b"BADMAGIC"),
+            "short" => std::fs::OpenOptions::new().write(true).open(&haz).unwrap().set_len(8).unwrap(),
+            _ => patch(&haz, off!(HazHeader, id), &9u64.to_le_bytes()),
+        }
+        // The writer cannot know what that reader pins: it must not publish.
+        assert!(matches!(writer.set(b"after", 0), Err(Error::Corrupt(_))), "{case}");
+        assert!(matches!(writer.loan(1), Err(Error::Corrupt(_))), "{case}: error is sticky");
+        assert_eq!(writer.seq(), 1);
+        assert_eq!(reader.get().unwrap().bytes(), b"before");
+        // Once the faulty reader leaves, the writer recovers.
+        drop(reader);
+        assert_eq!(writer.set(b"after", 0).unwrap(), 2, "{case}");
+        assert_eq!(writer.mapped_readers(), 0);
+        assert_eq!(dir.files().len(), 2);
+    }
+}
+
+// ---------- registration ----------
+
+#[test]
+fn writer_maps_readers_only_when_the_generation_changes() {
+    let dir = TestDir::new("gen");
+    let mut writer = slot(&dir, 3);
+    writer.set(b"1", 0).unwrap();
+    assert_eq!(writer.mapped_readers(), 0);
+    let r1 = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    let r2 = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    // Not mapped until the next publication, which is early enough (see protocol).
+    assert_eq!(writer.mapped_readers(), 0);
+    writer.set(b"2", 0).unwrap();
+    assert_eq!(writer.mapped_readers(), 2);
+    drop(r1);
+    writer.set(b"3", 0).unwrap();
+    assert_eq!(writer.mapped_readers(), 1);
+    // The freed entry is reused by a reader with a new id: it must be remapped.
+    let mut r3 = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    writer.set(b"4", 0).unwrap();
+    assert_eq!(writer.mapped_readers(), 2);
+    let held = r3.get().unwrap();
+    for i in 0..50u8 {
+        writer.set(&[i], 0).unwrap();
+    }
+    assert_eq!(held.bytes(), b"4", "the new occupant of the entry is honoured");
+    drop(r2);
+}
+
+#[test]
+fn reader_ids_are_never_reused() {
+    let dir = TestDir::new("ids");
+    let writer = slot(&dir, 1);
+    let paths = Paths::new(dir.path(), "/s").unwrap();
+    for id in 1..=5u64 {
+        let _reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+        assert!(paths.hazard(writer.nonce(), id).exists(), "id {id}");
+        assert_eq!(dir.files().len(), 3);
+    }
+    // A failed claim also consumes an id but leaves no file.
+    let _keep = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    assert!(matches!(Reader::connect(dir.path(), "/s", &HASH), Err(Error::TooManyReaders)));
+    assert_eq!(dir.files().len(), 3);
+}
+
+#[test]
+fn registry_claim_and_free_edges() {
+    let dir = TestDir::new("claim");
+    let path = dir.path().join("r.reg");
+    let registry = Registry::create(&path, 2, 77).unwrap();
+    assert!(matches!(Registry::create(&path, 2, 77), Err(Error::Io(_))), "never overwrites");
+    assert!(matches!(registry.claim(MAX_PID + 1), Err(Error::Corrupt(_))));
+    let g0 = registry.generation();
+    let (i0, w0) = registry.claim(10).unwrap();
+    let (i1, w1) = registry.claim(MAX_PID).unwrap();
+    assert_eq!((i0, i1), (0, 1));
+    assert_eq!((entry_pid(w0), entry_pid(w1)), (10, MAX_PID));
+    assert_ne!(entry_id(w0), entry_id(w1));
+    assert!(matches!(registry.claim(10), Err(Error::TooManyReaders)));
+    assert_eq!(registry.generation(), g0, "claiming alone is not announced");
+    // Freeing with a stale word (entry reclaimed and retaken) does nothing.
+    assert!(!registry.free(i0, w1));
+    assert!(registry.free(i0, w0));
+    assert!(!registry.free(i0, w0), "double free is harmless");
+    assert_eq!(registry.generation(), g0 + 1);
+    assert_eq!(registry.claim(11).unwrap().0, 0);
+    let other = Registry::open(&path, 77).unwrap();
+    assert_eq!(other.max_readers(), 2);
+    assert_eq!(other.generation(), g0 + 1);
+    assert!(matches!(Registry::open(&path, 78), Err(Error::Corrupt(_))));
+    std::fs::remove_file(&path).unwrap();
+}
+
+// ---------- liveness ----------
+
+#[test]
+fn dead_reader_is_reclaimed_in_every_state() {
+    let dir = TestDir::new("reclaim");
+    let mut writer = Writer::create(dir.path(), "/s", &HASH, WriterConfig::new(64, 2).with_buffers(2)).unwrap();
+    writer.set(b"one", 0).unwrap();
+    let paths = Paths::new(dir.path(), "/s").unwrap();
+    let registry = Registry::open(&paths.registry(writer.nonce()), writer.nonce()).unwrap();
+    assert_eq!(reclaim_dead_readers(dir.path(), "/s").unwrap(), 0, "nothing to do on an empty table");
+
+    // A live reader pinning the latest buffer.
+    let mut live = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    assert_eq!(live.get().unwrap().bytes(), b"one");
+    // A reader that died right after claiming (no hazard file, no start time).
+    let pid = dead_pid();
+    let (index, claiming) = registry.claim(pid).unwrap();
+    assert!(matches!(Reader::connect(dir.path(), "/s", &HASH), Err(Error::TooManyReaders)));
+    assert_eq!(reclaim_dead_readers(dir.path(), "/s").unwrap(), 1);
+    assert_eq!(registry.entry(index).word.load(SeqCst), ENTRY_FREE);
+    assert!(!registry.free(index, claiming));
+    assert_eq!(reclaim_dead_readers(dir.path(), "/s").unwrap(), 0, "live reader is kept");
+
+    // A reader that died while pinning: forge it from a real one.
+    let doomed = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    let mut doomed = std::mem::ManuallyDrop::new(doomed);
+    assert_eq!(doomed.get().unwrap().bytes(), b"one");
+    let entry = registry.entry(index);
+    let word = entry.word.load(SeqCst);
+    let forged = entry_word(entry_id(word), pid, ENTRY_ACTIVE);
+    entry.word.store(forged, SeqCst);
+    // With 2 buffers: one latest after this, the other pinned by both readers.
+    writer.set(b"two", 0).unwrap();
+    live.release();
+    assert!(matches!(writer.set(b"three", 0), Err(Error::NoFreeBuffer)), "the dead pin still blocks");
+    assert_eq!(reclaim_dead_readers(dir.path(), "/s").unwrap(), 1);
+    assert_eq!(writer.set(b"three", 0).unwrap(), 3);
+    assert_eq!(writer.mapped_readers(), 1);
+    assert_eq!(dir.files().len(), 3, "its hazard file is gone: {:?}", dir.files());
+    assert_eq!(live.get().unwrap().bytes(), b"three");
+    // The entry is usable again.
+    let mut again = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    assert_eq!(again.get().unwrap().bytes(), b"three");
+}
+
+#[test]
+fn live_pid_with_another_start_time_is_a_dead_reader() {
+    let dir = TestDir::new("pidreuse");
+    let _writer = slot(&dir, 1);
+    let reader = std::mem::ManuallyDrop::new(Reader::connect(dir.path(), "/s", &HASH).unwrap());
+    let paths = Paths::new(dir.path(), "/s").unwrap();
+    let registry = Registry::open(&paths.registry(_writer.nonce()), _writer.nonce()).unwrap();
+    assert_eq!(reclaim_dead_readers(dir.path(), "/s").unwrap(), 0);
+    // Same pid, but the process that registered started at another time.
+    registry.entry(0).start.fetch_add(1, SeqCst);
+    assert_eq!(reclaim_dead_readers(dir.path(), "/s").unwrap(), 1);
+    assert!(Reader::connect(dir.path(), "/s", &HASH).is_ok());
+    let _ = &reader;
+}
+
+#[test]
+fn reader_dropped_after_being_reclaimed_does_not_free_its_successor() {
+    let dir = TestDir::new("succ");
+    let mut writer = slot(&dir, 1);
+    let old = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    let paths = Paths::new(dir.path(), "/s").unwrap();
+    let registry = Registry::open(&paths.registry(writer.nonce()), writer.nonce()).unwrap();
+    // Wrongly reclaimed (as if judged dead), then the entry is taken by another.
+    registry.entry(0).start.fetch_add(1, SeqCst);
+    assert_eq!(reclaim_dead_readers(dir.path(), "/s").unwrap(), 1);
+    let mut successor = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    drop(old);
+    assert_ne!(registry.entry(0).word.load(SeqCst), ENTRY_FREE, "successor keeps its entry");
+    writer.set(b"v", 0).unwrap();
+    assert_eq!(writer.mapped_readers(), 1);
+    let held = successor.get().unwrap();
+    for i in 0..10u8 {
+        writer.set(&[i], 0).unwrap();
+    }
+    assert_eq!(held.bytes(), b"v");
+}
+
+#[test]
+fn stale_writer_is_replaced_and_its_drop_spares_the_new_slot() {
+    let dir = TestDir::new("stale");
+    let mut old = slot(&dir, 1);
+    old.set(b"old", 0).unwrap();
+    let mut old_reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    assert!(!remove_stale(dir.path(), "/s").unwrap(), "live writer is not stale");
+    assert!(matches!(Writer::create(dir.path(), "/s", &HASH, WriterConfig::new(64, 1)), Err(Error::AlreadyExists)));
+    // Make the owner look dead: same pid, another start time.
+    let start = crate::proc::start_time(crate::proc::own_pid()).unwrap();
+    patch(&dir.data("/s"), off!(DataHeader, writer_start), &(start + 1).to_le_bytes());
+    assert!(old_reader.writer_alive(), "identity read at connect is not affected");
+    let mut new = Writer::create(dir.path(), "/s", &HASH, WriterConfig::new(64, 1)).unwrap();
+    new.set(b"new", 0).unwrap();
+    assert_eq!(dir.files().len(), 2, "old files were removed: {:?}", dir.files());
+    // The old reader still reads its orphaned segment.
+    assert_eq!(old_reader.get().unwrap().bytes(), b"old");
+    drop(old);
+    drop(old_reader);
+    assert_eq!(dir.files().len(), 2, "dropping the old writer did not unlink the new slot");
+    let mut reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    assert_eq!(reader.get().unwrap().bytes(), b"new");
+    assert!(reader.writer_alive());
+}
+
+#[test]
+fn garbage_data_file_counts_as_stale() {
+    let dir = TestDir::new("garbage");
+    for contents in [&b""[..], &b"short"[..], &[0u8; 1000][..]] {
+        std::fs::write(dir.data("/s"), contents).unwrap();
+        std::fs::write(dir.path().join("%2Fs.0000000000000001.h3"), b"x").unwrap();
+        std::fs::write(dir.path().join("%2Fs%2Fother.data"), b"keep").unwrap();
+        assert!(remove_stale(dir.path(), "/s").unwrap());
+        assert_eq!(dir.files(), ["%2Fs%2Fother.data"], "only the slot's own files go");
+        std::fs::write(dir.data("/s"), contents).unwrap();
+        let mut writer = slot(&dir, 1);
+        writer.set(b"ok", 0).unwrap();
+        drop(writer);
+        std::fs::remove_file(dir.path().join("%2Fs%2Fother.data")).unwrap();
+    }
+}
+
+#[test]
+fn closed_flag_alone_marks_the_writer_dead() {
+    let dir = TestDir::new("closed");
+    let writer = slot(&dir, 1);
+    let reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    assert!(reader.writer_alive());
+    patch(&dir.data("/s"), off!(DataHeader, closed), &1u32.to_le_bytes());
+    assert!(!reader.writer_alive());
+    assert!(remove_stale(dir.path(), "/s").unwrap());
+    drop(writer);
+    drop(reader);
+}
+
+// ---------- mappings and small accessors ----------
+
+#[test]
+fn mapping_rejects_what_the_kernel_would() {
+    use crate::map::Map;
+    let dir = TestDir::new("map");
+    let path = dir.path().join("file");
+    std::fs::write(&path, [1u8, 2, 3, 4]).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    // An empty mapping is refused before reaching mmap.
+    let err = Map::new(&file, 0, false).err().expect("empty mapping");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    // A read-only descriptor cannot back a shared writable mapping.
+    let err = Map::new(&file, 4, true).err().expect("writable mapping of a read-only file");
+    assert_eq!(err.raw_os_error(), Some(libc::EACCES));
+    // A write-only descriptor cannot be mapped at all.
+    let write_only = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    assert!(Map::new(&write_only, 4, false).is_err());
+    // The plain case works and sees the file contents.
+    let map = Map::new(&file, 4, false).unwrap();
+    assert_eq!(map.len(), 4);
+    // SAFETY: 4 bytes are mapped and u8 has no alignment or validity needs.
+    assert_eq!(unsafe { *map.at::<[u8; 4]>(0) }, [1, 2, 3, 4]);
+    drop(map);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn debug_output_and_accessors() {
+    let dir = TestDir::new("debug");
+    let mut writer = slot(&dir, 1);
+    let mut reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    assert_eq!(reader.capacity(), writer.capacity());
+    let loan = writer.loan(3).unwrap();
+    let idx = loan.buffer_index();
+    assert!(idx < writer_buffers(&dir));
+    loan.commit(0);
+    assert_eq!(reader.get().unwrap().seq(), 1);
+    assert_eq!(reader.pinned_buffer(), Some(idx));
+    let text = format!("{writer:?} {reader:?}");
+    for needle in ["Writer", "Reader", "%2Fs.data", "seq: 1", "last_seq: 1", "capacity"] {
+        assert!(text.contains(needle), "{needle:?} missing in {text}");
+    }
+}
+
+/// Number of buffers of slot "/s", read from its header.
+fn writer_buffers(dir: &TestDir) -> u32 {
+    let bytes = std::fs::read(dir.data("/s")).unwrap();
+    u32::from_le_bytes(bytes[off!(DataHeader, n_buffers)..][..4].try_into().unwrap())
+}
+
+#[test]
+fn failed_hazard_creation_gives_the_registry_entry_back() {
+    let dir = TestDir::new("hazfail");
+    let mut writer = slot(&dir, 1);
+    let paths = Paths::new(dir.path(), "/s").unwrap();
+    // Squat on the file name the first reader (id 1) is going to use.
+    let squatted = paths.hazard(writer.nonce(), 1);
+    std::fs::write(&squatted, b"in the way").unwrap();
+    let err = Reader::connect(dir.path(), "/s", &HASH).unwrap_err();
+    assert!(matches!(&err, Error::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists), "{err}");
+    assert!(squatted.exists(), "a file it did not create is not its to remove");
+    // The only entry is free again: the next reader (id 2) fits and works.
+    writer.set(b"ok", 0).unwrap();
+    assert_eq!(writer.mapped_readers(), 0);
+    let mut reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    assert_eq!(reader.get().unwrap().bytes(), b"ok");
+    drop(reader);
+    std::fs::remove_file(squatted).unwrap();
+}
+
+#[test]
+fn reclaim_refuses_a_damaged_data_file() {
+    let dir = TestDir::new("reclaimbad");
+    std::fs::write(dir.data("/s"), b"short").unwrap();
+    assert!(matches!(reclaim_dead_readers(dir.path(), "/s"), Err(Error::Truncated)));
+    std::fs::write(dir.data("/s"), vec![0u8; HEADER_SIZE]).unwrap();
+    assert!(matches!(reclaim_dead_readers(dir.path(), "/s"), Err(Error::BadMagic)));
+    std::fs::remove_file(dir.data("/s")).unwrap();
+    assert!(matches!(reclaim_dead_readers(dir.path(), "/s"), Err(Error::NotFound)));
+}
+
+// ---------- blocking wait: white-box ----------
+
+#[test]
+fn notify_counter_moves_once_per_publication_and_on_close() {
+    let dir = TestDir::new("notify");
+    let mut writer = slot(&dir, 1);
+    let notify = |dir: &TestDir| {
+        let bytes = std::fs::read(dir.data("/s")).unwrap();
+        u32::from_le_bytes(bytes[off!(DataHeader, notify)..][..4].try_into().unwrap())
+    };
+    assert_eq!(notify(&dir), 0);
+    for expected in 1..=5u32 {
+        writer.set(b"x", 0).unwrap();
+        assert_eq!(notify(&dir), expected);
+    }
+    // A cancelled loan publishes nothing and notifies nobody.
+    let _ = writer.loan(1).unwrap();
+    assert_eq!(notify(&dir), 5);
+    assert!(writer.loan(1 << 20).is_err());
+    assert_eq!(notify(&dir), 5);
+    // The close is announced through the same word; keep a copy of the file to see it.
+    let copy = dir.path().join("copy");
+    std::fs::hard_link(dir.data("/s"), &copy).unwrap();
+    drop(writer);
+    let bytes = std::fs::read(&copy).unwrap();
+    assert_eq!(u32::from_le_bytes(bytes[off!(DataHeader, notify)..][..4].try_into().unwrap()), 6);
+    assert_eq!(u32::from_le_bytes(bytes[off!(DataHeader, closed)..][..4].try_into().unwrap()), 1);
+    std::fs::remove_file(copy).unwrap();
+}
+
+#[test]
+fn wait_handshake_steps() {
+    use crate::protocol::{finish_wait, notify_publish, prepare_wait, AtomicU32 as Word};
+    let (waiting, notify) = (Word::new(0), Word::new(41));
+    // Something pending: no sleep, and the announcement is withdrawn.
+    assert_eq!(prepare_wait(&waiting, &notify, || true), None);
+    assert_eq!(waiting.load(SeqCst), 0);
+    // Nothing pending: announced, and the value to sleep on is the current one.
+    assert_eq!(prepare_wait(&waiting, &notify, || false), Some(41));
+    assert_eq!(waiting.load(SeqCst), 1);
+    // The check runs after the announcement is visible.
+    let seen = std::cell::Cell::new(u32::MAX);
+    finish_wait(&waiting);
+    prepare_wait(&waiting, &notify, || {
+        seen.set(waiting.load(SeqCst));
+        true
+    });
+    assert_eq!(seen.get(), 1);
+    // Writer side: always bumps; reports sleepers among the flags it is given.
+    let others = [Word::new(0), Word::new(0)];
+    assert!(!notify_publish(&notify, others.iter()));
+    assert_eq!(notify.load(SeqCst), 42);
+    others[1].store(1, SeqCst);
+    assert!(notify_publish(&notify, others.iter()));
+    assert!(!notify_publish(&notify, std::iter::empty()));
+    assert_eq!(notify.load(SeqCst), 44);
+    // The counter wraps instead of sticking.
+    notify.store(u32::MAX, SeqCst);
+    notify_publish(&notify, std::iter::empty());
+    assert_eq!(notify.load(SeqCst), 0);
+}
+
+#[test]
+fn futex_wait_returns_for_every_benign_reason() {
+    use crate::futex;
+    use std::time::{Duration, Instant};
+    let word = AtomicU32::new(7);
+    // Word already different: no sleep at all.
+    let start = Instant::now();
+    futex::wait(&word, 8, Duration::from_secs(60)).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(5));
+    // Timeout, including one far beyond what a timespec holds everywhere.
+    let start = Instant::now();
+    futex::wait(&word, 7, Duration::from_millis(30)).unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(30));
+    futex::wait(&word, 7, Duration::ZERO).unwrap();
+    // Nobody asleep: a wake reaches no one.
+    assert_eq!(futex::wake_all(&word), 0);
+    // A sleeper is woken long before its (clamped, huge) timeout.
+    let word = std::sync::Arc::new(AtomicU32::new(0));
+    let sleeper = {
+        let word = std::sync::Arc::clone(&word);
+        std::thread::spawn(move || {
+            while word.load(SeqCst) == 0 {
+                futex::wait(&word, 0, Duration::MAX).unwrap();
+            }
+        })
+    };
+    let start = Instant::now();
+    word.store(1, SeqCst);
+    while !sleeper.is_finished() {
+        futex::wake_all(&word);
+        assert!(start.elapsed() < Duration::from_secs(30), "sleeper never woke");
+        std::thread::yield_now();
+    }
+    sleeper.join().unwrap();
+}

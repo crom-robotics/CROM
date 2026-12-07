@@ -1,0 +1,187 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A few hand-written message types, enough for examples and interoperability
+//! tests until message code is generated from the interface definitions.
+
+pub mod cdr;
+pub mod sensor;
+
+use crate::{Message, MessageError};
+
+fn encode_string<S: cdr::Sink>(s: &str, out: &mut S) -> Result<(), MessageError> {
+    // Checked first, so that a refused message writes nothing.
+    if s.as_bytes().contains(&0) {
+        return Err(MessageError("a string cannot contain a NUL character".into()));
+    }
+    cdr::Writer::new(out).string(s)
+}
+
+fn decode_string(bytes: &[u8]) -> Result<String, MessageError> {
+    let short = || MessageError("truncated string message".into());
+    if !matches!(bytes.get(..2), Some([0x00, 0x01])) {
+        return Err(MessageError("not a little-endian CDR message".into()));
+    }
+    let len_bytes: [u8; 4] = bytes.get(4..8).and_then(|b| b.try_into().ok()).ok_or_else(short)?;
+    let len = u32::from_le_bytes(len_bytes) as usize;
+    let raw = bytes.get(8..8usize.checked_add(len).ok_or_else(short)?).ok_or_else(short)?;
+    // The length counts a terminating NUL; zero means an empty string without one.
+    let text = match raw.split_last() {
+        None => raw,
+        Some((0, text)) => text,
+        Some(_) => return Err(MessageError("string without terminator".into())),
+    };
+    String::from_utf8(text.to_vec()).map_err(|_| MessageError("string is not UTF-8".into()))
+}
+
+macro_rules! string_message {
+    ($(#[$doc:meta])* $name:ident, $ros_type:literal) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, PartialEq, Eq, Default)]
+        pub struct $name {
+            /// The text.
+            pub data: String,
+        }
+
+        impl $name {
+            /// A message with the given text.
+            pub fn new(data: impl Into<String>) -> Self {
+                $name { data: data.into() }
+            }
+        }
+
+        impl Message for $name {
+            const TYPE: &'static str = $ros_type;
+
+            fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+                encode_string(&self.data, out)
+            }
+
+            fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+                Ok($name { data: decode_string(bytes)? })
+            }
+
+            const IN_PLACE: bool = true;
+
+            fn encode_into(&self, buf: &mut [u8]) -> Result<usize, MessageError> {
+                let mut sink = cdr::SliceSink::new(buf);
+                encode_string(&self.data, &mut sink)?;
+                Ok(cdr::Sink::position(&sink))
+            }
+        }
+    };
+}
+
+string_message!(
+    /// `std_msgs/msg/String`.
+    StdString,
+    "std_msgs/msg/String"
+);
+string_message!(
+    /// `example_interfaces/msg/String`, the type of the ROS 2 demo talker and listener.
+    ExampleString,
+    "example_interfaces/msg/String"
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crom_idl::cdr::{Codec, Value};
+    use crom_idl::{MemorySource, Registry};
+
+    fn codec(ros_type: &str) -> Codec {
+        let mut s = MemorySource::new();
+        s.insert(ros_type, "string data");
+        Codec::new(&mut Registry::new(s), ros_type).unwrap()
+    }
+
+    // The hand-written encoding must be exactly what the generic CDR codec produces.
+    #[test]
+    fn same_bytes_as_the_generic_codec() {
+        for text in ["", "a", "Hello World: 3", "ñandú €", "with\nnewline", &"x".repeat(1000)] {
+            let mut bytes = Vec::new();
+            StdString::new(text).encode(&mut bytes).unwrap();
+            let expected = codec(StdString::TYPE).encode(&Value::Struct(vec![Value::String(text.into())])).unwrap();
+            assert_eq!(bytes, expected, "{text:?}");
+            assert_eq!(StdString::decode(&bytes).unwrap().data, text);
+            assert_eq!(ExampleString::decode(&bytes).unwrap(), ExampleString::new(text));
+        }
+        assert_eq!(StdString::default().data, "");
+        assert_ne!(StdString::TYPE, ExampleString::TYPE);
+    }
+
+    #[test]
+    fn bytes_from_a_ros_talker_decode() {
+        let wire = [
+            0x00, 0x01, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x48, 0x65, 0x6c, 0x6c, 0x6f, 0x20, 0x57, 0x6f, 0x72, 0x6c,
+            0x64, 0x3a, 0x20, 0x33, 0x00,
+        ];
+        assert_eq!(ExampleString::decode(&wire).unwrap().data, "Hello World: 3");
+        // Bytes after the message are ignored, as ROS leaves some.
+        let mut padded = wire.to_vec();
+        padded.extend_from_slice(&[0xaa; 5]);
+        assert_eq!(ExampleString::decode(&padded).unwrap().data, "Hello World: 3");
+    }
+
+    #[test]
+    fn malformed_input_is_an_error_not_a_panic() {
+        let mut good = Vec::new();
+        StdString::new("abc").encode(&mut good).unwrap();
+        for cut in 0..good.len() {
+            assert!(StdString::decode(&good[..cut]).is_err(), "cut at {cut}");
+        }
+        let with = |i: usize, v: u8| {
+            let mut b = good.clone();
+            b[i] = v;
+            StdString::decode(&b)
+        };
+        assert!(with(0, 1).is_err(), "bad header");
+        assert!(with(1, 0).is_err(), "big-endian is not handled here");
+        assert!(with(11, b'x').is_err(), "missing terminator");
+        assert!(with(8, 0xff).is_err(), "not UTF-8");
+        assert!(with(7, 0xff).is_err(), "length beyond the buffer");
+        let huge = [0, 1, 0, 0, 0xff, 0xff, 0xff, 0xff];
+        assert!(StdString::decode(&huge).is_err());
+        // Length zero: an empty string with no terminator.
+        assert_eq!(StdString::decode(&[0, 1, 0, 0, 0, 0, 0, 0]).unwrap().data, "");
+    }
+
+    // Encoding into a buffer gives the same bytes, and reports the size when it does not fit.
+    #[test]
+    fn in_place_encoding() {
+        for text in ["", "a", "Hello World: 3", "ñandú €"] {
+            let m = StdString::new(text);
+            let mut expected = Vec::new();
+            m.encode(&mut expected).unwrap();
+            let mut buf = vec![0xaa; expected.len() + 3];
+            assert_eq!(m.encode_into(&mut buf), Ok(expected.len()));
+            assert_eq!(buf[..expected.len()], expected[..]);
+            assert_eq!(buf[expected.len()..], [0xaa; 3], "bytes past the message are untouched");
+            // Every shorter buffer: the needed size comes back and nothing overflows.
+            for short in 0..expected.len() {
+                let mut small = vec![0u8; short];
+                assert_eq!(m.encode_into(&mut small), Ok(expected.len()), "{text:?} into {short}");
+            }
+        }
+        assert!(StdString::new("a\0").encode_into(&mut [0u8; 32]).is_err());
+        const _: () = assert!(StdString::IN_PLACE && ExampleString::IN_PLACE);
+    }
+
+    #[test]
+    fn text_with_nul_is_refused() {
+        let mut out = Vec::new();
+        assert!(StdString::new("a\0b").encode(&mut out).is_err());
+        assert!(out.is_empty(), "nothing is written for a refused message");
+    }
+}
