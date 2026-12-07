@@ -142,7 +142,7 @@ impl<S: Source> ComponentBuilder<S> {
         }
         let node = names::node_fqn(&self.namespace, &self.name)?;
         let arguments = self.arguments.unwrap_or_else(|| std::env::args().collect());
-        let params = Arc::new(ParamShared::new(node, &self.name, arguments.into_iter()));
+        let params = Arc::new(ParamShared::new(node, &self.name, arguments.into_iter())?);
         Ok(Component {
             name: self.name,
             namespace: self.namespace,

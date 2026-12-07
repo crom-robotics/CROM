@@ -436,6 +436,24 @@ def test_a_cruise_in_every_language_takes_and_changes_its_parameters(processes):
             assert done.returncode == 1, done.stdout + done.stderr
             assert 'must be between 0 and 2: 9 is not' in done.stderr, done.stderr
             assert 'Cycle' not in done.stdout, done.stdout
+
+            # The same values from a file, as ROS 2 programs take them; then one more
+            # on the command line, which is given later and wins.
+            program = pathlib.Path(required('crom_examples', 'cruise' + suffix))
+            file = program.parents[2] / 'share' / 'crom_examples' / 'params' / 'cruise.params.yaml'
+            from_file = [str(program), '--ros-args', '--params-file', str(file)]
+            log = processes.start(f'file-{language}', from_file + ['-p', 'wheels:=3'], env)
+            wait_until(
+                lambda: lines_with(log, 'Strolling at 0.75 m/s'),
+                f'the {language} cruise to take its parameters from the file', [log])
+            assert lines_with(log, '3 wheels, at most 0.75 m/s'), log.read_text()
+            assert processes.interrupt(f'file-{language}') == 0
+            # Told where its parameters are, it does not start without them.
+            done = subprocess.run(
+                from_file[:-1] + ['/nowhere/cruise.yaml'], env=env, capture_output=True, text=True,
+                timeout=TIMEOUT)
+            assert done.returncode == 1, done.stdout + done.stderr
+            assert 'cannot read the file' in done.stderr, done.stderr
         finally:
             processes.stop()
             shutil.rmtree(shm, ignore_errors=True)

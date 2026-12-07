@@ -435,6 +435,14 @@ Cycle 1: Cruising at 0.5 m/s
 Cycle 2: Cruising at 0.5 m/s
 ```
 
+The values can also come from a parameter file, as ROS 2 programs take them (the one of
+this example is installed with it):
+
+```bash
+ros2 run crom_examples cruise --ros-args --params-file \
+  $(ros2 pkg prefix crom_examples)/share/crom_examples/params/cruise.params.yaml
+```
+
 From another terminal:
 
 ```bash

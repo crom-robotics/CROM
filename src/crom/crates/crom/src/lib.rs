@@ -62,6 +62,7 @@ mod lifecycle;
 mod log;
 pub mod msg;
 pub mod param;
+mod param_file;
 mod rate;
 mod run;
 mod service;

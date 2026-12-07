@@ -347,6 +347,86 @@ fn values_come_from_the_command_line_if_they_fit_what_is_declared() {
 }
 
 #[test]
+fn values_come_from_a_parameter_file_as_ros_2_writes_them() {
+    let t = TestDomain::new();
+    std::fs::create_dir_all(&t.dir).unwrap();
+    let file = t.dir.join("robot.params.yaml");
+    std::fs::write(
+        &file,
+        "\
+# The parameters of a navigation stack
+/**:
+  ros__parameters:
+    use_sim_time: true
+    frame: map
+robot:
+  ros__parameters:
+    max_speed: 0.5          # metres per second
+    robot_limits:
+      max_linear_acc: 2.0
+      max_angular_acc: 4
+    sensors: [laser1, camera]
+    gains:
+      - 1.0
+      - 2.5
+    label: \"front: left\"
+    far: 9
+    rpp:
+      plugin: pkg/Controller
+other:
+  ros__parameters:
+    max_speed: 7.0
+",
+    )
+    .unwrap();
+    let path = file.to_str().unwrap();
+    let mut c = t.component_with("robot", &["prog", "--ros-args", "--params-file", path, "-p", "frame:=odom"]);
+    assert_eq!(*c.param("max_speed", 1.0).unwrap().get(), 0.5);
+    // What is inside a mapping is named with dots, as in ROS 2.
+    assert_eq!(*c.param("robot_limits.max_linear_acc", 1.0).unwrap().get(), 2.0);
+    assert_eq!(*c.param("robot_limits.max_angular_acc", 1.0).unwrap().get(), 4.0);
+    assert_eq!(c.param("rpp.plugin", String::new()).unwrap().get(), "pkg/Controller");
+    assert_eq!(
+        *c.param("sensors", vec![String::new()]).unwrap().get(),
+        vec!["laser1".to_string(), "camera".to_string()]
+    );
+    assert_eq!(*c.param("gains", vec![0.0]).unwrap().get(), vec![1.0, 2.5]);
+    assert_eq!(c.param("label", String::new()).unwrap().get(), "front: left");
+    // What is for every node, and then what the command line says after the file.
+    assert_eq!(c.param("frame", String::from("base")).unwrap().get(), "odom");
+    assert_eq!(*c.param("not_given", 7i64).unwrap().get(), 7);
+    // What does not fit what is declared is refused, wherever it was written.
+    let limited = ParamOptions::new().range(0.0, 2.0);
+    assert!(reason(c.param_with("far", 1.0, limited).unwrap_err()).contains("between 0 and 2"));
+    // Another node of the same file takes its own.
+    let mut other = t.component_with("other", &["prog", "--ros-args", "--params-file", path]);
+    assert_eq!(*other.param("max_speed", 1.0).unwrap().get(), 7.0);
+    assert_eq!(other.param("frame", String::from("base")).unwrap().get(), "map");
+
+    // A component told where its parameters are does not start without them.
+    let build = |arguments: &[&str]| {
+        Component::builder("robot")
+            .domain(t.domain())
+            .interfaces(interfaces())
+            .arguments(arguments.iter().copied())
+            .build()
+            .map(|_| ())
+    };
+    let missing = t.dir.join("missing.yaml");
+    let error = build(&["prog", "--ros-args", "--params-file", missing.to_str().unwrap()]).unwrap_err();
+    assert!(
+        error.to_string().contains("missing.yaml") && error.to_string().contains("cannot read the file"),
+        "{error}"
+    );
+    let broken = t.dir.join("broken.yaml");
+    std::fs::write(&broken, "robot:\n  ros__parameters:\n    a: [1, 2\n").unwrap();
+    let error = build(&["prog", "--ros-args", "--params-file", broken.to_str().unwrap()]).unwrap_err();
+    assert!(error.to_string().contains("line 3: a list that is never closed"), "{error}");
+    // Nothing of a component that did not start is left in the domain.
+    assert!(build(&["prog"]).is_ok());
+}
+
+#[test]
 fn the_parameters_of_a_component_are_those_of_a_ros_2_node() {
     let t = TestDomain::new();
     let mut c = t.component("robot");

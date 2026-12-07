@@ -391,7 +391,7 @@ component.run(schedule, &mut out, |ctx, out| {
 
 The default fixes the type: `bool`, `i64`, `f64`, `String`, or a `Vec` of one of them
 (`Vec<u8>` for bytes). The value is the default unless one is given on the command line of
-the process (`--ros-args -p max_speed:=0.5`; `ComponentBuilder::arguments` gives another
+the process (`--ros-args -p max_speed:=0.5`, or `--ros-args --params-file robot.yaml` with a parameter file of ROS 2; `ComponentBuilder::arguments` gives another
 command line). A value that breaks what was declared (another type, out of the range, a
 change to a read-only parameter) is refused: at the declaration it is an
 `Error::Parameter`, from outside the one who asked is told why. A whole number is taken

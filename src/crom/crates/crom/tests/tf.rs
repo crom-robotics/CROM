@@ -153,3 +153,35 @@ fn a_step_sees_one_tree_from_start_to_end() {
         .unwrap();
     assert_eq!(seen, [(1_000 * MS, 1_000 * MS), (1_001 * MS, 1_001 * MS), (1_002 * MS, 1_002 * MS)]);
 }
+
+#[test]
+fn many_components_ask_one_broadcaster() {
+    let t = TestDomain::new();
+    let mut teller = t.component("teller");
+    let mut told = teller.tf_broadcaster().unwrap();
+    told.send_static("base", "laser", Transform::from_translation(0.5, 0.0, 0.0)).unwrap();
+    // A navigation stack: far more listeners than an output admits by default.
+    let mut askers: Vec<_> = (0..24).map(|i| t.component(&format!("asker_{i}"))).collect();
+    let mut buffers: Vec<_> = askers.iter_mut().map(|c| c.tf().unwrap()).collect();
+    told.send("odom", "base", 1_000 * MS, Transform::from_translation(2.0, 0.0, 0.0)).unwrap();
+    for tf in &mut buffers {
+        tf.update().unwrap();
+        assert_eq!(tf.latest("odom", "laser").unwrap().transform.translation[0], 2.5);
+    }
+    // Past what it admits, the one that does not fit is told why, and the others go on.
+    let mut more: Vec<_> = (0..12).map(|i| t.component(&format!("more_{i}"))).collect();
+    // Each keeps its buffer: the ones that fit, and the ones that are told they do not.
+    let tried: Vec<_> = more.iter_mut().map(|c| c.tf().and_then(|mut tf| tf.update().map(|_| tf))).collect();
+    let refused: Vec<String> = tried.iter().filter_map(|t| t.as_ref().err()).map(|e| e.to_string()).collect();
+    assert_eq!(refused.len(), 4, "32 fit, of 36");
+    assert!(!refused.is_empty());
+    assert!(
+        refused.iter().all(|why| why.contains("no place for another reader") && why.contains("max_readers")),
+        "{refused:?}"
+    );
+    told.send("odom", "base", 1_010 * MS, Transform::from_translation(3.0, 0.0, 0.0)).unwrap();
+    for tf in &mut buffers {
+        tf.update().unwrap();
+        assert_eq!(tf.latest("odom", "laser").unwrap().transform.translation[0], 3.5);
+    }
+}

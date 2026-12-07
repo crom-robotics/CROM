@@ -84,6 +84,9 @@ foreach(program talker listener relay metronome pipeline heater add_two_ints_ser
   install(PROGRAMS py/${program}.py DESTINATION lib/${PROJECT_NAME} RENAME ${program}_py)
 endforeach()
 
+# The parameters of `cruise` in a file: `--ros-args --params-file <this>`
+install(DIRECTORY params DESTINATION share/${PROJECT_NAME})
+
 # And in Ada, where there is a compiler for it: `ros2 run crom_examples talker_ada`, `listener_ada`
 find_package(crom_ada QUIET)
 set(test_languages "rust:cpp:python")

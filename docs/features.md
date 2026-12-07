@@ -41,7 +41,9 @@ A topic can have any number of writers and readers, CROM components and ROS 2 no
 - `get()` returns the value published last, whoever wrote it.
 - `drain()` gives the new value of **each** writer, oldest first: what a topic fed by
   several sources with different data needs. Each value says which writer it comes from.
-- Each writer admits a maximum number of readers (8 by default, configurable).
+- Each writer admits a maximum number of readers (8 by default; `max_readers` in the
+  options of the output). One reader too many is told so, with what to change, and the
+  others are not disturbed. The transforms of a broadcaster admit 32.
 
 ## Isolation and failures
 
@@ -232,7 +234,8 @@ record` records a CROM system like any other. Not there yet: recordings compress
 
 A component declares its parameters with a default value, which fixes the type, and with
 what they admit: a range for a number, or no change at all once it runs. A value can be
-given when the component starts (`--ros-args -p name:=value`) and changed while it runs,
+given when the component starts (`--ros-args -p name:=value`, or a parameter file of ROS 2
+with `--ros-args --params-file file.yaml`) and changed while it runs,
 with `crom param` or with the tools of ROS 2. A value that breaks what was declared is
 refused before it reaches the component, at the start or later, and whoever asked is told
 why: the component has no code to check values, and never sees one it did not ask for. A

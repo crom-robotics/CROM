@@ -362,19 +362,20 @@ pub(crate) struct ParamShared {
 }
 
 impl ParamShared {
-    pub(crate) fn new(node: String, node_name: &str, arguments: impl Iterator<Item = String>) -> Self {
-        ParamShared {
+    pub(crate) fn new(node: String, node_name: &str, arguments: impl Iterator<Item = String>) -> Result<Self, Error> {
+        let overrides = command_line_overrides(arguments, node_name, &node)?;
+        Ok(ParamShared {
             state: Mutex::new(State {
                 node,
                 entries: BTreeMap::new(),
                 services: None,
                 no_services: false,
-                overrides: command_line_overrides(arguments, node_name),
+                overrides,
                 buffer: Vec::new(),
             }),
             changes: AtomicU64::new(0),
             served: AtomicBool::new(false),
-        }
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -399,15 +400,31 @@ impl ParamShared {
     }
 }
 
-// `-p name:=value` (or `--param`) after `--ros-args`, as ROS 2 programs take them. A
-// name may be qualified with the node it is for: `node:name:=value`.
-fn command_line_overrides(args: impl Iterator<Item = String>, node_name: &str) -> Vec<(String, String)> {
+// `-p name:=value` (or `--param`) and `--params-file <file>` after `--ros-args`, as ROS 2
+// programs take them, in the order they are given: what comes later wins. A name may be
+// qualified with the node it is for: `node:name:=value`. A file that cannot be read, or
+// that is not a parameter file, is an error: a component that was told where its
+// parameters are does not start without them.
+fn command_line_overrides(
+    args: impl Iterator<Item = String>,
+    node_name: &str,
+    node_fqn: &str,
+) -> Result<Vec<(String, String)>, Error> {
     let mut found = Vec::new();
-    let (mut ros, mut param) = (false, false);
+    let (mut ros, mut param, mut file) = (false, false, false);
     for arg in args {
         match arg.as_str() {
+            _ if file => {
+                let wrong = |reason: String| Error::Parameter { name: arg.clone(), reason };
+                let text = std::fs::read_to_string(&arg).map_err(|e| wrong(format!("cannot read the file: {e}")))?;
+                found.extend(crate::param_file::parameters_for(&text, node_fqn).map_err(wrong)?);
+            }
             "--ros-args" => ros = true,
             "--" => ros = false,
+            "--params-file" if ros => {
+                file = true;
+                continue;
+            }
             "-p" | "--param" if ros => {
                 param = true;
                 continue;
@@ -423,9 +440,9 @@ fn command_line_overrides(args: impl Iterator<Item = String>, node_name: &str) -
             }
             _ => {}
         }
-        param = false;
+        (param, file) = (false, false);
     }
-    found
+    Ok(found)
 }
 
 fn parameter_error(name: &str, reason: String) -> Error {
@@ -962,11 +979,54 @@ mod tests {
         let found = command_line_overrides(
             args("prog -p before:=1 --ros-args -p a:=1 --param b:=two -p me:c:=3 -p other:d:=4 -r x:=y -p e -- -p after:=5"),
             "me",
-        );
+            "/me",
+        )
+        .unwrap();
         let expected = [("a", "1"), ("b", "two"), ("c", "3")];
         assert_eq!(found, expected.map(|(n, v)| (n.to_string(), v.to_string())));
-        assert!(command_line_overrides(args("prog"), "me").is_empty());
-        assert!(command_line_overrides(args("prog --ros-args -p"), "me").is_empty());
+        assert!(command_line_overrides(args("prog"), "me", "/me").unwrap().is_empty());
+        assert!(command_line_overrides(args("prog --ros-args -p"), "me", "/me").unwrap().is_empty());
+    }
+
+    #[test]
+    fn values_given_in_files() {
+        let dir = std::env::temp_dir().join(format!("crom-param-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        std::fs::write(path("a.yaml"), "me:\n  ros__parameters:\n    speed: 1.0\n    gains:\n      p: 2\nother:\n  ros__parameters:\n    speed: 9.0\n").unwrap();
+        std::fs::write(path("b.yaml"), "/**:\n  ros__parameters:\n    speed: 3.0\n    frames: [map, odom]\n").unwrap();
+        std::fs::write(path("bad.yaml"), "me:\n  ros__parameters:\n    speed 1.0\n").unwrap();
+        let args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>().into_iter();
+        let pairs =
+            |found: Vec<(String, String)>| found.into_iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>();
+        // In the order they are given: a file, a value, another file.
+        let (a, b) = (path("a.yaml"), path("b.yaml"));
+        let found = command_line_overrides(
+            args(&["prog", "--ros-args", "--params-file", &a, "-p", "speed:=2.0", "--params-file", &b]),
+            "me",
+            "/me",
+        )
+        .unwrap();
+        assert_eq!(pairs(found), ["speed=1.0", "gains.p=2", "speed=2.0", "speed=3.0", "frames=[map, odom]"]);
+        // Only after --ros-args, and each node takes what is for it.
+        assert!(command_line_overrides(args(&["prog", "--params-file", &a]), "me", "/me").unwrap().is_empty());
+        let found = command_line_overrides(args(&["prog", "--ros-args", "--params-file", &a]), "other", "/other");
+        assert_eq!(pairs(found.unwrap()), ["speed=9.0"]);
+        let found = command_line_overrides(args(&["prog", "--ros-args", "--params-file", &a]), "me", "/ns/me");
+        assert!(found.unwrap().is_empty(), "a name without a namespace is of the root namespace");
+        assert!(command_line_overrides(args(&["prog", "--ros-args", "--params-file"]), "me", "/me")
+            .unwrap()
+            .is_empty());
+        // A file that is not there, or is not a parameter file, says which and why.
+        let missing = path("missing.yaml");
+        let error = command_line_overrides(args(&["prog", "--ros-args", "--params-file", &missing]), "me", "/me");
+        let text = error.unwrap_err().to_string();
+        assert!(text.contains("missing.yaml") && text.contains("cannot read the file"), "{text}");
+        let bad = path("bad.yaml");
+        let error = command_line_overrides(args(&["prog", "--ros-args", "--params-file", &bad]), "me", "/me");
+        let text = error.unwrap_err().to_string();
+        assert!(text.contains("bad.yaml") && text.contains("line 3: expected 'name: value'"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

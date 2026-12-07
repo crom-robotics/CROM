@@ -43,6 +43,8 @@ pub const DEFAULT_TF_FUTURE: Duration = Duration::from_millis(50);
 pub const DEFAULT_TF_WINDOW: Duration = Duration::from_millis(50);
 /// Transforms `/tf` keeps for a reader that looks now and then.
 const TF_DEPTH: u32 = 100;
+/// Components that can read the transforms of one broadcaster at once.
+const TF_READERS: u32 = 32;
 /// The longest chain of frames: beyond it the frames go in circles.
 const MAX_CHAIN: usize = 1000;
 
@@ -796,8 +798,10 @@ impl<S: Source> Component<S> {
 
     /// Tells where frames are, on `/tf` and `/tf_static`.
     pub fn tf_broadcaster(&mut self) -> Result<TfBroadcaster, Error> {
-        let moving = Options { depth: TF_DEPTH, history: TF_DEPTH, ..Options::default() };
-        let fixed = Options { transient_local: true, depth: 1, history: 0, ..Options::default() };
+        // Many ask where things are: more readers than an output admits by default.
+        let moving = Options { depth: TF_DEPTH, history: TF_DEPTH, max_readers: TF_READERS, ..Options::default() };
+        let fixed =
+            Options { transient_local: true, depth: 1, history: 0, max_readers: TF_READERS, ..Options::default() };
         Ok(TfBroadcaster {
             moving: self.connect_out_bytes("/tf", "tf2_msgs/msg/TFMessage", moving)?,
             fixed: Some(self.connect_out_bytes("/tf_static", "tf2_msgs/msg/TFMessage", fixed)?),

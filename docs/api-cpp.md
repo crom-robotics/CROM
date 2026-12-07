@@ -334,7 +334,7 @@ component.run(schedule, crom::Inputs(), [&](crom::Cycle &) {
 
 The default fixes the type: `bool`, `std::int64_t` (an `int` works), `double`,
 `std::string`, or a `std::vector` of one of them (of `std::uint8_t` for bytes). The value
-is the default unless one is given on the command line (`--ros-args -p max_speed:=0.5`). A
+is the default unless one is given on the command line (`--ros-args -p max_speed:=0.5`, or `--ros-args --params-file robot.yaml` with a parameter file of ROS 2). A
 value that breaks what was declared (another type, out of `range`, a change to a
 `read_only` parameter) is refused: at the declaration and in `set()` it is a `crom::Error`,
 from outside the one who asked is told why. Changes from outside are applied between

@@ -79,7 +79,11 @@ impl fmt::Display for Error {
             Self::PayloadTooLarge { len, capacity } => {
                 write!(f, "payload of {len} bytes exceeds capacity {capacity}")
             }
-            Self::TooManyReaders => write!(f, "no reader entry left in the slot"),
+            Self::TooManyReaders => write!(
+                f,
+                "the writer has no place for another reader: it admits as many as it was created for \
+                 (max_readers in the options of the output, 8 by default)"
+            ),
             Self::NoFreeBuffer => write!(f, "no free buffer in the slot"),
             Self::SeqExhausted => write!(f, "sequence counter exhausted"),
             Self::Io(err) => write!(f, "I/O error: {err}"),
