@@ -60,6 +60,7 @@ mod log;
 pub mod msg;
 mod rate;
 mod run;
+mod service;
 
 pub mod daemon;
 
@@ -77,6 +78,7 @@ pub use run::{
     Begin, Ctx, Cycle, Event, Port, PortState, Ports, Realtime, RunReport, Schedule, Sequence, SequenceReport,
     SpanGuard, State, Stop, Tick, Transition, TRANSITION_FAILED, TRANSITION_INVALID, TRANSITION_OK, TRANSITION_UNKNOWN,
 };
+pub use service::{BytesClient, BytesServer, Client, Server, Service, Ticket};
 
 /// Describes an installed message type as JSON, without a component: fields, constants
 /// and default values of the type and of every type it contains.

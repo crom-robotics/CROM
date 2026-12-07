@@ -338,6 +338,32 @@ This works on any component that hands its loop to CROM, whether it has code for
 transitions or not: try `crom lifecycle set /relay deactivate` on the relay of section 6.
 `heater_cpp` and `heater_py` are the same program.
 
+## 11. A service
+
+The service of the ROS 2 demos, between CROM components:
+
+```bash
+ros2 run crom_examples add_two_ints_server
+```
+```bash
+ros2 run crom_examples add_two_ints_client 2 3
+crom service list -t
+```
+```
+Result of add_two_ints: 5
+/add_two_ints [example_interfaces/srv/AddTwoInts]
+```
+
+There is no callback in the server. A hundred times per second its step looks at the
+requests that arrived and answers them, like it would read any input: when a request is
+served is decided by the component, not by whoever happens to ask. The client sends its
+request and waits for the answer, because it is a program that has nothing else to do; a
+component with a step sends it and looks for the answer in a later cycle.
+
+Requests are not lost when several arrive between two looks of the server, and every
+client gets its own answers. For now services work between CROM components of one
+machine, and in Rust; ROS 2 nodes do not see them yet.
+
 ## Notes
 
 - Everything uses domain 0 unless `ROS_DOMAIN_ID` says otherwise; set it the same in every

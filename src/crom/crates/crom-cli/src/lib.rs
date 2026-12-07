@@ -43,7 +43,7 @@ usage: crom <command>
   why <topic>                       what is going on with a topic
   node list                         nodes of the domain
   topic list [-t]                   topics; -t adds their types
-  service list [-t]                 services outside this machine (ROS 2 nodes, other machines)
+  service list [-t]                 services: of this machine, of ROS 2 nodes and of other machines
   action list [-t]                  actions outside this machine
   lifecycle list                    the state of every component that runs cycles
   lifecycle get <component>         the state of one
@@ -82,6 +82,16 @@ fn records(domain: &Domain) -> Result<Vec<EndpointRecord>, String> {
     Ok(found.into_iter().filter_map(|(_, r)| r.ok()).collect())
 }
 
+// Only what is a topic: neither services nor the hidden topics they are made of.
+fn topic_records(domain: &Domain) -> Result<Vec<EndpointRecord>, String> {
+    let mut all = records(domain)?;
+    all.retain(|r| {
+        matches!(r.direction, Direction::Publisher | Direction::Subscription)
+            && !crom_core::endpoint::is_internal(&r.topic)
+    });
+    Ok(all)
+}
+
 /// `crom node list`: the components of this machine and, with cromd running, the nodes outside it.
 pub fn node_list(domain: &Domain) -> Result<String, String> {
     let mut nodes: BTreeSet<String> =
@@ -93,7 +103,7 @@ pub fn node_list(domain: &Domain) -> Result<String, String> {
 /// `crom topic list`: the topics of this machine and, with cromd running, those outside it.
 pub fn topic_list(domain: &Domain, with_types: bool) -> Result<String, String> {
     let mut topics: BTreeMap<String, BTreeSet<String>> = monitor::outside_topics(&View::take(domain)?);
-    for r in records(domain)? {
+    for r in topic_records(domain)? {
         topics.entry(r.topic).or_default().insert(r.ros_type);
     }
     let mut out = String::new();
@@ -109,7 +119,7 @@ pub fn topic_list(domain: &Domain, with_types: bool) -> Result<String, String> {
 
 /// `crom topic info <topic>`
 pub fn topic_info(domain: &Domain, topic: &str) -> Result<String, String> {
-    let all: Vec<EndpointRecord> = records(domain)?.into_iter().filter(|r| r.topic == topic).collect();
+    let all: Vec<EndpointRecord> = topic_records(domain)?.into_iter().filter(|r| r.topic == topic).collect();
     if all.is_empty() {
         return Err(format!("no component of this domain declares '{topic}'"));
     }
@@ -136,7 +146,7 @@ pub fn topic_info(domain: &Domain, topic: &str) -> Result<String, String> {
 
 // The type and message size of a topic, from the records of the domain.
 fn declared(domain: &Domain, topic: &str) -> Result<Option<(String, u64)>, String> {
-    let all: Vec<EndpointRecord> = records(domain)?.into_iter().filter(|r| r.topic == topic).collect();
+    let all: Vec<EndpointRecord> = topic_records(domain)?.into_iter().filter(|r| r.topic == topic).collect();
     // A publisher knows best; otherwise any subscriber.
     let pick = all.iter().find(|r| r.direction == Direction::Publisher).or(all.first());
     Ok(pick.map(|r| (r.ros_type.clone(), all.iter().map(|r| r.capacity).max().unwrap_or(r.capacity))))

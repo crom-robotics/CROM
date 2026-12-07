@@ -158,10 +158,14 @@ struct Sources {
     // What a drain is delivering, and the bytes of what came from histories; reused.
     events: Vec<Event>,
     arena: Vec<u8>,
+    // Whether this reader wants what the writers that were there before it still keep
+    // of their past (a transient-local reader), and whether it is past its first look.
+    backlog: bool,
+    started: bool,
 }
 
 impl Sources {
-    fn open(base: &Path, topic: &str, ros_type: &str, type_hash: TypeHash) -> Result<Self, Error> {
+    fn open(base: &Path, topic: &str, ros_type: &str, type_hash: TypeHash, backlog: bool) -> Result<Self, Error> {
         let mut sources = Sources {
             base: base.to_path_buf(),
             topic: topic.to_string(),
@@ -177,9 +181,12 @@ impl Sources {
             alive: std::cell::Cell::new(None),
             events: Vec::new(),
             arena: Vec::new(),
+            backlog,
+            started: false,
         };
         // A type clash is a programming error worth reporting at connect time.
         sources.refresh()?;
+        sources.started = true;
         Ok(sources)
     }
 
@@ -207,9 +214,17 @@ impl Sources {
                 Ok(reader) if !reader.writer_alive() => {}
                 Ok(reader) => {
                     // What the writer still keeps of its past is ours to read, oldest first.
-                    let history = crom_shm::history_path(&self.base, &slot)
+                    let mut history = crom_shm::history_path(&self.base, &slot)
                         .ok()
                         .and_then(|path| HistoryReader::open(&path, true).ok().flatten());
+                    // A writer that appears while we are here: all it writes is for us. One
+                    // that was there before us: only its latest value, like any topic,
+                    // unless this reader asked for the past too.
+                    if !self.started && !self.backlog {
+                        if let Some(history) = &mut history {
+                            history.read(|_| {});
+                        }
+                    }
                     self.list.push(Source { writer: writer.clone(), key: self.next_key, reader, history, taken: 0 });
                     self.next_key += 1;
                 }
@@ -305,7 +320,7 @@ impl Sources {
         arena.clear();
         for (index, source) in self.list.iter_mut().enumerate() {
             if let Some(history) = &mut source.history {
-                let taken = source.taken;
+                let (taken, before) = (source.taken, events.len());
                 history.read(|past| {
                     if past.seq <= taken {
                         return;
@@ -319,11 +334,18 @@ impl Sources {
                         range: Some((start, arena.len())),
                     });
                 });
+                // What the history brought counts as taken, so that the latest value is
+                // not delivered once more below.
+                if let Some(last) = events[before..].last() {
+                    source.taken = source.taken.max(last.seq);
+                }
             }
         }
+        // The latest value of the writers that keep no history, and of the ones whose
+        // history brought nothing newer (a writer that was there before this reader).
         for &(_, index) in &self.fresh {
-            if self.list[index].history.is_none() {
-                if let Some((_, info)) = self.sample(index) {
+            if let Some((_, info)) = self.sample(index) {
+                if self.list[index].history.is_none() || info.seq > self.list[index].taken {
                     events.push(Event { stamp: info.stamp_ns, source: index, seq: info.seq, range: None });
                 }
             }
@@ -456,7 +478,8 @@ pub(crate) struct RawIn {
 
 impl RawIn {
     pub(crate) fn open(domain: &Domain, record: EndpointRecord) -> Result<Self, Error> {
-        let sources = Sources::open(domain.shm_dir(), &record.topic, &record.ros_type, record.type_hash)?;
+        let sources =
+            Sources::open(domain.shm_dir(), &record.topic, &record.ros_type, record.type_hash, record.transient_local)?;
         let file = EndpointFile::publish(&domain.endpoints_dir(), &record)?;
         Ok(RawIn {
             topic: record.topic.as_str().into(),
@@ -486,7 +509,13 @@ impl RawIn {
             return Ok(true);
         }
         // A topic of another type is refused here, before anything is touched.
-        let mut candidate = Sources::open(&self.base, &topic, &self.record.ros_type, self.record.type_hash)?;
+        let mut candidate = Sources::open(
+            &self.base,
+            &topic,
+            &self.record.ros_type,
+            self.record.type_hash,
+            self.record.transient_local,
+        )?;
         if let Some(timeout) = wait_for_data {
             if !candidate.wait(timeout)? {
                 // Nothing arrived in time: the candidate is dropped, the old topic stays.

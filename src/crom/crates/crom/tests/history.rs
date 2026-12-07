@@ -122,11 +122,18 @@ fn a_drain_gets_every_message_of_a_writer_that_keeps_them() {
     // `get` is still the latest value, for whoever only wants that.
     let mut state = c.connect::<Text>("/events").unwrap();
     assert_eq!(state.get().unwrap().unwrap().0.trim_end(), "event 40");
-    // And a reader that arrives late finds what the writer still keeps.
+    // A reader that arrives late starts with the latest value, like on any topic...
     let mut late = c.connect::<Text>("/events").unwrap();
     let mut backlog = Vec::new();
-    late.drain(|m, _| backlog.push(m.0.clone())).unwrap();
-    assert!(backlog.len() >= 8 && backlog.last().unwrap().trim_end() == "event 40", "{}", backlog.len());
+    late.drain(|m, _| backlog.push(m.0.trim_end().to_string())).unwrap();
+    assert_eq!(backlog, ["event 40"]);
+    // ...unless it asks for the past too: then it finds what the writer still keeps.
+    let wants_the_past = Options { transient_local: true, ..Options::default() };
+    let mut latched = c.connect_with::<Text>("/events", wants_the_past).unwrap();
+    backlog.clear();
+    latched.drain(|m, _| backlog.push(m.0.trim_end().to_string())).unwrap();
+    assert!(backlog.len() >= 8 && backlog.last().unwrap() == "event 40", "{}", backlog.len());
+    assert_eq!(latched.drain(|_, _| panic!("delivered twice")).unwrap(), 0);
 
     // Reading the latest value skips what came before it: a drain does not bring it back.
     let mut mixed = c.connect::<Text>("/events").unwrap();
@@ -142,9 +149,13 @@ fn a_drain_gets_every_message_of_a_writer_that_keeps_them() {
     let mut bytes = c.connect_bytes("/events", TEXT, Options::default()).unwrap();
     let mut dynamic = c.connect_dyn("/events", TEXT, Options::default()).unwrap();
     let (mut raw, mut values) = (0, 0);
+    for n in 43..=47 {
+        events.set(&Text(format!("event {n}"))).unwrap();
+    }
     bytes.drain(|b, _| raw += usize::from(!b.is_empty())).unwrap();
     dynamic.drain(|_, _| values += 1).unwrap();
-    assert!(raw >= 8 && values == raw, "{raw} and {values}");
+    // What was written since they arrived.
+    assert_eq!((raw, values), (5, 5));
 
     // The history goes away with its writer, and comes back on the topic it moves to.
     events.remap("/elsewhere").unwrap();

@@ -411,6 +411,8 @@ impl State {
                 Direction::Publisher => {
                     self.orphans.insert((record.topic.clone(), record.slot.clone()));
                 }
+                // A service holds nothing of its own: its hidden topics have their records.
+                Direction::ServiceServer | Direction::ServiceClient => {}
             }
         }
     }
@@ -526,6 +528,13 @@ impl State {
             if self.locals.contains_key(path) {
                 continue;
             }
+            // Services stay inside the machine for now: neither they nor the hidden topics
+            // they are made of are announced. (Announcing a service nobody outside can
+            // call would be a lie.)
+            let service = matches!(record.direction, Direction::ServiceServer | Direction::ServiceClient);
+            if service || crom_core::endpoint::is_internal(&record.topic) {
+                continue;
+            }
             let Ok(node) = node_fqn(&record.namespace, &record.node) else { continue };
             let node_id = match self.acquire_node(&node, record) {
                 Some(id) => id,
@@ -540,6 +549,8 @@ impl State {
                 kind: match record.direction {
                     Direction::Publisher => EntityKind::Publisher,
                     Direction::Subscription => EntityKind::Subscription,
+                    Direction::ServiceServer => EntityKind::ServiceServer,
+                    Direction::ServiceClient => EntityKind::ServiceClient,
                 },
                 enclave: "/".into(),
                 namespace: record.namespace.clone(),

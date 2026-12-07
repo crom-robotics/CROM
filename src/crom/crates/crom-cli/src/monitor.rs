@@ -48,8 +48,10 @@ pub struct LocalSlot {
 pub struct View {
     /// When it was taken, on the clock of the slots (monotonic nanoseconds).
     pub mono_ns: u64,
-    /// Endpoints of the components of this machine.
+    /// Endpoints of the components of this machine on topics.
     pub records: Vec<EndpointRecord>,
+    /// Their servers and clients of services.
+    pub services: Vec<EndpointRecord>,
     /// Their shared memory.
     pub slots: Vec<LocalSlot>,
     /// What the daemon sees outside; `None` if no daemon is serving the domain.
@@ -80,7 +82,12 @@ impl View {
     pub fn take(domain: &Domain) -> Result<Self, String> {
         let dir = domain.endpoints_dir();
         let found = scan(&dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-        let records: Vec<EndpointRecord> = found.into_iter().filter_map(|(_, r)| r.ok()).collect();
+        // The hidden topics a service is made of are not shown as topics.
+        let (records, services): (Vec<EndpointRecord>, Vec<EndpointRecord>) = found
+            .into_iter()
+            .filter_map(|(_, r)| r.ok())
+            .filter(|r| !crom_core::endpoint::is_internal(&r.topic))
+            .partition(|r| matches!(r.direction, Direction::Publisher | Direction::Subscription));
         let base = domain.shm_dir();
         let topics: BTreeSet<&str> = records.iter().map(|r| r.topic.as_str()).collect();
         let mut slots = Vec::new();
@@ -102,7 +109,7 @@ impl View {
             .map(|(_, info)| info)
             .filter(|info| info.alive)
             .collect();
-        Ok(View { mono_ns: crom_shm::monotonic_now_ns(), records, slots, outside, cycles })
+        Ok(View { mono_ns: crom_shm::monotonic_now_ns(), records, services, slots, outside, cycles })
     }
 
     fn outside_entries(&self) -> &[GraphEntry] {
@@ -283,7 +290,7 @@ fn human_short(ns: u64) -> String {
 /// `crom ps`: every component and node, local first.
 pub fn nodes(view: &View) -> Vec<NodeRow> {
     let mut local: BTreeMap<(String, u32), NodeRow> = BTreeMap::new();
-    for r in &view.records {
+    for r in view.records.iter().chain(&view.services) {
         let row = local.entry((fqn(r), r.pid)).or_insert_with(|| NodeRow {
             node: fqn(r),
             place: "local".into(),
@@ -297,6 +304,8 @@ pub fn nodes(view: &View) -> Vec<NodeRow> {
         match r.direction {
             Direction::Publisher => row.outputs += 1,
             Direction::Subscription => row.inputs += 1,
+            Direction::ServiceServer => row.services += 1,
+            Direction::ServiceClient => {}
         }
     }
     // A component that runs cycles is listed even if it reads and writes nothing.
@@ -349,7 +358,7 @@ pub fn ps(view: &View) -> String {
             if n.alive { "alive" } else { "dead" }.to_string(),
             n.inputs.to_string(),
             n.outputs.to_string(),
-            if n.pid.is_some() { "-".into() } else { n.services.to_string() },
+            n.services.to_string(),
             n.cycle.as_ref().map_or("-".into(), CycleRow::text),
         ]);
     }
@@ -800,9 +809,13 @@ fn hidden(name: &str) -> bool {
     name.split('/').any(|part| part.starts_with('_'))
 }
 
-/// `crom service list`: services served by ROS 2 nodes and by other machines.
+/// `crom service list`: services served by the components of this machine, by ROS 2
+/// nodes and by other machines.
 pub fn service_list(view: &View, with_types: bool) -> String {
     let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for r in view.services.iter().filter(|r| r.direction == Direction::ServiceServer && alive(r.pid)) {
+        found.entry(r.topic.clone()).or_default().insert(r.ros_type.clone());
+    }
     for e in view.outside_entries().iter().filter(|e| e.kind == GraphKind::ServiceServer && !hidden(&e.name)) {
         found.entry(e.name.clone()).or_default().insert(e.ros_type.clone());
     }

@@ -39,6 +39,21 @@ pub enum Direction {
     Publisher,
     /// The component reads the topic.
     Subscription,
+    /// The component answers the requests of a service; `topic` is the service.
+    ServiceServer,
+    /// The component makes requests to a service; `topic` is the service.
+    ServiceClient,
+}
+
+/// End of the name of the hidden topic the requests of a service travel on.
+pub const REQUEST_SUFFIX: &str = "/_crom_request";
+/// End of the name of the hidden topic the replies of a service travel on.
+pub const REPLY_SUFFIX: &str = "/_crom_reply";
+
+/// Whether `topic` is one of the hidden topics a service is made of: they are not
+/// shown as topics, nor announced outside.
+pub fn is_internal(topic: &str) -> bool {
+    topic.ends_with(REQUEST_SUFFIX) || topic.ends_with(REPLY_SUFFIX)
 }
 
 /// One endpoint of a component.
@@ -106,7 +121,7 @@ impl EndpointRecord {
                     && self.slot.len() <= 64
                     && self.slot.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
             }
-            Direction::Subscription => self.slot.is_empty(),
+            Direction::Subscription | Direction::ServiceServer | Direction::ServiceClient => self.slot.is_empty(),
         };
         if !slot_ok {
             return Err(err("slot", &self.slot));
@@ -122,6 +137,8 @@ impl EndpointRecord {
             match self.direction {
                 Direction::Publisher => "pub",
                 Direction::Subscription => "sub",
+                Direction::ServiceServer => "srv",
+                Direction::ServiceClient => "cli",
             },
             self.pid,
             self.namespace,
@@ -186,6 +203,8 @@ impl EndpointRecord {
             direction: match get("direction")? {
                 "pub" => Direction::Publisher,
                 "sub" => Direction::Subscription,
+                "srv" => Direction::ServiceServer,
+                "cli" => Direction::ServiceClient,
                 v => return Err(RecordError(format!("direction '{v}'"))),
             },
             pid: narrow("pid")?,

@@ -205,6 +205,42 @@ is a complete program.
 `crom::Cycle` gives the same cycles one at a time (`begin`, `end`), for code that has to
 drive the loop itself.
 
+## Services
+
+```rust
+use crom::msg::{AddTwoInts, AddTwoIntsRequest, AddTwoIntsResponse};
+
+// The server: in its step, it answers what arrived.
+let mut service = component.serve::<AddTwoInts>("/add_two_ints")?;
+component.run(schedule, &mut service, |_, service| {
+    service.serve(|request| AddTwoIntsResponse { sum: request.a + request.b })?;
+    Ok(())
+})?;
+```
+
+```rust
+// A client: ask now, take the answer in a later cycle.
+let mut service = component.client::<AddTwoInts>("/add_two_ints")?;
+let number = service.call(&AddTwoIntsRequest { a: 2, b: 3 })?;
+// ...
+if let Some((answered, response)) = service.take()? { /* `answered == number` */ }
+
+// Or, where waiting is allowed:
+let response = service.call_wait(&request, Duration::from_secs(1))?;   // `None` on timeout
+```
+
+There are no callbacks. `Server::serve` answers every request that arrived, in order;
+`take` and `reply` do it one at a time, for a server that answers later (the `Ticket` of a
+request goes with its answer). `Client::server_ready` tells whether somebody serves: a
+request made while nobody does is asked to nobody, and a server does not do what was asked
+before it started. Every client gets only its own answers. `Options::capacity` is the
+largest request and the largest response.
+
+A service type implements `crom::Service` (its name, `pkg/srv/Name`, and its request and
+response messages); `serve_bytes` and `client_bytes` work with encoded messages for a type
+that is only known by name. `add_two_ints_server.rs` and `add_two_ints_client.rs` in
+`crom_examples` are complete programs.
+
 ## Messages for people: `Logger`
 
 ```rust

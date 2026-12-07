@@ -253,3 +253,58 @@ impl Message for Log {
         })
     }
 }
+
+/// What `example_interfaces/srv/AddTwoInts` asks: two numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AddTwoIntsRequest {
+    /// The first number.
+    pub a: i64,
+    /// The second number.
+    pub b: i64,
+}
+
+/// What `example_interfaces/srv/AddTwoInts` answers: their sum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AddTwoIntsResponse {
+    /// The sum.
+    pub sum: i64,
+}
+
+impl Message for AddTwoIntsRequest {
+    const TYPE: &'static str = "example_interfaces/srv/AddTwoInts_Request";
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        let mut w = cdr::Writer::new(out);
+        w.i64(self.a);
+        w.i64(self.b);
+        Ok(())
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        let mut r = cdr::Reader::new(bytes)?;
+        Ok(AddTwoIntsRequest { a: r.i64()?, b: r.i64()? })
+    }
+}
+
+impl Message for AddTwoIntsResponse {
+    const TYPE: &'static str = "example_interfaces/srv/AddTwoInts_Response";
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        cdr::Writer::new(out).i64(self.sum);
+        Ok(())
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        Ok(AddTwoIntsResponse { sum: cdr::Reader::new(bytes)?.i64()? })
+    }
+}
+
+/// `example_interfaces/srv/AddTwoInts`: the service of the ROS 2 demos.
+#[derive(Debug, Clone, Copy)]
+pub struct AddTwoInts;
+
+impl crate::Service for AddTwoInts {
+    const TYPE: &'static str = "example_interfaces/srv/AddTwoInts";
+    type Request = AddTwoIntsRequest;
+    type Response = AddTwoIntsResponse;
+}

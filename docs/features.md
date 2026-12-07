@@ -113,6 +113,15 @@ and `cromd` forwards every one of them to ROS 2. The writer never waits for a re
 the history is full the oldest messages go, and a reader can tell by the sequence numbers.
 `get` still gives the latest value, and reading it skips what came before.
 
+## Services without callbacks
+
+A component serves a service by looking, in its step, at the requests that arrived and
+answering them; a client sends a request and takes the answer when it is there. When each
+request is served is decided by the schedule of the server, not by its clients. Every
+request is served once, in order, and every client gets its own answers. A server does not
+do what was asked before it started. (Between CROM components of one machine and in Rust,
+for now.)
+
 ## Messages for people
 
 A component says things with a level (debug, info, warn, error, fatal). They go to the

@@ -1,0 +1,401 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Services: a request, and the answer to it.
+//!
+//! There are no callbacks here either. A server looks at the requests that arrived when
+//! it wants to (in its step) and answers them; a client sends a request and looks later
+//! for the answer, or waits for it where waiting is allowed.
+//!
+//! A service is made of two hidden topics that keep their messages: one for the
+//! requests of every client, one for the replies of the server. Every message carries
+//! who asked and which of its requests it is, so each client finds its own answers.
+
+use crate::error::{Error, MessageError};
+use crate::io::{Message, RawIn, RawOut, SampleInfo};
+use crate::run::{Port, PortState};
+use crom_core::endpoint::EndpointFile;
+use std::collections::VecDeque;
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+/// Who asked, and which of its requests it is: 16 bytes before the message.
+const HEADER: usize = 16;
+/// Requests of one client that are kept for a server that is busy or not there yet.
+pub(crate) const REQUEST_HISTORY: u32 = 16;
+/// Replies a server keeps for clients that have not looked yet.
+pub(crate) const REPLY_HISTORY: u32 = 64;
+
+/// A service type: what `pkg/srv/Name` describes.
+pub trait Service {
+    /// ROS type name, `pkg/srv/Name`.
+    const TYPE: &'static str;
+    /// What is asked.
+    type Request: Message;
+    /// What is answered.
+    type Response: Message;
+}
+
+/// A request a server took and has not answered yet: give it back with the answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ticket {
+    client: u64,
+    seq: u64,
+}
+
+fn header(client: u64, seq: u64) -> [u8; HEADER] {
+    let mut bytes = [0u8; HEADER];
+    bytes[..8].copy_from_slice(&client.to_le_bytes());
+    bytes[8..].copy_from_slice(&seq.to_le_bytes());
+    bytes
+}
+
+fn split(bytes: &[u8]) -> Option<(u64, u64, &[u8])> {
+    let client = u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?);
+    let seq = u64::from_le_bytes(bytes.get(8..HEADER)?.try_into().ok()?);
+    Some((client, seq, &bytes[HEADER..]))
+}
+
+// What arrived and was not handed out yet: the messages, one after the other.
+#[derive(Debug, Default)]
+struct Inbox {
+    bytes: Vec<u8>,
+    items: VecDeque<(u64, u64, usize, usize)>,
+}
+
+impl Inbox {
+    fn refill(&mut self, input: &mut RawIn, only_client: Option<u64>) -> Result<(), Error> {
+        if !self.items.is_empty() {
+            return Ok(());
+        }
+        self.bytes.clear();
+        let (bytes, items) = (&mut self.bytes, &mut self.items);
+        input.take_each(|message, _: SampleInfo| {
+            // What is too short to say who asked is not a request: it is left out.
+            if let Some((client, seq, body)) = split(message) {
+                if only_client.map_or(true, |me| me == client) {
+                    let start = bytes.len();
+                    bytes.extend_from_slice(body);
+                    items.push_back((client, seq, start, bytes.len()));
+                }
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    fn pop(&mut self) -> Option<(u64, u64, &[u8])> {
+        let (client, seq, start, end) = self.items.pop_front()?;
+        Some((client, seq, &self.bytes[start..end]))
+    }
+}
+
+/// The server of a service, as encoded messages.
+#[derive(Debug)]
+pub struct BytesServer {
+    requests: RawIn,
+    replies: RawOut,
+    inbox: Inbox,
+    buffer: Vec<u8>,
+    name: String,
+    _file: EndpointFile,
+}
+
+impl BytesServer {
+    pub(crate) fn new(mut requests: RawIn, replies: RawOut, name: String, file: EndpointFile) -> Self {
+        // What was asked before this server was there is not its business: a server that
+        // starts again must not do once more what another one may have done.
+        let _ = requests.take_each(|_, _| Ok(()));
+        BytesServer { requests, replies, inbox: Inbox::default(), buffer: Vec::new(), name, _file: file }
+    }
+
+    /// Fully qualified name of the service.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The next request that was not taken yet, oldest first, with the ticket its answer
+    /// has to carry. `None` when there is none.
+    pub fn take(&mut self) -> Result<Option<(&[u8], Ticket)>, Error> {
+        self.inbox.refill(&mut self.requests, None)?;
+        Ok(self.inbox.pop().map(|(client, seq, body)| (body, Ticket { client, seq })))
+    }
+
+    /// Answers the request `ticket` came with.
+    pub fn reply(&mut self, ticket: Ticket, response: &[u8]) -> Result<(), Error> {
+        self.buffer.clear();
+        self.buffer.extend_from_slice(&header(ticket.client, ticket.seq));
+        self.buffer.extend_from_slice(response);
+        self.replies.set(&self.buffer).map(|_| ())
+    }
+
+    /// Largest request and largest response, in bytes.
+    pub fn capacity(&self) -> usize {
+        self.replies.capacity() - HEADER
+    }
+}
+
+static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
+
+/// A client of a service, as encoded messages.
+#[derive(Debug)]
+pub struct BytesClient {
+    requests: RawOut,
+    replies: RawIn,
+    inbox: Inbox,
+    buffer: Vec<u8>,
+    id: u64,
+    next: u64,
+    // The last request whose answer was handed out: a second answer to it (two servers)
+    // is not handed out again.
+    answered: u64,
+    name: String,
+    _file: EndpointFile,
+}
+
+impl BytesClient {
+    pub(crate) fn new(requests: RawOut, replies: RawIn, name: String, file: EndpointFile) -> Self {
+        // No other client of the machine has this number: the process and a count within it.
+        let id = (u64::from(std::process::id()) << 32) | (NEXT_CLIENT.fetch_add(1, Ordering::Relaxed) & 0xffff_ffff);
+        BytesClient {
+            requests,
+            replies,
+            inbox: Inbox::default(),
+            buffer: Vec::new(),
+            id,
+            next: 1,
+            answered: 0,
+            name,
+            _file: file,
+        }
+    }
+
+    /// Fully qualified name of the service.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether a server of the service is there.
+    pub fn server_ready(&mut self) -> bool {
+        // Looking is what finds a server that just arrived.
+        let _ = self.replies.updated();
+        self.replies.has_writer()
+    }
+
+    /// Sends a request and returns its number, which its answer will carry. It does not
+    /// wait. A request sent while no server is there is not answered: see
+    /// [`BytesClient::server_ready`].
+    pub fn call(&mut self, request: &[u8]) -> Result<u64, Error> {
+        let seq = self.next;
+        self.buffer.clear();
+        self.buffer.extend_from_slice(&header(self.id, seq));
+        self.buffer.extend_from_slice(request);
+        self.requests.set(&self.buffer)?;
+        self.next += 1;
+        Ok(seq)
+    }
+
+    /// The next answer that arrived, with the number of the request it answers. `None`
+    /// when there is none yet.
+    pub fn take(&mut self) -> Result<Option<(u64, &[u8])>, Error> {
+        loop {
+            self.inbox.refill(&mut self.replies, Some(self.id))?;
+            match self.inbox.items.front().copied() {
+                None => return Ok(None),
+                // Answered already (by another server), or an answer to nothing we asked.
+                Some((_, seq, _, _)) if seq <= self.answered || seq >= self.next => {
+                    self.inbox.items.pop_front();
+                }
+                Some((_, seq, start, end)) => {
+                    self.inbox.items.pop_front();
+                    self.answered = seq;
+                    return Ok(Some((seq, &self.inbox.bytes[start..end])));
+                }
+            }
+        }
+    }
+
+    /// Blocks until an answer may have arrived, for at most `timeout`. Not for a step
+    /// that must not block.
+    pub fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+        if !self.inbox.items.is_empty() {
+            return Ok(true);
+        }
+        self.replies.wait(timeout)
+    }
+
+    /// Largest request and largest response, in bytes.
+    pub fn capacity(&self) -> usize {
+        self.requests.capacity() - HEADER
+    }
+}
+
+fn message_error(name: &str, e: MessageError) -> Error {
+    Error::Message { topic: name.to_string(), reason: e.0 }
+}
+
+/// The server of a service.
+///
+/// ```ignore
+/// let mut add = component.serve::<AddTwoInts>("/add_two_ints")?;
+/// // In the step of the component:
+/// add.serve(|request| AddTwoIntsResponse { sum: request.a + request.b })?;
+/// ```
+#[derive(Debug)]
+pub struct Server<S: Service> {
+    raw: BytesServer,
+    buffer: Vec<u8>,
+    _service: PhantomData<S>,
+}
+
+impl<S: Service> Server<S> {
+    pub(crate) fn new(raw: BytesServer) -> Self {
+        Server { raw, buffer: Vec::new(), _service: PhantomData }
+    }
+
+    /// Fully qualified name of the service.
+    pub fn name(&self) -> &str {
+        self.raw.name()
+    }
+
+    /// The next request that was not taken yet, oldest first, with the ticket its answer
+    /// has to carry. A request that cannot be decoded is an error, and is not seen again.
+    pub fn take(&mut self) -> Result<Option<(S::Request, Ticket)>, Error> {
+        let name = self.raw.name.clone();
+        match self.raw.take()? {
+            Some((bytes, ticket)) => {
+                Ok(Some((S::Request::decode(bytes).map_err(|e| message_error(&name, e))?, ticket)))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Answers the request `ticket` came with.
+    pub fn reply(&mut self, ticket: Ticket, response: &S::Response) -> Result<(), Error> {
+        self.buffer.clear();
+        response.encode(&mut self.buffer).map_err(|e| message_error(self.raw.name(), e))?;
+        self.raw.reply(ticket, &self.buffer)
+    }
+
+    /// Answers every request that arrived, with `answer`, and returns how many there
+    /// were. A request that cannot be decoded is skipped, and reported at the end.
+    pub fn serve(&mut self, mut answer: impl FnMut(&S::Request) -> S::Response) -> Result<usize, Error> {
+        let (mut count, mut first_error) = (0, None);
+        loop {
+            match self.take() {
+                Ok(Some((request, ticket))) => {
+                    self.reply(ticket, &answer(&request))?;
+                    count += 1;
+                }
+                Ok(None) => break,
+                Err(e @ Error::Message { .. }) => {
+                    first_error.get_or_insert(e);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        first_error.map_or(Ok(count), Err)
+    }
+}
+
+/// A client of a service.
+///
+/// ```ignore
+/// let mut add = component.client::<AddTwoInts>("/add_two_ints")?;
+/// let number = add.call(&AddTwoIntsRequest { a: 2, b: 3 })?;
+/// // Later, in a step:
+/// if let Some((answered, response)) = add.take()? { /* ... */ }
+/// ```
+#[derive(Debug)]
+pub struct Client<S: Service> {
+    raw: BytesClient,
+    buffer: Vec<u8>,
+    _service: PhantomData<S>,
+}
+
+impl<S: Service> Client<S> {
+    pub(crate) fn new(raw: BytesClient) -> Self {
+        Client { raw, buffer: Vec::new(), _service: PhantomData }
+    }
+
+    /// Fully qualified name of the service.
+    pub fn name(&self) -> &str {
+        self.raw.name()
+    }
+
+    /// Whether a server of the service is there. A request sent while there is none is
+    /// not answered.
+    pub fn server_ready(&mut self) -> bool {
+        self.raw.server_ready()
+    }
+
+    /// Sends a request and returns its number, which its answer will carry. It does not wait.
+    pub fn call(&mut self, request: &S::Request) -> Result<u64, Error> {
+        self.buffer.clear();
+        request.encode(&mut self.buffer).map_err(|e| message_error(self.raw.name(), e))?;
+        self.raw.call(&self.buffer)
+    }
+
+    /// The next answer that arrived, with the number of the request it answers.
+    pub fn take(&mut self) -> Result<Option<(u64, S::Response)>, Error> {
+        let name = self.raw.name.clone();
+        match self.raw.take()? {
+            Some((seq, bytes)) => Ok(Some((seq, S::Response::decode(bytes).map_err(|e| message_error(&name, e))?))),
+            None => Ok(None),
+        }
+    }
+
+    /// Sends a request and waits for its answer, for at most `timeout`. `None` if it did
+    /// not arrive in time (it may still arrive: [`Client::take`] hands it out then). Not
+    /// for a step that must not block.
+    pub fn call_wait(&mut self, request: &S::Request, timeout: Duration) -> Result<Option<S::Response>, Error> {
+        let number = self.call(request)?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            while let Some((answered, response)) = self.take()? {
+                if answered == number {
+                    return Ok(Some(response));
+                }
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            self.raw.wait(left)?;
+        }
+    }
+}
+
+macro_rules! service_port {
+    ($type:ty, $($generics:tt)*) => {
+        // Servers and clients take part in a cycle so that they can be handed to it.
+        impl<$($generics)*> Port for $type {
+            fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+                Ok(PortState::Ready)
+            }
+
+            fn end_cycle(&mut self) {}
+
+            fn port_topic(&self) -> &str {
+                self.name()
+            }
+        }
+    };
+}
+
+service_port!(BytesServer,);
+service_port!(BytesClient,);
+service_port!(Server<S>, S: Service);
+service_port!(Client<S>, S: Service);

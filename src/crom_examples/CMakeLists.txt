@@ -37,6 +37,8 @@ install(PROGRAMS
   ${CROM_EXAMPLES_TARGET_DIR}/release/metronome
   ${CROM_EXAMPLES_TARGET_DIR}/release/pipeline
   ${CROM_EXAMPLES_TARGET_DIR}/release/heater
+  ${CROM_EXAMPLES_TARGET_DIR}/release/add_two_ints_server
+  ${CROM_EXAMPLES_TARGET_DIR}/release/add_two_ints_client
   DESTINATION lib/${PROJECT_NAME}
 )
 

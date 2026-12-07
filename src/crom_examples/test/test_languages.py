@@ -377,6 +377,41 @@ def test_a_heater_in_every_language_is_taken_through_its_life_from_outside(proce
             shutil.rmtree(shm, ignore_errors=True)
 
 
+def test_a_service_is_served_and_asked(processes):
+    # The service of the ROS 2 demos, between CROM components: no daemon, no network.
+    shm = pathlib.Path(f'/dev/shm/crom-service-{os.getpid()}')
+    shutil.rmtree(shm, ignore_errors=True)
+    env = domain_env(shm, 33)
+    client = [required('crom_examples', 'add_two_ints_client')]
+    try:
+        log = processes.start('server', [required('crom_examples', 'add_two_ints_server')], env)
+        for a, b in ((2, 3), (-7, 7), (2**40, 1)):
+            done = subprocess.run(
+                client + [str(a), str(b)], env=env, capture_output=True, text=True, timeout=TIMEOUT)
+            assert done.returncode == 0, done.stdout + done.stderr
+            assert done.stdout.strip() == f'Result of add_two_ints: {a + b}', done.stdout
+        # Several clients at once: each one gets its own answer.
+        several = [
+            subprocess.Popen(client + [str(n), '1000'], env=env, stdout=subprocess.PIPE, text=True)
+            for n in range(8)]
+        for n, running in enumerate(several):
+            out, _ = running.communicate(timeout=TIMEOUT)
+            assert running.returncode == 0 and out.strip() == f'Result of add_two_ints: {n + 1000}', out
+        assert len(lines_with(log, 'Incoming request')) == 11, log.read_text()
+        # The service is listed as one; the topics it is made of are not shown.
+        listed = subprocess.run(
+            [required('bin', 'crom'), 'service', 'list', '-t'], env=env, capture_output=True,
+            text=True, timeout=TIMEOUT)
+        assert listed.stdout == '/add_two_ints [example_interfaces/srv/AddTwoInts]\n', listed.stdout
+        topics = subprocess.run(
+            [required('bin', 'crom'), 'topic', 'list'], env=env, capture_output=True, text=True,
+            timeout=TIMEOUT)
+        assert '_crom_' not in topics.stdout, topics.stdout
+    finally:
+        processes.stop()
+        shutil.rmtree(shm, ignore_errors=True)
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))

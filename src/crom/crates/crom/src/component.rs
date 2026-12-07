@@ -15,9 +15,10 @@
 //! A component: a named participant that connects to topics.
 
 use crate::io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, RawIn, RawOut};
+use crate::service::{BytesClient, BytesServer, Client, Server, Service};
 use crate::Error;
 use crom_core::domain::Domain;
-use crom_core::endpoint::{Direction, EndpointRecord};
+use crom_core::endpoint::{Direction, EndpointFile, EndpointRecord};
 use crom_core::names;
 use crom_idl::cdr::Codec;
 use crom_idl::{Registry, ShareDirs, Source, TypeHash};
@@ -261,6 +262,73 @@ impl<S: Source> Component<S> {
     /// values (see `crom_idl::describe`). Bindings that build messages at run time use it.
     pub fn describe_type(&mut self, ros_type: &str) -> Result<String, Error> {
         Ok(crom_idl::describe::describe(&mut self.registry, ros_type)?)
+    }
+
+    /// Serves a service: the requests of every client arrive here. Several servers of
+    /// one service all get every request; that is rarely what is wanted.
+    pub fn serve<V: Service>(&mut self, name: &str) -> Result<Server<V>, Error> {
+        self.serve_with(name, Options::default())
+    }
+
+    /// Like [`Component::serve`], with options: `capacity` is the largest request and
+    /// the largest response.
+    pub fn serve_with<V: Service>(&mut self, name: &str, options: Options) -> Result<Server<V>, Error> {
+        Ok(Server::new(self.serve_bytes(name, V::TYPE, options)?))
+    }
+
+    /// Makes requests to a service. The service does not need to be served yet.
+    pub fn client<V: Service>(&mut self, name: &str) -> Result<Client<V>, Error> {
+        self.client_with(name, Options::default())
+    }
+
+    /// Like [`Component::client`], with options.
+    pub fn client_with<V: Service>(&mut self, name: &str, options: Options) -> Result<Client<V>, Error> {
+        Ok(Client::new(self.client_bytes(name, V::TYPE, options)?))
+    }
+
+    // The records of the two hidden topics of a service and of the service itself.
+    fn service_records(
+        &mut self,
+        direction: Direction,
+        name: &str,
+        service_type: &str,
+        options: &Options,
+    ) -> Result<(EndpointRecord, EndpointRecord, EndpointRecord, Options), Error> {
+        let service = self.record(direction, name, service_type, options)?;
+        // Room for who asked and which request it is, before the message.
+        let inner = Options { capacity: options.capacity + 16, ..*options };
+        let (ours, theirs) = match direction {
+            Direction::ServiceServer => (Direction::Subscription, Direction::Publisher),
+            _ => (Direction::Publisher, Direction::Subscription),
+        };
+        let mut request = self.record(ours, &service.topic, &format!("{service_type}_Request"), &inner)?;
+        request.topic = format!("{}{}", service.topic, crom_core::endpoint::REQUEST_SUFFIX);
+        let mut reply = self.record(theirs, &service.topic, &format!("{service_type}_Response"), &inner)?;
+        reply.topic = format!("{}{}", service.topic, crom_core::endpoint::REPLY_SUFFIX);
+        Ok((service, request, reply, inner))
+    }
+
+    /// Serves a service whose type is only known by name (`pkg/srv/Name`), as encoded messages.
+    pub fn serve_bytes(&mut self, name: &str, service_type: &str, options: Options) -> Result<BytesServer, Error> {
+        let (service, request, reply, inner) =
+            self.service_records(Direction::ServiceServer, name, service_type, &options)?;
+        let history = if options.history == 0 { crate::service::REPLY_HISTORY } else { options.history };
+        // The replies first: a client takes the server as there once it can be answered.
+        let replies = RawOut::create(&self.domain, reply, &Options { history, ..inner })?;
+        let requests = RawIn::open(&self.domain, request)?;
+        let file = EndpointFile::publish(&self.domain.endpoints_dir(), &service)?;
+        Ok(BytesServer::new(requests, replies, service.topic, file))
+    }
+
+    /// Makes requests to a service whose type is only known by name, as encoded messages.
+    pub fn client_bytes(&mut self, name: &str, service_type: &str, options: Options) -> Result<BytesClient, Error> {
+        let (service, request, reply, inner) =
+            self.service_records(Direction::ServiceClient, name, service_type, &options)?;
+        let history = if options.history == 0 { crate::service::REQUEST_HISTORY } else { options.history };
+        let replies = RawIn::open(&self.domain, reply)?;
+        let requests = RawOut::create(&self.domain, request, &Options { history, ..inner })?;
+        let file = EndpointFile::publish(&self.domain.endpoints_dir(), &service)?;
+        Ok(BytesClient::new(requests, replies, service.topic, file))
     }
 
     fn codec(&mut self, name: &str, ros_type: &str) -> Result<Codec, Error> {

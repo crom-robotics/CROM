@@ -127,7 +127,8 @@ between two reads, the intermediate ones are not shown (a topic holds its latest
 
 ## `crom service list`, `crom action list`
 
-Services and actions offered by ROS 2 nodes and other machines (`-t` adds the types).
+Services of the components of this machine, and services and actions offered by ROS 2
+nodes and other machines (`-t` adds the types).
 Hidden services and the ones that make up an action are left out of `service list`.
 
 ## `crom generate cpp`, `crom generate ada`

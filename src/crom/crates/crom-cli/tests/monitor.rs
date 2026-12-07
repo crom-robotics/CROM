@@ -184,7 +184,7 @@ fn components_of_this_machine() {
     let pid = std::process::id();
     assert!(ps.contains(&format!("/talker          local  {pid}")), "{ps}");
     assert!(
-        ps.lines().any(|l| l.starts_with("/robot/listener  local") && l.ends_with("alive  1   0    -    -")),
+        ps.lines().any(|l| l.starts_with("/robot/listener  local") && l.ends_with("alive  1   0    0    -")),
         "{ps}"
     );
     let json = monitor::ps_json(&view);
@@ -832,4 +832,29 @@ fn the_life_cycle_of_a_component_is_seen_and_changed_from_outside() {
     assert_eq!(set("/pump", Transition::Shutdown).unwrap(), "/pump: inactive -> finalized\n");
     assert_eq!(thread.join().unwrap().stop, crom::Stop::Finalized);
     assert!(set("/pump", Transition::Activate).unwrap_err().contains("no local component"));
+}
+
+#[test]
+fn services_are_listed_as_services_and_their_topics_stay_hidden() {
+    let t = TestDomain::new();
+    let mut source = interfaces();
+    source.insert("builtin_interfaces/msg/Time", "int32 sec\nuint32 nanosec").insert(
+        "service_msgs/msg/ServiceEventInfo",
+        "uint8 event_type\nbuiltin_interfaces/Time stamp\nchar[16] client_gid\nint64 sequence_number",
+    );
+    source.insert("t/srv/Ask", "string question\n---\nstring answer");
+    let mut oracle = Component::builder("oracle").domain(t.domain()).interfaces(source).build().unwrap();
+    let _server = oracle.serve_bytes("/ask", "t/srv/Ask", Options::default()).unwrap();
+    let _client = oracle.client_bytes("/ask", "t/srv/Ask", Options::default()).unwrap();
+    let view = t.view();
+    assert_eq!(monitor::service_list(&view, true), "/ask [t/srv/Ask]\n");
+    assert_eq!(monitor::service_list(&view, false), "/ask\n");
+    // A component that only has services is still a component.
+    assert_eq!(node_list(&t.domain()).unwrap(), "/oracle\n");
+    let row = monitor::nodes(&view).into_iter().find(|n| n.node == "/oracle").unwrap();
+    assert_eq!((row.inputs, row.outputs, row.services), (0, 0, 1));
+    // Neither the service nor the topics it is made of are topics.
+    assert_eq!(topic_list(&t.domain(), true).unwrap(), "");
+    assert!(monitor::topics(None, &view).is_empty());
+    assert!(!monitor::ps(&view).contains("_crom_"));
 }

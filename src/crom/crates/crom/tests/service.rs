@@ -1,0 +1,331 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Services: requests that reach the server, answers that reach who asked, and nobody else.
+
+use crom::{Component, Domain, Error, Message, MessageError, Options, Service};
+use crom_core::endpoint::{is_internal, scan, Direction};
+use crom_idl::MemorySource;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const LONG: Duration = Duration::from_secs(20);
+
+struct TestDomain {
+    dir: PathBuf,
+}
+
+impl TestDomain {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-service-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        TestDomain { dir }
+    }
+
+    fn domain(&self) -> Domain {
+        Domain::with_dir(7, &self.dir).unwrap()
+    }
+
+    fn component(&self, name: &str) -> Component<MemorySource> {
+        let mut source = MemorySource::new();
+        // What every service type is built on, as ROS 2 has it.
+        source.insert("builtin_interfaces/msg/Time", "int32 sec\nuint32 nanosec").insert(
+            "service_msgs/msg/ServiceEventInfo",
+            "uint8 REQUEST_SENT=0\nuint8 REQUEST_RECEIVED=1\nuint8 RESPONSE_SENT=2\nuint8 RESPONSE_RECEIVED=3\n\
+             uint8 event_type\nbuiltin_interfaces/Time stamp\nchar[16] client_gid\nint64 sequence_number",
+        );
+        source
+            .insert("test_srvs/srv/Add", "int64 a\nint64 b\n---\nint64 sum")
+            .insert("test_srvs/srv/Other", "int64 a\n---\nint64 sum\nint64 extra");
+        Component::builder(name).domain(self.domain()).interfaces(source).build().unwrap()
+    }
+
+    fn data_files(&self) -> usize {
+        std::fs::read_dir(&self.dir).map_or(0, |d| {
+            d.filter(|e| {
+                let name = e.as_ref().unwrap().file_name().to_string_lossy().into_owned();
+                name.ends_with(".data") || name.ends_with(".hist")
+            })
+            .count()
+        })
+    }
+}
+
+impl Drop for TestDomain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn numbers(bytes: &[u8], count: usize) -> Result<Vec<i64>, MessageError> {
+    (0..count)
+        .map(|i| {
+            bytes
+                .get(4 + 8 * i..12 + 8 * i)
+                .map(|b| i64::from_le_bytes(b.try_into().unwrap()))
+                .ok_or(MessageError("truncated".into()))
+        })
+        .collect()
+}
+
+fn encode(values: &[i64], out: &mut Vec<u8>) {
+    out.extend_from_slice(&crom::cdr::HEADER_LE);
+    for value in values {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct AddRequest {
+    a: i64,
+    b: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct AddResponse {
+    sum: i64,
+}
+
+impl Message for AddRequest {
+    const TYPE: &'static str = "test_srvs/srv/Add_Request";
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        encode(&[self.a, self.b], out);
+        Ok(())
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        let n = numbers(bytes, 2)?;
+        Ok(AddRequest { a: n[0], b: n[1] })
+    }
+}
+
+impl Message for AddResponse {
+    const TYPE: &'static str = "test_srvs/srv/Add_Response";
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        encode(&[self.sum], out);
+        Ok(())
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        Ok(AddResponse { sum: numbers(bytes, 1)?[0] })
+    }
+}
+
+struct Add;
+
+impl Service for Add {
+    const TYPE: &'static str = "test_srvs/srv/Add";
+    type Request = AddRequest;
+    type Response = AddResponse;
+}
+
+fn add(request: &AddRequest) -> AddResponse {
+    AddResponse { sum: request.a + request.b }
+}
+
+#[test]
+fn a_request_is_answered_and_the_answer_reaches_who_asked() {
+    let t = TestDomain::new();
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+    let mut client = client_side.client::<Add>("/add").unwrap();
+    assert_eq!(client.name(), "/add");
+    assert!(!client.server_ready());
+    // Nobody serves yet: nothing to take. What is asked now is asked to nobody.
+    assert_eq!(client.take().unwrap(), None);
+    assert_eq!(client.call(&AddRequest { a: 100, b: 100 }).unwrap(), 1);
+
+    let mut server = server_side.serve::<Add>("add").unwrap();
+    assert_eq!(server.name(), "/add");
+    assert!(client.server_ready());
+    // A server does not do what was asked before it was there.
+    assert_eq!(server.serve(add).unwrap(), 0);
+    assert_eq!(client.call(&AddRequest { a: 2, b: 3 }).unwrap(), 2);
+    assert_eq!(server.serve(add).unwrap(), 1);
+    assert_eq!(server.serve(add).unwrap(), 0, "a request was served twice");
+    assert_eq!(client.take().unwrap(), Some((2, AddResponse { sum: 5 })));
+    assert_eq!(client.take().unwrap(), None, "an answer was handed out twice");
+
+    // A client that arrives when the server is already there, and asks at once.
+    let mut late = client_side.client::<Add>("/add").unwrap();
+    assert!(late.server_ready());
+    late.call(&AddRequest { a: 20, b: 22 }).unwrap();
+    assert_eq!(server.serve(add).unwrap(), 1);
+    assert_eq!(late.take().unwrap(), Some((1, AddResponse { sum: 42 })));
+    assert_eq!(client.take().unwrap(), None, "the answer to another client");
+    drop(late);
+
+    // Several requests between two looks of the server: all answered, in order.
+    let sent: Vec<u64> = (0..10).map(|n| client.call(&AddRequest { a: n, b: 100 }).unwrap()).collect();
+    assert_eq!(sent, (3..=12).collect::<Vec<u64>>());
+    assert_eq!(server.serve(add).unwrap(), 10);
+    for n in 0..10 {
+        assert_eq!(client.take().unwrap(), Some((n as u64 + 3, AddResponse { sum: n + 100 })));
+    }
+    assert_eq!(client.take().unwrap(), None);
+
+    // One at a time, with the ticket: the server may answer later, and in another order.
+    client.call(&AddRequest { a: 1, b: 1 }).unwrap();
+    client.call(&AddRequest { a: 2, b: 2 }).unwrap();
+    let (first_request, first_ticket) = server.take().unwrap().unwrap();
+    let (second_request, second_ticket) = server.take().unwrap().unwrap();
+    assert!(server.take().unwrap().is_none());
+    server.reply(second_ticket, &add(&second_request)).unwrap();
+    server.reply(first_ticket, &add(&first_request)).unwrap();
+    assert_eq!(client.take().unwrap(), Some((14, AddResponse { sum: 4 })));
+    // An answer older than one already handed out is not handed out: the client moved on.
+    assert_eq!(client.take().unwrap(), None);
+
+    // Everything goes away with them.
+    drop((server, client));
+    assert_eq!(t.data_files(), 0);
+}
+
+#[test]
+fn every_client_gets_its_own_answers() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut server = c.serve::<Add>("/add").unwrap();
+    let mut clients: Vec<_> = (0..4).map(|_| c.client::<Add>("/add").unwrap()).collect();
+    for (who, client) in clients.iter_mut().enumerate() {
+        for n in 0..5 {
+            client.call(&AddRequest { a: who as i64 * 1000, b: n }).unwrap();
+        }
+    }
+    assert_eq!(server.serve(add).unwrap(), 20);
+    for (who, client) in clients.iter_mut().enumerate() {
+        for n in 0..5 {
+            assert_eq!(client.take().unwrap(), Some((n as u64 + 1, AddResponse { sum: who as i64 * 1000 + n })));
+        }
+        assert_eq!(client.take().unwrap(), None, "client {who} got an answer that was not its own");
+    }
+    // Two servers of one service: every request is answered by both, and a client takes one.
+    let mut second = c.serve::<Add>("/add").unwrap();
+    clients[0].call(&AddRequest { a: 7, b: 7 }).unwrap();
+    assert_eq!((server.serve(add).unwrap(), second.serve(|_| AddResponse { sum: -1 }).unwrap()), (1, 1));
+    let (number, answer) = clients[0].take().unwrap().unwrap();
+    assert!(number == 6 && (answer.sum == 14 || answer.sum == -1));
+    assert_eq!(clients[0].take().unwrap(), None);
+}
+
+#[test]
+fn waiting_for_an_answer() {
+    let t = TestDomain::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut client_side = t.component("client");
+    let mut client = client_side.client::<Add>("/add").unwrap();
+    // Nobody answers: the wait ends in time, and says so.
+    let start = Instant::now();
+    assert_eq!(client.call_wait(&AddRequest { a: 1, b: 1 }, Duration::from_millis(40)).unwrap(), None);
+    assert!(start.elapsed() >= Duration::from_millis(40) && start.elapsed() < Duration::from_secs(5));
+
+    let server = {
+        let (mut c, stop) = (t.component("server"), stop.clone());
+        std::thread::spawn(move || {
+            let mut server = c.serve::<Add>("/add").unwrap();
+            let mut served = 0;
+            while !stop.load(Ordering::SeqCst) {
+                served += server.serve(add).unwrap();
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            served
+        })
+    };
+    // The request that timed out was asked to nobody: the server does not answer it, and
+    // the next calls are not confused by it.
+    let deadline = Instant::now() + LONG;
+    while !client.server_ready() {
+        assert!(Instant::now() < deadline, "the server never appeared");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for n in 0..50 {
+        assert_eq!(client.call_wait(&AddRequest { a: n, b: n }, LONG).unwrap(), Some(AddResponse { sum: 2 * n }));
+    }
+    assert_eq!(client.take().unwrap(), None);
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(server.join().unwrap(), 50);
+}
+
+#[test]
+fn what_is_wrong_is_reported_and_harms_nobody() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut server = c.serve_with::<Add>("/add", Options::with_capacity(64)).unwrap();
+    let mut client = c.client::<Add>("/add").unwrap();
+    // The same name with another type: refused when it is asked for.
+    struct Other;
+    impl Service for Other {
+        const TYPE: &'static str = "test_srvs/srv/Other";
+        type Request = AddResponse;
+        type Response = AddRequest;
+    }
+    assert!(matches!(c.client::<Other>("/add"), Err(Error::TypeMismatch { .. })));
+    assert!(matches!(c.serve::<Other>("/add"), Err(Error::TypeMismatch { .. })));
+    assert!(matches!(c.client_bytes("/add", "test_srvs/srv/Nothing", Options::default()), Err(Error::Type(_))));
+    assert!(matches!(c.serve::<Add>("bad name!"), Err(Error::Name(_))));
+
+    // Requests that are not what the service takes, among good ones.
+    let mut raw = c.client_bytes("/add", Add::TYPE, Options::default()).unwrap();
+    client.call(&AddRequest { a: 1, b: 2 }).unwrap();
+    raw.call(&[0, 1, 0, 0, 9]).unwrap();
+    raw.call(&[]).unwrap();
+    client.call(&AddRequest { a: 3, b: 4 }).unwrap();
+    assert!(matches!(server.serve(add), Err(Error::Message { .. })));
+    // The good ones were answered, the bad ones were not, and none is seen again.
+    assert_eq!(client.take().unwrap(), Some((1, AddResponse { sum: 3 })));
+    assert_eq!(client.take().unwrap(), Some((2, AddResponse { sum: 7 })));
+    assert_eq!((raw.take().unwrap(), server.serve(add).unwrap()), (None, 0));
+
+    // A request or an answer that does not fit is refused, and nothing is sent.
+    assert!(matches!(raw.call(&[0u8; 70_000]), Err(Error::TooLarge { .. })));
+    let number = raw.call(&[0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    let mut raw_server = c.serve_bytes("/small", Add::TYPE, Options::with_capacity(8)).unwrap();
+    assert_eq!(raw_server.capacity(), 8);
+    let mut small = c.client_bytes("/small", Add::TYPE, Options::with_capacity(8)).unwrap();
+    small.call(&[1, 2, 3]).unwrap();
+    let (request, ticket) = raw_server.take().unwrap().unwrap();
+    assert_eq!(request, [1, 2, 3]);
+    assert!(matches!(raw_server.reply(ticket, &[0u8; 9]), Err(Error::TooLarge { .. })));
+    raw_server.reply(ticket, &[9u8; 8]).unwrap();
+    assert_eq!(small.take().unwrap(), Some((1, &[9u8; 8][..])));
+    assert_eq!(server.serve(add).unwrap(), 1);
+    assert_eq!(raw.take().unwrap().map(|(n, b)| (n, numbers(b, 1).unwrap()[0])), Some((number, 3)));
+}
+
+#[test]
+fn a_service_is_recorded_as_one_and_its_topics_stay_hidden() {
+    let t = TestDomain::new();
+    let (mut a, mut b) = (t.component("server"), t.component("client"));
+    let _server = a.serve::<Add>("/add").unwrap();
+    let _client = b.client::<Add>("/add").unwrap();
+    let records: Vec<_> = scan(&t.domain().endpoints_dir()).unwrap().into_iter().map(|(_, r)| r.unwrap()).collect();
+    let shown: Vec<_> = records.iter().filter(|r| !is_internal(&r.topic)).collect();
+    assert_eq!(shown.len(), 2, "{records:?}");
+    for (node, direction) in [("server", Direction::ServiceServer), ("client", Direction::ServiceClient)] {
+        let record = shown.iter().find(|r| r.node == node).unwrap();
+        assert_eq!(
+            (record.direction, record.topic.as_str(), record.ros_type.as_str()),
+            (direction, "/add", "test_srvs/srv/Add")
+        );
+    }
+    // The hidden ones: requests and replies, written and read from each side.
+    let hidden: Vec<_> = records.iter().filter(|r| is_internal(&r.topic)).collect();
+    assert_eq!(hidden.len(), 4);
+    assert!(hidden.iter().all(|r| r.topic == "/add/_crom_request" || r.topic == "/add/_crom_reply"));
+    assert!(!is_internal("/add") && !is_internal("/add/_crom_request/more") && is_internal("/x/_crom_reply"));
+}
