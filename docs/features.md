@@ -95,6 +95,15 @@ An input or an output can be pointed to another topic of the same type while the
 runs: `remap()`. An input can also switch only once the new topic has data
 (`remap_when_ready`), so it is never left without a value. The ROS 2 graph follows.
 
+## Cycles with a contract
+
+A component can hand its loop to CROM (in Rust for now: `Component::run`). The step then
+runs at a fixed rate, without drift, on a picture of its inputs taken when the cycle
+begins: two reads in one step never disagree. An input can declare how old its value may
+be, and the step does not run while that does not hold, so it never works on stale data.
+Late and skipped cycles are counted, and SIGINT or SIGTERM end the loop in order. See the
+[Rust API](api-rust.md).
+
 ## Knowing what is going on
 
 The `crom` command shows the system without taking part in it: rates, ages, sizes, memory,

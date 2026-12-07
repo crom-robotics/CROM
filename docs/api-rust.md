@@ -105,6 +105,51 @@ include!(concat!(env!("OUT_DIR"), "/crom_messages.rs"));
 The generated types implement `crom::Message`, carry the constants and defaults of the
 definition, and are the same messages ROS 2 nodes exchange.
 
+## A cycle: `Component::run`
+
+For a component that does the same thing at a fixed rate, `run` takes care of the loop:
+
+```rust
+use crom::{Component, Schedule};
+use std::time::Duration;
+
+let mut component = Component::new("controller")?;
+let mut scan = component.connect::<LaserScan>("/scan")?;
+let mut cmd = component.connect_out::<Twist>("/cmd_vel")?;
+scan.set_max_age(Some(Duration::from_millis(150)));
+
+let schedule = Schedule::hz(100.0).expect("a valid rate");
+let report = component.run(schedule, (&mut scan, &mut cmd), |ctx, (scan, cmd)| {
+    let reading = scan.get()?.expect("the contract says there is one");
+    cmd.set(&compute(reading, ctx.now_ns()))?;
+    Ok(())
+})?;
+```
+
+- **A picture of the inputs.** What each input held when the cycle began is what `get`,
+  `view`, `updated` and `info` give during the whole step, whatever is published
+  meanwhile. Two reads in one step never disagree. (`drain` still looks at the topic.)
+- **Freshness as a contract.** An input with `set_max_age` must have a value that recent,
+  or the step does not run in that cycle: the cycle is *held* and counted. The step needs
+  no check of its own, and cannot forget it.
+- **A fixed schedule.** The first cycle starts at once and the next ones at fixed instants,
+  without drift. A cycle that takes longer than its period makes the ones it ran over be
+  skipped, not replayed in a burst, and the schedule keeps its phase.
+- **Monitors.** `Schedule::deadline(d)` says how long a cycle may take (by default, the
+  period). The `RunReport` that `run` returns counts steps, held cycles, deadline misses and
+  skipped cycles, and gives the longest step and the longest late start.
+- **An orderly end.** The run ends when the step calls `ctx.stop()`, after
+  `Schedule::max_cycles(n)`, with the first error, or on SIGINT or SIGTERM: the cycle in
+  progress finishes, `run` returns, and the component releases what it holds. A second
+  signal terminates the process as usual. `Schedule::handle_signals(false)` leaves the
+  signals alone.
+
+The ports are one input or output, a tuple of up to twelve, or a `Vec<&mut dyn Port>`.
+Inside the step, `ctx` gives the cycle number, its time (the same for the whole step), the
+period and how late it started.
+
+For now `run` exists in Rust only.
+
 ## Timing
 
 `Rate::new(hz)` keeps a period without drift (`sleep()` waits until the next tick, not

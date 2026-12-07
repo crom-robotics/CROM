@@ -1,0 +1,444 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The cycle of a component: rate, picture of the inputs, freshness contracts and monitors.
+
+use crom::{Component, Domain, Error, Message, MessageError, Options, Port, RunReport, Schedule, Stop};
+use crom_idl::MemorySource;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const TEXT: &str = "test_msgs/msg/Text";
+
+// A private domain directory per test, removed at the end.
+struct TestDomain {
+    dir: PathBuf,
+}
+
+impl TestDomain {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-run-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        TestDomain { dir }
+    }
+
+    fn component(&self, name: &str) -> Component<MemorySource> {
+        let mut source = MemorySource::new();
+        source.insert(TEXT, "string data");
+        let domain = Domain::with_dir(7, &self.dir).unwrap();
+        Component::builder(name).domain(domain).interfaces(source).build().unwrap()
+    }
+}
+
+impl Drop for TestDomain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Text(String);
+
+impl Message for Text {
+    const TYPE: &'static str = TEXT;
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        out.extend_from_slice(&crom::cdr::HEADER_LE);
+        out.extend_from_slice(&(self.0.len() as u32 + 1).to_le_bytes());
+        out.extend_from_slice(self.0.as_bytes());
+        out.push(0);
+        Ok(())
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        let len = bytes.get(4..8).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+        match len.and_then(|l| bytes.get(8..8 + l.checked_sub(1)?)) {
+            Some(text) => Ok(Text(String::from_utf8(text.to_vec()).map_err(|e| MessageError(e.to_string()))?)),
+            None => Err(MessageError("truncated string".into())),
+        }
+    }
+}
+
+fn text(s: &str) -> Text {
+    Text(s.to_string())
+}
+
+// Signals are left alone here: the tests of this file run in parallel in one process.
+fn every(ms: u64) -> Schedule {
+    Schedule::every(Duration::from_millis(ms)).unwrap().handle_signals(false)
+}
+
+#[test]
+fn schedules_that_make_no_sense_are_refused() {
+    for hz in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e12, 1e-9] {
+        assert!(Schedule::hz(hz).is_none(), "{hz} Hz was accepted");
+    }
+    assert!(Schedule::every(Duration::ZERO).is_none());
+    assert!(Schedule::every(Duration::from_secs(86_401)).is_none());
+    assert_eq!(Schedule::hz(100.0).unwrap().period(), Duration::from_millis(10));
+    assert_eq!(Schedule::hz(1e9).unwrap().period(), Duration::from_nanos(1));
+    assert_eq!(Schedule::every(Duration::from_secs(86_400)).unwrap().period(), Duration::from_secs(86_400));
+}
+
+#[test]
+fn the_step_runs_at_the_rate_without_drift() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let start = Instant::now();
+    let mut cycles = Vec::new();
+    let report = c
+        .run(every(5).max_cycles(40), (), |ctx, _| {
+            cycles.push(ctx.cycle());
+            assert_eq!(ctx.period(), Duration::from_millis(5));
+            // Work of varying length inside the period must not shift the schedule.
+            std::thread::sleep(Duration::from_micros(300 * (ctx.cycle() % 4)));
+            Ok(())
+        })
+        .unwrap();
+    let elapsed = start.elapsed();
+    // The first cycle starts at once: 40 cycles are 39 periods.
+    assert!(elapsed >= Duration::from_millis(195), "too fast: {elapsed:?}");
+    assert!(elapsed < Duration::from_millis(300), "drifted: {elapsed:?}");
+    assert_eq!(cycles, (1..=40).collect::<Vec<u64>>());
+    assert_eq!((report.stop, report.steps, report.held), (Stop::MaxCycles, 40, 0));
+    assert_eq!(report.skipped, 0, "{report:?}");
+    assert!(report.max_step >= Duration::from_micros(900) && report.max_step < Duration::from_millis(5));
+}
+
+#[test]
+fn a_cycle_works_on_a_picture_of_its_inputs() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut out = c.connect_out::<Text>("/t").unwrap();
+    let mut input = c.connect::<Text>("/t").unwrap();
+    let mut dynamic = c.connect_dyn("/t", TEXT, Options::default()).unwrap();
+    let mut bytes = c.connect_bytes("/t", TEXT, Options::default()).unwrap();
+    out.set(&text("zero")).unwrap();
+    let mut seen = Vec::new();
+    c.run(
+        every(2).max_cycles(3),
+        (&mut input, &mut dynamic, &mut bytes, &mut out),
+        |ctx, (input, dynamic, bytes, out)| {
+            let before = input.get()?.cloned();
+            let fresh = (input.updated()?, dynamic.updated()?, bytes.updated()?);
+            let taken = bytes.take()?.map(|(b, info)| (b.to_vec(), info.seq));
+            // What is published during the step is for the next cycle.
+            out.set(&text(&format!("from cycle {}", ctx.cycle())))?;
+            out.set(&text(&format!("again from cycle {}", ctx.cycle())))?;
+            assert_eq!(input.get()?.cloned(), before, "the picture changed during the step");
+            assert_eq!(input.updated()?, fresh.0, "the picture changed during the step");
+            let dynamic_value = dynamic.get()?.map(|v| format!("{v:?}")).unwrap_or_default();
+            assert!(dynamic_value.contains(&before.clone().unwrap().0), "{dynamic_value}");
+            // The bytes are handed out once per cycle, and stay the ones of the picture.
+            assert!(bytes.take()?.is_none());
+            let latest = bytes.latest()?.map(|(b, info)| (b.to_vec(), info.seq));
+            assert_eq!(latest, taken);
+            seen.push((before.unwrap().0, input.info().unwrap().seq, fresh, taken.unwrap().1));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        seen,
+        vec![
+            ("zero".to_string(), 1, (true, true, true), 1),
+            ("again from cycle 1".to_string(), 3, (true, true, true), 3),
+            ("again from cycle 2".to_string(), 5, (true, true, true), 5),
+        ]
+    );
+    // Outside a cycle the inputs follow the topic again.
+    assert!(input.updated().unwrap());
+    assert_eq!(input.get().unwrap(), Some(&text("again from cycle 3")));
+    assert_eq!(bytes.take().unwrap().unwrap().1.seq, 7);
+    assert!(dynamic.updated().unwrap());
+}
+
+#[test]
+fn a_cycle_without_news_says_so_and_keeps_the_value() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut out = c.connect_out::<Text>("/t").unwrap();
+    let mut input = c.connect::<Text>("/t").unwrap();
+    let mut bytes = c.connect_bytes("/t", TEXT, Options::default()).unwrap();
+    let mut log = Vec::new();
+    c.run(every(1).max_cycles(4), (&mut input, &mut bytes), |ctx, (input, bytes)| {
+        log.push((input.updated()?, input.get()?.cloned(), bytes.updated()?, bytes.take()?.is_some()));
+        if ctx.cycle() == 2 {
+            out.set(&text("news"))?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        log,
+        vec![
+            (false, None, false, false),
+            (false, None, false, false),
+            (true, Some(text("news")), true, true),
+            (false, Some(text("news")), false, false),
+        ]
+    );
+}
+
+#[test]
+fn what_a_cycle_took_and_did_not_read_is_not_lost() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut out = c.connect_out::<Text>("/t").unwrap();
+    let mut input = c.connect::<Text>("/t").unwrap();
+    let mut dynamic = c.connect_dyn("/t", TEXT, Options::default()).unwrap();
+    out.set(&text("taken, not read")).unwrap();
+    c.run(every(1).max_cycles(2), (&mut input, &mut dynamic), |_, _| Ok(())).unwrap();
+    assert!(!input.updated().unwrap(), "the cycle took it");
+    assert_eq!(input.get().unwrap(), Some(&text("taken, not read")));
+    assert_eq!(input.info().unwrap().seq, 1);
+    assert!(format!("{:?}", dynamic.get().unwrap().unwrap()).contains("taken, not read"));
+    out.set(&text("later")).unwrap();
+    assert_eq!(input.get().unwrap(), Some(&text("later")));
+    // The same through drain, which looks at the topic itself.
+    out.set(&text("for the cycle")).unwrap();
+    c.run(every(1).max_cycles(1), &mut input, |_, _| Ok(())).unwrap();
+    out.set(&text("for drain")).unwrap();
+    let mut drained = Vec::new();
+    input.drain(|m, _| drained.push(m.0.clone())).unwrap();
+    assert_eq!(drained, ["for drain"]);
+    assert_eq!(input.get().unwrap(), Some(&text("for drain")));
+}
+
+#[test]
+fn a_step_never_sees_an_input_that_breaks_its_contract() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut out = c.connect_out::<Text>("/sensor").unwrap();
+    let mut input = c.connect::<Text>("/sensor").unwrap();
+    assert_eq!(input.max_age(), None);
+    input.set_max_age(Some(Duration::from_millis(30)));
+    assert_eq!(input.max_age(), Some(Duration::from_millis(30)));
+
+    // Nothing was ever written: every cycle is held.
+    let mut ran = 0;
+    let report = c
+        .run(every(2).max_cycles(5), &mut input, |_, _| {
+            ran += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!((ran, report.steps, report.held, report.stop), (0, 0, 5, Stop::MaxCycles));
+
+    // A value arrives: the step runs while it is recent enough, and not afterwards.
+    out.set(&text("reading")).unwrap();
+    let published = Instant::now();
+    let mut ages = Vec::new();
+    let report = c
+        .run(every(5).max_cycles(20), &mut input, |_, input| {
+            ages.push(published.elapsed());
+            assert_eq!(input.get()?, Some(&text("reading")));
+            Ok(())
+        })
+        .unwrap();
+    assert!(report.steps >= 3 && report.held >= 10, "{report:?}");
+    assert_eq!(report.steps + report.held, 20);
+    // The contract is checked when the cycle begins; the margin is for a busy machine.
+    assert!(ages.iter().all(|age| *age <= Duration::from_millis(60)), "a stale value was seen: {ages:?}");
+
+    // A new value brings it back.
+    out.set(&text("again")).unwrap();
+    let report = c.run(every(1).max_cycles(1), &mut input, |_, _| Ok(())).unwrap();
+    assert_eq!((report.steps, report.held), (1, 0));
+    // Without a contract, an old value is as good as any.
+    input.set_max_age(None);
+    std::thread::sleep(Duration::from_millis(40));
+    let report = c.run(every(1).max_cycles(2), &mut input, |_, _| Ok(())).unwrap();
+    assert_eq!((report.steps, report.held), (2, 0));
+}
+
+#[test]
+fn the_contract_holds_for_every_kind_of_input() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut out = c.connect_out::<Text>("/t").unwrap();
+    let mut dynamic = c.connect_dyn("/t", TEXT, Options::default()).unwrap();
+    let mut bytes = c.connect_bytes("/t", TEXT, Options::default()).unwrap();
+    dynamic.set_max_age(Some(Duration::from_secs(60)));
+    bytes.set_max_age(Some(Duration::from_secs(60)));
+    assert_eq!((dynamic.max_age(), bytes.max_age()), (Some(Duration::from_secs(60)), Some(Duration::from_secs(60))));
+    for port in [&mut dynamic as &mut dyn Port, &mut bytes as &mut dyn Port] {
+        assert_eq!(port.port_topic(), "/t");
+        let report = c.run(every(1).max_cycles(2), port, |_, _| Ok(())).unwrap();
+        assert_eq!((report.steps, report.held), (0, 2));
+    }
+    out.set(&text("x")).unwrap();
+    // A value read before the run counts: the contract is about its age.
+    assert!(bytes.take().unwrap().is_some());
+    assert!(dynamic.get().unwrap().is_some());
+    let mut ports: Vec<&mut dyn Port> = vec![&mut dynamic, &mut bytes, &mut out];
+    let report = c.run(every(1).max_cycles(2), ports.as_mut_slice(), |_, _| Ok(())).unwrap();
+    assert_eq!((report.steps, report.held), (2, 0));
+    let report = c.run(every(1).max_cycles(2), ports, |_, _| Ok(())).unwrap();
+    assert_eq!((report.steps, report.held), (2, 0));
+    // After a remap the old value says nothing about the new topic.
+    bytes.remap("/elsewhere").unwrap();
+    dynamic.remap("/elsewhere").unwrap();
+    let report = c.run(every(1).max_cycles(1), (&mut bytes,), |_, _| Ok(())).unwrap();
+    assert_eq!((report.steps, report.held), (0, 1));
+    let report = c.run(every(1).max_cycles(1), (&mut dynamic,), |_, _| Ok(())).unwrap();
+    assert_eq!((report.steps, report.held), (0, 1));
+}
+
+#[test]
+fn late_cycles_are_counted_and_not_replayed() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut starts = Vec::new();
+    let start = Instant::now();
+    // Long periods, so that a busy machine does not change what happens.
+    let report = c
+        .run(every(40).deadline(Duration::from_millis(16)).max_cycles(6), (), |ctx, _| {
+            starts.push((start.elapsed(), ctx.late()));
+            // Cycle 2 takes three and a half periods; cycle 4 breaks the deadline only.
+            match ctx.cycle() {
+                2 => std::thread::sleep(Duration::from_millis(140)),
+                4 => std::thread::sleep(Duration::from_millis(24)),
+                _ => {}
+            }
+            Ok(())
+        })
+        .unwrap();
+    // Cycle 2 by its own length, cycle 3 because it starts 20 ms late, cycle 4 by 8 ms.
+    assert_eq!(report.deadline_misses, 3, "{report:?} {starts:?}");
+    // Cycle 2 started at 40 ms and ended at 180: the ticks at 80 and 120 are gone, the
+    // one at 160 starts late, and the one at 200 is on time again: the phase is kept.
+    assert_eq!(report.skipped, 2, "{report:?} {starts:?}");
+    assert!(report.max_late >= Duration::from_millis(20) && report.max_late < Duration::from_millis(36), "{report:?}");
+    assert!(report.max_step >= Duration::from_millis(140));
+    let at = |i: usize| starts[i].0.as_millis();
+    assert!((180..196).contains(&at(2)), "the late cycle starts at once: {starts:?}");
+    assert!((200..216).contains(&at(3)), "the schedule keeps its phase: {starts:?}");
+    assert!((240..256).contains(&at(4)) && (280..296).contains(&at(5)), "{starts:?}");
+}
+
+#[test]
+fn the_step_can_stop_the_run_and_knows_its_cycle() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut times = Vec::new();
+    let report = c
+        .run(every(2), (), |ctx, _| {
+            let now = ctx.now_ns();
+            std::thread::sleep(Duration::from_micros(200));
+            assert_eq!(ctx.now_ns(), now, "the time of a cycle is one");
+            times.push(now);
+            if ctx.cycle() == 3 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(report, RunReport { stop: Stop::Step, steps: 3, held: 0, ..report });
+    assert!(times.windows(2).all(|w| w[1] - w[0] >= 1_500_000), "{times:?}");
+    let unix_now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i64;
+    assert!((unix_now - times[2]).abs() < 1_000_000_000);
+}
+
+#[test]
+fn an_error_in_the_step_ends_the_run_and_frees_the_inputs() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut out = c.connect_out::<Text>("/t").unwrap();
+    let mut input = c.connect::<Text>("/t").unwrap();
+    let mut small = c.connect_out_with::<Text>("/small", Options::with_capacity(16)).unwrap();
+    out.set(&text("one")).unwrap();
+    let mut steps = 0;
+    let result = c.run(every(1), (&mut input, &mut small), |_, (input, small)| {
+        steps += 1;
+        input.get()?;
+        small.set(&text("this does not fit in sixteen bytes"))?;
+        Ok(())
+    });
+    assert!(matches!(result, Err(Error::TooLarge { .. })), "{result:?}");
+    assert_eq!(steps, 1);
+    // The input is not left looking at the picture of the cycle that failed.
+    out.set(&text("two")).unwrap();
+    assert!(input.updated().unwrap());
+    assert_eq!(input.get().unwrap(), Some(&text("two")));
+}
+
+#[test]
+fn a_message_that_cannot_be_decoded_is_an_error_of_the_cycle_that_reads_it() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut raw = c.connect_out_bytes("/t", TEXT, Options::default()).unwrap();
+    let mut out = c.connect_out::<Text>("/t").unwrap();
+    let mut input = c.connect::<Text>("/t").unwrap();
+    out.set(&text("good")).unwrap();
+    assert_eq!(input.get().unwrap(), Some(&text("good")));
+    raw.set(&[0, 1, 0, 0, 0xff, 0xff, 0xff, 0x7f, b'x']).unwrap();
+    let result = c.run(every(1).max_cycles(3), &mut input, |_, input| input.get().map(|_| ()));
+    assert!(matches!(result, Err(Error::Message { .. })), "{result:?}");
+    // Reported once; the value read before is still there.
+    assert_eq!(input.get().unwrap(), Some(&text("good")));
+    // A step that does not read the bad sample is not disturbed by it.
+    raw.set(&[0, 1, 0, 0, 0xff, 0xff, 0xff, 0x7f, b'x']).unwrap();
+    let report = c.run(every(1).max_cycles(2), &mut input, |_, _| Ok(())).unwrap();
+    assert_eq!(report.steps, 2);
+    assert!(matches!(input.get(), Err(Error::Message { .. })));
+    assert_eq!(input.get().unwrap(), Some(&text("good")));
+}
+
+#[test]
+fn a_producer_and_a_consumer_at_different_rates() {
+    let t = TestDomain::new();
+    let done = Arc::new(AtomicBool::new(false));
+    let producer = {
+        let mut c = t.component("producer");
+        let done = done.clone();
+        std::thread::spawn(move || {
+            let mut out = c.connect_out::<Text>("/count").unwrap();
+            c.run(every(1), &mut out, |ctx, out| {
+                out.set(&Text(ctx.cycle().to_string()))?;
+                if done.load(Ordering::SeqCst) {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap()
+        })
+    };
+    let mut c = t.component("consumer");
+    let mut input = c.connect::<Text>("/count").unwrap();
+    input.set_max_age(Some(Duration::from_millis(500)));
+    let mut seen: Vec<u64> = Vec::new();
+    let report = c
+        .run(every(5).max_cycles(60), &mut input, |_, input| {
+            let first: u64 = input.get()?.unwrap().0.parse().unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+            let second: u64 = input.get()?.unwrap().0.parse().unwrap();
+            assert_eq!(first, second, "the producer was seen moving inside a step");
+            seen.push(first);
+            Ok(())
+        })
+        .unwrap();
+    done.store(true, Ordering::SeqCst);
+    let produced = producer.join().unwrap();
+    assert!(report.steps >= 50, "{report:?}");
+    assert!(seen.windows(2).all(|w| w[1] > w[0]), "values went back or repeated: {seen:?}");
+    assert!(produced.steps >= 250, "{produced:?}");
+}

@@ -16,6 +16,7 @@
 
 use crate::component::Options;
 use crate::error::{Error, MessageError};
+use crate::run::{Port, PortState};
 use crom_core::domain::Domain;
 use crom_core::endpoint::{EndpointFile, EndpointRecord};
 use crom_idl::cdr::{Codec, Value};
@@ -307,6 +308,45 @@ impl Sources {
     }
 }
 
+/// What an input is to the cycle of a component: see [`crate::Component::run`].
+#[derive(Debug, Default, Clone, Copy)]
+struct Snapshot {
+    // The freshness contract: the value must exist and be at most this old.
+    max_age: Option<Duration>,
+    // Inside a cycle the input shows what it held when the cycle began.
+    frozen: bool,
+    // Whether the cycle began with a sample not seen before.
+    fresh: bool,
+    // A sample taken at the start of a cycle and not decoded yet.
+    pending: Option<SampleInfo>,
+}
+
+impl Snapshot {
+    fn begin(&mut self, taken: Option<SampleInfo>) {
+        self.frozen = true;
+        self.fresh = taken.is_some();
+        if taken.is_some() {
+            self.pending = taken;
+        }
+    }
+
+    // Whether the contract holds at `now_ns` for a value with this information.
+    fn state(&self, now_ns: i64, decoded: Option<SampleInfo>) -> PortState {
+        let Some(max_age) = self.max_age else { return PortState::Ready };
+        match self.pending.or(decoded) {
+            None => PortState::Missing,
+            Some(info) => {
+                let age = u64::try_from(now_ns.saturating_sub(info.stamp_ns)).unwrap_or(0);
+                if Duration::from_nanos(age) > max_age {
+                    PortState::Stale
+                } else {
+                    PortState::Ready
+                }
+            }
+        }
+    }
+}
+
 /// Byte-level reader: follows every writer of its topic, as they come and go.
 #[derive(Debug)]
 pub(crate) struct RawIn {
@@ -395,6 +435,11 @@ impl RawIn {
     /// unchanged) until the next call on this reader.
     pub(crate) fn latest(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
         self.sources.latest()
+    }
+
+    /// The sample handed out last, still pinned; nothing is looked at.
+    pub(crate) fn held(&self) -> Option<(&[u8], SampleInfo)> {
+        self.sources.current.and_then(|index| self.sources.sample(index))
     }
 
     /// Whether some writer of the topic is attached and its process is alive.
@@ -506,11 +551,12 @@ pub struct In<T> {
     raw: RawIn,
     value: Option<T>,
     info: Option<SampleInfo>,
+    cycle: Snapshot,
 }
 
 impl<T: Message> In<T> {
     pub(crate) fn new(raw: RawIn) -> Self {
-        In { raw, value: None, info: None }
+        In { raw, value: None, info: None, cycle: Snapshot::default() }
     }
 
     /// Fully qualified topic name.
@@ -523,14 +569,43 @@ impl<T: Message> In<T> {
     /// The reference is valid until the next call. The value stays available
     /// after its writer is gone. If the topic has several writers, this is the
     /// value published last, whoever wrote it; see [`In::drain`] to get one from each.
+    ///
+    /// Inside a cycle of [`crate::Component::run`] it is the value the topic held when
+    /// the cycle began, however many times it is asked.
     pub fn get(&mut self) -> Result<Option<&T>, Error> {
-        let topic = self.raw.topic().to_string();
-        let taken = self.raw.take(|bytes| T::decode(bytes).map_err(|e| Error::Message { topic, reason: e.0 }))?;
-        if let Some((value, info)) = taken {
-            self.value = Some(value);
-            self.info = Some(info);
+        self.settle()?;
+        if !self.cycle.frozen {
+            let topic = self.raw.topic().to_string();
+            let taken = self.raw.take(|bytes| T::decode(bytes).map_err(|e| Error::Message { topic, reason: e.0 }))?;
+            if let Some((value, info)) = taken {
+                self.value = Some(value);
+                self.info = Some(info);
+            }
         }
         Ok(self.value.as_ref())
+    }
+
+    // Decodes the sample taken when the cycle began, if that is still to be done.
+    fn settle(&mut self) -> Result<(), Error> {
+        let Some(info) = self.cycle.pending.take() else { return Ok(()) };
+        let Some((bytes, _)) = self.raw.held() else { return Ok(()) };
+        let value =
+            T::decode(bytes).map_err(|e| Error::Message { topic: self.raw.topic().to_string(), reason: e.0 })?;
+        self.value = Some(value);
+        self.info = Some(info);
+        Ok(())
+    }
+
+    /// The freshness contract of this input for [`crate::Component::run`]: a cycle only
+    /// runs if the input has a value at most `max_age` old by its source timestamp.
+    /// `None` (the default) asks for nothing.
+    pub fn set_max_age(&mut self, max_age: Option<Duration>) {
+        self.cycle.max_age = max_age;
+    }
+
+    /// The freshness contract set with [`In::set_max_age`].
+    pub fn max_age(&self) -> Option<Duration> {
+        self.cycle.max_age
     }
 
     /// Like [`In::get`], but only if the value is at most `max_age` old by its
@@ -548,7 +623,11 @@ impl<T: Message> In<T> {
     }
 
     /// True when a value newer than the one last returned by [`In::get`] is available.
+    /// Inside a cycle: whether the cycle began with a new value.
     pub fn updated(&mut self) -> Result<bool, Error> {
+        if self.cycle.frozen {
+            return Ok(self.cycle.fresh);
+        }
         self.raw.updated()
     }
 
@@ -576,6 +655,8 @@ impl<T: Message> In<T> {
         if self.raw.topic() != before {
             self.value = None;
             self.info = None;
+            self.cycle.pending = None;
+            self.cycle.fresh = false;
         }
         Ok(())
     }
@@ -589,6 +670,8 @@ impl<T: Message> In<T> {
         if switched && self.raw.topic() != before {
             self.value = None;
             self.info = None;
+            self.cycle.pending = None;
+            self.cycle.fresh = false;
         }
         Ok(switched)
     }
@@ -610,7 +693,11 @@ impl<T: Message> In<T> {
     /// latest of each writer: what a topic like `/tf`, fed by several
     /// components with different data, needs. A writer that publishes twice
     /// between two calls still contributes only its newest value.
+    ///
+    /// Inside a cycle it still looks at the topic when called: it is not part of the
+    /// picture taken when the cycle began.
     pub fn drain(&mut self, mut f: impl FnMut(&T, SampleInfo)) -> Result<usize, Error> {
+        self.settle()?;
         let topic = self.raw.topic().to_string();
         let (value, last) = (&mut self.value, &mut self.info);
         self.raw.take_each(|bytes, info| {
@@ -629,11 +716,36 @@ impl<T: Viewable> In<T> {
     /// Unlike [`In::get`], nothing is copied: the view borrows shared memory,
     /// which stays untouched until the next call on this reader. For images and
     /// point clouds this avoids copying the data.
+    ///
+    /// Inside a cycle it is the value the topic held when the cycle began.
     pub fn view(&mut self) -> Result<Option<T::View<'_>>, Error> {
         let topic = self.raw.topic().to_string();
-        let Some((bytes, info)) = self.raw.latest()? else { return Ok(None) };
+        let sample = if self.cycle.frozen {
+            self.raw.held()
+        } else {
+            // What a cycle left to decode is not lost for a later `get`.
+            self.settle()?;
+            self.raw.latest()?
+        };
+        let Some((bytes, info)) = sample else { return Ok(None) };
         self.info = Some(info);
         T::view(bytes).map(Some).map_err(|e| Error::Message { topic, reason: e.0 })
+    }
+}
+
+impl<T: Message> Port for In<T> {
+    fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
+        let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
+        self.cycle.begin(taken);
+        Ok(self.cycle.state(now_ns, self.info))
+    }
+
+    fn end_cycle(&mut self) {
+        self.cycle.frozen = false;
+    }
+
+    fn port_topic(&self) -> &str {
+        self.raw.topic()
     }
 }
 
@@ -688,11 +800,12 @@ pub struct DynIn {
     codec: Codec,
     value: Option<Value>,
     info: Option<SampleInfo>,
+    cycle: Snapshot,
 }
 
 impl DynIn {
     pub(crate) fn new(raw: RawIn, codec: Codec) -> Self {
-        DynIn { raw, codec, value: None, info: None }
+        DynIn { raw, codec, value: None, info: None, cycle: Snapshot::default() }
     }
 
     /// Fully qualified topic name.
@@ -701,19 +814,51 @@ impl DynIn {
     }
 
     /// The latest value, or `None` if nothing was ever written.
+    /// Inside a cycle, the value the topic held when the cycle began: see [`In::get`].
     pub fn get(&mut self) -> Result<Option<&Value>, Error> {
-        let (codec, topic) = (&self.codec, self.raw.topic().to_string());
-        let taken =
-            self.raw.take(|bytes| codec.decode(bytes).map_err(|e| Error::Message { topic, reason: e.to_string() }))?;
-        if let Some((value, info)) = taken {
-            self.value = Some(value);
-            self.info = Some(info);
+        self.settle()?;
+        if !self.cycle.frozen {
+            let (codec, topic) = (&self.codec, self.raw.topic().to_string());
+            let taken = self
+                .raw
+                .take(|bytes| codec.decode(bytes).map_err(|e| Error::Message { topic, reason: e.to_string() }))?;
+            if let Some((value, info)) = taken {
+                self.value = Some(value);
+                self.info = Some(info);
+            }
         }
         Ok(self.value.as_ref())
     }
 
+    // Decodes the sample taken when the cycle began, if that is still to be done.
+    fn settle(&mut self) -> Result<(), Error> {
+        let Some(info) = self.cycle.pending.take() else { return Ok(()) };
+        let Some((bytes, _)) = self.raw.held() else { return Ok(()) };
+        let value = self
+            .codec
+            .decode(bytes)
+            .map_err(|e| Error::Message { topic: self.raw.topic().to_string(), reason: e.to_string() })?;
+        self.value = Some(value);
+        self.info = Some(info);
+        Ok(())
+    }
+
+    /// The freshness contract of this input. See [`In::set_max_age`].
+    pub fn set_max_age(&mut self, max_age: Option<Duration>) {
+        self.cycle.max_age = max_age;
+    }
+
+    /// The freshness contract set with [`DynIn::set_max_age`].
+    pub fn max_age(&self) -> Option<Duration> {
+        self.cycle.max_age
+    }
+
     /// True when a value newer than the one last returned by [`DynIn::get`] is available.
+    /// Inside a cycle: whether the cycle began with a new value.
     pub fn updated(&mut self) -> Result<bool, Error> {
+        if self.cycle.frozen {
+            return Ok(self.cycle.fresh);
+        }
         self.raw.updated()
     }
 
@@ -737,6 +882,8 @@ impl DynIn {
         if self.raw.topic() != before {
             self.value = None;
             self.info = None;
+            self.cycle.pending = None;
+            self.cycle.fresh = false;
         }
         Ok(())
     }
@@ -753,6 +900,7 @@ impl DynIn {
 
     /// Calls `f` with the new value of every writer of the topic, oldest first. See [`In::drain`].
     pub fn drain(&mut self, mut f: impl FnMut(&Value, SampleInfo)) -> Result<usize, Error> {
+        self.settle()?;
         let (codec, topic) = (&self.codec, self.raw.topic().to_string());
         let (value, last) = (&mut self.value, &mut self.info);
         self.raw.take_each(|bytes, info| {
@@ -763,6 +911,22 @@ impl DynIn {
             *last = Some(info);
             Ok(())
         })
+    }
+}
+
+impl Port for DynIn {
+    fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
+        let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
+        self.cycle.begin(taken);
+        Ok(self.cycle.state(now_ns, self.info))
+    }
+
+    fn end_cycle(&mut self) {
+        self.cycle.frozen = false;
+    }
+
+    fn port_topic(&self) -> &str {
+        self.raw.topic()
     }
 }
 
@@ -804,11 +968,14 @@ impl DynOut {
 #[derive(Debug)]
 pub struct BytesIn {
     raw: RawIn,
+    // Information of the sample handed out last.
+    last: Option<SampleInfo>,
+    cycle: Snapshot,
 }
 
 impl BytesIn {
     pub(crate) fn new(raw: RawIn) -> Self {
-        BytesIn { raw }
+        BytesIn { raw, last: None, cycle: Snapshot::default() }
     }
 
     /// Fully qualified topic name.
@@ -817,8 +984,22 @@ impl BytesIn {
     }
 
     /// True when a sample newer than the last one taken is available.
+    /// Inside a cycle: whether the cycle began with a new sample not taken yet.
     pub fn updated(&mut self) -> Result<bool, Error> {
+        if self.cycle.frozen {
+            return Ok(self.cycle.fresh);
+        }
         self.raw.updated()
+    }
+
+    /// The freshness contract of this input. See [`In::set_max_age`].
+    pub fn set_max_age(&mut self, max_age: Option<Duration>) {
+        self.cycle.max_age = max_age;
+    }
+
+    /// The freshness contract set with [`BytesIn::set_max_age`].
+    pub fn max_age(&self) -> Option<Duration> {
+        self.cycle.max_age
     }
 
     /// Blocks until [`BytesIn::updated`] would be true, for at most `timeout`.
@@ -828,13 +1009,35 @@ impl BytesIn {
 
     /// The newest sample if it has not been taken yet, borrowed from shared memory.
     /// It stays untouched until the next call on this input.
+    ///
+    /// Inside a cycle of [`crate::Component::run`] it is the sample the cycle began
+    /// with, if that was new; it is handed out once.
     pub fn take(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
-        self.raw.take_borrowed()
+        if self.cycle.frozen {
+            if !self.cycle.fresh {
+                return Ok(None);
+            }
+            self.cycle.fresh = false;
+            return Ok(self.raw.held());
+        }
+        let sample = self.raw.take_borrowed()?;
+        if let Some((_, info)) = &sample {
+            self.last = Some(*info);
+        }
+        Ok(sample)
     }
 
     /// The newest sample the topic holds, taken before or not, borrowed from shared memory.
+    /// Inside a cycle: the one the topic held when the cycle began.
     pub fn latest(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
-        self.raw.latest()
+        if self.cycle.frozen {
+            return Ok(self.raw.held());
+        }
+        let sample = self.raw.latest()?;
+        if let Some((_, info)) = &sample {
+            self.last = Some(*info);
+        }
+        Ok(sample)
     }
 
     /// Calls `f` with the new sample of every writer of the topic, oldest first. See [`In::drain`].
@@ -847,12 +1050,23 @@ impl BytesIn {
 
     /// Points this input at another topic of the same type, while running. See [`In::remap`].
     pub fn remap(&mut self, name: &str) -> Result<(), Error> {
-        self.raw.remap(name, None).map(|_| ())
+        self.remap_when(name, None).map(|_| ())
     }
 
     /// Like [`BytesIn::remap`], but only once the new topic has data. See [`In::remap_when_ready`].
     pub fn remap_when_ready(&mut self, name: &str, timeout: Duration) -> Result<bool, Error> {
-        self.raw.remap(name, Some(timeout))
+        self.remap_when(name, Some(timeout))
+    }
+
+    fn remap_when(&mut self, name: &str, wait: Option<Duration>) -> Result<bool, Error> {
+        let before = self.raw.topic().to_string();
+        let switched = self.raw.remap(name, wait)?;
+        if switched && self.raw.topic() != before {
+            // What was read from the old topic says nothing about the new one.
+            self.last = None;
+            self.cycle.fresh = false;
+        }
+        Ok(switched)
     }
 
     /// Whether the topic currently has a live writer.
@@ -863,6 +1077,64 @@ impl BytesIn {
     /// How many live writers the topic has, as of the last read.
     pub fn writers(&self) -> usize {
         self.raw.writers()
+    }
+}
+
+impl Port for BytesIn {
+    fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
+        let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
+        if taken.is_some() {
+            self.last = taken;
+        }
+        self.cycle.begin(taken);
+        // Nothing is left to decode here: the bytes are handed out as they are.
+        self.cycle.pending = None;
+        Ok(self.cycle.state(now_ns, self.last))
+    }
+
+    fn end_cycle(&mut self) {
+        self.cycle.frozen = false;
+    }
+
+    fn port_topic(&self) -> &str {
+        self.raw.topic()
+    }
+}
+
+// Outputs take part in a cycle so that they can be handed to it with the inputs.
+impl<T: Message> Port for Out<T> {
+    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+        Ok(PortState::Ready)
+    }
+
+    fn end_cycle(&mut self) {}
+
+    fn port_topic(&self) -> &str {
+        self.raw.topic()
+    }
+}
+
+impl Port for DynOut {
+    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+        Ok(PortState::Ready)
+    }
+
+    fn end_cycle(&mut self) {}
+
+    fn port_topic(&self) -> &str {
+        self.raw.topic()
+    }
+}
+
+impl Port for BytesOut {
+    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+        Ok(PortState::Ready)
+    }
+
+    fn end_cycle(&mut self) {}
+
+    fn port_topic(&self) -> &str {
+        self.raw.topic()
     }
 }
 
