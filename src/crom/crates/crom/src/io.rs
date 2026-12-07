@@ -796,6 +796,10 @@ impl<T: Message> In<T> {
     /// Returns `false` on timeout. Sleeps in the kernel without polling while the
     /// topic has a writer. Not for a real-time thread that must not block.
     pub fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+        // A step has a pace to keep: it looks (`updated`), it does not wait.
+        if !timeout.is_zero() {
+            crate::run::may_wait(self.topic(), "wait()", "updated() and get()")?;
+        }
         self.raw.wait(timeout)
     }
 
@@ -1027,6 +1031,10 @@ impl DynIn {
     /// Returns `false` on timeout. Sleeps in the kernel without polling while the
     /// topic has a writer. Not for a real-time thread that must not block.
     pub fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+        // A step has a pace to keep: it looks (`updated`), it does not wait.
+        if !timeout.is_zero() {
+            crate::run::may_wait(self.topic(), "wait()", "updated() and get()")?;
+        }
         self.raw.wait(timeout)
     }
 
@@ -1166,6 +1174,10 @@ impl BytesIn {
 
     /// Blocks until [`BytesIn::updated`] would be true, for at most `timeout`.
     pub fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+        // A step has a pace to keep: it looks (`updated`), it does not wait.
+        if !timeout.is_zero() {
+            crate::run::may_wait(self.topic(), "wait()", "updated() and get()")?;
+        }
         self.raw.wait(timeout)
     }
 

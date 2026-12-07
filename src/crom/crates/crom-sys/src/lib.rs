@@ -24,8 +24,9 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crom::{
-    Begin, BytesClient, BytesIn, BytesOut, BytesServer, Component, Cycle, Domain, Error, Level, Logger, MessageError,
-    Options, Param, ParamOptions, ParamValue, Port, Ports, Realtime, SampleInfo, Schedule, State, Stop, Ticket,
+    Begin, BytesActionClient, BytesClient, BytesGoalServer, BytesIn, BytesOut, BytesServer, Component, Cycle, Domain,
+    Error, GoalStatus, Level, Logger, MessageError, Options, Param, ParamOptions, ParamValue, Port, Ports, Realtime,
+    SampleInfo, Schedule, State, Stop, Ticket, WhenBusy,
 };
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -1754,6 +1755,355 @@ pub unsafe extern "C" fn crom_component_serve_parameters(component: *mut crom_co
     guard(|| {
         // SAFETY: forwarded from the caller.
         unsafe { handle(component, "component") }?.inner.serve_parameters();
+        Ok(())
+    })
+}
+
+/// A newer goal replaces the one being pursued: the server is told to stop it.
+pub const CROM_BUSY_REPLACE: i32 = 0;
+/// A goal that arrives while another is pursued waits its turn.
+pub const CROM_BUSY_QUEUE: i32 = 1;
+/// A goal that arrives while another is pursued is rejected.
+pub const CROM_BUSY_REJECT: i32 = 2;
+/// A goal that was reached.
+pub const CROM_GOAL_SUCCEEDED: i32 = 4;
+/// A goal given up because it was asked to stop.
+pub const CROM_GOAL_CANCELED: i32 = 5;
+/// A goal given up by the server.
+pub const CROM_GOAL_ABORTED: i32 = 6;
+
+/// The server of an action, one goal at a time.
+pub struct crom_action_server_t {
+    inner: BytesGoalServer,
+}
+
+/// A client of an action.
+pub struct crom_action_client_t {
+    inner: BytesActionClient,
+}
+
+// Hands out borrowed bytes, or says that there are none.
+// SAFETY (caller): the three pointers are valid for writing.
+unsafe fn lend(bytes: Option<&[u8]>, data: *mut *const u8, len: *mut usize, available: *mut bool) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        data.write(bytes.map_or(std::ptr::null(), <[u8]>::as_ptr));
+        len.write(bytes.map_or(0, <[u8]>::len));
+        available.write(bytes.is_some());
+    }
+}
+
+// SAFETY (caller): a non-null `data` refers to `len` readable bytes.
+unsafe fn given<'a>(data: *const u8, len: usize) -> Result<&'a [u8], Fail> {
+    if data.is_null() && len > 0 {
+        return Err(argument("data is null"));
+    }
+    // SAFETY: guaranteed by the caller.
+    Ok(if len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(data, len) } })
+}
+
+/// Serves an action, one goal at a time.
+#[no_mangle]
+pub unsafe extern "C" fn crom_serve_action(
+    component: *mut crom_component_t,
+    name: *const c_char,
+    action_type: *const c_char,
+    opts: *const crom_options_t,
+    server: *mut *mut crom_action_server_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(server, "server")?;
+        // SAFETY: forwarded from the caller.
+        let (name, action_type) = unsafe { (text(name, "name")?, text(action_type, "action_type")?) };
+        let opts = options(opts)?;
+        // SAFETY: forwarded from the caller.
+        let inner = unsafe { handle(component, "component") }?.inner.serve_goal_bytes(name, action_type, opts)?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(Box::into_raw(Box::new(crom_action_server_t { inner }))) };
+        Ok(())
+    })
+}
+
+/// Destroys the server of an action.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_server_destroy(server: *mut crom_action_server_t) {
+    if !server.is_null() {
+        // SAFETY: a non-null handle was created by crom_serve_action and is not used again.
+        let owned = unsafe { Box::from_raw(server) };
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(owned)));
+    }
+}
+
+/// What to do with a goal that arrives while another is pursued.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_server_when_busy(server: *mut crom_action_server_t, busy: i32) -> crom_status_t {
+    guard(|| {
+        let policy = match busy {
+            CROM_BUSY_REPLACE => WhenBusy::Replace,
+            CROM_BUSY_QUEUE => WhenBusy::Queue,
+            CROM_BUSY_REJECT => WhenBusy::Reject,
+            other => return Err(argument(&format!("{other} is not a way to deal with a goal while busy"))),
+        };
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(server, "server") }?.inner.when_busy(policy);
+        Ok(())
+    })
+}
+
+/// Looks at what arrived. Once per step, before anything else.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_server_poll(server: *mut crom_action_server_t) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(server, "server") }?.inner.poll()?;
+        Ok(())
+    })
+}
+
+/// While no goal is pursued: the next goal that was asked for, to be decided on.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_server_offer(
+    server: *mut crom_action_server_t,
+    data: *mut *const u8,
+    len: *mut usize,
+    available: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        required(data, "data")?;
+        required(len, "len")?;
+        required(available, "available")?;
+        // SAFETY: forwarded from the caller; the output pointers were checked above.
+        unsafe { lend(handle(server, "server")?.inner.offer()?, data, len, available) };
+        Ok(())
+    })
+}
+
+/// Takes the goal that was offered, or tells whoever asked that it is not taken.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_server_decide(server: *mut crom_action_server_t, accept: bool) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(server, "server") }?.inner.decide(accept)?;
+        Ok(())
+    })
+}
+
+/// The goal being pursued, and whether it was taken in this step.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_server_goal(
+    server: *mut crom_action_server_t,
+    data: *mut *const u8,
+    len: *mut usize,
+    available: *mut bool,
+    started: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        required(data, "data")?;
+        required(len, "len")?;
+        required(available, "available")?;
+        required(started, "started")?;
+        // SAFETY: forwarded from the caller; the output pointers were checked above.
+        unsafe {
+            let inner = &handle(server, "server")?.inner;
+            lend(inner.goal(), data, len, available);
+            started.write(inner.goal().is_some() && inner.started());
+        }
+        Ok(())
+    })
+}
+
+/// Whether the goal being pursued was asked to stop.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_server_stop_requested(
+    server: *mut crom_action_server_t,
+    requested: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(requested, "requested")?;
+        // SAFETY: forwarded from the caller.
+        let value = unsafe { handle(server, "server") }?.inner.stop_requested()?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(value) };
+        Ok(())
+    })
+}
+
+/// Says how the goal being pursued is going.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_server_feedback(
+    server: *mut crom_action_server_t,
+    data: *const u8,
+    len: usize,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(server, "server")?.inner.feedback(given(data, len)?) }?;
+        Ok(())
+    })
+}
+
+/// Says how the goal being pursued ended, with its result.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_server_finish(
+    server: *mut crom_action_server_t,
+    status: i32,
+    data: *const u8,
+    len: usize,
+) -> crom_status_t {
+    guard(|| {
+        let status = match status {
+            CROM_GOAL_SUCCEEDED => GoalStatus::Succeeded,
+            CROM_GOAL_CANCELED => GoalStatus::Canceled,
+            CROM_GOAL_ABORTED => GoalStatus::Aborted,
+            other => return Err(argument(&format!("{other} is not a way for a goal to end"))),
+        };
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(server, "server")?.inner.finish(status, given(data, len)?) }?;
+        Ok(())
+    })
+}
+
+/// Asks an action.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_client_create(
+    component: *mut crom_component_t,
+    name: *const c_char,
+    action_type: *const c_char,
+    opts: *const crom_options_t,
+    client: *mut *mut crom_action_client_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(client, "client")?;
+        // SAFETY: forwarded from the caller.
+        let (name, action_type) = unsafe { (text(name, "name")?, text(action_type, "action_type")?) };
+        let opts = options(opts)?;
+        // SAFETY: forwarded from the caller.
+        let inner = unsafe { handle(component, "component") }?.inner.action_client_bytes(name, action_type, opts)?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(Box::into_raw(Box::new(crom_action_client_t { inner }))) };
+        Ok(())
+    })
+}
+
+/// Destroys a client of an action.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_client_destroy(client: *mut crom_action_client_t) {
+    if !client.is_null() {
+        // SAFETY: a non-null handle was created by crom_action_client_create and is not used again.
+        let owned = unsafe { Box::from_raw(client) };
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(owned)));
+    }
+}
+
+/// Whether a server of the action is there.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_client_ready(
+    client: *mut crom_action_client_t,
+    ready: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(ready, "ready")?;
+        // SAFETY: forwarded from the caller.
+        let value = unsafe { handle(client, "client") }?.inner.server_ready();
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(value) };
+        Ok(())
+    })
+}
+
+/// Sends a goal, which becomes the one this client follows.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_client_send(
+    client: *mut crom_action_client_t,
+    data: *const u8,
+    len: usize,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(client, "client")?.inner.send(given(data, len)?) }?;
+        Ok(())
+    })
+}
+
+/// News of the goal this client follows, once.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_client_feedback(
+    client: *mut crom_action_client_t,
+    latest: bool,
+    data: *mut *const u8,
+    len: *mut usize,
+    available: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        required(data, "data")?;
+        required(len, "len")?;
+        required(available, "available")?;
+        // SAFETY: forwarded from the caller; the output pointers were checked above.
+        unsafe { lend(handle(client, "client")?.inner.feedback(latest)?, data, len, available) };
+        Ok(())
+    })
+}
+
+/// How the goal this client follows ended, once, when it has.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_client_result(
+    client: *mut crom_action_client_t,
+    status: *mut i32,
+    data: *mut *const u8,
+    len: *mut usize,
+    available: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        required(status, "status")?;
+        required(data, "data")?;
+        required(len, "len")?;
+        required(available, "available")?;
+        // SAFETY: forwarded from the caller; the output pointers were checked above.
+        unsafe {
+            let ended = handle(client, "client")?.inner.result()?;
+            status.write(ended.map_or(0, |(how, _)| how as i32));
+            lend(ended.map(|(_, result)| result), data, len, available);
+        }
+        Ok(())
+    })
+}
+
+/// Whether this client follows a goal that has not ended yet.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_client_busy(client: *mut crom_action_client_t, busy: *mut bool) -> crom_status_t {
+    guard(|| {
+        let out = required(busy, "busy")?;
+        // SAFETY: forwarded from the caller.
+        let value = unsafe { handle(client, "client") }?.inner.busy();
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(value) };
+        Ok(())
+    })
+}
+
+/// Asks the server to stop pursuing the goal this client follows.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_client_stop(client: *mut crom_action_client_t) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(client, "client") }?.inner.stop()?;
+        Ok(())
+    })
+}
+
+/// Blocks until something may have happened to the goal. Refused inside a step.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_client_wait(
+    client: *mut crom_action_client_t,
+    timeout_ns: i64,
+    happened: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(happened, "happened")?;
+        // SAFETY: forwarded from the caller.
+        let value = unsafe { handle(client, "client") }?.inner.wait(timeout(timeout_ns))?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(value) };
         Ok(())
     })
 }

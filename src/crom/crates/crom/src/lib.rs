@@ -68,8 +68,8 @@ mod service;
 pub mod daemon;
 
 pub use action::{
-    Action, ActionClient, ActionEvent, ActionServer, BytesActionClient, BytesActionEvent, BytesActionServer, GoalId,
-    GoalStatus, GoalsServer, Outcome, WhenBusy,
+    Action, ActionClient, ActionEvent, ActionServer, BytesActionClient, BytesActionEvent, BytesActionServer,
+    BytesGoalServer, GoalId, GoalStatus, GoalsServer, Outcome, WhenBusy,
 };
 pub use component::{Component, ComponentBuilder, Options};
 pub use crom_core::domain::Domain;

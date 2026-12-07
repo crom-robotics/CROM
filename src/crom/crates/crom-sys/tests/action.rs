@@ -1,0 +1,268 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Actions through the C interface: good use and misuse.
+
+use crom_c::*;
+use std::ffi::{CStr, CString};
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+const TYPE: &str = "example_interfaces/action/Fibonacci";
+
+struct Test {
+    dir: PathBuf,
+    component: *mut crom_component_t,
+}
+
+impl Test {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-sys-action-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (name, c_dir) = (c("node"), c(dir.to_str().unwrap()));
+        let mut component = null_mut();
+        let status = unsafe { crom_component_create_in(name.as_ptr(), null(), 5, c_dir.as_ptr(), &mut component) };
+        assert_eq!(status, CROM_OK, "{}", last_error());
+        Test { dir, component }
+    }
+
+    fn server(&self, name: &str) -> *mut crom_action_server_t {
+        let (name, ty, mut server) = (c(name), c(TYPE), null_mut());
+        let status = unsafe { crom_serve_action(self.component, name.as_ptr(), ty.as_ptr(), null(), &mut server) };
+        assert_eq!(status, CROM_OK, "{}", last_error());
+        server
+    }
+
+    fn client(&self, name: &str) -> *mut crom_action_client_t {
+        let (name, ty, mut client) = (c(name), c(TYPE), null_mut());
+        let status =
+            unsafe { crom_action_client_create(self.component, name.as_ptr(), ty.as_ptr(), null(), &mut client) };
+        assert_eq!(status, CROM_OK, "{}", last_error());
+        client
+    }
+}
+
+impl Drop for Test {
+    fn drop(&mut self) {
+        unsafe { crom_component_destroy(self.component) };
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn c(text: &str) -> CString {
+    CString::new(text).unwrap()
+}
+
+fn last_error() -> String {
+    unsafe { CStr::from_ptr(crom_last_error()) }.to_str().unwrap().to_string()
+}
+
+// A goal: the order. A result, or news: the sequence.
+fn goal(order: i32) -> Vec<u8> {
+    let mut out = vec![0, 1, 0, 0];
+    out.extend_from_slice(&order.to_le_bytes());
+    out
+}
+
+fn sequence(numbers: &[i32]) -> Vec<u8> {
+    let mut out = vec![0, 1, 0, 0];
+    out.extend_from_slice(&(numbers.len() as u32).to_le_bytes());
+    numbers.iter().for_each(|n| out.extend_from_slice(&n.to_le_bytes()));
+    out
+}
+
+fn numbers(bytes: &[u8]) -> Vec<i32> {
+    bytes[8..].chunks_exact(4).map(|b| i32::from_le_bytes(b.try_into().unwrap())).collect()
+}
+
+// The goal the server works on after looking at what arrived and taking what is offered.
+fn step(server: *mut crom_action_server_t, accept: bool) -> Option<(i32, bool)> {
+    let (mut data, mut len, mut any, mut started) = (null(), 0, false, false);
+    unsafe {
+        assert_eq!(crom_action_server_poll(server), CROM_OK, "{}", last_error());
+        while crom_action_server_offer(server, &mut data, &mut len, &mut any) == CROM_OK && any {
+            assert_eq!(crom_action_server_decide(server, accept), CROM_OK, "{}", last_error());
+            if accept {
+                break;
+            }
+        }
+        assert_eq!(crom_action_server_goal(server, &mut data, &mut len, &mut any, &mut started), CROM_OK);
+        any.then(|| (i32::from_le_bytes(std::slice::from_raw_parts(data, len)[4..8].try_into().unwrap()), started))
+    }
+}
+
+fn result(client: *mut crom_action_client_t) -> Result<Option<(i32, Vec<i32>)>, crom_status_t> {
+    let (mut status, mut data, mut len, mut any) = (0, null(), 0, false);
+    match unsafe { crom_action_client_result(client, &mut status, &mut data, &mut len, &mut any) } {
+        CROM_OK => Ok(any.then(|| (status, numbers(unsafe { std::slice::from_raw_parts(data, len) })))),
+        other => Err(other),
+    }
+}
+
+#[test]
+fn a_goal_is_sent_pursued_and_ended_through_the_c_interface() {
+    let t = Test::new();
+    let (server, client) = (t.server("/fib"), t.client("/fib"));
+    let (mut ready, mut busy, mut requested) = (false, true, true);
+    unsafe {
+        assert_eq!(crom_action_client_ready(client, &mut ready), CROM_OK);
+        assert_eq!(crom_action_client_busy(client, &mut busy), CROM_OK);
+        assert!(ready && !busy);
+        assert_eq!(step(server, true), None);
+        assert_eq!(crom_action_server_stop_requested(server, &mut requested), CROM_OK);
+        assert!(!requested);
+
+        let sent = goal(3);
+        assert_eq!(crom_action_client_send(client, sent.as_ptr(), sent.len()), CROM_OK, "{}", last_error());
+        assert_eq!(step(server, true), Some((3, true)));
+        assert_eq!(step(server, true), Some((3, false)), "a goal starts once");
+        for partial in [&[0, 1, 1][..], &[0, 1, 1, 2]] {
+            let news = sequence(partial);
+            assert_eq!(crom_action_server_feedback(server, news.as_ptr(), news.len()), CROM_OK, "{}", last_error());
+        }
+        // The news in order, or only the latest.
+        let (mut data, mut len, mut any) = (null(), 0, false);
+        assert_eq!(crom_action_client_feedback(client, false, &mut data, &mut len, &mut any), CROM_OK);
+        assert!(any);
+        assert_eq!(numbers(std::slice::from_raw_parts(data, len)), [0, 1, 1]);
+        let news = sequence(&[0, 1, 1, 2, 3]);
+        assert_eq!(crom_action_server_feedback(server, news.as_ptr(), news.len()), CROM_OK);
+        assert_eq!(crom_action_client_feedback(client, true, &mut data, &mut len, &mut any), CROM_OK);
+        assert_eq!(numbers(std::slice::from_raw_parts(data, len)), [0, 1, 1, 2, 3]);
+        assert_eq!(crom_action_client_feedback(client, true, &mut data, &mut len, &mut any), CROM_OK);
+        assert!(!any);
+        assert_eq!(result(client), Ok(None));
+
+        // Asked to stop, and ended as stopped.
+        assert_eq!(crom_action_client_stop(client), CROM_OK);
+        assert_eq!(step(server, true), Some((3, false)));
+        assert_eq!(crom_action_server_stop_requested(server, &mut requested), CROM_OK);
+        assert!(requested);
+        let partial = sequence(&[0, 1, 1, 2, 3]);
+        assert_eq!(crom_action_server_finish(server, CROM_GOAL_CANCELED, partial.as_ptr(), partial.len()), CROM_OK);
+        assert_eq!(step(server, true), None);
+        assert_eq!(result(client), Ok(Some((CROM_GOAL_CANCELED, vec![0, 1, 1, 2, 3]))));
+        assert_eq!(result(client), Ok(None));
+
+        // A goal that is not taken.
+        assert_eq!(crom_action_client_send(client, sent.as_ptr(), sent.len()), CROM_OK);
+        assert_eq!(step(server, false), None);
+        assert_eq!(result(client), Err(CROM_ERR_UNANSWERED));
+        assert!(last_error().contains("rejected"), "{}", last_error());
+
+        crom_action_server_destroy(server);
+        assert_eq!(crom_action_client_ready(client, &mut ready), CROM_OK);
+        assert!(!ready);
+        crom_action_client_destroy(client);
+    }
+}
+
+#[test]
+fn misuse_is_refused_and_harms_nobody() {
+    let t = Test::new();
+    let (name, ty, not_one) = (c("/fib"), c(TYPE), c("std_msgs/msg/String"));
+    let (mut server, mut client) = (null_mut(), null_mut());
+    unsafe {
+        assert_eq!(crom_serve_action(null_mut(), name.as_ptr(), ty.as_ptr(), null(), &mut server), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_serve_action(t.component, null(), ty.as_ptr(), null(), &mut server), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_serve_action(t.component, name.as_ptr(), null(), null(), &mut server), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_serve_action(t.component, name.as_ptr(), ty.as_ptr(), null(), null_mut()), CROM_ERR_ARGUMENT);
+        assert_ne!(crom_serve_action(t.component, name.as_ptr(), not_one.as_ptr(), null(), &mut server), CROM_OK);
+        assert_eq!(
+            crom_action_client_create(null_mut(), name.as_ptr(), ty.as_ptr(), null(), &mut client),
+            CROM_ERR_ARGUMENT
+        );
+        assert_eq!(
+            crom_action_client_create(t.component, name.as_ptr(), ty.as_ptr(), null(), null_mut()),
+            CROM_ERR_ARGUMENT
+        );
+        assert_ne!(
+            crom_action_client_create(t.component, name.as_ptr(), not_one.as_ptr(), null(), &mut client),
+            CROM_OK
+        );
+        assert!(server.is_null() && client.is_null());
+    }
+    let (server, client) = (t.server("/fib"), t.client("/fib"));
+    let (mut data, mut len, mut flag, mut status) = (null(), 0, false, 0);
+    let bytes = sequence(&[1]);
+    unsafe {
+        assert_eq!(crom_action_server_poll(null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_server_when_busy(null_mut(), CROM_BUSY_QUEUE), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_server_when_busy(server, 7), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_server_when_busy(server, CROM_BUSY_REJECT), CROM_OK);
+        assert_eq!(crom_action_server_offer(null_mut(), &mut data, &mut len, &mut flag), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_server_offer(server, null_mut(), &mut len, &mut flag), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_server_offer(server, &mut data, null_mut(), &mut flag), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_server_offer(server, &mut data, &mut len, null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_server_decide(null_mut(), true), CROM_ERR_ARGUMENT);
+        // Nothing waits to be decided on, and nothing is being pursued.
+        assert_eq!(crom_action_server_decide(server, true), CROM_ERR_MESSAGE);
+        assert_eq!(crom_action_server_feedback(server, bytes.as_ptr(), bytes.len()), CROM_ERR_MESSAGE);
+        assert_eq!(
+            crom_action_server_finish(server, CROM_GOAL_SUCCEEDED, bytes.as_ptr(), bytes.len()),
+            CROM_ERR_MESSAGE
+        );
+        assert_eq!(crom_action_server_finish(server, 2, bytes.as_ptr(), bytes.len()), CROM_ERR_ARGUMENT);
+        assert_eq!(
+            crom_action_server_finish(null_mut(), CROM_GOAL_ABORTED, bytes.as_ptr(), bytes.len()),
+            CROM_ERR_ARGUMENT
+        );
+        assert_eq!(crom_action_server_feedback(server, null(), 8), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_server_goal(server, &mut data, &mut len, &mut flag, null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_server_goal(null_mut(), &mut data, &mut len, &mut flag, &mut flag), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_server_stop_requested(server, null_mut()), CROM_ERR_ARGUMENT);
+
+        assert_eq!(crom_action_client_send(null_mut(), bytes.as_ptr(), bytes.len()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_client_send(client, null(), 4), CROM_ERR_ARGUMENT);
+        // What is not a goal of this action is not sent.
+        assert_eq!(crom_action_client_send(client, [0u8, 1].as_ptr(), 2), CROM_ERR_MESSAGE);
+        assert_eq!(crom_action_client_feedback(client, true, null_mut(), &mut len, &mut flag), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_client_feedback(null_mut(), true, &mut data, &mut len, &mut flag), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_client_result(client, null_mut(), &mut data, &mut len, &mut flag), CROM_ERR_ARGUMENT);
+        assert_eq!(
+            crom_action_client_result(null_mut(), &mut status, &mut data, &mut len, &mut flag),
+            CROM_ERR_ARGUMENT
+        );
+        assert_eq!(crom_action_client_ready(client, null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_client_busy(client, null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_client_stop(null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_client_wait(client, 0, null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_action_client_wait(client, 1_000_000, &mut flag), CROM_OK);
+        assert!(!flag && !crom_in_step());
+        // With nothing sent, there is nothing to stop and nothing that ended.
+        assert_eq!(crom_action_client_stop(client), CROM_OK);
+        assert_eq!(result(client), Ok(None));
+        // After all that, a goal still goes through.
+        let sent = goal(1);
+        assert_eq!(crom_action_client_send(client, sent.as_ptr(), sent.len()), CROM_OK);
+        assert_eq!(step(server, true), Some((1, true)));
+        let done = sequence(&[0, 1, 1]);
+        assert_eq!(crom_action_server_finish(server, CROM_GOAL_SUCCEEDED, done.as_ptr(), done.len()), CROM_OK);
+        // The client learns that its goal was taken and asks for the result, which the
+        // server gives at its next look.
+        assert_eq!(result(client), Ok(None));
+        assert_eq!(crom_action_server_poll(server), CROM_OK);
+        assert_eq!(result(client), Ok(Some((CROM_GOAL_SUCCEEDED, vec![0, 1, 1]))));
+        crom_action_server_destroy(null_mut());
+        crom_action_client_destroy(null_mut());
+        crom_action_server_destroy(server);
+        crom_action_client_destroy(client);
+    }
+}

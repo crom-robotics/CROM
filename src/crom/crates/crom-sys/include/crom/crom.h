@@ -488,6 +488,114 @@ crom_status_t crom_client_ask(
  * must not block. */
 crom_status_t crom_client_wait(crom_client_t * client, int64_t timeout_ns, bool * arrived);
 
+/* ---- Actions: a goal that takes time, news while it is pursued, and how it ends ----
+ *
+ * No callbacks, no thread per goal, and nothing to keep track of. A server pursues one
+ * goal at a time; in each step it looks at what arrived, takes the next goal if it is
+ * free, and says how the one it pursues is going or how it ended:
+ *
+ *   crom_action_server_poll(server);
+ *   while (crom_action_server_offer(server, &data, &len, &any) == CROM_OK && any) {
+ *     crom_action_server_decide(server, wanted(data, len));   // take it or not
+ *   }
+ *   crom_action_server_goal(server, &data, &len, &any, &started);
+ *   if (any) { ... crom_action_server_feedback(...) or crom_action_server_finish(...) }
+ *
+ * A client sends a goal and looks in later steps at its news and at how it ended.
+ * Goals, results and news are encoded messages (CDR) of `<action type>_Goal`, `_Result`
+ * and `_Feedback`. An action is what it is in ROS 2: `ros2 action` works on it.
+ */
+
+typedef struct crom_action_server_t crom_action_server_t;
+typedef struct crom_action_client_t crom_action_client_t;
+
+enum
+{
+  CROM_BUSY_REPLACE = 0,  /* a newer goal comes next: the server is told to stop (default) */
+  CROM_BUSY_QUEUE = 1,    /* a newer goal waits its turn */
+  CROM_BUSY_REJECT = 2    /* a newer goal is rejected */
+};
+
+enum
+{
+  CROM_GOAL_SUCCEEDED = 4,  /* reached */
+  CROM_GOAL_CANCELED = 5,   /* given up because it was asked to stop */
+  CROM_GOAL_ABORTED = 6     /* given up by the server */
+};
+
+/* Serves action `name` of type `action_type` (`pkg/action/Name`), one goal at a time. */
+crom_status_t crom_serve_action(
+  crom_component_t * component, const char * name, const char * action_type,
+  const crom_options_t * options, crom_action_server_t ** server);
+void crom_action_server_destroy(crom_action_server_t * server);
+
+/* What to do with a goal that arrives while another is pursued: one of CROM_BUSY_*. */
+crom_status_t crom_action_server_when_busy(crom_action_server_t * server, int32_t busy);
+
+/* Looks at what arrived: attends whoever asks for results or asks to stop. Once per
+ * step, before the calls below. */
+crom_status_t crom_action_server_poll(crom_action_server_t * server);
+
+/* While no goal is pursued: the next goal that was asked for (`*available` tells), to
+ * be taken or not with crom_action_server_decide. `*data` stays valid until then. */
+crom_status_t crom_action_server_offer(
+  crom_action_server_t * server, const uint8_t ** data, size_t * len, bool * available);
+crom_status_t crom_action_server_decide(crom_action_server_t * server, bool accept);
+
+/* The goal being pursued (`*available` tells), and whether it was taken in this step:
+ * the moment to start from scratch. `*data` stays valid until the goal ends. */
+crom_status_t crom_action_server_goal(
+  crom_action_server_t * server, const uint8_t ** data, size_t * len, bool * available,
+  bool * started);
+
+/* Whether the goal being pursued was asked to stop: by whoever asked for it, or by a
+ * newer goal (CROM_BUSY_REPLACE). */
+crom_status_t crom_action_server_stop_requested(crom_action_server_t * server, bool * requested);
+
+/* Says how the goal being pursued is going. */
+crom_status_t crom_action_server_feedback(
+  crom_action_server_t * server, const uint8_t * data, size_t len);
+
+/* Says how the goal being pursued ended (one of CROM_GOAL_*), with its result. The
+ * server is free for the next goal. */
+crom_status_t crom_action_server_finish(
+  crom_action_server_t * server, int32_t status, const uint8_t * data, size_t len);
+
+/* Asks action `name`. It does not need to be served yet. */
+crom_status_t crom_action_client_create(
+  crom_component_t * component, const char * name, const char * action_type,
+  const crom_options_t * options, crom_action_client_t ** client);
+void crom_action_client_destroy(crom_action_client_t * client);
+
+/* Whether a server of the action is there. A goal sent while there is none is asked of nobody. */
+crom_status_t crom_action_client_ready(crom_action_client_t * client, bool * ready);
+
+/* Sends a goal, which becomes the one this client follows. It does not wait. */
+crom_status_t crom_action_client_send(crom_action_client_t * client, const uint8_t * data, size_t len);
+
+/* News of the goal this client follows, once (`*available` tells): the latest one, or
+ * with `latest` false the next one in order. `*data` stays valid until the next call. */
+crom_status_t crom_action_client_feedback(
+  crom_action_client_t * client, bool latest, const uint8_t ** data, size_t * len,
+  bool * available);
+
+/* How the goal this client follows ended, once, when it has (`*available` tells): one of
+ * CROM_GOAL_* and its result. A goal the server did not take is CROM_ERR_UNANSWERED. */
+crom_status_t crom_action_client_result(
+  crom_action_client_t * client, int32_t * status, const uint8_t ** data, size_t * len,
+  bool * available);
+
+/* Whether this client follows a goal that has not ended yet. */
+crom_status_t crom_action_client_busy(crom_action_client_t * client, bool * busy);
+
+/* Asks the server to stop pursuing the goal this client follows. */
+crom_status_t crom_action_client_stop(crom_action_client_t * client);
+
+/* Blocks until something may have happened to the goal, for at most `timeout_ns`.
+ * Refused inside a step (CROM_ERR_WOULD_BLOCK). */
+crom_status_t crom_action_client_wait(
+  crom_action_client_t * client, int64_t timeout_ns, bool * happened);
+
 /* ---- Parameters: values with a name, a type and limits ----
  *
  * A parameter is declared with its default value, which fixes its type, and with what

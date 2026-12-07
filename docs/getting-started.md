@@ -519,7 +519,9 @@ identifiers. The client is one call, `fibonacci.ask(&goal, timeout, |news| ...)`
 waits for the server, sends the goal, hears the news and returns how it ended.
 `fibonacci_action_client 30 3` asks the server to stop after three pieces of news, and
 `fibonacci_action_client -1` asks for something the server does not take. (A server that
-pursues several goals at once has them by name: `serve_action_goals`.)
+pursues several goals at once has them by name: `serve_action_goals`, in Rust.)
+`fibonacci_action_server_cpp`, `_py` and the clients with the same endings are the same
+programs in C++ and Python: any client asks any server.
 
 With the router of section 2 running it is an action of ROS 2, in both directions:
 

@@ -407,6 +407,15 @@ impl Generator {
                 t.name
             );
         }
+        if t.kind == InterfaceKind::Action && t.base_name() == t.name {
+            // What crom::ActionServer and crom::ActionClient need to know of an action.
+            let _ = writeln!(
+                out,
+                "  /// What is asked for, what comes at the end, and the news in between.\n  \
+                 using Goal = {0}_Goal;\n  using Result = {0}_Result;\n  using Feedback = {0}_Feedback;",
+                t.name
+            );
+        }
         if !spec.constants.is_empty() {
             out.push('\n');
         }

@@ -61,9 +61,17 @@ foreach(program add_two_ints_server add_two_ints_client)
   install(TARGETS ${program}_cpp DESTINATION lib/${PROJECT_NAME})
 endforeach()
 
+# And an action has its goal, its result and its news.
+foreach(program fibonacci_action_server fibonacci_action_client)
+  add_executable(${program}_cpp cpp/${program}.cpp)
+  target_link_libraries(${program}_cpp crom_cpp::crom_cpp)
+  crom_generate_interfaces(${program}_cpp example_interfaces/action/Fibonacci)
+  install(TARGETS ${program}_cpp DESTINATION lib/${PROJECT_NAME})
+endforeach()
+
 # And in Python: `ros2 run crom_examples talker_py`, `listener_py`...
 foreach(program talker listener relay metronome pipeline heater add_two_ints_server add_two_ints_client
-    cruise)
+    cruise fibonacci_action_server fibonacci_action_client)
   install(PROGRAMS py/${program}.py DESTINATION lib/${PROJECT_NAME} RENAME ${program}_py)
 endforeach()
 

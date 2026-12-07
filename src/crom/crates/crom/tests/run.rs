@@ -791,3 +791,34 @@ fn a_sequence_ends_when_a_step_says_so_or_fails() {
     let report = Sequence::new().run(every(1).max_cycles(3)).unwrap();
     assert_eq!((report.whole.steps, report.stages.len()), (3, 0));
 }
+
+#[test]
+fn a_step_looks_at_its_inputs_it_does_not_wait_for_them() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut input = c.connect::<Text>("/chatter").unwrap();
+    let mut refused = None;
+    let report = c
+        .run(every(1).max_cycles(3), &mut input, |ctx, input| {
+            if ctx.cycle() == 1 {
+                refused = Some(input.wait(Duration::from_secs(20)));
+            }
+            // Looking is always allowed, and so is a wait of no time at all.
+            assert!(!input.updated()?);
+            assert!(!input.wait(Duration::ZERO)?);
+            Ok(())
+        })
+        .unwrap();
+    match refused {
+        Some(Err(Error::WouldBlock { name, what })) => {
+            assert_eq!(name, "/chatter");
+            assert!(what.contains("updated()"), "{what}");
+        }
+        other => panic!("not refused: {other:?}"),
+    }
+    assert_eq!((report.steps, report.deadline_misses), (3, 0), "the step did not wait");
+    // Outside a step, an input waits as it says.
+    let started = Instant::now();
+    assert!(!input.wait(Duration::from_millis(30)).unwrap());
+    assert!(started.elapsed() >= Duration::from_millis(30));
+}

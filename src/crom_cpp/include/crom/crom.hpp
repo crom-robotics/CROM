@@ -28,6 +28,7 @@
 // in CMake. Every failure is a crom::Error. An object is used by one thread at a time;
 // different objects may be used from different threads.
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -303,6 +304,16 @@ struct ParamCodec<std::vector<std::string>>
     const auto texts = param_items<const char *>(value);
     return std::vector<std::string>(texts.begin(), texts.end());
   }
+};
+
+struct ActionServerDeleter
+{
+  void operator()(crom_action_server_t * handle) const noexcept {crom_action_server_destroy(handle);}
+};
+
+struct ActionClientDeleter
+{
+  void operator()(crom_action_client_t * handle) const noexcept {crom_action_client_destroy(handle);}
 };
 
 struct ServerDeleter
@@ -833,6 +844,299 @@ private:
   std::vector<std::uint8_t> buffer_;
 };
 
+/// What a server of an action does with a goal that arrives while it pursues another.
+enum class WhenBusy
+{
+  Replace = CROM_BUSY_REPLACE,  ///< It comes next: the server is told to stop (the default).
+  Queue = CROM_BUSY_QUEUE,      ///< It waits its turn.
+  Reject = CROM_BUSY_REJECT     ///< It is rejected.
+};
+
+/// How a goal ended.
+enum class GoalStatus
+{
+  Succeeded = CROM_GOAL_SUCCEEDED,  ///< Reached.
+  Canceled = CROM_GOAL_CANCELED,    ///< Given up because it was asked to stop.
+  Aborted = CROM_GOAL_ABORTED       ///< Given up by the server.
+};
+
+/// The server of an action, one goal at a time. `A` is a generated action type, such as
+/// `example_interfaces::Fibonacci`, with its `Goal`, `Result` and `Feedback`.
+///
+/// There is no callback, no thread, and nothing to keep track of: the step asks for the
+/// goal to work on, and says how it is going or how it ended.
+///
+///   auto fibonacci = component.serve_action<example_interfaces::Fibonacci>("/fibonacci");
+///   // In the step:
+///   if (const auto * goal = fibonacci.goal()) {
+///     if (fibonacci.started()) { /* a new goal: start from scratch */ }
+///     if (fibonacci.stop_requested()) {
+///       fibonacci.canceled(so_far);
+///     } else if (done) {
+///       fibonacci.succeed(result);
+///     } else {
+///       fibonacci.feedback(news);
+///     }
+///   }
+template<typename A>
+class ActionServer
+{
+public:
+  using Goal = typename A::Goal;
+  using Result = typename A::Result;
+  using Feedback = typename A::Feedback;
+
+  ActionServer(ActionServer &&) noexcept = default;
+  ActionServer & operator=(ActionServer &&) noexcept = default;
+
+  /// Which goals this server takes: the others are rejected, and never reach the step.
+  /// Without it, every goal is taken.
+  void accept_if(std::function<bool(const Goal &)> accept) {accept_ = std::move(accept);}
+
+  /// What to do with a goal that arrives while another is pursued. By default the newer
+  /// one wins: the server is told to stop the one it has.
+  void when_busy(WhenBusy busy)
+  {
+    detail::check(crom_action_server_when_busy(handle_.get(), static_cast<std::int32_t>(busy)));
+  }
+
+  /// The goal to work on, or null: the one being pursued, or the next one that was asked
+  /// for, which is taken here. Call it in every step: it is also what attends whoever
+  /// asks for results or asks to stop.
+  const Goal * goal()
+  {
+    detail::check(crom_action_server_poll(handle_.get()));
+    const std::uint8_t * data = nullptr;
+    std::size_t size = 0;
+    bool available = false;
+    // The next goal this server takes; the ones it does not take are told so.
+    for (;; ) {
+      detail::check(crom_action_server_offer(handle_.get(), &data, &size, &available));
+      if (!available) {
+        break;
+      }
+      bool wanted = false;
+      try {
+        Goal offered;
+        cdr::decode(data, size, offered);
+        wanted = !accept_ || accept_(offered);
+      } catch (...) {
+        // What is not a goal, or what the filter cannot judge, is not taken.
+      }
+      detail::check(crom_action_server_decide(handle_.get(), wanted));
+      if (wanted) {
+        break;
+      }
+    }
+    detail::check(crom_action_server_goal(handle_.get(), &data, &size, &available, &started_));
+    if (!available) {
+      goal_.reset();
+    } else if (started_ || !goal_) {
+      Goal taken;
+      cdr::decode(data, size, taken);
+      goal_ = std::move(taken);
+    }
+    return goal_ ? &*goal_ : nullptr;
+  }
+
+  /// Whether the goal goal() just gave is a new one: the moment to start from scratch.
+  bool started() const {return started_;}
+
+  /// Whether the goal being pursued was asked to stop: by whoever asked for it, or by a
+  /// newer goal.
+  bool stop_requested()
+  {
+    bool requested = false;
+    detail::check(crom_action_server_stop_requested(handle_.get(), &requested));
+    return requested;
+  }
+
+  /// Says how the goal is going.
+  void feedback(const Feedback & feedback)
+  {
+    detail::encode_into(feedback, buffer_);
+    detail::check(crom_action_server_feedback(handle_.get(), buffer_.data(), buffer_.size()));
+  }
+
+  /// The goal was reached: the server is free for the next one.
+  void succeed(const Result & result) {finish(GoalStatus::Succeeded, result);}
+  /// The server gives the goal up.
+  void abort(const Result & result) {finish(GoalStatus::Aborted, result);}
+  /// The goal was given up because it was asked to stop.
+  void canceled(const Result & result) {finish(GoalStatus::Canceled, result);}
+
+private:
+  friend class Component;
+  explicit ActionServer(crom_action_server_t * handle)
+  : handle_(handle) {}
+
+  void finish(GoalStatus status, const Result & result)
+  {
+    detail::encode_into(result, buffer_);
+    detail::check(
+      crom_action_server_finish(
+        handle_.get(), static_cast<std::int32_t>(status), buffer_.data(), buffer_.size()));
+    goal_.reset();
+  }
+
+  std::unique_ptr<crom_action_server_t, detail::ActionServerDeleter> handle_;
+  std::vector<std::uint8_t> buffer_;
+  std::optional<Goal> goal_;
+  std::function<bool(const Goal &)> accept_;
+  bool started_ = false;
+};
+
+/// How a goal ended, and what it left.
+template<typename A>
+struct Outcome
+{
+  GoalStatus status;
+  typename A::Result result;
+};
+
+/// A client of an action. `A` is a generated action type.
+///
+///   auto fibonacci = component.action_client<example_interfaces::Fibonacci>("/fibonacci");
+///   // One call, in a program without a cycle:
+///   const auto outcome = fibonacci.ask(goal, 60s, [](const auto & news) { /* ... */ });
+///   // In a step, which must not wait:
+///   fibonacci.send(goal);
+///   if (auto news = fibonacci.feedback()) { /* the latest news */ }
+///   if (auto outcome = fibonacci.result()) { /* it ended */ }
+template<typename A>
+class ActionClient
+{
+public:
+  using Goal = typename A::Goal;
+  using Result = typename A::Result;
+  using Feedback = typename A::Feedback;
+
+  ActionClient(ActionClient &&) noexcept = default;
+  ActionClient & operator=(ActionClient &&) noexcept = default;
+
+  /// Whether a server of the action is there. A goal sent while there is none is asked
+  /// of nobody.
+  bool server_ready()
+  {
+    bool ready = false;
+    detail::check(crom_action_client_ready(handle_.get(), &ready));
+    return ready;
+  }
+
+  /// Sends a goal, which becomes the one this client follows. It does not wait.
+  void send(const Goal & goal)
+  {
+    detail::encode_into(goal, buffer_);
+    detail::check(crom_action_client_send(handle_.get(), buffer_.data(), buffer_.size()));
+  }
+
+  /// The latest news of the goal this client follows, once; nothing when there is
+  /// nothing newer than what was already given.
+  std::optional<Feedback> feedback() {return news(true);}
+
+  /// How the goal this client follows ended, once, when it has; nothing until then, and
+  /// afterwards. A goal the server did not take throws (Status::Unanswered).
+  std::optional<Outcome<A>> result()
+  {
+    const std::uint8_t * data = nullptr;
+    std::size_t size = 0;
+    std::int32_t status = 0;
+    bool available = false;
+    detail::check(crom_action_client_result(handle_.get(), &status, &data, &size, &available));
+    if (!available) {
+      return std::nullopt;
+    }
+    Outcome<A> outcome{static_cast<GoalStatus>(status), Result()};
+    cdr::decode(data, size, outcome.result);
+    return outcome;
+  }
+
+  /// Whether this client follows a goal that has not ended yet.
+  bool busy()
+  {
+    bool busy = false;
+    detail::check(crom_action_client_busy(handle_.get(), &busy));
+    return busy;
+  }
+
+  /// Asks the server to stop pursuing the goal this client follows. The goal still ends,
+  /// and result() tells how.
+  void stop() {detail::check(crom_action_client_stop(handle_.get()));}
+
+  /// Asks for a goal and waits until it ends, all in one: waits for a server if there is
+  /// none yet, sends the goal, calls `on_news(const Feedback &)` with each piece of news,
+  /// and returns how it ended. Within `timeout` in all; past it the server is asked to
+  /// stop and a crom::Error (Status::Unanswered) is thrown, as it is if nobody serves or
+  /// the goal is not taken.
+  ///
+  /// For a program without a cycle. Inside a step it is refused (Status::WouldBlock): a
+  /// step must not wait, or it loses its pace. There, send(), feedback() and result().
+  template<typename F>
+  Outcome<A> ask(const Goal & goal, std::chrono::nanoseconds timeout, F && on_news)
+  {
+    if (crom_in_step()) {
+      throw Error(
+              Status::WouldBlock,
+              "ask() waits; in a step use send() and, in the cycles that follow, feedback() and "
+              "result()");
+    }
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (!server_ready()) {
+      if (std::chrono::steady_clock::now() >= deadline) {
+        throw Error(Status::Unanswered, "nobody serves the action");
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    send(goal);
+    for (;; ) {
+      // Every piece of news, in order: whoever waits here has time for all of them.
+      while (auto heard = news(false)) {
+        on_news(static_cast<const Feedback &>(*heard));
+      }
+      if (auto outcome = result()) {
+        return std::move(*outcome);
+      }
+      const auto left = deadline - std::chrono::steady_clock::now();
+      if (left <= std::chrono::nanoseconds::zero()) {
+        // Nobody is waiting for it any more.
+        stop();
+        throw Error(Status::Unanswered, "the goal did not end in time");
+      }
+      bool happened = false;
+      const auto slice = std::min<std::chrono::nanoseconds>(left, std::chrono::milliseconds(50));
+      detail::check(crom_action_client_wait(handle_.get(), detail::to_ns(slice), &happened));
+    }
+  }
+
+  /// Like ask(), without caring for the news.
+  Outcome<A> ask(const Goal & goal, std::chrono::nanoseconds timeout = std::chrono::seconds(60))
+  {
+    return ask(goal, timeout, [](const Feedback &) {});
+  }
+
+private:
+  friend class Component;
+  explicit ActionClient(crom_action_client_t * handle)
+  : handle_(handle) {}
+
+  std::optional<Feedback> news(bool latest)
+  {
+    const std::uint8_t * data = nullptr;
+    std::size_t size = 0;
+    bool available = false;
+    detail::check(crom_action_client_feedback(handle_.get(), latest, &data, &size, &available));
+    if (!available) {
+      return std::nullopt;
+    }
+    Feedback heard;
+    cdr::decode(data, size, heard);
+    return heard;
+  }
+
+  std::unique_ptr<crom_action_client_t, detail::ActionClientDeleter> handle_;
+  std::vector<std::uint8_t> buffer_;
+};
+
 /// How serious a message for people is.
 enum class Level
 {
@@ -1182,6 +1486,26 @@ public:
   /// applies the changes asked for. run() does it between steps; a component that runs
   /// a loop of its own calls it there.
   void serve_parameters() {detail::check(crom_component_serve_parameters(handle_.get()));}
+
+  /// Serves an action, one goal at a time. `A` is a generated action type.
+  template<typename A>
+  ActionServer<A> serve_action(const std::string & name, const Options & options = Options())
+  {
+    const crom_options_t c = detail::to_c(options);
+    crom_action_server_t * handle = nullptr;
+    detail::check(crom_serve_action(handle_.get(), name.c_str(), A::TYPE, &c, &handle));
+    return ActionServer<A>(handle);
+  }
+
+  /// Asks an action. It does not need to be served yet.
+  template<typename A>
+  ActionClient<A> action_client(const std::string & name, const Options & options = Options())
+  {
+    const crom_options_t c = detail::to_c(options);
+    crom_action_client_t * handle = nullptr;
+    detail::check(crom_action_client_create(handle_.get(), name.c_str(), A::TYPE, &c, &handle));
+    return ActionClient<A>(handle);
+  }
 
   /// Serves a service: the requests of every client arrive here. `S` is a generated
   /// service type; the capacity of `options` is the largest request and the largest

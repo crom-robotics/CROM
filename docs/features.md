@@ -134,7 +134,8 @@ answers a request). A client is one call (`ask`): it waits for the server if it 
 there yet, sends the request and returns the answer, or says what was missing. Nothing to
 spin, no futures, and no way to deadlock by asking from the wrong place.
 
-**A step never waits for somebody else.** A component that runs cycles has a pace to keep,
+**A step never waits for somebody else.** That holds for an input too: a step looks at
+whether there is something new, it does not wait for it. A component that runs cycles has a pace to keep,
 and a server that is slow to answer must not take it away. So inside a step the calls
 that wait (`ask`, and waiting for a goal to end) are refused, by CROM and not by
 convention, with an error that says what to use: the step asks in one cycle (`call`) and
@@ -156,7 +157,8 @@ ones it pursues are going, and how they end; it learns in the same step that one
 asked to stop. Several goals are pursued side by side by one loop, at the pace the
 schedule of the component sets, without a thread per goal. A client sends a goal and looks
 later at what happened to it. An action is what it is in ROS 2 (three services and two
-topics, with the same messages), so the two worlds ask each other. (In Rust for now.)
+topics, with the same messages), so the two worlds ask each other. In Rust, C++, Python
+and C.
 
 The usual server pursues one goal at a time, and for it there is nothing to keep track
 of: its step asks for the goal to work on (`goal()`), and says how it is going

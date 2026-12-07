@@ -49,7 +49,7 @@ if(BUILD_TESTING)
   crom_generate_interfaces(test_api
     std_msgs/msg/String sensor_msgs/msg/Image geometry_msgs/msg/PoseWithCovariance
     rcl_interfaces/msg/ParameterDescriptor sensor_msgs/msg/NavSatStatus std_msgs/msg/Empty
-    example_interfaces/srv/AddTwoInts)
+    example_interfaces/srv/AddTwoInts example_interfaces/action/Fibonacci)
 
   # Every installed interface, generated and compiled, against messages serialized by ROS 2.
   set(all_dir "${CMAKE_CURRENT_BINARY_DIR}/crom_generated/all")

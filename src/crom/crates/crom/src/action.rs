@@ -533,9 +533,90 @@ pub struct BytesActionClient {
     // The goals the server pursues for this client.
     pursued: Vec<GoalId>,
     events: VecDeque<BytesActionEvent>,
+    // The simple way: the one goal this client follows, its news not handed out yet,
+    // how it ended (`Err` for a goal the server did not take), and what was lent last.
+    followed: Option<GoalId>,
+    news: VecDeque<Vec<u8>>,
+    outcome: Option<Result<(GoalStatus, Vec<u8>), ()>>,
+    lent: Vec<u8>,
 }
 
 impl BytesActionClient {
+    /// Sends a goal, which becomes the one this client follows: [`BytesActionClient::feedback`]
+    /// and [`BytesActionClient::result`] speak of it. It does not wait.
+    pub fn send(&mut self, goal: &[u8]) -> Result<(), Error> {
+        let id = self.send_goal(goal)?;
+        self.news.clear();
+        (self.followed, self.outcome) = (Some(id), None);
+        Ok(())
+    }
+
+    // Looks at what happened and keeps what is about the goal this client follows.
+    fn follow(&mut self) -> Result<(), Error> {
+        while let Some(event) = self.take()? {
+            match event {
+                BytesActionEvent::Feedback(id, news) if Some(id) == self.followed => self.news.push_back(news),
+                BytesActionEvent::Rejected(id) if Some(id) == self.followed => self.outcome = Some(Err(())),
+                BytesActionEvent::Finished(id, status, result) if Some(id) == self.followed => {
+                    self.outcome = Some(Ok((status, result)));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// News of the goal this client follows, once: the latest one (the older ones are
+    /// dropped), or with `latest` false the next one in order. `None` when there is
+    /// nothing that was not given yet.
+    pub fn feedback(&mut self, latest: bool) -> Result<Option<&[u8]>, Error> {
+        self.follow()?;
+        let news = if latest { self.news.drain(..).next_back() } else { self.news.pop_front() };
+        Ok(match news {
+            Some(news) => {
+                self.lent = news;
+                Some(&self.lent)
+            }
+            None => None,
+        })
+    }
+
+    /// How the goal this client follows ended, once, when it has: its status and its
+    /// result. `None` until then, and afterwards. A goal the server did not take is an
+    /// [`Error::Unanswered`].
+    pub fn result(&mut self) -> Result<Option<(GoalStatus, &[u8])>, Error> {
+        self.follow()?;
+        match self.outcome.take() {
+            None => Ok(None),
+            Some(ended) => {
+                self.followed = None;
+                match ended {
+                    Ok((status, result)) => {
+                        self.lent = result;
+                        Ok(Some((status, &self.lent)))
+                    }
+                    Err(()) => Err(Error::Unanswered {
+                        name: self.name.clone(),
+                        reason: "the server rejected the goal".to_string(),
+                    }),
+                }
+            }
+        }
+    }
+
+    /// Whether this client follows a goal that has not ended yet.
+    pub fn busy(&self) -> bool {
+        self.followed.is_some()
+    }
+
+    /// Asks the server to stop pursuing the goal this client follows.
+    pub fn stop(&mut self) -> Result<(), Error> {
+        match self.followed {
+            Some(id) => self.cancel(id),
+            None => Ok(()),
+        }
+    }
+
     /// Fully qualified name of the action.
     pub fn name(&self) -> &str {
         &self.name
@@ -737,6 +818,10 @@ impl<S: Source> Component<S> {
             results: BTreeMap::new(),
             pursued: Vec::new(),
             events: VecDeque::new(),
+            followed: None,
+            news: VecDeque::new(),
+            outcome: None,
+            lent: Vec::new(),
         })
     }
 
@@ -748,16 +833,19 @@ impl<S: Source> Component<S> {
     /// Like [`Component::serve_action`], with options: `capacity` is the largest
     /// message of the action.
     pub fn serve_action_with<A: Action>(&mut self, name: &str, options: Options) -> Result<ActionServer<A>, Error> {
-        let raw = self.serve_action_bytes(name, A::TYPE, options)?;
-        Ok(ActionServer {
-            raw,
-            buffer: Vec::new(),
-            current: None,
-            started: false,
-            accept: None,
-            busy: WhenBusy::default(),
-            replaced: false,
-        })
+        let raw = self.serve_goal_bytes(name, A::TYPE, options)?;
+        Ok(ActionServer { raw, buffer: Vec::new(), goal: None, accept: None })
+    }
+
+    /// Serves an action, one goal at a time, whose type is only known by name, as
+    /// encoded messages.
+    pub fn serve_goal_bytes(
+        &mut self,
+        name: &str,
+        action_type: &str,
+        options: Options,
+    ) -> Result<BytesGoalServer, Error> {
+        Ok(BytesGoalServer::new(self.serve_action_bytes(name, action_type, options)?))
     }
 
     /// Serves an action whose server pursues several goals at once, each with its name.
@@ -911,6 +999,142 @@ pub enum WhenBusy {
 
 type Accept<A> = Box<dyn FnMut(&<A as Action>::Goal) -> bool + Send>;
 
+/// The server of an action, one goal at a time, as encoded messages. What
+/// [`ActionServer`] is made of, and what the bindings to other languages use.
+#[derive(Debug)]
+pub struct BytesGoalServer {
+    raw: BytesActionServer,
+    current: Option<(GoalId, Vec<u8>)>,
+    // Taken from the ones asked for, and waiting to be decided on.
+    offered: Option<(GoalId, Vec<u8>)>,
+    started: bool,
+    busy: WhenBusy,
+    // A newer goal waits for this one to stop.
+    replaced: bool,
+}
+
+impl BytesGoalServer {
+    fn new(raw: BytesActionServer) -> Self {
+        BytesGoalServer {
+            raw,
+            current: None,
+            offered: None,
+            started: false,
+            busy: WhenBusy::default(),
+            replaced: false,
+        }
+    }
+
+    /// Fully qualified name of the action.
+    pub fn name(&self) -> &str {
+        self.raw.name()
+    }
+
+    /// What to do with a goal that arrives while another is pursued.
+    pub fn when_busy(&mut self, busy: WhenBusy) {
+        self.busy = busy;
+    }
+
+    /// Looks at what arrived: attends whoever asks for results or asks to stop, and
+    /// deals with the goals that arrive while another is pursued. Once per step, before
+    /// anything else.
+    pub fn poll(&mut self) -> Result<(), Error> {
+        self.started = false;
+        if self.current.is_none() {
+            return self.raw.poll();
+        }
+        match self.busy {
+            WhenBusy::Reject => {
+                while let Some((id, _)) = self.raw.take_goal()? {
+                    self.raw.reject(id)?;
+                }
+            }
+            WhenBusy::Queue => self.raw.poll()?,
+            WhenBusy::Replace => {
+                self.raw.poll()?;
+                self.replaced |= self.raw.waiting() > 0;
+            }
+        }
+        Ok(())
+    }
+
+    /// While no goal is pursued: the next goal that was asked for, to be taken or not
+    /// with [`BytesGoalServer::decide`]. `None` when there is none, or the server is busy.
+    pub fn offer(&mut self) -> Result<Option<&[u8]>, Error> {
+        if self.current.is_some() {
+            return Ok(None);
+        }
+        if self.offered.is_none() {
+            self.offered = self.raw.take_goal()?.map(|(id, goal)| (id, goal.to_vec()));
+        }
+        Ok(self.offered.as_ref().map(|(_, goal)| goal.as_slice()))
+    }
+
+    /// Takes the goal [`BytesGoalServer::offer`] gave, which becomes the one being
+    /// pursued, or tells whoever asked that this server does not take it.
+    pub fn decide(&mut self, accept: bool) -> Result<(), Error> {
+        let (id, goal) =
+            self.offered.take().ok_or_else(|| message_error(&self.raw.name, "no goal waits to be decided on"))?;
+        if accept {
+            self.raw.accept(id)?;
+            self.current = Some((id, goal));
+            self.started = true;
+            self.replaced = false;
+            Ok(())
+        } else {
+            self.raw.reject(id)
+        }
+    }
+
+    /// The goal being pursued, as a message.
+    pub fn goal(&self) -> Option<&[u8]> {
+        self.current.as_ref().map(|(_, goal)| goal.as_slice())
+    }
+
+    /// Whether the goal being pursued was taken in this step: the moment to start from scratch.
+    pub fn started(&self) -> bool {
+        self.started
+    }
+
+    /// Whether the goal being pursued was asked to stop: by whoever asked for it, or by
+    /// a newer goal.
+    pub fn stop_requested(&mut self) -> Result<bool, Error> {
+        match &self.current {
+            Some((id, _)) => Ok(self.replaced || self.raw.cancel_requested(*id)?),
+            None => Ok(false),
+        }
+    }
+
+    fn pursued(&self) -> Result<GoalId, Error> {
+        self.current
+            .as_ref()
+            .map(|(id, _)| *id)
+            .ok_or_else(|| message_error(&self.raw.name, "no goal is being pursued"))
+    }
+
+    /// Says how the goal is going: a message of the feedback type of the action.
+    pub fn feedback(&mut self, feedback: &[u8]) -> Result<(), Error> {
+        let id = self.pursued()?;
+        self.raw.feedback(id, feedback)
+    }
+
+    /// Says how the goal ended ([`GoalStatus::Succeeded`], `Canceled` or `Aborted`), with
+    /// a message of the result type of the action. The server is free for the next goal.
+    pub fn finish(&mut self, status: GoalStatus, result: &[u8]) -> Result<(), Error> {
+        let id = self.pursued()?;
+        match status {
+            GoalStatus::Succeeded => self.raw.succeed(id, result)?,
+            // Stopped for a newer goal is not what whoever asked for it asked: given up.
+            GoalStatus::Canceled if self.raw.status(id) == GoalStatus::Canceling => self.raw.canceled(id, result)?,
+            GoalStatus::Canceled | GoalStatus::Aborted => self.raw.abort(id, result)?,
+            _ => return Err(message_error(&self.raw.name, "a goal ends as succeeded, canceled or aborted")),
+        }
+        self.current = None;
+        self.replaced = false;
+        Ok(())
+    }
+}
+
 /// The server of an action, one goal at a time.
 ///
 /// There is nothing to keep track of: the step asks for the goal, works on it, and says
@@ -932,19 +1156,15 @@ type Accept<A> = Box<dyn FnMut(&<A as Action>::Goal) -> bool + Send>;
 /// }
 /// ```
 pub struct ActionServer<A: Action> {
-    raw: BytesActionServer,
+    raw: BytesGoalServer,
     buffer: Vec<u8>,
-    current: Option<(GoalId, A::Goal)>,
-    started: bool,
+    goal: Option<A::Goal>,
     accept: Option<Accept<A>>,
-    busy: WhenBusy,
-    // A newer goal waits for this one to stop.
-    replaced: bool,
 }
 
 impl<A: Action> std::fmt::Debug for ActionServer<A> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ActionServer").field("name", &self.raw.name).field("busy", &self.busy).finish()
+        f.debug_struct("ActionServer").field("name", &self.raw.name()).finish()
     }
 }
 
@@ -963,66 +1183,39 @@ impl<A: Action> ActionServer<A> {
     /// What to do with a goal that arrives while another is pursued. By default the
     /// newer one wins: the server is told to stop the one it has ([`WhenBusy::Replace`]).
     pub fn when_busy(&mut self, busy: WhenBusy) {
-        self.busy = busy;
+        self.raw.when_busy(busy);
     }
 
     /// The goal to work on, if there is one: the one being pursued, or the next one
     /// that was asked for, which is taken here. Call it in every step: it is also what
     /// attends whoever asks for results or asks to stop.
     pub fn goal(&mut self) -> Result<Option<&A::Goal>, Error> {
-        self.started = false;
-        if self.current.is_none() {
-            // The next goal this server takes; the ones it does not take are told so.
-            while let Some((id, bytes)) = self.raw.take_goal()? {
-                let goal = A::Goal::decode(bytes).ok().filter(|goal| self.accept.as_mut().map_or(true, |f| f(goal)));
-                match goal {
-                    Some(goal) => {
-                        self.raw.accept(id)?;
-                        self.current = Some((id, goal));
-                        self.started = true;
-                        self.replaced = false;
-                        break;
-                    }
-                    None => self.raw.reject(id)?,
-                }
-            }
-        } else {
-            match self.busy {
-                WhenBusy::Reject => {
-                    while let Some((id, _)) = self.raw.take_goal()? {
-                        self.raw.reject(id)?;
-                    }
-                }
-                WhenBusy::Queue => self.raw.poll()?,
-                WhenBusy::Replace => {
-                    self.raw.poll()?;
-                    self.replaced |= self.raw.waiting() > 0;
-                }
+        self.raw.poll()?;
+        // The next goal this server takes; the ones it does not take are told so.
+        while let Some(bytes) = self.raw.offer()? {
+            let goal = A::Goal::decode(bytes).ok().filter(|goal| self.accept.as_mut().map_or(true, |f| f(goal)));
+            self.raw.decide(goal.is_some())?;
+            if goal.is_some() {
+                self.goal = goal;
+                break;
             }
         }
-        Ok(self.current.as_ref().map(|(_, goal)| goal))
+        if self.raw.goal().is_none() {
+            self.goal = None;
+        }
+        Ok(self.goal.as_ref())
     }
 
     /// Whether the goal [`ActionServer::goal`] just gave is a new one: the moment to
     /// start from scratch.
     pub fn started(&self) -> bool {
-        self.started
+        self.raw.started()
     }
 
     /// Whether the goal being pursued was asked to stop: by whoever asked for it, or by
     /// a newer goal ([`WhenBusy::Replace`]).
     pub fn stop_requested(&mut self) -> Result<bool, Error> {
-        match &self.current {
-            Some((id, _)) => Ok(self.replaced || self.raw.cancel_requested(*id)?),
-            None => Ok(false),
-        }
-    }
-
-    fn pursued(&self) -> Result<GoalId, Error> {
-        self.current
-            .as_ref()
-            .map(|(id, _)| *id)
-            .ok_or_else(|| message_error(&self.raw.name, "no goal is being pursued"))
+        self.raw.stop_requested()
     }
 
     fn encoded<M: Message>(&mut self, message: &M) -> Result<(), Error> {
@@ -1032,24 +1225,14 @@ impl<A: Action> ActionServer<A> {
 
     /// Says how the goal is going.
     pub fn feedback(&mut self, feedback: &A::Feedback) -> Result<(), Error> {
-        let id = self.pursued()?;
         self.encoded(feedback)?;
-        self.raw.feedback(id, &self.buffer)
+        self.raw.feedback(&self.buffer)
     }
 
     fn end(&mut self, status: GoalStatus, result: &A::Result) -> Result<(), Error> {
-        let id = self.pursued()?;
         self.encoded(result)?;
-        match status {
-            GoalStatus::Succeeded => self.raw.succeed(id, &self.buffer)?,
-            // Stopped for a newer goal, not because whoever asked for it said so.
-            GoalStatus::Canceled if self.raw.status(id) == GoalStatus::Canceling => {
-                self.raw.canceled(id, &self.buffer)?
-            }
-            _ => self.raw.abort(id, &self.buffer)?,
-        }
-        self.current = None;
-        self.replaced = false;
+        self.raw.finish(status, &self.buffer)?;
+        self.goal = None;
         Ok(())
     }
 
@@ -1302,6 +1485,7 @@ macro_rules! action_port {
 
 action_port!(BytesActionServer,);
 action_port!(BytesActionClient,);
+action_port!(BytesGoalServer,);
 action_port!(ActionServer<A>, A: Action);
 action_port!(GoalsServer<A>, A: Action);
 action_port!(ActionClient<A>, A: Action);

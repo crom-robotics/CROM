@@ -998,3 +998,165 @@ def test_a_step_reads_a_parameter_like_an_input(domain):
     assert report.steps == 5
     assert seen == [1.0, 1.0, 3.0, 3.0, 3.0]
 
+
+Fibonacci = crom.action('example_interfaces/action/Fibonacci')
+
+
+def fibonacci_step(server, sequence):
+    """One step of a server that pursues one goal at a time: a number per step."""
+    goal = server.goal()
+    if goal is None:
+        return
+    if server.started:
+        sequence[:] = [0, 1]
+    if server.stop_requested():
+        server.canceled(Fibonacci.Result(sequence=sequence))
+    elif len(sequence) >= goal.order + 2:
+        server.succeed(Fibonacci.Result(sequence=sequence))
+    else:
+        sequence.append(sequence[-1] + sequence[-2])
+        server.feedback(Fibonacci.Feedback(sequence=sequence))
+
+
+def test_an_action_one_goal_at_a_time_and_nothing_to_keep_track_of(domain):
+    node = domain.component('node')
+    client = node.action_client(Fibonacci, '/fibonacci')
+    assert not client.server_ready() and client.name == '/fibonacci'
+    server = node.serve_action(Fibonacci, '/fibonacci', accept=lambda goal: goal.order >= 0)
+    assert client.server_ready()
+    assert server.action is Fibonacci and client.action is Fibonacci
+    sequence = []
+    # Nothing to do, and nothing that can be said about no goal.
+    assert server.goal() is None and not server.started and not server.stop_requested()
+    assert status_of(server.feedback, Fibonacci.Feedback()) == crom.Status.MESSAGE
+    assert status_of(server.succeed, Fibonacci.Result()) == crom.Status.MESSAGE
+    assert not client.busy and client.feedback() is None and client.result() is None
+    client.stop()
+
+    # A goal: sent, followed step by step, and reached.
+    client.send(Fibonacci.Goal(order=3))
+    assert client.busy
+    seen, ended = [], None
+    for _ in range(20):
+        fibonacci_step(server, sequence)
+        news = client.feedback()
+        if news is not None:
+            seen.append(len(news.sequence))
+        ended = client.result()
+        if ended is not None:
+            break
+    assert seen == [3, 4, 5]
+    assert ended == crom.Outcome('succeeded', Fibonacci.Result(sequence=[0, 1, 1, 2, 3]))
+    assert not client.busy and client.result() is None
+
+    # A goal the server does not take never reaches its step.
+    client.send(Fibonacci.Goal(order=-1))
+    fibonacci_step(server, sequence)
+    assert server.goal() is None
+    assert status_of(client.result) == crom.Status.UNANSWERED
+
+    # Stopped by whoever asked for it.
+    client.send(Fibonacci.Goal(order=30))
+    fibonacci_step(server, sequence)
+    fibonacci_step(server, sequence)
+    client.stop()
+    fibonacci_step(server, sequence)
+    ended = None
+    for _ in range(5):
+        server.goal()
+        ended = ended or client.result()
+    assert ended == crom.Outcome('canceled', Fibonacci.Result(sequence=[0, 1, 1, 2]))
+
+    # A newer goal takes the place of the one in progress, which is given up.
+    other = node.action_client('example_interfaces/action/Fibonacci', '/fibonacci')
+    client.send(Fibonacci.Goal(order=30))
+    fibonacci_step(server, sequence)
+    other.send(Fibonacci.Goal(order=1))
+    first = second = None
+    for _ in range(20):
+        fibonacci_step(server, sequence)
+        first = first or client.result()
+        second = second or other.result()
+    assert first.status == 'aborted'
+    assert second == crom.Outcome('succeeded', Fibonacci.Result(sequence=[0, 1, 1]))
+
+    # What is wrong is said where it is done.
+    assert status_of(client.send, Fibonacci.Result()) == crom.Status.MESSAGE
+    assert status_of(client.send, 'ten') == crom.Status.MESSAGE
+    client.send(Fibonacci.Goal(order=5))
+    fibonacci_step(server, sequence)
+    assert status_of(server.feedback, Fibonacci.Result()) == crom.Status.MESSAGE
+    assert status_of(server.succeed, 'done') == crom.Status.MESSAGE
+    assert server.goal() is not None, 'the goal goes on'
+    for bad in ('std_msgs/msg/String', 'example_interfaces/action/Fibonacci_Goal', '', 'x'):
+        assert status_of(crom.action, bad) == crom.Status.TYPE
+    assert status_of(crom.action, 3) == crom.Status.ARGUMENT
+    assert status_of(node.serve_action, String, '/x') == crom.Status.ARGUMENT
+    assert status_of(node.serve_action, Fibonacci, 'not a name') == crom.Status.NAME
+    assert status_of(node.serve_action, Fibonacci, '/x', accept=3) == crom.Status.ARGUMENT
+    assert status_of(node.serve_action, Fibonacci, '/x', when_busy='wait') == crom.Status.ARGUMENT
+    assert status_of(node.action_client, None, '/x') == crom.Status.ARGUMENT
+    rejecting = node.serve_action(Fibonacci, '/busy', when_busy='reject')
+    one, two = node.action_client(Fibonacci, '/busy'), node.action_client(Fibonacci, '/busy')
+    one.send(Fibonacci.Goal(order=2))
+    rejecting.goal()
+    two.send(Fibonacci.Goal(order=1))
+    rejecting.goal()
+    assert status_of(two.result) == crom.Status.UNANSWERED
+
+
+def test_asking_for_a_goal_all_in_one_but_never_in_a_step(domain):
+    node = domain.component('node')
+    client = node.action_client(Fibonacci, '/fibonacci')
+    # Nobody serves: said after the time given, not for ever.
+    assert status_of(client.ask, Fibonacci.Goal(order=1), 0.06) == crom.Status.UNANSWERED
+    assert status_of(client.ask, Fibonacci.Goal(order=1), 1, 'news') == crom.Status.ARGUMENT
+    stop = threading.Event()
+
+    def work():
+        with domain.component('server') as other:
+            server = other.serve_action(Fibonacci, '/fibonacci', accept=lambda g: g.order >= 0)
+            sequence = []
+
+            def step(cycle):
+                if stop.is_set():
+                    cycle.stop()
+                fibonacci_step(server, sequence)
+
+            other.run(step, period=0.002, handle_signals=False)
+            server.close()
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    try:
+        lengths = []
+        outcome = client.ask(
+            Fibonacci.Goal(order=6), 20, lambda news: lengths.append(len(news.sequence)))
+        assert outcome == crom.Outcome(
+            'succeeded', Fibonacci.Result(sequence=[0, 1, 1, 2, 3, 5, 8, 13]))
+        assert lengths and lengths[-1] == 8 and lengths == sorted(lengths)
+        # Not taken, and too slow for the time given: both said, and the slow one stopped.
+        assert status_of(client.ask, Fibonacci.Goal(order=-1), 20) == crom.Status.UNANSWERED
+        assert status_of(client.ask, Fibonacci.Goal(order=40), 0.03) == crom.Status.UNANSWERED
+        assert client.ask(Fibonacci.Goal(order=0), 20).result.sequence == [0, 1]
+
+        # In a step waiting is refused, and nothing is sent: send, and look later.
+        seen = {}
+
+        def step(cycle):
+            if cycle.number == 1:
+                seen['refused'] = status_of(client.ask, Fibonacci.Goal(order=3), 20)
+                assert not client.busy
+                client.send(Fibonacci.Goal(order=3))
+            outcome = client.result()
+            if outcome is not None:
+                seen['outcome'] = outcome
+                cycle.stop()
+
+        node.run(step, period=0.002, max_cycles=500, handle_signals=False)
+        assert seen['refused'] == crom.Status.WOULD_BLOCK
+        assert seen['outcome'].result.sequence == [0, 1, 1, 2, 3]
+    finally:
+        stop.set()
+        worker.join()
+

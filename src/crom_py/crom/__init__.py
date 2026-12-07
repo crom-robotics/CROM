@@ -41,10 +41,11 @@ from ._lib import Error, Status
 from ._messages import decode as _decode, encode as _encode, message, Message
 
 __all__ = [
-    'clear_shutdown', 'Client', 'Component', 'Cycle', 'Error', 'In', 'Message', 'Options', 'Out',
+    'Action', 'ActionClient', 'ActionServer', 'clear_shutdown', 'Client', 'Component',
+    'Outcome', 'Cycle', 'Error', 'In', 'Message', 'Options', 'Out',
     'Param', 'Rate', 'request_shutdown', 'RunReport', 'SampleInfo', 'Sequence', 'Server', 'Service',
     'shutdown_requested', 'Status', 'Stop', 'Ticket',
-    'message', 'service',
+    'action', 'message', 'service',
 ]
 
 # Longest uninterrupted sleep inside the library, so that Ctrl-C is answered promptly.
@@ -328,6 +329,315 @@ class Out(_Handle):
     def remap(self, topic):
         """Move this output to another topic name, while running."""
         _lib.check(_lib.lib.crom_out_remap(self._get(), _lib.text(topic, 'the topic')))
+
+
+@dataclasses.dataclass(frozen=True)
+class Action:
+    """An action type: what ``package/action/Name`` describes. See :func:`action`."""
+
+    #: ROS type name, ``package/action/Name``.
+    TYPE: str
+    #: The class of what is asked for.
+    Goal: type
+    #: The class of what comes at the end.
+    Result: type
+    #: The class of the news while a goal is pursued.
+    Feedback: type
+
+
+_actions = {}
+
+
+def action(ros_type):
+    """Return the goal, result and feedback classes of an action (``'package/action/Name'``).
+
+        Fibonacci = crom.action('example_interfaces/action/Fibonacci')
+        goal = Fibonacci.Goal(order=10)
+    """
+    parts = _lib.text(ros_type, 'the action type').decode().split('/')
+    if len(parts) != 3 or parts[1] != 'action' or '_' in parts[2] or not all(parts):
+        raise Error(Status.TYPE, f"'{ros_type}' is not an action type (package/action/Name)")
+    with _services_lock:
+        found = _actions.get(ros_type)
+        if found is None:
+            found = Action(
+                ros_type, message(ros_type + '_Goal'), message(ros_type + '_Result'),
+                message(ros_type + '_Feedback'))
+            _actions[ros_type] = found
+        return found
+
+
+def _action_type(action_type):
+    if isinstance(action_type, str):
+        return action(action_type)
+    if isinstance(action_type, Action):
+        return action_type
+    raise Error(Status.ARGUMENT, 'the action type must come from crom.action() or be a type name')
+
+
+#: What a server does with a goal that arrives while it pursues another.
+_BUSY = {'replace': 0, 'queue': 1, 'reject': 2}
+#: How a goal ends, with the numbers of action_msgs/msg/GoalStatus.
+_ENDS = {'succeeded': 4, 'canceled': 5, 'aborted': 6}
+
+
+@dataclasses.dataclass(frozen=True)
+class Outcome:
+    """How a goal ended, and what it left."""
+
+    #: ``'succeeded'``, ``'canceled'`` or ``'aborted'``.
+    status: str
+    #: The result.
+    result: object
+
+
+def _lent(function, pointer, *before):
+    """Call a function of the library that lends bytes; return a view of them, or None."""
+    data, size, available = ctypes.c_void_p(), ctypes.c_size_t(), ctypes.c_bool()
+    _lib.check(function(
+        pointer, *before, ctypes.byref(data), ctypes.byref(size), ctypes.byref(available)))
+    if not available.value:
+        return None
+    return (ctypes.c_ubyte * size.value).from_address(data.value) if size.value else b''
+
+
+class ActionServer(_Handle):
+    """The server of an action, one goal at a time.
+
+    There is no callback, no thread, and nothing to keep track of: the step asks for the
+    goal to work on, and says how it is going or how it ended.
+
+        fibonacci = component.serve_action(Fibonacci, '/fibonacci')
+
+        def step(cycle):
+            goal = fibonacci.goal()
+            if goal is None:
+                return
+            if fibonacci.started:
+                ...                         # a new goal: start from scratch
+            if fibonacci.stop_requested():
+                fibonacci.canceled(so_far)
+            elif done:
+                fibonacci.succeed(result)
+            else:
+                fibonacci.feedback(news)
+    """
+
+    _destroy = _lib.lib.crom_action_server_destroy
+
+    def __init__(self, pointer, action_type, accept):
+        super().__init__(pointer)
+        self._action = action_type
+        self._accept = accept
+        self._goal = None
+        self._started = False
+
+    @property
+    def action(self):
+        """The type of the action."""
+        return self._action
+
+    def goal(self):
+        """Return the goal to work on, or ``None``.
+
+        It is the goal being pursued, or the next one that was asked for, which is taken
+        here. Call it in every step: it is also what attends whoever asks for results or
+        asks to stop.
+        """
+        pointer = self._get()
+        _lib.check(_lib.lib.crom_action_server_poll(pointer))
+        # The next goal this server takes; the ones it does not take are told so.
+        while True:
+            offered = _lent(_lib.lib.crom_action_server_offer, pointer)
+            if offered is None:
+                break
+            try:
+                wanted = self._accept is None or bool(
+                    self._accept(_decode(self._action.Goal, offered)))
+            except Exception:  # noqa: B902 - what cannot be judged is not taken
+                wanted = False
+            _lib.check(_lib.lib.crom_action_server_decide(pointer, wanted))
+            if wanted:
+                break
+        data, size = ctypes.c_void_p(), ctypes.c_size_t()
+        available, started = ctypes.c_bool(), ctypes.c_bool()
+        _lib.check(_lib.lib.crom_action_server_goal(
+            pointer, ctypes.byref(data), ctypes.byref(size), ctypes.byref(available),
+            ctypes.byref(started)))
+        self._started = started.value
+        if not available.value:
+            self._goal = None
+        elif started.value or self._goal is None:
+            self._goal = _decode(self._action.Goal, _view(data, size))
+        return self._goal
+
+    @property
+    def started(self):
+        """Whether the goal :meth:`goal` just gave is a new one: time to start from scratch."""
+        return self._started
+
+    def stop_requested(self):
+        """Tell whether the goal being pursued was asked to stop.
+
+        By whoever asked for it, or by a newer goal (``when_busy='replace'``).
+        """
+        requested = ctypes.c_bool()
+        _lib.check(_lib.lib.crom_action_server_stop_requested(self._get(), ctypes.byref(requested)))
+        return requested.value
+
+    def _encoded(self, value, cls):
+        if not isinstance(value, cls):
+            raise Error(Status.MESSAGE, f'expected {cls.TYPE}, got {type(value).__name__}')
+        return _encode(value)
+
+    def feedback(self, feedback):
+        """Say how the goal is going."""
+        data = self._encoded(feedback, self._action.Feedback)
+        _lib.check(_lib.lib.crom_action_server_feedback(self._get(), data, len(data)))
+
+    def _finish(self, how, result):
+        data = self._encoded(result, self._action.Result)
+        _lib.check(_lib.lib.crom_action_server_finish(self._get(), _ENDS[how], data, len(data)))
+        self._goal = None
+
+    def succeed(self, result):
+        """The goal was reached: the server is free for the next one."""
+        self._finish('succeeded', result)
+
+    def abort(self, result):
+        """The server gives the goal up."""
+        self._finish('aborted', result)
+
+    def canceled(self, result):
+        """The goal was given up because it was asked to stop."""
+        self._finish('canceled', result)
+
+
+class ActionClient(_Handle):
+    """A client of an action.
+
+        fibonacci = component.action_client(Fibonacci, '/fibonacci')
+        # One call, in a program without a cycle:
+        outcome = fibonacci.ask(Fibonacci.Goal(order=10), news=print)
+        # In a step, which must not wait:
+        fibonacci.send(Fibonacci.Goal(order=10))
+        news = fibonacci.feedback()        # the latest news, or None
+        outcome = fibonacci.result()       # how it ended, or None until it has
+    """
+
+    _destroy = _lib.lib.crom_action_client_destroy
+
+    def __init__(self, pointer, action_type, name):
+        super().__init__(pointer)
+        self._action = action_type
+        self._name = name
+
+    @property
+    def action(self):
+        """The type of the action."""
+        return self._action
+
+    @property
+    def name(self):
+        """The name of the action."""
+        return self._name
+
+    def server_ready(self):
+        """Whether a server is there. A goal sent while there is none is asked of nobody."""
+        ready = ctypes.c_bool()
+        _lib.check(_lib.lib.crom_action_client_ready(self._get(), ctypes.byref(ready)))
+        return ready.value
+
+    def send(self, goal):
+        """Send a goal, which becomes the one this client follows. It does not wait."""
+        if not isinstance(goal, self._action.Goal):
+            raise Error(
+                Status.MESSAGE, f'expected {self._action.Goal.TYPE}, got {type(goal).__name__}')
+        data = _encode(goal)
+        _lib.check(_lib.lib.crom_action_client_send(self._get(), data, len(data)))
+
+    def _news(self, latest):
+        heard = _lent(_lib.lib.crom_action_client_feedback, self._get(), latest)
+        return None if heard is None else _decode(self._action.Feedback, heard)
+
+    def feedback(self):
+        """Return the latest news of the goal this client follows, once; else ``None``."""
+        return self._news(True)
+
+    def result(self):
+        """Return how the goal this client follows ended, once, when it has.
+
+        An :class:`Outcome`; ``None`` until then, and afterwards. A goal the server did
+        not take raises a ``crom.Error`` (``Status.UNANSWERED``).
+        """
+        status = ctypes.c_int32()
+        ended = _lent(_lib.lib.crom_action_client_result, self._get(), ctypes.byref(status))
+        if ended is None:
+            return None
+        how = {code: name for name, code in _ENDS.items()}.get(status.value, 'aborted')
+        return Outcome(how, _decode(self._action.Result, ended))
+
+    @property
+    def busy(self):
+        """Whether this client follows a goal that has not ended yet."""
+        busy = ctypes.c_bool()
+        _lib.check(_lib.lib.crom_action_client_busy(self._get(), ctypes.byref(busy)))
+        return busy.value
+
+    def stop(self):
+        """Ask the server to stop pursuing the goal this client follows."""
+        _lib.check(_lib.lib.crom_action_client_stop(self._get()))
+
+    def ask(self, goal, timeout=60.0, news=None):
+        """Ask for a goal and wait until it ends, all in one.
+
+            outcome = fibonacci.ask(Fibonacci.Goal(order=10), news=print)
+
+        Waits for a server if there is none yet, sends the goal, calls ``news(feedback)``
+        with each piece of news, and returns the :class:`Outcome`. Within ``timeout``
+        seconds in all; past it the server is asked to stop and a ``crom.Error``
+        (``Status.UNANSWERED``) is raised, as it is if nobody serves or the goal is not
+        taken.
+
+        For a program without a cycle. Inside a step it is refused
+        (``Status.WOULD_BLOCK``): a step must not wait, or it loses its pace. There,
+        :meth:`send`, :meth:`feedback` and :meth:`result`.
+        """
+        if _lib.lib.crom_in_step():
+            raise Error(
+                Status.WOULD_BLOCK,
+                f'{self._name}: ask() waits; in a step use send() and, in the cycles that '
+                'follow, feedback() and result(): a step must not wait, or it loses its pace')
+        if news is not None and not callable(news):
+            raise Error(Status.ARGUMENT, 'news must be callable')
+        limit = _seconds_to_ns(timeout, 'timeout') / 1e9
+        deadline = time.monotonic() + limit
+        while not self.server_ready():
+            if time.monotonic() >= deadline:
+                raise Error(
+                    Status.UNANSWERED, f'{self._name}: nobody serves it (waited {limit:g} s)')
+            time.sleep(min(0.002, max(deadline - time.monotonic(), 0.0)))
+        self.send(goal)
+        happened = ctypes.c_bool()
+        while True:
+            # Every piece of news, in order: whoever waits here has time for all of them.
+            while True:
+                heard = self._news(False)
+                if heard is None:
+                    break
+                if news is not None:
+                    news(heard)
+            outcome = self.result()
+            if outcome is not None:
+                return outcome
+            left = deadline - time.monotonic()
+            if left <= 0:
+                # Nobody is waiting for it any more.
+                self.stop()
+                raise Error(
+                    Status.UNANSWERED, f'{self._name}: the goal did not end in {limit:g} s')
+            _lib.check(_lib.lib.crom_action_client_wait(
+                self._get(), int(min(left, 0.05) * 1e9), ctypes.byref(happened)))
 
 
 #: The types a parameter can have, with the numbers of rcl_interfaces/msg/ParameterType.
@@ -856,6 +1166,42 @@ class Component(_Handle):
         it there.
         """
         _lib.check(_lib.lib.crom_component_serve_parameters(self._get()))
+
+    def serve_action(self, action_type, name, options=None, *, accept=None,
+                     when_busy='replace'):
+        """Serve an action, one goal at a time; return its :class:`ActionServer`.
+
+        ``action_type`` comes from :func:`action` (or is its name). ``accept(goal)`` says
+        which goals the server takes: the others are rejected and never reach the step.
+        ``when_busy`` is what happens to a goal that arrives while another is pursued:
+        ``'replace'`` (it comes next, and the server is told to stop), ``'queue'`` (it
+        waits its turn) or ``'reject'``.
+        """
+        if accept is not None and not callable(accept):
+            raise Error(Status.ARGUMENT, 'accept must be callable')
+        if when_busy not in _BUSY:
+            raise Error(Status.ARGUMENT, f'when_busy is one of {", ".join(_BUSY)}')
+        found, pointer = self._action(_lib.lib.crom_serve_action, action_type, name, options)
+        server = ActionServer(pointer, found, accept)
+        _lib.check(_lib.lib.crom_action_server_when_busy(pointer, _BUSY[when_busy]))
+        return server
+
+    def action_client(self, action_type, name, options=None):
+        """Ask an action; return its :class:`ActionClient`. It need not be served yet."""
+        found, pointer = self._action(
+            _lib.lib.crom_action_client_create, action_type, name, options)
+        return ActionClient(pointer, found, name)
+
+    def _action(self, function, action_type, name, options):
+        found = _action_type(action_type)
+        if options is not None and not isinstance(options, Options):
+            raise Error(Status.ARGUMENT, 'options must be a crom.Options')
+        c_options = (options or Options())._to_c()
+        pointer = ctypes.c_void_p()
+        _lib.check(function(
+            self._get(), _lib.text(name, 'the name of the action'), found.TYPE.encode(),
+            ctypes.byref(c_options), ctypes.byref(pointer)))
+        return found, pointer
 
     def serve(self, service_type, name, options=None):
         """Serve a service: the requests of every client arrive at the returned server.

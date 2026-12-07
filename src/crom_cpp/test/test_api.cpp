@@ -33,6 +33,7 @@
 
 #include "crom/crom.hpp"
 #include "example_interfaces/AddTwoInts.hpp"
+#include "example_interfaces/Fibonacci.hpp"
 #include "geometry_msgs/PoseWithCovariance.hpp"
 #include "rcl_interfaces/ParameterDescriptor.hpp"
 #include "sensor_msgs/Image.hpp"
@@ -1252,5 +1253,185 @@ TEST(Param, a_step_reads_one_value_from_start_to_end)
     });
   EXPECT_EQ(report.steps, 5u);
   EXPECT_EQ(seen, (std::vector<double>{1.0, 1.0, 3.0, 3.0, 3.0}));
+}
+
+using example_interfaces::Fibonacci;
+
+namespace
+{
+
+Fibonacci::Goal order(std::int32_t n)
+{
+  Fibonacci::Goal goal;
+  goal.order = n;
+  return goal;
+}
+
+// One step of a server that pursues one goal at a time: a number per step.
+void fibonacci_step(crom::ActionServer<Fibonacci> & server, std::vector<std::int32_t> & sequence)
+{
+  const auto * goal = server.goal();
+  if (goal == nullptr) {
+    return;
+  }
+  if (server.started()) {
+    sequence = {0, 1};
+  }
+  Fibonacci::Result so_far;
+  so_far.sequence = sequence;
+  if (server.stop_requested()) {
+    server.canceled(so_far);
+  } else if (sequence.size() >= static_cast<std::size_t>(goal->order) + 2) {
+    server.succeed(so_far);
+  } else {
+    sequence.push_back(sequence[sequence.size() - 1] + sequence[sequence.size() - 2]);
+    Fibonacci::Feedback news;
+    news.sequence = sequence;
+    server.feedback(news);
+  }
+}
+
+}  // namespace
+
+TEST(Action, one_goal_at_a_time_and_nothing_to_keep_track_of)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  auto client = node.action_client<Fibonacci>("/fibonacci");
+  EXPECT_FALSE(client.server_ready());
+  auto server = node.serve_action<Fibonacci>("/fibonacci");
+  server.accept_if([](const Fibonacci::Goal & goal) {return goal.order >= 0;});
+  EXPECT_TRUE(client.server_ready());
+  std::vector<std::int32_t> sequence;
+  // Nothing to do, and nothing that can be said about no goal.
+  EXPECT_EQ(server.goal(), nullptr);
+  EXPECT_FALSE(server.started());
+  EXPECT_FALSE(server.stop_requested());
+  EXPECT_EQ(status_of([&] {server.feedback(Fibonacci::Feedback());}), crom::Status::Message);
+  EXPECT_EQ(status_of([&] {server.succeed(Fibonacci::Result());}), crom::Status::Message);
+  EXPECT_FALSE(client.busy());
+  EXPECT_FALSE(client.feedback());
+  EXPECT_FALSE(client.result());
+  client.stop();
+
+  // A goal: sent, followed step by step, and reached.
+  client.send(order(3));
+  EXPECT_TRUE(client.busy());
+  std::vector<std::size_t> seen;
+  std::optional<crom::Outcome<Fibonacci>> ended;
+  for (int i = 0; i < 20 && !ended; ++i) {
+    fibonacci_step(server, sequence);
+    if (const auto news = client.feedback()) {
+      seen.push_back(news->sequence.size());
+    }
+    ended = client.result();
+  }
+  EXPECT_EQ(seen, (std::vector<std::size_t>{3, 4, 5}));
+  ASSERT_TRUE(ended);
+  EXPECT_EQ(ended->status, crom::GoalStatus::Succeeded);
+  EXPECT_EQ(ended->result.sequence, (std::vector<std::int32_t>{0, 1, 1, 2, 3}));
+  EXPECT_FALSE(client.busy());
+  EXPECT_FALSE(client.result()) << "the end of a goal is told once";
+
+  // A goal the server does not take never reaches its step.
+  client.send(order(-1));
+  fibonacci_step(server, sequence);
+  EXPECT_EQ(server.goal(), nullptr);
+  EXPECT_EQ(status_of([&] {client.result();}), crom::Status::Unanswered);
+
+  // Stopped by whoever asked for it.
+  client.send(order(30));
+  fibonacci_step(server, sequence);
+  fibonacci_step(server, sequence);
+  client.stop();
+  fibonacci_step(server, sequence);
+  ended.reset();
+  for (int i = 0; i < 5 && !ended; ++i) {
+    server.goal();
+    ended = client.result();
+  }
+  ASSERT_TRUE(ended);
+  EXPECT_EQ(ended->status, crom::GoalStatus::Canceled);
+  EXPECT_EQ(ended->result.sequence, (std::vector<std::int32_t>{0, 1, 1, 2}));
+
+  // A newer goal takes the place of the one in progress, which is given up.
+  auto other = node.action_client<Fibonacci>("/fibonacci");
+  client.send(order(30));
+  fibonacci_step(server, sequence);
+  other.send(order(1));
+  std::optional<crom::Outcome<Fibonacci>> first, second;
+  for (int i = 0; i < 20 && !(first && second); ++i) {
+    fibonacci_step(server, sequence);
+    if (!first) {first = client.result();}
+    if (!second) {second = other.result();}
+  }
+  ASSERT_TRUE(first && second);
+  EXPECT_EQ(first->status, crom::GoalStatus::Aborted);
+  EXPECT_EQ(second->status, crom::GoalStatus::Succeeded);
+  EXPECT_EQ(second->result.sequence, (std::vector<std::int32_t>{0, 1, 1}));
+  // Told to reject while busy instead.
+  server.when_busy(crom::WhenBusy::Reject);
+  client.send(order(2));
+  fibonacci_step(server, sequence);
+  other.send(order(1));
+  fibonacci_step(server, sequence);
+  EXPECT_EQ(status_of([&] {other.result();}), crom::Status::Unanswered);
+}
+
+TEST(Action, asking_and_waiting_all_in_one_but_never_in_a_step)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  auto client = node.action_client<Fibonacci>("/fibonacci");
+  // Nobody serves: said after the time given, not for ever.
+  EXPECT_EQ(status_of([&] {client.ask(order(1), 60ms);}), crom::Status::Unanswered);
+
+  std::atomic<bool> stop{false};
+  std::thread worker([&] {
+      auto other = domain.component("server");
+      auto server = other.serve_action<Fibonacci>("/fibonacci");
+      server.accept_if([](const Fibonacci::Goal & goal) {return goal.order >= 0;});
+      std::vector<std::int32_t> sequence;
+      other.run(
+        crom::Schedule::every(2ms).handle_signals(false), crom::Inputs(), [&](crom::Cycle & cycle) {
+          if (stop) {
+            cycle.stop();
+          }
+          fibonacci_step(server, sequence);
+        });
+    });
+  std::vector<std::size_t> lengths;
+  const auto outcome = client.ask(
+    order(6), 20s, [&](const Fibonacci::Feedback & news) {lengths.push_back(news.sequence.size());});
+  EXPECT_EQ(outcome.status, crom::GoalStatus::Succeeded);
+  EXPECT_EQ(outcome.result.sequence, (std::vector<std::int32_t>{0, 1, 1, 2, 3, 5, 8, 13}));
+  ASSERT_FALSE(lengths.empty());
+  EXPECT_EQ(lengths.back(), 8u);
+  // Not taken, and too slow for the time given: both said, and the slow one is stopped.
+  EXPECT_EQ(status_of([&] {client.ask(order(-1), 20s);}), crom::Status::Unanswered);
+  EXPECT_EQ(status_of([&] {client.ask(order(40), 30ms);}), crom::Status::Unanswered);
+  EXPECT_EQ(client.ask(order(0), 20s).result.sequence, (std::vector<std::int32_t>{0, 1}));
+
+  // In a step waiting is refused, and nothing is sent: send, and look later.
+  crom::Status refused{};
+  std::optional<crom::Outcome<Fibonacci>> ended;
+  node.run(
+    crom::Schedule::every(2ms).max_cycles(200).handle_signals(false), crom::Inputs(),
+    [&](crom::Cycle & cycle) {
+      if (cycle.number() == 1) {
+        refused = status_of([&] {client.ask(order(3), 20s);});
+        EXPECT_FALSE(client.busy());
+        client.send(order(3));
+      }
+      if (auto outcome = client.result()) {
+        ended = std::move(outcome);
+        cycle.stop();
+      }
+    });
+  EXPECT_EQ(refused, crom::Status::WouldBlock);
+  ASSERT_TRUE(ended);
+  EXPECT_EQ(ended->result.sequence, (std::vector<std::int32_t>{0, 1, 1, 2, 3}));
+  stop = true;
+  worker.join();
 }
 

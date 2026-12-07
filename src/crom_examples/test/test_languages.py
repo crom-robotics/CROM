@@ -441,20 +441,36 @@ def test_a_cruise_in_every_language_takes_and_changes_its_parameters(processes):
             shutil.rmtree(shm, ignore_errors=True)
 
 
-def test_an_action_is_served_and_asked(processes):
+@pytest.mark.parametrize('server', [name for name in LANGUAGES if name != 'ada'])
+def test_an_action_is_served_and_asked(processes, server):
     # The action of the ROS 2 tutorials, between CROM components: no daemon, no network.
+    # The server of each language is asked by the client of every language.
     shm = pathlib.Path(f'/dev/shm/crom-action-{os.getpid()}')
     shutil.rmtree(shm, ignore_errors=True)
     env = domain_env(shm, 35)
-    client = [required('crom_examples', 'fibonacci_action_client')]
+    languages = [name for name in LANGUAGES if name != 'ada']
+    clients = {
+        name: [required('crom_examples', 'fibonacci_action_client' + LANGUAGES[name])]
+        for name in languages}
 
-    def ask(*arguments):
+    def ask(*arguments, client=None):
         return subprocess.run(
-            client + [str(a) for a in arguments], env=env, capture_output=True, text=True,
-            timeout=TIMEOUT)
+            (client or clients['rust']) + [str(a) for a in arguments], env=env,
+            capture_output=True, text=True, timeout=TIMEOUT)
 
     try:
-        log = processes.start('server', [required('crom_examples', 'fibonacci_action_server')], env)
+        log = processes.start(
+            'server', [required('crom_examples', 'fibonacci_action_server' + LANGUAGES[server])],
+            env)
+        for other in languages[1:]:
+            done = ask(4, client=clients[other])
+            assert done.returncode == 0, done.stdout + done.stderr
+            assert done.stdout.splitlines()[-1] == 'Result: 0 1 1 2 3 5', done.stdout
+            done = ask(40, 3, client=clients[other])
+            assert done.returncode == 0, done.stdout + done.stderr
+            assert done.stdout.splitlines()[-1].startswith('Canceled, with: 0 1 1 2 3'), done.stdout
+            done = ask(-1, client=clients[other])
+            assert done.returncode == 1 and 'rejected' in done.stderr, done.stdout + done.stderr
         done = ask(6)
         assert done.returncode == 0, done.stdout + done.stderr
         lines = done.stdout.splitlines()
@@ -480,9 +496,10 @@ def test_an_action_is_served_and_asked(processes):
             done = ask(n)
             assert done.returncode == 0, done.stdout + done.stderr
             assert len(done.stdout.splitlines()[-1].split()) == n + 3, done.stdout
-        assert len(lines_with(log, 'Working on a goal')) == 5, log.read_text()
-        assert len(lines_with(log, 'Stopped after')) == 1, log.read_text()
-        assert len(lines_with(log, 'Goal reached')) == 4, log.read_text()
+        others = len(languages) - 1
+        assert len(lines_with(log, 'Working on a goal')) == 5 + 2 * others, log.read_text()
+        assert len(lines_with(log, 'Stopped after')) == 1 + others, log.read_text()
+        assert len(lines_with(log, 'Goal reached')) == 4 + others, log.read_text()
         # The action is listed as one; what it is made of is not shown.
         crom = required('bin', 'crom')
         listed = subprocess.run(

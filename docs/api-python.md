@@ -188,6 +188,49 @@ held if they do not hold; the others still run), its counters (`stages`, in orde
 line in `crom ps` and `crom trace`. `run` takes the arguments of `Component.run` and ends
 the same ways. `pipeline.py` in `crom_examples` is a complete program.
 
+## Actions
+
+```python
+Fibonacci = crom.action('example_interfaces/action/Fibonacci')
+
+# A server, one goal at a time: its step asks for the goal and works on it.
+fibonacci = component.serve_action(Fibonacci, '/fibonacci', accept=lambda goal: goal.order >= 0)
+
+def step(cycle):
+    goal = fibonacci.goal()
+    if goal is None:
+        return
+    if fibonacci.started:
+        ...                              # a new goal: start from scratch
+    if fibonacci.stop_requested():
+        fibonacci.canceled(so_far)
+    elif done:
+        fibonacci.succeed(result)
+    else:
+        fibonacci.feedback(news)
+```
+
+```python
+fibonacci = component.action_client(Fibonacci, '/fibonacci')
+# One call, in a program without a cycle:
+outcome = fibonacci.ask(Fibonacci.Goal(order=10), news=print)   # outcome.status, outcome.result
+
+# In a step, which must not wait: send, and look in the cycles that follow.
+fibonacci.send(Fibonacci.Goal(order=10))
+news = fibonacci.feedback()          # the latest news, or None
+outcome = fibonacci.result()         # how it ended, or None until it has
+fibonacci.stop()                     # ask the server to stop
+```
+
+There is nothing to keep track of: no goal handles, no callbacks, no thread. `goal()` is
+also what attends whoever asks for results or asks to stop: call it in every step.
+`when_busy` is what happens to a goal that arrives while another is pursued: `'replace'`
+(the default: `stop_requested()` tells), `'queue'` or `'reject'`. `outcome.status` is
+`'succeeded'`, `'canceled'` or `'aborted'`. `ask` raises a `crom.Error`
+(`Status.UNANSWERED`) if nobody serves, the goal is not taken, or it does not end in time,
+and is refused inside a step (`Status.WOULD_BLOCK`). `fibonacci_action_server.py` and
+`fibonacci_action_client.py` in `crom_examples` are complete programs.
+
 ## Parameters
 
 ```python

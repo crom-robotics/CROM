@@ -226,6 +226,53 @@ deadline, the real-time scheduling and the end of the run are those of the seque
 (`report.whole`). The components and their inputs must outlive the run. `pipeline.cpp` in
 `crom_examples` is a complete program.
 
+## Actions
+
+```cpp
+#include "example_interfaces/Fibonacci.hpp"
+using example_interfaces::Fibonacci;
+
+// A server, one goal at a time: its step asks for the goal and works on it.
+auto fibonacci = component.serve_action<Fibonacci>("/fibonacci");
+fibonacci.accept_if([](const Fibonacci::Goal & goal) {return goal.order >= 0;});   // optional
+component.run(schedule, crom::Inputs(), [&](crom::Cycle &) {
+    const auto * goal = fibonacci.goal();
+    if (goal == nullptr) {return;}
+    if (fibonacci.started()) { /* a new goal: start from scratch */ }
+    if (fibonacci.stop_requested()) {
+      fibonacci.canceled(so_far);
+    } else if (done) {
+      fibonacci.succeed(result);
+    } else {
+      fibonacci.feedback(news);
+    }
+  });
+```
+
+```cpp
+auto fibonacci = component.action_client<Fibonacci>("/fibonacci");
+// One call, in a program without a cycle:
+const auto outcome = fibonacci.ask(goal, 60s, [](const Fibonacci::Feedback & news) { /* ... */ });
+// outcome.status (crom::GoalStatus::Succeeded, Canceled or Aborted), outcome.result
+
+// In a step, which must not wait: send, and look in the cycles that follow.
+fibonacci.send(goal);
+if (auto news = fibonacci.feedback()) { /* the latest news */ }
+if (auto outcome = fibonacci.result()) { /* it ended */ }
+fibonacci.stop();                          // ask the server to stop
+```
+
+`crom_generate_interfaces(my_node example_interfaces/action/Fibonacci)` generates the type
+of the action, with its `Goal`, `Result` and `Feedback`. There is nothing to keep track
+of: no goal handles, no callbacks, no thread. `goal()` is also what attends whoever asks
+for results or asks to stop: call it in every step. A goal that arrives while another is
+pursued replaces it (`stop_requested()` tells), waits its turn or is rejected:
+`when_busy(crom::WhenBusy::Replace | Queue | Reject)`, the first by default. `ask` throws a
+`crom::Error` (`Status::Unanswered`) if nobody serves, the goal is not taken, or it does
+not end in time, and is refused inside a step (`Status::WouldBlock`).
+`fibonacci_action_server.cpp` and `fibonacci_action_client.cpp` in `crom_examples` are
+complete programs.
+
 ## Parameters
 
 ```cpp

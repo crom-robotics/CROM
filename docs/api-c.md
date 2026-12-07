@@ -52,6 +52,8 @@ crom_out_set(out, bytes, len, NULL);
 | `crom_cycle_begin_within` | a cycle as one stage of another: several components in a fixed order |
 | `crom_serve`, `crom_server_take`, `crom_server_reply`, `crom_server_destroy` | the server of a service: the requests that arrived, and their answers |
 | `crom_client_create`, `crom_client_ask` (all in one; refused in a step), `crom_client_answer`, `crom_in_step`, `crom_client_ready`, `crom_client_call`, `crom_client_take`, `crom_client_wait`, `crom_client_destroy` | a client of a service: ask, and take the answers |
+| `crom_serve_action`, `crom_action_server_poll`, `_offer`, `_decide`, `_goal`, `_stop_requested`, `_feedback`, `_finish`, `_when_busy`, `_destroy` | the server of an action, one goal at a time |
+| `crom_action_client_create`, `_ready`, `_send`, `_feedback`, `_result`, `_busy`, `_stop`, `_wait`, `_destroy` | a client of an action |
 | `crom_param_declare`, `crom_param_get`, `crom_param_updated`, `crom_param_set`, `crom_param_destroy`, `crom_component_serve_parameters` | parameters: declared with a type and limits, read, and changed between cycles |
 | `crom_log`, `crom_log_set_level` | messages for people: console and `/rosout` |
 | `crom_monotonic_ns`, `crom_cycle_trace` | a stretch of a step with a name, in the execution trace |

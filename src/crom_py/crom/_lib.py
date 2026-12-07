@@ -224,6 +224,32 @@ def _declare(lib):
         'crom_in_step': (c.c_bool, []),
         'crom_client_ask': (c.c_int, [
             void_p, char_p, size_t, c.c_int64, c.POINTER(void_p), c.POINTER(size_t)]),
+        'crom_serve_action': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
+        'crom_action_server_destroy': (None, [void_p]),
+        'crom_action_server_when_busy': (c.c_int, [void_p, c.c_int32]),
+        'crom_action_server_poll': (c.c_int, [void_p]),
+        'crom_action_server_offer': (c.c_int, [
+            void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(c.c_bool)]),
+        'crom_action_server_decide': (c.c_int, [void_p, c.c_bool]),
+        'crom_action_server_goal': (c.c_int, [
+            void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(c.c_bool),
+            c.POINTER(c.c_bool)]),
+        'crom_action_server_stop_requested': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
+        'crom_action_server_feedback': (c.c_int, [void_p, char_p, size_t]),
+        'crom_action_server_finish': (c.c_int, [void_p, c.c_int32, char_p, size_t]),
+        'crom_action_client_create': (c.c_int, [
+            void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
+        'crom_action_client_destroy': (None, [void_p]),
+        'crom_action_client_ready': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
+        'crom_action_client_send': (c.c_int, [void_p, char_p, size_t]),
+        'crom_action_client_feedback': (c.c_int, [
+            void_p, c.c_bool, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(c.c_bool)]),
+        'crom_action_client_result': (c.c_int, [
+            void_p, c.POINTER(c.c_int32), c.POINTER(void_p), c.POINTER(size_t),
+            c.POINTER(c.c_bool)]),
+        'crom_action_client_busy': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
+        'crom_action_client_stop': (c.c_int, [void_p]),
+        'crom_action_client_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_bool)]),
         'crom_param_declare': (c.c_int, [
             void_p, char_p, c.POINTER(CParamValue), c.POINTER(CParamOptions), out_ptr]),
         'crom_param_destroy': (None, [void_p]),
