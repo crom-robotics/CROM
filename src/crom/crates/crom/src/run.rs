@@ -172,22 +172,20 @@ impl Schedule {
 /// What a step knows about its cycle.
 #[derive(Debug)]
 pub struct Ctx {
-    cycle: u64,
-    now_ns: i64,
+    tick: Tick,
     period: Duration,
-    late: Duration,
     stop: Cell<bool>,
 }
 
 impl Ctx {
     /// Number of this cycle, starting at 1. Cycles that were held count.
     pub fn cycle(&self) -> u64 {
-        self.cycle
+        self.tick.cycle
     }
 
     /// The time of this cycle, nanoseconds since the Unix epoch: the same for the whole step.
     pub fn now_ns(&self) -> i64 {
-        self.now_ns
+        self.tick.now_ns
     }
 
     /// Time between two cycles.
@@ -197,7 +195,7 @@ impl Ctx {
 
     /// How long after its scheduled time this cycle started.
     pub fn late(&self) -> Duration {
-        self.late
+        self.tick.late
     }
 
     /// Makes this cycle the last one.
@@ -209,7 +207,7 @@ impl Ctx {
 /// Why a run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
-    /// The step asked for it with [`Ctx::stop`].
+    /// The step asked for it with [`Ctx::stop`] (or [`Cycle::stop`]).
     Step,
     /// SIGINT, SIGTERM or `crom_shm::shutdown::request`.
     Shutdown,
@@ -234,6 +232,204 @@ pub struct RunReport {
     pub max_step: Duration,
     /// Longest delay between the scheduled start of a cycle and its real start.
     pub max_late: Duration,
+}
+
+/// One cycle that is about to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tick {
+    /// Number of the cycle, starting at 1.
+    pub cycle: u64,
+    /// The time of the cycle, nanoseconds since the Unix epoch.
+    pub now_ns: i64,
+    /// How long after its scheduled time it started.
+    pub late: Duration,
+}
+
+/// What [`Cycle::begin`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Begin {
+    /// The step has to run now, and then [`Cycle::end`] has to be called.
+    Step(Tick),
+    /// An input broke its freshness contract: the cycle was held, and is over.
+    Held(Tick),
+    /// The run is over.
+    Stop(Stop),
+}
+
+/// The cycles of a component, one at a time: what [`Component::run`] is made of, for
+/// code that has to drive the loop itself (the bindings to other languages do).
+///
+/// ```no_run
+/// # use crom::{Begin, Cycle, Schedule, DynIn};
+/// # fn main() -> Result<(), crom::Error> {
+/// # let mut scan: DynIn = todo!();
+/// let mut cycle = Cycle::new(Schedule::hz(100.0).expect("a valid rate"))?;
+/// loop {
+///     match cycle.begin(&mut &mut scan)? {
+///         Begin::Step(_tick) => {
+///             // ... the step ...
+///             cycle.end(&mut &mut scan);
+///         }
+///         Begin::Held(_) => {}
+///         Begin::Stop(_) => break,
+///     }
+/// }
+/// # Ok(()) }
+/// ```
+#[derive(Debug)]
+pub struct Cycle {
+    schedule: Schedule,
+    deadline: Duration,
+    report: RunReport,
+    number: u64,
+    // When the cycle in progress, or the next one, has to start.
+    scheduled: Instant,
+    // When the step in progress started.
+    step: Option<Instant>,
+    over: Option<Stop>,
+}
+
+impl Cycle {
+    /// Prepares the cycles of `schedule`; the first one starts at the first [`Cycle::begin`].
+    pub fn new(schedule: Schedule) -> Result<Self, Error> {
+        if schedule.signals {
+            shutdown::install()?;
+        }
+        Ok(Cycle {
+            schedule,
+            deadline: schedule.deadline.unwrap_or(schedule.period),
+            report: RunReport {
+                stop: Stop::Step,
+                steps: 0,
+                held: 0,
+                deadline_misses: 0,
+                skipped: 0,
+                max_step: Duration::ZERO,
+                max_late: Duration::ZERO,
+            },
+            number: 0,
+            scheduled: Instant::now(),
+            step: None,
+            over: None,
+        })
+    }
+
+    /// Waits until the next cycle has to start and takes the picture of the inputs.
+    ///
+    /// On [`Begin::Step`] the ports show that picture until [`Cycle::end`]. On an error
+    /// (from looking at an input) the cycle did not start and the run is not over: the
+    /// caller decides.
+    pub fn begin<P: Ports + ?Sized>(&mut self, ports: &mut P) -> Result<Begin, Error> {
+        if self.step.is_some() {
+            // A step that was never closed is closed here, so that its cycle counts.
+            self.end(ports);
+        }
+        if let Some(stop) = self.over {
+            return Ok(Begin::Stop(stop));
+        }
+        if self.number == 0 {
+            // The first cycle starts when it is asked for, not when the object was made.
+            self.scheduled = Instant::now();
+        }
+        loop {
+            if shutdown::requested() {
+                return Ok(self.finish(Stop::Shutdown));
+            }
+            let left = self.scheduled.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(SLEEP_SLICE));
+        }
+        self.number += 1;
+        let started = Instant::now();
+        let late = started.saturating_duration_since(self.scheduled);
+        self.report.max_late = self.report.max_late.max(late);
+        let tick = Tick { cycle: self.number, now_ns: now_ns(), late };
+
+        // The picture of the inputs, and whether their contracts hold.
+        let mut state = PortState::Ready;
+        let mut failure = None;
+        ports.each(&mut |port| match port.begin_cycle(tick.now_ns) {
+            Ok(s) => state = state.max(s),
+            Err(e) => {
+                failure.get_or_insert(e);
+            }
+        });
+        if let Some(e) = failure {
+            ports.each(&mut |port| port.end_cycle());
+            self.advance();
+            return Err(e);
+        }
+        if state == PortState::Ready {
+            self.step = Some(Instant::now());
+            return Ok(Begin::Step(tick));
+        }
+        ports.each(&mut |port| port.end_cycle());
+        self.report.held += 1;
+        self.advance();
+        Ok(Begin::Held(tick))
+    }
+
+    /// Closes the cycle whose step just ran: the ports follow their topics again.
+    /// Does nothing if no step is in progress.
+    pub fn end<P: Ports + ?Sized>(&mut self, ports: &mut P) {
+        ports.each(&mut |port| port.end_cycle());
+        let Some(started) = self.step.take() else { return };
+        self.report.max_step = self.report.max_step.max(started.elapsed());
+        self.report.steps += 1;
+        self.advance();
+    }
+
+    /// Makes the cycle in progress the last one: the next [`Cycle::begin`] says so.
+    pub fn stop(&mut self) {
+        if self.over.is_none() {
+            self.finish(Stop::Step);
+        }
+    }
+
+    /// What happened so far.
+    pub fn report(&self) -> RunReport {
+        self.report
+    }
+
+    /// Time between two cycles.
+    pub fn period(&self) -> Duration {
+        self.schedule.period
+    }
+
+    fn finish(&mut self, stop: Stop) -> Begin {
+        self.over = Some(stop);
+        self.report.stop = stop;
+        Begin::Stop(stop)
+    }
+
+    // Accounts for the cycle that just finished and schedules the next one.
+    fn advance(&mut self) {
+        let finished = Instant::now();
+        if finished.saturating_duration_since(self.scheduled) > self.deadline {
+            self.report.deadline_misses += 1;
+        }
+        if self.over.is_none() && self.schedule.max_cycles.is_some_and(|max| self.number >= max) {
+            self.finish(Stop::MaxCycles);
+        }
+        // The next cycle at its fixed instant; the ones that already passed are not replayed.
+        let period = self.schedule.period;
+        self.scheduled += period;
+        if finished >= self.scheduled {
+            // Whole periods that went by are dropped; the phase of the schedule is kept.
+            let behind = finished - self.scheduled;
+            let passed = u64::try_from(behind.as_nanos() / period.as_nanos()).unwrap_or(u64::MAX);
+            if self.over.is_none() {
+                self.report.skipped = self.report.skipped.saturating_add(passed);
+            }
+            let jump = u64::try_from(period.as_nanos()).ok().and_then(|p| p.checked_mul(passed));
+            self.scheduled = match jump {
+                Some(nanos) => self.scheduled + Duration::from_nanos(nanos),
+                None => finished,
+            };
+        }
+    }
 }
 
 impl<S: Source> Component<S> {
@@ -276,91 +472,20 @@ impl<S: Source> Component<S> {
         mut ports: P,
         mut step: impl FnMut(&Ctx, &mut P) -> Result<(), Error>,
     ) -> Result<RunReport, Error> {
-        if schedule.signals {
-            shutdown::install()?;
-        }
-        let deadline = schedule.deadline.unwrap_or(schedule.period);
-        let mut report = RunReport {
-            stop: Stop::Step,
-            steps: 0,
-            held: 0,
-            deadline_misses: 0,
-            skipped: 0,
-            max_step: Duration::ZERO,
-            max_late: Duration::ZERO,
-        };
-        let mut scheduled = Instant::now();
-        let mut cycle = 0u64;
+        let mut cycle = Cycle::new(schedule)?;
         loop {
-            if shutdown::requested() {
-                report.stop = Stop::Shutdown;
-                return Ok(report);
-            }
-            cycle += 1;
-            let started = Instant::now();
-            let late = started.saturating_duration_since(scheduled);
-            report.max_late = report.max_late.max(late);
-            let ctx = Ctx { cycle, now_ns: now_ns(), period: schedule.period, late, stop: Cell::new(false) };
-
-            // The picture of the inputs, and whether their contracts hold.
-            let mut state = PortState::Ready;
-            let mut failure = None;
-            ports.each(&mut |port| match port.begin_cycle(ctx.now_ns) {
-                Ok(s) => state = state.max(s),
-                Err(e) => {
-                    failure.get_or_insert(e);
-                }
-            });
-            let outcome = match failure {
-                Some(e) => Err(e),
-                None if state == PortState::Ready => {
-                    let before = Instant::now();
+            match cycle.begin(&mut ports)? {
+                Begin::Step(tick) => {
+                    let ctx = Ctx { tick, period: schedule.period, stop: Cell::new(false) };
                     let result = step(&ctx, &mut ports);
-                    report.max_step = report.max_step.max(before.elapsed());
-                    report.steps += 1;
-                    result
+                    cycle.end(&mut ports);
+                    result?;
+                    if ctx.stop.get() {
+                        cycle.stop();
+                    }
                 }
-                None => {
-                    report.held += 1;
-                    Ok(())
-                }
-            };
-            ports.each(&mut |port| port.end_cycle());
-            outcome?;
-
-            let finished = Instant::now();
-            if finished.saturating_duration_since(scheduled) > deadline {
-                report.deadline_misses += 1;
-            }
-            if ctx.stop.get() {
-                report.stop = Stop::Step;
-                return Ok(report);
-            }
-            if schedule.max_cycles.is_some_and(|max| cycle >= max) {
-                report.stop = Stop::MaxCycles;
-                return Ok(report);
-            }
-
-            // The next cycle at its fixed instant; the ones that already passed are not replayed.
-            scheduled += schedule.period;
-            if finished >= scheduled {
-                // Whole periods that went by are dropped; the phase of the schedule is kept.
-                let behind = finished - scheduled;
-                let passed = u64::try_from(behind.as_nanos() / schedule.period.as_nanos()).unwrap_or(u64::MAX);
-                report.skipped = report.skipped.saturating_add(passed);
-                let jump = u64::try_from(schedule.period.as_nanos()).ok().and_then(|p| p.checked_mul(passed));
-                scheduled = match jump {
-                    Some(nanos) => scheduled + Duration::from_nanos(nanos),
-                    None => finished,
-                };
-                continue;
-            }
-            loop {
-                let left = scheduled.saturating_duration_since(Instant::now());
-                if left.is_zero() || shutdown::requested() {
-                    break;
-                }
-                std::thread::sleep(left.min(SLEEP_SLICE));
+                Begin::Held(_) => {}
+                Begin::Stop(_) => return Ok(cycle.report()),
             }
         }
     }

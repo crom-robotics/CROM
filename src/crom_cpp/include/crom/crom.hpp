@@ -37,6 +37,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "crom/cdr.hpp"
 #include "crom/crom.h"
@@ -254,8 +255,23 @@ public:
     return switched;
   }
 
+  /// The freshness contract of this input for Component::run(): a cycle only runs its
+  /// step if the input has a value at most `max_age` old by its source timestamp.
+  /// No value (the default) asks for nothing.
+  void set_max_age(std::optional<std::chrono::nanoseconds> max_age)
+  {
+    if (max_age && max_age->count() < 0) {
+      throw Error(Status::Argument, "the largest age of an input cannot be negative");
+    }
+    detail::check(crom_in_set_max_age(handle_.get(), max_age ? max_age->count() : -1));
+    max_age_ = max_age;
+  }
+
+  std::optional<std::chrono::nanoseconds> max_age() const {return max_age_;}
+
 private:
   friend class Component;
+  friend class Inputs;
   explicit In(crom_in_t * handle)
   : handle_(handle) {}
 
@@ -270,6 +286,7 @@ private:
   std::unique_ptr<crom_in_t, detail::InDeleter> handle_;
   std::optional<T> value_;
   std::optional<SampleInfo> info_;
+  std::optional<std::chrono::nanoseconds> max_age_;
 };
 
 /// A topic open for writing.
@@ -330,6 +347,148 @@ private:
   std::unique_ptr<crom_out_t, detail::OutDeleter> handle_;
 };
 
+/// When the step of a component runs.
+class Schedule
+{
+public:
+  /// `hz` cycles per second: a positive number whose period is at least a nanosecond and
+  /// at most a day.
+  static Schedule hz(double hz)
+  {
+    // Written so that NaN fails the test too.
+    if (!(hz > 0.0) || !(hz <= 1e9) || !(1.0 / hz <= 86400.0)) {
+      throw Error(Status::Argument, "a rate must be a positive number of hertz, between one cycle a day and 1e9");
+    }
+    const auto period = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(1.0 / hz));
+    return every(period.count() > 0 ? period : std::chrono::nanoseconds(1));
+  }
+
+  /// One cycle every `period`: more than zero, at most a day.
+  static Schedule every(std::chrono::nanoseconds period)
+  {
+    if (period.count() <= 0 || period > std::chrono::hours(24)) {
+      throw Error(Status::Argument, "the period of a schedule must be more than zero and at most a day");
+    }
+    Schedule schedule;
+    schedule.c_.period_ns = period.count();
+    return schedule;
+  }
+
+  /// How long a cycle may take, from the moment it had to start, before it counts as
+  /// late. By default, the period.
+  Schedule & deadline(std::chrono::nanoseconds deadline)
+  {
+    if (deadline.count() <= 0) {
+      throw Error(Status::Argument, "the deadline of a schedule must be more than zero");
+    }
+    c_.deadline_ns = deadline.count();
+    return *this;
+  }
+
+  /// Stops after this many cycles, counting the ones that were held.
+  Schedule & max_cycles(std::uint64_t cycles)
+  {
+    if (cycles == 0) {
+      throw Error(Status::Argument, "a schedule cannot be limited to zero cycles");
+    }
+    c_.max_cycles = cycles;
+    return *this;
+  }
+
+  /// Whether SIGINT and SIGTERM stop the run in order (the default) or are left as the
+  /// program has them.
+  Schedule & handle_signals(bool handle)
+  {
+    c_.handle_signals = handle;
+    return *this;
+  }
+
+  std::chrono::nanoseconds period() const {return std::chrono::nanoseconds(c_.period_ns);}
+
+private:
+  friend class Component;
+  Schedule() = default;
+  crom_schedule_t c_{0, 0, 0, true};
+};
+
+/// The inputs whose picture a cycle takes: `crom::Inputs(scan, odom)`.
+class Inputs
+{
+public:
+  Inputs() = default;
+
+  template<typename ... T>
+  explicit Inputs(In<T> & ... inputs)
+  : handles_{inputs.handle_.get() ...} {}
+
+private:
+  friend class Component;
+  std::vector<crom_in_t *> handles_;
+};
+
+/// What a step knows about its cycle.
+class Cycle
+{
+public:
+  /// Number of this cycle, starting at 1. Cycles that were held count.
+  std::uint64_t number() const {return tick_.cycle;}
+
+  /// The time of this cycle, nanoseconds since the Unix epoch: the same for the whole step.
+  std::int64_t now_ns() const {return tick_.now_ns;}
+
+  /// How long after its scheduled time this cycle started.
+  std::chrono::nanoseconds late() const {return std::chrono::nanoseconds(tick_.late_ns);}
+
+  /// Makes this cycle the last one.
+  void stop() {detail::check(crom_cycle_stop(handle_));}
+
+private:
+  friend class Component;
+  Cycle(crom_cycle_t * handle, const crom_tick_t & tick)
+  : handle_(handle), tick_(tick) {}
+
+  crom_cycle_t * handle_;
+  crom_tick_t tick_;
+};
+
+/// Why a run ended.
+enum class Stop
+{
+  /// The step asked for it with Cycle::stop().
+  Step = CROM_STOP_STEP,
+  /// SIGINT, SIGTERM or crom::request_shutdown().
+  Shutdown = CROM_STOP_SHUTDOWN,
+  /// The cycles given to Schedule::max_cycles() were done.
+  MaxCycles = CROM_STOP_MAX_CYCLES,
+};
+
+/// What happened during a run.
+struct RunReport
+{
+  /// Why it ended.
+  Stop stop{Stop::Step};
+  /// Cycles in which the step ran.
+  std::uint64_t steps{0};
+  /// Cycles in which it did not, because an input broke its freshness contract.
+  std::uint64_t held{0};
+  /// Cycles that finished after their deadline.
+  std::uint64_t deadline_misses{0};
+  /// Scheduled cycles that never started because the previous ones took too long.
+  std::uint64_t skipped{0};
+  /// Longest step.
+  std::chrono::nanoseconds max_step{0};
+  /// Longest delay between the scheduled start of a cycle and its real start.
+  std::chrono::nanoseconds max_late{0};
+};
+
+/// Whether the process was asked to shut down: by SIGINT or SIGTERM while a run handles
+/// them, or by request_shutdown().
+inline bool shutdown_requested() {return crom_shutdown_requested();}
+/// Asks every run of the process to end.
+inline void request_shutdown() {crom_shutdown_request();}
+/// Forgets the request, for a program that handled it and goes on.
+inline void clear_shutdown() {crom_shutdown_clear();}
+
 /// A component. It appears on the ROS graph as a node with this name.
 class Component
 {
@@ -380,6 +539,61 @@ public:
     crom_out_t * handle = nullptr;
     detail::check(crom_connect_out(handle_.get(), topic.c_str(), T::TYPE, &c, &handle));
     return Out<T>(handle);
+  }
+
+  /// Runs `step(crom::Cycle &)` at the rate of `schedule` until it is told to stop.
+  ///
+  /// Each cycle works on a picture of `inputs`: what each of them held when the cycle
+  /// began is what get() gives during the whole step, whatever is published meanwhile.
+  /// The first cycle starts at once and the following ones at fixed instants, without
+  /// drift. An input with a freshness contract (In::set_max_age) must have a value that
+  /// is recent enough, or the step does not run in that cycle: the cycle is held, and
+  /// counted.
+  ///
+  /// The run ends when the step calls Cycle::stop(), on SIGINT or SIGTERM (the cycle in
+  /// progress finishes first), after Schedule::max_cycles(), or when the step throws:
+  /// the exception leaves run() once the inputs follow their topics again.
+  template<typename Step>
+  RunReport run(const Schedule & schedule, const Inputs & inputs, Step && step)
+  {
+    struct Deleter
+    {
+      void operator()(crom_cycle_t * handle) const noexcept {crom_cycle_destroy(handle);}
+    };
+    // Closes the cycle also when the step throws.
+    struct Closer
+    {
+      crom_cycle_t * cycle;
+      const std::vector<crom_in_t *> & handles;
+      ~Closer() {crom_cycle_end(cycle, handles.data(), handles.size());}
+    };
+    crom_cycle_t * created = nullptr;
+    detail::check(crom_cycle_create(&schedule.c_, &created));
+    const std::unique_ptr<crom_cycle_t, Deleter> cycle(created);
+    const auto & handles = inputs.handles_;
+    for (;; ) {
+      crom_tick_t tick{};
+      detail::check(crom_cycle_begin(cycle.get(), handles.data(), handles.size(), &tick));
+      if (tick.kind == CROM_TICK_STOP) {
+        break;
+      }
+      if (tick.kind == CROM_TICK_STEP) {
+        Closer closer{cycle.get(), handles};
+        Cycle context(cycle.get(), tick);
+        step(context);
+      }
+    }
+    crom_run_report_t c{};
+    detail::check(crom_cycle_report(cycle.get(), &c));
+    RunReport report;
+    report.stop = static_cast<Stop>(c.stop);
+    report.steps = c.steps;
+    report.held = c.held;
+    report.deadline_misses = c.deadline_misses;
+    report.skipped = c.skipped;
+    report.max_step = std::chrono::nanoseconds(c.max_step_ns);
+    report.max_late = std::chrono::nanoseconds(c.max_late_ns);
+    return report;
   }
 
 private:

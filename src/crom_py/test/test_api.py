@@ -361,3 +361,156 @@ def test_rate():
         assert status_of(crom.Rate, bad) == crom.Status.ARGUMENT
     assert status_of(crom.Rate, 10, period=0.1) == crom.Status.ARGUMENT
     assert status_of(crom.Rate, period=0) == crom.Status.ARGUMENT
+
+
+def test_runs_that_make_no_sense_are_refused(domain):
+    component = domain.component('node')
+    reader = component.connect(String, '/t')
+
+    def step(_cycle):
+        raise AssertionError('the step ran')
+
+    for bad in (0, -1.0, float('nan'), float('inf'), '10', True, 1e-6):
+        assert status_of(component.run, step, hz=bad) == crom.Status.ARGUMENT, bad
+    for bad in (0, -1.0, float('nan'), float('inf'), '1', True, 86401):
+        assert status_of(component.run, step, period=bad) == crom.Status.ARGUMENT, bad
+    assert status_of(component.run, step) == crom.Status.ARGUMENT
+    assert status_of(component.run, step, hz=10, period=0.1) == crom.Status.ARGUMENT
+    assert status_of(component.run, 'not callable', hz=10) == crom.Status.ARGUMENT
+    assert status_of(component.run, step, hz=10, deadline=0) == crom.Status.ARGUMENT
+    assert status_of(component.run, step, hz=10, max_cycles=0) == crom.Status.ARGUMENT
+    assert status_of(component.run, step, hz=10, max_cycles=1.5) == crom.Status.ARGUMENT
+    assert status_of(component.run, step, hz=10, inputs=[reader, 'x']) == crom.Status.ARGUMENT
+    for bad in (-1, float('nan'), '1', True):
+        with pytest.raises(crom.Error):
+            reader.max_age = bad
+    assert reader.max_age is None
+    component.close()
+    assert status_of(component.run, step, hz=10) == crom.Status.ARGUMENT
+
+
+def test_the_step_runs_at_the_rate_on_a_picture_of_its_inputs(domain):
+    component = domain.component('node')
+    out = component.connect_out(String, '/t')
+    reader = component.connect(String, '/t')
+    other = component.connect(String, '/other')
+    out.set(String(data='zero'))
+    seen = []
+
+    def step(cycle):
+        fresh = reader.updated()
+        before = reader.get().data
+        # What is published during the step is for the next cycle.
+        out.set(String(data=f'from {cycle.number}'))
+        assert reader.get().data == before and other.get() is None and not other.updated()
+        assert cycle.late >= 0 and cycle.now_ns > 0
+        seen.append((cycle.number, before, fresh))
+
+    start = time.monotonic()
+    report = component.run(
+        step, period=0.005, inputs=(reader, other), max_cycles=20, handle_signals=False)
+    assert 0.095 <= time.monotonic() - start < 2.0
+    assert seen[0] == (1, 'zero', True) and seen[1] == (2, 'from 1', True)
+    assert seen[-1] == (20, 'from 19', True) and len(seen) == 20
+    assert (report.stop, report.steps, report.held) == (crom.Stop.MAX_CYCLES, 20, 0)
+    assert report.max_step > 0 and report.max_late >= 0
+    # Outside a cycle the input follows its topic again.
+    assert reader.updated() and reader.get().data == 'from 20'
+
+
+def test_a_step_never_sees_an_input_that_breaks_its_contract(domain):
+    component = domain.component('node')
+    out = component.connect_out(String, '/sensor')
+    reader = component.connect(String, '/sensor')
+    reader.max_age = 0.03
+    assert reader.max_age == 0.03
+    ran = []
+    report = component.run(
+        ran.append, period=0.002, inputs=[reader], max_cycles=5, handle_signals=False)
+    assert (ran, report.steps, report.held) == ([], 0, 5)
+
+    out.set(String(data='reading'))
+    published = time.monotonic()
+
+    def step(_cycle):
+        assert time.monotonic() - published < 0.06, 'a stale value reached the step'
+        assert reader.get().data == 'reading'
+
+    report = component.run(
+        step, period=0.005, inputs=[reader], max_cycles=20, handle_signals=False)
+    assert report.steps >= 3 and report.held >= 10 and report.steps + report.held == 20
+    reader.max_age = None
+    report = component.run(step_nothing, hz=1000, inputs=[reader], max_cycles=2, handle_signals=False)
+    assert (report.steps, report.held) == (2, 0)
+
+
+def step_nothing(_cycle):
+    pass
+
+
+def test_stopping_deadlines_and_exceptions(domain):
+    component = domain.component('node')
+    out = component.connect_out(String, '/t')
+    reader = component.connect(String, '/t')
+
+    def step(cycle):
+        if cycle.number == 2:
+            time.sleep(0.05)
+        if cycle.number == 3:
+            cycle.stop()
+
+    report = component.run(step, period=0.02, deadline=0.005, handle_signals=False)
+    assert (report.stop, report.steps, report.skipped) == (crom.Stop.STEP, 3, 1)
+    assert report.deadline_misses == 2 and report.max_step >= 0.05 and report.max_late >= 0.005
+
+    # An exception of the step leaves run(), and the input is not left with the picture.
+    out.set(String(data='one'))
+    steps = []
+
+    def failing(cycle):
+        steps.append(cycle.number)
+        reader.get()
+        raise ValueError('the step failed')
+
+    with pytest.raises(ValueError, match='the step failed'):
+        component.run(failing, hz=1000, inputs=[reader], handle_signals=False)
+    assert steps == [1]
+    out.set(String(data='two'))
+    assert reader.updated() and reader.get().data == 'two'
+
+
+def test_requests_and_signals_end_a_run_in_order(domain):
+    import signal
+    component = domain.component('node')
+    assert not crom.shutdown_requested()
+    threading.Timer(0.1, crom.request_shutdown).start()
+    start = time.monotonic()
+    report = component.run(step_nothing, period=5.0, handle_signals=False)
+    assert (report.stop, report.steps) == (crom.Stop.SHUTDOWN, 1)
+    assert time.monotonic() - start < 2.0 and crom.shutdown_requested()
+    crom.clear_shutdown()
+    assert not crom.shutdown_requested()
+
+    # A real signal: the cycle in progress finishes, run() returns, and afterwards the
+    # interpreter has its own handlers back.
+    before = signal.getsignal(signal.SIGINT)
+    for number in (signal.SIGTERM, signal.SIGINT):
+        finished = []
+
+        def step(cycle, number=number, finished=finished):
+            os.kill(os.getpid(), number)
+            deadline = time.monotonic() + 5.0
+            while not crom.shutdown_requested() and time.monotonic() < deadline:
+                time.sleep(0.001)
+            finished.append(cycle.number)
+
+        start = time.monotonic()
+        report = component.run(step, period=5.0)
+        assert (report.stop, report.steps, finished) == (crom.Stop.SHUTDOWN, 1, [1]), number
+        assert time.monotonic() - start < 2.0
+        crom.clear_shutdown()
+        assert signal.getsignal(signal.SIGINT) is before
+    with pytest.raises(KeyboardInterrupt):
+        os.kill(os.getpid(), signal.SIGINT)
+        time.sleep(1.0)
+

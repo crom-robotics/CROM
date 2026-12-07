@@ -23,14 +23,17 @@
 // Every function here is the documented C interface: its safety contract is the header's.
 #![allow(clippy::missing_safety_doc)]
 
-use crom::{BytesIn, BytesOut, Component, Domain, Error, MessageError, Options, SampleInfo};
+use crom::{
+    Begin, BytesIn, BytesOut, Component, Cycle, Domain, Error, MessageError, Options, Port, Ports, SampleInfo,
+    Schedule, Stop,
+};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -670,4 +673,275 @@ pub unsafe extern "C" fn crom_out_remap(output: *mut crom_out_t, topic: *const c
         output.topic = c_topic(output.inner.topic());
         Ok(())
     })
+}
+
+/// When the cycles of a component run.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct crom_schedule_t {
+    /// Time between two cycles, in nanoseconds: more than zero, at most a day.
+    pub period_ns: i64,
+    /// How long a cycle may take from its scheduled start; zero for the period.
+    pub deadline_ns: i64,
+    /// Stop after this many cycles; zero for no limit.
+    pub max_cycles: u64,
+    /// Whether SIGINT and SIGTERM end the cycles in order.
+    pub handle_signals: bool,
+}
+
+/// The step has to run, and then `crom_cycle_end` has to be called.
+pub const CROM_TICK_STEP: i32 = 0;
+/// An input broke its freshness contract: the cycle was held and is over.
+pub const CROM_TICK_HELD: i32 = 1;
+/// The cycles are over.
+pub const CROM_TICK_STOP: i32 = 2;
+
+/// The step asked for the end.
+pub const CROM_STOP_STEP: i32 = 0;
+/// SIGINT, SIGTERM or `crom_shutdown_request`.
+pub const CROM_STOP_SHUTDOWN: i32 = 1;
+/// The cycles of the schedule were done.
+pub const CROM_STOP_MAX_CYCLES: i32 = 2;
+
+/// What `crom_cycle_begin` found.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct crom_tick_t {
+    /// One of the `CROM_TICK_` values.
+    pub kind: i32,
+    /// With `CROM_TICK_STOP`, one of the `CROM_STOP_` values.
+    pub stop: i32,
+    /// Number of the cycle, starting at 1.
+    pub cycle: u64,
+    /// The time of the cycle, nanoseconds since the Unix epoch.
+    pub now_ns: i64,
+    /// How long after its scheduled time the cycle started, in nanoseconds.
+    pub late_ns: i64,
+}
+
+/// What happened during the cycles so far.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct crom_run_report_t {
+    /// Why they ended: one of the `CROM_STOP_` values.
+    pub stop: i32,
+    /// Cycles in which the step ran.
+    pub steps: u64,
+    /// Cycles held because an input broke its freshness contract.
+    pub held: u64,
+    /// Cycles that finished after their deadline.
+    pub deadline_misses: u64,
+    /// Scheduled cycles that never started because the previous ones took too long.
+    pub skipped: u64,
+    /// Longest step, in nanoseconds.
+    pub max_step_ns: i64,
+    /// Longest delay between the scheduled start of a cycle and its real start, in nanoseconds.
+    pub max_late_ns: i64,
+}
+
+/// The cycles of a component.
+pub struct crom_cycle_t {
+    inner: Cycle,
+}
+
+// The inputs of a cycle, as the caller gave them.
+struct Inputs<'a>(&'a [*mut crom_in_t]);
+
+impl Ports for Inputs<'_> {
+    fn each(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
+        for pointer in self.0 {
+            // SAFETY: every pointer was checked to be non-null, comes from this library and is
+            // used by this thread only; one reference at a time, also if a handle is repeated.
+            if let Some(input) = unsafe { pointer.as_mut() } {
+                f(&mut input.inner);
+            }
+        }
+    }
+}
+
+unsafe fn inputs<'a>(pointer: *const *mut crom_in_t, count: usize) -> Result<Inputs<'a>, Fail> {
+    if count == 0 {
+        return Ok(Inputs(&[]));
+    }
+    if pointer.is_null() {
+        return Err(argument("inputs is null"));
+    }
+    if count > isize::MAX as usize / std::mem::size_of::<*mut crom_in_t>() {
+        return Err(argument("too many inputs"));
+    }
+    // SAFETY: a non-null pointer refers to `count` handles, as the header requires.
+    let list = unsafe { std::slice::from_raw_parts(pointer, count) };
+    if list.iter().any(|p| p.is_null()) {
+        return Err(argument("an input is null"));
+    }
+    Ok(Inputs(list))
+}
+
+fn nanos(d: Duration) -> i64 {
+    i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)
+}
+
+fn stop_code(stop: Stop) -> i32 {
+    match stop {
+        Stop::Step => CROM_STOP_STEP,
+        Stop::Shutdown => CROM_STOP_SHUTDOWN,
+        Stop::MaxCycles => CROM_STOP_MAX_CYCLES,
+    }
+}
+
+/// The freshness contract of an input.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_set_max_age(input: *mut crom_in_t, max_age_ns: i64) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        let input = unsafe { handle(input, "input") }?;
+        input.inner.set_max_age(u64::try_from(max_age_ns).ok().map(Duration::from_nanos));
+        Ok(())
+    })
+}
+
+/// Prepares the cycles of a schedule.
+#[no_mangle]
+pub unsafe extern "C" fn crom_cycle_create(
+    schedule: *const crom_schedule_t,
+    cycle: *mut *mut crom_cycle_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(cycle, "cycle")?;
+        if schedule.is_null() {
+            return Err(argument("schedule is null"));
+        }
+        // Field by field and the flag as a byte, as with the options.
+        // SAFETY: a non-null pointer refers to a readable crom_schedule_t, as the header requires.
+        let (period_ns, deadline_ns, max_cycles, signals) = unsafe {
+            (
+                std::ptr::addr_of!((*schedule).period_ns).read(),
+                std::ptr::addr_of!((*schedule).deadline_ns).read(),
+                std::ptr::addr_of!((*schedule).max_cycles).read(),
+                std::ptr::addr_of!((*schedule).handle_signals).cast::<u8>().read(),
+            )
+        };
+        if signals > 1 {
+            return Err(argument("schedule: handle_signals is neither true nor false"));
+        }
+        let period = u64::try_from(period_ns).ok().map(Duration::from_nanos);
+        let mut built = period
+            .and_then(Schedule::every)
+            .ok_or_else(|| argument("schedule: the period must be more than zero and at most a day"))?
+            .handle_signals(signals == 1);
+        match deadline_ns {
+            0 => {}
+            d if d > 0 => built = built.deadline(Duration::from_nanos(d.unsigned_abs())),
+            _ => return Err(argument("schedule: the deadline is negative")),
+        }
+        if max_cycles > 0 {
+            built = built.max_cycles(max_cycles);
+        }
+        let inner = Cycle::new(built)?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(Box::into_raw(Box::new(crom_cycle_t { inner }))) };
+        Ok(())
+    })
+}
+
+/// Destroys the cycles. The inputs are not touched.
+#[no_mangle]
+pub unsafe extern "C" fn crom_cycle_destroy(cycle: *mut crom_cycle_t) {
+    if !cycle.is_null() {
+        // SAFETY: a non-null handle was created by crom_cycle_create and is not used again.
+        let owned = unsafe { Box::from_raw(cycle) };
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(owned)));
+    }
+}
+
+/// Waits for the next cycle and takes the picture of the inputs.
+#[no_mangle]
+pub unsafe extern "C" fn crom_cycle_begin(
+    cycle: *mut crom_cycle_t,
+    inputs_list: *const *mut crom_in_t,
+    count: usize,
+    tick: *mut crom_tick_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(tick, "tick")?;
+        // SAFETY: forwarded from the caller.
+        let mut ports = unsafe { inputs(inputs_list, count) }?;
+        // SAFETY: forwarded from the caller.
+        let cycle = unsafe { handle(cycle, "cycle") }?;
+        let found = match cycle.inner.begin(&mut ports)? {
+            Begin::Step(t) => (CROM_TICK_STEP, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
+            Begin::Held(t) => (CROM_TICK_HELD, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
+            Begin::Stop(stop) => (CROM_TICK_STOP, stop_code(stop), 0, 0, 0),
+        };
+        let (kind, stop, number, now_ns, late_ns) = found;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(crom_tick_t { kind, stop, cycle: number, now_ns, late_ns }) };
+        Ok(())
+    })
+}
+
+/// Closes the cycle whose step just ran.
+#[no_mangle]
+pub unsafe extern "C" fn crom_cycle_end(
+    cycle: *mut crom_cycle_t,
+    inputs_list: *const *mut crom_in_t,
+    count: usize,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        let mut ports = unsafe { inputs(inputs_list, count) }?;
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(cycle, "cycle") }?.inner.end(&mut ports);
+        Ok(())
+    })
+}
+
+/// Makes the cycle in progress the last one.
+#[no_mangle]
+pub unsafe extern "C" fn crom_cycle_stop(cycle: *mut crom_cycle_t) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(cycle, "cycle") }?.inner.stop();
+        Ok(())
+    })
+}
+
+/// What happened so far.
+#[no_mangle]
+pub unsafe extern "C" fn crom_cycle_report(cycle: *mut crom_cycle_t, report: *mut crom_run_report_t) -> crom_status_t {
+    guard(|| {
+        let out = required(report, "report")?;
+        // SAFETY: forwarded from the caller.
+        let r = unsafe { handle(cycle, "cycle") }?.inner.report();
+        let value = crom_run_report_t {
+            stop: stop_code(r.stop),
+            steps: r.steps,
+            held: r.held,
+            deadline_misses: r.deadline_misses,
+            skipped: r.skipped,
+            max_step_ns: nanos(r.max_step),
+            max_late_ns: nanos(r.max_late),
+        };
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(value) };
+        Ok(())
+    })
+}
+
+/// Whether a shutdown was requested, by a signal or by `crom_shutdown_request`.
+#[no_mangle]
+pub extern "C" fn crom_shutdown_requested() -> bool {
+    crom::shutdown::requested()
+}
+
+/// Requests a shutdown from the program itself.
+#[no_mangle]
+pub extern "C" fn crom_shutdown_request() {
+    crom::shutdown::request();
+}
+
+/// Forgets a request to shut down.
+#[no_mangle]
+pub extern "C" fn crom_shutdown_clear() {
+    crom::shutdown::clear();
 }

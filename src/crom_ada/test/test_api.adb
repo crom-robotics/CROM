@@ -39,6 +39,8 @@ procedure Test_Api is
    use Ada.Strings.Unbounded;
    use type Ada.Calendar.Time;
    use type Interfaces.Unsigned_8;
+   use type Interfaces.Integer_64;
+   use type Crom.Stop_Reason;
    use type Interfaces.Unsigned_32;
    use type Interfaces.Unsigned_64;
    use type Sensor_Msgs.Image.Message;
@@ -675,6 +677,274 @@ procedure Test_Api is
       end;
    end Rates;
 
+   ------------------------------------------------------------------
+   --  Cycles. Signals are left alone here.
+
+   function Every (Period : Duration; Max_Cycles : Natural := 0) return Crom.Schedule is
+     (Period => Period, Max_Cycles => Max_Cycles, Handle_Signals => False, others => <>);
+
+   procedure Schedules_That_Make_No_Sense_Are_Refused is
+      type Rates is array (Positive range <>) of Long_Float;
+      function Not_A_Number is new Ada.Unchecked_Conversion (Interfaces.Unsigned_64, Long_Float);
+      Report : Crom.Run_Report;
+      Ran    : Natural := 0;
+
+      procedure Step (C : in out Crom.Cycle) is
+         pragma Unreferenced (C);
+      begin
+         Ran := Ran + 1;
+      end Step;
+
+      procedure Run is new Crom.Run_Alone (Step);
+   begin
+      for Bad of Rates'(0.0, -1.0, 1.0E12, 1.0E-9, Not_A_Number (16#7FF8_0000_0000_0001#)) loop
+         declare
+            S : Crom.Schedule;
+         begin
+            S := Crom.Hz (Bad);
+            Check (False, "a bad rate was accepted:" & Duration'Image (S.Period));
+         exception
+            when Crom.Argument_Error => null;
+         end;
+      end loop;
+      Check (Crom.Hz (100.0).Period = 0.01, "the period of 100 Hz");
+      for Index in 1 .. 4 loop
+         declare
+            S : Crom.Schedule := Every (0.001, 1);
+         begin
+            case Index is
+               when 1 => S.Period := 0.0;
+               when 2 => S.Period := -1.0;
+               when 3 => S.Period := 86_401.0;
+               when others => S.Deadline := -0.001;
+            end case;
+            Run (S, Report);
+            Check (False, "a bad schedule was accepted:" & Integer'Image (Index));
+         exception
+            when Crom.Argument_Error => null;
+         end;
+      end loop;
+      Check (Ran = 0, "a step ran on a bad schedule");
+   end Schedules_That_Make_No_Sense_Are_Refused;
+
+   procedure The_Step_Runs_On_A_Picture_Of_Its_Inputs is
+      Node   : Crom.Component;
+      Out_1  : Strings.Output;
+      In_1   : Strings.Input;
+      Other  : Strings.Input;
+      Inputs : Crom.Input_Set;
+      Report : Crom.Run_Report;
+      Start  : constant Ada.Calendar.Time := Ada.Calendar.Clock;
+      Log    : Unbounded_String;
+      Last   : Interfaces.Unsigned_64 := 0;
+
+      procedure Step (C : in out Crom.Cycle) is
+         M, Again : Std_Msgs.String_Msg.Message;
+         Fresh    : Boolean;
+         New_One  : constant Boolean := Strings.Updated (In_1);
+         Now      : constant Interfaces.Integer_64 := C.Now_Ns;
+      begin
+         Strings.Get (In_1, M, Fresh);
+         --  What is published during the step is for the next cycle.
+         Strings.Set (Out_1, Text ("from" & Interfaces.Unsigned_64'Image (C.Number)));
+         Strings.Get (In_1, Again, Fresh);
+         Check (Fresh and then Again = M, "the picture changed during the step");
+         Check (New_One, "the cycle began without news");
+         Strings.Get (Other, Again, Fresh);
+         Check (not Fresh and then not Strings.Updated (Other), "an input nobody writes");
+         Check (C.Number = Last + 1 and then C.Now_Ns = Now and then C.Late >= 0.0, "what the cycle knows");
+         Last := C.Number;
+         if C.Number <= 2 then
+            Append (Log, M.data);
+            Append (Log, ",");
+         end if;
+      end Step;
+
+      procedure Run is new Crom.Run (Step);
+      M     : Std_Msgs.String_Msg.Message;
+      Fresh : Boolean;
+   begin
+      Create (Node, New_Domain, "node");
+      Strings.Connect (Out_1, Node, "/t");
+      Strings.Connect (In_1, Node, "/t");
+      Strings.Connect (Other, Node, "/other");
+      Crom.Watch (Inputs, In_1);
+      Crom.Watch (Inputs, Other);
+      Strings.Set (Out_1, Text ("zero"));
+      Run (Every (0.005, 20), Inputs, Report);
+      Check (Ada.Calendar.Clock - Start >= 0.095 and then Ada.Calendar.Clock - Start < 2.0, "twenty cycles of 5 ms");
+      Check (Log = "zero,from 1,", "what the first cycles saw: " & To_String (Log));
+      Check
+        (Report.Reason = Crom.By_Max_Cycles and then Report.Steps = 20 and then Report.Held = 0
+         and then Report.Max_Step > 0.0, "the report");
+      --  Outside a cycle the input follows its topic again.
+      Check (Strings.Updated (In_1), "news after the run");
+      Strings.Get (In_1, M, Fresh);
+      Check (M = Text ("from 20"), "the last value");
+   end The_Step_Runs_On_A_Picture_Of_Its_Inputs;
+
+   procedure A_Step_Never_Sees_A_Stale_Input is
+      Node      : Crom.Component;
+      Out_1     : Strings.Output;
+      In_1      : Strings.Input;
+      Unset     : Strings.Input;
+      Inputs    : Crom.Input_Set;
+      Report    : Crom.Run_Report;
+      Published : Ada.Calendar.Time := Ada.Calendar.Clock;
+      Ran       : Natural := 0;
+
+      procedure Step (C : in out Crom.Cycle) is
+         pragma Unreferenced (C);
+         M     : Std_Msgs.String_Msg.Message;
+         Fresh : Boolean;
+      begin
+         Ran := Ran + 1;
+         Check (Ada.Calendar.Clock - Published < 0.06, "a stale value reached the step");
+         Strings.Get (In_1, M, Fresh);
+         Check (Fresh and then M = Text ("reading"), "the value of the step");
+      end Step;
+
+      procedure Run is new Crom.Run (Step);
+   begin
+      Create (Node, New_Domain, "node");
+      Strings.Connect (Out_1, Node, "/sensor");
+      Strings.Connect (In_1, Node, "/sensor");
+      Crom.Watch (Inputs, In_1);
+      Crom.Set_Max_Age (In_1, 0.03);
+      --  Nothing was ever written: every cycle is held.
+      Run (Every (0.002, 5), Inputs, Report);
+      Check (Ran = 0 and then Report.Steps = 0 and then Report.Held = 5, "held while there is nothing");
+      Strings.Set (Out_1, Text ("reading"));
+      Published := Ada.Calendar.Clock;
+      Run (Every (0.005, 20), Inputs, Report);
+      Check
+        (Report.Steps >= 3 and then Report.Held >= 10 and then Report.Steps + Report.Held = 20,
+         "runs while fresh, held afterwards:" & Interfaces.Unsigned_64'Image (Report.Steps));
+      Crom.Clear_Max_Age (In_1);
+      Published := Ada.Calendar.Clock;
+      Run (Every (0.001, 2), Inputs, Report);
+      Check (Report.Steps = 2, "without a contract an old value is as good as any");
+      begin
+         Crom.Set_Max_Age (In_1, -1.0);
+         Check (False, "a negative age was accepted");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      begin
+         Crom.Set_Max_Age (Unset, 1.0);
+         Check (False, "an input that is not connected took a contract");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      declare
+         Bad : Crom.Input_Set;
+      begin
+         Crom.Watch (Bad, Unset);
+         Run (Every (0.001, 1), Bad, Report);
+         Check (False, "a run took an input that is not connected");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      declare
+         Full : Crom.Input_Set;
+      begin
+         for Index in 1 .. 33 loop
+            Crom.Watch (Full, In_1);
+         end loop;
+         Check (False, "more inputs than a cycle takes");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end A_Step_Never_Sees_A_Stale_Input;
+
+   Step_Failed : exception;
+
+   procedure Stopping_Deadlines_And_Exceptions is
+      Node   : Crom.Component;
+      Out_1  : Strings.Output;
+      In_1   : Strings.Input;
+      Inputs : Crom.Input_Set;
+      Report : Crom.Run_Report;
+      Steps  : Natural := 0;
+
+      procedure Slow_Then_Stop (C : in out Crom.Cycle) is
+      begin
+         if C.Number = 2 then
+            delay 0.05;
+         elsif C.Number = 3 then
+            C.Stop;
+         end if;
+      end Slow_Then_Stop;
+
+      procedure Failing (C : in out Crom.Cycle) is
+         pragma Unreferenced (C);
+         M     : Std_Msgs.String_Msg.Message;
+         Fresh : Boolean;
+      begin
+         Steps := Steps + 1;
+         Strings.Get (In_1, M, Fresh);
+         raise Step_Failed with "the step failed";
+      end Failing;
+
+      procedure Run_Slow is new Crom.Run_Alone (Slow_Then_Stop);
+      procedure Run_Failing is new Crom.Run (Failing);
+      M     : Std_Msgs.String_Msg.Message;
+      Fresh : Boolean;
+   begin
+      Create (Node, New_Domain, "node");
+      Strings.Connect (Out_1, Node, "/t");
+      Strings.Connect (In_1, Node, "/t");
+      Crom.Watch (Inputs, In_1);
+      Run_Slow ((Period => 0.02, Deadline => 0.005, Handle_Signals => False, others => <>), Report);
+      Check
+        (Report.Reason = Crom.By_Step and then Report.Steps = 3 and then Report.Skipped = 1
+         and then Report.Deadline_Misses = 2 and then Report.Max_Step >= 0.05 and then Report.Max_Late >= 0.005,
+         "the report of a slow run");
+      --  An exception of the step leaves the run, and the input is not left with the picture.
+      Strings.Set (Out_1, Text ("one"));
+      begin
+         Run_Failing (Every (0.001), Inputs, Report);
+         Check (False, "the exception was swallowed");
+      exception
+         when Error : Step_Failed =>
+            Check (Ada.Exceptions.Exception_Message (Error) = "the step failed", "the exception itself");
+      end;
+      Check (Steps = 1, "one step ran");
+      Strings.Set (Out_1, Text ("two"));
+      Check (Strings.Updated (In_1), "the input follows its topic again");
+      Strings.Get (In_1, M, Fresh);
+      Check (M = Text ("two"), "and reads it");
+   end Stopping_Deadlines_And_Exceptions;
+
+   procedure A_Request_To_Shut_Down_Ends_The_Run is
+      Report : Crom.Run_Report;
+      Steps  : Natural := 0;
+      Start  : constant Ada.Calendar.Time := Ada.Calendar.Clock;
+
+      procedure Step (C : in out Crom.Cycle) is
+         pragma Unreferenced (C);
+      begin
+         Steps := Steps + 1;
+      end Step;
+
+      procedure Run is new Crom.Run_Alone (Step);
+
+      task Asker;
+
+      task body Asker is
+      begin
+         delay 0.1;
+         Crom.Request_Shutdown;
+      end Asker;
+   begin
+      Run (Every (5.0), Report);
+      Check (Report.Reason = Crom.By_Shutdown and then Steps = 1, "ended by the request");
+      Check (Ada.Calendar.Clock - Start < 2.0, "the request did not wait for the next cycle");
+      Check (Crom.Shutdown_Requested, "the request stands");
+      Crom.Clear_Shutdown;
+      Check (not Crom.Shutdown_Requested, "until it is cleared");
+   end A_Request_To_Shut_Down_Ends_The_Run;
+
    procedure T1 is new Test (Set_Then_Get);
    procedure T2 is new Test (Values_Outlive_Their_Writer);
    procedure T3 is new Test (Several_Writers_And_Drain);
@@ -686,6 +956,11 @@ procedure Test_Api is
    procedure T9 is new Test (Closing_And_Lifetime);
    procedure T10 is new Test (Rates);
    procedure T11 is new Test (Numbers_That_Are_Not_Numbers);
+   procedure T12 is new Test (Schedules_That_Make_No_Sense_Are_Refused);
+   procedure T13 is new Test (The_Step_Runs_On_A_Picture_Of_Its_Inputs);
+   procedure T14 is new Test (A_Step_Never_Sees_A_Stale_Input);
+   procedure T15 is new Test (Stopping_Deadlines_And_Exceptions);
+   procedure T16 is new Test (A_Request_To_Shut_Down_Ends_The_Run);
 
 begin
    --  Our own directory in shared memory, removed at the end.
@@ -704,6 +979,11 @@ begin
    T9 ("closing and lifetime");
    T10 ("rates");
    T11 ("numbers that are not numbers");
+   T12 ("schedules that make no sense are refused");
+   T13 ("the step runs on a picture of its inputs");
+   T14 ("a step never sees a stale input");
+   T15 ("stopping, deadlines and exceptions");
+   T16 ("a request to shut down ends the run");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

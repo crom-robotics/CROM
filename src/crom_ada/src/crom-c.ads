@@ -137,4 +137,68 @@ private package Crom.C is
    function Out_Remap (Output : System.Address; Topic : char_array) return int
      with Import, Convention => C, External_Name => "crom_out_remap";
 
+   --  Cycles.
+
+   type Schedule is record
+      Period_Ns      : Integer_64;
+      Deadline_Ns    : Integer_64;
+      Max_Cycles     : Unsigned_64;
+      Handle_Signals : unsigned_char;
+   end record
+     with Convention => C;
+
+   Tick_Step : constant := 0;
+   Tick_Stop : constant := 2;
+
+   type Tick is record
+      Kind    : Integer_32;
+      Stop    : Integer_32;
+      Cycle   : Unsigned_64;
+      Now_Ns  : Integer_64;
+      Late_Ns : Integer_64;
+   end record
+     with Convention => C;
+
+   type Run_Report is record
+      Stop            : Integer_32;
+      Steps           : Unsigned_64;
+      Held            : Unsigned_64;
+      Deadline_Misses : Unsigned_64;
+      Skipped         : Unsigned_64;
+      Max_Step_Ns     : Integer_64;
+      Max_Late_Ns     : Integer_64;
+   end record
+     with Convention => C;
+
+   function In_Set_Max_Age (Input : System.Address; Max_Age_Ns : Integer_64) return int
+     with Import, Convention => C, External_Name => "crom_in_set_max_age";
+
+   function Cycle_Create (S : access constant Schedule; Cycle : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_cycle_create";
+
+   procedure Cycle_Destroy (Cycle : System.Address)
+     with Import, Convention => C, External_Name => "crom_cycle_destroy";
+
+   function Cycle_Begin
+     (Cycle : System.Address; Inputs : System.Address; Count : size_t; T : access Tick) return int
+     with Import, Convention => C, External_Name => "crom_cycle_begin";
+
+   function Cycle_End (Cycle : System.Address; Inputs : System.Address; Count : size_t) return int
+     with Import, Convention => C, External_Name => "crom_cycle_end";
+
+   function Cycle_Stop (Cycle : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_cycle_stop";
+
+   function Cycle_Report (Cycle : System.Address; Report : access Run_Report) return int
+     with Import, Convention => C, External_Name => "crom_cycle_report";
+
+   function Shutdown_Requested return unsigned_char
+     with Import, Convention => C, External_Name => "crom_shutdown_requested";
+
+   procedure Shutdown_Request
+     with Import, Convention => C, External_Name => "crom_shutdown_request";
+
+   procedure Shutdown_Clear
+     with Import, Convention => C, External_Name => "crom_shutdown_clear";
+
 end Crom.C;

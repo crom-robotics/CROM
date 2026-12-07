@@ -71,7 +71,7 @@ package Crom.Topics is
    -- A topic open for reading --
    --------------------------------
 
-   type Input is tagged limited private;
+   type Input is new Crom.Any_Input with private;
 
    --  Connects to a topic for reading. The topic does not need to exist yet.
    procedure Connect
@@ -131,8 +131,7 @@ private
 
    overriding procedure Finalize (O : in out Output);
 
-   type Input is new Ada.Finalization.Limited_Controlled with record
-      Handle    : System.Address := System.Null_Address;
+   type Input is new Crom.Any_Input with record
       Value     : Message;
       Has_Value : Boolean := False;
       Last      : Sample_Info;

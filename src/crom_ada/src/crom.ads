@@ -107,6 +107,105 @@ package Crom is
 
    function Is_Open (C : Component) return Boolean;
 
+   ------------
+   -- Cycles --
+   ------------
+
+   --  Any input, whatever its message type: every Crom.Topics.Input is one.
+   type Any_Input is abstract tagged limited private;
+
+   --  The freshness contract of an input: a cycle only runs its step if the input has a
+   --  value at most Max_Age old by its source timestamp. By default there is none.
+   procedure Set_Max_Age (I : in out Any_Input'Class; Max_Age : Duration);
+   procedure Clear_Max_Age (I : in out Any_Input'Class);
+
+   --  The inputs whose picture a cycle takes: at most 32.
+   type Input_Set is limited private;
+
+   --  Adds an input to the set. The input must outlive the set.
+   procedure Watch (Set : in out Input_Set; I : in out Any_Input'Class);
+
+   --  When the step of a component runs.
+   type Schedule is record
+      --  Time between two cycles: more than zero, at most a day.
+      Period : Duration;
+      --  How long a cycle may take, from the moment it had to start, before it counts as
+      --  late. Zero: the period.
+      Deadline : Duration := 0.0;
+      --  Stop after this many cycles, counting the ones that were held. Zero: no limit.
+      Max_Cycles : Natural := 0;
+      --  Whether SIGINT and SIGTERM end the run in order instead of killing the program.
+      Handle_Signals : Boolean := True;
+   end record;
+
+   --  A schedule of Rate cycles per second: a positive number.
+   function Hz (Rate : Long_Float) return Schedule;
+
+   --  What a step knows about its cycle.
+   type Cycle is tagged limited private;
+
+   --  Number of the cycle, starting at 1. Cycles that were held count.
+   function Number (C : Cycle) return Interfaces.Unsigned_64;
+
+   --  The time of the cycle, nanoseconds since the Unix epoch: the same for the whole step.
+   function Now_Ns (C : Cycle) return Interfaces.Integer_64;
+
+   --  How long after its scheduled time the cycle started.
+   function Late (C : Cycle) return Duration;
+
+   --  Makes this cycle the last one.
+   procedure Stop (C : in out Cycle);
+
+   type Stop_Reason is
+     (By_Step,        --  the step called Stop
+      By_Shutdown,    --  SIGINT, SIGTERM or Request_Shutdown
+      By_Max_Cycles); --  the cycles of the schedule were done
+
+   --  What happened during a run.
+   type Run_Report is record
+      Reason : Stop_Reason := By_Step;
+      --  Cycles in which the step ran.
+      Steps : Interfaces.Unsigned_64 := 0;
+      --  Cycles in which it did not, because an input broke its freshness contract.
+      Held : Interfaces.Unsigned_64 := 0;
+      --  Cycles that finished after their deadline.
+      Deadline_Misses : Interfaces.Unsigned_64 := 0;
+      --  Scheduled cycles that never started because the previous ones took too long.
+      Skipped : Interfaces.Unsigned_64 := 0;
+      --  Longest step.
+      Max_Step : Duration := 0.0;
+      --  Longest delay between the scheduled start of a cycle and its real start.
+      Max_Late : Duration := 0.0;
+   end record;
+
+   --  Runs Step at the rate of the schedule until it is told to stop.
+   --
+   --  Each cycle works on a picture of the inputs: what each of them held when the cycle
+   --  began is what Get gives during the whole step, whatever is published meanwhile. The
+   --  first cycle starts at once and the next ones at fixed instants, without drift. An
+   --  input with a freshness contract must have a value that is recent enough, or the
+   --  step does not run in that cycle: the cycle is held, and counted.
+   --
+   --  The run ends when the step calls Stop, on SIGINT or SIGTERM (the cycle in progress
+   --  finishes first), after Max_Cycles, or when the step raises: the exception leaves
+   --  Run once the inputs follow their topics again.
+   generic
+      with procedure Step (C : in out Cycle);
+   procedure Run (S : Schedule; Inputs : Input_Set; Report : out Run_Report);
+
+   --  The same, for a step that reads no inputs.
+   generic
+      with procedure Step (C : in out Cycle);
+   procedure Run_Alone (S : Schedule; Report : out Run_Report);
+
+   --  Whether the program was asked to shut down: by a signal while a run handles them,
+   --  or by Request_Shutdown.
+   function Shutdown_Requested return Boolean;
+   --  Asks every run of the program to end.
+   procedure Request_Shutdown;
+   --  Forgets the request, for a program that handled it and goes on.
+   procedure Clear_Shutdown;
+
    --  Keeps a period without drift: Sleep waits until the next tick, not "what is left".
    type Rate is tagged limited private;
 
@@ -132,6 +231,25 @@ private
       Period : Ada.Real_Time.Time_Span := Ada.Real_Time.Time_Span_Zero;
       Next   : Ada.Real_Time.Time := Ada.Real_Time.Time_First;
       Missed : Natural := 0;
+   end record;
+
+   type Any_Input is abstract new Ada.Finalization.Limited_Controlled with record
+      Handle : System.Address := System.Null_Address;
+   end record;
+
+   type Input_Access is access all Any_Input'Class;
+   type Input_List is array (1 .. 32) of Input_Access;
+
+   type Input_Set is limited record
+      Count : Natural := 0;
+      Items : Input_List := (others => null);
+   end record;
+
+   type Cycle is tagged limited record
+      Handle : System.Address := System.Null_Address;
+      Number : Interfaces.Unsigned_64 := 0;
+      Now_Ns : Interfaces.Integer_64 := 0;
+      Late   : Duration := 0.0;
    end record;
 
    --  For the children of this package: the handle of a component, and the exception

@@ -148,7 +148,8 @@ The ports are one input or output, a tuple of up to twelve, or a `Vec<&mut dyn P
 Inside the step, `ctx` gives the cycle number, its time (the same for the whole step), the
 period and how late it started.
 
-For now `run` exists in Rust only.
+`crom::Cycle` gives the same cycles one at a time (`begin`, `end`), for code that has to
+drive the loop itself.
 
 ## Timing
 

@@ -199,6 +199,48 @@ The value handed out is a copy that belongs to the caller.
 
 A message larger than the capacity raises `Crom.Too_Large_Error`, and nothing is published.
 
+## A cycle: `Crom.Run`
+
+For a component that does the same thing at a fixed rate, `Crom.Run` takes care of the
+loop. It is a generic procedure, instantiated with the step:
+
+```ada
+procedure Step (Cycle : in out Crom.Cycle) is
+   Fresh : Boolean;
+begin
+   Scans.Get (Laser, Scan, Fresh);       --  always there: the contract says so
+   Twists.Set (Command, Compute (Scan, Cycle.Now_Ns));
+end Step;
+
+procedure Run is new Crom.Run (Step);
+
+Inputs : Crom.Input_Set;
+Report : Crom.Run_Report;
+...
+Crom.Set_Max_Age (Laser, 0.15);
+Crom.Watch (Inputs, Laser);
+Run (Crom.Hz (100.0), Inputs, Report);
+```
+
+- **A picture of the inputs.** What each input of the set held when the cycle began is
+  what `Get` gives during the whole step, whatever is published meanwhile. (`Drain` still
+  looks at the topic.) A set holds at most 32 inputs, which must outlive it.
+- **Freshness as a contract.** An input with `Set_Max_Age` must have a value that recent,
+  or the step does not run in that cycle: the cycle is *held* and counted.
+- **A fixed schedule.** `Crom.Hz (Rate)`, or a `Crom.Schedule` aggregate with `Period`,
+  `Deadline`, `Max_Cycles` and `Handle_Signals`. The first cycle starts at once and the
+  next ones at fixed instants, without drift. Cycles that a long step ran over are
+  skipped, not replayed.
+- **Monitors.** The `Run_Report` has `Reason`, `Steps`, `Held`, `Deadline_Misses`,
+  `Skipped`, `Max_Step` and `Max_Late`.
+- **An orderly end.** The run ends when the step calls `Cycle.Stop`, after `Max_Cycles`,
+  on SIGINT or SIGTERM (the cycle in progress finishes first), or when the step raises:
+  the exception leaves `Run`.
+
+`Crom.Run_Alone` is the same for a step that reads no inputs. `Cycle.Number`,
+`Cycle.Now_Ns` and `Cycle.Late` tell the step about its cycle. `Crom.Request_Shutdown`
+ends every run of the program.
+
 ## Exceptions
 
 `Argument_Error`, `Name_Error`, `Domain_Error`, `Type_Error`, `Type_Mismatch_Error`,

@@ -18,7 +18,7 @@ import ctypes
 import enum
 import os
 
-ABI_VERSION = 1
+ABI_VERSION = 2
 
 
 class Status(enum.IntEnum):
@@ -61,6 +61,39 @@ class CSampleInfo(ctypes.Structure):
         ('writer', ctypes.c_uint64),
     ]
 
+
+class CSchedule(ctypes.Structure):
+    _fields_ = [
+        ('period_ns', ctypes.c_int64),
+        ('deadline_ns', ctypes.c_int64),
+        ('max_cycles', ctypes.c_uint64),
+        ('handle_signals', ctypes.c_bool),
+    ]
+
+
+class CTick(ctypes.Structure):
+    _fields_ = [
+        ('kind', ctypes.c_int32),
+        ('stop', ctypes.c_int32),
+        ('cycle', ctypes.c_uint64),
+        ('now_ns', ctypes.c_int64),
+        ('late_ns', ctypes.c_int64),
+    ]
+
+
+class CRunReport(ctypes.Structure):
+    _fields_ = [
+        ('stop', ctypes.c_int32),
+        ('steps', ctypes.c_uint64),
+        ('held', ctypes.c_uint64),
+        ('deadline_misses', ctypes.c_uint64),
+        ('skipped', ctypes.c_uint64),
+        ('max_step_ns', ctypes.c_int64),
+        ('max_late_ns', ctypes.c_int64),
+    ]
+
+
+TICK_STEP, TICK_HELD, TICK_STOP = 0, 1, 2
 
 SAMPLE_FN = ctypes.CFUNCTYPE(
     None, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(CSampleInfo), ctypes.c_void_p)
@@ -117,6 +150,16 @@ def _declare(lib):
         'crom_out_capacity': (size_t, [void_p]),
         'crom_out_set': (c.c_int, [void_p, char_p, size_t, c.POINTER(c.c_uint64)]),
         'crom_out_remap': (c.c_int, [void_p, char_p]),
+        'crom_in_set_max_age': (c.c_int, [void_p, c.c_int64]),
+        'crom_cycle_create': (c.c_int, [c.POINTER(CSchedule), out_ptr]),
+        'crom_cycle_destroy': (None, [void_p]),
+        'crom_cycle_begin': (c.c_int, [void_p, c.POINTER(void_p), size_t, c.POINTER(CTick)]),
+        'crom_cycle_end': (c.c_int, [void_p, c.POINTER(void_p), size_t]),
+        'crom_cycle_stop': (c.c_int, [void_p]),
+        'crom_cycle_report': (c.c_int, [void_p, c.POINTER(CRunReport)]),
+        'crom_shutdown_requested': (c.c_bool, []),
+        'crom_shutdown_request': (None, []),
+        'crom_shutdown_clear': (None, []),
     }
     for name, (result, arguments) in signatures.items():
         function = getattr(lib, name)

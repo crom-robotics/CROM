@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 1u
+#define CROM_ABI_VERSION 2u
 
 typedef enum crom_status_t
 {
@@ -203,6 +203,126 @@ crom_status_t crom_out_set_with(crom_out_t * output, crom_fill_fn fill, void * u
 
 /* Moves the output to another topic name. */
 crom_status_t crom_out_remap(crom_out_t * output, const char * topic);
+
+/* ---- Cycles: a step at a fixed rate, on a picture of its inputs ----
+ *
+ *   crom_cycle_create(&schedule, &cycle);
+ *   for (;;) {
+ *     crom_tick_t tick;
+ *     if (crom_cycle_begin(cycle, inputs, count, &tick) != CROM_OK) { ... }
+ *     if (tick.kind == CROM_TICK_STOP) { break; }
+ *     if (tick.kind == CROM_TICK_HELD) { continue; }
+ *     ... the step: crom_in_take() / crom_in_latest() on the inputs, crom_out_set() ...
+ *     crom_cycle_end(cycle, inputs, count);
+ *   }
+ *
+ * Between crom_cycle_begin() and crom_cycle_end() the inputs show what their topics held
+ * when the cycle began: crom_in_latest() gives that sample, crom_in_take() gives it once
+ * if it was new, and crom_in_updated() tells whether it was. Give the same inputs to both.
+ */
+
+/* The freshness contract of an input: a cycle only runs its step if the input has a
+ * sample at most `max_age_ns` old by its source timestamp. Negative: no contract. */
+crom_status_t crom_in_set_max_age(crom_in_t * input, int64_t max_age_ns);
+
+/* When the cycles run. */
+typedef struct crom_schedule_t
+{
+  /* Time between two cycles, in nanoseconds: more than zero, at most a day. */
+  int64_t period_ns;
+  /* How long a cycle may take, from its scheduled start, before it counts as late.
+   * Zero: the period. */
+  int64_t deadline_ns;
+  /* Stop after this many cycles. Zero: no limit. */
+  uint64_t max_cycles;
+  /* Whether SIGINT and SIGTERM end the cycles in order instead of killing the process
+   * (a second signal still does). */
+  bool handle_signals;
+} crom_schedule_t;
+
+typedef enum crom_tick_kind_t
+{
+  /* The step has to run now; then call crom_cycle_end(). */
+  CROM_TICK_STEP = 0,
+  /* An input broke its freshness contract: the cycle was held and is over. */
+  CROM_TICK_HELD = 1,
+  /* The cycles are over. */
+  CROM_TICK_STOP = 2
+} crom_tick_kind_t;
+
+typedef enum crom_stop_t
+{
+  /* crom_cycle_stop() was called. */
+  CROM_STOP_STEP = 0,
+  /* SIGINT, SIGTERM or crom_shutdown_request(). */
+  CROM_STOP_SHUTDOWN = 1,
+  /* The cycles of the schedule were done. */
+  CROM_STOP_MAX_CYCLES = 2
+} crom_stop_t;
+
+/* What crom_cycle_begin() found. */
+typedef struct crom_tick_t
+{
+  /* A crom_tick_kind_t. */
+  int32_t kind;
+  /* With CROM_TICK_STOP, a crom_stop_t. */
+  int32_t stop;
+  /* Number of the cycle, starting at 1. Held cycles count. */
+  uint64_t cycle;
+  /* The time of the cycle, nanoseconds since the Unix epoch. */
+  int64_t now_ns;
+  /* How long after its scheduled time the cycle started, in nanoseconds. */
+  int64_t late_ns;
+} crom_tick_t;
+
+/* What happened during the cycles so far. */
+typedef struct crom_run_report_t
+{
+  /* Why they ended: a crom_stop_t. */
+  int32_t stop;
+  /* Cycles in which the step ran. */
+  uint64_t steps;
+  /* Cycles held because an input broke its freshness contract. */
+  uint64_t held;
+  /* Cycles that finished after their deadline. */
+  uint64_t deadline_misses;
+  /* Scheduled cycles that never started because the previous ones took too long. */
+  uint64_t skipped;
+  /* Longest step, in nanoseconds. */
+  int64_t max_step_ns;
+  /* Longest delay between the scheduled start of a cycle and its real start, in nanoseconds. */
+  int64_t max_late_ns;
+} crom_run_report_t;
+
+/* The cycles of a component. */
+typedef struct crom_cycle_t crom_cycle_t;
+
+/* Prepares the cycles of `schedule`. The first one starts at the first crom_cycle_begin(). */
+crom_status_t crom_cycle_create(const crom_schedule_t * schedule, crom_cycle_t ** cycle);
+
+/* The inputs are not touched. */
+void crom_cycle_destroy(crom_cycle_t * cycle);
+
+/* Waits until the next cycle has to start and takes the picture of the `count` inputs
+ * (`inputs` may be null if `count` is zero). On failure the cycle did not start. */
+crom_status_t crom_cycle_begin(
+  crom_cycle_t * cycle, crom_in_t * const * inputs, size_t count, crom_tick_t * tick);
+
+/* Closes the cycle whose step just ran: the inputs follow their topics again. */
+crom_status_t crom_cycle_end(crom_cycle_t * cycle, crom_in_t * const * inputs, size_t count);
+
+/* Makes the cycle in progress the last one: the next crom_cycle_begin() says CROM_TICK_STOP. */
+crom_status_t crom_cycle_stop(crom_cycle_t * cycle);
+
+/* What happened so far. */
+crom_status_t crom_cycle_report(crom_cycle_t * cycle, crom_run_report_t * report);
+
+/* Whether a shutdown was requested, by a signal a cycle handles or by crom_shutdown_request(). */
+bool crom_shutdown_requested(void);
+/* Requests it from the program itself: every cycle of the process ends. */
+void crom_shutdown_request(void);
+/* Forgets the request, for a program that handled it and goes on. */
+void crom_shutdown_clear(void);
 
 #ifdef __cplusplus
 }

@@ -133,6 +133,33 @@ int main(int argc, char ** argv)
   CHECK(crom_out_set(out, (const uint8_t *)"third", 5, NULL) == CROM_OK);
   CHECK(crom_in_take(in, &data, &len, &info, &flag) == CROM_OK && flag && info.seq == 3);
 
+  /* Three cycles at 1 kHz on a picture of the input. */
+  crom_schedule_t schedule = {1000000, 0, 3, false};
+  crom_cycle_t * cycle = NULL;
+  crom_tick_t tick;
+  crom_run_report_t report;
+  uint64_t steps = 0;
+  CHECK(crom_cycle_create(&schedule, &cycle) == CROM_OK && cycle != NULL);
+  CHECK(crom_out_set(out, (const uint8_t *)"cycle", 5, NULL) == CROM_OK);
+  for (;; ) {
+    CHECK(crom_cycle_begin(cycle, &in, 1, &tick) == CROM_OK);
+    if (tick.kind == CROM_TICK_STOP) {
+      CHECK(tick.stop == CROM_STOP_MAX_CYCLES);
+      break;
+    }
+    CHECK(tick.kind == CROM_TICK_STEP && tick.cycle == ++steps);
+    CHECK(crom_out_set(out, (const uint8_t *)"later", 5, NULL) == CROM_OK);
+    CHECK(crom_in_latest(in, &data, &len, &info, &flag) == CROM_OK && flag);
+    CHECK(memcmp(data, steps == 1 ? "cycle" : "later", 5) == 0);
+    CHECK(crom_cycle_end(cycle, &in, 1) == CROM_OK);
+  }
+  CHECK(crom_cycle_report(cycle, &report) == CROM_OK && report.steps == 3 && report.held == 0);
+  CHECK(crom_cycle_begin(NULL, &in, 1, &tick) == CROM_ERR_ARGUMENT);
+  CHECK(!crom_shutdown_requested());
+  crom_cycle_destroy(cycle);
+  crom_cycle_destroy(NULL);
+  CHECK(crom_in_take(in, &data, &len, &info, &flag) == CROM_OK && flag);
+
   char * json = NULL;
   CHECK(crom_type_description(component, TYPE, &json) == CROM_OK);
   CHECK(json != NULL && strstr(json, "std_msgs/msg/String") != NULL);

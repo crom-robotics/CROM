@@ -970,12 +970,14 @@ pub struct BytesIn {
     raw: RawIn,
     // Information of the sample handed out last.
     last: Option<SampleInfo>,
+    // A cycle took a sample that `take` has not handed out yet.
+    owed: bool,
     cycle: Snapshot,
 }
 
 impl BytesIn {
     pub(crate) fn new(raw: RawIn) -> Self {
-        BytesIn { raw, last: None, cycle: Snapshot::default() }
+        BytesIn { raw, last: None, owed: false, cycle: Snapshot::default() }
     }
 
     /// Fully qualified topic name.
@@ -984,10 +986,10 @@ impl BytesIn {
     }
 
     /// True when a sample newer than the last one taken is available.
-    /// Inside a cycle: whether the cycle began with a new sample not taken yet.
+    /// Inside a cycle: whether its picture holds a sample not taken yet.
     pub fn updated(&mut self) -> Result<bool, Error> {
-        if self.cycle.frozen {
-            return Ok(self.cycle.fresh);
+        if self.cycle.frozen || self.owed {
+            return Ok(self.owed);
         }
         self.raw.updated()
     }
@@ -1010,15 +1012,22 @@ impl BytesIn {
     /// The newest sample if it has not been taken yet, borrowed from shared memory.
     /// It stays untouched until the next call on this input.
     ///
-    /// Inside a cycle of [`crate::Component::run`] it is the sample the cycle began
-    /// with, if that was new; it is handed out once.
+    /// Inside a cycle of [`crate::Component::run`] it is the sample of its picture, if
+    /// it was not taken yet; it is handed out once. A sample that a cycle took and
+    /// nobody asked for is not lost: it is handed out later, unless a newer one came.
     pub fn take(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
         if self.cycle.frozen {
-            if !self.cycle.fresh {
+            if !self.owed {
                 return Ok(None);
             }
-            self.cycle.fresh = false;
+            self.owed = false;
             return Ok(self.raw.held());
+        }
+        if self.owed {
+            self.owed = false;
+            if !self.raw.updated()? {
+                return Ok(self.raw.held());
+            }
         }
         let sample = self.raw.take_borrowed()?;
         if let Some((_, info)) = &sample {
@@ -1064,6 +1073,7 @@ impl BytesIn {
         if switched && self.raw.topic() != before {
             // What was read from the old topic says nothing about the new one.
             self.last = None;
+            self.owed = false;
             self.cycle.fresh = false;
         }
         Ok(switched)
@@ -1085,6 +1095,7 @@ impl Port for BytesIn {
         let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
         if taken.is_some() {
             self.last = taken;
+            self.owed = true;
         }
         self.cycle.begin(taken);
         // Nothing is left to decode here: the bytes are handed out as they are.

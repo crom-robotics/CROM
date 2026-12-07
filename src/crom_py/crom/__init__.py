@@ -30,7 +30,10 @@ objects may be used from different threads.
 
 import ctypes
 import dataclasses
+import enum
 import math
+import signal
+import threading
 import time
 
 from . import _lib
@@ -38,7 +41,8 @@ from ._lib import Error, Status
 from ._messages import decode as _decode, encode as _encode, message, Message
 
 __all__ = [
-    'Component', 'Error', 'In', 'Message', 'Options', 'Out', 'Rate', 'SampleInfo', 'Status',
+    'clear_shutdown', 'Component', 'Cycle', 'Error', 'In', 'Message', 'Options', 'Out', 'Rate',
+    'request_shutdown', 'RunReport', 'SampleInfo', 'shutdown_requested', 'Status', 'Stop',
     'message',
 ]
 
@@ -144,11 +148,33 @@ class In(_Handle):
         self._cls = cls
         self._value = None
         self._info = None
+        self._max_age = None
 
     @property
     def topic(self):
         """Fully qualified topic name."""
         return _lib.lib.crom_in_topic(self._get()).decode()
+
+    @property
+    def max_age(self):
+        """The freshness contract of this input, in seconds; ``None`` for none.
+
+        A cycle of :meth:`Component.run` only runs its step if the input has a value at
+        most this old by its source timestamp.
+        """
+        return self._max_age
+
+    @max_age.setter
+    def max_age(self, seconds):
+        if seconds is None:
+            _lib.check(_lib.lib.crom_in_set_max_age(self._get(), -1))
+            self._max_age = None
+            return
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not (
+                math.isfinite(seconds) and seconds >= 0):
+            raise Error(Status.ARGUMENT, 'max_age must be a number of seconds, zero or more')
+        _lib.check(_lib.lib.crom_in_set_max_age(self._get(), _seconds_to_ns(seconds, 'max_age')))
+        self._max_age = float(seconds)
 
     def _sample(self, function):
         data, size = ctypes.c_void_p(), ctypes.c_size_t()
@@ -332,6 +358,27 @@ class Component(_Handle):
         """Connect to a topic for writing. A topic admits several writers."""
         return self._connect(_lib.lib.crom_connect_out, Out, message_type, topic, options)
 
+    def run(self, step, *, hz=None, period=None, inputs=(), deadline=None, max_cycles=None,
+            handle_signals=True):
+        """Run ``step(cycle)`` at a fixed rate until it is told to stop; return a RunReport.
+
+        The rate is ``hz`` cycles per second or one cycle every ``period`` seconds. Each
+        cycle works on a picture of ``inputs``: what each of them held when the cycle began
+        is what ``get()`` gives during the whole step, whatever is published meanwhile.
+        The first cycle starts at once and the next ones at fixed instants, without drift.
+
+        An input with a freshness contract (``input.max_age``) must have a value that is
+        recent enough, or the step does not run in that cycle: the cycle is held, and
+        counted. ``deadline`` (seconds, by default the period) says how long a cycle may
+        take before it counts as late.
+
+        The run ends when the step calls ``cycle.stop()``, on SIGINT or SIGTERM (the cycle
+        in progress finishes first; ``handle_signals=False`` leaves them alone), after
+        ``max_cycles``, or when the step raises: the exception leaves ``run``.
+        """
+        self._get()
+        return _run(step, hz, period, inputs, deadline, max_cycles, handle_signals)
+
     def _connect(self, function, wrapper, message_type, topic, options):
         cls = _message_class(message_type)
         if options is not None and not isinstance(options, Options):
@@ -342,6 +389,135 @@ class Component(_Handle):
             self._get(), _lib.text(topic, 'the topic'), cls.TYPE.encode(),
             ctypes.byref(c_options), ctypes.byref(pointer)))
         return wrapper(pointer, cls)
+
+
+class Stop(enum.IntEnum):
+    """Why a run ended."""
+
+    #: The step asked for it with ``cycle.stop()``.
+    STEP = 0
+    #: SIGINT, SIGTERM or :func:`request_shutdown`.
+    SHUTDOWN = 1
+    #: The cycles given as ``max_cycles`` were done.
+    MAX_CYCLES = 2
+
+
+@dataclasses.dataclass(frozen=True)
+class RunReport:
+    """What happened during a run. Times are in seconds."""
+
+    #: Why it ended.
+    stop: Stop
+    #: Cycles in which the step ran.
+    steps: int
+    #: Cycles in which it did not, because an input broke its freshness contract.
+    held: int
+    #: Cycles that finished after their deadline.
+    deadline_misses: int
+    #: Scheduled cycles that never started because the previous ones took too long.
+    skipped: int
+    #: Longest step.
+    max_step: float
+    #: Longest delay between the scheduled start of a cycle and its real start.
+    max_late: float
+
+
+class Cycle:
+    """What a step knows about its cycle."""
+
+    def __init__(self, pointer, tick):
+        self._pointer = pointer
+        #: Number of this cycle, starting at 1. Cycles that were held count.
+        self.number = tick.cycle
+        #: The time of this cycle, nanoseconds since the Unix epoch.
+        self.now_ns = tick.now_ns
+        #: How long after its scheduled time this cycle started, in seconds.
+        self.late = tick.late_ns / 1e9
+
+    def stop(self):
+        """Make this cycle the last one."""
+        _lib.check(_lib.lib.crom_cycle_stop(self._pointer))
+
+
+def shutdown_requested():
+    """Tell whether the process was asked to shut down (a signal, or request_shutdown())."""
+    return bool(_lib.lib.crom_shutdown_requested())
+
+
+def request_shutdown():
+    """Ask every run of the process to end."""
+    _lib.lib.crom_shutdown_request()
+
+
+def clear_shutdown():
+    """Forget the request, for a program that handled it and goes on."""
+    _lib.lib.crom_shutdown_clear()
+
+
+def _positive_ns(seconds, what, limit=86400.0):
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not (
+            math.isfinite(seconds) and 0 < seconds <= limit):
+        raise Error(Status.ARGUMENT, f'{what} must be a positive number of seconds')
+    return max(1, int(round(seconds * 1e9)))
+
+
+def _run(step, hz, period, inputs, deadline, max_cycles, handle_signals):
+    if not callable(step):
+        raise Error(Status.ARGUMENT, 'the step must be callable')
+    if (hz is None) == (period is None):
+        raise Error(Status.ARGUMENT, 'a run takes either hertz or a period')
+    if period is None:
+        if isinstance(hz, bool) or not isinstance(hz, (int, float)) or not (
+                math.isfinite(hz) and hz > 0):
+            raise Error(Status.ARGUMENT, 'a run needs a positive, finite number of hertz')
+        period = 1.0 / hz
+    schedule = _lib.CSchedule(_positive_ns(period, 'the period'), 0, 0, False)
+    if deadline is not None:
+        schedule.deadline_ns = _positive_ns(deadline, 'the deadline')
+    if max_cycles is not None:
+        if isinstance(max_cycles, bool) or not isinstance(max_cycles, int) or not (
+                0 < max_cycles < 2**64):
+            raise Error(Status.ARGUMENT, 'max_cycles must be a positive whole number')
+        schedule.max_cycles = max_cycles
+    inputs = tuple(inputs)
+    if not all(isinstance(i, In) for i in inputs):
+        raise Error(Status.ARGUMENT, 'the inputs of a run must be crom.In objects')
+    count = len(inputs)
+    handles = (ctypes.c_void_p * count)(*(i._get() for i in inputs))
+
+    # The library takes the signals during the run, and the interpreter gets them back
+    # afterwards. Only the main thread can do that.
+    takes_signals = bool(handle_signals) and threading.current_thread() is threading.main_thread()
+    schedule.handle_signals = takes_signals
+    previous = {}
+    if takes_signals:
+        previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+
+    pointer = ctypes.c_void_p()
+    tick, lib = _lib.CTick(), _lib.lib
+    try:
+        _lib.check(lib.crom_cycle_create(ctypes.byref(schedule), ctypes.byref(pointer)))
+        while True:
+            _lib.check(lib.crom_cycle_begin(pointer, handles, count, ctypes.byref(tick)))
+            if tick.kind == _lib.TICK_STOP:
+                break
+            if tick.kind == _lib.TICK_STEP:
+                try:
+                    step(Cycle(pointer, tick))
+                finally:
+                    # Also when the step raises: the inputs follow their topics again.
+                    lib.crom_cycle_end(pointer, handles, count)
+        report = _lib.CRunReport()
+        _lib.check(lib.crom_cycle_report(pointer, ctypes.byref(report)))
+        return RunReport(
+            Stop(report.stop), report.steps, report.held, report.deadline_misses,
+            report.skipped, report.max_step_ns / 1e9, report.max_late_ns / 1e9)
+    finally:
+        if pointer:
+            lib.crom_cycle_destroy(pointer)
+        for number, handler in previous.items():
+            if handler is not None:
+                signal.signal(number, handler)
 
 
 class Rate:

@@ -97,12 +97,12 @@ runs: `remap()`. An input can also switch only once the new topic has data
 
 ## Cycles with a contract
 
-A component can hand its loop to CROM (in Rust for now: `Component::run`). The step then
+A component can hand its loop to CROM (`run`, in every language). The step then
 runs at a fixed rate, without drift, on a picture of its inputs taken when the cycle
 begins: two reads in one step never disagree. An input can declare how old its value may
 be, and the step does not run while that does not hold, so it never works on stale data.
 Late and skipped cycles are counted, and SIGINT or SIGTERM end the loop in order. See the
-[Rust API](api-rust.md).
+API page of each language.
 
 ## Knowing what is going on
 

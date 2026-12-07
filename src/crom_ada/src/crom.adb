@@ -25,7 +25,7 @@ package body Crom is
    use type Ada.Real_Time.Time;
    use type Ada.Real_Time.Time_Span;
 
-   ABI_Version : constant := 1;
+   ABI_Version : constant := 2;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -136,6 +136,157 @@ package body Crom is
          pragma Unreferenced (Error);
          null;
    end Finalize;
+
+   ------------
+   -- Cycles --
+   ------------
+
+   Day : constant Duration := 86_400.0;
+
+   function To_Ns (D : Duration) return Interfaces.Integer_64 is
+     (Interfaces.Integer_64 (Long_Float (D) * 1.0E9));
+
+   function To_Duration (Ns : Interfaces.Integer_64) return Duration is
+   begin
+      return Duration (Long_Float (Ns) / 1.0E9);
+   exception
+      when Constraint_Error => return Duration'Last;
+   end To_Duration;
+
+   function Open_Handle (I : Any_Input'Class) return System.Address is
+   begin
+      if I.Handle = System.Null_Address then
+         raise Argument_Error with "this input is not connected, or was closed";
+      end if;
+      return I.Handle;
+   end Open_Handle;
+
+   procedure Set_Max_Age (I : in out Any_Input'Class; Max_Age : Duration) is
+   begin
+      if Max_Age < 0.0 then
+         raise Argument_Error with "the largest age of an input cannot be negative";
+      end if;
+      --  More than this is no contract at all.
+      Check (Integer (Crom.C.In_Set_Max_Age (Open_Handle (I), To_Ns (Duration'Min (Max_Age, 3650.0 * Day)))));
+   end Set_Max_Age;
+
+   procedure Clear_Max_Age (I : in out Any_Input'Class) is
+   begin
+      Check (Integer (Crom.C.In_Set_Max_Age (Open_Handle (I), -1)));
+   end Clear_Max_Age;
+
+   procedure Watch (Set : in out Input_Set; I : in out Any_Input'Class) is
+   begin
+      if Set.Count = Set.Items'Last then
+         raise Argument_Error with "a cycle takes the picture of at most 32 inputs";
+      end if;
+      Set.Count := Set.Count + 1;
+      Set.Items (Set.Count) := I'Unchecked_Access;
+   end Watch;
+
+   function Hz (Rate : Long_Float) return Schedule is
+   begin
+      --  Written so that not-a-number fails the test too.
+      if not (Rate > 0.0) or else not (Rate <= 1.0E9) or else not (1.0 / Rate <= Long_Float (Day)) then
+         raise Argument_Error with "a rate must be a positive number of hertz, between one cycle a day and 1e9";
+      end if;
+      return (Period => Duration'Max (Duration (1.0 / Rate), Duration'Small), others => <>);
+   end Hz;
+
+   function Number (C : Cycle) return Interfaces.Unsigned_64 is (C.Number);
+
+   function Now_Ns (C : Cycle) return Interfaces.Integer_64 is (C.Now_Ns);
+
+   function Late (C : Cycle) return Duration is (C.Late);
+
+   procedure Stop (C : in out Cycle) is
+   begin
+      Check (Integer (Crom.C.Cycle_Stop (C.Handle)));
+   end Stop;
+
+   procedure Run (S : Schedule; Inputs : Input_Set; Report : out Run_Report) is
+      use type Interfaces.Integer_32;
+      Handles  : aliased array (Inputs.Items'Range) of System.Address := (others => System.Null_Address);
+      Count    : constant Interfaces.C.size_t := Interfaces.C.size_t (Inputs.Count);
+      Settings : aliased Crom.C.Schedule;
+      Handle   : aliased System.Address := System.Null_Address;
+      Tick     : aliased Crom.C.Tick := (0, 0, 0, 0, 0);
+      Result   : aliased Crom.C.Run_Report := (0, 0, 0, 0, 0, 0, 0);
+   begin
+      if S.Period <= 0.0 or else S.Period > Day then
+         raise Argument_Error with "the period of a schedule must be more than zero and at most a day";
+      elsif S.Deadline < 0.0 or else S.Deadline > Day then
+         raise Argument_Error with "the deadline of a schedule must be between zero and a day";
+      end if;
+      Settings :=
+        (Period_Ns      => To_Ns (S.Period),
+         Deadline_Ns    => To_Ns (S.Deadline),
+         Max_Cycles     => Interfaces.Unsigned_64 (S.Max_Cycles),
+         Handle_Signals => Boolean'Pos (S.Handle_Signals));
+      for Index in 1 .. Inputs.Count loop
+         Handles (Index) := Open_Handle (Inputs.Items (Index).all);
+      end loop;
+      Check_Library;
+      Check (Integer (Crom.C.Cycle_Create (Settings'Access, Handle'Access)));
+      begin
+         loop
+            Check (Integer (Crom.C.Cycle_Begin (Handle, Handles'Address, Count, Tick'Access)));
+            exit when Tick.Kind = Crom.C.Tick_Stop;
+            if Tick.Kind = Crom.C.Tick_Step then
+               declare
+                  Context : Cycle :=
+                    (Handle => Handle, Number => Tick.Cycle, Now_Ns => Tick.Now_Ns, Late => To_Duration (Tick.Late_Ns));
+                  Ignored : Interfaces.C.int;
+               begin
+                  Step (Context);
+                  Check (Integer (Crom.C.Cycle_End (Handle, Handles'Address, Count)));
+               exception
+                  when others =>
+                     --  The inputs follow their topics again, whatever the step did.
+                     Ignored := Crom.C.Cycle_End (Handle, Handles'Address, Count);
+                     raise;
+               end;
+            end if;
+         end loop;
+         Check (Integer (Crom.C.Cycle_Report (Handle, Result'Access)));
+      exception
+         when others =>
+            Crom.C.Cycle_Destroy (Handle);
+            raise;
+      end;
+      Crom.C.Cycle_Destroy (Handle);
+      Report :=
+        (Reason          => Stop_Reason'Val (Integer (Result.Stop)),
+         Steps           => Result.Steps,
+         Held            => Result.Held,
+         Deadline_Misses => Result.Deadline_Misses,
+         Skipped         => Result.Skipped,
+         Max_Step        => To_Duration (Result.Max_Step_Ns),
+         Max_Late        => To_Duration (Result.Max_Late_Ns));
+   end Run;
+
+   procedure Run_Alone (S : Schedule; Report : out Run_Report) is
+      procedure Run_It is new Run (Step);
+      Nothing : Input_Set;
+   begin
+      Run_It (S, Nothing, Report);
+   end Run_Alone;
+
+   function Shutdown_Requested return Boolean is
+      use type Interfaces.C.unsigned_char;
+   begin
+      return Crom.C.Shutdown_Requested /= 0;
+   end Shutdown_Requested;
+
+   procedure Request_Shutdown is
+   begin
+      Crom.C.Shutdown_Request;
+   end Request_Shutdown;
+
+   procedure Clear_Shutdown is
+   begin
+      Crom.C.Shutdown_Clear;
+   end Clear_Shutdown;
 
    function Handle_Of (C : Component'Class) return System.Address is
    begin

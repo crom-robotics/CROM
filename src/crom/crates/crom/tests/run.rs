@@ -213,6 +213,17 @@ fn what_a_cycle_took_and_did_not_read_is_not_lost() {
     assert!(format!("{:?}", dynamic.get().unwrap().unwrap()).contains("taken, not read"));
     out.set(&text("later")).unwrap();
     assert_eq!(input.get().unwrap(), Some(&text("later")));
+    // And the bytes: owed until taken, unless something newer came meanwhile.
+    let mut bytes = c.connect_bytes("/t", TEXT, Options::default()).unwrap();
+    c.run(every(1).max_cycles(2), &mut bytes, |_, _| Ok(())).unwrap();
+    assert!(bytes.updated().unwrap());
+    assert_eq!(bytes.take().unwrap().unwrap().1.seq, 2);
+    assert!(!bytes.updated().unwrap() && bytes.take().unwrap().is_none());
+    out.set(&text("owed")).unwrap();
+    c.run(every(1).max_cycles(1), &mut bytes, |_, _| Ok(())).unwrap();
+    out.set(&text("newer")).unwrap();
+    assert_eq!(bytes.take().unwrap().unwrap().1.seq, 4, "the newer one wins");
+    assert!(bytes.take().unwrap().is_none());
     // The same through drain, which looks at the topic itself.
     out.set(&text("for the cycle")).unwrap();
     c.run(every(1).max_cycles(1), &mut input, |_, _| Ok(())).unwrap();

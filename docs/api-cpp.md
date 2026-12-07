@@ -137,6 +137,41 @@ if (const auto * scan = laser.get()) {
 A message larger than the capacity throws `crom::Error` with `Status::TooLarge`, and
 nothing is published.
 
+## A cycle: `Component::run`
+
+For a component that does the same thing at a fixed rate, `run` takes care of the loop:
+
+```cpp
+auto scan = component.connect<sensor_msgs::LaserScan>("/scan");
+auto cmd = component.connect_out<geometry_msgs::Twist>("/cmd_vel");
+scan.set_max_age(150ms);
+
+const auto report = component.run(
+  crom::Schedule::hz(100.0), crom::Inputs(scan), [&](crom::Cycle & cycle) {
+    const auto * reading = scan.get();      // never null here: the contract says so
+    cmd.set(compute(*reading, cycle.now_ns()));
+  });
+```
+
+- **A picture of the inputs.** What each input in `crom::Inputs(...)` held when the cycle
+  began is what `get()` gives during the whole step, whatever is published meanwhile.
+  (`drain` still looks at the topic.)
+- **Freshness as a contract.** An input with `set_max_age` must have a value that recent,
+  or the step does not run in that cycle: the cycle is *held* and counted.
+- **A fixed schedule.** `Schedule::hz(f)` or `Schedule::every(period)`. The first cycle
+  starts at once and the next ones at fixed instants, without drift. Cycles that a long
+  step ran over are skipped, not replayed, and the schedule keeps its phase.
+- **Monitors.** `.deadline(d)` says how long a cycle may take (by default, the period). The
+  `RunReport` counts `steps`, `held`, `deadline_misses` and `skipped`, and gives `max_step`
+  and `max_late`.
+- **An orderly end.** The run ends when the step calls `cycle.stop()`, after
+  `.max_cycles(n)`, on SIGINT or SIGTERM (the cycle in progress finishes first; a second
+  signal terminates the process; `.handle_signals(false)` leaves them alone), or when the
+  step throws: the exception leaves `run()`.
+
+`cycle.number()`, `cycle.now_ns()` (the same for the whole step) and `cycle.late()` tell
+the step about its cycle. `crom::request_shutdown()` ends every run of the process.
+
 ## Threads and lifetime
 
 An object is used by one thread at a time; different objects (even of the same topic) may

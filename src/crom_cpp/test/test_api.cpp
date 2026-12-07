@@ -506,3 +506,169 @@ TEST(Api, rate)
   EXPECT_EQ(status_of([] {crom::Rate r(0ns);}), crom::Status::Argument);
   EXPECT_EQ(status_of([] {crom::Rate r(-1ms);}), crom::Status::Argument);
 }
+
+crom::Schedule every(std::chrono::nanoseconds period)
+{
+  // Signals are left alone: the tests of this program run in one process.
+  return crom::Schedule::every(period).handle_signals(false);
+}
+
+TEST(Run, schedules_that_make_no_sense_are_refused)
+{
+  for (double bad : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(), 1e12, 1e-9}) {
+    EXPECT_EQ(status_of([&] {crom::Schedule::hz(bad);}), crom::Status::Argument) << bad;
+  }
+  EXPECT_EQ(status_of([] {crom::Schedule::every(0ns);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([] {crom::Schedule::every(-1ms);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([] {crom::Schedule::every(25h);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([] {crom::Schedule::every(1ms).deadline(0ns);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([] {crom::Schedule::every(1ms).max_cycles(0);}), crom::Status::Argument);
+  EXPECT_EQ(crom::Schedule::hz(100.0).period(), 10ms);
+  EXPECT_EQ(crom::Schedule::every(24h).period(), 24h);
+}
+
+TEST(Run, the_step_runs_at_the_rate_on_a_picture_of_its_inputs)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  auto out = component.connect_out<String>("/t");
+  auto input = component.connect<String>("/t");
+  auto other = component.connect<String>("/other");
+  out.set(text("zero"));
+  std::vector<std::string> seen;
+  std::vector<std::uint64_t> numbers;
+  const auto start = std::chrono::steady_clock::now();
+  const auto report = component.run(
+    every(5ms).max_cycles(20), crom::Inputs(input, other), [&](crom::Cycle & cycle) {
+      numbers.push_back(cycle.number());
+      const bool fresh = input.updated();
+      const std::string before = input.get()->data;
+      const std::int64_t now = cycle.now_ns();
+      // What is published during the step is for the next cycle.
+      out.set(text("from " + std::to_string(cycle.number())));
+      EXPECT_EQ(input.get()->data, before);
+      EXPECT_EQ(other.get(), nullptr);
+      EXPECT_FALSE(other.updated());
+      EXPECT_TRUE(fresh);
+      EXPECT_EQ(cycle.now_ns(), now);
+      EXPECT_GE(cycle.late(), 0ns);
+      seen.push_back(before);
+    });
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  EXPECT_GE(elapsed, 95ms);
+  EXPECT_LT(elapsed, 2s);
+  ASSERT_EQ(seen.size(), 20u);
+  EXPECT_EQ(seen[0], "zero");
+  EXPECT_EQ(seen[1], "from 1");
+  EXPECT_EQ(seen[19], "from 19");
+  EXPECT_EQ(numbers.front(), 1u);
+  EXPECT_EQ(numbers.back(), 20u);
+  EXPECT_EQ(report.stop, crom::Stop::MaxCycles);
+  EXPECT_EQ(report.steps, 20u);
+  EXPECT_EQ(report.held, 0u);
+  EXPECT_GT(report.max_step, 0ns);
+  // Outside a cycle the input follows its topic again.
+  EXPECT_TRUE(input.updated());
+  EXPECT_EQ(input.get()->data, "from 20");
+}
+
+TEST(Run, a_step_never_sees_an_input_that_breaks_its_contract)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  auto out = component.connect_out<String>("/sensor");
+  auto input = component.connect<String>("/sensor");
+  EXPECT_FALSE(input.max_age().has_value());
+  input.set_max_age(30ms);
+  EXPECT_EQ(input.max_age(), std::optional<std::chrono::nanoseconds>(30ms));
+  EXPECT_EQ(status_of([&] {input.set_max_age(-1ms);}), crom::Status::Argument);
+  EXPECT_EQ(input.max_age(), std::optional<std::chrono::nanoseconds>(30ms));
+
+  int ran = 0;
+  auto report = component.run(every(2ms).max_cycles(5), crom::Inputs(input), [&](crom::Cycle &) {++ran;});
+  EXPECT_EQ(ran, 0);
+  EXPECT_EQ(report.steps, 0u);
+  EXPECT_EQ(report.held, 5u);
+
+  out.set(text("reading"));
+  const auto published = std::chrono::steady_clock::now();
+  report = component.run(
+    every(5ms).max_cycles(20), crom::Inputs(input), [&](crom::Cycle &) {
+      EXPECT_LT(std::chrono::steady_clock::now() - published, 60ms) << "a stale value reached the step";
+      EXPECT_EQ(input.get()->data, "reading");
+    });
+  EXPECT_GE(report.steps, 3u);
+  EXPECT_GE(report.held, 10u);
+  EXPECT_EQ(report.steps + report.held, 20u);
+
+  input.set_max_age(std::nullopt);
+  report = component.run(every(1ms).max_cycles(2), crom::Inputs(input), [](crom::Cycle &) {});
+  EXPECT_EQ(report.steps, 2u);
+}
+
+TEST(Run, stopping_deadlines_and_exceptions)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  auto out = component.connect_out<String>("/t");
+  auto input = component.connect<String>("/t");
+  auto report = component.run(
+    every(20ms).deadline(5ms), crom::Inputs(), [&](crom::Cycle & cycle) {
+      if (cycle.number() == 2) {
+        std::this_thread::sleep_for(50ms);
+      }
+      if (cycle.number() == 3) {
+        cycle.stop();
+      }
+    });
+  EXPECT_EQ(report.stop, crom::Stop::Step);
+  EXPECT_EQ(report.steps, 3u);
+  EXPECT_EQ(report.skipped, 1u);
+  EXPECT_EQ(report.deadline_misses, 2u);
+  EXPECT_GE(report.max_step, 50ms);
+  EXPECT_GE(report.max_late, 5ms);
+
+  // An exception of the step leaves run(), and the input is not left with the picture.
+  out.set(text("one"));
+  int steps = 0;
+  EXPECT_THROW(
+    component.run(
+      every(1ms), crom::Inputs(input), [&](crom::Cycle &) {
+        ++steps;
+        input.get();
+        throw std::runtime_error("the step failed");
+      }),
+    std::runtime_error);
+  EXPECT_EQ(steps, 1);
+  out.set(text("two"));
+  EXPECT_TRUE(input.updated());
+  EXPECT_EQ(input.get()->data, "two");
+
+  // A message that cannot be decoded is an error of the cycle that reads it.
+  auto bad = component.connect_out<std_msgs::Empty>("/bad");
+  auto reader = component.connect<String>("/other");
+  (void)bad;
+  report = component.run(every(1ms).max_cycles(2), crom::Inputs(reader), [&](crom::Cycle &) {reader.get();});
+  EXPECT_EQ(report.steps, 2u);
+}
+
+TEST(Run, a_request_to_shut_down_ends_the_run)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  EXPECT_FALSE(crom::shutdown_requested());
+  std::thread asker([] {
+      std::this_thread::sleep_for(100ms);
+      crom::request_shutdown();
+    });
+  int steps = 0;
+  const auto start = std::chrono::steady_clock::now();
+  auto report = component.run(crom::Schedule::every(5s).handle_signals(false), crom::Inputs(), [&](crom::Cycle &) {++steps;});
+  asker.join();
+  EXPECT_EQ(report.stop, crom::Stop::Shutdown);
+  EXPECT_EQ(steps, 1);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, 2s);
+  EXPECT_TRUE(crom::shutdown_requested());
+  crom::clear_shutdown();
+  EXPECT_FALSE(crom::shutdown_requested());
+}

@@ -108,6 +108,44 @@ A value returned by `get()` is yours: it does not change when the next one arriv
 | `capacity` | largest message it accepts |
 | `remap(topic)` | move the output to another topic |
 
+## A cycle: `Component.run`
+
+For a component that does the same thing at a fixed rate, `run` takes care of the loop:
+
+```python
+scan = component.connect('sensor_msgs/msg/LaserScan', '/scan')
+cmd = component.connect_out('geometry_msgs/msg/Twist', '/cmd_vel')
+scan.max_age = 0.15
+
+def step(cycle):
+    reading = scan.get()          # never None here: the contract says so
+    cmd.set(compute(reading, cycle.now_ns))
+
+report = component.run(step, hz=20.0, inputs=[scan])
+```
+
+- **A picture of the inputs.** What each input in `inputs` held when the cycle began is
+  what `get()` gives during the whole step, whatever is published meanwhile. (`drain` still
+  looks at the topic.)
+- **Freshness as a contract.** An input with `max_age` (seconds) must have a value that
+  recent, or the step does not run in that cycle: the cycle is *held* and counted.
+- **A fixed schedule.** `hz=` or `period=` (seconds). The first cycle starts at once and
+  the next ones at fixed instants, without drift. Cycles that a long step ran over are
+  skipped, not replayed.
+- **Monitors.** `deadline=` says how long a cycle may take (by default, the period). The
+  `RunReport` has `stop`, `steps`, `held`, `deadline_misses`, `skipped`, `max_step` and
+  `max_late`.
+- **An orderly end.** The run ends when the step calls `cycle.stop()`, after
+  `max_cycles=`, on SIGINT or SIGTERM, or when the step raises: the exception leaves
+  `run()`. On a signal the cycle in progress finishes and `run()` returns with
+  `report.stop == crom.Stop.SHUTDOWN`, instead of a `KeyboardInterrupt` in the middle of
+  the step; afterwards the interpreter has its own handlers back. This needs the main
+  thread; elsewhere, or with `handle_signals=False`, signals are left alone.
+
+`cycle.number`, `cycle.now_ns` and `cycle.late` tell the step about its cycle.
+`crom.request_shutdown()` ends every run of the process. Python is never real time:
+expect a jitter of the order of a millisecond.
+
 ## Lifetime and threads
 
 Components, inputs and outputs are released when they are no longer referenced, with
