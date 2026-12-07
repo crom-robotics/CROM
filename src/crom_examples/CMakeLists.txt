@@ -71,9 +71,16 @@ foreach(program fibonacci_action_server fibonacci_action_client)
   install(TARGETS ${program}_cpp DESTINATION lib/${PROJECT_NAME})
 endforeach()
 
+# Transforms need no message type of their own.
+foreach(program tf_broadcaster tf_listener)
+  add_executable(${program}_cpp cpp/${program}.cpp)
+  target_link_libraries(${program}_cpp crom_cpp::crom_cpp)
+  install(TARGETS ${program}_cpp DESTINATION lib/${PROJECT_NAME})
+endforeach()
+
 # And in Python: `ros2 run crom_examples talker_py`, `listener_py`...
 foreach(program talker listener relay metronome pipeline heater add_two_ints_server add_two_ints_client
-    cruise fibonacci_action_server fibonacci_action_client)
+    cruise fibonacci_action_server fibonacci_action_client tf_broadcaster tf_listener)
   install(PROGRAMS py/${program}.py DESTINATION lib/${PROJECT_NAME} RENAME ${program}_py)
 endforeach()
 
@@ -98,7 +105,7 @@ if(BUILD_TESTING)
   # environment is set up. The ROS 2 side is optional: without it that part is skipped.
   get_filename_component(crom_prefix "${crom_DIR}/../../.." ABSOLUTE)
   set(program_dirs "${CMAKE_INSTALL_PREFIX}/lib/${PROJECT_NAME}" "${crom_prefix}/lib/crom" "${crom_prefix}/bin")
-  foreach(package rmw_zenoh_cpp demo_nodes_cpp)
+  foreach(package rmw_zenoh_cpp demo_nodes_cpp tf2_ros)
     find_package(${package} QUIET)
     if(${package}_FOUND)
       get_filename_component(prefix "${${package}_DIR}/../../.." ABSOLUTE)

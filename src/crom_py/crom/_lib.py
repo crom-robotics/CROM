@@ -36,6 +36,7 @@ class Status(enum.IntEnum):
     INTERNAL = 10
     UNANSWERED = 11
     WOULD_BLOCK = 12
+    TRANSFORM = 13
 
 
 class Error(Exception):
@@ -122,6 +123,19 @@ class CParamValue(ctypes.Structure):
         ('array', ctypes.c_void_p),
         ('count', ctypes.c_size_t),
     ]
+
+
+class CTransform(ctypes.Structure):
+    """crom_transform_t."""
+
+    _fields_ = [('translation', ctypes.c_double * 3), ('rotation', ctypes.c_double * 4)]
+
+
+class CStampedTransform(ctypes.Structure):
+    """crom_stamped_transform_t."""
+
+    _fields_ = [
+        ('transform', CTransform), ('stamp_ns', ctypes.c_int64), ('extrapolated', ctypes.c_bool)]
 
 
 class CParamOptions(ctypes.Structure):
@@ -257,6 +271,27 @@ def _declare(lib):
         'crom_param_updated': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
         'crom_param_set': (c.c_int, [void_p, c.POINTER(CParamValue)]),
         'crom_component_serve_parameters': (c.c_int, [void_p]),
+        'crom_tf_create': (c.c_int, [void_p, out_ptr]),
+        'crom_tf_destroy': (None, [void_p]),
+        'crom_tf_update': (c.c_int, [void_p]),
+        'crom_tf_at': (c.c_int, [void_p, char_p, char_p, c.c_int64, c.POINTER(CStampedTransform)]),
+        'crom_tf_latest': (c.c_int, [void_p, char_p, char_p, c.POINTER(CStampedTransform)]),
+        'crom_tf_at_through': (c.c_int, [
+            void_p, char_p, c.c_int64, char_p, c.c_int64, char_p, c.POINTER(CStampedTransform)]),
+        'crom_tf_set_future_extrapolation': (c.c_int, [void_p, c.c_int64]),
+        'crom_tf_set_extrapolation_window': (c.c_int, [void_p, c.c_int64]),
+        'crom_tf_set_cache': (c.c_int, [void_p, c.c_int64]),
+        'crom_tf_broadcaster_create': (c.c_int, [void_p, out_ptr]),
+        'crom_tf_broadcaster_destroy': (None, [void_p]),
+        'crom_tf_send': (c.c_int, [void_p, char_p, char_p, c.c_int64, c.POINTER(CTransform)]),
+        'crom_tf_send_static': (c.c_int, [void_p, char_p, char_p, c.POINTER(CTransform)]),
+        'crom_transform_then': (c.c_int, [
+            c.POINTER(CTransform), c.POINTER(CTransform), c.POINTER(CTransform)]),
+        'crom_transform_inverse': (c.c_int, [c.POINTER(CTransform), c.POINTER(CTransform)]),
+        'crom_transform_apply': (c.c_int, [c.POINTER(CTransform), c.POINTER(c.c_double * 3)]),
+        'crom_transform_from_xy_yaw': (c.c_int, [
+            c.c_double, c.c_double, c.c_double, c.POINTER(CTransform)]),
+        'crom_transform_yaw': (c.c_double, [c.POINTER(CTransform)]),
         'crom_shutdown_requested': (c.c_bool, []),
         'crom_shutdown_request': (None, []),
         'crom_shutdown_clear': (None, []),

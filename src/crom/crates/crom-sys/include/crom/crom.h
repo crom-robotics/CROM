@@ -69,7 +69,9 @@ typedef enum crom_status_t
   /* A request got no answer: nobody serves, or the answer did not come in time. */
   CROM_ERR_UNANSWERED = 11,
   /* A call that waits was made inside a step, which must not wait. Nothing was sent. */
-  CROM_ERR_WOULD_BLOCK = 12
+  CROM_ERR_WOULD_BLOCK = 12,
+  /* A transform between two frames is not known, or not at the instant asked for. */
+  CROM_ERR_TRANSFORM = 13
 } crom_status_t;
 
 /* A component: it appears on the ROS graph as a node. */
@@ -694,6 +696,105 @@ crom_status_t crom_log(crom_component_t * component, int32_t level, const char *
 /* Leaves out the messages less serious than `level` (by default, CROM_LOG_INFO, or what
  * CROM_LOG_LEVEL says). */
 crom_status_t crom_log_set_level(crom_component_t * component, int32_t level);
+
+/* ---- Transforms between frames: TF ----
+ *
+ * The TF of ROS 2, on /tf and /tf_static. A component that asks keeps its own picture of
+ * the frames; the cycles of the component take in what arrived when each cycle begins,
+ * and the picture holds still during the step.
+ *
+ *   crom_tf_t * tf;
+ *   crom_tf_create(component, &tf);
+ *   ...
+ *   crom_stamped_transform_t found;                       // in the step
+ *   if (crom_tf_at(tf, "map", "laser", tick.now_ns, &found) == CROM_OK) { ... }
+ *
+ * A lookup never waits: the transform is there, or the status is CROM_ERR_TRANSFORM and
+ * crom_last_error() says why. Between two transforms the answer is interpolated. Up to
+ * 50 ms ahead of the latest one it is where the frames would be by going on at the speed
+ * they had, and `extrapolated` says so. */
+
+/* A rigid transform: a rotation, then a translation. */
+typedef struct crom_transform_t
+{
+  /* x, y, z. */
+  double translation[3];
+  /* A unit quaternion: x, y, z, w. */
+  double rotation[4];
+} crom_transform_t;
+
+/* A transform between two frames at an instant. */
+typedef struct crom_stamped_transform_t
+{
+  /* What takes data in the source frame to the target frame. */
+  crom_transform_t transform;
+  /* The instant it holds at, nanoseconds since the Unix epoch; 0 between frames that
+   * never move with respect to each other. */
+  int64_t stamp_ns;
+  /* Whether it is a guess ahead of the latest transform known. */
+  bool extrapolated;
+} crom_stamped_transform_t;
+
+typedef struct crom_tf_t crom_tf_t;
+typedef struct crom_tf_broadcaster_t crom_tf_broadcaster_t;
+
+/* The transforms between frames, read from /tf and /tf_static. On failure `*tf` is null. */
+crom_status_t crom_tf_create(crom_component_t * component, crom_tf_t ** tf);
+/* Null is accepted. */
+void crom_tf_destroy(crom_tf_t * tf);
+
+/* Takes in the transforms that arrived. The cycles of the component do it when each
+ * begins: this is for a program without cycles. */
+crom_status_t crom_tf_update(crom_tf_t * tf);
+
+/* What takes data in `source` to `target` at an instant (nanoseconds since the Unix epoch). */
+crom_status_t crom_tf_at(
+  crom_tf_t * tf, const char * target, const char * source, int64_t when_ns,
+  crom_stamped_transform_t * found);
+/* The latest transform there is between two frames. */
+crom_status_t crom_tf_latest(
+  crom_tf_t * tf, const char * target, const char * source, crom_stamped_transform_t * found);
+/* `source` at one instant to `target` at another, through a frame that does not move
+ * meanwhile: where something seen then is now. */
+crom_status_t crom_tf_at_through(
+  crom_tf_t * tf, const char * target, int64_t target_ns, const char * source,
+  int64_t source_ns, const char * fixed, crom_stamped_transform_t * found);
+
+/* How far ahead of the latest transform a lookup is still answered (50 ms). 0 turns it
+ * off: a lookup ahead of what is known is then an error, as in tf2. */
+crom_status_t crom_tf_set_future_extrapolation(crom_tf_t * tf, int64_t ahead_ns);
+/* The stretch of the past the speed of the frames is measured over (50 ms). */
+crom_status_t crom_tf_set_extrapolation_window(crom_tf_t * tf, int64_t window_ns);
+/* How long transforms are kept (10 s). */
+crom_status_t crom_tf_set_cache(crom_tf_t * tf, int64_t cache_ns);
+
+/* What tells where frames are. On failure `*broadcaster` is null. */
+crom_status_t crom_tf_broadcaster_create(
+  crom_component_t * component, crom_tf_broadcaster_t ** broadcaster);
+/* Null is accepted. */
+void crom_tf_broadcaster_destroy(crom_tf_broadcaster_t * broadcaster);
+
+/* Tells where `child` is with respect to `parent` at an instant. */
+crom_status_t crom_tf_send(
+  crom_tf_broadcaster_t * broadcaster, const char * parent, const char * child,
+  int64_t stamp_ns, const crom_transform_t * transform);
+/* Tells it for good: a transform that holds at every instant, and that whoever arrives
+ * later still gets. */
+crom_status_t crom_tf_send_static(
+  crom_tf_broadcaster_t * broadcaster, const char * parent, const char * child,
+  const crom_transform_t * transform);
+
+/* `b` and then `a`: with `a` from frame B to frame A and `b` from C to B, from C to A. */
+crom_status_t crom_transform_then(
+  const crom_transform_t * a, const crom_transform_t * b, crom_transform_t * out);
+/* The transform that undoes `transform`. */
+crom_status_t crom_transform_inverse(const crom_transform_t * transform, crom_transform_t * out);
+/* Where a point is after the transform: `point` (x, y, z) is read and written. */
+crom_status_t crom_transform_apply(const crom_transform_t * transform, double * point);
+/* A transform in the plane: a place and a heading, in radians. */
+crom_status_t crom_transform_from_xy_yaw(double x, double y, double yaw, crom_transform_t * out);
+/* The heading of a transform: its rotation about z, in radians. */
+double crom_transform_yaw(const crom_transform_t * transform);
 
 /* ---- Execution traces ----
  *

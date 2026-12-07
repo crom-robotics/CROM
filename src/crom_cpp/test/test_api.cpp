@@ -1147,6 +1147,130 @@ TEST(Service, what_is_wrong_is_reported_and_harms_nobody)
   EXPECT_EQ(status_of([&] {tight.call(numbers(1, 2));}), crom::Status::TooLarge);
 }
 
+TEST(Tf, what_one_component_tells_another_finds)
+{
+  Domain domain;
+  auto teller = domain.component("teller");
+  auto asker = domain.component("asker");
+  auto told = teller.tf_broadcaster();
+  auto tf = asker.tf();
+  const std::int64_t t0 = 1'000'000'000'000, ms = 1'000'000;
+
+  // Nothing is known: a lookup gives nothing and says why, at once.
+  EXPECT_FALSE(tf.at("odom", "base", t0));
+  EXPECT_NE(tf.why().find("'odom' does not exist"), std::string::npos) << tf.why();
+
+  told.send_static("base", "laser", crom::Transform::from_translation(0.5, 0.0, 0.0));
+  for (int i = 0; i <= 10; ++i) {
+    told.send("odom", "base", t0 + i * 10 * ms, crom::Transform::from_xy_yaw(0.1 * i, 0.0, 0.0));
+  }
+  tf.update();
+
+  // Between two transforms, through the fixed one.
+  auto found = tf.at("odom", "laser", t0 + 55 * ms);
+  ASSERT_TRUE(found) << tf.why();
+  EXPECT_TRUE(tf.why().empty());
+  EXPECT_NEAR(found->transform.translation[0], 1.05, 1e-9);
+  EXPECT_FALSE(found->extrapolated);
+  EXPECT_EQ(found->stamp_ns, t0 + 55 * ms);
+
+  // A little ahead: a guess, and it says so. Too far ahead: nothing.
+  found = tf.at("odom", "base", t0 + 120 * ms);
+  ASSERT_TRUE(found) << tf.why();
+  EXPECT_NEAR(found->transform.translation[0], 1.2, 1e-9);
+  EXPECT_TRUE(found->extrapolated);
+  EXPECT_FALSE(tf.at("odom", "base", t0 + 200 * ms));
+  EXPECT_NE(tf.why().find("the future"), std::string::npos) << tf.why();
+  EXPECT_FALSE(tf.at("odom", "base", t0 - ms));
+  EXPECT_NE(tf.why().find("the past"), std::string::npos) << tf.why();
+
+  // Without guessing it is tf2.
+  tf.set_future_extrapolation(0ms);
+  EXPECT_FALSE(tf.at("odom", "base", t0 + 101 * ms));
+  tf.set_future_extrapolation(1s);
+  tf.set_extrapolation_window(20ms);
+  found = tf.at("odom", "base", t0 + 1000 * ms);
+  ASSERT_TRUE(found) << tf.why();
+  EXPECT_NEAR(found->transform.translation[0], 10.0, 1e-6);
+
+  // The latest, the other way round, and through a frame that stands still.
+  found = tf.latest("laser", "odom");
+  ASSERT_TRUE(found) << tf.why();
+  EXPECT_NEAR(found->transform.translation[0], -1.5, 1e-9);
+  EXPECT_EQ(found->stamp_ns, t0 + 100 * ms);
+  found = tf.at_through("laser", t0 + 100 * ms, "laser", t0, "odom");
+  ASSERT_TRUE(found) << tf.why();
+  EXPECT_NEAR(found->transform.translation[0], -1.0, 1e-9);
+  EXPECT_FALSE(tf.latest("odom", "nowhere"));
+  EXPECT_NE(tf.why().find("'nowhere' does not exist"), std::string::npos) << tf.why();
+
+  // Misuse is an error, not a lookup that found nothing.
+  EXPECT_THROW(tf.set_future_extrapolation(-1ms), crom::Error);
+  EXPECT_THROW(tf.set_extrapolation_window(0ms), crom::Error);
+  EXPECT_THROW(tf.set_cache(0s), crom::Error);
+  tf.set_cache(30s);
+  crom::Transform none;
+  none.rotation = {0.0, 0.0, 0.0, 0.0};
+  EXPECT_THROW(told.send("odom", "base", t0, none), crom::Error);
+  EXPECT_THROW(told.send_static("odom", "base", none), crom::Error);
+  EXPECT_THROW(told.send("odom", "odom", t0, crom::Transform()), crom::Error);
+  EXPECT_THROW(told.send("", "base", t0, crom::Transform()), crom::Error);
+  try {
+    told.send("odom", "", t0, crom::Transform());
+    FAIL() << "a transform without a child was told";
+  } catch (const crom::Error & e) {
+    EXPECT_EQ(e.status(), crom::Status::Argument);
+  }
+}
+
+TEST(Tf, the_cycles_take_the_transforms_in_and_hold_them_still)
+{
+  Domain domain;
+  auto teller = domain.component("teller");
+  auto asker = domain.component("asker");
+  auto told = teller.tf_broadcaster();
+  auto tf = asker.tf();
+  const std::int64_t t0 = 1'000'000'000'000;
+  std::vector<double> seen;
+  told.send("odom", "base", t0, crom::Transform::from_translation(1.0, 0.0, 0.0));
+  const auto report = asker.run(
+    crom::Schedule::every(1ms).max_cycles(3), crom::Inputs(), [&](crom::Cycle & cycle) {
+      // What is told during the step is for the next cycle.
+      const double next = static_cast<double>(cycle.number()) + 1.0;
+      told.send(
+        "odom", "base", t0 + static_cast<std::int64_t>(cycle.number()),
+        crom::Transform::from_translation(next, 0.0, 0.0));
+      const auto found = tf.latest("odom", "base");
+      ASSERT_TRUE(found) << tf.why();
+      seen.push_back(found->transform.translation[0]);
+    });
+  EXPECT_EQ(report.steps, 3u);
+  EXPECT_EQ(seen, (std::vector<double>{1.0, 2.0, 3.0}));
+}
+
+TEST(Tf, transforms_compose_undo_and_move_points)
+{
+  const double quarter = 1.5707963267948966;
+  const auto a = crom::Transform::from_xy_yaw(1.0, 0.0, quarter);
+  const auto b = crom::Transform::from_translation(2.0, 0.0, 0.0);
+  const auto ab = a.then(b);
+  EXPECT_NEAR(ab.translation[0], 1.0, 1e-9);
+  EXPECT_NEAR(ab.translation[1], 2.0, 1e-9);
+  EXPECT_NEAR(ab.yaw(), quarter, 1e-9);
+  const auto same = ab.then(ab.inverse());
+  EXPECT_NEAR(same.translation[0], 0.0, 1e-9);
+  EXPECT_NEAR(same.translation[1], 0.0, 1e-9);
+  EXPECT_NEAR(same.yaw(), 0.0, 1e-9);
+  const auto point = a.apply({1.0, 0.0, 0.0});
+  EXPECT_NEAR(point[0], 1.0, 1e-9);
+  EXPECT_NEAR(point[1], 1.0, 1e-9);
+  EXPECT_NEAR(point[2], 0.0, 1e-9);
+  // A transform that was not given anything stays where it is.
+  const crom::Transform nothing;
+  EXPECT_EQ(nothing.then(nothing).rotation[3], 1.0);
+  EXPECT_EQ(nothing.yaw(), 0.0);
+}
+
 TEST(Param, every_type_is_declared_read_and_changed)
 {
   Domain domain;

@@ -44,7 +44,8 @@ __all__ = [
     'Action', 'ActionClient', 'ActionServer', 'clear_shutdown', 'Client', 'Component',
     'Outcome', 'Cycle', 'Error', 'In', 'Message', 'Options', 'Out',
     'Param', 'Rate', 'request_shutdown', 'RunReport', 'SampleInfo', 'Sequence', 'Server', 'Service',
-    'shutdown_requested', 'Status', 'Stop', 'Ticket',
+    'shutdown_requested', 'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket',
+    'Transform',
     'action', 'message', 'service',
 ]
 
@@ -803,6 +804,233 @@ class Param(_Handle):
         _lib.check(_lib.lib.crom_param_set(self._get(), ctypes.byref(c_value)))
 
 
+def _numbers(values, count, what):
+    try:
+        found = tuple(float(v) for v in values)
+    except (TypeError, ValueError):
+        found = ()
+    if len(found) != count or any(isinstance(v, bool) for v in values):
+        raise Error(Status.ARGUMENT, f'{what} must be {count} numbers')
+    return found
+
+
+@dataclasses.dataclass(frozen=True)
+class Transform:
+    """A rigid transform between two frames: a rotation, then a translation."""
+
+    #: x, y, z.
+    translation: tuple = (0.0, 0.0, 0.0)
+    #: A unit quaternion: x, y, z, w.
+    rotation: tuple = (0.0, 0.0, 0.0, 1.0)
+
+    def __post_init__(self):
+        object.__setattr__(self, 'translation', _numbers(self.translation, 3, 'a translation'))
+        object.__setattr__(self, 'rotation', _numbers(self.rotation, 4, 'a rotation'))
+
+    @classmethod
+    def from_translation(cls, x, y, z):
+        """Return a translation without rotation."""
+        return cls((x, y, z))
+
+    @classmethod
+    def from_xy_yaw(cls, x, y, yaw):
+        """Return a transform in the plane: a place and a heading, in radians."""
+        x, y, yaw = _numbers((x, y, yaw), 3, 'a place and a heading')
+        out = _lib.CTransform()
+        _lib.check(_lib.lib.crom_transform_from_xy_yaw(x, y, yaw, ctypes.byref(out)))
+        return cls._from_c(out)
+
+    @property
+    def yaw(self):
+        """The rotation around z, in radians."""
+        return _lib.lib.crom_transform_yaw(ctypes.byref(self._to_c()))
+
+    def then(self, other):
+        """Return this transform after ``other``.
+
+        With this one from frame B to frame A and ``other`` from C to B, the one from C
+        to A.
+        """
+        if not isinstance(other, Transform):
+            raise Error(Status.ARGUMENT, 'a transform is composed with another transform')
+        out = _lib.CTransform()
+        _lib.check(_lib.lib.crom_transform_then(
+            ctypes.byref(self._to_c()), ctypes.byref(other._to_c()), ctypes.byref(out)))
+        return Transform._from_c(out)
+
+    def inverse(self):
+        """Return the transform that undoes this one."""
+        out = _lib.CTransform()
+        _lib.check(_lib.lib.crom_transform_inverse(ctypes.byref(self._to_c()), ctypes.byref(out)))
+        return Transform._from_c(out)
+
+    def apply(self, point):
+        """Return where a point (x, y, z) is after the transform."""
+        moved = (ctypes.c_double * 3)(*_numbers(point, 3, 'a point'))
+        _lib.check(_lib.lib.crom_transform_apply(ctypes.byref(self._to_c()), ctypes.byref(moved)))
+        return tuple(moved)
+
+    def _to_c(self):
+        return _lib.CTransform(
+            (ctypes.c_double * 3)(*self.translation), (ctypes.c_double * 4)(*self.rotation))
+
+    @classmethod
+    def _from_c(cls, c):
+        return cls(tuple(c.translation), tuple(c.rotation))
+
+
+@dataclasses.dataclass(frozen=True)
+class StampedTransform:
+    """A transform between two frames at an instant."""
+
+    #: What takes data in the source frame to the target frame.
+    transform: Transform
+    #: The instant it holds at, nanoseconds since the Unix epoch; 0 between frames that
+    #: never move with respect to each other.
+    stamp_ns: int
+    #: Whether it is a guess ahead of the latest transform known, made by going on at the
+    #: speed the frames had.
+    extrapolated: bool
+
+
+def _instant(value, what):
+    if isinstance(value, bool) or not isinstance(value, int) or not -2**63 <= value < 2**63:
+        raise Error(Status.ARGUMENT, f'{what} must be an instant in nanoseconds (cycle.now_ns)')
+    return value
+
+
+class Tf(_Handle):
+    """The transforms between frames, as a component knows them: the TF of ROS 2.
+
+    Made by :meth:`Component.tf`, read from ``/tf`` and ``/tf_static``::
+
+        tf = component.tf()
+
+        def step(cycle):
+            found = tf.at('map', 'laser', cycle.now_ns)
+            if found is None:
+                ...  # tf.why says what is missing; ask again in the next cycle
+            else:
+                ...  # found.transform, found.extrapolated
+
+    A lookup never waits. :meth:`Component.run` takes in what arrived when each cycle
+    begins, and the picture holds still during the step. Between two transforms the
+    answer is interpolated, as tf2 does; up to 50 ms ahead of the latest one it is where
+    the frames would be by going on at the speed they had, and it says so.
+    """
+
+    _destroy = _lib.lib.crom_tf_destroy
+
+    def __init__(self, pointer):
+        super().__init__(pointer)
+        #: Why the last lookup gave nothing; empty if it gave a transform.
+        self.why = ''
+
+    def _looked_up(self, status, found):
+        if status == Status.TRANSFORM:
+            self.why = _lib.lib.crom_last_error().decode('utf-8', 'replace')
+            return None
+        _lib.check(status)
+        self.why = ''
+        return StampedTransform(
+            Transform._from_c(found.transform), found.stamp_ns, bool(found.extrapolated))
+
+    def at(self, target, source, when_ns):
+        """Return what takes data in ``source`` to ``target`` at an instant, or None.
+
+        The instant is in nanoseconds since the Unix epoch, as ``cycle.now_ns``. When the
+        transform is not known, :attr:`why` says what is missing.
+        """
+        found = _lib.CStampedTransform()
+        return self._looked_up(_lib.lib.crom_tf_at(
+            self._get(), _lib.text(target, 'the target frame'),
+            _lib.text(source, 'the source frame'), _instant(when_ns, 'when_ns'),
+            ctypes.byref(found)), found)
+
+    def latest(self, target, source):
+        """Return the latest transform there is between two frames, or None."""
+        found = _lib.CStampedTransform()
+        return self._looked_up(_lib.lib.crom_tf_latest(
+            self._get(), _lib.text(target, 'the target frame'),
+            _lib.text(source, 'the source frame'), ctypes.byref(found)), found)
+
+    def at_through(self, target, target_ns, source, source_ns, fixed):
+        """Return ``source`` at one instant to ``target`` at another, or None.
+
+        It goes through ``fixed``, a frame that does not move meanwhile: where something
+        seen then is now.
+        """
+        found = _lib.CStampedTransform()
+        return self._looked_up(_lib.lib.crom_tf_at_through(
+            self._get(), _lib.text(target, 'the target frame'), _instant(target_ns, 'target_ns'),
+            _lib.text(source, 'the source frame'), _instant(source_ns, 'source_ns'),
+            _lib.text(fixed, 'the fixed frame'), ctypes.byref(found)), found)
+
+    def update(self):
+        """Take in the transforms that arrived.
+
+        :meth:`Component.run` does it when each cycle begins: this is for a program with
+        a loop of its own.
+        """
+        _lib.check(_lib.lib.crom_tf_update(self._get()))
+
+    def _span(self, function, seconds, what):
+        if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds < 0:
+            raise Error(Status.ARGUMENT, f'{what} is negative')
+        _lib.check(function(self._get(), _seconds_to_ns(seconds, what)))
+
+    def set_future_extrapolation(self, seconds):
+        """Say how far ahead of the latest transform a lookup is still answered (0.05).
+
+        Zero turns it off: a lookup ahead of what is known then gives None, as in tf2.
+        """
+        self._span(_lib.lib.crom_tf_set_future_extrapolation, seconds, 'how far ahead')
+
+    def set_extrapolation_window(self, seconds):
+        """Say over which stretch of the past the speed of the frames is measured (0.05)."""
+        self._span(_lib.lib.crom_tf_set_extrapolation_window, seconds, 'the window')
+
+    def set_cache(self, seconds):
+        """Say how long transforms are kept (10 seconds)."""
+        self._span(_lib.lib.crom_tf_set_cache, seconds, 'the cache')
+
+
+class TfBroadcaster(_Handle):
+    """Tells where frames are; made by :meth:`Component.tf_broadcaster`.
+
+    The ones that move go on ``/tf``, the ones that do not on ``/tf_static``::
+
+        tf = component.tf_broadcaster()
+        tf.send_static('base_link', 'laser', crom.Transform.from_translation(0.2, 0.0, 0.3))
+
+        def step(cycle):
+            tf.send('odom', 'base_link', cycle.now_ns, crom.Transform.from_xy_yaw(x, y, yaw))
+    """
+
+    _destroy = _lib.lib.crom_tf_broadcaster_destroy
+
+    @staticmethod
+    def _transform(transform):
+        if not isinstance(transform, Transform):
+            raise Error(Status.ARGUMENT, 'a crom.Transform says where a frame is')
+        return ctypes.byref(transform._to_c())
+
+    def send(self, parent, child, stamp_ns, transform):
+        """Tell where ``child`` is with respect to ``parent`` at an instant."""
+        _lib.check(_lib.lib.crom_tf_send(
+            self._get(), _lib.text(parent, 'the parent frame'), _lib.text(child, 'the child frame'),
+            _instant(stamp_ns, 'stamp_ns'), self._transform(transform)))
+
+    def send_static(self, parent, child, transform):
+        """Tell where ``child`` is with respect to ``parent``, for good.
+
+        A transform that holds at every instant, and that whoever arrives later still gets.
+        """
+        _lib.check(_lib.lib.crom_tf_send_static(
+            self._get(), _lib.text(parent, 'the parent frame'), _lib.text(child, 'the child frame'),
+            self._transform(transform)))
+
+
 @dataclasses.dataclass(frozen=True)
 class Service:
     """A service type: what ``package/srv/Name`` describes. See :func:`service`."""
@@ -1158,6 +1386,18 @@ class Component(_Handle):
             self._get(), text, ctypes.byref(c_value), ctypes.byref(c_options),
             ctypes.byref(pointer)))
         return Param(pointer, name, kind)
+
+    def tf(self):
+        """Return the transforms between frames, to ask where things are: a :class:`Tf`."""
+        pointer = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_tf_create(self._get(), ctypes.byref(pointer)))
+        return Tf(pointer)
+
+    def tf_broadcaster(self):
+        """Return what tells where frames are: a :class:`TfBroadcaster`."""
+        pointer = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_tf_broadcaster_create(self._get(), ctypes.byref(pointer)))
+        return TfBroadcaster(pointer)
 
     def serve_parameters(self):
         """Answer what was asked about the parameters of this component from outside.

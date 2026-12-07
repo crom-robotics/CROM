@@ -29,6 +29,7 @@
 // different objects may be used from different threads.
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -1400,6 +1401,234 @@ inline void request_shutdown() {crom_shutdown_request();}
 /// Forgets the request, for a program that handled it and goes on.
 inline void clear_shutdown() {crom_shutdown_clear();}
 
+/// A rigid transform between two frames: a rotation, then a translation.
+struct Transform
+{
+  /// x, y, z.
+  std::array<double, 3> translation{0.0, 0.0, 0.0};
+  /// A unit quaternion: x, y, z, w.
+  std::array<double, 4> rotation{0.0, 0.0, 0.0, 1.0};
+
+  /// A translation without rotation.
+  static Transform from_translation(double x, double y, double z)
+  {
+    Transform made;
+    made.translation = {x, y, z};
+    return made;
+  }
+
+  /// A transform in the plane: a place and a heading, in radians.
+  static Transform from_xy_yaw(double x, double y, double yaw)
+  {
+    crom_transform_t c{};
+    detail::check(crom_transform_from_xy_yaw(x, y, yaw, &c));
+    return from_c(c);
+  }
+
+  /// The rotation around z, in radians.
+  double yaw() const
+  {
+    const crom_transform_t c = to_c();
+    return crom_transform_yaw(&c);
+  }
+
+  /// This transform after `other`: with this one from frame B to frame A and `other`
+  /// from C to B, the one from C to A.
+  Transform then(const Transform & other) const
+  {
+    const crom_transform_t a = to_c(), b = other.to_c();
+    crom_transform_t out{};
+    detail::check(crom_transform_then(&a, &b, &out));
+    return from_c(out);
+  }
+
+  /// The transform that undoes this one.
+  Transform inverse() const
+  {
+    const crom_transform_t c = to_c();
+    crom_transform_t out{};
+    detail::check(crom_transform_inverse(&c, &out));
+    return from_c(out);
+  }
+
+  /// Where a point is after the transform.
+  std::array<double, 3> apply(std::array<double, 3> point) const
+  {
+    const crom_transform_t c = to_c();
+    detail::check(crom_transform_apply(&c, point.data()));
+    return point;
+  }
+
+  /// The same transform for the C interface, and back.
+  crom_transform_t to_c() const
+  {
+    crom_transform_t c{};
+    std::copy(translation.begin(), translation.end(), c.translation);
+    std::copy(rotation.begin(), rotation.end(), c.rotation);
+    return c;
+  }
+  static Transform from_c(const crom_transform_t & c)
+  {
+    Transform made;
+    std::copy(std::begin(c.translation), std::end(c.translation), made.translation.begin());
+    std::copy(std::begin(c.rotation), std::end(c.rotation), made.rotation.begin());
+    return made;
+  }
+};
+
+/// A transform between two frames at an instant.
+struct StampedTransform
+{
+  /// What takes data in the source frame to the target frame.
+  Transform transform;
+  /// The instant it holds at, nanoseconds since the Unix epoch; 0 between frames that
+  /// never move with respect to each other.
+  std::int64_t stamp_ns{0};
+  /// Whether it is a guess ahead of the latest transform known, made by going on at the
+  /// speed the frames had.
+  bool extrapolated{false};
+};
+
+namespace detail
+{
+struct TfDeleter
+{
+  void operator()(crom_tf_t * handle) const noexcept {crom_tf_destroy(handle);}
+};
+struct TfBroadcasterDeleter
+{
+  void operator()(crom_tf_broadcaster_t * handle) const noexcept {crom_tf_broadcaster_destroy(handle);}
+};
+}  // namespace detail
+
+/// The transforms between frames, as this component knows them: the TF of ROS 2, read
+/// from /tf and /tf_static.
+///
+///   auto tf = component.tf();
+///   // In the step:
+///   if (const auto found = tf.at("map", "laser", cycle.now_ns())) {
+///     // found->transform, found->extrapolated
+///   } else {
+///     // tf.why() says what is missing; ask again in the next cycle
+///   }
+///
+/// A lookup never waits. run() takes in what arrived when each cycle begins, and the
+/// picture holds still during the step. Between two transforms the answer is
+/// interpolated, as tf2 does; up to 50 ms ahead of the latest one it is where the frames
+/// would be by going on at the speed they had, and it says so.
+class Tf
+{
+public:
+  Tf(Tf &&) noexcept = default;
+  Tf & operator=(Tf &&) noexcept = default;
+
+  /// What takes data in `source` to `target` at an instant (nanoseconds since the Unix
+  /// epoch), or nothing if it is not known: why() then says what is missing.
+  std::optional<StampedTransform> at(const std::string & target, const std::string & source, std::int64_t when_ns)
+  {
+    crom_stamped_transform_t found{};
+    return looked_up(crom_tf_at(handle_.get(), target.c_str(), source.c_str(), when_ns, &found), found);
+  }
+
+  /// The latest transform there is between two frames.
+  std::optional<StampedTransform> latest(const std::string & target, const std::string & source)
+  {
+    crom_stamped_transform_t found{};
+    return looked_up(crom_tf_latest(handle_.get(), target.c_str(), source.c_str(), &found), found);
+  }
+
+  /// `source` at one instant to `target` at another, through a frame that does not move
+  /// meanwhile: where something seen then is now.
+  std::optional<StampedTransform> at_through(
+    const std::string & target, std::int64_t target_ns, const std::string & source,
+    std::int64_t source_ns, const std::string & fixed)
+  {
+    crom_stamped_transform_t found{};
+    return looked_up(
+      crom_tf_at_through(
+        handle_.get(), target.c_str(), target_ns, source.c_str(), source_ns, fixed.c_str(), &found),
+      found);
+  }
+
+  /// Why the last lookup gave nothing; empty if it gave a transform.
+  const std::string & why() const {return why_;}
+
+  /// Takes in the transforms that arrived. run() does it when each cycle begins: this is
+  /// for a program with a loop of its own.
+  void update() {detail::check(crom_tf_update(handle_.get()));}
+
+  /// How far ahead of the latest transform a lookup is still answered (50 ms). Zero
+  /// turns it off: a lookup ahead of what is known then gives nothing, as in tf2.
+  void set_future_extrapolation(std::chrono::nanoseconds ahead)
+  {
+    detail::check(crom_tf_set_future_extrapolation(handle_.get(), ahead.count()));
+  }
+
+  /// The stretch of the past the speed of the frames is measured over (50 ms).
+  void set_extrapolation_window(std::chrono::nanoseconds window)
+  {
+    detail::check(crom_tf_set_extrapolation_window(handle_.get(), window.count()));
+  }
+
+  /// How long transforms are kept (10 s).
+  void set_cache(std::chrono::nanoseconds cache) {detail::check(crom_tf_set_cache(handle_.get(), cache.count()));}
+
+private:
+  friend class Component;
+  explicit Tf(crom_tf_t * handle)
+  : handle_(handle) {}
+
+  std::optional<StampedTransform> looked_up(crom_status_t status, const crom_stamped_transform_t & found)
+  {
+    if (status == CROM_ERR_TRANSFORM) {
+      why_ = crom_last_error();
+      return std::nullopt;
+    }
+    detail::check(status);
+    why_.clear();
+    return StampedTransform{Transform::from_c(found.transform), found.stamp_ns, found.extrapolated};
+  }
+
+  std::unique_ptr<crom_tf_t, detail::TfDeleter> handle_;
+  std::string why_;
+};
+
+/// Tells where frames are: on /tf the ones that move, on /tf_static the ones that do not.
+///
+///   auto tf = component.tf_broadcaster();
+///   tf.send_static("base_link", "laser", crom::Transform::from_translation(0.2, 0.0, 0.3));
+///   // In the step:
+///   tf.send("odom", "base_link", cycle.now_ns(), crom::Transform::from_xy_yaw(x, y, yaw));
+class TfBroadcaster
+{
+public:
+  TfBroadcaster(TfBroadcaster &&) noexcept = default;
+  TfBroadcaster & operator=(TfBroadcaster &&) noexcept = default;
+
+  /// Tells where `child` is with respect to `parent` at an instant.
+  void send(
+    const std::string & parent, const std::string & child, std::int64_t stamp_ns, const Transform & transform)
+  {
+    const crom_transform_t c = transform.to_c();
+    detail::check(crom_tf_send(handle_.get(), parent.c_str(), child.c_str(), stamp_ns, &c));
+  }
+
+  /// Tells it for good: a transform that holds at every instant, and that whoever
+  /// arrives later still gets.
+  void send_static(const std::string & parent, const std::string & child, const Transform & transform)
+  {
+    const crom_transform_t c = transform.to_c();
+    detail::check(crom_tf_send_static(handle_.get(), parent.c_str(), child.c_str(), &c));
+  }
+
+private:
+  friend class Component;
+  explicit TfBroadcaster(crom_tf_broadcaster_t * handle)
+  : handle_(handle) {}
+
+  std::unique_ptr<crom_tf_broadcaster_t, detail::TfBroadcasterDeleter> handle_;
+};
+
 /// A component. It appears on the ROS graph as a node with this name.
 class Component
 {
@@ -1486,6 +1715,22 @@ public:
   /// applies the changes asked for. run() does it between steps; a component that runs
   /// a loop of its own calls it there.
   void serve_parameters() {detail::check(crom_component_serve_parameters(handle_.get()));}
+
+  /// The transforms between frames, to ask where things are. See Tf.
+  Tf tf()
+  {
+    crom_tf_t * handle = nullptr;
+    detail::check(crom_tf_create(handle_.get(), &handle));
+    return Tf(handle);
+  }
+
+  /// What tells where frames are. See TfBroadcaster.
+  TfBroadcaster tf_broadcaster()
+  {
+    crom_tf_broadcaster_t * handle = nullptr;
+    detail::check(crom_tf_broadcaster_create(handle_.get(), &handle));
+    return TfBroadcaster(handle);
+  }
 
   /// Serves an action, one goal at a time. `A` is a generated action type.
   template<typename A>

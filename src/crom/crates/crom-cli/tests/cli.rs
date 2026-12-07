@@ -250,7 +250,8 @@ fn named_talker(
     let stop = Arc::new(AtomicBool::new(false));
     let stop2 = stop.clone();
     let mut c = t.component("/", name);
-    let mut out = c.connect_out_dyn(topic, "t/msg/Text", Options::default()).unwrap();
+    // With a history: a command that is kept off the processor for a while misses nothing.
+    let mut out = c.connect_out_dyn(topic, "t/msg/Text", Options { history: 32, ..Options::default() }).unwrap();
     let handle = std::thread::spawn(move || {
         let mut rate = crom::Rate::from_period(period);
         let mut n = 0u64;

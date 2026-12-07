@@ -560,6 +560,9 @@ are about keeping the pace of a component:
   it says that it is a guess. Further ahead it is an error, as in `tf2`, and the guessing
   can be turned off.
 
+`tf_broadcaster_cpp`, `tf_broadcaster_py`, `tf_listener_cpp` and `tf_listener_py` are the
+same programs in C++ and Python: any listener follows any broadcaster.
+
 Each component that asks keeps its own picture of the frames, fed from those topics:
 nothing else has to be running. With the router of section 2, ROS 2 shares them:
 

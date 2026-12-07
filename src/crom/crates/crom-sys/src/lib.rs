@@ -26,11 +26,12 @@
 use crom::{
     Begin, BytesActionClient, BytesClient, BytesGoalServer, BytesIn, BytesOut, BytesServer, Component, Cycle, Domain,
     Error, GoalStatus, Level, Logger, MessageError, Options, Param, ParamOptions, ParamValue, Port, Ports, Realtime,
-    SampleInfo, Schedule, State, Stop, Ticket, WhenBusy,
+    SampleInfo, Schedule, State, Stop, TfBroadcaster, TfBuffer, Ticket, Transform, WhenBusy,
 };
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
@@ -64,12 +65,18 @@ pub const CROM_ERR_INTERNAL: crom_status_t = 10;
 pub const CROM_ERR_UNANSWERED: crom_status_t = 11;
 /// A call that waits was made inside a step, which must not wait.
 pub const CROM_ERR_WOULD_BLOCK: crom_status_t = 12;
+/// A transform between two frames is not known, or not at the instant asked for.
+pub const CROM_ERR_TRANSFORM: crom_status_t = 13;
+
+// The transform buffers of a component: its cycles take in what arrived when they begin.
+type TfList = Arc<Mutex<Vec<Weak<Mutex<TfBuffer>>>>>;
 
 /// A component.
 pub struct crom_component_t {
     inner: Component,
     // Made the first time the component says something.
     logger: Option<Logger>,
+    tfs: TfList,
 }
 
 /// A topic open for reading.
@@ -290,7 +297,7 @@ unsafe fn create(
     }
     let inner = builder.build()?;
     // SAFETY: `out` was checked to be non-null and points to a writable pointer.
-    unsafe { out.write(Box::into_raw(Box::new(crom_component_t { inner, logger: None }))) };
+    unsafe { out.write(Box::into_raw(Box::new(crom_component_t { inner, logger: None, tfs: TfList::default() }))) };
     Ok(())
 }
 
@@ -809,10 +816,24 @@ pub struct crom_run_report_t {
 /// The cycles of a component.
 pub struct crom_cycle_t {
     inner: Cycle,
+    tfs: TfList,
 }
 
 // The inputs of a cycle, as the caller gave them.
 struct Inputs<'a>(&'a [*mut crom_in_t]);
+
+// What a cycle takes a picture of: the inputs given, and the transforms of its component.
+struct CyclePorts<'a>(Inputs<'a>, TfList);
+
+impl Ports for CyclePorts<'_> {
+    fn each(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
+        self.0.each(f);
+        let buffers = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+        for buffer in buffers.iter().filter_map(Weak::upgrade) {
+            f(&mut *buffer.lock().unwrap_or_else(PoisonError::into_inner));
+        }
+    }
+}
 
 impl Ports for Inputs<'_> {
     fn each(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
@@ -943,12 +964,12 @@ pub unsafe extern "C" fn crom_cycle_create(
         if pin == 1 {
             built = built.cpu(usize::try_from(cpu).unwrap_or(usize::MAX));
         }
-        let inner = match component {
-            Some(component) => Cycle::for_component(&component.inner, built)?,
-            None => Cycle::new(built)?,
+        let (inner, tfs) = match component {
+            Some(component) => (Cycle::for_component(&component.inner, built)?, Arc::clone(&component.tfs)),
+            None => (Cycle::new(built)?, TfList::default()),
         };
         // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(Box::into_raw(Box::new(crom_cycle_t { inner }))) };
+        unsafe { out.write(Box::into_raw(Box::new(crom_cycle_t { inner, tfs }))) };
         Ok(())
     })
 }
@@ -974,9 +995,10 @@ pub unsafe extern "C" fn crom_cycle_begin(
     guard(|| {
         let out = required(tick, "tick")?;
         // SAFETY: forwarded from the caller.
-        let mut ports = unsafe { inputs(inputs_list, count) }?;
+        let given = unsafe { inputs(inputs_list, count) }?;
         // SAFETY: forwarded from the caller.
         let cycle = unsafe { handle(cycle, "cycle") }?;
+        let mut ports = CyclePorts(given, Arc::clone(&cycle.tfs));
         let found = match cycle.inner.begin(&mut ports)? {
             Begin::Step(t) => (CROM_TICK_STEP, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
             Begin::Held(t) => (CROM_TICK_HELD, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
@@ -1005,12 +1027,13 @@ pub unsafe extern "C" fn crom_cycle_begin_within(
             return Err(argument("a cycle cannot be a stage of itself"));
         }
         // SAFETY: forwarded from the caller.
-        let mut ports = unsafe { inputs(inputs_list, count) }?;
+        let given = unsafe { inputs(inputs_list, count) }?;
         // SAFETY: a non-null handle was created by this library; it is only read here, and
         // it is not `cycle` (checked above).
         let whole = unsafe { whole.as_ref() }.ok_or_else(|| argument("whole is null"))?;
         // SAFETY: forwarded from the caller.
         let cycle = unsafe { handle(cycle, "cycle") }?;
+        let mut ports = CyclePorts(given, Arc::clone(&cycle.tfs));
         let found = match cycle.inner.begin_within(&whole.inner, &mut ports)? {
             Begin::Step(t) => (CROM_TICK_STEP, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
             Begin::Held(t) => (CROM_TICK_HELD, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
@@ -2106,4 +2129,367 @@ pub unsafe extern "C" fn crom_action_client_wait(
         unsafe { out.write(value) };
         Ok(())
     })
+}
+
+/// A rigid transform: a rotation (a unit quaternion: x, y, z, w), then a translation.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct crom_transform_t {
+    /// x, y, z.
+    pub translation: [f64; 3],
+    /// A unit quaternion: x, y, z, w.
+    pub rotation: [f64; 4],
+}
+
+/// A transform between two frames at an instant.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct crom_stamped_transform_t {
+    /// What takes data in the source frame to the target frame.
+    pub transform: crom_transform_t,
+    /// The instant it holds at; 0 between frames that never move.
+    pub stamp_ns: i64,
+    /// Whether it is a guess ahead of the latest transform known.
+    pub extrapolated: bool,
+}
+
+/// The transforms between frames, as a component knows them.
+pub struct crom_tf_t {
+    inner: Arc<Mutex<TfBuffer>>,
+}
+
+/// What tells where frames are.
+pub struct crom_tf_broadcaster_t {
+    inner: TfBroadcaster,
+}
+
+unsafe fn transform_in(pointer: *const crom_transform_t, what: &str) -> Result<Transform, Fail> {
+    if pointer.is_null() {
+        return Err(argument(&format!("{what} is null")));
+    }
+    // SAFETY: a non-null pointer refers to a readable crom_transform_t; any bits are numbers.
+    let given = unsafe { pointer.read() };
+    Ok(Transform { translation: given.translation, rotation: given.rotation })
+}
+
+fn transform_out(t: Transform) -> crom_transform_t {
+    crom_transform_t { translation: t.translation, rotation: t.rotation }
+}
+
+fn span(ns: i64, what: &str) -> Result<Duration, Fail> {
+    u64::try_from(ns).map(Duration::from_nanos).map_err(|_| argument(&format!("{what} is negative")))
+}
+
+impl crom_tf_t {
+    fn buffer(&self) -> std::sync::MutexGuard<'_, TfBuffer> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The transforms between frames, read from `/tf` and `/tf_static`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_create(component: *mut crom_component_t, tf: *mut *mut crom_tf_t) -> crom_status_t {
+    guard(|| {
+        let out = required(tf, "tf")?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(std::ptr::null_mut()) };
+        // SAFETY: forwarded from the caller.
+        let component = unsafe { handle(component, "component") }?;
+        let inner = Arc::new(Mutex::new(component.inner.tf()?));
+        let mut known = component.tfs.lock().unwrap_or_else(PoisonError::into_inner);
+        known.retain(|buffer| buffer.strong_count() > 0);
+        known.push(Arc::downgrade(&inner));
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(Box::into_raw(Box::new(crom_tf_t { inner }))) };
+        Ok(())
+    })
+}
+
+/// Destroys the buffer. Null is accepted.
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_destroy(tf: *mut crom_tf_t) {
+    if !tf.is_null() {
+        // SAFETY: a non-null handle was created by crom_tf_create and is not used again.
+        let owned = unsafe { Box::from_raw(tf) };
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(owned)));
+    }
+}
+
+/// Takes in the transforms that arrived, for a program without cycles.
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_update(tf: *mut crom_tf_t) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(tf, "tf") }?.buffer().update()?;
+        Ok(())
+    })
+}
+
+unsafe fn looked_up(
+    out: *mut crom_stamped_transform_t,
+    found: Result<crom::Stamped, crom::TfError>,
+) -> Result<(), Fail> {
+    let found = found.map_err(|e| Fail(CROM_ERR_TRANSFORM, e.to_string()))?;
+    let value = crom_stamped_transform_t {
+        transform: transform_out(found.transform),
+        stamp_ns: found.stamp_ns,
+        extrapolated: found.extrapolated,
+    };
+    // SAFETY: the caller checked `out` to be non-null.
+    unsafe { out.write(value) };
+    Ok(())
+}
+
+/// What takes data in `source` to `target` at an instant.
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_at(
+    tf: *mut crom_tf_t,
+    target: *const c_char,
+    source: *const c_char,
+    when_ns: i64,
+    found: *mut crom_stamped_transform_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(found, "found")?;
+        // SAFETY: forwarded from the caller.
+        let (target, source) = unsafe { (text(target, "target")?, text(source, "source")?) };
+        // SAFETY: forwarded from the caller.
+        let answer = unsafe { handle(tf, "tf") }?.buffer().at(target, source, when_ns);
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { looked_up(out, answer) }
+    })
+}
+
+/// The latest transform there is between two frames.
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_latest(
+    tf: *mut crom_tf_t,
+    target: *const c_char,
+    source: *const c_char,
+    found: *mut crom_stamped_transform_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(found, "found")?;
+        // SAFETY: forwarded from the caller.
+        let (target, source) = unsafe { (text(target, "target")?, text(source, "source")?) };
+        // SAFETY: forwarded from the caller.
+        let answer = unsafe { handle(tf, "tf") }?.buffer().latest(target, source);
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { looked_up(out, answer) }
+    })
+}
+
+/// `source` at one instant to `target` at another, through a frame that does not move.
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_at_through(
+    tf: *mut crom_tf_t,
+    target: *const c_char,
+    target_ns: i64,
+    source: *const c_char,
+    source_ns: i64,
+    fixed: *const c_char,
+    found: *mut crom_stamped_transform_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(found, "found")?;
+        // SAFETY: forwarded from the caller.
+        let (target, source, fixed) =
+            unsafe { (text(target, "target")?, text(source, "source")?, text(fixed, "fixed")?) };
+        // SAFETY: forwarded from the caller.
+        let answer =
+            unsafe { handle(tf, "tf") }?.buffer().tree().at_through(target, target_ns, source, source_ns, fixed);
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { looked_up(out, answer) }
+    })
+}
+
+/// How far ahead of the latest transform a lookup is still answered; 0 turns it off.
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_set_future_extrapolation(tf: *mut crom_tf_t, ahead_ns: i64) -> crom_status_t {
+    guard(|| {
+        let ahead = span(ahead_ns, "ahead_ns")?;
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(tf, "tf") }?.buffer().tree_mut().set_future_extrapolation(ahead);
+        Ok(())
+    })
+}
+
+/// The stretch of the past the speed of the frames is measured over.
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_set_extrapolation_window(tf: *mut crom_tf_t, window_ns: i64) -> crom_status_t {
+    guard(|| {
+        let window = span(window_ns, "window_ns")?;
+        if window.is_zero() {
+            return Err(argument("window_ns is zero"));
+        }
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(tf, "tf") }?.buffer().tree_mut().set_extrapolation_window(window);
+        Ok(())
+    })
+}
+
+/// How long transforms are kept.
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_set_cache(tf: *mut crom_tf_t, cache_ns: i64) -> crom_status_t {
+    guard(|| {
+        let cache = span(cache_ns, "cache_ns")?;
+        if cache.is_zero() {
+            return Err(argument("cache_ns is zero"));
+        }
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(tf, "tf") }?.buffer().tree_mut().set_cache(cache);
+        Ok(())
+    })
+}
+
+/// What tells where frames are, on `/tf` and `/tf_static`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_broadcaster_create(
+    component: *mut crom_component_t,
+    broadcaster: *mut *mut crom_tf_broadcaster_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(broadcaster, "broadcaster")?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(std::ptr::null_mut()) };
+        // SAFETY: forwarded from the caller.
+        let inner = unsafe { handle(component, "component") }?.inner.tf_broadcaster()?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(Box::into_raw(Box::new(crom_tf_broadcaster_t { inner }))) };
+        Ok(())
+    })
+}
+
+/// Destroys the broadcaster. Null is accepted.
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_broadcaster_destroy(broadcaster: *mut crom_tf_broadcaster_t) {
+    if !broadcaster.is_null() {
+        // SAFETY: a non-null handle was created by crom_tf_broadcaster_create and is not used again.
+        let owned = unsafe { Box::from_raw(broadcaster) };
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(owned)));
+    }
+}
+
+// A transform that a tree would not take is refused where it is told.
+fn sound(parent: &str, child: &str, transform: &Transform) -> Result<(), Fail> {
+    let numbers = transform.translation.iter().chain(&transform.rotation).all(|v| v.is_finite());
+    let length: f64 = transform.rotation.iter().map(|v| v * v).sum();
+    if !numbers || length < 1e-12 {
+        return Err(argument("transform: a translation or a rotation that is none"));
+    }
+    let (parent, child) = (parent.trim_start_matches('/'), child.trim_start_matches('/'));
+    if parent.is_empty() || child.is_empty() || parent == child {
+        return Err(argument("a transform needs two different frames with a name"));
+    }
+    Ok(())
+}
+
+/// Tells where `child` is with respect to `parent` at an instant.
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_send(
+    broadcaster: *mut crom_tf_broadcaster_t,
+    parent: *const c_char,
+    child: *const c_char,
+    stamp_ns: i64,
+    transform: *const crom_transform_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        let (parent, child) = unsafe { (text(parent, "parent")?, text(child, "child")?) };
+        // SAFETY: forwarded from the caller.
+        let transform = unsafe { transform_in(transform, "transform") }?;
+        sound(parent, child, &transform)?;
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(broadcaster, "broadcaster") }?.inner.send(parent, child, stamp_ns, transform)?;
+        Ok(())
+    })
+}
+
+/// Tells where `child` is with respect to `parent`, for good.
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_send_static(
+    broadcaster: *mut crom_tf_broadcaster_t,
+    parent: *const c_char,
+    child: *const c_char,
+    transform: *const crom_transform_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        let (parent, child) = unsafe { (text(parent, "parent")?, text(child, "child")?) };
+        // SAFETY: forwarded from the caller.
+        let transform = unsafe { transform_in(transform, "transform") }?;
+        sound(parent, child, &transform)?;
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(broadcaster, "broadcaster") }?.inner.send_static(parent, child, transform)?;
+        Ok(())
+    })
+}
+
+/// `b` and then `a`: what takes a point through `b` and then through `a`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_transform_then(
+    a: *const crom_transform_t,
+    b: *const crom_transform_t,
+    out: *mut crom_transform_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(out, "out")?;
+        // SAFETY: forwarded from the caller.
+        let (a, b) = unsafe { (transform_in(a, "a")?, transform_in(b, "b")?) };
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(transform_out(a.then(&b))) };
+        Ok(())
+    })
+}
+
+/// The transform that undoes `transform`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_transform_inverse(
+    transform: *const crom_transform_t,
+    out: *mut crom_transform_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(out, "out")?;
+        // SAFETY: forwarded from the caller.
+        let transform = unsafe { transform_in(transform, "transform") }?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(transform_out(transform.inverse())) };
+        Ok(())
+    })
+}
+
+/// Where a point (x, y, z) is after the transform; `point` is read and written.
+#[no_mangle]
+pub unsafe extern "C" fn crom_transform_apply(transform: *const crom_transform_t, point: *mut f64) -> crom_status_t {
+    guard(|| {
+        let point = required(point, "point")?.cast::<[f64; 3]>();
+        // SAFETY: forwarded from the caller.
+        let transform = unsafe { transform_in(transform, "transform") }?;
+        // SAFETY: `point` is non-null and refers to three doubles, as the header requires.
+        unsafe { point.write(transform.apply(point.read())) };
+        Ok(())
+    })
+}
+
+/// A transform in the plane: a place (x, y) and a heading.
+#[no_mangle]
+pub unsafe extern "C" fn crom_transform_from_xy_yaw(
+    x: f64,
+    y: f64,
+    yaw: f64,
+    out: *mut crom_transform_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(out, "out")?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(transform_out(Transform::from_xy_yaw(x, y, yaw))) };
+        Ok(())
+    })
+}
+
+/// The heading of a transform: its rotation about z. 0 for a null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn crom_transform_yaw(transform: *const crom_transform_t) -> f64 {
+    // SAFETY: forwarded from the caller.
+    catch_unwind(|| unsafe { transform_in(transform, "transform") }.map_or(0.0, |t| t.yaw())).unwrap_or(0.0)
 }

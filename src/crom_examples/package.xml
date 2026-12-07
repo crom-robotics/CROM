@@ -27,6 +27,7 @@
   <!-- The ROS 2 side of the interoperability test -->
   <test_depend>rmw_zenoh_cpp</test_depend>
   <test_depend>demo_nodes_cpp</test_depend>
+  <test_depend>tf2_ros</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

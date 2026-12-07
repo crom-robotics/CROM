@@ -35,7 +35,8 @@ enum class Status : int
   Io = 9,            ///< File system failure.
   Internal = 10,     ///< A defect inside CROM was contained.
   Unanswered = 11,   ///< A request got no answer: nobody serves, or it did not come in time.
-  WouldBlock = 12    ///< A call that waits was made inside a step, which must not wait.
+  WouldBlock = 12,   ///< A call that waits was made inside a step, which must not wait.
+  Transform = 13     ///< A transform between two frames is not known, or not at that instant.
 };
 
 /// Every failure of the CROM API.

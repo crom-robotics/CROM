@@ -175,7 +175,7 @@ in when each cycle begins and still during the step; no daemon and no other proc
 part. A lookup never waits: the transform is there, or the step is told why not. And
 because a control loop asks "now", which is always a little ahead of the last transform
 told, a lookup up to 50 ms ahead (it can be changed, or turned off) is answered by going
-on at the speed the frames had, and says that it is a guess. (In Rust for now.)
+on at the speed the frames had, and says that it is a guess. In Rust, C++, Python and C.
 
 A reader that wants what was published before it arrived gets it from ROS 2 nodes too:
 the daemon asks the publishers outside that keep their messages, as a ROS 2 subscriber

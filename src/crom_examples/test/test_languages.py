@@ -523,29 +523,38 @@ def where(log, frame='moon'):
     return found
 
 
-def test_transforms_are_told_and_asked(processes):
+TF_LANGUAGES = [name for name in LANGUAGES if name != 'ada']
+
+
+@pytest.mark.parametrize('teller', TF_LANGUAGES)
+def test_transforms_are_told_and_asked(processes, teller):
     # A planet goes round the origin, a moon hangs from it: one component tells where
-    # they are, another asks. No daemon, no network.
+    # they are, and one in each language asks. No daemon, no network.
     shm = pathlib.Path(f'/dev/shm/crom-tf-{os.getpid()}')
     shutil.rmtree(shm, ignore_errors=True)
     env = domain_env(shm, 36)
     try:
-        told = processes.start('broadcaster', [required('crom_examples', 'tf_broadcaster')], env)
-        log = processes.start('listener', [required('crom_examples', 'tf_listener')], env)
-        wait_until(lambda: len(where(log)) >= 4, 'the listener to find the moon', [log, told])
-        seen = where(log)
-        # The moon is half a metre from a planet that is two from the origin, and moves.
-        for x, y, _ in seen:
-            assert 1.4 < (x * x + y * y) ** 0.5 < 2.6, seen
-        assert len({(x, y) for x, y, _ in seen}) == len(seen), seen
-        # "Now" is ahead of the last transform told: the answer says that it is a guess.
-        assert any(ahead for _, _, ahead in seen), log.read_text()
-        # Frames that are not there: said, cycle after cycle, without waiting.
-        other = processes.start(
-            'nowhere', [required('crom_examples', 'tf_listener'), 'world', 'nowhere'], env)
-        wait_until(
-            lambda: len(lines_with(other, "not known yet: frame 'nowhere' does not exist")) >= 2,
-            'the listener to say that a frame is missing', [other])
+        told = processes.start(
+            'broadcaster', [required('crom_examples', 'tf_broadcaster' + LANGUAGES[teller])], env)
+        for language in TF_LANGUAGES:
+            listener = required('crom_examples', 'tf_listener' + LANGUAGES[language])
+            log = processes.start(f'listener_{language}', [listener], env)
+            wait_until(
+                lambda: len(where(log)) >= 4, f'the {language} listener to find the moon',
+                [log, told])
+            seen = where(log)
+            # The moon is half a metre from a planet that is two from the origin, and moves.
+            for x, y, _ in seen:
+                assert 1.4 < (x * x + y * y) ** 0.5 < 2.6, seen
+            assert len({(x, y) for x, y, _ in seen}) == len(seen), seen
+            # "Now" is ahead of the last transform told: the answer says that it is a guess.
+            assert any(ahead for _, _, ahead in seen), log.read_text()
+            # Frames that are not there: said, cycle after cycle, without waiting.
+            other = processes.start(f'nowhere_{language}', [listener, 'world', 'nowhere'], env)
+            wait_until(
+                lambda: len(lines_with(
+                    other, "not known yet: frame 'nowhere' does not exist")) >= 2,
+                f'the {language} listener to say that a frame is missing', [other])
         # The topics of TF are topics like any other.
         topics = subprocess.run(
             [required('bin', 'crom'), 'topic', 'list', '-t'], env=env, capture_output=True,

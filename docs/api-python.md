@@ -231,6 +231,41 @@ also what attends whoever asks for results or asks to stop: call it in every ste
 and is refused inside a step (`Status.WOULD_BLOCK`). `fibonacci_action_server.py` and
 `fibonacci_action_client.py` in `crom_examples` are complete programs.
 
+## Transforms: TF
+
+```python
+# Telling where frames are.
+told = component.tf_broadcaster()
+told.send_static('base_link', 'laser', crom.Transform.from_translation(0.2, 0.0, 0.3))  # once
+
+# Asking.
+tf = component.tf()
+
+def step(cycle):
+    told.send('odom', 'base_link', cycle.now_ns, crom.Transform.from_xy_yaw(x, y, yaw))
+    found = tf.at('map', 'laser', cycle.now_ns)
+    if found is None:
+        ...  # tf.why says what is missing: ask again in the next cycle
+    else:
+        ...  # found.transform, found.stamp_ns, found.extrapolated
+```
+
+`tf.at(target, source, when_ns)` is what takes data in `source` to `target` at an instant,
+interpolated between the two transforms that surround it, as `tf2` does; `tf.latest(target,
+source)` is the latest there is; `tf.at_through(...)` goes through a frame that does not
+move, for "where is now what I saw then". They return `None` when the transform is not
+known, which is not an error, and `tf.why` says what is missing. `crom.Transform` has
+`translation` and `rotation` (x, y, z, w), `then`, `inverse`, `apply`, `yaw`,
+`from_translation` and `from_xy_yaw`.
+
+A lookup never waits. `run` takes in what arrived when each cycle begins, and the picture
+holds still during the step; a program with a loop of its own calls `tf.update()`. Up to
+50 ms ahead of the latest transform a lookup is answered by going on at the speed the
+frames had (`found.extrapolated` tells): `tf.set_future_extrapolation(seconds)` changes how
+far, and zero turns it off; `set_extrapolation_window` is the stretch of the past the speed
+is measured over, and `set_cache` how long transforms are kept (ten seconds).
+`tf_broadcaster.py` and `tf_listener.py` in `crom_examples` are complete programs.
+
 ## Parameters
 
 ```python

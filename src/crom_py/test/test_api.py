@@ -999,6 +999,125 @@ def test_a_step_reads_a_parameter_like_an_input(domain):
     assert seen == [1.0, 1.0, 3.0, 3.0, 3.0]
 
 
+T0, MS = 1_000_000_000_000, 1_000_000
+
+
+def test_what_one_component_tells_another_finds(domain):
+    told = domain.component('teller').tf_broadcaster()
+    tf = domain.component('asker').tf()
+    # Nothing is known: a lookup gives nothing and says why, at once.
+    assert tf.at('odom', 'base', T0) is None
+    assert "'odom' does not exist" in tf.why
+
+    told.send_static('base', 'laser', crom.Transform.from_translation(0.5, 0, 0))
+    for i in range(11):
+        told.send('odom', 'base', T0 + i * 10 * MS, crom.Transform.from_xy_yaw(0.1 * i, 0.0, 0.0))
+    tf.update()
+
+    # Between two transforms, through the fixed one.
+    found = tf.at('odom', 'laser', T0 + 55 * MS)
+    assert tf.why == ''
+    assert found.transform.translation == pytest.approx((1.05, 0.0, 0.0))
+    assert (found.stamp_ns, found.extrapolated) == (T0 + 55 * MS, False)
+
+    # A little ahead: a guess, and it says so. Too far ahead, or too old: nothing.
+    found = tf.at('odom', 'base', T0 + 120 * MS)
+    assert found.transform.translation[0] == pytest.approx(1.2) and found.extrapolated is True
+    assert tf.at('odom', 'base', T0 + 200 * MS) is None and 'the future' in tf.why
+    assert tf.at('odom', 'base', T0 - MS) is None and 'the past' in tf.why
+
+    # Without guessing it is tf2.
+    tf.set_future_extrapolation(0)
+    assert tf.at('odom', 'base', T0 + 101 * MS) is None
+    tf.set_future_extrapolation(1.0)
+    tf.set_extrapolation_window(0.02)
+    assert tf.at('odom', 'base', T0 + 1000 * MS).transform.translation[0] == pytest.approx(10.0)
+
+    # The latest, the other way round, and through a frame that stands still.
+    found = tf.latest('laser', 'odom')
+    assert found.transform.translation[0] == pytest.approx(-1.5) and found.stamp_ns == T0 + 100 * MS
+    found = tf.at_through('laser', T0 + 100 * MS, 'laser', T0, 'odom')
+    assert found.transform.translation[0] == pytest.approx(-1.0)
+    assert tf.latest('odom', 'nowhere') is None and "'nowhere' does not exist" in tf.why
+
+
+def test_misuse_of_transforms_is_an_error_not_a_lookup_that_found_nothing(domain):
+    told = domain.component('teller').tf_broadcaster()
+    tf = domain.component('asker').tf()
+    good = crom.Transform()
+    assert status_of(tf.set_future_extrapolation, -0.1) == crom.Status.ARGUMENT
+    assert status_of(tf.set_future_extrapolation, 'soon') == crom.Status.ARGUMENT
+    assert status_of(tf.set_extrapolation_window, 0) == crom.Status.ARGUMENT
+    assert status_of(tf.set_cache, 0) == crom.Status.ARGUMENT
+    assert status_of(tf.set_cache, True) == crom.Status.ARGUMENT
+    tf.set_cache(30)
+    for arguments in (('odom', 'base', 1.5), ('odom', 'base', None), ('odom', 'base', True),
+                      (7, 'base', T0), ('odom', b'base', T0), ('od\0om', 'base', T0),
+                      ('odom', 'base', 2**63)):
+        assert status_of(tf.at, *arguments) == crom.Status.ARGUMENT
+    assert status_of(tf.latest, 'odom', None) == crom.Status.ARGUMENT
+    assert status_of(tf.at_through, 'a', T0, 'b', T0, 3) == crom.Status.ARGUMENT
+
+    assert status_of(told.send, 'odom', 'base', T0, (1, 2, 3)) == crom.Status.ARGUMENT
+    assert status_of(told.send, 'odom', 'base', T0, None) == crom.Status.ARGUMENT
+    assert status_of(told.send, 'odom', 'base', 0.5, good) == crom.Status.ARGUMENT
+    assert status_of(told.send, 'odom', 'odom', T0, good) == crom.Status.ARGUMENT
+    assert status_of(told.send, '', 'base', T0, good) == crom.Status.ARGUMENT
+    assert status_of(told.send_static, 'odom', '', good) == crom.Status.ARGUMENT
+    none = crom.Transform(rotation=(0, 0, 0, 0))
+    assert status_of(told.send, 'odom', 'base', T0, none) == crom.Status.ARGUMENT
+    assert status_of(told.send_static, 'odom', 'base', none) == crom.Status.ARGUMENT
+    nan = crom.Transform((float('nan'), 0, 0))
+    assert status_of(told.send, 'odom', 'base', T0, nan) == crom.Status.ARGUMENT
+    for bad in ((1, 2), 'abc', None, (1, 2, 'x'), (True, 0, 0)):
+        assert status_of(crom.Transform, bad) == crom.Status.ARGUMENT
+    assert status_of(crom.Transform, (0, 0, 0), (0, 0, 1)) == crom.Status.ARGUMENT
+    assert status_of(good.then, (0, 0, 0)) == crom.Status.ARGUMENT
+    assert status_of(good.apply, (1, 2)) == crom.Status.ARGUMENT
+    assert status_of(crom.Transform.from_xy_yaw, 'a', 0, 0) == crom.Status.ARGUMENT
+    # None of it was told.
+    tf.update()
+    assert tf.at('odom', 'base', T0) is None
+    # Closed, they say so.
+    tf.close()
+    told.close()
+    assert status_of(tf.latest, 'odom', 'base') == crom.Status.ARGUMENT
+    assert status_of(told.send, 'odom', 'base', T0, good) == crom.Status.ARGUMENT
+
+
+def test_the_cycles_take_the_transforms_in_and_hold_them_still(domain):
+    told = domain.component('teller').tf_broadcaster()
+    asker = domain.component('asker')
+    tf = asker.tf()
+    seen = []
+    told.send('odom', 'base', T0, crom.Transform.from_translation(1, 0, 0))
+
+    def step(cycle):
+        # What is told during the step is for the next cycle.
+        told.send(
+            'odom', 'base', T0 + cycle.number, crom.Transform.from_translation(cycle.number + 1, 0, 0))
+        seen.append(tf.latest('odom', 'base').transform.translation[0])
+
+    report = asker.run(step, period=0.001, max_cycles=3, handle_signals=False)
+    assert report.steps == 3
+    assert seen == [1.0, 2.0, 3.0]
+
+
+def test_transforms_compose_undo_and_move_points():
+    quarter = 1.5707963267948966
+    a = crom.Transform.from_xy_yaw(1.0, 0.0, quarter)
+    b = crom.Transform.from_translation(2, 0, 0)
+    ab = a.then(b)
+    assert ab.translation == pytest.approx((1.0, 2.0, 0.0))
+    assert ab.yaw == pytest.approx(quarter)
+    same = ab.then(ab.inverse())
+    assert same.translation == pytest.approx((0.0, 0.0, 0.0), abs=1e-12)
+    assert same.yaw == pytest.approx(0.0, abs=1e-12)
+    assert a.apply((1, 0, 0)) == pytest.approx((1.0, 1.0, 0.0))
+    assert crom.Transform() == crom.Transform((0, 0, 0), (0, 0, 0, 1))
+    assert crom.Transform().yaw == 0.0
+
+
 Fibonacci = crom.action('example_interfaces/action/Fibonacci')
 
 
