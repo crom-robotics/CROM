@@ -26,6 +26,10 @@
 #   crom_interface_package(sensor_msgs DEPENDS builtin_interfaces geometry_msgs std_msgs)
 #   ament_package()
 #
+# An interface package of yours needs no companion: it calls this on itself
+# (`crom_interface_package(${PROJECT_NAME} DEPENDS ...)`), next to whatever else it does
+# with its definitions, and its types are read from its sources.
+#
 # DEPENDS names the other interface packages its types contain; their types come from
 # the packages `crom_<name>`, which package.xml has to depend on. Who uses the types:
 #
@@ -40,6 +44,13 @@ function(crom_interface_package package)
   endif()
   set(dir "${CMAKE_CURRENT_BINARY_DIR}/crom_interfaces")
   set(generate ${CROM_EXECUTABLE} generate cpp --out ${dir}/cpp --package ${package})
+  if(package STREQUAL PROJECT_NAME)
+    # Its own interfaces: they are not installed yet, so their definitions are read
+    # from the sources, found where an installed package would have them.
+    file(MAKE_DIRECTORY "${dir}/own/share")
+    file(CREATE_LINK "${CMAKE_CURRENT_SOURCE_DIR}" "${dir}/own/share/${package}" SYMBOLIC)
+    set(generate ${CMAKE_COMMAND} -E env "AMENT_PREFIX_PATH=${dir}/own:$ENV{AMENT_PREFIX_PATH}" ${generate})
+  endif()
   # Now, so that a package that is not there stops the configuration with its reason...
   execute_process(COMMAND ${generate}
     RESULT_VARIABLE result OUTPUT_VARIABLE contains ERROR_VARIABLE error
