@@ -90,7 +90,9 @@ if it is not running: only the ROS 2 side and the cleaning up after crashes need
 - Two CROM systems on different machines see each other the same way: a client on one
   machine asks a server on another.
 
-Actions, parameters and TF are planned.
+- **Parameters** are those of a ROS 2 node: `ros2 param list|get|set|describe|dump`.
+
+Actions and TF are planned.
 
 ## Changing connections at run time
 
@@ -131,6 +133,17 @@ outside call it, and a client whose service nobody serves on its machine is answ
 whoever serves it outside (a ROS 2 node, or a component on another machine). A server on
 the same machine is always preferred. What a ROS 2 client asks while a server is being
 replaced by another waits for the new one instead of being lost.
+
+## Parameters with a type and limits
+
+A component declares its parameters with a default value, which fixes the type, and with
+what they admit: a range for a number, or no change at all once it runs. A value can be
+given when the component starts (`--ros-args -p name:=value`) and changed while it runs,
+with `crom param` or with the tools of ROS 2. A value that breaks what was declared is
+refused before it reaches the component, at the start or later, and whoever asked is told
+why: the component has no code to check values, and never sees one it did not ask for. A
+change is applied between two cycles; inside a step a parameter is one value. In Rust,
+C++, Python and C.
 
 ## Messages for people
 

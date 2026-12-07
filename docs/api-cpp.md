@@ -226,6 +226,31 @@ deadline, the real-time scheduling and the end of the run are those of the seque
 (`report.whole`). The components and their inputs must outlive the run. `pipeline.cpp` in
 `crom_examples` is a complete program.
 
+## Parameters
+
+```cpp
+crom::ParamOptions limits;
+limits.description = "How fast to go, in m/s";
+limits.range = {0.0, 2.0};
+auto max_speed = component.param("max_speed", 1.0, limits);
+auto label = component.param("label", "Cruising");
+
+component.run(schedule, crom::Inputs(), [&](crom::Cycle &) {
+    if (max_speed.updated()) { /* it changed since the last get() */ }
+    const double limit = max_speed.get();
+    // ...
+  });
+```
+
+The default fixes the type: `bool`, `std::int64_t` (an `int` works), `double`,
+`std::string`, or a `std::vector` of one of them (of `std::uint8_t` for bytes). The value
+is the default unless one is given on the command line (`--ros-args -p max_speed:=0.5`). A
+value that breaks what was declared (another type, out of `range`, a change to a
+`read_only` parameter) is refused: at the declaration and in `set()` it is a `crom::Error`,
+from outside the one who asked is told why. Changes from outside are applied between
+cycles by `run()`; a component with a loop of its own calls `component.serve_parameters()`
+there. `cruise.cpp` in `crom_examples` is a complete program.
+
 ## Messages for people
 
 ```cpp

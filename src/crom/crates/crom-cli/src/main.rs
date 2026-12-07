@@ -117,6 +117,10 @@ fn run() -> Result<(), String> {
                 }
             }
         }
+        Command::Param { action, timeout } => {
+            let view = View::take(&domain)?;
+            print!("{}", crom_cli::param::run(&mut component()?, &view, &action, timeout)?);
+        }
         Command::LifecycleList => print!("{}", monitor::lifecycle_list(&View::take(&domain)?)),
         Command::LifecycleGet { node } => {
             let node = crom_core::names::resolve("/", "crom", &node).map_err(|e| e.to_string())?;

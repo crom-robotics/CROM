@@ -249,6 +249,39 @@ response messages); `serve_bytes` and `client_bytes` work with encoded messages 
 that is only known by name. `add_two_ints_server.rs` and `add_two_ints_client.rs` in
 `crom_examples` are complete programs.
 
+## Parameters
+
+```rust
+use crom::ParamOptions;
+
+let limits = ParamOptions::new().description("How fast to go, in m/s").range(0.0, 2.0);
+let mut max_speed = component.param_with("max_speed", 1.0, limits)?;
+let mut label = component.param("label", String::from("Cruising"))?;
+let mut wheels = component.param_with("wheels", 4i64, ParamOptions::new().read_only())?;
+
+component.run(schedule, &mut out, |ctx, out| {
+    if max_speed.updated() { /* it changed since the last get() */ }
+    let limit = *max_speed.get();
+    // ...
+})?;
+```
+
+The default fixes the type: `bool`, `i64`, `f64`, `String`, or a `Vec` of one of them
+(`Vec<u8>` for bytes). The value is the default unless one is given on the command line of
+the process (`--ros-args -p max_speed:=0.5`; `ComponentBuilder::arguments` gives another
+command line). A value that breaks what was declared (another type, out of the range, a
+change to a read-only parameter) is refused: at the declaration it is an
+`Error::Parameter`, from outside the one who asked is told why. A whole number is taken
+where a number is expected.
+
+`get` gives the value, at the cost of one atomic load when nothing changed; `updated`
+tells whether it changed since the last `get`; `set` changes it from inside, checked the
+same way. Changes from outside are applied between cycles by the thread that runs them
+(`Component::run`); a component with a loop of its own calls
+`component.serve_parameters()` there. The first parameter of a component brings its
+parameter services with it (`rcl_interfaces`), and every change is told on
+`/parameter_events`. `cruise.rs` in `crom_examples` is a complete program.
+
 ## Messages for people: `Logger`
 
 ```rust

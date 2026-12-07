@@ -806,3 +806,103 @@ def test_what_is_wrong_with_a_service_is_reported_and_harms_nobody(domain):
     assert status_of(server.take) == crom.Status.ARGUMENT
     assert status_of(client.call, AddTwoInts.Request()) == crom.Status.ARGUMENT
     assert status_of(client.server_ready) == crom.Status.ARGUMENT
+
+
+def test_every_type_of_parameter_is_declared_read_and_changed(domain):
+    node = domain.component('node')
+    values = {
+        'flag': True, 'count': 3, 'big': -2**63, 'speed': 1.5, 'frame': 'map',
+        'blob': b'\x00\x07\xff', 'flags': [True, False, True], 'counts': [-1, 0, 1],
+        'gains': [0.5, -1.0], 'mixed': [1, 2.5], 'names': ['one', 'two words', ''],
+    }
+    params = {name: node.param(name, value) for name, value in values.items()}
+    for name, value in values.items():
+        assert params[name].get() == value and params[name].value == value, name
+        assert type(params[name].get()) is type(value), name
+        assert params[name].name == name and not params[name].updated()
+    assert all(isinstance(item, float) for item in params['mixed'].get())
+    # A default that does not say its type needs to be told.
+    assert status_of(node.param, 'empty', []) == crom.Status.ARGUMENT
+    empty = node.param('empty', [], type='double_array')
+    assert empty.get() == []
+    empty.set([1, 2.5])
+    assert empty.get() == [1.0, 2.5]
+
+    changes = {
+        'flag': False, 'count': -7, 'speed': 2, 'frame': 'odom', 'blob': b'', 'flags': [],
+        'counts': [2**63 - 1], 'gains': (1, 2, 3), 'names': ['x'],
+    }
+    for name, value in changes.items():
+        params[name].set(value)
+    assert params['flag'].get() is False and params['count'].get() == -7
+    assert params['speed'].get() == 2.0 and isinstance(params['speed'].get(), float)
+    assert params['frame'].get() == 'odom' and params['blob'].get() == b''
+    assert params['flags'].get() == [] and params['counts'].get() == [2**63 - 1]
+    assert params['gains'].get() == [1.0, 2.0, 3.0] and params['names'].get() == ['x']
+    assert not params['speed'].updated(), 'its own change is not news to the one who made it'
+    node.serve_parameters()
+
+    # A value of another type is refused where it is given, and nothing changes.
+    wrong = {
+        'flag': 1, 'count': 1.5, 'speed': 'fast', 'frame': 3, 'blob': 'text', 'flags': [1, 0],
+        'counts': [1.5], 'gains': ['a'], 'names': [1], 'big': 2**63,
+    }
+    for name, value in wrong.items():
+        before = params[name].get()
+        assert status_of(params[name].set, value) == crom.Status.ARGUMENT, name
+        assert params[name].get() == before, name
+    assert status_of(params['frame'].set, 'a\0b') == crom.Status.ARGUMENT
+
+    # A parameter outlives the handle of its component; closed, it refuses to work.
+    speed = params['speed']
+    node.close()
+    assert speed.get() == 2.0
+    speed.close()
+    assert status_of(speed.get) == crom.Status.ARGUMENT
+    assert status_of(speed.set, 1.0) == crom.Status.ARGUMENT
+
+
+def test_what_was_declared_is_what_a_parameter_admits(domain):
+    node = domain.component('node')
+    speed = node.param('speed', 1.0, description='how fast', range=(0, 2))
+    speed.set(2.0)
+    assert status_of(speed.set, 2.5) == crom.Status.ARGUMENT
+    assert status_of(speed.set, float('nan')) == crom.Status.ARGUMENT
+    assert speed.get() == 2.0
+    wheels = node.param('wheels', 4, read_only=True)
+    assert status_of(wheels.set, 3) == crom.Status.ARGUMENT
+    assert wheels.get() == 4
+
+    # What cannot be declared.
+    assert status_of(node.param, 'speed', 1.0) == crom.Status.ARGUMENT
+    for bad in ('', 'two words', '.x', 'a/b'):
+        assert status_of(node.param, bad, 1.0) == crom.Status.ARGUMENT, bad
+    assert status_of(node.param, 7, 1.0) == crom.Status.ARGUMENT
+    assert status_of(node.param, 'far', 9.0, range=(0, 2)) == crom.Status.ARGUMENT
+    assert status_of(node.param, 'upside_down', 1.5, range=(2, 1)) == crom.Status.ARGUMENT
+    assert status_of(node.param, 'limits', 1.0, range=(0,)) == crom.Status.ARGUMENT
+    assert status_of(node.param, 'limits', 1.0, range='ab') == crom.Status.ARGUMENT
+    assert status_of(node.param, 'kind', 1.0, type='number') == crom.Status.ARGUMENT
+    assert status_of(node.param, 'kind', 'text', type='double') == crom.Status.ARGUMENT
+    assert status_of(node.param, 'thing', object()) == crom.Status.ARGUMENT
+    assert status_of(node.param, 'thing', None) == crom.Status.ARGUMENT
+    assert status_of(node.param, 'words', 'x', description=3) == crom.Status.ARGUMENT
+    # None of them was left half declared.
+    assert node.param('far', 1.0, range=(0, 2)).get() == 1.0
+    assert node.param('kind', 2, type='double').get() == 2.0
+
+
+def test_a_step_reads_a_parameter_like_an_input(domain):
+    node = domain.component('node')
+    speed = node.param('speed', 1.0)
+    seen = []
+
+    def step(cycle):
+        seen.append(speed.get())
+        if cycle.number == 2:
+            speed.set(3.0)
+
+    report = node.run(step, period=0.001, max_cycles=5, handle_signals=False)
+    assert report.steps == 5
+    assert seen == [1.0, 1.0, 3.0, 3.0, 3.0]
+

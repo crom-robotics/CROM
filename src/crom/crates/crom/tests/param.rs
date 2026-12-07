@@ -1,0 +1,548 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Parameters: declared with a type and limits, read by the component when it wants
+//! to, changed from outside between cycles, through the services of ROS 2.
+
+use crom::msg::cdr::{Reader, Writer};
+use crom::param::wire;
+use crom::{BytesClient, BytesIn, Component, Domain, Error, MessageError, Options, ParamOptions, ParamValue, Schedule};
+use crom_idl::MemorySource;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const LONG: Duration = Duration::from_secs(20);
+
+// The parameter interfaces of rcl_interfaces, as ROS 2 defines them.
+fn interfaces() -> MemorySource {
+    let mut s = MemorySource::new();
+    s.insert("builtin_interfaces/msg/Time", "int32 sec\nuint32 nanosec").insert(
+        "service_msgs/msg/ServiceEventInfo",
+        "uint8 event_type\nbuiltin_interfaces/Time stamp\nchar[16] client_gid\nint64 sequence_number",
+    );
+    s.insert(
+        "rcl_interfaces/msg/ParameterValue",
+        "uint8 type\nbool bool_value\nint64 integer_value\nfloat64 double_value\nstring string_value\n\
+         byte[] byte_array_value\nbool[] bool_array_value\nint64[] integer_array_value\n\
+         float64[] double_array_value\nstring[] string_array_value",
+    )
+    .insert("rcl_interfaces/msg/Parameter", "string name\nParameterValue value")
+    .insert("rcl_interfaces/msg/FloatingPointRange", "float64 from_value\nfloat64 to_value\nfloat64 step")
+    .insert("rcl_interfaces/msg/IntegerRange", "int64 from_value\nint64 to_value\nuint64 step")
+    .insert(
+        "rcl_interfaces/msg/ParameterDescriptor",
+        "string name\nuint8 type\nstring description\nstring additional_constraints\nbool read_only false\n\
+         bool dynamic_typing false\nFloatingPointRange[<=1] floating_point_range\nIntegerRange[<=1] integer_range",
+    )
+    .insert("rcl_interfaces/msg/SetParametersResult", "bool successful\nstring reason")
+    .insert("rcl_interfaces/msg/ListParametersResult", "string[] names\nstring[] prefixes")
+    .insert(
+        "rcl_interfaces/msg/ParameterEvent",
+        "builtin_interfaces/Time stamp\nstring node\nParameter[] new_parameters\n\
+         Parameter[] changed_parameters\nParameter[] deleted_parameters",
+    )
+    .insert("rcl_interfaces/srv/GetParameters", "string[] names\n---\nParameterValue[] values")
+    .insert("rcl_interfaces/srv/GetParameterTypes", "string[] names\n---\nuint8[] types")
+    .insert("rcl_interfaces/srv/SetParameters", "Parameter[] parameters\n---\nSetParametersResult[] results")
+    .insert("rcl_interfaces/srv/SetParametersAtomically", "Parameter[] parameters\n---\nSetParametersResult result")
+    .insert("rcl_interfaces/srv/DescribeParameters", "string[] names\n---\nParameterDescriptor[] descriptors")
+    .insert(
+        "rcl_interfaces/srv/ListParameters",
+        "uint64 DEPTH_RECURSIVE=0\nstring[] prefixes\nuint64 depth\n---\nListParametersResult result",
+    );
+    s
+}
+
+struct TestDomain {
+    dir: PathBuf,
+}
+
+impl TestDomain {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-param-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        TestDomain { dir }
+    }
+
+    fn domain(&self) -> Domain {
+        Domain::with_dir(7, &self.dir).unwrap()
+    }
+
+    fn component(&self, name: &str) -> Component<MemorySource> {
+        self.component_with(name, &[])
+    }
+
+    fn component_with(&self, name: &str, arguments: &[&str]) -> Component<MemorySource> {
+        Component::builder(name)
+            .domain(self.domain())
+            .interfaces(interfaces())
+            .arguments(arguments.iter().copied())
+            .build()
+            .unwrap()
+    }
+}
+
+impl Drop for TestDomain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn every(ms: u64) -> Schedule {
+    Schedule::every(Duration::from_millis(ms)).unwrap().handle_signals(false)
+}
+
+fn reason(e: Error) -> String {
+    match e {
+        Error::Parameter { reason, .. } => reason,
+        other => panic!("not an error about a parameter: {other}"),
+    }
+}
+
+// What `ros2 param` does: clients of the parameter services of a node.
+struct Tool {
+    get: BytesClient,
+    types: BytesClient,
+    set: BytesClient,
+    set_atomically: BytesClient,
+    describe: BytesClient,
+    list: BytesClient,
+    events: BytesIn,
+}
+
+type Named = Vec<(String, Option<ParamValue>)>;
+
+impl Tool {
+    fn new(component: &mut Component<MemorySource>, node: &str) -> Self {
+        let mut client = |name: &str, service: &str| {
+            component
+                .client_bytes(&format!("{node}/{name}"), &format!("rcl_interfaces/srv/{service}"), Options::default())
+                .unwrap()
+        };
+        let get = client("get_parameters", "GetParameters");
+        let types = client("get_parameter_types", "GetParameterTypes");
+        let set = client("set_parameters", "SetParameters");
+        let set_atomically = client("set_parameters_atomically", "SetParametersAtomically");
+        let describe = client("describe_parameters", "DescribeParameters");
+        let list = client("list_parameters", "ListParameters");
+        let options = Options { transient_local: true, ..Options::default() };
+        let events =
+            component.connect_bytes("/parameter_events", "rcl_interfaces/msg/ParameterEvent", options).unwrap();
+        Tool { get, types, set, set_atomically, describe, list, events }
+    }
+
+    fn ready(&mut self) -> bool {
+        self.get.server_ready() && self.list.server_ready() && self.set_atomically.server_ready()
+    }
+
+    // Sends a request and waits for its answer while `serve` is called: a component
+    // that runs no cycles answers when it is told to.
+    fn ask(client: &mut BytesClient, request: &[u8], serve: &dyn Fn()) -> Vec<u8> {
+        let number = client.call(request).unwrap();
+        let deadline = Instant::now() + LONG;
+        loop {
+            serve();
+            while let Some((answered, bytes)) = client.take().unwrap() {
+                if answered == number {
+                    return bytes.to_vec();
+                }
+            }
+            assert!(Instant::now() < deadline, "no answer from {}", client.name());
+            client.wait(Duration::from_millis(2)).unwrap();
+        }
+    }
+
+    fn names(names: &[&str]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut w = Writer::new(&mut out);
+        w.len(names.len()).unwrap();
+        names.iter().for_each(|name| w.string(name).unwrap());
+        out
+    }
+
+    fn get(&mut self, names: &[&str], serve: &dyn Fn()) -> Vec<Option<ParamValue>> {
+        let answer = Self::ask(&mut self.get, &Self::names(names), serve);
+        let mut r = Reader::new(&answer).unwrap();
+        (0..r.u32().unwrap()).map(|_| wire::read_value(&mut r).unwrap()).collect()
+    }
+
+    fn types(&mut self, names: &[&str], serve: &dyn Fn()) -> Vec<u8> {
+        let answer = Self::ask(&mut self.types, &Self::names(names), serve);
+        let mut r = Reader::new(&answer).unwrap();
+        (0..r.u32().unwrap()).map(|_| r.u8().unwrap()).collect()
+    }
+
+    fn describe(&mut self, names: &[&str], serve: &dyn Fn()) -> Vec<wire::Described> {
+        let answer = Self::ask(&mut self.describe, &Self::names(names), serve);
+        let mut r = Reader::new(&answer).unwrap();
+        (0..r.u32().unwrap()).map(|_| wire::read_descriptor(&mut r).unwrap()).collect()
+    }
+
+    fn list(&mut self, prefixes: &[&str], depth: u64, serve: &dyn Fn()) -> (Vec<String>, Vec<String>) {
+        // The depth goes after the prefixes, aligned as the encoding asks.
+        let mut request = Vec::new();
+        {
+            let mut w = Writer::new(&mut request);
+            w.len(prefixes.len()).unwrap();
+            prefixes.iter().for_each(|p| w.string(p).unwrap());
+            w.u64(depth);
+        }
+        let answer = Self::ask(&mut self.list, &request, serve);
+        let mut r = Reader::new(&answer).unwrap();
+        let strings =
+            |r: &mut Reader<'_>| -> Result<Vec<String>, MessageError> { (0..r.u32()?).map(|_| r.string()).collect() };
+        (strings(&mut r).unwrap(), strings(&mut r).unwrap())
+    }
+
+    fn parameters(values: &[(&str, Option<ParamValue>)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut w = Writer::new(&mut out);
+        w.len(values.len()).unwrap();
+        for (name, value) in values {
+            w.string(name).unwrap();
+            wire::put_value(&mut w, value.as_ref()).unwrap();
+        }
+        out
+    }
+
+    // Each change on its own: done, or why not.
+    fn set(&mut self, values: &[(&str, Option<ParamValue>)], serve: &dyn Fn()) -> Vec<Result<(), String>> {
+        let answer = Self::ask(&mut self.set, &Self::parameters(values), serve);
+        let mut r = Reader::new(&answer).unwrap();
+        (0..r.u32().unwrap()).map(|_| wire::read_result(&mut r).unwrap()).collect()
+    }
+
+    // All of them or none.
+    fn set_all(&mut self, values: &[(&str, Option<ParamValue>)], serve: &dyn Fn()) -> Result<(), String> {
+        let answer = Self::ask(&mut self.set_atomically, &Self::parameters(values), serve);
+        wire::read_result(&mut Reader::new(&answer).unwrap()).unwrap()
+    }
+
+    // What was told on /parameter_events since the last look: (node, new, changed).
+    fn events(&mut self) -> Vec<(String, Named, Named)> {
+        let mut seen = Vec::new();
+        self.events
+            .drain(|bytes, _| {
+                let mut r = Reader::new(bytes).unwrap();
+                let (seconds, _nanos) = (r.i32().unwrap(), r.u32().unwrap());
+                assert!(seconds > 1_600_000_000, "a time of now");
+                let node = r.string().unwrap();
+                let new = wire::read_parameters(&mut r).unwrap();
+                let changed = wire::read_parameters(&mut r).unwrap();
+                assert!(wire::read_parameters(&mut r).unwrap().is_empty(), "nothing is ever deleted");
+                seen.push((node, new, changed));
+            })
+            .unwrap();
+        seen
+    }
+}
+
+fn named(name: &str, value: ParamValue) -> (String, Option<ParamValue>) {
+    (name.to_string(), Some(value))
+}
+
+#[test]
+fn a_parameter_is_declared_read_and_changed_by_its_component() {
+    let t = TestDomain::new();
+    let mut c = t.component("robot");
+    let mut speed = c.param("max_speed", 1.0).unwrap();
+    let mut count = c.param_with("count", 3i64, ParamOptions::new().range(1.0, 5.0)).unwrap();
+    let mut frame = c.param_with("frame", String::from("map"), ParamOptions::new().read_only()).unwrap();
+    let mut gains = c.param("controller.gains", vec![1.0, 0.5]).unwrap();
+    let mut flags = c.param("flags", vec![true, false]).unwrap();
+    assert_eq!(speed.name(), "max_speed");
+    assert_eq!((*speed.get(), *count.get(), frame.get().as_str()), (1.0, 3, "map"));
+    assert_eq!((gains.get().clone(), flags.get().clone()), (vec![1.0, 0.5], vec![true, false]));
+    assert!(!speed.updated() && !count.updated());
+
+    // Changed from inside: checked like a change from outside.
+    speed.set(1.5).unwrap();
+    assert_eq!(*speed.get(), 1.5);
+    assert!(!speed.updated(), "its own change is not news to the one who made it");
+    count.set(5).unwrap();
+    assert!(reason(count.set(6).unwrap_err()).contains("between 1 and 5"));
+    assert!(reason(speed.set(f64::NAN).unwrap_err()).contains("not a number"));
+    assert!(reason(frame.set("odom".into()).unwrap_err()).contains("read only"));
+    assert_eq!((*count.get(), frame.get().as_str(), *speed.get()), (5, "map", 1.5));
+    gains.set(vec![]).unwrap();
+    assert!(gains.get().is_empty());
+
+    // What cannot be declared.
+    assert!(reason(c.param("max_speed", 2.0).unwrap_err()).contains("declared twice"));
+    for bad in ["", "two words", ".x", "x.", "a/b"] {
+        assert!(reason(c.param(bad, 1.0).unwrap_err()).contains("not a name"), "{bad:?}");
+    }
+    let outside = ParamOptions::new().range(0.0, 1.0);
+    assert!(reason(c.param_with("too_big", 2.0, outside).unwrap_err()).contains("between 0 and 1"));
+    assert!(
+        reason(c.param_with("upside_down", 1.0, ParamOptions::new().range(2.0, 1.0)).unwrap_err()).contains("empty")
+    );
+    let nan = ParamOptions::new().range(f64::NAN, 1.0);
+    assert!(reason(c.param_with("no_limits", 1.0, nan).unwrap_err()).contains("empty"));
+    // None of them was left half declared.
+    assert!(c.param("too_big", 0.5).is_ok());
+}
+
+#[test]
+fn values_come_from_the_command_line_if_they_fit_what_is_declared() {
+    let t = TestDomain::new();
+    let arguments = [
+        "prog",
+        "--ros-args",
+        "-p",
+        "max_speed:=0.5",
+        "-p",
+        "count:=4",
+        "-p",
+        "frame:=odom",
+        "-p",
+        "whole:=2",
+        "-p",
+        "gains:=[1, 2.5]",
+        "-p",
+        "robot:label:=mine",
+        "-p",
+        "other:label:=theirs",
+        "-p",
+        "max_speed:=0.75",
+        "-p",
+        "bad:=fast",
+        "-p",
+        "far:=9",
+    ];
+    let mut c = t.component_with("robot", &arguments);
+    // The last one given wins.
+    assert_eq!(*c.param("max_speed", 1.0).unwrap().get(), 0.75);
+    assert_eq!(*c.param("count", 1i64).unwrap().get(), 4);
+    // Given when it starts, a parameter that nobody changes afterwards takes it too.
+    let fixed = ParamOptions::new().read_only();
+    assert_eq!(c.param_with("frame", String::from("map"), fixed).unwrap().get(), "odom");
+    // A whole number where a number is expected.
+    assert_eq!(*c.param("whole", 1.0).unwrap().get(), 2.0);
+    assert_eq!(*c.param("gains", vec![0.0]).unwrap().get(), vec![1.0, 2.5]);
+    assert_eq!(c.param("label", String::from("none")).unwrap().get(), "mine");
+    assert_eq!(*c.param("not_given", 7i64).unwrap().get(), 7);
+    // One that does not fit is an error where the parameter is declared, not a surprise later.
+    assert!(reason(c.param("bad", 1.0).unwrap_err()).contains("of type double, not string"));
+    let limited = ParamOptions::new().range(0.0, 2.0);
+    assert!(reason(c.param_with("far", 1.0, limited).unwrap_err()).contains("between 0 and 2"));
+}
+
+#[test]
+fn the_parameters_of_a_component_are_those_of_a_ros_2_node() {
+    let t = TestDomain::new();
+    let mut c = t.component("robot");
+    let mut asker = t.component("tool");
+    let mut tool = Tool::new(&mut asker, "/robot");
+    assert!(!tool.ready(), "a component without parameters offers no parameter services");
+    let limits = ParamOptions::new().range(0.0, 2.0).description("how fast");
+    let mut speed = c.param_with("max_speed", 1.0, limits).unwrap();
+    let mut count = c.param_with("count", 3i64, ParamOptions::new().range(1.0, 5.0)).unwrap();
+    let mut frame = c.param_with("frame", String::from("map"), ParamOptions::new().read_only()).unwrap();
+    let mut gains = c.param("controller.gains", vec![1.0, 0.5]).unwrap();
+    let _deep = c.param("controller.limits.top", 9i64).unwrap();
+    assert!(tool.ready());
+    // No cycles here: the component answers when it is told to.
+    let serve = || c.serve_parameters();
+
+    let all = ["max_speed", "count", "frame", "controller.gains", "nothing"];
+    assert_eq!(
+        tool.get(&all, &serve),
+        [
+            Some(ParamValue::Double(1.0)),
+            Some(ParamValue::Integer(3)),
+            Some(ParamValue::String("map".into())),
+            Some(ParamValue::Doubles(vec![1.0, 0.5])),
+            None,
+        ]
+    );
+    assert_eq!(tool.get(&[], &serve), []);
+    assert_eq!(tool.types(&all, &serve), [3, 2, 4, 8, 0]);
+    let described = tool.describe(&["max_speed", "count", "frame", "nothing"], &serve);
+    assert_eq!((described[0].type_code, described[0].description.as_str()), (3, "how fast"));
+    assert_eq!((described[0].range, described[0].read_only), (Some((0.0, 2.0)), false));
+    assert_eq!((described[1].type_code, described[1].range), (2, Some((1.0, 5.0))));
+    assert_eq!((described[2].read_only, described[2].range), (true, None));
+    assert_eq!((described[3].name.as_str(), described[3].type_code), ("nothing", 0));
+    assert_eq!(
+        tool.list(&[], 0, &serve),
+        (
+            ["controller.gains", "controller.limits.top", "count", "frame", "max_speed"].map(String::from).to_vec(),
+            ["controller", "controller.limits"].map(String::from).to_vec()
+        )
+    );
+    assert_eq!(tool.list(&[], 1, &serve).0, ["count", "frame", "max_speed"]);
+    assert_eq!(tool.list(&["controller"], 1, &serve).0, ["controller.gains"]);
+    // Every declaration was told, with the node it belongs to.
+    let told = tool.events();
+    assert_eq!(told.len(), 5);
+    assert!(told.iter().all(|(node, new, changed)| node == "/robot" && new.len() == 1 && changed.is_empty()));
+    assert_eq!(told[0].1, [named("max_speed", ParamValue::Double(1.0))]);
+
+    // Changes, each on its own: the ones that fit are made, the others say why not.
+    let results = tool.set(
+        &[
+            ("max_speed", Some(ParamValue::Double(1.5))),
+            ("count", Some(ParamValue::Integer(9))),
+            ("frame", Some(ParamValue::String("odom".into()))),
+            ("nothing", Some(ParamValue::Bool(true))),
+            ("count", Some(ParamValue::String("many".into()))),
+            ("count", None),
+            ("controller.gains", Some(ParamValue::Integers(vec![2, 3]))),
+            ("max_speed", Some(ParamValue::Integer(2))),
+        ],
+        &serve,
+    );
+    let refused: Vec<&str> = results.iter().map(|r| r.as_ref().err().map_or("", String::as_str)).collect();
+    assert_eq!(refused[0], "");
+    assert!(refused[1].contains("between 1 and 5"), "{refused:?}");
+    assert!(refused[2].contains("read only"), "{refused:?}");
+    assert!(refused[3].contains("not declared"), "{refused:?}");
+    assert!(refused[4].contains("of type integer, not string"), "{refused:?}");
+    assert!(refused[5].contains("cannot be undeclared"), "{refused:?}");
+    assert_eq!((refused[6], refused[7]), ("", ""));
+    // The component sees them at its next look, and only the ones that were made.
+    assert!(speed.updated() && gains.updated() && !count.updated() && !frame.updated());
+    assert_eq!((*speed.get(), *count.get(), frame.get().as_str()), (2.0, 3, "map"));
+    assert_eq!(*gains.get(), vec![2.0, 3.0]);
+    assert!(!speed.updated());
+    // One event for the request, with what changed: the last value of each.
+    let told = tool.events();
+    assert_eq!(told.len(), 1);
+    assert_eq!(
+        told[0].2,
+        [
+            named("max_speed", ParamValue::Double(1.5)),
+            named("controller.gains", ParamValue::Doubles(vec![2.0, 3.0])),
+            named("max_speed", ParamValue::Double(2.0)),
+        ]
+    );
+    // Setting what it already is is done, and is not a change.
+    assert_eq!(tool.set(&[("max_speed", Some(ParamValue::Double(2.0)))], &serve), [Ok(())]);
+    assert!(!speed.updated());
+    assert_eq!(tool.events().len(), 0);
+
+    // All or none.
+    let refused = tool
+        .set_all(&[("max_speed", Some(ParamValue::Double(0.5))), ("count", Some(ParamValue::Integer(0)))], &serve)
+        .unwrap_err();
+    assert!(refused.contains("between 1 and 5"), "{refused}");
+    assert_eq!((*speed.get(), *count.get()), (2.0, 3), "one of them was refused: none was made");
+    let both = [("max_speed", Some(ParamValue::Double(0.5))), ("count", Some(ParamValue::Integer(1)))];
+    assert_eq!(tool.set_all(&both, &serve), Ok(()));
+    assert_eq!((*speed.get(), *count.get()), (0.5, 1));
+    assert!(tool.set_all(&[("nothing", Some(ParamValue::Bool(true)))], &serve).unwrap_err().contains("not declared"));
+    assert!(tool.set_all(&[("count", None)], &serve).unwrap_err().contains("cannot be undeclared"));
+    assert_eq!(tool.set_all(&[], &serve), Ok(()));
+
+    // A change made from inside is told too.
+    speed.set(1.0).unwrap();
+    let told = tool.events();
+    assert_eq!(told.last().unwrap().2, [named("max_speed", ParamValue::Double(1.0))]);
+    assert_eq!(tool.get(&["max_speed"], &serve), [Some(ParamValue::Double(1.0))]);
+
+    // What is not a request is not answered, and the next one is.
+    tool.get.call(&[1, 2, 3]).unwrap();
+    tool.set.call(&[0, 1, 0, 0, 255, 255, 255, 255]).unwrap();
+    assert_eq!(tool.get(&["count"], &serve), [Some(ParamValue::Integer(1))]);
+    assert_eq!(tool.set(&[("count", Some(ParamValue::Integer(2)))], &serve), [Ok(())]);
+
+    // Gone with the component.
+    drop((speed, count, frame, gains, _deep, c));
+    assert!(!tool.ready());
+}
+
+#[test]
+fn a_change_from_outside_is_applied_between_two_steps_never_inside_one() {
+    let t = TestDomain::new();
+    let seen = Arc::new(Mutex::new(Vec::<(u64, f64, f64, bool)>::new()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let runner = {
+        let (mut c, seen, stop) = (t.component("robot"), seen.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut speed = c.param("max_speed", 1.0).unwrap();
+            c.run(every(5), (), |ctx, _| {
+                let news = speed.updated();
+                let before = *speed.get();
+                // Long enough for a change to be asked for while the step runs.
+                std::thread::sleep(Duration::from_millis(3));
+                let after = *speed.get();
+                seen.lock().unwrap().push((ctx.cycle(), before, after, news));
+                if stop.load(Ordering::SeqCst) {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap()
+        })
+    };
+    let mut asker = t.component("tool");
+    let mut tool = Tool::new(&mut asker, "/robot");
+    let deadline = Instant::now() + LONG;
+    while !tool.ready() {
+        assert!(Instant::now() < deadline, "the parameters never appeared");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // The cycles of the component answer by themselves.
+    for n in 1..=40 {
+        let value = 1.0 + f64::from(n);
+        assert_eq!(tool.set(&[("max_speed", Some(ParamValue::Double(value)))], &|| {}), [Ok(())]);
+        assert_eq!(tool.get(&["max_speed"], &|| {}), [Some(ParamValue::Double(value))]);
+    }
+    stop.store(true, Ordering::SeqCst);
+    let report = runner.join().unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(report.steps as usize, seen.len());
+    // Inside a step the parameter is one value; a change shows at the start of a step,
+    // and is news there exactly once.
+    let mut previous = 1.0;
+    let mut changes = 0;
+    for (cycle, before, after, news) in seen.iter() {
+        assert_eq!(before, after, "cycle {cycle}: the parameter changed inside a step");
+        assert_eq!(*news, *before != previous, "cycle {cycle}: {previous} -> {before}");
+        assert!(*before >= previous, "cycle {cycle}: an old value came back");
+        changes += usize::from(*news);
+        previous = *before;
+    }
+    assert_eq!(previous, 41.0);
+    assert!((1..=40).contains(&changes), "{changes} changes seen");
+}
+
+#[test]
+fn without_the_interfaces_parameters_still_work_inside_the_component() {
+    let t = TestDomain::new();
+    let mut c = Component::builder("bare")
+        .domain(t.domain())
+        .interfaces(MemorySource::new())
+        .arguments(["prog", "--ros-args", "-p", "max_speed:=0.25"])
+        .build()
+        .unwrap();
+    let mut speed = c.param_with("max_speed", 1.0, ParamOptions::new().range(0.0, 2.0)).unwrap();
+    assert_eq!(*speed.get(), 0.25);
+    speed.set(2.0).unwrap();
+    assert!(speed.set(3.0).is_err());
+    c.serve_parameters();
+    let report = c.run(every(1).max_cycles(3), (), |_, _| Ok(())).unwrap();
+    assert_eq!((report.steps, *speed.get()), (3, 2.0));
+    // Nothing of it is on record: no services, no topic.
+    let records = crom_core::endpoint::scan(&t.domain().endpoints_dir()).unwrap();
+    assert!(records.is_empty(), "{records:?}");
+}

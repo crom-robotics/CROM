@@ -188,6 +188,29 @@ held if they do not hold; the others still run), its counters (`stages`, in orde
 line in `crom ps` and `crom trace`. `run` takes the arguments of `Component.run` and ends
 the same ways. `pipeline.py` in `crom_examples` is a complete program.
 
+## Parameters
+
+```python
+max_speed = component.param(
+    'max_speed', 1.0, description='How fast to go, in m/s', range=(0.0, 2.0))
+label = component.param('label', 'Cruising')
+wheels = component.param('wheels', 4, read_only=True)
+
+def step(cycle):
+    if max_speed.updated():       # it changed since the last get()
+        ...
+    limit = max_speed.get()
+```
+
+The default fixes the type: a `bool`, an `int`, a `float`, a `str`, `bytes`, or a list of
+bools, ints, floats or strs (`type='double_array'` says it for a default that cannot, like
+an empty list). The value is the default unless one is given on the command line
+(`--ros-args -p max_speed:=0.5`). A value that breaks what was declared (another type, out
+of `range`, a change to a `read_only` parameter) is refused: at the declaration and in
+`set()` it is a `crom.Error`, from outside the one who asked is told why. Changes from
+outside are applied between cycles by `run()`; a component with a loop of its own calls
+`component.serve_parameters()` there. `cruise.py` in `crom_examples` is a complete program.
+
 ## Messages for people
 
 ```python

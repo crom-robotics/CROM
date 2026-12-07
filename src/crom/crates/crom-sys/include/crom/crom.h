@@ -464,6 +464,84 @@ crom_status_t crom_client_take(
  * must not block. */
 crom_status_t crom_client_wait(crom_client_t * client, int64_t timeout_ns, bool * arrived);
 
+/* ---- Parameters: values with a name, a type and limits ----
+ *
+ * A parameter is declared with its default value, which fixes its type, and with what
+ * it admits. The component reads it when it wants to. A change asked from outside
+ * (`ros2 param set`) is checked against what was declared and applied between cycles,
+ * never inside a step; one that breaks what was declared is refused.
+ *
+ *   crom_param_value_t speed = {.type = CROM_PARAM_DOUBLE, .double_value = 1.0};
+ *   crom_param_options_t limits = {.description = "m/s", .has_range = 1, .min = 0, .max = 2};
+ *   crom_param_declare(component, "max_speed", &speed, &limits, &param);
+ *   ...
+ *   crom_param_get(param, &speed);     // in the step
+ */
+
+enum
+{
+  CROM_PARAM_BOOL = 1,
+  CROM_PARAM_INTEGER = 2,
+  CROM_PARAM_DOUBLE = 3,
+  CROM_PARAM_STRING = 4,
+  CROM_PARAM_BYTE_ARRAY = 5,
+  CROM_PARAM_BOOL_ARRAY = 6,
+  CROM_PARAM_INTEGER_ARRAY = 7,
+  CROM_PARAM_DOUBLE_ARRAY = 8,
+  CROM_PARAM_STRING_ARRAY = 9
+};
+
+/* The value of a parameter: `type` says which of the other fields holds it. */
+typedef struct crom_param_value_t
+{
+  uint8_t type;               /* one of CROM_PARAM_* */
+  uint8_t bool_value;         /* 0 or 1 */
+  int64_t integer_value;
+  double double_value;
+  const char * string_value;  /* NUL-terminated UTF-8 */
+  /* The items of an array: uint8_t (bytes, and 0 or 1 for true and false), int64_t,
+   * double, or const char *. */
+  const void * array;
+  size_t count;
+} crom_param_value_t;
+
+/* What a parameter admits. */
+typedef struct crom_param_options_t
+{
+  const char * description;  /* what it is for; may be null */
+  uint8_t read_only;         /* 1: nobody changes it after it is declared */
+  uint8_t has_range;         /* 1: `min` and `max` are the limits of a number */
+  double min;
+  double max;
+} crom_param_options_t;
+
+typedef struct crom_param_t crom_param_t;
+
+/* Declares parameter `name` of the component. Its value is `default_value` unless one
+ * was given on the command line (`--ros-args -p name:=value`); either must fit what
+ * `options` (may be null) says. The first parameter of a component brings its parameter
+ * services with it. */
+crom_status_t crom_param_declare(
+  crom_component_t * component, const char * name, const crom_param_value_t * default_value,
+  const crom_param_options_t * options, crom_param_t ** param);
+/* Destroys the handle. The parameter stays declared for as long as its component lives. */
+void crom_param_destroy(crom_param_t * param);
+
+/* The value of the parameter. What `value` points to stays valid until the next call on
+ * this parameter. */
+crom_status_t crom_param_get(crom_param_t * param, crom_param_value_t * value);
+
+/* Whether the parameter changed since crom_param_get last read it. */
+crom_status_t crom_param_updated(crom_param_t * param, bool * updated);
+
+/* Changes the parameter from inside the component: checked like a change from outside. */
+crom_status_t crom_param_set(crom_param_t * param, const crom_param_value_t * value);
+
+/* Answers what was asked about the parameters of the component from outside, and
+ * applies the changes asked for. The cycles of a component do it between steps; a
+ * component that runs a loop of its own calls it there. */
+crom_status_t crom_component_serve_parameters(crom_component_t * component);
+
 /* ---- Messages for people ----
  *
  * On the standard error of the program, in the format of ROS 2, and on /rosout. */

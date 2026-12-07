@@ -143,6 +143,168 @@ struct ComponentDeleter
   void operator()(crom_component_t * handle) const noexcept {crom_component_destroy(handle);}
 };
 
+struct ParamDeleter
+{
+  void operator()(crom_param_t * handle) const noexcept {crom_param_destroy(handle);}
+};
+
+// What a parameter value needs to stay alive while it crosses to the library.
+struct ParamScratch
+{
+  std::vector<std::uint8_t> flags;
+  std::vector<const char *> texts;
+};
+
+inline crom_param_value_t param_value(std::uint8_t type)
+{
+  crom_param_value_t value{};
+  value.type = type;
+  return value;
+}
+
+template<typename Item>
+crom_param_value_t param_array(std::uint8_t type, const std::vector<Item> & items)
+{
+  crom_param_value_t value = param_value(type);
+  value.array = items.data();
+  value.count = items.size();
+  return value;
+}
+
+template<typename Item>
+std::vector<Item> param_items(const crom_param_value_t & value)
+{
+  const Item * first = static_cast<const Item *>(value.array);
+  return value.count == 0 ? std::vector<Item>() : std::vector<Item>(first, first + value.count);
+}
+
+// How each type a parameter can have crosses to the library and back.
+template<typename T>
+struct ParamCodec;
+
+template<>
+struct ParamCodec<bool>
+{
+  static crom_param_value_t to_c(const bool & v, ParamScratch &)
+  {
+    crom_param_value_t value = param_value(CROM_PARAM_BOOL);
+    value.bool_value = v ? 1 : 0;
+    return value;
+  }
+  static bool from_c(const crom_param_value_t & value) {return value.bool_value != 0;}
+};
+
+template<>
+struct ParamCodec<std::int64_t>
+{
+  static crom_param_value_t to_c(const std::int64_t & v, ParamScratch &)
+  {
+    crom_param_value_t value = param_value(CROM_PARAM_INTEGER);
+    value.integer_value = v;
+    return value;
+  }
+  static std::int64_t from_c(const crom_param_value_t & value) {return value.integer_value;}
+};
+
+template<>
+struct ParamCodec<double>
+{
+  static crom_param_value_t to_c(const double & v, ParamScratch &)
+  {
+    crom_param_value_t value = param_value(CROM_PARAM_DOUBLE);
+    value.double_value = v;
+    return value;
+  }
+  static double from_c(const crom_param_value_t & value) {return value.double_value;}
+};
+
+template<>
+struct ParamCodec<std::string>
+{
+  static crom_param_value_t to_c(const std::string & v, ParamScratch &)
+  {
+    crom_param_value_t value = param_value(CROM_PARAM_STRING);
+    value.string_value = v.c_str();
+    return value;
+  }
+  static std::string from_c(const crom_param_value_t & value)
+  {
+    return value.string_value == nullptr ? std::string() : std::string(value.string_value);
+  }
+};
+
+template<>
+struct ParamCodec<std::vector<std::uint8_t>>
+{
+  static crom_param_value_t to_c(const std::vector<std::uint8_t> & v, ParamScratch &)
+  {
+    return param_array(CROM_PARAM_BYTE_ARRAY, v);
+  }
+  static std::vector<std::uint8_t> from_c(const crom_param_value_t & value)
+  {
+    return param_items<std::uint8_t>(value);
+  }
+};
+
+template<>
+struct ParamCodec<std::vector<bool>>
+{
+  static crom_param_value_t to_c(const std::vector<bool> & v, ParamScratch & scratch)
+  {
+    scratch.flags.assign(v.begin(), v.end());
+    return param_array(CROM_PARAM_BOOL_ARRAY, scratch.flags);
+  }
+  static std::vector<bool> from_c(const crom_param_value_t & value)
+  {
+    const auto flags = param_items<std::uint8_t>(value);
+    return std::vector<bool>(flags.begin(), flags.end());
+  }
+};
+
+template<>
+struct ParamCodec<std::vector<std::int64_t>>
+{
+  static crom_param_value_t to_c(const std::vector<std::int64_t> & v, ParamScratch &)
+  {
+    return param_array(CROM_PARAM_INTEGER_ARRAY, v);
+  }
+  static std::vector<std::int64_t> from_c(const crom_param_value_t & value)
+  {
+    return param_items<std::int64_t>(value);
+  }
+};
+
+template<>
+struct ParamCodec<std::vector<double>>
+{
+  static crom_param_value_t to_c(const std::vector<double> & v, ParamScratch &)
+  {
+    return param_array(CROM_PARAM_DOUBLE_ARRAY, v);
+  }
+  static std::vector<double> from_c(const crom_param_value_t & value)
+  {
+    return param_items<double>(value);
+  }
+};
+
+template<>
+struct ParamCodec<std::vector<std::string>>
+{
+  static crom_param_value_t to_c(const std::vector<std::string> & v, ParamScratch & scratch)
+  {
+    scratch.texts.clear();
+    for (const auto & text : v) {
+      scratch.texts.push_back(text.c_str());
+    }
+    return param_array(CROM_PARAM_STRING_ARRAY, scratch.texts);
+  }
+  static std::vector<std::string> from_c(const crom_param_value_t & value)
+  {
+    const auto texts = param_items<const char *>(value);
+    return std::vector<std::string>(texts.begin(), texts.end());
+  }
+};
+
 struct ServerDeleter
 {
   void operator()(crom_server_t * handle) const noexcept {crom_server_destroy(handle);}
@@ -368,6 +530,69 @@ private:
   : handle_(handle) {}
 
   std::unique_ptr<crom_out_t, detail::OutDeleter> handle_;
+};
+
+/// What a parameter admits, said when it is declared.
+struct ParamOptions
+{
+  /// What the parameter is for, for whoever looks at it from outside.
+  std::string description;
+  /// The parameter keeps the value it starts with: nobody changes it afterwards.
+  bool read_only = false;
+  /// The smallest and the largest value a number admits, both included.
+  std::optional<std::pair<double, double>> range;
+};
+
+/// A parameter of a component: a value with a name, a type and limits, that can be read
+/// and changed from outside while the component runs (`ros2 param`).
+///
+/// `T` is bool, std::int64_t, double, std::string or a std::vector of one of them (or
+/// of std::uint8_t, for bytes). There is no callback: the component reads the parameter
+/// when it wants to, and a change asked from outside is applied between cycles.
+///
+///   auto max_speed = component.param("max_speed", 1.0, {"How fast, in m/s", false, {{0.0, 2.0}}});
+///   // In the step:
+///   const double limit = max_speed.get();
+template<typename T>
+class Param
+{
+public:
+  Param(Param &&) noexcept = default;
+  Param & operator=(Param &&) noexcept = default;
+
+  /// The value of the parameter. The reference is valid until the next call on it.
+  const T & get()
+  {
+    crom_param_value_t value{};
+    detail::check(crom_param_get(handle_.get(), &value));
+    value_ = detail::ParamCodec<T>::from_c(value);
+    return value_;
+  }
+
+  /// Whether the parameter was changed since the last get().
+  bool updated()
+  {
+    bool updated = false;
+    detail::check(crom_param_updated(handle_.get(), &updated));
+    return updated;
+  }
+
+  /// Changes the parameter from inside the component. The value is checked like one
+  /// that comes from outside: one that breaks what was declared is refused.
+  void set(const T & value)
+  {
+    detail::ParamScratch scratch;
+    const crom_param_value_t c = detail::ParamCodec<T>::to_c(value, scratch);
+    detail::check(crom_param_set(handle_.get(), &c));
+  }
+
+private:
+  friend class Component;
+  explicit Param(crom_param_t * handle)
+  : handle_(handle) {}
+
+  std::unique_ptr<crom_param_t, detail::ParamDeleter> handle_;
+  T value_{};
 };
 
 /// A request a server took and has not answered yet: it goes back with the answer.
@@ -877,6 +1102,41 @@ public:
     detail::check(crom_connect_out(handle_.get(), topic.c_str(), T::TYPE, &c, &handle));
     return Out<T>(handle);
   }
+
+  /// Declares a parameter with the value it has unless one is given from outside (on
+  /// the command line: `--ros-args -p name:=value`). The default fixes its type; a
+  /// value that breaks what `options` says is refused, at the start or later.
+  template<typename T>
+  Param<T> param(const std::string & name, const T & default_value, const ParamOptions & options = {})
+  {
+    detail::ParamScratch scratch;
+    const crom_param_value_t value = detail::ParamCodec<T>::to_c(default_value, scratch);
+    crom_param_options_t c{};
+    c.description = options.description.c_str();
+    c.read_only = options.read_only ? 1 : 0;
+    c.has_range = options.range ? 1 : 0;
+    c.min = options.range ? options.range->first : 0.0;
+    c.max = options.range ? options.range->second : 0.0;
+    crom_param_t * handle = nullptr;
+    detail::check(crom_param_declare(handle_.get(), name.c_str(), &value, &c, &handle));
+    return Param<T>(handle);
+  }
+
+  /// A whole number, and text, written the short way.
+  Param<std::int64_t> param(const std::string & name, int default_value, const ParamOptions & options = {})
+  {
+    return param<std::int64_t>(name, default_value, options);
+  }
+  Param<std::string> param(
+    const std::string & name, const char * default_value, const ParamOptions & options = {})
+  {
+    return param<std::string>(name, std::string(default_value), options);
+  }
+
+  /// Answers what was asked about the parameters of this component from outside, and
+  /// applies the changes asked for. run() does it between steps; a component that runs
+  /// a loop of its own calls it there.
+  void serve_parameters() {detail::check(crom_component_serve_parameters(handle_.get()));}
 
   /// Serves a service: the requests of every client arrive here. `S` is a generated
   /// service type; the capacity of `options` is the largest request and the largest

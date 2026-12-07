@@ -402,6 +402,60 @@ ros2 run crom_examples add_two_ints_client 20 22   # answered by the ROS 2 node
 Between CROM components of one machine the request and the answer never leave shared
 memory; `cromd` only takes part when one of the two sides is outside.
 
+## 12. Parameters
+
+A component that says how fast it is going, twice per second. How fast is a parameter:
+
+```bash
+ros2 run crom_examples cruise --ros-args -p max_speed:=0.5
+```
+```
+[INFO] [1765112345.123456789] [cruise]: 4 wheels, at most 0.5 m/s
+Cycle 1: Cruising at 0.5 m/s
+Cycle 2: Cruising at 0.5 m/s
+```
+
+From another terminal:
+
+```bash
+crom param list
+crom param describe /cruise max_speed wheels
+crom param set /cruise max_speed 1.5
+crom param set /cruise max_speed 9
+crom param set /cruise wheels 3
+```
+```
+/cruise:
+  label
+  max_speed
+  wheels
+max_speed: double, 0 to 2
+  How fast to go, in m/s
+wheels: integer, read only
+/cruise: max_speed = 1.5
+crom: /cruise: parameter 'max_speed' must be between 0 and 2: 9 is not
+crom: /cruise: parameter 'wheels' cannot be changed: it is read only
+```
+
+The component declared `max_speed` with its type (the default says it) and its limits, and
+`wheels` as something nobody changes once it runs. There is no callback to check a new
+value: what breaks what was declared is refused before it reaches the component, and
+whoever asked is told why. A value that is accepted is applied between two steps, never
+inside one, and the step reads it like it reads an input:
+
+```
+Cycle 7: Cruising at 0.5 m/s
+[INFO] [1765112349.623456789] [cruise]: max_speed is now 1.5 m/s
+Cycle 8: Cruising at 1.5 m/s
+```
+
+A value given at the start that breaks the limits (`-p max_speed:=9`) is an error where the
+parameter is declared: the component does not start with it.
+
+With the router of section 2 running, they are the parameters of a ROS 2 node:
+`ros2 param list`, `get`, `set`, `describe` and `dump` work on them, and `rqt_reconfigure`
+shows them. `cruise_cpp` and `cruise_py` are the same program.
+
 ## Notes
 
 - Everything uses domain 0 unless `ROS_DOMAIN_ID` says otherwise; set it the same in every

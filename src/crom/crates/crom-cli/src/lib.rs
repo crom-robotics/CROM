@@ -29,8 +29,10 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 pub mod monitor;
+pub mod param;
 pub mod trace;
 pub use monitor::View;
+pub use param::ParamAction;
 
 /// Usage text.
 pub const USAGE: &str = "\
@@ -49,6 +51,11 @@ usage: crom <command>
   lifecycle get <component>         the state of one
   lifecycle set <component> configure|activate|deactivate|cleanup|shutdown [--timeout S]
                                     ask a component for a transition and wait for its answer
+  param list [<node>]               the parameters of every node that has some, or of one
+  param get <node> <name>           the value of a parameter
+  param set <node> <name> <value>   change it: refused if it breaks what the node declared
+  param describe <node> <name>...   type, limits and what it is for
+                                    (all of them take --timeout S: how long to wait, 5 by default)
   trace stats [--seconds S] [--file F]
                                     what the components executed: how often, how long, how regular
   trace gantt [--seconds S] [--file F] [--width N]
@@ -496,6 +503,13 @@ pub enum Command {
         /// A trace recorded before, instead of the running system.
         file: Option<String>,
     },
+    /// `param list|get|set|describe ... [--timeout S]`
+    Param {
+        /// What to do.
+        action: ParamAction,
+        /// How long to wait for the node.
+        timeout: Duration,
+    },
     /// `lifecycle list`
     LifecycleList,
     /// `lifecycle get <component>`
@@ -581,6 +595,36 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         ["service", "list", "-t"] => Ok(Command::ServiceList { with_types: true }),
         ["action", "list"] => Ok(Command::ActionList { with_types: false }),
         ["action", "list", "-t"] => Ok(Command::ActionList { with_types: true }),
+        ["param", rest @ ..] => {
+            // The time to wait may close any of them.
+            let (rest, timeout) = match rest {
+                [rest @ .., "--timeout", value] => (rest, number("--timeout", Some(value))?),
+                rest => (rest, 5.0),
+            };
+            let word = |text: &&str| !text.starts_with("--");
+            let action = match rest {
+                ["list"] => ParamAction::List { node: None },
+                ["list", node] if word(node) => ParamAction::List { node: Some(node.to_string()) },
+                ["get", node, name] if word(node) && word(name) => {
+                    ParamAction::Get { node: node.to_string(), name: name.to_string() }
+                }
+                ["set", node, name, value] if word(node) && word(name) => {
+                    ParamAction::Set { node: node.to_string(), name: name.to_string(), value: value.to_string() }
+                }
+                ["describe", node, names @ ..] if word(node) && !names.is_empty() && names.iter().all(word) => {
+                    ParamAction::Describe {
+                        node: node.to_string(),
+                        names: names.iter().map(|n| n.to_string()).collect(),
+                    }
+                }
+                _ => {
+                    return Err("param: list [<node>], get <node> <name>, set <node> <name> <value> or \
+                                 describe <node> <name>..."
+                        .to_string())
+                }
+            };
+            Ok(Command::Param { action, timeout: Duration::from_secs_f64(timeout.min(86_400.0)) })
+        }
         ["lifecycle", "list"] => Ok(Command::LifecycleList),
         ["lifecycle", "get", node] if !node.starts_with('-') => Ok(Command::LifecycleGet { node: node.to_string() }),
         ["lifecycle", "set", node, transition, rest @ ..] if !node.starts_with('-') => {

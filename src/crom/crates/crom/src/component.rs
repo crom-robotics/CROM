@@ -15,6 +15,7 @@
 //! A component: a named participant that connects to topics.
 
 use crate::io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, RawIn, RawOut};
+use crate::param::ParamShared;
 use crate::service::{BytesClient, BytesServer, Client, Server, Service};
 use crate::Error;
 use crom_core::domain::Domain;
@@ -22,7 +23,7 @@ use crom_core::endpoint::{Direction, EndpointFile, EndpointRecord};
 use crom_core::names;
 use crom_idl::cdr::Codec;
 use crom_idl::{Registry, ShareDirs, Source, TypeHash};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Per-connection settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +67,7 @@ pub struct ComponentBuilder<S> {
     namespace: String,
     domain: Option<Domain>,
     autostart: Option<bool>,
+    arguments: Option<Vec<String>>,
     source: S,
 }
 
@@ -76,6 +78,7 @@ impl ComponentBuilder<ShareDirs> {
             namespace: "/".to_string(),
             domain: None,
             autostart: None,
+            arguments: None,
             source: ShareDirs::from_env(),
         }
     }
@@ -102,6 +105,13 @@ impl<S: Source> ComponentBuilder<S> {
         self
     }
 
+    /// The command line the component takes its settings from (the values of its
+    /// parameters: `--ros-args -p name:=value`); by default, that of the process.
+    pub fn arguments<A: Into<String>>(mut self, arguments: impl IntoIterator<Item = A>) -> Self {
+        self.arguments = Some(arguments.into_iter().map(Into::into).collect());
+        self
+    }
+
     /// Where message definitions come from; by default the installed ROS packages.
     pub fn interfaces<T: Source>(self, source: T) -> ComponentBuilder<T> {
         ComponentBuilder {
@@ -109,6 +119,7 @@ impl<S: Source> ComponentBuilder<S> {
             namespace: self.namespace,
             domain: self.domain,
             autostart: self.autostart,
+            arguments: self.arguments,
             source,
         }
     }
@@ -126,11 +137,15 @@ impl<S: Source> ComponentBuilder<S> {
             // It cannot fail the component: without a daemon, components still talk to each other.
             crate::daemon::ensure_running(&domain);
         }
+        let node = names::node_fqn(&self.namespace, &self.name)?;
+        let arguments = self.arguments.unwrap_or_else(|| std::env::args().collect());
+        let params = Arc::new(ParamShared::new(node, &self.name, arguments.into_iter()));
         Ok(Component {
             name: self.name,
             namespace: self.namespace,
             domain,
             registry: Mutex::new(Registry::new(self.source)),
+            params,
         })
     }
 }
@@ -144,6 +159,7 @@ pub struct Component<S = ShareDirs> {
     // Behind a lock so that what the library itself connects for a component (the
     // services of its life cycle) does not need the component to be handed over whole.
     registry: Mutex<Registry<S>>,
+    params: Arc<ParamShared>,
 }
 
 impl Component<ShareDirs> {
@@ -177,6 +193,10 @@ impl<S: Source> Component<S> {
     /// Resolves a topic name against this component's namespace and name.
     pub fn resolve(&self, name: &str) -> Result<String, Error> {
         Ok(names::resolve(&self.namespace, &self.name, name)?)
+    }
+
+    pub(crate) fn params(&self) -> &Arc<ParamShared> {
+        &self.params
     }
 
     fn registry(&self) -> std::sync::MutexGuard<'_, Registry<S>> {

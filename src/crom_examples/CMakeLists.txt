@@ -39,11 +39,12 @@ install(PROGRAMS
   ${CROM_EXAMPLES_TARGET_DIR}/release/heater
   ${CROM_EXAMPLES_TARGET_DIR}/release/add_two_ints_server
   ${CROM_EXAMPLES_TARGET_DIR}/release/add_two_ints_client
+  ${CROM_EXAMPLES_TARGET_DIR}/release/cruise
   DESTINATION lib/${PROJECT_NAME}
 )
 
 # The same programs in C++: `ros2 run crom_examples talker_cpp`, `listener_cpp`...
-foreach(program talker listener relay metronome pipeline heater)
+foreach(program talker listener relay metronome pipeline heater cruise)
   add_executable(${program}_cpp cpp/${program}.cpp)
   target_link_libraries(${program}_cpp crom_cpp::crom_cpp)
   crom_generate_interfaces(${program}_cpp example_interfaces/msg/String)
@@ -59,7 +60,8 @@ foreach(program add_two_ints_server add_two_ints_client)
 endforeach()
 
 # And in Python: `ros2 run crom_examples talker_py`, `listener_py`...
-foreach(program talker listener relay metronome pipeline heater add_two_ints_server add_two_ints_client)
+foreach(program talker listener relay metronome pipeline heater add_two_ints_server add_two_ints_client
+    cruise)
   install(PROGRAMS py/${program}.py DESTINATION lib/${PROJECT_NAME} RENAME ${program}_py)
 endforeach()
 

@@ -25,7 +25,7 @@
 
 use crom::{
     Begin, BytesClient, BytesIn, BytesOut, BytesServer, Component, Cycle, Domain, Error, Level, Logger, MessageError,
-    Options, Port, Ports, Realtime, SampleInfo, Schedule, State, Stop, Ticket,
+    Options, Param, ParamOptions, ParamValue, Port, Ports, Realtime, SampleInfo, Schedule, State, Stop, Ticket,
 };
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -130,6 +130,7 @@ impl From<Error> for Fail {
             Error::TypeMismatch { .. } => CROM_ERR_TYPE_MISMATCH,
             Error::TooLarge { .. } => CROM_ERR_TOO_LARGE,
             Error::Message { .. } => CROM_ERR_MESSAGE,
+            Error::Parameter { .. } => CROM_ERR_ARGUMENT,
             Error::Shm(_) => CROM_ERR_SHM,
             Error::Io(_) => CROM_ERR_IO,
         };
@@ -1415,6 +1416,273 @@ pub unsafe extern "C" fn crom_client_wait(
         let value = unsafe { handle(client, "client") }?.inner.wait(timeout(timeout_ns))?;
         // SAFETY: `out` was checked to be non-null.
         unsafe { out.write(value) };
+        Ok(())
+    })
+}
+
+/// The types of a parameter, with the numbers of `rcl_interfaces/msg/ParameterType`.
+pub const CROM_PARAM_BOOL: u8 = 1;
+/// A whole number.
+pub const CROM_PARAM_INTEGER: u8 = 2;
+/// A number.
+pub const CROM_PARAM_DOUBLE: u8 = 3;
+/// Text.
+pub const CROM_PARAM_STRING: u8 = 4;
+/// Bytes.
+pub const CROM_PARAM_BYTE_ARRAY: u8 = 5;
+/// Several of `true` or `false`, one per byte.
+pub const CROM_PARAM_BOOL_ARRAY: u8 = 6;
+/// Several whole numbers.
+pub const CROM_PARAM_INTEGER_ARRAY: u8 = 7;
+/// Several numbers.
+pub const CROM_PARAM_DOUBLE_ARRAY: u8 = 8;
+/// Several texts.
+pub const CROM_PARAM_STRING_ARRAY: u8 = 9;
+
+// More items than this in a parameter is a mistake of the caller, not a parameter.
+const MAX_PARAM_ITEMS: usize = 1 << 20;
+
+/// The value of a parameter.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct crom_param_value_t {
+    /// One of `CROM_PARAM_*`: which of the other fields holds the value.
+    pub type_: u8,
+    /// 0 or 1.
+    pub bool_value: u8,
+    /// A whole number.
+    pub integer_value: i64,
+    /// A number.
+    pub double_value: f64,
+    /// Text, NUL terminated.
+    pub string_value: *const c_char,
+    /// The items of an array: bytes (also for `true` and `false`), `int64_t`, `double`
+    /// or `const char *`.
+    pub array: *const c_void,
+    /// How many items.
+    pub count: usize,
+}
+
+/// What a parameter admits.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct crom_param_options_t {
+    /// What it is for; may be null.
+    pub description: *const c_char,
+    /// 1 if nobody changes it after it is declared.
+    pub read_only: u8,
+    /// 1 if `min` and `max` are its limits.
+    pub has_range: u8,
+    /// The smallest value.
+    pub min: f64,
+    /// The largest value.
+    pub max: f64,
+}
+
+/// A parameter of a component.
+pub struct crom_param_t {
+    inner: Param<ParamValue>,
+    // What the last `crom_param_get` lent: texts, their addresses, and flags as bytes.
+    text: CString,
+    texts: Vec<CString>,
+    pointers: Vec<*const c_char>,
+    flags: Vec<u8>,
+}
+
+// SAFETY (caller): a non-null pointer refers to a readable value whose pointers hold
+// what its type and count say, as the header requires.
+unsafe fn param_value(pointer: *const crom_param_value_t) -> Result<ParamValue, Fail> {
+    if pointer.is_null() {
+        return Err(argument("value is null"));
+    }
+    // SAFETY: guaranteed by the caller. Read as plain data: no field is a Rust `bool`.
+    let v = unsafe { pointer.read() };
+    let array = |what: &str| -> Result<(), Fail> {
+        if v.count > MAX_PARAM_ITEMS {
+            return Err(argument(&format!("value: {} {what} are too many", v.count)));
+        }
+        if v.array.is_null() && v.count > 0 {
+            return Err(argument("value: the array is null"));
+        }
+        Ok(())
+    };
+    // SAFETY (all blocks below): `array` was checked to hold `count` items of the type
+    // the caller said, and each text is NUL terminated.
+    Ok(match v.type_ {
+        CROM_PARAM_BOOL if v.bool_value <= 1 => ParamValue::Bool(v.bool_value == 1),
+        CROM_PARAM_BOOL => return Err(argument("value: neither true nor false")),
+        CROM_PARAM_INTEGER => ParamValue::Integer(v.integer_value),
+        CROM_PARAM_DOUBLE => ParamValue::Double(v.double_value),
+        CROM_PARAM_STRING => ParamValue::String(unsafe { text(v.string_value, "value: the text") }?.to_string()),
+        CROM_PARAM_BYTE_ARRAY | CROM_PARAM_BOOL_ARRAY => {
+            array("bytes")?;
+            let bytes: &[u8] =
+                if v.count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(v.array.cast(), v.count) } };
+            if v.type_ == CROM_PARAM_BYTE_ARRAY {
+                ParamValue::Bytes(bytes.to_vec())
+            } else if bytes.iter().all(|b| *b <= 1) {
+                ParamValue::Bools(bytes.iter().map(|b| *b == 1).collect())
+            } else {
+                return Err(argument("value: an item is neither true nor false"));
+            }
+        }
+        CROM_PARAM_INTEGER_ARRAY => {
+            array("whole numbers")?;
+            let items: &[i64] =
+                if v.count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(v.array.cast(), v.count) } };
+            ParamValue::Integers(items.to_vec())
+        }
+        CROM_PARAM_DOUBLE_ARRAY => {
+            array("numbers")?;
+            let items: &[f64] =
+                if v.count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(v.array.cast(), v.count) } };
+            ParamValue::Doubles(items.to_vec())
+        }
+        CROM_PARAM_STRING_ARRAY => {
+            array("texts")?;
+            let items: &[*const c_char] =
+                if v.count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(v.array.cast(), v.count) } };
+            let texts: Result<Vec<String>, Fail> =
+                items.iter().map(|item| unsafe { text(*item, "value: a text") }.map(str::to_string)).collect();
+            ParamValue::Strings(texts?)
+        }
+        other => return Err(argument(&format!("value: {other} is not a type of parameter"))),
+    })
+}
+
+/// Declares a parameter with its default value, which fixes its type.
+#[no_mangle]
+pub unsafe extern "C" fn crom_param_declare(
+    component: *mut crom_component_t,
+    name: *const c_char,
+    default_value: *const crom_param_value_t,
+    opts: *const crom_param_options_t,
+    param: *mut *mut crom_param_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(param, "param")?;
+        // SAFETY: forwarded from the caller.
+        let (name, default) = unsafe { (text(name, "name")?, param_value(default_value)?) };
+        let mut options = ParamOptions::new();
+        if !opts.is_null() {
+            // SAFETY: a non-null pointer refers to a readable crom_param_options_t.
+            let given = unsafe { opts.read() };
+            if given.read_only > 1 || given.has_range > 1 {
+                return Err(argument("options: a flag is neither true nor false"));
+            }
+            if !given.description.is_null() {
+                // SAFETY: a non-null description is NUL terminated, as the header requires.
+                options = options.description(unsafe { text(given.description, "options: the description") }?);
+            }
+            if given.read_only == 1 {
+                options = options.read_only();
+            }
+            if given.has_range == 1 {
+                options = options.range(given.min, given.max);
+            }
+        }
+        // SAFETY: forwarded from the caller.
+        let inner = unsafe { handle(component, "component") }?.inner.param_with(name, default, options)?;
+        let made = crom_param_t {
+            inner,
+            text: CString::default(),
+            texts: Vec::new(),
+            pointers: Vec::new(),
+            flags: Vec::new(),
+        };
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(Box::into_raw(Box::new(made))) };
+        Ok(())
+    })
+}
+
+/// Destroys the handle of a parameter. The parameter stays declared.
+#[no_mangle]
+pub unsafe extern "C" fn crom_param_destroy(param: *mut crom_param_t) {
+    if !param.is_null() {
+        // SAFETY: a non-null handle was created by crom_param_declare and is not used again.
+        let owned = unsafe { Box::from_raw(param) };
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(owned)));
+    }
+}
+
+/// The value of a parameter.
+#[no_mangle]
+pub unsafe extern "C" fn crom_param_get(param: *mut crom_param_t, value: *mut crom_param_value_t) -> crom_status_t {
+    guard(|| {
+        let out = required(value, "value")?;
+        // SAFETY: forwarded from the caller.
+        let p = unsafe { handle(param, "param") }?;
+        let mut lent = crom_param_value_t {
+            type_: 0,
+            bool_value: 0,
+            integer_value: 0,
+            double_value: 0.0,
+            string_value: std::ptr::null(),
+            array: std::ptr::null(),
+            count: 0,
+        };
+        let clean = |s: &str| CString::new(s.replace('\0', " ")).unwrap_or_default();
+        let current = p.inner.get();
+        lent.type_ = current.type_code();
+        match current {
+            ParamValue::Bool(v) => lent.bool_value = u8::from(*v),
+            ParamValue::Integer(v) => lent.integer_value = *v,
+            ParamValue::Double(v) => lent.double_value = *v,
+            ParamValue::String(v) => {
+                p.text = clean(v);
+                lent.string_value = p.text.as_ptr();
+            }
+            ParamValue::Bytes(v) => (lent.array, lent.count) = (v.as_ptr().cast(), v.len()),
+            ParamValue::Bools(v) => {
+                p.flags = v.iter().map(|b| u8::from(*b)).collect();
+                (lent.array, lent.count) = (p.flags.as_ptr().cast(), p.flags.len());
+            }
+            ParamValue::Integers(v) => (lent.array, lent.count) = (v.as_ptr().cast(), v.len()),
+            ParamValue::Doubles(v) => (lent.array, lent.count) = (v.as_ptr().cast(), v.len()),
+            ParamValue::Strings(v) => {
+                p.texts = v.iter().map(|s| clean(s)).collect();
+                p.pointers = p.texts.iter().map(|s| s.as_ptr()).collect();
+                (lent.array, lent.count) = (p.pointers.as_ptr().cast(), p.pointers.len());
+            }
+        }
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(lent) };
+        Ok(())
+    })
+}
+
+/// Whether a parameter changed since its value was last read.
+#[no_mangle]
+pub unsafe extern "C" fn crom_param_updated(param: *mut crom_param_t, updated: *mut bool) -> crom_status_t {
+    guard(|| {
+        let out = required(updated, "updated")?;
+        // SAFETY: forwarded from the caller.
+        let value = unsafe { handle(param, "param") }?.inner.updated();
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(value) };
+        Ok(())
+    })
+}
+
+/// Changes a parameter from inside the component.
+#[no_mangle]
+pub unsafe extern "C" fn crom_param_set(param: *mut crom_param_t, value: *const crom_param_value_t) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        let value = unsafe { param_value(value) }?;
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(param, "param") }?.inner.set(value)?;
+        Ok(())
+    })
+}
+
+/// Answers what was asked about the parameters of a component from outside.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_serve_parameters(component: *mut crom_component_t) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(component, "component") }?.inner.serve_parameters();
         Ok(())
     })
 }

@@ -59,6 +59,7 @@ mod io;
 mod lifecycle;
 mod log;
 pub mod msg;
+pub mod param;
 mod rate;
 mod run;
 mod service;
@@ -74,6 +75,7 @@ pub use crom_shm::shutdown;
 pub use error::{Error, MessageError};
 pub use io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, SampleInfo, Viewable};
 pub use log::{console_line, Level, Logger, MAX_LOG_TEXT};
+pub use param::{Param, ParamOptions, ParamType, ParamValue};
 pub use rate::Rate;
 pub use run::{
     Begin, Ctx, Cycle, Event, Port, PortState, Ports, Realtime, RunReport, Schedule, Sequence, SequenceReport,

@@ -377,6 +377,70 @@ def test_a_heater_in_every_language_is_taken_through_its_life_from_outside(proce
             shutil.rmtree(shm, ignore_errors=True)
 
 
+def test_a_cruise_in_every_language_takes_and_changes_its_parameters(processes):
+    # A component with parameters, given a value when it starts and told others with
+    # `crom param` while it runs: no daemon, no network.
+    for language, suffix in SEQUENCE_LANGUAGES.items():
+        shm = pathlib.Path(f'/dev/shm/crom-cruise-{os.getpid()}-{language}')
+        shutil.rmtree(shm, ignore_errors=True)
+        env = domain_env(shm, 34)
+        cruise = [required('crom_examples', 'cruise' + suffix), '--ros-args', '-p']
+
+        def crom_param(*arguments, env=env):
+            done = subprocess.run(
+                [required('bin', 'crom'), 'param', *arguments], env=env,
+                capture_output=True, text=True, timeout=TIMEOUT)
+            return done.returncode, (done.stdout + done.stderr).strip()
+
+        try:
+            tag = f'cruise-{language}'
+            log = processes.start(tag, cruise + ['max_speed:=0.5'], env)
+            wait_until(
+                lambda: lines_with(log, 'Cruising at 0.5 m/s'),
+                f'the {language} cruise to start at the speed it was given', [log])
+            assert lines_with(log, '4 wheels, at most 0.5 m/s'), log.read_text()
+            assert crom_param('list') == (0, '/cruise:\n  label\n  max_speed\n  wheels')
+            assert crom_param('get', '/cruise', 'max_speed') == (0, '0.5')
+            assert crom_param('get', '/cruise', 'label') == (0, 'Cruising')
+            assert crom_param('describe', '/cruise', 'max_speed', 'wheels') == (
+                0, 'max_speed: double, 0 to 2\n  How fast to go, in m/s\nwheels: integer, read only')
+
+            assert crom_param('set', '/cruise', 'max_speed', '1.5') == (0, '/cruise: max_speed = 1.5')
+            wait_until(
+                lambda: lines_with(log, 'Cruising at 1.5 m/s'),
+                f'the {language} cruise to go at the new speed', [log])
+            assert len(lines_with(log, 'max_speed is now 1.5 m/s')) == 1, log.read_text()
+            # What breaks what the component declared is refused before it reaches it.
+            code, text = crom_param('set', '/cruise', 'max_speed', '9')
+            assert code == 1 and text.endswith("must be between 0 and 2: 9 is not"), text
+            code, text = crom_param('set', '/cruise', 'max_speed', 'fast')
+            assert code == 1 and text.endswith('is of type double, not string'), text
+            code, text = crom_param('set', '/cruise', 'wheels', '3')
+            assert code == 1 and text.endswith('it is read only'), text
+            assert crom_param('set', '/cruise', 'label', 'Rolling along')[0] == 0
+            wait_until(
+                lambda: lines_with(log, 'Rolling along at 1.5 m/s'),
+                f'the {language} cruise to say its new label', [log])
+            assert crom_param('get', '/cruise', 'max_speed') == (0, '1.5')
+            assert len(lines_with(log, 'max_speed is now')) == 1, log.read_text()
+            assert not lines_with(log, ' at 9 m/s'), log.read_text()
+            # Ctrl-C ends it in order.
+            assert processes.interrupt(tag) == 0
+            assert lines_with(log, 'Stopped: '), log.read_text()
+            code, text = crom_param('get', '/cruise', 'max_speed', '--timeout', '0.3')
+            assert code == 1 and 'has no parameters' in text, text
+
+            # A value given at the start that breaks the limits: it does not start.
+            done = subprocess.run(
+                cruise + ['max_speed:=9'], env=env, capture_output=True, text=True, timeout=TIMEOUT)
+            assert done.returncode == 1, done.stdout + done.stderr
+            assert 'must be between 0 and 2: 9 is not' in done.stderr, done.stderr
+            assert 'Cycle' not in done.stdout, done.stdout
+        finally:
+            processes.stop()
+            shutil.rmtree(shm, ignore_errors=True)
+
+
 # Rust, C++ and Python have services; every server is asked by every client.
 SERVICE_LANGUAGES = [name for name in LANGUAGES if name != 'ada']
 
@@ -638,6 +702,81 @@ def test_a_heater_in_every_language_is_driven_with_the_tools_of_ros_2(processes)
             wait_until(
                 lambda: not list(shm.glob('**/*_crom_reply*')),
                 f'the services of the {language} heater to be gone', logs)
+            first = False
+    finally:
+        processes.stop()
+        shutil.rmtree(shm, ignore_errors=True)
+
+
+def has_ros2(package):
+    prefixes = os.environ.get('AMENT_PREFIX_PATH', '').split(os.pathsep)
+    return shutil.which('ros2') is not None and any(
+        (pathlib.Path(prefix) / 'share' / package).is_dir() for prefix in prefixes if prefix)
+
+
+@pytest.mark.skipif(
+    executable('rmw_zenoh_cpp', 'rmw_zenohd') is None or not has_ros2('ros2param'),
+    reason='needs rmw_zenoh_cpp and ros2 param')
+def test_the_parameters_of_a_cruise_are_those_of_a_ros_2_node(processes):
+    # The same component, asked and told by `ros2 param`.
+    port = free_port()
+    shm = pathlib.Path(f'/dev/shm/crom-ros-param-{os.getpid()}')
+    shutil.rmtree(shm, ignore_errors=True)
+    env = domain_env(shm, 24)
+    env.update(
+        RMW_IMPLEMENTATION='rmw_zenoh_cpp', ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST',
+        CROM_ZENOH_ROUTER=f'tcp/127.0.0.1:{port}', ROS_LOG_DIR=str(processes.tmp_path / 'ros_log'))
+    router_env = dict(env, ZENOH_CONFIG_OVERRIDE=(
+        f'listen/endpoints=["tcp/127.0.0.1:{port}"];scouting/multicast/enabled=false'))
+    env['ZENOH_CONFIG_OVERRIDE'] = (
+        f'connect/endpoints=["tcp/127.0.0.1:{port}"];scouting/multicast/enabled=false')
+    try:
+        router = processes.start('router', [required('rmw_zenoh_cpp', 'rmw_zenohd')], router_env)
+        time.sleep(2.0)
+        cromd = processes.start('cromd', [required('crom', 'cromd')], env)
+        time.sleep(0.5)
+        first = True
+        for language, suffix in SEQUENCE_LANGUAGES.items():
+            tag = f'cruise-{language}'
+            log = processes.start(
+                tag, [required('crom_examples', 'cruise' + suffix), '--ros-args', '-p',
+                      'max_speed:=0.5'], env)
+            logs = [log, cromd, router]
+
+            def ros2(*arguments, logs=logs):
+                done = run_to_the_end(
+                    [shutil.which('ros2'), 'param', *arguments, '--no-daemon'], env, logs)
+                return (done.stdout + done.stderr).strip()
+
+            wait_until(
+                lambda: lines_with(log, 'Cruising at 0.5 m/s'),
+                f'the {language} cruise to be there', logs)
+            wait_until(
+                lambda: ros2('get', '/cruise', 'max_speed') == 'Double value is: 0.5',
+                f'ROS 2 to read a parameter of the {language} cruise', logs)
+            if first:
+                assert ros2('list') == '/cruise:\n  label\n  max_speed\n  wheels'
+                described = ros2('describe', '/cruise', 'max_speed', 'wheels')
+                for piece in (
+                        'Type: double', 'Description: How fast to go, in m/s', 'Min value: 0.0',
+                        'Max value: 2.0', 'Type: integer', 'Read only: true'):
+                    assert piece in described, described
+                dumped = ros2('dump', '/cruise')
+                assert 'max_speed: 0.5' in dumped and 'wheels: 4' in dumped, dumped
+            assert ros2('set', '/cruise', 'max_speed', '1.5') == 'Set parameter successful'
+            wait_until(
+                lambda: lines_with(log, 'Cruising at 1.5 m/s'),
+                f'the {language} cruise to go at the speed ROS 2 told it', logs)
+            refused = ros2('set', '/cruise', 'max_speed', '9.0')
+            assert refused.startswith('Setting parameter failed') and 'between 0 and 2' in refused
+            if first:
+                assert 'read only' in ros2('set', '/cruise', 'wheels', '3')
+                assert ros2('get', '/cruise', 'label') == 'String value is: Cruising'
+            assert processes.interrupt(tag) == 0
+            assert not lines_with(log, ' at 9 m/s'), log.read_text()
+            wait_until(
+                lambda: not list(shm.glob('**/*_crom_reply*')),
+                f'the services of the {language} cruise to be gone', logs)
             first = False
     finally:
         processes.stop()

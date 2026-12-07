@@ -42,7 +42,7 @@ from ._messages import decode as _decode, encode as _encode, message, Message
 
 __all__ = [
     'clear_shutdown', 'Client', 'Component', 'Cycle', 'Error', 'In', 'Message', 'Options', 'Out',
-    'Rate', 'request_shutdown', 'RunReport', 'SampleInfo', 'Sequence', 'Server', 'Service',
+    'Param', 'Rate', 'request_shutdown', 'RunReport', 'SampleInfo', 'Sequence', 'Server', 'Service',
     'shutdown_requested', 'Status', 'Stop', 'Ticket',
     'message', 'service',
 ]
@@ -330,6 +330,169 @@ class Out(_Handle):
         _lib.check(_lib.lib.crom_out_remap(self._get(), _lib.text(topic, 'the topic')))
 
 
+#: The types a parameter can have, with the numbers of rcl_interfaces/msg/ParameterType.
+_PARAM_TYPES = {
+    'bool': 1, 'integer': 2, 'double': 3, 'string': 4, 'byte_array': 5, 'bool_array': 6,
+    'integer_array': 7, 'double_array': 8, 'string_array': 9}
+
+
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _param_type(value):
+    """Return the type a Python value has as a parameter; ``None`` if it cannot tell."""
+    if isinstance(value, bool):
+        return 1
+    if _is_int(value):
+        return 2
+    if isinstance(value, float):
+        return 3
+    if isinstance(value, str):
+        return 4
+    if isinstance(value, (bytes, bytearray)):
+        return 5
+    if isinstance(value, (list, tuple)) and value:
+        if all(isinstance(item, bool) for item in value):
+            return 6
+        if all(_is_int(item) for item in value):
+            return 7
+        if all(_is_int(item) or isinstance(item, float) for item in value):
+            return 8
+        if all(isinstance(item, str) for item in value):
+            return 9
+    return None
+
+
+def _param_to_c(value, kind, what):
+    """Build the crom_param_value_t of ``value`` as a parameter of type ``kind``.
+
+    Returns it with what it points to, which must outlive the call it is passed to.
+    """
+    c_value, keep = _lib.CParamValue(type=kind), None
+    wrong = Error(Status.ARGUMENT, f'{what}: {value!r} is not a value of that type')
+    try:
+        if kind == 1:
+            if not isinstance(value, bool):
+                raise wrong
+            c_value.bool_value = int(value)
+        elif kind == 2:
+            if not _is_int(value) or not -2**63 <= value < 2**63:
+                raise wrong
+            c_value.integer_value = value
+        elif kind == 3:
+            if not (_is_int(value) or isinstance(value, float)):
+                raise wrong
+            c_value.double_value = float(value)
+        elif kind == 4:
+            keep = _lib.text(value, what)
+            c_value.string_value = keep
+        elif kind == 5:
+            if not isinstance(value, (bytes, bytearray)):
+                raise wrong
+            keep = (ctypes.c_uint8 * len(value))(*value)
+        elif kind not in (6, 7, 8, 9) or not isinstance(value, (list, tuple)):
+            raise wrong
+        elif kind == 6:
+            if not all(isinstance(item, bool) for item in value):
+                raise wrong
+            keep = (ctypes.c_uint8 * len(value))(*(int(item) for item in value))
+        elif kind == 7:
+            if not all(_is_int(item) and -2**63 <= item < 2**63 for item in value):
+                raise wrong
+            keep = (ctypes.c_int64 * len(value))(*value)
+        elif kind == 8:
+            if not all(_is_int(item) or isinstance(item, float) for item in value):
+                raise wrong
+            keep = (ctypes.c_double * len(value))(*(float(item) for item in value))
+        else:
+            texts = [_lib.text(item, what) for item in value]
+            keep = ((ctypes.c_char_p * len(texts))(*texts), texts)
+    except OverflowError:
+        raise wrong from None
+    if kind >= 5:
+        array = keep[0] if isinstance(keep, tuple) else keep
+        c_value.array = ctypes.cast(array, ctypes.c_void_p)
+        c_value.count = len(value)
+    return c_value, keep
+
+
+def _param_from_c(c_value):
+    kind, count = c_value.type, c_value.count
+
+    def items(c_type):
+        return list((c_type * count).from_address(c_value.array)) if count else []
+
+    if kind == 1:
+        return bool(c_value.bool_value)
+    if kind == 2:
+        return c_value.integer_value
+    if kind == 3:
+        return c_value.double_value
+    if kind == 4:
+        return (c_value.string_value or b'').decode('utf-8', 'replace')
+    if kind == 5:
+        return bytes(items(ctypes.c_uint8))
+    if kind == 6:
+        return [bool(item) for item in items(ctypes.c_uint8)]
+    if kind == 7:
+        return items(ctypes.c_int64)
+    if kind == 8:
+        return items(ctypes.c_double)
+    return [(item or b'').decode('utf-8', 'replace') for item in items(ctypes.c_char_p)]
+
+
+class Param(_Handle):
+    """A parameter of a component.
+
+    A value with a name, a type and limits, that can be read and changed from outside
+    while the component runs (``ros2 param``). There is no callback: the component reads
+    it when it wants to, and a change asked from outside is applied between cycles.
+
+        max_speed = component.param('max_speed', 1.0, range=(0.0, 2.0))
+        # In the step:
+        limit = max_speed.get()
+    """
+
+    _destroy = _lib.lib.crom_param_destroy
+
+    def __init__(self, pointer, name, kind):
+        super().__init__(pointer)
+        self._name = name
+        self._kind = kind
+
+    @property
+    def name(self):
+        """The name of the parameter."""
+        return self._name
+
+    def get(self):
+        """Return the value of the parameter."""
+        c_value = _lib.CParamValue()
+        _lib.check(_lib.lib.crom_param_get(self._get(), ctypes.byref(c_value)))
+        return _param_from_c(c_value)
+
+    @property
+    def value(self):
+        """The value of the parameter: the same as :meth:`get`."""
+        return self.get()
+
+    def updated(self):
+        """Tell whether the parameter was changed since the last :meth:`get`."""
+        updated = ctypes.c_bool()
+        _lib.check(_lib.lib.crom_param_updated(self._get(), ctypes.byref(updated)))
+        return updated.value
+
+    def set(self, value):  # noqa: A003 - the name of the operation in every language
+        """Change the parameter from inside the component.
+
+        The value is checked like one that comes from outside: one that breaks what was
+        declared is refused.
+        """
+        c_value, _keep = _param_to_c(value, self._kind, f'parameter {self._name!r}')
+        _lib.check(_lib.lib.crom_param_set(self._get(), ctypes.byref(c_value)))
+
+
 @dataclasses.dataclass(frozen=True)
 class Service:
     """A service type: what ``package/srv/Name`` describes. See :func:`service`."""
@@ -579,6 +742,50 @@ class Component(_Handle):
     def connect_out(self, message_type, topic, options=None):
         """Connect to a topic for writing. A topic admits several writers."""
         return self._connect(_lib.lib.crom_connect_out, Out, message_type, topic, options)
+
+    def param(self, name, default, *, description='', read_only=False, range=None,  # noqa: A002
+              type=None):  # noqa: A002 - the words a person would use
+        """Declare a parameter; return its :class:`Param`.
+
+        Its value is ``default`` unless one is given from outside (on the command line:
+        ``--ros-args -p name:=value``). The default fixes its type: a bool, an int, a
+        float, a str, bytes, or a list of bools, ints, floats or strs. ``type`` says it
+        for a default that cannot (an empty list): ``'double_array'``, for example.
+        ``range=(min, max)`` are the limits of a number, and ``read_only`` a parameter
+        that nobody changes afterwards. A value that breaks what was declared is refused,
+        at the start or later.
+        """
+        text = _lib.text(name, 'the name of the parameter')
+        if type is not None and type not in _PARAM_TYPES:
+            raise Error(
+                Status.ARGUMENT, f'the type of a parameter is one of {", ".join(_PARAM_TYPES)}')
+        kind = _PARAM_TYPES[type] if type is not None else _param_type(default)
+        if kind is None:
+            raise Error(
+                Status.ARGUMENT,
+                f'parameter {name!r}: {default!r} does not say its type (see the type argument)')
+        c_value, _keep = _param_to_c(default, kind, f'parameter {name!r}')
+        c_options = _lib.CParamOptions(
+            description=_lib.text(description, 'the description'), read_only=bool(read_only))
+        if range is not None:
+            try:
+                low, high = (float(limit) for limit in range)
+            except (TypeError, ValueError):
+                raise Error(Status.ARGUMENT, 'range is two numbers: (min, max)') from None
+            c_options.has_range, c_options.min, c_options.max = 1, low, high
+        pointer = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_param_declare(
+            self._get(), text, ctypes.byref(c_value), ctypes.byref(c_options),
+            ctypes.byref(pointer)))
+        return Param(pointer, name, kind)
+
+    def serve_parameters(self):
+        """Answer what was asked about the parameters of this component from outside.
+
+        :meth:`run` does it between steps; a component that runs a loop of its own calls
+        it there.
+        """
+        _lib.check(_lib.lib.crom_component_serve_parameters(self._get()))
 
     def serve(self, service_type, name, options=None):
         """Serve a service: the requests of every client arrive at the returned server.

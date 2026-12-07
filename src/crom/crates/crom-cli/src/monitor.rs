@@ -112,7 +112,7 @@ impl View {
         Ok(View { mono_ns: crom_shm::monotonic_now_ns(), records, services, slots, outside, cycles })
     }
 
-    fn outside_entries(&self) -> &[GraphEntry] {
+    pub(crate) fn outside_entries(&self) -> &[GraphEntry] {
         self.outside.as_ref().map_or(&[], |g| g.entries.as_slice())
     }
 

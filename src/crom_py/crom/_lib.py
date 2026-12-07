@@ -108,6 +108,32 @@ class CTicket(ctypes.Structure):
     _fields_ = [('client', ctypes.c_uint64), ('seq', ctypes.c_uint64)]
 
 
+class CParamValue(ctypes.Structure):
+    """crom_param_value_t."""
+
+    _fields_ = [
+        ('type', ctypes.c_uint8),
+        ('bool_value', ctypes.c_uint8),
+        ('integer_value', ctypes.c_int64),
+        ('double_value', ctypes.c_double),
+        ('string_value', ctypes.c_char_p),
+        ('array', ctypes.c_void_p),
+        ('count', ctypes.c_size_t),
+    ]
+
+
+class CParamOptions(ctypes.Structure):
+    """crom_param_options_t."""
+
+    _fields_ = [
+        ('description', ctypes.c_char_p),
+        ('read_only', ctypes.c_uint8),
+        ('has_range', ctypes.c_uint8),
+        ('min', ctypes.c_double),
+        ('max', ctypes.c_double),
+    ]
+
+
 SAMPLE_FN = ctypes.CFUNCTYPE(
     None, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(CSampleInfo), ctypes.c_void_p)
 
@@ -191,6 +217,13 @@ def _declare(lib):
             void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(c.c_uint64),
             c.POINTER(c.c_bool)]),
         'crom_client_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_bool)]),
+        'crom_param_declare': (c.c_int, [
+            void_p, char_p, c.POINTER(CParamValue), c.POINTER(CParamOptions), out_ptr]),
+        'crom_param_destroy': (None, [void_p]),
+        'crom_param_get': (c.c_int, [void_p, c.POINTER(CParamValue)]),
+        'crom_param_updated': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
+        'crom_param_set': (c.c_int, [void_p, c.POINTER(CParamValue)]),
+        'crom_component_serve_parameters': (c.c_int, [void_p]),
         'crom_shutdown_requested': (c.c_bool, []),
         'crom_shutdown_request': (None, []),
         'crom_shutdown_clear': (None, []),

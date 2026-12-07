@@ -1072,3 +1072,112 @@ TEST(Service, what_is_wrong_is_reported_and_harms_nobody)
   EXPECT_EQ(status_of([&] {tight.call(numbers(1, 2));}), crom::Status::TooLarge);
 }
 
+TEST(Param, every_type_is_declared_read_and_changed)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  auto flag = node.param("flag", true);
+  auto count = node.param("count", 3);
+  auto big = node.param<std::int64_t>("big", std::numeric_limits<std::int64_t>::min());
+  auto speed = node.param("speed", 1.5);
+  auto frame = node.param("frame", "map");
+  auto label = node.param("label", std::string("two words"));
+  auto bytes = node.param("bytes", std::vector<std::uint8_t>{0, 7, 255});
+  auto flags = node.param("flags", std::vector<bool>{true, false, true});
+  auto counts = node.param("counts", std::vector<std::int64_t>{-1, 0, 1});
+  auto gains = node.param("gains", std::vector<double>{0.5, -1.0});
+  auto names = node.param("names", std::vector<std::string>{"one", "two words", ""});
+  auto empty = node.param("empty", std::vector<double>{});
+
+  EXPECT_TRUE(flag.get());
+  EXPECT_EQ(count.get(), 3);
+  EXPECT_EQ(big.get(), std::numeric_limits<std::int64_t>::min());
+  EXPECT_EQ(speed.get(), 1.5);
+  EXPECT_EQ(frame.get(), "map");
+  EXPECT_EQ(label.get(), "two words");
+  EXPECT_EQ(bytes.get(), (std::vector<std::uint8_t>{0, 7, 255}));
+  EXPECT_EQ(flags.get(), (std::vector<bool>{true, false, true}));
+  EXPECT_EQ(counts.get(), (std::vector<std::int64_t>{-1, 0, 1}));
+  EXPECT_EQ(gains.get(), (std::vector<double>{0.5, -1.0}));
+  EXPECT_EQ(names.get(), (std::vector<std::string>{"one", "two words", ""}));
+  EXPECT_TRUE(empty.get().empty());
+  EXPECT_FALSE(speed.updated());
+
+  flag.set(false);
+  count.set(-7);
+  speed.set(2.25);
+  frame.set("odom");
+  flags.set({});
+  names.set({"x"});
+  gains.set({1.0, 2.0, 3.0});
+  EXPECT_FALSE(flag.get());
+  EXPECT_EQ(count.get(), -7);
+  EXPECT_EQ(speed.get(), 2.25);
+  EXPECT_EQ(frame.get(), "odom");
+  EXPECT_TRUE(flags.get().empty());
+  EXPECT_EQ(names.get(), (std::vector<std::string>{"x"}));
+  EXPECT_EQ(gains.get().size(), 3u);
+  EXPECT_FALSE(speed.updated()) << "its own change is not news to the one who made it";
+  node.serve_parameters();
+
+  // A parameter outlives its component, and can be moved.
+  auto moved = std::move(speed);
+  {
+    auto gone = std::move(node);
+  }
+  EXPECT_EQ(moved.get(), 2.25);
+  moved.set(0.5);
+  EXPECT_EQ(moved.get(), 0.5);
+}
+
+TEST(Param, what_was_declared_is_what_is_admitted)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  crom::ParamOptions limits;
+  limits.description = "how fast";
+  limits.range = {0.0, 2.0};
+  auto speed = node.param("speed", 1.0, limits);
+  speed.set(2.0);
+  EXPECT_EQ(status_of([&] {speed.set(2.5);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {speed.set(std::numeric_limits<double>::quiet_NaN());}), crom::Status::Argument);
+  EXPECT_EQ(speed.get(), 2.0);
+  crom::ParamOptions fixed;
+  fixed.read_only = true;
+  auto wheels = node.param("wheels", 4, fixed);
+  EXPECT_EQ(status_of([&] {wheels.set(3);}), crom::Status::Argument);
+  EXPECT_EQ(wheels.get(), 4);
+
+  // What cannot be declared: twice, a name that is none, a default outside its limits,
+  // limits that are none.
+  EXPECT_EQ(status_of([&] {node.param("speed", 1.0);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {node.param("two words", 1.0);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {node.param("", 1.0);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {node.param("far", 9.0, limits);}), crom::Status::Argument);
+  crom::ParamOptions upside_down;
+  upside_down.range = {2.0, 1.0};
+  EXPECT_EQ(status_of([&] {node.param("upside_down", 1.5, upside_down);}), crom::Status::Argument);
+  // None of them was left half declared.
+  EXPECT_EQ(node.param("far", 1.0, limits).get(), 1.0);
+}
+
+TEST(Param, a_step_reads_one_value_from_start_to_end)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  auto speed = node.param("speed", 1.0);
+  std::vector<double> seen;
+  const auto report = node.run(
+    crom::Schedule::every(1ms).max_cycles(5).handle_signals(false), crom::Inputs(),
+    [&](crom::Cycle & cycle) {
+      // Changed from inside between two reads: seen at the next read, as any change is.
+      const double before = speed.get();
+      if (cycle.number() == 2) {
+        speed.set(3.0);
+      }
+      seen.push_back(before);
+    });
+  EXPECT_EQ(report.steps, 5u);
+  EXPECT_EQ(seen, (std::vector<double>{1.0, 1.0, 3.0, 3.0, 3.0}));
+}
+

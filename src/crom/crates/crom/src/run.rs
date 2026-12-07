@@ -18,13 +18,18 @@ use crate::component::Component;
 use crate::error::Error;
 use crate::io::now_ns;
 use crate::lifecycle::LifecycleServices;
+use crate::param::ParamShared;
 use crate::service::Ticket;
 use crom_idl::Source;
 use crom_shm::rt::{self, RealTime};
 use crom_shm::{shutdown, CycleStatus, StatusWriter, TraceWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED};
 use std::cell::Cell;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// How often what is asked from outside is looked at while cycles run: a fast cycle does
+/// not pay for it every time.
+const SERVE_PERIOD: Duration = Duration::from_millis(10);
 /// Longest uninterrupted sleep between cycles, so that a request to stop is seen soon.
 const SLEEP_SLICE: Duration = Duration::from_millis(50);
 
@@ -534,6 +539,9 @@ pub struct Cycle {
     awaiting: Option<(Asker, Transition, State)>,
     // The life cycle as ROS 2 asks about it, where its interfaces are installed.
     lifecycle: Option<LifecycleServices>,
+    // The parameters of the component, served between cycles, and when they last were.
+    params: Option<Arc<ParamShared>>,
+    params_served: Option<Instant>,
 }
 
 // Who asked for a transition, to tell it how it went.
@@ -586,6 +594,8 @@ impl Cycle {
             },
             awaiting: None,
             lifecycle: None,
+            params: None,
+            params_served: None,
         })
     }
 
@@ -598,6 +608,7 @@ impl Cycle {
         cycle.status = Some(writer);
         let trace = TraceWriter::create(&component.domain().trace_dir(), &name, crom_shm::DEFAULT_TRACE_CAPACITY);
         cycle.trace = Some(trace.map_err(Error::Shm)?);
+        cycle.params = Some(component.params().clone());
         if schedule.offers_lifecycle_services() {
             // Where `lifecycle_msgs` is not installed there are none, and nothing else changes.
             cycle.lifecycle = LifecycleServices::create(component);
@@ -692,6 +703,7 @@ impl Cycle {
             if let Some(transition) = self.next_transition() {
                 return Ok(Begin::Transition(transition));
             }
+            self.serve_parameters();
             if self.state == State::Finalized {
                 return Ok(if self.driven { Begin::Stop(Stop::Finalized) } else { self.finish(Stop::Finalized) });
             }
@@ -779,6 +791,19 @@ impl Cycle {
             }
             self.transition_done(true);
         }
+    }
+
+    // Answers what was asked about the parameters of the component and applies the
+    // changes asked for: between cycles, so that a step sees one value from start to end.
+    fn serve_parameters(&mut self) {
+        let Some(params) = self.params.as_ref().filter(|params| params.served()) else { return };
+        let now = Instant::now();
+        if self.state == State::Active && self.params_served.is_some_and(|last| now.duration_since(last) < SERVE_PERIOD)
+        {
+            return;
+        }
+        self.params_served = Some(now);
+        params.poll();
     }
 
     fn answer(&mut self, request: Asker, result: u64) {

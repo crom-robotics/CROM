@@ -60,6 +60,13 @@ pub enum Error {
         /// What went wrong.
         reason: String,
     },
+    /// A parameter cannot be declared or set like that.
+    Parameter {
+        /// Parameter involved.
+        name: String,
+        /// What is wrong.
+        reason: String,
+    },
     /// Shared memory failure.
     Shm(crom_shm::Error),
     /// File system failure.
@@ -79,6 +86,7 @@ impl fmt::Display for Error {
                 write!(f, "message of {len} bytes does not fit in topic '{topic}' (capacity {capacity})")
             }
             Error::Message { topic, reason } => write!(f, "topic '{topic}': {reason}"),
+            Error::Parameter { name, reason } => write!(f, "parameter '{name}': {reason}"),
             Error::Shm(e) => write!(f, "shared memory: {e}"),
             Error::Io(e) => write!(f, "{e}"),
         }

@@ -7,6 +7,7 @@ crom graph [--dot]                     who is connected to whom
 crom why <topic>                       what is going on with a topic
 crom trace stats|gantt|hist|record     what the components executed, and when
 crom lifecycle list|get|set            the life cycle of the components
+crom param list|get|set|describe       the parameters of the components
 crom node list
 crom topic list [-t]
 crom topic info <topic>
@@ -131,6 +132,22 @@ Services of the components of this machine, and services and actions offered by 
 nodes and other machines (`-t` adds the types). While `cromd` runs, the services of this
 machine can be called from outside, and the ones outside from this machine.
 Hidden services and the ones that make up an action are left out of `service list`.
+
+## `crom param`
+
+```
+crom param list [<node>]
+crom param get <node> <name>
+crom param set <node> <name> <value>
+crom param describe <node> <name>...
+```
+
+The parameters of the components of this machine, and of the nodes outside while `cromd`
+runs. `list` without a node shows every node that has parameters. A value is written as on
+the command line of a component: `true`, `3`, `1.5`, `[1, 2.5]`, and anything else is
+text. `set` is refused, with the reason the node gives, if the value breaks what the node
+declared (another type, out of its range, a parameter that is read only). `--timeout S`
+(5 by default) is how long to wait for a node that does not answer.
 
 ## `crom generate cpp`, `crom generate ada`
 
