@@ -23,12 +23,16 @@ import pytest
 
 
 def fixtures():
-    for prefix in os.environ.get('AMENT_PREFIX_PATH', '').split(os.pathsep):
-        path = os.path.join(prefix, 'share', 'crom', 'test', 'cdr_fixtures.txt')
-        if prefix and os.path.exists(path):
+    # Where the build says they are; otherwise, in the crom package of the environment.
+    candidates = [os.environ.get('CROM_FIXTURES', '')]
+    for variable in ('AMENT_PREFIX_PATH', 'CONDA_PREFIX'):
+        for prefix in os.environ.get(variable, '').split(os.pathsep):
+            candidates.append(os.path.join(prefix, 'share', 'crom', 'test', 'cdr_fixtures.txt'))
+    for path in candidates:
+        if path and os.path.isfile(path):
             with open(path) as file:
                 return [(line.split('\t')[0], bytes.fromhex(line.split('\t')[1])) for line in file if '\t' in line]
-    raise AssertionError('cdr_fixtures.txt not found: is the crom package in the environment?')
+    raise AssertionError(f'cdr_fixtures.txt not found; looked in {candidates}')
 
 
 FIXTURES = fixtures()

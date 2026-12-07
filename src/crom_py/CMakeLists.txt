@@ -9,7 +9,12 @@ ament_python_install_package(crom)
 
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
-  ament_add_pytest_test(test_messages test/test_messages.py TIMEOUT 300)
+  # Messages serialized by ROS 2, installed by the crom package: told to the test
+  # explicitly, so that it does not depend on how the environment is set up.
+  find_package(crom REQUIRED)
+  get_filename_component(fixtures "${crom_DIR}/../test/cdr_fixtures.txt" ABSOLUTE)
+  ament_add_pytest_test(test_messages test/test_messages.py TIMEOUT 300
+    ENV "CROM_FIXTURES=${fixtures}")
   ament_add_pytest_test(test_api test/test_api.py TIMEOUT 300)
 endif()
 

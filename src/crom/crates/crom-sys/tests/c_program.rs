@@ -22,12 +22,29 @@ use std::process::Command;
 // executable. `cargo test` alone does not produce the shared library: `cargo build` does.
 fn library_dir() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
-    exe.ancestors()
-        .find(|dir| dir.join("libcrom_c.so").exists())
-        .unwrap_or_else(|| {
-            panic!("libcrom_c.so not found above {}: run `cargo build -p crom-sys` (same profile) first", exe.display())
-        })
-        .to_path_buf()
+    let find = || exe.ancestors().find(|dir| dir.join("libcrom_c.so").exists()).map(Path::to_path_buf);
+    if let Some(dir) = find() {
+        return dir;
+    }
+    // Not built yet (a bare `cargo test`, a coverage run): build it into the same target
+    // directory and profile, with what is already compiled. No network is used.
+    let profile = exe
+        .ancestors()
+        .find(|dir| matches!(dir.file_name().and_then(|n| n.to_str()), Some("debug" | "release")))
+        .unwrap_or_else(|| panic!("cannot tell the profile directory of {}", exe.display()));
+    let mut build = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()));
+    build.args(["build", "--offline", "-p", "crom-sys", "--lib", "--target-dir"]).arg(profile.parent().unwrap());
+    if profile.ends_with("release") {
+        build.arg("--release");
+    }
+    let built = build.current_dir(env!("CARGO_MANIFEST_DIR")).output().expect("cargo runs");
+    find().unwrap_or_else(|| {
+        panic!(
+            "libcrom_c.so not found above {} and building it failed:\n{}",
+            exe.display(),
+            String::from_utf8_lossy(&built.stderr)
+        )
+    })
 }
 
 fn build_and_run(compiler: &str, extra: &[&str], tag: &str) {

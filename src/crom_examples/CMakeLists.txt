@@ -53,7 +53,20 @@ if(BUILD_TESTING)
   # The examples are also the test that the three languages, and ROS 2, understand each other.
   # They run from the installation: `colcon test` after `colcon build`.
   find_package(ament_cmake_pytest REQUIRED)
-  ament_add_pytest_test(test_languages test/test_languages.py TIMEOUT 300)
+  # Where each program is, told explicitly so that the test does not depend on how the
+  # environment is set up. The ROS 2 side is optional: without it that part is skipped.
+  get_filename_component(crom_prefix "${crom_DIR}/../../.." ABSOLUTE)
+  set(program_dirs "${CMAKE_INSTALL_PREFIX}/lib/${PROJECT_NAME}" "${crom_prefix}/lib/crom")
+  foreach(package rmw_zenoh_cpp demo_nodes_cpp)
+    find_package(${package} QUIET)
+    if(${package}_FOUND)
+      get_filename_component(prefix "${${package}_DIR}/../../.." ABSOLUTE)
+      list(APPEND program_dirs "${prefix}/lib/${package}")
+    endif()
+  endforeach()
+  list(JOIN program_dirs ":" program_dirs)
+  ament_add_pytest_test(test_languages test/test_languages.py TIMEOUT 300
+    ENV "CROM_TEST_PROGRAM_DIRS=${program_dirs}")
 endif()
 
 ament_package()

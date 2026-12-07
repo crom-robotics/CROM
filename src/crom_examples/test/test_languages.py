@@ -30,11 +30,28 @@ TIMEOUT = 30.0
 
 
 def executable(package, name):
-    for prefix in os.environ.get('AMENT_PREFIX_PATH', '').split(os.pathsep):
-        path = pathlib.Path(prefix) / 'lib' / package / name
-        if prefix and path.exists():
+    # Where the build says the programs are; otherwise, in the packages of the environment.
+    candidates = [
+        pathlib.Path(d) / name
+        for d in os.environ.get('CROM_TEST_PROGRAM_DIRS', '').split(os.pathsep)
+        if d and pathlib.Path(d).name == package]
+    for variable in ('AMENT_PREFIX_PATH', 'CONDA_PREFIX'):
+        for prefix in os.environ.get(variable, '').split(os.pathsep):
+            if prefix:
+                candidates.append(pathlib.Path(prefix) / 'lib' / package / name)
+    for path in candidates:
+        if path.is_file():
             return str(path)
     return None
+
+
+def required(package, name):
+    path = executable(package, name)
+    assert path is not None, (
+        f'{package}/{name} not found (CROM_TEST_PROGRAM_DIRS='
+        f'{os.environ.get("CROM_TEST_PROGRAM_DIRS")}, '
+        f'AMENT_PREFIX_PATH={os.environ.get("AMENT_PREFIX_PATH")})')
+    return path
 
 
 class Processes:
@@ -101,9 +118,9 @@ def test_every_pair_of_languages_talks_through_shared_memory(processes):
         dirs.append(shm)
         env = domain_env(shm, 20)
         log = processes.start(
-            f'listener-{talker}-{listener}', [executable('crom_examples', 'listener' + l_suffix)], env)
+            f'listener-{talker}-{listener}', [required('crom_examples', 'listener' + l_suffix)], env)
         processes.start(
-            f'talker-{talker}-{listener}', [executable('crom_examples', 'talker' + t_suffix)], env)
+            f'talker-{talker}-{listener}', [required('crom_examples', 'talker' + t_suffix)], env)
         pairs[(talker, listener)] = log
     try:
         for (talker, listener), log in pairs.items():
@@ -141,16 +158,16 @@ def test_every_language_talks_with_ros_2_nodes(processes):
     env['ZENOH_CONFIG_OVERRIDE'] = (
         f'connect/endpoints=["tcp/127.0.0.1:{port}"];scouting/multicast/enabled=false')
     try:
-        router = processes.start('router', [executable('rmw_zenoh_cpp', 'rmw_zenohd')], router_env)
+        router = processes.start('router', [required('rmw_zenoh_cpp', 'rmw_zenohd')], router_env)
         time.sleep(2.0)
-        cromd = processes.start('cromd', [executable('crom', 'cromd')], env)
+        cromd = processes.start('cromd', [required('crom', 'cromd')], env)
         time.sleep(0.5)
 
         # A ROS 2 talker is heard by the listener of every language at once.
-        processes.start('ros_talker', [executable('demo_nodes_cpp', 'talker')], env)
+        processes.start('ros_talker', [required('demo_nodes_cpp', 'talker')], env)
         logs = {
             language: processes.start(
-                f'listener_{language}', [executable('crom_examples', 'listener' + suffix)], env)
+                f'listener_{language}', [required('crom_examples', 'listener' + suffix)], env)
             for language, suffix in LANGUAGES.items()}
         for language, log in logs.items():
             wait_until(
@@ -161,12 +178,12 @@ def test_every_language_talks_with_ros_2_nodes(processes):
         # And the talker of every language is heard by a ROS 2 listener.
         for language, suffix in LANGUAGES.items():
             shutil.rmtree(shm, ignore_errors=True)
-            router = processes.start('router', [executable('rmw_zenoh_cpp', 'rmw_zenohd')], router_env)
+            router = processes.start('router', [required('rmw_zenoh_cpp', 'rmw_zenohd')], router_env)
             time.sleep(2.0)
-            cromd = processes.start(f'cromd_{language}', [executable('crom', 'cromd')], env)
+            cromd = processes.start(f'cromd_{language}', [required('crom', 'cromd')], env)
             ros_listener = processes.start(
-                f'ros_listener_{language}', [executable('demo_nodes_cpp', 'listener')], env)
-            processes.start(f'talker_{language}', [executable('crom_examples', 'talker' + suffix)], env)
+                f'ros_listener_{language}', [required('demo_nodes_cpp', 'listener')], env)
+            processes.start(f'talker_{language}', [required('crom_examples', 'talker' + suffix)], env)
             wait_until(
                 lambda: len(heard(ros_listener)) >= 2,
                 f'the ROS 2 listener to hear the {language} talker', [ros_listener, cromd, router])
