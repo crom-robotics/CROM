@@ -15,11 +15,16 @@
 //! The clock of a domain when something other than the system drives it: stamps, cycles,
 //! freshness and transforms go by it.
 
-use crom::{Begin, ClockDriver, ClockSource, Component, Cycle, Domain, Options, Schedule, Stop, Transform};
+use crom::{
+    Begin, ClockDriver, ClockSource, Component, Cycle, Domain, Error, Lockstep, Options, Schedule, State, Stop,
+    Transform,
+};
 use crom_idl::MemorySource;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
 
 const TEXT: &str = "test_msgs/msg/Text";
@@ -314,4 +319,183 @@ fn a_source_of_time_that_was_killed_is_not_obeyed_for_ever() {
     let _component = t.component("node");
     assert_eq!(clock.source(), ClockSource::System);
     assert!(clock.now_ns() > T0 / 2 && clock.now_ns() != T0);
+}
+
+// What one run in lockstep leaves: who ran at which instant, in the order it happened,
+// and what each published.
+type Trace = Vec<(String, i64, u64)>;
+
+// Three components in three threads, run in lockstep for `instants` steps of 5 ms. Each
+// step reads what the others last published and publishes a number made from it, after
+// pretending to work for a while that `jitter` makes different every time.
+fn run_in_lockstep(instants: i64, jitter: u64) -> Trace {
+    let t = TestDomain::new();
+    let trace: Arc<Mutex<Trace>> = Arc::new(Mutex::new(Vec::new()));
+    let done = Arc::new(AtomicBool::new(false));
+    // Not in the order of their names, and with different periods.
+    let parts = [("charlie", 10u64), ("alpha", 10), ("bravo", 20)];
+    let ready = Arc::new(Barrier::new(parts.len() + 1));
+    // The source of time is there before anybody runs: no cycle runs on its own.
+    let mut lockstep = Lockstep::claim(&t.domain(), ClockSource::Replay, T0).unwrap().unwrap();
+    let threads: Vec<_> = parts
+        .iter()
+        .enumerate()
+        .map(|(index, (name, period))| {
+            let (name, period) = (name.to_string(), *period);
+            let mut component = t.component(&name);
+            let (trace, done, ready) = (trace.clone(), done.clone(), ready.clone());
+            std::thread::spawn(move || {
+                let options = Options { history: 16, ..Options::default() };
+                let mut out = component.connect_out_bytes(&format!("/{name}"), TEXT, options).unwrap();
+                let mut inputs: Vec<_> = ["alpha", "bravo", "charlie"]
+                    .iter()
+                    .filter(|other| **other != name)
+                    .map(|other| component.connect_bytes(&format!("/{other}"), TEXT, Options::default()).unwrap())
+                    .collect();
+                let mut cycle = Cycle::for_component(&component, schedule(period)).unwrap();
+                ready.wait();
+                let mut state = index as u64 + 1;
+                loop {
+                    match cycle.begin(&mut ()).unwrap() {
+                        Begin::Step(tick) => {
+                            if done.load(Ordering::SeqCst) {
+                                cycle.stop();
+                                cycle.end(&mut ());
+                                continue;
+                            }
+                            // What the others said last goes into what this one says.
+                            for input in &mut inputs {
+                                if let Some((bytes, info)) = input.latest().unwrap() {
+                                    let said = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+                                    state =
+                                        state.wrapping_mul(31).wrapping_add(said).wrapping_add(info.stamp_ns as u64);
+                                }
+                            }
+                            std::thread::sleep(Duration::from_micros((state ^ jitter) % 700));
+                            out.set(&state.to_le_bytes()).unwrap();
+                            trace.lock().unwrap().push((name.clone(), tick.now_ns, state));
+                            cycle.end(&mut ());
+                        }
+                        Begin::Held(_) | Begin::Transition(_) => {}
+                        Begin::Stop(_) => return cycle.report(),
+                    }
+                }
+            })
+        })
+        .collect();
+    ready.wait();
+    let mut now = T0;
+    for _ in 0..instants {
+        lockstep.advance(now);
+        let next = lockstep.run_due(&|| false).unwrap().expect("three components run cycles");
+        assert!(next > now, "time only goes on");
+        // Steps of 5 ms at most: instants at which nobody is due are instants too.
+        now = next.min(now + 5 * MS);
+    }
+    done.store(true, Ordering::SeqCst);
+    drop(lockstep);
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    let trace = trace.lock().unwrap().clone();
+    trace
+}
+
+#[test]
+fn in_lockstep_the_same_run_gives_the_same_results_bit_by_bit() {
+    let first = run_in_lockstep(60, 0x1234_5678);
+    // The cycles of an instant run in the order of the names of their components,
+    // whatever thread wakes first, and each at its own rate.
+    let at = |instant: i64| {
+        first.iter().filter(|(_, now, _)| *now == instant).map(|(n, _, _)| n.as_str()).collect::<Vec<_>>()
+    };
+    assert_eq!(at(T0), ["alpha", "bravo", "charlie"]);
+    assert_eq!(at(T0 + 5 * MS), [] as [&str; 0]);
+    assert_eq!(at(T0 + 10 * MS), ["alpha", "charlie"]);
+    assert_eq!(at(T0 + 20 * MS), ["alpha", "bravo", "charlie"]);
+    assert!(first.windows(2).all(|w| w[1].1 >= w[0].1), "time never goes back");
+    let steps = |name: &str| first.iter().filter(|(n, _, _)| n == name).count();
+    assert_eq!((steps("alpha"), steps("bravo"), steps("charlie")), (30, 15, 30));
+    // Again, with the steps taking other times: what was computed is the same, to the bit.
+    for jitter in [0u64, 0xdead_beef, 0x0f0f_0f0f_0f0f] {
+        assert_eq!(run_in_lockstep(60, jitter), first, "with jitter {jitter:#x}");
+    }
+}
+
+#[test]
+fn lockstep_goes_on_without_who_is_not_there_and_gives_up_on_who_does_not_answer() {
+    let t = TestDomain::new();
+    // Nobody runs cycles: there is nobody to wait for.
+    let mut lockstep = Lockstep::claim(&t.domain(), ClockSource::Replay, T0).unwrap().unwrap();
+    assert_eq!(lockstep.now_ns(), T0);
+    assert_eq!(lockstep.run_due(&|| false).unwrap(), None);
+    // One source at a time, and the system needs none.
+    assert!(Lockstep::claim(&t.domain(), ClockSource::Simulation, 0).unwrap().is_none());
+    assert!(ClockDriver::claim(&t.domain(), ClockSource::Simulation, 0, 0.0).unwrap().is_none());
+    assert!(Lockstep::claim(&t.domain(), ClockSource::System, 0).is_err());
+
+    let (working, idle, slow) = (t.component("working"), t.component("idle"), t.component("slow"));
+    let (tx, rx) = mpsc::channel();
+    let block = Arc::new(AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| stepping(&working, 10, tx));
+        // A component that is not active has no cycle due, and holds nobody back.
+        let waiting = scope.spawn(|| {
+            let mut cycle = Cycle::for_component(&idle, schedule(10).start_in(State::Inactive)).unwrap();
+            // Asked for its next cycle, it waits: until it is told to shut down.
+            let begun = cycle.begin(&mut ()).unwrap();
+            assert!(matches!(begun, Begin::Stop(Stop::Finalized)), "{begun:?}");
+        });
+        let mut now = T0;
+        let mut seen = Vec::new();
+        while seen.len() < 5 {
+            lockstep.advance(now);
+            if let Some(next) = lockstep.run_due(&|| false).unwrap() {
+                now = next;
+            }
+            seen.extend(rx.try_iter());
+        }
+        assert_eq!(seen[..5], [T0, T0 + 10 * MS, T0 + 20 * MS, T0 + 30 * MS, T0 + 40 * MS]);
+        let idle_status = crom_shm::scan_status(&t.domain().status_dir())
+            .unwrap()
+            .into_iter()
+            .find(|(_, info)| info.name == "/idle")
+            .expect("the idle component runs cycles")
+            .0;
+        crom_shm::request(&idle_status, crom::Transition::Shutdown as u64, Duration::from_secs(10)).unwrap();
+        waiting.join().unwrap();
+
+        // A component whose step does not end: time cannot go on, and it is said who.
+        lockstep.set_patience(Duration::from_millis(150));
+        let stuck = scope.spawn(|| {
+            let mut cycle = Cycle::for_component(&slow, schedule(10)).unwrap();
+            let Begin::Step(_) = cycle.begin(&mut ()).unwrap() else { panic!("a step") };
+            while !block.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            cycle.end(&mut ());
+        });
+        lockstep.advance(now);
+        let begun = Instant::now();
+        let error = loop {
+            match lockstep.run_due(&|| false) {
+                Ok(_) => assert!(begun.elapsed() < Duration::from_secs(5), "the stuck component was never due"),
+                Err(e) => break e,
+            }
+        };
+        assert!(matches!(&error, Error::Unanswered { name, .. } if name == "/slow"), "{error}");
+        assert!(error.to_string().contains("lockstep cannot go on"), "{error}");
+        // Told to stop, the source does not wait for anybody.
+        assert_eq!(lockstep.run_due(&|| true).unwrap(), None);
+        // The source leaves: everybody goes on by the clock of the system.
+        drop(lockstep);
+        block.store(true, Ordering::SeqCst);
+        stuck.join().unwrap();
+        // (What was still to be read of the time in lockstep comes first.)
+        let after = steps_within(&rx, Duration::from_millis(100));
+        let wall: Vec<i64> = after.iter().copied().filter(|now| (now - T0).abs() > 1000 * MS).collect();
+        assert!(wall.len() >= 3 && after.len() - wall.len() <= 2, "{after:?}");
+        drop(rx);
+        running.join().unwrap();
+    });
 }

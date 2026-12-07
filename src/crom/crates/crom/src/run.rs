@@ -660,6 +660,13 @@ impl Cycle {
         Ok(cycle)
     }
 
+    // The clock and what it says, if its source runs the cycles of the domain in lockstep.
+    fn lockstep_clock(&self) -> Option<(Clock, crate::ClockState)> {
+        let clock = self.clock.as_ref().filter(|_| !self.driven)?;
+        let state = clock.state();
+        (state.source != ClockSource::System && state.lockstep).then(|| (clock.clone(), state))
+    }
+
     /// Marks a stretch in the execution trace of the component. See [`Ctx::span`].
     pub fn span(&self, name: &str) -> SpanGuard<'_> {
         span_of(self.trace.as_ref(), name)
@@ -757,7 +764,16 @@ impl Cycle {
                 }
                 // Nothing runs; requests are looked at often, and the schedule starts
                 // afresh when the component is activated.
-                std::thread::sleep(self.schedule.period.min(SLEEP_SLICE));
+                // In lockstep, the source of time is told that no cycle of ours is due.
+                match self.lockstep_clock() {
+                    Some((clock, state)) => {
+                        if let Some(status) = &self.status {
+                            status.acknowledge(state.sequence(), i64::MAX);
+                        }
+                        clock.wait_change(&state, self.schedule.period.min(SLEEP_SLICE))?;
+                    }
+                    None => std::thread::sleep(self.schedule.period.min(SLEEP_SLICE)),
+                }
                 self.scheduled = Instant::now();
                 self.logical = None;
                 continue;
@@ -774,6 +790,21 @@ impl Cycle {
                     _ => now,
                 };
                 self.logical = Some((next, state.epoch));
+                if state.lockstep {
+                    // The source of time is told when our next cycle is due, and the
+                    // cycle that is due waits for its turn: one at a time, in an order
+                    // that is always the same.
+                    let turn = self.status.as_ref().map(|status| {
+                        status.acknowledge(state.sequence(), next);
+                        status.id()
+                    });
+                    if now >= next && turn == Some(state.turn) {
+                        self.scheduled = Instant::now();
+                        break;
+                    }
+                    clock.wait_change(&state, SLEEP_SLICE)?;
+                    continue;
+                }
                 if now >= next {
                     // Its deadline counts from here: computing is measured on the wall.
                     self.scheduled = Instant::now();

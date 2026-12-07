@@ -23,11 +23,12 @@
 
 use crate::error::Error;
 use crom_core::domain::Domain;
-use crom_shm::{ClockReader, ClockWriter};
+use crom_shm::{ClockReader, ClockWriter, StatusWatch};
 pub use crom_shm::{ClockSource, ClockState};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The clock of a domain. Cheap to copy around; every copy says the same.
 #[derive(Debug, Clone)]
@@ -70,6 +71,11 @@ impl Clock {
         Duration::from_nanos(u64::try_from(self.now_ns().saturating_sub(stamp_ns)).unwrap_or(0))
     }
 
+    /// Blocks while the clock says what it said in `seen`, for at most `longest`.
+    pub fn wait_change(&self, seen: &ClockState, longest: Duration) -> Result<ClockState, Error> {
+        self.0.wait_change(seen, longest).map_err(Error::Shm)
+    }
+
     /// Blocks until the clock says `logical_ns`, its source says something new, or
     /// `longest` goes by; returns what the clock says then. With time that stands still
     /// (a simulator that is paused) it returns after `longest`: the caller looks again.
@@ -108,5 +114,165 @@ impl ClockDriver {
     /// again, a recording played from its start): cycles and buffers start afresh.
     pub fn reset(&self, now_ns: i64, pace: f64) {
         self.0.reset(now_ns, pace);
+    }
+}
+
+/// A source of time that advances step by step, **in lockstep** with the components of
+/// the domain: the cycles due at an instant run one at a time, always in the same order
+/// (by the name of their component), and time only goes on when all of them have ended.
+///
+/// What a component computes then depends on what it is given and on nothing else: not
+/// on how fast the machine is, nor on which process woke up first. Playing a recording
+/// twice gives the same results, bit by bit; and it takes as long as the components need,
+/// which may be less than the time that was recorded, or more.
+///
+/// Who takes part: the components that hand their loop to CROM (`run`, or a [`crate::Cycle`]
+/// of theirs). A program with a loop of its own reads and writes when it pleases.
+#[derive(Debug)]
+pub struct Lockstep {
+    driver: ClockWriter,
+    status_dir: PathBuf,
+    watched: BTreeMap<PathBuf, StatusWatch>,
+    now_ns: i64,
+    patience: Duration,
+}
+
+// What the cycles of a component tell a source of time in lockstep: the name of the
+// component, the number of its cycles, and when the next one is due.
+type Answer = (String, u64, i64);
+
+/// How long a cycle may take to answer the clock, or to end its step, before a source of
+/// time in lockstep gives up on it.
+pub const DEFAULT_LOCKSTEP_PATIENCE: Duration = Duration::from_secs(10);
+
+impl Lockstep {
+    /// Becomes the source of time of `domain`, standing at `now_ns`. `Ok(None)` if the
+    /// clock already has a source.
+    pub fn claim(domain: &Domain, source: ClockSource, now_ns: i64) -> Result<Option<Self>, Error> {
+        if source == ClockSource::System {
+            return Err(Error::Parameter {
+                name: "clock".to_string(),
+                reason: "the clock of the system needs nobody to drive it".to_string(),
+            });
+        }
+        let Some(driver) = ClockWriter::claim_in_lockstep(domain.shm_dir(), source, now_ns).map_err(Error::Shm)? else {
+            return Ok(None);
+        };
+        Ok(Some(Lockstep {
+            driver,
+            status_dir: domain.status_dir(),
+            watched: BTreeMap::new(),
+            now_ns,
+            patience: DEFAULT_LOCKSTEP_PATIENCE,
+        }))
+    }
+
+    /// How long a cycle may take to answer or to end its step: see
+    /// [`DEFAULT_LOCKSTEP_PATIENCE`]. A step that computes for longer needs more.
+    pub fn set_patience(&mut self, patience: Duration) {
+        self.patience = patience;
+    }
+
+    /// The instant the clock stands at.
+    pub fn now_ns(&self) -> i64 {
+        self.now_ns
+    }
+
+    /// Moves the clock to `now_ns`. No cycle runs yet: what belongs to that instant can
+    /// be published first, and then [`Lockstep::run_due`] lets the cycles see it. An
+    /// instant before the current one is a reset of time.
+    pub fn advance(&mut self, now_ns: i64) {
+        self.driver.set(now_ns, 0.0);
+        self.now_ns = now_ns;
+    }
+
+    /// Starts time again at `now_ns`: cycles and buffers start afresh.
+    pub fn reset(&mut self, now_ns: i64) {
+        self.driver.reset(now_ns, 0.0);
+        self.now_ns = now_ns;
+    }
+
+    // The cycles of the domain that are running, the new ones included.
+    fn look(&mut self) {
+        self.watched.retain(|path, watch| path.exists() && watch.alive());
+        let Ok(entries) = std::fs::read_dir(&self.status_dir) else { return };
+        for path in entries.flatten().map(|e| e.path()) {
+            if let std::collections::btree_map::Entry::Vacant(place) = self.watched.entry(path) {
+                if let Ok(Some(watch)) = StatusWatch::open(place.key()) {
+                    if watch.alive() {
+                        place.insert(watch);
+                    }
+                }
+            }
+        }
+    }
+
+    // Waits until every cycle has told what it makes of what the clock says now.
+    // Returns, for each, its number, its name and when its next cycle is due.
+    fn answers(&mut self, stop: &dyn Fn() -> bool) -> Result<Option<Vec<Answer>>, Error> {
+        let begun = Instant::now();
+        let mut spins = 0u32;
+        loop {
+            let sequence = self.driver.state().sequence();
+            let mut found = Vec::with_capacity(self.watched.len());
+            let mut missing = None;
+            for watch in self.watched.values().filter(|w| w.alive() && !w.stopped()) {
+                match watch.acknowledged() {
+                    Some((seen, next)) if seen == sequence => found.push((watch.name().to_string(), watch.id(), next)),
+                    _ => missing = Some(watch.name().to_string()),
+                }
+            }
+            let Some(missing) = missing else {
+                // By name, then by number: the same order every time.
+                found.sort();
+                return Ok(Some(found));
+            };
+            if stop() {
+                return Ok(None);
+            }
+            if begun.elapsed() > self.patience {
+                return Err(Error::Unanswered {
+                    name: missing,
+                    reason: format!(
+                        "its cycles did not answer the clock in {:?}: lockstep cannot go on",
+                        self.patience
+                    ),
+                });
+            }
+            // A moment for them to wake: first without leaving the processor.
+            spins += 1;
+            if spins < 200 {
+                std::hint::spin_loop();
+            } else {
+                std::thread::sleep(Duration::from_micros(50));
+            }
+        }
+    }
+
+    /// Lets every cycle that is due at the instant the clock stands at run, one at a
+    /// time, in the order of the names of their components, and waits for each to end.
+    /// Returns the earliest instant at which a cycle is due next (`None` if no component
+    /// runs cycles), or `Ok(None)` at once if `stop` says so.
+    ///
+    /// An error if a cycle does not answer, or does not end its step, within the
+    /// patience of this source: time cannot go on without it.
+    pub fn run_due(&mut self, stop: &dyn Fn() -> bool) -> Result<Option<i64>, Error> {
+        self.look();
+        loop {
+            let Some(answers) = self.answers(stop)? else { return Ok(None) };
+            let Some((_, turn, _)) = answers.iter().find(|(_, _, next)| *next <= self.now_ns) else {
+                // Nobody is due now: time can go on, up to whoever is due first.
+                return Ok(answers.iter().map(|(_, _, next)| *next).filter(|next| *next != i64::MAX).min());
+            };
+            // Its turn: when it has run, it tells that its next cycle is later.
+            self.driver.grant(*turn);
+            self.look();
+        }
+    }
+}
+
+impl Drop for Lockstep {
+    fn drop(&mut self) {
+        self.driver.set_lockstep(false);
     }
 }

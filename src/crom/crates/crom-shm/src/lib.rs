@@ -150,8 +150,8 @@ pub use reader::{Reader, Sample};
 pub use registry::reclaim_dead_readers;
 #[cfg(not(loom))]
 pub use status::{
-    read_status, request, scan_status, CycleStatus, RequestError, StatusInfo, StatusWriter, CYCLE_HELD, CYCLE_RUNNING,
-    CYCLE_STOPPED, MAX_STATUS_NAME,
+    read_status, request, scan_status, CycleStatus, RequestError, StatusInfo, StatusWatch, StatusWriter, CYCLE_HELD,
+    CYCLE_RUNNING, CYCLE_STOPPED, MAX_STATUS_NAME,
 };
 #[cfg(not(loom))]
 pub use topic::{slot_name, valid_writer_id, writers, Epoch, MAX_WRITER_ID_LEN, WRITER_SEPARATOR};

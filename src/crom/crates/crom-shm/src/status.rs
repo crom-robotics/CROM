@@ -49,6 +49,11 @@ const OFF_REQUEST_SEQ: usize = 520;
 const OFF_REQUEST_CODE: usize = 528;
 const OFF_DONE_SEQ: usize = 536;
 const OFF_RESULT: usize = 544;
+// Lockstep: the number that names these cycles, the instant their next cycle is due, and
+// what the clock said (its sequence) when that was written.
+const OFF_ID: usize = 552;
+const OFF_ACK_NEXT: usize = 560;
+const OFF_ACK_SEQ: usize = 568;
 
 /// How a reader tries to get a copy that no update touched, before giving up.
 const READ_ATTEMPTS: usize = 64;
@@ -150,6 +155,7 @@ impl std::fmt::Debug for StatusWriter {
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 impl StatusWriter {
     /// Creates the status file of component `name` in `dir` (created if missing).
@@ -185,6 +191,10 @@ impl StatusWriter {
         unsafe {
             std::ptr::copy_nonoverlapping(name.as_ptr(), writer.map.ptr().add(OFF_NAME), name.len());
         }
+        // Never zero, and of nobody else on this machine while this process lives.
+        let id = (u64::from(pid) << 32) | ((NEXT_ID.fetch_add(1, SeqCst) & 0x7fff_ffff) + 1);
+        writer.word64(OFF_ID).store(id, SeqCst);
+        writer.word64(OFF_ACK_SEQ).store(u64::MAX, SeqCst);
         writer.word32(OFF_VERSION).store(VERSION, SeqCst);
         // Last: a reader takes the file as complete from here on.
         writer.word32(OFF_MAGIC).store(MAGIC, SeqCst);
@@ -229,6 +239,21 @@ impl StatusWriter {
     /// Where the file is.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The number that names these cycles to a source of time that runs them in lockstep.
+    pub fn id(&self) -> u64 {
+        self.word64(OFF_ID).load(SeqCst)
+    }
+
+    /// Tells a source of time in lockstep that these cycles have seen what the clock
+    /// said (`clock_sequence`) and when their next cycle is due (`i64::MAX` for never).
+    /// No system call.
+    pub fn acknowledge(&self, clock_sequence: u32, next_ns: i64) {
+        // Taken back first: whoever reads never pairs the new instant with the old sequence.
+        self.word64(OFF_ACK_SEQ).store(u64::MAX, SeqCst);
+        self.word64(OFF_ACK_NEXT).store(next_ns as u64, SeqCst);
+        self.word64(OFF_ACK_SEQ).store(u64::from(clock_sequence), SeqCst);
     }
 }
 
@@ -331,6 +356,68 @@ pub fn request(path: &Path, code: u64, timeout: std::time::Duration) -> std::res
 impl Drop for StatusWriter {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// The cycles of one component, followed by a source of time that runs them in lockstep:
+/// the status file stays open, and asking costs a few loads.
+pub struct StatusWatch {
+    map: Map,
+    name: String,
+    pid: u32,
+    start: u64,
+}
+
+impl std::fmt::Debug for StatusWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StatusWatch").field("name", &self.name).field("pid", &self.pid).finish()
+    }
+}
+
+impl StatusWatch {
+    /// Opens the status file at `path`. `None` if it is not (yet) a complete one.
+    pub fn open(path: &Path) -> Result<Option<Self>> {
+        let Some(info) = read_status(path)? else { return Ok(None) };
+        let file = OpenOptions::new().read(true).open(path).map_err(Error::Io)?;
+        let map = Map::new(&file, SIZE, false)?;
+        // SAFETY: inside the mapping, aligned, only read atomically.
+        let start = unsafe { map.at::<AtomicU64>(OFF_START) }.load(SeqCst);
+        Ok(Some(StatusWatch { map, name: info.name, pid: info.pid, start }))
+    }
+
+    fn word64(&self, offset: usize) -> u64 {
+        // SAFETY: inside the mapping, aligned, only read atomically.
+        unsafe { self.map.at::<AtomicU64>(offset) }.load(SeqCst)
+    }
+
+    /// The name the component gave.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The number that names these cycles: see [`StatusWriter::id`].
+    pub fn id(&self) -> u64 {
+        self.word64(OFF_ID)
+    }
+
+    /// Whether the cycles are over, though their process may go on.
+    pub fn stopped(&self) -> bool {
+        // One word, written whole: the state of the cycles.
+        self.word64(OFF_WORDS + 12 * 8) == CYCLE_STOPPED
+    }
+
+    /// Whether the process of these cycles is still running.
+    pub fn alive(&self) -> bool {
+        proc::is_alive(self.pid, self.start)
+    }
+
+    /// What the cycles last acknowledged: the sequence of the clock they saw, and when
+    /// their next cycle is due. `None` while they are writing it, or before the first.
+    pub fn acknowledged(&self) -> Option<(u32, i64)> {
+        let seq = self.word64(OFF_ACK_SEQ);
+        let next = self.word64(OFF_ACK_NEXT) as i64;
+        let seq = u32::try_from(seq).ok()?;
+        (self.word64(OFF_ACK_SEQ) == u64::from(seq)).then_some((seq, next))
     }
 }
 

@@ -40,13 +40,15 @@ const CLOCK_SIZE: usize = 64;
 const SEQ: usize = 0;
 const SOURCE: usize = 4;
 const EPOCH: usize = 8;
+const LOCKSTEP: usize = 12;
 const BASE_LOGICAL: usize = 16;
 const BASE_MONO: usize = 24;
 const PACE: usize = 32;
+const TURN: usize = 40;
 
-/// How many times a reader looks again at a page that is being written before it takes
-/// the source for dead and goes by the clock of the system.
-const READ_RETRIES: u32 = 10_000;
+/// How many times in a row a reader looks at a page that is being written before it
+/// asks whether its source is still there.
+const READ_SPINS: u32 = 2_000;
 
 /// Who says what time it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,11 +104,24 @@ pub struct ClockState {
     /// How fast time goes on from there: 1 is real time, 0 is time that stands still
     /// until the source speaks again.
     pub pace: f64,
+    /// Whether the source advances time step by step, waiting for every cycle to end
+    /// before the next instant, and letting the cycles of one instant run one at a time.
+    pub lockstep: bool,
+    /// In lockstep, whose turn it is to run its cycle: the number its status page gives
+    /// it. Zero is nobody.
+    pub turn: u64,
     // The sequence of the page when this was read.
     seq: u32,
 }
 
 impl ClockState {
+    /// A number that changes every time the source says something: what the clock said
+    /// at two moments is the same if this is.
+    #[must_use]
+    pub fn sequence(&self) -> u32 {
+        self.seq
+    }
+
     /// The time at a reading of the monotonic clock.
     #[must_use]
     pub fn at(&self, mono_ns: u64) -> i64 {
@@ -175,48 +190,67 @@ fn long(map: &Map, offset: usize) -> &AtomicU64 {
 }
 
 // What the page says: a consistent picture of it.
-fn state_of(map: &Map) -> ClockState {
-    for _ in 0..READ_RETRIES {
-        let before = word(map, SEQ).load(SeqCst);
-        if before & 1 == 1 {
-            std::hint::spin_loop();
-            continue;
-        }
-        let state = ClockState {
-            source: ClockSource::from_code(word(map, SOURCE).load(SeqCst)),
-            epoch: word(map, EPOCH).load(SeqCst),
-            base_ns: long(map, BASE_LOGICAL).load(SeqCst) as i64,
-            base_mono_ns: long(map, BASE_MONO).load(SeqCst),
-            pace: f64::from_bits(long(map, PACE).load(SeqCst)),
-            seq: before,
-        };
-        if word(map, SEQ).load(SeqCst) == before {
-            return state;
-        }
+// One look at the page: what it says, or `None` while its source is writing it.
+fn look(map: &Map) -> Option<ClockState> {
+    let before = word(map, SEQ).load(SeqCst);
+    if before & 1 == 1 {
+        return None;
     }
-    // A source that died in the middle of a word: the clock of the system, until
-    // somebody claims the page again.
-    ClockState {
-        source: ClockSource::System,
+    let state = ClockState {
+        source: ClockSource::from_code(word(map, SOURCE).load(SeqCst)),
         epoch: word(map, EPOCH).load(SeqCst),
-        base_ns: 0,
-        base_mono_ns: 0,
-        pace: 1.0,
-        seq: word(map, SEQ).load(SeqCst),
+        base_ns: long(map, BASE_LOGICAL).load(SeqCst) as i64,
+        base_mono_ns: long(map, BASE_MONO).load(SeqCst),
+        pace: f64::from_bits(long(map, PACE).load(SeqCst)),
+        lockstep: word(map, LOCKSTEP).load(SeqCst) == 1,
+        turn: long(map, TURN).load(SeqCst),
+        seq: before,
+    };
+    (word(map, SEQ).load(SeqCst) == before).then_some(state)
+}
+
+// What the page says: a consistent picture of it. A source that is writing is waited
+// for, however long it is kept off the processor; only one that died in the middle of a
+// word (nobody holds the clock any more) is given up on, and then the clock is the one
+// of the system until somebody claims the page again.
+fn state_of(map: &Map, lock: &Path) -> ClockState {
+    loop {
+        for _ in 0..READ_SPINS {
+            if let Some(state) = look(map) {
+                return state;
+            }
+            std::hint::spin_loop();
+        }
+        // Still being written after all that: its source lost the processor, or died.
+        if !FileLock::is_held(lock).unwrap_or(false) {
+            // Dead, unless it finished and left between the two looks.
+            return look(map).unwrap_or(ClockState {
+                source: ClockSource::System,
+                epoch: word(map, EPOCH).load(SeqCst),
+                base_ns: 0,
+                base_mono_ns: 0,
+                pace: 1.0,
+                lockstep: false,
+                turn: 0,
+                seq: word(map, SEQ).load(SeqCst),
+            });
+        }
+        std::thread::yield_now();
     }
 }
 
-fn now_of(map: &Map) -> i64 {
+fn now_of(map: &Map, lock: &Path) -> i64 {
     // Nobody drives it, the usual case: one load and the clock of the system.
     if word(map, SOURCE).load(SeqCst) == 0 {
         return system_now_ns();
     }
-    state_of(map).at(proc::monotonic_ns())
+    state_of(map, lock).at(proc::monotonic_ns())
 }
 
 /// The clock of a base directory, for whoever asks what time it is.
 pub struct ClockReader {
     map: Map,
+    lock: PathBuf,
 }
 
 impl std::fmt::Debug for ClockReader {
@@ -231,19 +265,25 @@ unsafe impl Sync for ClockReader {}
 impl ClockReader {
     /// Opens the clock of `base`, creating it (and the directory) if missing.
     pub fn open(base: &Path) -> Result<Self> {
-        Ok(ClockReader { map: open(base, false)? })
+        Ok(ClockReader { map: open(base, false)?, lock: lock_path(base) })
     }
 
     /// What the clock says: a consistent picture of the page.
     #[must_use]
     pub fn state(&self) -> ClockState {
-        state_of(&self.map)
+        state_of(&self.map, &self.lock)
     }
 
     /// The time, nanoseconds since the Unix epoch.
     #[must_use]
     pub fn now_ns(&self) -> i64 {
-        now_of(&self.map)
+        now_of(&self.map, &self.lock)
+    }
+
+    /// Blocks while the clock says what it said in `seen`, for at most `longest`.
+    pub fn wait_change(&self, seen: &ClockState, longest: Duration) -> Result<ClockState> {
+        futex::wait(word(&self.map, SEQ), seen.seq, longest).map_err(Error::Io)?;
+        Ok(self.state())
     }
 
     /// Blocks until the clock says `logical_ns`, the source says something new, or
@@ -280,32 +320,62 @@ fn lock_path(base: &Path) -> PathBuf {
     base.join(CLOCK_LOCK)
 }
 
-// Writes the page under the seqlock and wakes whoever sleeps on it.
-fn write(map: &Map, source: ClockSource, logical_ns: i64, pace: f64, reset: bool) {
+// Changes the page under the seqlock and wakes whoever sleeps on it.
+fn change(map: &Map, fields: impl FnOnce()) {
     let seq = word(map, SEQ);
     // Even before, odd while writing, even after: also when the last source died midway.
     let start = seq.load(SeqCst) | 1;
     seq.store(start, SeqCst);
-    word(map, SOURCE).store(source.code(), SeqCst);
-    if reset {
-        word(map, EPOCH).fetch_add(1, SeqCst);
-    }
-    long(map, BASE_LOGICAL).store(logical_ns as u64, SeqCst);
-    long(map, BASE_MONO).store(proc::monotonic_ns(), SeqCst);
-    let pace = if pace.is_finite() && pace >= 0.0 { pace } else { 0.0 };
-    long(map, PACE).store(pace.to_bits(), SeqCst);
+    fields();
     seq.store(start.wrapping_add(1), SeqCst);
     futex::wake_all(seq);
+}
+
+// Writes what time it is, who says so and how fast it goes on.
+fn write(map: &Map, source: ClockSource, logical_ns: i64, pace: f64, reset: bool) {
+    change(map, || {
+        word(map, SOURCE).store(source.code(), SeqCst);
+        if reset {
+            word(map, EPOCH).fetch_add(1, SeqCst);
+        }
+        if source == ClockSource::System {
+            // Nobody drives it: nobody waits for anybody.
+            word(map, LOCKSTEP).store(0, SeqCst);
+        }
+        long(map, TURN).store(0, SeqCst);
+        long(map, BASE_LOGICAL).store(logical_ns as u64, SeqCst);
+        long(map, BASE_MONO).store(proc::monotonic_ns(), SeqCst);
+        let pace = if pace.is_finite() && pace >= 0.0 { pace } else { 0.0 };
+        long(map, PACE).store(pace.to_bits(), SeqCst);
+    });
 }
 
 impl ClockWriter {
     /// Becomes the source of time of `base`, starting at `logical_ns` with `pace`.
     /// `Ok(None)` if another source already drives the clock.
     pub fn claim(base: &Path, source: ClockSource, logical_ns: i64, pace: f64) -> Result<Option<Self>> {
+        Self::claim_with(base, source, logical_ns, pace, false)
+    }
+
+    /// Like [`ClockWriter::claim`], in lockstep from the first moment: no cycle of the
+    /// domain runs on its own between the claim and the first turn that is granted.
+    pub fn claim_in_lockstep(base: &Path, source: ClockSource, logical_ns: i64) -> Result<Option<Self>> {
+        Self::claim_with(base, source, logical_ns, 0.0, true)
+    }
+
+    fn claim_with(
+        base: &Path,
+        source: ClockSource,
+        logical_ns: i64,
+        pace: f64,
+        lockstep: bool,
+    ) -> Result<Option<Self>> {
         let map = open(base, true)?;
         let Some(lock) = FileLock::try_acquire(&lock_path(base)).map_err(Error::Io)? else {
             return Ok(None);
         };
+        // Before the source is: whoever sees the new source sees how it runs the cycles.
+        word(&map, LOCKSTEP).store(u32::from(lockstep), SeqCst);
         write(&map, source, logical_ns, pace, true);
         Ok(Some(ClockWriter { map, _lock: lock }))
     }
@@ -313,13 +383,41 @@ impl ClockWriter {
     /// "It is `logical_ns`, and time goes on at `pace`": the passing of time. An instant
     /// before the one the clock already says is a reset: see [`ClockWriter::reset`].
     pub fn set(&self, logical_ns: i64, pace: f64) {
-        self.put(logical_ns, pace, logical_ns < now_of(&self.map));
+        let now = look(&self.map).map_or(i64::MIN, |state| state.at(proc::monotonic_ns()));
+        self.put(logical_ns, pace, logical_ns < now);
     }
 
     /// The same, for a jump that is not the passing of time: whoever keeps things by
     /// their instant (a buffer of transforms, the next cycle) starts afresh.
     pub fn reset(&self, logical_ns: i64, pace: f64) {
         self.put(logical_ns, pace, true);
+    }
+
+    /// Turns lockstep on or off: with it, the cycles of the domain wait for their turn
+    /// ([`ClockWriter::grant`]) and tell when they are done, so that the source advances
+    /// time only when every cycle of an instant has ended.
+    pub fn set_lockstep(&self, on: bool) {
+        change(&self.map, || {
+            word(&self.map, LOCKSTEP).store(u32::from(on), SeqCst);
+            long(&self.map, TURN).store(0, SeqCst);
+        });
+    }
+
+    /// In lockstep, lets the cycle whose status page has this number run; zero is nobody.
+    pub fn grant(&self, turn: u64) {
+        change(&self.map, || long(&self.map, TURN).store(turn, SeqCst));
+    }
+
+    /// What the clock says, as its readers see it.
+    #[must_use]
+    pub fn state(&self) -> ClockState {
+        // Its only writer is not writing while it asks: the first look gives it.
+        loop {
+            if let Some(state) = look(&self.map) {
+                return state;
+            }
+            std::hint::spin_loop();
+        }
     }
 
     fn put(&self, logical_ns: i64, pace: f64, reset: bool) {
