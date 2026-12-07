@@ -1,0 +1,658 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! CROM C interface: the stable boundary the C++ and Python APIs are built on.
+//!
+//! The contract is in `include/crom/crom.h`. This side keeps three promises
+//! whatever the caller does: a bad argument is an error and not a crash, a
+//! panic never unwinds into foreign code, and a failed call leaves its output
+//! arguments untouched.
+
+#![allow(non_camel_case_types)]
+// Every function here is the documented C interface: its safety contract is the header's.
+#![allow(clippy::missing_safety_doc)]
+
+use crom::{BytesIn, BytesOut, Component, Domain, Error, MessageError, Options, SampleInfo};
+use std::cell::RefCell;
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::time::Duration;
+
+/// Version of the interface; must match `CROM_ABI_VERSION` in the header.
+pub const ABI_VERSION: u32 = 1;
+
+/// Result of every call.
+pub type crom_status_t = i32;
+/// Success.
+pub const CROM_OK: crom_status_t = 0;
+/// A null pointer, text that is not UTF-8, or a value out of range.
+pub const CROM_ERR_ARGUMENT: crom_status_t = 1;
+/// A name breaks the ROS naming rules.
+pub const CROM_ERR_NAME: crom_status_t = 2;
+/// Bad domain configuration.
+pub const CROM_ERR_DOMAIN: crom_status_t = 3;
+/// Unknown or invalid message type.
+pub const CROM_ERR_TYPE: crom_status_t = 4;
+/// The topic exists with another type.
+pub const CROM_ERR_TYPE_MISMATCH: crom_status_t = 5;
+/// The message does not fit.
+pub const CROM_ERR_TOO_LARGE: crom_status_t = 6;
+/// The message could not be encoded.
+pub const CROM_ERR_MESSAGE: crom_status_t = 7;
+/// Shared memory failure.
+pub const CROM_ERR_SHM: crom_status_t = 8;
+/// File system failure.
+pub const CROM_ERR_IO: crom_status_t = 9;
+/// A defect inside CROM was contained.
+pub const CROM_ERR_INTERNAL: crom_status_t = 10;
+
+/// A component.
+pub struct crom_component_t {
+    inner: Component,
+}
+
+/// A topic open for reading.
+pub struct crom_in_t {
+    inner: BytesIn,
+    topic: CString,
+}
+
+/// A topic open for writing.
+pub struct crom_out_t {
+    inner: BytesOut,
+    topic: CString,
+}
+
+/// Settings of one connection.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct crom_options_t {
+    /// Largest message in bytes.
+    pub capacity: usize,
+    /// Readers a written topic admits at once.
+    pub max_readers: u32,
+    /// History depth announced on the ROS graph.
+    pub depth: u32,
+    /// Reliable or best effort.
+    pub reliable: bool,
+    /// Transient local or volatile.
+    pub transient_local: bool,
+}
+
+/// Where a sample comes from.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct crom_sample_info_t {
+    /// Sequence number given by its writer.
+    pub seq: u64,
+    /// Source timestamp, nanoseconds since the Unix epoch.
+    pub stamp_ns: i64,
+    /// Which writer of the topic it comes from.
+    pub writer: u64,
+}
+
+/// Fills a buffer with a message; returns its size or a negative number.
+pub type crom_fill_fn = Option<unsafe extern "C" fn(buffer: *mut u8, capacity: usize, user: *mut c_void) -> i64>;
+/// Receives one sample.
+pub type crom_sample_fn =
+    Option<unsafe extern "C" fn(data: *const u8, len: usize, info: *const crom_sample_info_t, user: *mut c_void)>;
+
+// An empty C string, for the calls that always return text.
+static EMPTY: [u8; 1] = [0];
+
+// A failure: its status and its text.
+struct Fail(crom_status_t, String);
+
+impl From<Error> for Fail {
+    fn from(e: Error) -> Self {
+        let status = match &e {
+            Error::Name(_) => CROM_ERR_NAME,
+            Error::Domain(_) => CROM_ERR_DOMAIN,
+            Error::Type(_) => CROM_ERR_TYPE,
+            Error::TypeMismatch { .. } => CROM_ERR_TYPE_MISMATCH,
+            Error::TooLarge { .. } => CROM_ERR_TOO_LARGE,
+            Error::Message { .. } => CROM_ERR_MESSAGE,
+            Error::Shm(_) => CROM_ERR_SHM,
+            Error::Io(_) => CROM_ERR_IO,
+        };
+        Fail(status, e.to_string())
+    }
+}
+
+fn argument(what: &str) -> Fail {
+    Fail(CROM_ERR_ARGUMENT, what.to_string())
+}
+
+thread_local! {
+    static LAST_ERROR: RefCell<CString> = RefCell::new(CString::default());
+}
+
+fn remember(text: &str) {
+    // Interior NULs cannot be in a C string: they are replaced.
+    let clean = CString::new(text.replace('\0', " ")).unwrap_or_default();
+    let _ = LAST_ERROR.try_with(|slot| *slot.borrow_mut() = clean);
+}
+
+// Runs the body of a call: failures become a status and a text, panics stay on this side.
+fn guard(body: impl FnOnce() -> Result<(), Fail>) -> crom_status_t {
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(Ok(())) => CROM_OK,
+        Ok(Err(Fail(status, text))) => {
+            remember(&text);
+            status
+        }
+        Err(panic) => {
+            let text = panic
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown failure".to_string());
+            remember(&format!("internal error: {text}"));
+            CROM_ERR_INTERNAL
+        }
+    }
+}
+
+// Borrowed text argument.
+unsafe fn text<'a>(pointer: *const c_char, what: &str) -> Result<&'a str, Fail> {
+    if pointer.is_null() {
+        return Err(argument(&format!("{what} is null")));
+    }
+    // SAFETY: the caller passes a NUL-terminated string, as the header requires.
+    unsafe { CStr::from_ptr(pointer) }.to_str().map_err(|_| argument(&format!("{what} is not valid UTF-8")))
+}
+
+unsafe fn handle<'a, T>(pointer: *mut T, what: &str) -> Result<&'a mut T, Fail> {
+    // SAFETY: a non-null handle was created by this library and is used by one thread at a time.
+    unsafe { pointer.as_mut() }.ok_or_else(|| argument(&format!("{what} is null")))
+}
+
+fn required<T>(pointer: *mut T, what: &str) -> Result<*mut T, Fail> {
+    if pointer.is_null() {
+        Err(argument(&format!("{what} is null")))
+    } else {
+        Ok(pointer)
+    }
+}
+
+fn c_topic(topic: &str) -> CString {
+    CString::new(topic).unwrap_or_default()
+}
+
+fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
+    if pointer.is_null() {
+        return Ok(Options::default());
+    }
+    // Field by field and the flags as bytes: a C caller may leave in a `bool` something
+    // that is neither 0 nor 1, which Rust must never read as a `bool`.
+    // SAFETY: a non-null pointer refers to a readable crom_options_t, as the header requires.
+    let (capacity, max_readers, depth, reliable, transient_local) = unsafe {
+        (
+            std::ptr::addr_of!((*pointer).capacity).read(),
+            std::ptr::addr_of!((*pointer).max_readers).read(),
+            std::ptr::addr_of!((*pointer).depth).read(),
+            std::ptr::addr_of!((*pointer).reliable).cast::<u8>().read(),
+            std::ptr::addr_of!((*pointer).transient_local).cast::<u8>().read(),
+        )
+    };
+    if reliable > 1 || transient_local > 1 {
+        return Err(argument("options: a flag is neither true nor false"));
+    }
+    Ok(Options { capacity, max_readers, depth, reliable: reliable == 1, transient_local: transient_local == 1 })
+}
+
+fn info(i: SampleInfo) -> crom_sample_info_t {
+    crom_sample_info_t { seq: i.seq, stamp_ns: i.stamp_ns, writer: i.writer }
+}
+
+fn timeout(ns: i64) -> Duration {
+    Duration::from_nanos(u64::try_from(ns).unwrap_or(0))
+}
+
+/// Version of the interface the library implements.
+#[no_mangle]
+pub extern "C" fn crom_abi_version() -> u32 {
+    ABI_VERSION
+}
+
+/// Text of the last failure in this thread.
+#[no_mangle]
+pub extern "C" fn crom_last_error() -> *const c_char {
+    LAST_ERROR.try_with(|slot| slot.borrow().as_ptr()).unwrap_or(EMPTY.as_ptr().cast())
+}
+
+/// Default connection settings.
+#[no_mangle]
+pub extern "C" fn crom_options_default() -> crom_options_t {
+    let o = Options::default();
+    crom_options_t {
+        capacity: o.capacity,
+        max_readers: o.max_readers,
+        depth: o.depth,
+        reliable: o.reliable,
+        transient_local: o.transient_local,
+    }
+}
+
+unsafe fn create(
+    name: *const c_char,
+    node_namespace: *const c_char,
+    domain: Option<Domain>,
+    component: *mut *mut crom_component_t,
+) -> Result<(), Fail> {
+    let out = required(component, "component")?;
+    // SAFETY: forwarded from the caller.
+    let name = unsafe { text(name, "name") }?;
+    let namespace = if node_namespace.is_null() {
+        "/"
+    } else {
+        // SAFETY: forwarded from the caller.
+        unsafe { text(node_namespace, "namespace") }?
+    };
+    let mut builder = Component::builder(name).namespace(namespace);
+    if let Some(domain) = domain {
+        builder = builder.domain(domain);
+    }
+    let inner = builder.build()?;
+    // SAFETY: `out` was checked to be non-null and points to a writable pointer.
+    unsafe { out.write(Box::into_raw(Box::new(crom_component_t { inner }))) };
+    Ok(())
+}
+
+/// Creates a component in the domain given by the environment.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_create(
+    name: *const c_char,
+    node_namespace: *const c_char,
+    component: *mut *mut crom_component_t,
+) -> crom_status_t {
+    // SAFETY: forwarded from the caller.
+    guard(|| unsafe { create(name, node_namespace, None, component) })
+}
+
+/// Creates a component in a given domain and directory.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_create_in(
+    name: *const c_char,
+    node_namespace: *const c_char,
+    domain_id: u32,
+    shm_dir: *const c_char,
+    component: *mut *mut crom_component_t,
+) -> crom_status_t {
+    guard(|| {
+        let domain = if shm_dir.is_null() {
+            Domain::new(domain_id)
+        } else {
+            // SAFETY: forwarded from the caller.
+            Domain::with_dir(domain_id, unsafe { text(shm_dir, "shm_dir") }?)
+        }
+        .map_err(|e| Fail::from(Error::from(e)))?;
+        // SAFETY: forwarded from the caller.
+        unsafe { create(name, node_namespace, Some(domain), component) }
+    })
+}
+
+/// Destroys a component.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_destroy(component: *mut crom_component_t) {
+    if !component.is_null() {
+        // SAFETY: a non-null handle came from Box::into_raw in this library and is destroyed once.
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(component) })));
+    }
+}
+
+/// The JSON description of a type.
+#[no_mangle]
+pub unsafe extern "C" fn crom_type_description(
+    component: *mut crom_component_t,
+    ros_type: *const c_char,
+    json: *mut *mut c_char,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(json, "json")?;
+        // SAFETY: forwarded from the caller.
+        let (component, ros_type) = unsafe { (handle(component, "component")?, text(ros_type, "type")?) };
+        let description = component.inner.type_description_json(ros_type)?;
+        let c = CString::new(description).map_err(|_| Fail(CROM_ERR_TYPE, "description contains NUL".into()))?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(c.into_raw()) };
+        Ok(())
+    })
+}
+
+/// Frees text returned by this library.
+#[no_mangle]
+pub unsafe extern "C" fn crom_string_free(text: *mut c_char) {
+    if !text.is_null() {
+        // SAFETY: a non-null text came from CString::into_raw in this library and is freed once.
+        drop(unsafe { CString::from_raw(text) });
+    }
+}
+
+/// Connects to a topic for reading.
+#[no_mangle]
+pub unsafe extern "C" fn crom_connect_in(
+    component: *mut crom_component_t,
+    topic: *const c_char,
+    ros_type: *const c_char,
+    opts: *const crom_options_t,
+    input: *mut *mut crom_in_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(input, "input")?;
+        // SAFETY: forwarded from the caller.
+        let (component, topic, ros_type) =
+            unsafe { (handle(component, "component")?, text(topic, "topic")?, text(ros_type, "type")?) };
+        let inner = component.inner.connect_bytes(topic, ros_type, options(opts)?)?;
+        let topic = c_topic(inner.topic());
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(Box::into_raw(Box::new(crom_in_t { inner, topic }))) };
+        Ok(())
+    })
+}
+
+/// Connects to a topic for writing.
+#[no_mangle]
+pub unsafe extern "C" fn crom_connect_out(
+    component: *mut crom_component_t,
+    topic: *const c_char,
+    ros_type: *const c_char,
+    opts: *const crom_options_t,
+    output: *mut *mut crom_out_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(output, "output")?;
+        // SAFETY: forwarded from the caller.
+        let (component, topic, ros_type) =
+            unsafe { (handle(component, "component")?, text(topic, "topic")?, text(ros_type, "type")?) };
+        let inner = component.inner.connect_out_bytes(topic, ros_type, options(opts)?)?;
+        let topic = c_topic(inner.topic());
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(Box::into_raw(Box::new(crom_out_t { inner, topic }))) };
+        Ok(())
+    })
+}
+
+/// Destroys an input.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_destroy(input: *mut crom_in_t) {
+    if !input.is_null() {
+        // SAFETY: a non-null handle came from Box::into_raw in this library and is destroyed once.
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(input) })));
+    }
+}
+
+/// Destroys an output.
+#[no_mangle]
+pub unsafe extern "C" fn crom_out_destroy(output: *mut crom_out_t) {
+    if !output.is_null() {
+        // SAFETY: a non-null handle came from Box::into_raw in this library and is destroyed once.
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(output) })));
+    }
+}
+
+/// Topic of an input; an empty string for a null handle.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_topic(input: *const crom_in_t) -> *const c_char {
+    // SAFETY: a non-null handle was created by this library.
+    unsafe { input.as_ref() }.map_or(EMPTY.as_ptr().cast(), |i| i.topic.as_ptr())
+}
+
+/// Topic of an output; an empty string for a null handle.
+#[no_mangle]
+pub unsafe extern "C" fn crom_out_topic(output: *const crom_out_t) -> *const c_char {
+    // SAFETY: a non-null handle was created by this library.
+    unsafe { output.as_ref() }.map_or(EMPTY.as_ptr().cast(), |o| o.topic.as_ptr())
+}
+
+/// Whether a newer sample is available.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_updated(input: *mut crom_in_t, updated: *mut bool) -> crom_status_t {
+    guard(|| {
+        let out = required(updated, "updated")?;
+        // SAFETY: forwarded from the caller.
+        let value = unsafe { handle(input, "input") }?.inner.updated()?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(value) };
+        Ok(())
+    })
+}
+
+/// Blocks until a newer sample is available.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_wait(input: *mut crom_in_t, timeout_ns: i64, updated: *mut bool) -> crom_status_t {
+    guard(|| {
+        let out = required(updated, "updated")?;
+        // SAFETY: forwarded from the caller.
+        let value = unsafe { handle(input, "input") }?.inner.wait(timeout(timeout_ns))?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(value) };
+        Ok(())
+    })
+}
+
+unsafe fn sample_out(
+    found: Option<(&[u8], SampleInfo)>,
+    data: *mut *const u8,
+    len: *mut usize,
+    sample_info: *mut crom_sample_info_t,
+    available: *mut bool,
+) {
+    // SAFETY: the four pointers were checked to be non-null by the caller of this function.
+    unsafe {
+        match found {
+            Some((bytes, i)) => {
+                data.write(bytes.as_ptr());
+                len.write(bytes.len());
+                sample_info.write(info(i));
+                available.write(true);
+            }
+            None => {
+                data.write(std::ptr::null());
+                len.write(0);
+                available.write(false);
+            }
+        }
+    }
+}
+
+fn sample_arguments(
+    data: *mut *const u8,
+    len: *mut usize,
+    sample_info: *mut crom_sample_info_t,
+    available: *mut bool,
+) -> Result<(), Fail> {
+    required(data, "data")?;
+    required(len, "len")?;
+    required(sample_info, "info")?;
+    required(available, "available")?;
+    Ok(())
+}
+
+/// The newest sample, if not taken yet.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_take(
+    input: *mut crom_in_t,
+    data: *mut *const u8,
+    len: *mut usize,
+    sample_info: *mut crom_sample_info_t,
+    available: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        sample_arguments(data, len, sample_info, available)?;
+        // SAFETY: forwarded from the caller; the output pointers were checked above.
+        unsafe {
+            let found = handle(input, "input")?.inner.take()?;
+            sample_out(found, data, len, sample_info, available);
+        }
+        Ok(())
+    })
+}
+
+/// The newest sample the topic holds.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_latest(
+    input: *mut crom_in_t,
+    data: *mut *const u8,
+    len: *mut usize,
+    sample_info: *mut crom_sample_info_t,
+    available: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        sample_arguments(data, len, sample_info, available)?;
+        // SAFETY: forwarded from the caller; the output pointers were checked above.
+        unsafe {
+            let found = handle(input, "input")?.inner.latest()?;
+            sample_out(found, data, len, sample_info, available);
+        }
+        Ok(())
+    })
+}
+
+/// The new sample of every writer, oldest first.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_drain(
+    input: *mut crom_in_t,
+    receive: crom_sample_fn,
+    user: *mut c_void,
+    count: *mut usize,
+) -> crom_status_t {
+    guard(|| {
+        let receive = receive.ok_or_else(|| argument("receive is null"))?;
+        // SAFETY: forwarded from the caller.
+        let input = unsafe { handle(input, "input") }?;
+        let n = input.inner.drain(|bytes, i| {
+            let i = info(i);
+            // SAFETY: the callback gets a valid buffer and info for the duration of the call.
+            unsafe { receive(bytes.as_ptr(), bytes.len(), &i, user) };
+        })?;
+        if !count.is_null() {
+            // SAFETY: a non-null `count` points to a writable size_t.
+            unsafe { count.write(n) };
+        }
+        Ok(())
+    })
+}
+
+/// Points the input at another topic.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_remap(
+    input: *mut crom_in_t,
+    topic: *const c_char,
+    wait_ns: i64,
+    switched: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        let (input, topic) = unsafe { (handle(input, "input")?, text(topic, "topic")?) };
+        let done = if wait_ns < 0 {
+            input.inner.remap(topic)?;
+            true
+        } else {
+            input.inner.remap_when_ready(topic, timeout(wait_ns))?
+        };
+        input.topic = c_topic(input.inner.topic());
+        if !switched.is_null() {
+            // SAFETY: a non-null `switched` points to a writable bool.
+            unsafe { switched.write(done) };
+        }
+        Ok(())
+    })
+}
+
+/// Whether the topic has a live writer.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_has_writer(input: *const crom_in_t) -> bool {
+    // SAFETY: a non-null handle was created by this library.
+    catch_unwind(AssertUnwindSafe(|| unsafe { input.as_ref() }.is_some_and(|i| i.inner.has_writer()))).unwrap_or(false)
+}
+
+/// How many live writers the topic has.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_writers(input: *const crom_in_t) -> usize {
+    // SAFETY: a non-null handle was created by this library.
+    catch_unwind(AssertUnwindSafe(|| unsafe { input.as_ref() }.map_or(0, |i| i.inner.writers()))).unwrap_or(0)
+}
+
+/// Largest message the topic accepts; 0 for a null handle.
+#[no_mangle]
+pub unsafe extern "C" fn crom_out_capacity(output: *const crom_out_t) -> usize {
+    // SAFETY: a non-null handle was created by this library.
+    unsafe { output.as_ref() }.map_or(0, |o| o.inner.capacity())
+}
+
+fn seq_out(seq: *mut u64, value: u64) {
+    if !seq.is_null() {
+        // SAFETY: a non-null `seq` points to a writable uint64_t.
+        unsafe { seq.write(value) };
+    }
+}
+
+/// Publishes a copy of `data`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_out_set(
+    output: *mut crom_out_t,
+    data: *const u8,
+    len: usize,
+    seq: *mut u64,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        let output = unsafe { handle(output, "output") }?;
+        if data.is_null() && len != 0 {
+            return Err(argument("data is null"));
+        }
+        if len > isize::MAX as usize {
+            return Err(argument("len is out of range"));
+        }
+        // SAFETY: `data` points to `len` readable bytes, as the header requires; an empty message needs none.
+        let bytes = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len) } };
+        seq_out(seq, output.inner.set(bytes)?);
+        Ok(())
+    })
+}
+
+/// Publishes what `fill` writes into a shared memory buffer.
+#[no_mangle]
+pub unsafe extern "C" fn crom_out_set_with(
+    output: *mut crom_out_t,
+    fill: crom_fill_fn,
+    user: *mut c_void,
+    seq: *mut u64,
+) -> crom_status_t {
+    guard(|| {
+        let fill = fill.ok_or_else(|| argument("fill is null"))?;
+        // SAFETY: forwarded from the caller.
+        let output = unsafe { handle(output, "output") }?;
+        let value = output.inner.set_with(|buffer| {
+            // SAFETY: the callback gets a writable buffer of the stated size for the duration of the call.
+            let written = unsafe { fill(buffer.as_mut_ptr(), buffer.len(), user) };
+            usize::try_from(written).map_err(|_| MessageError("the fill callback reported a failure".into()))
+        })?;
+        seq_out(seq, value);
+        Ok(())
+    })
+}
+
+/// Moves the output to another topic name.
+#[no_mangle]
+pub unsafe extern "C" fn crom_out_remap(output: *mut crom_out_t, topic: *const c_char) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        let (output, topic) = unsafe { (handle(output, "output")?, text(topic, "topic")?) };
+        output.inner.remap(topic)?;
+        output.topic = c_topic(output.inner.topic());
+        Ok(())
+    })
+}

@@ -14,7 +14,7 @@
 
 //! A component: a named participant that connects to topics.
 
-use crate::io::{DynIn, DynOut, In, Message, Out, RawIn, RawOut};
+use crate::io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, RawIn, RawOut};
 use crate::Error;
 use crom_core::domain::Domain;
 use crom_core::endpoint::{Direction, EndpointRecord};
@@ -210,6 +210,24 @@ impl<S: Source> Component<S> {
         let record = self.record(Direction::Publisher, name, ros_type, &options)?;
         let codec = self.codec(name, ros_type)?;
         Ok(DynOut::new(RawOut::create(&self.domain, record, &options)?, codec))
+    }
+
+    /// Connects for reading a topic as encoded bytes, with the type given by name.
+    pub fn connect_bytes(&mut self, name: &str, ros_type: &str, options: Options) -> Result<BytesIn, Error> {
+        let record = self.record(Direction::Subscription, name, ros_type, &options)?;
+        Ok(BytesIn::new(RawIn::open(&self.domain, record)?))
+    }
+
+    /// Connects for writing a topic as encoded bytes, with the type given by name.
+    pub fn connect_out_bytes(&mut self, name: &str, ros_type: &str, options: Options) -> Result<BytesOut, Error> {
+        let record = self.record(Direction::Publisher, name, ros_type, &options)?;
+        Ok(BytesOut::new(RawOut::create(&self.domain, record, &options)?))
+    }
+
+    /// The description of a type and of every type it uses, as the JSON text ROS 2
+    /// hashes to identify it. Bindings build their message classes from it.
+    pub fn type_description_json(&mut self, ros_type: &str) -> Result<String, Error> {
+        Ok(self.registry.description(ros_type)?.hashable_json())
     }
 
     fn codec(&mut self, name: &str, ros_type: &str) -> Result<Codec, Error> {

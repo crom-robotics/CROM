@@ -63,5 +63,5 @@ pub use component::{Component, ComponentBuilder, Options};
 pub use crom_core::domain::Domain;
 pub use crom_idl::cdr::{self, Value};
 pub use error::{Error, MessageError};
-pub use io::{DynIn, DynOut, In, Message, Out, SampleInfo, Viewable};
+pub use io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, SampleInfo, Viewable};
 pub use rate::Rate;

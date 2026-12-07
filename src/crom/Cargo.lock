@@ -40,6 +40,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "crom-sys"
+version = "0.0.1"
+dependencies = [
+ "crom",
+]
+
+[[package]]
 name = "crom-zenoh"
 version = "0.0.1"
 dependencies = [

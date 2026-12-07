@@ -34,3 +34,14 @@ function(crom_cargo_args variable)
     "--config" "patch.crates-io.crom.path=\"${crom_CARGO_DIR}/crates/crom\""
     PARENT_SCOPE)
 endfunction()
+
+# The C interface as a target: target_link_libraries(<target> crom::c)
+if(NOT TARGET crom::c)
+  get_filename_component(_crom_prefix "${crom_DIR}/../../.." ABSOLUTE)
+  add_library(crom::c SHARED IMPORTED)
+  set_target_properties(crom::c PROPERTIES
+    IMPORTED_LOCATION "${_crom_prefix}/lib/libcrom_c.so.0"
+    IMPORTED_SONAME "libcrom_c.so.0"
+    INTERFACE_INCLUDE_DIRECTORIES "${_crom_prefix}/include")
+  unset(_crom_prefix)
+endif()

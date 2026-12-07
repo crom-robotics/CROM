@@ -1,0 +1,78 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Compiles a real C program against the header and the library, and runs it: the header is
+//! valid C (and C++), it matches what the library exports, and the calling convention agrees.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+// Directory where cargo put libcrom_c.so: the profile directory, some levels above this test
+// executable. `cargo test` alone does not produce the shared library: `cargo build` does.
+fn library_dir() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    exe.ancestors()
+        .find(|dir| dir.join("libcrom_c.so").exists())
+        .unwrap_or_else(|| {
+            panic!("libcrom_c.so not found above {}: run `cargo build -p crom-sys` (same profile) first", exe.display())
+        })
+        .to_path_buf()
+}
+
+fn build_and_run(compiler: &str, extra: &[&str], tag: &str) {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let lib = library_dir();
+    let work = PathBuf::from(format!("/dev/shm/crom-sys-c-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let program = work.join("smoke");
+    let compiled = Command::new(compiler)
+        .args(extra)
+        .args(["-Wall", "-Wextra", "-Werror", "-pedantic"])
+        .arg("-I")
+        .arg(manifest.join("include"))
+        .arg(manifest.join("tests/c/smoke.c"))
+        .arg("-L")
+        .arg(&lib)
+        .args(["-lcrom_c", "-o"])
+        .arg(&program)
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run {compiler}: {e}"));
+    assert!(compiled.status.success(), "{compiler} failed:\n{}", String::from_utf8_lossy(&compiled.stderr));
+    // The program asks for the versioned name; an installation provides it, here a link does.
+    std::os::unix::fs::symlink(lib.join("libcrom_c.so"), work.join("libcrom_c.so.0")).unwrap();
+    let run = Command::new(&program).arg(work.join("shm")).env("LD_LIBRARY_PATH", &work).output().unwrap();
+    let (out, err) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    assert!(run.status.success() && out.trim() == "ok", "the C program failed: {out}{err}");
+    // It cleaned up after itself: no slot is left.
+    let left: Vec<_> = std::fs::read_dir(work.join("shm"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".data"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn a_c_program_uses_the_library() {
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    build_and_run(&cc, &["-std=c99"], "c");
+}
+
+#[test]
+fn the_header_is_valid_cpp_too() {
+    let cxx = std::env::var("CXX").unwrap_or_else(|_| "c++".to_string());
+    build_and_run(&cxx, &["-x", "c++", "-std=c++17", "-Wno-pedantic"], "cpp");
+}

@@ -1,0 +1,608 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The C interface, called the way foreign code calls it: good use, and every kind of misuse
+//! that must end in an error code instead of a crash.
+
+use crom_c::*;
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+const TYPE: &str = "std_msgs/msg/String";
+const DOMAIN: u32 = 4;
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-sys-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        TestDir(dir)
+    }
+
+    fn c(&self) -> CString {
+        CString::new(self.0.to_str().unwrap()).unwrap()
+    }
+
+    fn component(&self, name: &str) -> *mut crom_component_t {
+        let (name, dir) = (c(name), self.c());
+        let mut component = null_mut();
+        let status = unsafe { crom_component_create_in(name.as_ptr(), null(), DOMAIN, dir.as_ptr(), &mut component) };
+        assert_eq!(status, CROM_OK, "{}", last_error());
+        assert!(!component.is_null());
+        component
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn c(text: &str) -> CString {
+    CString::new(text).unwrap()
+}
+
+fn last_error() -> String {
+    unsafe { CStr::from_ptr(crom_last_error()) }.to_str().unwrap().to_string()
+}
+
+fn connect_out(component: *mut crom_component_t, topic: &str, options: Option<crom_options_t>) -> *mut crom_out_t {
+    let (topic, ty) = (c(topic), c(TYPE));
+    let mut out = null_mut();
+    let options = options.as_ref().map_or(null(), |o| o as *const _);
+    let status = unsafe { crom_connect_out(component, topic.as_ptr(), ty.as_ptr(), options, &mut out) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    out
+}
+
+fn connect_in(component: *mut crom_component_t, topic: &str) -> *mut crom_in_t {
+    let (topic, ty) = (c(topic), c(TYPE));
+    let mut input = null_mut();
+    let status = unsafe { crom_connect_in(component, topic.as_ptr(), ty.as_ptr(), null(), &mut input) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    input
+}
+
+// What `take` or `latest` hands out, copied.
+fn sample(
+    f: unsafe extern "C" fn(*mut crom_in_t, *mut *const u8, *mut usize, *mut crom_sample_info_t, *mut bool) -> i32,
+    input: *mut crom_in_t,
+) -> Option<(Vec<u8>, crom_sample_info_t)> {
+    let (mut data, mut len, mut info, mut available) = (null(), 0usize, crom_sample_info_t::default(), false);
+    assert_eq!(unsafe { f(input, &mut data, &mut len, &mut info, &mut available) }, CROM_OK, "{}", last_error());
+    available.then(|| (unsafe { std::slice::from_raw_parts(data, len) }.to_vec(), info))
+}
+
+fn set(out: *mut crom_out_t, bytes: &[u8]) -> u64 {
+    let mut seq = 0;
+    assert_eq!(unsafe { crom_out_set(out, bytes.as_ptr(), bytes.len(), &mut seq) }, CROM_OK, "{}", last_error());
+    seq
+}
+
+#[test]
+fn versions_and_defaults() {
+    assert_eq!(crom_abi_version(), ABI_VERSION);
+    let header = include_str!("../include/crom/crom.h");
+    assert!(header.contains(&format!("#define CROM_ABI_VERSION {ABI_VERSION}u")), "header and library disagree");
+    let o = crom_options_default();
+    assert_eq!((o.capacity, o.max_readers, o.depth, o.reliable, o.transient_local), (65536, 8, 10, true, false));
+}
+
+#[test]
+fn the_header_declares_every_exported_function_and_status() {
+    let header = include_str!("../include/crom/crom.h");
+    let source = include_str!("../src/lib.rs");
+    let mut exported = 0;
+    for line in source.lines() {
+        let Some(rest) = line.strip_prefix("pub unsafe extern \"C\" fn ").or(line.strip_prefix("pub extern \"C\" fn "))
+        else {
+            continue;
+        };
+        let name = rest.split('(').next().unwrap();
+        assert!(header.contains(&format!("{name}(")), "{name} is exported but not in the header");
+        exported += 1;
+    }
+    assert!(exported >= 20, "only {exported} functions found");
+    for (name, value) in [
+        ("CROM_OK", CROM_OK),
+        ("CROM_ERR_ARGUMENT", CROM_ERR_ARGUMENT),
+        ("CROM_ERR_NAME", CROM_ERR_NAME),
+        ("CROM_ERR_DOMAIN", CROM_ERR_DOMAIN),
+        ("CROM_ERR_TYPE", CROM_ERR_TYPE),
+        ("CROM_ERR_TYPE_MISMATCH", CROM_ERR_TYPE_MISMATCH),
+        ("CROM_ERR_TOO_LARGE", CROM_ERR_TOO_LARGE),
+        ("CROM_ERR_MESSAGE", CROM_ERR_MESSAGE),
+        ("CROM_ERR_SHM", CROM_ERR_SHM),
+        ("CROM_ERR_IO", CROM_ERR_IO),
+        ("CROM_ERR_INTERNAL", CROM_ERR_INTERNAL),
+    ] {
+        assert!(header.contains(&format!("{name} = {value}")), "{name} = {value} is not in the header");
+    }
+}
+
+#[test]
+fn set_take_latest_and_drain() {
+    let t = TestDir::new();
+    let component = t.component("node");
+    let out = connect_out(component, "/t", None);
+    let other = connect_out(component, "/t", None);
+    let input = connect_in(component, "/t");
+    unsafe {
+        assert_eq!(CStr::from_ptr(crom_in_topic(input)).to_str(), Ok("/t"));
+        assert_eq!(CStr::from_ptr(crom_out_topic(out)).to_str(), Ok("/t"));
+        assert_eq!(crom_out_capacity(out), 65536);
+    }
+    assert_eq!(sample(crom_in_take, input), None);
+    assert_eq!(sample(crom_in_latest, input), None);
+
+    assert_eq!(set(out, b"one"), 1);
+    let mut updated = false;
+    assert_eq!(unsafe { crom_in_updated(input, &mut updated) }, CROM_OK);
+    assert!(updated);
+    let (bytes, info) = sample(crom_in_take, input).unwrap();
+    assert_eq!((bytes.as_slice(), info.seq), (&b"one"[..], 1));
+    assert!(info.stamp_ns > 0);
+    assert_eq!(sample(crom_in_take, input), None, "taken once");
+    assert_eq!(sample(crom_in_latest, input).unwrap().0, b"one");
+    assert_eq!(unsafe { (crom_in_has_writer(input), crom_in_writers(input)) }, (true, 2));
+
+    // An empty message is a message; a null pointer is fine for it.
+    let mut seq = 0;
+    assert_eq!(unsafe { crom_out_set(out, null(), 0, &mut seq) }, CROM_OK);
+    assert_eq!(seq, 2);
+    assert_eq!(sample(crom_in_take, input).unwrap().0, b"");
+
+    // Two writers publish: drain hands out one each, oldest first, with who wrote it.
+    set(out, b"from out");
+    set(other, b"from other");
+    unsafe extern "C" fn collect(data: *const u8, len: usize, info: *const crom_sample_info_t, user: *mut c_void) {
+        let seen = unsafe { &mut *user.cast::<Vec<(Vec<u8>, u64)>>() };
+        seen.push((unsafe { std::slice::from_raw_parts(data, len) }.to_vec(), unsafe { (*info).writer }));
+    }
+    let mut seen: Vec<(Vec<u8>, u64)> = Vec::new();
+    let mut count = 99;
+    let status = unsafe { crom_in_drain(input, Some(collect), (&mut seen as *mut Vec<_>).cast(), &mut count) };
+    assert_eq!((status, count, seen.len()), (CROM_OK, 2, 2));
+    assert_eq!((seen[0].0.as_slice(), seen[1].0.as_slice()), (&b"from out"[..], &b"from other"[..]));
+    assert_ne!(seen[0].1, seen[1].1);
+    // The count is optional.
+    assert_eq!(unsafe { crom_in_drain(input, Some(collect), (&mut seen as *mut Vec<_>).cast(), null_mut()) }, CROM_OK);
+    assert_eq!(seen.len(), 2, "nothing new");
+
+    unsafe {
+        crom_in_destroy(input);
+        crom_out_destroy(out);
+        crom_out_destroy(other);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn writing_in_place() {
+    let t = TestDir::new();
+    let component = t.component("node");
+    let options = crom_options_t { capacity: 32, ..crom_options_default() };
+    let out = connect_out(component, "/in_place", Some(options));
+    let input = connect_in(component, "/in_place");
+
+    unsafe extern "C" fn fill(buffer: *mut u8, capacity: usize, user: *mut c_void) -> i64 {
+        let wanted = unsafe { *user.cast::<i64>() };
+        // What the callback is told is the real size of the buffer.
+        assert_eq!(capacity, 32);
+        if wanted >= 0 {
+            unsafe { std::ptr::write_bytes(buffer, 0x5a, (wanted as usize).min(capacity)) };
+        }
+        wanted
+    }
+    let mut seq = 0;
+    for (wanted, status, published) in [
+        (10i64, CROM_OK, true),
+        (0, CROM_OK, true),
+        (32, CROM_OK, true),
+        (33, CROM_ERR_TOO_LARGE, false),
+        (-1, CROM_ERR_MESSAGE, false),
+        (i64::MIN, CROM_ERR_MESSAGE, false),
+        (i64::MAX, CROM_ERR_TOO_LARGE, false),
+        (5, CROM_OK, true),
+    ] {
+        let mut wanted = wanted;
+        let before = seq;
+        let got = unsafe { crom_out_set_with(out, Some(fill), (&mut wanted as *mut i64).cast(), &mut seq) };
+        assert_eq!(got, status, "{wanted}: {}", last_error());
+        if published {
+            assert_eq!(seq, before + 1, "{wanted}");
+            let (bytes, _) = sample(crom_in_take, input).expect("published");
+            assert_eq!(bytes, vec![0x5a; wanted as usize]);
+        } else {
+            assert_eq!(seq, before, "a failed call leaves its outputs untouched");
+            assert_eq!(sample(crom_in_take, input), None, "nothing was published");
+            assert!(!last_error().is_empty());
+        }
+    }
+    unsafe {
+        crom_in_destroy(input);
+        crom_out_destroy(out);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn waiting_and_remapping() {
+    let t = TestDir::new();
+    let component = t.component("node");
+    let out = connect_out(component, "/a", None);
+    let input = connect_in(component, "/b");
+    let mut flag = true;
+    // Nothing comes: a zero, a negative and a short wait all time out.
+    for ns in [0i64, -5, i64::MIN, 2_000_000] {
+        assert_eq!(unsafe { crom_in_wait(input, ns, &mut flag) }, CROM_OK);
+        assert!(!flag, "{ns}");
+    }
+    // Waiting for data on a topic that has none does not switch, and changes nothing.
+    flag = true;
+    let a = c("/a");
+    assert_eq!(unsafe { crom_in_remap(input, a.as_ptr(), 2_000_000, &mut flag) }, CROM_OK);
+    assert!(!flag);
+    assert_eq!(unsafe { CStr::from_ptr(crom_in_topic(input)) }.to_str(), Ok("/b"));
+    // With data it switches; the flag is optional.
+    set(out, b"x");
+    assert_eq!(unsafe { crom_in_remap(input, a.as_ptr(), 5_000_000_000, null_mut()) }, CROM_OK);
+    assert_eq!(unsafe { CStr::from_ptr(crom_in_topic(input)) }.to_str(), Ok("/a"));
+    assert_eq!(unsafe { crom_in_wait(input, 5_000_000_000, &mut flag) }, CROM_OK);
+    assert!(flag);
+    assert_eq!(sample(crom_in_take, input).unwrap().0, b"x");
+
+    // The output moves: the input follows it by name.
+    let moved = c("moved");
+    assert_eq!(unsafe { crom_out_remap(out, moved.as_ptr()) }, CROM_OK);
+    assert_eq!(unsafe { CStr::from_ptr(crom_out_topic(out)) }.to_str(), Ok("/moved"));
+    assert_eq!(unsafe { crom_in_remap(input, moved.as_ptr(), -1, &mut flag) }, CROM_OK);
+    assert!(flag);
+    assert_eq!(set(out, b"y"), 1);
+    assert_eq!(sample(crom_in_take, input).unwrap().0, b"y");
+    // A bad name is refused and nothing moves.
+    let bad = c("bad name");
+    assert_eq!(unsafe { crom_out_remap(out, bad.as_ptr()) }, CROM_ERR_NAME);
+    assert_eq!(unsafe { crom_in_remap(input, bad.as_ptr(), -1, &mut flag) }, CROM_ERR_NAME);
+    assert_eq!(unsafe { CStr::from_ptr(crom_out_topic(out)) }.to_str(), Ok("/moved"));
+    assert_eq!(unsafe { CStr::from_ptr(crom_in_topic(input)) }.to_str(), Ok("/moved"));
+    unsafe {
+        crom_in_destroy(input);
+        crom_out_destroy(out);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn null_pointers_are_errors_not_crashes() {
+    let t = TestDir::new();
+    let component = t.component("node");
+    let out = connect_out(component, "/t", None);
+    let input = connect_in(component, "/t");
+    let (name, ty, dir) = (c("x"), c(TYPE), t.c());
+    let (mut flag, mut seq, mut len, mut data, mut info) =
+        (true, 77u64, 5usize, null::<u8>(), crom_sample_info_t::default());
+    let mut comp_out: *mut crom_component_t = null_mut();
+    let mut in_out: *mut crom_in_t = null_mut();
+    let mut out_out: *mut crom_out_t = null_mut();
+    let mut json: *mut c_char = null_mut();
+    unsafe extern "C" fn fill(_: *mut u8, _: usize, _: *mut c_void) -> i64 {
+        0
+    }
+    unsafe extern "C" fn receive(_: *const u8, _: usize, _: *const crom_sample_info_t, _: *mut c_void) {}
+
+    let calls: Vec<(&str, i32)> = unsafe {
+        vec![
+            ("create: name", crom_component_create(null(), null(), &mut comp_out)),
+            ("create: out", crom_component_create(name.as_ptr(), null(), null_mut())),
+            ("create_in: name", crom_component_create_in(null(), null(), DOMAIN, dir.as_ptr(), &mut comp_out)),
+            ("create_in: out", crom_component_create_in(name.as_ptr(), null(), DOMAIN, dir.as_ptr(), null_mut())),
+            ("description: component", crom_type_description(null_mut(), ty.as_ptr(), &mut json)),
+            ("description: type", crom_type_description(component, null(), &mut json)),
+            ("description: out", crom_type_description(component, ty.as_ptr(), null_mut())),
+            ("connect_in: component", crom_connect_in(null_mut(), name.as_ptr(), ty.as_ptr(), null(), &mut in_out)),
+            ("connect_in: topic", crom_connect_in(component, null(), ty.as_ptr(), null(), &mut in_out)),
+            ("connect_in: type", crom_connect_in(component, name.as_ptr(), null(), null(), &mut in_out)),
+            ("connect_in: out", crom_connect_in(component, name.as_ptr(), ty.as_ptr(), null(), null_mut())),
+            ("connect_out: component", crom_connect_out(null_mut(), name.as_ptr(), ty.as_ptr(), null(), &mut out_out)),
+            ("connect_out: topic", crom_connect_out(component, null(), ty.as_ptr(), null(), &mut out_out)),
+            ("connect_out: type", crom_connect_out(component, name.as_ptr(), null(), null(), &mut out_out)),
+            ("connect_out: out", crom_connect_out(component, name.as_ptr(), ty.as_ptr(), null(), null_mut())),
+            ("updated: input", crom_in_updated(null_mut(), &mut flag)),
+            ("updated: out", crom_in_updated(input, null_mut())),
+            ("wait: input", crom_in_wait(null_mut(), 0, &mut flag)),
+            ("wait: out", crom_in_wait(input, 0, null_mut())),
+            ("take: input", crom_in_take(null_mut(), &mut data, &mut len, &mut info, &mut flag)),
+            ("take: data", crom_in_take(input, null_mut(), &mut len, &mut info, &mut flag)),
+            ("take: len", crom_in_take(input, &mut data, null_mut(), &mut info, &mut flag)),
+            ("take: info", crom_in_take(input, &mut data, &mut len, null_mut(), &mut flag)),
+            ("take: available", crom_in_take(input, &mut data, &mut len, &mut info, null_mut())),
+            ("latest: input", crom_in_latest(null_mut(), &mut data, &mut len, &mut info, &mut flag)),
+            ("latest: data", crom_in_latest(input, null_mut(), &mut len, &mut info, &mut flag)),
+            ("drain: input", crom_in_drain(null_mut(), Some(receive), null_mut(), null_mut())),
+            ("drain: callback", crom_in_drain(input, None, null_mut(), null_mut())),
+            ("in remap: input", crom_in_remap(null_mut(), name.as_ptr(), -1, null_mut())),
+            ("in remap: topic", crom_in_remap(input, null(), -1, null_mut())),
+            ("set: output", crom_out_set(null_mut(), b"x".as_ptr(), 1, &mut seq)),
+            ("set: data", crom_out_set(out, null(), 1, &mut seq)),
+            ("set: huge", crom_out_set(out, b"x".as_ptr(), usize::MAX, &mut seq)),
+            ("set_with: output", crom_out_set_with(null_mut(), Some(fill), null_mut(), &mut seq)),
+            ("set_with: callback", crom_out_set_with(out, None, null_mut(), &mut seq)),
+            ("out remap: output", crom_out_remap(null_mut(), name.as_ptr())),
+            ("out remap: topic", crom_out_remap(out, null())),
+        ]
+    };
+    for (what, status) in calls {
+        assert_eq!(status, CROM_ERR_ARGUMENT, "{what}");
+    }
+    assert!(last_error().contains("null"), "{}", last_error());
+    // No output argument was written by a failed call.
+    assert!(comp_out.is_null() && in_out.is_null() && out_out.is_null() && json.is_null());
+    assert_eq!((flag, seq, len, data), (true, 77, 5, null()));
+
+    // Calls that return a value answer something harmless for a null handle.
+    unsafe {
+        assert_eq!(CStr::from_ptr(crom_in_topic(null())).to_bytes(), b"");
+        assert_eq!(CStr::from_ptr(crom_out_topic(null())).to_bytes(), b"");
+        assert_eq!((crom_in_has_writer(null()), crom_in_writers(null()), crom_out_capacity(null())), (false, 0, 0));
+        crom_in_destroy(null_mut());
+        crom_out_destroy(null_mut());
+        crom_component_destroy(null_mut());
+        crom_string_free(null_mut());
+    }
+    // And everything still works afterwards.
+    assert_eq!(set(out, b"still fine"), 1);
+    assert_eq!(sample(crom_in_take, input).unwrap().0, b"still fine");
+    unsafe {
+        crom_in_destroy(input);
+        crom_out_destroy(out);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn bad_text_and_bad_values_are_refused() {
+    let t = TestDir::new();
+    let component = t.component("node");
+    let (ty, dir, good) = (c(TYPE), t.c(), c("/good"));
+    let not_utf8: &[u8] = b"/caf\xe9\0";
+    let latin = not_utf8.as_ptr().cast::<c_char>();
+    let mut comp_out: *mut crom_component_t = null_mut();
+    let mut in_out: *mut crom_in_t = null_mut();
+    let mut out_out: *mut crom_out_t = null_mut();
+    let mut json: *mut c_char = null_mut();
+    unsafe {
+        // Text that is not UTF-8, wherever text is taken.
+        assert_eq!(crom_component_create_in(latin, null(), DOMAIN, dir.as_ptr(), &mut comp_out), CROM_ERR_ARGUMENT);
+        assert_eq!(
+            crom_component_create_in(good.as_ptr(), latin, DOMAIN, dir.as_ptr(), &mut comp_out),
+            CROM_ERR_ARGUMENT
+        );
+        assert_eq!(crom_component_create_in(good.as_ptr(), null(), DOMAIN, latin, &mut comp_out), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_connect_in(component, latin, ty.as_ptr(), null(), &mut in_out), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_connect_out(component, good.as_ptr(), latin, null(), &mut out_out), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_type_description(component, latin, &mut json), CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("UTF-8"), "{}", last_error());
+
+        // Names against the ROS rules.
+        for bad in ["", "a b", "/a//b", "9lives", "~", "a/"] {
+            let bad_c = c(bad);
+            assert_eq!(
+                crom_component_create_in(bad_c.as_ptr(), null(), DOMAIN, dir.as_ptr(), &mut comp_out),
+                CROM_ERR_NAME,
+                "node {bad:?}"
+            );
+        }
+        for bad in ["", "a b", "/a//b", "/"] {
+            let bad_c = c(bad);
+            assert_eq!(
+                crom_connect_in(component, bad_c.as_ptr(), ty.as_ptr(), null(), &mut in_out),
+                CROM_ERR_NAME,
+                "topic {bad:?}"
+            );
+            assert_eq!(
+                crom_connect_out(component, bad_c.as_ptr(), ty.as_ptr(), null(), &mut out_out),
+                CROM_ERR_NAME,
+                "topic {bad:?}"
+            );
+        }
+        let (space, relative) = (c("not a namespace"), c("relative/dir"));
+        assert_eq!(
+            crom_component_create_in(good.as_ptr().add(1), space.as_ptr(), DOMAIN, dir.as_ptr(), &mut comp_out),
+            CROM_ERR_NAME
+        );
+        // Domain out of range, and a directory that is not absolute.
+        assert_eq!(
+            crom_component_create_in(good.as_ptr().add(1), null(), 233, dir.as_ptr(), &mut comp_out),
+            CROM_ERR_DOMAIN
+        );
+        assert_eq!(
+            crom_component_create_in(good.as_ptr().add(1), null(), DOMAIN, relative.as_ptr(), &mut comp_out),
+            CROM_ERR_DOMAIN
+        );
+        // Types that do not exist or are not type names.
+        for bad in ["", "String", "std_msgs/msg/NoSuchType", "no_such_pkg/msg/String", "std_msgs/String/extra/more"] {
+            let bad_c = c(bad);
+            assert_eq!(
+                crom_connect_in(component, good.as_ptr(), bad_c.as_ptr(), null(), &mut in_out),
+                CROM_ERR_TYPE,
+                "type {bad:?}"
+            );
+            assert_eq!(crom_type_description(component, bad_c.as_ptr(), &mut json), CROM_ERR_TYPE, "type {bad:?}");
+        }
+    }
+    assert!(comp_out.is_null() && in_out.is_null() && out_out.is_null() && json.is_null());
+
+    // Options whose flags hold garbage (a C caller can leave anything in a bool).
+    let mut raw = [0u8; std::mem::size_of::<crom_options_t>()];
+    let options = crom_options_default();
+    unsafe {
+        std::ptr::copy_nonoverlapping((&options as *const crom_options_t).cast::<u8>(), raw.as_mut_ptr(), raw.len())
+    };
+    let flag_offset = std::mem::size_of::<usize>() + 8;
+    for garbage in [2u8, 0x80, 0xff] {
+        for which in 0..2 {
+            let mut bytes = raw;
+            bytes[flag_offset + which] = garbage;
+            // Aligned storage for the struct.
+            let mut holder = std::mem::MaybeUninit::<crom_options_t>::uninit();
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), holder.as_mut_ptr().cast::<u8>(), bytes.len()) };
+            let status =
+                unsafe { crom_connect_out(component, good.as_ptr(), ty.as_ptr(), holder.as_ptr(), &mut out_out) };
+            assert_eq!(status, CROM_ERR_ARGUMENT, "flag {which} = {garbage}");
+        }
+    }
+    // Options out of range for the store are its error, not a crash.
+    let huge = crom_options_t { capacity: usize::MAX, ..options };
+    let status = unsafe { crom_connect_out(component, good.as_ptr(), ty.as_ptr(), &huge, &mut out_out) };
+    assert_eq!(status, CROM_ERR_SHM, "{}", last_error());
+    assert!(out_out.is_null());
+    // A topic that admits no reader is legal: it can be written, and nobody can connect to it.
+    let closed = connect_out(component, "/closed", Some(crom_options_t { max_readers: 0, ..options }));
+    assert_eq!(set(closed, b"x"), 1);
+    let (topic, mut input) = (c("/closed"), null_mut());
+    assert_eq!(unsafe { crom_connect_in(component, topic.as_ptr(), ty.as_ptr(), null(), &mut input) }, CROM_ERR_SHM);
+    assert!(input.is_null());
+    unsafe {
+        crom_out_destroy(closed);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn type_clashes_and_full_topics() {
+    let t = TestDir::new();
+    let component = t.component("node");
+    let narrow = crom_options_t { max_readers: 1, capacity: 16, ..crom_options_default() };
+    let out = connect_out(component, "/t", Some(narrow));
+    let (topic, other_type) = (c("/t"), c("std_msgs/msg/Int32"));
+    let mut input = null_mut();
+    unsafe {
+        assert_eq!(
+            crom_connect_in(component, topic.as_ptr(), other_type.as_ptr(), null(), &mut input),
+            CROM_ERR_TYPE_MISMATCH
+        );
+        assert!(input.is_null());
+    }
+    let first = connect_in(component, "/t");
+    unsafe {
+        let ty = c(TYPE);
+        assert_eq!(crom_connect_in(component, topic.as_ptr(), ty.as_ptr(), null(), &mut input), CROM_ERR_SHM);
+        assert!(last_error().contains("reader"), "{}", last_error());
+        let mut seq = 9;
+        assert_eq!(crom_out_set(out, [0u8; 17].as_ptr(), 17, &mut seq), CROM_ERR_TOO_LARGE);
+        assert_eq!(seq, 9);
+        assert!(last_error().contains("17") && last_error().contains("16"), "{}", last_error());
+        crom_in_destroy(first);
+        crom_out_destroy(out);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn the_error_text_belongs_to_the_thread_and_survives_until_the_next_failure() {
+    let t = TestDir::new();
+    let component = t.component("node") as usize;
+    assert_eq!(unsafe { crom_out_remap(null_mut(), null()) }, CROM_ERR_ARGUMENT);
+    let mine = last_error();
+    assert!(!mine.is_empty());
+    std::thread::spawn(move || {
+        assert_eq!(last_error(), "", "another thread starts clean");
+        let (topic, ty) = (c("bad name"), c(TYPE));
+        let mut input = null_mut();
+        let status = unsafe {
+            crom_connect_in(component as *mut crom_component_t, topic.as_ptr(), ty.as_ptr(), null(), &mut input)
+        };
+        assert_eq!(status, CROM_ERR_NAME);
+        assert!(last_error().contains("bad name"), "{}", last_error());
+    })
+    .join()
+    .unwrap();
+    assert_eq!(last_error(), mine, "the failure of another thread did not replace ours");
+    // A success does not erase it.
+    let out = connect_out(component as *mut crom_component_t, "/t", None);
+    assert_eq!(last_error(), mine);
+    unsafe {
+        crom_out_destroy(out);
+        crom_component_destroy(component as *mut crom_component_t);
+    }
+}
+
+#[test]
+fn type_descriptions() {
+    let t = TestDir::new();
+    let component = t.component("node");
+    let ty = c("std_msgs/msg/Header");
+    let mut json: *mut c_char = null_mut();
+    assert_eq!(unsafe { crom_type_description(component, ty.as_ptr(), &mut json) }, CROM_OK, "{}", last_error());
+    let text = unsafe { CStr::from_ptr(json) }.to_str().unwrap().to_string();
+    unsafe { crom_string_free(json) };
+    assert!(text.starts_with("{\"type_description\": {\"type_name\": \"std_msgs/msg/Header\""), "{text}");
+    assert!(text.contains("\"name\": \"frame_id\"") && text.contains("builtin_interfaces/msg/Time"), "{text}");
+    unsafe { crom_component_destroy(component) };
+}
+
+#[test]
+fn handles_outlive_their_component_and_work_across_threads() {
+    let t = TestDir::new();
+    let component = t.component("node");
+    let out = connect_out(component, "/t", None) as usize;
+    let input = connect_in(component, "/t") as usize;
+    unsafe { crom_component_destroy(component) };
+    // One handle per thread: a writer thread and a reader thread.
+    let writer = std::thread::spawn(move || {
+        for i in 1..=2000u64 {
+            assert_eq!(set(out as *mut crom_out_t, &i.to_le_bytes()), i);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        unsafe { crom_out_destroy(out as *mut crom_out_t) };
+    });
+    let reader = std::thread::spawn(move || {
+        let input = input as *mut crom_in_t;
+        let mut last = 0u64;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while last < 2000 {
+            assert!(std::time::Instant::now() < deadline, "stuck at {last}");
+            let mut flag = false;
+            assert_eq!(unsafe { crom_in_wait(input, 50_000_000, &mut flag) }, CROM_OK);
+            if let Some((bytes, info)) = sample(crom_in_take, input) {
+                let value = u64::from_le_bytes(bytes.try_into().unwrap());
+                assert!(value > last && value == info.seq, "{value} after {last}");
+                last = value;
+            }
+        }
+        unsafe { crom_in_destroy(input) };
+    });
+    writer.join().unwrap();
+    reader.join().unwrap();
+    // Everything was released: the directory holds no slot any more.
+    assert!(crom_c_slots(&t).is_empty());
+}
+
+fn crom_c_slots(t: &TestDir) -> Vec<String> {
+    std::fs::read_dir(&t.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".data"))
+        .collect()
+}

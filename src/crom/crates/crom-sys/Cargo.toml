@@ -1,0 +1,19 @@
+[package]
+name = "crom-sys"
+description = "CROM C interface: the stable boundary the C++ and Python APIs are built on"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+# libcrom_c.so / libcrom_c.a, and an rlib so that the tests can call the same functions
+name = "crom_c"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+crom = { path = "../crom" }

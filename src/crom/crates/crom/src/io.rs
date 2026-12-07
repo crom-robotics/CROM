@@ -376,6 +376,11 @@ impl RawIn {
         }
     }
 
+    /// The newest sample if it has not been taken yet, borrowed from shared memory.
+    pub(crate) fn take_borrowed(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
+        self.sources.take()
+    }
+
     /// Calls `f` with the sample of each writer that has not been taken yet, oldest first.
     pub(crate) fn take_each(&mut self, f: impl FnMut(&[u8], SampleInfo) -> Result<(), Error>) -> Result<usize, Error> {
         self.sources.take_each(f)
@@ -790,5 +795,112 @@ impl DynOut {
             .encode(value)
             .map_err(|e| Error::Message { topic: self.raw.topic().to_string(), reason: e.to_string() })?;
         self.raw.set(&bytes)
+    }
+}
+
+/// A topic open for reading, as encoded bytes (CDR, with its 4-byte header).
+///
+/// For code that brings its own encoding: bindings to other languages, bridges, recorders.
+#[derive(Debug)]
+pub struct BytesIn {
+    raw: RawIn,
+}
+
+impl BytesIn {
+    pub(crate) fn new(raw: RawIn) -> Self {
+        BytesIn { raw }
+    }
+
+    /// Fully qualified topic name.
+    pub fn topic(&self) -> &str {
+        self.raw.topic()
+    }
+
+    /// True when a sample newer than the last one taken is available.
+    pub fn updated(&mut self) -> Result<bool, Error> {
+        self.raw.updated()
+    }
+
+    /// Blocks until [`BytesIn::updated`] would be true, for at most `timeout`.
+    pub fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+        self.raw.wait(timeout)
+    }
+
+    /// The newest sample if it has not been taken yet, borrowed from shared memory.
+    /// It stays untouched until the next call on this input.
+    pub fn take(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
+        self.raw.take_borrowed()
+    }
+
+    /// The newest sample the topic holds, taken before or not, borrowed from shared memory.
+    pub fn latest(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
+        self.raw.latest()
+    }
+
+    /// Calls `f` with the new sample of every writer of the topic, oldest first. See [`In::drain`].
+    pub fn drain(&mut self, mut f: impl FnMut(&[u8], SampleInfo)) -> Result<usize, Error> {
+        self.raw.take_each(|bytes, info| {
+            f(bytes, info);
+            Ok(())
+        })
+    }
+
+    /// Points this input at another topic of the same type, while running. See [`In::remap`].
+    pub fn remap(&mut self, name: &str) -> Result<(), Error> {
+        self.raw.remap(name, None).map(|_| ())
+    }
+
+    /// Like [`BytesIn::remap`], but only once the new topic has data. See [`In::remap_when_ready`].
+    pub fn remap_when_ready(&mut self, name: &str, timeout: Duration) -> Result<bool, Error> {
+        self.raw.remap(name, Some(timeout))
+    }
+
+    /// Whether the topic currently has a live writer.
+    pub fn has_writer(&self) -> bool {
+        self.raw.has_writer()
+    }
+
+    /// How many live writers the topic has, as of the last read.
+    pub fn writers(&self) -> usize {
+        self.raw.writers()
+    }
+}
+
+/// A topic open for writing, as encoded bytes (CDR, with its 4-byte header).
+#[derive(Debug)]
+pub struct BytesOut {
+    raw: RawOut,
+}
+
+impl BytesOut {
+    pub(crate) fn new(raw: RawOut) -> Self {
+        BytesOut { raw }
+    }
+
+    /// Fully qualified topic name.
+    pub fn topic(&self) -> &str {
+        self.raw.topic()
+    }
+
+    /// Largest message this topic accepts.
+    pub fn capacity(&self) -> usize {
+        self.raw.capacity()
+    }
+
+    /// Publishes a copy of `bytes`. Returns its sequence number.
+    pub fn set(&mut self, bytes: &[u8]) -> Result<u64, Error> {
+        self.raw.set(bytes)
+    }
+
+    /// Lends a shared memory buffer of the full capacity to `fill`, which returns how
+    /// many bytes it wrote; publishes exactly those, without copying them. Nothing is
+    /// published if `fill` fails or reports more than the capacity.
+    pub fn set_with(&mut self, fill: impl FnOnce(&mut [u8]) -> Result<usize, MessageError>) -> Result<u64, Error> {
+        self.raw.set_in_place(fill)
+    }
+
+    /// Moves this output to another topic name, while running. See [`Out::remap`].
+    pub fn remap(&mut self, name: &str) -> Result<(), Error> {
+        self.raw.remap(name)
     }
 }

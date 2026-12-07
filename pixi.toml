@@ -19,7 +19,7 @@ RMW_IMPLEMENTATION = "rmw_zenoh_cpp"
 [tasks]
 router = "ros2 run rmw_zenoh_cpp rmw_zenohd"
 # Rust workspace, through a wrapper that cleans the environment and caps memory
-test = "tools/cargo.sh test --workspace && CROM_PKG=crom_examples tools/cargo.sh test && CROM_PKG=crom_bench tools/cargo.sh test"
+test = "tools/cargo.sh build -p crom-sys && tools/cargo.sh test --workspace && CROM_PKG=crom_examples tools/cargo.sh test && CROM_PKG=crom_bench tools/cargo.sh test"
 lint = "tools/cargo.sh clippy --workspace --all-targets -- -D warnings && CROM_PKG=crom_examples tools/cargo.sh clippy --all-targets -- -D warnings && CROM_PKG=crom_bench tools/cargo.sh clippy --all-targets -- -D warnings"
 coverage = "tools/cargo.sh llvm-cov --workspace --summary-only"
 coverage-lcov = "tools/cargo.sh llvm-cov --workspace --lcov --output-path lcov.info"

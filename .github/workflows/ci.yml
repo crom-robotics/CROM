@@ -49,10 +49,12 @@ jobs:
       # What the ROS buildfarm does: pinned versions, no network, vendored crates only
       - name: Core
         working-directory: src/crom
-        run: >
-          pixi run -e msrv cargo test --workspace --locked --offline
-          --config 'source.crates-io.replace-with="crom-vendor"'
-          --config 'source.crom-vendor.directory="vendor"'
+        run: |
+          flags=(--workspace --locked --offline
+            --config 'source.crates-io.replace-with="crom-vendor"'
+            --config 'source.crom-vendor.directory="vendor"')
+          pixi run -e msrv cargo build "${flags[@]}"
+          pixi run -e msrv cargo test "${flags[@]}"
       - name: Examples and benchmark
         run: |
           for pkg in crom_examples crom_bench; do

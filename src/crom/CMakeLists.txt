@@ -33,7 +33,7 @@ set(CROM_CARGO_ENV
 )
 
 add_custom_target(crom_cargo_build ALL
-  COMMAND ${CROM_CARGO_ENV} ${CARGO_EXECUTABLE} build --quiet --release --workspace --bins ${CROM_CARGO_ARGS}
+  COMMAND ${CROM_CARGO_ENV} ${CARGO_EXECUTABLE} build --quiet --release --workspace --bins --lib ${CROM_CARGO_ARGS}
     --target-dir ${CROM_CARGO_TARGET_DIR}
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
   COMMENT "cargo build (CROM workspace)"
@@ -45,6 +45,14 @@ install(PROGRAMS ${CROM_CARGO_TARGET_DIR}/release/crom DESTINATION bin)
 
 # `ros2 run crom cromd`
 install(PROGRAMS ${CROM_CARGO_TARGET_DIR}/release/cromd DESTINATION lib/${PROJECT_NAME})
+
+# The C interface, which the C++ and Python APIs are built on: libcrom_c.so.0 and crom/crom.h
+install(FILES ${CROM_CARGO_TARGET_DIR}/release/libcrom_c.so DESTINATION lib RENAME libcrom_c.so.0)
+install(CODE "execute_process(COMMAND \${CMAKE_COMMAND} -E create_symlink libcrom_c.so.0
+  \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/lib/libcrom_c.so\")")
+install(DIRECTORY crates/crom-sys/include/ DESTINATION include)
+ament_export_include_directories(include)
+ament_export_libraries(crom_c)
 
 # The sources of the crates, for other packages with Rust code (see cmake/crom-extras.cmake)
 install(FILES Cargo.toml Cargo.lock DESTINATION share/${PROJECT_NAME}/cargo)
