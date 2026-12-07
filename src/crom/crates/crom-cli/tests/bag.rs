@@ -481,6 +481,7 @@ fn what_is_published_is_recorded_and_played_back() {
             delay: Duration::from_millis(50),
             topics: vec![],
             clock: false,
+            lockstep: false,
         };
         let begun = Instant::now();
         let mut said = Vec::new();
@@ -577,6 +578,7 @@ fn playing_some_topics_again_and_again_until_told_to_stop() {
         delay: Duration::ZERO,
         topics: vec!["kept".into()],
         clock: false,
+        lockstep: false,
     };
     // Told to stop a while later, in the middle of a pass. Somebody listens meanwhile.
     let begun = Instant::now();
@@ -672,6 +674,7 @@ fn a_recording_that_is_played_can_be_the_time_of_the_domain() {
         delay: Duration::from_millis(50),
         topics: vec![],
         clock: true,
+        lockstep: false,
     };
     let mut said = Vec::new();
     let done = bag::play(&mut t.component("player"), &options, &watch, |line| said.push(line.to_string())).unwrap();
@@ -716,6 +719,104 @@ fn a_recording_that_is_played_can_be_the_time_of_the_domain() {
     assert_eq!(clock.source(), crom::ClockSource::System);
 }
 
+// Plays twenty messages, one every 10 ms of the recording, in lockstep with a component
+// that looks at the topic every 4 ms and pretends to work for a while that `jitter`
+// makes different. Returns what the component saw: the instant of each step, counted
+// from the start of the recording, and the latest message there was.
+fn played_in_lockstep(jitter: u64) -> Vec<(i64, String)> {
+    let t = TestDomain::new();
+    let file = t.file("steps.mcap");
+    let mut registry = Registry::new(interfaces());
+    let codec = crom::cdr::Codec::new(&mut registry, "t/msg/Text").unwrap();
+    let mut bag = BagWriter::new(std::fs::File::create(&file).unwrap(), "test").unwrap();
+    let data = bag.add_channel(Channel { qos: Qos::default(), ..channel("/data", "t/msg/Text") }).unwrap();
+    let start = 1_500_000_000_000_000_000u64;
+    for i in 0..20u64 {
+        let bytes = codec.encode(&text(&format!("data {i}"))).unwrap();
+        bag.write(data, i as u32, start + i * 10_000_000, 0, &bytes).unwrap();
+    }
+    bag.finish().unwrap();
+
+    let mut watcher = t.component("watcher");
+    let mut input = watcher.connect_dyn("/data", "t/msg/Text", Options::default()).unwrap();
+    let playing = AtomicBool::new(true);
+    let seen = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        let watching = scope.spawn(|| {
+            let schedule = crom::Schedule::every(Duration::from_millis(4)).unwrap().handle_signals(false);
+            let mut cycle = crom::Cycle::for_component(&watcher, schedule).unwrap();
+            let mut state = jitter;
+            loop {
+                match cycle.begin(&mut ()).unwrap() {
+                    crom::Begin::Step(tick) => {
+                        if !playing.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let offset = tick.now_ns - start as i64;
+                        // Only the steps in the time of the recording: before it is
+                        // played, the clock is the one of the system.
+                        if (0..1_000_000_000).contains(&offset) {
+                            let latest = input.get().unwrap().map(|value| {
+                                let Value::Struct(fields) = value else { panic!("not a message") };
+                                let Value::String(text) = &fields[0] else { panic!("not a text") };
+                                text.clone()
+                            });
+                            seen.lock().unwrap().push((offset, latest.unwrap_or_default()));
+                            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                            std::thread::sleep(Duration::from_micros(state >> 55));
+                        }
+                        cycle.end(&mut ());
+                    }
+                    crom::Begin::Stop(_) => return,
+                    _ => {}
+                }
+            }
+        });
+        // Whatever happens below, the component is let go: a failure is not a hang.
+        struct LetGo<'a>(&'a AtomicBool);
+        impl Drop for LetGo<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _let_go = LetGo(&playing);
+        // The component is there, running by the clock of the system, when it starts.
+        std::thread::sleep(Duration::from_millis(30));
+        let options = PlayOptions {
+            file: file.clone(),
+            rate: 1000.0,
+            looping: false,
+            delay: Duration::ZERO,
+            topics: vec![],
+            clock: true,
+            lockstep: true,
+        };
+        let mut said = Vec::new();
+        let done =
+            bag::play(&mut t.component("player"), &options, &|| false, |line| said.push(line.to_string())).unwrap();
+        assert_eq!((done.messages, done.passes), (20, 1));
+        assert!(said.iter().any(|line| line.contains("in lockstep with the components")), "{said:?}");
+        playing.store(false, Ordering::SeqCst);
+        watching.join().unwrap();
+    });
+    seen.into_inner().unwrap()
+}
+
+#[test]
+fn a_recording_played_in_lockstep_gives_every_component_the_same_every_time() {
+    let first = played_in_lockstep(1);
+    // A step every 4 ms of the recording, from its first instant to its last message,
+    // each seeing exactly the messages published up to its instant: none missed, none early.
+    let expected: Vec<(i64, String)> =
+        (0..=47).map(|step| (step * 4_000_000, format!("data {}", step * 4 / 10))).collect();
+    assert_eq!(first[..expected.len()], expected[..]);
+    assert!(first.len() <= expected.len() + 1, "{first:?}");
+    // Again, with the steps taking other times, on a machine doing other things: the same.
+    for jitter in [2u64, 0xfeed, 0x1234_5678_9abc] {
+        assert_eq!(played_in_lockstep(jitter), first, "with jitter {jitter:#x}");
+    }
+}
+
 #[test]
 fn a_recording_that_was_cut_short_is_still_played() {
     let t = TestDomain::new();
@@ -757,6 +858,7 @@ fn the_command_line_of_bag() {
             delay: Duration::from_millis(500),
             topics: vec![],
             clock: false,
+            lockstep: false,
         }))
     );
     assert_eq!(
@@ -768,9 +870,13 @@ fn the_command_line_of_bag() {
             delay: Duration::ZERO,
             topics: vec!["/a".into(), "/b".into()],
             clock: false,
+            lockstep: false,
         }))
     );
     assert_eq!(parse(&args(&["clock"])), Ok(Command::Clock));
+    assert!(
+        matches!(parse(&args(&["bag", "play", "x.mcap", "--lockstep"])), Ok(Command::BagPlay(o)) if o.clock && o.lockstep)
+    );
     assert!(
         matches!(parse(&args(&["bag", "play", "x.mcap", "--clock"])), Ok(Command::BagPlay(o)) if o.clock && !o.looping)
     );

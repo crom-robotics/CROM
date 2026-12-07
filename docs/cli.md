@@ -181,6 +181,13 @@ message is published at its instant of that time, and every component (its cycle
 stamps, its transforms) lives in it. The time is also told on `/clock`, for ROS 2 nodes
 with `use_sim_time`. It is refused if the clock already has a source.
 
+With `--lockstep` time advances step by step, waiting for the components: the messages
+of an instant are published, then the cycles due at that instant run one at a time, in
+the order of the names of their components, and only then comes the next instant. Every
+replay gives every component exactly the same. `--rate` is then the fastest it may go
+(`--rate 1000`: as fast as the components compute). If a component does not end its step
+in ten seconds, the replay stops and says which.
+
 ## `crom clock`
 
 ```

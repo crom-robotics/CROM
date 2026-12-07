@@ -699,6 +699,44 @@ def test_a_recording_played_with_its_clock_is_the_time_of_everybody(processes, l
         shutil.rmtree(shm, ignore_errors=True)
 
 
+@pytest.mark.parametrize('language', TF_LANGUAGES)
+def test_a_recording_played_in_lockstep_gives_the_same_every_time(processes, language):
+    # Three seconds of transforms, played in lockstep as fast as the listener can follow:
+    # it takes a fraction of the time, the listener misses nothing, and played again it
+    # prints the same again, digit by digit.
+    shm = pathlib.Path(f'/dev/shm/crom-lockstep-{os.getpid()}')
+    shutil.rmtree(shm, ignore_errors=True)
+    env = domain_env(shm, 39)
+    crom = required('bin', 'crom')
+    file = str(processes.tmp_path / 'moon.mcap')
+    try:
+        record_the_moon(processes, crom, env, file)
+        log = processes.start(
+            'listener', [required('crom_examples', 'tf_listener' + LANGUAGES[language])], env)
+        time.sleep(0.6)
+        seen = []
+        for _ in range(3):
+            before = len(where(log))
+            began = time.monotonic()
+            play = run_to_the_end(
+                [crom, 'bag', 'play', file, '--lockstep', '--rate', '1000', '--delay', '0'], env,
+                [log])
+            assert play.returncode == 0, play.stderr
+            assert 'in lockstep with the components' in play.stdout, play.stdout
+            # Three seconds of recording, two cycles per second of it, in much less.
+            assert time.monotonic() - began < 2.0, play.stdout
+            time.sleep(0.3)
+            seen.append(where(log)[before:])
+        assert 5 <= len(seen[0]) <= 7, log.read_text()
+        for x, y, _ in seen[0]:
+            assert 1.4 < (x * x + y * y) ** 0.5 < 2.6, log.read_text()
+        assert seen[1] == seen[0] and seen[2] == seen[0], seen
+        assert clock_says(crom, env).startswith('Source: system\n')
+    finally:
+        processes.stop()
+        shutil.rmtree(shm, ignore_errors=True)
+
+
 # Rust, C++ and Python have services; every server is asked by every client.
 SERVICE_LANGUAGES = [name for name in LANGUAGES if name != 'ada']
 

@@ -321,6 +321,15 @@ fn a_source_of_time_that_was_killed_is_not_obeyed_for_ever() {
     assert!(clock.now_ns() > T0 / 2 && clock.now_ns() != T0);
 }
 
+// Runs something when it goes away, also when a test fails on its way.
+struct OnDrop<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
 // What one run in lockstep leaves: who ran at which instant, in the order it happened,
 // and what each published.
 type Trace = Vec<(String, i64, u64)>;
@@ -437,7 +446,21 @@ fn lockstep_goes_on_without_who_is_not_there_and_gives_up_on_who_does_not_answer
     let (working, idle, slow) = (t.component("working"), t.component("idle"), t.component("slow"));
     let (tx, rx) = mpsc::channel();
     let block = Arc::new(AtomicBool::new(false));
+    // The status page of the idle component, once its cycles exist.
+    let idle_status = || {
+        let found = crom_shm::scan_status(&t.domain().status_dir()).unwrap_or_default();
+        found.into_iter().find(|(_, info)| info.name == "/idle").map(|(path, _)| path)
+    };
     std::thread::scope(|scope| {
+        // Whatever happens below, everybody is let go: a failure is a failure, not a
+        // test that never ends. In the order they are dropped: last declared, first.
+        let (mut lockstep, rx) = (lockstep, rx);
+        let _free_everybody = OnDrop(|| {
+            block.store(true, Ordering::SeqCst);
+            if let Some(path) = idle_status() {
+                let _ = crom_shm::request(&path, crom::Transition::Shutdown as u64, Duration::from_secs(10));
+            }
+        });
         let running = scope.spawn(|| stepping(&working, 10, tx));
         // A component that is not active has no cycle due, and holds nobody back.
         let waiting = scope.spawn(|| {
@@ -456,13 +479,16 @@ fn lockstep_goes_on_without_who_is_not_there_and_gives_up_on_who_does_not_answer
             seen.extend(rx.try_iter());
         }
         assert_eq!(seen[..5], [T0, T0 + 10 * MS, T0 + 20 * MS, T0 + 30 * MS, T0 + 40 * MS]);
-        let idle_status = crom_shm::scan_status(&t.domain().status_dir())
-            .unwrap()
-            .into_iter()
-            .find(|(_, info)| info.name == "/idle")
-            .expect("the idle component runs cycles")
-            .0;
-        crom_shm::request(&idle_status, crom::Transition::Shutdown as u64, Duration::from_secs(10)).unwrap();
+        // (It may still be starting: its cycles are there when its status page is.)
+        let begun = Instant::now();
+        let path = loop {
+            match idle_status() {
+                Some(path) => break path,
+                None => assert!(begun.elapsed() < Duration::from_secs(20), "the idle component never ran cycles"),
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        crom_shm::request(&path, crom::Transition::Shutdown as u64, Duration::from_secs(20)).unwrap();
         waiting.join().unwrap();
 
         // A component whose step does not end: time cannot go on, and it is said who.

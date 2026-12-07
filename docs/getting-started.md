@@ -630,6 +630,18 @@ crom clock                            # in another terminal: who says what time 
 The listener finds the moon where the recording says it is; without `--clock` it would
 say that the transforms it gets are of a time long gone.
 
+With `--lockstep` the recording does not just set the time: it waits for the components.
+At each instant the cycles that are due run one at a time, always in the same order, and
+only then does time go on. Nothing depends on how fast the machine is any more:
+
+```bash
+crom bag play moon.mcap --lockstep --rate 1000
+```
+
+plays the recording as fast as the listener can follow it (a fraction of a second), the
+listener still runs every one of its cycles, and played again it prints the same again,
+digit by digit. It is how a failure seen once in a recording is seen again every time.
+
 The file is MCAP, the format `ros2 bag` uses: with the router of section 2, any of these
 works on what the other recorded.
 

@@ -30,7 +30,7 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// How an MCAP file starts and ends.
 pub const MAGIC: [u8; 8] = [0x89, b'M', b'C', b'A', b'P', b'0', b'\r', b'\n'];
@@ -673,10 +673,6 @@ pub fn info(path: &str) -> Result<BagInfo, String> {
     Ok(found)
 }
 
-fn now_ns() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
-}
-
 /// The definition of a message type and of the types it contains, as `ros2 bag` keeps
 /// it; empty if the type is not installed.
 pub fn definition<S: Source>(registry: &mut Registry<S>, ros_type: &str) -> String {
@@ -886,7 +882,10 @@ pub fn record<S: Source, R: Source>(
 
     let (done, held) = (AtomicBool::new(false), AtomicUsize::new(0));
     let (tx, rx) = mpsc::channel::<Taken>();
-    let started = (Instant::now(), now_ns());
+    // By the clock of the domain: what is recorded while a recording is played with its
+    // clock is in the time of that recording.
+    let clock = component.clock().clone();
+    let started = (Instant::now(), u64::try_from(clock.now_ns()).unwrap_or(0));
     // Topic, type, messages, missed, the last sequence number of each writer; by channel.
     let mut topics: Vec<(RecordedTopic, BTreeMap<u64, u64>)> = Vec::new();
     let mut waiting: Vec<Taken> = Vec::new();
@@ -909,9 +908,11 @@ pub fn record<S: Source, R: Source>(
         };
         let (mut ready, rest): (Vec<Taken>, Vec<Taken>) = std::mem::take(waiting).into_iter().partition(is_ready);
         *waiting = rest;
+        // By instant; what has the same one, by topic and number: the same file whatever
+        // order the topics were read in.
         ready.sort_by_key(|t| match t {
-            Taken::Message { stamp_ns, .. } => *stamp_ns,
-            Taken::Failed { .. } => i64::MIN,
+            Taken::Message { stamp_ns, channel, seq, .. } => (*stamp_ns, *channel, *seq),
+            Taken::Failed { .. } => (i64::MIN, 0, 0),
         });
         for taken in ready {
             match taken {
@@ -1032,6 +1033,10 @@ pub struct PlayOptions {
     /// Drive the clock of the domain with the time of the recording: for every
     /// component, "now" is the instant that is being played.
     pub clock: bool,
+    /// Drive the clock step by step, in lockstep with the components: the cycles due
+    /// at an instant run one at a time, always in the same order, before time goes on.
+    /// Playing the recording again gives them the same again, bit by bit.
+    pub lockstep: bool,
 }
 
 /// What `crom bag play` did.
@@ -1162,21 +1167,39 @@ pub fn play<S: Source>(
         return Ok(report);
     }
     let start_ns = i64::try_from(found.start_ns).unwrap_or(i64::MAX);
+    let taken = "the clock of the domain already has a source: a simulator, or another recording";
+    // Where the type of `/clock` is not installed, only the components follow.
+    let tell_clock = |component: &mut Component<S>, say: &mut dyn FnMut(&str)| {
+        let told = component.connect_out_bytes(CLOCK_TOPIC, CLOCK_TYPE, Options::with_capacity(64)).ok();
+        if told.is_none() {
+            say("/clock is not published: rosgraph_msgs is not installed");
+        }
+        told
+    };
     // The time of the recording, standing still at its first instant until it starts.
-    let mut replayed = match options.clock {
+    let mut replayed = match options.clock && !options.lockstep {
         false => None,
         true => {
             let domain = component.domain().clone();
             let driver = crom::ClockDriver::claim(&domain, crom::ClockSource::Replay, start_ns, 0.0)
                 .map_err(|e| e.to_string())?
-                .ok_or("the clock of the domain already has a source: a simulator, or another recording")?;
-            // Where the type of `/clock` is not installed, only the components follow.
-            let told = component.connect_out_bytes(CLOCK_TOPIC, CLOCK_TYPE, Options::with_capacity(64)).ok();
-            if told.is_none() {
-                say("/clock is not published: rosgraph_msgs is not installed");
-            }
+                .ok_or(taken)?;
+            let told = tell_clock(component, &mut say);
             say("The clock of the domain follows the recording");
             Some(Replayed { driver, clock: component.clock().clone(), told })
+        }
+    };
+    // Or step by step, waiting for the cycles of every component at each instant.
+    let mut locked = match options.lockstep {
+        false => None,
+        true => {
+            let domain = component.domain().clone();
+            let lockstep = crom::Lockstep::claim(&domain, crom::ClockSource::Replay, start_ns)
+                .map_err(|e| e.to_string())?
+                .ok_or(taken)?;
+            let told = tell_clock(component, &mut say);
+            say("The clock of the domain follows the recording, in lockstep with the components");
+            Some((lockstep, told))
         }
     };
     if !sleep_until(Instant::now() + options.delay, stop) {
@@ -1189,6 +1212,36 @@ pub fn play<S: Source>(
             // From its first instant, at its pace: again when it is played again.
             replayed.driver.reset(start_ns, options.rate);
         }
+        if let Some((lockstep, _)) = &mut locked {
+            lockstep.reset(start_ns);
+        }
+        // In lockstep: lets the cycles due at the instant the clock stands at run, and
+        // then the ones due before `until`, each at its instant; then moves the clock
+        // there. Never faster than the pace asked for. False if told to stop.
+        let step_to = |locked: &mut (crom::Lockstep, Option<crom::BytesOut>), until: i64| -> Result<bool, String> {
+            let (lockstep, told) = locked;
+            loop {
+                let due = lockstep.run_due(stop).map_err(|e| e.to_string())?;
+                if stop() {
+                    return Ok(false);
+                }
+                let next = due.filter(|due| *due < until).unwrap_or(until);
+                if next <= lockstep.now_ns() {
+                    return Ok(true);
+                }
+                let after = next.saturating_sub(start_ns) as f64 / options.rate;
+                if !sleep_until(begun + Duration::from_nanos(after as u64), stop) {
+                    return Ok(false);
+                }
+                lockstep.advance(next);
+                if let Some(told) = told {
+                    let _ = told.set(&clock_message(next));
+                }
+                if next == until {
+                    return Ok(true);
+                }
+            }
+        };
         read_file(&options.file, |record| {
             let Record::Message { channel, log_ns, data, .. } = record else {
                 return Ok(ControlFlow::Continue(()));
@@ -1196,11 +1249,15 @@ pub fn play<S: Source>(
             let Some(output) = found.topic_of(channel).and_then(|place| outputs.get_mut(place)?.as_mut()) else {
                 return Ok(ControlFlow::Continue(()));
             };
+            let instant = i64::try_from(log_ns).unwrap_or(i64::MAX);
             let after = log_ns.saturating_sub(found.start_ns) as f64 / options.rate;
-            let reached = match &mut replayed {
+            let reached = match (&mut locked, &mut replayed) {
+                // What belongs to an instant is published before its cycles run.
+                (Some(locked), _) if instant > locked.0.now_ns() => step_to(locked, instant)?,
+                (Some(_), _) => true,
                 // Each message at its instant of the clock it drives.
-                Some(replayed) => replayed.sleep_until(i64::try_from(log_ns).unwrap_or(i64::MAX), stop)?,
-                None => sleep_until(begun + Duration::from_nanos(after as u64), stop),
+                (None, Some(replayed)) => replayed.sleep_until(instant, stop)?,
+                (None, None) => sleep_until(begun + Duration::from_nanos(after as u64), stop),
             };
             if !reached {
                 stopped = true;
@@ -1210,6 +1267,11 @@ pub fn play<S: Source>(
             report.messages += 1;
             Ok(ControlFlow::Continue(()))
         })?;
+        if let (Some(locked), false) = (&mut locked, stopped) {
+            // The cycles of the last instant see its messages too.
+            let last = locked.0.now_ns();
+            stopped = !step_to(locked, last)?;
+        }
         if stopped {
             return Ok(report);
         }

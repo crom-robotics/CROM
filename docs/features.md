@@ -209,8 +209,18 @@ for CROM components and ROS 2 nodes alike. The clock has one source at a time, a
 source is killed the clock goes back to the system's. `crom clock` shows who says what
 time it is.
 
-Not there yet: a simulator advanced step by step when every component has finished its
-cycle (which is what replaying a recording bit for bit needs), and a common time for
+**In lockstep, the same run gives the same results, bit by bit.** A source of time can
+advance step by step, waiting for the components: the cycles due at an instant run one at
+a time, in the order of the names of their components, and time goes on only when all of
+them have ended. What a component computes then depends on what it is given and on
+nothing else: not on the load of the machine, nor on which process woke up first.
+`crom bag play --lockstep` plays a recording that way, as fast as the components can
+follow or as slowly as they need, and every replay is the same replay. A component that
+does not answer is named, and time does not go on without it. (Who takes part: the
+components that hand their loop to CROM. A program with a loop of its own, and a
+`Sequence` of components, still go by themselves.)
+
+Not there yet: a simulator advanced in lockstep the same way, and a common time for
 machines whose clocks are not synchronised.
 
 ## Recording and playing back

@@ -335,6 +335,22 @@ at once. Outputs stamp what they publish with it, cycles are its instants, and f
 step takes is measured with the monotonic clock. `crom::ClockDriver` is for whoever is a
 source of time (a bridge to a simulator): `claim`, then `set(now_ns, pace)`.
 
+`crom::Lockstep` is a source of time that waits for the components:
+
+```rust
+let mut time = crom::Lockstep::claim(&domain, crom::ClockSource::Simulation, start_ns)?
+    .expect("nobody else drives the clock");
+loop {
+    // ... publish what belongs to this instant ...
+    let next = time.run_due(&|| false)?;      // the cycles due now, one at a time, in order
+    time.advance(next.unwrap_or(time.now_ns() + step_ns));
+}
+```
+
+The cycles of an instant run one at a time, in the order of the names of their
+components, and `run_due` returns when all have ended, with the instant the next one is
+due at. The same inputs give the same run, bit by bit.
+
 ## Transforms: TF
 
 ```rust
