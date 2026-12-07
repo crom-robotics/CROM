@@ -279,6 +279,43 @@ package body Crom is
       Run_It (Node, S, Nothing, Report);
    end Run_Alone;
 
+   procedure Start (S : in out Span; C : Cycle'Class; Name : String) is
+   begin
+      if Name'Length = 0 then
+         raise Argument_Error with "the name of a span cannot be empty";
+      end if;
+      for Ch of Name loop
+         if Ch = ASCII.NUL then
+            raise Argument_Error with "the name of a span contains a NUL character";
+         end if;
+      end loop;
+      --  One span at a time: starting again ends the one in progress.
+      Finish (S);
+      S.Length := Natural'Min (Name'Length, S.Name'Length);
+      S.Name (1 .. S.Length) := Name (Name'First .. Name'First + S.Length - 1);
+      S.Handle := C.Handle;
+      S.Start_Ns := Crom.C.Monotonic_Ns;
+   end Start;
+
+   procedure Finish (S : in out Span) is
+      Handle  : constant System.Address := S.Handle;
+      Ignored : Interfaces.C.int;
+   begin
+      S.Handle := System.Null_Address;
+      if Handle /= System.Null_Address then
+         Ignored :=
+           Crom.C.Cycle_Trace
+             (Handle, Interfaces.C.To_C (S.Name (1 .. S.Length)), S.Start_Ns, Crom.C.Monotonic_Ns);
+      end if;
+   end Finish;
+
+   overriding procedure Finalize (S : in out Span) is
+   begin
+      Finish (S);
+   exception
+      when others => null;
+   end Finalize;
+
    function Shutdown_Requested return Boolean is
       use type Interfaces.C.unsigned_char;
    begin

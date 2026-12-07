@@ -15,9 +15,12 @@
 //! The `crom` command.
 
 use crom::{Component, Domain};
-use crom_cli::{monitor, node_list, parse, topic_echo, topic_hz, topic_info, topic_list, Command, View, USAGE};
+use crom_cli::{
+    monitor, node_list, parse, topic_echo, topic_hz, topic_info, topic_list, Command, TraceAction, View, USAGE,
+};
 use crom_idl::{Registry, ShareDirs};
 use std::io::Write;
+use std::time::Duration;
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -82,6 +85,37 @@ fn run() -> Result<(), String> {
                 eprintln!("crom: skipped {why}")
             })?;
             print!("{done}");
+        }
+        Command::Trace { action, seconds, file } => {
+            use crom_cli::trace;
+            let recording = matches!(action, TraceAction::Record { .. });
+            let (mut recs, lost) = match &file {
+                Some(path) => {
+                    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+                    (trace::from_yaets(&text)?, 0)
+                }
+                // Recording follows the system; the rest look at what it kept.
+                None => {
+                    let follow = if recording { seconds.unwrap_or(5.0) } else { 0.0 };
+                    trace::collect(&domain, Duration::from_secs_f64(follow.min(86_400.0)))?
+                }
+            };
+            if let (Some(seconds), false) = (seconds, recording) {
+                trace::keep_last(&mut recs, seconds);
+            }
+            if lost > 0 {
+                eprintln!("crom: {lost} spans were overwritten before they could be read");
+            }
+            match action {
+                TraceAction::Stats => print!("{}", trace::stats(&recs)),
+                TraceAction::Gantt { width } => print!("{}", trace::gantt(&recs, width)),
+                TraceAction::Hist { name, elapsed } => print!("{}", trace::hist(&recs, &name, elapsed)?),
+                TraceAction::Record { out, perfetto } => {
+                    let text = if perfetto { trace::to_perfetto(&recs) } else { trace::to_yaets(&recs) };
+                    std::fs::write(&out, text).map_err(|e| format!("cannot write {out}: {e}"))?;
+                    println!("{} spans written to {out}", recs.len());
+                }
+            }
         }
         Command::NodeList => print!("{}", node_list(&domain)?),
         Command::TopicList { with_types } => print!("{}", topic_list(&domain, with_types)?),

@@ -245,6 +245,10 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
   `ulimit -l unlimited`); with `Required`, `Run` raises `Crom.IO_Error` saying what is
   missing. A real-time step must not block or run without end.
 
+- **Traces.** Every step is traced without asking. A `Crom.Span` marks a stretch inside
+  the step, from `Crom.Start (Planning, Cycle, "plan")` to `Crom.Finish (Planning)` or to
+  the end of the scope where it is declared. `crom trace` shows both.
+
 `Crom.Run_Alone` is the same for a step that reads no inputs. `Cycle.Number`,
 `Cycle.Now_Ns` and `Cycle.Late` tell the step about its cycle. `Crom.Request_Shutdown`
 ends every run of the program.

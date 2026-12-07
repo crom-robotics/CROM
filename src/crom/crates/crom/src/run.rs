@@ -19,7 +19,7 @@ use crate::error::Error;
 use crate::io::now_ns;
 use crom_idl::Source;
 use crom_shm::rt::{self, RealTime};
-use crom_shm::{shutdown, CycleStatus, StatusWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED};
+use crom_shm::{shutdown, CycleStatus, StatusWriter, TraceWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED};
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
@@ -204,15 +204,54 @@ impl Schedule {
     }
 }
 
+/// A stretch of a step with a name, in the execution trace of the component: it starts
+/// when it is made and ends when it is dropped. See [`Ctx::span`].
+#[derive(Debug)]
+#[must_use = "a span ends when it is dropped: keep it for as long as what it measures lasts"]
+pub struct SpanGuard<'a> {
+    trace: Option<&'a TraceWriter>,
+    name: u32,
+    start_ns: u64,
+}
+
+impl Drop for SpanGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(trace) = self.trace {
+            trace.record(self.name, self.start_ns, crom_shm::monotonic_now_ns(), 0);
+        }
+    }
+}
+
+fn span_of<'a>(trace: Option<&'a TraceWriter>, name: &str) -> SpanGuard<'a> {
+    SpanGuard { trace, name: trace.map_or(0, |t| t.name_id(name)), start_ns: crom_shm::monotonic_now_ns() }
+}
+
 /// What a step knows about its cycle.
 #[derive(Debug)]
-pub struct Ctx {
+pub struct Ctx<'a> {
     tick: Tick,
     period: Duration,
     stop: Cell<bool>,
+    trace: Option<&'a TraceWriter>,
 }
 
-impl Ctx {
+impl Ctx<'_> {
+    /// Marks a stretch of the step in the execution trace of the component, from now
+    /// until the value returned is dropped:
+    ///
+    /// ```ignore
+    /// let planning = ctx.span("plan");
+    /// let path = plan(goal);
+    /// drop(planning);
+    /// ```
+    ///
+    /// `crom trace` shows these stretches next to the steps themselves, which are
+    /// traced without asking. It costs two readings of the clock and a few words of
+    /// shared memory. The first use of a name registers it; a trace holds 256 names.
+    pub fn span(&self, name: &str) -> SpanGuard<'_> {
+        span_of(self.trace, name)
+    }
+
     /// Number of this cycle, starting at 1. Cycles that were held count.
     pub fn cycle(&self) -> u64 {
         self.tick.cycle
@@ -330,6 +369,9 @@ pub struct Cycle {
     last_late: Duration,
     // Real-time scheduling of the thread that runs the cycles, once it was asked for.
     rt: Option<RealTime>,
+    // The execution trace of the component, and the clock of its spans seen from `Instant`.
+    trace: Option<TraceWriter>,
+    origin: (Instant, u64),
 }
 
 impl Cycle {
@@ -359,6 +401,8 @@ impl Cycle {
             last_step: Duration::ZERO,
             last_late: Duration::ZERO,
             rt: None,
+            trace: None,
+            origin: (Instant::now(), crom_shm::monotonic_now_ns()),
         })
     }
 
@@ -369,8 +413,30 @@ impl Cycle {
         let name = crom_core::names::node_fqn(component.namespace(), component.name())?;
         let writer = StatusWriter::create(&component.domain().status_dir(), &name).map_err(Error::Shm)?;
         cycle.status = Some(writer);
+        let trace = TraceWriter::create(&component.domain().trace_dir(), &name, crom_shm::DEFAULT_TRACE_CAPACITY);
+        cycle.trace = Some(trace.map_err(Error::Shm)?);
         cycle.publish(CYCLE_RUNNING);
         Ok(cycle)
+    }
+
+    /// Marks a stretch in the execution trace of the component. See [`Ctx::span`].
+    pub fn span(&self, name: &str) -> SpanGuard<'_> {
+        span_of(self.trace.as_ref(), name)
+    }
+
+    /// Records in the execution trace of the component a stretch that already happened,
+    /// between two readings of `crom_shm::monotonic_now_ns`. For code that cannot hold a
+    /// [`SpanGuard`]: the bindings to other languages.
+    pub fn trace_span(&self, name: &str, start_ns: u64, end_ns: u64) {
+        if let Some(trace) = &self.trace {
+            trace.record(trace.name_id(name), start_ns, end_ns.max(start_ns), 0);
+        }
+    }
+
+    // An instant on the clock the traces use.
+    fn mono_ns(&self, instant: Instant) -> u64 {
+        let since = u64::try_from(instant.saturating_duration_since(self.origin.0).as_nanos()).unwrap_or(u64::MAX);
+        self.origin.1.saturating_add(since)
     }
 
     // Tells the monitoring tools. Words in shared memory: no system call but the clock.
@@ -462,6 +528,10 @@ impl Cycle {
         }
         ports.each(&mut |port| port.end_cycle());
         self.report.held += 1;
+        if let Some(trace) = &self.trace {
+            let now = self.mono_ns(started);
+            trace.record(crom_shm::SPAN_HELD, now, now, self.mono_ns(self.scheduled));
+        }
         self.advance(CYCLE_HELD);
         Ok(Begin::Held(tick))
     }
@@ -472,6 +542,11 @@ impl Cycle {
         ports.each(&mut |port| port.end_cycle());
         let Some(started) = self.step.take() else { return };
         self.last_step = started.elapsed();
+        if let Some(trace) = &self.trace {
+            let start = self.mono_ns(started);
+            let end = start.saturating_add(u64::try_from(self.last_step.as_nanos()).unwrap_or(u64::MAX));
+            trace.record(crom_shm::SPAN_STEP, start, end, self.mono_ns(self.scheduled));
+        }
         self.report.max_step = self.report.max_step.max(self.last_step);
         self.report.steps += 1;
         self.advance(CYCLE_RUNNING);
@@ -568,17 +643,19 @@ impl<S: Source> Component<S> {
         &mut self,
         schedule: Schedule,
         mut ports: P,
-        mut step: impl FnMut(&Ctx, &mut P) -> Result<(), Error>,
+        mut step: impl FnMut(&Ctx<'_>, &mut P) -> Result<(), Error>,
     ) -> Result<RunReport, Error> {
         let mut cycle = Cycle::for_component(self, schedule)?;
         loop {
             match cycle.begin(&mut ports)? {
                 Begin::Step(tick) => {
-                    let ctx = Ctx { tick, period: schedule.period, stop: Cell::new(false) };
+                    let ctx =
+                        Ctx { tick, period: schedule.period, stop: Cell::new(false), trace: cycle.trace.as_ref() };
                     let result = step(&ctx, &mut ports);
+                    let stop = ctx.stop.get();
                     cycle.end(&mut ports);
                     result?;
-                    if ctx.stop.get() {
+                    if stop {
                         cycle.stop();
                     }
                 }

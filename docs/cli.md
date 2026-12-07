@@ -5,6 +5,7 @@ crom ps [--json]                       components and nodes
 crom top [--once] [--period S] [--json]  topics, live
 crom graph [--dot]                     who is connected to whom
 crom why <topic>                       what is going on with a topic
+crom trace stats|gantt|hist|record     what the components executed, and when
 crom node list
 crom topic list [-t]
 crom topic info <topic>
@@ -140,3 +141,33 @@ installed ROS 2 definitions: C++ headers or Ada packages. `--all` does it for ev
 installed type. It prints what it wrote (for Ada, the package of each type), and files that
 did not change are left untouched. The build of a package normally runs it for you: see
 the [C++](api-cpp.md) and [Ada](api-ada.md) pages.
+
+## `crom trace`
+
+```bash
+crom trace stats [--seconds S] [--file F]
+crom trace gantt [--seconds S] [--file F] [--width N]
+crom trace hist <span> [--elapsed] [--seconds S] [--file F]
+crom trace record --out F [--seconds S] [--format yaets|perfetto]
+```
+
+What the components executed and when. A component that hands its loop to CROM leaves a
+trace of every step in a ring of shared memory, without system calls, and of the stretches
+it marks inside its steps. `crom trace` reads those rings without the components noticing.
+
+| | |
+|---|---|
+| `stats` | per span: count, rate, execution time (average, longest, 99th percentile), time between two starts (average, shortest, longest) and, for steps, the latest start |
+| `gantt` | one line per span, time from left to right; `--width` columns (100 by default) |
+| `hist` | how the execution times of one span are spread; `--elapsed` for the times between two starts |
+| `record` | follows the system for `--seconds` (5 by default) and writes the trace to a file |
+
+A step is named after its component (`/relay`), a stretch inside it `/relay:work`, and a
+cycle that was held `/relay:held`. `--seconds S` keeps the last `S` seconds. `--file`
+analyses a trace recorded before, in the format of YAETS (`name start end` per line, in
+nanoseconds), whoever wrote it. `record --format perfetto` writes JSON trace events for
+[Perfetto](https://ui.perfetto.dev).
+
+A ring holds the last 16383 spans of its component: older ones are overwritten, and a
+recording that cannot keep up says how many it missed. The trace of a component goes away
+when its cycles end.

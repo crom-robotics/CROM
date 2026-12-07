@@ -663,6 +663,11 @@ fn a_killed_component_leaves_no_trace() {
 
     // What it said about its cycles is removed.
     eventually("the status of the victim to be removed", || (!status.0.exists()).then_some(()));
+    // And so is the trace of what it executed.
+    let trace_dir = Domain::with_dir(DOMAIN, &f.dir).unwrap().trace_dir();
+    eventually("the trace of the victim to be removed", || {
+        crom_shm::scan_traces(&trace_dir).unwrap().is_empty().then_some(())
+    });
     // Graph: node, publisher and subscription are withdrawn.
     eventually("the victim to leave the graph", || {
         f.gateway_entities().iter().all(|e| e.node_name != "victim").then_some(())

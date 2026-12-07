@@ -112,6 +112,11 @@ impl Domain {
         self.shm_dir.join("status")
     }
 
+    /// Directory where the components leave the traces of what they execute.
+    pub fn trace_dir(&self) -> PathBuf {
+        self.shm_dir.join("trace")
+    }
+
     /// File the daemon of the domain keeps locked while it runs: there is never more than one.
     pub fn daemon_lock(&self) -> PathBuf {
         self.shm_dir.join(".cromd.lock")
@@ -132,7 +137,8 @@ impl Domain {
     pub fn ensure_private(&self) -> Result<(), DomainError> {
         private_dir(&self.shm_dir)?;
         private_dir(&self.endpoints_dir())?;
-        private_dir(&self.status_dir())
+        private_dir(&self.status_dir())?;
+        private_dir(&self.trace_dir())
     }
 }
 

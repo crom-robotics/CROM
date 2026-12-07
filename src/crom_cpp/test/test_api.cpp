@@ -652,6 +652,26 @@ TEST(Run, stopping_deadlines_and_exceptions)
   EXPECT_EQ(report.steps, 2u);
 }
 
+TEST(Run, stretches_of_a_step_with_a_name)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  int steps = 0;
+  const auto report = component.run(
+    every(1ms).max_cycles(3), crom::Inputs(), [&](crom::Cycle & cycle) {
+      {
+        auto outer = cycle.span("plan");
+        auto inner = cycle.span(std::string(200, 'x'));
+        auto moved = std::move(inner);
+      }
+      EXPECT_EQ(status_of([&] {auto bad = cycle.span("");}), crom::Status::Argument);
+      EXPECT_EQ(status_of([&] {auto bad = cycle.span(std::string("a\0b", 3));}), crom::Status::Argument);
+      ++steps;
+    });
+  EXPECT_EQ(steps, 3);
+  EXPECT_EQ(report.steps, 3u);
+}
+
 TEST(Run, real_time_when_asked_for)
 {
   Domain domain;

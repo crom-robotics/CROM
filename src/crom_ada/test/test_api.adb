@@ -984,6 +984,49 @@ procedure Test_Api is
       Check (Ran = 0, "nothing ran");
    end Real_Time_When_Asked_For;
 
+   procedure Stretches_Of_A_Step_With_A_Name is
+      Node   : Crom.Component;
+      Report : Crom.Run_Report;
+      Steps  : Natural := 0;
+
+      procedure Step (C : in out Crom.Cycle) is
+         Outer : Crom.Span;
+         Unused : Crom.Span;
+      begin
+         Crom.Start (Outer, C, "plan");
+         declare
+            Inner : Crom.Span;
+            Long  : constant String (1 .. 200) := (others => 'x');
+         begin
+            Crom.Start (Inner, C, Long);
+            --  Starting again ends the one in progress.
+            Crom.Start (Inner, C, "again");
+         end;
+         Crom.Finish (Outer);
+         Crom.Finish (Outer);
+         Crom.Finish (Unused);
+         begin
+            Crom.Start (Outer, C, "");
+            Check (False, "an empty name was accepted");
+         exception
+            when Crom.Argument_Error => null;
+         end;
+         begin
+            Crom.Start (Outer, C, "a" & ASCII.NUL & "b");
+            Check (False, "a NUL in a name was accepted");
+         exception
+            when Crom.Argument_Error => null;
+         end;
+         Steps := Steps + 1;
+      end Step;
+
+      procedure Run is new Crom.Run_Alone (Step);
+   begin
+      Create (Node, New_Domain, "node");
+      Run (Node, Every (0.001, 3), Report);
+      Check (Steps = 3 and then Report.Steps = 3, "three steps with their stretches");
+   end Stretches_Of_A_Step_With_A_Name;
+
    procedure T1 is new Test (Set_Then_Get);
    procedure T2 is new Test (Values_Outlive_Their_Writer);
    procedure T3 is new Test (Several_Writers_And_Drain);
@@ -1001,6 +1044,7 @@ procedure Test_Api is
    procedure T15 is new Test (Stopping_Deadlines_And_Exceptions);
    procedure T16 is new Test (A_Request_To_Shut_Down_Ends_The_Run);
    procedure T17 is new Test (Real_Time_When_Asked_For);
+   procedure T18 is new Test (Stretches_Of_A_Step_With_A_Name);
 
 begin
    --  Our own directory in shared memory, removed at the end.
@@ -1025,6 +1069,7 @@ begin
    T15 ("stopping, deadlines and exceptions");
    T16 ("a request to shut down ends the run");
    T17 ("real time when asked for");
+   T18 ("stretches of a step with a name");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

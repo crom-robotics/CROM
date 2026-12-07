@@ -514,3 +514,23 @@ def test_requests_and_signals_end_a_run_in_order(domain):
         os.kill(os.getpid(), signal.SIGINT)
         time.sleep(1.0)
 
+
+def test_stretches_of_a_step_with_a_name(domain):
+    component = domain.component('node')
+    steps = []
+
+    def step(cycle):
+        with cycle.span('plan'):
+            with cycle.span('x' * 200):
+                pass
+        for bad in ('', 'a\0b', 5, None):
+            assert status_of(cycle.span, bad) == crom.Status.ARGUMENT, bad
+        # An exception inside a stretch ends the stretch and goes on its way.
+        with pytest.raises(ValueError):
+            with cycle.span('failing'):
+                raise ValueError('inside')
+        steps.append(cycle.number)
+
+    report = component.run(step, hz=1000, max_cycles=3, handle_signals=False)
+    assert (steps, report.steps) == ([1, 2, 3], 3)
+

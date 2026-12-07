@@ -126,6 +126,8 @@ mod status;
 #[cfg(not(loom))]
 mod topic;
 #[cfg(not(loom))]
+mod trace;
+#[cfg(not(loom))]
 mod writer;
 
 #[cfg(not(loom))]
@@ -147,6 +149,11 @@ pub use status::{
 };
 #[cfg(not(loom))]
 pub use topic::{slot_name, valid_writer_id, writers, Epoch, MAX_WRITER_ID_LEN, WRITER_SEPARATOR};
+#[cfg(not(loom))]
+pub use trace::{
+    scan_traces, Span, TraceReader, TraceWriter, DEFAULT_TRACE_CAPACITY, MAX_SPAN_NAME, MAX_SPAN_NAMES,
+    MAX_TRACE_OWNER, SPAN_HELD, SPAN_OTHER, SPAN_STEP,
+};
 #[cfg(not(loom))]
 pub use writer::{remove_stale, Loan, Writer, WriterConfig};
 

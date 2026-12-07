@@ -60,6 +60,8 @@ int main(int argc, char ** argv)
           relay.set(out);
         }
         if (work > 0ms) {
+          // A stretch with a name: `crom trace` shows it under `/relay:work`.
+          const auto working = cycle.span("work");
           std::this_thread::sleep_for(work);
         }
       });

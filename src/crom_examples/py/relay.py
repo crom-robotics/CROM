@@ -54,7 +54,9 @@ def main():
             print(f"Cycle {cycle.number}: heard '{message.data}' ({kind})", flush=True)
             relay.set(String(data=f'Relayed: {message.data}'))
         if work > 0:
-            time.sleep(work)
+            # A stretch with a name: `crom trace` shows it under `/relay:work`.
+            with cycle.span('work'):
+                time.sleep(work)
 
     report = component.run(step, hz=2.0, inputs=[chatter])
     print(

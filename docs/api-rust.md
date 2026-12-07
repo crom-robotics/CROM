@@ -152,6 +152,9 @@ let report = component.run(schedule, (&mut scan, &mut cmd), |ctx, (scan, cmd)| {
   (`ulimit -r`, `ulimit -l unlimited`); with `Required`, `run` returns an error that says
   what is missing. A real-time step must not block or run without end.
 
+- **Traces.** Every step is traced without asking. `let _plan = ctx.span("plan");` marks a
+  stretch inside the step, until the value is dropped. `crom trace` shows both.
+
 The ports are one input or output, a tuple of up to twelve, or a `Vec<&mut dyn Port>`.
 Inside the step, `ctx` gives the cycle number, its time (the same for the whole step), the
 period and how late it started.

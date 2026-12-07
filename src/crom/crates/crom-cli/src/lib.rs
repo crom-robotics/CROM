@@ -29,6 +29,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 pub mod monitor;
+pub mod trace;
 pub use monitor::View;
 
 /// Usage text.
@@ -44,6 +45,14 @@ usage: crom <command>
   topic list [-t]                   topics; -t adds their types
   service list [-t]                 services outside this machine (ROS 2 nodes, other machines)
   action list [-t]                  actions outside this machine
+  trace stats [--seconds S] [--file F]
+                                    what the components executed: how often, how long, how regular
+  trace gantt [--seconds S] [--file F] [--width N]
+                                    the same along time, one line per component and span
+  trace hist <span> [--elapsed] [--seconds S] [--file F]
+                                    how the execution times of a span are spread
+  trace record --out F [--seconds S] [--format yaets|perfetto]
+                                    follow the system for S seconds (5 by default) and save its trace
   generate cpp|ada --out <dir> (<type>... | --all)
                                     C++ headers, or Ada packages, for message types and the
                                     types they contain
@@ -464,8 +473,43 @@ pub enum Command {
         /// Every installed interface that can be generated.
         all: bool,
     },
+    /// `trace stats|gantt|hist|record ...`
+    Trace {
+        /// What to do with the trace.
+        action: TraceAction,
+        /// Only the last seconds of the trace (for `record`, how long to follow).
+        seconds: Option<f64>,
+        /// A trace recorded before, instead of the running system.
+        file: Option<String>,
+    },
     /// `help`, `--help` or no arguments.
     Help,
+}
+
+/// What `crom trace` does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TraceAction {
+    /// A table of figures per span.
+    Stats,
+    /// A picture along time, this many columns wide.
+    Gantt {
+        /// Columns of the picture.
+        width: usize,
+    },
+    /// The spread of the times of one span.
+    Hist {
+        /// The span.
+        name: String,
+        /// Times between two starts instead of execution times.
+        elapsed: bool,
+    },
+    /// Save the trace to a file.
+    Record {
+        /// The file.
+        out: String,
+        /// `true` for Perfetto JSON, `false` for the format of YAETS.
+        perfetto: bool,
+    },
 }
 
 /// Parses the arguments after the program name.
@@ -507,6 +551,46 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         ["service", "list", "-t"] => Ok(Command::ServiceList { with_types: true }),
         ["action", "list"] => Ok(Command::ActionList { with_types: false }),
         ["action", "list", "-t"] => Ok(Command::ActionList { with_types: true }),
+        ["trace", verb @ ("stats" | "gantt" | "hist" | "record"), rest @ ..] => {
+            let (mut seconds, mut file, mut out, mut width, mut elapsed) = (None, None, None, 100usize, false);
+            let (mut perfetto, mut name) = (false, None);
+            let mut it = rest.iter();
+            while let Some(word) = it.next() {
+                match *word {
+                    "--seconds" => seconds = Some(number("--seconds", it.next())?),
+                    "--file" if *verb != "record" => {
+                        file = Some(it.next().ok_or("--file needs a file")?.to_string());
+                    }
+                    "--out" if *verb == "record" => out = Some(it.next().ok_or("--out needs a file")?.to_string()),
+                    "--format" if *verb == "record" => {
+                        perfetto = match it.next() {
+                            Some(&"yaets") => false,
+                            Some(&"perfetto") => true,
+                            _ => return Err("--format is yaets or perfetto".to_string()),
+                        };
+                    }
+                    "--width" if *verb == "gantt" => {
+                        let columns = number("--width", it.next())?;
+                        if !(10.0..=400.0).contains(&columns) {
+                            return Err("--width is between 10 and 400".to_string());
+                        }
+                        width = columns as usize;
+                    }
+                    "--elapsed" if *verb == "hist" => elapsed = true,
+                    word if *verb == "hist" && name.is_none() && !word.starts_with("--") => {
+                        name = Some(word.to_string());
+                    }
+                    other => return Err(format!("trace {verb}: unexpected argument '{other}'")),
+                }
+            }
+            let action = match *verb {
+                "stats" => TraceAction::Stats,
+                "gantt" => TraceAction::Gantt { width },
+                "hist" => TraceAction::Hist { name: name.ok_or("trace hist needs the name of a span")?, elapsed },
+                _ => TraceAction::Record { out: out.ok_or("trace record needs --out <file>")?, perfetto },
+            };
+            Ok(Command::Trace { action, seconds, file })
+        }
         ["generate", language @ ("cpp" | "ada"), rest @ ..] => {
             let (mut out, mut types, mut all) = (None, Vec::new(), false);
             let mut it = rest.iter();

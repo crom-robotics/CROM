@@ -437,6 +437,32 @@ class Cycle:
         """Make this cycle the last one."""
         _lib.check(_lib.lib.crom_cycle_stop(self._pointer))
 
+    def span(self, name):
+        """Mark a stretch of the step in the execution trace: ``with cycle.span('plan'):``.
+
+        ``crom trace`` shows these stretches next to the steps themselves, which are traced
+        without asking.
+        """
+        encoded = _lib.text(name, 'the name of a span')
+        if not encoded:
+            raise Error(Status.ARGUMENT, 'the name of a span cannot be empty')
+        return _Span(self._pointer, encoded)
+
+
+class _Span:
+    """A stretch of a step; it lasts for as long as its ``with`` block."""
+
+    def __init__(self, pointer, name):
+        self._pointer, self._name, self._start = pointer, name, None
+
+    def __enter__(self):
+        self._start = _lib.lib.crom_monotonic_ns()
+        return self
+
+    def __exit__(self, *_):
+        _lib.lib.crom_cycle_trace(
+            self._pointer, self._name, self._start, _lib.lib.crom_monotonic_ns())
+
 
 def shutdown_requested():
     """Tell whether the process was asked to shut down (a signal, or request_shutdown())."""

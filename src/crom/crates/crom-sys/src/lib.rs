@@ -980,3 +980,29 @@ pub extern "C" fn crom_shutdown_request() {
 pub extern "C" fn crom_shutdown_clear() {
     crom::shutdown::clear();
 }
+
+/// The monotonic clock the execution traces use, in nanoseconds.
+#[no_mangle]
+pub extern "C" fn crom_monotonic_ns() -> u64 {
+    crom::monotonic_now_ns()
+}
+
+/// Records a stretch of a step in the execution trace of the component.
+#[no_mangle]
+pub unsafe extern "C" fn crom_cycle_trace(
+    cycle: *mut crom_cycle_t,
+    name: *const c_char,
+    start_ns: u64,
+    end_ns: u64,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        let name = unsafe { text(name, "name") }?;
+        if name.is_empty() {
+            return Err(argument("the name of a span is empty"));
+        }
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(cycle, "cycle") }?.inner.trace_span(name, start_ns, end_ns);
+        Ok(())
+    })
+}

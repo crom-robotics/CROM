@@ -65,12 +65,13 @@ pub mod daemon;
 pub use component::{Component, ComponentBuilder, Options};
 pub use crom_core::domain::Domain;
 pub use crom_idl::cdr::{self, Value};
+pub use crom_shm::monotonic_now_ns;
 pub use crom_shm::rt;
 pub use crom_shm::shutdown;
 pub use error::{Error, MessageError};
 pub use io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, SampleInfo, Viewable};
 pub use rate::Rate;
-pub use run::{Begin, Ctx, Cycle, Port, PortState, Ports, Realtime, RunReport, Schedule, Stop, Tick};
+pub use run::{Begin, Ctx, Cycle, Port, PortState, Ports, Realtime, RunReport, Schedule, SpanGuard, Stop, Tick};
 
 /// Describes an installed message type as JSON, without a component: fields, constants
 /// and default values of the type and of every type it contains.

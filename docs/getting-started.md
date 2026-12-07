@@ -193,6 +193,59 @@ a `PREEMPT_RT` kernel bounds them much more tightly.
 `metronome_cpp` and `metronome_ada` are the same. `metronome_py` shows what to expect of
 Python, which is never real time. A number as argument is how many seconds it runs.
 
+## 8. What ran, and when
+
+Every step of every component that hands its loop to CROM is traced, without writing
+anything for it. With the relay working 120 ms per step and a metronome running:
+
+```bash
+ros2 run crom_examples talker
+ros2 run crom_examples relay 120
+ros2 run crom_examples metronome 60
+```
+```bash
+crom trace stats
+```
+```
+SPAN         COUNT  HZ      TIME avg   max        p99        PERIOD avg  min        max        LATE max
+/metronome   5002   1000.0  0.1 us     0.8 us     0.2 us     1.00 ms     725.2 us   1.27 ms    327.5 us
+/relay       10     2.0     120.12 ms  120.21 ms  120.21 ms  500.01 ms   499.91 ms  500.06 ms  173.2 us
+/relay:work  10     2.0     120.09 ms  120.17 ms  120.17 ms  500.01 ms   499.92 ms  500.06 ms  -
+```
+
+For each span: how many times it ran and how often, how long it took, how regular its
+period was, and for the steps how late they started. `/relay:work` is a stretch the relay
+marks inside its step, with one line of code (`ctx.span("work")` in Rust; see
+`relay.rs`, `relay.cpp`, `relay.py` and `relay.adb`).
+
+The same along time, and how the times of one span are spread:
+
+```bash
+crom trace gantt --seconds 2
+crom trace hist /relay:work
+crom trace hist /metronome --elapsed
+```
+```
+/metronome   |▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏▏|
+/relay       |████▎            ▏████▎            ▏████▎            ▏████▎             |
+/relay:work  |████▎            ▏████▎            ▏████▎            ▏████▎             |
+             0                                                                   2.00 s
+each column is 27.81 ms
+```
+
+The components keep the last sixteen thousand spans each in shared memory, so these
+commands show what already happened, at once. To keep a trace, record it:
+
+```bash
+crom trace record --seconds 10 --out trace.txt
+crom trace record --seconds 10 --out trace.json --format perfetto
+```
+
+The first file is in the format of [YAETS](https://github.com/fmrico/yaets) (`name start
+end` per line): its Gantt and histogram scripts read it, and `crom trace ... --file
+trace.txt` reads it back, as it reads the traces YAETS writes. The second one opens in
+[Perfetto](https://ui.perfetto.dev).
+
 ## Notes
 
 - Everything uses domain 0 unless `ROS_DOMAIN_ID` says otherwise; set it the same in every

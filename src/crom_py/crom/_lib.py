@@ -161,6 +161,8 @@ def _declare(lib):
         'crom_cycle_end': (c.c_int, [void_p, c.POINTER(void_p), size_t]),
         'crom_cycle_stop': (c.c_int, [void_p]),
         'crom_cycle_report': (c.c_int, [void_p, c.POINTER(CRunReport)]),
+        'crom_monotonic_ns': (c.c_uint64, []),
+        'crom_cycle_trace': (c.c_int, [void_p, char_p, c.c_uint64, c.c_uint64]),
         'crom_shutdown_requested': (c.c_bool, []),
         'crom_shutdown_request': (None, []),
         'crom_shutdown_clear': (None, []),

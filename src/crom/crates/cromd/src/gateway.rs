@@ -346,6 +346,7 @@ impl State {
         self.clean_after(&dead);
         self.clean_orphans();
         self.clean_status();
+        self.clean_traces();
         self.sync_outbound();
         self.sync_inbound();
         self.write_graph();
@@ -424,6 +425,16 @@ impl State {
         for (path, info) in found {
             if !info.alive && std::fs::remove_file(&path).is_ok() {
                 self.log(&format!("removing the cycle status of dead process {}: {}", info.pid, path.display()));
+            }
+        }
+    }
+
+    // Removes the execution traces that components that died left.
+    fn clean_traces(&mut self) {
+        let Ok(found) = crom_shm::scan_traces(&self.config.domain.trace_dir()) else { return };
+        for (path, reader) in found {
+            if !reader.alive() && std::fs::remove_file(&path).is_ok() {
+                self.log(&format!("removing the trace of dead process {}: {}", reader.pid(), path.display()));
             }
         }
     }

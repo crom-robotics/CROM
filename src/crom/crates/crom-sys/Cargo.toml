@@ -17,3 +17,6 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 crom = { path = "../crom" }
+
+[dev-dependencies]
+crom-shm = { path = "../crom-shm" }

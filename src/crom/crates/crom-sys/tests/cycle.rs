@@ -455,3 +455,39 @@ fn real_time_when_asked_for() {
     .join()
     .unwrap();
 }
+
+#[test]
+fn stretches_of_a_step_go_to_the_trace() {
+    let t = Test::new();
+    let cycle = create(t.component, schedule(1, 0));
+    let (plan, long) = (c("plan"), c(&"x".repeat(200)));
+    assert_eq!(begin(cycle, &[]).kind, CROM_TICK_STEP);
+    let start = crom_monotonic_ns();
+    assert!(start > 0 && crom_monotonic_ns() >= start);
+    let calls = unsafe {
+        [
+            ("a stretch", crom_cycle_trace(cycle, plan.as_ptr(), start, start + 500), CROM_OK),
+            ("ends before it starts", crom_cycle_trace(cycle, plan.as_ptr(), start, start - 1), CROM_OK),
+            ("a long name", crom_cycle_trace(cycle, long.as_ptr(), start, start + 1), CROM_OK),
+            ("no cycle", crom_cycle_trace(null_mut(), plan.as_ptr(), 0, 1), CROM_ERR_ARGUMENT),
+            ("no name", crom_cycle_trace(cycle, null(), 0, 1), CROM_ERR_ARGUMENT),
+            ("an empty name", crom_cycle_trace(cycle, c("").as_ptr(), 0, 1), CROM_ERR_ARGUMENT),
+            ("not text", crom_cycle_trace(cycle, [0xffu8 as i8, 0].as_ptr().cast(), 0, 1), CROM_ERR_ARGUMENT),
+        ]
+    };
+    for (what, status, expected) in calls {
+        assert_eq!(status, expected, "{what}: {}", last_error());
+    }
+    end(cycle, &[]);
+    let mut found = crom_shm::scan_traces(&t.dir.join("trace")).unwrap();
+    assert_eq!(found.len(), 1);
+    let mut spans = Vec::new();
+    found[0].1.read(|s| spans.push((s.name.to_string(), s.end_ns - s.start_ns)));
+    assert_eq!(found[0].1.owner(), "/node");
+    assert_eq!(spans[0], ("plan".to_string(), 500));
+    assert_eq!(spans[1], ("plan".to_string(), 0), "an end before the start is a stretch of no length");
+    assert_eq!((spans[2].0.len(), spans[2].1), (63, 1));
+    assert_eq!(spans[3].0, "step");
+    unsafe { crom_cycle_destroy(cycle) };
+    assert!(crom_shm::scan_traces(&t.dir.join("trace")).unwrap().is_empty());
+}

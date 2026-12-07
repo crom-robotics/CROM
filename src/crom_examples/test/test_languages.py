@@ -181,6 +181,7 @@ def lines_with(log, text):
 def test_a_relay_in_every_language_runs_only_on_fresh_data_and_stops_in_order(processes):
     # The relay hands its loop to CROM: two cycles per second on /chatter, with data at
     # most 2.5 s old. One relay per language, each with its own talker and directory.
+    # Each step pretends to work for 30 ms, in a stretch with a name of its own.
     logs, dirs, envs = {}, [], {}
     for language, suffix in LANGUAGES.items():
         shm = pathlib.Path(f'/dev/shm/crom-relay-{os.getpid()}-{language}')
@@ -188,7 +189,7 @@ def test_a_relay_in_every_language_runs_only_on_fresh_data_and_stops_in_order(pr
         dirs.append(shm)
         envs[language] = domain_env(shm, 22)
         logs[language] = processes.start(
-            f'relay-{language}', [required('crom_examples', 'relay' + suffix)], envs[language])
+            f'relay-{language}', [required('crom_examples', 'relay' + suffix), '30'], envs[language])
         processes.start(f'talker-{language}', [required('crom_examples', 'talker')], envs[language])
     try:
         # With a talker, the step runs: new data in some cycles, the same again in others.
@@ -196,6 +197,25 @@ def test_a_relay_in_every_language_runs_only_on_fresh_data_and_stops_in_order(pr
             wait_until(
                 lambda log=log: len(lines_with(log, '(new)')) >= 2 and lines_with(log, '(again)'),
                 f'the {language} relay to run on the data of the talker', [log])
+        # What every relay executes is traced without asking, and can be looked at.
+        for language in logs:
+            def stats(language=language):
+                done = subprocess.run(
+                    [required('bin', 'crom'), 'trace', 'stats'], env=envs[language],
+                    capture_output=True, text=True, timeout=TIMEOUT)
+                assert done.returncode == 0, f'{language}: {done.stdout}{done.stderr}'
+                return done, {line.split()[0]: line.split() for line in done.stdout.splitlines()[1:]}
+            # A step is in the trace once it has ended.
+            wait_until(
+                lambda: int(stats()[1].get('/relay', [0, 0])[1]) >= 3,
+                f'three steps of the {language} relay in its trace', [logs[language]])
+            done, rows = stats()
+            # Two steps per second.
+            assert 1.8 <= float(rows['/relay'][2]) <= 2.2, f'{language}:\n{done.stdout}'
+            # And the stretch the step marked: once per step, about 30 ms each.
+            work = rows.get('/relay:work')
+            assert work and int(work[1]) >= 3, f'{language}:\n{done.stdout}'
+            assert work[4] == 'ms' and 29.0 <= float(work[3]) <= 60.0, f'{language}:\n{done.stdout}'
         # The talker dies. Once its last message is too old, the step stops running.
         for language in logs:
             processes.kill(f'talker-{language}')

@@ -151,6 +151,9 @@ int main(int argc, char ** argv)
     CHECK(crom_out_set(out, (const uint8_t *)"later", 5, NULL) == CROM_OK);
     CHECK(crom_in_latest(in, &data, &len, &info, &flag) == CROM_OK && flag);
     CHECK(memcmp(data, steps == 1 ? "cycle" : "later", 5) == 0);
+    CHECK(crom_cycle_trace(cycle, "work", crom_monotonic_ns() - 1000, crom_monotonic_ns()) == CROM_OK);
+    CHECK(crom_cycle_trace(cycle, NULL, 0, 1) == CROM_ERR_ARGUMENT);
+    CHECK(crom_cycle_trace(cycle, "", 0, 1) == CROM_ERR_ARGUMENT);
     CHECK(crom_cycle_end(cycle, &in, 1) == CROM_OK);
   }
   CHECK(crom_cycle_report(cycle, &report) == CROM_OK && report.steps == 3 && report.held == 0);

@@ -49,6 +49,8 @@ fn main() -> Result<(), crom::Error> {
             relay.set(&ExampleString::new(format!("Relayed: {}", message.data)))?;
         }
         if let Some(work) = work {
+            // A stretch with a name: `crom trace` shows it under `/relay:work`.
+            let _working = ctx.span("work");
             std::thread::sleep(work);
         }
         Ok(())

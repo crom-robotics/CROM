@@ -455,10 +455,50 @@ private:
   std::vector<crom_in_t *> handles_;
 };
 
+/// A stretch of a step with a name, in the execution trace of the component: it starts
+/// when it is made and ends when it is destroyed. See Cycle::span().
+class Span
+{
+public:
+  Span(Span && other) noexcept
+  : cycle_(other.cycle_), name_(std::move(other.name_)), start_(other.start_) {other.cycle_ = nullptr;}
+  Span(const Span &) = delete;
+  Span & operator=(const Span &) = delete;
+  Span & operator=(Span &&) = delete;
+
+  ~Span()
+  {
+    if (cycle_ != nullptr) {
+      crom_cycle_trace(cycle_, name_.c_str(), start_, crom_monotonic_ns());
+    }
+  }
+
+private:
+  friend class Cycle;
+  Span(crom_cycle_t * cycle, std::string name)
+  : cycle_(cycle), name_(std::move(name)), start_(crom_monotonic_ns()) {}
+
+  crom_cycle_t * cycle_;
+  std::string name_;
+  std::uint64_t start_;
+};
+
 /// What a step knows about its cycle.
 class Cycle
 {
 public:
+  /// Marks a stretch of the step in the execution trace of the component, from now
+  /// until the value returned is destroyed: `auto planning = cycle.span("plan");`.
+  /// `crom trace` shows these stretches next to the steps themselves, which are traced
+  /// without asking.
+  [[nodiscard]] Span span(const std::string & name)
+  {
+    if (name.empty() || name.find('\0') != std::string::npos) {
+      throw Error(Status::Argument, "the name of a span cannot be empty or hold a NUL");
+    }
+    return Span(handle_, name);
+  }
+
   /// Number of this cycle, starting at 1. Cycles that were held count.
   std::uint64_t number() const {return tick_.cycle;}
 

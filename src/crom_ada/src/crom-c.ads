@@ -197,6 +197,13 @@ private package Crom.C is
    function Cycle_Report (Cycle : System.Address; Report : access Run_Report) return int
      with Import, Convention => C, External_Name => "crom_cycle_report";
 
+   function Monotonic_Ns return Unsigned_64
+     with Import, Convention => C, External_Name => "crom_monotonic_ns";
+
+   function Cycle_Trace
+     (Cycle : System.Address; Name : char_array; Start_Ns : Unsigned_64; End_Ns : Unsigned_64) return int
+     with Import, Convention => C, External_Name => "crom_cycle_trace";
+
    function Shutdown_Requested return unsigned_char
      with Import, Convention => C, External_Name => "crom_shutdown_requested";
 

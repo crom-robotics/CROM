@@ -486,3 +486,163 @@ fn generating_cpp_headers() {
     assert!(crom_cli::generate_ada(interfaces(), &[], &ada, &["t/msg/Missing".to_string()], false, none).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_trace_commands() {
+    use crom_cli::trace::{self, Rec};
+    use crom_cli::TraceAction;
+    let words = |text: &str| parse(&text.split_whitespace().map(String::from).collect::<Vec<_>>());
+    assert_eq!(words("trace stats"), Ok(Command::Trace { action: TraceAction::Stats, seconds: None, file: None }));
+    assert_eq!(
+        words("trace gantt --seconds 2.5 --width 60 --file t.txt"),
+        Ok(Command::Trace { action: TraceAction::Gantt { width: 60 }, seconds: Some(2.5), file: Some("t.txt".into()) })
+    );
+    assert_eq!(
+        words("trace hist /relay:work --elapsed"),
+        Ok(Command::Trace {
+            action: TraceAction::Hist { name: "/relay:work".into(), elapsed: true },
+            seconds: None,
+            file: None
+        })
+    );
+    assert_eq!(
+        words("trace record --out t.json --format perfetto --seconds 3"),
+        Ok(Command::Trace {
+            action: TraceAction::Record { out: "t.json".into(), perfetto: true },
+            seconds: Some(3.0),
+            file: None
+        })
+    );
+    for bad in [
+        "trace",
+        "trace what",
+        "trace stats extra",
+        "trace stats --seconds",
+        "trace stats --seconds -1",
+        "trace stats --width 80",
+        "trace gantt --width 5",
+        "trace gantt --width 1000",
+        "trace hist",
+        "trace hist a b",
+        "trace record",
+        "trace record --out",
+        "trace record --out f --format xml",
+        "trace record --out f --file g",
+        "trace stats --file",
+    ] {
+        assert!(words(bad).is_err(), "`{bad}` was accepted");
+    }
+
+    // A controller at 100 Hz that takes 2 ms, the last time 6, with a stretch inside, and
+    // a camera at 25 Hz that takes 10.
+    let ms = 1_000_000u64;
+    let mut recs = Vec::new();
+    for n in 0..20u64 {
+        let start = 1_000 * ms + n * 10 * ms + if n == 7 { ms / 2 } else { 0 };
+        let length = if n == 19 { 6 * ms } else { 2 * ms };
+        recs.push(Rec {
+            row: "/controller".into(),
+            start,
+            end: start + length,
+            scheduled: Some(1_000 * ms + n * 10 * ms),
+            pid: 1,
+        });
+        recs.push(Rec {
+            row: "/controller:plan".into(),
+            start: start + ms / 2,
+            end: start + ms,
+            scheduled: None,
+            pid: 1,
+        });
+    }
+    for n in 0..5u64 {
+        let start = 1_000 * ms + n * 40 * ms;
+        recs.push(Rec { row: "/camera".into(), start, end: start + 10 * ms, scheduled: Some(start), pid: 2 });
+    }
+    recs.sort_by(|a, b| (a.start, &a.row).cmp(&(b.start, &b.row)));
+
+    let stats = trace::stats(&recs);
+    let lines: Vec<Vec<&str>> =
+        stats.lines().map(|l| l.split("  ").filter(|c| !c.is_empty()).map(str::trim).collect()).collect();
+    assert_eq!(lines[0], ["SPAN", "COUNT", "HZ", "TIME avg", "max", "p99", "PERIOD avg", "min", "max", "LATE max"]);
+    assert_eq!(
+        lines[1],
+        ["/camera", "5", "25.0", "10.00 ms", "10.00 ms", "10.00 ms", "40.00 ms", "40.00 ms", "40.00 ms", "0.0 us"]
+    );
+    assert_eq!(
+        lines[2],
+        ["/controller", "20", "100.0", "2.20 ms", "6.00 ms", "6.00 ms", "10.00 ms", "9.50 ms", "10.50 ms", "500.0 us"]
+    );
+    assert_eq!(lines[3][..6], ["/controller:plan", "20", "100.0", "500.0 us", "500.0 us", "500.0 us"]);
+    assert_eq!(lines[3][9], "-", "only steps know when they had to start");
+    assert_eq!(trace::stats(&[]), "no spans: nothing traced in that time\n");
+
+    let gantt = trace::gantt(&recs, 98);
+    let rows: Vec<&str> = gantt.lines().collect();
+    assert!(rows[0].starts_with("/camera           |") && rows[1].starts_with("/controller       |"), "{gantt}");
+    // 196 ms in 98 columns: the camera fills 5 of every 20, the controller 1 of every 5.
+    let filled = |row: &str| row.chars().filter(|c| *c == '█').count();
+    assert!((23..=27).contains(&filled(rows[0])), "{gantt}");
+    assert!((18..=24).contains(&filled(rows[1])), "{gantt}");
+    // A stretch too short to fill a column still leaves a mark.
+    assert_eq!(rows[2].chars().filter(|c| "▏▎▌█".contains(*c)).count(), 20, "{gantt}");
+    assert!(rows[3].trim_start().starts_with('0') && rows[3].ends_with("196.00 ms"), "{gantt}");
+    assert_eq!(rows[4], "each column is 2.00 ms");
+    assert!(rows[..3].iter().all(|r| r.chars().count() == rows[0].chars().count()));
+
+    let hist = trace::hist(&recs, "/controller", false).unwrap();
+    assert!(
+        hist.starts_with("/controller: execution time, 20 values, average 2.20 ms, from 2.00 ms to 6.00 ms\n"),
+        "{hist}"
+    );
+    let counts: Vec<usize> = hist
+        .lines()
+        .skip(1)
+        .map(|l| l.split("  ").filter(|c| !c.is_empty()).nth(2).unwrap().trim().parse().unwrap())
+        .collect();
+    assert_eq!((counts.len(), counts[0], counts[11], counts.iter().sum::<usize>()), (12, 19, 1, 20), "{hist}");
+    let elapsed = trace::hist(&recs, "/controller", true).unwrap();
+    assert!(
+        elapsed
+            .starts_with("/controller: time between two starts, 19 values, average 10.00 ms, from 9.50 ms to 10.50 ms"),
+        "{elapsed}"
+    );
+    let missing = trace::hist(&recs, "/nothing", false).unwrap_err();
+    assert!(missing.contains("/camera, /controller, /controller:plan"), "{missing}");
+    let once = [Rec { row: "/once".into(), start: 5, end: 9, scheduled: None, pid: 0 }];
+    assert!(trace::hist(&once, "/once", true).is_err());
+    assert!(trace::hist(&once, "/once", false).unwrap().contains("1 values"));
+
+    // The format of YAETS, and back.
+    let text = trace::to_yaets(&recs);
+    assert!(text.starts_with("/camera 0 10000000\n/controller 0 2000000\n/controller:plan 500000 1000000\n"), "{text}");
+    let back = trace::from_yaets(&text).unwrap();
+    assert_eq!(back.len(), recs.len());
+    assert_eq!(trace::stats(&back).lines().nth(2).unwrap().split("  ").filter(|c| !c.is_empty()).count(), 10);
+    // What YAETS itself writes: names with spaces, blank lines.
+    let theirs = trace::from_yaets("void Foo::bar(int) 100 250\n\nmain 0 300\n").unwrap();
+    assert_eq!((theirs[0].row.as_str(), theirs[1].row.as_str(), theirs[1].end), ("main", "void Foo::bar(int)", 250));
+    for bad in ["name", "name 1", "name x 2", "name 5 2", " 1 2", "name 1 2 3x"] {
+        let error = trace::from_yaets(&format!("good 1 2\n{bad}\n"));
+        assert!(error.as_ref().is_err_and(|e| e.starts_with("line 2:")) || bad == "name 1 2 3x", "{bad}: {error:?}");
+    }
+    assert_eq!(
+        trace::to_yaets(&[Rec { row: "a b\tc".into(), start: 7, end: 9, scheduled: None, pid: 0 }]),
+        "a_b_c 0 2\n"
+    );
+
+    // Perfetto: valid JSON for whatever the names hold.
+    let odd = [Rec { row: "say \"hi\"\\\n".into(), start: 1_000, end: 3_500, scheduled: None, pid: 0 }];
+    let json = trace::to_perfetto(&odd);
+    assert!(json.contains("\"name\":\"say \\\"hi\\\"\\\\\\u000a\""), "{json}");
+    assert!(json.contains("\"ph\":\"X\",\"ts\":0.000,\"dur\":2.500,"), "{json}");
+    assert!(trace::to_perfetto(&recs).matches("\"ph\":\"X\"").count() == recs.len());
+
+    // Only the end of a trace.
+    let mut last = recs.clone();
+    trace::keep_last(&mut last, 0.05);
+    assert!(last.len() < recs.len() && last.iter().all(|r| r.end >= 1_196 * ms - 50 * ms), "{}", last.len());
+    trace::keep_last(&mut last, 0.0);
+    assert_eq!(last.len(), 1);
+    trace::keep_last(&mut Vec::new(), 1.0);
+}

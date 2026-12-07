@@ -340,6 +340,24 @@ crom_status_t crom_cycle_stop(crom_cycle_t * cycle);
 /* What happened so far. */
 crom_status_t crom_cycle_report(crom_cycle_t * cycle, crom_run_report_t * report);
 
+/* ---- Execution traces ----
+ *
+ * The steps of every cycle are traced without asking: `crom trace` shows them. A step
+ * can add stretches of its own, with a name:
+ *
+ *   uint64_t start = crom_monotonic_ns();
+ *   ... plan ...
+ *   crom_cycle_trace(cycle, "plan", start, crom_monotonic_ns());
+ */
+
+/* The clock of the traces: monotonic, in nanoseconds, the same for every process. */
+uint64_t crom_monotonic_ns(void);
+
+/* Records a stretch between two readings of crom_monotonic_ns() in the trace of the
+ * component of `cycle`. Names longer than 63 bytes are cut; a trace holds 256 names. */
+crom_status_t crom_cycle_trace(
+  crom_cycle_t * cycle, const char * name, uint64_t start_ns, uint64_t end_ns);
+
 /* Whether a shutdown was requested, by a signal a cycle handles or by crom_shutdown_request(). */
 bool crom_shutdown_requested(void);
 /* Requests it from the program itself: every cycle of the process ends. */

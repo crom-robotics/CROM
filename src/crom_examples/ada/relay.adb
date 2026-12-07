@@ -76,7 +76,13 @@ procedure Relay is
          Strings.Set (Relayed, (data => "Relayed: " & Message.data));
       end if;
       if Work > 0.0 then
-         delay Work;
+         --  A stretch with a name: `crom trace` shows it under `/relay:work`.
+         declare
+            Working : Crom.Span;
+         begin
+            Crom.Start (Working, Cycle, "work");
+            delay Work;
+         end;
       end if;
    end Step;
 

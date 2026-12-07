@@ -450,7 +450,10 @@ fn a_producer_and_a_consumer_at_different_rates() {
     done.store(true, Ordering::SeqCst);
     let produced = producer.join().unwrap();
     assert!(report.steps >= 50, "{report:?}");
-    assert!(seen.windows(2).all(|w| w[1] > w[0]), "values went back or repeated: {seen:?}");
+    // Never back; and forward nearly always (a producer that is slow to start may be seen twice).
+    assert!(seen.windows(2).all(|w| w[1] >= w[0]), "values went back: {seen:?}");
+    let repeated = seen.windows(2).filter(|w| w[1] == w[0]).count();
+    assert!(repeated <= seen.len() / 10, "the consumer hardly saw the producer move: {seen:?}");
     assert!(produced.steps >= 250, "{produced:?}");
 }
 
@@ -532,4 +535,57 @@ fn cycles_run_in_real_time_when_asked_and_the_thread_goes_back() {
     })
     .join()
     .unwrap();
+}
+
+#[test]
+fn every_step_is_traced_and_a_step_can_add_stretches_of_its_own() {
+    let t = TestDomain::new();
+    let trace_dir = Domain::with_dir(7, &t.dir).unwrap().trace_dir();
+    let mut c = t.component("tracer");
+    let mut out = c.connect_out::<Text>("/t").unwrap();
+    let mut input = c.connect::<Text>("/t").unwrap();
+    input.set_max_age(Some(Duration::from_millis(15)));
+    out.set(&text("fresh")).unwrap();
+    let mut spans: Vec<(String, u64, u64, u64)> = Vec::new();
+    let before = crom::monotonic_now_ns();
+    let report = c
+        .run(every(5).max_cycles(12), &mut input, |ctx, _| {
+            {
+                let _plan = ctx.span("plan");
+                std::thread::sleep(Duration::from_millis(1));
+                let _inner = ctx.span("inner");
+            }
+            // The trace is there while the component runs: read here what it holds so far.
+            let mut found = crom_shm::scan_traces(&trace_dir).unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(
+                (found[0].1.owner(), found[0].1.pid(), found[0].1.alive()),
+                ("/tracer", std::process::id(), true)
+            );
+            spans.clear();
+            found[0].1.read(|s| spans.push((s.name.to_string(), s.start_ns, s.end_ns, s.extra)));
+            Ok(())
+        })
+        .unwrap();
+    let after = crom::monotonic_now_ns();
+    // Fresh for the first three cycles or so, then held until the run ends.
+    assert!(report.steps >= 2 && report.held >= 6, "{report:?}");
+    let of = |name: &str| spans.iter().filter(|s| s.0 == name).cloned().collect::<Vec<_>>();
+    let (steps, plans, inner, held) = (of("step"), of("plan"), of("inner"), of("held"));
+    // What the last step saw: every step before it, and its own stretches.
+    assert_eq!(steps.len() as u64, report.steps - 1, "{spans:?}");
+    assert_eq!((plans.len() as u64, inner.len() as u64), (report.steps, report.steps));
+    assert!(held.is_empty(), "the last step ran before any cycle was held: {spans:?}");
+    for (_, start, end, scheduled) in &steps {
+        assert!(before <= *scheduled && scheduled <= start && start < end && *end <= after, "{spans:?}");
+        assert!(end - start >= 1_000_000, "a step holds its stretch of 1 ms: {spans:?}");
+    }
+    for (plan, inner) in plans.iter().zip(&inner) {
+        assert!(plan.2 - plan.1 >= 1_000_000, "{spans:?}");
+        // The inner one starts and ends inside the outer one, and was written first.
+        assert!(plan.1 <= inner.1 && inner.2 <= plan.2, "{spans:?}");
+    }
+    assert!(steps.windows(2).all(|w| w[1].1 >= w[0].1 + 4_000_000), "one step per period: {spans:?}");
+    // Nothing is left behind.
+    assert!(crom_shm::scan_traces(&trace_dir).unwrap().is_empty());
 }

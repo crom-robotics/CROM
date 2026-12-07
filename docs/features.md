@@ -109,6 +109,11 @@ priority is derived from its deadline, the shorter the higher, and is the same r
 every process; the memory of the process is kept in RAM, and the cycles can be tied to a
 processor. Where the system does not allow it, the error says what to change.
 
+Every step is traced without asking, in a ring of shared memory that costs the component
+a few words per step and no system call; a step can mark stretches of its own with a name.
+`crom trace` turns that into figures, a picture along time and histograms, and records it
+in the format of YAETS or for Perfetto.
+
 What the cycles of every component are doing (rate, steps, held, late and skipped cycles,
 step times, or a step that does not return) is visible from outside while they run, with
 `crom ps`.

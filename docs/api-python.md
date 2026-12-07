@@ -142,6 +142,9 @@ report = component.run(step, hz=20.0, inputs=[scan])
   the step; afterwards the interpreter has its own handlers back. This needs the main
   thread; elsewhere, or with `handle_signals=False`, signals are left alone.
 
+- **Traces.** Every step is traced without asking. `with cycle.span('plan'):` marks a
+  stretch inside the step. `crom trace` shows both.
+
 `cycle.number`, `cycle.now_ns` and `cycle.late` tell the step about its cycle.
 `crom.request_shutdown()` ends every run of the process. Python is never real time, and
 real-time scheduling is not offered in it: expect a jitter of the order of a millisecond

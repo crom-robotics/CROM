@@ -71,7 +71,7 @@ if(BUILD_TESTING)
   # Where each program is, told explicitly so that the test does not depend on how the
   # environment is set up. The ROS 2 side is optional: without it that part is skipped.
   get_filename_component(crom_prefix "${crom_DIR}/../../.." ABSOLUTE)
-  set(program_dirs "${CMAKE_INSTALL_PREFIX}/lib/${PROJECT_NAME}" "${crom_prefix}/lib/crom")
+  set(program_dirs "${CMAKE_INSTALL_PREFIX}/lib/${PROJECT_NAME}" "${crom_prefix}/lib/crom" "${crom_prefix}/bin")
   foreach(package rmw_zenoh_cpp demo_nodes_cpp)
     find_package(${package} QUIET)
     if(${package}_FOUND)

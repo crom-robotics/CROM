@@ -177,6 +177,9 @@ const auto report = component.run(
   `Required`, `run()` throws an error that says what is missing. A real-time step must not
   block or run without end.
 
+- **Traces.** Every step is traced without asking. `auto plan = cycle.span("plan");` marks
+  a stretch inside the step, until the value is destroyed. `crom trace` shows both.
+
 `cycle.number()`, `cycle.now_ns()` (the same for the whole step) and `cycle.late()` tell
 the step about its cycle. `crom::request_shutdown()` ends every run of the process.
 

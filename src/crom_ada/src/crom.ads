@@ -168,6 +168,23 @@ package Crom is
    --  Makes this cycle the last one.
    procedure Stop (C : in out Cycle);
 
+   --  A stretch of a step with a name, in the execution trace of the component. It lasts
+   --  from Start to Finish, or to the end of the scope where the Span is declared:
+   --
+   --     declare
+   --        Planning : Crom.Span;
+   --     begin
+   --        Crom.Start (Planning, Cycle, "plan");
+   --        ...
+   --     end;
+   --
+   --  `crom trace` shows these stretches next to the steps themselves, which are traced
+   --  without asking.
+   type Span is tagged limited private;
+
+   procedure Start (S : in out Span; C : Cycle'Class; Name : String);
+   procedure Finish (S : in out Span);
+
    type Stop_Reason is
      (By_Step,        --  the step called Stop
       By_Shutdown,    --  SIGINT, SIGTERM or Request_Shutdown
@@ -260,6 +277,15 @@ private
       Count : Natural := 0;
       Items : Input_List := (others => null);
    end record;
+
+   type Span is new Ada.Finalization.Limited_Controlled with record
+      Handle   : System.Address := System.Null_Address;
+      Name     : String (1 .. 63) := (others => ' ');
+      Length   : Natural := 0;
+      Start_Ns : Interfaces.Unsigned_64 := 0;
+   end record;
+
+   overriding procedure Finalize (S : in out Span);
 
    type Cycle is tagged limited record
       Handle : System.Address := System.Null_Address;
