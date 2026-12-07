@@ -366,6 +366,10 @@ def test_a_heater_in_every_language_is_taken_through_its_life_from_outside(proce
             positions = [text.find(piece) for piece in order]
             assert all(p >= 0 for p in positions) and positions == sorted(positions), (
                 f'{language}:\n{text}')
+            # What it says about its life goes through its logger, in the format of ROS 2.
+            lines = [line for line in text.splitlines() if '[heater]: ' in line]
+            assert len(lines) >= 6 and all(line.startswith(('[INFO] [', '[WARN] [')) for line in lines), text
+            assert any(line.startswith('[WARN] [') and 'Refusing to clean up' in line for line in lines), text
             code, text = crom_command('get', '/heater')
             assert code == 1 and 'no local component' in text, text
         finally:

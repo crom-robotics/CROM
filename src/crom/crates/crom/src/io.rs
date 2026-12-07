@@ -21,7 +21,7 @@ use crom_core::domain::Domain;
 use crom_core::endpoint::{EndpointFile, EndpointRecord};
 use crom_idl::cdr::{Codec, Value};
 use crom_idl::TypeHash;
-use crom_shm::{Epoch, Reader, Writer, WriterConfig};
+use crom_shm::{Epoch, HistoryReader, HistoryWriter, Reader, Writer, WriterConfig};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -119,6 +119,21 @@ struct Source {
     // Number given to this writer in `SampleInfo`.
     key: u64,
     reader: Reader,
+    // The messages before the latest one, if the writer keeps them.
+    history: Option<HistoryReader>,
+    // Sequence number of the last message of this writer that was handed out. Reading
+    // the latest value skips the ones before it: a drain does not bring them back.
+    taken: u64,
+}
+
+// One message of a drain: where it comes from and where its bytes are.
+#[derive(Debug, Clone, Copy)]
+struct Event {
+    stamp: i64,
+    source: usize,
+    seq: u64,
+    // In the arena of the drain; `None` for the latest value of a writer without history.
+    range: Option<(usize, usize)>,
 }
 
 /// The writers of one topic, merged: every writer has its own slot (see `crom_shm::slot_name`).
@@ -140,6 +155,9 @@ struct Sources {
     next_attempt: Instant,
     // How many writers were alive, and when that was found out; `None` after a change.
     alive: std::cell::Cell<Option<(Instant, usize)>>,
+    // What a drain is delivering, and the bytes of what came from histories; reused.
+    events: Vec<Event>,
+    arena: Vec<u8>,
 }
 
 impl Sources {
@@ -157,6 +175,8 @@ impl Sources {
             fresh: Vec::new(),
             next_attempt: Instant::now(),
             alive: std::cell::Cell::new(None),
+            events: Vec::new(),
+            arena: Vec::new(),
         };
         // A type clash is a programming error worth reporting at connect time.
         sources.refresh()?;
@@ -186,7 +206,11 @@ impl Sources {
                 // later, as if the writer had left in order. Whoever was reading it keeps it.
                 Ok(reader) if !reader.writer_alive() => {}
                 Ok(reader) => {
-                    self.list.push(Source { writer: writer.clone(), key: self.next_key, reader });
+                    // What the writer still keeps of its past is ours to read, oldest first.
+                    let history = crom_shm::history_path(&self.base, &slot)
+                        .ok()
+                        .and_then(|path| HistoryReader::open(&path, true).ok().flatten());
+                    self.list.push(Source { writer: writer.clone(), key: self.next_key, reader, history, taken: 0 });
                     self.next_key += 1;
                 }
                 // Gone between the listing and now.
@@ -256,27 +280,79 @@ impl Sources {
     fn take(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
         self.collect(true)?;
         let Some(&(_, index)) = self.fresh.last() else { return Ok(None) };
+        self.skip_to_latest();
         self.current = Some(index);
         Ok(self.sample(index))
     }
 
-    /// Calls `f` with the new sample of each writer, oldest first. Returns how many there were.
-    fn take_each(&mut self, mut f: impl FnMut(&[u8], SampleInfo) -> Result<(), Error>) -> Result<usize, Error> {
-        self.collect(true)?;
-        let mut first_error = None;
+    // What every writer holds now counts as handed out, and so does all that came before.
+    fn skip_to_latest(&mut self) {
         for i in 0..self.fresh.len() {
             let index = self.fresh[i].1;
-            self.current = Some(index);
-            if let Some((bytes, info)) = self.sample(index) {
+            if let Some(seq) = self.sample(index).map(|(_, info)| info.seq) {
+                self.list[index].taken = seq;
+            }
+        }
+    }
+
+    /// Calls `f` with what is new, oldest first, and returns how many there were: every
+    /// message of the writers that keep a history, and the latest value of the others.
+    fn take_each(&mut self, mut f: impl FnMut(&[u8], SampleInfo) -> Result<(), Error>) -> Result<usize, Error> {
+        // The latest values are taken too, so that they do not count as news afterwards.
+        self.collect(true)?;
+        let (mut events, mut arena) = (std::mem::take(&mut self.events), std::mem::take(&mut self.arena));
+        events.clear();
+        arena.clear();
+        for (index, source) in self.list.iter_mut().enumerate() {
+            if let Some(history) = &mut source.history {
+                let taken = source.taken;
+                history.read(|past| {
+                    if past.seq <= taken {
+                        return;
+                    }
+                    let start = arena.len();
+                    arena.extend_from_slice(past.bytes);
+                    events.push(Event {
+                        stamp: past.stamp,
+                        source: index,
+                        seq: past.seq,
+                        range: Some((start, arena.len())),
+                    });
+                });
+            }
+        }
+        for &(_, index) in &self.fresh {
+            if self.list[index].history.is_none() {
+                if let Some((_, info)) = self.sample(index) {
+                    events.push(Event { stamp: info.stamp_ns, source: index, seq: info.seq, range: None });
+                }
+            }
+        }
+        // Oldest first; messages of one writer keep their order.
+        events.sort_by_key(|e| (e.stamp, e.source, e.seq));
+        let mut first_error = None;
+        for event in &events {
+            self.current = Some(event.source);
+            self.list[event.source].taken = self.list[event.source].taken.max(event.seq);
+            let key = self.list[event.source].key;
+            let found = match event.range {
+                Some((start, end)) => {
+                    Some((&arena[start..end], SampleInfo { seq: event.seq, stamp_ns: event.stamp, writer: key }))
+                }
+                None => self.sample(event.source),
+            };
+            if let Some((bytes, info)) = found {
                 // A bad sample does not hide the others; it counts as taken.
                 if let Err(e) = f(bytes, info) {
                     first_error.get_or_insert(e);
                 }
             }
         }
+        let count = events.len();
+        (self.events, self.arena) = (events, arena);
         match first_error {
             Some(e) => Err(e),
-            None => Ok(self.fresh.len()),
+            None => Ok(count),
         }
     }
 
@@ -284,6 +360,7 @@ impl Sources {
     fn latest(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
         self.collect(false)?;
         let Some(&(_, index)) = self.fresh.last() else { return Ok(None) };
+        self.skip_to_latest();
         self.current = Some(index);
         Ok(self.sample(index))
     }
@@ -494,20 +571,22 @@ pub(crate) struct RawOut {
     options: Options,
     record: EndpointRecord,
     writer: Writer,
+    // The messages before the latest one, if the options ask for them.
+    history: Option<HistoryWriter>,
     _file: EndpointFile,
 }
 
 impl RawOut {
     pub(crate) fn create(domain: &Domain, record: EndpointRecord, options: &Options) -> Result<Self, Error> {
-        let (record, writer, file) = Self::open(domain, record, options)?;
-        Ok(RawOut { domain: domain.clone(), options: *options, record, writer, _file: file })
+        let (record, writer, history, file) = Self::open(domain, record, options)?;
+        Ok(RawOut { domain: domain.clone(), options: *options, record, writer, history, _file: file })
     }
 
     fn open(
         domain: &Domain,
         record: EndpointRecord,
         options: &Options,
-    ) -> Result<(EndpointRecord, Writer, EndpointFile), Error> {
+    ) -> Result<(EndpointRecord, Writer, Option<HistoryWriter>, EndpointFile), Error> {
         let record = EndpointRecord { slot: writer_id(), ..record };
         let base = domain.shm_dir();
         let wrap = |e| shm_error(&record.topic, &record.ros_type, e);
@@ -520,9 +599,17 @@ impl RawOut {
         let slot = crom_shm::slot_name(&record.topic, &record.slot).map_err(wrap)?;
         let config = WriterConfig::new(options.capacity, options.max_readers);
         let writer = Writer::create(base, &slot, &record.type_hash.0, config).map_err(wrap)?;
+        // Before the slot is announced: a reader that finds the slot finds its history.
+        let history = match options.history {
+            0 => None,
+            depth => {
+                let path = crom_shm::history_path(base, &slot).map_err(wrap)?;
+                Some(HistoryWriter::create(&path, writer.capacity(), depth as usize).map_err(wrap)?)
+            }
+        };
         // Announced only once the slot really exists.
         let file = EndpointFile::publish(&domain.endpoints_dir(), &record)?;
-        Ok((record, writer, file))
+        Ok((record, writer, history, file))
     }
 
     /// Moves this writer to another topic name. The new slot is created first; the
@@ -534,9 +621,10 @@ impl RawOut {
             return Ok(());
         }
         let record = EndpointRecord { topic, ..self.record.clone() };
-        let (record, writer, file) = Self::open(&self.domain, record, &self.options)?;
+        let (record, writer, history, file) = Self::open(&self.domain, record, &self.options)?;
         self.record = record;
         self.writer = writer;
+        self.history = history;
         self._file = file;
         Ok(())
     }
@@ -546,7 +634,13 @@ impl RawOut {
     }
 
     pub(crate) fn set(&mut self, bytes: &[u8]) -> Result<u64, Error> {
-        self.writer.set(bytes, now_ns()).map_err(|e| shm_error(&self.record.topic, &self.record.ros_type, e))
+        let stamp = now_ns();
+        let seq = self.writer.set(bytes, stamp).map_err(|e| shm_error(&self.record.topic, &self.record.ros_type, e))?;
+        if let Some(history) = &self.history {
+            // It fits: the topic just took it.
+            let _ = history.push(bytes, seq, stamp);
+        }
+        Ok(seq)
     }
 
     /// Lends a buffer of the full capacity to `encode`, which returns how many
@@ -557,6 +651,7 @@ impl RawOut {
         encode: impl FnOnce(&mut [u8]) -> Result<usize, MessageError>,
     ) -> Result<u64, Error> {
         let capacity = self.writer.capacity();
+        let loan_seq = self.writer.seq() + 1;
         let (topic, ros_type) = (&self.record.topic, &self.record.ros_type);
         let mut loan = self.writer.loan(capacity).map_err(|e| shm_error(topic, ros_type, e))?;
         let len = encode(&mut loan).map_err(|e| Error::Message { topic: topic.clone(), reason: e.0 })?;
@@ -564,7 +659,12 @@ impl RawOut {
             return Err(Error::TooLarge { topic: topic.clone(), len, capacity });
         }
         loan.truncate(len);
-        Ok(loan.commit(now_ns()))
+        let stamp = now_ns();
+        if let Some(history) = &self.history {
+            // This writer is the only one of its slot: the number the commit gives is known.
+            let _ = history.push(&loan, loan_seq, stamp);
+        }
+        Ok(loan.commit(stamp))
     }
 
     pub(crate) fn capacity(&self) -> usize {

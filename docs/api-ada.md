@@ -257,6 +257,20 @@ An Ada component has the same life cycle as the others, and `crom lifecycle` dri
 outside; code of its own for the transitions, and sequences of several components in one
 process (`Sequence` in the other languages), are not offered in Ada yet.
 
+## Messages for people, and events
+
+```ada
+Crom.Log_Info (Component, "ready");
+Crom.Log_Warn (Component, "the map is old");
+```
+
+`Log_Debug`, `Log_Info`, `Log_Warn`, `Log_Error` and `Log_Fatal` (or `Crom.Log`) print on
+the standard error of the program, in the format of ROS 2, and publish on `/rosout`.
+`Crom.Set_Log_Level` leaves out the less serious ones.
+
+An output connected with `History => 32` in its options keeps its last messages, and
+`Drain` on any input of the topic delivers every one of them, oldest first.
+
 ## Exceptions
 
 `Argument_Error`, `Name_Error`, `Domain_Error`, `Type_Error`, `Type_Mismatch_Error`,

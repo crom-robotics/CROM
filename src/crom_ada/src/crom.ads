@@ -69,6 +69,9 @@ package Crom is
       Reliable : Boolean := True;
       --  Transient local or volatile (default), as announced on the ROS graph.
       Transient_Local : Boolean := False;
+      --  For an output: how many of its last messages are kept besides the latest one,
+      --  so that a reader that drains the topic misses none. Zero keeps only the latest.
+      History : Natural := 0;
    end record;
 
    Default_Options : constant Options := (others => <>);
@@ -106,6 +109,22 @@ package Crom is
    procedure Close (C : in out Component);
 
    function Is_Open (C : Component) return Boolean;
+
+   --  Messages for people: on the standard error of the program, in the format of ROS 2,
+   --  and on /rosout. Logging does not fail for lack of /rosout. It allocates: not for a
+   --  step that runs in real time.
+   type Log_Level is (Debug, Info, Warn, Error, Fatal);
+
+   procedure Log (C : in out Component; Level : Log_Level; Message : String);
+   procedure Log_Debug (C : in out Component; Message : String);
+   procedure Log_Info (C : in out Component; Message : String);
+   procedure Log_Warn (C : in out Component; Message : String);
+   procedure Log_Error (C : in out Component; Message : String);
+   procedure Log_Fatal (C : in out Component; Message : String);
+
+   --  Leaves out the messages less serious than Level (by default Info, or what the
+   --  environment variable CROM_LOG_LEVEL says).
+   procedure Set_Log_Level (C : in out Component; Level : Log_Level);
 
    ------------
    -- Cycles --

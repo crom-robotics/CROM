@@ -39,28 +39,28 @@ def main():
     def on_transition(transition):
         if transition == 'configure':
             state['target'] = 23.0
-            print('Configured: the target is 23.0 degrees', flush=True)
+            component.info('Configured: the target is 23.0 degrees')
         elif transition == 'activate':
-            print('Activated: heating', flush=True)
+            component.info('Activated: heating')
         elif transition == 'deactivate':
-            print('Deactivated: not heating', flush=True)
+            component.info('Deactivated: not heating')
         elif transition == 'cleanup':
             if state['temperature'] > 21.0:
-                print(f"Refusing to clean up: still at {state['temperature']:.1f} degrees", flush=True)
+                component.warn(f"Refusing to clean up: still at {state['temperature']:.1f} degrees")
                 return False
             state['target'] = 0.0
-            print('Cleaned up', flush=True)
+            component.info('Cleaned up')
         elif transition == 'shutdown':
-            print('Shutting down', flush=True)
+            component.info('Shutting down')
         return True
 
     def step(cycle):
         state['temperature'] += (state['target'] - state['temperature']) * 0.25
         print(f"Cycle {cycle.number}: {state['temperature']:.1f} degrees", flush=True)
 
-    print('Waiting to be configured (crom lifecycle set /heater configure)', flush=True)
+    component.info('Waiting to be configured (crom lifecycle set /heater configure)')
     report = component.run(step, hz=2.0, on_transition=on_transition, start='unconfigured')
-    print(f'Stopped: {report.steps} steps', flush=True)
+    component.info(f'Stopped: {report.steps} steps')
 
 
 if __name__ == '__main__':

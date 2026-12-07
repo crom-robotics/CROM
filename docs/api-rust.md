@@ -205,6 +205,32 @@ is a complete program.
 `crom::Cycle` gives the same cycles one at a time (`begin`, `end`), for code that has to
 drive the loop itself.
 
+## Messages for people: `Logger`
+
+```rust
+let mut log = component.logger();
+log.info("ready");
+log.warn(&format!("the map is {age} s old"));
+```
+
+`debug`, `info`, `warn`, `error` and `fatal` print on the standard error of the program, in
+the format of ROS 2, and publish on `/rosout`. Messages below `info` are left out unless
+`set_level` or the environment (`CROM_LOG_LEVEL=debug`) says otherwise. Logging never fails
+the component, and it allocates: it is not for a step that runs in real time. A logger is
+made before `run`, like the inputs and outputs, and used inside the step.
+
+## Events: outputs that keep their messages
+
+```rust
+let options = Options { history: 32, ..Options::default() };
+let mut events = component.connect_out_with::<Event>("/events", options)?;
+```
+
+With `history`, the output keeps its last messages (about that many of the largest size,
+more when they are smaller), and `drain` on any input of the topic delivers every one of
+them, oldest first. Without it a topic holds its latest value only. `get` is the latest
+value either way, and reading it skips what came before.
+
 ## Timing
 
 `Rate::new(hz)` keeps a period without drift (`sleep()` waits until the next tick, not

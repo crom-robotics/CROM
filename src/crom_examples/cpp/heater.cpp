@@ -27,6 +27,7 @@
 
 #include <cstdio>
 #include <iostream>
+#include <string>
 
 #include "crom/crom.hpp"
 
@@ -39,7 +40,7 @@ int main()
     double temperature = 20.0;
     double target = 0.0;
     char text[64];
-    std::cout << "Waiting to be configured (crom lifecycle set /heater configure)" << std::endl;
+    component.info("Waiting to be configured (crom lifecycle set /heater configure)");
     const auto report = component.run(
       schedule, crom::Inputs(),
       [&](crom::Cycle & cycle) {
@@ -51,30 +52,30 @@ int main()
         switch (transition) {
           case crom::Transition::Configure:
             target = 23.0;
-            std::cout << "Configured: the target is 23.0 degrees" << std::endl;
+            component.info("Configured: the target is 23.0 degrees");
             return true;
           case crom::Transition::Activate:
-            std::cout << "Activated: heating" << std::endl;
+            component.info("Activated: heating");
             return true;
           case crom::Transition::Deactivate:
-            std::cout << "Deactivated: not heating" << std::endl;
+            component.info("Deactivated: not heating");
             return true;
           case crom::Transition::Cleanup:
             if (temperature > 21.0) {
               std::snprintf(text, sizeof(text), "%.1f", temperature);
-              std::cout << "Refusing to clean up: still at " << text << " degrees" << std::endl;
+              component.warn(std::string("Refusing to clean up: still at ") + text + " degrees");
               return false;
             }
             target = 0.0;
-            std::cout << "Cleaned up" << std::endl;
+            component.info("Cleaned up");
             return true;
           case crom::Transition::Shutdown:
-            std::cout << "Shutting down" << std::endl;
+            component.info("Shutting down");
             return true;
         }
         return false;
       });
-    std::cout << "Stopped: " << report.steps << " steps" << std::endl;
+    component.info("Stopped: " + std::to_string(report.steps) + " steps");
   } catch (const crom::Error & error) {
     std::cerr << "heater: " << error.what() << std::endl;
     return 1;

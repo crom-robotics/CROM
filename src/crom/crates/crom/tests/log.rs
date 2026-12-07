@@ -1,0 +1,180 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The messages of a component for people: what reaches `/rosout`, checked against the
+//! definition of the ROS message, and what is left out.
+
+use crom::msg::Log;
+use crom::{Component, Domain, Level, Message, Options, Value, MAX_LOG_TEXT};
+use crom_idl::MemorySource;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+const LOG: &str = "rcl_interfaces/msg/Log";
+
+fn dir() -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir =
+        PathBuf::from(format!("/dev/shm/crom-log-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+// The definitions as ROS 2 has them.
+fn interfaces(with_log: bool) -> MemorySource {
+    let mut source = MemorySource::new();
+    source.insert("builtin_interfaces/msg/Time", "int32 sec\nuint32 nanosec");
+    if with_log {
+        source.insert(
+            LOG,
+            "uint8 DEBUG=10\nuint8 INFO=20\nuint8 WARN=30\nuint8 ERROR=40\nuint8 FATAL=50\n\
+             builtin_interfaces/Time stamp\nuint8 level\nstring name\nstring msg\nstring file\nstring function\nuint32 line",
+        );
+    }
+    source
+}
+
+fn component(dir: &PathBuf, namespace: &str, name: &str, with_log: bool) -> Component<MemorySource> {
+    let domain = Domain::with_dir(7, dir).unwrap();
+    Component::builder(name).namespace(namespace).domain(domain).interfaces(interfaces(with_log)).build().unwrap()
+}
+
+fn text(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        other => panic!("not a string: {other:?}"),
+    }
+}
+
+#[test]
+fn messages_reach_rosout_as_ros_defines_them() {
+    let dir = dir();
+    let mut planner = component(&dir, "/robot1", "planner", true);
+    let mut watcher = component(&dir, "/", "watcher", true);
+    // Read with the codec built from the definition: what a ROS 2 node would decode.
+    let mut rosout = watcher.connect_dyn("/rosout", LOG, Options::default()).unwrap();
+    let mut log = planner.logger();
+    log.set_console(false);
+    assert_eq!((log.name(), log.publishes(), log.level()), ("robot1.planner", true, Level::Info));
+
+    let before = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i64;
+    assert!(log.warn("the map is 12 s old: ñandú €"));
+    let Value::Struct(fields) = rosout.get().unwrap().unwrap().clone() else { panic!("not a message") };
+    let Value::Struct(stamp) = &fields[0] else { panic!("no stamp") };
+    let (Value::I32(sec), Value::U32(nanosec)) = (&stamp[0], &stamp[1]) else { panic!("{stamp:?}") };
+    let stamp_ns = i64::from(*sec) * 1_000_000_000 + i64::from(*nanosec);
+    assert!((stamp_ns - before).abs() < 5_000_000_000, "{stamp_ns} against {before}");
+    assert_eq!(fields[1], Value::U8(30));
+    assert_eq!(
+        (text(&fields[2]), text(&fields[3])),
+        ("robot1.planner".to_string(), "the map is 12 s old: ñandú €".to_string())
+    );
+    assert_eq!((text(&fields[4]), text(&fields[5]), &fields[6]), (String::new(), String::new(), &Value::U32(0)));
+
+    // Several in a row all get through, in order: the logger keeps its last messages.
+    assert!(log.info("i") && log.error("e") && log.fatal("f"));
+    let mut levels = Vec::new();
+    let drained = rosout.drain(|message, info| {
+        let Value::Struct(fields) = message else { panic!("not a message") };
+        levels.push((fields[1].clone(), text(&fields[3]), info.seq));
+    });
+    assert_eq!(drained.unwrap(), 3);
+    assert_eq!(
+        levels,
+        [(Value::U8(20), "i".to_string(), 2), (Value::U8(40), "e".to_string(), 3), (Value::U8(50), "f".to_string(), 4)]
+    );
+    // What is below the level is left out: nothing is published.
+    assert!(!log.debug("noise"));
+    assert!(!rosout.updated().unwrap());
+    log.set_level(Level::Debug);
+    assert!(log.debug("now it counts") && rosout.updated().unwrap());
+    log.set_level(Level::Fatal);
+    assert!(!log.error("left out") && log.fatal("not this one"));
+
+    // A text that is too long is cut where a character ends; a NUL does not cut it short.
+    log.set_level(Level::Info);
+    let mut typed = watcher.connect::<Log>("/rosout").unwrap();
+    assert!(log.info(&"€".repeat(MAX_LOG_TEXT)));
+    let message = typed.get().unwrap().unwrap().clone();
+    assert!(
+        message.msg.len() <= MAX_LOG_TEXT
+            && message.msg.len() > MAX_LOG_TEXT - 3
+            && message.msg.chars().all(|c| c == '€')
+    );
+    assert!(log.info("before\0after"));
+    assert_eq!(typed.get().unwrap().unwrap().msg, "before after");
+    assert!(log.info(""));
+    let empty = typed.get().unwrap().unwrap();
+    assert_eq!((empty.msg.as_str(), empty.level), ("", 20));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn logging_never_fails_the_component() {
+    let dir = dir();
+    // The type of /rosout is not installed: the console still gets everything.
+    let mut c = component(&dir, "/", "bare", false);
+    let mut log = c.logger();
+    log.set_console(false);
+    assert_eq!((log.name(), log.publishes()), ("bare", false));
+    assert!(log.info("still here") && log.fatal("and here") && !log.debug("not this"));
+    // Two loggers of one component, and one whose component is gone.
+    let mut with = component(&dir, "/", "twice", true);
+    let (mut first, mut second) = (with.logger(), with.logger());
+    first.set_console(false);
+    second.set_console(false);
+    drop(with);
+    assert!(first.publishes() && second.publishes() && first.info("one") && second.info("two"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_message_survives_the_round_trip_and_garbage_is_refused() {
+    let message = Log {
+        stamp_ns: 1_700_000_000_123_456_789,
+        level: 40,
+        name: "a.b".into(),
+        msg: "it failed".into(),
+        file: "src/x.rs".into(),
+        function: "step".into(),
+        line: 42,
+    };
+    let mut bytes = Vec::new();
+    message.encode(&mut bytes).unwrap();
+    assert_eq!(Log::decode(&bytes).unwrap(), message);
+    let mut buffer = vec![0u8; bytes.len()];
+    assert_eq!(message.encode_into(&mut buffer).unwrap(), bytes.len());
+    assert_eq!(buffer, bytes);
+    // Too small a buffer: the size it needs is told, and nothing is written past its end.
+    let mut small = [0u8; 10];
+    assert_eq!(message.encode_into(&mut small).unwrap(), bytes.len());
+    for cut in 0..bytes.len() {
+        assert!(Log::decode(&bytes[..cut]).is_err(), "a message cut at {cut} was accepted");
+    }
+    assert!(Log { name: "a\0b".into(), ..Log::default() }.encode(&mut Vec::new()).is_err());
+    assert_eq!(
+        Log::decode(&{
+            let mut b = Vec::new();
+            Log::default().encode(&mut b).unwrap();
+            b
+        })
+        .unwrap(),
+        Log::default()
+    );
+    // Times before 1970 keep their meaning.
+    let old = Log { stamp_ns: -1, ..Log::default() };
+    let mut bytes = Vec::new();
+    old.encode(&mut bytes).unwrap();
+    assert_eq!(Log::decode(&bytes).unwrap().stamp_ns, -1);
+}

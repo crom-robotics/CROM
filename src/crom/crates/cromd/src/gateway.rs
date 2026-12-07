@@ -799,6 +799,9 @@ struct Forwarder {
 impl Forwarder {
     fn run(self) {
         let mut reader: Option<Reader> = None;
+        // The messages before the latest one, if the writer keeps them: then every one
+        // of them is forwarded, not only the one that is there when we look.
+        let mut history: Option<crom_shm::HistoryReader> = None;
         let mut sequence = 0i64;
         let Ok(slot) = crom_shm::slot_name(&self.record.topic, &self.record.slot) else { return };
         while !self.stop.load(Ordering::SeqCst) {
@@ -809,6 +812,9 @@ impl Forwarder {
                         if !self.record.transient_local {
                             let _ = r.get();
                         }
+                        history = crom_shm::history_path(&self.base, &slot).ok().and_then(|path| {
+                            crom_shm::HistoryReader::open(&path, self.record.transient_local).ok().flatten()
+                        });
                         reader = Some(r);
                     }
                     _ => std::thread::sleep(RETRY),
@@ -817,6 +823,20 @@ impl Forwarder {
             };
             match r.wait(FORWARD_WAIT) {
                 Ok(true) => match r.try_get() {
+                    Ok(Some(_)) if history.is_some() => {
+                        let (publisher, gid, counters) = (&self.publisher, self.gid, &self.counters);
+                        if let Some(history) = history.as_mut() {
+                            history.read(|past| {
+                                sequence += 1;
+                                let attachment = Attachment { sequence, timestamp_ns: past.stamp, gid };
+                                if publisher.put(past.bytes, Some(&attachment.encode())).is_ok() {
+                                    counters.forwarded_out.fetch_add(1, Ordering::SeqCst);
+                                } else {
+                                    counters.errors.fetch_add(1, Ordering::SeqCst);
+                                }
+                            });
+                        }
+                    }
                     Ok(Some(sample)) => {
                         sequence += 1;
                         let attachment = Attachment { sequence, timestamp_ns: sample.stamp(), gid: self.gid };

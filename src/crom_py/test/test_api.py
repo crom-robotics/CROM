@@ -624,3 +624,35 @@ def test_the_life_cycle_of_a_run(domain):
     assert status_of(
         component.run, lambda c: None, hz=10, on_transition='x') == crom.Status.ARGUMENT
 
+
+def test_messages_for_people_and_outputs_that_keep_their_messages(domain, capfd):
+    component = domain.component('node', '/robot')
+    component.info('ready')
+    component.warn('the map is old: ñandú €')
+    component.debug('left out')
+    component.set_log_level('debug')
+    component.debug('now it counts')
+    component.log('fatal', 'the end')
+    component.error(42)
+    lines = capfd.readouterr().err.splitlines()
+    assert [line.split('] ', 1)[0] for line in lines] == ['[INFO', '[WARN', '[DEBUG', '[FATAL', '[ERROR']
+    assert all('[robot.node]: ' in line for line in lines)
+    assert lines[1].endswith('[robot.node]: the map is old: ñandú €') and lines[4].endswith(': 42')
+    for bad in ('loud', None, 20):
+        assert status_of(component.log, bad, 'x') == crom.Status.ARGUMENT
+        assert status_of(component.set_log_level, bad) == crom.Status.ARGUMENT
+    assert status_of(component.info, 'a\0b') == crom.Status.ARGUMENT
+
+    # An output that keeps its last messages: a drain gets every one of them.
+    events = component.connect_out(String, '/events', crom.Options(capacity=256, history=8))
+    plain = component.connect_out(String, '/plain')
+    reader = component.connect(String, '/events')
+    state = component.connect(String, '/plain')
+    for n in range(5):
+        events.set(String(data=f'event {n}'))
+        plain.set(String(data=f'state {n}'))
+    assert [m.data for m, _ in reader.drain()] == [f'event {n}' for n in range(5)]
+    assert [m.data for m, _ in state.drain()] == ['state 4']
+    assert reader.drain() == [] and reader.get().data == 'event 4'
+    assert status_of(component.connect_out, String, '/x', crom.Options(history=-1)) == crom.Status.ARGUMENT
+

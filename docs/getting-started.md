@@ -326,6 +326,14 @@ it reaches the component (`/heater is inactive: it cannot configure from there`)
 `crom lifecycle set /heater shutdown` ends it in order. `crom ps` shows the state of every
 component next to its cycles.
 
+What the heater says about its life goes through its logger: to the console, in the format
+of ROS 2, and to `/rosout`, where `ros2 topic echo /rosout` and `rqt_console` show it.
+
+```
+[INFO] [1765112345.123456789] [heater]: Configured: the target is 23.0 degrees
+[WARN] [1765112351.987654321] [heater]: Refusing to clean up: still at 21.7 degrees
+```
+
 This works on any component that hands its loop to CROM, whether it has code for the
 transitions or not: try `crom lifecycle set /relay deactivate` on the relay of section 6.
 `heater_cpp` and `heater_py` are the same program.

@@ -137,6 +137,56 @@ package body Crom is
          null;
    end Finalize;
 
+   Level_Codes : constant array (Log_Level) of Interfaces.Integer_32 := (10, 20, 30, 40, 50);
+
+   procedure Log (C : in out Component; Level : Log_Level; Message : String) is
+      Clean : String := Message;
+   begin
+      --  A NUL would cut the text short.
+      for Ch of Clean loop
+         if Ch = ASCII.NUL then
+            Ch := ' ';
+         end if;
+      end loop;
+      if C.Handle = System.Null_Address then
+         raise Argument_Error with "this component was not created, or was closed";
+      end if;
+      Check (Integer (Crom.C.Log (C.Handle, Level_Codes (Level), Interfaces.C.To_C (Clean))));
+   end Log;
+
+   procedure Log_Debug (C : in out Component; Message : String) is
+   begin
+      Log (C, Debug, Message);
+   end Log_Debug;
+
+   procedure Log_Info (C : in out Component; Message : String) is
+   begin
+      Log (C, Info, Message);
+   end Log_Info;
+
+   procedure Log_Warn (C : in out Component; Message : String) is
+   begin
+      Log (C, Warn, Message);
+   end Log_Warn;
+
+   procedure Log_Error (C : in out Component; Message : String) is
+   begin
+      Log (C, Error, Message);
+   end Log_Error;
+
+   procedure Log_Fatal (C : in out Component; Message : String) is
+   begin
+      Log (C, Fatal, Message);
+   end Log_Fatal;
+
+   procedure Set_Log_Level (C : in out Component; Level : Log_Level) is
+   begin
+      if C.Handle = System.Null_Address then
+         raise Argument_Error with "this component was not created, or was closed";
+      end if;
+      Check (Integer (Crom.C.Log_Set_Level (C.Handle, Level_Codes (Level))));
+   end Set_Log_Level;
+
    ------------
    -- Cycles --
    ------------

@@ -223,6 +223,29 @@ deadline, the real-time scheduling and the end of the run are those of the seque
 (`report.whole`). The components and their inputs must outlive the run. `pipeline.cpp` in
 `crom_examples` is a complete program.
 
+## Messages for people
+
+```cpp
+component.info("ready");
+component.warn("the map is " + std::to_string(age) + " s old");
+```
+
+`debug`, `info`, `warn`, `error` and `fatal` (or `log(crom::Level, text)`) print on the
+standard error of the program, in the format of ROS 2, and publish on `/rosout`. Messages
+below `info` are left out unless `set_log_level` or `CROM_LOG_LEVEL` says otherwise. It
+allocates: not for a step that runs in real time.
+
+## Events: outputs that keep their messages
+
+```cpp
+crom::Options options;
+options.history = 32;
+auto events = component.connect_out<Event>("/events", options);
+```
+
+With `history`, the output keeps its last messages and `drain` on any input of the topic
+delivers every one of them, oldest first. Without it a topic holds its latest value only.
+
 ## Threads and lifetime
 
 An object is used by one thread at a time; different objects (even of the same topic) may

@@ -88,6 +88,9 @@ typedef struct crom_options_t
   bool reliable;
   /* Transient local or volatile, as announced on the ROS graph. */
   bool transient_local;
+  /* For an output: how many of its last messages are kept besides the latest one, so
+   * that a reader that drains the topic misses none. Zero keeps only the latest value. */
+  uint32_t history;
 } crom_options_t;
 
 /* Where a sample comes from. */
@@ -395,6 +398,27 @@ crom_status_t crom_cycle_stop(crom_cycle_t * cycle);
 
 /* What happened so far. */
 crom_status_t crom_cycle_report(crom_cycle_t * cycle, crom_run_report_t * report);
+
+/* ---- Messages for people ----
+ *
+ * On the standard error of the program, in the format of ROS 2, and on /rosout. */
+
+typedef enum crom_log_level_t
+{
+  CROM_LOG_DEBUG = 10,
+  CROM_LOG_INFO = 20,
+  CROM_LOG_WARN = 30,
+  CROM_LOG_ERROR = 40,
+  CROM_LOG_FATAL = 50
+} crom_log_level_t;
+
+/* A message of the component. Logging does not fail for lack of /rosout: the console
+ * still gets it. It allocates: not for a step that runs in real time. */
+crom_status_t crom_log(crom_component_t * component, int32_t level, const char * message);
+
+/* Leaves out the messages less serious than `level` (by default, CROM_LOG_INFO, or what
+ * CROM_LOG_LEVEL says). */
+crom_status_t crom_log_set_level(crom_component_t * component, int32_t level);
 
 /* ---- Execution traces ----
  *

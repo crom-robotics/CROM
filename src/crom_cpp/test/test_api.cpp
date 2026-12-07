@@ -784,6 +784,46 @@ TEST(Run, the_life_cycle_of_a_run)
     std::runtime_error);
 }
 
+TEST(Api, messages_for_people_and_outputs_that_keep_their_messages)
+{
+  Domain domain;
+  auto component = domain.component("node", "/robot");
+  testing::internal::CaptureStderr();
+  component.info("ready");
+  component.warn("the map is old");
+  component.debug("left out");
+  component.set_log_level(crom::Level::Debug);
+  component.debug("now it counts");
+  component.log(crom::Level::Fatal, "the end");
+  const std::string said = testing::internal::GetCapturedStderr();
+  EXPECT_NE(said.find("[INFO] ["), std::string::npos);
+  EXPECT_NE(said.find("] [robot.node]: the map is old\n"), std::string::npos);
+  EXPECT_NE(said.find("[DEBUG] ["), std::string::npos);
+  EXPECT_NE(said.find("[FATAL] ["), std::string::npos);
+  EXPECT_EQ(said.find("left out"), std::string::npos);
+  EXPECT_EQ(status_of([&] {component.log(static_cast<crom::Level>(0), "x");}), crom::Status::Argument);
+
+  // An output that keeps its last messages: a drain gets every one of them.
+  crom::Options keeping;
+  keeping.capacity = 256;
+  keeping.history = 8;
+  auto events = component.connect_out<String>("/events", keeping);
+  auto plain = component.connect_out<String>("/plain");
+  auto reader = component.connect<String>("/events");
+  auto state = component.connect<String>("/plain");
+  for (int n = 0; n < 5; ++n) {
+    events.set(text("event " + std::to_string(n)));
+    plain.set(text("state " + std::to_string(n)));
+  }
+  std::vector<std::string> heard;
+  EXPECT_EQ(reader.drain([&](const String & m, const crom::SampleInfo &) {heard.push_back(m.data);}), 5u);
+  EXPECT_EQ(heard, (std::vector<std::string>{"event 0", "event 1", "event 2", "event 3", "event 4"}));
+  heard.clear();
+  EXPECT_EQ(state.drain([&](const String & m, const crom::SampleInfo &) {heard.push_back(m.data);}), 1u);
+  EXPECT_EQ(heard, std::vector<std::string>{"state 4"});
+  EXPECT_EQ(reader.get()->data, "event 4");
+}
+
 TEST(Run, real_time_when_asked_for)
 {
   Domain domain;

@@ -1,0 +1,204 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Outputs that keep their last messages: a reader that drains the topic misses none.
+
+use crom::{Component, Domain, Message, MessageError, Options};
+use crom_idl::MemorySource;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+const TEXT: &str = "test_msgs/msg/Text";
+
+struct TestDomain {
+    dir: PathBuf,
+}
+
+impl TestDomain {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-history-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        TestDomain { dir }
+    }
+
+    fn component(&self, name: &str) -> Component<MemorySource> {
+        let mut source = MemorySource::new();
+        source.insert(TEXT, "string data");
+        let domain = Domain::with_dir(7, &self.dir).unwrap();
+        Component::builder(name).domain(domain).interfaces(source).build().unwrap()
+    }
+
+    fn files(&self, suffix: &str) -> usize {
+        std::fs::read_dir(&self.dir)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(suffix))
+            .count()
+    }
+}
+
+impl Drop for TestDomain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Text(String);
+
+impl Message for Text {
+    const TYPE: &'static str = TEXT;
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        out.extend_from_slice(&crom::cdr::HEADER_LE);
+        out.extend_from_slice(&(self.0.len() as u32 + 1).to_le_bytes());
+        out.extend_from_slice(self.0.as_bytes());
+        out.push(0);
+        Ok(())
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        let len = bytes.get(4..8).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+        match len.and_then(|l| bytes.get(8..8 + l.checked_sub(1)?)) {
+            Some(text) => Ok(Text(String::from_utf8(text.to_vec()).map_err(|e| MessageError(e.to_string()))?)),
+            None => Err(MessageError("truncated string".into())),
+        }
+    }
+}
+
+fn kept(history: u32) -> Options {
+    Options { capacity: 256, history, ..Options::default() }
+}
+
+#[test]
+fn a_drain_gets_every_message_of_a_writer_that_keeps_them() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut events = c.connect_out_with::<Text>("/events", kept(8)).unwrap();
+    let mut input = c.connect::<Text>("/events").unwrap();
+    assert_eq!((t.files(".hist"), t.files(".data")), (1, 1));
+    let mut drained = Vec::new();
+    assert_eq!(input.drain(|m, i| drained.push((m.0.clone(), i.seq))).unwrap(), 0);
+
+    // Several between two looks: all of them, in order, each with its number.
+    for n in 1..=5 {
+        events.set(&Text(format!("event {n}"))).unwrap();
+    }
+    assert!(input.updated().unwrap());
+    assert_eq!(input.drain(|m, i| drained.push((m.0.clone(), i.seq))).unwrap(), 5);
+    assert_eq!(drained, (1..=5).map(|n| (format!("event {n}"), n)).collect::<Vec<_>>());
+    // Taken: neither news nor delivered again; `get` holds the last one.
+    assert!(!input.updated().unwrap());
+    assert_eq!(input.drain(|_, _| panic!("delivered twice")).unwrap(), 0);
+    assert_eq!(input.get().unwrap(), Some(&Text("event 5".into())));
+    assert_eq!(input.info().unwrap().seq, 5);
+
+    // More than it keeps between two looks: the newest ones, still in order. (It has
+    // room for eight of the largest messages, and for more of them when they are small.)
+    drained.clear();
+    for n in 6..=40 {
+        events.set(&Text(format!("event {n:<230}"))).unwrap();
+    }
+    let count = input.drain(|m, i| drained.push((m.0.trim_end().to_string(), i.seq))).unwrap();
+    assert!((8..=10).contains(&count), "{count} of a history of 8");
+    assert_eq!(drained.last().unwrap(), &("event 40".to_string(), 40));
+    assert!(drained.windows(2).all(|w| w[1].1 == w[0].1 + 1), "{drained:?}");
+
+    // `get` is still the latest value, for whoever only wants that.
+    let mut state = c.connect::<Text>("/events").unwrap();
+    assert_eq!(state.get().unwrap().unwrap().0.trim_end(), "event 40");
+    // And a reader that arrives late finds what the writer still keeps.
+    let mut late = c.connect::<Text>("/events").unwrap();
+    let mut backlog = Vec::new();
+    late.drain(|m, _| backlog.push(m.0.clone())).unwrap();
+    assert!(backlog.len() >= 8 && backlog.last().unwrap().trim_end() == "event 40", "{}", backlog.len());
+
+    // Reading the latest value skips what came before it: a drain does not bring it back.
+    let mut mixed = c.connect::<Text>("/events").unwrap();
+    assert_eq!(mixed.get().unwrap().unwrap().0.trim_end(), "event 40");
+    assert_eq!(mixed.drain(|_, _| panic!("what `get` skipped came back")).unwrap(), 0);
+    events.set(&Text("event 41".into())).unwrap();
+    events.set(&Text("event 42".into())).unwrap();
+    let mut after = Vec::new();
+    mixed.drain(|m, _| after.push(m.0.clone())).unwrap();
+    assert_eq!(after, ["event 41", "event 42"]);
+
+    // The bytes and the dynamic values come the same way.
+    let mut bytes = c.connect_bytes("/events", TEXT, Options::default()).unwrap();
+    let mut dynamic = c.connect_dyn("/events", TEXT, Options::default()).unwrap();
+    let (mut raw, mut values) = (0, 0);
+    bytes.drain(|b, _| raw += usize::from(!b.is_empty())).unwrap();
+    dynamic.drain(|_, _| values += 1).unwrap();
+    assert!(raw >= 8 && values == raw, "{raw} and {values}");
+
+    // The history goes away with its writer, and comes back on the topic it moves to.
+    events.remap("/elsewhere").unwrap();
+    assert_eq!((t.files(".hist"), t.files(".data")), (1, 1));
+    let mut moved = c.connect::<Text>("/elsewhere").unwrap();
+    events.set(&Text("a".into())).unwrap();
+    events.set(&Text("b".into())).unwrap();
+    assert_eq!(moved.drain(|_, _| {}).unwrap(), 2);
+    drop(events);
+    assert_eq!((t.files(".hist"), t.files(".data")), (0, 0));
+}
+
+#[test]
+fn writers_with_and_without_history_share_a_topic() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut keeper = c.connect_out_with::<Text>("/mixed", kept(16)).unwrap();
+    let mut plain = c.connect_out_with::<Text>("/mixed", kept(0)).unwrap();
+    let mut other = c.connect_out_with::<Text>("/mixed", kept(16)).unwrap();
+    let mut input = c.connect::<Text>("/mixed").unwrap();
+    assert_eq!(t.files(".hist"), 2);
+    // Interleaved, a little apart so that their times tell them apart.
+    let mut said = Vec::new();
+    for n in 0..4 {
+        for (who, out) in [("keeper", &mut keeper), ("plain", &mut plain), ("other", &mut other)] {
+            out.set(&Text(format!("{who} {n}"))).unwrap();
+            said.push(format!("{who} {n}"));
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+    }
+    let mut heard = Vec::new();
+    let mut writers = std::collections::BTreeSet::new();
+    input
+        .drain(|m, info| {
+            heard.push(m.0.clone());
+            writers.insert(info.writer);
+        })
+        .unwrap();
+    // Everything of the two that keep their messages; of the plain one, the last.
+    let expected: Vec<String> = said.iter().filter(|s| !s.starts_with("plain") || *s == "plain 3").cloned().collect();
+    assert_eq!(heard, expected);
+    assert_eq!(writers.len(), 3);
+    assert_eq!(input.get().unwrap(), Some(&Text("other 3".into())));
+
+    // A message that does not fit is refused by the topic, and the history does not get it.
+    assert!(keeper.set(&Text("x".repeat(300))).is_err());
+    assert_eq!(input.drain(|_, _| panic!("a refused message was delivered")).unwrap(), 0);
+    // A bad message among good ones: the others are delivered, and it is reported.
+    let mut raw = c.connect_out_bytes("/mixed", TEXT, kept(4)).unwrap();
+    keeper.set(&Text("good 1".into())).unwrap();
+    raw.set(&[0, 1, 0, 0, 0xff, 0xff, 0xff, 0x7f]).unwrap();
+    keeper.set(&Text("good 2".into())).unwrap();
+    let mut good = Vec::new();
+    assert!(input.drain(|m, _| good.push(m.0.clone())).is_err());
+    assert_eq!(good, ["good 1", "good 2"]);
+    assert_eq!(input.drain(|_, _| panic!("a bad message was retried")).unwrap(), 0);
+}

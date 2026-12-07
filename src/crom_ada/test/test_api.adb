@@ -1027,6 +1027,36 @@ procedure Test_Api is
       Check (Steps = 3 and then Report.Steps = 3, "three steps with their stretches");
    end Stretches_Of_A_Step_With_A_Name;
 
+   procedure Messages_For_People_And_Kept_Messages is
+      Node    : Crom.Component;
+      Unmade  : Crom.Component;
+      Events  : Strings.Output;
+      Reader  : Strings.Input;
+      Count   : Natural;
+   begin
+      Create (Node, New_Domain, "node", "/robot");
+      Crom.Set_Log_Level (Node, Crom.Warn);
+      Crom.Log_Info (Node, "left out");
+      Crom.Log_Warn (Node, "the map is old (said by the Ada test, on purpose)");
+      Crom.Log (Node, Crom.Error, "a" & ASCII.NUL & "b");
+      begin
+         Crom.Log_Info (Unmade, "nobody");
+         Check (False, "a component that was never created spoke");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      --  An output that keeps its last messages: a drain gets every one of them.
+      Strings.Connect (Events, Node, "/events", (Capacity => 256, History => 8, others => <>));
+      Strings.Connect (Reader, Node, "/events");
+      Seen := Null_Unbounded_String;
+      Seen_Count := 0;
+      for N in 1 .. 5 loop
+         Strings.Set (Events, Text ("e" & Character'Val (Character'Pos ('0') + N)));
+      end loop;
+      Drain (Reader, Count);
+      Check (Count = 5 and then Seen = "e1,e2,e3,e4,e5,", "every message of a burst: " & To_String (Seen));
+   end Messages_For_People_And_Kept_Messages;
+
    procedure T1 is new Test (Set_Then_Get);
    procedure T2 is new Test (Values_Outlive_Their_Writer);
    procedure T3 is new Test (Several_Writers_And_Drain);
@@ -1045,6 +1075,7 @@ procedure Test_Api is
    procedure T16 is new Test (A_Request_To_Shut_Down_Ends_The_Run);
    procedure T17 is new Test (Real_Time_When_Asked_For);
    procedure T18 is new Test (Stretches_Of_A_Step_With_A_Name);
+   procedure T19 is new Test (Messages_For_People_And_Kept_Messages);
 
 begin
    --  Our own directory in shared memory, removed at the end.
@@ -1070,6 +1101,7 @@ begin
    T16 ("a request to shut down ends the run");
    T17 ("real time when asked for");
    T18 ("stretches of a step with a name");
+   T19 ("messages for people and kept messages");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

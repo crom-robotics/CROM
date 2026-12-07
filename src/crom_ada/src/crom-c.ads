@@ -28,6 +28,7 @@ private package Crom.C is
       Depth           : Unsigned_32;
       Reliable        : unsigned_char;
       Transient_Local : unsigned_char;
+      History         : Unsigned_32;
    end record
      with Convention => C;
 
@@ -198,6 +199,12 @@ private package Crom.C is
 
    function Cycle_Report (Cycle : System.Address; Report : access Run_Report) return int
      with Import, Convention => C, External_Name => "crom_cycle_report";
+
+   function Log (Component : System.Address; Level : Integer_32; Message : char_array) return int
+     with Import, Convention => C, External_Name => "crom_log";
+
+   function Log_Set_Level (Component : System.Address; Level : Integer_32) return int
+     with Import, Convention => C, External_Name => "crom_log_set_level";
 
    function Monotonic_Ns return Unsigned_64
      with Import, Convention => C, External_Name => "crom_monotonic_ns";

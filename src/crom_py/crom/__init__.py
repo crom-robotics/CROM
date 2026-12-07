@@ -65,15 +65,19 @@ class Options:
     reliable: bool = True
     #: Transient local or volatile (default), as announced on the ROS graph.
     transient_local: bool = False
+    #: For an output: how many of its last messages are kept besides the latest one, so
+    #: that a reader that drains the topic misses none. Zero keeps only the latest value.
+    history: int = 0
 
     def _to_c(self):
-        for name, limit in (('capacity', 2**63), ('max_readers', 2**32), ('depth', 2**32)):
+        for name, limit in (
+                ('capacity', 2**63), ('max_readers', 2**32), ('depth', 2**32), ('history', 2**32)):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < limit:
                 raise Error(Status.ARGUMENT, f'options: {name} must be a non-negative integer')
         return _lib.COptions(
             self.capacity, self.max_readers, self.depth, bool(self.reliable),
-            bool(self.transient_local))
+            bool(self.transient_local), self.history)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -389,6 +393,42 @@ class Component(_Handle):
             self._get(), step, hz, period, inputs, deadline, max_cycles, handle_signals,
             on_transition, start)
 
+    def log(self, level, message):
+        """Say something for people: on the console and on ``/rosout``.
+
+        ``level`` is ``'debug'``, ``'info'``, ``'warn'``, ``'error'`` or ``'fatal'``. See
+        also :meth:`debug`, :meth:`info`, :meth:`warn`, :meth:`error` and :meth:`fatal`.
+        """
+        if level not in _LEVELS:
+            raise Error(Status.ARGUMENT, f'the level of a message is one of {", ".join(_LEVELS)}')
+        _lib.check(_lib.lib.crom_log(self._get(), _LEVELS[level], _lib.text(str(message), 'the message')))
+
+    def debug(self, message):
+        """Say something for whoever is debugging."""
+        self.log('debug', message)
+
+    def info(self, message):
+        """Say that things go as expected."""
+        self.log('info', message)
+
+    def warn(self, message):
+        """Say that something is odd."""
+        self.log('warn', message)
+
+    def error(self, message):
+        """Say that something failed."""
+        self.log('error', message)
+
+    def fatal(self, message):
+        """Say that something failed and the component cannot go on."""
+        self.log('fatal', message)
+
+    def set_log_level(self, level):
+        """Leave out the messages less serious than ``level``."""
+        if level not in _LEVELS:
+            raise Error(Status.ARGUMENT, f'the level of a message is one of {", ".join(_LEVELS)}')
+        _lib.check(_lib.lib.crom_log_set_level(self._get(), _LEVELS[level]))
+
     def _connect(self, function, wrapper, message_type, topic, options):
         cls = _message_class(message_type)
         if options is not None and not isinstance(options, Options):
@@ -401,6 +441,8 @@ class Component(_Handle):
         return wrapper(pointer, cls)
 
 
+#: The levels of the messages for people, with the numbers of rcl_interfaces/msg/Log.
+_LEVELS = {'debug': 10, 'info': 20, 'warn': 30, 'error': 40, 'fatal': 50}
 #: The states of the life cycle of a component, with the numbers the library gives them.
 _STATES = {'unconfigured': 1, 'inactive': 2, 'active': 3, 'finalized': 4}
 #: The transitions, by the number the library hands out.

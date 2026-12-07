@@ -29,35 +29,37 @@ use crom::{Component, Error, Event, Schedule, State, Transition};
 
 fn main() -> Result<(), Error> {
     let mut component = Component::new("heater")?;
+    // What it has to say goes to the console and to /rosout.
+    let mut log = component.logger();
     let schedule = Schedule::hz(2.0).expect("a valid rate").start_in(State::Unconfigured);
     let mut temperature = 20.0_f64;
     let mut target = 0.0;
-    println!("Waiting to be configured (crom lifecycle set /heater configure)");
+    log.info("Waiting to be configured (crom lifecycle set /heater configure)");
     let report = component.run_managed(schedule.managed(true), (), |event, _| match event {
         Event::Transition(Transition::Configure) => {
             target = 23.0;
-            println!("Configured: the target is {target:.1} degrees");
+            log.info(&format!("Configured: the target is {target:.1} degrees"));
             Ok(())
         }
         Event::Transition(Transition::Activate) => {
-            println!("Activated: heating");
+            log.info("Activated: heating");
             Ok(())
         }
         Event::Transition(Transition::Deactivate) => {
-            println!("Deactivated: not heating");
+            log.info("Deactivated: not heating");
             Ok(())
         }
         Event::Transition(Transition::Cleanup) if temperature > 21.0 => {
-            println!("Refusing to clean up: still at {temperature:.1} degrees");
+            log.warn(&format!("Refusing to clean up: still at {temperature:.1} degrees"));
             Err(Error::Io(std::io::Error::other("still hot")))
         }
         Event::Transition(Transition::Cleanup) => {
             target = 0.0;
-            println!("Cleaned up");
+            log.info("Cleaned up");
             Ok(())
         }
         Event::Transition(Transition::Shutdown) => {
-            println!("Shutting down");
+            log.info("Shutting down");
             Ok(())
         }
         Event::Step(ctx) => {
@@ -66,6 +68,6 @@ fn main() -> Result<(), Error> {
             Ok(())
         }
     })?;
-    println!("Stopped: {} steps", report.steps);
+    log.info(&format!("Stopped: {} steps", report.steps));
     Ok(())
 }

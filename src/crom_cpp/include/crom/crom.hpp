@@ -60,6 +60,9 @@ struct Options
   bool reliable{true};
   /// Transient local or volatile (default), as announced on the ROS graph.
   bool transient_local{false};
+  /// For an output: how many of its last messages are kept besides the latest one, so that
+  /// a reader that drains the topic misses none. Zero keeps only the latest value.
+  std::uint32_t history{0};
 
   /// Default options with another message capacity.
   static Options with_capacity(std::size_t capacity)
@@ -103,6 +106,7 @@ inline void check(crom_status_t status)
 inline crom_options_t to_c(const Options & options)
 {
   crom_options_t c = crom_options_default();
+  c.history = options.history;
   c.capacity = options.capacity;
   c.max_readers = options.max_readers;
   c.depth = options.depth;
@@ -346,6 +350,16 @@ private:
   : handle_(handle) {}
 
   std::unique_ptr<crom_out_t, detail::OutDeleter> handle_;
+};
+
+/// How serious a message for people is.
+enum class Level
+{
+  Debug = CROM_LOG_DEBUG,
+  Info = CROM_LOG_INFO,
+  Warn = CROM_LOG_WARN,
+  Error = CROM_LOG_ERROR,
+  Fatal = CROM_LOG_FATAL,
 };
 
 /// Where a component is in its life: the states of a ROS 2 managed node. Its step only
@@ -651,6 +665,26 @@ public:
     crom_out_t * handle = nullptr;
     detail::check(crom_connect_out(handle_.get(), topic.c_str(), T::TYPE, &c, &handle));
     return Out<T>(handle);
+  }
+
+  /// Says something for people: on the standard error of the program, in the format of
+  /// ROS 2, and on /rosout. Logging does not fail for lack of /rosout. It allocates: not
+  /// for a step that runs in real time.
+  void log(Level level, const std::string & message)
+  {
+    detail::check(crom_log(handle_.get(), static_cast<std::int32_t>(level), message.c_str()));
+  }
+  void debug(const std::string & message) {log(Level::Debug, message);}
+  void info(const std::string & message) {log(Level::Info, message);}
+  void warn(const std::string & message) {log(Level::Warn, message);}
+  void error(const std::string & message) {log(Level::Error, message);}
+  void fatal(const std::string & message) {log(Level::Fatal, message);}
+
+  /// Leaves out the messages less serious than `level` (by default Level::Info, or what
+  /// CROM_LOG_LEVEL says).
+  void set_log_level(Level level)
+  {
+    detail::check(crom_log_set_level(handle_.get(), static_cast<std::int32_t>(level)));
   }
 
   /// Runs `step(crom::Cycle &)` at the rate of `schedule` until it is told to stop.

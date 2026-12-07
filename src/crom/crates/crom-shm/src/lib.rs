@@ -104,6 +104,8 @@ mod error;
 #[cfg(not(loom))]
 mod futex;
 #[cfg(not(loom))]
+mod history;
+#[cfg(not(loom))]
 mod inspect;
 #[cfg(not(loom))]
 mod layout;
@@ -132,6 +134,8 @@ mod writer;
 
 #[cfg(not(loom))]
 pub use error::{Error, Result};
+#[cfg(not(loom))]
+pub use history::{history_path, HistoryReader, HistoryWriter, Past, MAX_HISTORY_DEPTH, MAX_HISTORY_PAYLOAD};
 #[cfg(not(loom))]
 pub use inspect::{inspect, monotonic_now_ns, ReaderInfo, SlotInfo};
 #[cfg(not(loom))]

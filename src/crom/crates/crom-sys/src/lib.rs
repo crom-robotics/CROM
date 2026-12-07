@@ -24,8 +24,8 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crom::{
-    Begin, BytesIn, BytesOut, Component, Cycle, Domain, Error, MessageError, Options, Port, Ports, Realtime,
-    SampleInfo, Schedule, State, Stop,
+    Begin, BytesIn, BytesOut, Component, Cycle, Domain, Error, Level, Logger, MessageError, Options, Port, Ports,
+    Realtime, SampleInfo, Schedule, State, Stop,
 };
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -63,6 +63,8 @@ pub const CROM_ERR_INTERNAL: crom_status_t = 10;
 /// A component.
 pub struct crom_component_t {
     inner: Component,
+    // Made the first time the component says something.
+    logger: Option<Logger>,
 }
 
 /// A topic open for reading.
@@ -91,6 +93,8 @@ pub struct crom_options_t {
     pub reliable: bool,
     /// Transient local or volatile.
     pub transient_local: bool,
+    /// For an output: how many of its last messages are kept for readers that drain.
+    pub history: u32,
 }
 
 /// Where a sample comes from.
@@ -200,8 +204,9 @@ fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
     // Field by field and the flags as bytes: a C caller may leave in a `bool` something
     // that is neither 0 nor 1, which Rust must never read as a `bool`.
     // SAFETY: a non-null pointer refers to a readable crom_options_t, as the header requires.
-    let (capacity, max_readers, depth, reliable, transient_local) = unsafe {
+    let (history, capacity, max_readers, depth, reliable, transient_local) = unsafe {
         (
+            std::ptr::addr_of!((*pointer).history).read(),
             std::ptr::addr_of!((*pointer).capacity).read(),
             std::ptr::addr_of!((*pointer).max_readers).read(),
             std::ptr::addr_of!((*pointer).depth).read(),
@@ -212,7 +217,14 @@ fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
     if reliable > 1 || transient_local > 1 {
         return Err(argument("options: a flag is neither true nor false"));
     }
-    Ok(Options { capacity, max_readers, depth, reliable: reliable == 1, transient_local: transient_local == 1 })
+    Ok(Options {
+        capacity,
+        max_readers,
+        depth,
+        reliable: reliable == 1,
+        transient_local: transient_local == 1,
+        history,
+    })
 }
 
 fn info(i: SampleInfo) -> crom_sample_info_t {
@@ -245,6 +257,7 @@ pub extern "C" fn crom_options_default() -> crom_options_t {
         depth: o.depth,
         reliable: o.reliable,
         transient_local: o.transient_local,
+        history: o.history,
     }
 }
 
@@ -269,7 +282,7 @@ unsafe fn create(
     }
     let inner = builder.build()?;
     // SAFETY: `out` was checked to be non-null and points to a writable pointer.
-    unsafe { out.write(Box::into_raw(Box::new(crom_component_t { inner }))) };
+    unsafe { out.write(Box::into_raw(Box::new(crom_component_t { inner, logger: None }))) };
     Ok(())
 }
 
@@ -1115,6 +1128,65 @@ pub unsafe extern "C" fn crom_cycle_trace(
         }
         // SAFETY: forwarded from the caller.
         unsafe { handle(cycle, "cycle") }?.inner.trace_span(name, start_ns, end_ns);
+        Ok(())
+    })
+}
+
+/// For whoever is debugging.
+pub const CROM_LOG_DEBUG: i32 = 10;
+/// Things going as expected.
+pub const CROM_LOG_INFO: i32 = 20;
+/// Something odd that the component can live with.
+pub const CROM_LOG_WARN: i32 = 30;
+/// Something failed.
+pub const CROM_LOG_ERROR: i32 = 40;
+/// Something failed and the component cannot go on.
+pub const CROM_LOG_FATAL: i32 = 50;
+
+fn level(code: i32) -> Result<Level, Fail> {
+    u8::try_from(code)
+        .ok()
+        .filter(|c| (1..=100).contains(c))
+        .map(Level::from_code)
+        .ok_or_else(|| argument(&format!("{code} is not a level of a message")))
+}
+
+/// A message of the component for people: on the console and on /rosout.
+#[no_mangle]
+pub unsafe extern "C" fn crom_log(
+    component: *mut crom_component_t,
+    log_level: i32,
+    message: *const c_char,
+) -> crom_status_t {
+    guard(|| {
+        let log_level = level(log_level)?;
+        // SAFETY: forwarded from the caller.
+        let message = unsafe { text(message, "message") }?;
+        // SAFETY: forwarded from the caller.
+        let component = unsafe { handle(component, "component") }?;
+        if component.logger.is_none() {
+            component.logger = Some(component.inner.logger());
+        }
+        if let Some(logger) = &mut component.logger {
+            logger.log(log_level, message);
+        }
+        Ok(())
+    })
+}
+
+/// Leaves out the messages of the component that are less serious than `log_level`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_log_set_level(component: *mut crom_component_t, log_level: i32) -> crom_status_t {
+    guard(|| {
+        let log_level = level(log_level)?;
+        // SAFETY: forwarded from the caller.
+        let component = unsafe { handle(component, "component") }?;
+        if component.logger.is_none() {
+            component.logger = Some(component.inner.logger());
+        }
+        if let Some(logger) = &mut component.logger {
+            logger.set_level(log_level);
+        }
         Ok(())
     })
 }

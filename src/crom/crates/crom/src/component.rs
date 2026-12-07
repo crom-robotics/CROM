@@ -35,12 +35,18 @@ pub struct Options {
     pub reliable: bool,
     /// Transient local or volatile (default), as announced on the ROS graph.
     pub transient_local: bool,
+    /// For an output: how many of its last messages are kept besides the latest one, so
+    /// that a reader that drains the topic misses none of them. Zero (the default) keeps
+    /// only the latest value, which is all a topic of state needs; events, requests and
+    /// messages for people need more. It costs the writer one copy per message and
+    /// `history` times `capacity` of memory.
+    pub history: u32,
 }
 
 impl Default for Options {
     /// 64 KiB messages, 8 readers, ROS default QoS.
     fn default() -> Self {
-        Options { capacity: 64 * 1024, max_readers: 8, depth: 10, reliable: true, transient_local: false }
+        Options { capacity: 64 * 1024, max_readers: 8, depth: 10, reliable: true, transient_local: false, history: 0 }
     }
 }
 

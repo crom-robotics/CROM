@@ -49,7 +49,8 @@ package body Crom.Topics is
          Max_Readers     => Interfaces.Unsigned_32 (Opt.Max_Readers),
          Depth           => Interfaces.Unsigned_32 (Opt.Depth),
          Reliable        => Boolean'Pos (Opt.Reliable),
-         Transient_Local => Boolean'Pos (Opt.Transient_Local));
+         Transient_Local => Boolean'Pos (Opt.Transient_Local),
+         History         => Interfaces.Unsigned_32 (Opt.History));
    end To_C;
 
    --  Nanoseconds of a duration for the C interface: never negative, never overflowing.

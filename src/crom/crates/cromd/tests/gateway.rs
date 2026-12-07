@@ -306,6 +306,41 @@ fn nothing_leaves_without_an_external_subscriber() {
 }
 
 #[test]
+fn every_message_of_a_writer_that_keeps_them_goes_out() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "logger");
+    let options = Options { history: 32, ..Options::default() };
+    let mut events = c.connect_out_with::<Text>("/events", options).unwrap();
+    let mut plain = c.connect_out::<Text>("/plain").unwrap();
+    let (_t1, _s1, kept) = f.external_subscriber("/events", TEXT);
+    let (_t2, _s2, latest) = f.external_subscriber("/plain", TEXT);
+    f.wait_stats("both to be forwarded", |s| s.outbound == 2);
+    f.settle();
+    // Bursts with no pause in them: the daemon cannot be looking between two messages.
+    for burst in 0..5 {
+        for n in 0..10 {
+            events.set(&Text(format!("event {}", burst * 10 + n))).unwrap();
+            plain.set(&Text(format!("state {}", burst * 10 + n))).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    // With a history, every one arrives, in order.
+    for n in 0..50 {
+        let (payload, _) = kept.recv_timeout(TIMEOUT).unwrap_or_else(|_| panic!("event {n} never arrived"));
+        assert_eq!(payload, encode_text(&format!("event {n}")));
+    }
+    assert!(kept.recv_timeout(QUIET).is_err(), "something arrived twice");
+    // Without one, the latest value of each look: the last one for sure, never out of order.
+    let mut states = Vec::new();
+    while let Ok((payload, _)) = latest.recv_timeout(QUIET) {
+        states.push(payload);
+    }
+    assert_eq!(states.last(), Some(&encode_text("state 49")));
+    assert!(states.len() <= 50 && states.windows(2).all(|w| w[0] != w[1]));
+    assert_eq!(f.stats().errors, 0);
+}
+
+#[test]
 fn forwarding_starts_and_stops_with_external_subscribers() {
     let f = Fixture::new();
     let mut c = f.component("/", "talker");

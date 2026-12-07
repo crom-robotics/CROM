@@ -1,0 +1,360 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The last messages of one writer, kept in a ring of shared memory for readers that
+//! must not miss any: events, requests, messages for people.
+//!
+//! A topic holds its latest value; this holds the ones before it too, for as long as
+//! they fit. The writer never waits and never fails: a new message overwrites the
+//! oldest ones. A reader keeps its own position, copies each message out and checks
+//! afterwards that the writer did not get to it meanwhile; what was overwritten before
+//! it was read is counted as lost, by the gap in the sequence numbers.
+
+use crate::error::{Error, Result};
+use crate::map::Map;
+use crate::proc;
+use std::cell::Cell;
+use std::fs::OpenOptions;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
+
+const MAGIC: u32 = 0x4948_5243; // "CRHI"
+const VERSION: u32 = 1;
+const OFF_MAGIC: usize = 0;
+const OFF_VERSION: usize = 4;
+const OFF_PID: usize = 16;
+const OFF_START: usize = 24;
+const OFF_RING: usize = 32;
+const OFF_MAX_PAYLOAD: usize = 40;
+const OFF_HEAD: usize = 48;
+const OFF_TAIL: usize = 56;
+const OFF_DATA: usize = 4096;
+// A record: its length (or the mark that the rest of the lap is unused), the sequence
+// number, the timestamp, and the payload padded to whole words.
+const RECORD_HEADER: u64 = 24;
+const SKIP: u64 = u64::MAX;
+/// Largest message a history holds.
+pub const MAX_HISTORY_PAYLOAD: usize = 1 << 24;
+/// Most messages a history is sized for.
+pub const MAX_HISTORY_DEPTH: usize = 1 << 16;
+
+fn padded(len: u64) -> u64 {
+    (len + 7) & !7
+}
+
+/// Where the history of slot `name` of `base` is kept.
+pub fn history_path(base: &Path, name: &str) -> Result<PathBuf> {
+    Ok(base.join(format!("{}hist", proc::Paths::new(base, name)?.prefix())))
+}
+
+fn word(map: &Map, offset: usize) -> &AtomicU64 {
+    // SAFETY: callers keep `offset` inside the mapping and aligned to 8; only used atomically.
+    unsafe { map.at::<AtomicU64>(offset) }
+}
+
+/// The history of one writer, written by it. The file goes away with it.
+pub struct HistoryWriter {
+    map: Map,
+    path: PathBuf,
+    ring: u64,
+    max_payload: u64,
+    // Total bytes written so far, and where the oldest message still whole starts.
+    head: Cell<u64>,
+    tail: Cell<u64>,
+}
+
+impl std::fmt::Debug for HistoryWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HistoryWriter").field("path", &self.path).finish()
+    }
+}
+
+impl HistoryWriter {
+    /// Creates the history at `path`, with room for about `depth` messages of
+    /// `max_payload` bytes (and for more of them when they are smaller).
+    pub fn create(path: &Path, max_payload: usize, depth: usize) -> Result<Self> {
+        if max_payload == 0 || max_payload > MAX_HISTORY_PAYLOAD || depth == 0 || depth > MAX_HISTORY_DEPTH {
+            return Err(Error::InvalidName);
+        }
+        let record = RECORD_HEADER + padded(max_payload as u64);
+        // Never less than four of the largest: a reader needs the writer to stay away
+        // from what it is copying for two of them.
+        let ring = record * (depth as u64 + 1).max(4);
+        let size = usize::try_from(OFF_DATA as u64 + ring).map_err(|_| Error::InvalidName)?;
+        let _ = std::fs::remove_file(path);
+        let file =
+            OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(path).map_err(Error::Io)?;
+        let made = file.set_len(size as u64).map_err(Error::Io).and_then(|()| Ok(Map::new(&file, size, true)?));
+        let map = match made {
+            Ok(map) => map,
+            Err(e) => {
+                let _ = std::fs::remove_file(path);
+                return Err(e);
+            }
+        };
+        let pid = proc::own_pid();
+        word(&map, OFF_PID).store(u64::from(pid), SeqCst);
+        word(&map, OFF_START).store(proc::start_time(pid).unwrap_or(0), SeqCst);
+        word(&map, OFF_RING).store(ring, SeqCst);
+        word(&map, OFF_MAX_PAYLOAD).store(max_payload as u64, SeqCst);
+        // SAFETY: inside the mapping, aligned, only used atomically.
+        unsafe {
+            map.at::<AtomicU32>(OFF_VERSION).store(VERSION, SeqCst);
+            // Last: a reader takes the file as complete from here on.
+            map.at::<AtomicU32>(OFF_MAGIC).store(MAGIC, SeqCst);
+        }
+        Ok(HistoryWriter {
+            map,
+            path: path.to_path_buf(),
+            ring,
+            max_payload: max_payload as u64,
+            head: Cell::new(0),
+            tail: Cell::new(0),
+        })
+    }
+
+    fn at(&self, position: u64) -> &AtomicU64 {
+        word(&self.map, OFF_DATA + (position % self.ring) as usize)
+    }
+
+    /// Largest message it takes.
+    pub fn max_payload(&self) -> usize {
+        self.max_payload as usize
+    }
+
+    /// Adds a message, with the sequence number and the timestamp its topic gave it.
+    /// No system call, no allocation, never waits. A message that is too large is
+    /// refused and nothing changes.
+    pub fn push(&self, bytes: &[u8], seq: u64, stamp: i64) -> Result<()> {
+        let len = bytes.len() as u64;
+        if len > self.max_payload {
+            return Err(Error::PayloadTooLarge { len: bytes.len(), capacity: self.max_payload as usize });
+        }
+        let record = RECORD_HEADER + padded(len);
+        let mut start = self.head.get();
+        // A record never wraps: what is left of the lap is skipped.
+        let left = self.ring - start % self.ring;
+        let skip = left < record;
+        if skip {
+            start += left;
+        }
+        let end = start + record;
+        // The messages this one is going to overwrite stop being the oldest ones first.
+        let mut tail = self.tail.get();
+        while tail + self.ring < end {
+            let length = self.at(tail).load(Relaxed);
+            tail += if length == SKIP { self.ring - tail % self.ring } else { RECORD_HEADER + padded(length) };
+        }
+        if tail != self.tail.get() {
+            self.tail.set(tail);
+            word(&self.map, OFF_TAIL).store(tail, SeqCst);
+        }
+        if skip {
+            self.at(self.head.get()).store(SKIP, Relaxed);
+        }
+        self.at(start).store(len, Relaxed);
+        self.at(start + 8).store(seq, Relaxed);
+        self.at(start + 16).store(stamp as u64, Relaxed);
+        let mut chunks = bytes.chunks_exact(8);
+        let mut position = start + RECORD_HEADER;
+        for chunk in &mut chunks {
+            let mut value = [0u8; 8];
+            value.copy_from_slice(chunk);
+            self.at(position).store(u64::from_le_bytes(value), Relaxed);
+            position += 8;
+        }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut value = [0u8; 8];
+            value[..rest.len()].copy_from_slice(rest);
+            self.at(position).store(u64::from_le_bytes(value), Relaxed);
+        }
+        // Published only once it is whole.
+        self.head.set(end);
+        word(&self.map, OFF_HEAD).store(end, SeqCst);
+        Ok(())
+    }
+
+    /// Where the file is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for HistoryWriter {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// One message of a history, as a reader gets it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Past<'a> {
+    /// The message.
+    pub bytes: &'a [u8],
+    /// The sequence number its writer gave it.
+    pub seq: u64,
+    /// Its timestamp.
+    pub stamp: i64,
+}
+
+/// A history followed from outside.
+pub struct HistoryReader {
+    map: Map,
+    ring: u64,
+    max_payload: u64,
+    cursor: u64,
+    // Sequence number of the last message handed out.
+    last_seq: Option<u64>,
+    scratch: Vec<u8>,
+    pid: u32,
+    start: u64,
+}
+
+impl std::fmt::Debug for HistoryReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HistoryReader").field("pid", &self.pid).field("cursor", &self.cursor).finish()
+    }
+}
+
+impl HistoryReader {
+    /// Opens the history at `path`. `None` if it is not a complete history. With
+    /// `from_oldest` reading starts at the oldest message still there; otherwise, at
+    /// the next one to be written.
+    pub fn open(path: &Path, from_oldest: bool) -> Result<Option<Self>> {
+        let file = match OpenOptions::new().read(true).open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Error::NotFound),
+            Err(e) => return Err(Error::Io(e)),
+        };
+        // Only what the file really holds is mapped: reading past its end would fault.
+        let len = file.metadata().map_err(Error::Io)?.len();
+        if len < OFF_DATA as u64 + 4 * RECORD_HEADER || len > (1 << 40) {
+            return Ok(None);
+        }
+        let map = Map::new(&file, len as usize, false)?;
+        // SAFETY: inside the mapping, aligned, only read atomically.
+        let (magic, version) =
+            unsafe { (map.at::<AtomicU32>(OFF_MAGIC).load(SeqCst), map.at::<AtomicU32>(OFF_VERSION).load(SeqCst)) };
+        if magic != MAGIC || version != VERSION {
+            return Ok(None);
+        }
+        let (ring, max_payload) = (word(&map, OFF_RING).load(SeqCst), word(&map, OFF_MAX_PAYLOAD).load(SeqCst));
+        let record = RECORD_HEADER + padded(max_payload.min(MAX_HISTORY_PAYLOAD as u64));
+        let sane = max_payload >= 1
+            && max_payload <= MAX_HISTORY_PAYLOAD as u64
+            && ring % 8 == 0
+            && ring >= 4 * record
+            && OFF_DATA as u64 + ring <= len;
+        let (Ok(pid), true) = (u32::try_from(word(&map, OFF_PID).load(SeqCst)), sane) else { return Ok(None) };
+        let start = word(&map, OFF_START).load(SeqCst);
+        let cursor = word(&map, if from_oldest { OFF_TAIL } else { OFF_HEAD }).load(SeqCst);
+        Ok(Some(HistoryReader {
+            map,
+            ring,
+            max_payload,
+            cursor,
+            last_seq: None,
+            scratch: vec![0; padded(max_payload) as usize],
+            pid,
+            start,
+        }))
+    }
+
+    /// Process that writes it.
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Whether that process is still running.
+    pub fn alive(&self) -> bool {
+        proc::is_alive(self.pid, self.start)
+    }
+
+    fn at(&self, position: u64) -> u64 {
+        word(&self.map, OFF_DATA + (position % self.ring) as usize).load(Relaxed)
+    }
+
+    // Whether what was read at `position` can be trusted. The writer moves the tail past
+    // a message before it writes over it: what is not behind the tail after it was read
+    // was whole while it was read.
+    fn intact(&self, position: u64) -> bool {
+        position >= word(&self.map, OFF_TAIL).load(SeqCst)
+    }
+
+    /// Whether there is something written that this reader has not got yet.
+    pub fn pending(&self) -> bool {
+        self.cursor < word(&self.map, OFF_HEAD).load(SeqCst)
+    }
+
+    /// Calls `f` with every message written since the last call, oldest first, and
+    /// returns how many were lost: overwritten before this reader got to them. No
+    /// allocation.
+    pub fn read(&mut self, mut f: impl FnMut(Past<'_>)) -> u64 {
+        let mut lost = 0;
+        // A file that lies cannot keep us here for ever: this many tries without getting
+        // a message, and we leave.
+        let mut patience = 10_000u32;
+        loop {
+            let head = word(&self.map, OFF_HEAD).load(SeqCst);
+            if self.cursor >= head || patience == 0 || head % 8 != 0 {
+                return lost;
+            }
+            patience -= 1;
+            let tail = word(&self.map, OFF_TAIL).load(SeqCst);
+            if self.cursor < tail {
+                // What was here is gone; how many it was shows in the next sequence number.
+                self.cursor = tail;
+                continue;
+            }
+            if self.cursor % 8 != 0 {
+                return lost;
+            }
+            let position = self.cursor;
+            let length = self.at(position);
+            if !self.intact(position) {
+                continue;
+            }
+            if length == SKIP {
+                self.cursor = position + (self.ring - position % self.ring);
+                continue;
+            }
+            if length > self.max_payload {
+                // Not a history.
+                return lost;
+            }
+            let (seq, stamp) = (self.at(position + 8), self.at(position + 16) as i64);
+            let words = (padded(length) / 8) as usize;
+            for (index, chunk) in self.scratch.chunks_exact_mut(8).take(words).enumerate() {
+                chunk.copy_from_slice(&self_at(&self.map, self.ring, position + RECORD_HEADER + 8 * index as u64));
+            }
+            if !self.intact(position) {
+                continue;
+            }
+            self.cursor = position + RECORD_HEADER + padded(length);
+            if let Some(last) = self.last_seq {
+                lost += seq.saturating_sub(last).saturating_sub(1);
+            }
+            self.last_seq = Some(seq);
+            patience = 10_000;
+            f(Past { bytes: &self.scratch[..length as usize], seq, stamp });
+        }
+    }
+}
+
+// One word of the ring, as bytes.
+fn self_at(map: &Map, ring: u64, position: u64) -> [u8; 8] {
+    word(map, OFF_DATA + (position % ring) as usize).load(Relaxed).to_le_bytes()
+}

@@ -51,6 +51,7 @@ class COptions(ctypes.Structure):
         ('depth', ctypes.c_uint32),
         ('reliable', ctypes.c_bool),
         ('transient_local', ctypes.c_bool),
+        ('history', ctypes.c_uint32),
     ]
 
 
@@ -166,6 +167,8 @@ def _declare(lib):
         'crom_cycle_stop': (c.c_int, [void_p]),
         'crom_cycle_transition_done': (c.c_int, [void_p, c.c_bool]),
         'crom_cycle_report': (c.c_int, [void_p, c.POINTER(CRunReport)]),
+        'crom_log': (c.c_int, [void_p, c.c_int32, char_p]),
+        'crom_log_set_level': (c.c_int, [void_p, c.c_int32]),
         'crom_monotonic_ns': (c.c_uint64, []),
         'crom_cycle_trace': (c.c_int, [void_p, char_p, c.c_uint64, c.c_uint64]),
         'crom_shutdown_requested': (c.c_bool, []),

@@ -185,6 +185,26 @@ held if they do not hold; the others still run), its counters (`stages`, in orde
 line in `crom ps` and `crom trace`. `run` takes the arguments of `Component.run` and ends
 the same ways. `pipeline.py` in `crom_examples` is a complete program.
 
+## Messages for people
+
+```python
+component.info('ready')
+component.warn(f'the map is {age} s old')
+```
+
+`debug`, `info`, `warn`, `error` and `fatal` (or `log(level, text)`) print on the standard
+error of the program, in the format of ROS 2, and publish on `/rosout`. Messages below
+`info` are left out unless `set_log_level('debug')` or `CROM_LOG_LEVEL` says otherwise.
+
+## Events: outputs that keep their messages
+
+```python
+events = component.connect_out(Event, '/events', crom.Options(history=32))
+```
+
+With `history`, the output keeps its last messages and `drain()` on any input of the topic
+returns every one of them, oldest first. Without it a topic holds its latest value only.
+
 ## Lifetime and threads
 
 Components, inputs and outputs are released when they are no longer referenced, with

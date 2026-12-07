@@ -104,6 +104,21 @@ be, and the step does not run while that does not hold, so it never works on sta
 Late and skipped cycles are counted, and SIGINT or SIGTERM end the loop in order. See the
 API page of each language.
 
+## Events that are not lost
+
+A topic holds its latest value, and that is all a topic of state needs. For events,
+requests and messages for people, an output can keep its last messages
+(`Options::history`): a reader that drains the topic then gets every one of them, in order,
+and `cromd` forwards every one of them to ROS 2. The writer never waits for a reader: when
+the history is full the oldest messages go, and a reader can tell by the sequence numbers.
+`get` still gives the latest value, and reading it skips what came before.
+
+## Messages for people
+
+A component says things with a level (debug, info, warn, error, fatal). They go to the
+console in the format of ROS 2 and to `/rosout`, where the tools of ROS 2 show them, none
+of them lost. Logging never fails the component.
+
 ## A data path that does not allocate
 
 In steady state, reading and writing a topic, taking the picture of a cycle, publishing
