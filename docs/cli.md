@@ -128,7 +128,8 @@ between two reads, the intermediate ones are not shown (a topic holds its latest
 ## `crom service list`, `crom action list`
 
 Services of the components of this machine, and services and actions offered by ROS 2
-nodes and other machines (`-t` adds the types).
+nodes and other machines (`-t` adds the types). While `cromd` runs, the services of this
+machine can be called from outside, and the ones outside from this machine.
 Hidden services and the ones that make up an action are left out of `service list`.
 
 ## `crom generate cpp`, `crom generate ada`

@@ -14,12 +14,13 @@
 
 //! The gateway: local endpoint records on one side, Zenoh on the other.
 
+use crate::services::{Context, Services, SlotReader, Step};
 use crom_core::domain::Domain;
 use crom_core::endpoint::{scan, Direction, EndpointRecord};
 use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
 use crom_core::names::node_fqn;
 use crom_idl::sha256;
-use crom_shm::{Reader, Writer, WriterConfig};
+use crom_shm::{Writer, WriterConfig};
 use crom_zenoh::protocol::{
     topic_key, Attachment, Durability, Endpoint, Entity, EntityKind, Qos, Reliability, CPU_BACKEND, LIVELINESS_PREFIX,
 };
@@ -89,17 +90,23 @@ impl fmt::Display for GatewayError {
 impl std::error::Error for GatewayError {}
 
 #[derive(Debug, Default)]
-struct Counters {
-    scans: AtomicU64,
-    forwarded_out: AtomicU64,
-    forwarded_in: AtomicU64,
-    dropped_in: AtomicU64,
-    bad_records: AtomicU64,
-    errors: AtomicU64,
-    nodes: AtomicU64,
-    endpoints: AtomicU64,
-    outbound: AtomicU64,
-    inbound: AtomicU64,
+pub(crate) struct Counters {
+    pub(crate) scans: AtomicU64,
+    pub(crate) forwarded_out: AtomicU64,
+    pub(crate) forwarded_in: AtomicU64,
+    pub(crate) dropped_in: AtomicU64,
+    pub(crate) bad_records: AtomicU64,
+    pub(crate) errors: AtomicU64,
+    pub(crate) nodes: AtomicU64,
+    pub(crate) endpoints: AtomicU64,
+    pub(crate) outbound: AtomicU64,
+    pub(crate) inbound: AtomicU64,
+    pub(crate) calls_in: AtomicU64,
+    pub(crate) replies_out: AtomicU64,
+    pub(crate) calls_out: AtomicU64,
+    pub(crate) replies_in: AtomicU64,
+    pub(crate) services_served: AtomicU64,
+    pub(crate) services_called: AtomicU64,
 }
 
 /// A snapshot of what the gateway has done and currently holds.
@@ -125,6 +132,18 @@ pub struct Stats {
     pub outbound: u64,
     /// External topics being brought into shared memory right now.
     pub inbound: u64,
+    /// Requests from outside handed to local servers of services.
+    pub calls_in: u64,
+    /// Replies of local servers sent outside.
+    pub replies_out: u64,
+    /// Requests of local clients asked outside.
+    pub calls_out: u64,
+    /// Answers from outside handed to local clients.
+    pub replies_in: u64,
+    /// Local services offered outside right now.
+    pub services_served: u64,
+    /// Services served outside that local clients can ask right now.
+    pub services_called: u64,
 }
 
 /// A running gateway. Stops when dropped.
@@ -214,6 +233,8 @@ impl Gateway {
             locals: BTreeMap::new(),
             outbound: BTreeMap::new(),
             inbound: BTreeMap::new(),
+            services: Services::default(),
+            service_gid: None,
             reported: BTreeSet::new(),
             orphans: BTreeSet::new(),
         };
@@ -251,6 +272,12 @@ impl Gateway {
             endpoints: get(&c.endpoints),
             outbound: get(&c.outbound),
             inbound: get(&c.inbound),
+            calls_in: get(&c.calls_in),
+            replies_out: get(&c.replies_out),
+            calls_out: get(&c.calls_out),
+            replies_in: get(&c.replies_in),
+            services_served: get(&c.services_served),
+            services_called: get(&c.services_called),
         }
     }
 }
@@ -320,6 +347,9 @@ struct State {
     // One forwarder per local writer, by the path of its record.
     outbound: BTreeMap<PathBuf, Outbound>,
     inbound: BTreeMap<String, Inbound>,
+    // The services bridged, and who the gateway is when it asks outside for a local client.
+    services: Services,
+    service_gid: Option<[u8; 16]>,
     // Problems already printed, so a persistent one is not repeated every scan.
     reported: BTreeSet<String>,
     // Slots of dead writers kept because someone was reading them: (topic, writer id).
@@ -342,7 +372,10 @@ impl State {
 
     fn tick(&mut self) {
         let (records, dead) = self.read_records();
+        // A service can be asked before it is announced, and until after it stops being so.
+        self.sync_services(Step::Open, &records);
         self.sync_locals(&records);
+        self.sync_services(Step::Close, &records);
         self.clean_after(&dead);
         self.clean_orphans();
         self.clean_status();
@@ -355,6 +388,9 @@ impl State {
         c.endpoints.store(self.locals.len() as u64, Ordering::SeqCst);
         c.outbound.store(self.outbound.len() as u64, Ordering::SeqCst);
         c.inbound.store(self.inbound.len() as u64, Ordering::SeqCst);
+        let (served, called) = self.services.counts();
+        c.services_served.store(served as u64, Ordering::SeqCst);
+        c.services_called.store(called as u64, Ordering::SeqCst);
         c.scans.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -528,11 +564,9 @@ impl State {
             if self.locals.contains_key(path) {
                 continue;
             }
-            // Services stay inside the machine for now: neither they nor the hidden topics
-            // they are made of are announced. (Announcing a service nobody outside can
-            // call would be a lie.)
-            let service = matches!(record.direction, Direction::ServiceServer | Direction::ServiceClient);
-            if service || crom_core::endpoint::is_internal(&record.topic) {
+            // The hidden topics a service is made of stay inside the machine: outside, the
+            // service is what is announced.
+            if crom_core::endpoint::is_internal(&record.topic) {
                 continue;
             }
             let Ok(node) = node_fqn(&record.namespace, &record.node) else { continue };
@@ -633,6 +667,31 @@ impl State {
             e.kind == EntityKind::Subscription
                 && e.endpoint.as_ref().is_some_and(|ep| ep.name == record.topic && ep.ros_type == record.ros_type)
         })
+    }
+
+    // A bridge per local service that can be asked from outside, and per outside service
+    // that a local client asks.
+    fn sync_services(&mut self, step: Step, records: &BTreeMap<PathBuf, EndpointRecord>) {
+        let gid = match self.service_gid {
+            Some(gid) => gid,
+            None => {
+                let id = self.next_id();
+                let made = gid(&self.zid, id);
+                self.service_gid = Some(made);
+                made
+            }
+        };
+        let external = self.external.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let context = Context {
+            session: &self.session,
+            base: self.config.domain.shm_dir(),
+            domain_id: self.config.domain.id(),
+            gid,
+            counters: &self.counters,
+        };
+        for (key, text) in self.services.sync(step, &context, records, &external) {
+            self.problem(key, &text);
+        }
     }
 
     // A forwarder per local writer of a topic that someone outside subscribes to.
@@ -792,7 +851,7 @@ fn gid(zid: &str, entity_id: u32) -> [u8; 16] {
     gid
 }
 
-fn now_ns() -> i64 {
+pub(crate) fn now_ns() -> i64 {
     let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)
 }
@@ -809,65 +868,34 @@ struct Forwarder {
 
 impl Forwarder {
     fn run(self) {
-        let mut reader: Option<Reader> = None;
-        // The messages before the latest one, if the writer keeps them: then every one
-        // of them is forwarded, not only the one that is there when we look.
-        let mut history: Option<crom_shm::HistoryReader> = None;
+        let mut reader: Option<SlotReader> = None;
         let mut sequence = 0i64;
         let Ok(slot) = crom_shm::slot_name(&self.record.topic, &self.record.slot) else { return };
         while !self.stop.load(Ordering::SeqCst) {
             let Some(r) = reader.as_mut() else {
-                match Reader::connect(&self.base, &slot, &self.record.type_hash.0) {
-                    Ok(mut r) if r.writer_alive() => {
-                        // A volatile topic starts from now; a latched one sends what it holds.
-                        if !self.record.transient_local {
-                            let _ = r.get();
-                        }
-                        history = crom_shm::history_path(&self.base, &slot).ok().and_then(|path| {
-                            crom_shm::HistoryReader::open(&path, self.record.transient_local).ok().flatten()
-                        });
-                        reader = Some(r);
-                    }
-                    _ => std::thread::sleep(RETRY),
+                // A volatile topic starts from now; a latched one sends what it holds.
+                match SlotReader::connect(&self.base, &slot, &self.record.type_hash.0, self.record.transient_local) {
+                    Some(r) => reader = Some(r),
+                    None => std::thread::sleep(RETRY),
                 }
                 continue;
             };
-            match r.wait(FORWARD_WAIT) {
-                Ok(true) => match r.try_get() {
-                    Ok(Some(_)) if history.is_some() => {
-                        let (publisher, gid, counters) = (&self.publisher, self.gid, &self.counters);
-                        if let Some(history) = history.as_mut() {
-                            history.read(|past| {
-                                sequence += 1;
-                                let attachment = Attachment { sequence, timestamp_ns: past.stamp, gid };
-                                if publisher.put(past.bytes, Some(&attachment.encode())).is_ok() {
-                                    counters.forwarded_out.fetch_add(1, Ordering::SeqCst);
-                                } else {
-                                    counters.errors.fetch_add(1, Ordering::SeqCst);
-                                }
-                            });
-                        }
-                    }
-                    Ok(Some(sample)) => {
-                        sequence += 1;
-                        let attachment = Attachment { sequence, timestamp_ns: sample.stamp(), gid: self.gid };
-                        if self.publisher.put(sample.bytes(), Some(&attachment.encode())).is_ok() {
-                            self.counters.forwarded_out.fetch_add(1, Ordering::SeqCst);
-                        } else {
-                            self.counters.errors.fetch_add(1, Ordering::SeqCst);
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(_) => reader = None,
-                },
-                // Nothing new: if the writer is gone, so will be its record, and this forwarder.
-                Ok(false) => {
-                    if !r.writer_alive() {
-                        reader = None;
-                        std::thread::sleep(RETRY);
-                    }
+            r.wait(FORWARD_WAIT);
+            // Every message, not only the one that is there when we look, if the writer
+            // keeps the ones before.
+            let read = r.read(|message, stamp| {
+                sequence += 1;
+                let attachment = Attachment { sequence, timestamp_ns: stamp, gid: self.gid };
+                if self.publisher.put(message, Some(&attachment.encode())).is_ok() {
+                    self.counters.forwarded_out.fetch_add(1, Ordering::SeqCst);
+                } else {
+                    self.counters.errors.fetch_add(1, Ordering::SeqCst);
                 }
-                Err(_) => reader = None,
+            });
+            // If the writer is gone, so will be its record, and this forwarder.
+            if read.is_err() || !r.writer_alive() {
+                reader = None;
+                std::thread::sleep(RETRY);
             }
         }
     }

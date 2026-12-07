@@ -245,10 +245,22 @@ fn what_is_asked_as_soon_as_a_server_is_seen_is_answered() {
             assert!(Instant::now() < deadline, "no server in round {round}");
             std::hint::spin_loop();
         }
-        let answer = client.call_wait(&AddRequest { a: round, b: 1 }, LONG).unwrap();
+        // Several at once: none may be lost between two looks of whoever reads them,
+        // not even by a reader that found the slot of the other side this very instant.
+        let numbers: Vec<u64> = (0..5).map(|n| client.call(&AddRequest { a: round, b: n }).unwrap()).collect();
+        let mut answers = Vec::new();
+        while answers.len() < numbers.len() {
+            assert!(Instant::now() < deadline, "round {round}: only {answers:?}");
+            match client.take().unwrap() {
+                Some(answer) => answers.push(answer),
+                None => std::thread::yield_now(),
+            }
+        }
         stop.store(true, Ordering::Relaxed);
-        assert_eq!(server.join().unwrap(), 1, "round {round}");
-        assert_eq!(answer, Some(AddResponse { sum: round + 1 }), "round {round}");
+        assert_eq!(server.join().unwrap(), 5, "round {round}");
+        for (n, (number, answer)) in answers.iter().enumerate() {
+            assert_eq!((*number, *answer), (numbers[n], AddResponse { sum: round + n as i64 }), "round {round}");
+        }
         while client.server_ready() {
             assert!(Instant::now() < deadline, "the server of round {round} stays");
         }

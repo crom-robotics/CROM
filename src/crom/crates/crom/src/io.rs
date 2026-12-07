@@ -627,13 +627,15 @@ impl RawOut {
         }
         let slot = crom_shm::slot_name(&record.topic, &record.slot).map_err(wrap)?;
         let config = WriterConfig::new(options.capacity, options.max_readers);
-        let writer = Writer::create(base, &slot, &record.type_hash.0, config).map_err(wrap)?;
-        // Before the slot is announced: a reader that finds the slot finds its history.
-        let history = match options.history {
-            0 => None,
+        // With a history, it is there before the slot is: a reader that finds the slot
+        // finds its history.
+        let (writer, history) = match options.history {
+            0 => (Writer::create(base, &slot, &record.type_hash.0, config).map_err(wrap)?, None),
             depth => {
-                let path = crom_shm::history_path(base, &slot).map_err(wrap)?;
-                Some(HistoryWriter::create(&path, writer.capacity(), depth as usize).map_err(wrap)?)
+                let (writer, history) =
+                    Writer::create_with_history(base, &slot, &record.type_hash.0, config, depth as usize)
+                        .map_err(wrap)?;
+                (writer, Some(history))
             }
         };
         // Announced only once the slot really exists.

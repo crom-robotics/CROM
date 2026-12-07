@@ -1,0 +1,818 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Services across the gateway.
+//!
+//! A service of a local component is made of two hidden topics (requests and replies,
+//! each message behind 16 bytes that say who asked and which request it is). Outside,
+//! `rmw_zenoh` serves a service with a queryable and asks it with a query. The gateway
+//! stands in between, in both directions:
+//!
+//! - a service **served locally** gets a queryable: each query becomes a request of the
+//!   gateway, one more client of the service, and the reply of the server answers the
+//!   query;
+//! - a service **asked locally and served outside** gets the gateway as its server: each
+//!   request of a local client becomes a query, and its answer the reply.
+
+use crate::gateway::{now_ns, Counters, GATEWAY_WRITER};
+use crom_core::endpoint::{Direction, EndpointRecord, REPLY_SUFFIX, REQUEST_SUFFIX};
+use crom_shm::{HistoryReader, HistoryWriter, Reader, Writer, WriterConfig};
+use crom_zenoh::protocol::{topic_key, Attachment, Entity, EntityKind};
+use crom_zenoh::session::{PendingQuery, Queryable, Session};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// Who asked and which of its requests it is: 16 bytes before every message.
+const HEADER: usize = 16;
+/// Messages the gateway keeps in the hidden topics it writes, for readers that are busy.
+const HISTORY: usize = 64;
+/// Readers the hidden topics written by the gateway admit.
+const MAX_READERS: u32 = 16;
+/// Queries of outside waiting for a local server at most; beyond it the oldest is let go.
+const MAX_PENDING: usize = 1024;
+/// Queries of outside that arrived while no local server was alive, kept at most.
+const MAX_PARKED: usize = 64;
+/// How long such a query is kept for a server to come: about what whoever asked waits.
+const PARK_LIMIT: Duration = Duration::from_secs(10);
+/// How long a service stays reachable after its last server left: whoever saw it
+/// announced a moment ago and asks now still finds someone who listens.
+const LINGER: Duration = Duration::from_secs(2);
+/// How long a worker sleeps at most before checking whether it must stop.
+const WAIT: Duration = Duration::from_millis(100);
+/// Pause before looking again for a slot that is not there.
+const RETRY: Duration = Duration::from_millis(20);
+/// End of the name of the service that hands out the result of an action.
+const GET_RESULT: &str = "/_action/get_result";
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn split(bytes: &[u8]) -> Option<(u64, u64, &[u8])> {
+    let client = u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?);
+    let seq = u64::from_le_bytes(bytes.get(8..HEADER)?.try_into().ok()?);
+    Some((client, seq, &bytes[HEADER..]))
+}
+
+/// One slot of a topic, read whole: every message its writer publishes, in order,
+/// whether the writer keeps a history or not.
+pub(crate) struct SlotReader {
+    reader: Reader,
+    history: Option<HistoryReader>,
+    // Sequence number of the last message handed out.
+    taken: u64,
+}
+
+impl SlotReader {
+    /// Attaches to slot `slot` if its writer is alive. With `from_oldest`, what the
+    /// writer already holds is read too; otherwise only what it writes from now on.
+    pub(crate) fn connect(base: &Path, slot: &str, type_hash: &[u8; 32], from_oldest: bool) -> Option<Self> {
+        let mut reader = Reader::connect(base, slot, type_hash).ok()?;
+        if !reader.writer_alive() {
+            return None;
+        }
+        let history = crom_shm::history_path(base, slot)
+            .ok()
+            .and_then(|path| HistoryReader::open(&path, from_oldest).ok().flatten());
+        let taken = if from_oldest { 0 } else { reader.get().map_or(0, |sample| sample.seq()) };
+        Some(SlotReader { reader, history, taken })
+    }
+
+    pub(crate) fn reader(&self) -> &Reader {
+        &self.reader
+    }
+
+    pub(crate) fn wait(&mut self, timeout: Duration) -> bool {
+        self.reader.wait(timeout).unwrap_or(false)
+    }
+
+    pub(crate) fn writer_alive(&self) -> bool {
+        self.reader.writer_alive()
+    }
+
+    /// Calls `f(message, timestamp)` with every message not handed out yet, oldest
+    /// first. `Err` when the slot is gone: nothing more will come from it.
+    pub(crate) fn read(&mut self, mut f: impl FnMut(&[u8], i64)) -> Result<(), crom_shm::Error> {
+        // The latest value first: once it is known, everything before it is in the
+        // history already (a writer adds a message to its history before it publishes
+        // the next one).
+        let latest = self.reader.try_get()?;
+        let taken = &mut self.taken;
+        if let Some(history) = &mut self.history {
+            history.read(|past| {
+                if past.seq > *taken {
+                    *taken = past.seq;
+                    f(past.bytes, past.stamp);
+                }
+            });
+        }
+        // Not in the history yet, or a writer without one.
+        if let Some(sample) = latest {
+            if sample.seq() > *taken {
+                *taken = sample.seq();
+                f(sample.bytes(), sample.stamp());
+            }
+        }
+        Ok(())
+    }
+}
+
+// A hidden topic of a service, written by the gateway.
+struct Channel {
+    writer: Writer,
+    history: HistoryWriter,
+    buffer: Vec<u8>,
+}
+
+impl Channel {
+    fn create(base: &Path, topic: &str, type_hash: &[u8; 32], capacity: u64) -> Option<Self> {
+        let slot = crom_shm::slot_name(topic, GATEWAY_WRITER).ok()?;
+        let capacity = usize::try_from(capacity).unwrap_or(usize::MAX);
+        // Replaces what an earlier gateway left; readers are told by the store.
+        let config = WriterConfig::new(capacity, MAX_READERS);
+        let (writer, history) = Writer::create_with_history(base, &slot, type_hash, config, HISTORY).ok()?;
+        Some(Channel { writer, history, buffer: Vec::new() })
+    }
+
+    fn send(&mut self, client: u64, seq: u64, body: &[u8]) -> Result<(), crom_shm::Error> {
+        self.buffer.clear();
+        self.buffer.extend_from_slice(&client.to_le_bytes());
+        self.buffer.extend_from_slice(&seq.to_le_bytes());
+        self.buffer.extend_from_slice(body);
+        let stamp = now_ns();
+        let number = self.writer.set(&self.buffer, stamp)?;
+        // It fits: the topic just took it.
+        let _ = self.history.push(&self.buffer, number, stamp);
+        Ok(())
+    }
+}
+
+// A thread of the gateway, stopped and joined when dropped.
+struct Worker {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    fn start(name: &str, run: impl FnOnce(Arc<AtomicBool>) + Send + 'static) -> std::io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::Builder::new().name(name.into()).spawn(move || run(flag))?;
+        Ok(Worker { stop, thread: Some(thread) })
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+// A slot to read: its name and the hash of the type of its messages.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Slot {
+    name: String,
+    type_hash: [u8; 32],
+}
+
+// What the records say about one service of this machine.
+#[derive(Debug, Default)]
+struct Described {
+    // The service type, hash and options, from a server or a client of it.
+    server: Option<EndpointRecord>,
+    client: Option<EndpointRecord>,
+    // Hidden topics: what the servers read and write, and what the clients do.
+    request_reader: Option<EndpointRecord>,
+    reply_writers: Vec<EndpointRecord>,
+    request_writers: Vec<EndpointRecord>,
+    reply_reader: Option<EndpointRecord>,
+}
+
+fn describe(records: &BTreeMap<PathBuf, EndpointRecord>) -> BTreeMap<String, Described> {
+    let mut services: BTreeMap<String, Described> = BTreeMap::new();
+    for record in records.values() {
+        let hidden = |suffix: &str| record.topic.strip_suffix(suffix).map(str::to_string);
+        match record.direction {
+            Direction::ServiceServer => {
+                services.entry(record.topic.clone()).or_default().server.get_or_insert_with(|| record.clone());
+            }
+            Direction::ServiceClient => {
+                services.entry(record.topic.clone()).or_default().client.get_or_insert_with(|| record.clone());
+            }
+            Direction::Publisher => {
+                if let Some(service) = hidden(REQUEST_SUFFIX) {
+                    services.entry(service).or_default().request_writers.push(record.clone());
+                } else if let Some(service) = hidden(REPLY_SUFFIX) {
+                    services.entry(service).or_default().reply_writers.push(record.clone());
+                }
+            }
+            Direction::Subscription => {
+                if let Some(service) = hidden(REQUEST_SUFFIX) {
+                    services.entry(service).or_default().request_reader.get_or_insert_with(|| record.clone());
+                } else if let Some(service) = hidden(REPLY_SUFFIX) {
+                    services.entry(service).or_default().reply_reader.get_or_insert_with(|| record.clone());
+                }
+            }
+        }
+    }
+    services
+}
+
+fn slots(records: &[EndpointRecord]) -> BTreeSet<Slot> {
+    records
+        .iter()
+        .filter_map(|r| {
+            let name = crom_shm::slot_name(&r.topic, &r.slot).ok()?;
+            Some(Slot { name, type_hash: r.type_hash.0 })
+        })
+        .collect()
+}
+
+// What does not change while a service is bridged: when it does, the bridge is made again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Shape {
+    ros_type: String,
+    key: String,
+    hidden_hash: [u8; 32],
+    capacity: u64,
+}
+
+/// What the gateway needs of its owner to bridge services.
+pub(crate) struct Context<'a> {
+    pub(crate) session: &'a Session,
+    pub(crate) base: &'a Path,
+    pub(crate) domain_id: u32,
+    pub(crate) gid: [u8; 16],
+    pub(crate) counters: &'a Arc<Counters>,
+}
+
+// A query of outside that waits for the reply of a local server.
+struct Waiting {
+    query: PendingQuery,
+    sequence: i64,
+    gid: [u8; 16],
+}
+
+// A query that arrived while no local server was alive: nobody can have taken it, so
+// it is kept for the server that comes next instead of being lost.
+struct Parked {
+    payload: Vec<u8>,
+    waiting: Waiting,
+    since: Instant,
+}
+
+struct ServedInner {
+    // `None` once the bridge is going away.
+    requests: Option<Channel>,
+    next: u64,
+    pending: BTreeMap<u64, Waiting>,
+    parked: VecDeque<Parked>,
+    // The slots of the replies of the local servers, as the records last said.
+    servers: BTreeSet<Slot>,
+}
+
+struct ServedShared {
+    key: String,
+    base: PathBuf,
+    // The gateway as a client of the local servers.
+    client: u64,
+    inner: Mutex<ServedInner>,
+    counters: Arc<Counters>,
+}
+
+impl ServedShared {
+    // A query of outside: one more request to the local servers.
+    fn ask(&self, payload: &[u8], attachment: Option<&[u8]>, query: Option<PendingQuery>) {
+        // Without who asks and its number there is nobody to answer.
+        let (Some(attachment), Some(query)) = (attachment.and_then(|a| Attachment::decode(a).ok()), query) else {
+            self.counters.errors.fetch_add(1, Ordering::SeqCst);
+            return;
+        };
+        let waiting = Waiting { query, sequence: attachment.sequence, gid: attachment.gid };
+        let mut inner = locked(&self.inner);
+        if !self.server_alive(&inner) {
+            // A server that starts does not do what was asked before it started: handed
+            // over now, this request would be lost. It waits here for the next server.
+            inner.parked.retain(|parked| parked.since.elapsed() < PARK_LIMIT);
+            if inner.parked.len() < MAX_PARKED {
+                inner.parked.push_back(Parked { payload: payload.to_vec(), waiting, since: Instant::now() });
+            } else {
+                self.counters.dropped_in.fetch_add(1, Ordering::SeqCst);
+            }
+            return;
+        }
+        self.hand_over(&mut inner, payload, waiting);
+    }
+
+    // Whether a local server is alive right now: asked of the slots themselves, which
+    // know it before the records do.
+    fn server_alive(&self, inner: &ServedInner) -> bool {
+        inner.servers.iter().any(|slot| crom_shm::inspect(&self.base, &slot.name).is_ok_and(|info| info.writer_alive))
+    }
+
+    // Hands the queries that were waiting for a server to the one that is there now.
+    fn flush(&self) {
+        let mut inner = locked(&self.inner);
+        inner.parked.retain(|parked| parked.since.elapsed() < PARK_LIMIT);
+        if inner.parked.is_empty() || !self.server_alive(&inner) {
+            return;
+        }
+        while let Some(parked) = inner.parked.pop_front() {
+            self.hand_over(&mut inner, &parked.payload, parked.waiting);
+        }
+    }
+
+    // Whether queries wait here for a server to come.
+    fn holds_queries(&self) -> bool {
+        let mut inner = locked(&self.inner);
+        inner.parked.retain(|parked| parked.since.elapsed() < PARK_LIMIT);
+        !inner.parked.is_empty()
+    }
+
+    fn hand_over(&self, inner: &mut ServedInner, payload: &[u8], waiting: Waiting) {
+        let number = inner.next;
+        let Some(requests) = inner.requests.as_mut() else { return };
+        match requests.send(self.client, number, payload) {
+            Ok(()) => {
+                inner.next += 1;
+                inner.pending.insert(number, waiting);
+                // A server that never answers must not keep every query for ever.
+                while inner.pending.len() > MAX_PENDING {
+                    inner.pending.pop_first();
+                }
+                self.counters.calls_in.fetch_add(1, Ordering::SeqCst);
+            }
+            // Too large for the service, or the slot failed: the query ends with no answer.
+            Err(crom_shm::Error::PayloadTooLarge { .. }) => {
+                self.counters.dropped_in.fetch_add(1, Ordering::SeqCst);
+            }
+            Err(_) => {
+                self.counters.errors.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    // A reply of a local server: the answer to the query that waits for it.
+    fn answer(&self, message: &[u8]) {
+        let Some((client, number, body)) = split(message) else { return };
+        if client != self.client {
+            return;
+        }
+        // The first reply wins; a second server answers nobody.
+        let Some(waiting) = locked(&self.inner).pending.remove(&number) else { return };
+        let attachment = Attachment { sequence: waiting.sequence, timestamp_ns: now_ns(), gid: waiting.gid };
+        if waiting.query.reply(&self.key, body, Some(&attachment.encode())).is_ok() {
+            self.counters.replies_out.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.counters.errors.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+// A service served on this machine, offered outside.
+struct Served {
+    shape: Shape,
+    reply_slots: BTreeSet<Slot>,
+    // Since when no server of it is left, if none is.
+    unwanted: Option<Instant>,
+    shared: Arc<ServedShared>,
+    // Dropped before the rest, so that no query arrives while the bridge goes away.
+    _queryable: Queryable,
+    _replies: Option<Worker>,
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        // The slot of the requests goes now, and whoever waits is told that no answer comes.
+        let mut inner = locked(&self.shared.inner);
+        inner.requests = None;
+        inner.pending.clear();
+        inner.parked.clear();
+    }
+}
+
+// Reads the replies of the local servers of a service.
+fn read_replies(base: PathBuf, wanted: Vec<Slot>, shared: Arc<ServedShared>, stop: Arc<AtomicBool>) {
+    let mut readers: Vec<Option<SlotReader>> = wanted.iter().map(|_| None).collect();
+    while !stop.load(Ordering::SeqCst) {
+        for (slot, reader) in wanted.iter().zip(readers.iter_mut()) {
+            if reader.is_none() {
+                // From the oldest: a reply written before we got here answers a query too.
+                *reader = SlotReader::connect(&base, &slot.name, &slot.type_hash, true);
+            }
+        }
+        let connected: Vec<&Reader> = readers.iter().flatten().map(SlotReader::reader).collect();
+        if connected.is_empty() {
+            std::thread::sleep(RETRY);
+            continue;
+        }
+        let waited = Reader::wait_any(&connected, None, WAIT);
+        drop(connected);
+        let mut missing = false;
+        for reader in readers.iter_mut() {
+            let gone = match reader {
+                Some(r) => r.read(|message, _| shared.answer(message)).is_err() || !r.writer_alive(),
+                None => true,
+            };
+            if gone {
+                *reader = None;
+                missing = true;
+            }
+        }
+        if waited.is_err() || missing {
+            std::thread::sleep(RETRY);
+        }
+    }
+}
+
+struct CalledShared {
+    key: String,
+    gid: [u8; 16],
+    // `None` once the bridge is going away: the answers still on their way are let go.
+    replies: Mutex<Option<Channel>>,
+    counters: Arc<Counters>,
+}
+
+// A service asked on this machine and served outside.
+struct Called {
+    shape: Shape,
+    shared: Arc<CalledShared>,
+    // The slots of the requests of the local clients, for the worker.
+    wanted: Arc<Mutex<BTreeSet<Slot>>>,
+    _requests: Worker,
+}
+
+impl Drop for Called {
+    fn drop(&mut self) {
+        // The slot of the replies goes now: the clients see that nobody serves.
+        *locked(&self.shared.replies) = None;
+    }
+}
+
+// Reads the requests of the local clients of a service and asks them outside.
+fn read_requests(
+    base: PathBuf,
+    session: Session,
+    wanted: Arc<Mutex<BTreeSet<Slot>>>,
+    shared: Arc<CalledShared>,
+    timeout: Option<Duration>,
+    stop: Arc<AtomicBool>,
+) {
+    // What a client asked before the service could be seen was asked to nobody.
+    let before: BTreeSet<Slot> = locked(&wanted).clone();
+    let mut readers: BTreeMap<Slot, SlotReader> = BTreeMap::new();
+    let mut sequence = 0i64;
+    while !stop.load(Ordering::SeqCst) {
+        let now = locked(&wanted).clone();
+        readers.retain(|slot, reader| now.contains(slot) && reader.writer_alive());
+        for slot in &now {
+            if !readers.contains_key(slot) {
+                let from_oldest = !before.contains(slot);
+                if let Some(reader) = SlotReader::connect(&base, &slot.name, &slot.type_hash, from_oldest) {
+                    readers.insert(slot.clone(), reader);
+                }
+            }
+        }
+        if readers.is_empty() {
+            std::thread::sleep(RETRY);
+            continue;
+        }
+        let connected: Vec<&Reader> = readers.values().map(SlotReader::reader).collect();
+        let waited = Reader::wait_any(&connected, None, WAIT);
+        drop(connected);
+        let mut failed = Vec::new();
+        for (slot, reader) in readers.iter_mut() {
+            let read = reader.read(|message, _| {
+                let Some((client, number, body)) = split(message) else { return };
+                sequence += 1;
+                let attachment = Attachment { sequence, timestamp_ns: now_ns(), gid: shared.gid };
+                let answered = shared.clone();
+                let sent = session.get(&shared.key, body, Some(&attachment.encode()), timeout, move |reply| {
+                    // An error answer (no server, a timeout) is no answer: the client keeps waiting.
+                    if !reply.ok {
+                        return;
+                    }
+                    let mut replies = locked(&answered.replies);
+                    let Some(channel) = replies.as_mut() else { return };
+                    match channel.send(client, number, reply.payload) {
+                        Ok(()) => answered.counters.replies_in.fetch_add(1, Ordering::SeqCst),
+                        Err(crom_shm::Error::PayloadTooLarge { .. }) => {
+                            answered.counters.dropped_in.fetch_add(1, Ordering::SeqCst)
+                        }
+                        Err(_) => answered.counters.errors.fetch_add(1, Ordering::SeqCst),
+                    };
+                });
+                let counter = if sent.is_ok() { &shared.counters.calls_out } else { &shared.counters.errors };
+                counter.fetch_add(1, Ordering::SeqCst);
+            });
+            if read.is_err() {
+                failed.push(slot.clone());
+            }
+        }
+        for slot in &failed {
+            readers.remove(slot);
+        }
+        if waited.is_err() || !failed.is_empty() {
+            std::thread::sleep(RETRY);
+        }
+    }
+}
+
+/// Which half of [`Services::sync`] to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// Make the bridges that are missing.
+    Open,
+    /// Let go the ones nobody wants any more.
+    Close,
+}
+
+/// The services the gateway bridges right now.
+#[derive(Default)]
+pub(crate) struct Services {
+    served: BTreeMap<String, Served>,
+    called: BTreeMap<String, Called>,
+}
+
+impl Services {
+    /// How many services are bridged: (served here and offered outside, asked here and
+    /// served outside).
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        (self.served.values().filter(|bridge| bridge.unwanted.is_none()).count(), self.called.len())
+    }
+
+    /// Brings the bridges in line with the records of this machine and with what exists
+    /// outside, in two steps around the announcements of the graph: with `Step::Open`
+    /// the bridges that are missing are made, so that a service can be asked by the time
+    /// it is announced; with `Step::Close` the ones that are no longer wanted go, once
+    /// their services are not announced any more. Returns the problems found, as (what
+    /// it is about, text).
+    pub(crate) fn sync(
+        &mut self,
+        step: Step,
+        context: &Context<'_>,
+        records: &BTreeMap<PathBuf, EndpointRecord>,
+        external: &BTreeMap<String, Entity>,
+    ) -> Vec<(String, String)> {
+        let mut problems = Vec::new();
+        let described = describe(records);
+        let mut served: BTreeMap<String, (Shape, BTreeSet<Slot>)> = BTreeMap::new();
+        let mut called: BTreeMap<String, (Shape, BTreeSet<Slot>)> = BTreeMap::new();
+        for (name, service) in &described {
+            let key = |record: &EndpointRecord| {
+                topic_key(context.domain_id, name, &record.ros_type, &record.type_hash, None).ok()
+            };
+            if let (Some(server), Some(requests)) = (&service.server, &service.request_reader) {
+                // Served here: offered outside, whoever asks.
+                let reply_slots = slots(&service.reply_writers);
+                if let (Some(key), false) = (key(server), reply_slots.is_empty()) {
+                    let shape = Shape {
+                        ros_type: server.ros_type.clone(),
+                        key,
+                        hidden_hash: requests.type_hash.0,
+                        capacity: requests.capacity,
+                    };
+                    served.insert(name.clone(), (shape, reply_slots));
+                }
+            } else if let (Some(client), Some(replies)) = (&service.client, &service.reply_reader) {
+                // Asked here and served by nobody here: bridged while someone outside serves it.
+                let outside = external.values().any(|e| {
+                    e.kind == EntityKind::ServiceServer
+                        && e.endpoint.as_ref().is_some_and(|ep| ep.name == *name && ep.ros_type == client.ros_type)
+                });
+                if let (true, Some(key)) = (outside, key(client)) {
+                    let shape = Shape {
+                        ros_type: client.ros_type.clone(),
+                        key,
+                        hidden_hash: replies.type_hash.0,
+                        capacity: replies.capacity,
+                    };
+                    called.insert(name.clone(), (shape, slots(&service.request_writers)));
+                }
+            }
+        }
+
+        if step == Step::Close {
+            for (name, bridge) in &mut self.served {
+                match (served.contains_key(name), bridge.unwanted) {
+                    (true, _) => bridge.unwanted = None,
+                    (false, None) => {
+                        // No server is left: nothing to read, and nobody alive to ask.
+                        bridge.unwanted = Some(Instant::now());
+                        bridge._replies = None;
+                        bridge.reply_slots.clear();
+                        locked(&bridge.shared.inner).servers.clear();
+                    }
+                    (false, Some(_)) => {}
+                }
+            }
+            // It stays a little longer: whoever saw the service announced a moment ago
+            // may be asking right now, and what it asks waits for the next server.
+            self.served.retain(|_, bridge| {
+                bridge.unwanted.map_or(true, |since| since.elapsed() < LINGER || bridge.shared.holds_queries())
+            });
+            self.called.retain(|name, _| called.contains_key(name));
+            return problems;
+        }
+        // A service that changed (another type, another size) is bridged anew.
+        self.served.retain(|name, bridge| served.get(name).map_or(true, |(shape, _)| *shape == bridge.shape));
+        for (name, (shape, reply_slots)) in served {
+            if let Some(bridge) = self.served.get_mut(&name) {
+                if bridge.reply_slots != reply_slots {
+                    // The servers changed: their replies are read again, from their slots of now.
+                    // What waits for an answer keeps waiting: a server that just arrived
+                    // may be the one that gives it.
+                    bridge._replies = None;
+                    bridge._replies =
+                        start_replies(context.base, &reply_slots, &bridge.shared).map_err(|e| problems.push(e)).ok();
+                    locked(&bridge.shared.inner).servers = reply_slots.clone();
+                    bridge.reply_slots = reply_slots;
+                }
+                bridge.unwanted = None;
+                // What was asked while nobody served goes to the server that is there now.
+                bridge.shared.flush();
+                continue;
+            }
+            match serve(context, &name, shape, reply_slots) {
+                Ok(bridge) => {
+                    self.served.insert(name, bridge);
+                }
+                Err(problem) => problems.push(problem),
+            }
+        }
+
+        self.called.retain(|name, bridge| called.get(name).map_or(true, |(shape, _)| *shape == bridge.shape));
+        for (name, (shape, request_slots)) in called {
+            if let Some(bridge) = self.called.get(&name) {
+                *locked(&bridge.wanted) = request_slots;
+                continue;
+            }
+            match call(context, &name, shape, request_slots) {
+                Ok(bridge) => {
+                    self.called.insert(name, bridge);
+                }
+                Err(problem) => problems.push(problem),
+            }
+        }
+        problems
+    }
+}
+
+fn start_replies(
+    base: &Path,
+    reply_slots: &BTreeSet<Slot>,
+    shared: &Arc<ServedShared>,
+) -> Result<Worker, (String, String)> {
+    let (base, wanted, shared) = (base.to_path_buf(), reply_slots.iter().cloned().collect(), shared.clone());
+    let key = shared.key.clone();
+    Worker::start("cromd-replies", move |stop| read_replies(base, wanted, shared, stop))
+        .map_err(|e| (format!("thread {key}"), format!("cannot start a reader of replies: {e}")))
+}
+
+fn serve(
+    context: &Context<'_>,
+    name: &str,
+    shape: Shape,
+    reply_slots: BTreeSet<Slot>,
+) -> Result<Served, (String, String)> {
+    let problem = |text: &str| (format!("service {name}"), format!("cannot offer service {name} outside: {text}"));
+    let topic = format!("{name}{REQUEST_SUFFIX}");
+    let requests = Channel::create(context.base, &topic, &shape.hidden_hash, shape.capacity)
+        .ok_or_else(|| problem("no slot for its requests"))?;
+    let shared = Arc::new(ServedShared {
+        key: shape.key.clone(),
+        base: context.base.to_path_buf(),
+        // No client of this machine has this number: clients count from one within their process.
+        client: u64::from(std::process::id()) << 32,
+        inner: Mutex::new(ServedInner {
+            requests: Some(requests),
+            next: 1,
+            pending: BTreeMap::new(),
+            parked: VecDeque::new(),
+            servers: reply_slots.clone(),
+        }),
+        counters: context.counters.clone(),
+    });
+    // The replies are read before the first query can arrive.
+    let replies = start_replies(context.base, &reply_slots, &shared)?;
+    let asked = shared.clone();
+    let queryable = context
+        .session
+        .declare_queryable(&shape.key, move |query| asked.ask(query.payload, query.attachment, query.keep()))
+        .map_err(|e| problem(&e.to_string()))?;
+    Ok(Served { shape, reply_slots, unwanted: None, shared, _queryable: queryable, _replies: Some(replies) })
+}
+
+fn call(
+    context: &Context<'_>,
+    name: &str,
+    shape: Shape,
+    request_slots: BTreeSet<Slot>,
+) -> Result<Called, (String, String)> {
+    let problem = |text: &str| (format!("service {name}"), format!("cannot ask service {name} outside: {text}"));
+    let wanted = Arc::new(Mutex::new(request_slots));
+    let shared = Arc::new(CalledShared {
+        key: shape.key.clone(),
+        gid: context.gid,
+        replies: Mutex::new(None),
+        counters: context.counters.clone(),
+    });
+    // The result of an action may take as long as the action: only that one waits without limit.
+    let timeout = name.ends_with(GET_RESULT).then_some(Duration::MAX);
+    let (base, session, slots, answered) =
+        (context.base.to_path_buf(), context.session.clone(), wanted.clone(), shared.clone());
+    // The requests are read before the clients can see that someone serves.
+    let requests =
+        Worker::start("cromd-requests", move |stop| read_requests(base, session, slots, answered, timeout, stop))
+            .map_err(|e| problem(&e.to_string()))?;
+    let topic = format!("{name}{REPLY_SUFFIX}");
+    let replies = Channel::create(context.base, &topic, &shape.hidden_hash, shape.capacity)
+        .ok_or_else(|| problem("no slot for its replies"))?;
+    *locked(&shared.replies) = Some(replies);
+    Ok(Called { shape, shared, wanted, _requests: requests })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crom_idl::TypeHash;
+
+    fn record(direction: Direction, topic: &str, ros_type: &str, slot: &str) -> EndpointRecord {
+        EndpointRecord {
+            direction,
+            pid: std::process::id(),
+            namespace: "/".into(),
+            node: "node".into(),
+            topic: topic.into(),
+            ros_type: ros_type.into(),
+            type_hash: TypeHash([7; 32]),
+            capacity: 1024,
+            depth: 10,
+            reliable: true,
+            transient_local: false,
+            byte_buffer: false,
+            slot: slot.into(),
+        }
+    }
+
+    #[test]
+    fn headers_are_split_and_short_messages_are_not_messages() {
+        let mut message = 5u64.to_le_bytes().to_vec();
+        message.extend_from_slice(&9u64.to_le_bytes());
+        assert_eq!(split(&message), Some((5, 9, &[][..])));
+        message.extend_from_slice(b"body");
+        assert_eq!(split(&message), Some((5, 9, &b"body"[..])));
+        assert_eq!(split(&message[..15]), None);
+        assert_eq!(split(&[]), None);
+    }
+
+    #[test]
+    fn records_are_sorted_into_the_services_they_belong_to() {
+        let mut records = BTreeMap::new();
+        let mut add = |r: EndpointRecord| {
+            records.insert(PathBuf::from(format!("{}", records.len())), r);
+        };
+        add(record(Direction::ServiceServer, "/add", "p/srv/Add", ""));
+        add(record(Direction::Subscription, "/add/_crom_request", "p/srv/Add_Request", ""));
+        add(record(Direction::Publisher, "/add/_crom_reply", "p/srv/Add_Response", "s1"));
+        add(record(Direction::ServiceClient, "/add", "p/srv/Add", ""));
+        add(record(Direction::Publisher, "/add/_crom_request", "p/srv/Add_Request", "c1"));
+        add(record(Direction::Publisher, "/add/_crom_request", "p/srv/Add_Request", "c2"));
+        add(record(Direction::Subscription, "/add/_crom_reply", "p/srv/Add_Response", ""));
+        add(record(Direction::ServiceClient, "/other", "p/srv/Other", ""));
+        // Ordinary topics are not part of any service.
+        add(record(Direction::Publisher, "/chatter", "p/msg/Text", "w"));
+        add(record(Direction::Subscription, "/chatter", "p/msg/Text", ""));
+
+        let described = describe(&records);
+        assert_eq!(described.keys().collect::<Vec<_>>(), ["/add", "/other"]);
+        let add = &described["/add"];
+        assert!(add.server.is_some() && add.client.is_some());
+        assert!(add.request_reader.is_some() && add.reply_reader.is_some());
+        assert_eq!(add.reply_writers.len(), 1);
+        let names: Vec<String> = slots(&add.request_writers).into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["/add/_crom_request#c1", "/add/_crom_request#c2"]);
+        let other = &described["/other"];
+        assert!(other.server.is_none() && other.client.is_some() && other.reply_reader.is_none());
+        // A record with a writer id that cannot be one names no slot.
+        assert!(slots(&[record(Direction::Publisher, "/add/_crom_reply", "p/srv/Add_Response", "no/such")]).is_empty());
+    }
+}

@@ -224,3 +224,63 @@ fn readers_follow_a_fast_writer_without_ever_seeing_half_a_message() {
         }
     });
 }
+
+#[test]
+fn a_reader_that_finds_a_slot_finds_its_history() {
+    use crom_shm::{Reader, Writer, WriterConfig};
+    // A writer makes slots with a history, one after the other; a reader that does
+    // nothing but look for them attaches the instant each one appears. It must find the
+    // history every time: one that comes a moment later would never be read.
+    let dir = TestDir::new("history-first");
+    let (base, hash) = (dir.path().to_path_buf(), [3u8; 32]);
+    let (next, stop) = (AtomicU64::new(0), AtomicBool::new(false));
+    const ROUNDS: u64 = 400;
+    std::thread::scope(|scope| {
+        let looker = scope.spawn(|| {
+            let mut found = 0;
+            while !stop.load(Ordering::SeqCst) {
+                let name = format!("/burst#{}", next.load(Ordering::SeqCst));
+                if Reader::connect(&base, &name, &hash).is_ok() {
+                    let path = history_path(&base, &name).unwrap();
+                    let history = HistoryReader::open(&path, true);
+                    assert!(matches!(history, Ok(Some(_))), "slot {name} was found without its history");
+                    found += 1;
+                    // Seen: the writer may go on to the next one.
+                    next.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            found
+        });
+        for round in 0..ROUNDS {
+            let name = format!("/burst#{round}");
+            let made = Writer::create_with_history(&base, &name, &hash, WriterConfig::new(64, 2), 4);
+            let (mut writer, history) = made.unwrap();
+            assert_eq!(history.max_payload(), writer.capacity());
+            let seq = writer.set(b"x", 0).unwrap();
+            history.push(b"x", seq, 0).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while next.load(Ordering::SeqCst) == round {
+                assert!(std::time::Instant::now() < deadline, "the reader never found slot {round}");
+                std::hint::spin_loop();
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(looker.join().unwrap(), ROUNDS);
+    });
+
+    // A slot of a live writer is not taken, and its history stays.
+    let (mut writer, history) =
+        Writer::create_with_history(&base, "/kept#1", &hash, WriterConfig::new(64, 2), 4).unwrap();
+    history.push(b"kept", writer.set(b"kept", 0).unwrap(), 0).unwrap();
+    let again = Writer::create_with_history(&base, "/kept#1", &hash, WriterConfig::new(64, 2), 4);
+    assert!(matches!(again, Err(crom_shm::Error::AlreadyExists)));
+    let mut reader = HistoryReader::open(&history_path(&base, "/kept#1").unwrap(), true).unwrap().unwrap();
+    assert_eq!(drain(&mut reader).0.len(), 1);
+    // Sizes and depths that cannot be are refused, and leave nothing behind.
+    assert!(Writer::create_with_history(&base, "/bad#1", &hash, WriterConfig::new(64, 2), 0).is_err());
+    assert!(Reader::connect(&base, "/bad#1", &hash).is_err());
+    assert!(!history_path(&base, "/bad#1").unwrap().exists());
+    // Gone with their writer.
+    drop((writer, history));
+    assert!(!history_path(&base, "/kept#1").unwrap().exists());
+}

@@ -40,10 +40,20 @@ struct RawSubscriber {
 struct RawToken {
     _private: [u8; 0],
 }
+#[repr(C)]
+struct RawQueryable {
+    _private: [u8; 0],
+}
+#[repr(C)]
+struct RawQuery {
+    _private: [u8; 0],
+}
 
 type SampleFn = unsafe extern "C" fn(*mut c_void, *const c_char, usize, *const u8, usize, *const u8, usize, c_int);
 type RawFn = unsafe extern "C" fn(*mut c_void, *const c_char, usize, *const c_void, usize, *const u8, usize, c_int);
 type DropFn = unsafe extern "C" fn(*mut c_void);
+type QueryFn = unsafe extern "C" fn(*mut c_void, *const c_void, *const u8, usize, *const u8, usize);
+type ReplyFn = unsafe extern "C" fn(*mut c_void, c_int, *const u8, usize, *const u8, usize);
 
 extern "C" {
     fn crom_z_open(
@@ -83,6 +93,36 @@ extern "C" {
     fn crom_z_undeclare_subscriber(sub: *mut RawSubscriber);
     fn crom_z_declare_token(s: *mut RawSession, key: *const c_char) -> *mut RawToken;
     fn crom_z_undeclare_token(t: *mut RawToken);
+    fn crom_z_declare_queryable(
+        s: *mut RawSession,
+        key: *const c_char,
+        call: QueryFn,
+        drop: DropFn,
+        ctx: *mut c_void,
+    ) -> *mut RawQueryable;
+    fn crom_z_undeclare_queryable(q: *mut RawQueryable);
+    fn crom_z_query_keep(query: *const c_void) -> *mut RawQuery;
+    fn crom_z_query_reply(
+        q: *mut RawQuery,
+        key: *const c_char,
+        payload: *const u8,
+        len: usize,
+        att: *const u8,
+        att_len: usize,
+    ) -> c_int;
+    fn crom_z_query_drop(q: *mut RawQuery);
+    fn crom_z_get(
+        s: *mut RawSession,
+        key: *const c_char,
+        payload: *const u8,
+        len: usize,
+        att: *const u8,
+        att_len: usize,
+        timeout_ms: u64,
+        call: ReplyFn,
+        drop: DropFn,
+        ctx: *mut c_void,
+    ) -> c_int;
 }
 
 /// Session errors.
@@ -98,6 +138,8 @@ pub enum SessionError {
     PutFailed,
     /// A string contains a NUL byte and cannot cross to C.
     InteriorNul(String),
+    /// A query could not be sent.
+    QueryFailed(String),
 }
 
 impl fmt::Display for SessionError {
@@ -108,6 +150,7 @@ impl fmt::Display for SessionError {
             SessionError::DeclareFailed(k) => write!(f, "cannot declare on key expression '{k}'"),
             SessionError::PutFailed => write!(f, "cannot send the sample"),
             SessionError::InteriorNul(s) => write!(f, "string with a NUL byte: {s:?}"),
+            SessionError::QueryFailed(k) => write!(f, "cannot query key expression '{k}'"),
         }
     }
 }
@@ -327,6 +370,189 @@ impl Session {
             return Err(SessionError::DeclareFailed(key.to_string()));
         }
         Ok(Token { raw, _session: self.inner.clone() })
+    }
+}
+
+impl Session {
+    /// Declares a complete queryable: `callback` gets every query on `key`. It runs on
+    /// Zenoh threads, possibly concurrently. A query is answered during the callback or
+    /// later, by keeping it ([`Query::keep`]).
+    pub fn declare_queryable<F>(&self, key: &str, callback: F) -> Result<Queryable, SessionError>
+    where
+        F: Fn(Query<'_>) + Send + Sync + 'static,
+    {
+        let ckey = cstring(key)?;
+        let ctx = Box::into_raw(Box::new(callback)) as *mut c_void;
+        // SAFETY: `ctx` is a leaked Box<F>; the shim calls `drop_closure::<F>` on it
+        // exactly once (also when the declaration fails), which frees it.
+        let raw = unsafe {
+            crom_z_declare_queryable(self.inner.raw, ckey.as_ptr(), call_query_closure::<F>, drop_closure::<F>, ctx)
+        };
+        if raw.is_null() {
+            return Err(SessionError::DeclareFailed(key.to_string()));
+        }
+        Ok(Queryable { raw, _session: self.inner.clone() })
+    }
+
+    /// Queries every complete queryable of `key`. `callback` gets each answer, on Zenoh
+    /// threads, and is dropped when no more answers will come: an owner that wants to
+    /// know that keeps something in it whose drop tells. `timeout` of `None` is the
+    /// default of the session.
+    pub fn get<F>(
+        &self,
+        key: &str,
+        payload: &[u8],
+        attachment: Option<&[u8]>,
+        timeout: Option<std::time::Duration>,
+        callback: F,
+    ) -> Result<(), SessionError>
+    where
+        F: Fn(Reply<'_>) + Send + Sync + 'static,
+    {
+        let ckey = cstring(key)?;
+        let (att, att_len) = match attachment {
+            Some(a) => (a.as_ptr(), a.len()),
+            None => (std::ptr::null(), 0),
+        };
+        // Zero asks for the default: a timeout that rounds to nothing still waits a little.
+        let timeout_ms = timeout.map_or(0, |t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX).max(1));
+        let ctx = Box::into_raw(Box::new(callback)) as *mut c_void;
+        // SAFETY: the session is alive; buffers are valid for their lengths and copied by
+        // the shim. `ctx` is a leaked Box<F> that the shim drops exactly once through
+        // `drop_closure::<F>`, also when the query cannot be sent.
+        let r = unsafe {
+            crom_z_get(
+                self.inner.raw,
+                ckey.as_ptr(),
+                payload.as_ptr(),
+                payload.len(),
+                att,
+                att_len,
+                timeout_ms,
+                call_reply_closure::<F>,
+                drop_closure::<F>,
+                ctx,
+            )
+        };
+        if r == 0 {
+            Ok(())
+        } else {
+            Err(SessionError::QueryFailed(key.to_string()))
+        }
+    }
+}
+
+/// A query, as its queryable receives it.
+pub struct Query<'a> {
+    raw: *const c_void,
+    /// What is asked.
+    pub payload: &'a [u8],
+    /// Attachment bytes, if whoever asked sent one.
+    pub attachment: Option<&'a [u8]>,
+}
+
+impl Query<'_> {
+    /// Keeps the query to answer it later, from any thread. `None` if it cannot be kept.
+    pub fn keep(&self) -> Option<PendingQuery> {
+        // SAFETY: `raw` is the query of the callback in progress.
+        let raw = unsafe { crom_z_query_keep(self.raw) };
+        (!raw.is_null()).then_some(PendingQuery { raw })
+    }
+}
+
+/// A query kept to be answered later. Whoever asked is told that no more answers come
+/// when it is dropped.
+pub struct PendingQuery {
+    raw: *mut RawQuery,
+}
+
+// SAFETY: zenoh-c queries can be answered and dropped from any thread.
+unsafe impl Send for PendingQuery {}
+
+impl PendingQuery {
+    /// Sends an answer on `key`, with an optional attachment.
+    pub fn reply(&self, key: &str, payload: &[u8], attachment: Option<&[u8]>) -> Result<(), SessionError> {
+        let ckey = cstring(key)?;
+        let (att, att_len) = match attachment {
+            Some(a) => (a.as_ptr(), a.len()),
+            None => (std::ptr::null(), 0),
+        };
+        // SAFETY: the query is alive; buffers are valid for their lengths and copied by the shim.
+        let r = unsafe { crom_z_query_reply(self.raw, ckey.as_ptr(), payload.as_ptr(), payload.len(), att, att_len) };
+        if r == 0 {
+            Ok(())
+        } else {
+            Err(SessionError::PutFailed)
+        }
+    }
+}
+
+impl Drop for PendingQuery {
+    fn drop(&mut self) {
+        // SAFETY: `raw` came from crom_z_query_keep and is released once.
+        unsafe { crom_z_query_drop(self.raw) }
+    }
+}
+
+/// An answer to a query.
+#[derive(Debug, Clone, Copy)]
+pub struct Reply<'a> {
+    /// Whether it is an answer; otherwise the queryable (or Zenoh) reported an error
+    /// and the payload is its text.
+    pub ok: bool,
+    /// The answer.
+    pub payload: &'a [u8],
+    /// Attachment bytes, if the answer has one.
+    pub attachment: Option<&'a [u8]>,
+}
+
+unsafe extern "C" fn call_query_closure<F: Fn(Query<'_>)>(
+    ctx: *mut c_void,
+    query: *const c_void,
+    payload: *const u8,
+    payload_len: usize,
+    att: *const u8,
+    att_len: usize,
+) {
+    // SAFETY: the shim passes pointers valid for the given lengths during this call.
+    let (payload, attachment) = unsafe { (slice(payload, payload_len), (!att.is_null()).then(|| slice(att, att_len))) };
+    // SAFETY: `ctx` is the Box<F> leaked in `declare_queryable`, alive until `drop_closure`.
+    let callback = unsafe { &*(ctx as *const F) };
+    // A panic must not unwind into C.
+    let _ = catch_unwind(AssertUnwindSafe(|| callback(Query { raw: query, payload, attachment })));
+}
+
+unsafe extern "C" fn call_reply_closure<F: Fn(Reply<'_>)>(
+    ctx: *mut c_void,
+    ok: c_int,
+    payload: *const u8,
+    payload_len: usize,
+    att: *const u8,
+    att_len: usize,
+) {
+    // SAFETY: the shim passes pointers valid for the given lengths during this call.
+    let (payload, attachment) = unsafe { (slice(payload, payload_len), (!att.is_null()).then(|| slice(att, att_len))) };
+    // SAFETY: `ctx` is the Box<F> leaked in `get`, alive until `drop_closure`.
+    let callback = unsafe { &*(ctx as *const F) };
+    // A panic must not unwind into C.
+    let _ = catch_unwind(AssertUnwindSafe(|| callback(Reply { ok: ok != 0, payload, attachment })));
+}
+
+/// A declared queryable; undeclared on drop, after which the callback is never called again.
+pub struct Queryable {
+    raw: *mut RawQueryable,
+    _session: Arc<SessionInner>,
+}
+
+// SAFETY: the handle only undeclares; zenoh-c allows that from any thread.
+unsafe impl Send for Queryable {}
+// SAFETY: it has no methods taking `&self`.
+unsafe impl Sync for Queryable {}
+
+impl Drop for Queryable {
+    fn drop(&mut self) {
+        // SAFETY: `raw` came from crom_z_declare_queryable and is released once; the session is still alive.
+        unsafe { crom_z_undeclare_queryable(self.raw) }
     }
 }
 
@@ -579,6 +805,7 @@ mod tests {
             SessionError::DeclareFailed("k".into()),
             SessionError::PutFailed,
             SessionError::InteriorNul("a\0".into()),
+            SessionError::QueryFailed("k".into()),
         ];
         let mut texts: Vec<String> = all.iter().map(|e| e.to_string()).collect();
         texts.sort();

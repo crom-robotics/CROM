@@ -22,6 +22,7 @@ use std::sync::atomic::Ordering::SeqCst;
 
 use crate::error::{Error, Result};
 use crate::futex;
+use crate::history::{history_path, HistoryWriter};
 use crate::layout::{
     entry_id, entry_state, BufHeader, DataHeader, Geometry, HazHeader, DATA_MAGIC, ENTRY_ACTIVE, HAZ_MAGIC, HAZ_SIZE,
     HEADER_SIZE, MAX_READERS, TYPE_HASH_LEN, VERSION,
@@ -141,6 +142,32 @@ impl Writer {
             }
         }
         Err(Error::AlreadyExists)
+    }
+
+    /// Creates the slot `name` with a history of about its last `depth` messages (see
+    /// [`HistoryWriter`]). The history is there before the slot can be found: a reader
+    /// that finds the slot always finds its history.
+    pub fn create_with_history(
+        base: &Path,
+        name: &str,
+        type_hash: &[u8; TYPE_HASH_LEN],
+        config: WriterConfig,
+        depth: usize,
+    ) -> Result<(Self, HistoryWriter)> {
+        let paths = Paths::new(base, name)?;
+        let geometry = config.geometry()?;
+        // What a dead writer left goes first: removed later, it would take the new
+        // history with it. A live writer keeps its slot, and its history.
+        if !remove_stale(base, name)? && paths.data().exists() {
+            return Err(Error::AlreadyExists);
+        }
+        // Dropped, and its file with it, if the slot cannot be made.
+        let history = HistoryWriter::create(&history_path(base, name)?, geometry.capacity, depth)?;
+        let epoch = Epoch::open(base)?;
+        let writer = Self::try_create(&paths, name, type_hash, geometry, config.max_readers, epoch)?;
+        // Readers of the topic find the new slot without polling.
+        writer.epoch.bump();
+        Ok((writer, history))
     }
 
     fn try_create(

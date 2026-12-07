@@ -363,8 +363,24 @@ component with a step sends it and looks for the answer in a later cycle.
 Requests are not lost when several arrive between two looks of the server, and every
 client gets its own answers. `add_two_ints_server_cpp`, `add_two_ints_server_py`,
 `add_two_ints_client_cpp` and `add_two_ints_client_py` are the same programs in C++ and
-Python: any client can ask any server. For now services work between CROM components of
-one machine; ROS 2 nodes do not see them yet.
+Python: any client can ask any server.
+
+With the router of section 2 running, ROS 2 sees the service and can call it, and a CROM
+client can ask a ROS 2 server:
+
+```bash
+ros2 service list
+ros2 service call /add_two_ints example_interfaces/srv/AddTwoInts "{a: 4, b: 5}"
+ros2 run demo_nodes_cpp add_two_ints_client        # asks the CROM server
+```
+```bash
+# Stop the CROM server, then:
+ros2 run demo_nodes_cpp add_two_ints_server
+ros2 run crom_examples add_two_ints_client 20 22   # answered by the ROS 2 node
+```
+
+Between CROM components of one machine the request and the answer never leave shared
+memory; `cromd` only takes part when one of the two sides is outside.
 
 ## Notes
 

@@ -258,3 +258,194 @@ void crom_z_undeclare_token(crom_z_token *t) {
   z_drop(z_move(t->token));
   free(t);
 }
+
+struct crom_z_queryable { z_owned_queryable_t queryable; };
+struct crom_z_query { z_owned_query_t query; };
+
+typedef struct {
+  crom_z_query_fn call;
+  crom_z_drop_fn drop;
+  void *ctx;
+} crom_z_query_closure;
+
+static void on_query(z_loaned_query_t *query, void *arg) {
+  crom_z_query_closure *c = (crom_z_query_closure *)arg;
+  const z_loaned_bytes_t *body = z_query_payload(query);
+  const z_loaned_bytes_t *att_bytes = z_query_attachment(query);
+  z_owned_slice_t payload;
+  z_owned_slice_t att;
+  if (body != NULL) {
+    z_bytes_to_slice(body, &payload);
+  }
+  if (att_bytes != NULL) {
+    z_bytes_to_slice(att_bytes, &att);
+  }
+  c->call(c->ctx, query,
+          body != NULL ? z_slice_data(z_loan(payload)) : NULL,
+          body != NULL ? z_slice_len(z_loan(payload)) : 0,
+          att_bytes != NULL ? z_slice_data(z_loan(att)) : NULL,
+          att_bytes != NULL ? z_slice_len(z_loan(att)) : 0);
+  if (att_bytes != NULL) {
+    z_drop(z_move(att));
+  }
+  if (body != NULL) {
+    z_drop(z_move(payload));
+  }
+}
+
+static void on_query_drop(void *arg) {
+  crom_z_query_closure *c = (crom_z_query_closure *)arg;
+  c->drop(c->ctx);
+  free(c);
+}
+
+crom_z_queryable *crom_z_declare_queryable(crom_z_session *s, const char *key,
+                                           crom_z_query_fn call, crom_z_drop_fn drop, void *ctx) {
+  z_view_keyexpr_t ke;
+  crom_z_query_closure *c = (crom_z_query_closure *)malloc(sizeof(crom_z_query_closure));
+  crom_z_queryable *q = (crom_z_queryable *)malloc(sizeof(crom_z_queryable));
+  if (c == NULL || q == NULL || z_view_keyexpr_from_str(&ke, key) < 0) {
+    free(c);
+    free(q);
+    drop(ctx);
+    return NULL;
+  }
+  c->call = call;
+  c->drop = drop;
+  c->ctx = ctx;
+  z_owned_closure_query_t closure;
+  z_closure(&closure, on_query, on_query_drop, c);
+  z_queryable_options_t options;
+  z_queryable_options_default(&options);
+  options.complete = true;
+  if (z_declare_queryable(z_loan(s->session), &q->queryable, z_loan(ke), z_move(closure), &options) < 0) {
+    // zenoh-c already ran the closure's drop, which released c and ctx.
+    free(q);
+    return NULL;
+  }
+  return q;
+}
+
+void crom_z_undeclare_queryable(crom_z_queryable *q) {
+  if (q == NULL) {
+    return;
+  }
+  z_drop(z_move(q->queryable));
+  free(q);
+}
+
+crom_z_query *crom_z_query_keep(const void *query) {
+  crom_z_query *q = (crom_z_query *)malloc(sizeof(crom_z_query));
+  if (q == NULL) {
+    return NULL;
+  }
+  z_query_clone(&q->query, (const z_loaned_query_t *)query);
+  return q;
+}
+
+int crom_z_query_reply(crom_z_query *q, const char *key, const uint8_t *payload, size_t payload_len,
+                       const uint8_t *att, size_t att_len) {
+  z_view_keyexpr_t ke;
+  if (z_view_keyexpr_from_str(&ke, key) < 0) {
+    return -1;
+  }
+  z_owned_bytes_t body;
+  if (z_bytes_copy_from_buf(&body, payload, payload_len) < 0) {
+    return -1;
+  }
+  z_query_reply_options_t options;
+  z_query_reply_options_default(&options);
+  z_owned_bytes_t attachment;
+  if (att != NULL) {
+    if (z_bytes_copy_from_buf(&attachment, att, att_len) < 0) {
+      z_drop(z_move(body));
+      return -1;
+    }
+    options.attachment = z_move(attachment);
+  }
+  return z_query_reply(z_loan(q->query), z_loan(ke), z_move(body), &options) < 0 ? -1 : 0;
+}
+
+void crom_z_query_drop(crom_z_query *q) {
+  if (q == NULL) {
+    return;
+  }
+  z_drop(z_move(q->query));
+  free(q);
+}
+
+typedef struct {
+  crom_z_reply_fn call;
+  crom_z_drop_fn drop;
+  void *ctx;
+} crom_z_reply_closure;
+
+static void on_reply(z_loaned_reply_t *reply, void *arg) {
+  crom_z_reply_closure *c = (crom_z_reply_closure *)arg;
+  if (!z_reply_is_ok(reply)) {
+    const z_loaned_reply_err_t *error = z_reply_err(reply);
+    z_owned_slice_t text;
+    z_bytes_to_slice(z_reply_err_payload(error), &text);
+    c->call(c->ctx, 0, z_slice_data(z_loan(text)), z_slice_len(z_loan(text)), NULL, 0);
+    z_drop(z_move(text));
+    return;
+  }
+  const z_loaned_sample_t *sample = z_reply_ok(reply);
+  const z_loaned_bytes_t *att_bytes = z_sample_attachment(sample);
+  z_owned_slice_t payload;
+  z_owned_slice_t att;
+  z_bytes_to_slice(z_sample_payload(sample), &payload);
+  if (att_bytes != NULL) {
+    z_bytes_to_slice(att_bytes, &att);
+  }
+  c->call(c->ctx, 1, z_slice_data(z_loan(payload)), z_slice_len(z_loan(payload)),
+          att_bytes != NULL ? z_slice_data(z_loan(att)) : NULL,
+          att_bytes != NULL ? z_slice_len(z_loan(att)) : 0);
+  if (att_bytes != NULL) {
+    z_drop(z_move(att));
+  }
+  z_drop(z_move(payload));
+}
+
+static void on_reply_drop(void *arg) {
+  crom_z_reply_closure *c = (crom_z_reply_closure *)arg;
+  c->drop(c->ctx);
+  free(c);
+}
+
+int crom_z_get(crom_z_session *s, const char *key, const uint8_t *payload, size_t payload_len,
+               const uint8_t *att, size_t att_len, uint64_t timeout_ms,
+               crom_z_reply_fn call, crom_z_drop_fn drop, void *ctx) {
+  z_view_keyexpr_t ke;
+  crom_z_reply_closure *c = (crom_z_reply_closure *)malloc(sizeof(crom_z_reply_closure));
+  z_owned_bytes_t body;
+  if (c == NULL || z_view_keyexpr_from_str(&ke, key) < 0 ||
+      z_bytes_copy_from_buf(&body, payload, payload_len) < 0) {
+    free(c);
+    drop(ctx);
+    return -1;
+  }
+  c->call = call;
+  c->drop = drop;
+  c->ctx = ctx;
+  z_get_options_t options;
+  z_get_options_default(&options);
+  options.target = Z_QUERY_TARGET_ALL_COMPLETE;
+  options.consolidation = z_query_consolidation_none();
+  options.timeout_ms = timeout_ms;
+  options.payload = z_move(body);
+  z_owned_bytes_t attachment;
+  if (att != NULL) {
+    if (z_bytes_copy_from_buf(&attachment, att, att_len) < 0) {
+      z_drop(z_move(body));
+      free(c);
+      drop(ctx);
+      return -1;
+    }
+    options.attachment = z_move(attachment);
+  }
+  z_owned_closure_reply_t closure;
+  z_closure(&closure, on_reply, on_reply_drop, c);
+  // On failure zenoh-c already ran the closure's drop, which released c and ctx.
+  return z_get(z_loan(s->session), z_loan(ke), "", z_move(closure), &options) < 0 ? -1 : 0;
+}

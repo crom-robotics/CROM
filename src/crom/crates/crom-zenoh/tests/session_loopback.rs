@@ -434,3 +434,215 @@ fn publishing_from_several_threads() {
     assert_eq!(next, [100; 4]);
     assert_silent(&rx);
 }
+
+#[derive(Debug, Clone, PartialEq)]
+enum Answer {
+    Got { ok: bool, payload: Vec<u8>, attachment: Option<Vec<u8>> },
+    // No more answers will come.
+    Done,
+}
+
+// Tells when the closure of a query is dropped.
+struct TellDone(std::sync::Mutex<std::sync::mpsc::Sender<Answer>>);
+
+impl Drop for TellDone {
+    fn drop(&mut self) {
+        let _ = self.0.lock().unwrap().send(Answer::Done);
+    }
+}
+
+fn ask(session: &Session, key: &str, payload: &[u8], attachment: Option<&[u8]>) -> Receiver<Answer> {
+    let (tx, rx) = channel();
+    let done = TellDone(std::sync::Mutex::new(tx.clone()));
+    let tx = std::sync::Mutex::new(tx);
+    session
+        .get(key, payload, attachment, Some(TIMEOUT), move |r| {
+            let _keep = &done;
+            let _ = tx.lock().unwrap().send(Answer::Got {
+                ok: r.ok,
+                payload: r.payload.to_vec(),
+                attachment: r.attachment.map(<[u8]>::to_vec),
+            });
+        })
+        .unwrap();
+    rx
+}
+
+// Everything a query got until it was done.
+fn answers(rx: &Receiver<Answer>) -> Vec<Answer> {
+    let mut all = Vec::new();
+    loop {
+        match rx.recv_timeout(TIMEOUT * 2).expect("the query never finished") {
+            Answer::Done => return all,
+            got => all.push(got),
+        }
+    }
+}
+
+fn good(payload: &[u8], attachment: Option<&[u8]>) -> Answer {
+    Answer::Got { ok: true, payload: payload.to_vec(), attachment: attachment.map(<[u8]>::to_vec) }
+}
+
+// Asks until the queryable of the other peer answers: the peers need a moment to connect.
+fn wait_queryable(session: &Session, key: &str) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !answers(&ask(session, key, b"probe", None)).iter().any(|a| matches!(a, Answer::Got { ok: true, .. })) {
+        assert!(Instant::now() < deadline, "the queryable never answered");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_query_is_answered_in_its_callback_with_payload_and_attachment() {
+    let (a, b) = pair();
+    let key = "crom/test/query/echo";
+    let _queryable = b
+        .declare_queryable(key, move |q| {
+            let mut answer = b"echo:".to_vec();
+            answer.extend_from_slice(q.payload);
+            let kept = q.keep().expect("a query that can be kept");
+            kept.reply("crom/test/query/echo", &answer, q.attachment).unwrap();
+        })
+        .unwrap();
+    wait_queryable(&a, key);
+    assert_eq!(answers(&ask(&a, key, b"hello", Some(b"meta"))), [good(b"echo:hello", Some(b"meta"))]);
+    // Without attachment, and with nothing to say.
+    assert_eq!(answers(&ask(&a, key, b"", None)), [good(b"echo:", None)]);
+    // A large one travels whole.
+    let large: Vec<u8> = (0..300_000u32).map(|i| i as u8).collect();
+    let got = answers(&ask(&a, key, &large, None));
+    assert_eq!(got.len(), 1);
+    assert!(matches!(&got[0], Answer::Got { ok: true, payload, .. } if payload[5..] == large[..]));
+}
+
+#[test]
+fn a_query_is_answered_later_from_another_thread() {
+    let (a, b) = pair();
+    let key = "crom/test/query/later";
+    let (tx, pending) = channel();
+    let tx = std::sync::Mutex::new(tx);
+    let _queryable = b
+        .declare_queryable(key, move |q| {
+            let _ = tx.lock().unwrap().send((q.payload.to_vec(), q.keep()));
+        })
+        .unwrap();
+    // The probes are answered at once, to know that the peers see each other.
+    let worker = std::thread::spawn(move || {
+        let mut held = Vec::new();
+        while let Ok((payload, query)) = pending.recv_timeout(TIMEOUT) {
+            let query = query.expect("a query that can be kept");
+            match payload.as_slice() {
+                b"probe" => query.reply("crom/test/query/later", b"ready", None).unwrap(),
+                b"hold" => held.push(query),
+                b"release" => {
+                    // The ones that were waiting, oldest first, each with two answers.
+                    for (n, waiting) in held.drain(..).enumerate() {
+                        waiting.reply("crom/test/query/later", format!("first {n}").as_bytes(), None).unwrap();
+                        waiting.reply("crom/test/query/later", format!("second {n}").as_bytes(), None).unwrap();
+                    }
+                    query.reply("crom/test/query/later", b"released", None).unwrap();
+                }
+                b"forget" => drop(query),
+                _ => return,
+            }
+        }
+    });
+    wait_queryable(&a, key);
+    let (one, two) = (ask(&a, key, b"hold", None), ask(&a, key, b"hold", None));
+    // Nothing arrives while the queries are held.
+    assert_eq!(one.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout));
+    assert_eq!(two.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout));
+    assert_eq!(answers(&ask(&a, key, b"release", None)), [good(b"released", None)]);
+    let mut got = [answers(&one), answers(&two)];
+    got.sort_by_key(|a| format!("{a:?}"));
+    assert_eq!(got[0], [good(b"first 0", None), good(b"second 0", None)]);
+    assert_eq!(got[1], [good(b"first 1", None), good(b"second 1", None)]);
+    // A query that is let go without an answer ends with none: nobody waits for ever.
+    assert_eq!(answers(&ask(&a, key, b"forget", None)), []);
+    let _ = answers(&ask(&a, key, b"stop", None));
+    worker.join().unwrap();
+}
+
+#[test]
+fn every_queryable_of_a_key_answers_and_none_means_no_answer() {
+    let (a, b) = pair();
+    let key = "crom/test/query/many";
+    // Nobody answers this key: the query ends by itself, with nothing that is an answer.
+    let nobody = answers(&ask(&a, "crom/test/query/nobody", b"anyone?", None));
+    assert!(nobody.iter().all(|a| matches!(a, Answer::Got { ok: false, .. })), "{nobody:?}");
+
+    let first = b.declare_queryable(key, |q| {
+        let _ = q.keep().map(|k| k.reply("crom/test/query/many", b"from b", None));
+    });
+    let second = a.declare_queryable(key, |q| {
+        let _ = q.keep().map(|k| k.reply("crom/test/query/many", b"from a", None));
+    });
+    let (first, _second) = (first.unwrap(), second.unwrap());
+    wait_queryable(&a, key);
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let mut got = answers(&ask(&a, key, b"who?", None));
+        got.sort_by_key(|a| format!("{a:?}"));
+        if got == [good(b"from a", None), good(b"from b", None)] {
+            break;
+        }
+        assert!(Instant::now() < deadline, "both queryables never answered: {got:?}");
+    }
+    // One of them leaves: only the other answers.
+    drop(first);
+    let deadline = Instant::now() + TIMEOUT;
+    while answers(&ask(&a, key, b"who?", None)) != [good(b"from a", None)] {
+        assert!(Instant::now() < deadline, "a queryable that is gone still answers");
+    }
+}
+
+#[test]
+fn dropping_a_queryable_frees_its_callback_and_a_panic_in_it_is_contained() {
+    let (a, b) = pair();
+    let key = "crom/test/query/drop";
+    let alive = Arc::new(());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (alive2, calls2) = (alive.clone(), calls.clone());
+    let queryable = b
+        .declare_queryable(key, move |q| {
+            let _keep = &alive2;
+            calls2.fetch_add(1, Ordering::SeqCst);
+            if q.payload == b"boom" {
+                panic!("expected test panic");
+            }
+            let _ = q.keep().map(|k| k.reply("crom/test/query/drop", b"fine", None));
+        })
+        .unwrap();
+    wait_queryable(&a, key);
+    assert_eq!(Arc::strong_count(&alive), 2);
+    // The query whose callback panics gets no answer, and ends; the next one is answered.
+    assert_eq!(answers(&ask(&a, key, b"boom", None)), []);
+    assert_eq!(answers(&ask(&a, key, b"again", None)), [good(b"fine", None)]);
+
+    drop(queryable);
+    assert_eq!(Arc::strong_count(&alive), 1, "the closure must be dropped with the queryable");
+    let before = calls.load(Ordering::SeqCst);
+    let after = answers(&ask(&a, key, b"anyone?", None));
+    assert!(after.iter().all(|a| matches!(a, Answer::Got { ok: false, .. })), "{after:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), before, "no call after drop");
+}
+
+#[test]
+fn queries_and_queryables_that_cannot_be_are_refused_and_free_their_callbacks() {
+    let (a, _b) = pair();
+    let alive = Arc::new(());
+    for bad in ["", "a//b", "with\0nul"] {
+        let keep = alive.clone();
+        let refused = a.declare_queryable(bad, move |_| {
+            let _keep = &keep;
+        });
+        assert!(refused.is_err(), "{bad:?}");
+        let keep = alive.clone();
+        let refused = a.get(bad, b"x", None, None, move |_| {
+            let _keep = &keep;
+        });
+        assert!(refused.is_err(), "{bad:?}");
+    }
+    assert_eq!(Arc::strong_count(&alive), 1, "a refused declaration kept its closure");
+    assert!(matches!(a.get("a//b", b"", None, None, |_| {}), Err(SessionError::QueryFailed(k)) if k == "a//b"));
+}

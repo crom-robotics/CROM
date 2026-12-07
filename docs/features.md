@@ -85,9 +85,12 @@ if it is not running: only the ROS 2 side and the cleaning up after crashes need
 - Data flows **both ways**, and only when needed: a topic is sent to the network only while
   somebody outside subscribes to it.
 - Messages are the standard ROS 2 ones (`.msg` definitions), with the same type identity.
-- Two CROM systems on different machines see each other the same way.
+- **Services** work both ways too: a ROS 2 client calls a service that a component serves
+  (`ros2 service list|call` work on it), and a component calls a service of a ROS 2 node.
+- Two CROM systems on different machines see each other the same way: a client on one
+  machine asks a server on another.
 
-Services, actions, parameters and TF are planned.
+Actions, parameters and TF are planned.
 
 ## Changing connections at run time
 
@@ -120,8 +123,14 @@ answering them; a client sends a request and takes the answer when it is there. 
 request is served is decided by the schedule of the server, not by its clients. Every
 request is served once, in order, and every client gets its own answers. A server does not
 do what was asked before it started, and an answer is not lost because the server that
-gave it has left. In Rust, C++, Python and C. (Between CROM components of one machine, for
-now.)
+gave it has left. In Rust, C++, Python and C.
+
+Between components of one machine the requests and the answers travel in shared memory,
+without `cromd`. With `cromd`, the same service is one more service of ROS 2: nodes
+outside call it, and a client whose service nobody serves on its machine is answered by
+whoever serves it outside (a ROS 2 node, or a component on another machine). A server on
+the same machine is always preferred. What a ROS 2 client asks while a server is being
+replaced by another waits for the new one instead of being lost.
 
 ## Messages for people
 

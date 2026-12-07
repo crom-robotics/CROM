@@ -23,10 +23,14 @@
 //! - brings an externally published topic into shared memory when a local
 //!   component reads it and nobody writes it locally.
 //!
+//! - offers outside the services that local components serve, and lets local clients ask
+//!   the services that are served outside.
+//!
 //! Data between local components never passes through here.
 
 #![forbid(unsafe_code)]
 
 mod gateway;
+mod services;
 
 pub use gateway::{live_endpoints, Gateway, GatewayConfig, GatewayError, Stats, DAEMON_PREFIX, GATEWAY_WRITER};

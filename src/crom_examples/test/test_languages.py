@@ -428,6 +428,17 @@ def test_a_service_is_served_and_asked(processes, server):
         shutil.rmtree(shm, ignore_errors=True)
 
 
+def run_to_the_end(command, env, logs):
+    """Run a program that ends by itself; if it does not, say what the others were doing."""
+    try:
+        return subprocess.run(command, env=env, capture_output=True, text=True, timeout=TIMEOUT)
+    except subprocess.TimeoutExpired as late:
+        details = '\n'.join(
+            f'--- {log.name}\n{log.read_text(errors="replace")[-1500:]}' for log in logs)
+        raise AssertionError(
+            f'{command[0]} did not end in {TIMEOUT} s: {late.stdout} {late.stderr}\n{details}')
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
@@ -493,3 +504,68 @@ def test_every_language_talks_with_ros_2_nodes(processes):
         while daemon_running(shm) and time.monotonic() < deadline:
             time.sleep(0.1)
         shutil.rmtree(shm, ignore_errors=True)
+
+
+@pytest.mark.skipif(
+    executable('rmw_zenoh_cpp', 'rmw_zenohd') is None
+    or executable('demo_nodes_cpp', 'add_two_ints_server') is None
+    or executable('demo_nodes_cpp', 'add_two_ints_client') is None,
+    reason='needs rmw_zenoh_cpp and demo_nodes_cpp')
+def test_services_are_asked_and_served_across_ros_2(processes):
+    port = free_port()
+    shm = pathlib.Path(f'/dev/shm/crom-ros-service-{os.getpid()}')
+    shutil.rmtree(shm, ignore_errors=True)
+    env = domain_env(shm, 22)
+    env.update(
+        RMW_IMPLEMENTATION='rmw_zenoh_cpp', ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST',
+        CROM_ZENOH_ROUTER=f'tcp/127.0.0.1:{port}', ROS_LOG_DIR=str(processes.tmp_path / 'ros_log'))
+    router_env = dict(env, ZENOH_CONFIG_OVERRIDE=(
+        f'listen/endpoints=["tcp/127.0.0.1:{port}"];scouting/multicast/enabled=false'))
+    env['ZENOH_CONFIG_OVERRIDE'] = (
+        f'connect/endpoints=["tcp/127.0.0.1:{port}"];scouting/multicast/enabled=false')
+    ros_client = [required('demo_nodes_cpp', 'add_two_ints_client')]
+    try:
+        router = processes.start('router', [required('rmw_zenoh_cpp', 'rmw_zenohd')], router_env)
+        time.sleep(2.0)
+        cromd = processes.start(
+            'cromd', [required('crom', 'cromd')], dict(env, CROM_STATS_PERIOD='1'))
+        time.sleep(0.5)
+
+        # The server of every language answers a ROS 2 client, which asks for 2 + 3.
+        for language in SERVICE_LANGUAGES:
+            tag = f'server_{language}'
+            server = processes.start(
+                tag, [required('crom_examples', 'add_two_ints_server' + LANGUAGES[language])], env)
+            for _ in range(2):
+                done = run_to_the_end(ros_client, env, [server, cromd, router])
+                said = done.stdout + done.stderr
+                assert 'Result of add_two_ints: 5' in said, (
+                    f'{language}: {said}\n{server.read_text()}\n{cromd.read_text()}')
+            assert len(lines_with(server, 'Incoming request')) == 2, server.read_text()
+            # It leaves in order, and its service leaves with it before the next one comes.
+            assert processes.interrupt(tag) == 0
+            wait_until(
+                lambda: not list(shm.glob('**/*_crom_reply*')),
+                f'the service of the {language} server to be gone', [server, cromd])
+
+        # And a ROS 2 server answers the client of every language.
+        ros_server = processes.start(
+            'ros_server', [required('demo_nodes_cpp', 'add_two_ints_server')], env)
+        asked = 0
+        for language in SERVICE_LANGUAGES:
+            client = [required('crom_examples', 'add_two_ints_client' + LANGUAGES[language])]
+            for a, b in ((20, 22), (-5, 3)):
+                done = run_to_the_end(
+                    client + [str(a), str(b)], env, [ros_server, cromd, router])
+                assert done.returncode == 0, (
+                    f'{language}: {done.stdout}{done.stderr}\n{ros_server.read_text()}\n'
+                    f'{cromd.read_text()}')
+                assert done.stdout.strip() == f'Result of add_two_ints: {a + b}', done.stdout
+                asked += 1
+        wait_until(
+            lambda: len(lines_with(ros_server, 'Incoming request')) == asked,
+            'the ROS 2 server to have served every request', [ros_server, cromd, router])
+    finally:
+        processes.stop()
+        shutil.rmtree(shm, ignore_errors=True)
+
