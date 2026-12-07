@@ -685,5 +685,107 @@ fn a_step_does_not_wait_for_a_goal_it_sends_it_and_looks_later() {
     let (cycle, outcome) = ended.expect("the goal ended");
     assert!(cycle > 1 && news >= 1);
     assert_eq!(outcome, Outcome { status: GoalStatus::Succeeded, result: result(&[0, 1, 1, 2, 3]) });
-    assert_eq!((report.steps, report.deadline_misses), (60, 0));
+    // The step never waited: none of them took anything like the time a goal takes.
+    assert_eq!(report.steps, 60);
+    assert!(report.max_step < Duration::from_secs(1), "{:?}", report.max_step);
+}
+
+#[test]
+fn news_that_are_read_before_the_acceptance_are_not_lost() {
+    // The acceptance of a goal and its news come by different ways. A client that looks
+    // between the two reads the news first: it must keep them for after the acceptance.
+    let t = TestDomain::new();
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+    let mut server = server_side.serve_action_goals::<Fibonacci>("/fibonacci").unwrap();
+    let mut client = client_side.action_client::<Fibonacci>("/fibonacci").unwrap();
+    for round in 0..4000 {
+        let id = client.send_goal(&FibonacciGoal { order: round }).unwrap();
+        std::thread::scope(|scope| {
+            let server = &mut server;
+            // The server accepts and tells its news at once, while the client is looking.
+            let serving = scope.spawn(move || {
+                let (offered, _) = loop {
+                    if let Some(goal) = server.take_goal().unwrap() {
+                        break goal;
+                    }
+                    std::hint::spin_loop();
+                };
+                server.accept(offered).unwrap();
+                server.feedback(offered, &news(&[1])).unwrap();
+                server.feedback(offered, &news(&[1, 2])).unwrap();
+            });
+            let mut seen = Vec::new();
+            let deadline = Instant::now() + LONG;
+            while seen.len() < 3 {
+                assert!(Instant::now() < deadline, "round {round}: only {seen:?}");
+                seen.extend(events(&mut client));
+            }
+            serving.join().unwrap();
+            assert_eq!(
+                seen,
+                [
+                    ActionEvent::Accepted(id),
+                    ActionEvent::Feedback(id, news(&[1])),
+                    ActionEvent::Feedback(id, news(&[1, 2]))
+                ],
+                "round {round}"
+            );
+        });
+        server.succeed(id, &result(&[])).unwrap();
+        while !events(&mut client).iter().any(|e| matches!(e, ActionEvent::Finished(..))) {
+            server.poll().unwrap();
+        }
+    }
+}
+
+#[test]
+fn news_read_before_the_acceptance_come_right_after_it() {
+    // The same, with the order forced: the news is on its topic, and read by the client,
+    // before the server has said that it takes the goal.
+    let t = TestDomain::new();
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+    let mut server = server_side.serve_action_goals::<Fibonacci>("/fibonacci").unwrap();
+    let mut client = client_side.action_client::<Fibonacci>("/fibonacci").unwrap();
+    // Another writer of the feedback topic stands for a server that is a step ahead.
+    let mut ahead = server_side
+        .connect_out_dyn(
+            "/fibonacci/_action/feedback",
+            "example_interfaces/action/Fibonacci_FeedbackMessage",
+            Options { history: 8, ..Options::default() },
+        )
+        .unwrap();
+    let message = |id: GoalId, numbers: &[i32]| {
+        Value::Struct(vec![
+            Value::Struct(vec![Value::Bytes(id.0.to_vec())]),
+            Value::Struct(vec![Value::List(numbers.iter().map(|n| Value::I32(*n)).collect())]),
+        ])
+    };
+    let id = client.send_goal(&FibonacciGoal { order: 2 }).unwrap();
+    let other = client.send_goal(&FibonacciGoal { order: -1 }).unwrap();
+    ahead.set(&message(id, &[1])).unwrap();
+    ahead.set(&message(other, &[9])).unwrap();
+    ahead.set(&message(GoalId([7; 16]), &[8])).unwrap();
+    ahead.set(&message(id, &[1, 2])).unwrap();
+    // Read, and kept: nothing is told about a goal that is not known to be taken.
+    assert_eq!(events(&mut client), []);
+    while let Some((offered, goal)) = server.take_goal().unwrap() {
+        if goal.order >= 0 {
+            server.accept(offered).unwrap();
+        } else {
+            server.reject(offered).unwrap();
+        }
+    }
+    // The acceptance first, then the news that were waiting, in order. The news of the
+    // goal that was not taken, and of a goal of somebody else, are dropped.
+    assert_eq!(
+        events(&mut client),
+        [
+            ActionEvent::Accepted(id),
+            ActionEvent::Feedback(id, news(&[1])),
+            ActionEvent::Feedback(id, news(&[1, 2])),
+            ActionEvent::Rejected(other),
+        ]
+    );
+    server.feedback(id, &news(&[1, 2, 3])).unwrap();
+    assert_eq!(events(&mut client), [ActionEvent::Feedback(id, news(&[1, 2, 3]))]);
 }

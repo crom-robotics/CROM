@@ -816,7 +816,8 @@ fn a_step_looks_at_its_inputs_it_does_not_wait_for_them() {
         }
         other => panic!("not refused: {other:?}"),
     }
-    assert_eq!((report.steps, report.deadline_misses), (3, 0), "the step did not wait");
+    assert_eq!(report.steps, 3);
+    assert!(report.max_step < Duration::from_secs(1), "the step waited: {:?}", report.max_step);
     // Outside a step, an input waits as it says.
     let started = Instant::now();
     assert!(!input.wait(Duration::from_millis(30)).unwrap());

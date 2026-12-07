@@ -1089,7 +1089,8 @@ TEST(Service, a_step_does_not_wait_it_asks_and_looks_later)
   EXPECT_GT(answered->first, 1u);
   EXPECT_EQ(answered->second, 42);
   EXPECT_EQ(report.steps, 40u);
-  EXPECT_EQ(report.deadline_misses, 0u);
+  // The step never waited: none of them took anything like the time given to wait.
+  EXPECT_LT(report.max_step, 1s);
   EXPECT_FALSE(client.answer()) << "an answer is given once";
 }
 

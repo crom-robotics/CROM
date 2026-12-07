@@ -37,6 +37,8 @@ use std::time::{Duration, Instant};
 
 /// How long the result of a goal is kept after it ended, for whoever asks late.
 const RESULT_KEPT: Duration = Duration::from_secs(10);
+/// Results of goals that ended kept at most: beyond it the oldest goes first.
+const MAX_KEPT: usize = 256;
 /// Goals asked for and not decided yet, at most; beyond it the oldest is rejected.
 const MAX_OFFERED: usize = 64;
 /// News kept on the feedback topic for a client that is busy.
@@ -331,6 +333,7 @@ impl BytesActionServer {
         // What ended long ago is forgotten.
         let before = self.goals.len();
         self.goals.retain(|_, goal| goal.result.as_ref().map_or(true, |(_, when)| when.elapsed() < RESULT_KEPT));
+        self.forget_the_oldest();
         if changed || self.goals.len() != before {
             self.tell_status()?;
         }
@@ -382,6 +385,18 @@ impl BytesActionServer {
         self.get_result.reply(ticket, &bytes)
     }
 
+    // A server that ends goals faster than their results expire keeps the newest ones.
+    fn forget_the_oldest(&mut self) {
+        let ended = self.goals.values().filter(|goal| goal.result.is_some()).count();
+        if ended <= MAX_KEPT {
+            return;
+        }
+        let mut when: Vec<Instant> = self.goals.values().filter_map(|goal| goal.result.as_ref().map(|r| r.1)).collect();
+        when.sort_unstable();
+        let limit = when[ended - MAX_KEPT];
+        self.goals.retain(|_, goal| goal.result.as_ref().map_or(true, |(_, ended)| *ended >= limit));
+    }
+
     fn tell_status(&mut self) -> Result<(), Error> {
         let list = self
             .goals
@@ -390,7 +405,12 @@ impl BytesActionServer {
             .collect();
         let bytes =
             self.codecs.status_array.encode(&Value::Struct(vec![Value::List(list)])).map_err(|e| self.cdr(e))?;
-        self.status.set(&bytes).map(|_| ())
+        match self.status.set(&bytes) {
+            // So many goals at once that their status does not fit: the goals go on, and
+            // the status is told again when it does.
+            Ok(_) | Err(Error::TooLarge { .. }) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// The next goal that was asked for and not looked at yet, oldest first: its name
@@ -500,6 +520,7 @@ impl BytesActionServer {
         for ticket in waiting {
             self.answer_result(ticket, status, Some(result))?;
         }
+        self.forget_the_oldest();
         self.tell_status()
     }
 }
@@ -533,6 +554,9 @@ pub struct BytesActionClient {
     // The goals the server pursues for this client.
     pursued: Vec<GoalId>,
     events: VecDeque<BytesActionEvent>,
+    // News of goals that were sent and whose acceptance has not been read yet: the two
+    // come by different ways, and the news may be read first.
+    early: Vec<(GoalId, Vec<u8>)>,
     // The simple way: the one goal this client follows, its news not handed out yet,
     // how it ended (`Err` for a goal the server did not take), and what was lent last.
     followed: Option<GoalId>,
@@ -667,6 +691,7 @@ impl BytesActionClient {
                 })
                 .unwrap_or(false);
             if !accepted {
+                self.early.retain(|(other, _)| *other != id);
                 self.events.push_back(BytesActionEvent::Rejected(id));
                 continue;
             }
@@ -677,11 +702,22 @@ impl BytesActionClient {
             self.results.insert(asked, id);
             self.pursued.push(id);
             self.events.push_back(BytesActionEvent::Accepted(id));
+            // The news that were read before the acceptance come right after it.
+            let mut index = 0;
+            while index < self.early.len() {
+                if self.early[index].0 == id {
+                    let (_, news) = self.early.remove(index);
+                    self.events.push_back(BytesActionEvent::Feedback(id, news));
+                } else {
+                    index += 1;
+                }
+            }
         }
         // The answers to requests to stop say nothing the end of the goal will not say.
         while self.cancel_goal.take()?.is_some() {}
         // The news of the goals of this client; the ones of other clients are theirs.
         let (codecs, pursued, events) = (&self.codecs, &self.pursued, &mut self.events);
+        let (sent, early) = (&self.sent, &mut self.early);
         self.feedback.drain(|message, _| {
             let news = codecs.feedback_message.decode(message).ok().and_then(|v| {
                 let mut parts = fields(v, 2)?;
@@ -689,9 +725,14 @@ impl BytesActionClient {
                 Some((read_uuid(parts.pop()?)?, news))
             });
             if let Some((id, news)) = news {
-                if pursued.contains(&id) {
+                let (ours, waiting) = (pursued.contains(&id), sent.values().any(|other| *other == id));
+                if ours || waiting {
                     if let Ok(bytes) = codecs.feedback.encode(&news) {
-                        events.push_back(BytesActionEvent::Feedback(id, bytes));
+                        if ours {
+                            events.push_back(BytesActionEvent::Feedback(id, bytes));
+                        } else {
+                            early.push((id, bytes));
+                        }
                     }
                 }
             }
@@ -818,6 +859,7 @@ impl<S: Source> Component<S> {
             results: BTreeMap::new(),
             pursued: Vec::new(),
             events: VecDeque::new(),
+            early: Vec::new(),
             followed: None,
             news: VecDeque::new(),
             outcome: None,

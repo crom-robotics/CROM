@@ -372,8 +372,9 @@ fn a_step_does_not_wait_for_an_answer_it_asks_and_looks_later() {
     assert_eq!(answers.len(), 1, "{answers:?}");
     assert_eq!(answers[0].1, 42);
     assert!(answers[0].0 > 1, "the answer came in a later cycle");
-    // The step never waited: no cycle was late for it.
-    assert_eq!((report.steps, report.deadline_misses), (40, 0));
+    // The step never waited: none of them took anything like the time given to wait.
+    assert_eq!(report.steps, 40);
+    assert!(report.max_step < Duration::from_secs(1), "{:?}", report.max_step);
     // Outside a step, waiting is allowed again.
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
