@@ -171,6 +171,12 @@ impl Codec {
         Ok(w.buf)
     }
 
+    /// The value of this type with nothing in it: numbers at zero, texts and sequences
+    /// empty, arrays full of zeros.
+    pub fn zero(&self) -> Value {
+        zero_struct(&self.fields)
+    }
+
     /// Decodes a message, header included. Accepts both byte orders.
     ///
     /// Bytes after the last field are ignored: ROS 2 sizes some buffers from an
@@ -190,6 +196,43 @@ impl Codec {
         let mut path = vec![self.type_name.as_str()];
         let v = read_struct(&mut r, &self.fields, &mut path)?;
         Ok((v, 4 + r.pos))
+    }
+}
+
+fn zero_struct(fields: &[(String, Slot)]) -> Value {
+    Value::Struct(fields.iter().map(|(_, slot)| zero_slot(slot)).collect())
+}
+
+fn zero_slot(slot: &Slot) -> Value {
+    let count = match slot.arity {
+        Arity::Single => return zero_elem(&slot.elem),
+        Arity::Array(n) => usize::try_from(n).unwrap_or(0),
+        Arity::BoundedSequence(_) | Arity::UnboundedSequence => 0,
+    };
+    if slot.elem.is_byte() {
+        Value::Bytes(vec![0; count])
+    } else {
+        Value::List((0..count).map(|_| zero_elem(&slot.elem)).collect())
+    }
+}
+
+fn zero_elem(elem: &Elem) -> Value {
+    match elem {
+        Elem::Struct(fields) => zero_struct(fields),
+        Elem::Str(_) => Value::String(String::new()),
+        Elem::Prim(p) => match p {
+            Primitive::Bool => Value::Bool(false),
+            Primitive::Int8 => Value::I8(0),
+            Primitive::Uint8 | Primitive::Byte | Primitive::Char => Value::U8(0),
+            Primitive::Int16 => Value::I16(0),
+            Primitive::Uint16 => Value::U16(0),
+            Primitive::Int32 => Value::I32(0),
+            Primitive::Uint32 => Value::U32(0),
+            Primitive::Int64 => Value::I64(0),
+            Primitive::Uint64 => Value::U64(0),
+            Primitive::Float32 => Value::F32(0.0),
+            Primitive::Float64 => Value::F64(0.0),
+        },
     }
 }
 
@@ -496,6 +539,48 @@ mod tests {
         let bytes = c.encode(v).unwrap();
         assert_eq!(&c.decode(&bytes).unwrap(), v);
         bytes
+    }
+
+    #[test]
+    fn the_zero_of_a_type_is_a_value_of_it() {
+        let c = codec(
+            &[
+                ("p/msg/Inner", "uint8[4] id\nstring name"),
+                (
+                    "p/msg/Outer",
+                    "bool flag\nint8 a\nuint16 b\nint32 c\nuint64 d\nfloat32 e\nfloat64 f\nstring text\n\
+                     byte[] bytes\nint32[] numbers\nint16[3] three\nInner inner\nInner[] many\nInner[2] two",
+                ),
+                ("p/msg/Nothing", ""),
+            ],
+            "p/msg/Outer",
+        );
+        let zero = c.zero();
+        let inner = || st(vec![Value::Bytes(vec![0; 4]), Value::String(String::new())]);
+        assert_eq!(
+            zero,
+            st(vec![
+                Value::Bool(false),
+                Value::I8(0),
+                Value::U16(0),
+                Value::I32(0),
+                Value::U64(0),
+                Value::F32(0.0),
+                Value::F64(0.0),
+                Value::String(String::new()),
+                Value::Bytes(vec![]),
+                Value::List(vec![]),
+                Value::List(vec![Value::I16(0); 3]),
+                inner(),
+                Value::List(vec![]),
+                Value::List(vec![inner(), inner()]),
+            ])
+        );
+        // It encodes, and comes back as it went.
+        round_trip(&c, &zero);
+        let nothing = codec(&[("p/msg/Nothing", "")], "p/msg/Nothing");
+        assert_eq!(nothing.zero(), st(vec![]));
+        round_trip(&nothing, &nothing.zero());
     }
 
     #[test]

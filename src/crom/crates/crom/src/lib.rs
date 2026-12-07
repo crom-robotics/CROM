@@ -53,6 +53,7 @@
 
 #![forbid(unsafe_code)]
 
+mod action;
 mod component;
 mod error;
 mod io;
@@ -66,6 +67,10 @@ mod service;
 
 pub mod daemon;
 
+pub use action::{
+    Action, ActionClient, ActionEvent, ActionServer, BytesActionClient, BytesActionEvent, BytesActionServer, GoalId,
+    GoalStatus,
+};
 pub use component::{Component, ComponentBuilder, Options};
 pub use crom_core::domain::Domain;
 pub use crom_idl::cdr::{self, Value};

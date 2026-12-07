@@ -456,6 +456,45 @@ With the router of section 2 running, they are the parameters of a ROS 2 node:
 `ros2 param list`, `get`, `set`, `describe` and `dump` work on them, and `rqt_reconfigure`
 shows them. `cruise_cpp` and `cruise_py` are the same program.
 
+## 13. An action
+
+The action of the ROS 2 tutorials: asked for an order, the server computes that many
+numbers of the Fibonacci sequence and tells each one as news.
+
+```bash
+ros2 run crom_examples fibonacci_action_server
+```
+```bash
+ros2 run crom_examples fibonacci_action_client 6
+crom action list -t
+```
+```
+Sending goal: order 6
+Goal accepted
+Feedback: 0 1 1
+Feedback: 0 1 1 2
+...
+Result: 0 1 1 2 3 5 8 13
+/fibonacci [example_interfaces/action/Fibonacci]
+```
+
+There is no callback and no thread per goal in the server. Five times per second its step
+looks at the goals that were asked for and accepts or rejects each, moves the ones it
+pursues one number forward, and stops the ones that were asked to stop: several goals are
+pursued side by side by one loop. `fibonacci_action_client 30 3` asks the server to stop
+after three pieces of news, and `fibonacci_action_client -1` asks for something the server
+rejects.
+
+With the router of section 2 running it is an action of ROS 2, in both directions:
+
+```bash
+ros2 action info /fibonacci
+ros2 action send_goal /fibonacci example_interfaces/action/Fibonacci "{order: 4}" --feedback
+```
+
+and `fibonacci_action_client` asks a ROS 2 action server (written with `rclcpp_action` or
+`rclpy`) the same way it asks the CROM one.
+
 ## Notes
 
 - Everything uses domain 0 unless `ROS_DOMAIN_ID` says otherwise; set it the same in every

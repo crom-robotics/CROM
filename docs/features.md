@@ -91,8 +91,10 @@ if it is not running: only the ROS 2 side and the cleaning up after crashes need
   machine asks a server on another.
 
 - **Parameters** are those of a ROS 2 node: `ros2 param list|get|set|describe|dump`.
+- **Actions** work both ways: `ros2 action send_goal` drives a server written with CROM,
+  and a CROM client asks a ROS 2 action server.
 
-Actions and TF are planned.
+TF is planned.
 
 ## Changing connections at run time
 
@@ -133,6 +135,16 @@ outside call it, and a client whose service nobody serves on its machine is answ
 whoever serves it outside (a ROS 2 node, or a component on another machine). A server on
 the same machine is always preferred. What a ROS 2 client asks while a server is being
 replaced by another waits for the new one instead of being lost.
+
+## Actions without callbacks
+
+A goal that takes time, with news while it is pursued and a result at the end. The server
+looks in its step at the goals that were asked for, accepts or rejects each, says how the
+ones it pursues are going, and how they end; it learns in the same step that one was
+asked to stop. Several goals are pursued side by side by one loop, at the pace the
+schedule of the component sets, without a thread per goal. A client sends a goal and looks
+later at what happened to it. An action is what it is in ROS 2 (three services and two
+topics, with the same messages), so the two worlds ask each other. (In Rust for now.)
 
 ## Parameters with a type and limits
 

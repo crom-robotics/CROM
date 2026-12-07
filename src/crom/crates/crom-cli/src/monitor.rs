@@ -805,7 +805,7 @@ fn names_with_types(found: BTreeMap<String, BTreeSet<String>>, with_types: bool)
 }
 
 // Services that make up an action, and other hidden ones, have a name part starting with '_'.
-fn hidden(name: &str) -> bool {
+pub(crate) fn hidden(name: &str) -> bool {
     name.split('/').any(|part| part.starts_with('_'))
 }
 
@@ -813,7 +813,8 @@ fn hidden(name: &str) -> bool {
 /// nodes and by other machines.
 pub fn service_list(view: &View, with_types: bool) -> String {
     let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for r in view.services.iter().filter(|r| r.direction == Direction::ServiceServer && alive(r.pid)) {
+    let local = view.services.iter().filter(|r| r.direction == Direction::ServiceServer && alive(r.pid));
+    for r in local.filter(|r| !hidden(&r.topic)) {
         found.entry(r.topic.clone()).or_default().insert(r.ros_type.clone());
     }
     for e in view.outside_entries().iter().filter(|e| e.kind == GraphKind::ServiceServer && !hidden(&e.name)) {
@@ -822,13 +823,17 @@ pub fn service_list(view: &View, with_types: bool) -> String {
     names_with_types(found, with_types)
 }
 
-/// `crom action list`: actions served by ROS 2 nodes and by other machines.
+/// `crom action list`: actions served by the components of this machine, by ROS 2 nodes
+/// and by other machines.
 pub fn action_list(view: &View, with_types: bool) -> String {
     let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for e in view.outside_entries().iter().filter(|e| e.kind == GraphKind::ServiceServer) {
-        // An action server serves `<action>/_action/send_goal` with type `<pkg>/action/<Name>_SendGoal`.
-        let Some(action) = e.name.strip_suffix("/_action/send_goal") else { continue };
-        let ros_type = e.ros_type.strip_suffix("_SendGoal").unwrap_or(&e.ros_type).replacen("/srv/", "/action/", 1);
+    // An action server serves `<action>/_action/send_goal` with type `<pkg>/action/<Name>_SendGoal`.
+    let local = view.services.iter().filter(|r| r.direction == Direction::ServiceServer && alive(r.pid));
+    let outside = view.outside_entries().iter().filter(|e| e.kind == GraphKind::ServiceServer);
+    let servers = local.map(|r| (&r.topic, &r.ros_type)).chain(outside.map(|e| (&e.name, &e.ros_type)));
+    for (name, ros_type) in servers {
+        let Some(action) = name.strip_suffix("/_action/send_goal") else { continue };
+        let ros_type = ros_type.strip_suffix("_SendGoal").unwrap_or(ros_type).replacen("/srv/", "/action/", 1);
         found.entry(action.to_string()).or_default().insert(ros_type);
     }
     names_with_types(found, with_types)

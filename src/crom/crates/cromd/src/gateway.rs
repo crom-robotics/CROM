@@ -29,10 +29,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// How soon after a change outside the gateway looks again: at once for a person, and
+/// long enough for the changes that come together to be seen together.
+const REACT_AFTER: Duration = Duration::from_millis(2);
 /// How long a forwarder sleeps at most before checking whether it must stop.
 const FORWARD_WAIT: Duration = Duration::from_millis(100);
 /// Pause between attempts to attach to a topic whose writer is not there.
@@ -169,9 +172,11 @@ impl Gateway {
         let stop = Arc::new(AtomicBool::new(false));
         let counters = Arc::new(Counters::default());
 
+        // What wakes the control thread before its time: something changed outside.
+        let news: Arc<(Mutex<bool>, Condvar)> = Arc::new((Mutex::new(false), Condvar::new()));
         // Every graph entity that is not ours, by its token.
         let external: Arc<Mutex<BTreeMap<String, Entity>>> = Arc::new(Mutex::new(BTreeMap::new()));
-        let (ext, own_zid) = (external.clone(), zid.clone());
+        let (ext, own_zid, changed) = (external.clone(), zid.clone(), news.clone());
         let liveliness = session
             .declare_liveliness_subscriber(&format!("{LIVELINESS_PREFIX}/{}/**", config.domain.id()), true, move |s| {
                 let Ok(entity) = Entity::parse(s.key) else { return };
@@ -187,6 +192,10 @@ impl Gateway {
                         map.remove(s.key);
                     }
                 }
+                drop(map);
+                // A subscriber that just arrived gets its data now, not a scan later.
+                *changed.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                changed.1.notify_one();
             })
             .map_err(GatewayError::Session)?;
 
@@ -244,7 +253,14 @@ impl Gateway {
             .spawn(move || {
                 while !stop_flag.load(Ordering::SeqCst) {
                     state.tick();
-                    std::thread::sleep(state.config.scan_period);
+                    // Until the next scan, or until something changes outside. Never
+                    // back to back: a burst of changes is one look, a moment later.
+                    std::thread::sleep(state.config.scan_period.min(REACT_AFTER));
+                    let left = state.config.scan_period.saturating_sub(REACT_AFTER);
+                    let woken = news.0.lock().unwrap_or_else(|e| e.into_inner());
+                    let (mut woken, _) =
+                        news.1.wait_timeout_while(woken, left, |changed| !*changed).unwrap_or_else(|e| e.into_inner());
+                    *woken = false;
                 }
                 // Dropping the state stops the forwarders and withdraws every token.
             })

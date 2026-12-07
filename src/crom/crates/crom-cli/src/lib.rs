@@ -46,7 +46,7 @@ usage: crom <command>
   node list                         nodes of the domain
   topic list [-t]                   topics; -t adds their types
   service list [-t]                 services: of this machine, of ROS 2 nodes and of other machines
-  action list [-t]                  actions outside this machine
+  action list [-t]                  actions: of this machine, of ROS 2 nodes and of other machines
   lifecycle list                    the state of every component that runs cycles
   lifecycle get <component>         the state of one
   lifecycle set <component> configure|activate|deactivate|cleanup|shutdown [--timeout S]
@@ -113,6 +113,8 @@ pub fn topic_list(domain: &Domain, with_types: bool) -> Result<String, String> {
     for r in topic_records(domain)? {
         topics.entry(r.topic).or_default().insert(r.ros_type);
     }
+    // What an action is made of is not shown as topics: `action list` shows the action.
+    topics.retain(|topic, _| !monitor::hidden(topic));
     let mut out = String::new();
     for (topic, types) in topics {
         if with_types {

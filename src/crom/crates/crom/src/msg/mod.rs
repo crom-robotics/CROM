@@ -308,3 +308,89 @@ impl crate::Service for AddTwoInts {
     type Request = AddTwoIntsRequest;
     type Response = AddTwoIntsResponse;
 }
+
+/// What `example_interfaces/action/Fibonacci` asks for: how many numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FibonacciGoal {
+    /// How many numbers of the sequence, after the first two.
+    pub order: i32,
+}
+
+/// The numbers of the Fibonacci sequence: the result of the action, and the news while
+/// it is being computed.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FibonacciSequence {
+    /// The numbers so far.
+    pub sequence: Vec<i32>,
+}
+
+impl Message for FibonacciGoal {
+    const TYPE: &'static str = "example_interfaces/action/Fibonacci_Goal";
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        cdr::Writer::new(out).i32(self.order);
+        Ok(())
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        Ok(FibonacciGoal { order: cdr::Reader::new(bytes)?.i32()? })
+    }
+}
+
+impl FibonacciSequence {
+    fn write(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        let mut w = cdr::Writer::new(out);
+        w.len(self.sequence.len())?;
+        self.sequence.iter().for_each(|n| w.i32(*n));
+        Ok(())
+    }
+
+    fn read(bytes: &[u8]) -> Result<Self, MessageError> {
+        let mut r = cdr::Reader::new(bytes)?;
+        let count = r.count(4)?;
+        Ok(FibonacciSequence { sequence: (0..count).map(|_| r.i32()).collect::<Result<_, _>>()? })
+    }
+}
+
+/// The result of `example_interfaces/action/Fibonacci`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FibonacciResult(pub FibonacciSequence);
+
+/// The news of `example_interfaces/action/Fibonacci` while a goal is pursued.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FibonacciFeedback(pub FibonacciSequence);
+
+impl Message for FibonacciResult {
+    const TYPE: &'static str = "example_interfaces/action/Fibonacci_Result";
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        self.0.write(out)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        FibonacciSequence::read(bytes).map(FibonacciResult)
+    }
+}
+
+impl Message for FibonacciFeedback {
+    const TYPE: &'static str = "example_interfaces/action/Fibonacci_Feedback";
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        self.0.write(out)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        FibonacciSequence::read(bytes).map(FibonacciFeedback)
+    }
+}
+
+/// `example_interfaces/action/Fibonacci`: the action of the ROS 2 tutorials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fibonacci;
+
+impl crate::Action for Fibonacci {
+    const TYPE: &'static str = "example_interfaces/action/Fibonacci";
+    type Goal = FibonacciGoal;
+    type Result = FibonacciResult;
+    type Feedback = FibonacciFeedback;
+}

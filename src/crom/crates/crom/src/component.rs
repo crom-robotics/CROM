@@ -387,7 +387,7 @@ impl<S: Source> Component<S> {
         Ok(BytesClient::new(requests, replies, service.topic, file))
     }
 
-    fn codec(&mut self, name: &str, ros_type: &str) -> Result<Codec, Error> {
+    pub(crate) fn codec(&self, name: &str, ros_type: &str) -> Result<Codec, Error> {
         Codec::new(&mut self.registry(), ros_type).map_err(|e| match e {
             crom_idl::cdr::CdrError::Idl(e) => Error::Type(e),
             other => Error::Message { topic: name.to_string(), reason: other.to_string() },

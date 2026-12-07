@@ -441,6 +441,66 @@ def test_a_cruise_in_every_language_takes_and_changes_its_parameters(processes):
             shutil.rmtree(shm, ignore_errors=True)
 
 
+def test_an_action_is_served_and_asked(processes):
+    # The action of the ROS 2 tutorials, between CROM components: no daemon, no network.
+    shm = pathlib.Path(f'/dev/shm/crom-action-{os.getpid()}')
+    shutil.rmtree(shm, ignore_errors=True)
+    env = domain_env(shm, 35)
+    client = [required('crom_examples', 'fibonacci_action_client')]
+
+    def ask(*arguments):
+        return subprocess.run(
+            client + [str(a) for a in arguments], env=env, capture_output=True, text=True,
+            timeout=TIMEOUT)
+
+    try:
+        log = processes.start('server', [required('crom_examples', 'fibonacci_action_server')], env)
+        done = ask(6)
+        assert done.returncode == 0, done.stdout + done.stderr
+        lines = done.stdout.splitlines()
+        assert lines[:2] == ['Sending goal: order 6', 'Goal accepted'], done.stdout
+        # One piece of news per number, each one number longer, and the result at the end.
+        news = [line for line in lines if line.startswith('Feedback: ')]
+        assert news == [
+            'Feedback: ' + ' '.join(str(n) for n in [0, 1, 1, 2, 3, 5, 8, 13][:length])
+            for length in range(3, 9)], done.stdout
+        assert lines[-1] == 'Result: 0 1 1 2 3 5 8 13', done.stdout
+        # A goal the server does not take.
+        done = ask(-1)
+        assert done.returncode == 1 and done.stdout.splitlines()[-1] == 'Goal rejected', done.stdout
+        # A long one, stopped after three pieces of news.
+        done = ask(40, 3)
+        assert done.returncode == 0, done.stdout + done.stderr
+        lines = done.stdout.splitlines()
+        assert 'Asking the server to stop' in lines, done.stdout
+        assert lines[-1].startswith('Canceled, with: 0 1 1 2 3'), done.stdout
+        assert len(lines[-1].split()) < 20, done.stdout
+        # Several clients at once: the server pursues their goals side by side.
+        several = [
+            subprocess.Popen(client + [str(n)], env=env, stdout=subprocess.PIPE, text=True)
+            for n in (3, 4, 5)]
+        for n, running in zip((3, 4, 5), several):
+            out, _ = running.communicate(timeout=TIMEOUT)
+            assert running.returncode == 0, out
+            assert len(out.splitlines()[-1].split()) == n + 3, out
+        assert len(lines_with(log, 'Accepted a goal')) == 5, log.read_text()
+        assert len(lines_with(log, 'Rejected a goal')) == 1, log.read_text()
+        assert len(lines_with(log, 'Goal canceled')) == 1, log.read_text()
+        assert len(lines_with(log, 'Goal succeeded')) == 4, log.read_text()
+        # The action is listed as one; what it is made of is not shown.
+        crom = required('bin', 'crom')
+        listed = subprocess.run(
+            [crom, 'action', 'list', '-t'], env=env, capture_output=True, text=True, timeout=TIMEOUT)
+        assert listed.stdout == '/fibonacci [example_interfaces/action/Fibonacci]\n', listed.stdout
+        for what in ('service', 'topic'):
+            shown = subprocess.run(
+                [crom, what, 'list'], env=env, capture_output=True, text=True, timeout=TIMEOUT)
+            assert '_action' not in shown.stdout and '_crom_' not in shown.stdout, shown.stdout
+    finally:
+        processes.stop()
+        shutil.rmtree(shm, ignore_errors=True)
+
+
 # Rust, C++ and Python have services; every server is asked by every client.
 SERVICE_LANGUAGES = [name for name in LANGUAGES if name != 'ada']
 
@@ -778,6 +838,86 @@ def test_the_parameters_of_a_cruise_are_those_of_a_ros_2_node(processes):
                 lambda: not list(shm.glob('**/*_crom_reply*')),
                 f'the services of the {language} cruise to be gone', logs)
             first = False
+    finally:
+        processes.stop()
+        shutil.rmtree(shm, ignore_errors=True)
+
+
+def has_rclpy_actions():
+    try:
+        import example_interfaces.action  # noqa: F401
+        import rclpy.action  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+@pytest.mark.skipif(
+    executable('rmw_zenoh_cpp', 'rmw_zenohd') is None or not has_ros2('ros2action')
+    or not has_rclpy_actions(),
+    reason='needs rmw_zenoh_cpp, ros2 action and rclpy')
+def test_actions_are_asked_and_served_across_ros_2(processes):
+    port = free_port()
+    shm = pathlib.Path(f'/dev/shm/crom-ros-action-{os.getpid()}')
+    shutil.rmtree(shm, ignore_errors=True)
+    env = domain_env(shm, 25)
+    env.update(
+        RMW_IMPLEMENTATION='rmw_zenoh_cpp', ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST',
+        CROM_ZENOH_ROUTER=f'tcp/127.0.0.1:{port}', ROS_LOG_DIR=str(processes.tmp_path / 'ros_log'))
+    router_env = dict(env, ZENOH_CONFIG_OVERRIDE=(
+        f'listen/endpoints=["tcp/127.0.0.1:{port}"];scouting/multicast/enabled=false'))
+    env['ZENOH_CONFIG_OVERRIDE'] = (
+        f'connect/endpoints=["tcp/127.0.0.1:{port}"];scouting/multicast/enabled=false')
+    client = [required('crom_examples', 'fibonacci_action_client')]
+    try:
+        router = processes.start('router', [required('rmw_zenoh_cpp', 'rmw_zenohd')], router_env)
+        time.sleep(2.0)
+        cromd = processes.start('cromd', [required('crom', 'cromd')], env)
+        time.sleep(0.5)
+
+        # A CROM server, asked by the action client of the tools of ROS 2.
+        server = processes.start(
+            'server', [required('crom_examples', 'fibonacci_action_server')], env)
+        logs = [server, cromd, router]
+
+        def ros2(*arguments):
+            done = run_to_the_end([shutil.which('ros2'), 'action', *arguments], env, logs)
+            return done.stdout + done.stderr
+
+        # (Without the daemon of the tools of ROS 2: it would outlive the test.)
+        wait_until(
+            lambda: 'Action servers: 1' in ros2('info', '/fibonacci', '--no-daemon'),
+            'ROS 2 to see the action server', logs)
+        said = ros2(
+            'send_goal', '/fibonacci', 'example_interfaces/action/Fibonacci', '{order: 4}',
+            '--feedback')
+        assert 'Goal accepted' in said and 'Goal finished with status: SUCCEEDED' in said, said
+        assert said.count('Feedback:') == 4, said
+        result = said[said.index('Result:'):]
+        assert [int(line[2:]) for line in result.splitlines() if line.startswith('- ')] == [
+            0, 1, 1, 2, 3, 5], said
+        assert len(lines_with(server, 'Goal succeeded')) == 1, server.read_text()
+        assert processes.interrupt('server') == 0
+        wait_until(
+            lambda: not list(shm.glob('**/*_crom_reply*')), 'the action to be gone', logs)
+
+        # And a ROS 2 server, asked by a CROM client: a goal reached, and one stopped.
+        ros_server = processes.start(
+            'ros_server', [
+                shutil.which('python3'),
+                str(pathlib.Path(__file__).with_name('ros_fibonacci_server.py'))], env)
+        logs = [ros_server, cromd, router]
+        wait_until(lambda: lines_with(ros_server, 'Ready'), 'the ROS 2 action server', logs)
+        done = run_to_the_end(client + ['6'], env, logs)
+        assert done.returncode == 0, done.stdout + done.stderr + ros_server.read_text()
+        lines = done.stdout.splitlines()
+        assert lines[1] == 'Goal accepted' and lines[-1] == 'Result: 0 1 1 2 3 5 8 13', done.stdout
+        assert len([line for line in lines if line.startswith('Feedback: ')]) >= 1, done.stdout
+        done = run_to_the_end(client + ['200', '3'], env, logs)
+        assert done.returncode == 0, done.stdout + done.stderr + ros_server.read_text()
+        assert done.stdout.splitlines()[-1].startswith('Canceled, with: 0 1 1 2 3'), done.stdout
+        wait_until(
+            lambda: lines_with(ros_server, 'Goal canceled'), 'the ROS 2 server to stop', logs)
     finally:
         processes.stop()
         shutil.rmtree(shm, ignore_errors=True)

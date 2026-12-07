@@ -40,6 +40,8 @@ install(PROGRAMS
   ${CROM_EXAMPLES_TARGET_DIR}/release/add_two_ints_server
   ${CROM_EXAMPLES_TARGET_DIR}/release/add_two_ints_client
   ${CROM_EXAMPLES_TARGET_DIR}/release/cruise
+  ${CROM_EXAMPLES_TARGET_DIR}/release/fibonacci_action_server
+  ${CROM_EXAMPLES_TARGET_DIR}/release/fibonacci_action_client
   DESTINATION lib/${PROJECT_NAME}
 )
 
