@@ -128,13 +128,20 @@ fn declared(domain: &Domain, topic: &str) -> Result<Option<(String, u64)>, Strin
 
 /// Where a subcommand finds the type of a topic and the size of its messages.
 fn resolve_type(domain: &Domain, topic: &str, given: Option<&str>) -> Result<(String, usize), String> {
-    let found = declared(domain, topic)?;
+    // The components of this machine know best; otherwise, whoever declares it outside.
+    let found = match declared(domain, topic)? {
+        Some(found) => Some(found),
+        None => monitor::outside_topics(&View::take(domain)?)
+            .remove(topic)
+            .and_then(|types| types.into_iter().next())
+            .map(|ros_type| (ros_type, Options::default().capacity as u64)),
+    };
     let capacity =
         found.as_ref().map_or(Options::default().capacity, |(_, c)| usize::try_from(*c).unwrap_or(usize::MAX));
     match (given, found) {
         (Some(t), _) => Ok((t.to_string(), capacity)),
         (None, Some((t, _))) => Ok((t, capacity)),
-        (None, None) => Err(format!("no component of this domain declares '{topic}': give its type")),
+        (None, None) => Err(format!("nobody in this domain declares '{topic}': give its type")),
     }
 }
 

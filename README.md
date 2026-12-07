@@ -1,0 +1,118 @@
+<p align="center">
+  <img src="media/crom_logo.png" alt="CROM - Critical Robotics Open Middleware" width="640">
+</p>
+
+<p align="center">
+  <a href="https://github.com/fmrico/CROM/actions/workflows/ci.yml"><img src="https://github.com/fmrico/CROM/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://codecov.io/gh/fmrico/CROM"><img src="https://codecov.io/gh/fmrico/CROM/branch/main/graph/badge.svg" alt="Coverage"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/status-early%20development-orange.svg" alt="Status: early development">
+</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/ROS%202-Rolling-22314E?logo=ros&logoColor=white" alt="ROS 2 Rolling">
+  <img src="https://img.shields.io/badge/core-Rust-CE422B?logo=rust&logoColor=white" alt="Core written in Rust">
+  <img src="https://img.shields.io/badge/rustc-1.75%2B-CE422B?logo=rust&logoColor=white" alt="Rust 1.75 or newer">
+  <img src="https://img.shields.io/badge/transport-Zenoh-00A3E0" alt="Zenoh">
+  <img src="https://img.shields.io/badge/wire-rmw__zenoh%20compatible-22314E" alt="rmw_zenoh compatible">
+  <img src="https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black" alt="Linux">
+</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/build-colcon%20%7C%20Pixi-FFD43B" alt="Builds with colcon and Pixi">
+  <img src="https://img.shields.io/badge/packaging-Pixi%20%2B%20RoboStack-FFD43B" alt="Pixi and RoboStack">
+  <img src="https://img.shields.io/badge/third--party%20crates-1%20(vendored)-success" alt="One vendored third-party crate">
+  <img src="https://img.shields.io/badge/store-model%20checked%20with%20loom-8A2BE2" alt="Store model checked with loom">
+  <a href="https://github.com/fmrico/CROM/commits/main"><img src="https://img.shields.io/github/last-commit/fmrico/CROM" alt="Last commit"></a>
+  <a href="https://github.com/fmrico/CROM/issues"><img src="https://img.shields.io/github/issues/fmrico/CROM" alt="Issues"></a>
+  <img src="https://img.shields.io/github/languages/top/fmrico/CROM" alt="Top language">
+  <img src="https://img.shields.io/github/repo-size/fmrico/CROM" alt="Repository size">
+  <a href="https://github.com/fmrico/CROM/stargazers"><img src="https://img.shields.io/github/stars/fmrico/CROM?style=flat" alt="Stars"></a>
+</p>
+
+# CROM
+
+**CROM (Critical Robotics Open Middleware)** brings new capabilities to ROS 2 systems:
+fast local communication through shared memory, a simple `get`/`set` programming model,
+and tools that show what the system is really doing. CROM components are ordinary
+citizens of the ROS 2 graph: they appear as nodes, their topics show up in
+`ros2 topic list` and `ros2 topic echo`, and they exchange data with any ROS 2 node.
+
+CROM is built for robots where timing, isolation and predictability matter, and it is meant
+to grow next to the ROS 2 software you already have, not instead of it.
+
+> [!NOTE]
+> CROM is in its first steps. Interfaces will change, and it is not ready for production.
+
+<img src="media/crom_mascot.png" alt="The CROM mascot" width="230" align="right">
+
+## What it gives you today
+
+- **Shared-memory topics.** Components on the same machine exchange data without it ever
+  touching the network, and large messages (images, point clouds) can be read in place,
+  without copies.
+- **A small API.** A topic holds a value: `set` writes it, `get` reads the latest one.
+  No callbacks, executors or queues to configure for the common case.
+- **Part of the ROS 2 graph.** The `cromd` daemon connects a CROM system with ROS 2 nodes
+  running `rmw_zenoh`, in both directions, and announces every component as a node.
+- **Several writers and readers per topic**, mixing CROM components and ROS 2 nodes.
+- **Isolation.** Each writer owns its memory and readers map it read-only; when a component
+  crashes, the daemon cleans up after it and the rest keeps running.
+- **Monitoring that does not disturb.** `crom ps`, `crom top`, `crom graph` and
+  `crom why <topic>` read the state of the system straight from shared memory: rates, ages,
+  real connections and how far behind each reader is, without subscribing to anything.
+- **Remapping at run time.** Inputs and outputs can be pointed to another topic while the
+  component runs.
+
+## A component
+
+```rust
+use crom::msg::ExampleString;
+use crom::Component;
+
+let mut component = Component::new("talker")?;
+let mut chatter = component.connect_out::<ExampleString>("/chatter")?;
+chatter.set(&ExampleString::new("Hello World"))?;
+```
+
+```rust
+let mut component = Component::new("listener")?;
+let mut chatter = component.connect::<ExampleString>("/chatter")?;
+if let Some(message) = chatter.get()? {
+    println!("I heard: [{}]", message.data);
+}
+```
+
+A ROS 2 `listener` hears this talker, and this listener hears a ROS 2 `talker`.
+
+## Try it
+
+The workspace uses [Pixi](https://pixi.sh) with ROS 2 Rolling from RoboStack:
+
+```bash
+git clone https://github.com/fmrico/CROM.git && cd CROM
+pixi run test          # build the core and run its test suite
+pixi shell -e pkg      # a shell with ROS 2 Rolling and the CROM packages installed
+```
+
+Inside that shell, one command per terminal:
+
+```bash
+ros2 run rmw_zenoh_cpp rmw_zenohd     # the Zenoh router ROS 2 uses
+ros2 run crom cromd                   # connects CROM with the ROS 2 graph
+ros2 run crom_examples talker         # a CROM component
+ros2 run demo_nodes_cpp listener      # a ROS 2 node that hears it
+crom top                              # what the system is doing
+```
+
+It also builds with `colcon build` in a regular ROS 2 Rolling workspace.
+
+## Packages
+
+| Package | Contents |
+|---|---|
+| [`crom`](src/crom) | The core, the `cromd` daemon and the `crom` command |
+| [`crom_examples`](src/crom_examples) | Small components that talk to each other and to ROS 2 nodes |
+| [`crom_bench`](src/crom_bench) | The same publisher and subscriber as CROM components and as ROS 2 nodes, to measure |
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).

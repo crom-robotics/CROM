@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The memory cap of tools/cargo.sh needs a systemd user session
+  CROM_NO_SCOPE: "1"
+
+jobs:
+  test:
+    name: Lint and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.8
+        with:
+          environments: default
+          locked: true
+          cache: true
+      - name: Format
+        run: pixi run fmt-check
+      - name: Lint
+        run: pixi run lint
+      - name: Test
+        run: pixi run test
+      - name: Test against ROS 2 nodes
+        run: pixi run interop
+
+  msrv:
+    name: Rust 1.75, offline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.8
+        with:
+          environments: msrv
+          locked: true
+          cache: true
+      # What the ROS buildfarm does: pinned versions, no network, vendored crates only
+      - name: Core
+        working-directory: src/crom
+        run: >
+          pixi run -e msrv cargo test --workspace --locked --offline
+          --config 'source.crates-io.replace-with="crom-vendor"'
+          --config 'source.crom-vendor.directory="vendor"'
+      - name: Examples and benchmark
+        run: |
+          for pkg in crom_examples crom_bench; do
+            (cd src/$pkg && pixi run -e msrv cargo test --locked --offline)
+          done
+
+  colcon:
+    name: colcon build and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.8
+        with:
+          environments: colcon
+          locked: true
+          cache: true
+      - name: Build
+        run: pixi run -e colcon colcon build --base-paths src --event-handlers console_direct+
+      - name: Test
+        run: |
+          pixi run -e colcon colcon test --base-paths src --parallel-workers 1 --event-handlers console_direct+
+          pixi run -e colcon colcon test-result --verbose
+
+  verify:
+    name: Model checking of the store
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.8
+        with:
+          environments: default
+          locked: true
+          cache: true
+      - name: Model against a reference
+        run: pixi run verify-model
+      - name: Interleavings (loom)
+        run: pixi run verify-loom
+      - name: Generated message code
+        run: pixi run verify-gen
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.8
+        with:
+          environments: default
+          locked: true
+          cache: true
+      - name: Measure
+        run: pixi run coverage-lcov
+      - name: Upload to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          files: src/crom/lcov.info
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false

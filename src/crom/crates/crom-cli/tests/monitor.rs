@@ -535,6 +535,13 @@ fn what_is_outside_the_machine_is_listed_with_less_detail() {
     assert_eq!(topic_list(&t.domain(), false).unwrap(), "/from_ros\n/odom\n/rosout\n/to_ros\n");
     assert!(topic_list(&t.domain(), true).unwrap().contains("/rosout [rcl_interfaces/msg/Log]\n"));
 
+    // The type of a topic that only exists outside is known too: echo and hz need not be told.
+    let limits = crom_cli::Limits { count: Some(1), timeout: Some(Duration::from_millis(50)) };
+    let mut cli = t.component("/", "cli");
+    assert_eq!(crom_cli::topic_hz(&mut cli, "/odom", None, limits).unwrap().messages, 0);
+    assert!(crom_cli::topic_hz(&mut cli, "/nowhere", None, limits).unwrap_err().contains("give its type"));
+    assert!(t.view().records.iter().all(|r| r.node != "cli"), "the command left the domain");
+
     // Services, without the ones that make up actions or are hidden; and the actions.
     assert_eq!(monitor::service_list(&view, false), "/add_two_ints\n");
     assert_eq!(monitor::service_list(&view, true), "/add_two_ints [example_interfaces/srv/AddTwoInts]\n");

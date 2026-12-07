@@ -22,6 +22,8 @@ router = "ros2 run rmw_zenoh_cpp rmw_zenohd"
 test = "tools/cargo.sh test --workspace && CROM_PKG=crom_examples tools/cargo.sh test && CROM_PKG=crom_bench tools/cargo.sh test"
 lint = "tools/cargo.sh clippy --workspace --all-targets -- -D warnings && CROM_PKG=crom_examples tools/cargo.sh clippy --all-targets -- -D warnings && CROM_PKG=crom_bench tools/cargo.sh clippy --all-targets -- -D warnings"
 coverage = "tools/cargo.sh llvm-cov --workspace --summary-only"
+coverage-lcov = "tools/cargo.sh llvm-cov --workspace --lcov --output-path lcov.info"
+fmt-check = "tools/cargo.sh fmt --all --check && CROM_PKG=crom_examples tools/cargo.sh fmt --check && CROM_PKG=crom_bench tools/cargo.sh fmt --check"
 # Heavy verification of the store, in a crate outside the released workspace
 verify-model = "tools/cargo.sh test --manifest-path verify/Cargo.toml --test model"
 verify-loom = { cmd = "tools/cargo.sh test --manifest-path verify/Cargo.toml --release --test loom", env = { RUSTFLAGS = "--cfg loom", LOOM_MAX_PREEMPTIONS = "3", CARGO_TARGET_DIR = "verify/target-loom" } }
