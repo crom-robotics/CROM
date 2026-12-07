@@ -24,8 +24,8 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crom::{
-    Begin, BytesIn, BytesOut, Component, Cycle, Domain, Error, MessageError, Options, Port, Ports, SampleInfo,
-    Schedule, Stop,
+    Begin, BytesIn, BytesOut, Component, Cycle, Domain, Error, MessageError, Options, Port, Ports, Realtime,
+    SampleInfo, Schedule, Stop,
 };
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -687,7 +687,20 @@ pub struct crom_schedule_t {
     pub max_cycles: u64,
     /// Whether SIGINT and SIGTERM end the cycles in order.
     pub handle_signals: bool,
+    /// Whether the cycles are tied to processor `cpu`. Only with real time.
+    pub pin_cpu: bool,
+    /// One of the `CROM_REALTIME_` values.
+    pub realtime: i32,
+    /// The processor the cycles are tied to, if `pin_cpu`.
+    pub cpu: u32,
 }
+
+/// Ordinary scheduling.
+pub const CROM_REALTIME_OFF: i32 = 0;
+/// Real time if the system allows it.
+pub const CROM_REALTIME_IF_PERMITTED: i32 = 1;
+/// Real time, or the cycles do not start.
+pub const CROM_REALTIME_REQUIRED: i32 = 2;
 
 /// The step has to run, and then `crom_cycle_end` has to be called.
 pub const CROM_TICK_STEP: i32 = 0;
@@ -737,6 +750,8 @@ pub struct crom_run_report_t {
     pub max_step_ns: i64,
     /// Longest delay between the scheduled start of a cycle and its real start, in nanoseconds.
     pub max_late_ns: i64,
+    /// Real-time priority the cycles ran with; zero under ordinary scheduling.
+    pub realtime_priority: i32,
 }
 
 /// The cycles of a component.
@@ -816,17 +831,29 @@ pub unsafe extern "C" fn crom_cycle_create(
         }
         // Field by field and the flag as a byte, as with the options.
         // SAFETY: a non-null pointer refers to a readable crom_schedule_t, as the header requires.
-        let (period_ns, deadline_ns, max_cycles, signals) = unsafe {
+        let (period_ns, deadline_ns, max_cycles, signals, pin, realtime, cpu) = unsafe {
             (
                 std::ptr::addr_of!((*schedule).period_ns).read(),
                 std::ptr::addr_of!((*schedule).deadline_ns).read(),
                 std::ptr::addr_of!((*schedule).max_cycles).read(),
                 std::ptr::addr_of!((*schedule).handle_signals).cast::<u8>().read(),
+                std::ptr::addr_of!((*schedule).pin_cpu).cast::<u8>().read(),
+                std::ptr::addr_of!((*schedule).realtime).read(),
+                std::ptr::addr_of!((*schedule).cpu).read(),
             )
         };
         if signals > 1 {
             return Err(argument("schedule: handle_signals is neither true nor false"));
         }
+        if pin > 1 {
+            return Err(argument("schedule: pin_cpu is neither true nor false"));
+        }
+        let realtime = match realtime {
+            CROM_REALTIME_OFF => Realtime::Off,
+            CROM_REALTIME_IF_PERMITTED => Realtime::IfPermitted,
+            CROM_REALTIME_REQUIRED => Realtime::Required,
+            other => return Err(argument(&format!("schedule: {other} is not a way of asking for real time"))),
+        };
         let period = u64::try_from(period_ns).ok().map(Duration::from_nanos);
         let mut built = period
             .and_then(Schedule::every)
@@ -839,6 +866,10 @@ pub unsafe extern "C" fn crom_cycle_create(
         }
         if max_cycles > 0 {
             built = built.max_cycles(max_cycles);
+        }
+        built = built.realtime(realtime);
+        if pin == 1 {
+            built = built.cpu(usize::try_from(cpu).unwrap_or(usize::MAX));
         }
         let inner = Cycle::for_component(&component.inner, built)?;
         // SAFETY: `out` was checked to be non-null.
@@ -924,6 +955,7 @@ pub unsafe extern "C" fn crom_cycle_report(cycle: *mut crom_cycle_t, report: *mu
             skipped: r.skipped,
             max_step_ns: nanos(r.max_step),
             max_late_ns: nanos(r.max_late),
+            realtime_priority: r.realtime.unwrap_or(0),
         };
         // SAFETY: `out` was checked to be non-null.
         unsafe { out.write(value) };

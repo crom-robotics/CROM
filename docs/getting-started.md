@@ -159,6 +159,40 @@ source of each is in [`src/crom_examples`](../src/crom_examples) (`src/bin/relay
 `cpp/relay.cpp`, `py/relay.py`, `ada/relay.adb`). While it runs, `crom topic echo /relay`
 and `ros2 topic echo /relay` show what it writes.
 
+## 7. Real time
+
+`metronome` runs a step that does nothing a thousand times per second, and then says how
+late its cycles started. Run it as it is, and asking for real-time scheduling:
+
+```bash
+ros2 run crom_examples metronome
+ros2 run crom_examples metronome rt
+```
+```
+1000 Hz for 5 s...
+Ordinary scheduling
+5000 cycles: latest start 1351 us, longest step 0 us, 2 late, 0 skipped
+```
+```
+1000 Hz for 5 s...
+Real time, priority 80
+5000 cycles: latest start 275 us, longest step 0 us, 0 late, 0 skipped
+```
+
+The difference grows when the machine is busy: start a compilation and run both again.
+In real time the cycles are not delayed by the ordinary programs of the machine. The
+priority is not chosen by hand: it follows from the deadline of the cycle (here its period,
+1 ms), the shorter the higher, so that every component of a system is ordered the same way.
+While it runs, `crom ps` shows it as `running rt80`.
+
+The system has to allow it. If the second run says `Real time is not allowed here`, check
+`ulimit -r` (it must be 90 or more) and `ulimit -l` (it must be `unlimited`); on Ubuntu
+they are set in `/etc/security/limits.conf`. The figures above are from a desktop kernel:
+a `PREEMPT_RT` kernel bounds them much more tightly.
+
+`metronome_cpp` and `metronome_ada` are the same. `metronome_py` shows what to expect of
+Python, which is never real time. A number as argument is how many seconds it runs.
+
 ## Notes
 
 - Everything uses domain 0 unless `ROS_DOMAIN_ID` says otherwise; set it the same in every

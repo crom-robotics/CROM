@@ -211,7 +211,7 @@ package body Crom is
       Settings : aliased Crom.C.Schedule;
       Handle   : aliased System.Address := System.Null_Address;
       Tick     : aliased Crom.C.Tick := (0, 0, 0, 0, 0);
-      Result   : aliased Crom.C.Run_Report := (0, 0, 0, 0, 0, 0, 0);
+      Result   : aliased Crom.C.Run_Report := (0, 0, 0, 0, 0, 0, 0, 0);
    begin
       if S.Period <= 0.0 or else S.Period > Day then
          raise Argument_Error with "the period of a schedule must be more than zero and at most a day";
@@ -222,7 +222,10 @@ package body Crom is
         (Period_Ns      => To_Ns (S.Period),
          Deadline_Ns    => To_Ns (S.Deadline),
          Max_Cycles     => Interfaces.Unsigned_64 (S.Max_Cycles),
-         Handle_Signals => Boolean'Pos (S.Handle_Signals));
+         Handle_Signals => Boolean'Pos (S.Handle_Signals),
+         Pin_Cpu        => Boolean'Pos (S.Cpu >= 0),
+         Realtime       => Realtime_Mode'Pos (S.Realtime),
+         Cpu            => Interfaces.Unsigned_32 (Integer'Max (S.Cpu, 0)));
       for Index in 1 .. Inputs.Count loop
          Handles (Index) := Open_Handle (Inputs.Items (Index).all);
       end loop;
@@ -259,13 +262,14 @@ package body Crom is
       end;
       Crom.C.Cycle_Destroy (Handle);
       Report :=
-        (Reason          => Stop_Reason'Val (Integer (Result.Stop)),
-         Steps           => Result.Steps,
-         Held            => Result.Held,
-         Deadline_Misses => Result.Deadline_Misses,
-         Skipped         => Result.Skipped,
-         Max_Step        => To_Duration (Result.Max_Step_Ns),
-         Max_Late        => To_Duration (Result.Max_Late_Ns));
+        (Reason            => Stop_Reason'Val (Integer (Result.Stop)),
+         Steps             => Result.Steps,
+         Held              => Result.Held,
+         Deadline_Misses   => Result.Deadline_Misses,
+         Skipped           => Result.Skipped,
+         Max_Step          => To_Duration (Result.Max_Step_Ns),
+         Max_Late          => To_Duration (Result.Max_Late_Ns),
+         Realtime_Priority => Natural (Integer'Max (Integer (Result.Realtime), 0)));
    end Run;
 
    procedure Run_Alone (Node : in out Component'Class; S : Schedule; Report : out Run_Report) is

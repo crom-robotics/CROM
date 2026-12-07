@@ -949,6 +949,41 @@ procedure Test_Api is
       Check (not Crom.Shutdown_Requested, "until it is cleared");
    end A_Request_To_Shut_Down_Ends_The_Run;
 
+   procedure Real_Time_When_Asked_For is
+      Node   : Crom.Component;
+      Report : Crom.Run_Report;
+      Ran    : Natural := 0;
+
+      procedure Step (C : in out Crom.Cycle) is
+         pragma Unreferenced (C);
+      begin
+         Ran := Ran + 1;
+      end Step;
+
+      procedure Run is new Crom.Run_Alone (Step);
+      Asked : Crom.Schedule := Every (0.005, 3);
+   begin
+      Create (Node, New_Domain, "node");
+      Run (Node, Every (0.001, 2), Report);
+      Check (Report.Realtime_Priority = 0, "ordinary scheduling by default");
+      Asked.Deadline := 0.001;
+      Asked.Realtime := Crom.If_Permitted;
+      Run (Node, Asked, Report);
+      --  Where the machine allows it, a deadline of 1 ms is priority 80.
+      Check (Report.Steps = 3 and then Report.Realtime_Priority in 0 | 80, "real time if permitted");
+      --  Tied to a processor that is not there: nothing runs.
+      Ran := 0;
+      Asked.Realtime := Crom.Required;
+      Asked.Cpu := 1023;
+      begin
+         Run (Node, Asked, Report);
+         Check (False, "a run on a processor that does not exist");
+      exception
+         when Crom.IO_Error => null;
+      end;
+      Check (Ran = 0, "nothing ran");
+   end Real_Time_When_Asked_For;
+
    procedure T1 is new Test (Set_Then_Get);
    procedure T2 is new Test (Values_Outlive_Their_Writer);
    procedure T3 is new Test (Several_Writers_And_Drain);
@@ -965,6 +1000,7 @@ procedure Test_Api is
    procedure T14 is new Test (A_Step_Never_Sees_A_Stale_Input);
    procedure T15 is new Test (Stopping_Deadlines_And_Exceptions);
    procedure T16 is new Test (A_Request_To_Shut_Down_Ends_The_Run);
+   procedure T17 is new Test (Real_Time_When_Asked_For);
 
 begin
    --  Our own directory in shared memory, removed at the end.
@@ -988,6 +1024,7 @@ begin
    T14 ("a step never sees a stale input");
    T15 ("stopping, deadlines and exceptions");
    T16 ("a request to shut down ends the run");
+   T17 ("real time when asked for");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

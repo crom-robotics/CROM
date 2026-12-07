@@ -241,8 +241,10 @@ impl CycleRow {
         let s = &self.status;
         let hz = if s.period_ns == 0 { 0.0 } else { 1e9 / s.period_ns as f64 };
         let rate = if hz >= 10.0 { format!("{hz:.0} Hz") } else { format!("{hz:.1} Hz") };
+        // Under real-time scheduling, with its priority.
+        let rt = if s.rt_priority > 0 { format!(" rt{}", s.rt_priority) } else { String::new() };
         format!(
-            "{}: {rate}, {} steps, {} held, {} late, {} skipped, step {} (max {})",
+            "{}{rt}: {rate}, {} steps, {} held, {} late, {} skipped, step {} (max {})",
             self.state(),
             s.steps,
             s.held,
@@ -371,9 +373,10 @@ fn cycle_json(c: &CycleRow) -> String {
     let s = &c.status;
     let seconds = |ns: u64| ns as f64 / 1e9;
     format!(
-        "{{\"state\":{},\"period\":{},\"deadline\":{},\"cycle\":{},\"steps\":{},\"held\":{},\"deadline_misses\":{},\
+        "{{\"state\":{},\"rt_priority\":{},\"period\":{},\"deadline\":{},\"cycle\":{},\"steps\":{},\"held\":{},\"deadline_misses\":{},\
          \"skipped\":{},\"last_step\":{},\"max_step\":{},\"last_late\":{},\"max_late\":{}}}",
         json_string(c.state()),
+        if s.rt_priority > 0 { s.rt_priority.to_string() } else { "null".into() },
         seconds(s.period_ns),
         seconds(s.deadline_ns),
         s.cycle,

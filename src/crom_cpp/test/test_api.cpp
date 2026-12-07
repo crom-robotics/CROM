@@ -652,6 +652,37 @@ TEST(Run, stopping_deadlines_and_exceptions)
   EXPECT_EQ(report.steps, 2u);
 }
 
+TEST(Run, real_time_when_asked_for)
+{
+  Domain domain;
+  // In a thread of its own: real time belongs to the thread that runs the cycles.
+  std::thread runner([&domain] {
+      auto component = domain.component("node");
+      auto report = component.run(every(1ms).max_cycles(2), crom::Inputs(), [](crom::Cycle &) {});
+      EXPECT_FALSE(report.realtime.has_value());
+      auto asked = every(5ms).deadline(1ms).max_cycles(3).realtime(crom::Realtime::IfPermitted);
+      report = component.run(asked, crom::Inputs(), [](crom::Cycle &) {});
+      EXPECT_EQ(report.steps, 3u);
+      // Where the machine allows it, a deadline of 1 ms is priority 80.
+      if (report.realtime) {
+        EXPECT_EQ(*report.realtime, 80);
+        report = component.run(every(1ms).max_cycles(2).realtime(crom::Realtime::Required), crom::Inputs(), [](crom::Cycle &) {});
+        EXPECT_EQ(report.realtime, std::optional<int>(80));
+      } else {
+        EXPECT_EQ(
+          status_of([&] {component.run(every(1ms).realtime(crom::Realtime::Required), crom::Inputs(), [](crom::Cycle &) {});}),
+          crom::Status::Io);
+      }
+      // Tied to a processor that is not there: nothing runs.
+      int ran = 0;
+      EXPECT_EQ(
+        status_of([&] {component.run(every(1ms).realtime(crom::Realtime::Required).cpu(1023), crom::Inputs(), [&](crom::Cycle &) {++ran;});}),
+        crom::Status::Io);
+      EXPECT_EQ(ran, 0);
+    });
+  runner.join();
+}
+
 TEST(Run, a_request_to_shut_down_ends_the_run)
 {
   Domain domain;

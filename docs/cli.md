@@ -51,6 +51,7 @@ what happened so far.
 | | |
 |---|---|
 | `running` | the last cycle ran its step |
+| `rt80` | after the state: the cycles run under real-time scheduling, with that priority |
 | `held` | the last cycle did not: an input has no data recent enough for its contract |
 | `stalled` | no cycle finished for much longer than the period: a step that does not return |
 | `steps`, `held` | cycles that ran their step, and cycles that were held |

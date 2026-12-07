@@ -125,6 +125,12 @@ package Crom is
    --  Adds an input to the set. The input must outlive the set.
    procedure Watch (Set : in out Input_Set; I : in out Any_Input'Class);
 
+   --  Whether the cycles of a component run under real-time scheduling.
+   type Realtime_Mode is
+     (Off,           --  ordinary scheduling
+      If_Permitted,  --  real time if the system allows it; the report tells
+      Required);     --  real time, or Run raises IO_Error and nothing runs
+
    --  When the step of a component runs.
    type Schedule is record
       --  Time between two cycles: more than zero, at most a day.
@@ -136,6 +142,12 @@ package Crom is
       Max_Cycles : Natural := 0;
       --  Whether SIGINT and SIGTERM end the run in order instead of killing the program.
       Handle_Signals : Boolean := True;
+      --  In real time the step is not delayed by the ordinary programs of the machine and
+      --  the memory of the program stays in RAM. The priority follows from the deadline,
+      --  the shorter the higher. The system has to allow it (`ulimit -r`, `ulimit -l`).
+      Realtime : Realtime_Mode := Off;
+      --  The processor the cycles are tied to; negative for any. Only with real time.
+      Cpu : Integer := -1;
    end record;
 
    --  A schedule of Rate cycles per second: a positive number.
@@ -176,6 +188,8 @@ package Crom is
       Max_Step : Duration := 0.0;
       --  Longest delay between the scheduled start of a cycle and its real start.
       Max_Late : Duration := 0.0;
+      --  The real-time priority the cycles ran with; zero under ordinary scheduling.
+      Realtime_Priority : Natural := 0;
    end record;
 
    --  Runs Step, the step of component Node, at the rate of the schedule until it is told

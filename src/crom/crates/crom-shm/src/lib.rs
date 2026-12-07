@@ -118,6 +118,8 @@ mod reader;
 #[cfg(not(loom))]
 mod registry;
 #[cfg(not(loom))]
+pub mod rt;
+#[cfg(not(loom))]
 pub mod shutdown;
 #[cfg(not(loom))]
 mod status;

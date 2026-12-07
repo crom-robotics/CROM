@@ -169,6 +169,14 @@ const auto report = component.run(
   signal terminates the process; `.handle_signals(false)` leaves them alone), or when the
   step throws: the exception leaves `run()`.
 
+- **Real time.** `.realtime(crom::Realtime::Required)` (or `IfPermitted`) runs the cycles
+  under real-time scheduling, with the memory of the process kept in RAM. The priority
+  follows from the deadline, the shorter the higher (1 ms is 80, 10 ms is 70).
+  `.cpu(n)` ties the cycles to one processor, and `report.realtime` is the priority they
+  ran with. The system has to allow it (`ulimit -r`, `ulimit -l unlimited`); with
+  `Required`, `run()` throws an error that says what is missing. A real-time step must not
+  block or run without end.
+
 `cycle.number()`, `cycle.now_ns()` (the same for the whole step) and `cycle.late()` tell
 the step about its cycle. `crom::request_shutdown()` ends every run of the process.
 

@@ -144,6 +144,9 @@ private package Crom.C is
       Deadline_Ns    : Integer_64;
       Max_Cycles     : Unsigned_64;
       Handle_Signals : unsigned_char;
+      Pin_Cpu        : unsigned_char;
+      Realtime       : Integer_32;
+      Cpu            : Unsigned_32;
    end record
      with Convention => C;
 
@@ -167,6 +170,7 @@ private package Crom.C is
       Skipped         : Unsigned_64;
       Max_Step_Ns     : Integer_64;
       Max_Late_Ns     : Integer_64;
+      Realtime        : Integer_32;
    end record
      with Convention => C;
 

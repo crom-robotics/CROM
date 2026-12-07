@@ -87,7 +87,15 @@ fn last_error() -> String {
 }
 
 fn schedule(period_ms: i64, max_cycles: u64) -> crom_schedule_t {
-    crom_schedule_t { period_ns: period_ms * MS, deadline_ns: 0, max_cycles, handle_signals: false }
+    crom_schedule_t {
+        period_ns: period_ms * MS,
+        deadline_ns: 0,
+        max_cycles,
+        handle_signals: false,
+        pin_cpu: false,
+        realtime: CROM_REALTIME_OFF,
+        cpu: 0,
+    }
 }
 
 fn create(component: *mut crom_component_t, schedule: crom_schedule_t) -> *mut crom_cycle_t {
@@ -117,6 +125,7 @@ fn report(cycle: *mut crom_cycle_t) -> crom_run_report_t {
         skipped: 0,
         max_step_ns: 0,
         max_late_ns: 0,
+        realtime_priority: -1,
     };
     assert_eq!(unsafe { crom_cycle_report(cycle, &mut r) }, CROM_OK, "{}", last_error());
     r
@@ -260,7 +269,15 @@ fn stopping_deadlines_and_reports() {
     let t = Test::new();
     let cycle = create(
         t.component,
-        crom_schedule_t { period_ns: 20 * MS, deadline_ns: 5 * MS, max_cycles: 0, handle_signals: false },
+        crom_schedule_t {
+            period_ns: 20 * MS,
+            deadline_ns: 5 * MS,
+            max_cycles: 0,
+            handle_signals: false,
+            pin_cpu: false,
+            realtime: CROM_REALTIME_OFF,
+            cpu: 0,
+        },
     );
     for number in 1..=3u64 {
         let tick = begin(cycle, &[]);
@@ -287,7 +304,15 @@ fn stopping_deadlines_and_reports() {
 #[test]
 fn a_request_to_shut_down_ends_the_cycles() {
     let t = Test::new();
-    let slow = crom_schedule_t { period_ns: 5_000 * MS, deadline_ns: 0, max_cycles: 0, handle_signals: true };
+    let slow = crom_schedule_t {
+        period_ns: 5_000 * MS,
+        deadline_ns: 0,
+        max_cycles: 0,
+        handle_signals: true,
+        pin_cpu: false,
+        realtime: CROM_REALTIME_OFF,
+        cpu: 0,
+    };
     let cycle = create(t.component, slow);
     assert!(!crom_shutdown_requested());
     assert_eq!(begin(cycle, &[]).kind, CROM_TICK_STEP);
@@ -342,6 +367,14 @@ fn misuse_is_an_error_and_changes_nothing() {
     raw[24] = 7;
     assert_eq!(unsafe { crom_cycle_create(t.component, raw.as_ptr().cast(), &mut cycle) }, CROM_ERR_ARGUMENT);
     assert!(last_error().contains("handle_signals"), "{}", last_error());
+    raw[24] = 0;
+    raw[25] = 3;
+    assert_eq!(unsafe { crom_cycle_create(t.component, raw.as_ptr().cast(), &mut cycle) }, CROM_ERR_ARGUMENT);
+    assert!(last_error().contains("pin_cpu"), "{}", last_error());
+    for bad in [-1, 3, i32::MAX] {
+        let schedule = crom_schedule_t { realtime: bad, ..good };
+        assert_eq!(unsafe { crom_cycle_create(t.component, &schedule, &mut cycle) }, CROM_ERR_ARGUMENT, "{bad}");
+    }
 
     assert_eq!(unsafe { crom_cycle_create(t.component, null(), &mut cycle) }, CROM_ERR_ARGUMENT);
     assert_eq!(unsafe { crom_cycle_create(t.component, &good, null_mut()) }, CROM_ERR_ARGUMENT);
@@ -388,4 +421,37 @@ fn misuse_is_an_error_and_changes_nothing() {
         crom_cycle_destroy(null_mut());
         crom_in_destroy(input);
     }
+}
+
+#[test]
+fn real_time_when_asked_for() {
+    let t = Test::new();
+    let permitted = std::thread::spawn(|| crom::rt::RealTime::enter(1, None).is_ok()).join().unwrap();
+    let component = t.component as usize;
+    // In a thread of its own: real time belongs to the thread that runs the cycles.
+    std::thread::spawn(move || {
+        let component = component as *mut crom_component_t;
+        let asked =
+            crom_schedule_t { deadline_ns: MS, realtime: CROM_REALTIME_IF_PERMITTED, max_cycles: 2, ..schedule(5, 0) };
+        let cycle = create(component, asked);
+        assert_eq!(report(cycle).realtime_priority, 0, "nothing ran yet");
+        assert_eq!(begin(cycle, &[]).kind, CROM_TICK_STEP);
+        assert_eq!(crom::rt::current_priority(), permitted.then_some(80));
+        end(cycle, &[]);
+        assert_eq!(report(cycle).realtime_priority, if permitted { 80 } else { 0 });
+        unsafe { crom_cycle_destroy(cycle) };
+        assert_eq!(crom::rt::current_priority(), None, "the thread was left in real time");
+
+        // Required and tied to a processor that is not there: nothing runs.
+        let impossible =
+            crom_schedule_t { realtime: CROM_REALTIME_REQUIRED, pin_cpu: true, cpu: 1023, ..schedule(5, 0) };
+        let cycle = create(component, impossible);
+        let mut tick = crom_tick_t { kind: 7, stop: 7, cycle: 7, now_ns: 7, late_ns: 7 };
+        assert_eq!(unsafe { crom_cycle_begin(cycle, null(), 0, &mut tick) }, CROM_ERR_IO, "{}", last_error());
+        assert!(tick.kind == 7 && !last_error().is_empty());
+        unsafe { crom_cycle_destroy(cycle) };
+        assert_eq!(crom::rt::current_priority(), None);
+    })
+    .join()
+    .unwrap();
 }

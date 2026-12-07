@@ -683,7 +683,10 @@ fn the_cycles_of_a_component_are_seen_while_they_run() {
     let line = ps.lines().find(|l| l.starts_with("/robot/worker ")).unwrap_or_else(|| panic!("{ps}"));
     assert!(line.contains("running: 200 Hz, ") && line.contains(" steps, 0 held, "), "{ps}");
     let json = monitor::ps_json(&view);
-    assert!(json.contains("\"cycle\":{\"state\":\"running\",\"period\":0.005,\"deadline\":0.002,"), "{json}");
+    assert!(
+        json.contains("\"cycle\":{\"state\":\"running\",\"rt_priority\":null,\"period\":0.005,\"deadline\":0.002,"),
+        "{json}"
+    );
     // The component that runs no cycles says nothing about them.
     assert!(ps.lines().any(|l| l.starts_with("/feeder ") && l.ends_with("  -")), "{ps}");
 

@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
 const MAGIC: u32 = 0x5453_5243; // "CRST"
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const SIZE: usize = 4096;
 const EXTENSION: &str = "status";
 /// Longest component name a status file holds.
@@ -42,7 +42,7 @@ const OFF_START: usize = 24;
 const OFF_NAME_LEN: usize = 32;
 const OFF_NAME: usize = 40;
 const OFF_WORDS: usize = 304;
-const WORDS: usize = 13;
+const WORDS: usize = 14;
 
 /// How a reader tries to get a copy that no update touched, before giving up.
 const READ_ATTEMPTS: usize = 64;
@@ -83,6 +83,8 @@ pub struct CycleStatus {
     pub updated_mono_ns: u64,
     /// One of `CYCLE_RUNNING`, `CYCLE_HELD`, `CYCLE_STOPPED`.
     pub state: u64,
+    /// Real-time priority the cycles run with; zero under ordinary scheduling.
+    pub rt_priority: u64,
 }
 
 impl CycleStatus {
@@ -101,6 +103,7 @@ impl CycleStatus {
             self.max_late_ns,
             self.updated_mono_ns,
             self.state,
+            self.rt_priority,
         ]
     }
 
@@ -119,6 +122,7 @@ impl CycleStatus {
             max_late_ns: w[10],
             updated_mono_ns: w[11],
             state: w[12],
+            rt_priority: w[13],
         }
     }
 }

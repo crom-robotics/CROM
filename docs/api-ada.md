@@ -237,6 +237,14 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
   on SIGINT or SIGTERM (the cycle in progress finishes first), or when the step raises:
   the exception leaves `Run`.
 
+- **Real time.** `Realtime => Crom.Required` (or `Crom.If_Permitted`) in the schedule runs
+  the cycles under real-time scheduling, with the memory of the program kept in RAM. The
+  priority follows from the deadline, the shorter the higher (1 ms is 80, 10 ms is 70).
+  `Cpu` ties the cycles to one processor, and `Report.Realtime_Priority` is the priority
+  they ran with (zero under ordinary scheduling). The system has to allow it (`ulimit -r`,
+  `ulimit -l unlimited`); with `Required`, `Run` raises `Crom.IO_Error` saying what is
+  missing. A real-time step must not block or run without end.
+
 `Crom.Run_Alone` is the same for a step that reads no inputs. `Cycle.Number`,
 `Cycle.Now_Ns` and `Cycle.Late` tell the step about its cycle. `Crom.Request_Shutdown`
 ends every run of the program.

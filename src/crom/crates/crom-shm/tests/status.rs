@@ -39,6 +39,7 @@ fn all(value: u64) -> CycleStatus {
         max_late_ns: value,
         updated_mono_ns: value,
         state: value,
+        rt_priority: value,
     }
 }
 
@@ -70,6 +71,7 @@ fn what_is_written_is_what_is_read() {
         max_late_ns: 8,
         updated_mono_ns: 123_456_789,
         state: CYCLE_HELD,
+        rt_priority: 80,
     };
     writer.write(&status);
     assert_eq!(read_status(writer.path()).unwrap().unwrap().status, status);

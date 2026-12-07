@@ -104,6 +104,11 @@ be, and the step does not run while that does not hold, so it never works on sta
 Late and skipped cycles are counted, and SIGINT or SIGTERM end the loop in order. See the
 API page of each language.
 
+A component can ask for real-time scheduling of its cycles (Rust, C++, Ada and C). The
+priority is derived from its deadline, the shorter the higher, and is the same rule in
+every process; the memory of the process is kept in RAM, and the cycles can be tied to a
+processor. Where the system does not allow it, the error says what to change.
+
 What the cycles of every component are doing (rate, steps, held, late and skipped cycles,
 step times, or a step that does not return) is visible from outside while they run, with
 `crom ps`.

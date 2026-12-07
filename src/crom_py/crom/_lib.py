@@ -68,6 +68,9 @@ class CSchedule(ctypes.Structure):
         ('deadline_ns', ctypes.c_int64),
         ('max_cycles', ctypes.c_uint64),
         ('handle_signals', ctypes.c_bool),
+        ('pin_cpu', ctypes.c_bool),
+        ('realtime', ctypes.c_int32),
+        ('cpu', ctypes.c_uint32),
     ]
 
 
@@ -90,6 +93,7 @@ class CRunReport(ctypes.Structure):
         ('skipped', ctypes.c_uint64),
         ('max_step_ns', ctypes.c_int64),
         ('max_late_ns', ctypes.c_int64),
+        ('realtime_priority', ctypes.c_int32),
     ]
 
 

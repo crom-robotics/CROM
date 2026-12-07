@@ -225,7 +225,18 @@ crom_status_t crom_out_remap(crom_out_t * output, const char * topic);
  * sample at most `max_age_ns` old by its source timestamp. Negative: no contract. */
 crom_status_t crom_in_set_max_age(crom_in_t * input, int64_t max_age_ns);
 
-/* When the cycles run. */
+/* Whether the cycles run under real-time scheduling. */
+typedef enum crom_realtime_t
+{
+  /* Ordinary scheduling. */
+  CROM_REALTIME_OFF = 0,
+  /* Real time if the system allows it; the report tells. */
+  CROM_REALTIME_IF_PERMITTED = 1,
+  /* Real time, or crom_cycle_begin() fails and nothing runs. */
+  CROM_REALTIME_REQUIRED = 2
+} crom_realtime_t;
+
+/* When the cycles run. All zeroes but the period is a plain schedule. */
 typedef struct crom_schedule_t
 {
   /* Time between two cycles, in nanoseconds: more than zero, at most a day. */
@@ -238,6 +249,14 @@ typedef struct crom_schedule_t
   /* Whether SIGINT and SIGTERM end the cycles in order instead of killing the process
    * (a second signal still does). */
   bool handle_signals;
+  /* Whether the cycles are tied to processor `cpu`. Only with real time. */
+  bool pin_cpu;
+  /* A crom_realtime_t. In real time the thread that calls crom_cycle_begin() runs with a
+   * priority that follows from the deadline (the shorter, the higher) and the memory of
+   * the process is kept in RAM. The system has to allow it (`ulimit -r`, `ulimit -l`). */
+  int32_t realtime;
+  /* The processor the cycles are tied to, if `pin_cpu`. */
+  uint32_t cpu;
 } crom_schedule_t;
 
 typedef enum crom_tick_kind_t
@@ -292,6 +311,8 @@ typedef struct crom_run_report_t
   int64_t max_step_ns;
   /* Longest delay between the scheduled start of a cycle and its real start, in nanoseconds. */
   int64_t max_late_ns;
+  /* Real-time priority the cycles ran with; zero under ordinary scheduling. */
+  int32_t realtime_priority;
 } crom_run_report_t;
 
 /* The cycles of a component. */

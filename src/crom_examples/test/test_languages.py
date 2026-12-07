@@ -236,6 +236,39 @@ def test_a_relay_in_every_language_runs_only_on_fresh_data_and_stops_in_order(pr
             shutil.rmtree(shm, ignore_errors=True)
 
 
+def test_a_metronome_in_every_language_with_and_without_real_time(tmp_path):
+    # A thousand cycles per second for one second, and how steady they were. Real time
+    # is asked for where the language offers it, and taken where the machine allows it.
+    shm = pathlib.Path(f'/dev/shm/crom-metronome-{os.getpid()}')
+    shutil.rmtree(shm, ignore_errors=True)
+    env = domain_env(shm, 25)
+    try:
+        for language, suffix in LANGUAGES.items():
+            for arguments in (['1'], ['rt', '1']):
+                done = subprocess.run(
+                    [required('crom_examples', 'metronome' + suffix)] + arguments, env=env,
+                    capture_output=True, text=True, timeout=TIMEOUT)
+                what = f'{language} {arguments}:\n{done.stdout}{done.stderr}'
+                assert done.returncode == 0, what
+                lines = done.stdout.splitlines()
+                assert lines[0] == '1000 Hz for 1 s...' and len(lines) == 3, what
+                if 'rt' not in arguments:
+                    assert lines[1] == 'Ordinary scheduling', what
+                elif language == 'python':
+                    assert lines[1] == 'Real time is not offered in Python: ordinary scheduling', what
+                else:
+                    # A cycle of 1 ms has priority 80 everywhere.
+                    assert lines[1] == 'Real time, priority 80' or lines[1].startswith(
+                        'Real time is not allowed here'), what
+                words = lines[2].split()
+                assert words[1:5] == ['cycles:', 'latest', 'start', words[4]] and words[5] == 'us,', what
+                # Every cycle is accounted for: run, or skipped because the machine was busy.
+                assert int(words[0]) == 1000, what
+                assert int(words[4]) >= 0 and 'late,' in words and words[-1] == 'skipped', what
+    finally:
+        shutil.rmtree(shm, ignore_errors=True)
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))

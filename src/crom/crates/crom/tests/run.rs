@@ -14,7 +14,7 @@
 
 //! The cycle of a component: rate, picture of the inputs, freshness contracts and monitors.
 
-use crom::{Component, Domain, Error, Message, MessageError, Options, Port, RunReport, Schedule, Stop};
+use crom::{Component, Domain, Error, Message, MessageError, Options, Port, Realtime, RunReport, Schedule, Stop};
 use crom_idl::MemorySource;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -452,4 +452,84 @@ fn a_producer_and_a_consumer_at_different_rates() {
     assert!(report.steps >= 50, "{report:?}");
     assert!(seen.windows(2).all(|w| w[1] > w[0]), "values went back or repeated: {seen:?}");
     assert!(produced.steps >= 250, "{produced:?}");
+}
+
+// Whether this machine lets us ask for real time at all (a build farm usually does not).
+fn real_time_permitted() -> bool {
+    std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).is_ok()).join().unwrap()
+}
+
+#[test]
+fn cycles_run_in_real_time_when_asked_and_the_thread_goes_back() {
+    let permitted = real_time_permitted();
+    let t = TestDomain::new();
+    // In a thread of its own: real time belongs to the thread that runs the cycles.
+    std::thread::spawn(move || {
+        let mut c = t.component("node");
+        let mut seen = Vec::new();
+        // Off by default.
+        let report = c
+            .run(every(1).max_cycles(2), (), |_, _| {
+                seen.push(crom_shm::rt::current_priority());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!((report.realtime, &seen[..]), (None, &[None, None][..]));
+
+        // Asked for: the priority follows from the deadline, and the step runs with it.
+        let schedule = every(10).deadline(Duration::from_millis(1)).max_cycles(3).realtime(Realtime::IfPermitted);
+        let mut inside = Vec::new();
+        let report = c
+            .run(schedule, (), |_, _| {
+                inside.push(crom_shm::rt::current_priority());
+                Ok(())
+            })
+            .unwrap();
+        let expected = permitted.then_some(80);
+        assert_eq!(report.realtime, expected, "a deadline of 1 ms is priority 80");
+        assert_eq!(inside, vec![expected; 3]);
+        assert_eq!(report.steps, 3);
+        assert_eq!(crom_shm::rt::current_priority(), None, "the thread was left in real time");
+
+        // Required: either it runs in real time or it does not run.
+        let mut ran = 0;
+        let result = c.run(every(1).max_cycles(2).realtime(Realtime::Required), (), |_, _| {
+            ran += 1;
+            Ok(())
+        });
+        if permitted {
+            assert_eq!((result.unwrap().realtime, ran), (Some(80), 2));
+        } else {
+            assert!(matches!(result, Err(Error::Io(_))) && ran == 0, "{result:?}");
+        }
+        // Tied to the processor it is on.
+        if permitted {
+            let here = crom_shm::rt::current_cpu().unwrap();
+            let mut cpus = Vec::new();
+            c.run(every(1).max_cycles(5).realtime(Realtime::Required).cpu(here), (), |_, _| {
+                cpus.push(crom_shm::rt::current_cpu());
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(cpus, vec![Some(here); 5]);
+            // A processor that is not there: nothing runs, and nothing is left changed.
+            let result = c.run(every(1).realtime(Realtime::Required).cpu(1023), (), |_, _| Ok(()));
+            assert!(matches!(result, Err(Error::Io(_))), "{result:?}");
+            assert_eq!(
+                c.run(every(1).realtime(Realtime::IfPermitted).cpu(1023).max_cycles(1), (), |_, _| Ok(()))
+                    .unwrap()
+                    .realtime,
+                None
+            );
+        }
+        assert_eq!(crom_shm::rt::current_priority(), None);
+        // An error in the step also gives the thread back.
+        let result = c.run(every(1).realtime(Realtime::IfPermitted), (), |_, _| {
+            Err(Error::Io(std::io::Error::other("the step failed")))
+        });
+        assert!(result.is_err());
+        assert_eq!(crom_shm::rt::current_priority(), None);
+    })
+    .join()
+    .unwrap();
 }

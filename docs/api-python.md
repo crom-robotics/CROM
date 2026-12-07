@@ -143,8 +143,9 @@ report = component.run(step, hz=20.0, inputs=[scan])
   thread; elsewhere, or with `handle_signals=False`, signals are left alone.
 
 `cycle.number`, `cycle.now_ns` and `cycle.late` tell the step about its cycle.
-`crom.request_shutdown()` ends every run of the process. Python is never real time:
-expect a jitter of the order of a millisecond.
+`crom.request_shutdown()` ends every run of the process. Python is never real time, and
+real-time scheduling is not offered in it: expect a jitter of the order of a millisecond
+(`metronome_py` in `crom_examples` measures it).
 
 ## Lifetime and threads
 

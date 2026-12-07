@@ -347,6 +347,17 @@ private:
   std::unique_ptr<crom_out_t, detail::OutDeleter> handle_;
 };
 
+/// Whether the cycles of a component run under real-time scheduling.
+enum class Realtime
+{
+  /// Ordinary scheduling: the step shares the processor with everything else.
+  Off = CROM_REALTIME_OFF,
+  /// Real time if the system allows it, ordinary scheduling otherwise; RunReport tells.
+  IfPermitted = CROM_REALTIME_IF_PERMITTED,
+  /// Real time, or run() throws and nothing runs.
+  Required = CROM_REALTIME_REQUIRED,
+};
+
 /// When the step of a component runs.
 class Schedule
 {
@@ -403,12 +414,30 @@ public:
     return *this;
   }
 
+  /// Runs the cycles under real-time scheduling: the step is not delayed by the ordinary
+  /// programs of the machine, and the memory of the process stays in RAM. The priority
+  /// is not chosen by hand: it follows from the deadline, the shorter the higher. The
+  /// system has to allow it (`ulimit -r`, `ulimit -l`). A real-time step must not block.
+  Schedule & realtime(Realtime realtime)
+  {
+    c_.realtime = static_cast<std::int32_t>(realtime);
+    return *this;
+  }
+
+  /// Ties the cycles to one processor, by its number. Only with realtime().
+  Schedule & cpu(unsigned cpu)
+  {
+    c_.pin_cpu = true;
+    c_.cpu = cpu;
+    return *this;
+  }
+
   std::chrono::nanoseconds period() const {return std::chrono::nanoseconds(c_.period_ns);}
 
 private:
   friend class Component;
   Schedule() = default;
-  crom_schedule_t c_{0, 0, 0, true};
+  crom_schedule_t c_{0, 0, 0, true, false, CROM_REALTIME_OFF, 0};
 };
 
 /// The inputs whose picture a cycle takes: `crom::Inputs(scan, odom)`.
@@ -479,6 +508,8 @@ struct RunReport
   std::chrono::nanoseconds max_step{0};
   /// Longest delay between the scheduled start of a cycle and its real start.
   std::chrono::nanoseconds max_late{0};
+  /// The real-time priority the cycles ran with; nothing under ordinary scheduling.
+  std::optional<int> realtime;
 };
 
 /// Whether the process was asked to shut down: by SIGINT or SIGTERM while a run handles
@@ -593,6 +624,9 @@ public:
     report.skipped = c.skipped;
     report.max_step = std::chrono::nanoseconds(c.max_step_ns);
     report.max_late = std::chrono::nanoseconds(c.max_late_ns);
+    if (c.realtime_priority > 0) {
+      report.realtime = c.realtime_priority;
+    }
     return report;
   }
 

@@ -18,6 +18,7 @@ use crate::component::Component;
 use crate::error::Error;
 use crate::io::now_ns;
 use crom_idl::Source;
+use crom_shm::rt::{self, RealTime};
 use crom_shm::{shutdown, CycleStatus, StatusWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED};
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -112,6 +113,19 @@ ports_for_tuple!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9);
 ports_for_tuple!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10);
 ports_for_tuple!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11);
 
+/// Whether the cycles of a component run under real-time scheduling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Realtime {
+    /// Ordinary scheduling: the step shares the processor with everything else.
+    #[default]
+    Off,
+    /// Real time if the system allows it, ordinary scheduling otherwise;
+    /// [`RunReport::realtime`] tells which.
+    IfPermitted,
+    /// Real time, or the run does not start.
+    Required,
+}
+
 /// When the step of a component runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Schedule {
@@ -119,6 +133,8 @@ pub struct Schedule {
     deadline: Option<Duration>,
     max_cycles: Option<u64>,
     signals: bool,
+    realtime: Realtime,
+    cpu: Option<usize>,
 }
 
 impl Schedule {
@@ -140,7 +156,7 @@ impl Schedule {
         if period.is_zero() || period > Duration::from_secs(86_400) {
             return None;
         }
-        Some(Schedule { period, deadline: None, max_cycles: None, signals: true })
+        Some(Schedule { period, deadline: None, max_cycles: None, signals: true, realtime: Realtime::Off, cpu: None })
     }
 
     /// How long a cycle may take, counted from the moment it had to start, before it
@@ -160,6 +176,25 @@ impl Schedule {
     /// the program has them.
     pub fn handle_signals(mut self, handle: bool) -> Self {
         self.signals = handle;
+        self
+    }
+
+    /// Runs the cycles under real-time scheduling: the step is not delayed by the
+    /// ordinary programs of the machine, and the memory of the process stays in RAM.
+    ///
+    /// The priority is not chosen by hand: it follows from the deadline, the shorter
+    /// the higher (see `crom_shm::rt::priority_for`), so that components are ordered
+    /// the same way in every process. The system has to allow it (`ulimit -r`, or the
+    /// `CAP_SYS_NICE` capability). A real-time step must not block or run without end:
+    /// it would keep its processor from everything below it.
+    pub fn realtime(mut self, realtime: Realtime) -> Self {
+        self.realtime = realtime;
+        self
+    }
+
+    /// Ties the cycles to one processor, by its number. Only with [`Schedule::realtime`].
+    pub fn cpu(mut self, cpu: usize) -> Self {
+        self.cpu = Some(cpu);
         self
     }
 
@@ -232,6 +267,8 @@ pub struct RunReport {
     pub max_step: Duration,
     /// Longest delay between the scheduled start of a cycle and its real start.
     pub max_late: Duration,
+    /// The real-time priority the cycles ran with; `None` under ordinary scheduling.
+    pub realtime: Option<i32>,
 }
 
 /// One cycle that is about to run.
@@ -291,6 +328,8 @@ pub struct Cycle {
     status: Option<StatusWriter>,
     last_step: Duration,
     last_late: Duration,
+    // Real-time scheduling of the thread that runs the cycles, once it was asked for.
+    rt: Option<RealTime>,
 }
 
 impl Cycle {
@@ -310,6 +349,7 @@ impl Cycle {
                 skipped: 0,
                 max_step: Duration::ZERO,
                 max_late: Duration::ZERO,
+                realtime: None,
             },
             number: 0,
             scheduled: Instant::now(),
@@ -318,6 +358,7 @@ impl Cycle {
             status: None,
             last_step: Duration::ZERO,
             last_late: Duration::ZERO,
+            rt: None,
         })
     }
 
@@ -350,6 +391,7 @@ impl Cycle {
             max_late_ns: ns(self.report.max_late),
             updated_mono_ns: crom_shm::monotonic_now_ns(),
             state,
+            rt_priority: self.report.realtime.and_then(|p| u64::try_from(p).ok()).unwrap_or(0),
         });
     }
 
@@ -367,6 +409,19 @@ impl Cycle {
             return Ok(Begin::Stop(stop));
         }
         if self.number == 0 {
+            // Real time belongs to the thread that runs the cycles: this one.
+            if self.rt.is_none() && self.schedule.realtime != Realtime::Off {
+                let ns = u64::try_from(self.deadline.as_nanos()).unwrap_or(u64::MAX);
+                match RealTime::enter(rt::priority_for(ns), self.schedule.cpu) {
+                    Ok(entered) => {
+                        self.report.realtime = Some(entered.priority());
+                        self.rt = Some(entered);
+                    }
+                    Err(e) if self.schedule.realtime == Realtime::Required => return Err(Error::Io(e)),
+                    // Allowed to go on without it: the report says so.
+                    Err(_) => {}
+                }
+            }
             // The first cycle starts when it is asked for, not when the object was made.
             self.scheduled = Instant::now();
         }
