@@ -442,13 +442,13 @@ fn generating_cpp_headers() {
     // By name: the types asked for, with the ones they contain.
     let done = generate_cpp(interfaces(), &[], &dir, &["t/msg/Scan".to_string()], false, none).unwrap();
     assert_eq!(done, "t/msg/Scan\n");
-    let mut files: Vec<String> = std::fs::read_dir(dir.join("t"))
+    let mut files: Vec<String> = std::fs::read_dir(dir.join("t/msg"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     files.sort();
-    assert_eq!(files, ["Point.hpp", "Scan.hpp", "Stamp.hpp"]);
-    assert!(std::fs::read_to_string(dir.join("t/Scan.hpp")).unwrap().contains("struct Scan"));
+    assert_eq!(files, ["point.hpp", "scan.hpp", "stamp.hpp"]);
+    assert!(std::fs::read_to_string(dir.join("t/msg/scan.hpp")).unwrap().contains("struct Scan"));
     // By name, a type that cannot be generated is an error.
     let err = generate_cpp(interfaces(), &[], &dir, &["t/msg/Missing".to_string()], false, none).unwrap_err();
     assert!(err.contains("t/msg/Missing"), "{err}");
@@ -462,7 +462,7 @@ fn generating_cpp_headers() {
     assert_eq!(done, "t/msg/Text\nt/msg/Point\n");
     assert_eq!(skipped.len(), 1);
     assert!(skipped[0].starts_with("t/msg/Wide: ") && skipped[0].contains("wstring"), "{skipped:?}");
-    assert!(dir.join("t/Text.hpp").exists() && !dir.join("t/Wide.hpp").exists());
+    assert!(dir.join("t/msg/text.hpp").exists() && !dir.join("t/msg/wide.hpp").exists());
 
     // Ada: the same, with the package of each type next to its name.
     let ada = dir.join("ada");

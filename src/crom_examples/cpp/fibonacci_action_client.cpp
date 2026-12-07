@@ -27,7 +27,7 @@
 #include <vector>
 
 #include "crom/crom.hpp"
-#include "example_interfaces/Fibonacci.hpp"
+#include "example_interfaces/action/fibonacci.hpp"
 
 namespace
 {
@@ -46,7 +46,7 @@ std::string text(const std::vector<std::int32_t> & sequence)
 int main(int argc, char ** argv)
 {
   using namespace std::chrono_literals;
-  using example_interfaces::Fibonacci;
+  using example_interfaces::action::Fibonacci;
   Fibonacci::Goal goal;
   goal.order = argc > 1 ? std::atoi(argv[1]) : 10;
   const int stop_after = argc > 2 ? std::atoi(argv[2]) : 0;

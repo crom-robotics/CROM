@@ -22,15 +22,15 @@
 #include <string>
 
 #include "crom/crom.hpp"
-#include "example_interfaces/String.hpp"
+#include "example_interfaces/msg/string.hpp"
 
 int main()
 {
   try {
     crom::Component component("talker");
-    auto chatter = component.connect_out<example_interfaces::String>("/chatter");
+    auto chatter = component.connect_out<example_interfaces::msg::String>("/chatter");
     crom::Rate rate(1.0);
-    example_interfaces::String message;
+    example_interfaces::msg::String message;
     for (std::uint64_t count = 1;; ++count) {
       message.data = "Hello World: " + std::to_string(count);
       std::cout << "Publishing: '" << message.data << "'" << std::endl;

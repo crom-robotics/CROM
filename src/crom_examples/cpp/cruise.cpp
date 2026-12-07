@@ -30,7 +30,7 @@
 #include <string>
 
 #include "crom/crom.hpp"
-#include "example_interfaces/String.hpp"
+#include "example_interfaces/msg/string.hpp"
 
 namespace
 {
@@ -58,7 +58,7 @@ int main()
     crom::ParamOptions fixed;
     fixed.read_only = true;
     auto wheels = component.param("wheels", 4, fixed);
-    auto cruise = component.connect_out<example_interfaces::String>("/cruise");
+    auto cruise = component.connect_out<example_interfaces::msg::String>("/cruise");
     component.info(
       std::to_string(wheels.get()) + " wheels, at most " + number(max_speed.get()) + " m/s");
 
@@ -68,7 +68,7 @@ int main()
           component.info("max_speed is now " + number(max_speed.get()) + " m/s");
         }
         // The same value from the start of the step to its end, whatever is asked meanwhile.
-        example_interfaces::String message;
+        example_interfaces::msg::String message;
         message.data = label.get() + " at " + number(max_speed.get()) + " m/s";
         std::cout << "Cycle " << cycle.number() << ": " << message.data << std::endl;
         cruise.set(message);

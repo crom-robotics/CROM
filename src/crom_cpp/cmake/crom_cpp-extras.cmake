@@ -24,7 +24,7 @@ unset(_crom_bin)
 #
 #   crom_generate_interfaces(my_node sensor_msgs/msg/LaserScan geometry_msgs/msg/Twist)
 #
-#   #include "sensor_msgs/LaserScan.hpp"     // struct sensor_msgs::LaserScan
+#   #include "sensor_msgs/msg/laser_scan.hpp"     // struct sensor_msgs::msg::LaserScan
 #
 # The definitions are read from the installed message packages, so those must be found
 # (a <depend> on them in package.xml is enough).

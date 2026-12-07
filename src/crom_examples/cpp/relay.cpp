@@ -28,7 +28,7 @@
 #include <thread>
 
 #include "crom/crom.hpp"
-#include "example_interfaces/String.hpp"
+#include "example_interfaces/msg/string.hpp"
 
 int main(int argc, char ** argv)
 {
@@ -37,8 +37,8 @@ int main(int argc, char ** argv)
   const std::chrono::milliseconds work(argc > 1 ? std::atol(argv[1]) : 0);
   try {
     crom::Component component("relay");
-    auto chatter = component.connect<example_interfaces::String>("/chatter");
-    auto relay = component.connect_out<example_interfaces::String>("/relay");
+    auto chatter = component.connect<example_interfaces::msg::String>("/chatter");
+    auto relay = component.connect_out<example_interfaces::msg::String>("/relay");
     // The contract: the step only runs on data this recent.
     chatter.set_max_age(2500ms);
 
@@ -55,7 +55,7 @@ int main(int argc, char ** argv)
         if (const auto * message = chatter.get()) {
           std::cout << "Cycle " << cycle.number() << ": heard '" << message->data << "' (" <<
             (news ? "new" : "again") << ")" << std::endl;
-          example_interfaces::String out;
+          example_interfaces::msg::String out;
           out.data = "Relayed: " + message->data;
           relay.set(out);
         }

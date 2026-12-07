@@ -7,14 +7,14 @@ The `crom_cpp` package: headers only, C++17. Every failure is a `crom::Error` wi
 
 ```cpp
 #include "crom/crom.hpp"
-#include "example_interfaces/String.hpp"
+#include "example_interfaces/msg/string.hpp"
 
 int main()
 {
   crom::Component component("talker");
-  auto chatter = component.connect_out<example_interfaces::String>("/chatter");
+  auto chatter = component.connect_out<example_interfaces::msg::String>("/chatter");
   crom::Rate rate(1.0);
-  example_interfaces::String message;
+  example_interfaces::msg::String message;
   for (std::uint64_t count = 1;; ++count) {
     message.data = "Hello World: " + std::to_string(count);
     chatter.set(message);
@@ -25,16 +25,16 @@ int main()
 
 ```cpp
 #include "crom/crom.hpp"
-#include "example_interfaces/String.hpp"
+#include "example_interfaces/msg/string.hpp"
 
 int main()
 {
   crom::Component component("listener");
-  auto chatter = component.connect<example_interfaces::String>("/chatter");
+  auto chatter = component.connect<example_interfaces::msg::String>("/chatter");
   crom::Rate rate(100.0);
   while (true) {
     chatter.drain(
-      [](const example_interfaces::String & message, const crom::SampleInfo &) {
+      [](const example_interfaces::msg::String & message, const crom::SampleInfo &) {
         std::cout << "I heard: [" << message.data << "]" << std::endl;
       });
     rate.sleep();
@@ -67,9 +67,9 @@ crom_generate_interfaces(my_node sensor_msgs/msg/LaserScan geometry_msgs/msg/Twi
 per type it contains, from the installed ROS 2 definitions:
 
 ```cpp
-#include "sensor_msgs/LaserScan.hpp"
+#include "sensor_msgs/msg/laser_scan.hpp"
 
-sensor_msgs::LaserScan scan;          // a plain struct
+sensor_msgs::msg::LaserScan scan;          // a plain struct
 scan.header.frame_id = "laser";       // std::string
 scan.ranges.resize(360);              // std::vector<float>
 ```
@@ -80,7 +80,7 @@ scan.ranges.resize(360);              // std::vector<float>
 | `string name` | `std::string name` |
 | `float64[9] k` | `std::array<double, 9> k` |
 | `float32[] ranges`, `int32[<=3] few` | `std::vector<float> ranges`, `std::vector<std::int32_t> few` |
-| `geometry_msgs/Point p` | `geometry_msgs::Point p` |
+| `geometry_msgs/Point p` | `geometry_msgs::msg::Point p` |
 | `uint8 KIND=1` | `static constexpr std::uint8_t KIND = 1` |
 | a default value | the initial value of the field |
 
@@ -142,8 +142,8 @@ nothing is published.
 For a component that does the same thing at a fixed rate, `run` takes care of the loop:
 
 ```cpp
-auto scan = component.connect<sensor_msgs::LaserScan>("/scan");
-auto cmd = component.connect_out<geometry_msgs::Twist>("/cmd_vel");
+auto scan = component.connect<sensor_msgs::msg::LaserScan>("/scan");
+auto cmd = component.connect_out<geometry_msgs::msg::Twist>("/cmd_vel");
 scan.set_max_age(150ms);
 
 const auto report = component.run(
@@ -229,8 +229,8 @@ deadline, the real-time scheduling and the end of the run are those of the seque
 ## Actions
 
 ```cpp
-#include "example_interfaces/Fibonacci.hpp"
-using example_interfaces::Fibonacci;
+#include "example_interfaces/action/fibonacci.hpp"
+using example_interfaces::action::Fibonacci;
 
 // A server, one goal at a time: its step asks for the goal and works on it.
 auto fibonacci = component.serve_action<Fibonacci>("/fibonacci");
@@ -367,8 +367,8 @@ delivers every one of them, oldest first. Without it a topic holds its latest va
 ## Services
 
 ```cpp
-#include "example_interfaces/AddTwoInts.hpp"
-using example_interfaces::AddTwoInts;
+#include "example_interfaces/srv/add_two_ints.hpp"
+using example_interfaces::srv::AddTwoInts;
 
 // A server: its step answers what arrived.
 auto service = component.serve<AddTwoInts>("/add_two_ints");

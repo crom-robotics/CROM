@@ -18,10 +18,10 @@
 // CROM for C++: components that read and write topics.
 //
 //   crom::Component component("talker");
-//   auto chatter = component.connect_out<example_interfaces::String>("/chatter");
+//   auto chatter = component.connect_out<example_interfaces::msg::String>("/chatter");
 //   chatter.set(message);
 //
-//   auto input = component.connect<example_interfaces::String>("/chatter");
+//   auto input = component.connect<example_interfaces::msg::String>("/chatter");
 //   if (const auto * message = input.get()) { ... }
 //
 // Message types are generated from the ROS 2 definitions with crom_generate_interfaces()
@@ -615,15 +615,15 @@ struct Ticket
 };
 
 /// The server of a service. `S` is a generated service type, such as
-/// `example_interfaces::AddTwoInts`, with its `Request` and its `Response`.
+/// `example_interfaces::srv::AddTwoInts`, with its `Request` and its `Response`.
 ///
 /// There is no callback: the step of the component looks at the requests that arrived
 /// and answers them.
 ///
-///   auto add = component.serve<example_interfaces::AddTwoInts>("/add_two_ints");
+///   auto add = component.serve<example_interfaces::srv::AddTwoInts>("/add_two_ints");
 ///   // In the step:
 ///   add.serve([](const auto & request) {
-///     example_interfaces::AddTwoInts::Response response;
+///     example_interfaces::srv::AddTwoInts::Response response;
 ///     response.sum = request.a + request.b;
 ///     return response;
 ///   });
@@ -711,8 +711,8 @@ private:
 
 /// A client of a service. `S` is a generated service type.
 ///
-///   auto add = component.client<example_interfaces::AddTwoInts>("/add_two_ints");
-///   example_interfaces::AddTwoInts::Request request;
+///   auto add = component.client<example_interfaces::srv::AddTwoInts>("/add_two_ints");
+///   example_interfaces::srv::AddTwoInts::Request request;
 ///   const std::uint64_t number = add.call(request);
 ///   // Later, in a step:
 ///   if (auto answer = add.take()) { /* answer->first == number, answer->second.sum */ }
@@ -862,12 +862,12 @@ enum class GoalStatus
 };
 
 /// The server of an action, one goal at a time. `A` is a generated action type, such as
-/// `example_interfaces::Fibonacci`, with its `Goal`, `Result` and `Feedback`.
+/// `example_interfaces::action::Fibonacci`, with its `Goal`, `Result` and `Feedback`.
 ///
 /// There is no callback, no thread, and nothing to keep track of: the step asks for the
 /// goal to work on, and says how it is going or how it ended.
 ///
-///   auto fibonacci = component.serve_action<example_interfaces::Fibonacci>("/fibonacci");
+///   auto fibonacci = component.serve_action<example_interfaces::action::Fibonacci>("/fibonacci");
 ///   // In the step:
 ///   if (const auto * goal = fibonacci.goal()) {
 ///     if (fibonacci.started()) { /* a new goal: start from scratch */ }
@@ -997,7 +997,7 @@ struct Outcome
 
 /// A client of an action. `A` is a generated action type.
 ///
-///   auto fibonacci = component.action_client<example_interfaces::Fibonacci>("/fibonacci");
+///   auto fibonacci = component.action_client<example_interfaces::action::Fibonacci>("/fibonacci");
 ///   // One call, in a program without a cycle:
 ///   const auto outcome = fibonacci.ask(goal, 60s, [](const auto & news) { /* ... */ });
 ///   // In a step, which must not wait:

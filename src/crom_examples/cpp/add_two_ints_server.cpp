@@ -21,11 +21,11 @@
 #include <string>
 
 #include "crom/crom.hpp"
-#include "example_interfaces/AddTwoInts.hpp"
+#include "example_interfaces/srv/add_two_ints.hpp"
 
 int main()
 {
-  using example_interfaces::AddTwoInts;
+  using example_interfaces::srv::AddTwoInts;
   try {
     crom::Component component("add_two_ints_server");
     auto service = component.serve<AddTwoInts>("/add_two_ints");

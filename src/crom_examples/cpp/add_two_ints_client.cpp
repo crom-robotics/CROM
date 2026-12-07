@@ -21,12 +21,12 @@
 #include <iostream>
 
 #include "crom/crom.hpp"
-#include "example_interfaces/AddTwoInts.hpp"
+#include "example_interfaces/srv/add_two_ints.hpp"
 
 int main(int argc, char ** argv)
 {
   using namespace std::chrono_literals;
-  using example_interfaces::AddTwoInts;
+  using example_interfaces::srv::AddTwoInts;
   AddTwoInts::Request request;
   request.a = argc > 1 ? std::atoll(argv[1]) : 2;
   request.b = argc > 2 ? std::atoll(argv[2]) : 3;

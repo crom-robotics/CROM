@@ -32,11 +32,11 @@
 #include <string>
 
 #include "crom/crom.hpp"
-#include "example_interfaces/String.hpp"
+#include "example_interfaces/msg/string.hpp"
 
 int main(int argc, char ** argv)
 {
-  using example_interfaces::String;
+  using example_interfaces::msg::String;
   bool reverse = false;
   std::uint64_t cycles = 0;
   for (int i = 1; i < argc; ++i) {

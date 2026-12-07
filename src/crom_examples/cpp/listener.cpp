@@ -20,18 +20,18 @@
 #include <iostream>
 
 #include "crom/crom.hpp"
-#include "example_interfaces/String.hpp"
+#include "example_interfaces/msg/string.hpp"
 
 int main()
 {
   try {
     crom::Component component("listener");
-    auto chatter = component.connect<example_interfaces::String>("/chatter");
+    auto chatter = component.connect<example_interfaces::msg::String>("/chatter");
     crom::Rate rate(100.0);
     while (true) {
       // Every writer of the topic is heard, even when several publish between two looks.
       chatter.drain(
-        [](const example_interfaces::String & message, const crom::SampleInfo &) {
+        [](const example_interfaces::msg::String & message, const crom::SampleInfo &) {
           std::cout << "I heard: [" << message.data << "]" << std::endl;
         });
       rate.sleep();
