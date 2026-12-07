@@ -33,11 +33,12 @@ add_custom_target(crom_examples_cargo_build ALL
 install(PROGRAMS
   ${CROM_EXAMPLES_TARGET_DIR}/release/talker
   ${CROM_EXAMPLES_TARGET_DIR}/release/listener
+  ${CROM_EXAMPLES_TARGET_DIR}/release/relay
   DESTINATION lib/${PROJECT_NAME}
 )
 
 # The same two programs in C++: `ros2 run crom_examples talker_cpp`, `listener_cpp`
-foreach(program talker listener)
+foreach(program talker listener relay)
   add_executable(${program}_cpp cpp/${program}.cpp)
   target_link_libraries(${program}_cpp crom_cpp::crom_cpp)
   crom_generate_interfaces(${program}_cpp example_interfaces/msg/String)
@@ -45,7 +46,7 @@ foreach(program talker listener)
 endforeach()
 
 # And in Python: `ros2 run crom_examples talker_py`, `listener_py`
-foreach(program talker listener)
+foreach(program talker listener relay)
   install(PROGRAMS py/${program}.py DESTINATION lib/${PROJECT_NAME} RENAME ${program}_py)
 endforeach()
 
@@ -53,7 +54,7 @@ endforeach()
 find_package(crom_ada QUIET)
 set(test_languages "rust:cpp:python")
 if(crom_ada_AVAILABLE)
-  foreach(program talker listener)
+  foreach(program talker listener relay)
     crom_ada_add_executable(${program}_ada ada/${program}.adb TYPES example_interfaces/msg/String)
     install(PROGRAMS ${${program}_ada_PROGRAM} DESTINATION lib/${PROJECT_NAME})
   endforeach()

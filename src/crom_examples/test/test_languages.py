@@ -66,13 +66,30 @@ class Processes:
     def __init__(self, tmp_path):
         self.tmp_path = tmp_path
         self.running = []
+        self.by_tag = {}
 
     def start(self, tag, command, env):
         log = open(self.tmp_path / f'{tag}.log', 'w')
         process = subprocess.Popen(
             command, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         self.running.append((process, log))
+        self.by_tag[tag] = process
         return self.tmp_path / f'{tag}.log'
+
+    def kill(self, tag):
+        """Kill one program, as a crash would."""
+        process = self.by_tag[tag]
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+
+    def interrupt(self, tag, timeout=10.0):
+        """Send SIGINT to one program, as Ctrl-C does, and return its exit status."""
+        process = self.by_tag[tag]
+        process.send_signal(signal.SIGINT)
+        return process.wait(timeout=timeout)
 
     def stop(self):
         for process, log in self.running:
@@ -151,6 +168,68 @@ def test_every_pair_of_languages_talks_through_shared_memory(processes):
             numbers = [int(line.split('Hello World: ')[1].rstrip(']')) for line in heard(log)]
             assert numbers == list(range(numbers[0], numbers[0] + len(numbers))), (
                 f'{talker} -> {listener}: lost or reordered: {numbers}')
+    finally:
+        processes.stop()
+        for shm in dirs:
+            shutil.rmtree(shm, ignore_errors=True)
+
+
+def lines_with(log, text):
+    return [line for line in log.read_text(errors='replace').splitlines() if text in line]
+
+
+def test_a_relay_in_every_language_runs_only_on_fresh_data_and_stops_in_order(processes):
+    # The relay hands its loop to CROM: two cycles per second on /chatter, with data at
+    # most 2.5 s old. One relay per language, each with its own talker and directory.
+    logs, dirs, envs = {}, [], {}
+    for language, suffix in LANGUAGES.items():
+        shm = pathlib.Path(f'/dev/shm/crom-relay-{os.getpid()}-{language}')
+        shutil.rmtree(shm, ignore_errors=True)
+        dirs.append(shm)
+        envs[language] = domain_env(shm, 22)
+        logs[language] = processes.start(
+            f'relay-{language}', [required('crom_examples', 'relay' + suffix)], envs[language])
+        processes.start(f'talker-{language}', [required('crom_examples', 'talker')], envs[language])
+    try:
+        # With a talker, the step runs: new data in some cycles, the same again in others.
+        for language, log in logs.items():
+            wait_until(
+                lambda log=log: len(lines_with(log, '(new)')) >= 2 and lines_with(log, '(again)'),
+                f'the {language} relay to run on the data of the talker', [log])
+        # The talker dies. Once its last message is too old, the step stops running.
+        for language in logs:
+            processes.kill(f'talker-{language}')
+        time.sleep(4.0)
+        quiet = {language: len(lines_with(log, 'heard')) for language, log in logs.items()}
+        time.sleep(1.5)
+        for language, log in logs.items():
+            assert len(lines_with(log, 'heard')) == quiet[language], (
+                f'the {language} relay ran its step on stale data:\n{log.read_text()[-600:]}')
+        # A talker is back: the step runs again, and knows how many cycles were held.
+        # (A relay that started before its talker already said so once.)
+        before = {language: len(lines_with(log, 'fresh data after')) for language, log in logs.items()}
+        for language in logs:
+            processes.start(
+                f'talker-again-{language}', [required('crom_examples', 'talker')], envs[language])
+        for language, log in logs.items():
+            wait_until(
+                lambda log=log, language=language: (
+                    len(lines_with(log, 'fresh data after')) > before[language]
+                    and len(lines_with(log, 'heard')) > quiet[language]),
+                f'the {language} relay to run again', [log])
+            held = int(lines_with(log, 'fresh data after')[-1].split('after ')[1].split()[0])
+            assert held >= 3, f'{language}: {held} held cycles'
+        # Ctrl-C: the relay finishes its cycle, says what happened and leaves in order.
+        for language, log in logs.items():
+            assert processes.interrupt(f'relay-{language}') == 0, (
+                f'the {language} relay did not end in order:\n{log.read_text()[-600:]}')
+            summary = lines_with(log, 'Stopped:')
+            assert len(summary) == 1, f'{language}:\n{log.read_text()[-600:]}'
+            steps, held = int(summary[0].split()[1]), int(summary[0].split()[3])
+            assert steps >= 4 and held >= 3, f'{language}: {summary[0]}'
+            # What it wrote is gone with it: nothing is left for the daemon to clean.
+            leftovers = [p.name for p in dirs[list(logs).index(language)].glob('*relay*.data')]
+            assert leftovers == [], f'{language}: {leftovers}'
     finally:
         processes.stop()
         for shm in dirs:

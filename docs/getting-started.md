@@ -94,6 +94,45 @@ to anything, so looking does not change what you look at. See [the `crom` comman
   ROS 2 no longer sees them. Start it again (`ros2 run crom cromd`) and they are back on
   the graph.
 
+## 6. A component with a cycle
+
+`relay` hands its loop to CROM. Twice per second it reads `/chatter` and writes what it
+heard on `/relay`, and it declares that it only works on data at most 2.5 s old:
+
+```bash
+ros2 run crom_examples relay
+```
+```bash
+ros2 run crom_examples talker
+```
+
+Stop the talker with Ctrl-C, wait a few seconds, start it again, and then stop the relay
+with Ctrl-C:
+
+```
+Cycle 4: fresh data after 3 held cycles
+Cycle 4: heard 'Hello World: 1' (new)
+Cycle 5: heard 'Hello World: 1' (again)
+Cycle 6: heard 'Hello World: 2' (new)
+...
+Cycle 12: heard 'Hello World: 3' (again)
+Cycle 18: fresh data after 5 held cycles
+Cycle 18: heard 'Hello World: 1' (new)
+...
+Stopped: 13 steps, 8 held cycles, 0 late
+```
+
+- The relay runs at 2 Hz and the talker at 1 Hz: every other cycle sees the same value
+  `again`. Within one cycle the value never changes, whatever the talker does meanwhile.
+- With no talker, the last value gets older than 2.5 s and the step stops running: the
+  cycles are *held*. The program has no check for that; the contract on the input does it.
+- Ctrl-C lets the cycle in progress finish, and the relay says what happened and leaves.
+
+`relay_cpp`, `relay_py` and `relay_ada` are the same program in the other languages; the
+source of each is in [`src/crom_examples`](../src/crom_examples) (`src/bin/relay.rs`,
+`cpp/relay.cpp`, `py/relay.py`, `ada/relay.adb`). While it runs, `crom topic echo /relay`
+and `ros2 topic echo /relay` show what it writes.
+
 ## Notes
 
 - Everything uses domain 0 unless `ROS_DOMAIN_ID` says otherwise; set it the same in every
