@@ -1,0 +1,103 @@
+# Copyright 2026 Intelligent Robotics Lab
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# crom_interface_package(<interface_package> [DEPENDS <interface_package>...])
+#
+# Generates the CROM types of every message, service and action of a package of ROS 2
+# interfaces, from its installed definitions, and installs them. This is the one place
+# where the types of that package are generated: whoever uses them finds them here.
+#
+# A package with nothing else is enough (a "companion" of the interface package):
+#
+#   project(crom_sensor_msgs NONE)
+#   find_package(ament_cmake REQUIRED)
+#   find_package(crom_idl REQUIRED)
+#   crom_interface_package(sensor_msgs DEPENDS builtin_interfaces geometry_msgs std_msgs)
+#   ament_package()
+#
+# DEPENDS names the other interface packages its types contain; their types come from
+# the packages `crom_<name>`, which package.xml has to depend on. Who uses the types:
+#
+#   find_package(crom_sensor_msgs REQUIRED)
+#   target_link_libraries(my_node crom::sensor_msgs)
+#
+#   #include "sensor_msgs/msg/laser_scan.hpp"     // sensor_msgs::msg::LaserScan
+function(crom_interface_package package)
+  cmake_parse_arguments(ARG "" "" "DEPENDS" ${ARGN})
+  if(ARG_UNPARSED_ARGUMENTS)
+    message(FATAL_ERROR "crom_interface_package(${package}): unexpected ${ARG_UNPARSED_ARGUMENTS}")
+  endif()
+  set(dir "${CMAKE_CURRENT_BINARY_DIR}/crom_interfaces")
+  set(generate ${CROM_EXECUTABLE} generate cpp --out ${dir}/cpp --package ${package})
+  # Now, so that a package that is not there stops the configuration with its reason...
+  execute_process(COMMAND ${generate}
+    RESULT_VARIABLE result OUTPUT_VARIABLE contains ERROR_VARIABLE error
+    OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(NOT result EQUAL 0)
+    message(FATAL_ERROR "crom_interface_package(${package}): ${error}")
+  endif()
+  if(error)
+    # What cannot be generated (said once, here) is left out; the rest is there.
+    string(STRIP "${error}" error)
+    message(STATUS "crom_interface_package(${package}): ${error}")
+  endif()
+  # What its types contain is what it has to say it depends on: no more, no less.
+  separate_arguments(contains)
+  foreach(other ${contains})
+    if(NOT other IN_LIST ARG_DEPENDS)
+      message(FATAL_ERROR
+        "crom_interface_package(${package}): its types contain types of '${other}': "
+        "add it to DEPENDS, and <depend>crom_${other}</depend> to package.xml")
+    endif()
+  endforeach()
+  foreach(other ${ARG_DEPENDS})
+    if(NOT other IN_LIST contains)
+      message(FATAL_ERROR
+        "crom_interface_package(${package}): no type of it contains a type of '${other}': "
+        "take it out of DEPENDS")
+    endif()
+  endforeach()
+  # ...and on every build, so that a changed definition is picked up. Headers that do
+  # not change are not rewritten, so nothing is compiled again for them.
+  add_custom_target(crom_interfaces_of_${package} ALL
+    COMMAND ${generate} --quiet
+    COMMENT "Generating the CROM types of ${package}"
+    VERBATIM)
+
+  # C++: headers only, where ROS 2 has its own but under a root of ours.
+  add_library(crom_types_of_${package} INTERFACE)
+  set_target_properties(crom_types_of_${package} PROPERTIES EXPORT_NAME ${package})
+  add_library(crom::${package} ALIAS crom_types_of_${package})
+  add_dependencies(crom_types_of_${package} crom_interfaces_of_${package})
+  target_include_directories(crom_types_of_${package} INTERFACE
+    "$<BUILD_INTERFACE:${dir}/cpp>" "$<INSTALL_INTERFACE:include/crom_interfaces>")
+  target_link_libraries(crom_types_of_${package} INTERFACE crom_cpp::crom_cpp)
+  set(found "find_package(crom_cpp REQUIRED)\n")
+  foreach(other ${ARG_DEPENDS})
+    find_package(crom_${other} REQUIRED)
+    target_link_libraries(crom_types_of_${package} INTERFACE crom::${other})
+    string(APPEND found "find_package(crom_${other} REQUIRED)\n")
+  endforeach()
+  install(DIRECTORY ${dir}/cpp/ DESTINATION include/crom_interfaces)
+  install(TARGETS crom_types_of_${package} EXPORT crom_interfaces_of_${package})
+  install(EXPORT crom_interfaces_of_${package} NAMESPACE crom::
+    FILE crom_interfaces_of_${package}.cmake DESTINATION share/${PROJECT_NAME}/cmake)
+
+  # What `find_package` of this package brings: the target `crom::<package>`.
+  set(extras "${CMAKE_CURRENT_BINARY_DIR}/crom_interfaces_of_${package}-extras.cmake")
+  file(WRITE ${extras}
+    "${found}include(\"\${${PROJECT_NAME}_DIR}/crom_interfaces_of_${package}.cmake\")\n")
+  list(APPEND ${PROJECT_NAME}_CONFIG_EXTRAS ${extras})
+  set(${PROJECT_NAME}_CONFIG_EXTRAS ${${PROJECT_NAME}_CONFIG_EXTRAS} PARENT_SCOPE)
+endfunction()

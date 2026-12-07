@@ -78,6 +78,17 @@ fn run() -> Result<(), String> {
             })?;
             print!("{done}");
         }
+        Command::GeneratePackage { out, package, quiet } => {
+            let dirs = ShareDirs::from_env();
+            let installed = crom_cli::installed_interfaces(&dirs);
+            let depends =
+                crom_cli::generate_cpp_package(dirs, &installed, std::path::Path::new(&out), &package, |why| {
+                    if !quiet {
+                        eprintln!("crom: skipped {why}");
+                    }
+                })?;
+            println!("{}", depends.join(" "));
+        }
         Command::GenerateAda { out, types, all } => {
             let dirs = ShareDirs::from_env();
             let installed = crom_cli::installed_types(&dirs);

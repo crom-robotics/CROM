@@ -464,6 +464,47 @@ fn generating_cpp_headers() {
     assert!(skipped[0].starts_with("t/msg/Wide: ") && skipped[0].contains("wstring"), "{skipped:?}");
     assert!(dir.join("t/msg/text.hpp").exists() && !dir.join("t/msg/wide.hpp").exists());
 
+    // A whole package, and only it: what it contains of other packages is told, not written.
+    let mut two = MemorySource::new();
+    two.insert("base/msg/Stamp", "int32 sec")
+        .insert("base/msg/Wide", "wstring text")
+        .insert("robot/msg/Pose", "base/Stamp stamp\nfloat64 x")
+        .insert("robot/msg/Path", "Pose[] poses")
+        .insert("robot/srv/Go", "Pose target\n---\nbool ok")
+        // What every service contains, as ROS 2 defines it.
+        .insert("service_msgs/msg/ServiceEventInfo", "uint8 event_type\nint64 sequence_number");
+    let in_two: Vec<String> = ["base/msg/Stamp", "base/msg/Wide", "robot/msg/Pose", "robot/msg/Path", "robot/srv/Go"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let package_dir = dir.join("package");
+    let depends = crom_cli::generate_cpp_package(two.clone(), &in_two, &package_dir, "robot", none).unwrap();
+    assert_eq!(depends, ["base", "service_msgs"]);
+    assert!(package_dir.join("robot/msg/pose.hpp").exists() && package_dir.join("robot/msg/path.hpp").exists());
+    assert!(package_dir.join("robot/srv/go.hpp").exists() && package_dir.join("robot/srv/go__request.hpp").exists());
+    assert!(!package_dir.join("base").exists(), "the types of another package are its own business");
+    assert!(std::fs::read_to_string(package_dir.join("robot/msg/pose.hpp"))
+        .unwrap()
+        .contains("#include \"base/msg/stamp.hpp\""));
+    // One that needs nobody; what cannot be generated is said and the rest is done.
+    let mut skipped = Vec::new();
+    let depends =
+        crom_cli::generate_cpp_package(two.clone(), &in_two, &package_dir, "base", |why| skipped.push(why.to_string()));
+    assert_eq!(depends.unwrap(), Vec::<String>::new());
+    assert!(skipped.len() == 1 && skipped[0].starts_with("base/msg/Wide: "), "{skipped:?}");
+    assert!(package_dir.join("base/msg/stamp.hpp").exists() && !package_dir.join("base/msg/wide.hpp").exists());
+    // A package that is not there, or of which nothing can be made, is an error.
+    let err = crom_cli::generate_cpp_package(two.clone(), &in_two, &package_dir, "nowhere", none).unwrap_err();
+    assert!(err.contains("no interfaces of 'nowhere' are installed"), "{err}");
+    let only_wide: Vec<String> = vec!["base/msg/Wide".to_string()];
+    let err = crom_cli::generate_cpp_package(two, &only_wide, &package_dir, "base", |_| {}).unwrap_err();
+    assert!(err.contains("none of the interfaces of 'base' can be generated"), "{err}");
+    assert_eq!(
+        parse(&args(&["generate", "cpp", "--out", "d", "--package", "sensor_msgs"])),
+        Ok(Command::GeneratePackage { out: "d".into(), package: "sensor_msgs".into(), quiet: false })
+    );
+    assert!(parse(&args(&["generate", "cpp", "--out", "d", "--package"])).is_err());
+
     // Ada: the same, with the package of each type next to its name.
     let ada = dir.join("ada");
     let mut skipped = Vec::new();

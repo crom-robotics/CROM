@@ -68,6 +68,9 @@ usage: crom <command>
   generate cpp|ada --out <dir> (<type>... | --all)
                                     C++ headers, or Ada packages, for message types and the
                                     types they contain
+  generate cpp --out <dir> --package <package> [--quiet]
+                                    the C++ headers of every interface of one package, and
+                                    only of it; prints the packages its types contain
   bag record [-o <file>] (-a | <topic>...) [--duration S]
                                     write what the topics carry to an MCAP file, until Ctrl-C
   bag play <file> [--rate R] [--loop] [--delay S] [--clock | --lockstep] [--topics <topic>...]
@@ -497,6 +500,15 @@ pub enum Command {
         /// Every installed interface that can be generated.
         all: bool,
     },
+    /// `generate cpp --out <dir> --package <package>`
+    GeneratePackage {
+        /// Directory the headers are written to.
+        out: String,
+        /// The interface package.
+        package: String,
+        /// Do not report the interfaces that cannot be generated.
+        quiet: bool,
+    },
     /// `generate ada --out <dir> (<type>... | --all)`
     GenerateAda {
         /// Directory the sources are written to.
@@ -714,6 +726,11 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             };
             Ok(Command::Trace { action, seconds, file })
         }
+        ["generate", "cpp", "--out", out, "--package", package, rest @ ..]
+            if !out.starts_with('-') && !package.starts_with('-') && matches!(rest, [] | ["--quiet"]) =>
+        {
+            Ok(Command::GeneratePackage { out: out.to_string(), package: package.to_string(), quiet: !rest.is_empty() })
+        }
         ["generate", language @ ("cpp" | "ada"), rest @ ..] => {
             let (mut out, mut types, mut all) = (None, Vec::new(), false);
             let mut it = rest.iter();
@@ -874,6 +891,57 @@ pub fn generate_cpp<S: Source>(
     Ok(done)
 }
 
+/// `crom generate cpp --package`: writes into `out` the C++ headers of every interface of
+/// one package (`installed` names them whole: `pkg/srv/SetBool`, not its parts), and only
+/// of that package: the types of a package are generated once, by
+/// whoever builds its bindings, and installed. Returns the other packages its types
+/// contain, whose bindings these headers include; the interfaces that cannot be
+/// generated are reported to `skipped`.
+pub fn generate_cpp_package<S: Source>(
+    source: S,
+    installed: &[String],
+    out: &std::path::Path,
+    package: &str,
+    mut skipped: impl FnMut(&str),
+) -> Result<Vec<String>, String> {
+    let mut registry = Registry::new(source);
+    let prefix = format!("{package}/");
+    let wanted: Vec<&String> = installed.iter().filter(|name| name.starts_with(&prefix)).collect();
+    if wanted.is_empty() {
+        return Err(format!("no interfaces of '{package}' are installed: is the package found?"));
+    }
+    let mut depends = BTreeSet::new();
+    let mut written = 0;
+    for name in wanted {
+        let headers = match crom_idl::cpp::generate(&mut registry, &[name.as_str()]) {
+            Ok(headers) => headers,
+            Err(e) => {
+                skipped(&format!("{name}: {e}"));
+                continue;
+            }
+        };
+        for (relative, text) in headers {
+            if !relative.starts_with(&prefix) {
+                // A type of another package: its own bindings have it.
+                depends.extend(relative.split('/').next().map(str::to_string));
+                continue;
+            }
+            let path = out.join(&relative);
+            let made = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+            made.map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            // Left alone if it is the same: nothing is compiled again for it.
+            if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+                std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            }
+            written += 1;
+        }
+    }
+    if written == 0 {
+        return Err(format!("none of the interfaces of '{package}' can be generated"));
+    }
+    Ok(depends.into_iter().collect())
+}
+
 /// `crom generate ada`: writes the Ada packages of `types` (or, with `all`, of every installed
 /// interface that can be generated) into `out`. Returns one line per type generated, with its
 /// name and its Ada package; with `all`, what cannot be generated is reported to `skipped`.
@@ -901,6 +969,11 @@ pub fn generate_ada<S: Source>(
         }
     }
     Ok(done)
+}
+
+/// Every installed interface by its own name: messages, services and actions, whole.
+pub fn installed_interfaces(dirs: &crom_idl::ShareDirs) -> Vec<String> {
+    dirs.list().iter().map(ToString::to_string).collect()
 }
 
 /// Every message-like type installed: messages, and the parts of services and actions.
