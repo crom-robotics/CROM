@@ -92,11 +92,12 @@ pub fn cromd_script(system: &System, machine: &Machine) -> String {
     // From the workspace or from the environment, wherever crom is installed.
     out.push_str(&format!(
         "for prefix in ${{AMENT_PREFIX_PATH//:/ }}; do\n  \
-         if [ -x \"$prefix/lib/crom/cromd\" ]; then exec \"$prefix/lib/crom/cromd\" --clock {}; fi\n\
+         if [ -x \"$prefix/lib/crom/cromd\" ]; then exec \"$prefix/lib/crom/cromd\" --clock {}{}; fi\n\
          done\n\
          echo \"cromd not found: crom is neither in the workspace nor in the environment\" >&2\n\
          exit 1\n",
-        machine.clock
+        machine.clock,
+        if machine.time_reference { " --time-reference" } else { "" }
     ));
     out
 }

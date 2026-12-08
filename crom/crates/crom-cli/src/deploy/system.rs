@@ -57,6 +57,8 @@ pub struct Machine {
     pub root: String,
     /// The clock its daemon keeps: `auto`, `system` or `sim`.
     pub clock: String,
+    /// The other machines of the domain take their time from this one.
+    pub time_reference: bool,
     /// What runs on it, in an order where each process comes after those it waits for.
     pub processes: Vec<Process>,
 }
@@ -227,7 +229,7 @@ impl Machine {
         if !is_name(name) {
             errors.push(format!("{at}: a machine name may only have letters, digits, '_' and '-'"));
         }
-        let f = Fields::new(&at, node, &["ssh", "platform", "root", "clock", "processes"], errors)?;
+        let f = Fields::new(&at, node, &["ssh", "platform", "root", "clock", "time_reference", "processes"], errors)?;
         let ssh = f.required("ssh", errors).unwrap_or_default();
         if let (false, Err(e)) = (ssh.is_empty(), super::remote::Target::parse(&ssh)) {
             errors.push(format!("{at}.ssh: {e}"));
@@ -249,6 +251,14 @@ impl Machine {
         if !["auto", "system", "sim"].contains(&clock.as_str()) {
             errors.push(format!("{at}.clock: '{clock}' is not auto, system or sim"));
         }
+        let time_reference = match f.scalar("time_reference", errors).as_deref() {
+            None | Some("false") => false,
+            Some("true") => true,
+            Some(other) => {
+                errors.push(format!("{at}.time_reference: '{other}' is not true or false"));
+                false
+            }
+        };
         let mut processes = Vec::new();
         match f.map.get("processes") {
             None => errors.push(format!("{at}: 'processes' is missing: what runs on it?")),
@@ -262,7 +272,7 @@ impl Machine {
             Some(_) => errors.push(format!("{at}.processes: expected one process or more, by name")),
         }
         let processes = in_order(&at, processes, errors);
-        Some(Machine { name: name.to_string(), ssh, platform, root, clock, processes })
+        Some(Machine { name: name.to_string(), ssh, platform, root, clock, time_reference, processes })
     }
 }
 

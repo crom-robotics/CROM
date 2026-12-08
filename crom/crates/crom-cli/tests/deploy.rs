@@ -231,6 +231,14 @@ fn the_scripts_run_in_the_environment_of_their_release() {
         "{cromd}"
     );
     assert!(cromd.ends_with("exit 1\n"), "not found is a failure: {cromd}");
+    let mut reference = s.clone();
+    reference.machines[0].time_reference = true;
+    assert!(units::cromd_script(&reference, &reference.machines[0]).contains("--clock system --time-reference; fi"));
+    let parsed =
+        System::parse(&KOBUKI.replace("    clock: system\n", "    clock: system\n    time_reference: true\n")).unwrap();
+    assert!(parsed.machines[0].time_reference);
+    let bad = errors(&KOBUKI.replace("    clock: system\n", "    clock: system\n    time_reference: maybe\n"));
+    assert!(has(&bad, "time_reference: 'maybe' is not true or false"), "{bad:?}");
 }
 
 #[test]

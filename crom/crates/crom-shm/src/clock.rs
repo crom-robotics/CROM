@@ -59,6 +59,9 @@ pub enum ClockSource {
     Simulation,
     /// A recording that is played back.
     Replay,
+    /// The time common to the machines of the domain: the clock of one of them, which
+    /// the daemon of this one follows when their clocks are not synchronized.
+    Common,
 }
 
 impl ClockSource {
@@ -67,6 +70,7 @@ impl ClockSource {
             ClockSource::System => 0,
             ClockSource::Simulation => 1,
             ClockSource::Replay => 2,
+            ClockSource::Common => 3,
         }
     }
 
@@ -74,17 +78,19 @@ impl ClockSource {
         match code {
             1 => ClockSource::Simulation,
             2 => ClockSource::Replay,
+            3 => ClockSource::Common,
             _ => ClockSource::System,
         }
     }
 
-    /// Its name: `system`, `sim` or `replay`.
+    /// Its name: `system`, `sim`, `replay` or `common`.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             ClockSource::System => "system",
             ClockSource::Simulation => "sim",
             ClockSource::Replay => "replay",
+            ClockSource::Common => "common",
         }
     }
 }
@@ -148,6 +154,27 @@ impl ClockState {
         }
         let nanos = left as f64 / pace;
         Some(if nanos >= u64::MAX as f64 { Duration::MAX } else { Duration::from_nanos(nanos.ceil() as u64) })
+    }
+}
+
+/// Whether the kernel says the clock of the system is synchronized (by NTP, PTP or
+/// chrony); `None` where it cannot be asked.
+#[must_use]
+pub fn system_clock_synchronized() -> Option<bool> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: a zeroed timex with no mode only reads; the kernel fills it.
+        let mut t: libc::timex = unsafe { std::mem::zeroed() };
+        // SAFETY: `t` is a valid timex for the call.
+        let state = unsafe { libc::adjtimex(&mut t) };
+        if state < 0 {
+            return None;
+        }
+        Some(state != libc::TIME_ERROR && t.status & libc::STA_UNSYNC == 0)
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    {
+        None
     }
 }
 
@@ -385,6 +412,24 @@ impl ClockWriter {
     pub fn set(&self, logical_ns: i64, pace: f64) {
         let now = look(&self.map).map_or(i64::MIN, |state| state.at(proc::monotonic_ns()));
         self.put(logical_ns, pace, logical_ns < now);
+    }
+
+    /// Goes on from what it says at this very instant, at another pace: time neither
+    /// jumps nor is reset. What follows a reference makes up a difference this way.
+    pub fn set_pace(&self, pace: f64) {
+        let map = &self.map;
+        change(map, || {
+            let mono = proc::monotonic_ns();
+            let base = long(map, BASE_LOGICAL).load(SeqCst) as i64;
+            let base_mono = long(map, BASE_MONO).load(SeqCst);
+            let old = f64::from_bits(long(map, PACE).load(SeqCst));
+            let elapsed = mono.saturating_sub(base_mono) as f64 * old;
+            let elapsed = if elapsed.is_finite() && elapsed > 0.0 { elapsed.min(i64::MAX as f64) as i64 } else { 0 };
+            long(map, BASE_LOGICAL).store(base.saturating_add(elapsed) as u64, SeqCst);
+            long(map, BASE_MONO).store(mono, SeqCst);
+            let pace = if pace.is_finite() && pace >= 0.0 { pace } else { 0.0 };
+            long(map, PACE).store(pace.to_bits(), SeqCst);
+        });
     }
 
     /// The same, for a jump that is not the passing of time: whoever keeps things by

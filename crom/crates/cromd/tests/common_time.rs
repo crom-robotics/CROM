@@ -1,0 +1,192 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! One time for the machines of a domain (D-27): what the answers of the reference say,
+//! how the clock is brought to it, and who the reference is.
+
+use cromd::common_time::{
+    decode_answer, encode_answer, follows, reference, steer, Estimator, Exchange, Peer, Steer, DRIFT_SPAN_NS,
+    MAX_DELAY_NS, MAX_DRIFT, MAX_SLEW, STEP_NS,
+};
+
+const S: i64 = 1_000_000_000;
+const MS: i64 = 1_000_000;
+// The reference's clock: this machine's monotonic clock plus this, drifting.
+const OFFSET: i64 = 1_796_000_000 * S;
+
+// An exchange at monotonic `t` with a reference whose clock drifts at `drift`, the
+// question taking `out` and the answer `back`.
+fn exchange(t: i64, drift: f64, out: i64, back: i64) -> Exchange {
+    let reference = |mono: i64| OFFSET + mono + (mono as f64 * drift) as i64;
+    let received = reference(t + out);
+    let answered = received + 50_000;
+    Exchange { asked_mono: t as u64, received, answered, arrived_mono: (t + out + 50_000 + back) as u64 }
+}
+
+#[test]
+fn the_shortest_answers_are_believed() {
+    let mut e = Estimator::default();
+    assert!(e.estimate().is_none());
+    // Delays from 1 to 30 ms, one way slower than the other: the best one says the truth
+    // within half its delay.
+    for i in 0..20 {
+        let slow = (i * 7 % 30) * MS;
+        assert!(e.add(exchange(10 * S + i * S, 0.0, MS + slow, MS + slow / 3)));
+    }
+    let est = e.estimate().unwrap();
+    let truth = OFFSET + 30 * S;
+    let at = est.at(30 * S as u64);
+    assert!((at - truth).abs() <= est.uncertainty_ns, "{} ns off, ±{}", at - truth, est.uncertainty_ns);
+    assert!(est.uncertainty_ns <= 2 * MS, "the best of the last ones: ±{}", est.uncertainty_ns);
+    assert_eq!(est.drift, 0.0);
+}
+
+#[test]
+fn how_fast_the_clocks_drift() {
+    let mut e = Estimator::default();
+    let drift = 80e-6;
+    // Not far enough apart yet: no drift.
+    for i in 0..10 {
+        e.add(exchange(i * S, drift, MS, MS));
+    }
+    assert_eq!(e.estimate().unwrap().drift, 0.0);
+    for i in 10..40 {
+        e.add(exchange(i * S, drift, MS, MS));
+    }
+    let est = e.estimate().unwrap();
+    assert!((est.drift - drift).abs() < 2e-6, "{}", est.drift);
+    // Ten seconds later it is still right.
+    let truth = OFFSET + 49 * S + (49.0 * S as f64 * drift) as i64;
+    assert!((est.at(49 * S as u64) - truth).abs() < 100_000, "{}", est.at(49 * S as u64) - truth);
+    assert!(DRIFT_SPAN_NS >= 10 * S as u64);
+    // A drift no clock has is a measurement gone wrong: it is held to what can be.
+    let mut wild = Estimator::default();
+    for i in 0..40 {
+        wild.add(exchange(i * S, 0.01, MS, MS));
+    }
+    assert_eq!(wild.estimate().unwrap().drift, MAX_DRIFT);
+}
+
+#[test]
+fn answers_that_make_no_sense_are_let_go() {
+    let mut e = Estimator::default();
+    let good = exchange(S, 0.0, MS, MS);
+    assert!(!e.add(Exchange { arrived_mono: good.asked_mono - 1, ..good }), "back in time");
+    assert!(!e.add(Exchange { answered: good.received - 1, ..good }), "answered before received");
+    assert!(!e.add(exchange(S, 0.0, MAX_DELAY_NS, MS)), "too long");
+    // Answered there in longer than the whole exchange here: a negative delay.
+    assert!(!e.add(Exchange { answered: good.received + 10 * S, ..good }));
+    assert!(e.estimate().is_none());
+    assert!(e.add(good));
+    e.clear();
+    assert!(e.estimate().is_none());
+}
+
+#[test]
+fn the_clock_is_brought_to_the_reference_without_jumping() {
+    // Behind by 30 ms: a bit faster, from where it is.
+    match steer(1_000 * S, 1_000 * S + 30 * MS, 0.0) {
+        Steer::Pace { base, pace } => {
+            assert_eq!(base, 1_000 * S, "it never jumps");
+            assert!((pace - 1.003).abs() < 1e-9, "{pace}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Ahead by 400 ms: slower, never more than allowed, never backwards.
+    match steer(1_000 * S, 1_000 * S - 400 * MS, 20e-6) {
+        Steer::Pace { pace, .. } => assert!((pace - (1.0 + 20e-6 - MAX_SLEW)).abs() < 1e-12 && pace > 0.0),
+        other => panic!("{other:?}"),
+    }
+    // In agreement: the pace of the reference.
+    assert_eq!(steer(5 * S, 5 * S, 30e-6), Steer::Pace { base: 5 * S, pace: 1.0 + 30e-6 });
+    // More than a second away: set at once.
+    assert_eq!(steer(0, STEP_NS + 1, 0.0), Steer::Reset(STEP_NS + 1));
+    assert_eq!(steer(OFFSET, OFFSET - 2 * S, 0.0), Steer::Reset(OFFSET - 2 * S));
+}
+
+#[test]
+fn a_clock_followed_this_way_agrees_with_the_reference() {
+    // A whole run: the clock starts 300 ms behind, the reference drifts 50 ppm; every
+    // second an exchange, and the clock steered. At 0.5 % at most, 300 ms take a minute,
+    // and the rest goes as it is made up in 10 s: from 90 s on they agree.
+    let drift = 50e-6;
+    let reference = |mono: i64| OFFSET + mono + (mono as f64 * drift) as i64;
+    let mut showing_base = reference(0) - 300 * MS;
+    let (mut base_mono, mut pace) = (0i64, 1.0f64);
+    let mut e = Estimator::default();
+    let mut worst_late = 0;
+    let mut last_shown = i64::MIN;
+    for t in 1..=120 {
+        let now = t * S;
+        e.add(exchange(now - 3 * MS, drift, MS, 2 * MS));
+        let shown = showing_base + ((now - base_mono) as f64 * pace) as i64;
+        assert!(shown > last_shown, "it never goes back");
+        last_shown = shown;
+        let est = e.estimate().unwrap();
+        match steer(shown, est.at(now as u64), est.drift) {
+            Steer::Pace { base, pace: p } => {
+                showing_base = base;
+                base_mono = now;
+                pace = p;
+            }
+            Steer::Reset(_) => panic!("300 ms is followed, not set"),
+        }
+        if t > 90 {
+            worst_late = worst_late.max((reference(now) - shown).abs());
+        }
+    }
+    assert!(worst_late < 2 * MS, "{} ms apart after 90 s", worst_late as f64 / 1e6);
+}
+
+#[test]
+fn who_the_reference_is() {
+    let peer = |zid: &str, host: &str, reference: bool, synchronized: bool| Peer {
+        zid: zid.into(),
+        host: host.into(),
+        reference,
+        synchronized,
+    };
+    let laptop = peer("z3", "laptop", false, true);
+    let robot = peer("z1", "robot", false, false);
+    let arm = peer("z2", "arm", false, false);
+    // One the system keeps synchronized, before the others.
+    assert_eq!(reference(&[robot.clone(), laptop.clone(), arm.clone()]).unwrap().host, "laptop");
+    // Otherwise the first name; the same for every one of them, whatever the order.
+    assert_eq!(reference(&[robot.clone(), arm.clone()]).unwrap().host, "arm");
+    assert_eq!(reference(&[arm.clone(), robot.clone()]).unwrap().host, "arm");
+    // The one told to be, before anything.
+    let told = peer("z9", "zz", true, false);
+    assert_eq!(reference(&[laptop.clone(), told.clone(), arm.clone()]).unwrap().zid, "z9");
+    assert!(reference(&[]).is_none());
+    // Two of the same name: by session.
+    assert_eq!(reference(&[peer("b", "x", false, false), peer("a", "x", false, false)]).unwrap().zid, "a");
+    // Who follows.
+    assert!(follows(&robot, &laptop));
+    assert!(!follows(&laptop, &laptop), "not itself");
+    assert!(!follows(&peer("z4", "pc", false, true), &laptop), "both synchronized already");
+    assert!(follows(&peer("z4", "pc", false, true), &told), "the one told, if it is not");
+}
+
+#[test]
+fn tokens_and_answers_go_and_come() {
+    let p = Peer { zid: "abc".into(), host: "my robot/2".into(), reference: true, synchronized: false };
+    assert_eq!(p.token_tail(), "ref/nosync/my robot/2");
+    assert_eq!(Peer::parse("abc", &p.token_tail()), Some(p));
+    assert!(Peer::parse("x", "-/sync/h").unwrap().synchronized);
+    for bad in ["", "ref", "ref/maybe/h", "yes/sync/h", "-/sync"] {
+        assert!(Peer::parse("x", bad).is_none(), "{bad}");
+    }
+    assert_eq!(decode_answer(&encode_answer(-5, OFFSET)), Some((-5, OFFSET)));
+    assert_eq!(decode_answer(&[1, 2, 3]), None);
+}

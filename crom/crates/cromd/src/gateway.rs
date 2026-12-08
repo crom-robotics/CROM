@@ -14,6 +14,7 @@
 
 //! The gateway: local endpoint records on one side, Zenoh on the other.
 
+use crate::common::Common;
 use crate::services::{Context, Services, SlotReader, Step};
 use crate::timeline::{self, Change, SourceClock};
 use crom_core::domain::Domain;
@@ -66,6 +67,11 @@ pub struct GatewayConfig {
     /// Where the definitions of the types are, to find the headers whose stamps are moved
     /// to this machine's clock; by default, the packages of the environment.
     pub interfaces: crom_idl::ShareDirs,
+    /// This machine is the reference of the common time of the domain (D-27).
+    pub time_reference: bool,
+    /// What this daemon tells others its clock says is this far from it: a machine whose
+    /// clock is off, to try the common time on one computer. Zero otherwise.
+    pub pretend_clock_offset_ns: i64,
 }
 
 /// Which clock the domain keeps.
@@ -106,6 +112,8 @@ impl GatewayConfig {
             host: None,
             clock: ClockPolicy::Auto,
             interfaces: crom_idl::ShareDirs::from_env(),
+            time_reference: false,
+            pretend_clock_offset_ns: 0,
         }
     }
 }
@@ -270,6 +278,7 @@ impl Gateway {
         let shm = |e: crom_shm::Error| GatewayError::Io(std::io::Error::other(e.to_string()));
         let clock = Arc::new(crom_shm::ClockReader::open(config.domain.shm_dir()).map_err(shm)?);
         let _ = std::fs::remove_file(config.domain.daemon_clock_pin());
+        let common = Common::start(&session, &config, &zid, &host, clock.clone()).map_err(GatewayError::Session)?;
 
         let mut state = State {
             config,
@@ -278,6 +287,7 @@ impl Gateway {
             clock_missing: None,
             clock_status: String::new(),
             sources_written: None,
+            common,
             session,
             zid: zid.clone(),
             counters: counters.clone(),
@@ -416,6 +426,8 @@ struct State {
     clock_status: String,
     // When what the clocks outside do was last written.
     sources_written: Option<Instant>,
+    // The common time of the machines of the domain (D-27). Before the session.
+    common: Common,
     session: Session,
     zid: String,
     counters: Arc<Counters>,
@@ -473,6 +485,12 @@ impl State {
         self.sync_inbound();
         self.write_graph();
         self.sync_clock();
+        // The common time, while no simulator or recording drives the clock.
+        let source = self.clock.state().source;
+        let free = self.sim_clock.is_none()
+            && (source == crom_shm::ClockSource::System
+                || (source == crom_shm::ClockSource::Common && self.common.drives()));
+        self.common.tick(&self.session, free);
         let c = &self.counters;
         c.nodes.store(self.nodes.len() as u64, Ordering::SeqCst);
         c.endpoints.store(self.locals.len() as u64, Ordering::SeqCst);
@@ -516,6 +534,8 @@ impl State {
         };
         let mut taken = false;
         if want && self.sim_clock.is_none() {
+            // A simulator gives the time: the common one gives way.
+            self.common.let_go();
             match follow_clock(&self.session, &self.config.domain, gid_prefix(&self.zid)) {
                 Ok(subscriber) => self.sim_clock = Some(subscriber),
                 // A recording played with its clock drives it: it is left alone.
@@ -545,6 +565,9 @@ impl State {
                 eprintln!("cromd: clock: {status}");
             }
             let mut text = format!("{status}\n");
+            if !self.common.status().is_empty() {
+                text.push_str(&format!("common {}\n", self.common.status()));
+            }
             for inbound in self.inbound.values() {
                 for line in inbound.sink.clocks() {
                     text.push_str(&format!("outside {line}\n"));
@@ -1237,8 +1260,10 @@ impl InboundSink {
         // When it was sent, by the clock of this machine: the clock of whoever sent it is
         // its own (D-28). With a simulator or a recording as the source of time, what
         // arrives is stamped with the instant of that time it arrived at.
-        let system = self.clock.state().source == crom_shm::ClockSource::System;
-        let arrival = now_ns();
+        // Real time: the system's, or the one common to the machines of the domain.
+        let source = self.clock.state().source;
+        let system = matches!(source, crom_shm::ClockSource::System | crom_shm::ClockSource::Common);
+        let arrival = if source == crom_shm::ClockSource::Common { self.clock.now_ns() } else { now_ns() };
         let (stamp, offset) = match (system, &attachment) {
             (true, Some(a)) => {
                 let mut sources = self.sources.lock().unwrap_or_else(|e| e.into_inner());

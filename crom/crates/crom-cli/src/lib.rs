@@ -947,6 +947,12 @@ pub fn clock_report(domain: &Domain) -> Result<String, String> {
     };
     let mut lines = said.lines();
     let _ = writeln!(out, "Daemon: {}", lines.next().unwrap_or("running").trim());
+    // The time common to the machines of the domain.
+    let rest: Vec<&str> = lines.collect();
+    if let Some(common) = rest.iter().find_map(|l| l.strip_prefix("common ")) {
+        let _ = writeln!(out, "Common: {common}");
+    }
+    let lines = rest.into_iter();
     // How far the clocks of the publishers outside are, and what is done with their stamps.
     let outside: Vec<&str> = lines.filter_map(|l| l.strip_prefix("outside ")).collect();
     if !outside.is_empty() {

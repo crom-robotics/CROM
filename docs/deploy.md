@@ -52,6 +52,7 @@ machines:
     platform: linux-aarch64 # or linux-64 (the default)
     root: ~/crom            # where releases go (the default)
     clock: system           # the clock cromd keeps: system (the default), sim or auto
+    time_reference: true    # the other machines of the domain take their time from this one
     processes:
       router:
         run: ros2 run rmw_zenoh_cpp rmw_zenohd

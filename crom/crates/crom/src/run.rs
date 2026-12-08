@@ -625,6 +625,7 @@ fn announce_time_source(source: ClockSource, who: &str) {
         ClockSource::System => 0,
         ClockSource::Simulation => 1,
         ClockSource::Replay => 2,
+        ClockSource::Common => 3,
     };
     let before = LAST.swap(code, Ordering::SeqCst);
     // The time it starts with is no news.
@@ -635,6 +636,7 @@ fn announce_time_source(source: ClockSource, who: &str) {
         ClockSource::System => "time is the system's again",
         ClockSource::Simulation => "time is now the one /clock says (a simulator): crom clock",
         ClockSource::Replay => "time is now the one of a recording played with its clock: crom clock",
+        ClockSource::Common => "time is now the one common to the machines of the domain: crom clock",
     };
     use std::io::Write;
     let who = if who.is_empty() { "crom" } else { who };

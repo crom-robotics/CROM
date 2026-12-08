@@ -136,7 +136,10 @@ mod trace;
 mod writer;
 
 #[cfg(not(loom))]
-pub use clock::{release_abandoned_clock, system_now_ns, ClockReader, ClockSource, ClockState, ClockWriter};
+pub use clock::{
+    release_abandoned_clock, system_clock_synchronized, system_now_ns, ClockReader, ClockSource, ClockState,
+    ClockWriter,
+};
 pub use error::{Error, Result};
 #[cfg(not(loom))]
 pub use history::{history_path, HistoryReader, HistoryWriter, Past, MAX_HISTORY_DEPTH, MAX_HISTORY_PAYLOAD};

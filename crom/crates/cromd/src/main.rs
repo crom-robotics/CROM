@@ -36,13 +36,24 @@ fn seconds(variable: &str) -> Option<f64> {
 }
 
 fn main() {
-    let usage = "usage: cromd [--autostarted] [--clock auto|system|sim]";
-    let (mut autostarted, mut clock) = (false, ClockPolicy::Auto);
+    let usage = "usage: cromd [--autostarted] [--clock auto|system|sim] [--time-reference] [--pretend-clock-offset MS]";
+    let (mut autostarted, mut clock, mut reference, mut pretend) = (false, ClockPolicy::Auto, false, 0i64);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--autostarted" => autostarted = true,
+            // The machine the others take their time from (D-27).
+            "--time-reference" => reference = true,
+            // To try the common time on one computer: what this daemon tells the others its
+            // clock says is this many milliseconds off.
+            "--pretend-clock-offset" => match rest.next().and_then(|v| v.parse::<i64>().ok()) {
+                Some(ms) if ms.abs() <= 10 * 365 * 24 * 3_600_000 => pretend = ms * 1_000_000,
+                _ => {
+                    eprintln!("cromd: --pretend-clock-offset takes milliseconds ({usage})");
+                    std::process::exit(2);
+                }
+            },
             // A robot that must keep its own time whatever publishes /clock (crom deploy).
             "--clock" => match rest.next().map(String::as_str) {
                 Some("auto") => clock = ClockPolicy::Auto,
@@ -72,6 +83,8 @@ fn main() {
     let mut config = GatewayConfig::new(domain.clone(), Config::ros_peer(&router));
     config.verbose = true;
     config.clock = clock;
+    config.time_reference = reference;
+    config.pretend_clock_offset_ns = pretend;
     // The clock follows /clock by itself while a node publishes it (crom clock pin to fix it).
     if std::env::var_os("CROM_CLOCK").is_some() {
         eprintln!("cromd: CROM_CLOCK is not used any more: the clock follows /clock while a node publishes it");

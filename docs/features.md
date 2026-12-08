@@ -216,6 +216,32 @@ For a robot that must never take another time (or a run that must wait for `/clo
 `crom clock pin system|sim` fixes it for as long as the daemon lives. `crom clock` shows
 who says what time it is.
 
+**One time for every machine of the domain.** Machines whose clocks the system keeps
+synchronized (NTP, chrony, PTP) agree already. The others take the time of one of them, the
+reference: the one whose daemon says so (`cromd --time-reference`, or `time_reference: true`
+in `crom.system.yaml`), otherwise one that is synchronized, otherwise the machine with the
+first name. Its daemon is asked what time it is once a second, as NTP does it (four
+instants, the answers that travelled least believed, the drift measured over half a
+minute), and the clock of the domain follows it by going a little faster or slower, at most
+0.5 %: it never jumps and never goes back. A machine more than a second away (one that
+started in 1970) is set at once, and its components are told time was reset. Nobody needs
+to be root, and the clock of the system is not touched. A simulator (`/clock`) or a
+recording still gives the time when there is one.
+
+```
+$ crom clock                       # on a machine that follows another
+Source: common
+Now:    1796765032.344290242
+Pace:   1.000005237 times the clock on the wall
+Resets: 1
+Daemon: auto: the system's, until a node publishes /clock
+Common: follows challenger: 0.0 ms apart, ±0.3 ms, drift 0 ppm
+```
+
+`±` is how far the truth may be: half the shortest travel of a question and its answer,
+well under a millisecond on a wired network, a few milliseconds over wifi. It is no PTP:
+to fuse sensors of different machines to the microsecond, PTP is still the way.
+
 **A ROS 2 node with a clock of its own.** A ROS 2 node stamps what it publishes with the
 clock of its machine, which CROM does not rule: a robot base whose clock is 1.5 s behind
 gives scans that look 1.5 s old, and transforms TF cannot place. Every sample says when it
@@ -257,8 +283,7 @@ does not answer is named, and time does not go on without it. (Who takes part: t
 components that hand their loop to CROM, on their own or several in a `Sequence`, which
 takes one turn for all of them. A program with a loop of its own still goes by itself.)
 
-Not there yet: a simulator advanced in lockstep the same way, and a common time for
-CROM machines whose clocks are not synchronised.
+Not there yet: a simulator advanced in lockstep the same way.
 
 ## Recording and playing back
 
