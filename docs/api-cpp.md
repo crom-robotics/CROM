@@ -227,7 +227,8 @@ Several components of one process can have **one life cycle**: `sensors.follow(s
 before `sensors` has any cycle, makes the life cycle of `system` its own. Every cycle of
 `sensors` then follows where the main cycles of `system` take it: they run while it is
 active and end when it is shut down, and it is `system` that is asked for transitions and
-runs code for them. `component.state()` tells where a component is.
+runs code for them. `component.state()` tells where a component is; `component.name()` and
+`component.node_namespace()`, what it is called.
 
 ### Several components in a fixed order: `crom::Sequence`
 

@@ -82,6 +82,9 @@ pub struct crom_component_t {
     // The buffers of transforms its cycles keep up to date, by the name of the cycles
     // ("" for the main ones).
     tfs: Mutex<HashMap<String, TfList>>,
+    // Its name and namespace, as C text.
+    name: CString,
+    namespace: CString,
 }
 
 impl crom_component_t {
@@ -330,6 +333,8 @@ unsafe fn create(
     let inner = builder.build()?;
     let made = crom_component_t {
         clock: inner.clock().clone(),
+        name: CString::new(inner.name()).unwrap_or_default(),
+        namespace: CString::new(inner.namespace()).unwrap_or_default(),
         inner: Mutex::new(inner),
         logger: Mutex::new(None),
         tfs: Mutex::new(HashMap::new()),
@@ -429,6 +434,20 @@ pub unsafe extern "C" fn crom_component_state(component: *mut crom_component_t, 
         unsafe { out.write(now as i32) };
         Ok(())
     })
+}
+
+/// Name of a component; an empty string for a null handle.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_name(component: *const crom_component_t) -> *const c_char {
+    // SAFETY: a non-null handle was created by this library.
+    unsafe { component.as_ref() }.map_or(EMPTY.as_ptr().cast(), |c| c.name.as_ptr())
+}
+
+/// Namespace of a component; an empty string for a null handle.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_namespace(component: *const crom_component_t) -> *const c_char {
+    // SAFETY: a non-null handle was created by this library.
+    unsafe { component.as_ref() }.map_or(EMPTY.as_ptr().cast(), |c| c.namespace.as_ptr())
 }
 
 /// Destroys a component.

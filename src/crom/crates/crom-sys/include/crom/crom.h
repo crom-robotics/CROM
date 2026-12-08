@@ -156,6 +156,11 @@ crom_status_t crom_component_follow(crom_component_t * component, crom_component
  * (or those of the component it follows); unconfigured before they start. */
 crom_status_t crom_component_state(crom_component_t * component, int32_t * state);
 
+/* Name and namespace of a component, as they are once its arguments are applied. Valid
+ * while the component lives; an empty string for a null handle. */
+const char * crom_component_name(const crom_component_t * component);
+const char * crom_component_namespace(const crom_component_t * component);
+
 /* Its inputs and outputs keep working and are destroyed on their own. */
 void crom_component_destroy(crom_component_t * component);
 

@@ -37,6 +37,7 @@ crom_out_set(out, bytes, len, NULL);
 | | |
 |---|---|
 | `crom_component_create`, `crom_component_create_in`, `crom_component_create_with`, `crom_component_destroy` | components: in the domain of the environment, in a given one, or with a command line of their own |
+| `crom_component_name`, `crom_component_namespace` | what a component is called |
 | `crom_component_follow`, `crom_component_state` | several components of a process with one life cycle: one leads, the others follow; where a component is in its life |
 | `crom_connect_in`, `crom_connect_out`, `crom_in_destroy`, `crom_out_destroy` | topics |
 | `crom_in_updated`, `crom_in_wait` | is there something new |

@@ -175,7 +175,8 @@ node for ROS 2 as well: `ros2 lifecycle nodes|get|list|set` work on it.
 Several components of one process can have **one life cycle**: `sensors.follow(system)`,
 before `sensors` has any cycle, makes the life cycle of `system` its own. Every cycle of
 `sensors` then follows where the main cycles of `system` take it, and it is `system` that
-is asked for transitions. `component.state` tells where a component is.
+is asked for transitions. `component.state` tells where a component is; `component.name`
+and `component.namespace`, what it is called.
 
 ### Several components in a fixed order: `crom.Sequence`
 

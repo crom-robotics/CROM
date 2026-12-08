@@ -744,6 +744,8 @@ def test_components_of_a_process_share_one_life_cycle(domain):
     assert status_of(control.follow, control) == crom.Status.ARGUMENT
     assert status_of(control.follow, 'system') == crom.Status.ARGUMENT
     assert (leader.state, control.state) == ('unconfigured', 'unconfigured')
+    assert (leader.name, leader.namespace) == ('system', '/')
+    assert domain.component('arm', '/left').namespace == '/left'
 
     log = []
 

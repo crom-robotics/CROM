@@ -75,6 +75,16 @@ fn a_component_takes_its_parameters_from_the_arguments_it_is_given() {
     let mut bare = null_mut();
     let name = c("bare");
     assert_eq!(unsafe { crom_component_create_with(name.as_ptr(), null(), null(), 0, &mut bare) }, CROM_OK);
+
+    // Each one knows its name and namespace; a null handle has none.
+    let read = |text: *const c_char| unsafe { CStr::from_ptr(text) }.to_str().unwrap().to_string();
+    unsafe {
+        assert_eq!(read(crom_component_name(fast)), "fast");
+        assert_eq!(read(crom_component_name(bare)), "bare");
+        assert_eq!(read(crom_component_namespace(bare)), "/");
+        assert_eq!(read(crom_component_name(null())), "");
+        assert_eq!(read(crom_component_namespace(null())), "");
+    }
     assert!(!given(bare, "max_speed"));
     assert_eq!(double(bare, "max_speed", 1.0), 1.0);
 

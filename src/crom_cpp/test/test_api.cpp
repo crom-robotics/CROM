@@ -902,6 +902,9 @@ TEST(Run, components_of_a_process_share_one_life_cycle)
   auto control = domain.component("control");
   sensors.follow(leader);
   control.follow(leader);
+  EXPECT_EQ(leader.name(), "system");
+  EXPECT_EQ(leader.node_namespace(), "/");
+  EXPECT_EQ(domain.component("arm", "/left").node_namespace(), "/left");
   EXPECT_EQ(status_of([&] {control.follow(leader);}), crom::Status::Argument);
   EXPECT_EQ(status_of([&] {control.follow(control);}), crom::Status::Argument);
   EXPECT_EQ(leader.state(), crom::State::Unconfigured);

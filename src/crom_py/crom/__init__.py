@@ -1397,6 +1397,16 @@ class Component(_Handle):
         _lib.check(_lib.lib.crom_component_follow(self._get(), leader._get()))
 
     @property
+    def name(self):
+        """Name of the component, as it is once its arguments are applied."""
+        return _lib.lib.crom_component_name(self._get()).decode()
+
+    @property
+    def namespace(self):
+        """Namespace of the component."""
+        return _lib.lib.crom_component_namespace(self._get()).decode()
+
+    @property
     def state(self):
         """Where the component is in its life.
 

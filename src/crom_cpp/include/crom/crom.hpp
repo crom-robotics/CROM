@@ -1720,6 +1720,12 @@ public:
     detail::check(crom_component_follow(handle_.get(), leader.handle_.get()));
   }
 
+  /// Name of the component, as it is once its arguments are applied.
+  std::string name() const {return crom_component_name(handle_.get());}
+
+  /// Namespace of the component.
+  std::string node_namespace() const {return crom_component_namespace(handle_.get());}
+
   /// Where the component is in its life: what its main cycles last made of it (or those of
   /// the component it follows). Unconfigured before they start.
   State state()
