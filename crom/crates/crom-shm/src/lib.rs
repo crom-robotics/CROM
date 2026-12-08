@@ -127,6 +127,8 @@ pub mod shutdown;
 #[cfg(not(loom))]
 mod status;
 #[cfg(not(loom))]
+pub mod terminal;
+#[cfg(not(loom))]
 mod topic;
 #[cfg(not(loom))]
 mod trace;

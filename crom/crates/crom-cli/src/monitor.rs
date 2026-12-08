@@ -30,7 +30,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 /// Writer id of the daemon in the topics it brings in from outside.
-const GATEWAY_WRITER: &str = "gw";
+pub(crate) const GATEWAY_WRITER: &str = "gw";
 
 /// One shared memory slot: what one writer of a topic holds.
 #[derive(Debug, Clone)]
@@ -54,22 +54,24 @@ pub struct View {
     pub services: Vec<EndpointRecord>,
     /// Their shared memory.
     pub slots: Vec<LocalSlot>,
+    /// The shared memory of the hidden topics their services travel on: how much they are used.
+    pub service_slots: Vec<LocalSlot>,
     /// What the daemon sees outside; `None` if no daemon is serving the domain.
     pub outside: Option<GraphSnapshot>,
     /// What the cycles of the components of this machine are doing.
     pub cycles: Vec<StatusInfo>,
 }
 
-fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     Path::new("/proc").join(pid.to_string()).exists()
 }
 
-fn fqn(r: &EndpointRecord) -> String {
+pub(crate) fn fqn(r: &EndpointRecord) -> String {
     node_fqn(&r.namespace, &r.node).unwrap_or_else(|_| r.node.clone())
 }
 
 // How an outside entity is told apart from the local ones.
-fn origin(e: &GraphEntry) -> String {
+pub(crate) fn origin(e: &GraphEntry) -> String {
     if e.is_crom() {
         format!("crom@{}", e.host)
     } else {
@@ -83,23 +85,26 @@ impl View {
         let dir = domain.endpoints_dir();
         let found = scan(&dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
         // The hidden topics a service is made of are not shown as topics.
-        let (records, services): (Vec<EndpointRecord>, Vec<EndpointRecord>) = found
-            .into_iter()
-            .filter_map(|(_, r)| r.ok())
-            .filter(|r| !crom_core::endpoint::is_internal(&r.topic))
-            .partition(|r| matches!(r.direction, Direction::Publisher | Direction::Subscription));
+        let (internal, found): (Vec<EndpointRecord>, Vec<EndpointRecord>) =
+            found.into_iter().filter_map(|(_, r)| r.ok()).partition(|r| crom_core::endpoint::is_internal(&r.topic));
+        let (records, services): (Vec<EndpointRecord>, Vec<EndpointRecord>) =
+            found.into_iter().partition(|r| matches!(r.direction, Direction::Publisher | Direction::Subscription));
         let base = domain.shm_dir();
-        let topics: BTreeSet<&str> = records.iter().map(|r| r.topic.as_str()).collect();
-        let mut slots = Vec::new();
-        for topic in topics {
-            for writer in crom_shm::writers(base, topic).unwrap_or_default() {
-                let Ok(name) = crom_shm::slot_name(topic, &writer) else { continue };
-                // A slot may go away while we look: it is simply not there any more.
-                if let Ok(info) = crom_shm::inspect(base, &name) {
-                    slots.push(LocalSlot { topic: topic.to_string(), writer, info });
+        let slots_of = |topics: BTreeSet<&str>| {
+            let mut slots = Vec::new();
+            for topic in topics {
+                for writer in crom_shm::writers(base, topic).unwrap_or_default() {
+                    let Ok(name) = crom_shm::slot_name(topic, &writer) else { continue };
+                    // A slot may go away while we look: it is simply not there any more.
+                    if let Ok(info) = crom_shm::inspect(base, &name) {
+                        slots.push(LocalSlot { topic: topic.to_string(), writer, info });
+                    }
                 }
             }
-        }
+            slots
+        };
+        let slots = slots_of(records.iter().map(|r| r.topic.as_str()).collect());
+        let service_slots = slots_of(internal.iter().map(|r| r.topic.as_str()).collect());
         // A snapshot whose daemon is gone describes the past.
         let outside = GraphSnapshot::read(base).ok().flatten().filter(|g| alive(g.daemon_pid));
         // Of processes that are gone only the endpoints are shown, as dead; their cycles are not.
@@ -109,19 +114,19 @@ impl View {
             .map(|(_, info)| info)
             .filter(|info| info.alive)
             .collect();
-        Ok(View { mono_ns: crom_shm::monotonic_now_ns(), records, services, slots, outside, cycles })
+        Ok(View { mono_ns: crom_shm::monotonic_now_ns(), records, services, slots, service_slots, outside, cycles })
     }
 
     pub(crate) fn outside_entries(&self) -> &[GraphEntry] {
         self.outside.as_ref().map_or(&[], |g| g.entries.as_slice())
     }
 
-    fn daemon_pid(&self) -> Option<u32> {
+    pub(crate) fn daemon_pid(&self) -> Option<u32> {
         self.outside.as_ref().map(|g| g.daemon_pid)
     }
 
     // Node that writes a slot.
-    fn writer_node(&self, slot: &LocalSlot) -> String {
+    pub(crate) fn writer_node(&self, slot: &LocalSlot) -> String {
         if slot.writer == GATEWAY_WRITER {
             return "(outside)".to_string();
         }
@@ -142,7 +147,7 @@ impl View {
         nodes.into_iter().collect()
     }
 
-    fn outside_of(&self, kind: GraphKind, topic: &str) -> Vec<&GraphEntry> {
+    pub(crate) fn outside_of(&self, kind: GraphKind, topic: &str) -> Vec<&GraphEntry> {
         self.outside_entries().iter().filter(|e| e.kind == kind && e.name == topic).collect()
     }
 }
@@ -227,7 +232,7 @@ pub struct CycleRow {
 }
 
 impl CycleRow {
-    fn new(status: CycleStatus, now_mono_ns: u64) -> Self {
+    pub(crate) fn new(status: CycleStatus, now_mono_ns: u64) -> Self {
         // Three periods and at least a second without news.
         let patience = status.period_ns.saturating_mul(3).max(1_000_000_000);
         let quiet = now_mono_ns.saturating_sub(status.updated_mono_ns);
@@ -256,7 +261,7 @@ impl CycleRow {
         }
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         let s = &self.status;
         let hz = if s.period_ns == 0 { 0.0 } else { 1e9 / s.period_ns as f64 };
         let rate = if hz >= 10.0 { format!("{hz:.0} Hz") } else { format!("{hz:.1} Hz") };
@@ -593,9 +598,9 @@ pub struct Edge {
     pub via: &'static str,
 }
 
-const NOBODY: &str = "(nobody)";
+pub(crate) const NOBODY: &str = "(nobody)";
 
-fn outside_label(e: &GraphEntry) -> String {
+pub(crate) fn outside_label(e: &GraphEntry) -> String {
     format!("{} [{}]", e.node, origin(e))
 }
 

@@ -16,7 +16,8 @@
 
 use crom::{Component, Domain};
 use crom_cli::{
-    monitor, node_list, parse, topic_echo, topic_hz, topic_info, topic_list, Command, TraceAction, View, USAGE,
+    monitor, node_list, parse, topic_echo, topic_hz, topic_info, topic_list, Command, GraphMode, TraceAction, View,
+    USAGE,
 };
 use crom_idl::{Registry, ShareDirs};
 use std::io::Write;
@@ -63,7 +64,22 @@ fn run() -> Result<(), String> {
                 before = now;
             }
         }
-        Command::Graph { dot } => print!("{}", monitor::graph(&View::take(&domain)?, dot)),
+        Command::Graph { mode, all } => {
+            use std::io::IsTerminal;
+            let terminal = std::io::stdout().is_terminal();
+            match mode {
+                GraphMode::Live if terminal => crom_cli::livegraph::run(&domain, all)?,
+                GraphMode::Live | GraphMode::Table => print!("{}", monitor::graph(&View::take(&domain)?, false)),
+                GraphMode::Dot => print!("{}", monitor::graph(&View::take(&domain)?, true)),
+                GraphMode::Once => {
+                    // Rates need two looks.
+                    let before = View::take(&domain)?;
+                    std::thread::sleep(Duration::from_millis(500));
+                    let colors = terminal && std::env::var_os("NO_COLOR").is_none();
+                    print!("{}", crom_cli::livegraph::picture(Some(&before), &View::take(&domain)?, all, colors));
+                }
+            }
+        }
         Command::Why { topic } => {
             let topic = crom_core::names::resolve("/", "crom", &topic).map_err(|e| e.to_string())?;
             print!("{}", monitor::why(&View::take(&domain)?, &topic));

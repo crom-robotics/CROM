@@ -29,6 +29,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 pub mod bag;
+pub mod livegraph;
 pub mod monitor;
 pub mod param;
 pub mod trace;
@@ -42,7 +43,9 @@ usage: crom <command>
   ps [--json]                       components and nodes: where they run, state, inputs and outputs
   top [--once] [--period S] [--json]
                                     topics: writers, readers, rate, age, size, memory, reader lag
-  graph [--dot]                     who is really connected to whom
+  graph [--once | --table | --dot] [--all]
+                                    the system as a live map: boxes coloured by health,
+                                    ─ topics, ═ services, ≡ actions, and what flows on them
   why <topic>                       what is going on with a topic
   node list                         nodes of the domain
   topic list [-t]                   topics; -t adds their types
@@ -475,10 +478,12 @@ pub enum Command {
         /// Machine-readable output.
         json: bool,
     },
-    /// `graph [--dot]`
+    /// `graph [--once | --table | --dot] [--all]`
     Graph {
-        /// Graphviz output.
-        dot: bool,
+        /// How it is shown.
+        mode: GraphMode,
+        /// With the topics every component has (`/rosout`, `/parameter_events`...).
+        all: bool,
     },
     /// `why <topic>`
     Why {
@@ -580,6 +585,19 @@ pub enum Command {
     Help,
 }
 
+/// How `crom graph` shows the system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphMode {
+    /// The live map in the terminal (a table when the output is not a terminal).
+    Live,
+    /// One picture of the map.
+    Once,
+    /// The connections, one per line.
+    Table,
+    /// Graphviz.
+    Dot,
+}
+
 /// What `crom trace` does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TraceAction {
@@ -641,8 +659,26 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             }
             Ok(Command::Top { once, period, json })
         }
-        ["graph"] => Ok(Command::Graph { dot: false }),
-        ["graph", "--dot"] => Ok(Command::Graph { dot: true }),
+        ["graph", rest @ ..] => {
+            let (mut mode, mut all) = (GraphMode::Live, false);
+            for word in rest {
+                let chosen = match *word {
+                    "--all" => {
+                        all = true;
+                        continue;
+                    }
+                    "--once" => GraphMode::Once,
+                    "--table" => GraphMode::Table,
+                    "--dot" => GraphMode::Dot,
+                    other => return Err(format!("graph: unexpected argument '{other}'")),
+                };
+                if mode != GraphMode::Live {
+                    return Err("graph: --once, --table and --dot go one at a time".to_string());
+                }
+                mode = chosen;
+            }
+            Ok(Command::Graph { mode, all })
+        }
         ["why", topic] if !topic.starts_with('-') => Ok(Command::Why { topic: topic.to_string() }),
         ["service", "list"] => Ok(Command::ServiceList { with_types: false }),
         ["service", "list", "-t"] => Ok(Command::ServiceList { with_types: true }),

@@ -3,7 +3,7 @@
 ```
 crom ps [--json]                       components and nodes
 crom top [--once] [--period S] [--json]  topics, live
-crom graph [--dot]                     who is connected to whom
+crom graph [--once|--table|--dot] [--all]  the live map: who is connected to whom
 crom why <topic>                       what is going on with a topic
 crom trace stats|gantt|hist|record     what the components executed, and when
 crom lifecycle list|get|set            the life cycle of the components
@@ -88,6 +88,45 @@ It refreshes every second (`--period`). `--once` prints one table; `--json` is f
 
 ## `crom graph`
 
+The live map of the system, in the terminal: a box for each component or node, a line for
+each connection, and the colour of each saying how it is doing.
+
+```
+   ╔════════════╗           ╭────────────────╮             ╭───────────────╮          ╭───────────────╮
+   ║ /driver    ║─/scan─┐   │ /sensors       │─/points──*  │ /localizer    │─/pose─┐  │ /controller   │─/cmd_vel─┐
+┌─▶║ ROS 2      ║       *──▶│ running 200 Hz │         ┌┼─▶│ running 50 Hz │       └*▶│ running 30 Hz │          │
+│  ║            ║─/tf───*┐  │                │         ││  │               │          ╰───────────────╯          *
+│  ║            ║        ├─▶│                │         │└─▶│               │                                     │
+│  ╚════════════╝        │  ╰────────────────╯         │   ╰───────────────╯                                     │
+│                        └─────────────────────────────┘                                                         │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Boxes.** Rounded: a CROM component of this machine, with its state and its rate. Double:
+  a ROS 2 node or a component of another machine, seen through `cromd`. Dashed: `nobody`,
+  the other end of a reader nothing feeds or of a client nothing serves.
+- **Lines.** `─` a topic, `═` a service, `≡` an action, with its name on it. A line goes
+  from who writes to who reads (`▶`); a topic read by several boxes is one line that
+  branches. Topics between the same two boxes are one line: `/odom +2` stands for three.
+- **Colours.** Green, fine; yellow, to look at (cycles held, late, not active, old data);
+  red, wrong (dead, stalled, types that do not agree, a client nobody serves); grey, quiet
+  (nothing flows, or a goal nobody has sent yet); cyan, outside: seen, not measured.
+- **What moves.** `*` runs along a topic while data flows, faster the higher the rate.
+  `?` and `!` go and come on a service, `>` and `<` on an action.
+
+Keys: `Tab` and `Shift-Tab` choose a box or a line, and the pane below says all about it
+(its topics, rates, ages, problems); the arrows or `hjkl` move the picture; `/` keeps only
+what matches; `a` shows the topics every component has (`/rosout`, `/parameter_events`,
+lifecycle and parameter services), hidden by default as `--all` does; `p` stops the
+picture; `q` leaves.
+
+Boxes go in columns from who writes to who reads. In a loop (the robot's driver feeds the
+sensors, the controller feeds the driver) the box that writes most more than it reads, the
+driver, comes first, and the line that closes the loop goes back below the boxes.
+
+`--once` prints the picture once, with colours on a terminal (`NO_COLOR` turns them off).
+`--table` prints the connections as a table:
+
 ```
 FROM            TOPIC     TO                VIA
 /talker         /chatter  /listener         shm
@@ -95,10 +134,10 @@ FROM            TOPIC     TO                VIA
 /talker [ros2]  /chatter  /listener         cromd
 ```
 
-The connections this machine takes part in. `shm` is a reader really attached to the memory
-of a writer, not just two endpoints with the same topic name; `cromd` goes through the
-gateway. A writer nobody reads, or a reader nothing feeds, shows `(nobody)` on the other
-side. `--dot` prints Graphviz.
+`shm` is a reader really attached to the memory of a writer, not just two endpoints with
+the same topic name; `cromd` goes through the gateway. A writer nobody reads, or a reader
+nothing feeds, shows `(nobody)` on the other side. `--dot` prints Graphviz. When the output
+is not a terminal, `crom graph` prints the table.
 
 ## `crom why <topic>`
 

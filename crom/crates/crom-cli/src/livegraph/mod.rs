@@ -1,0 +1,368 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! `crom graph`: the map of a system, alive in the terminal.
+//!
+//! A box per component (green: fine; yellow: held, late or not active; red: dead, stalled,
+//! or reading what nobody writes), a line per connection (`─` topics, `═` services, `≡`
+//! actions) coloured the same way, and marks running along them while data flows, in the
+//! direction it flows. Nothing is subscribed to: it reads what `crom ps`, `top` and `why`
+//! read.
+
+pub mod layout;
+pub mod model;
+pub mod render;
+
+use crate::monitor::View;
+use crom_core::domain::Domain;
+use layout::Layout;
+use model::{Health, LinkKind, Model};
+use render::{Motion, Selected};
+use std::io::Write;
+use std::time::{Duration, Instant};
+
+/// How often the system is looked at, and how far back the rates are measured.
+const LOOK_EVERY: Duration = Duration::from_millis(500);
+const RATE_OVER: Duration = Duration::from_millis(1000);
+/// How often the picture is drawn: what moves needs it.
+const FRAME: Duration = Duration::from_millis(80);
+/// Lines below the picture: the detail of what is selected.
+const DETAIL_LINES: usize = 6;
+
+/// The map of `now`, laid out.
+pub fn map(before: Option<&View>, now: &View, all: bool, filter: &str) -> (Model, Layout) {
+    let mut model = model::model(before, now, all);
+    if !filter.is_empty() {
+        let keep: std::collections::BTreeSet<String> = model
+            .links
+            .iter()
+            .filter(|l| {
+                l.name.contains(filter)
+                    || l.from.contains(filter)
+                    || l.to.contains(filter)
+                    || l.detail.iter().any(|d| d.contains(filter))
+            })
+            .flat_map(|l| [l.from.clone(), l.to.clone()])
+            .chain(model.boxes.iter().filter(|b| b.id.contains(filter)).map(|b| b.id.clone()))
+            .collect();
+        model.boxes.retain(|b| keep.contains(&b.id));
+        model.links.retain(|l| keep.contains(&l.from) && keep.contains(&l.to));
+    }
+    let layout = layout::layout(&model);
+    (model, layout)
+}
+
+/// `crom graph --once`: one picture, with colours if asked for.
+pub fn picture(before: Option<&View>, now: &View, all: bool, colors: bool) -> String {
+    let (model, layout) = map(before, now, all, "");
+    let canvas = render::draw(&model, &layout, None, Motion { t: 0.0, on: false });
+    let mut out = canvas.lines(0, canvas.width, colors).join("\n");
+    out.push('\n');
+    out.push_str(&legend(&model, colors));
+    out.push('\n');
+    out
+}
+
+fn legend(model: &Model, colors: bool) -> String {
+    let paint = |health: Health, text: &str| {
+        if colors {
+            format!(
+                "\x1b[{}m{text}\x1b[0m",
+                match render::color_of(health) {
+                    render::Color::Green => "32",
+                    render::Color::Yellow => "33",
+                    render::Color::Red => "31",
+                    render::Color::Grey => "90",
+                    render::Color::Cyan => "36",
+                    render::Color::Plain => "39",
+                }
+            )
+        } else {
+            text.to_string()
+        }
+    };
+    let count = |h: Health| {
+        model.boxes.iter().filter(|b| b.health == h).count() + model.links.iter().filter(|l| l.health == h).count()
+    };
+    let mut out = format!(
+        "{} components and nodes, {} links: {} {} {} {}",
+        model.boxes.len(),
+        model.links.len(),
+        paint(Health::Ok, &format!("{} fine", count(Health::Ok))),
+        paint(Health::Warn, &format!("{} to look at", count(Health::Warn))),
+        paint(Health::Bad, &format!("{} wrong", count(Health::Bad))),
+        paint(Health::Idle, &format!("{} quiet", count(Health::Idle))),
+    );
+    out.push_str("   ─ topic  ═ service  ≡ action");
+    if !model.daemon {
+        out.push_str(&paint(Health::Warn, "   (cromd is not running: nothing outside this machine is seen)"));
+    }
+    out
+}
+
+// The terminal while the map is shown: raw, on the other screen, without a cursor; given
+// back as it was, whatever happens.
+struct Terminal {
+    _raw: crom_shm::terminal::RawMode,
+}
+
+impl Terminal {
+    fn enter() -> Result<Self, String> {
+        let raw = crom_shm::terminal::RawMode::enter()
+            .map_err(|_| "crom graph needs a terminal (try crom graph --once)".to_string())?;
+        print!("\x1b[?1049h\x1b[?25l");
+        let _ = std::io::stdout().flush();
+        Ok(Terminal { _raw: raw })
+    }
+
+    fn size() -> (usize, usize) {
+        crom_shm::terminal::size().unwrap_or((120, 40))
+    }
+
+    fn keys(wait: Duration) -> Vec<u8> {
+        crom_shm::terminal::read_keys(wait)
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        print!("\x1b[0m\x1b[?25h\x1b[?1049l");
+        let _ = std::io::stdout().flush();
+    }
+}
+
+/// What a key does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Key {
+    /// Tab: the next box or link.
+    Next,
+    /// Shift-Tab: the previous one.
+    Previous,
+    /// The arrows: move the picture.
+    Left,
+    /// See [`Key::Left`].
+    Right,
+    /// See [`Key::Left`].
+    Up,
+    /// See [`Key::Left`].
+    Down,
+    /// Any other key.
+    Char(char),
+    /// Enter.
+    Enter,
+    /// Backspace.
+    Erase,
+    /// Escape.
+    Escape,
+}
+
+/// The keys in some bytes read from the terminal.
+pub fn keys(bytes: &[u8]) -> Vec<Key> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &bytes[i..];
+        let (key, used) = match rest {
+            [0x1b, b'[', b'A', ..] => (Key::Up, 3),
+            [0x1b, b'[', b'B', ..] => (Key::Down, 3),
+            [0x1b, b'[', b'C', ..] => (Key::Right, 3),
+            [0x1b, b'[', b'D', ..] => (Key::Left, 3),
+            [0x1b, b'[', b'Z', ..] => (Key::Previous, 3),
+            [0x1b, ..] => (Key::Escape, 1),
+            [b'\t', ..] => (Key::Next, 1),
+            [b'\r' | b'\n', ..] => (Key::Enter, 1),
+            [0x7f | 0x08, ..] => (Key::Erase, 1),
+            [b, ..] => (Key::Char(char::from(*b)), 1),
+            [] => break,
+        };
+        out.push(key);
+        i += used;
+    }
+    out
+}
+
+// What is being typed after `/`, if anything.
+struct State {
+    selected: Option<Selected>,
+    scroll: (usize, usize),
+    paused: bool,
+    all: bool,
+    filter: String,
+    typing: Option<String>,
+}
+
+impl State {
+    // The things that can be chosen, in order: boxes, then links.
+    fn choices(model: &Model) -> Vec<Selected> {
+        (0..model.boxes.len()).map(Selected::Box).chain((0..model.links.len()).map(Selected::Link)).collect()
+    }
+
+    fn step(&mut self, model: &Model, forward: bool) {
+        let choices = Self::choices(model);
+        if choices.is_empty() {
+            self.selected = None;
+            return;
+        }
+        let now = self.selected.and_then(|s| choices.iter().position(|c| *c == s));
+        let next = match (now, forward) {
+            (None, true) => 0,
+            (None, false) => choices.len() - 1,
+            (Some(i), true) => (i + 1) % choices.len(),
+            (Some(i), false) => (i + choices.len() - 1) % choices.len(),
+        };
+        self.selected = Some(choices[next]);
+    }
+}
+
+fn detail(model: &Model, selected: Option<Selected>) -> Vec<String> {
+    match selected {
+        Some(Selected::Box(v)) => model.boxes.get(v).map(|b| b.detail.clone()).unwrap_or_default(),
+        Some(Selected::Link(k)) => model
+            .links
+            .get(k)
+            .map(|l| {
+                let kind = match l.kind {
+                    LinkKind::Topic => "topic",
+                    LinkKind::Service => "service",
+                    LinkKind::Action => "action",
+                };
+                let mut lines = vec![format!("{kind} {}: {} → {}", l.name, l.from, l.to)];
+                lines.extend(l.detail.iter().skip(1).cloned());
+                lines
+            })
+            .unwrap_or_default(),
+        None => vec!["Tab/Shift-Tab: choose a box or a link   arrows: move the picture   /: filter   a: all topics   p: pause   q: quit".to_string()],
+    }
+}
+
+/// `crom graph`: the live map, until `q` or Ctrl-C.
+pub fn run(domain: &Domain, all: bool) -> Result<(), String> {
+    crom::shutdown::install().map_err(|e| e.to_string())?;
+    let terminal = Terminal::enter()?;
+    let start = Instant::now();
+    let mut views: Vec<View> = vec![View::take(domain)?];
+    let mut looked = Instant::now();
+    let mut state = State { selected: None, scroll: (0, 0), paused: false, all, filter: String::new(), typing: None };
+    loop {
+        if crom::shutdown::requested() {
+            break;
+        }
+        if looked.elapsed() >= LOOK_EVERY {
+            views.push(View::take(domain)?);
+            looked = Instant::now();
+            // Keep what the rates are measured against, and no more.
+            let newest = views.last().map_or(0, |v| v.mono_ns);
+            let over = u64::try_from(RATE_OVER.as_nanos()).unwrap_or(u64::MAX);
+            while views.len() > 2 && newest.saturating_sub(views[1].mono_ns) >= over {
+                views.remove(0);
+            }
+        }
+        let now = views.last().expect("a view");
+        let before = if views.len() > 1 { views.first() } else { None };
+        let (model, layout) = map(before, now, state.all, &state.filter);
+        // A choice that is gone is forgotten.
+        state.selected = state.selected.filter(|s| match *s {
+            Selected::Box(v) => v < model.boxes.len(),
+            Selected::Link(k) => k < model.links.len(),
+        });
+
+        let (cols, rows) = Terminal::size();
+        let picture_rows = rows.saturating_sub(DETAIL_LINES + 2).max(3);
+        // The chosen box in sight.
+        if let Some(Selected::Box(v)) = state.selected {
+            let p = &layout.boxes[v];
+            if p.x < state.scroll.0 || p.x + p.width > state.scroll.0 + cols {
+                state.scroll.0 = p.x.saturating_sub(2);
+            }
+            if p.y < state.scroll.1 || p.y + p.height > state.scroll.1 + picture_rows {
+                state.scroll.1 = p.y.saturating_sub(1);
+            }
+        }
+        state.scroll.0 = state.scroll.0.min(layout.width.saturating_sub(cols));
+        state.scroll.1 = state.scroll.1.min(layout.height.saturating_sub(picture_rows));
+
+        let t = start.elapsed().as_secs_f64();
+        let canvas = render::draw(&model, &layout, state.selected, Motion { t, on: !state.paused });
+        let mut frame = String::from("\x1b[H");
+        let title = format!(
+            " crom graph — domain {}{}{}",
+            domain.id(),
+            if state.paused { "  [paused]" } else { "" },
+            if state.filter.is_empty() { String::new() } else { format!("  [filter: {}]", state.filter) }
+        );
+        frame.push_str(&format!("\x1b[1m{}\x1b[0m\x1b[K\r\n", layout::fit(&title, cols)));
+        let lines = canvas.lines(state.scroll.0, cols, true);
+        for row in 0..picture_rows {
+            let line = lines.get(state.scroll.1 + row).map_or("", String::as_str);
+            frame.push_str(line);
+            frame.push_str("\x1b[K\r\n");
+        }
+        frame.push_str(&legend(&model, true));
+        frame.push_str("\x1b[K\r\n");
+        let mut below = detail(&model, state.selected);
+        if let Some(typing) = &state.typing {
+            below = vec![format!("filter: {typing}_   (Enter: apply, Esc: cancel)")];
+        }
+        for i in 0..DETAIL_LINES {
+            let line = below.get(i).map_or("", String::as_str);
+            frame.push_str(&layout::fit(line, cols));
+            frame.push_str("\x1b[K");
+            if i + 1 < DETAIL_LINES {
+                frame.push_str("\r\n");
+            }
+        }
+        print!("{frame}");
+        let _ = std::io::stdout().flush();
+
+        for key in keys(&Terminal::keys(FRAME)) {
+            if let Some(typing) = state.typing.as_mut() {
+                match key {
+                    Key::Enter => {
+                        state.filter = state.typing.take().unwrap_or_default();
+                        state.selected = None;
+                    }
+                    Key::Escape => state.typing = None,
+                    Key::Erase => {
+                        typing.pop();
+                    }
+                    Key::Char(c) if !c.is_control() => typing.push(c),
+                    _ => {}
+                }
+                continue;
+            }
+            match key {
+                Key::Char('q') => {
+                    drop(terminal);
+                    return Ok(());
+                }
+                Key::Next => state.step(&model, true),
+                Key::Previous => state.step(&model, false),
+                Key::Char('p') => state.paused = !state.paused,
+                Key::Char('a') => state.all = !state.all,
+                Key::Char('/') => state.typing = Some(state.filter.clone()),
+                Key::Escape => {
+                    state.selected = None;
+                    state.filter.clear();
+                }
+                Key::Left | Key::Char('h') => state.scroll.0 = state.scroll.0.saturating_sub(8),
+                Key::Right | Key::Char('l') => state.scroll.0 += 8,
+                Key::Up | Key::Char('k') => state.scroll.1 = state.scroll.1.saturating_sub(4),
+                Key::Down | Key::Char('j') => state.scroll.1 += 4,
+                _ => {}
+            }
+        }
+    }
+    drop(terminal);
+    Ok(())
+}

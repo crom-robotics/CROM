@@ -16,7 +16,7 @@
 
 use crom::{Component, Domain, Options, Value};
 use crom_cli::monitor::{self, Edge};
-use crom_cli::{node_list, parse, topic_list, Command, View};
+use crom_cli::{node_list, parse, topic_list, Command, GraphMode, View};
 use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
 use crom_idl::MemorySource;
 use std::path::PathBuf;
@@ -109,8 +109,12 @@ fn command_line() {
         parse(&args(&["top", "--json", "--period", "0.25", "--once"])),
         Ok(Command::Top { once: true, period: Duration::from_millis(250), json: true })
     );
-    assert_eq!(parse(&args(&["graph"])), Ok(Command::Graph { dot: false }));
-    assert_eq!(parse(&args(&["graph", "--dot"])), Ok(Command::Graph { dot: true }));
+    assert_eq!(parse(&args(&["graph"])), Ok(Command::Graph { mode: GraphMode::Live, all: false }));
+    assert_eq!(parse(&args(&["graph", "--dot"])), Ok(Command::Graph { mode: GraphMode::Dot, all: false }));
+    assert_eq!(parse(&args(&["graph", "--once", "--all"])), Ok(Command::Graph { mode: GraphMode::Once, all: true }));
+    assert_eq!(parse(&args(&["graph", "--table"])), Ok(Command::Graph { mode: GraphMode::Table, all: false }));
+    assert!(parse(&args(&["graph", "--once", "--dot"])).is_err(), "one way at a time");
+    assert!(parse(&args(&["graph", "--colour"])).is_err());
     assert_eq!(parse(&args(&["why", "/scan"])), Ok(Command::Why { topic: "/scan".into() }));
     assert_eq!(parse(&args(&["service", "list"])), Ok(Command::ServiceList { with_types: false }));
     assert_eq!(parse(&args(&["service", "list", "-t"])), Ok(Command::ServiceList { with_types: true }));
