@@ -57,6 +57,10 @@ A topic can have any number of writers and readers, CROM components and ROS 2 no
   writer. A reader that arrives later does not get values left by a writer that is gone.
 - **A writer of another type on the same topic** is an error for the readers while it is
   there, not silent garbage.
+- **A shared memory that is full** is an error when a topic is made, that says how much was
+  needed and how much is left, never a process killed when it writes: every topic takes its
+  memory when it is made. `/dev/shm` is half of the memory by default; in a container, give
+  it room (`--shm-size`): a navigation stack takes more than 512 MiB.
 
 ## Private by default
 

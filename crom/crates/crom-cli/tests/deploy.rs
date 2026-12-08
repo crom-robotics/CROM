@@ -465,7 +465,8 @@ fn what_the_doctor_finds_and_what_it_says_to_do() {
     fail("free_kb", "500000", "needs more than 1 GiB");
     warn("free_kb", "3000000", "a few releases fit");
     warn("ntp", "no", "install chrony");
-    warn("shm_kb", "65536", "big messages");
+    warn("shm_kb", "65536", "a navigation stack");
+    warn("shm_kb", "524288", "a navigation stack");
     fail("shm_kb", "", "there is no /dev/shm");
     fail("rtprio", "0", "add `crom - rtprio 99`");
     fail("rtprio", "49", "sudo systemctl restart user@1001");

@@ -183,6 +183,17 @@ $ export CROM_SSH_OPTIONS="-i $PWD/fake_key"      # extra ssh options for crom
 $ crom deploy init --robot custom --ssh crom@localhost:2222 --platform linux-64
 ```
 
+`start.sh <key> <port> <name> host` puts it on the network of this computer, as a robot on
+the same network: its daemon reaches the Zenoh router and the ROS 2 nodes here (a
+simulator), and its sshd listens on the port given; its shared memory (4 GiB) is its own,
+as another machine's. EasyNav has a workspace that does it all with a simulated Kobuki
+(`deploy/kobuki_simulation` of EasyNavigation, branch `crom`): the robot, Gazebo, the
+deploy, a goal sent, and the Kobuki arriving.
+
+How much shared memory a robot needs is how much its topics take: a navigation stack takes
+more than 512 MiB. `crom doctor` warns below 1 GiB; a robot without enough is told when a
+topic cannot be made, with what was needed.
+
 ## Commands
 
 ```

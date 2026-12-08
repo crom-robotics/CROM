@@ -45,7 +45,8 @@ pub struct Check {
 /// The least free space for a release and its environment, and what is too little.
 const FREE_WARN_KB: u64 = 4 * 1024 * 1024;
 const FREE_FAIL_KB: u64 = 1024 * 1024;
-const SHM_WARN_KB: u64 = 256 * 1024;
+// A navigation stack took more than 512 MiB of it.
+const SHM_WARN_KB: u64 = 1024 * 1024;
 
 /// The root of a machine as the shell on it writes it.
 pub fn shell_root(machine: &Machine) -> String {
@@ -171,7 +172,7 @@ pub fn evaluate(system: &System, machine: &Machine, answers: &str) -> Vec<Check>
     }
     match get("shm_kb").parse::<u64>() {
         Ok(n) if n < SHM_WARN_KB => {
-            say(Level::Warn, format!("/dev/shm holds {}: big messages (images, clouds) need more", kb(n)))
+            say(Level::Warn, format!("/dev/shm holds {}: a navigation stack, images or clouds need more (it is half of the memory by default)", kb(n)))
         }
         Ok(n) => say(Level::Ok, format!("/dev/shm holds {}", kb(n))),
         Err(_) => say(Level::Fail, "there is no /dev/shm: CROM keeps its topics there".to_string()),

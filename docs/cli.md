@@ -167,6 +167,11 @@ The type is only needed when nobody declares the topic.
 `echo` prints the newest message of each writer; if a writer publishes several times
 between two reads, the intermediate ones are not shown (a topic holds its latest value).
 
+What ROS 2 nodes and other machines publish comes through `cromd`: these commands start it
+when it is not running, as any component does (`CROM_AUTOSTART=0` says no). When nothing
+arrives before `--timeout`, `echo` says so, and that no `cromd` serves the domain if that
+is why.
+
 ## `crom service list`, `crom action list`
 
 Services of the components of this machine, and services and actions offered by ROS 2
@@ -241,8 +246,21 @@ Resets: 2
 
 What time it is in the domain and who says so: `system`, `sim` (the daemon follows
 `/clock`, which it does by itself while a ROS 2 node publishes it) or `replay` (`crom bag
-play --clock`). A pace of zero is time that advances only when its source says so; the
-resets count the times time was set back. `Daemon:` says what the daemon does with it.
+play --clock`) or `common` (the time of another machine of the domain, which this one
+follows). A pace of zero is time that advances only when its source says so; the resets
+count the times time was set back. `Daemon:` says what the daemon does with it.
+
+When there are other machines, `Common:` says whom this one follows, how far apart they
+are, how sure that is and how the clocks drift (or that the system keeps them
+synchronized, or that this machine is the reference). `Clocks outside:` lists the clocks of
+the ROS 2 nodes it hears from, each with how far it is, its topics, and whether the stamps
+of their headers are moved to this machine's:
+
+```
+Common: follows challenger: 0.0 ms apart, ±0.3 ms, drift 0 ppm
+Clocks outside:
+  a clock 1500 ms behind, the stamps of its headers are moved: /scan, /tf
+```
 
 `crom clock pin system` keeps the clock the system's whoever publishes `/clock` (a real
 robot), and `crom clock pin sim` makes it follow `/clock`, standing still until a node
