@@ -6,23 +6,28 @@ nodes, and shows the tools to look at the running system.
 ## Requirements
 
 - Linux.
-- [Pixi](https://pixi.sh). It brings everything else: ROS 2 Rolling (from RoboStack), the
-  Rust toolchain and the Zenoh libraries.
+- ROS 2 Rolling, with `rosdep` and `colcon`.
+- An Ada compiler (`gnat` and `gprbuild`) only for the Ada examples.
 
 ## Build
 
+The examples live in their own repository,
+[crom_examples](https://github.com/crom-robotics/crom_examples). Clone both into a workspace:
+
 ```bash
-git clone https://github.com/crom-robotics/CROM.git
-cd CROM
-pixi run test          # optional: builds the core and runs its test suite
-pixi shell -e pkg      # a shell with ROS 2 Rolling and the CROM packages installed
+mkdir -p crom_ws/src && cd crom_ws
+git clone https://github.com/crom-robotics/CROM.git src/CROM
+git clone https://github.com/crom-robotics/crom_examples.git src/crom_examples
+rosdep install --from-paths src --ignore-src -y   # cargo, rmw_zenoh_cpp, the demo nodes...
+colcon build --symlink-install
+source install/setup.bash
 ```
 
-The first `pixi shell -e pkg` builds and installs the packages (`crom`,
-`crom_cpp`, `crom_py`, `crom_examples`, `crom_bench`). Open that shell in every terminal you use below.
+Source `install/setup.bash` in every terminal you use below.
 
-> Building in a regular ROS 2 Rolling workspace also works: clone into `src/` and run
-> `colcon build`. You need `cargo` and `rmw_zenoh_cpp` installed.
+> [Pixi](https://pixi.sh) also works for the core: inside the CROM repository, `pixi run test`
+> builds it and runs its test suite, and `pixi shell -e pkg` opens a shell with ROS 2 Rolling
+> (from RoboStack) and the CROM packages installed, without the examples.
 
 ## 1. Two CROM components
 
@@ -155,7 +160,7 @@ A step that does not return at all shows as `stalled`. `crom ps --json` gives th
 figures to a program.
 
 `relay_cpp`, `relay_py` and `relay_ada` are the same program in the other languages; the
-source of each is in [`src/crom_examples`](../src/crom_examples) (`src/bin/relay.rs`,
+source of each is in [crom_examples](https://github.com/crom-robotics/crom_examples) (`src/bin/relay.rs`,
 `cpp/relay.cpp`, `py/relay.py`, `ada/relay.adb`). While it runs, `crom topic echo /relay`
 and `ros2 topic echo /relay` show what it writes.
 

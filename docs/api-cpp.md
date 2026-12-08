@@ -67,7 +67,7 @@ target_link_libraries(my_node crom_cpp::crom_cpp crom::sensor_msgs crom::geometr
 
 The types of a package of ROS 2 interfaces come from one package that generates them
 once, from the installed definitions, and installs them: `crom_sensor_msgs` for
-`sensor_msgs`, and so on (the usual ones are in [`src/crom_interfaces`](../src/crom_interfaces)). Linking `crom::sensor_msgs` is all it takes. They are
+`sensor_msgs`, and so on (the usual ones are in [`crom_interfaces`](../crom_interfaces)). Linking `crom::sensor_msgs` is all it takes. They are
 included and named as in ROS 2:
 
 ```cpp

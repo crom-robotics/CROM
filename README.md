@@ -97,15 +97,18 @@ A ROS 2 `listener` hears this talker, and this listener hears a ROS 2 `talker`.
 
 ## By Crom! Try it
 
-The workspace uses [Pixi](https://pixi.sh) with ROS 2 Rolling from RoboStack:
+In a ROS 2 Rolling workspace, with the examples next to CROM:
 
 ```bash
-git clone https://github.com/crom-robotics/CROM.git && cd CROM
-pixi run test          # build the core and run its test suite
-pixi shell -e pkg      # a shell with ROS 2 Rolling and the CROM packages installed
+mkdir -p crom_ws/src && cd crom_ws
+git clone https://github.com/crom-robotics/CROM.git src/CROM
+git clone https://github.com/crom-robotics/crom_examples.git src/crom_examples
+rosdep install --from-paths src --ignore-src -y
+colcon build --symlink-install
+source install/setup.bash
 ```
 
-Inside that shell, one command per terminal:
+Then, one command per terminal:
 
 ```bash
 ros2 run rmw_zenoh_cpp rmw_zenohd     # the Zenoh router ROS 2 uses
@@ -117,7 +120,7 @@ crom top                              # what the system is doing
 The first component starts the `cromd` daemon, which connects CROM with the ROS 2 graph:
 there is nothing to launch for it.
 
-It also builds with `colcon build` in a regular ROS 2 Rolling workspace.
+[Pixi](https://pixi.sh) with ROS 2 Rolling from RoboStack also works for the core: `pixi run test`.
 
 ## Documentation
 
@@ -134,14 +137,14 @@ It also builds with `colcon build` in a regular ROS 2 Rolling workspace.
 
 | Package | Contents |
 |---|---|
-| [`crom`](src/crom) | The core, the `cromd` daemon and the `crom` command |
-| [`crom_cpp`](src/crom_cpp) | The C++ API |
-| [`crom_py`](src/crom_py) | The Python API |
-| [`crom_ada`](src/crom_ada) | The Ada API, built where an Ada compiler is installed |
-| [`crom_idl`](src/crom_idl) | Generates the types of a package of ROS 2 interfaces, once, and installs them |
-| [`crom_interfaces`](src/crom_interfaces) | The types of the usual ROS 2 interface packages: `crom_std_msgs`, `crom_sensor_msgs`... |
-| [`crom_examples`](src/crom_examples) | Small components that talk to each other and to ROS 2 nodes |
-| [`crom_bench`](src/crom_bench) | The same publisher and subscriber as CROM components and as ROS 2 nodes, to measure |
+| [`crom`](crom) | The core, the `cromd` daemon and the `crom` command |
+| [`crom_cpp`](crom_cpp) | The C++ API |
+| [`crom_py`](crom_py) | The Python API |
+| [`crom_ada`](crom_ada) | The Ada API, built where an Ada compiler is installed |
+| [`crom_idl`](crom_idl) | Generates the types of a package of ROS 2 interfaces, once, and installs them |
+| [`crom_interfaces`](crom_interfaces) | The types of the usual ROS 2 interface packages: `crom_std_msgs`, `crom_sensor_msgs`... |
+| [`crom_examples`](https://github.com/crom-robotics/crom_examples) (own repository) | Small components that talk to each other and to ROS 2 nodes |
+| [`crom_bench`](crom_bench) | The same publisher and subscriber as CROM components and as ROS 2 nodes, to measure |
 
 ## The name
 

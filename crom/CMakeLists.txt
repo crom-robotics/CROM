@@ -21,6 +21,8 @@ set(CROM_CARGO_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo")
 # Tells the crom-zenoh build script where libzenohc is and which compiler to use.
 # zenoh-c's own CMake package (installed by zenoh_cpp_vendor) says where it is,
 # whatever the layout of the distribution.
+# zenoh_cpp_vendor first: with apt packages zenohc lives in opt/zenoh_cpp_vendor.
+find_package(zenoh_cpp_vendor REQUIRED)
 find_package(zenohc REQUIRED)
 get_target_property(CROM_ZENOHC_LIBRARY zenohc::shared IMPORTED_LOCATION)
 get_filename_component(CROM_ZENOHC_LIBDIR "${CROM_ZENOHC_LIBRARY}" DIRECTORY)
@@ -53,8 +55,8 @@ install(CODE "execute_process(COMMAND \${CMAKE_COMMAND} -E create_symlink libcro
 install(DIRECTORY crates/crom-sys/include/ DESTINATION include)
 ament_export_include_directories(include)
 ament_export_libraries(crom_c)
-set(AMENT_CMAKE_ENVIRONMENT_HOOKS_DESC_library_path "prepend-non-duplicate;LIBRARY_PATH;lib")
-ament_environment_hooks(env-hooks/library_path.sh.in)
+set(AMENT_CMAKE_ENVIRONMENT_HOOKS_DESC_crom_library_path "prepend-non-duplicate;LIBRARY_PATH;lib")
+ament_environment_hooks(env-hooks/crom_library_path.sh.in)
 
 # Messages serialized by ROS 2 itself, for the tests of the language APIs
 install(FILES crates/crom-idl/tests/data/cdr_fixtures.txt DESTINATION share/${PROJECT_NAME}/test)

@@ -6,7 +6,7 @@ authors = ["Francisco Martín Rico <fmrico@gmail.com>"]
 channels = ["https://prefix.dev/robostack-rolling", "conda-forge"]
 platforms = ["linux-64", "linux-aarch64", "osx-arm64", "win-64"]
 
-# Packages in src/ are built from source by Pixi (no colcon, no overlay)
+# The packages at the root are built from source by Pixi (no colcon, no overlay)
 preview = ["pixi-build"]
 
 [workspace.dependencies]
@@ -19,13 +19,13 @@ RMW_IMPLEMENTATION = "rmw_zenoh_cpp"
 [tasks]
 router = "ros2 run rmw_zenoh_cpp rmw_zenohd"
 # Rust workspace, through a wrapper that cleans the environment and caps memory
-test = "tools/cargo.sh build -p crom-sys && tools/cargo.sh test --workspace && CROM_PKG=crom_examples tools/cargo.sh test && CROM_PKG=crom_bench tools/cargo.sh test"
+test = "tools/cargo.sh build -p crom-sys && tools/cargo.sh test --workspace && CROM_PKG=crom_bench tools/cargo.sh test"
 # The same tests optimized, as the ROS build runs them: timing bugs show up here
 test-release = "tools/cargo.sh build --release -p crom-sys && tools/cargo.sh test --release --workspace"
-lint = "tools/cargo.sh clippy --workspace --all-targets -- -D warnings && CROM_PKG=crom_examples tools/cargo.sh clippy --all-targets -- -D warnings && CROM_PKG=crom_bench tools/cargo.sh clippy --all-targets -- -D warnings"
+lint = "tools/cargo.sh clippy --workspace --all-targets -- -D warnings && CROM_PKG=crom_bench tools/cargo.sh clippy --all-targets -- -D warnings"
 coverage = "tools/cargo.sh llvm-cov --workspace --summary-only"
 coverage-lcov = "tools/cargo.sh llvm-cov --workspace --lcov --output-path lcov.info"
-fmt-check = "tools/cargo.sh fmt --all --check && CROM_PKG=crom_examples tools/cargo.sh fmt --check && CROM_PKG=crom_bench tools/cargo.sh fmt --check"
+fmt-check = "tools/cargo.sh fmt --all --check && CROM_PKG=crom_bench tools/cargo.sh fmt --check"
 # Heavy verification of the store, in a crate outside the released workspace
 verify-model = "tools/cargo.sh test --manifest-path verify/Cargo.toml --test model"
 verify-loom = { cmd = "tools/cargo.sh test --manifest-path verify/Cargo.toml --release --test loom", env = { RUSTFLAGS = "--cfg loom", LOOM_MAX_PREEMPTIONS = "3", CARGO_TARGET_DIR = "verify/target-loom" } }
@@ -55,20 +55,19 @@ cmake = "*"
 ninja = "*"
 
 # CROM packages built from source by Pixi, exactly as a user would get them.
-# One line per package in src/, each with its own pixi.toml:
-#   ros-rolling-<name> = { path = "src/<name>" }
+# One line per package, each with its own pixi.toml:
+#   ros-rolling-<name> = { path = "<name>" }
 [feature.pkg.dependencies]
-ros-rolling-crom = { path = "src/crom" }
-ros-rolling-crom-cpp = { path = "src/crom_cpp" }
-ros-rolling-crom-py = { path = "src/crom_py" }
+ros-rolling-crom = { path = "crom" }
+ros-rolling-crom-cpp = { path = "crom_cpp" }
+ros-rolling-crom-py = { path = "crom_py" }
 # Without an Ada compiler in conda-forge this one only carries its CMake files
-ros-rolling-crom-ada = { path = "src/crom_ada" }
-ros-rolling-crom-examples = { path = "src/crom_examples" }
+ros-rolling-crom-ada = { path = "crom_ada" }
 
 # Benchmark: CROM and its ROS 2 counterpart programs, plus sensor messages
 [feature.bench.dependencies]
 ros-rolling-sensor-msgs = "*"
-ros-rolling-crom-bench = { path = "src/crom_bench" }
+ros-rolling-crom-bench = { path = "crom_bench" }
 
 [environments]
 default = { features = ["dev"], solve-group = "default" }

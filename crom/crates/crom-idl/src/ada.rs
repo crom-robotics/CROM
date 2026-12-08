@@ -515,8 +515,10 @@ impl Generator {
             }
         }
         if !helpers.is_empty() {
-            ads.push('\n');
+            // Containers of records get alignment padding; GNAT warns, and -gnatwe would fail.
+            ads.push_str("\n   pragma Warnings (Off, \"component of * padded by *\");\n");
             ads.push_str(&helpers);
+            ads.push_str("   pragma Warnings (On, \"component of * padded by *\");\n");
         }
         if spec.fields.is_empty() {
             ads.push_str("\n   type Message is null record;\n");
@@ -700,6 +702,8 @@ mod tests {
             "   YES : constant Boolean := True;\n",
             // A reserved word as a constant gets a suffix.
             "   ALL_Const : constant Interfaces.Unsigned_8 := 7;\n",
+            "   pragma Warnings (Off, \"component of * padded by *\");\n   type matrix_Array",
+            "   pragma Warnings (On, \"component of * padded by *\");\n\n   type Message is record\n",
             "   type matrix_Array is array (1 .. 9) of Interfaces.IEEE_Float_64;\n",
             "   package times_Vectors is new Ada.Containers.Vectors\n     (Positive, A_B.Time.Message, A_B.Time.\"=\");\n",
             "   package few_Vectors is new Ada.Containers.Vectors\n     (Positive, Interfaces.Integer_32, Interfaces.\"=\");\n",

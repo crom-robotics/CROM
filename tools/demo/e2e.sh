@@ -8,13 +8,13 @@
 #   4. One topic written by a ROS 2 node and a CROM component at once
 #   5. The monitoring commands
 #
-# Usage (inside `pixi shell`, after `tools/cargo.sh build --release --bins` and
-# `CROM_PKG=crom_examples tools/cargo.sh build --release`):
+# Usage (inside `pixi shell`, after `tools/cargo.sh build --release --bins`, with the
+# crom_examples package built and sourced, or CROM_EXAMPLES_BIN set to its programs):
 #   tools/demo/e2e.sh [output directory]
 set -u
 ws="$(cd "$(dirname "$0")/../.." && pwd)"
-bin="$ws/src/crom/target/release"
-examples="$ws/src/crom_examples/target/release"
+bin="$ws/crom/target/release"
+examples="${CROM_EXAMPLES_BIN:-$(ros2 pkg prefix crom_examples 2>/dev/null)/lib/crom_examples}"
 out="${1:-$(mktemp -d)}"; mkdir -p "$out"
 port=17461
 export ROS_DOMAIN_ID=44 ROS_LOG_DIR="$out/ros_log" ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST

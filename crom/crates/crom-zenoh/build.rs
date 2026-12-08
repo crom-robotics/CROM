@@ -72,7 +72,8 @@ fn find_zenohc() -> Option<PathBuf> {
             candidates.extend(env::split_paths(&value));
         }
     }
-    candidates.into_iter().find(|p| has_zenohc(p))
+    // ROS apt packages install zenoh-c under <prefix>/opt/zenoh_cpp_vendor.
+    candidates.into_iter().flat_map(|p| [p.clone(), p.join("opt").join("zenoh_cpp_vendor")]).find(|p| has_zenohc(p))
 }
 
 fn has_zenohc(prefix: &Path) -> bool {
