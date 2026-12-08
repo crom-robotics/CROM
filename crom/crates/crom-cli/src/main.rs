@@ -32,8 +32,7 @@ fn run() -> Result<(), String> {
     }
     // Deploying reads files and talks to machines: no domain here.
     if let Command::Deploy(request) = &command {
-        print!("{}", crom_cli::deploy::run(request)?);
-        return Ok(());
+        return crom_cli::deploy::run(request, &mut std::io::stdout());
     }
     let domain = Domain::from_env().map_err(|e| e.to_string())?;
     // Subcommands that read data join the domain under a name of their own.

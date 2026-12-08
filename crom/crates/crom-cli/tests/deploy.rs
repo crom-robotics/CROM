@@ -14,9 +14,12 @@
 
 //! `crom deploy`: the description of a system, and what a release of it holds.
 
+use crom_cli::deploy::doctor::{self, Level};
+use crom_cli::deploy::remote::{self, Target};
 use crom_cli::deploy::system::System;
 use crom_cli::deploy::{self, units, Request};
 use std::path::PathBuf;
+use std::time::Duration;
 
 const KOBUKI: &str = "\
 system: kobuki_nav
@@ -278,14 +281,14 @@ fn check_and_dry_run_from_the_command_line() {
     assert!(deploy::parse(&["--target"]).is_err());
     assert!(deploy::parse(&["--bogus"]).is_err());
 
-    let said = deploy::run(&Request::Check { file: file.clone() }).unwrap();
+    let said = run_to_string(&Request::Check { file: file.clone() }).unwrap();
     assert!(said.contains("system kobuki_nav (domain 7), good when /system_node is Active within 90 s"), "{said}");
     assert!(
         said.contains("easynav: system_main") && said.contains("after driver, lidar; realtime 50; cpus 2,3; memory 1G"),
         "{said}"
     );
 
-    let said = deploy::run(&Request::Deploy { file: file.clone(), target: None, dry_run: true }).unwrap();
+    let said = run_to_string(&Request::Deploy { file: file.clone(), target: None, dry_run: true }).unwrap();
     let release = dir.join("build/crom_deploy/kobuki");
     for path in [
         "bin/cromd",
@@ -308,9 +311,202 @@ fn check_and_dry_run_from_the_command_line() {
 
     // A file with mistakes says them all; no file says how to start one.
     std::fs::write(&file, "system: a b\ndomain: x\n").unwrap();
-    let e = deploy::run(&Request::Check { file: file.clone() }).unwrap_err();
+    let e = run_to_string(&Request::Check { file: file.clone() }).unwrap_err();
     assert!(e.contains("3 problem(s)") && e.contains("  ! "), "{e}");
-    let e = deploy::run(&Request::Check { file: dir.join("nothing.yaml") }).unwrap_err();
+    let e = run_to_string(&Request::Check { file: dir.join("nothing.yaml") }).unwrap_err();
     assert!(e.contains("crom deploy init"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn run_to_string(request: &Request) -> Result<String, String> {
+    let mut out = Vec::new();
+    deploy::run(request, &mut out).map(|()| String::from_utf8(out).unwrap())
+}
+
+#[test]
+fn where_a_machine_is() {
+    let t = |s: &str| Target::parse(s).map(|t| (t.destination, t.port));
+    assert_eq!(t("crom@192.168.1.10"), Ok(("crom@192.168.1.10".into(), None)));
+    assert_eq!(t("crom@localhost:2222"), Ok(("crom@localhost".into(), Some(2222))));
+    assert_eq!(t("robot"), Ok(("robot".into(), None)));
+    assert_eq!(t("robot:22"), Ok(("robot".into(), Some(22))));
+    assert_eq!(t("crom@[fe80::1]:2200"), Ok(("crom@fe80::1".into(), Some(2200))));
+    assert_eq!(t("crom@fe80::1"), Ok(("crom@fe80::1".into(), None)), "IPv6 without a port");
+    for bad in
+        ["", "-oProxyCommand=x", "a b", "@host", "crom@", "crom@host:0", "crom@host:99999", "crom@host:x", "crom@[::1"]
+    {
+        assert!(Target::parse(bad).is_err(), "'{bad}' accepted");
+    }
+    let opts = Target::parse("crom@h:2222").unwrap().ssh_options();
+    let joined = opts.join(" ");
+    for o in ["BatchMode=yes", "ConnectTimeout=10", "StrictHostKeyChecking=accept-new", "-p 2222"] {
+        assert!(joined.contains(o), "{o} not in {joined}");
+    }
+    assert!(Target::parse("crom@h").unwrap().rsync_shell().starts_with("ssh -o BatchMode=yes"));
+}
+
+#[test]
+fn a_command_gets_its_input_and_never_waits_forever() {
+    let mut cat = std::process::Command::new("bash");
+    cat.arg("-c").arg("tr a-z A-Z; echo err >&2; exit 3");
+    let out = remote::run(cat, "hello\n", Duration::from_secs(10)).unwrap();
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str(), out.timed_out),
+        (Some(3), "HELLO\n", "err\n", false)
+    );
+    let mut slow = std::process::Command::new("sleep");
+    slow.arg("30");
+    let started = std::time::Instant::now();
+    let out = remote::run(slow, "", Duration::from_millis(300)).unwrap();
+    assert!(out.timed_out && out.code.is_none() && !out.ok());
+    assert!(started.elapsed() < Duration::from_secs(5), "killed in time: {:?}", started.elapsed());
+    // Much output does not block it.
+    let mut big = std::process::Command::new("bash");
+    big.arg("-c").arg("head -c 2000000 /dev/zero | tr '\\0' x");
+    let out = remote::run(big, "", Duration::from_secs(20)).unwrap();
+    assert_eq!(out.stdout.len(), 2_000_000);
+    assert!(remote::run(std::process::Command::new("/nonexistent/program"), "", Duration::from_secs(1)).is_err());
+}
+
+#[test]
+fn the_probe_answers_on_this_machine() {
+    // The probe, run by bash here as ssh would run it there: every answer is there.
+    let s = System::parse(KOBUKI).unwrap();
+    let mut m = s.machines[0].clone();
+    let dir = std::env::temp_dir().join(format!("crom-doctor-root-{}", std::process::id()));
+    m.root = dir.to_str().unwrap().to_string();
+    let mut bash = std::process::Command::new("bash");
+    bash.arg("-s");
+    let out = remote::run(bash, &doctor::probe(&m), Duration::from_secs(20)).unwrap();
+    for key in [
+        "user=",
+        "uid=",
+        "machine=",
+        "systemd=",
+        "linger=",
+        "free_kb=",
+        "writable=yes",
+        "ntp=",
+        "shm_kb=",
+        "cpus=",
+        "has_bash=yes",
+        "done=yes",
+    ] {
+        assert!(out.stdout.lines().any(|l| l.starts_with(key)), "no {key} in\n{}\n{}", out.stdout, out.stderr);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    // A root under the home is written for the shell there.
+    assert_eq!(doctor::shell_root(&s.machines[0]), "\"$HOME\"/'crom'");
+}
+
+const GOOD: &str = "user=crom\nuid=1001\nmachine=aarch64\nsystemd=running\nlinger=yes\nfree_kb=90000000\nwritable=yes\nntp=yes\nshm_kb=2000000\nrtprio=99\ncpus=4\ncontrollers=cpuset cpu io memory pids\nhas_rsync=yes\nhas_tar=yes\nhas_bash=yes\ndone=yes\n";
+
+fn checks(answers: &str) -> Vec<doctor::Check> {
+    let s = System::parse(KOBUKI).unwrap();
+    doctor::evaluate(&s, &s.machines[0], answers)
+}
+
+fn with(key: &str, value: &str) -> String {
+    GOOD.lines()
+        .map(|l| if l.starts_with(&format!("{key}=")) { format!("{key}={value}") } else { l.to_string() })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn level_of(checks: &[doctor::Check], what: &str) -> Level {
+    checks
+        .iter()
+        .find(|c| c.text.contains(what))
+        .unwrap_or_else(|| panic!("nothing about '{what}' in {checks:#?}"))
+        .level
+}
+
+#[test]
+fn a_machine_ready_for_the_system() {
+    let c = checks(GOOD);
+    assert!(c.iter().all(|c| c.level == Level::Ok), "{c:#?}");
+    let s = System::parse(KOBUKI).unwrap();
+    let (text, ready) = doctor::report(&s.machines[0], &c);
+    assert!(ready && text.ends_with("ready\n"), "{text}");
+    assert!(text.contains("linux-aarch64, as described") && text.contains("realtime priorities up to 99"), "{text}");
+}
+
+#[test]
+fn what_the_doctor_finds_and_what_it_says_to_do() {
+    let fail = |key: &str, value: &str, what: &str| {
+        let c = checks(&with(key, value));
+        assert_eq!(level_of(&c, what), Level::Fail, "{key}={value}: {c:#?}");
+    };
+    let warn = |key: &str, value: &str, what: &str| {
+        let c = checks(&with(key, value));
+        assert_eq!(level_of(&c, what), Level::Warn, "{key}={value}: {c:#?}");
+    };
+    fail("machine", "x86_64", "write `platform: linux-64`");
+    fail("machine", "riscv64", "only linux-64, linux-aarch64 are supported");
+    fail("systemd", "offline", "state: offline");
+    fail("systemd", "", "state: none");
+    warn("systemd", "degraded", "systemctl --user --failed");
+    fail("linger", "no", "sudo loginctl enable-linger crom");
+    fail("writable", "no", "cannot be created or written");
+    fail("free_kb", "500000", "needs more than 1 GiB");
+    warn("free_kb", "3000000", "a few releases fit");
+    warn("ntp", "no", "install chrony");
+    warn("shm_kb", "65536", "big messages");
+    fail("shm_kb", "", "there is no /dev/shm");
+    fail("rtprio", "0", "add `crom - rtprio 99`");
+    fail("rtprio", "49", "sudo systemctl restart user@1001");
+    fail("cpus", "2", "easynav is given CPU 3, and the machine has 2 (0 to 1)");
+    warn("controllers", "cpu pids", "memory limits would be ignored");
+    fail("has_rsync", "no", "sudo apt install rsync");
+    // A probe cut short says so, and nothing else.
+    let cut = checks("user=crom\nmachine=aarch64\n");
+    assert_eq!(cut.len(), 1);
+    assert!(cut[0].text.contains("did not finish"), "{cut:?}");
+    // Without realtime, CPUs or memory asked for, their limits are not checked.
+    let plain =
+        System::parse("system: a\nmachines:\n  m:\n    ssh: h\n    processes:\n      p:\n        run: x\n").unwrap();
+    let c = doctor::evaluate(
+        &plain,
+        &plain.machines[0],
+        &with("rtprio", "0").replace("controllers=cpuset cpu io memory pids", "controllers="),
+    );
+    assert!(c.iter().all(|c| !c.text.contains("realtime") && !c.text.contains("memory limits")), "{c:#?}");
+    let (text, ready) = doctor::report(&plain.machines[0], &checks(&with("ntp", "no")));
+    assert!(ready && text.ends_with("ready, with 1 warning(s)\n"), "{text}");
+    let (text, ready) = doctor::report(&plain.machines[0], &checks(&with("linger", "no")));
+    assert!(!ready && text.contains("FAIL") && text.ends_with("not ready: 1 problem(s) to fix first\n"), "{text}");
+}
+
+#[test]
+fn doctor_from_the_command_line() {
+    assert_eq!(
+        deploy::parse(&["doctor", "--target", "kobuki"]).unwrap(),
+        Request::Doctor { file: PathBuf::from("crom.system.yaml"), target: Some("kobuki".into()) }
+    );
+    assert!(deploy::parse(&["doctor", "--dry-run"]).is_err());
+    assert_eq!(
+        crom_cli::parse(&["doctor".to_string()]).unwrap(),
+        crom_cli::Command::Deploy(Request::Doctor { file: PathBuf::from("crom.system.yaml"), target: None })
+    );
+    // A machine nobody answers at: one failed check that says how to let us in.
+    let dir = std::env::temp_dir().join(format!("crom-doctor-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("crom.system.yaml");
+    std::fs::write(
+        &file,
+        "system: a\nmachines:\n  m:\n    ssh: nobody@127.0.0.1:9\n    processes:\n      p:\n        run: x\n",
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    let e = deploy::run(&Request::Doctor { file, target: None }, &mut out).unwrap_err();
+    let said = String::from_utf8(out).unwrap();
+    assert!(e.contains("m is not ready for a"), "{e}");
+    let has_ssh = std::process::Command::new("ssh").arg("-V").output().is_ok();
+    if has_ssh {
+        assert!(said.contains("FAIL cannot reach nobody@127.0.0.1:9 by ssh"), "{said}");
+        assert!(said.contains("ssh-copy-id -p 9 nobody@127.0.0.1"), "{said}");
+    } else {
+        assert!(said.contains("install openssh-client here"), "{said}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -15,9 +15,12 @@
 //! `crom deploy`: a system, described in `crom.system.yaml`, installed and started on the
 //! machines it runs on, with the way back if it does not come up.
 
+pub mod doctor;
+pub mod remote;
 pub mod system;
 pub mod units;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use system::{System, FILE};
 
@@ -38,25 +41,38 @@ pub enum Request {
         /// Write what would be installed into a local directory, and send nothing.
         dry_run: bool,
     },
+    /// `doctor [--target M] [--file F]`: whether the machine can take the system.
+    Doctor {
+        /// The description.
+        file: PathBuf,
+        /// The machine; the only one when there is one.
+        target: Option<String>,
+    },
 }
 
-/// Reads the arguments after `deploy`.
+/// Reads the arguments after `deploy` (`doctor` first for `crom doctor`).
 pub fn parse(args: &[&str]) -> Result<Request, String> {
-    let (check, rest) = match args.first() {
-        Some(&"check") => (true, &args[1..]),
-        _ => (false, args),
+    let (verb, rest) = match args.first() {
+        Some(&w @ ("check" | "doctor")) => (w, &args[1..]),
+        _ => ("deploy", args),
     };
     let (mut file, mut target, mut dry_run) = (PathBuf::from(FILE), None, false);
     let mut it = rest.iter();
     while let Some(word) = it.next() {
         match *word {
-            "--file" => file = PathBuf::from(it.next().ok_or("deploy: --file needs a file")?),
-            "--target" if !check => target = Some(it.next().ok_or("deploy: --target needs a machine")?.to_string()),
-            "--dry-run" if !check => dry_run = true,
-            w => return Err(format!("deploy: unexpected argument '{w}'")),
+            "--file" => file = PathBuf::from(it.next().ok_or(format!("{verb}: --file needs a file"))?),
+            "--target" if verb != "check" => {
+                target = Some(it.next().ok_or(format!("{verb}: --target needs a machine"))?.to_string())
+            }
+            "--dry-run" if verb == "deploy" => dry_run = true,
+            w => return Err(format!("{verb}: unexpected argument '{w}'")),
         }
     }
-    Ok(if check { Request::Check { file } } else { Request::Deploy { file, target, dry_run } })
+    Ok(match verb {
+        "check" => Request::Check { file },
+        "doctor" => Request::Doctor { file, target },
+        _ => Request::Deploy { file, target, dry_run },
+    })
 }
 
 /// The system a file describes, or what is wrong with it, line by line.
@@ -132,12 +148,31 @@ pub fn write_release_files(system: &System, machine: &str, dir: &Path) -> Result
     Ok(written)
 }
 
-/// Runs a request; what it says goes to standard output.
-pub fn run(request: &Request) -> Result<String, String> {
+// What goes to the terminal: a failed write (a closed pipe) is not a failed deploy.
+fn say(out: &mut dyn Write, text: &str) {
+    let _ = out.write_all(text.as_bytes());
+    let _ = out.flush();
+}
+
+/// Runs a request, saying what it does to `out` as it goes.
+pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
     match request {
         Request::Check { file } => {
             let system = load(file)?;
-            Ok(format!("{}{} is fine\n", summary(&system), file.display()))
+            say(out, &format!("{}{} is fine\n", summary(&system), file.display()));
+            Ok(())
+        }
+        Request::Doctor { file, target } => {
+            let system = load(file)?;
+            let machine = system.machine(target.as_deref())?;
+            let checks = doctor::doctor(&system, machine)?;
+            let (text, ready) = doctor::report(machine, &checks);
+            say(out, &text);
+            if ready {
+                Ok(())
+            } else {
+                Err(format!("{} is not ready for {}", machine.name, system.name))
+            }
         }
         Request::Deploy { file, target, dry_run: true } => {
             let system = load(file)?;
@@ -145,16 +180,17 @@ pub fn run(request: &Request) -> Result<String, String> {
             let dir = file.parent().unwrap_or(Path::new(".")).join("build/crom_deploy").join(&machine.name);
             let _ = std::fs::remove_dir_all(&dir);
             let written = write_release_files(&system, &machine.name, &dir)?;
-            let mut out = summary(&system);
-            out.push_str(&format!(
+            let mut text = summary(&system);
+            text.push_str(&format!(
                 "dry run: what a release of {} would install, in {}:\n",
                 machine.name,
                 dir.display()
             ));
             for path in written {
-                out.push_str(&format!("  {}\n", path.strip_prefix(&dir).unwrap_or(&path).display()));
+                text.push_str(&format!("  {}\n", path.strip_prefix(&dir).unwrap_or(&path).display()));
             }
-            Ok(out)
+            say(out, &text);
+            Ok(())
         }
         Request::Deploy { dry_run: false, .. } => {
             Err("deploy: sending to the robot is not there yet; --dry-run shows what would be installed".to_string())

@@ -1,0 +1,17 @@
+# A robot to try `crom deploy` on without one: Ubuntu with systemd, sshd and a user `crom`
+# whose services keep running when nobody is logged in.
+FROM docker.io/library/ubuntu:24.04
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      systemd systemd-sysv dbus dbus-user-session openssh-server rsync ca-certificates \
+      curl bzip2 procps iproute2 chrony \
+ && rm -rf /var/lib/apt/lists/*
+RUN useradd -m -s /bin/bash crom \
+ && mkdir -p /var/lib/systemd/linger && touch /var/lib/systemd/linger/crom \
+ && mkdir -p /home/crom/.ssh && chmod 700 /home/crom/.ssh && chown -R crom:crom /home/crom/.ssh \
+ && systemctl enable ssh \
+ && sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+# Realtime priorities for the user, as a robot should allow.
+RUN printf 'crom - rtprio 99\ncrom - memlock unlimited\n' > /etc/security/limits.d/crom.conf
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

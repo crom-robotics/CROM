@@ -83,6 +83,7 @@ usage: crom <command>
                                     --lockstep also waits for every component at each
                                     instant: the same results every time, bit by bit
   deploy check [--file F]           read and check crom.system.yaml: what runs where
+  doctor [--target M]               whether the machine can take the system, and what to change
   deploy [--target M] [--dry-run]   install the system on its machine and start it;
                                     --dry-run writes what would be installed, and sends nothing
   clock                             what time it is in the domain, and who says so
@@ -868,6 +869,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             Ok(Command::BagPlay(options))
         }
         ["deploy", rest @ ..] => Ok(Command::Deploy(deploy::parse(rest)?)),
+        ["doctor", rest @ ..] => Ok(Command::Deploy(deploy::parse(&[&["doctor"], rest].concat())?)),
         ["clock"] => Ok(Command::Clock),
         ["clock", "pin", which @ ("system" | "sim")] => Ok(Command::ClockPin(Some((*which).to_string()))),
         ["clock", "pin", ..] => Err("clock pin takes system or sim".to_string()),

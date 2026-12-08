@@ -49,7 +49,7 @@ pub struct System {
 pub struct Machine {
     /// Its name in the file.
     pub name: String,
-    /// `user@host`, `host` or an alias of `~/.ssh/config`.
+    /// `user@host`, `host` or an alias of `~/.ssh/config`, with `:port` if it is not 22.
     pub ssh: String,
     /// Its pixi platform.
     pub platform: String,
@@ -229,8 +229,8 @@ impl Machine {
         }
         let f = Fields::new(&at, node, &["ssh", "platform", "root", "clock", "processes"], errors)?;
         let ssh = f.required("ssh", errors).unwrap_or_default();
-        if ssh.contains(char::is_whitespace) || ssh.starts_with('-') {
-            errors.push(format!("{at}.ssh: '{ssh}' is not user@host, host or an alias"));
+        if let (false, Err(e)) = (ssh.is_empty(), super::remote::Target::parse(&ssh)) {
+            errors.push(format!("{at}.ssh: {e}"));
         }
         let platform = f.scalar("platform", errors).unwrap_or_else(|| "linux-64".to_string());
         if !PLATFORMS.contains(&platform.as_str()) {
