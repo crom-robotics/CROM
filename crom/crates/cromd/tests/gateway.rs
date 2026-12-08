@@ -36,10 +36,34 @@ const QUIET: Duration = Duration::from_millis(300);
 const DOMAIN: u32 = 9;
 const TEXT: &str = "test_msgs/msg/Text";
 
+const STAMPED: &str = "test_msgs/msg/Stamped";
+// The types with a header, as files: what the gateway reads to find the stamps.
+const HEADER_TYPES: &[(&str, &str)] = &[
+    ("builtin_interfaces/msg/Time", "int32 sec\nuint32 nanosec"),
+    ("std_msgs/msg/Header", "builtin_interfaces/Time stamp\nstring frame_id"),
+    (STAMPED, "std_msgs/Header header\nstring data"),
+];
+
 fn interfaces() -> MemorySource {
     let mut s = MemorySource::new();
     s.insert(TEXT, "string data").insert("test_msgs/msg/Other", "uint8 x");
+    for (name, text) in HEADER_TYPES {
+        s.insert(name, text);
+    }
     s
+}
+
+// A share directory with the types with a header, made once.
+fn share_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("cromd-test-share-{}", std::process::id()));
+    for (name, text) in HEADER_TYPES {
+        let mut parts = name.split('/');
+        let (package, kind, file) = (parts.next().unwrap(), parts.next().unwrap(), parts.next().unwrap());
+        let at = dir.join(package).join(kind);
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join(format!("{file}.{kind}")), text).unwrap();
+    }
+    dir
 }
 
 fn hash_of(ros_type: &str) -> TypeHash {
@@ -122,6 +146,7 @@ impl Fixture {
                 config.scan_period = Duration::from_millis(10);
                 config.host = Some("machine a".into());
                 config.clock = if sim { ClockPolicy::Sim } else { ClockPolicy::Auto };
+                config.interfaces = crom_idl::ShareDirs::new([share_dir()]);
                 Gateway::start(config).ok().map(|g| (g, endpoint))
             })
             .expect("gateway");
@@ -429,7 +454,9 @@ fn external_data_reaches_local_readers() {
         input.get().unwrap().cloned()
     });
     assert_eq!(first, Text("from outside".into()));
-    assert_eq!(input.info().unwrap().stamp_ns, 1_234_567_890_123, "the source timestamp is kept");
+    // Sent, by the clock of whoever sent it, in 1970: stamped with the time of this machine.
+    let stamp = input.info().unwrap().stamp_ns;
+    assert!(stamp > 1_700_000_000_000_000_000 && input.info().unwrap().age() < Duration::from_secs(5), "{stamp}");
     assert!(input.has_writer());
     // Counted after the sample is in shared memory: the count may trail the reader.
     f.wait_stats("the sample to be counted", |s| s.forwarded_in >= 1);
@@ -1363,4 +1390,127 @@ fn a_pin_lasts_as_long_as_the_daemon() {
     config.scan_period = Duration::from_millis(10);
     let _gateway = Gateway::start(config).unwrap();
     assert!(!domain.daemon_clock_pin().exists());
+}
+
+// A message with a header and a text.
+#[derive(Debug, Clone, PartialEq)]
+struct Stamped {
+    sec: i32,
+    nanosec: u32,
+    data: String,
+}
+
+impl Message for Stamped {
+    const TYPE: &'static str = STAMPED;
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        out.extend_from_slice(&crom::cdr::HEADER_LE);
+        out.extend_from_slice(&self.sec.to_le_bytes());
+        out.extend_from_slice(&self.nanosec.to_le_bytes());
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(b"f\0\0\0");
+        out.extend_from_slice(&(self.data.len() as u32 + 1).to_le_bytes());
+        out.extend_from_slice(self.data.as_bytes());
+        out.push(0);
+        Ok(())
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        let word = |at: usize| bytes.get(at..at + 4).map(|b| [b[0], b[1], b[2], b[3]]);
+        let (Some(sec), Some(nanosec), Some(len)) = (word(4), word(8), word(20)) else {
+            return Err(MessageError("truncated".into()));
+        };
+        let len = u32::from_le_bytes(len) as usize;
+        // After the frame ("f" and padding): the length of the text, then the text.
+        let data = bytes.get(24..24 + len.saturating_sub(1)).ok_or(MessageError("truncated".into()))?;
+        Ok(Stamped {
+            sec: i32::from_le_bytes(sec),
+            nanosec: u32::from_le_bytes(nanosec),
+            data: String::from_utf8_lossy(data).into_owned(),
+        })
+    }
+}
+
+fn ns(stamp: &Stamped) -> i64 {
+    i64::from(stamp.sec) * 1_000_000_000 + i64::from(stamp.nanosec)
+}
+
+fn wall() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i64
+}
+
+#[test]
+fn what_comes_from_a_clock_that_is_off_is_moved_to_the_clock_of_this_machine() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "listener");
+    let topics = ["/scan", "/synced", "/simulated"];
+    let mut inputs: Vec<_> =
+        topics.iter().map(|t| c.connect_with::<Stamped>(t, Options::with_capacity(128)).unwrap()).collect();
+    f.wait_stats("the three bridges", |s| s.inbound == 3);
+    let key = |t: &str| topic_key(DOMAIN, t, STAMPED, &hash_of(STAMPED), None).unwrap();
+    let publishers: Vec<_> = topics.iter().map(|t| f.ext.declare_publisher(&key(t)).unwrap()).collect();
+    const BEHIND: i64 = 1_500_000_000;
+    // The base of a robot whose clock is 1.5 s behind, stamping its scans 10 ms before
+    // sending them; a node of a synchronized machine; a node on simulated time.
+    let sent = |i: usize, now: i64| match i {
+        0 | 2 => now - BEHIND,
+        _ => now,
+    };
+    let header = |i: usize, k: i64, sent: i64| match i {
+        2 => 100_000_000_000 + k * 50_000_000,
+        _ => sent - 10_000_000,
+    };
+    let mut last = [0i64; 3];
+    for k in 0..40 {
+        for (i, publisher) in publishers.iter().enumerate() {
+            let now = wall();
+            let s = sent(i, now);
+            let h = header(i, k, s);
+            last[i] = h;
+            let msg =
+                Stamped { sec: (h / 1_000_000_000) as i32, nanosec: (h % 1_000_000_000) as u32, data: format!("{k}") };
+            let mut bytes = Vec::new();
+            msg.encode(&mut bytes).unwrap();
+            let attachment = Attachment { sequence: k + 1, timestamp_ns: s, gid: [i as u8 + 1; 16] };
+            publisher.put(&bytes, Some(&attachment.encode())).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let latest = |input: &mut crom::In<Stamped>| {
+        eventually("the last one", || input.get().unwrap().filter(|m| m.data == "39").cloned())
+    };
+    let (scan, synced, simulated) = (latest(&mut inputs[0]), latest(&mut inputs[1]), latest(&mut inputs[2]));
+    let now = wall();
+    // Behind: its header, and the time it is stamped with, are of this clock.
+    assert!((now - ns(&scan)).abs() < 500_000_000, "moved to now: {} ms off", (now - ns(&scan)) / 1_000_000);
+    assert!((ns(&scan) - (last[0] + BEHIND)).abs() < 50_000_000, "by how far the clock is");
+    for input in &inputs {
+        let age = input.info().unwrap().age();
+        assert!(age < Duration::from_millis(500), "every sample stamped when it was sent, here: {age:?}");
+    }
+    // Synchronized, or on another clock: the headers as they were sent.
+    assert_eq!(ns(&synced), last[1]);
+    assert_eq!(ns(&simulated), last[2]);
+
+    // A stamp at zero means "the latest": it stays so.
+    let zero = Stamped { sec: 0, nanosec: 0, data: "zero".into() };
+    let mut bytes = Vec::new();
+    zero.encode(&mut bytes).unwrap();
+    let attachment = Attachment { sequence: 100, timestamp_ns: wall() - BEHIND, gid: [1; 16] };
+    publishers[0].put(&bytes, Some(&attachment.encode())).unwrap();
+    let got = eventually("the zero", || inputs[0].get().unwrap().filter(|m| m.data == "zero").cloned());
+    assert_eq!((got.sec, got.nanosec), (0, 0));
+
+    // What the daemon says of the clocks outside, for crom clock.
+    let status = Domain::with_dir(DOMAIN, &f.dir).unwrap().daemon_clock();
+    let said = eventually("the clocks outside said", || {
+        let text = std::fs::read_to_string(&status).ok()?;
+        text.contains("outside /scan").then_some(text)
+    });
+    let line =
+        |topic: &str| said.lines().find(|l| l.starts_with(&format!("outside {topic}:"))).unwrap_or("").to_string();
+    assert!(line("/scan").contains(" ms behind, the stamps of its headers are moved"), "{said}");
+    assert!(line("/simulated").contains("its headers go by another clock"), "{said}");
+    assert!(!line("/synced").contains("moved") && line("/synced").contains("behind"), "{said}");
+    assert_eq!(f.stats().errors, 0);
 }

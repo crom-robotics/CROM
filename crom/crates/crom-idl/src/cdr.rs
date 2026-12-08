@@ -118,7 +118,8 @@ impl From<Error> for CdrError {
 enum Elem {
     Prim(Primitive),
     Str(Option<u64>),
-    Struct(Vec<(String, Slot)>),
+    // The full name of the type, and its fields.
+    Struct(String, Vec<(String, Slot)>),
 }
 
 #[derive(Debug, Clone)]
@@ -133,7 +134,7 @@ impl Elem {
         match self {
             Elem::Prim(p) => p.size(),
             Elem::Str(_) => 4,
-            Elem::Struct(_) => 1,
+            Elem::Struct(..) => 1,
         }
     }
 
@@ -185,6 +186,26 @@ impl Codec {
         self.decode_prefix(bytes).map(|(v, _)| v)
     }
 
+    /// Where each structure of type `type_name` (a full name, `std_msgs/msg/Header`) starts
+    /// in the bytes of a message, header included, in the order they come: the offset of
+    /// its first field. Nothing is decoded or copied. A message that does not hold it gives
+    /// an empty list; one that is cut short, an error.
+    pub fn find(&self, bytes: &[u8], type_name: &str) -> Result<Vec<usize>, CdrError> {
+        let big_endian = match bytes.get(..4) {
+            Some([0x00, 0x00, _, _]) => true,
+            Some([0x00, 0x01, _, _]) => false,
+            _ => return Err(CdrError::BadHeader),
+        };
+        let mut r = Reader { buf: &bytes[4..], pos: 0, big_endian };
+        let mut walk = Walk { target: type_name, pending: false, found: Vec::new() };
+        let mut path = vec![self.type_name.as_str()];
+        if self.type_name == type_name {
+            walk.pending = true;
+        }
+        walk.fields(&mut r, &self.fields, &mut path)?;
+        Ok(walk.found)
+    }
+
     /// Like [`Codec::decode`], also returning how many bytes the message took.
     pub fn decode_prefix(&self, bytes: &[u8]) -> Result<(Value, usize), CdrError> {
         let big_endian = match bytes.get(..4) {
@@ -218,7 +239,7 @@ fn zero_slot(slot: &Slot) -> Value {
 
 fn zero_elem(elem: &Elem) -> Value {
     match elem {
-        Elem::Struct(fields) => zero_struct(fields),
+        Elem::Struct(_, fields) => zero_struct(fields),
         Elem::Str(_) => Value::String(String::new()),
         Elem::Prim(p) => match p {
             Primitive::Bool => Value::Bool(false),
@@ -245,7 +266,7 @@ fn plan<S: Source>(registry: &mut Registry<S>, type_name: &str, at: &str) -> Res
             BaseType::Primitive(p) => Elem::Prim(*p),
             BaseType::String { bound } => Elem::Str(*bound),
             BaseType::WString { .. } => return Err(CdrError::UnsupportedWString(at)),
-            BaseType::Nested(n) => Elem::Struct(plan(registry, n, &at)?),
+            BaseType::Nested(n) => Elem::Struct(n.clone(), plan(registry, n, &at)?),
         };
         out.push((f.name.clone(), Slot { elem, arity: f.ty.arity }));
     }
@@ -346,7 +367,7 @@ fn write_slot<'a>(w: &mut Writer, slot: &'a Slot, value: &Value, path: &mut Vec<
 fn write_elem<'a>(w: &mut Writer, elem: &'a Elem, value: &Value, path: &mut Vec<&'a str>) -> Result<(), CdrError> {
     let mismatch = |expected: &str| CdrError::TypeMismatch { at: join(path), expected: expected.into() };
     match elem {
-        Elem::Struct(fields) => write_struct(w, fields, value, path),
+        Elem::Struct(_, fields) => write_struct(w, fields, value, path),
         Elem::Str(bound) => {
             let Value::String(s) = value else { return Err(mismatch("string")) };
             let chars = s.chars().count() as u64;
@@ -421,6 +442,101 @@ impl<'b> Reader<'b> {
     }
 }
 
+// Goes over a message without decoding it, saying where the structures of one type start.
+struct Walk<'t> {
+    target: &'t str,
+    // A structure of the type was entered: its first field is where it starts.
+    pending: bool,
+    found: Vec<usize>,
+}
+
+impl Walk<'_> {
+    fn take(&mut self, r: &mut Reader<'_>, n: usize, align: usize, path: &[&str]) -> Result<(), CdrError> {
+        r.take(n, align, path)?;
+        if self.pending {
+            // Offsets are of the whole message: the 4 bytes of its header come first.
+            self.found.push(4 + r.pos - n);
+            self.pending = false;
+        }
+        Ok(())
+    }
+
+    fn fields<'a>(
+        &mut self,
+        r: &mut Reader<'_>,
+        fields: &'a [(String, Slot)],
+        path: &mut Vec<&'a str>,
+    ) -> Result<(), CdrError> {
+        if fields.is_empty() {
+            return self.take(r, 1, 1, path);
+        }
+        for (name, slot) in fields {
+            path.push(name);
+            self.slot(r, slot, path)?;
+            path.pop();
+        }
+        Ok(())
+    }
+
+    fn slot<'a>(&mut self, r: &mut Reader<'_>, slot: &'a Slot, path: &mut Vec<&'a str>) -> Result<(), CdrError> {
+        let count = match slot.arity {
+            Arity::Single => return self.elem(r, &slot.elem, path),
+            Arity::Array(n) => n,
+            Arity::BoundedSequence(_) | Arity::UnboundedSequence => {
+                let before = r.pos;
+                let n = r.u32(path)? as u64;
+                if self.pending {
+                    self.found.push(4 + before + (4 - before % 4) % 4);
+                    self.pending = false;
+                }
+                n
+            }
+        };
+        if let Arity::BoundedSequence(n) = slot.arity {
+            if count > n {
+                return Err(CdrError::Length { at: join(path), limit: n, found: count });
+            }
+        }
+        let need = count.checked_mul(slot.elem.min_size() as u64);
+        if !matches!(need, Some(n) if n <= r.remaining() as u64) {
+            return Err(CdrError::Truncated { at: join(path) });
+        }
+        let count = count as usize;
+        match &slot.elem {
+            // Primitives in one go: they are aligned to their size, and so is each of them.
+            Elem::Prim(p) if count > 0 => self.take(r, count * p.size(), p.size(), path),
+            Elem::Prim(_) => Ok(()),
+            elem => {
+                for _ in 0..count {
+                    self.elem(r, elem, path)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn elem<'a>(&mut self, r: &mut Reader<'_>, elem: &'a Elem, path: &mut Vec<&'a str>) -> Result<(), CdrError> {
+        match elem {
+            Elem::Struct(name, fields) => {
+                if name == self.target {
+                    self.pending = true;
+                }
+                self.fields(r, fields, path)
+            }
+            Elem::Str(_) => {
+                let before = r.pos;
+                let len = r.u32(path)? as usize;
+                if self.pending {
+                    self.found.push(4 + before + (4 - before % 4) % 4);
+                    self.pending = false;
+                }
+                r.take(len, 1, path).map(|_| ())
+            }
+            Elem::Prim(p) => self.take(r, p.size(), p.size(), path),
+        }
+    }
+}
+
 fn read_struct<'a>(
     r: &mut Reader<'_>,
     fields: &'a [(String, Slot)],
@@ -468,7 +584,7 @@ fn read_slot<'a>(r: &mut Reader<'_>, slot: &'a Slot, path: &mut Vec<&'a str>) ->
 
 fn read_elem<'a>(r: &mut Reader<'_>, elem: &'a Elem, path: &mut Vec<&'a str>) -> Result<Value, CdrError> {
     match elem {
-        Elem::Struct(fields) => read_struct(r, fields, path),
+        Elem::Struct(_, fields) => read_struct(r, fields, path),
         Elem::Str(bound) => {
             let len = r.u32(path)? as usize;
             let raw = r.take(len, 1, path)?;
@@ -1004,5 +1120,122 @@ mod tests {
         unique.sort();
         unique.dedup();
         assert_eq!(unique.len(), texts.len());
+    }
+
+    // The ROS 2 types a header is found in.
+    const ROS: &[(&str, &str)] = &[
+        ("builtin_interfaces/msg/Time", "int32 sec\nuint32 nanosec"),
+        ("std_msgs/msg/Header", "builtin_interfaces/Time stamp\nstring frame_id"),
+        ("geometry_msgs/msg/Vector3", "float64 x\nfloat64 y\nfloat64 z"),
+        ("geometry_msgs/msg/Quaternion", "float64 x\nfloat64 y\nfloat64 z\nfloat64 w"),
+        ("geometry_msgs/msg/Transform", "geometry_msgs/Vector3 translation\ngeometry_msgs/Quaternion rotation"),
+        (
+            "geometry_msgs/msg/TransformStamped",
+            "std_msgs/Header header\nstring child_frame_id\ngeometry_msgs/Transform transform",
+        ),
+        ("tf2_msgs/msg/TFMessage", "geometry_msgs/TransformStamped[] transforms"),
+        (
+            "sensor_msgs/msg/LaserScan",
+            "std_msgs/Header header\nfloat32 angle_min\nfloat32 angle_max\nfloat32 angle_increment\nfloat32 time_increment\nfloat32 scan_time\nfloat32 range_min\nfloat32 range_max\nfloat32[] ranges\nfloat32[] intensities",
+        ),
+        ("p/msg/Late", "uint8 flag\nfloat64[] values\nstring note\nstd_msgs/Header header\nstd_msgs/Header[2] pair"),
+        ("p/msg/Plain", "uint8 a\nstring b\nfloat64 c"),
+    ];
+
+    fn header(sec: i32, nanosec: u32, frame: &str) -> Value {
+        st(vec![st(vec![Value::I32(sec), Value::U32(nanosec)]), Value::String(frame.into())])
+    }
+
+    fn transform(sec: i32, frame: &str, child: &str) -> Value {
+        let v3 = st(vec![Value::F64(1.0), Value::F64(2.0), Value::F64(3.0)]);
+        let q = st(vec![Value::F64(0.0), Value::F64(0.0), Value::F64(0.0), Value::F64(1.0)]);
+        st(vec![header(sec, 7, frame), Value::String(child.into()), st(vec![v3, q])])
+    }
+
+    // The seconds of the stamps found, read back from the bytes.
+    fn stamps_at(bytes: &[u8], found: &[usize]) -> Vec<i32> {
+        found.iter().map(|&o| i32::from_le_bytes(bytes[o..o + 4].try_into().unwrap())).collect()
+    }
+
+    #[test]
+    fn find_the_headers_of_a_message() {
+        const H: &str = "std_msgs/msg/Header";
+        // First: right after the CDR header, whatever the rest.
+        let scan = codec(ROS, "sensor_msgs/msg/LaserScan");
+        let mut value = scan.zero();
+        if let Value::Struct(f) = &mut value {
+            f[0] = header(1700, 5, "laser_with_a_long_frame_name");
+            f[8] = Value::List((0..360).map(|i| Value::F32(i as f32)).collect());
+        }
+        let bytes = scan.encode(&value).unwrap();
+        assert_eq!(scan.find(&bytes, H).unwrap(), [4]);
+        assert_eq!(stamps_at(&bytes, &[4]), [1700]);
+
+        // Every transform of a TF message, behind strings of any length.
+        let tf = codec(ROS, "tf2_msgs/msg/TFMessage");
+        let frames = ["map", "odom_frame_x", "b", "a_very_long_frame_for_alignment"];
+        let list = (0..4).map(|i| transform(100 + i, frames[i as usize], frames[(i as usize + 1) % 4])).collect();
+        let bytes = tf.encode(&st(vec![Value::List(list)])).unwrap();
+        let found = tf.find(&bytes, H).unwrap();
+        assert_eq!(stamps_at(&bytes, &found), [100, 101, 102, 103]);
+        assert_eq!(found.len(), 4);
+        // None at all.
+        let empty = tf.encode(&st(vec![Value::List(vec![])])).unwrap();
+        assert!(tf.find(&empty, H).unwrap().is_empty());
+
+        // After other fields, alone and in a fixed array.
+        let late = codec(ROS, "p/msg/Late");
+        let value = st(vec![
+            Value::U8(1),
+            Value::List(vec![Value::F64(0.5); 3]),
+            Value::String("abc".into()),
+            header(42, 1, "x"),
+            Value::List(vec![header(43, 2, "yy"), header(44, 3, "")]),
+        ]);
+        let bytes = late.encode(&value).unwrap();
+        assert_eq!(stamps_at(&bytes, &late.find(&bytes, H).unwrap()), [42, 43, 44]);
+        // A type without it, and the message type itself.
+        let plain = codec(ROS, "p/msg/Plain");
+        let bytes = plain.encode(&plain.zero()).unwrap();
+        assert!(plain.find(&bytes, H).unwrap().is_empty());
+        let only = codec(ROS, H);
+        let bytes = only.encode(&header(9, 9, "f")).unwrap();
+        assert_eq!(only.find(&bytes, H).unwrap(), [4]);
+        // Time inside the header is found too: where the stamps are.
+        let bytes = tf.encode(&st(vec![Value::List(vec![transform(5, "a", "b")])])).unwrap();
+        assert_eq!(tf.find(&bytes, "builtin_interfaces/msg/Time").unwrap(), tf.find(&bytes, H).unwrap());
+    }
+
+    #[test]
+    fn find_in_big_endian_and_in_what_is_cut_short() {
+        const H: &str = "std_msgs/msg/Header";
+        let tf = codec(ROS, "tf2_msgs/msg/TFMessage");
+        // By hand, big endian: one transform, stamp 77 s, frames "m" and "c".
+        let mut b = vec![0x00, 0x00, 0x00, 0x00];
+        b.extend_from_slice(&1u32.to_be_bytes());
+        b.extend_from_slice(&77i32.to_be_bytes());
+        b.extend_from_slice(&5u32.to_be_bytes());
+        b.extend_from_slice(&2u32.to_be_bytes());
+        b.extend_from_slice(b"m\0\0\0");
+        b.extend_from_slice(&2u32.to_be_bytes());
+        b.extend_from_slice(b"c\0\0\0");
+        // Then the transform: aligned to 8 after "c", 7 doubles.
+        b.extend_from_slice(&[0u8; 4 + 56]);
+        assert_eq!(tf.find(&b, H).unwrap(), [8]);
+        assert_eq!(i32::from_be_bytes(b[8..12].try_into().unwrap()), 77);
+        assert!(tf.decode(&b).is_ok(), "the same as the decoder reads");
+        // Every cut of a good message is an error or finds what is there, never a panic.
+        let list = (0..3).map(|i| transform(i, "frame", "child")).collect();
+        let bytes = tf.encode(&st(vec![Value::List(list)])).unwrap();
+        for cut in 0..bytes.len() {
+            if let Ok(found) = tf.find(&bytes[..cut], H) {
+                assert!(found.iter().all(|&o| o + 8 <= cut), "cut {cut}: {found:?}");
+            }
+        }
+        assert!(matches!(tf.find(&[1, 2], H), Err(CdrError::BadHeader)));
+        // A count no buffer could hold.
+        let mut huge = vec![0x00, 0x01, 0x00, 0x00];
+        huge.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(tf.find(&huge, H), Err(CdrError::Truncated { .. })));
     }
 }

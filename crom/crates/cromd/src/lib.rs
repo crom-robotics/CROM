@@ -32,6 +32,7 @@
 
 mod gateway;
 mod services;
+pub mod timeline;
 
 pub use gateway::{
     live_endpoints, ClockPolicy, Gateway, GatewayConfig, GatewayError, Stats, DAEMON_PREFIX, GATEWAY_WRITER,

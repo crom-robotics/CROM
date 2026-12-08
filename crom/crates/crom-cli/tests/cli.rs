@@ -733,6 +733,19 @@ fn a_pin_needs_a_daemon_that_keeps_it() {
     assert!(crom_cli::clock_pin(&domain, Some("system")).unwrap().contains("pinned to system"));
     assert_eq!(std::fs::read_to_string(domain.daemon_clock_pin()).unwrap(), "system\n");
     assert!(crom_cli::clock_report(&domain).unwrap().contains("Daemon: "));
+    // What the daemon says of the clocks of the publishers outside, listed under it.
+    std::fs::write(
+        domain.daemon_clock(),
+        "auto: the system's\noutside /scan: a publisher 1440 ms behind, the stamps of its headers are moved\n",
+    )
+    .unwrap();
+    let report = crom_cli::clock_report(&domain).unwrap();
+    assert!(
+        report.contains("Daemon: auto: the system's\nClocks outside:\n  /scan: a publisher 1440 ms behind"),
+        "{report}"
+    );
+    std::fs::write(domain.daemon_clock(), "auto: the system's\n").unwrap();
+    assert!(!crom_cli::clock_report(&domain).unwrap().contains("Clocks outside"));
     assert!(crom_cli::clock_pin(&domain, None).unwrap().contains("follows /clock"));
     assert!(!domain.daemon_clock_pin().exists());
     assert!(crom_cli::clock_pin(&domain, None).is_ok(), "unpinned twice is no error");

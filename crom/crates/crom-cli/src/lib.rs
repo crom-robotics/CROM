@@ -926,12 +926,20 @@ pub fn clock_report(domain: &Domain) -> Result<String, String> {
         let _ = writeln!(out, "Resets: {}", state.epoch);
     }
     // What the daemon does with it: follow /clock by itself, or what it was pinned to.
-    let daemon = match crom_shm::FileLock::is_held(&domain.daemon_lock()) {
-        Ok(true) => std::fs::read_to_string(domain.daemon_clock())
-            .map_or_else(|_| "running".to_string(), |t| t.trim().to_string()),
+    let said = match crom_shm::FileLock::is_held(&domain.daemon_lock()) {
+        Ok(true) => std::fs::read_to_string(domain.daemon_clock()).unwrap_or_else(|_| "running".to_string()),
         _ => "none: the clock is the system's until a cromd follows /clock".to_string(),
     };
-    let _ = writeln!(out, "Daemon: {daemon}");
+    let mut lines = said.lines();
+    let _ = writeln!(out, "Daemon: {}", lines.next().unwrap_or("running").trim());
+    // How far the clocks of the publishers outside are, and what is done with their stamps.
+    let outside: Vec<&str> = lines.filter_map(|l| l.strip_prefix("outside ")).collect();
+    if !outside.is_empty() {
+        let _ = writeln!(out, "Clocks outside:");
+        for line in outside {
+            let _ = writeln!(out, "  {line}");
+        }
+    }
     Ok(out)
 }
 

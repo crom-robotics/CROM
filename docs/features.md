@@ -216,6 +216,36 @@ For a robot that must never take another time (or a run that must wait for `/clo
 `crom clock pin system|sim` fixes it for as long as the daemon lives. `crom clock` shows
 who says what time it is.
 
+**A ROS 2 node with a clock of its own.** A ROS 2 node stamps what it publishes with the
+clock of its machine, which CROM does not rule: a robot base whose clock is 1.5 s behind
+gives scans that look 1.5 s old, and transforms TF cannot place. Every sample says when it
+was sent by that clock, and arrives at a time of this one; the least difference over the
+last seconds is how far that clock is (and the shortest delay of the network, as NTP
+measures it). With it, the daemon:
+
+- stamps what comes from outside with the time of this machine, so that ages, `max_age`
+  and freshness mean what they say;
+- moves the stamps of its headers (every `std_msgs/Header` of the message, those of a
+  `TFMessage` too) to the clock of this machine, when that publisher's clock is off by more
+  than 20 ms and its headers go by that clock. All of them by the same amount: what was
+  10 s before is still 10 s before. A stamp at zero ("the latest" for TF) is left as it is,
+  and so are headers that go by another clock (simulated time, a recording).
+
+Nothing is set: `crom clock` lists how far each clock outside is, and the daemon says when
+it starts or stops moving stamps:
+
+```
+$ crom clock
+Source: system
+Now:    1796764155.238813832
+Daemon: auto: the system's, until a node publishes /clock
+Clocks outside:
+  /scan: a publisher 1500 ms behind, the stamps of its headers are moved
+```
+
+The first messages of a publisher, until it is known which clock its headers go by (three
+of them), arrive as they were sent.
+
 **In lockstep, the same run gives the same results, bit by bit.** A source of time can
 advance step by step, waiting for the components: the cycles due at an instant run one at
 a time, in the order of the names of their components, and time goes on only when all of
@@ -228,7 +258,7 @@ components that hand their loop to CROM, on their own or several in a `Sequence`
 takes one turn for all of them. A program with a loop of its own still goes by itself.)
 
 Not there yet: a simulator advanced in lockstep the same way, and a common time for
-machines whose clocks are not synchronised.
+CROM machines whose clocks are not synchronised.
 
 ## Recording and playing back
 
