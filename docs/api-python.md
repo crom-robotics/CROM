@@ -272,6 +272,8 @@ holds still during the step; a program with a loop of its own calls `tf.update()
 frames had (`found.extrapolated` tells): `tf.set_future_extrapolation(seconds)` changes how
 far, and zero turns it off; `set_extrapolation_window` is the stretch of the past the speed
 is measured over, and `set_cache` how long transforms are kept (ten seconds).
+`tf.set(parent, child, stamp_ns, transform)` and `tf.set_static(..)` tell this buffer, and
+nobody else, what its component already knows, before it comes back on `/tf`.
 `tf_broadcaster.py` and `tf_listener.py` in `crom_examples` are complete programs.
 
 ## Parameters
@@ -295,7 +297,9 @@ an empty list). The value is the default unless one is given on the command line
 of `range`, a change to a `read_only` parameter) is refused: at the declaration and in
 `set()` it is a `crom.Error`, from outside the one who asked is told why. Changes from
 outside are applied between cycles by `run()`; a component with a loop of its own calls
-`component.serve_parameters()` there. `cruise.py` in `crom_examples` is a complete program.
+`component.serve_parameters()` there. `component.param_given(name)` tells whether a value
+was given from outside, and `crom.Component(name, arguments=[...])` makes a component with
+a command line of its own. `cruise.py` in `crom_examples` is a complete program.
 
 ## Messages for people
 

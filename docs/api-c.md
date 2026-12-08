@@ -36,7 +36,7 @@ crom_out_set(out, bytes, len, NULL);
 
 | | |
 |---|---|
-| `crom_component_create`, `crom_component_create_in`, `crom_component_destroy` | components |
+| `crom_component_create`, `crom_component_create_in`, `crom_component_create_with`, `crom_component_destroy` | components: in the domain of the environment, in a given one, or with a command line of their own |
 | `crom_connect_in`, `crom_connect_out`, `crom_in_destroy`, `crom_out_destroy` | topics |
 | `crom_in_updated`, `crom_in_wait` | is there something new |
 | `crom_in_take`, `crom_in_latest` | the newest sample, borrowed from shared memory until the next call on that input |
@@ -54,8 +54,8 @@ crom_out_set(out, bytes, len, NULL);
 | `crom_client_create`, `crom_client_ask` (all in one; refused in a step), `crom_client_answer`, `crom_in_step`, `crom_client_ready`, `crom_client_call`, `crom_client_take`, `crom_client_wait`, `crom_client_destroy` | a client of a service: ask, and take the answers |
 | `crom_serve_action`, `crom_action_server_poll`, `_offer`, `_decide`, `_goal`, `_stop_requested`, `_feedback`, `_finish`, `_when_busy`, `_destroy` | the server of an action, one goal at a time |
 | `crom_action_client_create`, `_ready`, `_send`, `_feedback`, `_result`, `_busy`, `_stop`, `_wait`, `_destroy` | a client of an action |
-| `crom_param_declare`, `crom_param_get`, `crom_param_updated`, `crom_param_set`, `crom_param_destroy`, `crom_component_serve_parameters` | parameters: declared with a type and limits, read, and changed between cycles |
-| `crom_tf_create`, `crom_tf_at`, `crom_tf_latest`, `crom_tf_at_through`, `crom_tf_update`, `crom_tf_set_future_extrapolation`, `crom_tf_set_extrapolation_window`, `crom_tf_set_cache`, `crom_tf_destroy` | TF: the transform between two frames at an instant, interpolated; a lookup never waits (`CROM_ERR_TRANSFORM` when it is not known) |
+| `crom_param_declare`, `crom_param_get`, `crom_param_updated`, `crom_param_set`, `crom_param_given`, `crom_param_destroy`, `crom_component_serve_parameters` | parameters: declared with a type and limits, read, and changed between cycles |
+| `crom_tf_create`, `crom_tf_at`, `crom_tf_latest`, `crom_tf_at_through`, `crom_tf_update`, `crom_tf_set_future_extrapolation`, `crom_tf_set_extrapolation_window`, `crom_tf_set_cache`, `crom_tf_set`, `crom_tf_destroy` | TF: the transform between two frames at an instant, interpolated; a lookup never waits (`CROM_ERR_TRANSFORM` when it is not known) |
 | `crom_tf_broadcaster_create`, `crom_tf_send`, `crom_tf_send_static`, `crom_tf_broadcaster_destroy` | TF: telling where frames are |
 | `crom_transform_then`, `crom_transform_inverse`, `crom_transform_apply`, `crom_transform_from_xy_yaw`, `crom_transform_yaw` | composing transforms and moving points |
 | `crom_now_ns` | the time of the domain: the system's, or what a simulator or a recording say |

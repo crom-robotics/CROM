@@ -607,6 +607,45 @@ fn a_change_from_outside_is_applied_between_two_steps_never_inside_one() {
 }
 
 #[test]
+fn an_empty_list_given_from_outside_fits_a_list_of_any_type() {
+    let t = TestDomain::new();
+    let mut c = t.component_with(
+        "robot",
+        &["prog", "--ros-args", "-p", "gains:=[]", "-p", "counts:=[]", "-p", "flags:=[]", "-p", "names:=[]"],
+    );
+    assert!(c.param("gains", vec![1.0, 2.0]).unwrap().get().is_empty());
+    assert!(c.param("counts", vec![1i64]).unwrap().get().is_empty());
+    assert!(c.param("flags", vec![true]).unwrap().get().is_empty());
+    assert!(c.param("names", vec!["a".to_string()]).unwrap().get().is_empty());
+    // It is still a list: not a value for a number or a text.
+    let mut d = t.component_with("other", &["prog", "--ros-args", "-p", "speed:=[]"]);
+    assert!(d.param("speed", 1.0).is_err());
+}
+
+#[test]
+fn a_component_knows_which_parameters_were_given() {
+    let t = TestDomain::new();
+    let mut c = t.component_with("robot", &["prog", "--ros-args", "-p", "max_speed:=0.25", "-p", "legacy.radius:=0.3"]);
+    // Given, declared or not; a default is not a value that was given.
+    assert!(c.param_given("max_speed"));
+    assert!(c.param_given("legacy.radius"));
+    assert!(!c.param_given("label"));
+    let mut speed = c.param("max_speed", 1.0).unwrap();
+    let mut label = c.param("label", "Cruising".to_string()).unwrap();
+    assert_eq!(*speed.get(), 0.25);
+    assert_eq!(label.get(), "Cruising");
+    assert!(c.param_given("max_speed"));
+    assert!(!c.param_given("label"));
+    // Changing a parameter later does not make it one that was given.
+    label.set("Fast".to_string()).unwrap();
+    assert!(!c.param_given("label"));
+    // Another component of the process, another set of values.
+    let other = t.component_with("other", &["prog", "--ros-args", "-p", "robot:max_speed:=0.25"]);
+    assert!(!other.param_given("max_speed"));
+    assert!(!c.param_given(""));
+}
+
+#[test]
 fn without_the_interfaces_parameters_still_work_inside_the_component() {
     let t = TestDomain::new();
     let mut c = Component::builder("bare")

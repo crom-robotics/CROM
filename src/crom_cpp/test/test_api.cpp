@@ -1224,6 +1224,40 @@ TEST(Tf, what_one_component_tells_another_finds)
   }
 }
 
+TEST(Tf, a_buffer_takes_what_its_component_knows)
+{
+  Domain domain;
+  auto teller = domain.component("teller");
+  auto asker = domain.component("asker");
+  auto bystander = domain.component("bystander");
+  auto told = teller.tf_broadcaster();
+  auto tf = asker.tf();
+  auto other = bystander.tf();
+  const std::int64_t t0 = 1'000'000'000'000;
+  const auto here = crom::Transform::from_translation(1.0, 2.0, 0.0);
+
+  EXPECT_TRUE(tf.set("map", "odom", t0, here));
+  EXPECT_TRUE(tf.set_static("base", "laser", crom::Transform::from_translation(0.2, 0.0, 0.0)));
+  auto found = tf.latest("map", "odom");
+  ASSERT_TRUE(found);
+  EXPECT_DOUBLE_EQ(found->transform.translation[1], 2.0);
+  // Only this buffer knows: nothing was published.
+  other.update();
+  EXPECT_FALSE(other.latest("map", "odom"));
+  // What comes on /tf joins it.
+  told.send("odom", "base", t0, crom::Transform::from_translation(1.0, 0.0, 0.0));
+  tf.update();
+  found = tf.at("map", "laser", t0);
+  ASSERT_TRUE(found) << tf.why();
+  EXPECT_DOUBLE_EQ(found->transform.translation[0], 2.2);
+  // Not kept: no rotation, its own parent, older than the cache.
+  crom::Transform none;
+  none.rotation = {0.0, 0.0, 0.0, 0.0};
+  EXPECT_FALSE(tf.set("map", "odom", t0, none));
+  EXPECT_FALSE(tf.set("map", "map", t0, here));
+  EXPECT_FALSE(tf.set("map", "odom", t0 - 60'000'000'000, here));
+}
+
 TEST(Tf, the_cycles_take_the_transforms_in_and_hold_them_still)
 {
   Domain domain;
@@ -1343,6 +1377,37 @@ TEST(Param, every_type_is_declared_read_and_changed)
   EXPECT_EQ(moved.get(), 2.25);
   moved.set(0.5);
   EXPECT_EQ(moved.get(), 0.5);
+}
+
+TEST(Param, one_nobody_gave_is_not_given)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  EXPECT_FALSE(node.param_given("max_speed"));
+  auto speed = node.param("max_speed", 1.0);
+  EXPECT_FALSE(node.param_given("max_speed"));
+}
+
+TEST(Param, a_component_takes_them_from_the_arguments_it_is_given)
+{
+  Domain domain;
+  setenv("CROM_SHM_DIR", domain.dir().c_str(), 1);
+  setenv("ROS_DOMAIN_ID", "6", 1);
+  crom::Component fast("fast", "/", {"prog", "--ros-args", "-p", "max_speed:=2.5"});
+  crom::Component slow("slow", "/", {"prog", "--ros-args", "-p", "max_speed:=0.25", "-p", "fast:label:=x"});
+  crom::Component bare("bare", "/", std::vector<std::string>{});
+  EXPECT_TRUE(fast.param_given("max_speed"));
+  EXPECT_TRUE(slow.param_given("max_speed"));
+  EXPECT_FALSE(slow.param_given("label"));
+  EXPECT_FALSE(bare.param_given("max_speed"));
+  EXPECT_DOUBLE_EQ(fast.param("max_speed", 1.0).get(), 2.5);
+  EXPECT_DOUBLE_EQ(slow.param("max_speed", 1.0).get(), 0.25);
+  EXPECT_DOUBLE_EQ(bare.param("max_speed", 1.0).get(), 1.0);
+  EXPECT_THROW(
+    crom::Component("broken", "/", {"prog", "--ros-args", "--params-file", "/nonexistent/params.yaml"}),
+    crom::Error);
+  unsetenv("CROM_SHM_DIR");
+  unsetenv("ROS_DOMAIN_ID");
 }
 
 TEST(Param, what_was_declared_is_what_is_admitted)

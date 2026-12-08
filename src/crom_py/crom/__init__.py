@@ -994,6 +994,27 @@ class Tf(_Handle):
         """Say how long transforms are kept (10 seconds)."""
         self._span(_lib.lib.crom_tf_set_cache, seconds, 'the cache')
 
+    def _told(self, parent, child, stamp_ns, transform, fixed):
+        if not isinstance(transform, Transform):
+            raise Error(Status.ARGUMENT, 'a crom.Transform says where a frame is')
+        taken = ctypes.c_bool()
+        _lib.check(_lib.lib.crom_tf_set(
+            self._get(), _lib.text(parent, 'the parent frame'), _lib.text(child, 'the child frame'),
+            stamp_ns, ctypes.byref(transform._to_c()), fixed, ctypes.byref(taken)))
+        return taken.value
+
+    def set(self, parent, child, stamp_ns, transform):  # noqa: A003 - the name of the operation
+        """Tell this buffer, and nobody else, where ``child`` is at an instant.
+
+        What a component knows before it comes back on ``/tf``. Returns whether it was
+        kept: a transform that makes no sense, or older than what is kept, is not.
+        """
+        return self._told(parent, child, _instant(stamp_ns, 'stamp_ns'), transform, False)
+
+    def set_static(self, parent, child, transform):
+        """Like :meth:`set`, for a transform that holds at every instant."""
+        return self._told(parent, child, 0, transform, True)
+
 
 class TfBroadcaster(_Handle):
     """Tells where frames are; made by :meth:`Component.tf_broadcaster`.
@@ -1323,14 +1344,25 @@ class Component(_Handle):
 
     The domain comes from the environment (``ROS_DOMAIN_ID``, ``CROM_SHM_DIR``) unless
     ``domain_id`` is given, with ``shm_dir`` optionally saying where its shared memory is.
+    ``arguments`` (a list like ``sys.argv``) are where it takes its remappings and its
+    parameters from, instead of the command line of the process.
     """
 
     _destroy = _lib.lib.crom_component_destroy
 
-    def __init__(self, name, namespace='/', *, domain_id=None, shm_dir=None):
+    def __init__(self, name, namespace='/', *, domain_id=None, shm_dir=None, arguments=None):
         pointer = ctypes.c_void_p()
         name, namespace = _lib.text(name, 'the name'), _lib.text(namespace, 'the namespace')
-        if domain_id is None:
+        if arguments is not None:
+            if domain_id is not None or shm_dir is not None:
+                raise Error(Status.ARGUMENT, 'arguments go with the domain of the environment')
+            if isinstance(arguments, (str, bytes)):
+                raise Error(Status.ARGUMENT, 'arguments is a list of texts, like sys.argv')
+            texts = [_lib.text(argument, 'an argument') for argument in arguments]
+            array = (ctypes.c_char_p * len(texts))(*texts)
+            _lib.check(_lib.lib.crom_component_create_with(
+                name, namespace, array, len(texts), ctypes.byref(pointer)))
+        elif domain_id is None:
             if shm_dir is not None:
                 raise Error(Status.ARGUMENT, 'shm_dir needs a domain_id')
             _lib.check(_lib.lib.crom_component_create(name, namespace, ctypes.byref(pointer)))
@@ -1409,6 +1441,16 @@ class Component(_Handle):
         pointer = ctypes.c_void_p()
         _lib.check(_lib.lib.crom_tf_broadcaster_create(self._get(), ctypes.byref(pointer)))
         return TfBroadcaster(pointer)
+
+    def param_given(self, name):
+        """Tell whether a value for a parameter was given from outside at the start.
+
+        On the command line (``-p name:=value``) or in a parameter file, declared or not.
+        """
+        given = ctypes.c_bool()
+        _lib.check(_lib.lib.crom_param_given(
+            self._get(), _lib.text(name, 'the name of the parameter'), ctypes.byref(given)))
+        return given.value
 
     def serve_parameters(self):
         """Answer what was asked about the parameters of this component from outside.

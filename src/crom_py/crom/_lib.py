@@ -181,6 +181,8 @@ def _declare(lib):
         'crom_last_error': (char_p, []),
         'crom_component_create': (c.c_int, [char_p, char_p, out_ptr]),
         'crom_component_create_in': (c.c_int, [char_p, char_p, c.c_uint32, char_p, out_ptr]),
+        'crom_component_create_with': (c.c_int, [
+            char_p, char_p, c.POINTER(c.c_char_p), c.c_size_t, out_ptr]),
         'crom_component_destroy': (None, [void_p]),
         'crom_describe_type': (c.c_int, [char_p, c.POINTER(void_p)]),
         'crom_string_free': (None, [void_p]),
@@ -270,6 +272,7 @@ def _declare(lib):
         'crom_param_get': (c.c_int, [void_p, c.POINTER(CParamValue)]),
         'crom_param_updated': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
         'crom_param_set': (c.c_int, [void_p, c.POINTER(CParamValue)]),
+        'crom_param_given': (c.c_int, [void_p, char_p, c.POINTER(c.c_bool)]),
         'crom_component_serve_parameters': (c.c_int, [void_p]),
         'crom_now_ns': (c.c_int, [void_p, c.POINTER(c.c_int64)]),
         'crom_cycle_lead': (c.c_int, [void_p, void_p]),
@@ -283,6 +286,8 @@ def _declare(lib):
         'crom_tf_set_future_extrapolation': (c.c_int, [void_p, c.c_int64]),
         'crom_tf_set_extrapolation_window': (c.c_int, [void_p, c.c_int64]),
         'crom_tf_set_cache': (c.c_int, [void_p, c.c_int64]),
+        'crom_tf_set': (c.c_int, [
+            void_p, char_p, char_p, c.c_int64, c.POINTER(CTransform), c.c_bool, c.POINTER(c.c_bool)]),
         'crom_tf_broadcaster_create': (c.c_int, [void_p, out_ptr]),
         'crom_tf_broadcaster_destroy': (None, [void_p]),
         'crom_tf_send': (c.c_int, [void_p, char_p, char_p, c.c_int64, c.POINTER(CTransform)]),

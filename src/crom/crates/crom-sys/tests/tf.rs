@@ -167,6 +167,44 @@ fn what_one_component_tells_another_finds_interpolated_and_a_little_ahead() {
 }
 
 #[test]
+fn a_buffer_takes_what_its_component_knows() {
+    let t = Test::new();
+    let set = |parent: &str, child: &str, stamp_ns: i64, transform: crom_transform_t, fixed: bool| {
+        let (parent, child, mut taken) = (c(parent), c(child), false);
+        let status =
+            unsafe { crom_tf_set(t.tf, parent.as_ptr(), child.as_ptr(), stamp_ns, &transform, fixed, &mut taken) };
+        assert_eq!(status, CROM_OK, "{}", last_error());
+        taken
+    };
+    assert!(set("map", "odom", T0, planar(1.0, 2.0, 0.0), false));
+    assert!(set("base", "laser", 0, planar(0.2, 0.0, 0.0), true));
+    assert!(close(t.at("map", "odom", T0).unwrap().transform.translation[1], 2.0));
+    // What comes on /tf joins what was told here.
+    assert_eq!(t.send("odom", "base", T0, planar(1.0, 0.0, 0.0)), CROM_OK);
+    t.update();
+    assert!(close(t.at("map", "laser", T0).unwrap().transform.translation[0], 2.2));
+    // Not kept: no rotation, its own parent, older than the cache.
+    let none = crom_transform_t { translation: [0.0; 3], rotation: [0.0; 4] };
+    assert!(!set("map", "odom", T0, none, false));
+    assert!(!set("map", "map", T0, planar(0.0, 0.0, 0.0), false));
+    assert!(!set("map", "odom", T0 - 60_000 * MS, planar(0.0, 0.0, 0.0), false));
+
+    // Misuse is an error, and nothing is written.
+    let (map, odom, good, mut taken) = (c("map"), c("odom"), planar(0.0, 0.0, 0.0), true);
+    unsafe {
+        assert_eq!(
+            crom_tf_set(null_mut(), map.as_ptr(), odom.as_ptr(), T0, &good, false, &mut taken),
+            CROM_ERR_ARGUMENT
+        );
+        assert_eq!(crom_tf_set(t.tf, null(), odom.as_ptr(), T0, &good, false, &mut taken), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_tf_set(t.tf, map.as_ptr(), null(), T0, &good, false, &mut taken), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_tf_set(t.tf, map.as_ptr(), odom.as_ptr(), T0, null(), false, &mut taken), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_tf_set(t.tf, map.as_ptr(), odom.as_ptr(), T0, &good, false, null_mut()), CROM_ERR_ARGUMENT);
+    }
+    assert!(taken, "a refused call writes nothing");
+}
+
+#[test]
 fn the_cycles_of_a_component_take_the_transforms_in() {
     let t = Test::new();
     let schedule = crom_schedule_t { period_ns: MS, max_cycles: 3, ..unsafe { std::mem::zeroed() } };

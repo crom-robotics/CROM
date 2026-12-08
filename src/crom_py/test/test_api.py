@@ -1085,6 +1085,63 @@ def test_misuse_of_transforms_is_an_error_not_a_lookup_that_found_nothing(domain
     assert status_of(told.send, 'odom', 'base', T0, good) == crom.Status.ARGUMENT
 
 
+def test_a_buffer_takes_what_its_component_knows(domain):
+    told = domain.component('teller').tf_broadcaster()
+    tf = domain.component('asker').tf()
+    other = domain.component('other').tf()
+    here = crom.Transform.from_translation(1, 2, 0)
+    assert tf.set('map', 'odom', T0, here)
+    assert tf.set_static('base', 'laser', crom.Transform.from_translation(0.2, 0, 0))
+    assert tf.latest('map', 'odom').transform.translation == pytest.approx((1.0, 2.0, 0.0))
+    assert tf.latest('base', 'laser').transform.translation == pytest.approx((0.2, 0.0, 0.0))
+    # Only this buffer knows: nothing was published.
+    other.update()
+    assert other.latest('map', 'odom') is None
+    # What comes on /tf joins it.
+    told.send('odom', 'base', T0, crom.Transform.from_translation(1, 0, 0))
+    tf.update()
+    assert tf.at('map', 'laser', T0).transform.translation == pytest.approx((2.2, 2.0, 0.0))
+    # Not kept: no rotation, its own parent, older than the cache.
+    assert not tf.set('map', 'odom', T0, crom.Transform((0, 0, 0), (0, 0, 0, 0)))
+    assert not tf.set('map', 'map', T0, here)
+    assert not tf.set('map', 'odom', T0 - 60_000_000_000, here)
+    assert status_of(tf.set, 'map', 'odom', 1.5, here) == crom.Status.ARGUMENT
+    assert status_of(tf.set, 'map', 'odom', T0, None) == crom.Status.ARGUMENT
+    assert status_of(tf.set_static, 7, 'odom', here) == crom.Status.ARGUMENT
+
+
+def test_a_component_takes_its_parameters_from_the_arguments_it_is_given(domain, monkeypatch):
+    monkeypatch.setenv('CROM_SHM_DIR', domain.dir)
+    monkeypatch.setenv('ROS_DOMAIN_ID', '6')
+    fast = crom.Component('fast', arguments=['prog', '--ros-args', '-p', 'max_speed:=2.5'])
+    slow = crom.Component(
+        'slow', arguments=['prog', '--ros-args', '-p', 'max_speed:=0.25', '-p', 'fast:label:=x'])
+    bare = crom.Component('bare', arguments=[])
+    assert fast.param_given('max_speed') and slow.param_given('max_speed')
+    assert not slow.param_given('label') and not bare.param_given('max_speed')
+    assert fast.param('max_speed', 1.0).get() == 2.5
+    assert slow.param('max_speed', 1.0).get() == 0.25
+    assert bare.param('max_speed', 1.0).get() == 1.0
+    for wrong in ('prog -p a:=1', b'prog', [7], ['pr\0og']):
+        with pytest.raises(crom.Error) as caught:
+            crom.Component('wrong', arguments=wrong)
+        assert caught.value.status == crom.Status.ARGUMENT
+    with pytest.raises(crom.Error) as caught:
+        crom.Component('wrong', arguments=[], domain_id=6)
+    assert caught.value.status == crom.Status.ARGUMENT
+    with pytest.raises(crom.Error) as caught:
+        crom.Component('broken', arguments=['prog', '--ros-args', '--params-file', '/nonexistent/p.yaml'])
+    assert 'p.yaml' in str(caught.value)
+
+
+def test_a_parameter_nobody_gave_is_not_given(domain):
+    node = domain.component('node')
+    assert not node.param_given('max_speed')
+    node.param('max_speed', 1.0)
+    assert not node.param_given('max_speed')
+    assert status_of(node.param_given, 7) == crom.Status.ARGUMENT
+
+
 def test_the_cycles_take_the_transforms_in_and_hold_them_still(domain):
     told = domain.component('teller').tf_broadcaster()
     asker = domain.component('asker')

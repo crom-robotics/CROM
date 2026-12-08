@@ -280,6 +280,7 @@ unsafe fn create(
     name: *const c_char,
     node_namespace: *const c_char,
     domain: Option<Domain>,
+    arguments: Option<Vec<String>>,
     component: *mut *mut crom_component_t,
 ) -> Result<(), Fail> {
     let out = required(component, "component")?;
@@ -295,6 +296,9 @@ unsafe fn create(
     if let Some(domain) = domain {
         builder = builder.domain(domain);
     }
+    if let Some(arguments) = arguments {
+        builder = builder.arguments(arguments);
+    }
     let inner = builder.build()?;
     // SAFETY: `out` was checked to be non-null and points to a writable pointer.
     unsafe { out.write(Box::into_raw(Box::new(crom_component_t { inner, logger: None, tfs: TfList::default() }))) };
@@ -309,7 +313,7 @@ pub unsafe extern "C" fn crom_component_create(
     component: *mut *mut crom_component_t,
 ) -> crom_status_t {
     // SAFETY: forwarded from the caller.
-    guard(|| unsafe { create(name, node_namespace, None, component) })
+    guard(|| unsafe { create(name, node_namespace, None, None, component) })
 }
 
 /// Creates a component in a given domain and directory.
@@ -330,7 +334,31 @@ pub unsafe extern "C" fn crom_component_create_in(
         }
         .map_err(|e| Fail::from(Error::from(e)))?;
         // SAFETY: forwarded from the caller.
-        unsafe { create(name, node_namespace, Some(domain), component) }
+        unsafe { create(name, node_namespace, Some(domain), None, component) }
+    })
+}
+
+/// Creates a component that takes its remappings and parameters from `arguments` instead
+/// of from the command line of the process.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_create_with(
+    name: *const c_char,
+    node_namespace: *const c_char,
+    arguments: *const *const c_char,
+    count: usize,
+    component: *mut *mut crom_component_t,
+) -> crom_status_t {
+    guard(|| {
+        if arguments.is_null() && count > 0 {
+            return Err(argument("arguments is null"));
+        }
+        let mut given = Vec::with_capacity(count);
+        for i in 0..count {
+            // SAFETY: the caller says `arguments` holds `count` pointers; each is checked.
+            given.push(unsafe { text(*arguments.add(i), "an argument") }?.to_string());
+        }
+        // SAFETY: forwarded from the caller.
+        unsafe { create(name, node_namespace, None, Some(given), component) }
     })
 }
 
@@ -1776,6 +1804,25 @@ pub unsafe extern "C" fn crom_param_updated(param: *mut crom_param_t, updated: *
     })
 }
 
+/// Whether a value for a parameter was given from outside when the program started.
+#[no_mangle]
+pub unsafe extern "C" fn crom_param_given(
+    component: *mut crom_component_t,
+    name: *const c_char,
+    given: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(given, "given")?;
+        // SAFETY: forwarded from the caller.
+        let name = unsafe { text(name, "name") }?;
+        // SAFETY: forwarded from the caller.
+        let value = unsafe { handle(component, "component") }?.inner.param_given(name);
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(value) };
+        Ok(())
+    })
+}
+
 /// Changes a parameter from inside the component.
 #[no_mangle]
 pub unsafe extern "C" fn crom_param_set(param: *mut crom_param_t, value: *const crom_param_value_t) -> crom_status_t {
@@ -2353,6 +2400,32 @@ pub unsafe extern "C" fn crom_tf_set_extrapolation_window(tf: *mut crom_tf_t, wi
         }
         // SAFETY: forwarded from the caller.
         unsafe { handle(tf, "tf") }?.buffer().tree_mut().set_extrapolation_window(window);
+        Ok(())
+    })
+}
+
+/// Tells this buffer, and nobody else, where `child` is with respect to `parent`: what a
+/// component knows before it comes back on `/tf`. `taken` says whether it was kept.
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_set(
+    tf: *mut crom_tf_t,
+    parent: *const c_char,
+    child: *const c_char,
+    stamp_ns: i64,
+    transform: *const crom_transform_t,
+    fixed: bool,
+    taken: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(taken, "taken")?;
+        // SAFETY: forwarded from the caller.
+        let (parent, child) = unsafe { (text(parent, "parent")?, text(child, "child")?) };
+        // SAFETY: forwarded from the caller.
+        let transform = unsafe { transform_in(transform, "transform") }?;
+        // SAFETY: forwarded from the caller.
+        let kept = unsafe { handle(tf, "tf") }?.buffer().tree_mut().set(parent, child, stamp_ns, transform, fixed);
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(kept) };
         Ok(())
     })
 }

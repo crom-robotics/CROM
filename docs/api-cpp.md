@@ -329,6 +329,8 @@ Up to 50 ms ahead of the latest transform a lookup is answered by going on at th
 the frames had (`found->extrapolated` tells): `tf.set_future_extrapolation(..)` changes how
 far, and zero turns it off; `set_extrapolation_window` is the stretch of the past the speed
 is measured over, and `set_cache` how long transforms are kept (ten seconds).
+`tf.set(parent, child, stamp_ns, transform)` and `tf.set_static(..)` tell this buffer, and
+nobody else, what its component already knows, before it comes back on `/tf`.
 `tf_broadcaster.cpp` and `tf_listener.cpp` in `crom_examples` are complete programs.
 
 ## Parameters
@@ -354,7 +356,10 @@ value that breaks what was declared (another type, out of `range`, a change to a
 `read_only` parameter) is refused: at the declaration and in `set()` it is a `crom::Error`,
 from outside the one who asked is told why. Changes from outside are applied between
 cycles by `run()`; a component with a loop of its own calls `component.serve_parameters()`
-there. `cruise.cpp` in `crom_examples` is a complete program.
+there. `component.param_given(name)` tells whether a value was given from outside, and
+`crom::Component(name, ns, {"prog", "--ros-args", "-p", "max_speed:=0.5"})` makes a
+component with a command line of its own. `cruise.cpp` in `crom_examples` is a complete
+program.
 
 ## Messages for people
 

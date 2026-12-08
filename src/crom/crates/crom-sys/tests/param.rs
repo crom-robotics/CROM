@@ -180,6 +180,24 @@ fn every_type_of_parameter_is_declared_read_and_changed() {
 }
 
 #[test]
+fn a_parameter_nobody_gave_is_not_given() {
+    let t = Test::new();
+    let (name, mut given) = (c("speed"), true);
+    assert_eq!(unsafe { crom_param_given(t.component, name.as_ptr(), &mut given) }, CROM_OK);
+    assert!(!given);
+    let speed = t.declare("speed", &double(1.5), null());
+    given = true;
+    assert_eq!(unsafe { crom_param_given(t.component, name.as_ptr(), &mut given) }, CROM_OK);
+    assert!(!given, "a default is not a value that was given");
+    unsafe {
+        assert_eq!(crom_param_given(null_mut(), name.as_ptr(), &mut given), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_param_given(t.component, null(), &mut given), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_param_given(t.component, name.as_ptr(), null_mut()), CROM_ERR_ARGUMENT);
+        crom_param_destroy(speed);
+    }
+}
+
+#[test]
 fn what_a_parameter_admits_is_enforced() {
     let t = Test::new();
     let description = c("how fast, in m/s");

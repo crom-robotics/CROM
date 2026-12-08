@@ -1550,6 +1550,20 @@ public:
       found);
   }
 
+  /// Tells this buffer, and nobody else, where `child` is with respect to `parent` at an
+  /// instant: what a component knows before it comes back on `/tf`. Returns whether it
+  /// was kept: a transform that makes no sense, or older than what is kept, is not.
+  bool set(const std::string & parent, const std::string & child, std::int64_t stamp_ns, const Transform & transform)
+  {
+    return told(parent, child, stamp_ns, transform, false);
+  }
+
+  /// Like set(), for a transform that holds at every instant.
+  bool set_static(const std::string & parent, const std::string & child, const Transform & transform)
+  {
+    return told(parent, child, 0, transform, true);
+  }
+
   /// Why the last lookup gave nothing; empty if it gave a transform.
   const std::string & why() const {return why_;}
 
@@ -1577,6 +1591,16 @@ private:
   friend class Component;
   explicit Tf(crom_tf_t * handle)
   : handle_(handle) {}
+
+  bool told(
+    const std::string & parent, const std::string & child, std::int64_t stamp_ns, const Transform & transform,
+    bool fixed)
+  {
+    const crom_transform_t c = transform.to_c();
+    bool taken = false;
+    detail::check(crom_tf_set(handle_.get(), parent.c_str(), child.c_str(), stamp_ns, &c, fixed, &taken));
+    return taken;
+  }
 
   std::optional<StampedTransform> looked_up(crom_status_t status, const crom_stamped_transform_t & found)
   {
@@ -1657,6 +1681,22 @@ public:
     handle_.reset(handle);
   }
 
+  /// A component that takes its remappings and its parameters from `arguments` (the first
+  /// one the name of the program, as in argv) instead of from the command line of the
+  /// process: `{"prog", "--ros-args", "-p", "max_speed:=0.5"}`.
+  Component(const std::string & name, const std::string & node_namespace, const std::vector<std::string> & arguments)
+  {
+    check_library();
+    std::vector<const char *> pointers;
+    for (const auto & argument : arguments) {
+      pointers.push_back(argument.c_str());
+    }
+    crom_component_t * handle = nullptr;
+    detail::check(
+      crom_component_create_with(name.c_str(), node_namespace.c_str(), pointers.data(), pointers.size(), &handle));
+    handle_.reset(handle);
+  }
+
   Component(Component &&) noexcept = default;
   Component & operator=(Component &&) noexcept = default;
 
@@ -1709,6 +1749,15 @@ public:
     const std::string & name, const char * default_value, const ParamOptions & options = {})
   {
     return param<std::string>(name, std::string(default_value), options);
+  }
+
+  /// Whether a value for this parameter was given from outside when the program started
+  /// (`-p name:=value` or a parameter file), declared or not.
+  bool param_given(const std::string & name)
+  {
+    bool given = false;
+    detail::check(crom_param_given(handle_.get(), name.c_str(), &given));
+    return given;
   }
 
   /// Answers what was asked about the parameters of this component from outside, and

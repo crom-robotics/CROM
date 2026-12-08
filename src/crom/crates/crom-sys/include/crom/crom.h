@@ -139,6 +139,13 @@ crom_status_t crom_component_create_in(
   const char * name, const char * node_namespace, uint32_t domain_id, const char * shm_dir,
   crom_component_t ** component);
 
+/* Like crom_component_create(), for a component that takes its remappings and its
+ * parameters from `arguments` (`count` of them, the first one the name of the program,
+ * as in argv) instead of from the command line of the process. */
+crom_status_t crom_component_create_with(
+  const char * name, const char * node_namespace, const char * const * arguments, size_t count,
+  crom_component_t ** component);
+
 /* Its inputs and outputs keep working and are destroyed on their own. */
 void crom_component_destroy(crom_component_t * component);
 
@@ -668,6 +675,10 @@ crom_status_t crom_param_get(crom_param_t * param, crom_param_value_t * value);
 /* Whether the parameter changed since crom_param_get last read it. */
 crom_status_t crom_param_updated(crom_param_t * param, bool * updated);
 
+/** Whether a value for a parameter was given from outside when the program started
+ *  (-p name:=value or a parameter file), declared or not. */
+crom_status_t crom_param_given(crom_component_t * component, const char * name, bool * given);
+
 /* Changes the parameter from inside the component: checked like a change from outside. */
 crom_status_t crom_param_set(crom_param_t * param, const crom_param_value_t * value);
 
@@ -777,6 +788,13 @@ crom_status_t crom_tf_latest(
 crom_status_t crom_tf_at_through(
   crom_tf_t * tf, const char * target, int64_t target_ns, const char * source,
   int64_t source_ns, const char * fixed, crom_stamped_transform_t * found);
+
+/** Tells this buffer, and nobody else, where `child` is with respect to `parent` at an
+ *  instant (`fixed`: at every instant). `taken` says whether it was kept: a transform that
+ *  makes no sense, or older than what is kept, is not. */
+crom_status_t crom_tf_set(
+  crom_tf_t * tf, const char * parent, const char * child, int64_t stamp_ns,
+  const crom_transform_t * transform, bool fixed, bool * taken);
 
 /* How far ahead of the latest transform a lookup is still answered (50 ms). 0 turns it
  * off: a lookup ahead of what is known is then an error, as in tf2. */

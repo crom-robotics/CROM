@@ -411,7 +411,8 @@ the process (`--ros-args -p max_speed:=0.5`, or `--ros-args --params-file robot.
 command line). A value that breaks what was declared (another type, out of the range, a
 change to a read-only parameter) is refused: at the declaration it is an
 `Error::Parameter`, from outside the one who asked is told why. A whole number is taken
-where a number is expected.
+where a number is expected, and `[]` for a list of any type. `component.param_given(name)`
+tells whether a value was given from outside.
 
 `get` gives the value, at the cost of one atomic load when nothing changed; `updated`
 tells whether it changed since the last `get`; `set` changes it from inside, checked the

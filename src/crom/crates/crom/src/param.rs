@@ -148,6 +148,11 @@ impl ParamValue {
             (ParamValue::Integers(v), ParamValue::Doubles(_)) => {
                 Some(ParamValue::Doubles(v.into_iter().map(|i| i as f64).collect()))
             }
+            // `[]` says nothing about its items: it is an empty list of whatever is expected.
+            (ParamValue::Strings(v), ParamValue::Bytes(_)) if v.is_empty() => Some(ParamValue::Bytes(Vec::new())),
+            (ParamValue::Strings(v), ParamValue::Bools(_)) if v.is_empty() => Some(ParamValue::Bools(Vec::new())),
+            (ParamValue::Strings(v), ParamValue::Integers(_)) if v.is_empty() => Some(ParamValue::Integers(Vec::new())),
+            (ParamValue::Strings(v), ParamValue::Doubles(_)) if v.is_empty() => Some(ParamValue::Doubles(Vec::new())),
             _ => None,
         }
     }
@@ -516,6 +521,13 @@ impl<S: Source> Component<S> {
         let value =
             T::from_value(&first).ok_or_else(|| parameter_error(name, "its value is of another type".into()))?;
         Ok(Param { shared, name: name.to_string(), value, version: 1, seen: 0 })
+    }
+
+    /// Whether a value for this parameter was given from outside when the program started
+    /// (`-p name:=value` or a parameter file), declared or not: what tells a value that was
+    /// chosen from a default.
+    pub fn param_given(&self, name: &str) -> bool {
+        self.params().lock().overrides.iter().any(|(given, _)| given == name)
     }
 
     /// Answers what was asked about the parameters of this component from outside, and
