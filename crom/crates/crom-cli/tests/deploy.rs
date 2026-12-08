@@ -687,7 +687,11 @@ fn a_good_release_is_kept_with_the_last_good_ones_and_the_rest_goes() {
 fn how_a_start_came_out() {
     assert_eq!(start::parse_wait("good=yes\n"), Came::Up);
     assert_eq!(start::parse_wait("failed=crom-a-x.service\n"), Came::Failed("crom-a-x.service".into()));
-    assert_eq!(start::parse_wait("timeout=yes\nleader_state=inactive\n"), Came::Late("inactive".into()));
+    assert_eq!(start::parse_wait("timeout=yes\nleader_state=inactive\nstopped=\n"), Came::Late("inactive".into()));
+    assert_eq!(
+        start::parse_wait("timeout=yes\nleader_state=active\nstopped=crom-a-x.service\n"),
+        Came::Stopped("crom-a-x.service".into())
+    );
     assert_eq!(start::parse_wait("timeout=yes\nleader_state=\n"), Came::Late("not running cycles".into()));
     assert_eq!(start::parse_wait(""), Came::Late("not running cycles".into()));
 }
@@ -719,7 +723,9 @@ fn the_start_scripts_say_what_they_do() {
     assert!(at("daemon-reload") < at("systemctl --user start crom-kobuki_nav.target"));
     assert!(switch.contains("systemctl --user enable crom-kobuki_nav.target"), "it starts at boot");
     let wait = start::wait_script(&s, m);
-    assert!(wait.contains("crom lifecycle get '/system_node'") && wait.contains("end=$((SECONDS + 90))"), "{wait}");
+    assert!(wait.contains("crom lifecycle get '/system_node'") && wait.contains("end=$((SECONDS + 95))"), "{wait}");
+    // With a leader too, every process must keep running for a while.
+    assert!(wait.contains("[ \"${state,,}\" = active ] || ready=no") && wait.contains("-ge 5 ]"), "{wait}");
     assert!(wait.contains("NRestarts"), "a process started again is a failure");
     let mut no_leader = s.clone();
     no_leader.leader = None;

@@ -186,7 +186,7 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
     let came = start::parse_wait(&waited);
     if came == Came::Up {
         let how = match &system.leader {
-            Some(l) => format!("up: {l} is Active"),
+            Some(l) => format!("up: {l} is Active and every process ran for {} s", start::STEADY_SECONDS),
             None => format!("up: every process ran for {} s", start::STEADY_SECONDS),
         };
         steps.end(&how);
@@ -196,6 +196,7 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
     steps.end("FAILED");
     let (why, unit) = match &came {
         Came::Failed(unit) => (format!("{unit} failed or was started again"), unit.clone()),
+        Came::Stopped(unit) => (format!("{unit} was not running after {} s", system.start_timeout), unit.clone()),
         Came::Late(state) => (
             format!(
                 "{} was not Active after {} s (it is {state})",
@@ -264,7 +265,9 @@ pub fn rollback(system: &System, machine: &Machine, out: &mut dyn Write) -> Resu
     )?;
     match start::parse_wait(&waited) {
         Came::Up => Ok(previous),
-        Came::Failed(unit) => Err(format!("release {previous} runs, but {unit} failed: crom deploy logs")),
+        Came::Failed(unit) | Came::Stopped(unit) => {
+            Err(format!("release {previous} runs, but {unit} does not: crom deploy logs"))
+        }
         Came::Late(state) => Err(format!("release {previous} runs, but its leader is {state}: crom deploy logs")),
     }
 }

@@ -126,9 +126,10 @@ runs it first and stops on a failure.
 5. The systemd user units of the release replace those of the one that runs,
    `current` points to it at once, and `crom-<system>.target` starts (and starts at
    boot): `cromd` first, then the processes in their order.
-6. The release is good when its leader is Active in time (`crom lifecycle get`), or,
-   without a leader, when every process runs for 5 s. A process that fails, or that had
-   to be started again, makes it bad.
+6. The release is good when its leader is Active in time (`crom lifecycle get`) and every
+   process has been running for 5 s; without a leader, the second is enough. A process
+   that fails, that had to be started again, or that is not running when the time is up,
+   makes it bad.
 
 A bad release keeps what its processes said in `releases/<N>/start.log`, the release
 before runs again, and `crom deploy` says the last lines of the process that failed:
@@ -170,7 +171,8 @@ over Zenoh: their profiles run `zenoh-bridge-ros2dds` between both.
 ## Trying it without a robot
 
 `tools/fake_robot` is a container with systemd and sshd that takes deploys as a robot
-would:
+would. `tools/fake_robot/e2e.sh <crom_examples>` deploys the examples to one, a release
+that does not come up after it, and rolls back by hand, checking each step:
 
 ```
 $ ssh-keygen -t ed25519 -f fake_key -N ''

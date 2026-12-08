@@ -63,19 +63,16 @@ echo switched={n}
 }
 
 /// The script that waits for the release to come up, and says how it went:
-/// `good=yes`, or `failed=<unit>`, or `timeout=yes` with the state of the leader.
+/// `good=yes` (the leader is Active, and every process ran for a while without being
+/// started again), `failed=<unit>`, or `timeout=yes` with the state of the leader and the
+/// first process that is not running.
 pub fn wait_script(system: &System, machine: &Machine) -> String {
     let leader_check = match &system.leader {
         Some(leader) => format!(
             r#"  state=$("$root/current/bin/run" crom lifecycle get '{leader}' 2>/dev/null || true)
-  if [ "${{state,,}}" = active ]; then echo good=yes; exit 0; fi"#
+  [ "${{state,,}}" = active ] || ready=no"#
         ),
-        None => format!(
-            r#"  all=yes
-  for unit in $units; do [ "$(systemctl --user is-active $unit)" = active ] || all=no; done
-  if [ $all = yes ]; then steady=$((steady + 1)); else steady=0; fi
-  if [ $steady -ge {STEADY_SECONDS} ]; then echo good=yes; exit 0; fi"#
-        ),
+        None => String::new(),
     };
     format!(
         r#"root={root}
@@ -84,21 +81,27 @@ state=""
 steady=0
 end=$((SECONDS + {timeout}))
 while [ $SECONDS -lt $end ]; do
+  ready=yes
+  stopped=""
   for unit in $units; do
     restarts=$(systemctl --user show -p NRestarts --value $unit 2>/dev/null)
-    if [ "$(systemctl --user is-active $unit)" = failed ] || [ "${{restarts:-0}}" -gt 0 ]; then
-      echo "failed=$unit"; exit 0
-    fi
+    active=$(systemctl --user is-active $unit)
+    if [ "$active" = failed ] || [ "${{restarts:-0}}" -gt 0 ]; then echo "failed=$unit"; exit 0; fi
+    if [ "$active" != active ]; then ready=no; stopped=${{stopped:-$unit}}; fi
   done
 {leader_check}
+  # Up is not enough: a process that dies a moment after starting makes the release bad.
+  if [ $ready = yes ]; then steady=$((steady + 1)); else steady=0; fi
+  if [ $steady -ge {STEADY_SECONDS} ]; then echo good=yes; exit 0; fi
   sleep 1
 done
 echo timeout=yes
 echo "leader_state=$state"
+echo "stopped=$stopped"
 "#,
         root = shell_root(machine),
         units = unit_list(system, machine),
-        timeout = system.start_timeout,
+        timeout = system.start_timeout + STEADY_SECONDS,
     )
 }
 
@@ -109,6 +112,8 @@ pub enum Came {
     Up,
     /// A process failed or was started again.
     Failed(String),
+    /// A process was not running when the time ran out.
+    Stopped(String),
     /// The leader was not Active in time; its state when the time ran out.
     Late(String),
 }
@@ -120,6 +125,8 @@ pub fn parse_wait(answer: &str) -> Came {
         Came::Up
     } else if let Some(unit) = get("failed") {
         Came::Failed(unit.to_string())
+    } else if let Some(unit) = get("stopped").filter(|u| !u.is_empty()) {
+        Came::Stopped(unit.to_string())
     } else {
         Came::Late(get("leader_state").filter(|s| !s.is_empty()).unwrap_or("not running cycles").to_string())
     }

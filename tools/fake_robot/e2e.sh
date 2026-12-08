@@ -1,0 +1,114 @@
+#!/bin/bash
+# crom deploy end to end on the fake robot: deploy the CROM examples, see them run, deploy a
+# release that does not come up and see the one before run again, roll back by hand.
+# usage: e2e.sh <crom_examples checkout> [crom binary]
+# Needs podman, pixi, pixi-pack, rsync and ssh. Takes a few minutes the first time (the
+# environment is packed and the workspace built), less than a minute after.
+set -u
+EXAMPLES=$(cd "${1:?the crom_examples checkout}" && pwd)
+HERE=$(cd "$(dirname "$0")" && pwd)
+CROM_SRC=$(cd "$HERE/../.." && pwd)
+CROM=${2:-crom}
+WORK=${CROM_E2E_DIR:-/tmp/crom-deploy-e2e-$(id -u)}
+PORT=${CROM_E2E_PORT:-2222}
+NAME=crom-deploy-e2e
+FAILED=0
+# Nothing here may wait for ever.
+deadline() { timeout -s KILL "$@"; }
+
+check() {  # check <what> <command...>: the command must succeed
+  local what=$1; shift
+  if "$@"; then echo "ok   $what"; else echo "FAIL $what"; FAILED=1; fi
+}
+
+mkdir -p "$WORK/ws/src"
+[ -f "$WORK/key" ] || ssh-keygen -q -t ed25519 -N '' -f "$WORK/key"
+deadline 600 "$HERE/start.sh" "$WORK/key.pub" "$PORT" "$NAME" || exit 2
+trap 'podman rm -f "$NAME" >/dev/null 2>&1' EXIT
+rm -f "$WORK/known_hosts"
+export CROM_SSH_OPTIONS="-i $WORK/key -o UserKnownHostsFile=$WORK/known_hosts"
+
+cd "$WORK/ws"
+ln -sfn "$CROM_SRC" src/CROM
+ln -sfn "$EXAMPLES" src/crom_examples
+cat > pixi.toml <<'EOF'
+[workspace]
+name = "crom_deploy_e2e"
+channels = ["https://prefix.dev/robostack-rolling", "conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+ros-rolling-ros-base = "*"
+ros-rolling-rmw-zenoh-cpp = "*"
+ros-rolling-example-interfaces = "*"
+
+[feature.build.dependencies]
+rust = "*"
+colcon-common-extensions = "*"
+cmake = "*"
+ninja = "*"
+make = "*"
+pkg-config = "*"
+c-compiler = "*"
+cxx-compiler = "*"
+
+[environments]
+robot = ["build"]
+EOF
+deadline 900 pixi lock >/dev/null 2>&1 || { echo "FAIL pixi lock"; exit 1; }
+
+good() {
+  cat <<EOF
+system: e2e
+domain: 77
+leader: /metronome
+start_timeout: 30
+environment: robot
+build: [crom_examples]
+machines:
+  fakebot:
+    ssh: crom@localhost:$PORT
+    platform: linux-64
+    processes:
+      metronome:
+        run: ros2 run crom_examples metronome 3600
+      talker:
+        run: ros2 run crom_examples talker
+      listener:
+        run: ros2 run crom_examples listener_cpp
+        after: talker
+EOF
+}
+
+good > crom.system.yaml
+check "the description reads" deadline 30 "$CROM" deploy check
+check "the machine is ready" deadline 60 "$CROM" doctor
+deadline 3600 "$CROM" deploy > deploy1.log 2>&1
+check "the first release comes up" grep -q "up: /metronome is Active" deploy1.log
+sleep 3
+deadline 60 "$CROM" deploy logs listener -n 20 > logs.txt 2>&1
+check "the listener hears the talker" grep -q "I heard" logs.txt
+deadline 60 "$CROM" deploy status > status1.txt 2>&1
+check "status says release 1 runs" grep -q "^release 1," status1.txt
+check "every process is active" test "$(grep -c ' active ' status1.txt)" -eq 4
+
+# A release with a process that dies: the one before runs again by itself.
+{ good; printf '      broken:\n        run: bash -c "echo cannot open /dev/ttyUSB0 >&2; exit 3"\n'; } > crom.system.yaml
+deadline 3600 "$CROM" deploy > deploy2.log 2>&1
+check "a bad release is refused" grep -q "release 2 did not come up" deploy2.log
+check "and says why" grep -q "cannot open /dev/ttyUSB0" deploy2.log
+check "and release 1 runs again" grep -q "went back to release 1" deploy2.log
+good > crom.system.yaml
+deadline 60 "$CROM" deploy status > status2.txt 2>&1
+check "status says release 1 runs, 2 is bad" bash -c "grep -q '^release 1,' status2.txt && grep -q '  2 bad' status2.txt"
+
+# A third, good one, and back to the first by hand.
+deadline 3600 "$CROM" deploy > deploy3.log 2>&1
+check "release 3 comes up" grep -q "release 3 of e2e is on fakebot" deploy3.log
+deadline 120 "$CROM" deploy rollback > rollback.log 2>&1
+check "rollback goes to release 1" grep -q "release 1 of e2e runs again" rollback.log
+deadline 60 "$CROM" deploy status > status3.txt 2>&1
+check "and it runs" bash -c "grep -q '^release 1,' status3.txt && test \$(grep -c ' active ' status3.txt) -eq 4"
+
+if [ $FAILED = 0 ]; then echo "crom deploy end to end: passed"; else echo "crom deploy end to end: FAILED (logs in $WORK/ws)"; fi
+exit $FAILED
