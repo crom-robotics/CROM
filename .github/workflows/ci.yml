@@ -11,9 +11,12 @@ concurrency:
   cancel-in-progress: true
 
 # Every job runs in the official ROS 2 Rolling image, dependencies from the package.xml files.
+# Packages are installed as root; builds and tests run as the unprivileged user `ci`, as a
+# user would run them (root has no limits on real time or locked memory and owns everything,
+# which some tests check).
 defaults:
   run:
-    shell: bash -c "source /opt/ros/rolling/setup.bash && bash -eo pipefail {0}"
+    shell: runuser -u ci -- bash -c "export HOME=/home/ci PATH=/home/ci/.cargo/bin:$PATH && source /opt/ros/rolling/setup.bash && bash -eo pipefail {0}"
 
 jobs:
   colcon:
@@ -27,14 +30,27 @@ jobs:
     steps:
       - &apt
         name: System packages
+        shell: bash
         run: apt-get update && apt-get install -y --no-install-recommends curl git gnat gprbuild
       - &checkout
         uses: actions/checkout@v4
       - &rosdep
         name: ROS dependencies
+        shell: bash
         run: |
           rosdep update --rosdistro rolling
           rosdep install --from-paths . --ignore-src -y --rosdistro rolling
+      - &user
+        name: Unprivileged user, with Rust if the job asks for it
+        shell: bash
+        run: |
+          useradd --create-home --uid 1001 ci
+          chown -R ci:ci "$GITHUB_WORKSPACE"
+          if [ -n "${RUST_TOOLCHAIN:-}" ]; then
+            components=(); for c in ${RUST_COMPONENTS:-}; do components+=(-c "$c"); done
+            runuser -u ci -- env HOME=/home/ci bash -c 'curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$@"' \
+              rustup "$RUST_TOOLCHAIN" "${components[@]}"
+          fi
       - name: Build
         env:
           # Here Ada must be built: without this, a missing compiler only skips it.
@@ -51,13 +67,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container: *container
+    env:
+      RUST_TOOLCHAIN: stable
+      RUST_COMPONENTS: rustfmt clippy
     steps:
       - *apt
       - *checkout
       - *rosdep
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - *user
       - name: Format
         run: |
           for pkg in crom crom_bench; do
@@ -74,11 +91,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container: *container
+    env:
+      RUST_TOOLCHAIN: stable
     steps:
       - *apt
       - *checkout
       - *rosdep
-      - uses: dtolnay/rust-toolchain@stable
+      - *user
       - name: Test
         working-directory: crom
         run: cargo build -p crom-sys && cargo test --workspace
@@ -94,11 +113,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container: *container
+    env:
+      RUST_TOOLCHAIN: "1.75"
     steps:
       - *apt
       - *checkout
       - *rosdep
-      - uses: dtolnay/rust-toolchain@1.75
+      - *user
       # What the ROS buildfarm does: pinned versions, no network, vendored crates only
       - name: Core
         working-directory: crom
@@ -117,11 +138,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container: *container
+    env:
+      RUST_TOOLCHAIN: stable
     steps:
       - *apt
       - *checkout
       - *rosdep
-      - uses: dtolnay/rust-toolchain@stable
+      - *user
       - name: Model against a reference
         working-directory: crom
         run: cargo test --manifest-path verify/Cargo.toml --test model
@@ -141,14 +164,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container: *container
+    env:
+      RUST_TOOLCHAIN: stable
+      RUST_COMPONENTS: llvm-tools-preview
     steps:
       - *apt
       - *checkout
       - *rosdep
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: llvm-tools-preview
-      - uses: taiki-e/install-action@cargo-llvm-cov
+      - *user
+      - name: cargo-llvm-cov
+        run: |
+          curl -LsSf https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz \
+            | tar xzf - -C "$HOME/.cargo/bin"
       - name: Measure
         working-directory: crom
         run: cargo llvm-cov --workspace --lcov --output-path lcov.info
