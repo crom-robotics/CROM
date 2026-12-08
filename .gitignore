@@ -9,3 +9,5 @@ __pycache__/
 # Internal documents, not published
 internal/
 lcov.info
+# Forks of EasyNav being ported to CROM, each its own repository
+easynav/
