@@ -16,6 +16,8 @@
 //! machines it runs on, with the way back if it does not come up.
 
 pub mod doctor;
+pub mod flow;
+pub mod release;
 pub mod remote;
 pub mod system;
 pub mod units;
@@ -192,8 +194,15 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
             say(out, &text);
             Ok(())
         }
-        Request::Deploy { dry_run: false, .. } => {
-            Err("deploy: sending to the robot is not there yet; --dry-run shows what would be installed".to_string())
+        Request::Deploy { file, target, dry_run: false } => {
+            let system = load(file)?;
+            let machine = system.machine(target.as_deref())?;
+            let workspace =
+                std::fs::canonicalize(file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))
+                    .map_err(|e| format!("cannot find the workspace of {}: {e}", file.display()))?;
+            let n = flow::deploy(&system, machine, &workspace, out)?;
+            say(out, &format!("release {n} of {} is on {}\n", system.name, machine.name));
+            Ok(())
         }
     }
 }

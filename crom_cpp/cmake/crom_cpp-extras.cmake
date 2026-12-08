@@ -12,6 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# The headers start threads: what links crom_cpp links Threads. Interface packages
+# (project(... NONE)) find crom_cpp too, and FindThreads needs C or C++.
+get_property(_crom_languages GLOBAL PROPERTY ENABLED_LANGUAGES)
+if("C" IN_LIST _crom_languages OR "CXX" IN_LIST _crom_languages)
+  find_package(Threads REQUIRED)
+endif()
+unset(_crom_languages)
+
 # The `crom` command, which generates the message headers
 get_filename_component(_crom_bin "${crom_DIR}/../../../bin" ABSOLUTE)
 find_program(CROM_EXECUTABLE crom HINTS "${_crom_bin}" REQUIRED)

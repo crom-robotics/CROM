@@ -1,0 +1,268 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A release made on the machine: the environment packed here and unpacked there once for
+//! each lock file, the sources sent, built there, and the release written.
+//!
+//! On the machine, under its root:
+//!
+//! ```text
+//! envs/<id>/        an environment (env/ and activate.sh), shared by the releases built in it
+//! work/src          the sources as last sent; work/build, what colcon keeps between builds
+//! releases/<N>/     src (hard links), install, env -> ../../envs/<id>, bin, units, release.txt
+//! current           -> releases/<N>, what runs
+//! ```
+
+use super::doctor::shell_root;
+use super::remote::{self, Output, Target};
+use super::system::{Machine, System};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+/// What `crom deploy` never sends: what is built, and what tools keep.
+pub const EXCLUDED: &[&str] = &["/build/", "/install/", "/log/", ".pixi/", ".git/", "target/", "__pycache__/"];
+
+/// The name of an environment: the lock file, the environment and the platform it is for.
+/// A new lock file is a new environment; the same one is never sent twice.
+pub fn environment_id(lock: &[u8], environment: &str, platform: &str) -> String {
+    // FNV-1a: a name, not a protection.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in
+        lock.iter().chain([0u8].iter()).chain(environment.as_bytes()).chain([0u8].iter()).chain(platform.as_bytes())
+    {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{environment}-{platform}-{hash:016x}")
+}
+
+/// The root as `rsync` writes it after `host:` (relative to the home of the user).
+pub fn rsync_root(machine: &Machine) -> String {
+    match machine.root.strip_prefix("~/") {
+        Some(rest) => rest.to_string(),
+        None => machine.root.clone(),
+    }
+}
+
+/// `host:path` for rsync, with brackets around an IPv6 address.
+pub fn rsync_destination(target: &Target, path: &str) -> String {
+    let (user, host) = match target.destination.rsplit_once('@') {
+        Some((u, h)) => (format!("{u}@"), h.to_string()),
+        None => (String::new(), target.destination.clone()),
+    };
+    let host = if host.contains(':') { format!("[{host}]") } else { host };
+    format!("{user}{host}:{path}")
+}
+
+/// What the machine said about itself before a release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Before {
+    /// The number of the new release.
+    pub release: u32,
+    /// The release that runs now, if any.
+    pub current: Option<u32>,
+    /// Whether the environment is already there.
+    pub has_environment: bool,
+}
+
+/// The script that takes the deploy lock and says what is there.
+pub fn prepare_script(machine: &Machine, environment: &str) -> String {
+    format!(
+        r#"set -e
+root={root}
+mkdir -p "$root/envs" "$root/releases" "$root/work/src" "$root/packs" "$root/tmp"
+# One deploy at a time; a lock older than two hours is from a deploy that died.
+if ! mkdir "$root/deploying" 2>/dev/null; then
+  if [ -n "$(find "$root/deploying" -maxdepth 0 -mmin +120)" ]; then rm -rf "$root/deploying"; mkdir "$root/deploying"
+  else echo "busy=yes"; exit 0; fi
+fi
+last=$(ls "$root/releases" | grep -E '^[0-9]+$' | sort -n | tail -1)
+echo "release=$(( ${{last:-0}} + 1 ))"
+current=$(readlink "$root/current" 2>/dev/null | sed -n 's|^releases/\([0-9]*\)$|\1|p')
+echo "current=$current"
+if [ -e "$root/envs/{environment}/.complete" ]; then echo env=yes; else echo env=no; fi
+"#,
+        root = shell_root(machine)
+    )
+}
+
+/// What the prepare script said; `Err` when another deploy holds the machine.
+pub fn parse_before(answer: &str) -> Result<Before, String> {
+    let get = |k: &str| answer.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(str::trim);
+    if get("busy") == Some("yes") {
+        return Err("another deploy is going on there (or one died less than two hours ago: remove <root>/deploying)"
+            .to_string());
+    }
+    let release = get("release").and_then(|r| r.parse().ok()).ok_or("the machine did not say the next release")?;
+    let current = get("current").and_then(|c| c.parse().ok());
+    Ok(Before { release, current, has_environment: get("env") == Some("yes") })
+}
+
+/// The script that unpacks an environment sent to `packs/<id>.sh`, in its final place
+/// (its paths are written into it), and marks it complete at the end.
+pub fn unpack_script(machine: &Machine, id: &str) -> String {
+    format!(
+        r#"set -e
+root={root}
+rm -rf "$root/envs/{id}"
+TMPDIR="$root/tmp" bash "$root/packs/{id}.sh" -o "$root/envs/{id}" -q
+rm -f "$root/packs/{id}.sh"
+source "$root/envs/{id}/activate.sh"
+for tool in colcon cmake; do
+  command -v $tool >/dev/null || {{ echo "missing=$tool"; exit 3; }}
+done
+touch "$root/envs/{id}/.complete"
+"#,
+        root = shell_root(machine)
+    )
+}
+
+/// The script that builds release `n` from `work/src` in environment `id`.
+pub fn build_script(system: &System, machine: &Machine, n: u32, id: &str) -> String {
+    let packages =
+        if system.build.is_empty() { String::new() } else { format!(" --packages-up-to {}", system.build.join(" ")) };
+    format!(
+        r#"set -e
+root={root}
+release="$root/releases/{n}"
+mkdir -p "$release"
+ln -sfn "../../envs/{id}" "$release/env"
+set +u
+source "$release/env/activate.sh"
+cd "$root/work"
+# What was built in another environment keeps its paths: a new environment builds anew.
+if [ "$(cat build/.environment 2>/dev/null)" != "{id}" ]; then
+  rm -rf build && mkdir -p build && echo "{id}" > build/.environment
+fi
+# What runs on a robot: optimized, without its tests. The build is kept between releases,
+# each installs in its own place: CMake is configured again to install everything there.
+if colcon build --base-paths src --build-base build --install-base "$release/install"{packages} \
+     --cmake-force-configure --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
+     --event-handlers console_direct- > "$release/build.log" 2>&1 \
+   && [ -f "$release/install/setup.bash" ]; then
+  echo built=yes
+else
+  echo built=no
+  tail -n 40 "$release/build.log"
+  exit 0
+fi
+cp -al "$root/work/src" "$release/src"
+"#,
+        root = shell_root(machine)
+    )
+}
+
+// Runs a local tool, saying what failed.
+fn local(command: Command, limit: Duration, what: &str) -> Result<Output, String> {
+    let out = remote::run(command, "", limit)?;
+    if out.timed_out {
+        return Err(format!("{what}: no end after {} s", limit.as_secs()));
+    }
+    if !out.ok() {
+        let tail: Vec<&str> = out.stderr.lines().rev().take(15).collect();
+        let tail: Vec<&str> = tail.into_iter().rev().collect();
+        return Err(format!("{what} failed:\n  {}", tail.join("\n  ")));
+    }
+    Ok(out)
+}
+
+/// Packs the environment of `system` for `machine`, once for each lock file; the pack is
+/// kept in `cache`. Returns its id and file.
+pub fn pack(
+    system: &System,
+    machine: &Machine,
+    workspace: &Path,
+    cache: &Path,
+) -> Result<(String, PathBuf, bool), String> {
+    let lock_path = workspace.join("pixi.lock");
+    let lock = std::fs::read(&lock_path).map_err(|_| {
+        format!(
+            "no pixi.lock in {}: the robot gets the environment of the lock file (run `pixi lock`)",
+            workspace.display()
+        )
+    })?;
+    let id = environment_id(&lock, &system.environment, &machine.platform);
+    let file = cache.join(format!("{id}.sh"));
+    if file.is_file() {
+        return Ok((id, file, false));
+    }
+    std::fs::create_dir_all(cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
+    // pixi-pack ends the name of an executable pack with .sh whatever it is told.
+    let partial = cache.join(format!("{id}.partial.sh"));
+    let mut command = Command::new("pixi-pack");
+    command
+        .arg("--environment")
+        .arg(&system.environment)
+        .arg("--platform")
+        .arg(&machine.platform)
+        .arg("--create-executable")
+        .arg("--output-file")
+        .arg(&partial)
+        .arg("--use-cache")
+        .arg(cache.join("packages"))
+        .arg(workspace);
+    local(command, Duration::from_secs(3600), "pixi-pack").map_err(|e| {
+        if e.contains("cannot run") {
+            "pixi-pack is not installed here: pixi global install pixi-pack".to_string()
+        } else {
+            e
+        }
+    })?;
+    std::fs::rename(&partial, &file).map_err(|e| format!("cannot keep the pack: {e}"))?;
+    Ok((id, file, true))
+}
+
+/// Sends a file or a directory with rsync.
+pub fn rsync(target: &Target, from: &[String], to: &str, extra: &[String], limit: Duration) -> Result<Output, String> {
+    let mut command = Command::new("rsync");
+    command.arg("-a").arg("-e").arg(target.rsync_shell()).args(extra).args(from).arg(rsync_destination(target, to));
+    local(command, limit, "rsync").map_err(|e| {
+        if e.contains("cannot run") {
+            "rsync is not installed here: sudo apt install rsync".to_string()
+        } else {
+            e
+        }
+    })
+}
+
+/// The options that send the sources of a workspace: everything but what is built.
+pub fn source_options() -> Vec<String> {
+    let mut out = vec!["--delete".to_string(), "--delete-excluded".to_string(), "--copy-unsafe-links".to_string()];
+    out.extend(EXCLUDED.iter().map(|e| format!("--exclude={e}")));
+    out
+}
+
+/// What the release says about itself.
+pub fn release_note(system: &System, machine: &Machine, n: u32, id: &str, workspace: &Path) -> String {
+    let version = Command::new("git")
+        .arg("-C")
+        .arg(workspace)
+        .args(["describe", "--always", "--dirty", "--tags"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| "-".to_string());
+    let from = std::env::var("USER").unwrap_or_default();
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let since =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
+    format!(
+        "release={n}\nsystem={}\nmachine={}\nenvironment={id}\nworkspace_version={version}\nfrom={from}@{}\nmade_at={since}\n",
+        system.name,
+        machine.name,
+        host.trim()
+    )
+}

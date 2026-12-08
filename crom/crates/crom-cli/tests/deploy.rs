@@ -15,6 +15,7 @@
 //! `crom deploy`: the description of a system, and what a release of it holds.
 
 use crom_cli::deploy::doctor::{self, Level};
+use crom_cli::deploy::release;
 use crom_cli::deploy::remote::{self, Target};
 use crom_cli::deploy::system::System;
 use crom_cli::deploy::{self, units, Request};
@@ -224,7 +225,11 @@ fn the_scripts_run_in_the_environment_of_their_release() {
     assert!(at("cd \"$release/src\"") < at("exec system_main --ros-args --params-file config/easynav.yaml"));
     assert!(easynav.ends_with("exec system_main --ros-args --params-file config/easynav.yaml\n"));
     let cromd = units::cromd_script(&s, m);
-    assert!(cromd.ends_with("exec cromd --clock system\n"), "{cromd}");
+    assert!(
+        cromd.contains("if [ -x \"$prefix/lib/crom/cromd\" ]; then exec \"$prefix/lib/crom/cromd\" --clock system; fi"),
+        "{cromd}"
+    );
+    assert!(cromd.ends_with("exit 1\n"), "not found is a failure: {cromd}");
 }
 
 #[test]
@@ -508,5 +513,112 @@ fn doctor_from_the_command_line() {
     } else {
         assert!(said.contains("install openssh-client here"), "{said}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_environment_is_named_by_its_lock_file() {
+    let a = release::environment_id(b"lock one", "robot", "linux-64");
+    assert_eq!(a, release::environment_id(b"lock one", "robot", "linux-64"), "the same lock, the same name");
+    assert!(a.starts_with("robot-linux-64-") && a.len() == "robot-linux-64-".len() + 16, "{a}");
+    for other in [
+        release::environment_id(b"lock two", "robot", "linux-64"),
+        release::environment_id(b"lock one", "default", "linux-64"),
+        release::environment_id(b"lock one", "robot", "linux-aarch64"),
+        // Where the lock ends and the name starts counts.
+        release::environment_id(b"lock oner", "obot", "linux-64"),
+    ] {
+        assert_ne!(a, other);
+    }
+}
+
+#[test]
+fn where_rsync_writes() {
+    let s = System::parse(KOBUKI).unwrap();
+    assert_eq!(release::rsync_root(&s.machines[0]), "crom", "relative to the home");
+    let mut abs = s.machines[0].clone();
+    abs.root = "/opt/crom".into();
+    assert_eq!(release::rsync_root(&abs), "/opt/crom");
+    let t = |ssh: &str| release::rsync_destination(&Target::parse(ssh).unwrap(), "crom/work/src/");
+    assert_eq!(t("crom@robot"), "crom@robot:crom/work/src/");
+    assert_eq!(t("crom@robot:2222"), "crom@robot:crom/work/src/", "the port goes to ssh, not here");
+    assert_eq!(t("crom@[fe80::1]:22"), "crom@[fe80::1]:crom/work/src/");
+    assert_eq!(t("robot"), "robot:crom/work/src/");
+    let options = release::source_options().join(" ");
+    for excluded in ["/build/", "/install/", "/log/", ".pixi/", ".git/", "target/"] {
+        assert!(options.contains(&format!("--exclude={excluded}")), "{excluded} sent: {options}");
+    }
+    assert!(options.contains("--delete") && options.contains("--copy-unsafe-links"));
+}
+
+#[test]
+fn what_the_machine_says_before_a_release() {
+    let b = release::parse_before("release=4\ncurrent=3\nenv=yes\n").unwrap();
+    assert_eq!((b.release, b.current, b.has_environment), (4, Some(3), true));
+    let first = release::parse_before("release=1\ncurrent=\nenv=no\n").unwrap();
+    assert_eq!((first.release, first.current, first.has_environment), (1, None, false));
+    assert!(release::parse_before("busy=yes\n").unwrap_err().contains("another deploy"));
+    assert!(release::parse_before("garbage").is_err());
+}
+
+#[test]
+fn the_scripts_for_the_machine_are_valid_shell() {
+    let s = System::parse(KOBUKI).unwrap();
+    let m = &s.machines[0];
+    let id = release::environment_id(b"x", "robot", "linux-aarch64");
+    for (name, script) in [
+        ("probe", doctor::probe(m)),
+        ("prepare", release::prepare_script(m, &id)),
+        ("unpack", release::unpack_script(m, &id)),
+        ("build", release::build_script(&s, m, 7, &id)),
+    ] {
+        let mut bash = std::process::Command::new("bash");
+        bash.arg("-n");
+        let out = remote::run(bash, &script, Duration::from_secs(10)).unwrap();
+        assert!(out.ok(), "{name}: {}\n{script}", out.stderr);
+    }
+    let build = release::build_script(&s, m, 7, &id);
+    for part in [
+        "--packages-up-to easynav_system kobuki_driver",
+        "--cmake-force-configure",
+        "-DBUILD_TESTING=OFF",
+        "--install-base \"$release/install\"",
+        &format!("ln -sfn \"../../envs/{id}\" \"$release/env\""),
+        &format!("!= \"{id}\" ]; then"),
+        "cp -al \"$root/work/src\" \"$release/src\"",
+        "[ -f \"$release/install/setup.bash\" ]",
+    ] {
+        assert!(build.contains(part), "no '{part}' in\n{build}");
+    }
+}
+
+#[test]
+fn preparing_a_release_on_a_machine_and_its_lock() {
+    // The prepare script, run here on a root of its own: numbers, current, the lock.
+    let dir = std::env::temp_dir().join(format!("crom-prepare-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = System::parse(KOBUKI).unwrap();
+    let mut m = s.machines[0].clone();
+    m.root = dir.to_str().unwrap().to_string();
+    let prepare = |m: &crom_cli::deploy::system::Machine| {
+        let mut bash = std::process::Command::new("bash");
+        bash.arg("-s");
+        let out = remote::run(bash, &release::prepare_script(m, "e1"), Duration::from_secs(10)).unwrap();
+        assert!(out.ok(), "{}", out.stderr);
+        release::parse_before(&out.stdout)
+    };
+    let first = prepare(&m).unwrap();
+    assert_eq!((first.release, first.current, first.has_environment), (1, None, false));
+    // Another deploy while the lock is held.
+    assert!(prepare(&m).unwrap_err().contains("another deploy"));
+    std::fs::remove_dir(dir.join("deploying")).unwrap();
+    for n in ["1", "2", "9", "10", "3-failed-17"] {
+        std::fs::create_dir_all(dir.join("releases").join(n)).unwrap();
+    }
+    std::os::unix::fs::symlink("releases/9", dir.join("current")).unwrap();
+    std::fs::create_dir_all(dir.join("envs/e1")).unwrap();
+    std::fs::write(dir.join("envs/e1/.complete"), "").unwrap();
+    let next = prepare(&m).unwrap();
+    assert_eq!((next.release, next.current, next.has_environment), (11, Some(9), true), "numbers, not names");
     let _ = std::fs::remove_dir_all(&dir);
 }

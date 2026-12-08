@@ -11,19 +11,22 @@ endif()
 
 find_package(ament_cmake REQUIRED)
 find_package(crom REQUIRED)
+# The headers start threads: with a glibc older than 2.34 (conda's sysroot) that is a library.
+find_package(Threads REQUIRED)
 
 # Headers only: the library is the C interface of the `crom` package.
 add_library(crom_cpp INTERFACE)
 target_include_directories(crom_cpp INTERFACE
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
   "$<INSTALL_INTERFACE:include/${PROJECT_NAME}>")
-target_link_libraries(crom_cpp INTERFACE crom::c)
+target_link_libraries(crom_cpp INTERFACE crom::c Threads::Threads)
 target_compile_features(crom_cpp INTERFACE cxx_std_17)
 
 install(DIRECTORY include/ DESTINATION include/${PROJECT_NAME})
 install(TARGETS crom_cpp EXPORT export_crom_cpp)
 ament_export_targets(export_crom_cpp)
 ament_export_dependencies(crom)
+# Threads is found by cmake/crom_cpp-extras.cmake, only where a language is enabled.
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)

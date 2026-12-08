@@ -21,17 +21,27 @@ set(CROM_CARGO_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo")
 # Tells the crom-zenoh build script where libzenohc is and which compiler to use.
 # zenoh-c's own CMake package (installed by zenoh_cpp_vendor) says where it is,
 # whatever the layout of the distribution.
-# zenoh_cpp_vendor first: with apt packages zenohc lives in opt/zenoh_cpp_vendor.
-find_package(zenoh_cpp_vendor REQUIRED)
-find_package(zenohc REQUIRED)
+# In conda (RoboStack) zenohc is in the prefix, and zenoh_cpp_vendor asks for zenohcxx,
+# which is not there: zenohc first. With apt packages zenohc lives in
+# opt/zenoh_cpp_vendor, which zenoh_cpp_vendor adds to the search.
+find_package(zenohc QUIET)
+if(NOT zenohc_FOUND)
+  find_package(zenoh_cpp_vendor REQUIRED)
+  find_package(zenohc REQUIRED)
+endif()
 get_target_property(CROM_ZENOHC_LIBRARY zenohc::shared IMPORTED_LOCATION)
 get_filename_component(CROM_ZENOHC_LIBDIR "${CROM_ZENOHC_LIBRARY}" DIRECTORY)
 get_filename_component(CROM_ZENOHC_PREFIX "${CROM_ZENOHC_LIBDIR}" DIRECTORY)
+# A compiler without an unprefixed `ar` next to it (conda's `cc`) still has its gcc-ar.
+set(CROM_AR "${CMAKE_AR}")
+if(NOT CROM_AR AND CMAKE_C_COMPILER_AR)
+  set(CROM_AR "${CMAKE_C_COMPILER_AR}")
+endif()
 set(CROM_CARGO_ENV
   ${CMAKE_COMMAND} -E env
   "CROM_ZENOHC_PREFIX=${CROM_ZENOHC_PREFIX}"
   "CC=${CMAKE_C_COMPILER}"
-  "AR=${CMAKE_AR}"
+  "AR=${CROM_AR}"
 )
 
 add_custom_target(crom_cargo_build ALL
