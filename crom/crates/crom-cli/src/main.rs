@@ -30,6 +30,11 @@ fn run() -> Result<(), String> {
         print!("{USAGE}");
         return Ok(());
     }
+    // Deploying reads files and talks to machines: no domain here.
+    if let Command::Deploy(request) = &command {
+        print!("{}", crom_cli::deploy::run(request)?);
+        return Ok(());
+    }
     let domain = Domain::from_env().map_err(|e| e.to_string())?;
     // Subcommands that read data join the domain under a name of their own.
     let component = || {
@@ -39,7 +44,7 @@ fn run() -> Result<(), String> {
             .map_err(|e| e.to_string())
     };
     match command {
-        Command::Help => {}
+        Command::Help | Command::Deploy(_) => {}
         Command::Ps { json } => {
             let view = View::take(&domain)?;
             print!("{}", if json { monitor::ps_json(&view) } else { monitor::ps(&view) });

@@ -64,6 +64,10 @@ mod log;
 pub mod msg;
 pub mod param;
 mod param_file;
+/// The part of YAML that parameter files and system descriptions are written in.
+pub mod yaml {
+    pub use crate::param_file::{parse, unquoted, Node as Yaml};
+}
 mod rate;
 mod run;
 mod service;

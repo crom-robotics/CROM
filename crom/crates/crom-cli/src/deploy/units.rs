@@ -1,0 +1,177 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! What a release holds besides its code: a script per process and the systemd user units
+//! that run them.
+//!
+//! A release is a directory: `src` (the workspace), `install` (what was built), `env` (a
+//! link to the environment it was built in), `bin` (the scripts) and `units`. The units
+//! run `<root>/current/bin/<process>`: switching `current` and installing the units of
+//! the release switches everything, commands and limits included.
+
+use super::system::{Machine, Process, System};
+
+/// The name units of `system` start with.
+pub fn prefix(system: &System) -> String {
+    format!("crom-{}", system.name)
+}
+
+/// The target that starts and stops the whole system.
+pub fn target_name(system: &System) -> String {
+    format!("{}.target", prefix(system))
+}
+
+/// The unit of a process (`cromd` for the daemon).
+pub fn service_name(system: &System, process: &str) -> String {
+    format!("{}-{process}.service", prefix(system))
+}
+
+// A value in single quotes for the shell.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+// The root as systemd writes it: `%h` is the home of the user.
+fn unit_root(machine: &Machine) -> String {
+    match machine.root.strip_prefix("~/") {
+        Some(rest) => format!("%h/{rest}"),
+        None => machine.root.clone(),
+    }
+}
+
+// The first lines of every script: where the release is, its environment, what it built.
+fn preamble(system: &System, what: &str) -> String {
+    format!(
+        "#!/bin/bash\n\
+         # {what} of system {name}: written by crom deploy.\n\
+         set -e\n\
+         release=\"$(cd \"$(dirname \"$0\")/..\" && pwd -P)\"\n\
+         source \"$release/env/activate.sh\"\n\
+         set +u\n\
+         if [ -f \"$release/install/setup.bash\" ]; then source \"$release/install/setup.bash\"; fi\n\
+         export ROS_DOMAIN_ID={domain}\n",
+        name = system.name,
+        domain = system.domain
+    )
+}
+
+/// The script of a process: its environment, then its command, from the root of the
+/// workspace.
+pub fn script(system: &System, process: &Process) -> String {
+    let mut out = preamble(system, &format!("Process {}", process.name));
+    for (key, value) in &process.env {
+        out.push_str(&format!("export {key}={}\n", quoted(value)));
+    }
+    out.push_str("cd \"$release/src\"\n");
+    out.push_str(&format!("exec {}\n", process.run));
+    out
+}
+
+/// The script of the daemon of a machine, with the clock it keeps.
+pub fn cromd_script(system: &System, machine: &Machine) -> String {
+    let mut out = preamble(system, "The daemon");
+    out.push_str(&format!("exec cromd --clock {}\n", machine.clock));
+    out
+}
+
+/// The unit of the daemon.
+pub fn cromd_unit(system: &System, machine: &Machine) -> String {
+    format!(
+        "[Unit]\n\
+         Description=CROM daemon of {name}\n\
+         PartOf={target}\n\
+         \n\
+         [Service]\n\
+         ExecStart={root}/current/bin/cromd\n\
+         Restart=always\n\
+         RestartSec=2\n\
+         KillSignal=SIGINT\n\
+         TimeoutStopSec=10\n",
+        name = system.name,
+        target = target_name(system),
+        root = unit_root(machine),
+    )
+}
+
+/// The unit of a process.
+pub fn process_unit(system: &System, machine: &Machine, process: &Process) -> String {
+    let mut after = vec![service_name(system, "cromd")];
+    after.extend(process.after.iter().map(|a| service_name(system, a)));
+    let mut out = format!(
+        "[Unit]\n\
+         Description={process} of CROM system {name}\n\
+         PartOf={target}\n\
+         Requires={cromd}\n\
+         After={after}\n\
+         \n\
+         [Service]\n\
+         ExecStart={root}/current/bin/{process}\n\
+         Restart=on-failure\n\
+         RestartSec=2\n\
+         KillSignal=SIGINT\n\
+         TimeoutStopSec=10\n",
+        process = process.name,
+        name = system.name,
+        target = target_name(system),
+        cromd = service_name(system, "cromd"),
+        after = after.join(" "),
+        root = unit_root(machine),
+    );
+    if let Some(priority) = process.realtime {
+        out.push_str(&format!("CPUSchedulingPolicy=fifo\nCPUSchedulingPriority={priority}\nLimitRTPRIO={priority}\n"));
+    }
+    if let Some(nice) = process.nice {
+        out.push_str(&format!("Nice={nice}\n"));
+    }
+    if !process.cpus.is_empty() {
+        let cpus: Vec<String> = process.cpus.iter().map(u32::to_string).collect();
+        out.push_str(&format!("CPUAffinity={}\n", cpus.join(" ")));
+    }
+    if let Some(memory) = &process.memory {
+        out.push_str(&format!("MemoryMax={memory}\n"));
+    }
+    out
+}
+
+/// The target of the system: everything it has.
+pub fn target_unit(system: &System, machine: &Machine) -> String {
+    let mut wants = vec![service_name(system, "cromd")];
+    wants.extend(machine.processes.iter().map(|p| service_name(system, &p.name)));
+    format!(
+        "[Unit]\n\
+         Description=CROM system {name} on {machine}\n\
+         Wants={wants}\n\
+         \n\
+         [Install]\n\
+         WantedBy=default.target\n",
+        name = system.name,
+        machine = machine.name,
+        wants = wants.join(" "),
+    )
+}
+
+/// Every file of a release besides its code, as (path in the release, contents,
+/// executable).
+pub fn files(system: &System, machine: &Machine) -> Vec<(String, String, bool)> {
+    let mut out = vec![
+        ("bin/cromd".to_string(), cromd_script(system, machine), true),
+        (format!("units/{}", service_name(system, "cromd")), cromd_unit(system, machine), false),
+        (format!("units/{}", target_name(system)), target_unit(system, machine), false),
+    ];
+    for p in &machine.processes {
+        out.push((format!("bin/{}", p.name), script(system, p), true));
+        out.push((format!("units/{}", service_name(system, &p.name)), process_unit(system, machine, p), false));
+    }
+    out
+}

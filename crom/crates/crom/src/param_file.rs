@@ -26,13 +26,14 @@
 //! The part of YAML those files are written in is read here: mappings by indentation,
 //! lists in brackets or with dashes, quotes and comments.
 
-// What a file holds under a key.
+/// What a file holds under a key.
 #[derive(Debug, Clone, PartialEq)]
-enum Node {
-    // `key: value`, the value as it is written.
+pub enum Node {
+    /// `key: value`, the value as it is written (quotes included; see [`unquoted`]).
     Scalar(String),
-    // A list, each item as it is written.
+    /// A list, in brackets or with dashes, each item as it is written.
     List(Vec<String>),
+    /// Names and what each holds, in the order of the file.
     Map(Vec<(String, Node)>),
 }
 
@@ -105,7 +106,8 @@ fn lines(text: &str) -> Result<Vec<Line>, String> {
     }
 }
 
-fn unquoted(text: &str) -> &str {
+/// A value without its quotes and the spaces around it.
+pub fn unquoted(text: &str) -> &str {
     let text = text.trim();
     for quote in ['"', '\''] {
         if let Some(inner) = text.strip_prefix(quote).and_then(|t| t.strip_suffix(quote)) {
@@ -179,7 +181,7 @@ fn block(lines: &[Line], at: &mut usize, indent: usize) -> Result<Node, String> 
         match (is_list, item) {
             (true, Some(item)) => {
                 if key_of(item.trim()).is_some_and(|_| !item.trim().starts_with(['"', '\''])) {
-                    return Err(format!("line {}: a list of mappings is not a parameter", line.number));
+                    return Err(format!("line {}: a list of mappings is not supported", line.number));
                 }
                 list.push(item.trim().to_string());
                 *at += 1;
@@ -215,7 +217,9 @@ fn block(lines: &[Line], at: &mut usize, indent: usize) -> Result<Node, String> 
     Ok(if is_list { Node::List(list) } else { Node::Map(map) })
 }
 
-fn parse(text: &str) -> Result<Node, String> {
+/// The YAML of `text`: mappings by indentation, lists in brackets or with dashes (of plain
+/// values), quotes and comments. Errors say the line.
+pub fn parse(text: &str) -> Result<Node, String> {
     let lines = lines(text)?;
     let Some(first) = lines.first() else { return Ok(Node::Map(Vec::new())) };
     let mut at = 0;

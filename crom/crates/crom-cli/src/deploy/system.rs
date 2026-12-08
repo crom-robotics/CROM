@@ -1,0 +1,363 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! `crom.system.yaml`: what runs where. Every mistake is found before anything is sent,
+//! all of them at once, each with where it is and what is expected.
+
+use crom::yaml::{parse, unquoted, Yaml};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The file name a system is described in, at the root of the workspace.
+pub const FILE: &str = "crom.system.yaml";
+
+/// Platforms of pixi a robot can be.
+pub const PLATFORMS: &[&str] = &["linux-64", "linux-aarch64"];
+
+/// A whole system.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct System {
+    /// Its name: units, directories and logs are called after it.
+    pub name: String,
+    /// `ROS_DOMAIN_ID` of every process.
+    pub domain: u32,
+    /// The component that must reach Active for a release to be good.
+    pub leader: Option<String>,
+    /// How long the leader has to reach Active, in seconds.
+    pub start_timeout: u32,
+    /// The pixi environment packed for the robot.
+    pub environment: String,
+    /// The packages built on the robot, with what they need (`colcon --packages-up-to`);
+    /// none means the whole workspace.
+    pub build: Vec<String>,
+    /// The machines, in the order of the file.
+    pub machines: Vec<Machine>,
+}
+
+/// A machine of the system.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Machine {
+    /// Its name in the file.
+    pub name: String,
+    /// `user@host`, `host` or an alias of `~/.ssh/config`.
+    pub ssh: String,
+    /// Its pixi platform.
+    pub platform: String,
+    /// Where releases and environments go; `~/` is the home of the ssh user.
+    pub root: String,
+    /// The clock its daemon keeps: `auto`, `system` or `sim`.
+    pub clock: String,
+    /// What runs on it, in an order where each process comes after those it waits for.
+    pub processes: Vec<Process>,
+}
+
+/// A process of a machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Process {
+    /// Its name in the file.
+    pub name: String,
+    /// The command line, run by the shell from the root of the workspace.
+    pub run: String,
+    /// Processes of the same machine started before it.
+    pub after: Vec<String>,
+    /// `SCHED_FIFO` priority, 1 to 99.
+    pub realtime: Option<u32>,
+    /// Niceness, -20 to 19.
+    pub nice: Option<i32>,
+    /// The CPUs it may run on.
+    pub cpus: Vec<u32>,
+    /// Its memory limit as systemd writes it (`512M`, `2G`).
+    pub memory: Option<String>,
+    /// Variables added to its environment, in the order of the file.
+    pub env: Vec<(String, String)>,
+}
+
+// Names of systems, machines and processes go into file and unit names.
+fn is_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && !text.starts_with('-')
+}
+
+// The keys of a mapping, each checked against what may be there.
+struct Fields<'a> {
+    at: String,
+    map: BTreeMap<&'a str, &'a Yaml>,
+}
+
+impl<'a> Fields<'a> {
+    fn new(at: &str, node: &'a Yaml, allowed: &[&str], errors: &mut Vec<String>) -> Option<Self> {
+        let Yaml::Map(entries) = node else {
+            errors.push(format!("{at}: expected names and values below it"));
+            return None;
+        };
+        let mut map = BTreeMap::new();
+        for (key, value) in entries {
+            if allowed.contains(&key.as_str()) {
+                map.insert(key.as_str(), value);
+            } else {
+                errors.push(format!("{at}: unknown key '{key}' (expected one of: {})", allowed.join(", ")));
+            }
+        }
+        Some(Fields { at: at.to_string(), map })
+    }
+
+    fn scalar(&self, key: &str, errors: &mut Vec<String>) -> Option<String> {
+        match self.map.get(key)? {
+            Yaml::Scalar(text) if !unquoted(text).is_empty() => Some(unquoted(text).to_string()),
+            Yaml::Scalar(_) => {
+                errors.push(format!("{}.{key}: empty", self.at));
+                None
+            }
+            _ => {
+                errors.push(format!("{}.{key}: expected a single value", self.at));
+                None
+            }
+        }
+    }
+
+    fn required(&self, key: &str, errors: &mut Vec<String>) -> Option<String> {
+        if !self.map.contains_key(key) {
+            errors.push(format!("{}: '{key}' is missing", self.at));
+            return None;
+        }
+        self.scalar(key, errors)
+    }
+
+    fn number<T: std::str::FromStr + PartialOrd + std::fmt::Display + Copy>(
+        &self,
+        key: &str,
+        range: (T, T),
+        errors: &mut Vec<String>,
+    ) -> Option<T> {
+        let text = self.scalar(key, errors)?;
+        match text.parse::<T>() {
+            Ok(n) if n >= range.0 && n <= range.1 => Some(n),
+            _ => {
+                errors.push(format!("{}.{key}: '{text}' is not a number from {} to {}", self.at, range.0, range.1));
+                None
+            }
+        }
+    }
+
+    fn list(&self, key: &str, errors: &mut Vec<String>) -> Vec<String> {
+        match self.map.get(key) {
+            None => Vec::new(),
+            Some(Yaml::List(items)) => items.iter().map(|i| unquoted(i).to_string()).collect(),
+            // One value is a list of one.
+            Some(Yaml::Scalar(text)) if !unquoted(text).is_empty() => vec![unquoted(text).to_string()],
+            Some(_) => {
+                errors.push(format!("{}.{key}: expected a list, as [a, b]", self.at));
+                Vec::new()
+            }
+        }
+    }
+}
+
+impl System {
+    /// The system `text` describes, or every mistake in it.
+    pub fn parse(text: &str) -> Result<System, Vec<String>> {
+        let root = parse(text).map_err(|e| vec![e])?;
+        let mut errors = Vec::new();
+        let top = ["system", "domain", "leader", "start_timeout", "environment", "build", "machines"];
+        let Some(f) = Fields::new("the file", &root, &top, &mut errors) else { return Err(errors) };
+        let name = f.required("system", &mut errors).unwrap_or_default();
+        if !name.is_empty() && !is_name(&name) {
+            errors.push(format!("system: '{name}' may only have letters, digits, '_' and '-'"));
+        }
+        let domain = f.number("domain", (0u32, 232u32), &mut errors).unwrap_or(0);
+        let leader = f.scalar("leader", &mut errors);
+        if let Some(l) = &leader {
+            if l.contains(char::is_whitespace) {
+                errors.push(format!("leader: '{l}' is not a component name"));
+            }
+        }
+        let start_timeout = f.number("start_timeout", (1u32, 3600u32), &mut errors).unwrap_or(60);
+        let environment = f.scalar("environment", &mut errors).unwrap_or_else(|| "default".to_string());
+        let build = f.list("build", &mut errors);
+        let mut machines = Vec::new();
+        match f.map.get("machines") {
+            None => errors.push("the file: 'machines' is missing: where does the system run?".to_string()),
+            Some(Yaml::Map(entries)) if !entries.is_empty() => {
+                for (machine, node) in entries {
+                    if let Some(m) = Machine::parse(machine, node, &mut errors) {
+                        machines.push(m);
+                    }
+                }
+            }
+            Some(_) => errors.push("machines: expected one machine or more, by name".to_string()),
+        }
+        let system = System { name, domain, leader, start_timeout, environment, build, machines };
+        if errors.is_empty() {
+            Ok(system)
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// The machine called `name`, or the only one there is when no name is given.
+    pub fn machine(&self, name: Option<&str>) -> Result<&Machine, String> {
+        let names = || self.machines.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ");
+        match name {
+            Some(name) => self
+                .machines
+                .iter()
+                .find(|m| m.name == name)
+                .ok_or_else(|| format!("no machine '{name}' in {FILE} (there are: {})", names())),
+            None if self.machines.len() == 1 => Ok(&self.machines[0]),
+            None => Err(format!("{FILE} has several machines ({}): say which with --target", names())),
+        }
+    }
+}
+
+impl Machine {
+    fn parse(name: &str, node: &Yaml, errors: &mut Vec<String>) -> Option<Machine> {
+        let at = format!("machines.{name}");
+        if !is_name(name) {
+            errors.push(format!("{at}: a machine name may only have letters, digits, '_' and '-'"));
+        }
+        let f = Fields::new(&at, node, &["ssh", "platform", "root", "clock", "processes"], errors)?;
+        let ssh = f.required("ssh", errors).unwrap_or_default();
+        if ssh.contains(char::is_whitespace) || ssh.starts_with('-') {
+            errors.push(format!("{at}.ssh: '{ssh}' is not user@host, host or an alias"));
+        }
+        let platform = f.scalar("platform", errors).unwrap_or_else(|| "linux-64".to_string());
+        if !PLATFORMS.contains(&platform.as_str()) {
+            errors.push(format!("{at}.platform: '{platform}' is not one of {}", PLATFORMS.join(", ")));
+        }
+        let root = f.scalar("root", errors).unwrap_or_else(|| "~/crom".to_string());
+        if !(root.starts_with('/') || root.starts_with("~/"))
+            || root.contains(['\'', '"', '\\', '$', '`', '%', '\n'])
+            || root.contains(char::is_whitespace)
+        {
+            errors.push(format!(
+                "{at}.root: '{root}' must be an absolute path or start with ~/, without spaces or quotes"
+            ));
+        }
+        let clock = f.scalar("clock", errors).unwrap_or_else(|| "system".to_string());
+        if !["auto", "system", "sim"].contains(&clock.as_str()) {
+            errors.push(format!("{at}.clock: '{clock}' is not auto, system or sim"));
+        }
+        let mut processes = Vec::new();
+        match f.map.get("processes") {
+            None => errors.push(format!("{at}: 'processes' is missing: what runs on it?")),
+            Some(Yaml::Map(entries)) if !entries.is_empty() => {
+                for (process, node) in entries {
+                    if let Some(p) = Process::parse(&format!("{at}.processes.{process}"), process, node, errors) {
+                        processes.push(p);
+                    }
+                }
+            }
+            Some(_) => errors.push(format!("{at}.processes: expected one process or more, by name")),
+        }
+        let processes = in_order(&at, processes, errors);
+        Some(Machine { name: name.to_string(), ssh, platform, root, clock, processes })
+    }
+}
+
+impl Process {
+    fn parse(at: &str, name: &str, node: &Yaml, errors: &mut Vec<String>) -> Option<Process> {
+        if !is_name(name) {
+            errors.push(format!("{at}: a process name may only have letters, digits, '_' and '-'"));
+        }
+        if name == "cromd" {
+            errors.push(format!("{at}: 'cromd' is the daemon every machine has: choose another name"));
+        }
+        let keys = ["run", "after", "realtime", "nice", "cpus", "memory", "env"];
+        let f = Fields::new(at, node, &keys, errors)?;
+        let run = f.required("run", errors).unwrap_or_default();
+        if run.contains('\n') {
+            errors.push(format!("{at}.run: one line"));
+        }
+        let after = f.list("after", errors);
+        let realtime = f.number("realtime", (1u32, 99u32), errors);
+        let nice = f.number("nice", (-20i32, 19i32), errors);
+        if realtime.is_some() && nice.is_some() {
+            errors.push(format!("{at}: realtime or nice, not both"));
+        }
+        let mut cpus = Vec::new();
+        for cpu in f.list("cpus", errors) {
+            match cpu.parse::<u32>() {
+                Ok(c) if c < 1024 && !cpus.contains(&c) => cpus.push(c),
+                _ => errors.push(format!("{at}.cpus: '{cpu}' is not a CPU number, or is there twice")),
+            }
+        }
+        let memory = f.scalar("memory", errors);
+        if let Some(m) = &memory {
+            let digits = m.trim_end_matches(['K', 'M', 'G']);
+            let unit = m.len() - digits.len();
+            if unit > 1 || digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) || digits == "0" {
+                errors.push(format!("{at}.memory: '{m}' is not as 512M or 2G"));
+            }
+        }
+        let mut env = Vec::new();
+        match f.map.get("env") {
+            None => {}
+            Some(Yaml::Map(entries)) => {
+                for (key, value) in entries {
+                    let valid = !key.is_empty()
+                        && !key.starts_with(|c: char| c.is_ascii_digit())
+                        && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                    match value {
+                        Yaml::Scalar(v) if valid && !v.contains('\n') => {
+                            env.push((key.clone(), unquoted(v).to_string()));
+                        }
+                        _ if !valid => errors.push(format!("{at}.env: '{key}' is not a variable name")),
+                        _ => errors.push(format!("{at}.env.{key}: expected one value")),
+                    }
+                }
+            }
+            Some(_) => errors.push(format!("{at}.env: expected NAME: value below it")),
+        }
+        Some(Process { name: name.to_string(), run, after, realtime, nice, cpus, memory, env })
+    }
+}
+
+// The processes in an order where each one comes after those it waits for; the order of
+// the file otherwise. Waiting for one that is not there, or in a circle, is an error.
+fn in_order(at: &str, processes: Vec<Process>, errors: &mut Vec<String>) -> Vec<Process> {
+    let names: BTreeSet<&str> = processes.iter().map(|p| p.name.as_str()).collect();
+    let mut fine = true;
+    for p in &processes {
+        for a in &p.after {
+            if a == &p.name {
+                errors.push(format!("{at}.processes.{}: it cannot wait for itself", p.name));
+                fine = false;
+            } else if !names.contains(a.as_str()) {
+                let known = names.iter().copied().collect::<Vec<_>>().join(", ");
+                errors
+                    .push(format!("{at}.processes.{}: waits for '{a}', which is not a process here ({known})", p.name));
+                fine = false;
+            }
+        }
+    }
+    if !fine {
+        return processes;
+    }
+    let mut placed: Vec<Process> = Vec::new();
+    let mut left = processes;
+    while !left.is_empty() {
+        let ready = left.iter().position(|p| p.after.iter().all(|a| placed.iter().any(|q| &q.name == a)));
+        match ready {
+            Some(i) => placed.push(left.remove(i)),
+            None => {
+                let circle = left.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
+                errors.push(format!("{at}.processes: {circle} wait for each other in a circle"));
+                placed.extend(left);
+                break;
+            }
+        }
+    }
+    placed
+}

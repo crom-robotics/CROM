@@ -29,6 +29,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 pub mod bag;
+pub mod deploy;
 pub mod livegraph;
 pub mod monitor;
 pub mod param;
@@ -81,6 +82,9 @@ usage: crom <command>
                                     --clock makes its time the time of the whole domain;
                                     --lockstep also waits for every component at each
                                     instant: the same results every time, bit by bit
+  deploy check [--file F]           read and check crom.system.yaml: what runs where
+  deploy [--target M] [--dry-run]   install the system on its machine and start it;
+                                    --dry-run writes what would be installed, and sends nothing
   clock                             what time it is in the domain, and who says so
   clock pin system|sim              keep the clock of the domain the system's, or /clock's,
                                     while its cromd lives (by default it follows /clock
@@ -434,6 +438,8 @@ pub fn topic_hz<S: Source>(
 /// Parsed command line.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
+    /// `deploy ...`
+    Deploy(deploy::Request),
     /// `node list`
     NodeList,
     /// `topic list [-t]`
@@ -861,6 +867,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             }
             Ok(Command::BagPlay(options))
         }
+        ["deploy", rest @ ..] => Ok(Command::Deploy(deploy::parse(rest)?)),
         ["clock"] => Ok(Command::Clock),
         ["clock", "pin", which @ ("system" | "sim")] => Ok(Command::ClockPin(Some((*which).to_string()))),
         ["clock", "pin", ..] => Err("clock pin takes system or sim".to_string()),

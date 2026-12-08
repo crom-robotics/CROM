@@ -26,7 +26,7 @@
 
 use crom_core::domain::Domain;
 use crom_zenoh::session::Config;
-use cromd::{live_endpoints, Gateway, GatewayConfig, GatewayError};
+use cromd::{live_endpoints, ClockPolicy, Gateway, GatewayConfig, GatewayError};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(250);
@@ -36,14 +36,31 @@ fn seconds(variable: &str) -> Option<f64> {
 }
 
 fn main() {
-    let autostarted = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
-        [] => false,
-        [flag] if flag == "--autostarted" => true,
-        other => {
-            eprintln!("cromd: unexpected arguments {other:?} (usage: cromd [--autostarted])");
-            std::process::exit(2);
+    let usage = "usage: cromd [--autostarted] [--clock auto|system|sim]";
+    let (mut autostarted, mut clock) = (false, ClockPolicy::Auto);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--autostarted" => autostarted = true,
+            // A robot that must keep its own time whatever publishes /clock (crom deploy).
+            "--clock" => match rest.next().map(String::as_str) {
+                Some("auto") => clock = ClockPolicy::Auto,
+                Some(which) if ClockPolicy::from_pin(which).is_some() => {
+                    clock = ClockPolicy::from_pin(which).unwrap_or(ClockPolicy::Auto)
+                }
+                other => {
+                    let given = other.map_or("nothing".to_string(), |o| format!("'{o}'"));
+                    eprintln!("cromd: --clock takes auto, system or sim, not {given} ({usage})");
+                    std::process::exit(2);
+                }
+            },
+            other => {
+                eprintln!("cromd: unexpected argument '{other}' ({usage})");
+                std::process::exit(2);
+            }
         }
-    };
+    }
     let domain = match Domain::from_env() {
         Ok(d) => d,
         Err(e) => {
@@ -54,6 +71,7 @@ fn main() {
     let router = std::env::var("CROM_ZENOH_ROUTER").unwrap_or_else(|_| "tcp/localhost:7447".to_string());
     let mut config = GatewayConfig::new(domain.clone(), Config::ros_peer(&router));
     config.verbose = true;
+    config.clock = clock;
     // The clock follows /clock by itself while a node publishes it (crom clock pin to fix it).
     if std::env::var_os("CROM_CLOCK").is_some() {
         eprintln!("cromd: CROM_CLOCK is not used any more: the clock follows /clock while a node publishes it");

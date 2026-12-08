@@ -1,0 +1,163 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! `crom deploy`: a system, described in `crom.system.yaml`, installed and started on the
+//! machines it runs on, with the way back if it does not come up.
+
+pub mod system;
+pub mod units;
+
+use std::path::{Path, PathBuf};
+use system::{System, FILE};
+
+/// What `crom deploy` was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    /// `deploy check [--file F]`: the description, read and checked.
+    Check {
+        /// The description.
+        file: PathBuf,
+    },
+    /// `deploy [--target M] [--dry-run] [--file F]`.
+    Deploy {
+        /// The description.
+        file: PathBuf,
+        /// The machine; the only one when there is one.
+        target: Option<String>,
+        /// Write what would be installed into a local directory, and send nothing.
+        dry_run: bool,
+    },
+}
+
+/// Reads the arguments after `deploy`.
+pub fn parse(args: &[&str]) -> Result<Request, String> {
+    let (check, rest) = match args.first() {
+        Some(&"check") => (true, &args[1..]),
+        _ => (false, args),
+    };
+    let (mut file, mut target, mut dry_run) = (PathBuf::from(FILE), None, false);
+    let mut it = rest.iter();
+    while let Some(word) = it.next() {
+        match *word {
+            "--file" => file = PathBuf::from(it.next().ok_or("deploy: --file needs a file")?),
+            "--target" if !check => target = Some(it.next().ok_or("deploy: --target needs a machine")?.to_string()),
+            "--dry-run" if !check => dry_run = true,
+            w => return Err(format!("deploy: unexpected argument '{w}'")),
+        }
+    }
+    Ok(if check { Request::Check { file } } else { Request::Deploy { file, target, dry_run } })
+}
+
+/// The system a file describes, or what is wrong with it, line by line.
+pub fn load(file: &Path) -> Result<System, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("no {} here: write one, or start from a robot with `crom deploy init`", file.display())
+        } else {
+            format!("cannot read {}: {e}", file.display())
+        }
+    })?;
+    System::parse(&text).map_err(|errors| {
+        let mut out = format!("{} has {} problem(s):\n", file.display(), errors.len());
+        for e in errors {
+            out.push_str(&format!("  ! {e}\n"));
+        }
+        out.trim_end().to_string()
+    })
+}
+
+/// What a checked description holds, as `deploy check` says it.
+pub fn summary(system: &System) -> String {
+    let mut out = format!("system {} (domain {})", system.name, system.domain);
+    match &system.leader {
+        Some(l) => out.push_str(&format!(", good when {l} is Active within {} s\n", system.start_timeout)),
+        None => out.push_str(", no leader: good when every process keeps running\n"),
+    }
+    let build = if system.build.is_empty() { "the whole workspace".to_string() } else { system.build.join(", ") };
+    out.push_str(&format!("environment '{}', builds {build}\n", system.environment));
+    for m in &system.machines {
+        out.push_str(&format!("machine {} ({}, {}) at {}, clock {}\n", m.name, m.ssh, m.platform, m.root, m.clock));
+        for p in &m.processes {
+            let mut how = Vec::new();
+            if !p.after.is_empty() {
+                how.push(format!("after {}", p.after.join(", ")));
+            }
+            if let Some(r) = p.realtime {
+                how.push(format!("realtime {r}"));
+            }
+            if let Some(n) = p.nice {
+                how.push(format!("nice {n}"));
+            }
+            if !p.cpus.is_empty() {
+                how.push(format!("cpus {}", p.cpus.iter().map(u32::to_string).collect::<Vec<_>>().join(",")));
+            }
+            if let Some(m) = &p.memory {
+                how.push(format!("memory {m}"));
+            }
+            let how = if how.is_empty() { String::new() } else { format!(" ({})", how.join("; ")) };
+            out.push_str(&format!("  {}: {}{how}\n", p.name, p.run));
+        }
+    }
+    out
+}
+
+/// Writes the files of a release of `machine` (scripts and units) under `dir`.
+pub fn write_release_files(system: &System, machine: &str, dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let machine = system.machine(Some(machine))?;
+    let mut written = Vec::new();
+    for (path, contents, executable) in units::files(system, machine) {
+        let path = dir.join(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+        std::fs::write(&path, contents).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        if executable {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("cannot make {} executable: {e}", path.display()))?;
+        }
+        written.push(path);
+    }
+    Ok(written)
+}
+
+/// Runs a request; what it says goes to standard output.
+pub fn run(request: &Request) -> Result<String, String> {
+    match request {
+        Request::Check { file } => {
+            let system = load(file)?;
+            Ok(format!("{}{} is fine\n", summary(&system), file.display()))
+        }
+        Request::Deploy { file, target, dry_run: true } => {
+            let system = load(file)?;
+            let machine = system.machine(target.as_deref())?;
+            let dir = file.parent().unwrap_or(Path::new(".")).join("build/crom_deploy").join(&machine.name);
+            let _ = std::fs::remove_dir_all(&dir);
+            let written = write_release_files(&system, &machine.name, &dir)?;
+            let mut out = summary(&system);
+            out.push_str(&format!(
+                "dry run: what a release of {} would install, in {}:\n",
+                machine.name,
+                dir.display()
+            ));
+            for path in written {
+                out.push_str(&format!("  {}\n", path.strip_prefix(&dir).unwrap_or(&path).display()));
+            }
+            Ok(out)
+        }
+        Request::Deploy { dry_run: false, .. } => {
+            Err("deploy: sending to the robot is not there yet; --dry-run shows what would be installed".to_string())
+        }
+    }
+}
