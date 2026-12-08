@@ -423,6 +423,74 @@ pub unsafe extern "C" fn crom_component_follow(
     })
 }
 
+/// Code of a component for a transition of its life cycle (a `CROM_TRANSITION_` value):
+/// whether it accepts it.
+pub type crom_on_transition_t = Option<unsafe extern "C" fn(context: *mut c_void, transition: i32) -> bool>;
+
+// The code and its context, called from whatever thread makes the transition.
+struct OnTransition {
+    code: unsafe extern "C" fn(*mut c_void, i32) -> bool,
+    context: *mut c_void,
+}
+
+// SAFETY: whoever gives the code says it can be called from any thread (crom.h).
+unsafe impl Send for OnTransition {}
+
+impl OnTransition {
+    fn call(&self, transition: crom::Transition) -> bool {
+        // SAFETY: the code and its context are valid while the component lives (crom.h).
+        unsafe { (self.code)(self.context, transition as i32) }
+    }
+}
+
+/// Like `crom_component_follow`, with code of `component` for the transitions of the group.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_follow_with(
+    component: *mut crom_component_t,
+    leader: *mut crom_component_t,
+    on_transition: crom_on_transition_t,
+    context: *mut c_void,
+) -> crom_status_t {
+    guard(|| {
+        let code = on_transition.ok_or_else(|| argument("on_transition is null"))?;
+        if !component.is_null() && std::ptr::eq(component, leader) {
+            return Err(argument("a component cannot follow itself"));
+        }
+        // SAFETY: forwarded from the caller.
+        let component = unsafe { shared(component) }?;
+        // SAFETY: a non-null handle was created by this library and lives until it is destroyed.
+        let leader = unsafe { leader.as_ref() }.ok_or_else(|| argument("leader is null"))?;
+        let leader = leader.locked();
+        let hook = OnTransition { code, context };
+        component.locked().follow_with(&leader, move |t| hook.call(t))?;
+        Ok(())
+    })
+}
+
+/// Makes a transition of the life cycle of `component` and its followers by hand.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_transition(
+    component: *mut crom_component_t,
+    transition: i32,
+    on_transition: crom_on_transition_t,
+    context: *mut c_void,
+    made: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(made, "made")?;
+        let wanted = u64::try_from(transition).ok().and_then(crom::Transition::from_code);
+        let wanted = wanted.ok_or_else(|| argument(&format!("{transition} is not a transition")))?;
+        // SAFETY: forwarded from the caller.
+        let transitions = unsafe { shared(component) }?.locked().transitions()?;
+        // Without holding the component: its code may use it.
+        let hook = on_transition.map(|code| OnTransition { code, context });
+        let done = transitions.make(wanted, |t| hook.as_ref().map_or(true, |h| h.call(t)))?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(done) };
+        Ok(())
+    })
+}
+
 /// Where a component is in its life.
 #[no_mangle]
 pub unsafe extern "C" fn crom_component_state(component: *mut crom_component_t, state: *mut i32) -> crom_status_t {

@@ -17,6 +17,7 @@
 --  The test domains live in a directory of their own under /dev/shm.
 
 with Ada.Calendar;
+with Ada.Characters.Handling;
 with Ada.Command_Line;
 with Ada.Directories;
 with Ada.Exceptions;
@@ -1057,6 +1058,122 @@ procedure Test_Api is
       Check (Count = 5 and then Seen = "e1,e2,e3,e4,e5,", "every message of a burst: " & To_String (Seen));
    end Messages_For_People_And_Kept_Messages;
 
+   --  A member of a group that says what it was asked in Said ("who:transition ").
+   Said : Unbounded_String;
+
+   type Member is new Crom.Transition_Handler with record
+      Who    : Unbounded_String;
+      Refuse : Unbounded_String;
+      Raises : Boolean := False;
+   end record;
+
+   overriding function On_Transition (M : in out Member; T : Crom.Transition) return Boolean;
+
+   overriding function On_Transition (M : in out Member; T : Crom.Transition) return Boolean is
+      Entry_Text : constant String := To_String (M.Who) & ":" & Ada.Characters.Handling.To_Lower (T'Image);
+   begin
+      Append (Said, Entry_Text & " ");
+      if M.Raises then
+         raise Constraint_Error with "the code of " & To_String (M.Who);
+      end if;
+      return Entry_Text /= To_String (M.Refuse);
+   end On_Transition;
+
+   function Take return String is
+      Result : constant String := Ada.Strings.Fixed.Trim (To_String (Said), Ada.Strings.Right);
+   begin
+      Said := Null_Unbounded_String;
+      return Result;
+   end Take;
+
+   procedure A_Group_Runs_The_Code_Of_Each_Member_In_Order is
+      use type Crom.Lifecycle_State;
+      Dir     : constant String := New_Domain;
+      Leader  : Crom.Component;
+      A, B    : Crom.Component;
+      Late    : Crom.Component;
+      System  : aliased Member;
+      Code_A  : aliased Member;
+      Code_B  : aliased Member;
+      Refused : Natural := 0;
+      Report  : Crom.Run_Report;
+
+      procedure Step (C : in out Crom.Cycle) is
+         pragma Unreferenced (C);
+      begin
+         if not Crom.Make_Transition (Leader, Crom.Deactivate) then
+            Check (False, "made by hand while cycles run");
+         end if;
+      exception
+         when Crom.Argument_Error => Refused := Refused + 1;
+      end Step;
+
+      procedure Run is new Crom.Run_Alone (Step);
+   begin
+      Create (Leader, Dir, "system");
+      Create (A, Dir, "a");
+      Create (B, Dir, "b");
+      Create (Late, Dir, "late");
+      System.Who := To_Unbounded_String ("system");
+      Code_A.Who := To_Unbounded_String ("a");
+      Code_B.Who := To_Unbounded_String ("b");
+      Crom.Follow_With (A, Leader, Code_A'Access);
+      Crom.Follow_With (B, Leader, Code_B'Access);
+      Said := Null_Unbounded_String;
+
+      --  Up: the leader first, then its followers in their order; all or none.
+      Check (Crom.Make_Transition (Leader, Crom.Configure, System'Access), "configured");
+      Check (Take = "system:configure a:configure b:configure", "in order");
+      Code_B.Refuse := To_Unbounded_String ("b:activate");
+      Check (not Crom.Make_Transition (Leader, Crom.Activate, System'Access), "refused by b");
+      Check
+        (Take = "system:activate a:activate b:activate a:deactivate system:deactivate",
+         "undone in reverse order");
+      Check (Crom.State (B) = Crom.Inactive and then Crom.State (Leader) = Crom.Inactive, "nobody moved");
+      --  An exception refuses, and does not leave the library.
+      Code_B.Refuse := Null_Unbounded_String;
+      Code_A.Raises := True;
+      Check (not Crom.Make_Transition (Leader, Crom.Activate, System'Access), "refused by an exception");
+      Check (Take = "system:activate a:activate system:deactivate", "a raised");
+      Code_A.Raises := False;
+      Check (Crom.Make_Transition (Leader, Crom.Activate, System'Access), "activated");
+      Said := Null_Unbounded_String;
+
+      --  Down: the followers first, in reverse order; refused or not, it is made.
+      System.Refuse := To_Unbounded_String ("system:deactivate");
+      Code_B.Refuse := To_Unbounded_String ("b:deactivate");
+      Check (Crom.Make_Transition (Leader, Crom.Deactivate, System'Access), "deactivated");
+      Check (Take = "b:deactivate a:deactivate system:deactivate", "the leader last");
+      Check (Crom.State (A) = Crom.Inactive, "everybody went down");
+      Check (Crom.Make_Transition (Leader, Crom.Cleanup), "without code of the leader");
+      Check (Take = "b:cleanup a:cleanup", "the followers' code still runs");
+      Check (not Crom.Make_Transition (Leader, Crom.Activate), "not from unconfigured");
+      Check (Take = "", "nobody was asked");
+
+      --  The life cycle is the leader's; and not by hand while cycles of the group exist.
+      begin
+         Check (not Crom.Make_Transition (A, Crom.Configure), "a follower made it");
+         Check (False, "a follower made a transition");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Run (Leader, Every (0.001, 2), Report);
+      Check (Refused = 2 and then Report.Steps = 2, "refused inside the cycles");
+      Check (Take = "a:configure b:configure a:activate b:activate", "the cycles run the followers' code");
+      Check (Crom.State (B) = Crom.Active, "active");
+      --  Shut down by hand once the cycles are over: the followers' code, in reverse order.
+      --  (A run ended by a shutdown from outside says By_Finalized: see the group example.)
+      Check (Crom.Make_Transition (Leader, Crom.Shutdown), "shut down");
+      Check (Take = "b:shutdown a:shutdown", "in reverse order");
+      Check (Crom.State (A) = Crom.Finalized, "finalized");
+      begin
+         Crom.Follow_With (Late, Leader, System'Access);
+         Check (False, "code joined a group past unconfigured");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end A_Group_Runs_The_Code_Of_Each_Member_In_Order;
+
    procedure T1 is new Test (Set_Then_Get);
    procedure T2 is new Test (Values_Outlive_Their_Writer);
    procedure T3 is new Test (Several_Writers_And_Drain);
@@ -1076,6 +1193,7 @@ procedure Test_Api is
    procedure T17 is new Test (Real_Time_When_Asked_For);
    procedure T18 is new Test (Stretches_Of_A_Step_With_A_Name);
    procedure T19 is new Test (Messages_For_People_And_Kept_Messages);
+   procedure T20 is new Test (A_Group_Runs_The_Code_Of_Each_Member_In_Order);
 
 begin
    --  Our own directory in shared memory, removed at the end.
@@ -1102,6 +1220,7 @@ begin
    T17 ("real time when asked for");
    T18 ("stretches of a step with a name");
    T19 ("messages for people and kept messages");
+   T20 ("a group runs the code of each member in order");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

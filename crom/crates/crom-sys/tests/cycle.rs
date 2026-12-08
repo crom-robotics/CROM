@@ -788,3 +788,123 @@ fn the_threads_of_its_cycles_use_a_component_at_once() {
     });
     unsafe { crom_cycle_destroy(main) };
 }
+
+// What a member of a group was asked, and what it answers: its context.
+struct Member {
+    name: &'static str,
+    component: *mut crom_component_t,
+    log: *const Mutex<Vec<String>>,
+    refuse: std::cell::Cell<Option<i32>>,
+}
+
+unsafe extern "C" fn on_transition(context: *mut std::ffi::c_void, transition: i32) -> bool {
+    // SAFETY: the tests give a Member that outlives the component.
+    let member = unsafe { &*(context as *const Member) };
+    // Its component is free to use: nobody holds it while its code runs.
+    let mut state = -1;
+    assert_eq!(unsafe { crom_component_state(member.component, &mut state) }, CROM_OK);
+    // SAFETY: the log outlives the members.
+    unsafe { &*member.log }.lock().unwrap().push(format!("{}:{transition}", member.name));
+    member.refuse.get() != Some(transition)
+}
+
+#[test]
+fn a_group_runs_the_code_of_each_member_in_order() {
+    let t = Test::new();
+    let c_dir = c(t.dir.to_str().unwrap());
+    let make = |name: &str| {
+        let (name, mut made) = (c(name), null_mut());
+        let status = unsafe { crom_component_create_in(name.as_ptr(), null(), 4, c_dir.as_ptr(), &mut made) };
+        assert_eq!(status, CROM_OK, "{}", last_error());
+        made
+    };
+    let log = Mutex::new(Vec::<String>::new());
+    let said = || std::mem::take(&mut *log.lock().unwrap()).join(" ");
+    let (a, b) = (make("a"), make("b"));
+    let leader = Member { name: "system", component: t.component, log: &log, refuse: None.into() };
+    let member_a = Member { name: "a", component: a, log: &log, refuse: None.into() };
+    let member_b = Member { name: "b", component: b, log: &log, refuse: Some(CROM_TRANSITION_ACTIVATE).into() };
+    let context = |m: &Member| m as *const Member as *mut std::ffi::c_void;
+    unsafe {
+        assert_eq!(crom_component_follow_with(a, t.component, Some(on_transition), context(&member_a)), CROM_OK);
+        assert_eq!(crom_component_follow_with(b, t.component, Some(on_transition), context(&member_b)), CROM_OK);
+    }
+    let by_hand = |transition: i32, leader: &Member| {
+        let mut made = false;
+        let status = unsafe {
+            crom_component_transition(t.component, transition, Some(on_transition), context(leader), &mut made)
+        };
+        assert_eq!(status, CROM_OK, "{}", last_error());
+        made
+    };
+    // Up: the leader first. A refusal undoes those that made it, in reverse order.
+    assert!(by_hand(CROM_TRANSITION_CONFIGURE, &leader));
+    assert_eq!(said(), "system:1 a:1 b:1");
+    assert!(!by_hand(CROM_TRANSITION_ACTIVATE, &leader));
+    assert_eq!(said(), "system:3 a:3 b:3 a:4 system:4");
+    member_b.refuse.set(None);
+    assert!(by_hand(CROM_TRANSITION_ACTIVATE, &leader));
+    assert_eq!(said(), "system:3 a:3 b:3");
+    // Down: the followers first, in reverse order, and refused or not it is made.
+    leader.refuse.set(Some(CROM_TRANSITION_DEACTIVATE));
+    assert!(by_hand(CROM_TRANSITION_DEACTIVATE, &leader));
+    assert_eq!(said(), "b:4 a:4 system:4");
+    // The leader's code may be none; transitions that do not apply are not made.
+    let mut made = true;
+    assert_eq!(
+        unsafe { crom_component_transition(t.component, CROM_TRANSITION_ACTIVATE, None, null_mut(), &mut made) },
+        CROM_OK
+    );
+    assert!(made);
+    assert_eq!(said(), "a:3 b:3");
+    assert!(!by_hand(CROM_TRANSITION_CONFIGURE, &leader));
+    assert_eq!(said(), "");
+
+    // Asked of the cycles: the leader's cycle hands out the transitions, the code of the
+    // followers runs inside them, and a refusal hands the leader the one that undoes its own.
+    assert!(by_hand(CROM_TRANSITION_DEACTIVATE, {
+        leader.refuse.set(None);
+        &leader
+    }));
+    said();
+    member_b.refuse.set(Some(CROM_TRANSITION_ACTIVATE));
+    let whole = create(null_mut(), schedule(2, 0));
+    let stage = create(t.component, crom_schedule_t { managed: true, ..schedule(2, 0) });
+    unsafe {
+        let mut made = false;
+        assert_eq!(
+            crom_component_transition(t.component, CROM_TRANSITION_DEACTIVATE, None, null_mut(), &mut made),
+            CROM_ERR_ARGUMENT
+        );
+        assert!(last_error().contains("cycles of its group exist"), "{}", last_error());
+        assert_eq!(
+            crom_component_transition(a, CROM_TRANSITION_DEACTIVATE, None, null_mut(), &mut made),
+            CROM_ERR_ARGUMENT
+        );
+        assert_eq!(crom_component_transition(t.component, 9, None, null_mut(), &mut made), CROM_ERR_ARGUMENT);
+        assert_eq!(
+            crom_component_transition(t.component, CROM_TRANSITION_ACTIVATE, None, null_mut(), null_mut()),
+            CROM_ERR_ARGUMENT
+        );
+        assert_eq!(crom_component_follow_with(a, t.component, None, null_mut()), CROM_ERR_ARGUMENT);
+    }
+    assert_eq!(begin(whole, &[]).kind, CROM_TICK_STEP);
+    let tick = begin_within(stage, whole);
+    assert_eq!((tick.kind, tick.stop), (CROM_TICK_TRANSITION, CROM_TRANSITION_ACTIVATE), "from inactive");
+    assert_eq!(unsafe { crom_cycle_transition_done(stage, true) }, CROM_OK);
+    assert_eq!(said(), "a:3 b:3 a:4");
+    let tick = begin_within(stage, whole);
+    assert_eq!((tick.kind, tick.stop), (CROM_TICK_TRANSITION, CROM_TRANSITION_DEACTIVATE), "the leader undoes");
+    assert_eq!(unsafe { crom_cycle_transition_done(stage, true) }, CROM_OK);
+    assert_eq!(begin_within(stage, whole).kind, CROM_TICK_REST);
+    let mut state = -1;
+    assert_eq!(unsafe { crom_component_state(b, &mut state) }, CROM_OK);
+    assert_eq!(state, CROM_STATE_INACTIVE);
+    end(whole, &[]);
+    unsafe {
+        crom_cycle_destroy(stage);
+        crom_cycle_destroy(whole);
+        crom_component_destroy(a);
+        crom_component_destroy(b);
+    }
+}

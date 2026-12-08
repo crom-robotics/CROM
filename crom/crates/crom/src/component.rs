@@ -15,6 +15,7 @@
 //! A component: a named participant that connects to topics.
 
 use crate::clock::Clock;
+use crate::group::{self, Life};
 use crate::io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, RawIn, RawOut};
 use crate::param::ParamShared;
 use crate::service::{BytesClient, BytesServer, Client, Server, Service};
@@ -25,7 +26,6 @@ use crom_core::names;
 use crom_idl::cdr::Codec;
 use crom_idl::{Registry, ShareDirs, Source, TypeHash};
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Per-connection settings.
@@ -152,10 +152,41 @@ impl<S: Source> ComponentBuilder<S> {
             domain,
             registry: Mutex::new(Registry::new(self.source)),
             params,
-            life: Arc::new(AtomicU64::new(crate::State::Unconfigured as u64)),
+            life: Arc::new(Life::new()),
             cycles: Arc::new(Mutex::new(BTreeSet::new())),
             follows: false,
+            member: None,
         })
+    }
+}
+
+/// The life cycle of a component, to make its transitions by hand: see
+/// [`Component::transition_with`].
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct Transitions {
+    life: Arc<Life>,
+    name: String,
+    follows: bool,
+}
+
+impl Transitions {
+    /// See [`Component::transition_with`].
+    pub fn make<F>(&self, transition: crate::Transition, mut on_transition: F) -> Result<bool, Error>
+    where
+        F: FnMut(crate::Transition) -> bool,
+    {
+        let wrong = |reason: &str| Error::Cycle { name: self.name.clone(), reason: reason.to_string() };
+        if group::in_hook() {
+            return Err(wrong("inside code for a transition: a transition waits for the one in progress"));
+        }
+        if self.follows {
+            return Err(wrong("it follows another component: its life cycle is the leader's to change"));
+        }
+        if self.life.has_cycles() {
+            return Err(wrong("cycles of its group exist: the transitions are asked of them"));
+        }
+        Ok(group::transition(&self.life, &self.name, transition, &mut on_transition))
     }
 }
 
@@ -172,10 +203,20 @@ pub struct Component<S = ShareDirs> {
     params: Arc<ParamShared>,
     // Its one life cycle, which its main cycle drives and its other cycles follow, and
     // the names of the cycles it has right now ("" is the main one).
-    life: Arc<AtomicU64>,
+    life: Arc<Life>,
     cycles: Arc<Mutex<BTreeSet<String>>>,
     // Its life cycle is the one of another component: see `follow`.
     follows: bool,
+    // Its code for the transitions of the group it follows, while it exists.
+    member: Option<u64>,
+}
+
+impl<S> Drop for Component<S> {
+    fn drop(&mut self) {
+        if let Some(id) = self.member.take() {
+            self.life.remove(id);
+        }
+    }
 }
 
 impl Component<ShareDirs> {
@@ -228,7 +269,7 @@ impl<S: Source> Component<S> {
         &self.params
     }
 
-    pub(crate) fn life(&self) -> &Arc<AtomicU64> {
+    pub(crate) fn life(&self) -> &Arc<Life> {
         &self.life
     }
 
@@ -248,16 +289,58 @@ impl<S: Source> Component<S> {
     /// it is shut down. Whoever asks this component for a transition is told that it is
     /// not its to make. Call it before the component has any cycle.
     pub fn follow<T: Source>(&mut self, leader: &Component<T>) -> Result<(), Error> {
+        self.join(leader, None)
+    }
+
+    /// Like [`Component::follow`], with code of this component for the transitions of
+    /// the group: `on_transition` says whether it accepts each one (a panic refuses).
+    ///
+    /// Going up (configure, activate) the leader makes it first and then its followers,
+    /// in the order they followed; if one refuses, the ones that made it are taken back
+    /// (cleanup, deactivate) in reverse order and nobody changes state. Going down
+    /// (deactivate, cleanup, shutdown) the group first stops starting steps and waits
+    /// for the ones in progress, in every thread; then the followers make it in reverse
+    /// order and the leader last, and the group goes down whoever refuses: a refusal is
+    /// said, it does not leave part of the group behind.
+    ///
+    /// The code runs in the thread that makes the transition, never while a step of the
+    /// group is in progress. It must not follow, nor drop, components of the group.
+    pub fn follow_with<T: Source, F>(&mut self, leader: &Component<T>, on_transition: F) -> Result<(), Error>
+    where
+        F: FnMut(crate::Transition) -> bool + Send + 'static,
+    {
+        self.join(leader, Some(Box::new(on_transition)))
+    }
+
+    fn join<T: Source>(&mut self, leader: &Component<T>, hook: Option<group::Hook>) -> Result<(), Error> {
         let name = names::node_fqn(&self.namespace, &self.name)?;
         let wrong = |reason: &str| Error::Cycle { name: name.clone(), reason: reason.to_string() };
+        if group::in_hook() {
+            return Err(wrong("inside code for a transition: groups are made before their transitions"));
+        }
         if Arc::ptr_eq(&self.life, leader.life()) {
             return Err(wrong("it cannot follow itself, nor a component it already follows"));
+        }
+        if self.follows {
+            return Err(wrong("it already follows another component"));
         }
         if !self.cycles.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
             return Err(wrong("it already has cycles: whose life cycle it follows is said before"));
         }
+        if self.life.has_members() || Arc::strong_count(&self.life) > 1 {
+            return Err(wrong("others follow it: a leader follows nobody"));
+        }
+        if self.state() != crate::State::Unconfigured {
+            return Err(wrong("it is past unconfigured: it joins a group before its own transitions"));
+        }
+        if hook.is_some() && leader.state() != crate::State::Unconfigured {
+            return Err(wrong("its leader is past unconfigured: code for the transitions joins before them"));
+        }
         self.life = leader.life().clone();
         self.follows = true;
+        if let Some(hook) = hook {
+            self.member = Some(self.life.add(&name, hook));
+        }
         Ok(())
     }
 
@@ -265,7 +348,38 @@ impl<S: Source> Component<S> {
     /// main cycle of the component it follows). A component whose main cycle never
     /// started is unconfigured.
     pub fn state(&self) -> crate::State {
-        crate::State::from_code(self.life.load(Ordering::SeqCst)).unwrap_or(crate::State::Unconfigured)
+        self.life.state()
+    }
+
+    /// Makes a transition of the life cycle by hand, with the code of this component
+    /// (`on_transition`) and that of its followers, as its main cycle would (see
+    /// [`Component::follow_with`]): for programs without cycles, and for tests. Whether
+    /// it was made: not if it does not start from the state the group is in, nor if it
+    /// is refused going up.
+    ///
+    /// An error if this component follows another (the life cycle is the leader's), or
+    /// while cycles of the group exist: then the transitions are asked of them.
+    pub fn transition_with<F>(&self, transition: crate::Transition, on_transition: F) -> Result<bool, Error>
+    where
+        F: FnMut(crate::Transition) -> bool,
+    {
+        self.transitions()?.make(transition, on_transition)
+    }
+
+    /// What [`Component::transition_with`] needs, apart from the component: for bindings
+    /// that make the transition without holding the component.
+    #[doc(hidden)]
+    pub fn transitions(&self) -> Result<Transitions, Error> {
+        Ok(Transitions {
+            life: self.life.clone(),
+            name: names::node_fqn(&self.namespace, &self.name)?,
+            follows: self.follows,
+        })
+    }
+
+    /// [`Component::transition_with`] for a component with no code of its own for it.
+    pub fn transition(&self, transition: crate::Transition) -> Result<bool, Error> {
+        self.transition_with(transition, |_| true)
     }
 
     fn registry(&self) -> std::sync::MutexGuard<'_, Registry<S>> {

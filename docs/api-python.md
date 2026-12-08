@@ -178,6 +178,20 @@ before `sensors` has any cycle, makes the life cycle of `system` its own. Every 
 is asked for transitions. `component.state` tells where a component is; `component.name`
 and `component.namespace`, what it is called.
 
+Each one can bring its own code for the transitions: `sensors.follow_with(system,
+on_transition)` (`False` or an exception refuses). Going up (configure, activate) the
+leader makes it first and then its followers, in the order they followed; if one refuses,
+those that made it are taken back (cleanup, deactivate) in reverse order and nobody
+changes state. Going down (deactivate, cleanup, shutdown) the group stops starting steps
+and waits for those in progress, in every thread; then the followers make it in reverse
+order and the leader last, and the group goes down whoever refuses: a refusal is said, it
+does not leave part of the group behind. No code for a transition runs during a step of
+the group. Code that tries to change its own group (another transition, a new member) is
+told no; a member dropped from it is left out at once. A transition can also be made by
+hand, with no cycle of the group running: `system.transition('configure', on_transition)`,
+for programs without cycles and for tests. A run goes on from where the component is.
+`group_py` in `crom_examples` is a complete program.
+
 ### Several components in a fixed order: `crom.Sequence`
 
 ```python

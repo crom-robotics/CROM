@@ -296,7 +296,10 @@ shown as such, and can have code for the transitions of its life cycle.
 
 Several components of a process can share one life cycle: one of them is taken through it
 and runs the code for its transitions, and the others follow. A system made of components
-is then configured, activated and shut down as one.
+is then configured, activated and shut down as one. Each member can have its own code for the
+transitions: going up the leader goes first and the others in their order, all or none;
+going down, in reverse order, once no step of the group is in progress, and whoever refuses
+the group goes down. In every language.
 
 A component can have a fast loop and a slow one: other cycles besides its main ones, each
 with a name, its rate, its thread and its line in `crom ps` (`/controller:fast`). They

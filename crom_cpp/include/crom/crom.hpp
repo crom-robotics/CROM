@@ -1197,6 +1197,46 @@ enum class Transition
   Shutdown = CROM_TRANSITION_SHUTDOWN,
 };
 
+namespace detail
+{
+
+// Code of a component for the transitions of its life cycle, called through the C
+// interface: an exception refuses, and is said by the component.
+class TransitionCode
+{
+public:
+  template<typename OnTransition>
+  TransitionCode(crom_component_t * component, OnTransition && code)
+  : component_(component), code_(std::forward<OnTransition>(code)) {}
+
+  static bool call(void * context, std::int32_t transition) noexcept
+  {
+    auto * self = static_cast<TransitionCode *>(context);
+    try {
+      return self->code_(static_cast<Transition>(transition));
+    } catch (const std::exception & e) {
+      self->say(std::string("refused a transition with an exception: ") + e.what());
+    } catch (...) {
+      self->say("refused a transition with an unknown exception");
+    }
+    return false;
+  }
+
+private:
+  void say(const std::string & text) const noexcept
+  {
+    try {
+      crom_log(component_, CROM_LOG_ERROR, text.c_str());
+    } catch (...) {
+    }
+  }
+
+  crom_component_t * component_;
+  std::function<bool(Transition)> code_;
+};
+
+}  // namespace detail
+
 /// Whether the cycles of a component run under real-time scheduling.
 enum class Realtime
 {
@@ -1782,7 +1822,23 @@ public:
   }
 
   Component(Component &&) noexcept = default;
-  Component & operator=(Component &&) noexcept = default;
+
+  Component & operator=(Component && other) noexcept
+  {
+    if (this != &other) {
+      // Out of its group first: its code for the transitions goes after.
+      handle_.reset();
+      on_transition_ = std::move(other.on_transition_);
+      handle_ = std::move(other.handle_);
+    }
+    return *this;
+  }
+
+  ~Component()
+  {
+    // Out of its group before its code for the transitions goes.
+    handle_.reset();
+  }
 
   /// Makes the life cycle of `leader` the life cycle of this component too: several
   /// components of one process that are configured, activated and shut down as one.
@@ -1793,6 +1849,56 @@ public:
   void follow(Component & leader)
   {
     detail::check(crom_component_follow(handle_.get(), leader.handle_.get()));
+  }
+
+  /// Like follow(), with code of this component for the transitions of the group:
+  /// `on_transition(crom::Transition)` returns whether it accepts each one (an exception
+  /// refuses, and is said).
+  ///
+  /// Going up (configure, activate) the leader makes it first and then its followers, in
+  /// the order they followed; if one refuses, those that made it are taken back (cleanup,
+  /// deactivate) in reverse order and nobody changes state. Going down (deactivate,
+  /// cleanup, shutdown) the group stops starting steps and waits for those in progress,
+  /// in every thread; then the followers make it in reverse order and the leader last,
+  /// and the group goes down whoever refuses. The code runs in the thread that makes the
+  /// transition, never during a step of the group. It must not follow, nor destroy,
+  /// components of the group. Before the leader makes any transition.
+  template<typename OnTransition>
+  void follow(Component & leader, OnTransition && on_transition)
+  {
+    auto hook = std::make_unique<detail::TransitionCode>(
+      handle_.get(), std::forward<OnTransition>(on_transition));
+    detail::check(
+      crom_component_follow_with(
+        handle_.get(), leader.handle_.get(), &detail::TransitionCode::call, hook.get()));
+    on_transition_ = std::move(hook);
+  }
+
+  /// Makes a transition of the life cycle by hand, with `on_transition(crom::Transition)`
+  /// as the code of this component and that of its followers, as its main cycles would
+  /// (see follow()): for programs without cycles, and for tests. Whether it was made: not
+  /// if it does not start from the state the group is in, nor if it is refused going up.
+  /// An error if this component follows another, or while cycles of its group exist.
+  template<typename OnTransition>
+  bool transition(Transition transition, OnTransition && on_transition)
+  {
+    detail::TransitionCode code(handle_.get(), std::forward<OnTransition>(on_transition));
+    bool made = false;
+    detail::check(
+      crom_component_transition(
+        handle_.get(), static_cast<std::int32_t>(transition), &detail::TransitionCode::call, &code,
+        &made));
+    return made;
+  }
+
+  /// transition() for a component with no code of its own for it.
+  bool transition(Transition transition)
+  {
+    bool made = false;
+    detail::check(
+      crom_component_transition(
+        handle_.get(), static_cast<std::int32_t>(transition), nullptr, nullptr, &made));
+    return made;
   }
 
   /// Name of the component, as it is once its arguments are applied.
@@ -2139,6 +2245,8 @@ private:
     }
   }
 
+  // Declared before the handle: it outlives the component's place in its group.
+  std::unique_ptr<detail::TransitionCode> on_transition_;
   std::unique_ptr<crom_component_t, detail::ComponentDeleter> handle_;
 };
 

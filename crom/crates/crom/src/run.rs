@@ -26,7 +26,6 @@ use crom_shm::rt::{self, RealTime};
 use crom_shm::{shutdown, CycleStatus, StatusWriter, TraceWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED};
 use std::cell::Cell;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -585,8 +584,12 @@ pub struct Cycle {
     logical: Option<(i64, u32)>,
     // The life cycle of the component, which every cycle of it sees: the main one says
     // where it is, the others follow.
-    life: Option<Arc<AtomicU64>>,
+    life: Option<Arc<crate::group::Life>>,
     follows: bool,
+    // A step of the group counted in, from the moment it is let start to its end.
+    entered: bool,
+    // The leader's own transition up to undo, because a follower refused it.
+    rollback: Option<Transition>,
     // The name these cycles hold among those of their component, given back at the end.
     held_name: Option<(Arc<Mutex<BTreeSet<String>>>, String)>,
     // A stage with a rate of its own: when its next cycle is due, on the time the cycles
@@ -603,9 +606,29 @@ impl Drop for Cycle {
         if self.step.take().is_some() {
             STEPS.with(|steps| steps.set(steps.get().saturating_sub(1)));
         }
+        self.leave_step();
+        if let Some(life) = &self.life {
+            life.cycle_ended();
+        }
         if let Some((names, name)) = self.held_name.take() {
             names.lock().unwrap_or_else(|e| e.into_inner()).remove(&name);
         }
+    }
+}
+
+// The transitions from `now` to `start`, the state the cycles start in.
+fn path(now: State, start: State) -> [Option<Transition>; 2] {
+    use Transition::{Activate, Cleanup, Configure, Deactivate, Shutdown};
+    match (now, start) {
+        (_, State::Finalized) => [Some(Shutdown), None],
+        (State::Unconfigured, State::Active) => [Some(Configure), Some(Activate)],
+        (State::Unconfigured, State::Inactive) | (State::Inactive, State::Active) => {
+            [Some(if now == State::Inactive { Activate } else { Configure }), None]
+        }
+        (State::Active, State::Inactive) => [Some(Deactivate), None],
+        (State::Inactive, State::Unconfigured) => [Some(Cleanup), None],
+        (State::Active, State::Unconfigured) => [Some(Deactivate), Some(Cleanup)],
+        _ => [None, None],
     }
 }
 
@@ -618,6 +641,8 @@ enum Asker {
     Mailbox(u64),
     // A request to the `change_state` service (`ros2 lifecycle set`).
     Service(Ticket),
+    // The cycles themselves: the leader undoes what a follower refused.
+    Rollback,
 }
 
 impl Cycle {
@@ -666,6 +691,8 @@ impl Cycle {
             led: Vec::new(),
             life: None,
             follows: false,
+            entered: false,
+            rollback: None,
             held_name: None,
             pace: None,
             within: None,
@@ -725,6 +752,7 @@ impl Cycle {
         let trace = TraceWriter::create(&component.domain().trace_dir(), &name, crom_shm::DEFAULT_TRACE_CAPACITY);
         cycle.trace = Some(trace.map_err(Error::Shm)?);
         cycle.clock = Some(component.clock().clone());
+        component.life().cycle_started();
         cycle.life = Some(component.life().clone());
         if cycle_name.is_none() {
             // The parameters are served by the main cycle, whoever leads the life cycle.
@@ -739,7 +767,14 @@ impl Cycle {
                 // Where `lifecycle_msgs` is not installed there are none, and nothing else changes.
                 cycle.lifecycle = LifecycleServices::create(component);
             }
-            component.life().store(State::Unconfigured as u64, Ordering::SeqCst);
+            // It goes on from where the component is (a finalized one starts over).
+            let mut now = component.state();
+            if now == State::Finalized {
+                now = State::Unconfigured;
+                component.life().store(now);
+            }
+            cycle.state = now;
+            cycle.startup = path(now, schedule.start);
         }
         cycle.publish(CYCLE_RUNNING);
         Ok(cycle)
@@ -867,7 +902,7 @@ impl Cycle {
             // what was asked from outside. Cycles besides the main one only look at where
             // the main one took the component.
             if self.follows {
-                let now = self.life.as_ref().and_then(|life| State::from_code(life.load(Ordering::SeqCst)));
+                let now = self.life.as_ref().map(|life| life.state());
                 if let Some(now) = now.filter(|now| *now != self.state) {
                     self.state = now;
                     // Starting to work: the schedule starts now, with nothing owed.
@@ -931,7 +966,10 @@ impl Cycle {
                     let turn = self.acknowledge(state.sequence(), next);
                     if now >= next && turn == Some(state.turn) {
                         self.scheduled = Instant::now();
-                        break;
+                        if self.enter_step() {
+                            break;
+                        }
+                        continue;
                     }
                     clock.wait_change(&state, SLEEP_SLICE)?;
                     continue;
@@ -939,7 +977,10 @@ impl Cycle {
                 if now >= next {
                     // Its deadline counts from here: computing is measured on the wall.
                     self.scheduled = Instant::now();
-                    break;
+                    if self.enter_step() {
+                        break;
+                    }
+                    continue;
                 }
                 clock.sleep_until(next, SLEEP_SLICE)?;
                 continue;
@@ -950,7 +991,10 @@ impl Cycle {
             }
             let left = self.scheduled.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                break;
+                if self.enter_step() {
+                    break;
+                }
+                continue;
             }
             std::thread::sleep(left.min(SLEEP_SLICE));
         }
@@ -972,6 +1016,7 @@ impl Cycle {
         });
         if let Some(e) = failure {
             ports.each(&mut |port| port.end_cycle());
+            self.leave_step();
             self.advance(CYCLE_HELD);
             return Err(e);
         }
@@ -981,6 +1026,7 @@ impl Cycle {
             return Ok(Begin::Step(tick));
         }
         ports.each(&mut |port| port.end_cycle());
+        self.leave_step();
         self.report.held += 1;
         if let Some(trace) = &self.trace {
             let now = self.mono_ns(started);
@@ -993,6 +1039,13 @@ impl Cycle {
     // The next transition to make, if any. One the caller has to answer is returned;
     // the others are made here.
     fn next_transition(&mut self) -> Option<Transition> {
+        if let Some(back) = self.rollback.take() {
+            self.awaiting = Some((Asker::Rollback, back, self.state));
+            if self.schedule.managed {
+                return Some(back);
+            }
+            self.awaiting = None;
+        }
         loop {
             let (request, transition) = if let Some(first) = self.startup.iter_mut().find_map(Option::take) {
                 (Asker::Startup, first)
@@ -1017,6 +1070,12 @@ impl Cycle {
                 continue;
             };
             self.awaiting = Some((request, transition, target));
+            // Going down, the followers first: once no step of the group is in progress.
+            if crate::group::goes_down(transition) {
+                if let Some(life) = self.life.as_ref().filter(|life| life.has_members()) {
+                    life.down(transition, &self.label);
+                }
+            }
             if self.schedule.managed {
                 return Some(transition);
             }
@@ -1039,7 +1098,7 @@ impl Cycle {
 
     fn answer(&mut self, request: Asker, result: u64) {
         match request {
-            Asker::Startup => {}
+            Asker::Startup | Asker::Rollback => {}
             Asker::Mailbox(seq) => {
                 if let Some(status) = &self.status {
                     status.complete(seq, result);
@@ -1056,15 +1115,40 @@ impl Cycle {
     /// Accepts or refuses the transition [`Cycle::begin`] handed out. Accepted, the
     /// component is in its new state; refused, it stays where it was, and whoever asked
     /// for the transition is told.
-    pub fn transition_done(&mut self, accepted: bool) {
+    pub fn transition_done(&mut self, mut accepted: bool) {
         let Some((request, transition, target)) = self.awaiting.take() else { return };
+        if matches!(request, Asker::Rollback) {
+            return;
+        }
+        let group = self.life.as_ref().filter(|life| !self.follows && life.has_members()).cloned();
+        if let Some(life) = group {
+            if crate::group::goes_down(transition) {
+                // The followers already went down: the group does not stay half way.
+                if !accepted {
+                    crate::group::report(
+                        &self.label,
+                        &format!("refused to {}; the group made it all the same", transition.name()),
+                    );
+                }
+                accepted = true;
+            } else if accepted {
+                if let Err(refused) = life.up(transition) {
+                    crate::group::report(
+                        &self.label,
+                        &format!("{refused} refused to {}: nobody made it", transition.name()),
+                    );
+                    accepted = false;
+                    self.rollback = crate::group::undo(transition);
+                }
+            }
+        }
         if accepted {
             if let Some(lifecycle) = &mut self.lifecycle {
                 lifecycle.event(transition, self.state, target, self.clock.as_ref().map_or_else(now_ns, Clock::now_ns));
             }
             self.state = target;
             if let Some(life) = self.life.as_ref().filter(|_| !self.follows) {
-                life.store(target as u64, Ordering::SeqCst);
+                life.store(target);
             }
             // Starting to work: the schedule starts now, with nothing owed.
             self.scheduled = Instant::now();
@@ -1076,6 +1160,28 @@ impl Cycle {
         // The state first: whoever asked reads it as soon as it has the answer.
         self.publish(if self.over.is_some() { CYCLE_STOPPED } else { CYCLE_RUNNING });
         self.answer(request, if accepted { TRANSITION_OK } else { TRANSITION_FAILED });
+    }
+
+    // Lets a step of the group start, if the group is active: counted in until its end.
+    fn enter_step(&mut self) -> bool {
+        let Some(life) = &self.life else { return true };
+        if self.entered {
+            return true;
+        }
+        self.entered = life.enter_step();
+        if !self.entered {
+            // Leaving: what the group is now is seen at the top of the loop.
+            self.state = if self.follows { life.state() } else { self.state };
+        }
+        self.entered
+    }
+
+    fn leave_step(&mut self) {
+        if std::mem::take(&mut self.entered) {
+            if let Some(life) = &self.life {
+                life.leave_step();
+            }
+        }
     }
 
     /// The state of the life cycle of the component.
@@ -1154,6 +1260,7 @@ impl Cycle {
         ports.each(&mut |port| port.end_cycle());
         let Some(started) = self.step.take() else { return };
         STEPS.with(|steps| steps.set(steps.get().saturating_sub(1)));
+        self.leave_step();
         self.last_step = started.elapsed();
         if let Some(trace) = &self.trace {
             let start = self.mono_ns(started);

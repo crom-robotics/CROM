@@ -152,6 +152,34 @@ crom_status_t crom_component_create_with(
  * has any cycle. */
 crom_status_t crom_component_follow(crom_component_t * component, crom_component_t * leader);
 
+/* Code of a component for a transition of its life cycle (a CROM_TRANSITION_ value):
+ * whether it accepts it. */
+typedef bool (*crom_on_transition_t)(void * context, int32_t transition);
+
+/* Like crom_component_follow(), with code of `component` for the transitions of the
+ * group, called with `context`. Going up (configure, activate) the leader makes it first
+ * and then its followers, in the order they followed; if one refuses, those that made it
+ * are taken back (cleanup, deactivate) in reverse order and nobody changes state. Going
+ * down (deactivate, cleanup, shutdown) the group stops starting steps and waits for those
+ * in progress, in every thread; then the followers make it in reverse order and the
+ * leader last, and the group goes down whoever refuses. The code runs in the thread that
+ * makes the transition, never during a step of the group; `on_transition` and `context`
+ * must stay valid until `component` is destroyed, and must not follow nor destroy
+ * components of the group. Before the leader makes any transition. */
+crom_status_t crom_component_follow_with(
+  crom_component_t * component, crom_component_t * leader, crom_on_transition_t on_transition,
+  void * context);
+
+/* Makes a transition (a CROM_TRANSITION_ value) of the life cycle of `component` by hand,
+ * with its code `on_transition` (null: none) and that of its followers, as its main cycles
+ * would: for programs without cycles, and for tests. `made` says whether it was made: not
+ * if it does not start from the state the group is in, nor if it is refused going up.
+ * CROM_ERR_ARGUMENT if `component` follows another, or while cycles of its group exist. The
+ * component is not held while the code runs: it may use it. */
+crom_status_t crom_component_transition(
+  crom_component_t * component, int32_t transition, crom_on_transition_t on_transition,
+  void * context, bool * made);
+
 /* Where a component is in its life: a crom_state_t. What its main cycles last made of it
  * (or those of the component it follows); unconfigured before they start. */
 crom_status_t crom_component_state(crom_component_t * component, int32_t * state);

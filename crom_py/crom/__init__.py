@@ -1400,6 +1400,63 @@ class Component(_Handle):
             raise Error(Status.ARGUMENT, 'a component follows a crom.Component')
         _lib.check(_lib.lib.crom_component_follow(self._get(), leader._get()))
 
+    def follow_with(self, leader, on_transition):
+        """Like follow(), with code of this component for the transitions of the group.
+
+        ``on_transition(name)`` is called with ``'configure'``, ``'activate'``,
+        ``'deactivate'``, ``'cleanup'`` or ``'shutdown'``; returning ``False`` refuses, and
+        so does an exception, which is said. Going up (configure, activate) the leader
+        makes it first and then its followers, in the order they followed; if one refuses,
+        those that made it are taken back (cleanup, deactivate) in reverse order and
+        nobody changes state. Going down (deactivate, cleanup, shutdown) the group stops
+        starting steps and waits for those in progress, in every thread; then the
+        followers make it in reverse order and the leader last, and the group goes down
+        whoever refuses. The code runs in the thread that makes the transition, never
+        during a step of the group. Before the leader makes any transition.
+        """
+        if not isinstance(leader, Component):
+            raise Error(Status.ARGUMENT, 'a component follows a crom.Component')
+        code = self._transition_code(on_transition)
+        _lib.check(_lib.lib.crom_component_follow_with(self._get(), leader._get(), code, None))
+        # Kept while the component lives: the library calls it.
+        self._on_transition = code
+
+    def transition(self, name, on_transition=None):
+        """Make a transition of the life cycle by hand; whether it was made.
+
+        With ``on_transition(name)`` as the code of this component and that of its
+        followers, as its main cycles would (see follow_with()): for programs without
+        cycles, and for tests. Not made if it does not start from the state the group is
+        in, nor if it is refused going up. An error if this component follows another, or
+        while cycles of its group exist.
+        """
+        codes = {transition: code for code, transition in _TRANSITIONS.items()}
+        if name not in codes:
+            raise Error(Status.ARGUMENT, f'{name!r} is not a transition')
+        code = _lib.TRANSITION_FN() if on_transition is None else self._transition_code(
+            on_transition)
+        made = ctypes.c_bool(False)
+        _lib.check(_lib.lib.crom_component_transition(
+            self._get(), codes[name], code, None, ctypes.byref(made)))
+        return made.value
+
+    def _transition_code(self, on_transition):
+        if not callable(on_transition):
+            raise Error(Status.ARGUMENT, 'on_transition must be callable')
+        pointer = self._get()
+
+        def call(_context, code):
+            try:
+                return on_transition(_TRANSITIONS.get(code, 'unknown')) is not False
+            except Exception as e:  # noqa: B902 - it must not cross the library
+                try:
+                    message = f'refused a transition with an exception: {e!r}'.encode()
+                    _lib.lib.crom_log(pointer, 40, message)
+                except Exception:  # noqa: B902
+                    pass
+                return False
+        return _lib.TRANSITION_FN(call)
+
     @property
     def name(self):
         """Name of the component, as it is once its arguments are applied."""

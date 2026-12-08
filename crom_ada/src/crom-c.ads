@@ -68,6 +68,30 @@ private package Crom.C is
    procedure Component_Destroy (Component : System.Address)
      with Import, Convention => C, External_Name => "crom_component_destroy";
 
+   type Transition_Fn is access function (Context : System.Address; Transition : Integer_32) return C_bool
+     with Convention => C;
+
+   function Component_Follow (Component : System.Address; Leader : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_component_follow";
+
+   function Component_Follow_With
+     (Component     : System.Address;
+      Leader        : System.Address;
+      On_Transition : Transition_Fn;
+      Context       : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_component_follow_with";
+
+   function Component_Transition
+     (Component     : System.Address;
+      Transition    : Integer_32;
+      On_Transition : Transition_Fn;
+      Context       : System.Address;
+      Made          : access C_bool) return int
+     with Import, Convention => C, External_Name => "crom_component_transition";
+
+   function Component_State (Component : System.Address; State : access Integer_32) return int
+     with Import, Convention => C, External_Name => "crom_component_state";
+
    function Connect_In
      (Component : System.Address;
       Topic     : char_array;

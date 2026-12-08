@@ -57,6 +57,7 @@ mod action;
 mod clock;
 mod component;
 mod error;
+mod group;
 mod io;
 mod lifecycle;
 mod log;
@@ -75,7 +76,7 @@ pub use action::{
     BytesGoalServer, GoalId, GoalStatus, GoalsServer, Outcome, WhenBusy,
 };
 pub use clock::{Clock, ClockDriver, ClockSource, ClockState, Lockstep, DEFAULT_LOCKSTEP_PATIENCE};
-pub use component::{Component, ComponentBuilder, Options};
+pub use component::{Component, ComponentBuilder, Options, Transitions};
 pub use crom_core::domain::Domain;
 pub use crom_idl::cdr::{self, Value};
 pub use crom_shm::monotonic_now_ns;

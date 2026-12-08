@@ -14,6 +14,8 @@
 
 with Ada.Calendar;
 with Ada.Calendar.Conversions;
+with Ada.Exceptions;
+with System.Address_To_Access_Conversions;
 with Crom.C;
 with Interfaces.C;
 with Interfaces.C.Strings;
@@ -383,6 +385,104 @@ package body Crom is
    begin
       Crom.C.Shutdown_Clear;
    end Clear_Shutdown;
+
+   ----------------
+   -- Life cycle --
+
+   Transition_Codes : constant array (Transition) of Interfaces.Integer_32 :=
+     (Configure => 1, Cleanup => 2, Activate => 3, Deactivate => 4, Shutdown => 5);
+
+   function State (C : Component) return Lifecycle_State is
+      Now : aliased Interfaces.Integer_32 := 0;
+   begin
+      Check (Integer (Crom.C.Component_State (Handle_Of (C), Now'Access)));
+      case Now is
+         when 1 => return Unconfigured;
+         when 2 => return Inactive;
+         when 3 => return Active;
+         when 4 => return Finalized;
+         when others => raise Internal_Error with "unknown state" & Interfaces.Integer_32'Image (Now);
+      end case;
+   end State;
+
+   procedure Follow (C : in out Component; Leader : Component'Class) is
+   begin
+      Check (Integer (Crom.C.Component_Follow (Handle_Of (C), Handle_Of (Leader))));
+   end Follow;
+
+   package Code_Pointers is new System.Address_To_Access_Conversions (Transition_Code);
+
+   --  Called by the library: an exception does not cross it, it refuses and is said.
+   function Call_Code (Context : System.Address; T : Interfaces.Integer_32) return Interfaces.C.C_bool
+     with Convention => C;
+
+   function Call_Code (Context : System.Address; T : Interfaces.Integer_32) return Interfaces.C.C_bool is
+      use type Interfaces.Integer_32;
+      Code : constant Code_Pointers.Object_Pointer := Code_Pointers.To_Pointer (Context);
+   begin
+      for Kind in Transition loop
+         if Transition_Codes (Kind) = T then
+            return Interfaces.C.C_bool (Code.Handler.On_Transition (Kind));
+         end if;
+      end loop;
+      return Interfaces.C.False;
+   exception
+      when Error : others =>
+         begin
+            if Code.Owner /= System.Null_Address then
+               Check
+                 (Integer
+                    (Crom.C.Log
+                       (Code.Owner, 40,
+                        Interfaces.C.To_C
+                          ("refused a transition with an exception: "
+                           & Ada.Exceptions.Exception_Message (Error)))));
+            end if;
+         exception
+            when others => null;
+         end;
+         return Interfaces.C.False;
+   end Call_Code;
+
+   procedure Follow_With
+     (C : in out Component; Leader : Component'Class; Handler : not null access Transition_Handler'Class)
+   is
+      Previous : constant Transition_Code := C.Code;
+   begin
+      C.Code := (Handler => Handler.all'Unchecked_Access, Owner => Handle_Of (C));
+      Check
+        (Integer
+           (Crom.C.Component_Follow_With
+              (Handle_Of (C), Handle_Of (Leader), Call_Code'Access, C.Code'Address)));
+   exception
+      when others =>
+         C.Code := Previous;
+         raise;
+   end Follow_With;
+
+   function Make (C : in out Component; T : Transition; Code : access Transition_Code) return Boolean is
+      Made : aliased Interfaces.C.C_bool := Interfaces.C.False;
+   begin
+      Check
+        (Integer
+           (Crom.C.Component_Transition
+              (Handle_Of (C), Transition_Codes (T), (if Code = null then null else Call_Code'Access),
+               (if Code = null then System.Null_Address else Code.all'Address), Made'Access)));
+      return Boolean (Made);
+   end Make;
+
+   function Make_Transition (C : in out Component; T : Transition) return Boolean is
+   begin
+      return Make (C, T, null);
+   end Make_Transition;
+
+   function Make_Transition
+     (C : in out Component; T : Transition; Handler : not null access Transition_Handler'Class) return Boolean
+   is
+      Code : aliased Transition_Code := (Handler => Handler.all'Unchecked_Access, Owner => Handle_Of (C));
+   begin
+      return Make (C, T, Code'Access);
+   end Make_Transition;
 
    function Handle_Of (C : Component'Class) return System.Address is
    begin

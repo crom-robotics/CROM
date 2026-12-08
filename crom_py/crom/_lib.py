@@ -153,6 +153,8 @@ class CParamOptions(ctypes.Structure):
 SAMPLE_FN = ctypes.CFUNCTYPE(
     None, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(CSampleInfo), ctypes.c_void_p)
 
+TRANSITION_FN = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_int32)
+
 
 def _load():
     name = 'libcrom_c.so.0'
@@ -182,6 +184,9 @@ def _declare(lib):
         'crom_component_create': (c.c_int, [char_p, char_p, out_ptr]),
         'crom_component_create_in': (c.c_int, [char_p, char_p, c.c_uint32, char_p, out_ptr]),
         'crom_component_follow': (c.c_int, [void_p, void_p]),
+        'crom_component_follow_with': (c.c_int, [void_p, void_p, TRANSITION_FN, void_p]),
+        'crom_component_transition': (
+            c.c_int, [void_p, c.c_int32, TRANSITION_FN, void_p, c.POINTER(c.c_bool)]),
         'crom_component_state': (c.c_int, [void_p, c.POINTER(c.c_int32)]),
         'crom_component_name': (c.c_char_p, [void_p]),
         'crom_component_namespace': (c.c_char_p, [void_p]),

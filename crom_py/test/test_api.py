@@ -726,14 +726,23 @@ def test_a_stage_runs_its_code_for_its_transitions(domain):
     assert [stage.steps for stage in stages] == [5, 0, 0]
     assert steps == {'b': 0, 'c': 0}
 
+    # Another run goes on from where each one was: a is not configured twice.
+    log.clear()
+    again = crom.Sequence()
+    again.add(a, lambda cycle: None, on_transition=lambda name: log.append(f'a {name}'))
+    _, stages = again.run(period=0.001, max_cycles=2, handle_signals=False)
+    assert (log, stages[0].steps) == ([], 2)
+
     # An exception in the code of a transition refuses it and goes on its way.
     def broken(name):
         raise RuntimeError('in the transition')
 
+    d = domain.component('d')
     failing = crom.Sequence()
-    failing.add(a, lambda cycle: None, on_transition=broken)
+    failing.add(d, lambda cycle: None, on_transition=broken)
     with pytest.raises(RuntimeError):
         failing.run(period=0.001, max_cycles=1, handle_signals=False)
+    assert d.state == 'unconfigured'
 
 
 def test_components_of_a_process_share_one_life_cycle(domain):
@@ -769,6 +778,133 @@ def test_components_of_a_process_share_one_life_cycle(domain):
     late.run(
         lambda cycle: status_of(late.follow, leader) == crom.Status.ARGUMENT or pytest.fail('followed'),
         period=0.001, max_cycles=1, handle_signals=False)
+
+
+class GroupLog:
+    """What the members of a group were asked ('who:transition'), and what they refuse."""
+
+    def __init__(self):
+        self.said, self.refused, self.lock = [], set(), threading.Lock()
+
+    def code(self, who):
+        def on_transition(name):
+            with self.lock:
+                self.said.append(f'{who}:{name}')
+                if f'{who}:raises' in self.refused:
+                    raise RuntimeError(f'the code of {who}')
+                return f'{who}:{name}' not in self.refused
+        return on_transition
+
+    def take(self):
+        with self.lock:
+            said, self.said = self.said, []
+            return said
+
+
+def test_a_group_runs_the_code_of_each_member_in_order_all_or_none_going_up(domain):
+    log = GroupLog()
+    leader, a, b = (domain.component(name) for name in ('system', 'a', 'b'))
+    a.follow_with(leader, log.code('a'))
+    b.follow_with(leader, log.code('b'))
+    system = log.code('system')
+
+    assert leader.transition('configure', system)
+    assert log.take() == ['system:configure', 'a:configure', 'b:configure']
+    log.refused = {'b:activate'}
+    assert not leader.transition('activate', system)
+    assert log.take() == [
+        'system:activate', 'a:activate', 'b:activate', 'a:deactivate', 'system:deactivate']
+    assert b.state == 'inactive'
+    # An exception refuses, is said, and does not leave the library.
+    log.refused = {'a:raises'}
+    assert not leader.transition('activate', system)
+    assert log.take() == ['system:activate', 'a:activate', 'system:deactivate']
+    log.refused = set()
+    assert leader.transition('activate', system)
+    log.take()
+
+    # Down: the followers first, in reverse order; refused or not, it is made.
+    log.refused = {'b:deactivate', 'system:deactivate'}
+    assert leader.transition('deactivate', system)
+    assert log.take() == ['b:deactivate', 'a:deactivate', 'system:deactivate']
+    assert (leader.state, a.state) == ('inactive', 'inactive')
+    # Without code of the leader; and nothing for a transition that does not apply.
+    assert leader.transition('cleanup')
+    assert log.take() == ['b:cleanup', 'a:cleanup']
+    assert not leader.transition('activate')
+    assert log.take() == []
+
+    # The life cycle is the leader's; and not by hand while cycles of the group exist.
+    assert status_of(a.transition, 'configure') == crom.Status.ARGUMENT
+    assert status_of(leader.transition, 'jump') == crom.Status.ARGUMENT
+    assert status_of(leader.transition, 'configure', 'x') == crom.Status.ARGUMENT
+    assert status_of(a.follow_with, leader, 'x') == crom.Status.ARGUMENT
+    refused_inside = []
+    sequence = crom.Sequence()
+    sequence.add(a, lambda cycle: refused_inside.append(
+        status_of(leader.transition, 'configure') == crom.Status.ARGUMENT))
+    sequence.add(leader, lambda cycle: None)
+    sequence.run(period=0.001, max_cycles=2, handle_signals=False)
+    assert refused_inside and all(refused_inside)
+    assert log.take() == ['a:configure', 'b:configure', 'a:activate', 'b:activate']
+
+
+def test_whose_code_is_called_once_its_component_is_gone(domain):
+    log = GroupLog()
+    leader, a = domain.component('system'), domain.component('a')
+    a.follow_with(leader, log.code('a'))
+    gone = domain.component('gone')
+    gone.follow_with(leader, log.code('gone'))
+    gone.close()
+    assert leader.transition('configure')
+    assert log.take() == ['a:configure']
+    # Once the leader went past unconfigured, code joins no more; a leader follows nobody.
+    assert status_of(domain.component('late').follow_with, leader, log.code('late')) == \
+        crom.Status.ARGUMENT
+    assert status_of(leader.follow, domain.component('boss')) == crom.Status.ARGUMENT
+
+
+def test_no_code_for_a_transition_runs_while_a_step_of_the_group_does(domain):
+    leader, worker = domain.component('system'), domain.component('worker')
+    log = GroupLog()
+    code = log.code('worker')
+    state = {'in_step': 0, 'steps': 0, 'overlaps': 0}
+
+    def on_transition(name):
+        state['overlaps'] += state['in_step'] > 0
+        return code(name)
+
+    worker.follow_with(leader, on_transition)
+
+    def step(cycle):
+        state['in_step'] += 1
+        state['steps'] += 1
+        time.sleep(0.003)
+        state['in_step'] -= 1
+
+    # The worker steps in a thread of its own until the group is shut down.
+    working = threading.Thread(
+        target=lambda: worker.run(step, period=0.001, handle_signals=False))
+    working.start()
+
+    def lead(start, cycles):
+        sequence = crom.Sequence()
+        sequence.add(leader, lambda cycle: None, on_transition=log.code('system'), start=start)
+        sequence.run(period=0.001, max_cycles=cycles, handle_signals=False)
+
+    for _ in range(5):
+        lead('active', 15)
+        lead('inactive', 1)
+    lead('finalized', 1)
+    working.join(timeout=20)
+    assert not working.is_alive()
+    assert state['overlaps'] == 0, 'code for a transition ran during a step'
+    assert state['steps'] > 5
+    said = log.take()
+    assert len(said) == 2 * 12
+    assert said[:2] == ['system:configure', 'worker:configure']
+    assert said[4:6] == ['worker:deactivate', 'system:deactivate'], 'going down, the follower first'
+    assert said[-1] == 'system:shutdown'
 
 
 def test_the_life_cycle_of_a_run(domain):

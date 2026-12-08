@@ -23,7 +23,9 @@
 #include <filesystem>
 #include <functional>
 #include <limits>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -924,12 +926,23 @@ TEST(Run, a_stage_runs_its_code_for_its_transitions)
   EXPECT_EQ(b_steps + c_steps, 0);
   EXPECT_EQ(report.stages[1].steps + report.stages[2].steps, 0u);
 
+  // Another run goes on from where each one was: a is not configured twice.
+  log.clear();
+  crom::Sequence again;
+  again.add(
+    a, crom::Inputs(), [](crom::Cycle &) {},
+    [&](crom::Transition transition) {log.push_back("a " + name(transition)); return true;});
+  EXPECT_EQ(again.run(every(1ms).max_cycles(2)).stages[0].steps, 2u);
+  EXPECT_TRUE(log.empty());
+
   // An exception in the code of a transition refuses it and leaves run().
+  auto d = domain.component("d");
   crom::Sequence failing;
   failing.add(
-    a, crom::Inputs(), [](crom::Cycle &) {},
+    d, crom::Inputs(), [](crom::Cycle &) {},
     [](crom::Transition) -> bool {throw std::runtime_error("in the transition");});
   EXPECT_THROW(failing.run(every(1ms).max_cycles(1)), std::runtime_error);
+  EXPECT_EQ(d.state(), crom::State::Unconfigured);
 }
 
 TEST(Run, components_of_a_process_share_one_life_cycle)
@@ -978,6 +991,178 @@ TEST(Run, components_of_a_process_share_one_life_cycle)
   late.run(every(1ms).max_cycles(1), crom::Inputs(), [&](crom::Cycle &) {
       EXPECT_EQ(status_of([&] {late.follow(leader);}), crom::Status::Argument);
     });
+}
+
+namespace
+{
+
+std::string name_of(crom::Transition transition)
+{
+  switch (transition) {
+    case crom::Transition::Configure: return "configure";
+    case crom::Transition::Cleanup: return "cleanup";
+    case crom::Transition::Activate: return "activate";
+    case crom::Transition::Deactivate: return "deactivate";
+    case crom::Transition::Shutdown: return "shutdown";
+  }
+  return "unknown";
+}
+
+// What the members of a group were asked ("who:transition"), and what they refuse.
+struct GroupLog
+{
+  std::mutex mutex;
+  std::vector<std::string> said;
+  std::set<std::string> refused;
+
+  std::function<bool(crom::Transition)> code(const std::string & who)
+  {
+    return [this, who](crom::Transition transition) {
+             const auto entry = who + ":" + name_of(transition);
+             std::lock_guard<std::mutex> lock(mutex);
+             said.push_back(entry);
+             if (refused.count(who + ":throws") > 0) {
+               throw std::runtime_error("the code of " + who);
+             }
+             return refused.count(entry) == 0;
+           };
+  }
+
+  std::vector<std::string> take()
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    return std::exchange(said, {});
+  }
+};
+
+using Said = std::vector<std::string>;
+
+}  // namespace
+
+TEST(Group, the_code_of_each_member_runs_in_order_all_or_none_going_up)
+{
+  Domain domain;
+  GroupLog log;
+  auto leader = domain.component("system");
+  auto a = domain.component("a");
+  auto b = domain.component("b");
+  a.follow(leader, log.code("a"));
+  b.follow(leader, log.code("b"));
+  const auto system = log.code("system");
+
+  EXPECT_TRUE(leader.transition(crom::Transition::Configure, system));
+  EXPECT_EQ(log.take(), (Said{"system:configure", "a:configure", "b:configure"}));
+  log.refused = {"b:activate"};
+  EXPECT_FALSE(leader.transition(crom::Transition::Activate, system));
+  EXPECT_EQ(
+    log.take(), (Said{"system:activate", "a:activate", "b:activate", "a:deactivate", "system:deactivate"}));
+  EXPECT_EQ(b.state(), crom::State::Inactive);
+  // An exception refuses, and does not leave the library.
+  log.refused = {"a:throws"};
+  EXPECT_FALSE(leader.transition(crom::Transition::Activate, system));
+  EXPECT_EQ(log.take(), (Said{"system:activate", "a:activate", "system:deactivate"}));
+  log.refused = {};
+  EXPECT_TRUE(leader.transition(crom::Transition::Activate, system));
+  log.take();
+  EXPECT_EQ(a.state(), crom::State::Active);
+
+  // Down: the followers first, in reverse order; refused or not, it is made.
+  log.refused = {"b:deactivate", "system:deactivate"};
+  EXPECT_TRUE(leader.transition(crom::Transition::Deactivate, system));
+  EXPECT_EQ(log.take(), (Said{"b:deactivate", "a:deactivate", "system:deactivate"}));
+  EXPECT_EQ(leader.state(), crom::State::Inactive);
+  // Without code of the leader; and nothing for a transition that does not apply.
+  EXPECT_TRUE(leader.transition(crom::Transition::Cleanup));
+  EXPECT_EQ(log.take(), (Said{"b:cleanup", "a:cleanup"}));
+  EXPECT_FALSE(leader.transition(crom::Transition::Activate));
+  EXPECT_TRUE(log.take().empty());
+
+  // The life cycle is the leader's; and not by hand while cycles of the group exist.
+  EXPECT_EQ(status_of([&] {a.transition(crom::Transition::Configure);}), crom::Status::Argument);
+  std::atomic<bool> refused_inside{false};
+  crom::Sequence sequence;
+  sequence.add(a, crom::Inputs(), [&](crom::Cycle &) {
+      refused_inside = status_of([&] {leader.transition(crom::Transition::Configure);}) ==
+      crom::Status::Argument;
+    });
+  sequence.add(leader, crom::Inputs(), [](crom::Cycle &) {});
+  sequence.run(every(1ms).max_cycles(2));
+  EXPECT_TRUE(refused_inside);
+  EXPECT_EQ(log.take(), (Said{"a:configure", "b:configure", "a:activate", "b:activate"}));
+}
+
+TEST(Group, who_joins_and_whose_code_is_called_after_a_move_or_its_end)
+{
+  Domain domain;
+  GroupLog log;
+  auto leader = domain.component("system");
+  auto a = domain.component("a");
+  a.follow(leader, log.code("a"));
+  // The code goes with the component when it is moved.
+  crom::Component moved = std::move(a);
+  {
+    auto gone = domain.component("gone");
+    gone.follow(leader, log.code("gone"));
+  }
+  auto replaced = domain.component("replaced");
+  replaced.follow(leader, log.code("replaced"));
+  replaced = domain.component("other");
+  EXPECT_TRUE(leader.transition(crom::Transition::Configure));
+  EXPECT_EQ(log.take(), (Said{"a:configure"}));
+  EXPECT_EQ(moved.state(), crom::State::Inactive);
+  // Once the leader went past unconfigured, code joins no more.
+  auto late = domain.component("late");
+  EXPECT_EQ(status_of([&] {late.follow(leader, log.code("late"));}), crom::Status::Argument);
+  // A leader follows nobody.
+  auto boss = domain.component("boss");
+  EXPECT_EQ(status_of([&] {leader.follow(boss);}), crom::Status::Argument);
+}
+
+TEST(Group, no_code_for_a_transition_runs_while_a_step_of_the_group_does)
+{
+  Domain domain;
+  auto leader = domain.component("system");
+  auto worker = domain.component("worker");
+  std::atomic<int> in_step{0};
+  std::atomic<int> steps{0};
+  std::atomic<int> overlaps{0};
+  GroupLog log;
+  const auto code = log.code("worker");
+  worker.follow(
+    leader, [&](crom::Transition transition) {
+      overlaps += in_step.load() > 0;
+      return code(transition);
+    });
+  // The worker steps in a thread of its own until the group is shut down.
+  std::thread working([&] {
+      worker.run(every(1ms), crom::Inputs(), [&](crom::Cycle &) {
+        ++in_step;
+        ++steps;
+        std::this_thread::sleep_for(3ms);
+        --in_step;
+      });
+    });
+  // The leader takes the group up and down, ten times, from another thread.
+  const auto lead = [&](crom::State start, std::uint64_t cycles) {
+      crom::Sequence sequence;
+      sequence.add(leader, crom::Inputs(), [](crom::Cycle &) {}, log.code("system")).start_in(start);
+      sequence.run(every(1ms).max_cycles(cycles));
+    };
+  for (int i = 0; i < 10; ++i) {
+    lead(crom::State::Active, 12);
+    lead(crom::State::Inactive, 1);
+  }
+  lead(crom::State::Finalized, 1);
+  working.join();
+  EXPECT_EQ(overlaps.load(), 0) << "code for a transition ran during a step";
+  EXPECT_GT(steps.load(), 10);
+  const auto said = log.take();
+  ASSERT_EQ(said.size(), 2u * 22u);
+  EXPECT_EQ(said.front(), "system:configure");
+  EXPECT_EQ(said[1], "worker:configure");
+  EXPECT_EQ(said[4], "worker:deactivate") << "going down, the follower first";
+  EXPECT_EQ(said[5], "system:deactivate");
+  EXPECT_EQ(said.back(), "system:shutdown");
 }
 
 TEST(Run, the_life_cycle_of_a_run)

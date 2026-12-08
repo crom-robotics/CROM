@@ -1,0 +1,283 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The life cycle of a component and of the components that follow it: one state, and
+//! the code each of them runs for its transitions, in their order.
+
+use crate::run::{State, Transition};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// Code a follower runs for a transition of its group: whether it accepts it.
+pub(crate) type Hook = Box<dyn FnMut(Transition) -> bool + Send>;
+
+struct Member {
+    id: u64,
+    name: String,
+    hook: Hook,
+}
+
+/// One life cycle: where the group is, its steps in progress and its followers' code.
+pub(crate) struct Life {
+    state: AtomicU64,
+    // Steps of the group in progress, in any thread: going down waits for them.
+    steps: AtomicU64,
+    // Cycles of the group that exist: a transition by hand is only made without them.
+    cycles: AtomicU64,
+    // The followers with code for the transitions, in the order they followed.
+    members: Mutex<Vec<Member>>,
+    // Followers dropped by code for a transition, while their group held its members:
+    // never called again, and taken out once the transition is over.
+    gone: Mutex<Vec<u64>>,
+    next_id: AtomicU64,
+}
+
+impl std::fmt::Debug for Life {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Life").field("state", &self.state()).field("members", &self.members().len()).finish()
+    }
+}
+
+/// The transition that undoes one made going up.
+pub(crate) fn undo(transition: Transition) -> Option<Transition> {
+    match transition {
+        Transition::Configure => Some(Transition::Cleanup),
+        Transition::Activate => Some(Transition::Deactivate),
+        _ => None,
+    }
+}
+
+/// Whether a transition takes the group down: everybody makes it, whoever refuses.
+pub(crate) fn goes_down(transition: Transition) -> bool {
+    undo(transition).is_none()
+}
+
+thread_local! {
+    // Code for a transition is running in this thread: its group is busy with it.
+    static IN_HOOK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether this thread is running code for a transition of a group.
+pub(crate) fn in_hook() -> bool {
+    IN_HOOK.with(std::cell::Cell::get) > 0
+}
+
+// Marks this thread as running code for a transition, until it is dropped.
+struct InHook;
+
+impl InHook {
+    fn new() -> Self {
+        IN_HOOK.with(|n| n.set(n.get() + 1));
+        InHook
+    }
+}
+
+impl Drop for InHook {
+    fn drop(&mut self) {
+        IN_HOOK.with(|n| n.set(n.get().saturating_sub(1)));
+    }
+}
+
+// Runs a follower's code; a panic is a refusal.
+fn call(member: &mut Member, transition: Transition) -> bool {
+    let _busy = InHook::new();
+    catch_unwind(AssertUnwindSafe(|| (member.hook)(transition))).unwrap_or(false)
+}
+
+impl Life {
+    pub(crate) fn new() -> Self {
+        Life {
+            state: AtomicU64::new(State::Unconfigured as u64),
+            steps: AtomicU64::new(0),
+            cycles: AtomicU64::new(0),
+            members: Mutex::new(Vec::new()),
+            gone: Mutex::new(Vec::new()),
+            next_id: AtomicU64::new(1),
+        }
+    }
+
+    fn members(&self) -> MutexGuard<'_, Vec<Member>> {
+        self.members.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn state(&self) -> State {
+        State::from_code(self.state.load(Ordering::SeqCst)).unwrap_or(State::Unconfigured)
+    }
+
+    pub(crate) fn store(&self, state: State) {
+        self.state.store(state as u64, Ordering::SeqCst);
+    }
+
+    /// Whether the group has followers with code for its transitions.
+    pub(crate) fn has_members(&self) -> bool {
+        !self.members().is_empty()
+    }
+
+    pub(crate) fn add(&self, name: &str, hook: Hook) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        self.members().push(Member { id, name: name.to_string(), hook });
+        id
+    }
+
+    pub(crate) fn remove(&self, id: u64) {
+        if in_hook() {
+            // This thread may hold the members: the follower is left out, not waited for.
+            self.gone.lock().unwrap_or_else(|e| e.into_inner()).push(id);
+            return;
+        }
+        self.members().retain(|m| m.id != id);
+    }
+
+    fn is_gone(&self, id: u64) -> bool {
+        self.gone.lock().unwrap_or_else(|e| e.into_inner()).contains(&id)
+    }
+
+    // Takes out the followers dropped during a transition.
+    fn sweep(&self, members: &mut Vec<Member>) {
+        let gone = std::mem::take(&mut *self.gone.lock().unwrap_or_else(|e| e.into_inner()));
+        members.retain(|m| !gone.contains(&m.id));
+    }
+
+    pub(crate) fn cycle_started(&self) {
+        self.cycles.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn cycle_ended(&self) {
+        self.cycles.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn has_cycles(&self) -> bool {
+        self.cycles.load(Ordering::SeqCst) > 0
+    }
+
+    /// A step starts, if the group is active. Counted first and looked at after, so a
+    /// transition down either sees it or is seen by it.
+    pub(crate) fn enter_step(&self) -> bool {
+        self.steps.fetch_add(1, Ordering::SeqCst);
+        if self.state() == State::Active {
+            return true;
+        }
+        self.steps.fetch_sub(1, Ordering::SeqCst);
+        false
+    }
+
+    pub(crate) fn leave_step(&self) {
+        self.steps.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// Stops new steps and waits for those in progress, in any thread: no code for a
+    /// transition runs while a step of the group does.
+    fn quiesce(&self, who: &str) {
+        if self.state() == State::Active {
+            self.store(State::Inactive);
+        }
+        let started = Instant::now();
+        let mut said = false;
+        while self.steps.load(Ordering::SeqCst) > 0 {
+            if !said && started.elapsed() > Duration::from_secs(1) {
+                said = true;
+                report(who, "a step of the group has run for more than 1 s; its transition waits for it");
+            }
+            std::thread::sleep(Duration::from_micros(50));
+        }
+    }
+
+    /// The followers' part of a transition up, after the leader made its own: in their
+    /// order, all or none. Who refused, with the ones done undone in reverse order.
+    pub(crate) fn up(&self, transition: Transition) -> Result<(), String> {
+        let mut members = self.members();
+        let result = self.up_with(&mut members, transition);
+        self.sweep(&mut members);
+        result
+    }
+
+    fn up_with(&self, members: &mut [Member], transition: Transition) -> Result<(), String> {
+        for i in 0..members.len() {
+            if self.is_gone(members[i].id) || call(&mut members[i], transition) {
+                continue;
+            }
+            let refused = members[i].name.clone();
+            if let Some(back) = undo(transition) {
+                for member in members[..i].iter_mut().rev() {
+                    if !self.is_gone(member.id) && !call(member, back) {
+                        report(&member.name, &format!("refused to {} while undoing", back.name()));
+                    }
+                }
+            }
+            return Err(refused);
+        }
+        Ok(())
+    }
+
+    /// The followers' part of a transition down, before the leader makes its own: no
+    /// step of the group in progress, in reverse order, and everybody, whoever refuses.
+    /// The ones that refused.
+    pub(crate) fn down(&self, transition: Transition, leader: &str) -> Vec<String> {
+        self.quiesce(leader);
+        let mut members = self.members();
+        let mut refused = Vec::new();
+        for member in members.iter_mut().rev() {
+            if !self.is_gone(member.id) && !call(member, transition) {
+                report(&member.name, &format!("refused to {}; the group made it all the same", transition.name()));
+                refused.push(member.name.clone());
+            }
+        }
+        self.sweep(&mut members);
+        refused
+    }
+}
+
+// Said on the console: the group cannot wait for a logger.
+pub(crate) fn report(who: &str, text: &str) {
+    use std::io::Write;
+    let line = crate::console_line(crate::Level::Error, crate::io::now_ns(), who, text);
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
+}
+
+/// A transition of a group made by hand, with no cycle of it running: the leader's code
+/// (`leader`) and its followers', in their order. Whether it was made.
+pub(crate) fn transition(
+    life: &Life,
+    name: &str,
+    transition: Transition,
+    leader: &mut dyn FnMut(Transition) -> bool,
+) -> bool {
+    let Some(target) = transition.from(life.state()) else { return false };
+    let mut lead = |t: Transition| {
+        let _busy = InHook::new();
+        catch_unwind(AssertUnwindSafe(|| leader(t))).unwrap_or(false)
+    };
+    if goes_down(transition) {
+        life.down(transition, name);
+        if !lead(transition) {
+            report(name, &format!("refused to {}; the group made it all the same", transition.name()));
+        }
+        life.store(target);
+        return true;
+    }
+    if !lead(transition) {
+        return false;
+    }
+    if let Err(refused) = life.up(transition) {
+        report(name, &format!("{refused} refused to {}: nobody made it", transition.name()));
+        if let Some(back) = undo(transition) {
+            lead(back);
+        }
+        return false;
+    }
+    life.store(target);
+    true
+}

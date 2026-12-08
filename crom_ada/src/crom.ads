@@ -126,6 +126,51 @@ package Crom is
    --  environment variable CROM_LOG_LEVEL says).
    procedure Set_Log_Level (C : in out Component; Level : Log_Level);
 
+   ----------------
+   -- Life cycle --
+
+   --  Where a component is in its life: the states of a ROS 2 managed node.
+   type Lifecycle_State is (Unconfigured, Inactive, Active, Finalized);
+
+   --  What its main cycles last made of it (or those of the component it follows).
+   function State (C : Component) return Lifecycle_State;
+
+   --  The changes of state.
+   type Transition is (Configure, Cleanup, Activate, Deactivate, Shutdown);
+
+   --  Makes the life cycle of Leader the life cycle of C too: several components of one
+   --  process that are configured, activated and shut down as one. Every cycle of C then
+   --  follows where the main cycles of Leader take it. Before C has any cycle.
+   procedure Follow (C : in out Component; Leader : Component'Class);
+
+   --  Code of a component for the transitions of its group: whether it accepts each one.
+   --  An exception refuses, and is said.
+   type Transition_Handler is abstract tagged limited null record;
+
+   function On_Transition (H : in out Transition_Handler; T : Transition) return Boolean is abstract;
+
+   --  Like Follow, with Handler as the code of C for the transitions of the group.
+   --  Going up (configure, activate) the leader makes it first and then its followers,
+   --  in the order they followed; if one refuses, those that made it are taken back
+   --  (cleanup, deactivate) in reverse order and nobody changes state. Going down
+   --  (deactivate, cleanup, shutdown) the group stops starting steps and waits for those
+   --  in progress, in every task; then the followers make it in reverse order and the
+   --  leader last, and the group goes down whoever refuses. The code runs in the task
+   --  that makes the transition, never during a step of the group. Handler must live as
+   --  long as C. Before the leader makes any transition.
+   procedure Follow_With
+     (C : in out Component; Leader : Component'Class; Handler : not null access Transition_Handler'Class);
+
+   --  Makes a transition by hand, with the code of C (none, or Handler) and that of its
+   --  followers, as its main cycles would: for programs without cycles, and for tests.
+   --  Whether it was made: not if it does not start from the state the group is in, nor
+   --  if it is refused going up. Argument_Error if C follows another component, or while
+   --  cycles of its group exist.
+   function Make_Transition (C : in out Component; T : Transition) return Boolean;
+
+   function Make_Transition
+     (C : in out Component; T : Transition; Handler : not null access Transition_Handler'Class) return Boolean;
+
    ------------
    -- Cycles --
    ------------
@@ -207,7 +252,8 @@ package Crom is
    type Stop_Reason is
      (By_Step,        --  the step called Stop
       By_Shutdown,    --  SIGINT, SIGTERM or Request_Shutdown
-      By_Max_Cycles); --  the cycles of the schedule were done
+      By_Max_Cycles,  --  the cycles of the schedule were done
+      By_Finalized);  --  the component (its group) was shut down
 
    --  What happened during a run.
    type Run_Report is record
@@ -273,8 +319,19 @@ package Crom is
 
 private
 
+   --  Code for the transitions, as the library calls it: the handler, and the component
+   --  that says what went wrong in it.
+   type Handler_Access is access all Transition_Handler'Class;
+
+   type Transition_Code is record
+      Handler : Handler_Access;
+      Owner   : System.Address := System.Null_Address;
+   end record;
+
    type Component is new Ada.Finalization.Limited_Controlled with record
       Handle : System.Address := System.Null_Address;
+      --  Its code for the transitions of its group: outlives its place in the group.
+      Code   : aliased Transition_Code;
    end record;
 
    overriding procedure Finalize (C : in out Component);

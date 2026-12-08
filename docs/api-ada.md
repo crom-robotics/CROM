@@ -271,6 +271,25 @@ the standard error of the program, in the format of ROS 2, and publish on `/roso
 An output connected with `History => 32` in its options keeps its last messages, and
 `Drain` on any input of the topic delivers every one of them, oldest first.
 
+## Life cycle and groups
+
+A component is in one of the states of a ROS 2 managed node: `Crom.State (C)` is
+`Unconfigured`, `Inactive`, `Active` or `Finalized`. Its cycles take it to `Active` when
+they start, and it is taken further from outside (`crom lifecycle set`, `ros2 lifecycle set`);
+a run ended by a shutdown says `By_Finalized`.
+
+Several components of one process can have one life cycle: `Crom.Follow (Sensors, System)`,
+before `Sensors` has any cycle. With `Crom.Follow_With (Arm, Robot, Arm_Code'Access)` the
+follower brings its own code: a type derived from `Crom.Transition_Handler` whose
+`On_Transition (H, T)` says whether it accepts `T` (an exception refuses, and is said). The
+handler must live as long as the component. Going up (configure, activate) the leader makes
+it first and then its followers, in their order; if one refuses, those that made it are taken
+back in reverse order and nobody changes state. Going down (deactivate, cleanup, shutdown) no
+step of the group is in progress, in any task, and the followers make it in reverse order,
+the leader last; the group goes down whoever refuses. `Crom.Make_Transition (Robot,
+Crom.Configure, Robot_Code'Access)` makes a transition by hand, with no cycle of the group
+running. `group_ada` in `crom_examples` is a complete program.
+
 ## Exceptions
 
 `Argument_Error`, `Name_Error`, `Domain_Error`, `Type_Error`, `Type_Mismatch_Error`,
