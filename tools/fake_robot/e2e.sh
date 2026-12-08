@@ -9,7 +9,8 @@ EXAMPLES=$(cd "${1:?the crom_examples checkout}" && pwd)
 HERE=$(cd "$(dirname "$0")" && pwd)
 CROM_SRC=$(cd "$HERE/../.." && pwd)
 CROM=${2:-crom}
-WORK=${CROM_E2E_DIR:-/tmp/crom-deploy-e2e-$(id -u)}
+# On disk: /tmp is memory on many machines, and an environment takes gigabytes.
+WORK=${CROM_E2E_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/crom-deploy-e2e}
 PORT=${CROM_E2E_PORT:-2222}
 NAME=crom-deploy-e2e
 FAILED=0

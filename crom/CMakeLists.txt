@@ -3,6 +3,11 @@ cmake_minimum_required(VERSION 3.16)
 project(crom C)
 
 find_package(ament_cmake REQUIRED)
+# The cargo of the machine that builds: in a conda build for another platform the one of
+# the build environment ($BUILD_PREFIX), not the one of the target, which cannot run here.
+if(DEFINED ENV{BUILD_PREFIX} AND EXISTS "$ENV{BUILD_PREFIX}/bin/cargo")
+  set(CARGO_EXECUTABLE "$ENV{BUILD_PREFIX}/bin/cargo" CACHE FILEPATH "cargo of the machine that builds" FORCE)
+endif()
 find_program(CARGO_EXECUTABLE cargo REQUIRED)
 
 # The buildfarm has no network: versions are pinned by Cargo.lock and third-party
@@ -44,22 +49,53 @@ set(CROM_CARGO_ENV
   "AR=${CROM_AR}"
 )
 
+# Cross compiling (a robot of another platform): cargo builds for the target of the other
+# platform, links with its compiler, and the build scripts with the one of this machine.
+set(CROM_CARGO_OUT "${CROM_CARGO_TARGET_DIR}/release")
+set(CROM_CARGO_TARGET_ARGS "")
+if(CMAKE_CROSSCOMPILING)
+  function(crom_rust_triple processor out)
+    if(processor MATCHES "^(aarch64|arm64|ARM64)$")
+      set(${out} "aarch64-unknown-linux-gnu" PARENT_SCOPE)
+    elseif(processor MATCHES "^(x86_64|AMD64|amd64)$")
+      set(${out} "x86_64-unknown-linux-gnu" PARENT_SCOPE)
+    else()
+      message(FATAL_ERROR "crom: no Rust target for a ${processor} machine")
+    endif()
+  endfunction()
+  function(crom_linker_variable triple out)
+    string(TOUPPER "${triple}" t)
+    string(REPLACE "-" "_" t "${t}")
+    set(${out} "CARGO_TARGET_${t}_LINKER" PARENT_SCOPE)
+  endfunction()
+  crom_rust_triple("${CMAKE_SYSTEM_PROCESSOR}" CROM_RUST_TARGET)
+  crom_linker_variable("${CROM_RUST_TARGET}" target_linker)
+  list(APPEND CROM_CARGO_ENV "${target_linker}=${CMAKE_C_COMPILER}")
+  if(DEFINED ENV{CC_FOR_BUILD})
+    crom_rust_triple("${CMAKE_HOST_SYSTEM_PROCESSOR}" host_triple)
+    crom_linker_variable("${host_triple}" host_linker)
+    list(APPEND CROM_CARGO_ENV "${host_linker}=$ENV{CC_FOR_BUILD}")
+  endif()
+  set(CROM_CARGO_TARGET_ARGS --target ${CROM_RUST_TARGET})
+  set(CROM_CARGO_OUT "${CROM_CARGO_TARGET_DIR}/${CROM_RUST_TARGET}/release")
+endif()
+
 add_custom_target(crom_cargo_build ALL
   COMMAND ${CROM_CARGO_ENV} ${CARGO_EXECUTABLE} build --quiet --release --workspace --bins --lib ${CROM_CARGO_ARGS}
-    --target-dir ${CROM_CARGO_TARGET_DIR}
+    ${CROM_CARGO_TARGET_ARGS} --target-dir ${CROM_CARGO_TARGET_DIR}
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
   COMMENT "cargo build (CROM workspace)"
   VERBATIM
 )
 
 # The `crom` command, on the PATH
-install(PROGRAMS ${CROM_CARGO_TARGET_DIR}/release/crom DESTINATION bin)
+install(PROGRAMS ${CROM_CARGO_OUT}/crom DESTINATION bin)
 
 # `ros2 run crom cromd`
-install(PROGRAMS ${CROM_CARGO_TARGET_DIR}/release/cromd DESTINATION lib/${PROJECT_NAME})
+install(PROGRAMS ${CROM_CARGO_OUT}/cromd DESTINATION lib/${PROJECT_NAME})
 
 # The C interface, which the C++ and Python APIs are built on: libcrom_c.so.0 and crom/crom.h
-install(FILES ${CROM_CARGO_TARGET_DIR}/release/libcrom_c.so DESTINATION lib RENAME libcrom_c.so.0)
+install(FILES ${CROM_CARGO_OUT}/libcrom_c.so DESTINATION lib RENAME libcrom_c.so.0)
 install(CODE "execute_process(COMMAND \${CMAKE_COMMAND} -E create_symlink libcrom_c.so.0
   \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/lib/libcrom_c.so\")")
 install(DIRECTORY crates/crom-sys/include/ DESTINATION include)

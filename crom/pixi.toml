@@ -1,3 +1,11 @@
 [package.build.backend]
 name = "pixi-build-ros"
 workspace = true
+
+# Cargo runs on the machine that builds; for a robot of another platform it needs the
+# standard library of that one (cross compilation, see CMakeLists.txt).
+[package.build-dependencies]
+rust = "*"
+
+[package.target.linux-aarch64.build-dependencies]
+rust-std-aarch64-unknown-linux-gnu = "*"
