@@ -113,7 +113,8 @@ impl TraceWriter {
         let file =
             OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path).map_err(Error::Io)?;
         let size = file_size(capacity);
-        let made = file.set_len(size as u64).map_err(Error::Io).and_then(|()| Ok(Map::new(&file, size, true)?));
+        let made =
+            crate::map::reserve(&file, size as u64).map_err(Error::Io).and_then(|()| Ok(Map::new(&file, size, true)?));
         let map = match made {
             Ok(map) => map,
             Err(e) => {

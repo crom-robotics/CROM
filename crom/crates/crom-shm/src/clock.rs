@@ -200,7 +200,7 @@ fn open(base: &Path, writable: bool) -> Result<Map> {
         .map_err(Error::Io)?;
     let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
     if file.metadata().map_err(Error::Io)?.len() < CLOCK_SIZE as u64 {
-        file.set_len(CLOCK_SIZE as u64).map_err(Error::Io)?;
+        crate::map::reserve(&file, CLOCK_SIZE as u64).map_err(Error::Io)?;
     }
     Ok(Map::new(&file, CLOCK_SIZE, writable)?)
 }

@@ -188,7 +188,7 @@ impl Writer {
             let file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&tmp_path)?;
             // Only this user opens it; readers map it read-only, so stray writes fault.
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            file.set_len(geometry.total as u64)?;
+            crate::map::reserve(&file, geometry.total as u64)?;
             let map = Map::new(&file, geometry.total, true)?;
             // SAFETY: the mapping holds a whole header, is page aligned, zero
             // filled, and nobody else can see the file before the link below.

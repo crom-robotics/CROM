@@ -174,7 +174,7 @@ impl StatusWriter {
         let file =
             OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path).map_err(Error::Io)?;
         let made = (|| {
-            file.set_len(SIZE as u64).map_err(Error::Io)?;
+            crate::map::reserve(&file, SIZE as u64).map_err(Error::Io)?;
             let map = Map::new(&file, SIZE, true)?;
             Ok::<Map, Error>(map)
         })();

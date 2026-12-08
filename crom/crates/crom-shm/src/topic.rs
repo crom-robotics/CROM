@@ -116,7 +116,7 @@ impl Epoch {
         let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
         // Growing to the same size from several processes at once is harmless.
         if file.metadata().map_err(Error::Io)?.len() < EPOCH_SIZE as u64 {
-            file.set_len(EPOCH_SIZE as u64).map_err(Error::Io)?;
+            crate::map::reserve(&file, EPOCH_SIZE as u64).map_err(Error::Io)?;
         }
         Ok(Self { map: Map::new(&file, EPOCH_SIZE, true)? })
     }
