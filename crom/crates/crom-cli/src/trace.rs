@@ -192,6 +192,42 @@ fn percentile(sorted: &[u64], fraction: f64) -> u64 {
     sorted.get(index).copied().unwrap_or(0)
 }
 
+// The figures of one span, nanoseconds.
+struct SpanStats<'a> {
+    row: &'a str,
+    count: usize,
+    time_avg: f64,
+    time_max: u64,
+    time_p99: u64,
+    // Between the start of one and the start of the next: average, least, most.
+    period: Option<(f64, u64, u64)>,
+    late_max: Option<u64>,
+}
+
+fn span_stats(recs: &[Rec]) -> Vec<SpanStats<'_>> {
+    by_row(recs)
+        .into_iter()
+        .map(|(row, spans)| {
+            let mut times: Vec<u64> = spans.iter().map(|r| r.end - r.start).collect();
+            times.sort_unstable();
+            let gaps: Vec<u64> = spans.windows(2).map(|w| w[1].start.saturating_sub(w[0].start)).collect();
+            let period = (!gaps.is_empty()).then(|| {
+                let mean = gaps.iter().sum::<u64>() as f64 / gaps.len() as f64;
+                (mean, *gaps.iter().min().unwrap_or(&0), *gaps.iter().max().unwrap_or(&0))
+            });
+            SpanStats {
+                row,
+                count: spans.len(),
+                time_avg: times.iter().sum::<u64>() as f64 / times.len() as f64,
+                time_max: *times.last().unwrap_or(&0),
+                time_p99: percentile(&times, 0.99),
+                period,
+                late_max: spans.iter().filter_map(|r| r.scheduled.map(|s| r.start.saturating_sub(s))).max(),
+            }
+        })
+        .collect()
+}
+
 /// `crom trace stats`: for every span, how often it ran, how long it took and how
 /// regular it was.
 pub fn stats(recs: &[Rec]) -> String {
@@ -200,36 +236,56 @@ pub fn stats(recs: &[Rec]) -> String {
     }
     let head = ["SPAN", "COUNT", "HZ", "TIME avg", "max", "p99", "PERIOD avg", "min", "max", "LATE max"];
     let mut rows = vec![head.iter().map(|s| (*s).to_string()).collect::<Vec<_>>()];
-    for (row, spans) in by_row(recs) {
-        let mut times: Vec<u64> = spans.iter().map(|r| r.end - r.start).collect();
-        times.sort_unstable();
-        let average = times.iter().sum::<u64>() as f64 / times.len() as f64;
-        // Between the start of one and the start of the next.
-        let gaps: Vec<u64> = spans.windows(2).map(|w| w[1].start.saturating_sub(w[0].start)).collect();
-        let (hz, period) = if gaps.is_empty() {
-            ("-".to_string(), ["-".to_string(), "-".to_string(), "-".to_string()])
-        } else {
-            let mean = gaps.iter().sum::<u64>() as f64 / gaps.len() as f64;
-            let hz = if mean > 0.0 { format!("{:.1}", 1e9 / mean) } else { "-".to_string() };
-            let (low, high) = (*gaps.iter().min().unwrap_or(&0), *gaps.iter().max().unwrap_or(&0));
-            (hz, [human(mean), human(low as f64), human(high as f64)])
+    for s in span_stats(recs) {
+        let dash = || "-".to_string();
+        let (hz, period) = match s.period {
+            Some((mean, low, high)) => (
+                if mean > 0.0 { format!("{:.1}", 1e9 / mean) } else { dash() },
+                [human(mean), human(low as f64), human(high as f64)],
+            ),
+            None => (dash(), [dash(), dash(), dash()]),
         };
-        let late = spans.iter().filter_map(|r| r.scheduled.map(|s| r.start.saturating_sub(s))).max();
         let [period_mean, period_min, period_max] = period;
         rows.push(vec![
-            row.to_string(),
-            spans.len().to_string(),
+            s.row.to_string(),
+            s.count.to_string(),
             hz,
-            human(average),
-            human(*times.last().unwrap_or(&0) as f64),
-            human(percentile(&times, 0.99) as f64),
+            human(s.time_avg),
+            human(s.time_max as f64),
+            human(s.time_p99 as f64),
             period_mean,
             period_min,
             period_max,
-            late.map_or("-".to_string(), |l| human(l as f64)),
+            s.late_max.map_or_else(dash, |l| human(l as f64)),
         ]);
     }
     table(&rows)
+}
+
+/// `crom trace stats --json`: the same figures for programs, one object per span, times in
+/// nanoseconds (`null` where there is none: a span seen once has no period).
+pub fn stats_json(recs: &[Rec]) -> String {
+    let number = |v: Option<f64>| v.map_or("null".to_string(), |v| format!("{v:.0}"));
+    let spans: Vec<String> = span_stats(recs)
+        .into_iter()
+        .map(|s| {
+            let hz = s.period.and_then(|(mean, _, _)| (mean > 0.0).then(|| 1e9 / mean));
+            format!(
+                "{{\"span\":{},\"count\":{},\"hz\":{},\"time_avg_ns\":{:.0},\"time_max_ns\":{},\"time_p99_ns\":{},\"period_avg_ns\":{},\"period_min_ns\":{},\"period_max_ns\":{},\"late_max_ns\":{}}}",
+                json_text(s.row),
+                s.count,
+                hz.map_or("null".to_string(), |h| format!("{h:.3}")),
+                s.time_avg,
+                s.time_max,
+                s.time_p99,
+                number(s.period.map(|p| p.0)),
+                number(s.period.map(|p| p.1 as f64)),
+                number(s.period.map(|p| p.2 as f64)),
+                number(s.late_max.map(|l| l as f64)),
+            )
+        })
+        .collect();
+    format!("[{}]\n", spans.join(",\n"))
 }
 
 /// `crom trace gantt`: one line per span, time from left to right.

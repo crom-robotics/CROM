@@ -118,7 +118,8 @@ fn run() -> Result<(), String> {
                 eprintln!("crom: {lost} spans were overwritten before they could be read");
             }
             match action {
-                TraceAction::Stats => print!("{}", trace::stats(&recs)),
+                TraceAction::Stats { json: false } => print!("{}", trace::stats(&recs)),
+                TraceAction::Stats { json: true } => print!("{}", trace::stats_json(&recs)),
                 TraceAction::Gantt { width } => print!("{}", trace::gantt(&recs, width)),
                 TraceAction::Hist { name, elapsed } => print!("{}", trace::hist(&recs, &name, elapsed)?),
                 TraceAction::Record { out, perfetto } => {

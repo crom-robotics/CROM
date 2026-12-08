@@ -57,7 +57,7 @@ usage: crom <command>
   param set <node> <name> <value>   change it: refused if it breaks what the node declared
   param describe <node> <name>...   type, limits and what it is for
                                     (all of them take --timeout S: how long to wait, 5 by default)
-  trace stats [--seconds S] [--file F]
+  trace stats [--seconds S] [--file F] [--json]
                                     what the components executed: how often, how long, how regular
   trace gantt [--seconds S] [--file F] [--width N]
                                     the same along time, one line per component and span
@@ -578,7 +578,10 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TraceAction {
     /// A table of figures per span.
-    Stats,
+    Stats {
+        /// For programs: JSON instead of a table.
+        json: bool,
+    },
     /// A picture along time, this many columns wide.
     Gantt {
         /// Columns of the picture.
@@ -688,7 +691,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         }
         ["trace", verb @ ("stats" | "gantt" | "hist" | "record"), rest @ ..] => {
             let (mut seconds, mut file, mut out, mut width, mut elapsed) = (None, None, None, 100usize, false);
-            let (mut perfetto, mut name) = (false, None);
+            let (mut perfetto, mut name, mut json) = (false, None, false);
             let mut it = rest.iter();
             while let Some(word) = it.next() {
                 match *word {
@@ -712,6 +715,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                         width = columns as usize;
                     }
                     "--elapsed" if *verb == "hist" => elapsed = true,
+                    "--json" if *verb == "stats" => json = true,
                     word if *verb == "hist" && name.is_none() && !word.starts_with("--") => {
                         name = Some(word.to_string());
                     }
@@ -719,7 +723,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 }
             }
             let action = match *verb {
-                "stats" => TraceAction::Stats,
+                "stats" => TraceAction::Stats { json },
                 "gantt" => TraceAction::Gantt { width },
                 "hist" => TraceAction::Hist { name: name.ok_or("trace hist needs the name of a span")?, elapsed },
                 _ => TraceAction::Record { out: out.ok_or("trace record needs --out <file>")?, perfetto },

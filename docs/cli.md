@@ -223,7 +223,7 @@ the [C++](api-cpp.md) and [Ada](api-ada.md) pages.
 ## `crom trace`
 
 ```bash
-crom trace stats [--seconds S] [--file F]
+crom trace stats [--seconds S] [--file F] [--json]
 crom trace gantt [--seconds S] [--file F] [--width N]
 crom trace hist <span> [--elapsed] [--seconds S] [--file F]
 crom trace record --out F [--seconds S] [--format yaets|perfetto]
@@ -235,7 +235,7 @@ it marks inside its steps. `crom trace` reads those rings without the components
 
 | | |
 |---|---|
-| `stats` | per span: count, rate, execution time (average, longest, 99th percentile), time between two starts (average, shortest, longest) and, for steps, the latest start |
+| `stats` | per span: count, rate, execution time (average, longest, 99th percentile), time between two starts (average, shortest, longest) and, for steps, the latest start; `--json`: the same for programs, times in nanoseconds |
 | `gantt` | one line per span, time from left to right; `--width` columns (100 by default) |
 | `hist` | how the execution times of one span are spread; `--elapsed` for the times between two starts |
 | `record` | follows the system for `--seconds` (5 by default) and writes the trace to a file |

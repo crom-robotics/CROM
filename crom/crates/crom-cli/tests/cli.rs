@@ -534,7 +534,15 @@ fn the_trace_commands() {
     use crom_cli::trace::{self, Rec};
     use crom_cli::TraceAction;
     let words = |text: &str| parse(&text.split_whitespace().map(String::from).collect::<Vec<_>>());
-    assert_eq!(words("trace stats"), Ok(Command::Trace { action: TraceAction::Stats, seconds: None, file: None }));
+    assert_eq!(
+        words("trace stats"),
+        Ok(Command::Trace { action: TraceAction::Stats { json: false }, seconds: None, file: None })
+    );
+    assert_eq!(
+        words("trace stats --json --seconds 2"),
+        Ok(Command::Trace { action: TraceAction::Stats { json: true }, seconds: Some(2.0), file: None })
+    );
+    assert!(words("trace gantt --json").is_err(), "only stats speaks JSON");
     assert_eq!(
         words("trace gantt --seconds 2.5 --width 60 --file t.txt"),
         Ok(Command::Trace { action: TraceAction::Gantt { width: 60 }, seconds: Some(2.5), file: Some("t.txt".into()) })
@@ -618,6 +626,23 @@ fn the_trace_commands() {
     assert_eq!(lines[3][..6], ["/controller:plan", "20", "100.0", "500.0 us", "500.0 us", "500.0 us"]);
     assert_eq!(lines[3][9], "-", "only steps know when they had to start");
     assert_eq!(trace::stats(&[]), "no spans: nothing traced in that time\n");
+
+    // The same figures for programs, in nanoseconds; null where there is none.
+    let json = trace::stats_json(&recs);
+    let lines: Vec<&str> = json.trim().trim_start_matches('[').trim_end_matches(']').split(",\n").collect();
+    assert_eq!(lines.len(), 3, "{json}");
+    assert_eq!(
+        lines[0],
+        "{\"span\":\"/camera\",\"count\":5,\"hz\":25.000,\"time_avg_ns\":10000000,\"time_max_ns\":10000000,\
+         \"time_p99_ns\":10000000,\"period_avg_ns\":40000000,\"period_min_ns\":40000000,\"period_max_ns\":40000000,\
+         \"late_max_ns\":0}"
+    );
+    assert!(
+        lines[2].contains("\"span\":\"/controller:plan\"") && lines[2].ends_with("\"late_max_ns\":null}"),
+        "{}",
+        lines[2]
+    );
+    assert_eq!(trace::stats_json(&[]), "[]\n");
 
     let gantt = trace::gantt(&recs, 98);
     let rows: Vec<&str> = gantt.lines().collect();
