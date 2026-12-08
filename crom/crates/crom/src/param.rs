@@ -466,6 +466,42 @@ fn command_line_overrides(
     Ok(found)
 }
 
+/// What the command line says of the node itself, as ROS 2 programs take it: `-r __ns:=/x`
+/// (its namespace) and `-r __node:=name` (its name), after `--ros-args`, also as
+/// `<node>:__ns:=/x` for one node of the process. What comes later wins. A namespace
+/// without its leading `/` gets one.
+pub(crate) fn node_remaps(args: &[String], node_name: &str) -> (Option<String>, Option<String>) {
+    let (mut namespace, mut name) = (None, None);
+    let (mut ros, mut remap) = (false, false);
+    for arg in args {
+        match arg.as_str() {
+            "--ros-args" => ros = true,
+            "--" => ros = false,
+            "-r" | "--remap" if ros => {
+                remap = true;
+                continue;
+            }
+            _ if remap => {
+                if let Some((from, to)) = arg.split_once(":=") {
+                    let from = match from.split_once(':') {
+                        Some((node, what)) if node == node_name => what,
+                        Some(_) => "",
+                        None => from,
+                    };
+                    match from {
+                        "__ns" => namespace = Some(if to.starts_with('/') { to.to_string() } else { format!("/{to}") }),
+                        "__node" | "__name" => name = Some(to.to_string()),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        remap = false;
+    }
+    (namespace, name)
+}
+
 fn parameter_error(name: &str, reason: String) -> Error {
     Error::Parameter { name: name.to_string(), reason }
 }
@@ -978,6 +1014,26 @@ pub mod wire {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_command_line_moves_a_node_as_ros_2_does() {
+        let a = |text: &str| text.split_whitespace().map(String::from).collect::<Vec<_>>();
+        assert_eq!(node_remaps(&a("prog"), "me"), (None, None));
+        // Only after --ros-args, and only what is for this node.
+        assert_eq!(node_remaps(&a("prog -r __ns:=/x"), "me"), (None, None));
+        assert_eq!(node_remaps(&a("prog --ros-args -r __ns:=/robot1"), "me"), (Some("/robot1".into()), None));
+        assert_eq!(node_remaps(&a("prog --ros-args --remap __ns:=robot1"), "me"), (Some("/robot1".into()), None));
+        assert_eq!(
+            node_remaps(&a("prog --ros-args -r __node:=you -r me:__ns:=/a -r other:__ns:=/b"), "me"),
+            (Some("/a".into()), Some("you".into()))
+        );
+        assert_eq!(node_remaps(&a("prog --ros-args -r other:__ns:=/b -r x:=y -p __ns:=/c"), "me"), (None, None));
+        // The last one wins; after -- nothing counts.
+        assert_eq!(
+            node_remaps(&a("prog --ros-args -r __ns:=/a -r __ns:=/b -- -r __ns:=/c"), "me"),
+            (Some("/b".into()), None)
+        );
+    }
+
     use super::*;
 
     #[test]

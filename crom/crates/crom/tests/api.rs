@@ -1478,3 +1478,25 @@ fn errors_have_readable_text() {
     assert_eq!(unique.len(), texts.len());
     assert!(texts.iter().all(|t| !t.is_empty()));
 }
+
+#[test]
+fn the_command_line_moves_a_component_to_a_namespace() {
+    let dir = std::path::PathBuf::from(format!("/dev/shm/crom-api-ns-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let make = |name: &str, args: &[&str]| {
+        crom::Component::builder(name)
+            .domain(crom::Domain::with_dir(5, &dir).unwrap())
+            .interfaces(crom_idl::MemorySource::new())
+            .arguments(args.iter().copied())
+            .build()
+    };
+    let robot = make("planner", &["prog", "--ros-args", "-r", "__ns:=/robot1"]).unwrap();
+    assert_eq!((robot.namespace(), robot.name()), ("/robot1", "planner"));
+    assert_eq!(robot.resolve("plan").unwrap(), "/robot1/plan", "relative names go with it");
+    assert_eq!(robot.resolve("/clock").unwrap(), "/clock", "absolute ones do not");
+    let renamed = make("planner", &["prog", "--ros-args", "-r", "planner:__node:=astar"]).unwrap();
+    assert_eq!((renamed.namespace(), renamed.name()), ("/", "astar"));
+    // A namespace that is no name is refused, as one given in the code.
+    assert!(make("planner", &["prog", "--ros-args", "-r", "__ns:=/bad name"]).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

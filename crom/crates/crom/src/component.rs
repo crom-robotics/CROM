@@ -127,8 +127,17 @@ impl<S: Source> ComponentBuilder<S> {
         }
     }
 
-    /// Creates the component.
-    pub fn build(self) -> Result<Component<S>, Error> {
+    /// Creates the component. Its command line may move it, as in ROS 2: `--ros-args -r
+    /// __ns:=/robot1` (its namespace) and `-r __node:=name` (its name).
+    pub fn build(mut self) -> Result<Component<S>, Error> {
+        let arguments = self.arguments.take().unwrap_or_else(|| std::env::args().collect());
+        let (namespace, name) = crate::param::node_remaps(&arguments, &self.name);
+        if let Some(namespace) = namespace {
+            self.namespace = namespace;
+        }
+        if let Some(name) = name {
+            self.name = name;
+        }
         names::node_fqn(&self.namespace, &self.name)?;
         let autostart = self.autostart.unwrap_or(self.domain.is_none());
         let domain = match self.domain {
@@ -151,7 +160,6 @@ impl<S: Source> ComponentBuilder<S> {
             }
         }
         let node = names::node_fqn(&self.namespace, &self.name)?;
-        let arguments = self.arguments.unwrap_or_else(|| std::env::args().collect());
         let params = Arc::new(ParamShared::new(node, &self.name, arguments.into_iter())?);
         Ok(Component {
             name: self.name,

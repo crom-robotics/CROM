@@ -92,6 +92,9 @@ if it is not running: only the ROS 2 side and the cleaning up after crashes need
 - Two CROM systems on different machines see each other the same way: a client on one
   machine asks a server on another.
 
+- **Namespaces and names** come from the command line as in ROS 2: `--ros-args -r
+  __ns:=/robot1` moves a component (and every relative name it uses) to a namespace, and
+  `-r __node:=name` renames it; `<node>:__ns:=...` is for one node of a process.
 - **Parameters** are those of a ROS 2 node: `ros2 param list|get|set|describe|dump`.
 - **Actions** work both ways: `ros2 action send_goal` drives a server written with CROM,
   and a CROM client asks a ROS 2 action server.
