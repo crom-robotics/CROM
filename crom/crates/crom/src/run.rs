@@ -26,6 +26,7 @@ use crom_shm::rt::{self, RealTime};
 use crom_shm::{shutdown, CycleStatus, StatusWriter, TraceWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED};
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -616,6 +617,31 @@ impl Drop for Cycle {
     }
 }
 
+// Says, once per process, when the time of the domain changes hands: a simulator that
+// starts publishing /clock, or stops, or a recording played with its clock.
+fn announce_time_source(source: ClockSource, who: &str) {
+    static LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    let code = match source {
+        ClockSource::System => 0,
+        ClockSource::Simulation => 1,
+        ClockSource::Replay => 2,
+    };
+    let before = LAST.swap(code, Ordering::SeqCst);
+    // The time it starts with is no news.
+    if before == u64::MAX || before == code {
+        return;
+    }
+    let text = match source {
+        ClockSource::System => "time is the system's again",
+        ClockSource::Simulation => "time is now the one /clock says (a simulator): crom clock",
+        ClockSource::Replay => "time is now the one of a recording played with its clock: crom clock",
+    };
+    use std::io::Write;
+    let who = if who.is_empty() { "crom" } else { who };
+    let line = crate::console_line(crate::Level::Info, crate::io::now_ns(), who, text);
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
+}
+
 // The transitions from `now` to `start`, the state the cycles start in.
 fn path(now: State, start: State) -> [Option<Transition>; 2] {
     use Transition::{Activate, Cleanup, Configure, Deactivate, Shutdown};
@@ -872,6 +898,9 @@ impl Cycle {
         }
         if let Some(stop) = self.over {
             return Ok(Begin::Stop(stop));
+        }
+        if let Some(clock) = self.clock.as_ref().filter(|_| !self.driven) {
+            announce_time_source(clock.state().source, &self.label);
         }
         if self.number == 0 && !self.driven {
             // Real time belongs to the thread that runs the cycles: this one.

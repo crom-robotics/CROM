@@ -63,31 +63,6 @@ pub fn find_program() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_absolute() && is_program(p))
 }
 
-/// The clock the daemon of the domain keeps (`sim` or `system`), if one runs and says.
-pub fn running_clock(domain: &Domain) -> Option<String> {
-    if !FileLock::is_held(&domain.daemon_lock()).unwrap_or(false) {
-        return None;
-    }
-    let text = std::fs::read_to_string(domain.daemon_clock()).ok()?;
-    Some(text.trim().to_string())
-}
-
-/// What is wrong, if anything, with the clock a component asks for (`CROM_CLOCK`) and the
-/// one the daemon of its domain keeps: the daemon was started before, without it, and the
-/// time of the component would not be the one it asked for.
-pub fn clock_mismatch(domain: &Domain) -> Option<String> {
-    let wanted = std::env::var("CROM_CLOCK").ok().filter(|w| !w.is_empty())?;
-    let running = running_clock(domain)?;
-    (running != wanted).then(|| {
-        format!(
-            "CROM_CLOCK={wanted}, but the daemon of domain {} keeps the {running} clock: it was \
-             started before, without it, and time here is not the one asked for. Stop that cromd \
-             (`crom clock` tells who says the time) and start again",
-            domain.id()
-        )
-    })
-}
-
 /// Starts the daemon of `domain` unless one is running. Returns whether it started one.
 pub fn ensure_running(domain: &Domain) -> bool {
     if std::env::var(AUTOSTART).is_ok_and(|v| v == "0") {

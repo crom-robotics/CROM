@@ -199,9 +199,14 @@ Resets: 2
 ```
 
 What time it is in the domain and who says so: `system`, `sim` (the daemon follows
-`/clock`: start it with `CROM_CLOCK=sim`) or `replay` (`crom bag play --clock`). A pace
-of zero is time that advances only when its source says so; the resets count the times
-time was set back.
+`/clock`, which it does by itself while a ROS 2 node publishes it) or `replay` (`crom bag
+play --clock`). A pace of zero is time that advances only when its source says so; the
+resets count the times time was set back. `Daemon:` says what the daemon does with it.
+
+`crom clock pin system` keeps the clock the system's whoever publishes `/clock` (a real
+robot), and `crom clock pin sim` makes it follow `/clock`, standing still until a node
+publishes it; both last as long as the daemon. `crom clock unpin` goes back to following
+`/clock` while a node publishes it.
 
 `info` reads the whole file and says what it holds; for a recording that was cut short,
 what could be read.

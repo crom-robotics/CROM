@@ -33,4 +33,6 @@
 mod gateway;
 mod services;
 
-pub use gateway::{live_endpoints, Gateway, GatewayConfig, GatewayError, Stats, DAEMON_PREFIX, GATEWAY_WRITER};
+pub use gateway::{
+    live_endpoints, ClockPolicy, Gateway, GatewayConfig, GatewayError, Stats, DAEMON_PREFIX, GATEWAY_WRITER,
+};

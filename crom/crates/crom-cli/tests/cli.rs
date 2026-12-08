@@ -534,6 +534,11 @@ fn the_trace_commands() {
     use crom_cli::trace::{self, Rec};
     use crom_cli::TraceAction;
     let words = |text: &str| parse(&text.split_whitespace().map(String::from).collect::<Vec<_>>());
+    assert_eq!(words("clock"), Ok(Command::Clock));
+    assert_eq!(words("clock pin sim"), Ok(Command::ClockPin(Some("sim".into()))));
+    assert_eq!(words("clock pin system"), Ok(Command::ClockPin(Some("system".into()))));
+    assert_eq!(words("clock unpin"), Ok(Command::ClockPin(None)));
+    assert!(words("clock pin").is_err() && words("clock pin replay").is_err());
     assert_eq!(
         words("trace stats"),
         Ok(Command::Trace { action: TraceAction::Stats { json: false }, seconds: None, file: None })
@@ -712,4 +717,26 @@ fn the_trace_commands() {
     trace::keep_last(&mut last, 0.0);
     assert_eq!(last.len(), 1);
     trace::keep_last(&mut Vec::new(), 1.0);
+}
+
+#[test]
+fn a_pin_needs_a_daemon_that_keeps_it() {
+    let dir = std::path::PathBuf::from(format!("/dev/shm/crom-cli-pin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let domain = crom::Domain::with_dir(3, &dir).unwrap();
+    domain.ensure_private().unwrap();
+    let refused = crom_cli::clock_pin(&domain, Some("sim")).unwrap_err();
+    assert!(refused.contains("no cromd serves domain 3"), "{refused}");
+    assert!(!domain.daemon_clock_pin().exists());
+    // With the daemon there (its lock held), pinned and unpinned.
+    let lock = crom_shm::FileLock::try_acquire(&domain.daemon_lock()).unwrap().unwrap();
+    assert!(crom_cli::clock_pin(&domain, Some("system")).unwrap().contains("pinned to system"));
+    assert_eq!(std::fs::read_to_string(domain.daemon_clock_pin()).unwrap(), "system\n");
+    assert!(crom_cli::clock_report(&domain).unwrap().contains("Daemon: "));
+    assert!(crom_cli::clock_pin(&domain, None).unwrap().contains("follows /clock"));
+    assert!(!domain.daemon_clock_pin().exists());
+    assert!(crom_cli::clock_pin(&domain, None).is_ok(), "unpinned twice is no error");
+    drop(lock);
+    assert!(crom_cli::clock_report(&domain).unwrap().contains("Daemon: none"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

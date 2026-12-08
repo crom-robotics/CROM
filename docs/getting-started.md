@@ -693,9 +693,9 @@ crom bag play rosbag2_*/*.mcap
 - Everything uses domain 0 unless `ROS_DOMAIN_ID` says otherwise; set it the same in every
   terminal.
 - `cromd` looks for the router at `tcp/localhost:7447`; `CROM_ZENOH_ROUTER` changes it.
-- The clock of a domain is the one of its daemon: `CROM_CLOCK=sim` counts in the program that
-  starts `cromd`. A component that asks for a clock the running daemon does not keep says so
-  when it is created (stop that `cromd` and start again); `crom clock` shows the source.
+- The clock of a domain follows `/clock` while a ROS 2 node publishes it (a simulator), and
+  is the system's otherwise: nothing to set. `crom clock pin system|sim` fixes it while the
+  daemon lives; `crom clock` shows the source.
 - The shared memory of a domain lives in `/dev/shm/crom-<uid>-<domain>`, private to your
   user; `CROM_SHM_DIR` changes it.
 - `CROM_AUTOSTART=0` stops components from starting `cromd`: run it yourself, for example

@@ -22,7 +22,7 @@ use crom_zenoh::protocol::{
     topic_key, Attachment, Durability, Endpoint, Entity, EntityKind, Qos, Reliability, LIVELINESS_PREFIX,
 };
 use crom_zenoh::session::{Config, SampleKind, Session, Subscriber, Token};
-use cromd::{Gateway, GatewayConfig, GatewayError, Stats};
+use cromd::{ClockPolicy, Gateway, GatewayConfig, Stats};
 use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -105,7 +105,7 @@ impl Fixture {
         Self::with_clock(false)
     }
 
-    // With `sim`, a gateway that makes the clock of the domain follow `/clock`.
+    // With `sim`, a gateway whose clock follows `/clock` whoever publishes it (pinned).
     fn with_clock(sim: bool) -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         let dir =
@@ -121,7 +121,7 @@ impl Fixture {
                 let mut config = GatewayConfig::new(domain, Config::listening_peer(&endpoint));
                 config.scan_period = Duration::from_millis(10);
                 config.host = Some("machine a".into());
-                config.sim_time = sim;
+                config.clock = if sim { ClockPolicy::Sim } else { ClockPolicy::Auto };
                 Gateway::start(config).ok().map(|g| (g, endpoint))
             })
             .expect("gateway");
@@ -1206,7 +1206,7 @@ fn clock_message(sec: i32, nanosec: u32) -> Vec<u8> {
 }
 
 #[test]
-fn the_clock_of_the_domain_follows_clock_when_asked() {
+fn pinned_to_sim_the_clock_of_the_domain_is_what_clock_says() {
     use crom_shm::{ClockReader, ClockSource};
     let mut f = Fixture::with_clock(true);
     let clock = ClockReader::open(&f.dir).unwrap();
@@ -1286,15 +1286,81 @@ fn a_clock_with_another_source_is_not_taken_over() {
     let player = ClockWriter::claim(&dir, ClockSource::Replay, 5_000, 1.0).unwrap().unwrap();
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut config = GatewayConfig::new(domain.clone(), Config::listening_peer(&format!("tcp/127.0.0.1:{port}")));
-    config.sim_time = true;
-    let refused = Gateway::start(config.clone()).map(|_| ()).unwrap_err();
-    assert!(matches!(refused, GatewayError::ClockTaken), "{refused}");
-    assert!(refused.to_string().contains("already has a source"), "{refused}");
+    config.clock = ClockPolicy::Sim;
+    config.scan_period = Duration::from_millis(10);
+    let gateway = Gateway::start(config).expect("the gateway starts all the same");
+    let said = || std::fs::read_to_string(domain.daemon_clock()).unwrap_or_default();
+    eventually("it says why", || said().contains("another source drives the clock").then_some(()));
     assert_eq!(ClockReader::open(&dir).unwrap().state().source, ClockSource::Replay, "it is left as it was");
-    // And the domain is not left taken by a gateway that did not start.
+    // Once the recording is over, the clock is free and it follows /clock.
     drop(player);
-    let gateway = Gateway::start(config).expect("a gateway, once the clock is free");
-    assert_eq!(ClockReader::open(&dir).unwrap().state().source, ClockSource::Simulation);
+    eventually("the clock, once free", || {
+        (ClockReader::open(&dir).unwrap().state().source == ClockSource::Simulation).then_some(())
+    });
     drop(gateway);
+    assert_eq!(ClockReader::open(&dir).unwrap().state().source, ClockSource::System);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_clock_follows_clock_while_a_node_publishes_it_unless_pinned() {
+    use crom_shm::{ClockReader, ClockSource};
+    let f = Fixture::new();
+    let clock = ClockReader::open(&f.dir).unwrap();
+    let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+    let said = || std::fs::read_to_string(domain.daemon_clock()).unwrap_or_default();
+    // Nobody publishes /clock: the system's, and it says so.
+    eventually("the first word", || said().contains("the system's, until a node publishes /clock").then_some(()));
+    assert_eq!(clock.state().source, ClockSource::System);
+
+    // A simulator appears: its /clock is the time of the domain, with nothing to configure.
+    let simulator = external_entity(&f, EntityKind::Publisher, 7, Some(("/clock", "rosgraph_msgs/msg/Clock")));
+    let token = f.ext.declare_token(&simulator.token().unwrap()).unwrap();
+    eventually("following /clock", || (clock.state().source == ClockSource::Simulation).then_some(()));
+    assert!(said().contains("auto: follows /clock, from /ros/outsider"), "{}", said());
+    let key = format!("{DOMAIN}/clock/rosgraph_msgs::msg::dds_::Clock_/RIHS01_00");
+    let ticks = f.ext.declare_publisher(&key).unwrap();
+    eventually("its time", || {
+        ticks.put(&clock_message(42, 0), None).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        (clock.now_ns() == 42_000_000_000).then_some(())
+    });
+    // Something else on /clock, or /clock of another type, is no simulator.
+    let wrong = external_entity(&f, EntityKind::Publisher, 8, Some(("/clock", "std_msgs/msg/Header")));
+    let _wrong = f.ext.declare_token(&wrong.token().unwrap()).unwrap();
+
+    // Pinned to the system's while it still publishes: ignored, and said.
+    std::fs::write(domain.daemon_clock_pin(), "system\n").unwrap();
+    eventually("pinned", || (clock.state().source == ClockSource::System).then_some(()));
+    assert!(said().contains("/clock, from /ros/outsider is ignored"), "{}", said());
+    std::fs::remove_file(domain.daemon_clock_pin()).unwrap();
+    eventually("following again", || (clock.state().source == ClockSource::Simulation).then_some(()));
+
+    // The simulator goes: a moment later (what comes and goes while the graph is
+    // discovered is not a change), the system's again.
+    drop(token);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(clock.state().source, ClockSource::Simulation, "not at once");
+    eventually("the system's again", || (clock.state().source == ClockSource::System).then_some(()));
+
+    // Pinned to /clock with nobody publishing it: it stands still, waiting.
+    std::fs::write(domain.daemon_clock_pin(), "sim\n").unwrap();
+    eventually("waiting for /clock", || (clock.state().source == ClockSource::Simulation).then_some(()));
+    assert!(said().contains("stands still until a node publishes it"), "{}", said());
+}
+
+#[test]
+fn a_pin_lasts_as_long_as_the_daemon() {
+    let mut f = Fixture::new();
+    let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+    std::fs::write(domain.daemon_clock_pin(), "system\n").unwrap();
+    f.gateway.take();
+    assert!(!domain.daemon_clock_pin().exists(), "gone with its daemon");
+    assert!(!domain.daemon_clock().exists());
+    // And a daemon that starts finds none left by another.
+    std::fs::write(domain.daemon_clock_pin(), "sim\n").unwrap();
+    let mut config = GatewayConfig::new(domain.clone(), Config::listening_peer("tcp/127.0.0.1:0"));
+    config.scan_period = Duration::from_millis(10);
+    let _gateway = Gateway::start(config).unwrap();
+    assert!(!domain.daemon_clock_pin().exists());
 }

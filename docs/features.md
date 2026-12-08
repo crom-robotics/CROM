@@ -206,12 +206,15 @@ set in each of them (no `use_sim_time` per node, no subscription to `/clock`, no
 - when time is reset (a simulator that starts again, a recording played from its start)
   everybody is told: cycles start afresh and transforms of the old time are forgotten.
 
-`crom bag play --clock` makes a recording the source of time. Started with
-`CROM_CLOCK=sim`, the daemon makes the clock follow `/clock`, as a ROS 2 node with
-`use_sim_time` does: a simulator, or `ros2 bag play --clock`, then say what time it is
-for CROM components and ROS 2 nodes alike. The clock has one source at a time, and if its
-source is killed the clock goes back to the system's. `crom clock` shows who says what
-time it is.
+Whoever gives the time is its source, with nothing to configure. `crom bag play --clock`
+makes a recording the source of time; and while a ROS 2 node publishes `/clock` (a
+simulator, `ros2 bag play --clock`) the daemon makes the clock follow it, as a ROS 2 node
+with `use_sim_time` does, for CROM components and ROS 2 nodes alike. It does not matter
+what starts first: when the source changes, time is reset and every component says so.
+The clock has one source at a time, and when its source goes it is the system's again.
+For a robot that must never take another time (or a run that must wait for `/clock`),
+`crom clock pin system|sim` fixes it for as long as the daemon lives. `crom clock` shows
+who says what time it is.
 
 **In lockstep, the same run gives the same results, bit by bit.** A source of time can
 advance step by step, waiting for the components: the cycles due at an instant run one at

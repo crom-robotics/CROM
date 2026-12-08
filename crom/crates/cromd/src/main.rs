@@ -54,15 +54,10 @@ fn main() {
     let router = std::env::var("CROM_ZENOH_ROUTER").unwrap_or_else(|_| "tcp/localhost:7447".to_string());
     let mut config = GatewayConfig::new(domain.clone(), Config::ros_peer(&router));
     config.verbose = true;
-    // CROM_CLOCK=sim: time is what /clock says, for every component of the domain.
-    config.sim_time = match std::env::var("CROM_CLOCK").ok().as_deref() {
-        None | Some("") | Some("system") => false,
-        Some("sim") => true,
-        Some(other) => {
-            eprintln!("cromd: CROM_CLOCK is 'system' or 'sim', not '{other}'");
-            std::process::exit(2);
-        }
-    };
+    // The clock follows /clock by itself while a node publishes it (crom clock pin to fix it).
+    if std::env::var_os("CROM_CLOCK").is_some() {
+        eprintln!("cromd: CROM_CLOCK is not used any more: the clock follows /clock while a node publishes it");
+    }
     let idle_limit = Duration::from_secs_f64(seconds("CROM_IDLE_EXIT").unwrap_or(30.0));
 
     // Started on demand, the router may not be there yet: keep trying while the domain
@@ -87,12 +82,7 @@ fn main() {
             }
         }
     };
-    let clock = if config.sim_time { "sim" } else { "system" };
-    eprintln!("cromd: domain {} at {}, router {router}, clock {clock}", domain.id(), domain.shm_dir().display());
-    // Said where the components look: one that asks for another clock is told (it joined late).
-    if let Err(e) = std::fs::write(domain.daemon_clock(), format!("{clock}\n")) {
-        eprintln!("cromd: cannot say which clock it keeps: {e}");
-    }
+    eprintln!("cromd: domain {} at {}, router {router}", domain.id(), domain.shm_dir().display());
 
     // CROM_STATS_PERIOD=<seconds> prints the gateway counters periodically.
     let stats_period = seconds("CROM_STATS_PERIOD").map(Duration::from_secs_f64);

@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How soon after a change outside the gateway looks again: at once for a person, and
 /// long enough for the changes that come together to be seen together.
@@ -60,10 +60,36 @@ pub struct GatewayConfig {
     pub verbose: bool,
     /// Name of this machine for the other gateways; by default, the host name.
     pub host: Option<String>,
-    /// The clock of the domain follows `/clock`, as a node of ROS 2 with `use_sim_time`
-    /// does: time is what a simulator, or a recording played with its clock, says.
-    pub sim_time: bool,
+    /// Which clock the domain keeps when nobody pinned it (`crom clock pin`).
+    pub clock: ClockPolicy,
 }
+
+/// Which clock the domain keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClockPolicy {
+    /// The one of `/clock` while a node publishes it, as a node of ROS 2 with
+    /// `use_sim_time` does; the one of the system otherwise.
+    Auto,
+    /// The one of the system, whoever publishes `/clock`.
+    System,
+    /// The one of `/clock`: it stands still at zero until somebody says what time it is.
+    Sim,
+}
+
+impl ClockPolicy {
+    /// The policy a pin names: `system` or `sim`.
+    pub fn from_pin(text: &str) -> Option<Self> {
+        match text.trim() {
+            "system" => Some(ClockPolicy::System),
+            "sim" => Some(ClockPolicy::Sim),
+            _ => None,
+        }
+    }
+}
+
+// How long `/clock` may be missing from the graph before the clock is the system's again:
+// what is announced comes and goes for a moment while the graph is discovered.
+const CLOCK_GRACE: Duration = Duration::from_secs(2);
 
 impl GatewayConfig {
     /// Default settings: records read every 100 ms, quiet.
@@ -74,7 +100,7 @@ impl GatewayConfig {
             scan_period: Duration::from_millis(100),
             verbose: false,
             host: None,
-            sim_time: false,
+            clock: ClockPolicy::Auto,
         }
     }
 }
@@ -88,8 +114,6 @@ pub enum GatewayError {
     Io(std::io::Error),
     /// Another gateway already serves the domain on this machine.
     AlreadyRunning,
-    /// The clock of the domain was to follow `/clock`, and something else drives it.
-    ClockTaken,
 }
 
 impl fmt::Display for GatewayError {
@@ -98,9 +122,6 @@ impl fmt::Display for GatewayError {
             GatewayError::Session(e) => write!(f, "{e}"),
             GatewayError::Io(e) => write!(f, "{e}"),
             GatewayError::AlreadyRunning => write!(f, "another cromd already serves this domain"),
-            GatewayError::ClockTaken => {
-                write!(f, "the clock of the domain already has a source: it cannot follow /clock")
-            }
         }
     }
 }
@@ -240,21 +261,17 @@ impl Gateway {
         let presence = session.declare_token(&format!("{daemons_key}/{zid}/{host}")).map_err(GatewayError::Session)?;
 
         // The clock of the domain: read to stamp what comes from outside, and driven by
-        // `/clock` where that was asked for.
+        // `/clock` when it has to be (see `sync_clock`). A new daemon starts unpinned.
         let shm = |e: crom_shm::Error| GatewayError::Io(std::io::Error::other(e.to_string()));
         let clock = Arc::new(crom_shm::ClockReader::open(config.domain.shm_dir()).map_err(shm)?);
-        let sim_clock = match config.sim_time {
-            false => None,
-            true => Some(follow_clock(&session, &config.domain, gid_prefix(&zid)).map_err(|e| match e {
-                Some(e) => e,
-                None => GatewayError::ClockTaken,
-            })?),
-        };
+        let _ = std::fs::remove_file(config.domain.daemon_clock_pin());
 
         let mut state = State {
             config,
             clock,
-            _sim_clock: sim_clock,
+            sim_clock: None,
+            clock_missing: None,
+            clock_status: String::new(),
             session,
             zid: zid.clone(),
             counters: counters.clone(),
@@ -291,6 +308,9 @@ impl Gateway {
                         news.1.wait_timeout_while(woken, left, |changed| !*changed).unwrap_or_else(|e| e.into_inner());
                     *woken = false;
                 }
+                // A pin lasts as long as the daemon; what it said of the clock too.
+                let _ = std::fs::remove_file(state.config.domain.daemon_clock_pin());
+                let _ = std::fs::remove_file(state.config.domain.daemon_clock());
                 // Dropping the state stops the forwarders and withdraws every token.
             })
             .map_err(GatewayError::Io)?;
@@ -381,8 +401,13 @@ struct Inbound {
 struct State {
     config: GatewayConfig,
     clock: Arc<crom_shm::ClockReader>,
-    // Dropped before the session: the clock is the one of the system again.
-    _sim_clock: Option<Subscriber>,
+    // While the clock follows `/clock`; dropped, it is the one of the system again.
+    // Before the session.
+    sim_clock: Option<Subscriber>,
+    // Since when no node publishes `/clock`.
+    clock_missing: Option<Instant>,
+    // What the daemon says of the clock, as it last said it.
+    clock_status: String,
     session: Session,
     zid: String,
     counters: Arc<Counters>,
@@ -439,6 +464,7 @@ impl State {
         self.sync_outbound();
         self.sync_inbound();
         self.write_graph();
+        self.sync_clock();
         let c = &self.counters;
         c.nodes.store(self.nodes.len() as u64, Ordering::SeqCst);
         c.endpoints.store(self.locals.len() as u64, Ordering::SeqCst);
@@ -448,6 +474,69 @@ impl State {
         c.services_served.store(served as u64, Ordering::SeqCst);
         c.services_called.store(called as u64, Ordering::SeqCst);
         c.scans.fetch_add(1, Ordering::SeqCst);
+    }
+
+    // A node of outside that publishes `/clock`: its name.
+    fn clock_publisher(&self) -> Option<String> {
+        let map = self.external.lock().unwrap_or_else(|e| e.into_inner());
+        map.values().find_map(|e| {
+            let endpoint = e.endpoint.as_ref()?;
+            (e.kind == EntityKind::Publisher && endpoint.name == "/clock" && endpoint.ros_type == CLOCK_TYPE)
+                .then(|| node_fqn(&e.namespace, &e.node_name).unwrap_or_else(|_| e.node_name.clone()))
+        })
+    }
+
+    // The clock of the domain follows `/clock` while a node publishes it, unless pinned
+    // (`crom clock pin`): whoever gives the time is the source, with nothing to configure.
+    fn sync_clock(&mut self) {
+        let pinned = std::fs::read_to_string(self.config.domain.daemon_clock_pin())
+            .ok()
+            .and_then(|text| ClockPolicy::from_pin(&text));
+        let policy = pinned.unwrap_or(self.config.clock);
+        let publisher = self.clock_publisher();
+        match &publisher {
+            Some(_) => self.clock_missing = None,
+            None => {
+                self.clock_missing.get_or_insert_with(Instant::now);
+            }
+        }
+        let gone = self.clock_missing.is_some_and(|since| since.elapsed() >= CLOCK_GRACE);
+        let want = match policy {
+            ClockPolicy::Sim => true,
+            ClockPolicy::System => false,
+            ClockPolicy::Auto => publisher.is_some() || (self.sim_clock.is_some() && !gone),
+        };
+        let mut taken = false;
+        if want && self.sim_clock.is_none() {
+            match follow_clock(&self.session, &self.config.domain, gid_prefix(&self.zid)) {
+                Ok(subscriber) => self.sim_clock = Some(subscriber),
+                // A recording played with its clock drives it: it is left alone.
+                Err(None) => taken = true,
+                Err(Some(e)) => self.problem("clock".into(), &format!("cannot follow /clock: {e}")),
+            }
+        } else if !want {
+            self.sim_clock = None;
+        }
+        let from = publisher.as_deref().map_or(String::new(), |node| format!(", from {node}"));
+        let how = if pinned.is_some() { "pinned" } else { "auto" };
+        let status = match (policy, self.sim_clock.is_some(), taken) {
+            (_, _, true) => format!("{how}: /clock{from} is not followed: another source drives the clock"),
+            (ClockPolicy::System, _, _) if publisher.is_some() => {
+                format!("pinned to the system's: /clock{from} is ignored")
+            }
+            (ClockPolicy::System, _, _) => "pinned to the system's".to_string(),
+            (_, true, _) if publisher.is_some() => format!("{how}: follows /clock{from}"),
+            (ClockPolicy::Sim, true, _) => "pinned to /clock: it stands still until a node publishes it".to_string(),
+            (_, true, _) => "auto: follows /clock, which is not published any more".to_string(),
+            _ => "auto: the system's, until a node publishes /clock".to_string(),
+        };
+        if status != self.clock_status {
+            eprintln!("cromd: clock: {status}");
+            if let Err(e) = std::fs::write(self.config.domain.daemon_clock(), format!("{status}\n")) {
+                self.problem("clock status".into(), &format!("cannot say which clock it keeps: {e}"));
+            }
+            self.clock_status = status;
+        }
     }
 
     // Valid records of live processes, and the records of dead ones (already removed from disk).
@@ -1049,6 +1138,8 @@ struct InboundSink {
 
 /// The type of `/clock` as it appears in the key its samples travel on.
 const CLOCK_DDS_TYPE: &str = "rosgraph_msgs::msg::dds_::Clock_";
+/// The type of `/clock`.
+const CLOCK_TYPE: &str = "rosgraph_msgs/msg/Clock";
 
 // Makes the clock of the domain follow `/clock`: it stands still at zero until somebody
 // says what time it is, and advances when they say so, as in ROS 2. `Err(None)` if the

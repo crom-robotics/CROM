@@ -79,6 +79,10 @@ usage: crom <command>
                                     --lockstep also waits for every component at each
                                     instant: the same results every time, bit by bit
   clock                             what time it is in the domain, and who says so
+  clock pin system|sim              keep the clock of the domain the system's, or /clock's,
+                                    while its cromd lives (by default it follows /clock
+                                    while a node publishes it)
+  clock unpin                       back to following /clock while a node publishes it
   bag info <file>                   what a recording holds
   topic info <topic>                type, publishers and subscribers of a topic
   topic echo <topic> [<type>] [--once | --count N] [--timeout S]
@@ -570,6 +574,8 @@ pub enum Command {
     },
     /// `clock`
     Clock,
+    /// `clock pin system|sim` (`Some`) or `clock unpin` (`None`)
+    ClockPin(Option<String>),
     /// `help`, `--help` or no arguments.
     Help,
 }
@@ -820,6 +826,9 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             Ok(Command::BagPlay(options))
         }
         ["clock"] => Ok(Command::Clock),
+        ["clock", "pin", which @ ("system" | "sim")] => Ok(Command::ClockPin(Some((*which).to_string()))),
+        ["clock", "pin", ..] => Err("clock pin takes system or sim".to_string()),
+        ["clock", "unpin"] => Ok(Command::ClockPin(None)),
         ["node", "list"] => Ok(Command::NodeList),
         ["topic", "list"] => Ok(Command::TopicList { with_types: false }),
         ["topic", "list", "-t"] => Ok(Command::TopicList { with_types: true }),
@@ -865,7 +874,40 @@ pub fn clock_report(domain: &Domain) -> Result<String, String> {
         let _ = writeln!(out, "Pace:   {pace}");
         let _ = writeln!(out, "Resets: {}", state.epoch);
     }
+    // What the daemon does with it: follow /clock by itself, or what it was pinned to.
+    let daemon = match crom_shm::FileLock::is_held(&domain.daemon_lock()) {
+        Ok(true) => std::fs::read_to_string(domain.daemon_clock())
+            .map_or_else(|_| "running".to_string(), |t| t.trim().to_string()),
+        _ => "none: the clock is the system's until a cromd follows /clock".to_string(),
+    };
+    let _ = writeln!(out, "Daemon: {daemon}");
     Ok(out)
+}
+
+/// `crom clock pin system|sim` and `crom clock unpin`: what the daemon of `domain` keeps
+/// the clock with, for as long as it lives.
+pub fn clock_pin(domain: &Domain, pin: Option<&str>) -> Result<String, String> {
+    if !crom_shm::FileLock::is_held(&domain.daemon_lock()).unwrap_or(false) {
+        return Err(format!(
+            "no cromd serves domain {}: a pin lasts as long as the daemon, start a component first",
+            domain.id()
+        ));
+    }
+    let path = domain.daemon_clock_pin();
+    match pin {
+        Some(which) => {
+            std::fs::write(&path, format!("{which}\n")).map_err(|e| format!("cannot pin the clock: {e}"))?;
+            Ok(format!("the clock of domain {} is pinned to {which} while its cromd lives\n", domain.id()))
+        }
+        None => {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("cannot unpin the clock: {e}")),
+            }
+            Ok(format!("the clock of domain {} follows /clock while a node publishes it\n", domain.id()))
+        }
+    }
 }
 
 /// `crom generate cpp`: writes the C++ headers of `types` (or, with `all`, of every installed

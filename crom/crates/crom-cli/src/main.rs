@@ -134,6 +134,7 @@ fn run() -> Result<(), String> {
             print!("{}", crom_cli::param::run(&mut component()?, &view, &action, timeout)?);
         }
         Command::Clock => print!("{}", crom_cli::clock_report(&domain)?),
+        Command::ClockPin(pin) => print!("{}", crom_cli::clock_pin(&domain, pin.as_deref())?),
         Command::BagInfo { file } => print!("{}", crom_cli::bag::info(&file)?.report(&file)),
         Command::BagRecord { out, topics, all, duration } => {
             use crom_cli::bag;

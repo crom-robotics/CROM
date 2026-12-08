@@ -127,9 +127,15 @@ impl Domain {
         self.shm_dir.join(".cromd.log")
     }
 
-    /// Where the daemon of the domain says which clock it keeps: `sim` or `system`.
+    /// Where the daemon of the domain says which clock it keeps, and why.
     pub fn daemon_clock(&self) -> PathBuf {
         self.shm_dir.join(".cromd.clock")
+    }
+
+    /// Where the clock of the domain is pinned (`system` or `sim`) for as long as its
+    /// daemon lives; without it, the clock follows `/clock` while a node publishes it.
+    pub fn daemon_clock_pin(&self) -> PathBuf {
+        self.shm_dir.join(".cromd.clock_pin")
     }
 
     /// Creates the directories of the domain if missing and makes sure they are private
