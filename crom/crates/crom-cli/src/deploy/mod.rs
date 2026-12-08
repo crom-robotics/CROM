@@ -19,6 +19,7 @@ pub mod doctor;
 pub mod flow;
 pub mod release;
 pub mod remote;
+pub mod start;
 pub mod system;
 pub mod units;
 
@@ -43,6 +44,33 @@ pub enum Request {
         /// Write what would be installed into a local directory, and send nothing.
         dry_run: bool,
     },
+    /// `deploy status [--target M] [--file F]`: what runs there.
+    Status {
+        /// The description.
+        file: PathBuf,
+        /// The machine.
+        target: Option<String>,
+    },
+    /// `deploy rollback [--target M] [--file F]`: back to the previous good release.
+    Rollback {
+        /// The description.
+        file: PathBuf,
+        /// The machine.
+        target: Option<String>,
+    },
+    /// `deploy logs [<process>] [-f] [-n N] [--target M] [--file F]`.
+    Logs {
+        /// The description.
+        file: PathBuf,
+        /// The machine.
+        target: Option<String>,
+        /// One process (or `cromd`); all of them by default.
+        process: Option<String>,
+        /// Keep printing what comes.
+        follow: bool,
+        /// How many lines of the past.
+        lines: u32,
+    },
     /// `doctor [--target M] [--file F]`: whether the machine can take the system.
     Doctor {
         /// The description.
@@ -55,10 +83,11 @@ pub enum Request {
 /// Reads the arguments after `deploy` (`doctor` first for `crom doctor`).
 pub fn parse(args: &[&str]) -> Result<Request, String> {
     let (verb, rest) = match args.first() {
-        Some(&w @ ("check" | "doctor")) => (w, &args[1..]),
+        Some(&w @ ("check" | "doctor" | "status" | "rollback" | "logs")) => (w, &args[1..]),
         _ => ("deploy", args),
     };
     let (mut file, mut target, mut dry_run) = (PathBuf::from(FILE), None, false);
+    let (mut process, mut follow, mut lines) = (None, false, 100u32);
     let mut it = rest.iter();
     while let Some(word) = it.next() {
         match *word {
@@ -67,12 +96,24 @@ pub fn parse(args: &[&str]) -> Result<Request, String> {
                 target = Some(it.next().ok_or(format!("{verb}: --target needs a machine"))?.to_string())
             }
             "--dry-run" if verb == "deploy" => dry_run = true,
+            "-f" | "--follow" if verb == "logs" => follow = true,
+            "-n" if verb == "logs" => {
+                lines = it
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .filter(|n| *n > 0)
+                    .ok_or("logs: -n needs a number of lines")?
+            }
+            w if verb == "logs" && process.is_none() && !w.starts_with('-') => process = Some(w.to_string()),
             w => return Err(format!("{verb}: unexpected argument '{w}'")),
         }
     }
     Ok(match verb {
         "check" => Request::Check { file },
         "doctor" => Request::Doctor { file, target },
+        "status" => Request::Status { file, target },
+        "rollback" => Request::Rollback { file, target },
+        "logs" => Request::Logs { file, target, process, follow, lines },
         _ => Request::Deploy { file, target, dry_run },
     })
 }
@@ -163,6 +204,24 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
             let system = load(file)?;
             say(out, &format!("{}{} is fine\n", summary(&system), file.display()));
             Ok(())
+        }
+        Request::Status { file, target } => {
+            let system = load(file)?;
+            let machine = system.machine(target.as_deref())?;
+            say(out, &flow::status(&system, machine)?);
+            Ok(())
+        }
+        Request::Rollback { file, target } => {
+            let system = load(file)?;
+            let machine = system.machine(target.as_deref())?;
+            let n = flow::rollback(&system, machine, out)?;
+            say(out, &format!("release {n} of {} runs again on {}\n", system.name, machine.name));
+            Ok(())
+        }
+        Request::Logs { file, target, process, follow, lines } => {
+            let system = load(file)?;
+            let machine = system.machine(target.as_deref())?;
+            flow::logs(&system, machine, process.as_deref(), *follow, *lines)
         }
         Request::Doctor { file, target } => {
             let system = load(file)?;

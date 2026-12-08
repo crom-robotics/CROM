@@ -18,12 +18,16 @@
 use super::doctor::{self, shell_root, Level};
 use super::release::{self, Before};
 use super::remote::{self, Target};
+use super::start::{self, Came};
 use super::system::{Machine, System};
 use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 const STEPS: usize = 7;
+
+/// Good releases kept on a machine, to go back to.
+pub const KEEP: usize = 5;
 
 struct Steps<'a> {
     out: &'a mut dyn Write,
@@ -171,7 +175,119 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
     release::rsync(&target, &[from], &format!("{root}/releases/{n}/"), &[], Duration::from_secs(300))?;
     steps.end(&format!("release {n} is ready"));
 
-    steps.begin("starting it");
-    steps.end("not yet: crom deploy builds releases, starting them comes next");
-    Ok(n)
+    steps.begin(&format!("starting release {n}"));
+    on_machine(&target, &start::switch_script(system, machine, n), Duration::from_secs(120), "starting")?;
+    let waited = on_machine(
+        &target,
+        &start::wait_script(system, machine),
+        Duration::from_secs(u64::from(system.start_timeout) + 60),
+        "waiting for the system",
+    )?;
+    let came = start::parse_wait(&waited);
+    if came == Came::Up {
+        let how = match &system.leader {
+            Some(l) => format!("up: {l} is Active"),
+            None => format!("up: every process ran for {} s", start::STEADY_SECONDS),
+        };
+        steps.end(&how);
+        on_machine(&target, &start::good_script(machine, n, KEEP), Duration::from_secs(300), "keeping the release")?;
+        return Ok(n);
+    }
+    steps.end("FAILED");
+    let (why, unit) = match &came {
+        Came::Failed(unit) => (format!("{unit} failed or was started again"), unit.clone()),
+        Came::Late(state) => (
+            format!(
+                "{} was not Active after {} s (it is {state})",
+                system.leader.as_deref().unwrap_or("the leader"),
+                system.start_timeout
+            ),
+            super::units::service_name(system, "cromd"),
+        ),
+        Came::Up => unreachable!(),
+    };
+    let logs = remote::script(&target, &start::bad_script(system, machine, n, &unit), Duration::from_secs(60))
+        .map(|o| o.stdout)
+        .unwrap_or_default();
+    let back = match before.current {
+        Some(previous) => {
+            let switched = on_machine(
+                &target,
+                &start::switch_script(system, machine, previous),
+                Duration::from_secs(120),
+                "going back",
+            );
+            match switched {
+                Ok(_) => format!("went back to release {previous}, which runs again"),
+                Err(e) => format!("could not go back to release {previous}: {e}"),
+            }
+        }
+        None => {
+            let _ = remote::script(&target, &start::stop_script(system), Duration::from_secs(60));
+            "there is no release to go back to: the system is stopped".to_string()
+        }
+    };
+    let mut text = format!("release {n} did not come up: {why}; {back}");
+    if !logs.trim().is_empty() {
+        text.push_str(&format!("\nthe last lines of {unit}:\n  {}", logs.trim_end().replace('\n', "\n  ")));
+    }
+    text.push_str(&format!("\n(everything it said is in {}/releases/{n}/start.log there)", machine.root));
+    Err(text)
+}
+
+/// `deploy status`.
+pub fn status(system: &System, machine: &Machine) -> Result<String, String> {
+    let target = Target::parse(&machine.ssh)?;
+    let out = on_machine(&target, &start::status_script(system, machine), Duration::from_secs(60), "status")?;
+    Ok(format!("{} on {} ({}):\n{out}", system.name, machine.name, machine.ssh))
+}
+
+/// `deploy rollback`: the last good release before the current one runs again.
+pub fn rollback(system: &System, machine: &Machine, out: &mut dyn Write) -> Result<u32, String> {
+    let target = Target::parse(&machine.ssh)?;
+    let said = on_machine(&target, &start::previous_script(machine), Duration::from_secs(60), "looking for releases")?;
+    let get = |k: &str| said.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(str::trim).unwrap_or("");
+    let current = get("current");
+    if current.is_empty() {
+        return Err(format!("nothing is deployed on {}", machine.name));
+    }
+    let previous: u32 = get("previous").parse().map_err(|_| {
+        format!("release {current} is the oldest good one on {}: there is nothing to go back to", machine.name)
+    })?;
+    let _ = writeln!(out, "going back from release {current} to release {previous} on {}", machine.name);
+    on_machine(&target, &start::switch_script(system, machine, previous), Duration::from_secs(120), "going back")?;
+    let waited = on_machine(
+        &target,
+        &start::wait_script(system, machine),
+        Duration::from_secs(u64::from(system.start_timeout) + 60),
+        "waiting for the system",
+    )?;
+    match start::parse_wait(&waited) {
+        Came::Up => Ok(previous),
+        Came::Failed(unit) => Err(format!("release {previous} runs, but {unit} failed: crom deploy logs")),
+        Came::Late(state) => Err(format!("release {previous} runs, but its leader is {state}: crom deploy logs")),
+    }
+}
+
+/// `deploy logs`: what the processes said, from the journal of the machine.
+pub fn logs(system: &System, machine: &Machine, process: Option<&str>, follow: bool, lines: u32) -> Result<(), String> {
+    if let Some(p) = process {
+        if p != "cromd" && !machine.processes.iter().any(|q| q.name == p) {
+            let known: Vec<&str> = machine.processes.iter().map(|q| q.name.as_str()).collect();
+            return Err(format!("no process '{p}' on {} (there are: cromd, {})", machine.name, known.join(", ")));
+        }
+    }
+    let target = Target::parse(&machine.ssh)?;
+    // Followed until Ctrl-C: the terminal is the one of ssh.
+    let status = std::process::Command::new("ssh")
+        .args(target.ssh_options())
+        .arg(&target.destination)
+        .arg(start::logs_command(system, process, follow, lines))
+        .status()
+        .map_err(|e| format!("cannot run ssh: {e}"))?;
+    if status.success() || follow {
+        Ok(())
+    } else {
+        Err(format!("the journal of {} could not be read", machine.name))
+    }
 }

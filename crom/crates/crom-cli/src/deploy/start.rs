@@ -1,0 +1,232 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Starting a release, knowing whether it came up, and going back when it did not.
+//!
+//! A release is good when its leader is Active within the time given (or, without a
+//! leader, when every process keeps running for a few seconds) and no process had to be
+//! started again. A good release is marked (`.good`); `rollback` goes to the last good
+//! one before the current.
+
+use super::doctor::shell_root;
+use super::system::{Machine, System};
+use super::units::{service_name, target_name};
+
+/// How long every process must keep running, without a leader, for a release to be good.
+pub const STEADY_SECONDS: u32 = 5;
+
+// The units of a machine, as a list for the shell.
+fn unit_list(system: &System, machine: &Machine) -> String {
+    let mut units = vec![service_name(system, "cromd")];
+    units.extend(machine.processes.iter().map(|p| service_name(system, &p.name)));
+    units.join(" ")
+}
+
+/// The script that makes release `n` the current one and starts it: the system stops,
+/// the units of the old release go, those of `n` come, `current` points to `n` (atomically),
+/// and the system starts. It also starts at boot.
+pub fn switch_script(system: &System, machine: &Machine, n: u32) -> String {
+    format!(
+        r#"set -e
+root={root}
+units_dir="${{XDG_CONFIG_HOME:-$HOME/.config}}/systemd/user"
+mkdir -p "$units_dir"
+systemctl --user stop {target} 2>/dev/null || true
+systemctl --user disable {target} 2>/dev/null || true
+if [ -d "$root/current/units" ]; then
+  for unit in "$root/current/units"/*; do rm -f "$units_dir/$(basename "$unit")"; done
+fi
+cp "$root/releases/{n}/units/"* "$units_dir/"
+ln -sfn "releases/{n}" "$root/current.new"
+mv -T "$root/current.new" "$root/current"
+systemctl --user daemon-reload
+systemctl --user reset-failed {units} 2>/dev/null || true
+systemctl --user enable {target} 2>/dev/null
+systemctl --user start {target}
+echo switched={n}
+"#,
+        root = shell_root(machine),
+        target = target_name(system),
+        units = unit_list(system, machine),
+    )
+}
+
+/// The script that waits for the release to come up, and says how it went:
+/// `good=yes`, or `failed=<unit>`, or `timeout=yes` with the state of the leader.
+pub fn wait_script(system: &System, machine: &Machine) -> String {
+    let leader_check = match &system.leader {
+        Some(leader) => format!(
+            r#"  state=$("$root/current/bin/run" crom lifecycle get '{leader}' 2>/dev/null || true)
+  if [ "${{state,,}}" = active ]; then echo good=yes; exit 0; fi"#
+        ),
+        None => format!(
+            r#"  all=yes
+  for unit in $units; do [ "$(systemctl --user is-active $unit)" = active ] || all=no; done
+  if [ $all = yes ]; then steady=$((steady + 1)); else steady=0; fi
+  if [ $steady -ge {STEADY_SECONDS} ]; then echo good=yes; exit 0; fi"#
+        ),
+    };
+    format!(
+        r#"root={root}
+units="{units}"
+state=""
+steady=0
+end=$((SECONDS + {timeout}))
+while [ $SECONDS -lt $end ]; do
+  for unit in $units; do
+    restarts=$(systemctl --user show -p NRestarts --value $unit 2>/dev/null)
+    if [ "$(systemctl --user is-active $unit)" = failed ] || [ "${{restarts:-0}}" -gt 0 ]; then
+      echo "failed=$unit"; exit 0
+    fi
+  done
+{leader_check}
+  sleep 1
+done
+echo timeout=yes
+echo "leader_state=$state"
+"#,
+        root = shell_root(machine),
+        units = unit_list(system, machine),
+        timeout = system.start_timeout,
+    )
+}
+
+/// How starting a release came out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Came {
+    /// It is good.
+    Up,
+    /// A process failed or was started again.
+    Failed(String),
+    /// The leader was not Active in time; its state when the time ran out.
+    Late(String),
+}
+
+/// What the wait script said.
+pub fn parse_wait(answer: &str) -> Came {
+    let get = |k: &str| answer.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(str::trim);
+    if get("good") == Some("yes") {
+        Came::Up
+    } else if let Some(unit) = get("failed") {
+        Came::Failed(unit.to_string())
+    } else {
+        Came::Late(get("leader_state").filter(|s| !s.is_empty()).unwrap_or("not running cycles").to_string())
+    }
+}
+
+/// The script that keeps what a release left in the journal, marks it bad, and says the
+/// last lines of `unit`.
+pub fn bad_script(system: &System, machine: &Machine, n: u32, unit: &str) -> String {
+    format!(
+        r#"root={root}
+for u in {units}; do
+  echo "=== $u"; journalctl --user -u $u -n 200 --no-pager -o short-monotonic 2>/dev/null
+done > "$root/releases/{n}/start.log"
+touch "$root/releases/{n}/.bad"
+journalctl --user -u {unit} -n 25 --no-pager -o cat 2>/dev/null
+"#,
+        root = shell_root(machine),
+        units = unit_list(system, machine),
+    )
+}
+
+/// The script that marks release `n` good and forgets what is old: the last `keep` good
+/// releases stay (and the current one), the others go, and environments no release uses.
+pub fn good_script(machine: &Machine, n: u32, keep: usize) -> String {
+    format!(
+        r#"root={root}
+touch "$root/releases/{n}/.good"
+rm -f "$root/releases/{n}/.bad"
+cd "$root/releases"
+current=$(readlink "$root/current" | sed 's|^releases/||')
+kept=$(ls | grep -E '^[0-9]+$' | sort -n | while read r; do [ -e "$r/.good" ] && echo $r; done | tail -n {keep} | tr '\n' ' ')
+for r in $(ls); do
+  case " $kept $current " in *" $r "*) continue;; esac
+  rm -rf "$r"
+done
+cd "$root/envs"
+for e in $(ls); do
+  used=no
+  for r in "$root/releases"/*; do [ "$(readlink "$r/env")" = "../../envs/$e" ] && used=yes; done
+  [ $used = no ] && rm -rf "$e"
+done
+true
+"#,
+        root = shell_root(machine)
+    )
+}
+
+/// The script that says which good release comes before the current one.
+pub fn previous_script(machine: &Machine) -> String {
+    format!(
+        r#"root={root}
+current=$(readlink "$root/current" 2>/dev/null | sed -n 's|^releases/\([0-9]*\)$|\1|p')
+echo "current=$current"
+for r in $(ls "$root/releases" 2>/dev/null | grep -E '^[0-9]+$' | sort -rn); do
+  if [ -n "$current" ] && [ "$r" -lt "$current" ] && [ -e "$root/releases/$r/.good" ]; then echo "previous=$r"; break; fi
+done
+"#,
+        root = shell_root(machine)
+    )
+}
+
+/// The script of `deploy status`.
+pub fn status_script(system: &System, machine: &Machine) -> String {
+    format!(
+        r#"root={root}
+current=$(readlink "$root/current" 2>/dev/null | sed -n 's|^releases/\([0-9]*\)$|\1|p')
+if [ -z "$current" ]; then echo "nothing deployed in $root"; exit 0; fi
+note="$root/releases/$current/release.txt"
+echo "release $current, from $(sed -n 's/^from=//p' "$note"), workspace $(sed -n 's/^workspace_version=//p' "$note")"
+echo "made $(date -d @$(sed -n 's/^made_at=//p' "$note") '+%F %T' 2>/dev/null), environment $(sed -n 's/^environment=//p' "$note")"
+echo "{target}: $(systemctl --user is-active {target}), $(systemctl --user is-enabled {target} 2>/dev/null) at boot"
+for unit in {units}; do
+  since=$(systemctl --user show -p ActiveEnterTimestamp --value $unit)
+  printf "  %-40s %-10s restarts %s, since %s\n" "$unit" "$(systemctl --user is-active $unit)" \
+    "$(systemctl --user show -p NRestarts --value $unit)" "${{since:--}}"
+done
+echo "releases:"
+for r in $(ls "$root/releases" | sort -n); do
+  mark=""; [ -e "$root/releases/$r/.good" ] && mark=good; [ -e "$root/releases/$r/.bad" ] && mark=bad
+  [ "$r" = "$current" ] && mark="$mark, current"
+  echo "  $r ${{mark#, }}"
+done
+echo "space: $(du -sh "$root" 2>/dev/null | cut -f1) in $root"
+"#,
+        root = shell_root(machine),
+        target = target_name(system),
+        units = unit_list(system, machine),
+    )
+}
+
+/// The command line of `deploy logs` on the machine.
+pub fn logs_command(system: &System, process: Option<&str>, follow: bool, lines: u32) -> String {
+    let units: Vec<String> = match process {
+        Some(p) => vec![service_name(system, p)],
+        None => vec![format!("{}-*", super::units::prefix(system))],
+    };
+    let mut out = format!("journalctl --user --no-pager -o short-iso -n {lines}");
+    for u in units {
+        out.push_str(&format!(" -u '{u}'"));
+    }
+    if follow {
+        out.push_str(" -f");
+    }
+    out
+}
+
+/// The script that stops the system and leaves nothing started (no release to go back to).
+pub fn stop_script(system: &System) -> String {
+    format!("systemctl --user stop {t}; systemctl --user disable {t} 2>/dev/null; true\n", t = target_name(system))
+}

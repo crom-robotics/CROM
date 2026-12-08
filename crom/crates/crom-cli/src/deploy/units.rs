@@ -78,6 +78,14 @@ pub fn script(system: &System, process: &Process) -> String {
     out
 }
 
+/// A script that runs any command in the environment of its release:
+/// `~/crom/current/bin/run crom graph`.
+pub fn run_script(system: &System) -> String {
+    let mut out = preamble(system, "Any command in the environment");
+    out.push_str("exec \"$@\"\n");
+    out
+}
+
 /// The script of the daemon of a machine, with the clock it keeps.
 pub fn cromd_script(system: &System, machine: &Machine) -> String {
     let mut out = preamble(system, "The daemon");
@@ -174,6 +182,7 @@ pub fn target_unit(system: &System, machine: &Machine) -> String {
 pub fn files(system: &System, machine: &Machine) -> Vec<(String, String, bool)> {
     let mut out = vec![
         ("bin/cromd".to_string(), cromd_script(system, machine), true),
+        ("bin/run".to_string(), run_script(system), true),
         (format!("units/{}", service_name(system, "cromd")), cromd_unit(system, machine), false),
         (format!("units/{}", target_name(system)), target_unit(system, machine), false),
     ];

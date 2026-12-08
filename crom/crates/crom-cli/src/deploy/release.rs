@@ -129,6 +129,9 @@ touch "$root/envs/{id}/.complete"
     )
 }
 
+// How work/ is built; a new way starts the build anew.
+const LAYOUT: &str = "install-in-work";
+
 /// The script that builds release `n` from `work/src` in environment `id`.
 pub fn build_script(system: &System, machine: &Machine, n: u32, id: &str) -> String {
     let packages =
@@ -142,23 +145,32 @@ ln -sfn "../../envs/{id}" "$release/env"
 set +u
 source "$release/env/activate.sh"
 cd "$root/work"
-# What was built in another environment keeps its paths: a new environment builds anew.
-if [ "$(cat build/.environment 2>/dev/null)" != "{id}" ]; then
-  rm -rf build && mkdir -p build && echo "{id}" > build/.environment
+# What was built in another environment (or by another way of building) keeps its paths:
+# it builds anew.
+if [ "$(cat build/.environment 2>/dev/null)" != "{id} {LAYOUT}" ]; then
+  rm -rf build install && mkdir -p build && echo "{id} {LAYOUT}" > build/.environment
 fi
-# What runs on a robot: optimized, without its tests. The build is kept between releases,
-# each installs in its own place: CMake is configured again to install everything there.
-if colcon build --base-paths src --build-base build --install-base "$release/install"{packages} \
-     --cmake-force-configure --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
+# What runs on a robot: optimized, without its tests. It is always built in the same place,
+# work/build and work/install (CMake keeps where it found each package), and the release
+# gets a copy of what was installed.
+if colcon build --base-paths src --build-base build --install-base install{packages} \
+     --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
      --event-handlers console_direct- > "$release/build.log" 2>&1 \
-   && [ -f "$release/install/setup.bash" ]; then
+   && [ -f install/setup.bash ]; then
   echo built=yes
 else
   echo built=no
   tail -n 40 "$release/build.log"
   exit 0
 fi
-cp -al "$root/work/src" "$release/src"
+cp -a install "$release/install"
+cp -al src "$release/src"
+# Files that name the place they were installed in (setup scripts, the ament index) would
+# follow the next build: in text, the place becomes the release's, as conda relocates.
+work_install="$(cd install && pwd -P)"
+release_install="$(cd "$release/install" && pwd -P)"
+# Binaries name it only where their sources were (panic messages, debug information).
+grep -rIlZ -F "$work_install" "$release/install" 2>/dev/null | xargs -0 -r sed -i "s|$work_install|$release_install|g"
 "#,
         root = shell_root(machine)
     )

@@ -86,6 +86,9 @@ usage: crom <command>
   doctor [--target M]               whether the machine can take the system, and what to change
   deploy [--target M] [--dry-run]   install the system on its machine and start it;
                                     --dry-run writes what would be installed, and sends nothing
+  deploy status | rollback          what runs there, releases kept; back to the previous good one
+  deploy logs [<process>] [-f] [-n N]
+                                    what the processes said, from the journal of the machine
   clock                             what time it is in the domain, and who says so
   clock pin system|sim              keep the clock of the domain the system's, or /clock's,
                                     while its cromd lives (by default it follows /clock

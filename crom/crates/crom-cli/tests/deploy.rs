@@ -17,6 +17,7 @@
 use crom_cli::deploy::doctor::{self, Level};
 use crom_cli::deploy::release;
 use crom_cli::deploy::remote::{self, Target};
+use crom_cli::deploy::start::{self, Came};
 use crom_cli::deploy::system::System;
 use crom_cli::deploy::{self, units, Request};
 use std::path::PathBuf;
@@ -580,13 +581,14 @@ fn the_scripts_for_the_machine_are_valid_shell() {
     let build = release::build_script(&s, m, 7, &id);
     for part in [
         "--packages-up-to easynav_system kobuki_driver",
-        "--cmake-force-configure",
         "-DBUILD_TESTING=OFF",
-        "--install-base \"$release/install\"",
+        "--install-base install",
+        "cp -a install \"$release/install\"",
         &format!("ln -sfn \"../../envs/{id}\" \"$release/env\""),
-        &format!("!= \"{id}\" ]; then"),
-        "cp -al \"$root/work/src\" \"$release/src\"",
-        "[ -f \"$release/install/setup.bash\" ]",
+        &format!("!= \"{id} install-in-work\" ]; then"),
+        "cp -al src \"$release/src\"",
+        "sed -i \"s|$work_install|$release_install|g\"",
+        "[ -f install/setup.bash ]",
     ] {
         assert!(build.contains(part), "no '{part}' in\n{build}");
     }
@@ -621,4 +623,132 @@ fn preparing_a_release_on_a_machine_and_its_lock() {
     let next = prepare(&m).unwrap();
     assert_eq!((next.release, next.current, next.has_environment), (11, Some(9), true), "numbers, not names");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn bash_in(script: &str) -> remote::Output {
+    let mut bash = std::process::Command::new("bash");
+    bash.arg("-s");
+    remote::run(bash, script, Duration::from_secs(20)).unwrap()
+}
+
+#[test]
+fn a_good_release_is_kept_with_the_last_good_ones_and_the_rest_goes() {
+    let dir = std::env::temp_dir().join(format!("crom-prune-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = System::parse(KOBUKI).unwrap();
+    let mut m = s.machines[0].clone();
+    m.root = dir.to_str().unwrap().to_string();
+    let release = |n: &str, mark: Option<&str>, env: &str| {
+        let r = dir.join("releases").join(n);
+        std::fs::create_dir_all(&r).unwrap();
+        if let Some(mark) = mark {
+            std::fs::write(r.join(mark), "").unwrap();
+        }
+        std::os::unix::fs::symlink(format!("../../envs/{env}"), r.join("env")).unwrap();
+    };
+    for e in ["old", "mid", "new", "unused"] {
+        std::fs::create_dir_all(dir.join("envs").join(e)).unwrap();
+    }
+    // Good ones 1..=7 (old and mid environments), a bad one, a failed build, and the new one.
+    for n in 1..=7 {
+        release(&n.to_string(), Some(".good"), if n < 3 { "old" } else { "mid" });
+    }
+    release("8", Some(".bad"), "mid");
+    release("9-failed-1700000000", None, "mid");
+    release("10", None, "new");
+    std::os::unix::fs::symlink("releases/10", dir.join("current")).unwrap();
+    let out = bash_in(&start::good_script(&m, 10, 5));
+    assert!(out.ok(), "{}", out.stderr);
+    let mut left: Vec<String> = std::fs::read_dir(dir.join("releases"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort_by_key(|n| n.parse::<u32>().unwrap_or(u32::MAX));
+    // The last five good ones (4..=7 and 10, which is good now), nothing else.
+    let expected: Vec<String> = ["4", "5", "6", "7", "10"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(left, expected);
+    assert!(dir.join("releases/10/.good").exists());
+    let mut envs: Vec<String> =
+        std::fs::read_dir(dir.join("envs")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    envs.sort();
+    assert_eq!(envs, ["mid", "new"], "environments no release uses go");
+
+    // The previous good one is the one before the current.
+    let said = bash_in(&start::previous_script(&m)).stdout;
+    assert!(said.contains("current=10") && said.contains("previous=7"), "{said}");
+    std::fs::remove_file(dir.join("current")).unwrap();
+    std::os::unix::fs::symlink("releases/4", dir.join("current")).unwrap();
+    let said = bash_in(&start::previous_script(&m)).stdout;
+    assert!(said.contains("current=4") && !said.contains("previous="), "nothing before the oldest: {said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn how_a_start_came_out() {
+    assert_eq!(start::parse_wait("good=yes\n"), Came::Up);
+    assert_eq!(start::parse_wait("failed=crom-a-x.service\n"), Came::Failed("crom-a-x.service".into()));
+    assert_eq!(start::parse_wait("timeout=yes\nleader_state=inactive\n"), Came::Late("inactive".into()));
+    assert_eq!(start::parse_wait("timeout=yes\nleader_state=\n"), Came::Late("not running cycles".into()));
+    assert_eq!(start::parse_wait(""), Came::Late("not running cycles".into()));
+}
+
+#[test]
+fn the_start_scripts_say_what_they_do() {
+    let s = System::parse(KOBUKI).unwrap();
+    let m = &s.machines[0];
+    for (name, script) in [
+        ("switch", start::switch_script(&s, m, 3)),
+        ("wait", start::wait_script(&s, m)),
+        ("bad", start::bad_script(&s, m, 3, "crom-kobuki_nav-easynav.service")),
+        ("good", start::good_script(m, 3, 5)),
+        ("previous", start::previous_script(m)),
+        ("status", start::status_script(&s, m)),
+        ("stop", start::stop_script(&s)),
+    ] {
+        let mut bash = std::process::Command::new("bash");
+        bash.arg("-n");
+        let out = remote::run(bash, &script, Duration::from_secs(10)).unwrap();
+        assert!(out.ok(), "{name}: {}\n{script}", out.stderr);
+    }
+    let switch = start::switch_script(&s, m, 3);
+    let at = |what: &str| switch.find(what).unwrap_or_else(|| panic!("no '{what}' in\n{switch}"));
+    // Stop, units of the old release out, the new ones in, current switched at once, start.
+    assert!(at("systemctl --user stop crom-kobuki_nav.target") < at("cp \"$root/releases/3/units/"));
+    assert!(at("cp \"$root/releases/3/units/") < at("mv -T \"$root/current.new\" \"$root/current\""));
+    assert!(at("mv -T") < at("systemctl --user daemon-reload"));
+    assert!(at("daemon-reload") < at("systemctl --user start crom-kobuki_nav.target"));
+    assert!(switch.contains("systemctl --user enable crom-kobuki_nav.target"), "it starts at boot");
+    let wait = start::wait_script(&s, m);
+    assert!(wait.contains("crom lifecycle get '/system_node'") && wait.contains("end=$((SECONDS + 90))"), "{wait}");
+    assert!(wait.contains("NRestarts"), "a process started again is a failure");
+    let mut no_leader = s.clone();
+    no_leader.leader = None;
+    let steady = start::wait_script(&no_leader, m);
+    assert!(!steady.contains("lifecycle") && steady.contains("-ge 5 ]"), "{steady}");
+    assert_eq!(
+        start::logs_command(&s, Some("easynav"), true, 50),
+        "journalctl --user --no-pager -o short-iso -n 50 -u 'crom-kobuki_nav-easynav.service' -f"
+    );
+    assert!(start::logs_command(&s, None, false, 100).contains("-u 'crom-kobuki_nav-*'"));
+}
+
+#[test]
+fn status_rollback_and_logs_from_the_command_line() {
+    let f = || PathBuf::from("crom.system.yaml");
+    assert_eq!(deploy::parse(&["status"]).unwrap(), Request::Status { file: f(), target: None });
+    assert_eq!(
+        deploy::parse(&["rollback", "--target", "a"]).unwrap(),
+        Request::Rollback { file: f(), target: Some("a".into()) }
+    );
+    assert_eq!(
+        deploy::parse(&["logs", "easynav", "-f", "-n", "20"]).unwrap(),
+        Request::Logs { file: f(), target: None, process: Some("easynav".into()), follow: true, lines: 20 }
+    );
+    assert_eq!(
+        deploy::parse(&["logs"]).unwrap(),
+        Request::Logs { file: f(), target: None, process: None, follow: false, lines: 100 }
+    );
+    for bad in [&["logs", "-n", "0"][..], &["logs", "a", "b"], &["status", "-f"], &["rollback", "x"], &["logs", "-n"]] {
+        assert!(deploy::parse(bad).is_err(), "{bad:?} accepted");
+    }
 }
