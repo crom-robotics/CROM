@@ -753,3 +753,20 @@ fn a_pin_needs_a_daemon_that_keeps_it() {
     assert!(crom_cli::clock_report(&domain).unwrap().contains("Daemon: none"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_echo_that_gets_nothing_says_why() {
+    let dir = std::path::PathBuf::from(format!("/dev/shm/crom-cli-nothing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let domain = crom::Domain::with_dir(4, &dir).unwrap();
+    domain.ensure_private().unwrap();
+    let said = crom_cli::nothing_arrived(&domain, "/scan", Some(std::time::Duration::from_secs(8)));
+    assert_eq!(
+        said,
+        "nothing arrived on /scan in 8.0 s; no cromd serves domain 4: what ROS 2 nodes and other machines publish is not seen"
+    );
+    let lock = crom_shm::FileLock::try_acquire(&domain.daemon_lock()).unwrap().unwrap();
+    assert_eq!(crom_cli::nothing_arrived(&domain, "/scan", None), "nothing arrived on /scan");
+    drop(lock);
+    let _ = std::fs::remove_dir_all(&dir);
+}

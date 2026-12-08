@@ -342,6 +342,21 @@ pub fn topic_echo<S: Source>(
     Ok(printed)
 }
 
+/// What `crom topic echo` says when nothing arrived: and why that may be.
+pub fn nothing_arrived(domain: &Domain, topic: &str, waited: Option<Duration>) -> String {
+    let mut out = match waited {
+        Some(t) => format!("nothing arrived on {topic} in {:.1} s", t.as_secs_f64()),
+        None => format!("nothing arrived on {topic}"),
+    };
+    if !crom_shm::FileLock::is_held(&domain.daemon_lock()).unwrap_or(false) {
+        out.push_str(&format!(
+            "; no cromd serves domain {}: what ROS 2 nodes and other machines publish is not seen",
+            domain.id()
+        ));
+    }
+    out
+}
+
 /// Result of `crom topic hz`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rate {

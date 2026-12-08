@@ -39,6 +39,9 @@ fn run() -> Result<(), String> {
     let component = || {
         Component::builder(&format!("crom_cli_{}", std::process::id()))
             .domain(domain.clone())
+            // What ROS 2 nodes and other machines publish comes through cromd: started if
+            // it is not there, as for any component (CROM_AUTOSTART=0 still says no).
+            .autostart(true)
             .build()
             .map_err(|e| e.to_string())
     };
@@ -190,10 +193,13 @@ fn run() -> Result<(), String> {
         Command::TopicInfo { topic } => print!("{}", topic_info(&domain, &topic)?),
         Command::TopicEcho { topic, ros_type, limits } => {
             let mut registry = Registry::new(ShareDirs::from_env());
-            topic_echo(&mut component()?, &mut registry, &topic, ros_type.as_deref(), limits, |text| {
+            let printed = topic_echo(&mut component()?, &mut registry, &topic, ros_type.as_deref(), limits, |text| {
                 print!("{text}");
                 let _ = std::io::stdout().flush();
             })?;
+            if printed == 0 {
+                return Err(crom_cli::nothing_arrived(&domain, &topic, limits.timeout));
+            }
         }
         Command::TopicHz { topic, ros_type, limits } => {
             print!("{}", topic_hz(&mut component()?, &topic, ros_type.as_deref(), limits)?.report());
