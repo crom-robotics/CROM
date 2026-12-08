@@ -16,112 +16,150 @@
 //! their headers are moved.
 
 use cromd::timeline::{
-    how_far, shift_stamps, stamp_at, Change, SourceClock, MOVE_ABOVE_NS, SAME_CLOCK_RUN, STOP_BELOW_NS, WINDOW_SECONDS,
+    how_far, shift_stamps, stamp_at, Change, Clocks, HOLD_NS, MOVE_ABOVE_NS, SAME_CLOCK_RUN, STOP_BELOW_NS,
+    WINDOW_SECONDS,
 };
 
 const S: i64 = 1_000_000_000;
 const MS: i64 = 1_000_000;
 // Some instant of this machine's clock.
 const T0: i64 = 1_796_000_000 * S;
+const SCAN: [u8; 16] = [1; 16];
+const TF: [u8; 16] = [2; 16];
+const ODOM: [u8; 16] = [3; 16];
 
 // A publisher whose clock is `offset` behind, seen for `seconds` at 10 Hz, with delays
-// that go from 1 to 20 ms.
-fn feed(clock: &mut SourceClock, start: i64, offset: i64, seconds: i64) -> i64 {
-    let mut last = 0;
+// from `least` to `least` + 19 ms; its headers stamped `header` from the time of sending.
+fn feed(
+    c: &mut Clocks,
+    (gid, topic): ([u8; 16], &str),
+    start: i64,
+    offset: i64,
+    least: i64,
+    seconds: i64,
+    header: Option<i64>,
+) -> Vec<Change> {
+    let mut changes = Vec::new();
     for i in 0..seconds * 10 {
         let arrival = start + i * 100 * MS;
-        let delay = MS + (i * 7 % 20) * MS;
-        last = clock.observe(arrival - delay - offset, arrival);
+        let delay = least + (i * 7 % 20) * MS;
+        let sent = arrival - delay - offset;
+        changes.extend(c.observe(gid, topic, sent, arrival).1);
+        changes.extend(c.judge(gid, header.map(|h| sent + h), sent));
     }
-    last
+    changes
 }
 
 #[test]
 fn how_far_a_clock_is_is_the_least_delay() {
-    let mut c = SourceClock::default();
-    assert_eq!(c.offset(), None);
+    let mut c = Clocks::default();
+    assert_eq!(c.offset(&SCAN), None);
     // The first sample says all there is: its delay counts as the clock.
-    assert_eq!(c.observe(T0 - 1_440 * MS - 5 * MS, T0), 1_445 * MS);
-    let offset = feed(&mut c, T0, 1_440 * MS, 5);
-    assert_eq!(offset, 1_441 * MS, "the clock and the shortest delay");
-    // Ahead instead of behind.
-    let mut ahead = SourceClock::default();
-    assert_eq!(feed(&mut ahead, T0, -300 * MS, 3), -299 * MS);
+    assert_eq!(c.observe(SCAN, "/scan", T0 - 1_440 * MS - 5 * MS, T0).0, 1_445 * MS);
+    feed(&mut c, (SCAN, "/scan"), T0, 1_440 * MS, MS, 5, None);
+    assert_eq!(c.offset(&SCAN), Some(1_441 * MS), "the clock and the shortest delay");
     assert!(how_far(1_441 * MS).starts_with("1441 ms behind"));
     assert_eq!(how_far(-299 * MS), "299 ms ahead");
     assert_eq!(how_far(1_200_000), "1.2 ms behind");
 }
 
 #[test]
-fn a_clock_that_changes_is_followed() {
-    let mut c = SourceClock::default();
-    feed(&mut c, T0, 1_000 * MS, 5);
-    // Set right over there: the delays drop, and that is seen at once.
-    assert_eq!(feed(&mut c, T0 + 5 * S, 0, 1), MS);
-    // Set back: the delays grow, and the old least ones are forgotten after the window.
-    let after = feed(&mut c, T0 + 6 * S, 500 * MS, WINDOW_SECONDS - 1);
-    assert_eq!(after, MS, "still the least of the window");
-    let later = feed(&mut c, T0 + 6 * S + (WINDOW_SECONDS - 1) * S, 500 * MS, 2);
-    assert_eq!(later, 501 * MS);
+fn the_topics_of_one_machine_are_moved_by_exactly_the_same() {
+    // The scans travel in at least 1 ms, the transforms in at least 6: measured apart, they
+    // would be 5 ms apart. One clock: one offset, the least.
+    let mut c = Clocks::default();
+    feed(&mut c, (SCAN, "/scan"), T0, 1_500 * MS, MS, 3, Some(-10 * MS));
+    let changes = feed(&mut c, (TF, "/tf"), T0, 1_500 * MS, 6 * MS, 3, Some(-2 * MS));
+    assert_eq!(c.offset(&SCAN), c.offset(&TF));
+    assert_eq!(c.offset(&SCAN), Some(1_501 * MS));
+    assert_eq!(c.shift(&SCAN), c.shift(&TF), "the same amount for both");
+    assert!(c.shift(&SCAN).is_some());
+    // A scan and its transform, 8 ms apart over there, are 8 ms apart here.
+    let (scan, tf) = (T0 - 10 * MS, T0 - 2 * MS);
+    assert_eq!((tf + c.shift(&TF).unwrap()) - (scan + c.shift(&SCAN).unwrap()), 8 * MS);
+    let _ = changes;
+    assert_eq!(c.report().len(), 1, "{:?}", c.report());
+    assert!(c.report()[0].contains("/scan, /tf"), "{:?}", c.report());
 }
 
-// Judges `n` samples whose header goes `header_offset` from the time they were sent.
-fn judge(c: &mut SourceClock, n: u32, header_offset: Option<i64>) -> Vec<Change> {
-    (0..n).filter_map(|i| c.judge(header_offset.map(|h| T0 + i64::from(i) * MS + h), T0 + i64::from(i) * MS)).collect()
+#[test]
+fn the_offset_is_held_while_what_is_measured_stays_close() {
+    let mut c = Clocks::default();
+    feed(&mut c, (SCAN, "/scan"), T0, 1_500 * MS, MS, 3, Some(0));
+    let held = c.offset(&SCAN).unwrap();
+    // The least delays of the window change a little: the offset does not.
+    let changes = feed(&mut c, (SCAN, "/scan"), T0 + 3 * S, 1_500 * MS, MS + HOLD_NS / 2, WINDOW_SECONDS + 2, Some(0));
+    assert!(changes.is_empty(), "{changes:?}");
+    assert_eq!(c.offset(&SCAN), Some(held));
+    // It drifts beyond what is held: corrected once, for all of its topics.
+    feed(&mut c, (TF, "/tf"), T0 + 15 * S, 1_500 * MS, MS, 1, Some(0));
+    let changes = feed(&mut c, (SCAN, "/scan"), T0 + 16 * S, 1_510 * MS, MS, WINDOW_SECONDS + 2, Some(0));
+    let corrected: Vec<&Change> = changes.iter().filter(|ch| matches!(ch, Change::Corrected(..))).collect();
+    assert_eq!(corrected.len(), 1, "{changes:?}");
+    assert_eq!(c.offset(&SCAN), c.offset(&TF));
+}
+
+#[test]
+fn two_machines_are_two_clocks() {
+    let mut c = Clocks::default();
+    feed(&mut c, (SCAN, "/scan"), T0, 1_500 * MS, MS, 3, Some(0));
+    feed(&mut c, (ODOM, "/odom"), T0, 300 * MS, MS, 3, Some(0));
+    assert_eq!(c.offset(&SCAN), Some(1_501 * MS));
+    assert_eq!(c.offset(&ODOM), Some(301 * MS));
+    assert_eq!(c.report().len(), 2);
 }
 
 #[test]
 fn stamps_are_moved_when_the_headers_go_by_a_clock_that_is_off() {
-    let mut c = SourceClock::default();
-    feed(&mut c, T0, 1_440 * MS, 2);
-    // A few headers to know which clock they go by, then moved.
-    assert!(judge(&mut c, SAME_CLOCK_RUN - 1, Some(-30 * MS)).is_empty());
-    assert!(!c.moving());
-    assert_eq!(judge(&mut c, 1, Some(-30 * MS)), [Change::Started(1_441 * MS)]);
-    assert!(c.moving() && c.headers_same_clock() == Some(true));
-    assert!(judge(&mut c, 10, Some(-30 * MS)).is_empty(), "said once");
-    // A message without header, or with a zero stamp, says nothing.
-    assert!(judge(&mut c, 5, None).is_empty());
-    assert!(c.moving());
+    let mut c = Clocks::default();
+    let changes = feed(&mut c, (SCAN, "/scan"), T0, 1_440 * MS, MS, 2, Some(-30 * MS));
+    let started: Vec<&Change> = changes.iter().filter(|ch| matches!(ch, Change::Started(..))).collect();
+    assert_eq!(started.len(), 1, "said once: {changes:?}");
+    assert!(matches!(started[0], Change::Started(_, topics) if topics == &["/scan".to_string()]));
+    assert_eq!(c.shift(&SCAN), c.offset(&SCAN));
+    // A publisher of that machine on simulated time: its headers are left alone.
+    let sim = -(T0 - 120 * S);
+    feed(&mut c, (TF, "/tf"), T0, 1_440 * MS, MS, 2, Some(sim));
+    assert_eq!(c.offset(&TF), c.offset(&SCAN), "the same clock");
+    assert_eq!(c.shift(&TF), None, "but not the same time in its headers");
+    assert!(c.report()[0].contains("not those on another clock"), "{:?}", c.report());
 }
 
 #[test]
 fn a_clock_close_enough_is_left_alone_and_the_change_has_a_margin() {
-    // Synchronized: what is seen is the delay of the network.
-    let mut synced = SourceClock::default();
-    feed(&mut synced, T0, 0, 3);
-    assert!(judge(&mut synced, 10, Some(-5 * MS)).is_empty());
-    assert!(!synced.moving());
-    // Off by less than the threshold: not moved.
-    let mut close = SourceClock::default();
-    feed(&mut close, T0, MOVE_ABOVE_NS - 5 * MS, 3);
-    assert!(judge(&mut close, 10, Some(0)).is_empty());
+    let mut synced = Clocks::default();
+    feed(&mut synced, (SCAN, "/scan"), T0, 0, MS, 3, Some(-5 * MS));
+    assert_eq!(synced.shift(&SCAN), None);
+    let mut close = Clocks::default();
+    feed(&mut close, (SCAN, "/scan"), T0, MOVE_ABOVE_NS - 5 * MS, MS, 3, Some(0));
+    assert_eq!(close.shift(&SCAN), None);
     // Moved, then the clock comes closer: still moved above the lower threshold...
-    let mut c = SourceClock::default();
-    feed(&mut c, T0, 100 * MS, 2);
-    assert_eq!(judge(&mut c, SAME_CLOCK_RUN, Some(0)).len(), 1);
-    feed(&mut c, T0 + 2 * S, STOP_BELOW_NS + 2 * MS, WINDOW_SECONDS + 1);
-    assert!(judge(&mut c, 3, Some(0)).is_empty() && c.moving());
+    let mut c = Clocks::default();
+    feed(&mut c, (SCAN, "/scan"), T0, 100 * MS, MS, 2, Some(0));
+    assert!(c.shift(&SCAN).is_some());
+    feed(&mut c, (SCAN, "/scan"), T0 + 2 * S, STOP_BELOW_NS + 2 * MS, MS, WINDOW_SECONDS + 1, Some(0));
+    assert!(c.shift(&SCAN).is_some());
     // ...and left alone below it.
-    feed(&mut c, T0 + 20 * S, STOP_BELOW_NS - 5 * MS, WINDOW_SECONDS + 1);
-    assert!(matches!(judge(&mut c, 1, Some(0))[..], [Change::Stopped(_)]));
-    assert!(!c.moving());
+    let changes = feed(&mut c, (SCAN, "/scan"), T0 + 20 * S, STOP_BELOW_NS - 5 * MS, MS, WINDOW_SECONDS + 1, Some(0));
+    assert!(changes.iter().any(|ch| matches!(ch, Change::Stopped(..))), "{changes:?}");
+    assert_eq!(c.shift(&SCAN), None);
+    // Fewer headers than decide which clock they go by: not moved yet.
+    let mut young = Clocks::default();
+    for i in 0..i64::from(SAME_CLOCK_RUN - 1) {
+        let sent = T0 + i * 100 * MS;
+        young.observe(SCAN, "/scan", sent - S, sent);
+        young.judge(SCAN, Some(sent - S), sent - S);
+    }
+    assert_eq!(young.shift(&SCAN), None);
 }
 
 #[test]
-fn headers_that_go_by_another_clock_are_never_moved() {
-    // Simulated time, or a recording: far from the time of sending, whatever the clock.
-    let mut c = SourceClock::default();
-    feed(&mut c, T0, 1_440 * MS, 2);
-    let sim = -(T0 - 120 * S);
-    assert!(judge(&mut c, 20, Some(sim)).is_empty());
-    assert_eq!(c.headers_same_clock(), Some(false));
-    // Moved, and then the headers change clock: no longer.
-    let mut d = SourceClock::default();
-    feed(&mut d, T0, 1_440 * MS, 2);
-    assert_eq!(judge(&mut d, SAME_CLOCK_RUN, Some(0)).len(), 1);
-    assert!(judge(&mut d, SAME_CLOCK_RUN - 1, Some(sim)).is_empty(), "a few do not decide");
-    assert!(matches!(judge(&mut d, 1, Some(sim))[..], [Change::Stopped(_)]));
+fn a_publisher_gone_is_forgotten() {
+    let mut c = Clocks::default();
+    feed(&mut c, (SCAN, "/scan"), T0, 1_500 * MS, MS, 2, Some(0));
+    feed(&mut c, (ODOM, "/odom"), T0 + 70 * S, 300 * MS, MS, 1, Some(0));
+    assert_eq!(c.offset(&SCAN), None);
+    assert_eq!(c.report().len(), 1);
 }
 
 fn time_le(sec: i32, nanosec: u32) -> Vec<u8> {
@@ -162,4 +200,81 @@ fn moving_stamps_in_the_bytes() {
     assert_eq!(shift_stamps(&mut short, &[4, 9, 1000], S), 1, "only the one that is there");
     assert_eq!(stamp_at(&short, 4), Some(11 * S));
     assert_eq!(stamp_at(&[0, 1], 4), None);
+}
+
+#[test]
+fn two_clocks_that_come_to_measure_the_same_are_one() {
+    let mut c = Clocks::default();
+    feed(&mut c, (SCAN, "/scan"), T0, 1_500 * MS, MS, 2, Some(0));
+    // The first transform arrived very late: alone, it looked like another clock.
+    c.observe(TF, "/tf", T0 + 2 * S - 1_500 * MS - 80 * MS, T0 + 2 * S);
+    assert_ne!(c.offset(&TF), c.offset(&SCAN));
+    // Its next ones tell the truth: one clock again, and moved like the scans.
+    feed(&mut c, (TF, "/tf"), T0 + 2 * S, 1_500 * MS, 3 * MS, 1, Some(0));
+    assert_eq!(c.offset(&TF), c.offset(&SCAN));
+    assert_eq!(c.shift(&TF), c.shift(&SCAN));
+    assert_eq!(c.report().len(), 1, "{:?}", c.report());
+}
+
+#[test]
+fn a_machine_whose_clock_is_set_keeps_its_topics_together() {
+    let mut c = Clocks::default();
+    for k in 0..3 {
+        feed(&mut c, (SCAN, "/scan"), T0 + k * S, 1_500 * MS, MS, 1, Some(0));
+        feed(&mut c, (TF, "/tf"), T0 + k * S, 1_500 * MS, 4 * MS, 1, Some(0));
+    }
+    // NTP sets it 600 ms forward: both change, one after the other, and stay one clock.
+    let mut changes = Vec::new();
+    for k in 3..6 {
+        changes.extend(feed(&mut c, (SCAN, "/scan"), T0 + k * S, 900 * MS, MS, 1, Some(0)));
+        changes.extend(feed(&mut c, (TF, "/tf"), T0 + k * S, 900 * MS, 4 * MS, 1, Some(0)));
+    }
+    assert_eq!(c.report().len(), 1, "{:?}", c.report());
+    assert_eq!(c.offset(&SCAN), Some(901 * MS));
+    assert_eq!(c.shift(&SCAN), c.shift(&TF));
+    // Corrected once, for both, and nothing else: they never were apart.
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert!(
+        matches!(&changes[0], Change::Corrected(from, to, topics) if *from == 1_501 * MS && *to == 901 * MS && topics.len() == 2),
+        "{changes:?}"
+    );
+}
+
+#[test]
+fn a_publisher_of_another_clock_leaves_after_a_while() {
+    let mut c = Clocks::default();
+    feed(&mut c, (SCAN, "/scan"), T0, 1_500 * MS, MS, 2, Some(0));
+    // Another machine, 5 ms from that one at first: one clock with it, for now.
+    feed(&mut c, (ODOM, "/odom"), T0 + 2 * S, 1_505 * MS, MS, 1, Some(0));
+    assert_eq!(c.offset(&ODOM), c.offset(&SCAN));
+    // Then that machine's clock is set 300 ms back, and the scans go on as they were: after
+    // a few seconds apart, it is a clock of its own.
+    for k in 3..8 {
+        feed(&mut c, (SCAN, "/scan"), T0 + k * S, 1_500 * MS, MS, 1, Some(0));
+        feed(&mut c, (ODOM, "/odom"), T0 + k * S, 1_205 * MS, MS, 1, Some(0));
+        // The scans are never moved by what the other clock does.
+        assert_eq!(c.shift(&SCAN), Some(1_501 * MS), "at {k} s");
+    }
+    assert_eq!(c.offset(&ODOM), Some(1_206 * MS));
+    assert_eq!(c.offset(&SCAN), Some(1_501 * MS));
+    assert_eq!(c.report().len(), 2, "{:?}", c.report());
+}
+
+#[test]
+fn a_machine_whose_clock_is_set_back_is_followed_too() {
+    let mut c = Clocks::default();
+    for k in 0..3 {
+        feed(&mut c, (SCAN, "/scan"), T0 + k * S, 900 * MS, MS, 1, Some(0));
+        feed(&mut c, (TF, "/tf"), T0 + k * S, 900 * MS, 4 * MS, 1, Some(0));
+    }
+    // Set 600 ms back: the delays grow, seen when the window forgets the old ones.
+    let mut changes = Vec::new();
+    for k in 3..(4 + WINDOW_SECONDS) {
+        changes.extend(feed(&mut c, (SCAN, "/scan"), T0 + k * S, 1_500 * MS, MS, 1, Some(0)));
+        changes.extend(feed(&mut c, (TF, "/tf"), T0 + k * S, 1_500 * MS, 4 * MS, 1, Some(0)));
+        assert_eq!(c.shift(&SCAN), c.shift(&TF), "always together, at {k} s");
+    }
+    assert_eq!(c.offset(&SCAN), Some(1_501 * MS));
+    assert_eq!(c.report().len(), 1, "{:?}", c.report());
+    assert_eq!(changes.len(), 1, "once: {changes:?}");
 }

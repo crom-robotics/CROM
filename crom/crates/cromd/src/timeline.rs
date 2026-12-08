@@ -14,21 +14,30 @@
 
 //! The clocks of who publishes from outside (D-28).
 //!
-//! A ROS 2 node stamps what it publishes with its own clock, which CROM does not rule: a
-//! robot base whose clock is 1.4 s behind gives scans that look 1.4 s old and transforms
-//! that TF cannot place. Every sample carries the time it was sent by that clock (in the
-//! attachment of rmw_zenoh), and arrives at a time of this one: the least difference over
-//! the last seconds is how far that clock is from this one, plus the shortest delay of the
-//! network, as NTP does it.
+//! A ROS 2 node stamps what it publishes with the clock of its machine, which CROM does not
+//! rule: a robot base whose clock is 1.5 s behind gives scans that look 1.5 s old and
+//! transforms that TF cannot place. Every sample carries the time it was sent by that clock
+//! (in the attachment of rmw_zenoh), and arrives at a time of this one: the least difference
+//! over the last seconds is how far that clock is from this one, plus the shortest delay of
+//! the network, as NTP does it.
 //!
-//! With it, what comes from outside is stamped with the time of this machine. And when the
+//! **One offset for each clock, not for each publisher.** The scans and the transforms of a
+//! base come from different publishers, each with its own delays: measured apart, they
+//! would be moved by amounts a few milliseconds apart, and a scan would no longer meet its
+//! transform. So the publishers whose clocks measure the same (within 10 ms) are one clock,
+//! with one offset for all of them, the least any of them measured; and that offset is held:
+//! it changes only when what is measured is more than 2 ms away (a clock that drifts, or is
+//! set), and then for all of them at once. Between two changes, every stamp of a clock is
+//! moved by exactly the same amount: what was 10 ms before something else, of any topic of
+//! that machine, still is.
+//!
+//! With it, what comes from outside is stamped with the time of this machine; and when the
 //! headers of a publisher go by the clock that sent them (they are close to the time of
-//! sending) and that clock is off by more than a little, the stamps of its headers are moved
-//! to this machine's: by the same amount for all of them, so that what was 10 s before is
-//! still 10 s before. A stamp at zero ("the latest" for TF) is never moved, nor are headers
-//! that go by another clock (simulated time, a recording).
+//! sending) and that clock is off by more than a little, the stamps of its headers are
+//! moved. A stamp at zero ("the latest" for TF) is never moved, nor are headers that go by
+//! another clock (simulated time, a recording).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 /// How long the least delay is looked for: a change of the clock over there is followed
 /// within this time.
@@ -41,91 +50,248 @@ pub const STOP_BELOW_NS: i64 = 10_000_000;
 pub const SAME_CLOCK_NS: i64 = 1_000_000_000;
 /// Messages in a row that decide which clock the headers go by.
 pub const SAME_CLOCK_RUN: u32 = 3;
+/// Publishers whose clocks measure closer than this are one clock.
+pub const SAME_SOURCE_NS: i64 = 10_000_000;
+/// The offset of a clock is changed only when what is measured is further than this.
+pub const HOLD_NS: i64 = 2_000_000;
+/// A publisher that measures apart from the others of its clock for this long is of another.
+pub const APART_SECONDS: i64 = 3;
+/// A publisher not heard of for this long is forgotten.
+pub const FORGET_SECONDS: i64 = 60;
 
-/// What the clock of one publisher outside does, as seen from here.
+// One publisher outside.
 #[derive(Debug, Clone, Default)]
-pub struct SourceClock {
+struct Publisher {
     // The least (arrival - sending) of each second, the last ones.
     minima: VecDeque<(i64, i64)>,
     // Whether its headers go by its clock: decided by runs of messages.
     headers_same: Option<bool>,
     run: (bool, u32),
+    // Its clock, once it has one.
+    clock: Option<u32>,
+    // Since when it measures apart from the others of its clock.
+    apart_since: Option<i64>,
+    topics: BTreeSet<String>,
+    last_second: i64,
+}
+
+impl Publisher {
+    fn measured(&self) -> Option<i64> {
+        self.minima.iter().map(|(_, least)| *least).min()
+    }
+}
+
+// One clock outside: the publishers that go by it, and what is done with their stamps.
+#[derive(Debug, Clone)]
+struct Clock {
+    // What its publishers measure: the least of them.
+    measured: i64,
+    // What is added to its stamps: held while it is close to what is measured.
+    applied: i64,
     moving: bool,
 }
 
-/// What changed in what is done with the stamps of a publisher.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What changed in what is done with the stamps of a clock outside.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
-    /// Its stamps are moved from now on, by this many nanoseconds.
-    Started(i64),
-    /// They are not any more; its clock is this far now.
-    Stopped(i64),
+    /// Its stamps are moved from now on, by this many nanoseconds; its topics.
+    Started(i64, Vec<String>),
+    /// They are moved by another amount now (it drifted, or was set): from, to.
+    Corrected(i64, i64, Vec<String>),
+    /// They are not moved any more; it is this far now.
+    Stopped(i64, Vec<String>),
 }
 
-impl SourceClock {
-    /// Takes a sample sent at `sent` by its clock and arrived at `arrival` by this one;
-    /// returns how far its clock is from this one (add it to go from there to here).
-    pub fn observe(&mut self, sent: i64, arrival: i64) -> i64 {
+/// The clocks outside, as seen from here.
+#[derive(Debug, Clone, Default)]
+pub struct Clocks {
+    publishers: HashMap<[u8; 16], Publisher>,
+    clocks: BTreeMap<u32, Clock>,
+    next: u32,
+}
+
+impl Clocks {
+    /// Takes a sample of `topic` sent by publisher `gid` at `sent` by its clock and arrived
+    /// at `arrival` by this one; returns the offset of its clock (add it to go from there to
+    /// here) and what changed.
+    pub fn observe(&mut self, gid: [u8; 16], topic: &str, sent: i64, arrival: i64) -> (i64, Vec<Change>) {
         let difference = arrival.saturating_sub(sent);
         let second = arrival.div_euclid(1_000_000_000);
-        match self.minima.back_mut() {
+        let p = self.publishers.entry(gid).or_default();
+        match p.minima.back_mut() {
             Some((s, least)) if *s == second => *least = (*least).min(difference),
-            _ => self.minima.push_back((second, difference)),
+            _ => p.minima.push_back((second, difference)),
         }
-        while self.minima.front().is_some_and(|(s, _)| *s <= second - WINDOW_SECONDS) {
-            self.minima.pop_front();
+        while p.minima.front().is_some_and(|(s, _)| *s <= second - WINDOW_SECONDS || *s > second) {
+            p.minima.pop_front();
         }
-        // A clock that jumped back keeps old seconds ahead: they are not of this window.
-        while self.minima.front().is_some_and(|(s, _)| *s > second) {
-            self.minima.pop_front();
+        p.last_second = second;
+        if !p.topics.contains(topic) {
+            p.topics.insert(topic.to_string());
         }
-        self.offset().unwrap_or(difference)
+        let measured = p.measured().unwrap_or(difference);
+        let own = p.clock.filter(|k| self.clocks.contains_key(k));
+        // Its clock: the one it is in while it measures what that clock is taken to be, or for
+        // a few seconds after it does not (when that machine's clock is set, its publishers
+        // see it one after the other: they are corrected together, once all of them do).
+        // Otherwise one that measures the same, or a new one.
+        // Apart: far from what its clock is taken to be now. When every publisher of a clock
+        // is apart, it is that clock that changed (it was set).
+        let agrees =
+            own.is_some_and(|k| self.clocks.get(&k).is_some_and(|c| (measured - c.applied).abs() <= SAME_SOURCE_NS));
+        let p = self.publishers.get_mut(&gid).expect("just inserted");
+        p.apart_since = if agrees || own.is_none() { None } else { Some(p.apart_since.unwrap_or(second)) };
+        let stays = own.is_some() && p.apart_since.map_or(agrees, |since| second - since < APART_SECONDS);
+        let clock = match own {
+            Some(k) if stays => k,
+            _ => match self.clocks.iter().find(|(_, c)| (measured - c.measured).abs() <= SAME_SOURCE_NS) {
+                Some((k, _)) => *k,
+                None => {
+                    let k = self.next;
+                    self.next += 1;
+                    self.clocks.insert(k, Clock { measured, applied: measured, moving: false });
+                    k
+                }
+            },
+        };
+        if let Some(p) = self.publishers.get_mut(&gid) {
+            p.clock = Some(clock);
+        }
+        let changes = self.settle(second);
+        (self.clocks.get(&clock).map_or(measured, |c| c.applied), changes)
     }
 
-    /// How far its clock is from this one, if anything was seen.
-    pub fn offset(&self) -> Option<i64> {
-        self.minima.iter().map(|(_, least)| *least).min()
-    }
-
-    /// Whether the stamps of its headers are being moved.
-    pub fn moving(&self) -> bool {
-        self.moving
-    }
-
-    /// Whether its headers go by its clock, once it is known.
-    pub fn headers_same_clock(&self) -> Option<bool> {
-        self.headers_same
-    }
-
-    /// Takes the stamp of the first header of a sample sent at `sent` (`None` if it has no
-    /// header, or it is zero) and decides whether stamps are moved; says what changed.
-    pub fn judge(&mut self, header: Option<i64>, sent: i64) -> Option<Change> {
+    /// Takes the stamp of the first header of a sample of `gid` sent at `sent` (`None` if
+    /// it has no header, or it is zero): whether its headers go by its clock.
+    pub fn judge(&mut self, gid: [u8; 16], header: Option<i64>, sent: i64) -> Vec<Change> {
+        let Some(p) = self.publishers.get_mut(&gid) else { return Vec::new() };
         if let Some(stamp) = header {
             let same = stamp.saturating_sub(sent).abs() < SAME_CLOCK_NS;
-            if self.run.0 == same {
-                self.run.1 = self.run.1.saturating_add(1);
+            if p.run.0 == same {
+                p.run.1 = p.run.1.saturating_add(1);
             } else {
-                self.run = (same, 1);
+                p.run = (same, 1);
             }
-            if self.run.1 >= SAME_CLOCK_RUN {
-                self.headers_same = Some(same);
+            if p.run.1 >= SAME_CLOCK_RUN {
+                p.headers_same = Some(same);
             }
         }
-        let offset = self.offset()?;
-        let off = offset.abs();
-        let want =
-            self.headers_same == Some(true) && if self.moving { off >= STOP_BELOW_NS } else { off > MOVE_ABOVE_NS };
-        match (self.moving, want) {
-            (false, true) => {
-                self.moving = true;
-                Some(Change::Started(offset))
+        let second = p.last_second;
+        self.settle(second)
+    }
+
+    /// The offset of the clock of `gid`, if it was seen.
+    pub fn offset(&self, gid: &[u8; 16]) -> Option<i64> {
+        let p = self.publishers.get(gid)?;
+        self.clocks.get(&p.clock?).map(|c| c.applied)
+    }
+
+    /// How much the stamps of the headers of `gid` are moved: `Some` when its clock is
+    /// moved and its headers go by it.
+    pub fn shift(&self, gid: &[u8; 16]) -> Option<i64> {
+        let p = self.publishers.get(gid)?;
+        let c = self.clocks.get(&p.clock?)?;
+        (c.moving && p.headers_same == Some(true)).then_some(c.applied)
+    }
+
+    // Each clock: what its publishers measure, the offset held or changed, whether its
+    // stamps are moved. Publishers long gone, and clocks without publishers, are forgotten;
+    // two clocks that come to measure the same are one.
+    fn settle(&mut self, second: i64) -> Vec<Change> {
+        self.publishers.retain(|_, p| second - p.last_second < FORGET_SECONDS);
+        // What a publisher measured long ago says nothing of its clock now.
+        for p in self.publishers.values_mut() {
+            while p.minima.front().is_some_and(|(s, _)| *s <= second - WINDOW_SECONDS) {
+                p.minima.pop_front();
             }
-            (true, false) => {
-                self.moving = false;
-                Some(Change::Stopped(offset))
-            }
-            _ => None,
         }
+        let least = |clocks: &Self, k: u32| {
+            clocks.publishers.values().filter(|p| p.clock == Some(k)).filter_map(|p| p.measured()).min()
+        };
+        let measured: Vec<(u32, i64)> = self.clocks.keys().filter_map(|k| Some((*k, least(self, *k)?))).collect();
+        for (i, (a, ma)) in measured.iter().enumerate() {
+            let Some((b, _)) = measured[i + 1..].iter().find(|(_, mb)| (ma - mb).abs() <= SAME_SOURCE_NS) else {
+                continue;
+            };
+            // The first takes the publishers of the other, once a turn.
+            for p in self.publishers.values_mut().filter(|p| p.clock == Some(*b)) {
+                p.clock = Some(*a);
+            }
+            let moving = self.clocks.get(b).is_some_and(|c| c.moving);
+            if let Some(c) = self.clocks.get_mut(a) {
+                c.moving |= moving;
+            }
+            break;
+        }
+        let mut members: BTreeMap<u32, Vec<&Publisher>> = BTreeMap::new();
+        for p in self.publishers.values() {
+            if let Some(k) = p.clock {
+                members.entry(k).or_default().push(p);
+            }
+        }
+        self.clocks.retain(|k, _| members.contains_key(k));
+        let mut changes = Vec::new();
+        for (k, c) in self.clocks.iter_mut() {
+            let ps = &members[k];
+            // What the publishers that agree measure: one apart for a while (another clock,
+            // or the first to see this one set) does not count yet.
+            let apart = ps.iter().any(|p| p.apart_since.is_some());
+            let agreeing = ps.iter().filter(|p| p.apart_since.is_none()).filter_map(|p| p.measured()).min();
+            let Some(measured) = agreeing.or_else(|| ps.iter().filter_map(|p| p.measured()).min()) else { continue };
+            c.measured = measured;
+            let topics = || {
+                let all: BTreeSet<&String> = ps.iter().flat_map(|p| p.topics.iter()).collect();
+                all.into_iter().cloned().collect::<Vec<_>>()
+            };
+            // Less is a better measurement, or the clock set forward. More is believed when
+            // all of its publishers say so (it was set back), not while some are apart and
+            // others not: the one with the shortest delay may be the one missing.
+            let mixed = apart && agreeing.is_some();
+            let off = measured - c.applied;
+            if off < -HOLD_NS || (off > HOLD_NS && !mixed) {
+                if c.moving {
+                    changes.push(Change::Corrected(c.applied, measured, topics()));
+                }
+                c.applied = measured;
+            }
+            let same = ps.iter().any(|p| p.headers_same == Some(true));
+            let off = c.applied.abs();
+            let want = same && if c.moving { off >= STOP_BELOW_NS } else { off > MOVE_ABOVE_NS };
+            if want != c.moving {
+                c.moving = want;
+                changes.push(if want {
+                    Change::Started(c.applied, topics())
+                } else {
+                    Change::Stopped(c.applied, topics())
+                });
+            }
+        }
+        changes
+    }
+
+    /// What each clock outside does: one line each, for `crom clock`.
+    pub fn report(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (k, c) in &self.clocks {
+            let mut topics: BTreeSet<&String> = BTreeSet::new();
+            let mut other = false;
+            for p in self.publishers.values().filter(|p| p.clock == Some(*k)) {
+                topics.extend(p.topics.iter());
+                other |= p.headers_same == Some(false);
+            }
+            let mut list: Vec<&str> = topics.iter().take(6).map(|t| t.as_str()).collect();
+            if topics.len() > 6 {
+                list.push("...");
+            }
+            let what = match (c.moving, other) {
+                (true, false) => ", the stamps of its headers are moved",
+                (true, true) => ", the stamps of its headers are moved (not those on another clock)",
+                (false, true) => ", some headers go by another clock",
+                (false, false) => "",
+            };
+            out.push(format!("a clock {}{what}: {}", how_far(c.applied), list.join(", ")));
+        }
+        out
     }
 }
 

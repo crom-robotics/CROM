@@ -1443,24 +1443,27 @@ fn wall() -> i64 {
 fn what_comes_from_a_clock_that_is_off_is_moved_to_the_clock_of_this_machine() {
     let f = Fixture::new();
     let mut c = f.component("/", "listener");
-    let topics = ["/scan", "/synced", "/simulated"];
+    // The scans and the transforms of one base, a node of a synchronized machine, and a node
+    // of the base on simulated time.
+    let topics = ["/scan", "/synced", "/simulated", "/scan_tf"];
     let mut inputs: Vec<_> =
         topics.iter().map(|t| c.connect_with::<Stamped>(t, Options::with_capacity(128)).unwrap()).collect();
-    f.wait_stats("the three bridges", |s| s.inbound == 3);
+    f.wait_stats("the four bridges", |s| s.inbound == 4);
     let key = |t: &str| topic_key(DOMAIN, t, STAMPED, &hash_of(STAMPED), None).unwrap();
     let publishers: Vec<_> = topics.iter().map(|t| f.ext.declare_publisher(&key(t)).unwrap()).collect();
     const BEHIND: i64 = 1_500_000_000;
     // The base of a robot whose clock is 1.5 s behind, stamping its scans 10 ms before
     // sending them; a node of a synchronized machine; a node on simulated time.
     let sent = |i: usize, now: i64| match i {
-        0 | 2 => now - BEHIND,
-        _ => now,
+        1 => now,
+        _ => now - BEHIND,
     };
     let header = |i: usize, k: i64, sent: i64| match i {
         2 => 100_000_000_000 + k * 50_000_000,
+        3 => sent - 7_000_000,
         _ => sent - 10_000_000,
     };
-    let mut last = [0i64; 3];
+    let mut last = [0i64; 4];
     for k in 0..40 {
         for (i, publisher) in publishers.iter().enumerate() {
             let now = wall();
@@ -1480,6 +1483,7 @@ fn what_comes_from_a_clock_that_is_off_is_moved_to_the_clock_of_this_machine() {
         eventually("the last one", || input.get().unwrap().filter(|m| m.data == "39").cloned())
     };
     let (scan, synced, simulated) = (latest(&mut inputs[0]), latest(&mut inputs[1]), latest(&mut inputs[2]));
+    let transform = latest(&mut inputs[3]);
     let now = wall();
     // Behind: its header, and the time it is stamped with, are of this clock.
     assert!((now - ns(&scan)).abs() < 500_000_000, "moved to now: {} ms off", (now - ns(&scan)) / 1_000_000);
@@ -1488,6 +1492,9 @@ fn what_comes_from_a_clock_that_is_off_is_moved_to_the_clock_of_this_machine() {
         let age = input.info().unwrap().age();
         assert!(age < Duration::from_millis(500), "every sample stamped when it was sent, here: {age:?}");
     }
+    // A scan and a transform of the same machine: moved by exactly the same, so that they are
+    // as far apart here as they were there, to the nanosecond.
+    assert_eq!(ns(&transform) - ns(&scan), last[3] - last[0]);
     // Synchronized, or on another clock: the headers as they were sent.
     assert_eq!(ns(&synced), last[1]);
     assert_eq!(ns(&simulated), last[2]);
@@ -1505,12 +1512,16 @@ fn what_comes_from_a_clock_that_is_off_is_moved_to_the_clock_of_this_machine() {
     let status = Domain::with_dir(DOMAIN, &f.dir).unwrap().daemon_clock();
     let said = eventually("the clocks outside said", || {
         let text = std::fs::read_to_string(&status).ok()?;
-        text.contains("outside /scan").then_some(text)
+        text.contains("outside a clock 15").then_some(text)
     });
-    let line =
-        |topic: &str| said.lines().find(|l| l.starts_with(&format!("outside {topic}:"))).unwrap_or("").to_string();
-    assert!(line("/scan").contains(" ms behind, the stamps of its headers are moved"), "{said}");
-    assert!(line("/simulated").contains("its headers go by another clock"), "{said}");
-    assert!(!line("/synced").contains("moved") && line("/synced").contains("behind"), "{said}");
+    // Two clocks outside: the base's (its scans, its transforms, its node on simulated time)
+    // and the synchronized machine's.
+    let clocks: Vec<&str> = said.lines().filter(|l| l.starts_with("outside ")).collect();
+    assert_eq!(clocks.len(), 2, "{said}");
+    let base = clocks.iter().find(|l| l.contains("/scan")).unwrap();
+    assert!(base.contains("ms behind, the stamps of its headers are moved (not those on another clock)"), "{said}");
+    assert!(base.ends_with(": /scan, /scan_tf, /simulated"), "{said}");
+    let other = clocks.iter().find(|l| l.contains("/synced")).unwrap();
+    assert!(!other.contains("moved") && other.ends_with(": /synced"), "{said}");
     assert_eq!(f.stats().errors, 0);
 }

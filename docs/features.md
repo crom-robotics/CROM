@@ -252,10 +252,20 @@ measures it). With it, the daemon:
 - stamps what comes from outside with the time of this machine, so that ages, `max_age`
   and freshness mean what they say;
 - moves the stamps of its headers (every `std_msgs/Header` of the message, those of a
-  `TFMessage` too) to the clock of this machine, when that publisher's clock is off by more
-  than 20 ms and its headers go by that clock. All of them by the same amount: what was
-  10 s before is still 10 s before. A stamp at zero ("the latest" for TF) is left as it is,
-  and so are headers that go by another clock (simulated time, a recording).
+  `TFMessage` too) to the clock of this machine, when that clock is off by more than 20 ms
+  and the headers go by it. A stamp at zero ("the latest" for TF) is left as it is, and so
+  are headers that go by another clock (simulated time, a recording).
+
+**One offset for each clock, held.** The scans and the transforms of a base come from
+different publishers, with different delays: measured apart, they would be moved by
+amounts a few milliseconds apart, and a scan would no longer meet its transform. So the
+publishers whose clocks measure the same (within 10 ms) are one clock, with one offset for
+all of them; and that offset is held, changed only when the clock drifts or is set (by
+more than 2 ms), and then for all of them at once. What was 3 ms after something else, of
+any topic of that machine, is 3 ms after it here, to the nanosecond. When that machine's
+clock is set, its topics see it one after the other: nothing changes until all of them
+do, and then they change together; a publisher that stays apart for 3 s is of another
+clock.
 
 Nothing is set: `crom clock` lists how far each clock outside is, and the daemon says when
 it starts or stops moving stamps:
@@ -266,7 +276,7 @@ Source: system
 Now:    1796764155.238813832
 Daemon: auto: the system's, until a node publishes /clock
 Clocks outside:
-  /scan: a publisher 1500 ms behind, the stamps of its headers are moved
+  a clock 1500 ms behind, the stamps of its headers are moved: /scan, /tf
 ```
 
 The first messages of a publisher, until it is known which clock its headers go by (three

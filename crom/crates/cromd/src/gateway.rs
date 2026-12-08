@@ -16,7 +16,7 @@
 
 use crate::common::Common;
 use crate::services::{Context, Services, SlotReader, Step};
-use crate::timeline::{self, Change, SourceClock};
+use crate::timeline::{self, Change, Clocks};
 use crom_core::domain::Domain;
 use crom_core::endpoint::{scan, Direction, EndpointRecord};
 use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
@@ -27,7 +27,7 @@ use crom_zenoh::protocol::{
     topic_key, Attachment, Durability, Endpoint, Entity, EntityKind, Qos, Reliability, CPU_BACKEND, LIVELINESS_PREFIX,
 };
 use crom_zenoh::session::{Config, Publisher, SampleKind, Session, SessionError, Subscriber, Token};
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -288,6 +288,7 @@ impl Gateway {
             clock_status: String::new(),
             sources_written: None,
             common,
+            outside_clocks: Arc::new(Mutex::new(Clocks::default())),
             session,
             zid: zid.clone(),
             counters: counters.clone(),
@@ -428,6 +429,8 @@ struct State {
     sources_written: Option<Instant>,
     // The common time of the machines of the domain (D-27). Before the session.
     common: Common,
+    // The clocks of the publishers outside, shared by every topic that comes in (D-28).
+    outside_clocks: Arc<Mutex<Clocks>>,
     session: Session,
     zid: String,
     counters: Arc<Counters>,
@@ -568,10 +571,8 @@ impl State {
             if !self.common.status().is_empty() {
                 text.push_str(&format!("common {}\n", self.common.status()));
             }
-            for inbound in self.inbound.values() {
-                for line in inbound.sink.clocks() {
-                    text.push_str(&format!("outside {line}\n"));
-                }
+            for line in self.outside_clocks.lock().unwrap_or_else(|e| e.into_inner()).report() {
+                text.push_str(&format!("outside {line}\n"));
             }
             if let Err(e) = std::fs::write(self.config.domain.daemon_clock(), text) {
                 self.problem("clock status".into(), &format!("cannot say which clock it keeps: {e}"));
@@ -971,7 +972,7 @@ impl State {
                 counters: self.counters.clone(),
                 clock: self.clock.clone(),
                 interfaces: self.config.interfaces.clone(),
-                sources: Mutex::new(HashMap::new()),
+                clocks: self.outside_clocks.clone(),
                 headers: Mutex::new(None),
             });
             let live = sink.clone();
@@ -1180,8 +1181,8 @@ struct InboundSink {
     counters: Arc<Counters>,
     clock: Arc<crom_shm::ClockReader>,
     interfaces: crom_idl::ShareDirs,
-    // The clock of each publisher outside, by its id (D-28).
-    sources: Mutex<HashMap<[u8; 16], SourceClock>>,
+    // The clocks outside, shared with every other topic that comes in (D-28).
+    clocks: Arc<Mutex<Clocks>>,
     // Where the headers of the type are, once its description was looked for (`None`
     // inside: it is not installed here).
     headers: Mutex<Option<Option<crom_idl::cdr::Codec>>>,
@@ -1191,6 +1192,30 @@ struct InboundSink {
 const CLOCK_DDS_TYPE: &str = "rosgraph_msgs::msg::dds_::Clock_";
 /// The type of `/clock`.
 const CLOCK_TYPE: &str = "rosgraph_msgs/msg/Clock";
+// What changed in the clocks outside, said in the log of the daemon.
+fn say(changes: &[Change]) {
+    for change in changes {
+        match change {
+            Change::Started(by, topics) => eprintln!(
+                "cromd: a clock outside is {} ({}): the stamps of its headers are moved to this machine's",
+                timeline::how_far(*by),
+                topics.join(", ")
+            ),
+            Change::Corrected(from, to, topics) => eprintln!(
+                "cromd: a clock outside went from {} to {} ({}): its stamps are moved by that now",
+                timeline::how_far(*from),
+                timeline::how_far(*to),
+                topics.join(", ")
+            ),
+            Change::Stopped(by, topics) => eprintln!(
+                "cromd: a clock outside is {} now ({}): its stamps are left as they come",
+                timeline::how_far(*by),
+                topics.join(", ")
+            ),
+        }
+    }
+}
+
 /// The header whose stamps are moved to the clock of this machine.
 const HEADER_TYPE: &str = "std_msgs/msg/Header";
 
@@ -1266,9 +1291,14 @@ impl InboundSink {
         let arrival = if source == crom_shm::ClockSource::Common { self.clock.now_ns() } else { now_ns() };
         let (stamp, offset) = match (system, &attachment) {
             (true, Some(a)) => {
-                let mut sources = self.sources.lock().unwrap_or_else(|e| e.into_inner());
-                let source = sources.entry(a.gid).or_default();
-                let offset = if live { Some(source.observe(a.timestamp_ns, arrival)) } else { source.offset() };
+                let mut clocks = self.clocks.lock().unwrap_or_else(|e| e.into_inner());
+                let offset = if live {
+                    let (offset, changes) = clocks.observe(a.gid, &self.record.topic, a.timestamp_ns, arrival);
+                    say(&changes);
+                    Some(offset)
+                } else {
+                    clocks.offset(&a.gid)
+                };
                 let stamp = offset.map_or(a.timestamp_ns, |o| a.timestamp_ns.saturating_add(o));
                 (stamp.min(arrival), offset)
             }
@@ -1298,8 +1328,8 @@ impl InboundSink {
         match writer.loan(len) {
             Ok(mut loan) => {
                 if fill(&mut loan) {
-                    if let (Some(a), Some(offset)) = (&attachment, offset) {
-                        self.move_stamps(&mut loan, a, offset, live);
+                    if let (Some(a), Some(_)) = (&attachment, offset) {
+                        self.move_stamps(&mut loan, a, live);
                     }
                     if let Some(history) = history {
                         // It fits: the topic is about to take it.
@@ -1322,8 +1352,9 @@ impl InboundSink {
     }
 
     // Moves the stamps of the headers of a sample to this machine's clock, when its
-    // publisher's goes by another one (see `timeline`).
-    fn move_stamps(&self, bytes: &mut [u8], attachment: &Attachment, offset: i64, live: bool) {
+    // publisher's goes by another one (see `timeline`): by the offset of that clock, the
+    // same for every topic that comes from it.
+    fn move_stamps(&self, bytes: &mut [u8], attachment: &Attachment, live: bool) {
         let found = {
             let mut headers = self.headers.lock().unwrap_or_else(|e| e.into_inner());
             let codec = headers.get_or_insert_with(|| {
@@ -1338,46 +1369,14 @@ impl InboundSink {
         if found.is_empty() {
             return;
         }
-        let mut sources = self.sources.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(source) = sources.get_mut(&attachment.gid) else { return };
+        let mut clocks = self.clocks.lock().unwrap_or_else(|e| e.into_inner());
         if live {
             let first = timeline::stamp_at(bytes, found[0]);
-            match source.judge(first, attachment.timestamp_ns) {
-                Some(Change::Started(by)) => eprintln!(
-                    "cromd: {}: the clock of a publisher is {}: the stamps of its headers are moved to this machine's",
-                    self.record.topic,
-                    timeline::how_far(by)
-                ),
-                Some(Change::Stopped(by)) => eprintln!(
-                    "cromd: {}: the clock of a publisher is {} now: its stamps are left as they come",
-                    self.record.topic,
-                    timeline::how_far(by)
-                ),
-                None => {}
-            }
+            say(&clocks.judge(attachment.gid, first, attachment.timestamp_ns));
         }
-        if source.moving() {
-            timeline::shift_stamps(bytes, &found, offset);
+        if let Some(shift) = clocks.shift(&attachment.gid) {
+            timeline::shift_stamps(bytes, &found, shift);
         }
-    }
-
-    // What the clocks of its publishers do: one line each.
-    fn clocks(&self) -> Vec<String> {
-        let sources = self.sources.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out: Vec<String> = sources
-            .values()
-            .filter_map(|s| {
-                let offset = s.offset()?;
-                let what = match (s.moving(), s.headers_same_clock()) {
-                    (true, _) => ", the stamps of its headers are moved",
-                    (false, Some(false)) => ", its headers go by another clock",
-                    _ => "",
-                };
-                Some(format!("{}: a publisher {}{what}", self.record.topic, timeline::how_far(offset)))
-            })
-            .collect();
-        out.sort();
-        out
     }
 
     fn create(&self) -> Option<(Writer, Option<crom_shm::HistoryWriter>)> {
