@@ -146,6 +146,16 @@ crom_status_t crom_component_create_with(
   const char * name, const char * node_namespace, const char * const * arguments, size_t count,
   crom_component_t ** component);
 
+/* Makes the life cycle of `leader` the life cycle of `component` too: several components
+ * of one process that are configured, activated and shut down as one. Every cycle of
+ * `component` then follows where the main cycles of `leader` take it. Before `component`
+ * has any cycle. */
+crom_status_t crom_component_follow(crom_component_t * component, crom_component_t * leader);
+
+/* Where a component is in its life: a crom_state_t. What its main cycles last made of it
+ * (or those of the component it follows); unconfigured before they start. */
+crom_status_t crom_component_state(crom_component_t * component, int32_t * state);
+
 /* Its inputs and outputs keep working and are destroyed on their own. */
 void crom_component_destroy(crom_component_t * component);
 

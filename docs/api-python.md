@@ -172,6 +172,11 @@ The run ends with `crom.Stop.FINALIZED` when the component is shut down. `heater
 A component with `on_transition`, or with a `start` other than `'active'`, is a managed
 node for ROS 2 as well: `ros2 lifecycle nodes|get|list|set` work on it.
 
+Several components of one process can have **one life cycle**: `sensors.follow(system)`,
+before `sensors` has any cycle, makes the life cycle of `system` its own. Every cycle of
+`sensors` then follows where the main cycles of `system` take it, and it is `system` that
+is asked for transitions. `component.state` tells where a component is.
+
 ### Several components in a fixed order: `crom.Sequence`
 
 ```python

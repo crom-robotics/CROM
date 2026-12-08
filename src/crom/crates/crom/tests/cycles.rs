@@ -213,6 +213,120 @@ fn the_cycles_with_a_name_follow_the_life_cycle_the_main_one_drives() {
     });
 }
 
+#[test]
+fn components_of_a_process_share_one_life_cycle() {
+    let t = TestDomain::new();
+    let leader = t.component("system");
+    let (mut sensors, mut control) = (t.component("sensors"), t.component("control"));
+    sensors.follow(&leader).unwrap();
+    control.follow(&leader).unwrap();
+    // Said once, before it has cycles, and never of itself.
+    let refused = |result: Result<(), Error>| match result {
+        Err(Error::Cycle { name, reason }) => format!("{name}: {reason}"),
+        other => panic!("not refused: {other:?}"),
+    };
+    let mut alone = t.component("alone");
+    let same = t.component("alone");
+    assert!(refused(control.follow(&leader)).contains("already follows"));
+    assert!(refused(control.follow(&sensors)).contains("already follows"), "the same life cycle, through another");
+    let busy = Cycle::for_component(&alone, every(5)).unwrap();
+    assert!(refused(alone.follow(&leader)).contains("already has cycles"));
+    drop(busy);
+    drop(same);
+    assert_eq!(
+        (leader.state(), sensors.state(), control.state()),
+        (State::Unconfigured, State::Unconfigured, State::Unconfigured)
+    );
+
+    let counts = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+    let log: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        // A fast sequence with cycles "rt" of the two followers, in its own thread.
+        let fast = scope.spawn(|| {
+            let mut sequence = Sequence::new();
+            sequence
+                .add(&sensors, (), |ctx, ()| {
+                    counts[0].fetch_add(1, Ordering::SeqCst);
+                    if stop.load(Ordering::SeqCst) {
+                        ctx.stop();
+                    }
+                    Ok(())
+                })
+                .unwrap()
+                .cycle("rt");
+            sequence
+                .add(&control, (), |_, ()| {
+                    counts[1].fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+                .unwrap()
+                .cycle("rt");
+            sequence.run(every(1)).unwrap()
+        });
+        // The slow one: the leader, with code for its transitions, and the main cycles of
+        // a follower after it.
+        let slow = scope.spawn(|| {
+            let mut sequence = Sequence::new();
+            sequence
+                .add_managed(&leader, (), |event, ()| {
+                    match event {
+                        Event::Transition(transition) => log.lock().unwrap().push(transition.name().to_string()),
+                        Event::Step(ctx) => {
+                            if stop.load(Ordering::SeqCst) {
+                                ctx.stop();
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+                .unwrap()
+                .start_in(State::Inactive);
+            sequence
+                .add(&control, (), |_, ()| {
+                    counts[2].fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+                .unwrap();
+            sequence.run(every(5)).unwrap()
+        });
+        // Inactive: configured once, and nobody works.
+        wait_for("the leader to be inactive", || leader.state() == State::Inactive);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(counts.iter().map(|c| c.load(Ordering::SeqCst)).sum::<u64>(), 0);
+        assert_eq!((sensors.state(), control.state()), (State::Inactive, State::Inactive));
+        // The life cycle is asked of the leader: nobody else makes transitions.
+        assert_eq!(t.ask("/control", Transition::Activate), TRANSITION_INVALID);
+        assert_eq!(t.ask("/sensors:rt", Transition::Activate), TRANSITION_INVALID);
+        assert_eq!(leader.state(), State::Inactive);
+
+        assert_eq!(t.ask("/system", Transition::Activate), TRANSITION_OK);
+        wait_for("everybody to work", || counts.iter().all(|c| c.load(Ordering::SeqCst) >= 3));
+        assert_eq!((sensors.state(), control.state()), (State::Active, State::Active));
+        for name in ["/system", "/sensors:rt", "/control:rt", "/control"] {
+            assert_eq!(State::from_code(t.status(name).status.lifecycle), Some(State::Active), "{name}");
+        }
+
+        assert_eq!(t.ask("/system", Transition::Deactivate), TRANSITION_OK);
+        wait_for("the followers to see it", || {
+            State::from_code(t.status("/sensors:rt").status.lifecycle) == Some(State::Inactive)
+                && State::from_code(t.status("/control").status.lifecycle) == Some(State::Inactive)
+        });
+        let frozen: Vec<u64> = counts.iter().map(|c| c.load(Ordering::SeqCst)).collect();
+        std::thread::sleep(Duration::from_millis(20));
+        let later: Vec<u64> = counts.iter().map(|c| c.load(Ordering::SeqCst)).collect();
+        assert!(later.iter().zip(&frozen).all(|(l, f)| l <= &(f + 1)), "{frozen:?} then {later:?}");
+
+        assert_eq!(t.ask("/system", Transition::Activate), TRANSITION_OK);
+        wait_for("everybody to work again", || counts[2].load(Ordering::SeqCst) > later[2]);
+        stop.store(true, Ordering::SeqCst);
+        fast.join().unwrap();
+        slow.join().unwrap();
+        // Only the leader ran code for the transitions, once each.
+        assert_eq!(*log.lock().unwrap(), ["configure", "activate", "deactivate", "activate"]);
+    });
+}
+
 // Runs a sequence of `cycles` cycles every 10 ms whose first stage counts them, and returns
 // in which of them each of the other stages ran, with the report.
 fn paced(t: &TestDomain, cycles: u64, periods_us: &[u64]) -> (Vec<Vec<u64>>, crom::SequenceReport) {

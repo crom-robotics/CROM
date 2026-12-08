@@ -726,12 +726,15 @@ impl Cycle {
         cycle.trace = Some(trace.map_err(Error::Shm)?);
         cycle.clock = Some(component.clock().clone());
         cycle.life = Some(component.life().clone());
-        if cycle_name.is_some() {
+        if cycle_name.is_none() {
+            // The parameters are served by the main cycle, whoever leads the life cycle.
+            cycle.params = Some(component.params().clone());
+        }
+        if cycle_name.is_some() || component.follows() {
             cycle.follows = true;
             cycle.startup = [None, None];
             cycle.state = component.state();
         } else {
-            cycle.params = Some(component.params().clone());
             if schedule.offers_lifecycle_services() {
                 // Where `lifecycle_msgs` is not installed there are none, and nothing else changes.
                 cycle.lifecycle = LifecycleServices::create(component);

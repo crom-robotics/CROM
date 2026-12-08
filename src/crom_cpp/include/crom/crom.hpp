@@ -1709,6 +1709,26 @@ public:
   Component(Component &&) noexcept = default;
   Component & operator=(Component &&) noexcept = default;
 
+  /// Makes the life cycle of `leader` the life cycle of this component too: several
+  /// components of one process that are configured, activated and shut down as one.
+  ///
+  /// From then on every cycle of this component follows where the main cycles of the
+  /// leader take it: their steps run while the leader is active, and they end when it is
+  /// shut down. Call it before the component has any cycle.
+  void follow(Component & leader)
+  {
+    detail::check(crom_component_follow(handle_.get(), leader.handle_.get()));
+  }
+
+  /// Where the component is in its life: what its main cycles last made of it (or those of
+  /// the component it follows). Unconfigured before they start.
+  State state()
+  {
+    std::int32_t now = 0;
+    detail::check(crom_component_state(handle_.get(), &now));
+    return static_cast<State>(now);
+  }
+
   /// Connects to a topic for reading. The topic does not need to exist yet: get() returns
   /// null until someone writes it.
   template<typename T>

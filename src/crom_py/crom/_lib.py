@@ -181,6 +181,8 @@ def _declare(lib):
         'crom_last_error': (char_p, []),
         'crom_component_create': (c.c_int, [char_p, char_p, out_ptr]),
         'crom_component_create_in': (c.c_int, [char_p, char_p, c.c_uint32, char_p, out_ptr]),
+        'crom_component_follow': (c.c_int, [void_p, void_p]),
+        'crom_component_state': (c.c_int, [void_p, c.POINTER(c.c_int32)]),
         'crom_component_create_with': (c.c_int, [
             char_p, char_p, c.POINTER(c.c_char_p), c.c_size_t, out_ptr]),
         'crom_component_destroy': (None, [void_p]),

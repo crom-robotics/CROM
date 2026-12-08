@@ -223,6 +223,12 @@ down. `heater.cpp` in `crom_examples` is a complete program.
 A component with code for its transitions, or that does not start active, is a managed
 node for ROS 2 as well: `ros2 lifecycle nodes|get|list|set` work on it.
 
+Several components of one process can have **one life cycle**: `sensors.follow(system)`,
+before `sensors` has any cycle, makes the life cycle of `system` its own. Every cycle of
+`sensors` then follows where the main cycles of `system` take it: they run while it is
+active and end when it is shut down, and it is `system` that is asked for transitions and
+runs code for them. `component.state()` tells where a component is.
+
 ### Several components in a fixed order: `crom::Sequence`
 
 ```cpp

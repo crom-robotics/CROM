@@ -292,6 +292,10 @@ component keeps its own contracts, counters and traces. A component of a sequenc
 a rate of its own (thirty times per second in a sequence at fifty), kept without drift and
 shown as such, and can have code for the transitions of its life cycle.
 
+Several components of a process can share one life cycle: one of them is taken through it
+and runs the code for its transitions, and the others follow. A system made of components
+is then configured, activated and shut down as one.
+
 A component can have a fast loop and a slow one: other cycles besides its main ones, each
 with a name, its rate, its thread and its line in `crom ps` (`/controller:fast`). They
 follow the one life cycle of the component.

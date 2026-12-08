@@ -736,6 +736,39 @@ def test_a_stage_runs_its_code_for_its_transitions(domain):
         failing.run(period=0.001, max_cycles=1, handle_signals=False)
 
 
+def test_components_of_a_process_share_one_life_cycle(domain):
+    leader, sensors, control = (domain.component(name) for name in ('system', 'sensors', 'control'))
+    sensors.follow(leader)
+    control.follow(leader)
+    assert status_of(control.follow, leader) == crom.Status.ARGUMENT
+    assert status_of(control.follow, control) == crom.Status.ARGUMENT
+    assert status_of(control.follow, 'system') == crom.Status.ARGUMENT
+    assert (leader.state, control.state) == ('unconfigured', 'unconfigured')
+
+    log = []
+
+    def on_transition(name):
+        log.append(name)
+        # While its code for a transition runs, nobody has moved yet.
+        assert control.state != 'active'
+
+    sequence = crom.Sequence()
+    # The followers before the leader: in its first cycle it is not active yet for them.
+    sequence.add(sensors, lambda cycle: log.append('sensors'))
+    sequence.add(leader, lambda cycle: log.append('system'), on_transition=on_transition)
+    sequence.add(control, lambda cycle: log.append('control'))
+    whole, stages = sequence.run(period=0.002, max_cycles=2, handle_signals=False)
+    assert log == ['configure', 'activate', 'system', 'control', 'sensors', 'system', 'control']
+    assert [stage.steps for stage in stages] == [1, 2, 2]
+    assert (leader.state, sensors.state, control.state) == ('active', 'active', 'active')
+
+    # A component that already has cycles does not change whose life cycle it follows.
+    late = domain.component('late')
+    late.run(
+        lambda cycle: status_of(late.follow, leader) == crom.Status.ARGUMENT or pytest.fail('followed'),
+        period=0.001, max_cycles=1, handle_signals=False)
+
+
 def test_the_life_cycle_of_a_run(domain):
     component = domain.component('node')
     log = []

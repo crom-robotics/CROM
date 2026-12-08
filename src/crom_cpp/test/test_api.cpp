@@ -894,6 +894,51 @@ TEST(Run, a_stage_runs_its_code_for_its_transitions)
   EXPECT_THROW(failing.run(every(1ms).max_cycles(1)), std::runtime_error);
 }
 
+TEST(Run, components_of_a_process_share_one_life_cycle)
+{
+  Domain domain;
+  auto leader = domain.component("system");
+  auto sensors = domain.component("sensors");
+  auto control = domain.component("control");
+  sensors.follow(leader);
+  control.follow(leader);
+  EXPECT_EQ(status_of([&] {control.follow(leader);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {control.follow(control);}), crom::Status::Argument);
+  EXPECT_EQ(leader.state(), crom::State::Unconfigured);
+  EXPECT_EQ(control.state(), crom::State::Unconfigured);
+
+  std::vector<std::string> log;
+  int steps = 0;
+  crom::Sequence sequence;
+  // The followers before the leader: in its first cycle it is not active yet for them.
+  sequence.add(sensors, crom::Inputs(), [&](crom::Cycle &) {
+      EXPECT_EQ(sensors.state(), crom::State::Active);
+      log.push_back("sensors");
+    });
+  sequence.add(
+    leader, crom::Inputs(), [&](crom::Cycle &) {log.push_back("system"); ++steps;},
+    [&](crom::Transition transition) {
+      log.push_back(transition == crom::Transition::Configure ? "configure" : "activate");
+      // While its code for a transition runs, nobody has moved yet.
+      EXPECT_NE(control.state(), crom::State::Active);
+      return true;
+    });
+  sequence.add(control, crom::Inputs(), [&](crom::Cycle &) {log.push_back("control");});
+  const auto report = sequence.run(every(2ms).max_cycles(2));
+  EXPECT_EQ(
+    log,
+    (std::vector<std::string>{"configure", "activate", "system", "control", "sensors", "system", "control"}));
+  EXPECT_EQ(report.stages[0].steps, 1u);
+  EXPECT_EQ(report.stages[2].steps, 2u);
+  EXPECT_EQ(control.state(), crom::State::Active);
+
+  // A component that already has cycles does not change whose life cycle it follows.
+  auto late = domain.component("late");
+  late.run(every(1ms).max_cycles(1), crom::Inputs(), [&](crom::Cycle &) {
+      EXPECT_EQ(status_of([&] {late.follow(leader);}), crom::Status::Argument);
+    });
+}
+
 TEST(Run, the_life_cycle_of_a_run)
 {
   Domain domain;

@@ -396,6 +396,41 @@ pub unsafe extern "C" fn crom_component_create_with(
     })
 }
 
+/// Makes the life cycle of `leader` the life cycle of `component` too.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_follow(
+    component: *mut crom_component_t,
+    leader: *mut crom_component_t,
+) -> crom_status_t {
+    guard(|| {
+        if !component.is_null() && std::ptr::eq(component, leader) {
+            return Err(argument("a component cannot follow itself"));
+        }
+        // SAFETY: forwarded from the caller.
+        let component = unsafe { shared(component) }?;
+        // SAFETY: a non-null handle was created by this library and lives until it is destroyed.
+        let leader = unsafe { leader.as_ref() }.ok_or_else(|| argument("leader is null"))?;
+        // Two components, checked above to be different: the two locks never wait for each other
+        // in a circle, because nothing else holds both.
+        let leader = leader.locked();
+        component.locked().follow(&leader)?;
+        Ok(())
+    })
+}
+
+/// Where a component is in its life.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_state(component: *mut crom_component_t, state: *mut i32) -> crom_status_t {
+    guard(|| {
+        let out = required(state, "state")?;
+        // SAFETY: forwarded from the caller.
+        let now = unsafe { shared(component) }?.locked().state();
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(now as i32) };
+        Ok(())
+    })
+}
+
 /// Destroys a component.
 #[no_mangle]
 pub unsafe extern "C" fn crom_component_destroy(component: *mut crom_component_t) {

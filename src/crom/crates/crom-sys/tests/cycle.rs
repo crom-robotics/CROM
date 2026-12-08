@@ -622,6 +622,61 @@ fn a_component_has_cycles_with_a_name_besides_its_main_ones() {
 }
 
 #[test]
+fn a_component_follows_the_life_cycle_of_another() {
+    let t = Test::new();
+    let c_dir = c(t.dir.to_str().unwrap());
+    let make = |name: &str| {
+        let (name, mut made) = (c(name), null_mut());
+        let status = unsafe { crom_component_create_in(name.as_ptr(), null(), 4, c_dir.as_ptr(), &mut made) };
+        assert_eq!(status, CROM_OK, "{}", last_error());
+        made
+    };
+    let state = |component: *mut crom_component_t| {
+        let mut now = -1;
+        assert_eq!(unsafe { crom_component_state(component, &mut now) }, CROM_OK, "{}", last_error());
+        now
+    };
+    let (follower, busy) = (make("follower"), make("busy"));
+    assert_eq!(unsafe { crom_component_follow(follower, t.component) }, CROM_OK, "{}", last_error());
+    assert_eq!((state(t.component), state(follower)), (CROM_STATE_UNCONFIGURED, CROM_STATE_UNCONFIGURED));
+
+    // Its cycles rest until the main cycles of the leader make it active.
+    let whole = create(null_mut(), schedule(1, 0));
+    let leader = create(t.component, schedule(1, 0));
+    let following = create(follower, schedule(1, 0));
+    assert_eq!(begin(whole, &[]).kind, CROM_TICK_STEP);
+    assert_eq!(begin_within(following, whole).kind, CROM_TICK_REST);
+    assert_eq!(begin_within(leader, whole).kind, CROM_TICK_STEP);
+    end(leader, &[]);
+    assert_eq!((state(t.component), state(follower)), (CROM_STATE_ACTIVE, CROM_STATE_ACTIVE));
+    assert_eq!(begin_within(following, whole).kind, CROM_TICK_STEP);
+    end(following, &[]);
+    end(whole, &[]);
+
+    // Misuse: itself, twice, with cycles already, nobody, and no place for the answer.
+    let cycle = create(busy, schedule(1, 0));
+    let mut none = 7;
+    unsafe {
+        assert_eq!(crom_component_follow(follower, follower), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_component_follow(follower, t.component), CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("already follows"), "{}", last_error());
+        assert_eq!(crom_component_follow(busy, t.component), CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("already has cycles"), "{}", last_error());
+        assert_eq!(crom_component_follow(null_mut(), t.component), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_component_follow(busy, null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_component_state(null_mut(), &mut none), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_component_state(busy, null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(none, 7);
+        crom_cycle_destroy(cycle);
+        crom_cycle_destroy(following);
+        crom_cycle_destroy(leader);
+        crom_cycle_destroy(whole);
+        crom_component_destroy(follower);
+        crom_component_destroy(busy);
+    }
+}
+
+#[test]
 fn a_stage_with_a_longer_period_goes_at_its_own_rate() {
     let t = Test::new();
     let whole = create(null_mut(), schedule(2, 7));

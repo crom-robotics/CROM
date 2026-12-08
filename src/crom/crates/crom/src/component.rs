@@ -154,6 +154,7 @@ impl<S: Source> ComponentBuilder<S> {
             params,
             life: Arc::new(AtomicU64::new(crate::State::Unconfigured as u64)),
             cycles: Arc::new(Mutex::new(BTreeSet::new())),
+            follows: false,
         })
     }
 }
@@ -173,6 +174,8 @@ pub struct Component<S = ShareDirs> {
     // the names of the cycles it has right now ("" is the main one).
     life: Arc<AtomicU64>,
     cycles: Arc<Mutex<BTreeSet<String>>>,
+    // Its life cycle is the one of another component: see `follow`.
+    follows: bool,
 }
 
 impl Component<ShareDirs> {
@@ -233,8 +236,34 @@ impl<S: Source> Component<S> {
         &self.cycles
     }
 
-    /// Where the component is in its life: what its main cycle last made of it. A
-    /// component whose main cycle never started is unconfigured.
+    pub(crate) fn follows(&self) -> bool {
+        self.follows
+    }
+
+    /// Makes the life cycle of `leader` the life cycle of this component too: several
+    /// components of one process that are configured, activated and shut down as one.
+    ///
+    /// From then on every cycle of this component follows where the main cycle of the
+    /// leader takes it: their steps run while the leader is active, and they end when
+    /// it is shut down. Whoever asks this component for a transition is told that it is
+    /// not its to make. Call it before the component has any cycle.
+    pub fn follow<T: Source>(&mut self, leader: &Component<T>) -> Result<(), Error> {
+        let name = names::node_fqn(&self.namespace, &self.name)?;
+        let wrong = |reason: &str| Error::Cycle { name: name.clone(), reason: reason.to_string() };
+        if Arc::ptr_eq(&self.life, leader.life()) {
+            return Err(wrong("it cannot follow itself, nor a component it already follows"));
+        }
+        if !self.cycles.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+            return Err(wrong("it already has cycles: whose life cycle it follows is said before"));
+        }
+        self.life = leader.life().clone();
+        self.follows = true;
+        Ok(())
+    }
+
+    /// Where the component is in its life: what its main cycle last made of it (or the
+    /// main cycle of the component it follows). A component whose main cycle never
+    /// started is unconfigured.
     pub fn state(&self) -> crate::State {
         crate::State::from_code(self.life.load(Ordering::SeqCst)).unwrap_or(crate::State::Unconfigured)
     }

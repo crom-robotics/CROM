@@ -192,6 +192,11 @@ changes.
 The run ends with `Stop::Finalized` when the component is shut down. `heater.rs` in
 `crom_examples` is a complete program.
 
+Several components of one process can have **one life cycle**: `sensors.follow(&system)?`,
+before `sensors` has any cycle, makes the life cycle of `system` its own. Every cycle of
+`sensors` then follows where the main cycle of `system` takes it, and it is `system` that
+is asked for transitions. `component.state()` tells where a component is.
+
 ### Several components in a fixed order: `Sequence`
 
 ```rust

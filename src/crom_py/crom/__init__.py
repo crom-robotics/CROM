@@ -1385,6 +1385,28 @@ class Component(_Handle):
                 name, namespace, domain_id, directory, ctypes.byref(pointer)))
         super().__init__(pointer)
 
+    def follow(self, leader):
+        """Make the life cycle of ``leader`` the life cycle of this component too.
+
+        Several components of one process that are configured, activated and shut down as
+        one: every cycle of this component then follows where the main cycles of the leader
+        take it. Before the component has any cycle.
+        """
+        if not isinstance(leader, Component):
+            raise Error(Status.ARGUMENT, 'a component follows a crom.Component')
+        _lib.check(_lib.lib.crom_component_follow(self._get(), leader._get()))
+
+    @property
+    def state(self):
+        """Where the component is in its life.
+
+        ``'unconfigured'``, ``'inactive'``, ``'active'`` or ``'finalized'``: what its main
+        cycles last made of it, or those of the component it follows.
+        """
+        now = ctypes.c_int32()
+        _lib.check(_lib.lib.crom_component_state(self._get(), ctypes.byref(now)))
+        return {code: name for name, code in _STATES.items()}[now.value]
+
     def connect(self, message_type, topic, options=None):
         """Connect to a topic for reading. It does not need to exist yet."""
         return self._connect(_lib.lib.crom_connect_in, In, message_type, topic, options)
