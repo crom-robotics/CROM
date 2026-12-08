@@ -22,7 +22,12 @@ use crate::layout::MAX_NAME_LEN;
 
 /// Start time of process `pid` (clock ticks since boot); `None` if it is gone.
 pub(crate) fn start_time(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // A process reads its own through the file of its main thread: the same value, and one
+    // that an emulator (qemu-user, running an arm64 robot here) does not make up. qemu
+    // answers for `/proc/<own pid>/stat`, a clock tick off half of the times, and the
+    // process would look dead to the others.
+    let path = if pid == own_pid() { format!("/proc/{pid}/task/{pid}/stat") } else { format!("/proc/{pid}/stat") };
+    let stat = std::fs::read_to_string(path).ok()?;
     parse_stat(&stat)
 }
 

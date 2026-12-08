@@ -73,8 +73,12 @@ pub struct Before {
     pub release: u32,
     /// The release that runs now, if any.
     pub current: Option<u32>,
+    /// Whether that release came up well: only a good one is gone back to.
+    pub current_good: bool,
     /// Whether the environment is already there.
     pub has_environment: bool,
+    /// Whether pixi-unpack is there (for environments packed with packages built here).
+    pub has_unpacker: bool,
 }
 
 /// The script that takes the deploy lock and says what is there.
@@ -82,7 +86,7 @@ pub fn prepare_script(machine: &Machine, environment: &str) -> String {
     format!(
         r#"set -e
 root={root}
-mkdir -p "$root/envs" "$root/releases" "$root/work/src" "$root/packs" "$root/tmp"
+mkdir -p "$root/envs" "$root/releases" "$root/work/src" "$root/packs" "$root/tmp" "$root/tools"
 # One deploy at a time; a lock older than two hours is from a deploy that died.
 if ! mkdir "$root/deploying" 2>/dev/null; then
   if [ -n "$(find "$root/deploying" -maxdepth 0 -mmin +120)" ]; then rm -rf "$root/deploying"; mkdir "$root/deploying"
@@ -92,7 +96,9 @@ last=$(ls "$root/releases" | grep -E '^[0-9]+$' | sort -n | tail -1)
 echo "release=$(( ${{last:-0}} + 1 ))"
 current=$(readlink "$root/current" 2>/dev/null | sed -n 's|^releases/\([0-9]*\)$|\1|p')
 echo "current=$current"
+if [ -n "$current" ] && [ -e "$root/releases/$current/.good" ]; then echo current_good=yes; fi
 if [ -e "$root/envs/{environment}/.complete" ]; then echo env=yes; else echo env=no; fi
+if [ -x "$root/tools/pixi-unpack" ]; then echo unpacker=yes; else echo unpacker=no; fi
 "#,
         root = shell_root(machine)
     )
@@ -107,7 +113,13 @@ pub fn parse_before(answer: &str) -> Result<Before, String> {
     }
     let release = get("release").and_then(|r| r.parse().ok()).ok_or("the machine did not say the next release")?;
     let current = get("current").and_then(|c| c.parse().ok());
-    Ok(Before { release, current, has_environment: get("env") == Some("yes") })
+    Ok(Before {
+        release,
+        current,
+        current_good: get("current_good") == Some("yes"),
+        has_environment: get("env") == Some("yes"),
+        has_unpacker: get("unpacker") == Some("yes"),
+    })
 }
 
 /// The script that unpacks an environment sent to `packs/<id>.sh`, in its final place
@@ -279,5 +291,108 @@ pub fn release_note(system: &System, machine: &Machine, n: u32, id: &str, worksp
         system.name,
         machine.name,
         host.trim()
+    )
+}
+
+/// Packs the environment of `system` for `machine` with the packages built here in it: the
+/// packages from their own channel, what the user asked for at the versions of the lock,
+/// and what the solver adds for them. A plain tar, always at the same place on the
+/// machine: rsync sends only what changed from the last one.
+pub fn pack_with(
+    system: &System,
+    machine: &Machine,
+    workspace: &Path,
+    stage: &Path,
+    packages: &[PathBuf],
+    changed: bool,
+) -> Result<(String, PathBuf, bool), String> {
+    let user = std::fs::read_to_string(workspace.join("pixi.toml"))
+        .map_err(|_| format!("no pixi.toml in {}", workspace.display()))?;
+    let distro = super::packages::distro_of(&user).ok_or("pixi.toml: no RoboStack channel (robostack-<distro>)")?;
+    let explicit = super::packages::explicit_dependencies(workspace, &system.environment, &machine.platform)?;
+    // The packages asked for: `ros-<distro>-<name>-<version>-<build>.conda`.
+    let ours: Vec<String> = packages
+        .iter()
+        .filter_map(|p| p.file_name()?.to_str()?.strip_suffix(".conda").map(str::to_string))
+        .filter_map(|f| {
+            let mut parts = f.rsplitn(3, '-');
+            let (_build, _version, name) = (parts.next()?, parts.next()?, parts.next()?);
+            name.starts_with(&format!("ros-{distro}-")).then(|| name.to_string())
+        })
+        .collect();
+    let dir = stage.join("pack").join(&machine.platform);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let manifest = super::packages::pack_manifest(&distro, &machine.platform, &stage.join("channel"), &explicit, &ours);
+    let path = dir.join("pixi.toml");
+    if changed || std::fs::read_to_string(&path).ok().as_deref() != Some(manifest.as_str()) {
+        std::fs::write(&path, &manifest).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        let _ = std::fs::remove_file(dir.join("pixi.lock"));
+    }
+    let mut lock = Command::new("pixi");
+    lock.arg("lock").arg("--manifest-path").arg(&path);
+    local(lock, Duration::from_secs(1200), "solving the environment of the robot").map_err(|e| {
+        format!(
+            "{e}\nwhat the packages built here need where they run does not fit with environment '{}'",
+            system.environment
+        )
+    })?;
+    let bytes = std::fs::read(dir.join("pixi.lock")).map_err(|e| format!("no lock for the robot: {e}"))?;
+    let id = environment_id(&bytes, "here", &machine.platform);
+    let cache = workspace.join("build/crom_deploy/packs");
+    let file = cache.join(format!("{id}.tar"));
+    if file.is_file() {
+        return Ok((id, file, false));
+    }
+    std::fs::create_dir_all(&cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
+    // A package built again keeps its name (its version and build do not change with its
+    // sources): the copy pixi-pack keeps of the last one would be packed instead.
+    for p in packages {
+        if let Some(name) = p.file_name() {
+            for subdir in [machine.platform.as_str(), "noarch"] {
+                let _ = std::fs::remove_file(cache.join("packages").join(subdir).join(name));
+            }
+        }
+    }
+    let partial = cache.join(format!("{id}.partial.tar"));
+    let mut command = Command::new("pixi-pack");
+    command
+        .arg("--platform")
+        .arg(&machine.platform)
+        .arg("--output-file")
+        .arg(&partial)
+        .arg("--use-cache")
+        .arg(cache.join("packages"))
+        .arg(&dir);
+    local(command, Duration::from_secs(3600), "pixi-pack")?;
+    std::fs::rename(&partial, &file).map_err(|e| format!("cannot keep the pack: {e}"))?;
+    Ok((id, file, true))
+}
+
+/// The script that unpacks a plain pack (`packs/environment.tar`) with pixi-unpack.
+pub fn unpack_tar_script(machine: &Machine, id: &str) -> String {
+    format!(
+        r#"set -e
+root={root}
+rm -rf "$root/envs/{id}"
+TMPDIR="$root/tmp" "$root/tools/pixi-unpack" -o "$root/envs/{id}" -q "$root/packs/environment.tar"
+touch "$root/envs/{id}/.complete"
+"#,
+        root = shell_root(machine)
+    )
+}
+
+/// The script that makes release `n` of what was built here: its environment, and the
+/// sources (parameters and maps are read from them).
+pub fn prebuilt_script(machine: &Machine, n: u32, id: &str) -> String {
+    format!(
+        r#"set -e
+root={root}
+release="$root/releases/{n}"
+mkdir -p "$release"
+ln -sfn "../../envs/{id}" "$release/env"
+cp -al "$root/work/src" "$release/src"
+echo built=yes
+"#,
+        root = shell_root(machine)
     )
 }

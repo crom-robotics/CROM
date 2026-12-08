@@ -25,6 +25,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 const STEPS: usize = 7;
+// Built here: one step more.
+const STEPS_HERE: usize = 8;
 
 /// Good releases kept on a machine, to go back to.
 pub const KEEP: usize = 5;
@@ -32,6 +34,7 @@ pub const KEEP: usize = 5;
 struct Steps<'a> {
     out: &'a mut dyn Write,
     n: usize,
+    total: usize,
     started: Instant,
 }
 
@@ -39,7 +42,7 @@ impl Steps<'_> {
     fn begin(&mut self, what: &str) {
         self.n += 1;
         self.started = Instant::now();
-        let _ = write!(self.out, "  [{}/{STEPS}] {what} ... ", self.n);
+        let _ = write!(self.out, "  [{}/{}] {what} ... ", self.n, self.total);
         let _ = self.out.flush();
     }
 
@@ -83,7 +86,8 @@ impl Drop for Unlock<'_> {
 pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dyn Write) -> Result<u32, String> {
     let target = Target::parse(&machine.ssh)?;
     let _ = writeln!(out, "deploying {} to {} ({})", system.name, machine.name, machine.ssh);
-    let mut steps = Steps { out, n: 0, started: Instant::now() };
+    let total = if system.build_on == "here" { STEPS_HERE } else { STEPS };
+    let mut steps = Steps { out, n: 0, total, started: Instant::now() };
 
     steps.begin("checking the machine");
     let checks = doctor::doctor(system, machine)?;
@@ -100,11 +104,25 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
         steps.line(&format!("        warn {}", w.text));
     }
 
-    steps.begin(&format!("packing environment '{}' for {}", system.environment, machine.platform));
+    let here = system.build_on == "here";
     let cache = workspace.join("build/crom_deploy/packs");
-    let (id, pack, made) = release::pack(system, machine, workspace, &cache)?;
-    let size = std::fs::metadata(&pack).map(|m| m.len()).unwrap_or(0);
-    steps.end(&format!("{} {} MiB", if made { "packed" } else { "already packed," }, size / (1024 * 1024)));
+    let (id, pack, made) = if here {
+        steps.begin(&format!("building the packages here for {}", machine.platform));
+        let stage = workspace.join("build/crom_deploy/packages");
+        let (packages, changed) = super::packages::build_here(&system.build, workspace, &machine.platform, &stage)?;
+        steps.end(&format!("{} conda packages, {changed} built again", packages.len()));
+        steps.begin(&format!("packing environment '{}' with them", system.environment));
+        let packed = release::pack_with(system, machine, workspace, &stage, &packages, changed > 0)?;
+        let size = std::fs::metadata(&packed.1).map(|m| m.len()).unwrap_or(0);
+        steps.end(&format!("{} {} MiB", if packed.2 { "packed" } else { "already packed," }, size / (1024 * 1024)));
+        packed
+    } else {
+        steps.begin(&format!("packing environment '{}' for {}", system.environment, machine.platform));
+        let packed = release::pack(system, machine, workspace, &cache)?;
+        let size = std::fs::metadata(&packed.1).map(|m| m.len()).unwrap_or(0);
+        steps.end(&format!("{} {} MiB", if packed.2 { "packed" } else { "already packed," }, size / (1024 * 1024)));
+        packed
+    };
 
     let before: Before = release::parse_before(&on_machine(
         &target,
@@ -118,6 +136,25 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
     steps.begin("sending the environment");
     if before.has_environment {
         steps.end("already there");
+    } else if here {
+        let root = release::rsync_root(machine);
+        if !before.has_unpacker {
+            let tool = super::packages::unpacker(&machine.platform, &workspace.join("build/crom_deploy/tools"))?;
+            release::rsync(
+                &target,
+                &[tool.to_string_lossy().to_string()],
+                &format!("{root}/tools/pixi-unpack"),
+                &[],
+                Duration::from_secs(600),
+            )?;
+        }
+        // Always the same file there: what did not change is not sent again.
+        let file = pack.to_string_lossy().to_string();
+        let to = format!("{root}/packs/environment.tar");
+        release::rsync(&target, &[file], &to, &["-z".to_string(), "--partial".to_string()], Duration::from_secs(7200))?;
+        on_machine(&target, &release::unpack_tar_script(machine, &id), Duration::from_secs(1800), "unpacking")?;
+        steps.end("sent and unpacked");
+        let _ = made;
     } else {
         let root = release::rsync_root(machine);
         let file = pack.to_string_lossy().to_string();
@@ -149,13 +186,13 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
     )?;
     steps.end("sent");
 
-    steps.begin(&format!("building release {n} on the machine"));
-    let built = on_machine(
-        &target,
-        &release::build_script(system, machine, n, &id),
-        Duration::from_secs(4 * 3600),
-        "building",
-    )?;
+    let (what, script) = if here {
+        (format!("putting release {n} together"), release::prebuilt_script(machine, n, &id))
+    } else {
+        (format!("building release {n} on the machine"), release::build_script(system, machine, n, &id))
+    };
+    steps.begin(&what);
+    let built = on_machine(&target, &script, Duration::from_secs(4 * 3600), "building")?;
     if !built.lines().any(|l| l == "built=yes") {
         steps.end("FAILED");
         let failed = format!("r={}/releases; mv \"$r/{n}\" \"$r/{n}-failed-$(date +%s)\"\n", shell_root(machine));
@@ -163,7 +200,7 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
         let log: Vec<&str> = built.lines().filter(|l| *l != "built=no").collect();
         return Err(format!("the build failed on {}; its last lines:\n  {}", machine.name, log.join("\n  ")));
     }
-    steps.end("built");
+    steps.end(if here { "together" } else { "built" });
 
     steps.begin("writing the release");
     let local = workspace.join("build/crom_deploy").join(&machine.name).join(n.to_string());
@@ -210,7 +247,7 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
     let logs = remote::script(&target, &start::bad_script(system, machine, n, &unit), Duration::from_secs(60))
         .map(|o| o.stdout)
         .unwrap_or_default();
-    let back = match before.current {
+    let back = match before.current.filter(|_| before.current_good) {
         Some(previous) => {
             let switched = on_machine(
                 &target,
@@ -225,7 +262,7 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
         }
         None => {
             let _ = remote::script(&target, &start::stop_script(system), Duration::from_secs(60));
-            "there is no release to go back to: the system is stopped".to_string()
+            "there is no good release to go back to: the system is stopped".to_string()
         }
     };
     let mut text = format!("release {n} did not come up: {why}; {back}");

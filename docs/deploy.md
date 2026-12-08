@@ -45,7 +45,8 @@ domain: 0                   # ROS_DOMAIN_ID of every process
 leader: /system_node        # the release is good when it is Active...
 start_timeout: 90           # ...within this many seconds (60 by default)
 environment: robot          # the pixi environment packed for the robot (default: default)
-build: [easynav_system]     # built on the robot with what they need; everything by default
+build: [easynav_system]     # built with what they need; everything by default
+build_on: robot             # robot (the default) or here: see below
 machines:
   kobuki:
     ssh: crom@192.168.1.10  # user@host[:port], or an alias of ~/.ssh/config
@@ -77,6 +78,46 @@ for one that is not there, is an error. `crom deploy check` reads the descriptio
 says every mistake at once, with where it is; nothing is sent until it is right.
 `crom deploy --dry-run` writes the scripts and units of a release in
 `build/crom_deploy/<machine>`, to read them.
+
+## Built on the robot, or here: `build_on`
+
+With `build_on: robot` (the default) the sources are built on the robot, with colcon, in
+the environment that is sent there: what changed builds again in seconds, which is what
+you want while you develop. The environment of the robot then needs colcon, cmake and the
+compilers.
+
+With `build_on: here` the packages of `src/` are built on this computer, as conda packages
+for the platform of the robot, and the robot only unpacks them: nothing is compiled there.
+For a slow robot (a Raspberry Pi), and for a release you hand over:
+
+- each package (and the packages of the workspace it needs) is built with `pixi build`
+  for the platform of the robot, with a manifest crom writes in `build/crom_deploy` (nothing
+  is added to your sources). For another platform it is cross compiled: this amd64 computer
+  builds for an arm64 robot. CROM and the packages that use it support it;
+- they go into a channel of their own, and the environment of the robot is solved with
+  them and what your environment asks for: what they need to run is added, compilers and
+  colcon are not (the environment of the CROM examples is 314 MiB this way, 1.4 GiB with
+  what it takes to build);
+- a package is built again when its sources change, and what depends on it with it;
+- the environment goes to the robot as a plain archive, always the same file there: rsync
+  sends what changed.
+
+```
+deploying here_demo to armbot (crom@localhost:2224)
+  [1/8] checking the machine ... ready (1.3 s)
+  [2/8] building the packages here for linux-aarch64 ... 20 conda packages, 10 built again (126.5 s)
+  [3/8] packing environment 'default' with them ... packed 314 MiB (1.0 s)
+  [4/8] sending the environment ... sent and unpacked (26.0 s)
+  [5/8] sending the sources ... sent (0.7 s)
+  [6/8] putting release 4 together ... together (0.7 s)
+  [7/8] writing the release ... release 4 is ready (0.7 s)
+  [8/8] starting release 4 ... up: /metronome is Active and every process ran for 5 s (17.2 s)
+release 4 of here_demo is on armbot
+```
+
+The sources are still sent (parameters and maps are read from them). `pixi` and
+`pixi-pack` are needed here; `pixi-unpack` for the robot is fetched once and sent with the
+first environment.
 
 ## Is the robot ready? `crom doctor`
 
@@ -183,6 +224,9 @@ $ export CROM_SSH_OPTIONS="-i $PWD/fake_key"      # extra ssh options for crom
 $ crom deploy init --robot custom --ssh crom@localhost:2222 --platform linux-64
 ```
 
+`FAKE_ROBOT_PLATFORM=linux/arm64 start.sh ...` makes it an arm64 machine (a Raspberry Pi),
+emulated with qemu: slow, but what runs there is what an arm64 robot runs.
+
 `start.sh <key> <port> <name> host` puts it on the network of this computer, as a robot on
 the same network: its daemon reaches the Zenoh router and the ROS 2 nodes here (a
 simulator), and its sshd listens on the port given; its shared memory (4 GiB) is its own,
@@ -211,5 +255,4 @@ crom deploy logs [<process>|cromd] [-f] [-n N] [--target M] [--file F]
 options to every ssh and rsync (a key, a known hosts file).
 
 A description may have several machines; each is deployed with its own `--target`. Not
-there yet: every machine of a system in one go, cross compilation (the robot builds),
-signed releases.
+there yet: every machine of a system in one go, signed releases.

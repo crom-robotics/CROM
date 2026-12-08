@@ -18,6 +18,7 @@
 pub mod doctor;
 pub mod flow;
 pub mod init;
+pub mod packages;
 pub mod release;
 pub mod remote;
 pub mod start;
@@ -192,7 +193,8 @@ pub fn summary(system: &System) -> String {
         None => out.push_str(", no leader: good when every process keeps running\n"),
     }
     let build = if system.build.is_empty() { "the whole workspace".to_string() } else { system.build.join(", ") };
-    out.push_str(&format!("environment '{}', builds {build}\n", system.environment));
+    let place = if system.build_on == "here" { "here, as conda packages for the robot" } else { "on the robot" };
+    out.push_str(&format!("environment '{}', builds {build} {place}\n", system.environment));
     for m in &system.machines {
         out.push_str(&format!("machine {} ({}, {}) at {}, clock {}\n", m.name, m.ssh, m.platform, m.root, m.clock));
         for p in &m.processes {

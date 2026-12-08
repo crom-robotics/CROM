@@ -932,3 +932,13 @@ fn futex_wait_returns_for_every_benign_reason() {
     }
     sleeper.join().unwrap();
 }
+
+#[test]
+fn a_process_reads_its_own_start_as_the_others_do() {
+    // Through the file of its main thread: the value the others read in /proc/<pid>/stat
+    // (an emulator answers the other path for the process itself, a tick off at times).
+    let own = crate::proc::own_pid();
+    let theirs = std::fs::read_to_string(format!("/proc/{own}/stat")).ok().and_then(|s| crate::proc::parse_stat(&s));
+    assert_eq!(crate::proc::start_time(own), theirs);
+    assert!(theirs.is_some());
+}
