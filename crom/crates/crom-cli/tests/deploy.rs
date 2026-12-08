@@ -558,6 +558,7 @@ fn where_rsync_writes() {
         assert!(options.contains(&format!("--exclude={excluded}")), "{excluded} sent: {options}");
     }
     assert!(options.contains("--delete") && options.contains("--copy-unsafe-links"));
+    assert!(options.contains("--filter=:- .cromignore"), "{options}");
 }
 
 #[test]
@@ -849,4 +850,30 @@ fn init_writes_the_description_and_the_environment_once() {
     assert!(deploy::parse(&["init", "--robot", "kobuki"]).unwrap_err().contains("--ssh"));
     assert!(deploy::parse(&["init", "--ssh"]).is_err());
     assert!(deploy::parse(&["init", "--what"]).is_err());
+}
+
+#[test]
+fn a_cromignore_keeps_what_it_says_here() {
+    // rsync, on this machine, with the options deploy sends the sources with.
+    let dir = std::env::temp_dir().join(format!("crom-cromignore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (from, to) = (dir.join("ws"), dir.join("robot"));
+    for d in ["src/pkg/deploy/example/src", "src/pkg/code", "build"] {
+        std::fs::create_dir_all(from.join(d)).unwrap();
+    }
+    std::fs::write(from.join("src/pkg/code/a.cpp"), "x").unwrap();
+    std::fs::write(from.join("src/pkg/deploy/.cromignore"), "*\n").unwrap();
+    std::fs::write(from.join("src/pkg/deploy/example/crom.system.yaml"), "x").unwrap();
+    std::fs::write(from.join("build/out"), "x").unwrap();
+    let mut rsync = std::process::Command::new("rsync");
+    rsync.arg("-a").args(release::source_options()).arg(format!("{}/", from.display())).arg(&to);
+    let Ok(out) = remote::run(rsync, "", Duration::from_secs(30)) else {
+        eprintln!("no rsync here: not tried");
+        return;
+    };
+    assert!(out.ok(), "{}", out.stderr);
+    assert!(to.join("src/pkg/code/a.cpp").is_file());
+    assert!(!to.join("src/pkg/deploy/example").exists(), "what the .cromignore says stays here");
+    assert!(!to.join("build").exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }

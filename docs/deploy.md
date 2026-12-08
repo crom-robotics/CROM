@@ -117,7 +117,8 @@ runs it first and stops on a failure.
 1. The environment of `pixi.lock` is packed here (once for each lock file) and sent and
    unpacked there (once for each machine). A new lock file is a new environment.
 2. The sources are sent with rsync: everything but `build/`, `install/`, `log/`,
-   `.pixi/`, `.git/` and `target/`.
+   `.pixi/`, `.git/` and `target/`, and what a `.cromignore` file says of its directory
+   (as a `.gitignore` does).
 3. They are built there with colcon, optimized and without tests. The build is kept
    between releases, so only what changed is built again; a new environment builds
    anew. The release gets a copy of what was installed.

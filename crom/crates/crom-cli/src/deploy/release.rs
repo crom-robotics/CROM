@@ -252,6 +252,9 @@ pub fn rsync(target: &Target, from: &[String], to: &str, extra: &[String], limit
 /// The options that send the sources of a workspace: everything but what is built.
 pub fn source_options() -> Vec<String> {
     let mut out = vec!["--delete".to_string(), "--delete-excluded".to_string(), "--copy-unsafe-links".to_string()];
+    // A `.cromignore` says what of its directory is not sent, as a `.gitignore` does: a
+    // repository with deploy workspaces inside says that they stay here.
+    out.push("--filter=:- .cromignore".to_string());
     out.extend(EXCLUDED.iter().map(|e| format!("--exclude={e}")));
     out
 }
