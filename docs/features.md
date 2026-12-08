@@ -178,8 +178,9 @@ transforms as `tf2` does. A component that asks keeps its own picture of the fra
 in when each cycle begins and still during the step; no daemon and no other process takes
 part. A lookup never waits: the transform is there, or the step is told why not. And
 because a control loop asks "now", which is always a little ahead of the last transform
-told, a lookup up to 50 ms ahead (it can be changed, or turned off) is answered by going
-on at the speed the frames had, and says that it is a guess. In Rust, C++, Python and C.
+told, a lookup a little ahead (50 ms, or one and a half times the usual interval between
+transforms when they come more slowly; it can be changed, or turned off) is answered by
+going on at the speed the frames had, and says that it is a guess. In Rust, C++, Python and C.
 
 A reader that wants what was published before it arrived gets it from ROS 2 nodes too:
 the daemon asks the publishers outside that keep their messages, as a ROS 2 subscriber

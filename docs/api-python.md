@@ -306,10 +306,12 @@ known, which is not an error, and `tf.why` says what is missing. `crom.Transform
 `from_translation` and `from_xy_yaw`.
 
 A lookup never waits. `run` takes in what arrived when each cycle begins, and the picture
-holds still during the step; a program with a loop of its own calls `tf.update()`. Up to
-50 ms ahead of the latest transform a lookup is answered by going on at the speed the
-frames had (`found.extrapolated` tells): `tf.set_future_extrapolation(seconds)` changes how
-far, and zero turns it off; `set_extrapolation_window` is the stretch of the past the speed
+holds still during the step; a program with a loop of its own calls `tf.update()`. A
+little ahead of the latest transform a lookup is answered by going on at the speed the
+frames had (`found.extrapolated` tells): 50 ms, or one and a half times the usual interval
+between the transforms of the slowest frame on the way if that is further (75 ms for a
+frame told at 20 Hz). `tf.set_future_extrapolation(seconds)` changes the 50 ms, and zero
+turns it off; `set_extrapolation_window` is the stretch of the past the speed
 is measured over, and `set_cache` how long transforms are kept (ten seconds).
 `tf.set(parent, child, stamp_ns, transform)` and `tf.set_static(..)` tell this buffer, and
 nobody else, what its component already knows, before it comes back on `/tf`.

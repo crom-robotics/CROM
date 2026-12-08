@@ -599,8 +599,9 @@ are about keeping the pace of a component:
 - **A lookup never waits.** The transform is there or it is not; when it is not, the step
   is told why (`tf_listener world nowhere`) and asks again in its next cycle.
 - **"Now" is always a little ahead** of the last transform that was told. Up to 50 ms
-  ahead, the answer is where the frames would be by going on at the speed they had, and
-  it says that it is a guess. Further ahead it is an error, as in `tf2`, and the guessing
+  ahead, or one and a half times the usual interval between transforms when they come
+  more slowly, the answer is where the frames would be by going on at the speed they had,
+  and it says that it is a guess. Further ahead it is an error, as in `tf2`, and the guessing
   can be turned off.
 
 `tf_broadcaster_cpp`, `tf_broadcaster_py`, `tf_listener_cpp` and `tf_listener_py` are the
@@ -616,7 +617,7 @@ ros2 run crom_examples tf_listener galaxy moon
 ```
 
 The last one composes a transform told once by a ROS 2 node, before the listener
-existed, with the ones the CROM broadcaster tells twenty times per second.
+existed, with the ones the CROM broadcaster tells fifty times per second.
 
 ## 15. Record a system, and play it back
 

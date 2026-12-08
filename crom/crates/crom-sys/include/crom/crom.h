@@ -778,9 +778,10 @@ crom_status_t crom_now_ns(crom_component_t * component, int64_t * now_ns);
  *   if (crom_tf_at(tf, "map", "laser", tick.now_ns, &found) == CROM_OK) { ... }
  *
  * A lookup never waits: the transform is there, or the status is CROM_ERR_TRANSFORM and
- * crom_last_error() says why. Between two transforms the answer is interpolated. Up to
- * 50 ms ahead of the latest one it is where the frames would be by going on at the speed
- * they had, and `extrapolated` says so. */
+ * crom_last_error() says why. Between two transforms the answer is interpolated. A little
+ * ahead of the latest one (50 ms, or 1.5 times the usual interval between the transforms
+ * of the slowest frame on the way if that is further) it is where the frames would be by
+ * going on at the speed they had, and `extrapolated` says so. */
 
 /* A rigid transform: a rotation, then a translation. */
 typedef struct crom_transform_t
@@ -840,8 +841,9 @@ crom_status_t crom_tf_set(
   crom_tf_t * tf, const char * parent, const char * child, int64_t stamp_ns,
   const crom_transform_t * transform, bool fixed, bool * taken);
 
-/* How far ahead of the latest transform a lookup is still answered (50 ms). 0 turns it
- * off: a lookup ahead of what is known is then an error, as in tf2. */
+/* How far ahead of the latest transform a lookup is still answered at least (50 ms); further
+ * when the frames are told more slowly (1.5 usual intervals). 0 turns it off: a lookup
+ * ahead of what is known is then an error, as in tf2. */
 crom_status_t crom_tf_set_future_extrapolation(crom_tf_t * tf, int64_t ahead_ns);
 /* The stretch of the past the speed of the frames is measured over (50 ms). */
 crom_status_t crom_tf_set_extrapolation_window(crom_tf_t * tf, int64_t window_ns);

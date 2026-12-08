@@ -1538,8 +1538,10 @@ struct TfBroadcasterDeleter
 ///
 /// A lookup never waits. run() takes in what arrived when each cycle begins, and the
 /// picture holds still during the step. Between two transforms the answer is
-/// interpolated, as tf2 does; up to 50 ms ahead of the latest one it is where the frames
-/// would be by going on at the speed they had, and it says so.
+/// interpolated, as tf2 does; a little ahead of the latest one (50 ms, or 1.5 times the
+/// usual interval between the transforms of the slowest frame on the way if that is
+/// further) it is where the frames would be by going on at the speed they had, and it
+/// says so.
 class Tf
 {
 public:
@@ -1597,7 +1599,8 @@ public:
   /// for a program with a loop of its own.
   void update() {detail::check(crom_tf_update(handle_.get()));}
 
-  /// How far ahead of the latest transform a lookup is still answered (50 ms). Zero
+  /// How far ahead of the latest transform a lookup is still answered at least (50 ms);
+  /// further when the frames are told more slowly (1.5 times their usual interval). Zero
   /// turns it off: a lookup ahead of what is known then gives nothing, as in tf2.
   void set_future_extrapolation(std::chrono::nanoseconds ahead)
   {

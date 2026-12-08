@@ -37,8 +37,14 @@ use std::time::Duration;
 
 /// How long transforms are kept, by default: the ten seconds of `tf2`.
 pub const DEFAULT_TF_CACHE: Duration = Duration::from_secs(10);
-/// How far ahead of the latest transform a lookup is answered, by default.
+/// How far ahead of the latest transform a lookup is answered at least, by default.
 pub const DEFAULT_TF_FUTURE: Duration = Duration::from_millis(50);
+/// How far ahead a lookup is answered, in usual intervals between the transforms of the
+/// slowest frame it goes through, when that is further than [`DEFAULT_TF_FUTURE`]: "now"
+/// falls anywhere between two transforms, and a little later than the last one.
+pub const TF_FUTURE_INTERVALS: f64 = 1.5;
+/// How many of the last intervals between transforms make the usual one (their mean).
+const INTERVALS_MEASURED: usize = 8;
 /// The stretch of the past the speed of the frames is measured over, by default.
 pub const DEFAULT_TF_WINDOW: Duration = Duration::from_millis(50);
 /// Transforms `/tf` keeps for a reader that looks now and then.
@@ -329,6 +335,14 @@ impl Frame {
         self.fixed.map(|(parent, _)| parent).or_else(|| self.samples.back().map(|s| s.parent))
     }
 
+    // The usual time between two of its transforms: the mean of the last few intervals.
+    fn interval(&self) -> Option<i64> {
+        let count = self.samples.len().checked_sub(1).filter(|n| *n > 0)?.min(INTERVALS_MEASURED);
+        let last = self.samples.back()?.stamp;
+        let first = self.samples[self.samples.len() - 1 - count].stamp;
+        Some(last.saturating_sub(first) / count as i64)
+    }
+
     // The transform to its parent at an instant; `None` asks for any (a fixed frame).
     fn at(&self, when: Option<i64>) -> Result<Transform, TfError> {
         if let Some((_, transform)) = self.fixed {
@@ -414,9 +428,11 @@ impl TfTree {
         self.cache_ns = nanos(cache).max(1);
     }
 
-    /// How far ahead of the latest transform a lookup is still answered, by going on at
-    /// the speed the frames had. Zero turns it off: a lookup ahead of what is known is
-    /// then an error, as in `tf2`.
+    /// How far ahead of the latest transform a lookup is still answered at least, by going
+    /// on at the speed the frames had. Further if the frames are told more slowly: up to
+    /// [`TF_FUTURE_INTERVALS`] times the usual interval between the transforms of the
+    /// slowest one. Zero turns it off: a lookup ahead of what is known is then an error,
+    /// as in `tf2`.
     pub fn set_future_extrapolation(&mut self, ahead: Duration) {
         self.future_ns = nanos(ahead);
     }
@@ -527,6 +543,16 @@ impl TfTree {
         paths.0.iter().chain(&paths.1).filter_map(|frame| self.frames[*frame].samples.back().map(|s| s.stamp)).min()
     }
 
+    // How far ahead of the latest transform a lookup through these frames is answered.
+    fn horizon(&self, paths: &(Vec<usize>, Vec<usize>)) -> i64 {
+        if self.future_ns == 0 {
+            return 0;
+        }
+        let slowest = paths.0.iter().chain(&paths.1).filter_map(|frame| self.frames[*frame].interval()).max();
+        let by_interval = slowest.map_or(0, |interval| (interval as f64 * TF_FUTURE_INTERVALS) as i64);
+        self.future_ns.max(by_interval)
+    }
+
     fn evaluate(&self, paths: &(Vec<usize>, Vec<usize>), when: Option<i64>) -> Result<Transform, TfError> {
         // From a frame up to the shared one: each transform takes data to the parent.
         let up = |path: &[usize]| -> Result<Transform, TfError> {
@@ -549,8 +575,8 @@ impl TfTree {
 
     /// The transform between two frames at an instant (nanoseconds since the Unix
     /// epoch): what takes data in `source` to `target`. Between two transforms it is
-    /// interpolated. Up to [`TfTree::set_future_extrapolation`] ahead of the latest one it
-    /// is what the frames would do by going on at the speed they had; further ahead, or
+    /// interpolated. A little ahead of the latest one (see [`TfTree::set_future_extrapolation`])
+    /// it is what the frames would do by going on at the speed they had; further ahead, or
     /// before what is kept, it is an error.
     pub fn at(&self, target: &str, source: &str, when_ns: i64) -> Result<Stamped, TfError> {
         let paths = self.paths(target, source)?;
@@ -562,7 +588,7 @@ impl TfTree {
             Ok(transform) => Ok(Stamped { transform, stamp_ns: when_ns, extrapolated: false }),
             Err(error @ TfError::Extrapolation { .. }) => {
                 let ahead = when_ns.saturating_sub(latest);
-                if ahead <= 0 || ahead > self.future_ns {
+                if ahead <= 0 || ahead > self.horizon(&paths) {
                     return Err(error);
                 }
                 // The speed of the whole chain over the last stretch, kept for a while
@@ -991,6 +1017,118 @@ mod tests {
         tree.set_future_extrapolation(Duration::ZERO);
         let then_to_now = tree.at_through("base", 1_100 * MS, "base", 1_000 * MS, "odom").unwrap();
         assert!(same(&then_to_now.transform, &Transform::from_xy_yaw(0.1, 0.0, 0.01).inverse()));
+    }
+
+    // A frame told every `every` ns from `from`, moving one metre per second along x.
+    fn told_every(every: i64, from: i64, count: i64) -> TfTree {
+        let mut tree = TfTree::new();
+        for i in 0..count {
+            let t = from + i * every;
+            assert!(tree.set("odom", "base", t, Transform::from_translation(t as f64 / 1e9, 0.0, 0.0), false));
+        }
+        tree
+    }
+
+    #[test]
+    fn how_far_ahead_follows_how_often_the_frames_are_told() {
+        let latest = |tree: &TfTree| tree.latest("odom", "base").unwrap().stamp_ns;
+        let answers = |tree: &TfTree, ahead: i64| {
+            let when = latest(tree) + ahead;
+            tree.at("odom", "base", when).map(|found| {
+                assert!(found.extrapolated && found.stamp_ns == when);
+                // Going on at one metre per second.
+                assert!((found.transform.translation[0] - when as f64 / 1e9).abs() < 1e-6, "{found:?}");
+            })
+        };
+        // Told at 20 Hz: "now" can be up to 50 ms after the last one, and a little more
+        // when the next one is late. Answered up to one and a half intervals: 75 ms.
+        let tree = told_every(50 * MS, 1_000 * MS, 20);
+        for ahead in [1, 25 * MS, 50 * MS, 50 * MS + 500_000, 74 * MS, 75 * MS] {
+            assert!(answers(&tree, ahead).is_ok(), "{ahead} ns ahead");
+        }
+        let far = answers(&tree, 75 * MS + 1).unwrap_err();
+        assert!(far.to_string().contains("the future"), "{far}");
+
+        // Told often: never less than the minimum, 50 ms.
+        let fast = told_every(10 * MS, 1_000 * MS, 50);
+        assert!(answers(&fast, 50 * MS).is_ok());
+        assert!(answers(&fast, 50 * MS + 1).is_err());
+
+        // The usual interval is the mean of the last eight: one late transform stretches
+        // it a little, not to the whole gap. Seven of 50 ms and one of 100 ms: 56.25 ms,
+        // so 84.375 ms ahead.
+        let mut late = told_every(50 * MS, 1_000 * MS, 20);
+        let after_gap = 1_000 * MS + 19 * 50 * MS + 100 * MS;
+        assert!(late.set(
+            "odom",
+            "base",
+            after_gap,
+            Transform::from_translation(after_gap as f64 / 1e9, 0.0, 0.0),
+            false
+        ));
+        assert!(answers(&late, 84 * MS).is_ok());
+        assert!(answers(&late, 84_375_000).is_ok());
+        assert!(answers(&late, 84_375_001).is_err());
+
+        // Two transforms only: their interval.
+        let two = told_every(100 * MS, 1_000 * MS, 2);
+        assert!(answers(&two, 150 * MS).is_ok());
+        assert!(answers(&two, 150 * MS + 1).is_err());
+
+        // Told in any order, the same: what counts is their instants.
+        let mut shuffled = TfTree::new();
+        for i in [3i64, 0, 4, 1, 2] {
+            let t = 1_000 * MS + i * 50 * MS;
+            assert!(shuffled.set("odom", "base", t, Transform::from_translation(t as f64 / 1e9, 0.0, 0.0), false));
+        }
+        assert!(answers(&shuffled, 75 * MS).is_ok());
+        assert!(answers(&shuffled, 75 * MS + 1).is_err());
+
+        // Very slowly, once every four seconds: six seconds ahead. What is kept (ten
+        // seconds) bounds the interval, and so how far ahead.
+        let slow = told_every(4_000 * MS, 1_000 * MS, 3);
+        assert!(answers(&slow, 6_000 * MS).is_ok());
+        assert!(answers(&slow, 6_000 * MS + 1).is_err());
+
+        // A minimum set higher counts when it is further.
+        let mut raised = told_every(50 * MS, 1_000 * MS, 20);
+        raised.set_future_extrapolation(Duration::from_millis(200));
+        assert!(answers(&raised, 200 * MS).is_ok());
+        assert!(answers(&raised, 200 * MS + 1).is_err());
+        // And lower, the interval still does.
+        raised.set_future_extrapolation(Duration::from_millis(1));
+        assert!(answers(&raised, 75 * MS).is_ok());
+        assert!(answers(&raised, 75 * MS + 1).is_err());
+        // Zero turns it off, whatever the interval: an error, as in tf2.
+        raised.set_future_extrapolation(Duration::ZERO);
+        assert!(answers(&raised, 1).is_err());
+        assert!(raised.at("odom", "base", latest(&raised)).is_ok());
+
+        // Through a chain, the slowest frame sets it: odom in the map is told every
+        // 100 ms, base in odom every 10 ms.
+        let mut chain = told_every(10 * MS, 1_000 * MS, 31);
+        for t in [1_000 * MS, 1_100 * MS, 1_200 * MS, 1_300 * MS] {
+            assert!(chain.set("map", "odom", t, Transform::IDENTITY, false));
+        }
+        let base_latest = chain.latest("map", "base").unwrap().stamp_ns;
+        assert_eq!(base_latest, 1_300 * MS);
+        assert!(chain.at("map", "base", base_latest + 150 * MS).is_ok());
+        assert!(chain.at("map", "base", base_latest + 150 * MS + 1).is_err());
+        // Without the slow one, the fast one alone: the minimum.
+        assert!(chain.at("odom", "base", base_latest + 50 * MS).is_ok());
+        assert!(chain.at("odom", "base", base_latest + 50 * MS + 1).is_err());
+        // A fixed frame on the way changes nothing.
+        assert!(chain.set("base", "laser", 0, Transform::IDENTITY, true));
+        assert!(chain.at("map", "laser", base_latest + 150 * MS).is_ok());
+        assert!(chain.at("map", "laser", base_latest + 150 * MS + 1).is_err());
+        // When time is reset, what was learnt about the intervals goes with the rest.
+        chain.forget_moving();
+        assert!(chain.at("odom", "base", 5_000 * MS).is_err());
+        for step in 0..=5i64 {
+            assert!(chain.set("odom", "base", 5_000 * MS + step * 10 * MS, Transform::IDENTITY, false));
+        }
+        assert!(chain.at("odom", "base", 5_100 * MS).is_ok());
+        assert!(chain.at("odom", "base", 5_100 * MS + 1).is_err());
     }
 
     #[test]

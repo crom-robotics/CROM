@@ -925,8 +925,10 @@ class Tf(_Handle):
 
     A lookup never waits. :meth:`Component.run` takes in what arrived when each cycle
     begins, and the picture holds still during the step. Between two transforms the
-    answer is interpolated, as tf2 does; up to 50 ms ahead of the latest one it is where
-    the frames would be by going on at the speed they had, and it says so.
+    answer is interpolated, as tf2 does; a little ahead of the latest one (50 ms, or 1.5
+    times the usual interval between the transforms of the slowest frame on the way if
+    that is further) it is where the frames would be by going on at the speed they had,
+    and it says so.
     """
 
     _destroy = _lib.lib.crom_tf_destroy
@@ -990,7 +992,9 @@ class Tf(_Handle):
         _lib.check(function(self._get(), _seconds_to_ns(seconds, what)))
 
     def set_future_extrapolation(self, seconds):
-        """Say how far ahead of the latest transform a lookup is still answered (0.05).
+        """Say how far ahead of the latest transform a lookup is still answered at least (0.05).
+
+        Further when the frames are told more slowly: 1.5 times their usual interval.
 
         Zero turns it off: a lookup ahead of what is known then gives None, as in tf2.
         """

@@ -420,9 +420,11 @@ through a frame that does not move, for "where is now what I saw then". `Transfo
 
 A lookup never waits. Handed to `run`, the buffer takes in what arrived when each cycle
 begins and holds still during the step; with a loop of its own a component calls
-`tf.update()`. Up to 50 ms ahead of the latest transform a lookup is answered by going on
-at the speed the frames had (`found.extrapolated` tells):
-`tf.tree_mut().set_future_extrapolation(..)` changes how far, and zero turns it off;
+`tf.update()`. A little ahead of the latest transform a lookup is answered by going on
+at the speed the frames had (`found.extrapolated` tells): 50 ms, or one and a half times
+the usual interval between the transforms of the slowest frame on the way if that is
+further (75 ms for a frame told at 20 Hz). `tf.tree_mut().set_future_extrapolation(..)`
+changes the 50 ms, and zero turns it off;
 `set_extrapolation_window` is the stretch of the past the speed is measured over, and
 `set_cache` how long transforms are kept (ten seconds). `TfTree` is the same without
 topics, for transforms that come from elsewhere. `tf_broadcaster.rs` and `tf_listener.rs`
