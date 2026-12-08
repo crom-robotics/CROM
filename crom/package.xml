@@ -15,6 +15,12 @@
   <depend>zenoh_cpp_vendor</depend>
 
   <!-- Interfaces whose ROS-generated type hashes the tests compare against -->
+  <!-- The tests against ROS 2 nodes: the Zenoh router, the demo talker and listener, ros2 node/topic -->
+  <test_depend>rmw_zenoh_cpp</test_depend>
+  <test_depend>demo_nodes_cpp</test_depend>
+  <test_depend>ros2cli</test_depend>
+  <test_depend>ros2node</test_depend>
+  <test_depend>ros2topic</test_depend>
   <test_depend>action_msgs</test_depend>
   <test_depend>builtin_interfaces</test_depend>
   <test_depend>example_interfaces</test_depend>
