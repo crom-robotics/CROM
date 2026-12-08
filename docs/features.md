@@ -246,7 +246,8 @@ A component declares its parameters with a default value, which fixes the type, 
 what they admit: a range for a number, or no change at all once it runs. A value can be
 given when the component starts (`--ros-args -p name:=value`, or a parameter file of ROS 2
 with `--ros-args --params-file file.yaml`) and changed while it runs,
-with `crom param` or with the tools of ROS 2. A value that breaks what was declared is
+with `crom param` or with the tools of ROS 2. Values are written as in YAML, infinity
+too (`.inf`, `-.inf`); NaN is never the value of a parameter. A value that breaks what was declared is
 refused before it reaches the component, at the start or later, and whoever asked is told
 why: the component has no code to check values, and never sees one it did not ask for. A
 change is applied between two cycles; inside a step a parameter is one value. In Rust,

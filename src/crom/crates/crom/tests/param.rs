@@ -386,6 +386,8 @@ robot:
       - 2.5
     label: \"front: left\"
     far: 9
+    min_height: -.inf
+    limits_xy: [.inf, 2.0]
     rpp:
       plugin: pkg/Controller
 other:
@@ -407,6 +409,13 @@ other:
     );
     assert_eq!(*c.param("gains", vec![0.0]).unwrap().get(), vec![1.0, 2.5]);
     assert_eq!(c.param("label", String::new()).unwrap().get(), "front: left");
+    // Not finite, as YAML writes it; also on the command line.
+    assert_eq!(*c.param("min_height", 0.0).unwrap().get(), f64::NEG_INFINITY);
+    assert_eq!(*c.param("limits_xy", vec![0.0]).unwrap().get(), vec![f64::INFINITY, 2.0]);
+    let mut given = t.component_with("given", &["prog", "--ros-args", "-p", "top:=.inf", "-p", "gap:=.nan"]);
+    assert_eq!(*given.param("top", 0.0).unwrap().get(), f64::INFINITY);
+    // NaN is read as a double, and refused as the value of a parameter, as anywhere else
+    assert!(reason(given.param("gap", 0.0).unwrap_err()).contains("not a number"));
     // What is for every node, and then what the command line says after the file.
     assert_eq!(c.param("frame", String::from("base")).unwrap().get(), "odom");
     assert_eq!(*c.param("not_given", 7i64).unwrap().get(), 7);

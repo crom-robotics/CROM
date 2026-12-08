@@ -93,18 +93,19 @@ impl ParamValue {
         match self {
             ParamValue::Bool(v) => v.to_string(),
             ParamValue::Integer(v) => v.to_string(),
-            ParamValue::Double(v) => format!("{v:?}"),
+            ParamValue::Double(v) => double_text(*v),
             ParamValue::String(v) => v.clone(),
             ParamValue::Bytes(v) => list(v, u8::to_string),
             ParamValue::Bools(v) => list(v, bool::to_string),
             ParamValue::Integers(v) => list(v, i64::to_string),
-            ParamValue::Doubles(v) => list(v, |d| format!("{d:?}")),
+            ParamValue::Doubles(v) => list(v, |d| double_text(*d)),
             ParamValue::Strings(v) => list(v, |s| format!("{s:?}")),
         }
     }
 
     /// The value a text stands for, as on a command line (`-p name:=value`): `true`,
-    /// `3`, `1.5`, `[1, 2]`, and anything else, text (quotes around it are taken off).
+    /// `3`, `1.5`, `.inf`, `-.inf`, `.nan` (as YAML writes them), `[1, 2]`, and anything
+    /// else, text (quotes around it are taken off).
     pub fn from_text(text: &str) -> ParamValue {
         let text = text.trim();
         if let Some(inner) = text.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
@@ -124,6 +125,9 @@ impl ParamValue {
         match text {
             "true" | "True" => return ParamValue::Bool(true),
             "false" | "False" => return ParamValue::Bool(false),
+            ".inf" | ".Inf" | ".INF" | "+.inf" | "+.Inf" | "+.INF" => return ParamValue::Double(f64::INFINITY),
+            "-.inf" | "-.Inf" | "-.INF" => return ParamValue::Double(f64::NEG_INFINITY),
+            ".nan" | ".NaN" | ".NAN" => return ParamValue::Double(f64::NAN),
             _ => {}
         }
         if let Ok(v) = text.parse::<i64>() {
@@ -155,6 +159,18 @@ impl ParamValue {
             (ParamValue::Strings(v), ParamValue::Doubles(_)) if v.is_empty() => Some(ParamValue::Doubles(Vec::new())),
             _ => None,
         }
+    }
+}
+
+// A double as text that is read back as the same double (YAML's names for the ones that
+// are not finite).
+fn double_text(d: f64) -> String {
+    if d.is_nan() {
+        ".nan".to_string()
+    } else if d.is_infinite() {
+        if d > 0.0 { ".inf" } else { "-.inf" }.to_string()
+    } else {
+        format!("{d:?}")
     }
 }
 
@@ -981,6 +997,11 @@ mod tests {
             ("", V::String(String::new())),
             ("inf", V::String("inf".into())),
             ("nan", V::String("nan".into())),
+            (".inf", V::Double(f64::INFINITY)),
+            ("+.Inf", V::Double(f64::INFINITY)),
+            ("-.INF", V::Double(f64::NEG_INFINITY)),
+            ("'.inf'", V::String(".inf".into())),
+            ("[1.5, -.inf]", V::Doubles(vec![1.5, f64::NEG_INFINITY])),
             ("[1, 2, 3]", V::Integers(vec![1, 2, 3])),
             ("[1, 2.5]", V::Doubles(vec![1.0, 2.5])),
             ("[true,false]", V::Bools(vec![true, false])),
@@ -991,6 +1012,15 @@ mod tests {
             assert_eq!(ParamValue::from_text(text), value, "{text:?}");
         }
         assert_eq!(V::Double(2.0).to_text(), "2.0");
+        for text in [".nan", ".NaN", ".NAN"] {
+            assert!(matches!(ParamValue::from_text(text), V::Double(d) if d.is_nan()), "{text:?}");
+        }
+        // What is written is read back the same
+        for d in [f64::INFINITY, f64::NEG_INFINITY, -0.5, 1e300] {
+            assert_eq!(ParamValue::from_text(&V::Double(d).to_text()), V::Double(d), "{d}");
+        }
+        assert!(matches!(ParamValue::from_text(&V::Double(f64::NAN).to_text()), V::Double(d) if d.is_nan()));
+        assert_eq!(V::Doubles(vec![f64::INFINITY, 1.0]).to_text(), "[.inf, 1.0]");
         assert_eq!(V::Integers(vec![1, 2]).to_text(), "[1, 2]");
         assert_eq!(V::Strings(vec!["a".into()]).to_text(), "[\"a\"]");
         assert_eq!(V::Bytes(vec![1, 255]).to_text(), "[1, 255]");
