@@ -73,6 +73,10 @@ to grow next to the ROS 2 software you already have, not instead of it.
   real connections and how far behind each reader is, without subscribing to anything.
 - **Remapping at run time.** Inputs and outputs can be pointed to another topic while the
   component runs.
+- **From the desk to the robot.** `crom deploy` installs a system on a robot from the pixi
+  environment of the workspace, builds it there, runs it as a service, and goes back to the
+  release before when the new one does not come up; `crom doctor` says what the robot needs
+  ([docs/deploy.md](docs/deploy.md)).
 
 ## A component
 

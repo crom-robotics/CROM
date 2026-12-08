@@ -1,0 +1,200 @@
+# Deploying to a robot: `crom deploy`
+
+`crom deploy` takes the workspace you develop in to the computer of the robot and runs
+it there as a service: the same environment, built there, started at boot, and back to
+the release before if the new one does not come up.
+
+```
+$ crom deploy init --robot kobuki --ssh ir@192.168.1.56     # a first crom.system.yaml and pixi.toml
+$ pixi lock                                                  # the environment the robot gets
+$ crom doctor                                                # can the robot take it? what to change
+$ crom deploy                                                # send, build, start, check
+$ crom deploy status                                         # what runs there
+$ crom deploy logs easynav -f                                # what it says
+$ crom deploy rollback                                       # back to the release before
+```
+
+A deploy of the CROM examples to the test machine of `tools/fake_robot` (see below),
+once the environment is there (it is sent only for a new lock file, and only what changed
+is built):
+
+```
+deploying demo to fakebot (crom@localhost:2222)
+  [1/7] checking the machine ... ready (0.2 s)
+  [2/7] packing environment 'robot' for linux-64 ... already packed, 913 MiB (0.0 s)
+  [3/7] sending the environment ... already there (0.0 s)
+  [4/7] sending the sources ... sent (0.2 s)
+  [5/7] building release 4 on the machine ... built (5.9 s)
+  [6/7] writing the release ... release 4 is ready (0.2 s)
+  [7/7] starting release 4 ... up: every process ran for 5 s (4.6 s)
+release 4 of demo is on fakebot
+```
+
+The robot needs neither ROS 2 nor CROM installed: only Linux with systemd, ssh, rsync
+and bash. What runs there comes from the `pixi.lock` of your workspace, packed with
+[pixi-pack](https://github.com/Quantco/pixi-pack) for the platform of the robot. On your
+computer you need `pixi`, `pixi-pack`, `ssh` and `rsync`.
+
+## The description: `crom.system.yaml`
+
+At the root of the workspace, next to `pixi.toml`:
+
+```yaml
+system: kobuki_nav          # units, directories and logs are called after it
+domain: 0                   # ROS_DOMAIN_ID of every process
+leader: /system_node        # the release is good when it is Active...
+start_timeout: 90           # ...within this many seconds (60 by default)
+environment: robot          # the pixi environment packed for the robot (default: default)
+build: [easynav_system]     # built on the robot with what they need; everything by default
+machines:
+  kobuki:
+    ssh: crom@192.168.1.10  # user@host[:port], or an alias of ~/.ssh/config
+    platform: linux-aarch64 # or linux-64 (the default)
+    root: ~/crom            # where releases go (the default)
+    clock: system           # the clock cromd keeps: system (the default), sim or auto
+    processes:
+      router:
+        run: ros2 run rmw_zenoh_cpp rmw_zenohd
+      driver:
+        run: kobuki_ros_node --ros-args --params-file config/kobuki.yaml
+        after: router
+        nice: -5
+      easynav:
+        run: system_main --ros-args --params-file config/easynav.params.yaml
+        after: [driver]
+        realtime: 50        # SCHED_FIFO priority (1-99); or nice (-20..19), not both
+        cpus: [2, 3]        # the CPUs it may run on
+        memory: 1G          # killed and started again above it
+        env:
+          RMW_IMPLEMENTATION: rmw_zenoh_cpp
+```
+
+Each process is a command line, run by bash from the root of the workspace (so
+`config/...` is found) in the environment of the release, with what was built sourced.
+`after` starts it after others of the same machine; a process that waits in a circle, or
+for one that is not there, is an error. `crom deploy check` reads the description and
+says every mistake at once, with where it is; nothing is sent until it is right.
+`crom deploy --dry-run` writes the scripts and units of a release in
+`build/crom_deploy/<machine>`, to read them.
+
+## Is the robot ready? `crom doctor`
+
+One ssh connection, and each finding with what to do:
+
+```
+fakebot (crom@localhost:2222):
+  ok   reached by ssh as crom
+  ok   linux-64, as described
+  ok   systemd runs services for crom
+  ok   its services keep running when nobody is logged in
+  ok   ~/crom can be written
+  ok   355.8 GiB free
+  ok   its clock is synchronized
+  ok   /dev/shm holds 512 MiB
+  FAIL talker asks for realtime 99, crom may have up to 98: add `crom - rtprio 99` to
+       /etc/security/limits.d/crom.conf, then sudo systemctl restart user@1001
+  ok   16 CPUs
+  ok   memory limits are applied
+not ready: 1 problem(s) to fix first
+```
+
+It checks: ssh with a key (it never asks for a password), the platform, systemd for the
+user and lingering (services that keep running when nobody is logged in), space, clock
+synchronization, `/dev/shm`, the realtime limit when a process asks for it, the CPUs
+given, the memory controller when a limit is set, and rsync, tar and bash. `crom deploy`
+runs it first and stops on a failure.
+
+## What happens on the robot
+
+```
+~/crom/envs/<id>/        an environment, unpacked once for each pixi.lock
+~/crom/work/src          the sources as last sent; work/build and work/install, the build
+~/crom/releases/<N>/     src, install, env -> ../../envs/<id>, bin, units, release.txt
+~/crom/current           -> releases/<N>: what runs
+```
+
+1. The environment of `pixi.lock` is packed here (once for each lock file) and sent and
+   unpacked there (once for each machine). A new lock file is a new environment.
+2. The sources are sent with rsync: everything but `build/`, `install/`, `log/`,
+   `.pixi/`, `.git/` and `target/`.
+3. They are built there with colcon, optimized and without tests. The build is kept
+   between releases, so only what changed is built again; a new environment builds
+   anew. The release gets a copy of what was installed.
+4. The release gets a script for each process (`bin/<process>`), one for the daemon
+   (`bin/cromd`) and `bin/run`, which runs any command in its environment:
+   `ssh robot ~/crom/current/bin/run crom graph`.
+5. The systemd user units of the release replace those of the one that runs,
+   `current` points to it at once, and `crom-<system>.target` starts (and starts at
+   boot): `cromd` first, then the processes in their order.
+6. The release is good when its leader is Active in time (`crom lifecycle get`), or,
+   without a leader, when every process runs for 5 s. A process that fails, or that had
+   to be started again, makes it bad.
+
+A bad release keeps what its processes said in `releases/<N>/start.log`, the release
+before runs again, and `crom deploy` says the last lines of the process that failed:
+
+```
+crom: release 5 did not come up: crom-demo-broken.service failed or was started again; went back to release 4, which runs again
+the last lines of crom-demo-broken.service:
+  Started crom-demo-broken.service - broken of CROM system demo.
+  cannot open /dev/ttyUSB0
+  crom-demo-broken.service: Main process exited, code=exited, status=3/NOTIMPLEMENTED
+  crom-demo-broken.service: Failed with result 'exit-code'.
+  crom-demo-broken.service: Scheduled restart job, restart counter is at 1.
+(everything it said is in ~/crom/releases/5/start.log there)
+```
+
+A failed build changes nothing: what runs keeps running, and the log says why. The last
+5 good releases are kept, to go back to (`crom deploy rollback`), and the environments
+they use. One deploy at a time goes to a machine.
+
+## Starting from a robot: `crom deploy init`
+
+```
+$ crom deploy init --list
+  kobuki       Kobuki base, a 2D lidar and EasyNav
+  icreate3     iRobot Create 3 base with a Raspberry Pi, an RPLIDAR S2 and EasyNav
+  turtlebot4   TurtleBot 4 (Create 3 base, Raspberry Pi 4, RPLIDAR) and EasyNav
+  custom       any other robot: what runs on it is yours to write
+$ crom deploy init --robot icreate3 --ssh ir@192.168.1.56 --distro kilted
+```
+
+It writes `crom.system.yaml` for the robot and, if there is none, a `pixi.toml` with ROS 2
+of the distribution given (RoboStack), `rmw_zenoh_cpp` and what the robot needs to build.
+The lines marked `CHECK` are what depends on your robot: drivers, ports, parameters. A
+driver that RoboStack does not have goes in `src/` and is built on the robot.
+
+The Create 3 base (iCreate 3, TurtleBot 4) speaks ROS 2 over DDS, and CROM meets ROS 2
+over Zenoh: their profiles run `zenoh-bridge-ros2dds` between both.
+
+## Trying it without a robot
+
+`tools/fake_robot` is a container with systemd and sshd that takes deploys as a robot
+would:
+
+```
+$ ssh-keygen -t ed25519 -f fake_key -N ''
+$ tools/fake_robot/start.sh fake_key.pub 2222
+$ export CROM_SSH_OPTIONS="-i $PWD/fake_key"      # extra ssh options for crom
+$ crom deploy init --robot custom --ssh crom@localhost:2222 --platform linux-64
+```
+
+## Commands
+
+```
+crom deploy init --ssh user@robot [--robot R] [--name N] [--platform P] [--distro D] [--force] [--dir D]
+crom deploy init --list
+crom deploy check [--file F]
+crom doctor [--target M] [--file F]
+crom deploy [--target M] [--dry-run] [--file F]
+crom deploy status [--target M] [--file F]
+crom deploy rollback [--target M] [--file F]
+crom deploy logs [<process>|cromd] [-f] [-n N] [--target M] [--file F]
+```
+
+`--target` names the machine when the description has several. `CROM_SSH_OPTIONS` adds
+options to every ssh and rsync (a key, a known hosts file).
+
+A description may have several machines; each is deployed with its own `--target`. Not
+there yet: every machine of a system in one go, cross compilation (the robot builds),
+signed releases.

@@ -82,6 +82,9 @@ usage: crom <command>
                                     --clock makes its time the time of the whole domain;
                                     --lockstep also waits for every component at each
                                     instant: the same results every time, bit by bit
+  deploy init --ssh user@robot [--robot kobuki|icreate3|turtlebot4|custom] [--distro D]
+                                    a first crom.system.yaml (and pixi.toml) for a robot;
+                                    --list says the robots there are profiles for
   deploy check [--file F]           read and check crom.system.yaml: what runs where
   doctor [--target M]               whether the machine can take the system, and what to change
   deploy [--target M] [--dry-run]   install the system on its machine and start it;

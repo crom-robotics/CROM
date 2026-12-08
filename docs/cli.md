@@ -5,6 +5,8 @@ crom ps [--json]                       components and nodes
 crom top [--once] [--period S] [--json]  topics, live
 crom graph [--once|--table|--dot] [--all]  the live map: who is connected to whom
 crom why <topic>                       what is going on with a topic
+crom deploy init|check|status|rollback|logs   install a system on a robot (see deploy.md)
+crom doctor                            can the robot take it, and what to change
 crom trace stats|gantt|hist|record     what the components executed, and when
 crom lifecycle list|get|set            the life cycle of the components
 crom param list|get|set|describe       the parameters of the components

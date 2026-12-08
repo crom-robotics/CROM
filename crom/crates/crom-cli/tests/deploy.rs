@@ -752,3 +752,87 @@ fn status_rollback_and_logs_from_the_command_line() {
         assert!(deploy::parse(bad).is_err(), "{bad:?} accepted");
     }
 }
+
+#[test]
+fn every_profile_is_a_description_that_reads() {
+    use crom_cli::deploy::init;
+    for profile in init::PROFILES {
+        let text = init::description(profile, "my_robot", "ir@192.168.1.56", None, 3);
+        let s = System::parse(&text).unwrap_or_else(|e| panic!("{}: {e:?}\n{text}", profile.name));
+        assert_eq!((s.name.as_str(), s.domain), ("my_robot", 3));
+        let m = &s.machines[0];
+        assert_eq!((m.ssh.as_str(), m.platform.as_str()), ("ir@192.168.1.56", profile.platform));
+        // The router comes first: the ROS 2 nodes and cromd meet there.
+        assert_eq!(m.processes[0].name, "router", "{}", profile.name);
+        assert!(!text.contains('{'), "{}: something left to fill:\n{text}", profile.name);
+        for line in text.lines().filter(|l| l.trim_start().starts_with('#')) {
+            let indent = line.len() - line.trim_start().len();
+            assert!(indent == 0 || indent % 2 == 0, "{}: a comment out of place: '{line}'", profile.name);
+        }
+        let platform = init::description(profile, "x", "a@b", Some("linux-64"), 0);
+        assert_eq!(System::parse(&platform).unwrap().machines[0].platform, "linux-64");
+    }
+    let names: Vec<&str> = init::PROFILES.iter().map(|p| p.name).collect();
+    assert_eq!(names, ["kobuki", "icreate3", "turtlebot4", "custom"]);
+    let create3 = init::description(&init::PROFILES[1], "x", "a@b", None, 0);
+    assert!(create3.contains("zenoh-bridge-ros2dds") && create3.contains("sllidar_s2_launch.py"), "{create3}");
+    let tb4 = init::description(&init::PROFILES[2], "x", "a@b", None, 0);
+    assert!(tb4.contains("zenoh-bridge-ros2dds") && tb4.contains("rplidar.launch.py"), "{tb4}");
+    let kobuki = System::parse(&init::description(&init::PROFILES[0], "x", "a@b", None, 0)).unwrap();
+    let easynav = kobuki.machines[0].processes.iter().find(|p| p.name == "easynav").unwrap();
+    assert_eq!(easynav.after, ["base", "lidar"]);
+    assert_eq!(kobuki.leader.as_deref(), Some("/system_node"));
+}
+
+#[test]
+fn init_writes_the_description_and_the_environment_once() {
+    use crom_cli::deploy::init;
+    let dir = std::env::temp_dir().join(format!("crom-init-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let said = init::init(&dir, "kobuki", "ir@robot", Some("home_nav"), None, "jazzy", false).unwrap();
+    assert!(said.contains("wrote") && said.contains("ROS 2 jazzy") && said.contains("pixi lock"), "{said}");
+    let s = deploy::load(&dir.join("crom.system.yaml")).unwrap();
+    assert_eq!(s.name, "home_nav");
+    let manifest = std::fs::read_to_string(dir.join("pixi.toml")).unwrap();
+    for part in [
+        "robostack-jazzy",
+        "ros-jazzy-ros-base",
+        "ros-jazzy-rmw-zenoh-cpp",
+        "colcon-common-extensions",
+        "robot = [\"build\"]",
+    ] {
+        assert!(manifest.contains(part), "no {part} in\n{manifest}");
+    }
+    // A description that is there is kept, unless told; a pixi.toml that is there, always.
+    assert!(init::init(&dir, "custom", "ir@robot", None, None, "jazzy", false).unwrap_err().contains("--force"));
+    std::fs::write(dir.join("pixi.toml"), "mine").unwrap();
+    let said = init::init(&dir, "custom", "ir@robot", None, None, "rolling", true).unwrap();
+    assert!(said.contains("is there: its environment 'robot' needs"), "{said}");
+    assert_eq!(std::fs::read_to_string(dir.join("pixi.toml")).unwrap(), "mine");
+    assert_eq!(deploy::load(&dir.join("crom.system.yaml")).unwrap().name, "custom_system");
+    // What cannot be.
+    assert!(init::init(&dir, "nao", "a@b", None, None, "jazzy", true).unwrap_err().contains("no profile 'nao'"));
+    assert!(init::init(&dir, "custom", "a@b", None, None, "iron", true).unwrap_err().contains("--distro"));
+    assert!(init::init(&dir, "custom", "a b", None, None, "jazzy", true).unwrap_err().contains("would not be valid"));
+    assert!(init::init(&dir, "custom", "a@b", Some("bad name"), None, "jazzy", true).is_err());
+    assert!(init::init(&dir, "custom", "a@b", None, Some("win-64"), "jazzy", true).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(deploy::parse(&["init", "--list"]).unwrap(), Request::Profiles);
+    assert_eq!(
+        deploy::parse(&["init", "--robot", "icreate3", "--ssh", "ir@pi", "--distro", "kilted", "--force"]).unwrap(),
+        Request::Init {
+            dir: PathBuf::from("."),
+            robot: "icreate3".into(),
+            ssh: "ir@pi".into(),
+            name: None,
+            platform: None,
+            distro: "kilted".into(),
+            force: true
+        }
+    );
+    assert!(deploy::parse(&["init", "--robot", "kobuki"]).unwrap_err().contains("--ssh"));
+    assert!(deploy::parse(&["init", "--ssh"]).is_err());
+    assert!(deploy::parse(&["init", "--what"]).is_err());
+}

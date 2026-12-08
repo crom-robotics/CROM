@@ -17,6 +17,7 @@
 
 pub mod doctor;
 pub mod flow;
+pub mod init;
 pub mod release;
 pub mod remote;
 pub mod start;
@@ -71,6 +72,25 @@ pub enum Request {
         /// How many lines of the past.
         lines: u32,
     },
+    /// `deploy init --ssh S [--robot R] [--name N] [--platform P] [--distro D] [--force] [--dir D]`.
+    Init {
+        /// Where to write.
+        dir: PathBuf,
+        /// The profile.
+        robot: String,
+        /// How the robot is reached.
+        ssh: String,
+        /// The name of the system.
+        name: Option<String>,
+        /// The platform, when not the profile's.
+        platform: Option<String>,
+        /// The ROS 2 distribution of the environment.
+        distro: String,
+        /// Write over a description that is there.
+        force: bool,
+    },
+    /// `deploy init --list`: the profiles there are.
+    Profiles,
     /// `doctor [--target M] [--file F]`: whether the machine can take the system.
     Doctor {
         /// The description.
@@ -80,8 +100,36 @@ pub enum Request {
     },
 }
 
+// `deploy init ...`
+fn parse_init(args: &[&str]) -> Result<Request, String> {
+    let (mut dir, mut robot, mut ssh, mut name) = (PathBuf::from("."), "custom".to_string(), None, None);
+    let (mut platform, mut distro, mut force) = (None, "rolling".to_string(), false);
+    let mut it = args.iter();
+    let value = |flag: &str, it: &mut std::slice::Iter<&str>| {
+        it.next().map(|v| v.to_string()).ok_or_else(|| format!("init: {flag} needs a value"))
+    };
+    while let Some(word) = it.next() {
+        match *word {
+            "--list" => return Ok(Request::Profiles),
+            "--robot" => robot = value("--robot", &mut it)?,
+            "--ssh" => ssh = Some(value("--ssh", &mut it)?),
+            "--name" => name = Some(value("--name", &mut it)?),
+            "--platform" => platform = Some(value("--platform", &mut it)?),
+            "--distro" => distro = value("--distro", &mut it)?,
+            "--dir" => dir = PathBuf::from(value("--dir", &mut it)?),
+            "--force" => force = true,
+            w => return Err(format!("init: unexpected argument '{w}'")),
+        }
+    }
+    let ssh = ssh.ok_or("init: --ssh user@robot is needed: how the robot is reached")?;
+    Ok(Request::Init { dir, robot, ssh, name, platform, distro, force })
+}
+
 /// Reads the arguments after `deploy` (`doctor` first for `crom doctor`).
 pub fn parse(args: &[&str]) -> Result<Request, String> {
+    if args.first() == Some(&"init") {
+        return parse_init(&args[1..]);
+    }
     let (verb, rest) = match args.first() {
         Some(&w @ ("check" | "doctor" | "status" | "rollback" | "logs")) => (w, &args[1..]),
         _ => ("deploy", args),
@@ -222,6 +270,19 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
             let system = load(file)?;
             let machine = system.machine(target.as_deref())?;
             flow::logs(&system, machine, process.as_deref(), *follow, *lines)
+        }
+        Request::Init { dir, robot, ssh, name, platform, distro, force } => {
+            let said = init::init(dir, robot, ssh, name.as_deref(), platform.as_deref(), distro, *force)?;
+            say(out, &said);
+            Ok(())
+        }
+        Request::Profiles => {
+            let mut text = String::from("profiles for crom deploy init --robot:\n");
+            for p in init::PROFILES {
+                text.push_str(&format!("  {:<12} {}\n", p.name, p.about));
+            }
+            say(out, &text);
+            Ok(())
         }
         Request::Doctor { file, target } => {
             let system = load(file)?;
