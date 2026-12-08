@@ -49,6 +49,7 @@
 #include "crom/cdr.hpp"
 #include "crom/crom.h"
 #include "crom/error.hpp"
+#include "crom/macros.hpp"
 
 namespace crom
 {
@@ -338,6 +339,8 @@ template<typename T>
 class In
 {
 public:
+  CROM_SMART_PTR_DEFINITIONS(In<T>)
+
   In(In &&) noexcept = default;
   In & operator=(In &&) noexcept = default;
 
@@ -495,6 +498,8 @@ template<typename T>
 class Out
 {
 public:
+  CROM_SMART_PTR_DEFINITIONS(Out<T>)
+
   Out(Out &&) noexcept = default;
   Out & operator=(Out &&) noexcept = default;
 
@@ -578,6 +583,8 @@ template<typename T>
 class Param
 {
 public:
+  CROM_SMART_PTR_DEFINITIONS(Param<T>)
+
   Param(Param &&) noexcept = default;
   Param & operator=(Param &&) noexcept = default;
 
@@ -640,6 +647,8 @@ template<typename S>
 class Server
 {
 public:
+  CROM_SMART_PTR_DEFINITIONS(Server<S>)
+
   using Request = typename S::Request;
   using Response = typename S::Response;
 
@@ -729,6 +738,8 @@ template<typename S>
 class Client
 {
 public:
+  CROM_SMART_PTR_DEFINITIONS(Client<S>)
+
   using Request = typename S::Request;
   using Response = typename S::Response;
 
@@ -892,6 +903,8 @@ template<typename A>
 class ActionServer
 {
 public:
+  CROM_SMART_PTR_DEFINITIONS(ActionServer<A>)
+
   using Goal = typename A::Goal;
   using Result = typename A::Result;
   using Feedback = typename A::Feedback;
@@ -1017,6 +1030,8 @@ template<typename A>
 class ActionClient
 {
 public:
+  CROM_SMART_PTR_DEFINITIONS(ActionClient<A>)
+
   using Goal = typename A::Goal;
   using Result = typename A::Result;
   using Feedback = typename A::Feedback;
@@ -1528,6 +1543,8 @@ struct TfBroadcasterDeleter
 class Tf
 {
 public:
+  CROM_SMART_PTR_DEFINITIONS(Tf)
+
   Tf(Tf &&) noexcept = default;
   Tf & operator=(Tf &&) noexcept = default;
 
@@ -1635,6 +1652,8 @@ private:
 class TfBroadcaster
 {
 public:
+  CROM_SMART_PTR_DEFINITIONS(TfBroadcaster)
+
   TfBroadcaster(TfBroadcaster &&) noexcept = default;
   TfBroadcaster & operator=(TfBroadcaster &&) noexcept = default;
 
@@ -1666,6 +1685,8 @@ private:
 class Component
 {
 public:
+  CROM_SMART_PTR_DEFINITIONS(Component)
+
   /// A component in the domain given by the environment (ROS_DOMAIN_ID, CROM_SHM_DIR).
   explicit Component(const std::string & name, const std::string & node_namespace = "/")
   {
@@ -2095,6 +2116,8 @@ struct SequenceReport
 class Sequence
 {
 public:
+  CROM_SMART_PTR_DEFINITIONS(Sequence)
+
   /// What is particular to one component of the sequence: what add() returns.
   class Stage
   {
@@ -2297,6 +2320,8 @@ private:
 class Throttle
 {
 public:
+  CROM_SMART_PTR_DEFINITIONS(Throttle)
+
   explicit Throttle(std::chrono::nanoseconds period)
   : period_(period.count())
   {
@@ -2328,6 +2353,8 @@ private:
 class Rate
 {
 public:
+  CROM_SMART_PTR_DEFINITIONS(Rate)
+
   /// A rate of `hz` cycles per second: a positive, finite number.
   explicit Rate(double hz)
   : Rate(period_of(hz)) {}

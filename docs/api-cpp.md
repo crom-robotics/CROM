@@ -499,6 +499,38 @@ of the same topic) may be used from different threads. A component may be used f
 threads of its cycles at once. Inputs and outputs can be moved, and keep working after
 their `Component` is destroyed.
 
+### Smart pointers
+
+As in rclcpp, the classes have the names of their pointers: `SharedPtr`, `ConstSharedPtr`,
+`WeakPtr`, `ConstWeakPtr` and `UniquePtr`, and `make_shared(...)` and `make_unique(...)`,
+which take the arguments of a constructor. That holds for `Component`, `Sequence`, `Rate`,
+`Throttle`, `Tf`, `TfBroadcaster`, `In<T>`, `Out<T>`, `Param<T>`, `Server<S>`, `Client<S>`,
+`ActionServer<A>` and `ActionClient<A>`. What a component gives is made shared from itself:
+
+```cpp
+auto component = crom::Component::make_shared("planner");
+auto scan = crom::In<sensor_msgs::msg::LaserScan>::make_shared(component->connect<sensor_msgs::msg::LaserScan>("/scan"));
+```
+
+A class of yours gets them with `CROM_SMART_PTR_DEFINITIONS` (from `crom/macros.hpp`, which
+`crom/crom.hpp` includes). A class derived from `Component` needs it too: otherwise its
+`make_shared()` is the one of `Component`, which makes a plain component.
+
+```cpp
+class Planner : public crom::Component
+{
+public:
+  CROM_SMART_PTR_DEFINITIONS(Planner)
+  Planner() : crom::Component("planner") {}
+};
+
+Planner::SharedPtr planner = Planner::make_shared();
+```
+
+`CROM_SHARED_PTR_DEFINITIONS`, `CROM_WEAK_PTR_DEFINITIONS` and `CROM_UNIQUE_PTR_DEFINITIONS`
+give one kind each, and `CROM_SMART_PTR_ALIASES_ONLY` only the names, for a class that is
+not made directly (abstract, or with private constructors).
+
 ## `crom::Rate`
 
 `crom::Rate rate(100.0)` (hertz) or `crom::Rate rate(10ms)`. `sleep()` waits until the next

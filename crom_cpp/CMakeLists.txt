@@ -96,6 +96,10 @@ if(BUILD_TESTING)
     rcl_interfaces/msg/ParameterDescriptor sensor_msgs/msg/NavSatStatus std_msgs/msg/Empty
     example_interfaces/srv/AddTwoInts example_interfaces/action/Fibonacci)
 
+  crom_cpp_test(test_smart_ptr)
+  crom_cpp_generate_for_tests(test_smart_ptr
+    std_msgs/msg/String example_interfaces/srv/AddTwoInts example_interfaces/action/Fibonacci)
+
   # Every installed interface, generated and compiled, against messages serialized by ROS 2.
   set(all_dir "${CMAKE_CURRENT_BINARY_DIR}/crom_generated/all")
   execute_process(
