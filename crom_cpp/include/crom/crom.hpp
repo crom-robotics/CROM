@@ -1315,13 +1315,38 @@ private:
   std::vector<crom_in_t *> handles_;
 };
 
+/// The name of a span, checked once and kept: Cycle::span() with it copies nothing, so a
+/// real-time step can mark its stretches with names made at run time (e.g. that of a
+/// plugin). Make it outside the cycles; it must outlive the spans that use it.
+class SpanName
+{
+public:
+  explicit SpanName(std::string name)
+  : name_(std::move(name))
+  {
+    if (name_.empty() || name_.find('\0') != std::string::npos) {
+      throw Error(Status::Argument, "the name of a span cannot be empty or hold a NUL");
+    }
+  }
+
+  /// The name.
+  const std::string & str() const {return name_;}
+
+private:
+  std::string name_;
+};
+
 /// A stretch of a step with a name, in the execution trace of the component: it starts
 /// when it is made and ends when it is destroyed. See Cycle::span().
 class Span
 {
 public:
   Span(Span && other) noexcept
-  : cycle_(other.cycle_), name_(std::move(other.name_)), start_(other.start_) {other.cycle_ = nullptr;}
+  : cycle_(other.cycle_), owned_(std::move(other.owned_)), owns_(other.owns_),
+    name_(owns_ ? owned_.c_str() : other.name_), start_(other.start_)
+  {
+    other.cycle_ = nullptr;
+  }
   Span(const Span &) = delete;
   Span & operator=(const Span &) = delete;
   Span & operator=(Span &&) = delete;
@@ -1329,17 +1354,27 @@ public:
   ~Span()
   {
     if (cycle_ != nullptr) {
-      crom_cycle_trace(cycle_, name_.c_str(), start_, crom_monotonic_ns());
+      crom_cycle_trace(cycle_, name_, start_, crom_monotonic_ns());
     }
   }
 
+  /// Its name, as the trace will have it.
+  const char * name() const {return name_;}
+
 private:
   friend class Cycle;
+  // A name of its own (a copy).
   Span(crom_cycle_t * cycle, std::string name)
-  : cycle_(cycle), name_(std::move(name)), start_(crom_monotonic_ns()) {}
+  : cycle_(cycle), owned_(std::move(name)), owns_(true), name_(owned_.c_str()),
+    start_(crom_monotonic_ns()) {}
+  // A name that outlives it: a literal or a SpanName. Nothing is copied.
+  Span(crom_cycle_t * cycle, const char * name)
+  : cycle_(cycle), name_(name), start_(crom_monotonic_ns()) {}
 
   crom_cycle_t * cycle_;
-  std::string name_;
+  std::string owned_;
+  bool owns_ {false};
+  const char * name_;
   std::uint64_t start_;
 };
 
@@ -1351,6 +1386,9 @@ public:
   /// until the value returned is destroyed: `auto planning = cycle.span("plan");`.
   /// `crom trace` shows these stretches next to the steps themselves, which are traced
   /// without asking.
+  ///
+  /// A name given as a std::string is copied, which may take memory: in a real-time
+  /// step, use a literal or a SpanName.
   [[nodiscard]] Span span(const std::string & name)
   {
     if (name.empty() || name.find('\0') != std::string::npos) {
@@ -1358,6 +1396,19 @@ public:
     }
     return Span(handle_, name);
   }
+
+  /// A span named by a literal: nothing is copied.
+  template<std::size_t N>
+  [[nodiscard]] Span span(const char (&name)[N])
+  {
+    if (N < 2 || std::char_traits<char>::length(name) != N - 1) {
+      throw Error(Status::Argument, "the name of a span cannot be empty or hold a NUL");
+    }
+    return Span(handle_, static_cast<const char *>(name));
+  }
+
+  /// A span named by a SpanName, which must outlive it: nothing is copied.
+  [[nodiscard]] Span span(const SpanName & name) {return Span(handle_, name.str().c_str());}
 
   /// Number of this cycle, starting at 1. Cycles that were held count.
   std::uint64_t number() const {return tick_.cycle;}

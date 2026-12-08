@@ -194,7 +194,11 @@ const auto report = component.run(
   block or run without end.
 
 - **Traces.** Every step is traced without asking. `auto plan = cycle.span("plan");` marks
-  a stretch inside the step, until the value is destroyed. `crom trace` shows both.
+  a stretch inside the step, until the value is destroyed. `crom trace` shows both. A
+  literal name is not copied; a name made at run time (that of a plugin, say) goes in a
+  `crom::SpanName`, made once outside the cycles, so the span takes no memory in a
+  real-time step: `crom::SpanName name("mpc.update_rt");` ... `auto s = cycle.span(name);`.
+  A `std::string` is copied.
 
 `cycle.number()`, `cycle.now_ns()` (the same for the whole step) and `cycle.late()` tell
 the step about its cycle. `crom::request_shutdown()` ends every run of the process.

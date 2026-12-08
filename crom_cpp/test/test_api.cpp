@@ -679,6 +679,44 @@ TEST(Run, stretches_of_a_step_with_a_name)
   EXPECT_EQ(report.steps, 3u);
 }
 
+TEST(Run, spans_named_by_a_literal_or_a_span_name_copy_nothing_and_move)
+{
+  // A name made at run time, checked once, outside the cycles.
+  const crom::SpanName planner(std::string("planner.") + std::string(100, 'p'));
+  EXPECT_EQ(planner.str().size(), 108u);
+  EXPECT_EQ(status_of([] {crom::SpanName bad("");}), crom::Status::Argument);
+  EXPECT_EQ(status_of([] {crom::SpanName bad(std::string("a\0b", 3));}), crom::Status::Argument);
+
+  Domain domain;
+  auto component = domain.component("node");
+  int steps = 0;
+  const auto report = component.run(
+    every(1ms).max_cycles(3), crom::Inputs(), [&](crom::Cycle & cycle) {
+      {
+        auto literal = cycle.span("update_rt");
+        auto named = cycle.span(planner);
+        auto owned = cycle.span(std::string("short"));
+        // Moved, each one keeps its name: the owned one, short enough to live inside the
+        // string, too.
+        EXPECT_EQ(named.name(), planner.str().c_str()) << "the very name: not a copy";
+        auto literal_moved = std::move(literal);
+        auto named_moved = std::move(named);
+        auto owned_moved = std::move(owned);
+        auto twice = std::move(owned_moved);
+        EXPECT_STREQ(literal_moved.name(), "update_rt");
+        EXPECT_EQ(named_moved.name(), planner.str().c_str());
+        EXPECT_STREQ(twice.name(), "short");
+        auto long_owned = cycle.span(std::string(200, 'x'));
+        auto long_moved = std::move(long_owned);
+        EXPECT_EQ(std::string(long_moved.name()), std::string(200, 'x'));
+      }
+      EXPECT_EQ(status_of([&] {auto bad = cycle.span("a\0b");}), crom::Status::Argument);
+      ++steps;
+    });
+  EXPECT_EQ(steps, 3);
+  EXPECT_EQ(report.steps, 3u);
+}
+
 TEST(Run, a_sequence_runs_its_components_in_order_on_fresh_pictures)
 {
   Domain domain;
