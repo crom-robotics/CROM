@@ -19,8 +19,23 @@
 # the arguments given by crom_cargo_args(), which point cargo at those sources:
 # no network and no path to another package in the source tree.
 
-# Only packages with Rust code need cargo: it is looked for when they ask for it.
+# Only packages with Rust code need cargo: it is looked for when they ask for it. In a
+# conda build for another platform, the cargo of the machine that builds.
+if(DEFINED ENV{BUILD_PREFIX} AND EXISTS "$ENV{BUILD_PREFIX}/bin/cargo")
+  set(CARGO_EXECUTABLE "$ENV{BUILD_PREFIX}/bin/cargo" CACHE FILEPATH "cargo of the machine that builds" FORCE)
+endif()
 find_program(CARGO_EXECUTABLE cargo)
+
+# The Rust target of a machine.
+function(_crom_rust_triple processor out)
+  if(processor MATCHES "^(aarch64|arm64|ARM64)$")
+    set(${out} "aarch64-unknown-linux-gnu" PARENT_SCOPE)
+  elseif(processor MATCHES "^(x86_64|AMD64|amd64)$")
+    set(${out} "x86_64-unknown-linux-gnu" PARENT_SCOPE)
+  else()
+    message(FATAL_ERROR "crom: no Rust target for a ${processor} machine")
+  endif()
+endfunction()
 
 # Where the CROM cargo workspace is installed
 get_filename_component(crom_CARGO_DIR "${crom_DIR}/../cargo" ABSOLUTE)
@@ -35,8 +50,38 @@ function(crom_cargo_args variable)
     "--offline"
     "--config" "source.crates-io.replace-with=\"crom-vendor\""
     "--config" "source.crom-vendor.directory=\"${crom_CARGO_DIR}/vendor\""
-    "--config" "patch.crates-io.crom.path=\"${crom_CARGO_DIR}/crates/crom\""
-    PARENT_SCOPE)
+    "--config" "patch.crates-io.crom.path=\"${crom_CARGO_DIR}/crates/crom\"")
+  # Cross compiling: for the target of the other platform, linked with its compiler, and
+  # the build scripts with the one of this machine.
+  if(CMAKE_CROSSCOMPILING)
+    _crom_rust_triple("${CMAKE_SYSTEM_PROCESSOR}" target)
+    # The compiler of the project links: C, or C++ in a project that has no C.
+    set(linker "${CMAKE_C_COMPILER}")
+    if(NOT linker)
+      set(linker "${CMAKE_CXX_COMPILER}")
+    endif()
+    if(NOT linker)
+      set(linker "$ENV{CC}")
+    endif()
+    list(APPEND ${variable} "--target" "${target}"
+      "--config" "target.${target}.linker=\"${linker}\"")
+    if(DEFINED ENV{CC_FOR_BUILD})
+      _crom_rust_triple("${CMAKE_HOST_SYSTEM_PROCESSOR}" host)
+      list(APPEND ${variable} "--config" "target.${host}.linker=\"$ENV{CC_FOR_BUILD}\"")
+    endif()
+  endif()
+  set(${variable} ${${variable}} PARENT_SCOPE)
+endfunction()
+
+# crom_cargo_output(<variable> <target-dir>): where cargo leaves what it builds in release,
+# `<target-dir>/release`, or `<target-dir>/<target>/release` when cross compiling.
+function(crom_cargo_output variable target_dir)
+  if(CMAKE_CROSSCOMPILING)
+    _crom_rust_triple("${CMAKE_SYSTEM_PROCESSOR}" target)
+    set(${variable} "${target_dir}/${target}/release" PARENT_SCOPE)
+  else()
+    set(${variable} "${target_dir}/release" PARENT_SCOPE)
+  endif()
 endfunction()
 
 # The C interface as a target: target_link_libraries(<target> crom::c)

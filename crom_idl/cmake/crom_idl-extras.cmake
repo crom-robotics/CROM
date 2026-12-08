@@ -43,14 +43,19 @@ function(crom_interface_package package)
     message(FATAL_ERROR "crom_interface_package(${package}): unexpected ${ARG_UNPARSED_ARGUMENTS}")
   endif()
   set(dir "${CMAKE_CURRENT_BINARY_DIR}/crom_interfaces")
-  set(generate ${CROM_EXECUTABLE} generate cpp --out ${dir}/cpp --package ${package})
+  # Where the definitions are: the prefixes this package is built against (in a build for
+  # another platform the environment does not say them), then those of the environment.
+  string(REPLACE ";" ":" prefixes "${CMAKE_PREFIX_PATH}")
+  set(ament "${prefixes}:$ENV{AMENT_PREFIX_PATH}")
   if(package STREQUAL PROJECT_NAME)
     # Its own interfaces: they are not installed yet, so their definitions are read
     # from the sources, found where an installed package would have them.
     file(MAKE_DIRECTORY "${dir}/own/share")
     file(CREATE_LINK "${CMAKE_CURRENT_SOURCE_DIR}" "${dir}/own/share/${package}" SYMBOLIC)
-    set(generate ${CMAKE_COMMAND} -E env "AMENT_PREFIX_PATH=${dir}/own:$ENV{AMENT_PREFIX_PATH}" ${generate})
+    set(ament "${dir}/own:${ament}")
   endif()
+  set(generate ${CMAKE_COMMAND} -E env "AMENT_PREFIX_PATH=${ament}"
+    ${CROM_EXECUTABLE} generate cpp --out ${dir}/cpp --package ${package})
   # Now, so that a package that is not there stops the configuration with its reason...
   execute_process(COMMAND ${generate}
     RESULT_VARIABLE result OUTPUT_VARIABLE contains ERROR_VARIABLE error

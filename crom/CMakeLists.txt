@@ -96,8 +96,12 @@ install(PROGRAMS ${CROM_CARGO_OUT}/cromd DESTINATION lib/${PROJECT_NAME})
 
 # The C interface, which the C++ and Python APIs are built on: libcrom_c.so.0 and crom/crom.h
 install(FILES ${CROM_CARGO_OUT}/libcrom_c.so DESTINATION lib RENAME libcrom_c.so.0)
-install(CODE "execute_process(COMMAND \${CMAKE_COMMAND} -E create_symlink libcrom_c.so.0
-  \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/lib/libcrom_c.so\")")
+# The link that linkers look for, made here and installed as a file is: a link made at
+# install time by a script is not seen by every packager (conda's is not).
+# Here it leads to what cargo makes, so that it is no broken link for a symlink install.
+file(CREATE_LINK "${CROM_CARGO_OUT}/libcrom_c.so" "${CMAKE_CURRENT_BINARY_DIR}/libcrom_c.so.0" SYMBOLIC)
+file(CREATE_LINK libcrom_c.so.0 "${CMAKE_CURRENT_BINARY_DIR}/libcrom_c.so" SYMBOLIC)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/libcrom_c.so" DESTINATION lib)
 install(DIRECTORY crates/crom-sys/include/ DESTINATION include)
 ament_export_include_directories(include)
 ament_export_libraries(crom_c)
