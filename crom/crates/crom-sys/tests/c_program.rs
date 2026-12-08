@@ -57,10 +57,16 @@ fn build_and_run(compiler: &str, extra: &[&str], tag: &str) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    let guard = Work(PathBuf::from(format!("/dev/shm/crom-sys-c-{}-{tag}", std::process::id())));
+    // The program in the target directory: /dev/shm is often mounted noexec (Docker does).
+    let name = format!("crom-sys-c-{}-{tag}", std::process::id());
+    let guard = Work(Path::new(env!("CARGO_TARGET_TMPDIR")).join(&name));
     let work = guard.0.clone();
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).unwrap();
+    // The store where it belongs.
+    let shm_guard = Work(PathBuf::from(format!("/dev/shm/{name}")));
+    let shm = shm_guard.0.clone();
+    let _ = std::fs::remove_dir_all(&shm);
     let program = work.join("smoke");
     let compiled = Command::new(compiler)
         .args(extra)
@@ -77,11 +83,11 @@ fn build_and_run(compiler: &str, extra: &[&str], tag: &str) {
     assert!(compiled.status.success(), "{compiler} failed:\n{}", String::from_utf8_lossy(&compiled.stderr));
     // The program asks for the versioned name; an installation provides it, here a link does.
     std::os::unix::fs::symlink(lib.join("libcrom_c.so"), work.join("libcrom_c.so.0")).unwrap();
-    let run = Command::new(&program).arg(work.join("shm")).env("LD_LIBRARY_PATH", &work).output().unwrap();
+    let run = Command::new(&program).arg(&shm).env("LD_LIBRARY_PATH", &work).output().unwrap();
     let (out, err) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
     assert!(run.status.success() && out.trim() == "ok", "the C program failed: {out}{err}");
     // It cleaned up after itself: no slot is left.
-    let left: Vec<_> = std::fs::read_dir(work.join("shm"))
+    let left: Vec<_> = std::fs::read_dir(&shm)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|n| n.ends_with(".data"))
