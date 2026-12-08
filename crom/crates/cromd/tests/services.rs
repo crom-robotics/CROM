@@ -642,8 +642,8 @@ fn a_service_served_outside_is_asked_by_local_clients() {
         scope.spawn(|| ask(&mut client, 1000));
         scope.spawn(|| ask(&mut other, 2000));
     });
-    let stats = f.stats();
-    assert!(stats.calls_out >= 51 && stats.replies_in >= 51, "{stats:?}");
+    // A reply is counted just after the client has it: the count may come a moment later.
+    let stats = f.wait_stats("every call and reply counted", |s| s.calls_out >= 51 && s.replies_in >= 51);
     assert_eq!(stats.errors, 0);
 
     // The server leaves: the clients see it, and a request gets no answer.
@@ -731,9 +731,11 @@ fn a_client_on_one_machine_asks_a_server_on_another() {
         let sum = eventually("an answer from the other machine", || call_wait_short(&mut client, n, 1000));
         assert_eq!(sum, AddResponse { sum: n + 1000 });
     }
-    let (stats_a, stats_b) = (a.stats(), gateway_b.stats());
-    assert!(stats_a.calls_in >= 20 && stats_a.replies_out >= 20, "{stats_a:?}");
-    assert!(stats_b.calls_out >= 20 && stats_b.replies_in >= 20, "{stats_b:?}");
+    // A reply is counted just after it is handed over: the counts may come a moment later.
+    let (stats_a, stats_b) = eventually("every call and reply counted on both machines", || {
+        let (sa, sb) = (a.stats(), gateway_b.stats());
+        (sa.calls_in >= 20 && sa.replies_out >= 20 && sb.calls_out >= 20 && sb.replies_in >= 20).then_some((sa, sb))
+    });
     assert_eq!((stats_a.errors, stats_b.errors), (0, 0));
 
     // The server stops: the client of the other machine sees it.
