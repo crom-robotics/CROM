@@ -51,7 +51,8 @@ size_t crom_z_payload_read(const void *payload, uint8_t *dst, size_t len);
 
 // Opens a session. keys/values are n pairs of JSON5 config entries.
 // Returns NULL on failure; *bad_entry is the index of a rejected entry, or -1.
-crom_z_session *crom_z_open(const char *const *keys, const char *const *values, size_t n, int *bad_entry);
+crom_z_session *crom_z_open(const char *file, const char *const *keys, const char *const *values, size_t n,
+                            int *bad_entry);
 void crom_z_close(crom_z_session *s);
 // Writes the session id as lowercase hex, NUL terminated. Returns its length, or -1.
 int crom_z_zid(const crom_z_session *s, char *out, size_t out_len);

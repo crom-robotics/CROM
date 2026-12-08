@@ -83,12 +83,21 @@ static void on_drop(void *arg) {
   free(c);
 }
 
-crom_z_session *crom_z_open(const char *const *keys, const char *const *values, size_t n, int *bad_entry) {
+crom_z_session *crom_z_open(const char *file, const char *const *keys, const char *const *values, size_t n,
+                            int *bad_entry) {
   if (bad_entry != NULL) {
     *bad_entry = -1;
   }
   z_owned_config_t config;
-  if (z_config_default(&config) < 0) {
+  /* A configuration file (TLS, access control...) first, then the entries over it. */
+  if (file != NULL) {
+    if (zc_config_from_file(&config, file) < 0) {
+      if (bad_entry != NULL) {
+        *bad_entry = -2;
+      }
+      return NULL;
+    }
+  } else if (z_config_default(&config) < 0) {
     return NULL;
   }
   for (size_t i = 0; i < n; i++) {

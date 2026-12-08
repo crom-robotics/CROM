@@ -57,6 +57,7 @@ type ReplyFn = unsafe extern "C" fn(*mut c_void, c_int, *const u8, usize, *const
 
 extern "C" {
     fn crom_z_open(
+        file: *const c_char,
         keys: *const *const c_char,
         values: *const *const c_char,
         n: usize,
@@ -133,6 +134,8 @@ extern "C" {
 pub enum SessionError {
     /// A configuration entry was rejected by Zenoh.
     InvalidConfig(String),
+    /// The configuration file cannot be read, or is not a configuration.
+    ConfigFile(String),
     /// The session could not be opened (for example, no router to connect to).
     OpenFailed,
     /// A key expression is not valid or the declaration was refused.
@@ -149,6 +152,9 @@ impl fmt::Display for SessionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SessionError::InvalidConfig(k) => write!(f, "Zenoh rejected the configuration entry '{k}'"),
+            SessionError::ConfigFile(p) => {
+                write!(f, "Zenoh cannot read the configuration file {p} (is it there, and valid JSON5?)")
+            }
             SessionError::OpenFailed => write!(f, "cannot open the Zenoh session"),
             SessionError::DeclareFailed(k) => write!(f, "cannot declare on key expression '{k}'"),
             SessionError::PutFailed => write!(f, "cannot send the sample"),
@@ -164,9 +170,11 @@ fn cstring(s: &str) -> Result<CString, SessionError> {
     CString::new(s).map_err(|_| SessionError::InteriorNul(s.to_string()))
 }
 
-/// Session configuration: JSON5 entries applied over Zenoh's defaults.
+/// Session configuration: JSON5 entries applied over Zenoh's defaults, or over a
+/// configuration file (TLS, authentication, access control).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
+    file: Option<String>,
     entries: Vec<(String, String)>,
 }
 
@@ -210,6 +218,18 @@ impl Config {
             .set("mode", "\"peer\"")
             .set("connect/endpoints", &format!("[{}]", json_string(endpoint)))
             .set("scouting/multicast/enabled", "false")
+    }
+
+    /// Starts from the configuration in `file` (JSON5, as `ZENOH_SESSION_CONFIG_URI` names
+    /// for ROS 2 nodes); the entries are applied over it.
+    pub fn with_file(mut self, file: &str) -> Self {
+        self.file = Some(file.to_string());
+        self
+    }
+
+    /// The configuration file it starts from, if any.
+    pub fn file(&self) -> Option<&str> {
+        self.file.as_deref()
     }
 
     /// Sets a configuration entry; `value` is JSON5 text.
@@ -261,10 +281,16 @@ impl Session {
         let values: Vec<CString> = config.entries.iter().map(|(_, v)| cstring(v)).collect::<Result<_, _>>()?;
         let key_ptrs: Vec<*const c_char> = keys.iter().map(|k| k.as_ptr()).collect();
         let value_ptrs: Vec<*const c_char> = values.iter().map(|v| v.as_ptr()).collect();
+        let file = config.file.as_deref().map(cstring).transpose()?;
+        let file_ptr = file.as_ref().map_or(std::ptr::null(), |f| f.as_ptr());
         let mut bad: c_int = -1;
-        // SAFETY: both arrays hold `len` valid NUL-terminated strings that outlive the call.
-        let raw = unsafe { crom_z_open(key_ptrs.as_ptr(), value_ptrs.as_ptr(), key_ptrs.len(), &mut bad) };
+        // SAFETY: both arrays hold `len` valid NUL-terminated strings that outlive the call,
+        // and the file name is a valid C string or null.
+        let raw = unsafe { crom_z_open(file_ptr, key_ptrs.as_ptr(), value_ptrs.as_ptr(), key_ptrs.len(), &mut bad) };
         if raw.is_null() {
+            if bad == -2 {
+                return Err(SessionError::ConfigFile(config.file.clone().unwrap_or_default()));
+            }
             return Err(match usize::try_from(bad).ok().and_then(|i| config.entries.get(i)) {
                 Some((k, _)) => SessionError::InvalidConfig(k.clone()),
                 None => SessionError::OpenFailed,
