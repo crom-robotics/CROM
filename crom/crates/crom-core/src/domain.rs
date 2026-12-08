@@ -127,6 +127,11 @@ impl Domain {
         self.shm_dir.join(".cromd.log")
     }
 
+    /// Where the daemon of the domain says which clock it keeps: `sim` or `system`.
+    pub fn daemon_clock(&self) -> PathBuf {
+        self.shm_dir.join(".cromd.clock")
+    }
+
     /// Creates the directories of the domain if missing and makes sure they are private
     /// to this user: nobody else can read the topics, and nobody else can have prepared
     /// the directory to receive them.

@@ -142,6 +142,14 @@ impl<S: Source> ComponentBuilder<S> {
             // It cannot fail the component: without a daemon, components still talk to each other.
             crate::daemon::ensure_running(&domain);
         }
+        // Said loud, once per process: a component on another clock than the one it asked
+        // for misjudges every age.
+        if let Some(problem) = crate::daemon::clock_mismatch(&domain) {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                crate::group::report(&names::node_fqn(&self.namespace, &self.name)?, &problem);
+            }
+        }
         let node = names::node_fqn(&self.namespace, &self.name)?;
         let arguments = self.arguments.unwrap_or_else(|| std::env::args().collect());
         let params = Arc::new(ParamShared::new(node, &self.name, arguments.into_iter())?);

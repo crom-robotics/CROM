@@ -87,7 +87,12 @@ fn main() {
             }
         }
     };
-    eprintln!("cromd: domain {} at {}, router {router}", domain.id(), domain.shm_dir().display());
+    let clock = if config.sim_time { "sim" } else { "system" };
+    eprintln!("cromd: domain {} at {}, router {router}, clock {clock}", domain.id(), domain.shm_dir().display());
+    // Said where the components look: one that asks for another clock is told (it joined late).
+    if let Err(e) = std::fs::write(domain.daemon_clock(), format!("{clock}\n")) {
+        eprintln!("cromd: cannot say which clock it keeps: {e}");
+    }
 
     // CROM_STATS_PERIOD=<seconds> prints the gateway counters periodically.
     let stats_period = seconds("CROM_STATS_PERIOD").map(Duration::from_secs_f64);
