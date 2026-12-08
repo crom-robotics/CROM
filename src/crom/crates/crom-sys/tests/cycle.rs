@@ -107,6 +107,14 @@ fn create(component: *mut crom_component_t, schedule: crom_schedule_t) -> *mut c
     cycle
 }
 
+fn create_named(component: *mut crom_component_t, name: &str, schedule: crom_schedule_t) -> *mut crom_cycle_t {
+    let (name, mut cycle) = (std::ffi::CString::new(name).unwrap(), null_mut());
+    let status = unsafe { crom_cycle_create_named(component, name.as_ptr(), &schedule, &mut cycle) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert!(!cycle.is_null());
+    cycle
+}
+
 fn begin(cycle: *mut crom_cycle_t, inputs: &[*mut crom_in_t]) -> crom_tick_t {
     let mut tick = crom_tick_t { kind: -1, stop: -1, cycle: 99, now_ns: -1, late_ns: -1 };
     let status = unsafe { crom_cycle_begin(cycle, inputs.as_ptr(), inputs.len(), &mut tick) };
@@ -335,10 +343,10 @@ fn a_request_to_shut_down_ends_the_cycles() {
     assert!(crom_shutdown_requested());
     assert_eq!(report(cycle).stop, CROM_STOP_SHUTDOWN);
     // New cycles do not start while the request stands, and do once it is cleared.
-    let second = create(t.component, schedule(1, 0));
+    let second = create_named(t.component, "second", schedule(1, 0));
     assert_eq!(begin(second, &[]).kind, CROM_TICK_STOP);
     crom_shutdown_clear();
-    let third = create(t.component, schedule(1, 0));
+    let third = create_named(t.component, "third", schedule(1, 0));
     assert_eq!(begin(third, &[]).kind, CROM_TICK_STEP);
     unsafe {
         crom_cycle_destroy(cycle);
@@ -504,7 +512,7 @@ fn stages_of_one_cycle_run_in_order_on_fresh_pictures() {
     let (first_out, second_in) = (t.output("/a"), t.input("/a"));
     // The cycle that keeps the time has no component; each stage has its own.
     let whole = create(null_mut(), schedule(2, 3));
-    let (first, second) = (create(t.component, schedule(2, 0)), create(t.component, schedule(2, 0)));
+    let (first, second) = (create(t.component, schedule(2, 0)), create_named(t.component, "second", schedule(2, 0)));
     let mut seen = Vec::new();
     loop {
         let tick = begin(whole, &[]);
@@ -553,4 +561,175 @@ fn stages_of_one_cycle_run_in_order_on_fresh_pictures() {
         crom_in_destroy(second_in);
         crom_out_destroy(first_out);
     }
+}
+
+fn begin_within(cycle: *mut crom_cycle_t, whole: *mut crom_cycle_t) -> crom_tick_t {
+    let mut tick = crom_tick_t { kind: -1, stop: -1, cycle: 99, now_ns: -1, late_ns: -1 };
+    let status = unsafe { crom_cycle_begin_within(cycle, whole, null(), 0, &mut tick) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    tick
+}
+
+#[test]
+fn a_component_has_cycles_with_a_name_besides_its_main_ones() {
+    let t = Test::new();
+    let main = create(t.component, schedule(5, 0));
+    let fast = create_named(t.component, "fast", schedule(1, 0));
+    // The fast ones follow: nothing runs until the main cycles made the component active.
+    let mut tick = crom_tick_t { kind: -1, stop: -1, cycle: 0, now_ns: 0, late_ns: 0 };
+    let whole = create(null_mut(), schedule(1, 0));
+    assert_eq!(begin(whole, &[]).kind, CROM_TICK_STEP);
+    assert_eq!(begin_within(fast, whole).kind, CROM_TICK_REST);
+    end(whole, &[]);
+    assert_eq!(begin(main, &[]).kind, CROM_TICK_STEP);
+    end(main, &[]);
+    assert_eq!(begin(fast, &[]).kind, CROM_TICK_STEP);
+    end(fast, &[]);
+    assert_eq!((report(main).steps, report(fast).steps), (1, 1));
+
+    // One with each name at a time, and names a person can type.
+    let mut other = null_mut();
+    let good = schedule(1, 0);
+    let named = |name: &str, other: &mut *mut crom_cycle_t| {
+        let name = c(name);
+        unsafe { crom_cycle_create_named(t.component, name.as_ptr(), &good, other) }
+    };
+    assert_eq!(named("fast", &mut other), CROM_ERR_ARGUMENT);
+    assert!(last_error().contains("already has a cycle 'fast'"), "{}", last_error());
+    assert_eq!(unsafe { crom_cycle_create(t.component, &good, &mut other) }, CROM_ERR_ARGUMENT);
+    assert!(last_error().contains("already has a main cycle"), "{}", last_error());
+    for bad in ["", "two words", "a:b", "a/b"] {
+        assert_eq!(named(bad, &mut other), CROM_ERR_ARGUMENT, "{bad}");
+        assert!(last_error().contains("not a name for a cycle"), "{bad}: {}", last_error());
+    }
+    let name = c("slow");
+    unsafe {
+        assert_eq!(crom_cycle_create_named(null_mut(), name.as_ptr(), &good, &mut other), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_cycle_create_named(t.component, null(), &good, &mut other), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_cycle_create_named(t.component, name.as_ptr(), null(), &mut other), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_cycle_create_named(t.component, name.as_ptr(), &good, null_mut()), CROM_ERR_ARGUMENT);
+    }
+    assert!(other.is_null(), "a refused call wrote a cycle");
+    let _ = &mut tick;
+    // A name is free again once its cycles are destroyed.
+    unsafe { crom_cycle_destroy(fast) };
+    let again = create_named(t.component, "fast", schedule(1, 0));
+    unsafe {
+        crom_cycle_destroy(again);
+        crom_cycle_destroy(main);
+        crom_cycle_destroy(whole);
+    }
+}
+
+#[test]
+fn a_stage_with_a_longer_period_goes_at_its_own_rate() {
+    let t = Test::new();
+    let whole = create(null_mut(), schedule(2, 7));
+    let every = create(t.component, schedule(2, 0));
+    let third = create_named(t.component, "third", schedule(6, 0));
+    let hurried = create_named(t.component, "hurried", schedule(1, 0));
+    let mut kinds = Vec::new();
+    loop {
+        let tick = begin(whole, &[]);
+        if tick.kind == CROM_TICK_STOP {
+            break;
+        }
+        assert_eq!(begin_within(every, whole).kind, CROM_TICK_STEP);
+        end(every, &[]);
+        let stage = begin_within(third, whole);
+        kinds.push(stage.kind);
+        if stage.kind == CROM_TICK_STEP {
+            end(third, &[]);
+        }
+        // More often than its sequence: an error that says so, every time.
+        let mut none = crom_tick_t { kind: 7, stop: 7, cycle: 7, now_ns: 7, late_ns: 7 };
+        let status = unsafe { crom_cycle_begin_within(hurried, whole, null(), 0, &mut none) };
+        assert_eq!(status, CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("more often than its sequence"), "{}", last_error());
+        assert_eq!(none.kind, 7);
+        end(whole, &[]);
+    }
+    // Exact while the sequence lost no cycle; never more often than its rate.
+    let steps = kinds.iter().filter(|kind| **kind == CROM_TICK_STEP).count();
+    assert!(kinds.iter().all(|kind| *kind == CROM_TICK_STEP || *kind == CROM_TICK_REST), "{kinds:?}");
+    assert!((1..=3).contains(&steps), "{kinds:?}");
+    if report(whole).skipped == 0 {
+        let (s, r) = (CROM_TICK_STEP, CROM_TICK_REST);
+        assert_eq!(kinds, [s, r, r, s, r, r, s]);
+    }
+    assert_eq!((report(every).steps, report(third).steps), (7, steps as u64));
+    assert_eq!(report(hurried).steps, 0);
+    unsafe {
+        crom_cycle_destroy(every);
+        crom_cycle_destroy(third);
+        crom_cycle_destroy(hurried);
+        crom_cycle_destroy(whole);
+    }
+}
+
+#[test]
+fn a_stage_is_handed_its_transitions() {
+    let t = Test::new();
+    let whole = create(null_mut(), schedule(2, 0));
+    let managed = crom_schedule_t { managed: true, ..schedule(2, 0) };
+    let stage = create(t.component, managed);
+    assert_eq!(begin(whole, &[]).kind, CROM_TICK_STEP);
+    // To where it starts, one transition at a time, in this same cycle of the sequence.
+    let tick = begin_within(stage, whole);
+    assert_eq!((tick.kind, tick.stop), (CROM_TICK_TRANSITION, CROM_TRANSITION_CONFIGURE));
+    assert_eq!(unsafe { crom_cycle_transition_done(stage, true) }, CROM_OK);
+    let tick = begin_within(stage, whole);
+    assert_eq!((tick.kind, tick.stop), (CROM_TICK_TRANSITION, CROM_TRANSITION_ACTIVATE));
+    // Refused: the component stays inactive, and rests.
+    assert_eq!(unsafe { crom_cycle_transition_done(stage, false) }, CROM_OK);
+    assert_eq!(begin_within(stage, whole).kind, CROM_TICK_REST);
+    end(whole, &[]);
+    assert_eq!(report(stage).steps, 0);
+    unsafe {
+        crom_cycle_destroy(stage);
+        crom_cycle_destroy(whole);
+    }
+}
+
+#[test]
+fn the_threads_of_its_cycles_use_a_component_at_once() {
+    let t = Test::new();
+    // Handles are plain pointers: what is shared is the component behind them.
+    struct Shared(*mut crom_component_t);
+    unsafe impl Sync for Shared {}
+    let shared = Shared(t.component);
+    let main = create(t.component, schedule(1, 0));
+    assert_eq!(begin(main, &[]).kind, CROM_TICK_STEP);
+    end(main, &[]);
+    std::thread::scope(|scope| {
+        for name in ["one", "two", "three"] {
+            let shared = &shared;
+            scope.spawn(move || {
+                let cycle = create_named(shared.0, name, schedule(1, 40));
+                let (message, topic, ty) = (c(""), c(&format!("/{name}")), c(TYPE));
+                loop {
+                    let tick = begin(cycle, &[]);
+                    if tick.kind == CROM_TICK_STOP {
+                        break;
+                    }
+                    // What a step does with its component: the time, a word, a connection.
+                    let (mut now, mut out) = (0i64, null_mut());
+                    unsafe {
+                        assert_eq!(crom_now_ns(shared.0, &mut now), CROM_OK);
+                        assert_eq!(crom_log(shared.0, CROM_LOG_DEBUG, message.as_ptr()), CROM_OK);
+                        if tick.cycle % 10 == 0 {
+                            let status = crom_connect_out(shared.0, topic.as_ptr(), ty.as_ptr(), null(), &mut out);
+                            assert_eq!(status, CROM_OK, "{}", last_error());
+                            crom_out_destroy(out);
+                        }
+                    }
+                    assert!(now > 0);
+                    end(cycle, &[]);
+                }
+                assert_eq!(report(cycle).steps, 40);
+                unsafe { crom_cycle_destroy(cycle) };
+            });
+        }
+    });
+    unsafe { crom_cycle_destroy(main) };
 }

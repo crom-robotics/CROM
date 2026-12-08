@@ -320,6 +320,33 @@ def test_a_pipeline_in_one_process_runs_in_the_order_it_was_given():
                 shutil.rmtree(shm, ignore_errors=True)
 
 
+def test_a_component_with_a_fast_loop_and_a_slow_one():
+    # A controller that plans in its main cycles and commands in others, half as often as
+    # the sensor of its fast sequence reads.
+    for language, suffix in SEQUENCE_LANGUAGES.items():
+        shm = pathlib.Path(f'/dev/shm/crom-two-rates-{os.getpid()}-{language}')
+        shutil.rmtree(shm, ignore_errors=True)
+        try:
+            done = subprocess.run(
+                [required('crom_examples', 'two_rates' + suffix), '6'],
+                env=domain_env(shm, 36), capture_output=True, text=True, timeout=TIMEOUT)
+            what = f'{language}:\n{done.stdout}{done.stderr}'
+            assert done.returncode == 0, what
+            lines = done.stdout.splitlines()
+            plans = [line for line in lines if line.startswith('Plan ')]
+            assert [line.split(':')[0] for line in plans] == [f'Plan {n}' for n in range(1, 7)], what
+            words = lines[-1].split()
+            assert words[:1] == ['Stopped:'] and words[2] == 'plans,' and words[-1] == 'readings', what
+            stopped_plans, commands, readings = int(words[1]), int(words[3]), int(words[6])
+            assert stopped_plans == 6, what
+            # Six plans at 5 Hz are a second: about a hundred readings, and never more
+            # than one command for every two of them.
+            assert readings >= 50, what
+            assert readings // 4 <= commands <= readings // 2 + 2, what
+        finally:
+            shutil.rmtree(shm, ignore_errors=True)
+
+
 def test_a_heater_in_every_language_is_taken_through_its_life_from_outside(processes):
     # A component that starts unconfigured and is told what to do with `crom lifecycle`.
     for language, suffix in SEQUENCE_LANGUAGES.items():

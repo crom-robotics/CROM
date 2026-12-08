@@ -159,7 +159,7 @@ fn the_cycles_of_a_component_do_not_allocate() {
     input.set_max_age(Some(Duration::from_secs(60)));
     let schedule = Schedule::every(Duration::from_micros(200)).unwrap().handle_signals(false);
     let mut cycle = Cycle::for_component(&c, schedule).unwrap();
-    let mut held = Cycle::for_component(&c, schedule).unwrap();
+    let mut held = Cycle::for_component_as(&c, "held", schedule).unwrap();
     starving.set_max_age(Some(Duration::from_secs(60)));
     let one = |n: u64,
                cycle: &mut Cycle,

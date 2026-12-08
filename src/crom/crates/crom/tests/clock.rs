@@ -93,7 +93,7 @@ fn stepping(component: &Component<MemorySource>, period_ms: u64, steps: mpsc::Se
                 }
                 cycle.end(&mut ());
             }
-            Begin::Held(_) | Begin::Transition(_) => {}
+            Begin::Held(_) | Begin::Transition(_) | Begin::Rest => {}
             Begin::Stop(_) => return cycle.report(),
         }
     }
@@ -385,7 +385,7 @@ fn run_in_lockstep(instants: i64, jitter: u64) -> Trace {
                             trace.lock().unwrap().push((name.clone(), tick.now_ns, state));
                             cycle.end(&mut ());
                         }
-                        Begin::Held(_) | Begin::Transition(_) => {}
+                        Begin::Held(_) | Begin::Transition(_) | Begin::Rest => {}
                         Begin::Stop(_) => return cycle.report(),
                     }
                 }
@@ -608,5 +608,60 @@ fn a_sequence_of_components_goes_by_the_clock_of_the_domain_and_takes_its_turn()
         single.join().unwrap();
         assert_eq!(report.stages.len(), 2);
         assert!(report.stages.iter().all(|(_, stage)| stage.steps >= 5), "{report:?}");
+    });
+}
+
+#[test]
+fn a_stage_keeps_a_rate_of_its_own_on_the_clock_of_the_domain() {
+    let t = TestDomain::new();
+    let lockstep = Lockstep::claim(&t.domain(), ClockSource::Simulation, T0).unwrap().unwrap();
+    let (every_cycle, third, uneven) = (t.component("a_every"), t.component("b_third"), t.component("c_uneven"));
+    let seen: Mutex<Vec<(&str, i64)>> = Mutex::new(Vec::new());
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let mut lockstep = lockstep;
+        let _let_go = OnDrop(|| done.store(true, Ordering::SeqCst));
+        let sequence = scope.spawn(|| {
+            let mut sequence = crom::Sequence::new();
+            let stages = [("every", &every_cycle, 10), ("third", &third, 30), ("uneven", &uneven, 25)];
+            for (name, component, period_ms) in stages {
+                let (seen, done) = (&seen, &done);
+                sequence
+                    .add(component, (), move |ctx, _| {
+                        if done.load(Ordering::SeqCst) {
+                            ctx.stop();
+                        } else {
+                            seen.lock().unwrap().push((name, ctx.now_ns()));
+                        }
+                        Ok(())
+                    })
+                    .unwrap()
+                    .every(Duration::from_millis(period_ms));
+            }
+            sequence.run(schedule(10)).unwrap()
+        });
+        let begun = Instant::now();
+        while crom_shm::scan_status(&t.domain().status_dir()).map_or(0, |found| found.len()) < 3 {
+            assert!(begun.elapsed() < Duration::from_secs(20), "the components never ran cycles");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut now = T0;
+        for _ in 0..8 {
+            lockstep.advance(now);
+            now = lockstep.run_due(&|| false).unwrap().expect("somebody runs cycles");
+        }
+        // Simulated time: the same instants every time, whatever the machine is doing.
+        let of = |name: &str| -> Vec<i64> {
+            seen.lock().unwrap().iter().filter(|(who, _)| *who == name).map(|(_, at)| (at - T0) / MS).collect()
+        };
+        assert_eq!(of("every"), [0, 10, 20, 30, 40, 50, 60, 70]);
+        assert_eq!(of("third"), [0, 30, 60]);
+        // Every 25 ms, in the first cycle at or after each instant: 0, 30 (for 25), 50, 80 (for 75).
+        assert_eq!(of("uneven"), [0, 30, 50]);
+        done.store(true, Ordering::SeqCst);
+        drop(lockstep);
+        let report = sequence.join().unwrap();
+        assert_eq!(report.stages.len(), 3);
+        assert!(report.stages.iter().all(|(_, stage)| stage.skipped == 0 && stage.held == 0), "{report:?}");
     });
 }

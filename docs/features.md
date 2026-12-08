@@ -288,7 +288,13 @@ Several components can share a process and run one after the other, in an order 
 program gives, in every cycle (`Sequence`, in Rust, C++ and Python). A component takes the
 picture of its inputs right before its own step, so data crosses the whole sequence in one
 cycle, and the order of execution never depends on which thread wakes up first. Each
-component keeps its own contracts, counters and traces.
+component keeps its own contracts, counters and traces. A component of a sequence can go at
+a rate of its own (thirty times per second in a sequence at fifty), kept without drift and
+shown as such, and can have code for the transitions of its life cycle.
+
+A component can have a fast loop and a slow one: other cycles besides its main ones, each
+with a name, its rate, its thread and its line in `crom ps` (`/controller:fast`). They
+follow the one life cycle of the component.
 
 A component can ask for real-time scheduling of its cycles (Rust, C++, Ada and C). The
 priority is derived from its deadline, the shorter the higher, and is the same rule in

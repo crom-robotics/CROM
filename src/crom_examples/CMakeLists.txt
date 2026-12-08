@@ -38,6 +38,7 @@ install(PROGRAMS
   ${CROM_EXAMPLES_TARGET_DIR}/release/relay
   ${CROM_EXAMPLES_TARGET_DIR}/release/metronome
   ${CROM_EXAMPLES_TARGET_DIR}/release/pipeline
+  ${CROM_EXAMPLES_TARGET_DIR}/release/two_rates
   ${CROM_EXAMPLES_TARGET_DIR}/release/heater
   ${CROM_EXAMPLES_TARGET_DIR}/release/add_two_ints_server
   ${CROM_EXAMPLES_TARGET_DIR}/release/add_two_ints_client
@@ -70,8 +71,8 @@ foreach(program fibonacci_action_server fibonacci_action_client)
   install(TARGETS ${program}_cpp DESTINATION lib/${PROJECT_NAME})
 endforeach()
 
-# Transforms need no message type of their own.
-foreach(program tf_broadcaster tf_listener)
+# Transforms need no message type of their own, and neither does a program that only counts.
+foreach(program tf_broadcaster tf_listener two_rates)
   add_executable(${program}_cpp cpp/${program}.cpp)
   target_link_libraries(${program}_cpp crom_cpp::crom_cpp)
   install(TARGETS ${program}_cpp DESTINATION lib/${PROJECT_NAME})
@@ -79,7 +80,7 @@ endforeach()
 
 # And in Python: `ros2 run crom_examples talker_py`, `listener_py`...
 foreach(program talker listener relay metronome pipeline heater add_two_ints_server add_two_ints_client
-    cruise fibonacci_action_server fibonacci_action_client tf_broadcaster tf_listener)
+    cruise fibonacci_action_server fibonacci_action_client tf_broadcaster tf_listener two_rates)
   install(PROGRAMS py/${program}.py DESTINATION lib/${PROJECT_NAME} RENAME ${program}_py)
 endforeach()
 
@@ -115,7 +116,7 @@ if(BUILD_TESTING)
     endif()
   endforeach()
   list(JOIN program_dirs ":" program_dirs)
-  ament_add_pytest_test(test_languages test/test_languages.py TIMEOUT 300
+  ament_add_pytest_test(test_languages test/test_languages.py TIMEOUT 600
     ENV "CROM_TEST_PROGRAM_DIRS=${program_dirs}" "CROM_TEST_LANGUAGES=${test_languages}")
 endif()
 

@@ -18,7 +18,7 @@ import ctypes
 import enum
 import os
 
-ABI_VERSION = 2
+ABI_VERSION = 3
 
 
 class Status(enum.IntEnum):
@@ -103,7 +103,7 @@ class CRunReport(ctypes.Structure):
     ]
 
 
-TICK_STEP, TICK_HELD, TICK_STOP, TICK_TRANSITION = 0, 1, 2, 3
+TICK_STEP, TICK_HELD, TICK_STOP, TICK_TRANSITION, TICK_REST = 0, 1, 2, 3, 4
 
 class CTicket(ctypes.Structure):
     """crom_ticket_t."""
@@ -209,6 +209,7 @@ def _declare(lib):
         'crom_out_remap': (c.c_int, [void_p, char_p]),
         'crom_in_set_max_age': (c.c_int, [void_p, c.c_int64]),
         'crom_cycle_create': (c.c_int, [void_p, c.POINTER(CSchedule), out_ptr]),
+        'crom_cycle_create_named': (c.c_int, [void_p, char_p, c.POINTER(CSchedule), out_ptr]),
         'crom_cycle_destroy': (None, [void_p]),
         'crom_cycle_begin': (c.c_int, [void_p, c.POINTER(void_p), size_t, c.POINTER(CTick)]),
         'crom_cycle_begin_within': (c.c_int, [
@@ -277,6 +278,7 @@ def _declare(lib):
         'crom_now_ns': (c.c_int, [void_p, c.POINTER(c.c_int64)]),
         'crom_cycle_lead': (c.c_int, [void_p, void_p]),
         'crom_tf_create': (c.c_int, [void_p, out_ptr]),
+        'crom_tf_create_for': (c.c_int, [void_p, char_p, out_ptr]),
         'crom_tf_destroy': (None, [void_p]),
         'crom_tf_update': (c.c_int, [void_p]),
         'crom_tf_at': (c.c_int, [void_p, char_p, char_p, c.c_int64, c.POINTER(CStampedTransform)]),

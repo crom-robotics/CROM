@@ -188,6 +188,38 @@ held if they do not hold; the others still run), its counters (`stages`, in orde
 line in `crom ps` and `crom trace`. `run` takes the arguments of `Component.run` and ends
 the same ways. `pipeline.py` in `crom_examples` is a complete program.
 
+`add` says more about a component with keywords:
+
+```python
+sequence.add(controller, command, inputs=[scan], hz=30.0)             # its own rate
+sequence.add(planner, plan, inputs=[map_], period=0.5, deadline=0.2)
+sequence.add(driver, work, on_transition=ready, start='inactive')
+```
+
+A component with a rate of its own (`hz` or `period`) runs in the first cycle of the
+sequence at or after each of its own instants, without drift, instead of in every one:
+thirty times per second in a sequence at fifty is thirty times per second. It cannot be more
+often than the sequence. `deadline` is how long after the start of the cycle of the sequence
+it may end (by default, the deadline of the sequence). With `on_transition`, in a cycle of
+the sequence a component is first taken through the transitions asked of it, and then its
+step runs, if it is active.
+
+### A fast loop and a slow one in one component
+
+```python
+threading.Thread(target=lambda: component.run(balance, hz=500.0, inputs=[imu], cycle='fast')).start()
+component.run(plan, hz=10.0, inputs=[map_])
+# Or as a stage of another sequence:
+fast_sequence.add(controller, command, inputs=[scan], cycle='fast', hz=50.0)
+```
+
+A component can have other cycles besides its main ones, each with a name, its rate and its
+thread: `/component:name` in `crom ps` and `crom trace`. The component has one life cycle:
+its main cycles take it through it, and the others follow (their step runs while the
+component is active, and they take neither `start` nor `on_transition`). The parameters are
+served by the main cycles. `component.tf('fast')` is the picture of the frames those cycles
+keep. `two_rates.py` in `crom_examples` is a complete program.
+
 ## Actions
 
 ```python

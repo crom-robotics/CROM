@@ -236,10 +236,51 @@ Every cycle runs the step of each component in the order they were added, in one
 A component takes the picture of its inputs right before its own step: it works on what
 the components before it published in this same cycle. Each one keeps its freshness
 contracts (its step is held if they do not hold; the others still run), its counters
-(`report.stages`, in order), and its line in `crom ps` and `crom trace`. The rate, the
-deadline, the real-time scheduling and the end of the run are those of the sequence
-(`report.whole`). The components and their inputs must outlive the run. `pipeline.cpp` in
-`crom_examples` is a complete program.
+(`report.stages`, in order), and its line in `crom ps` and `crom trace`. The real-time
+scheduling and the end of the run are those of the sequence (`report.whole`), and so are the
+rate and the deadline unless a component says otherwise. The components and their inputs
+must outlive the run. `pipeline.cpp` in `crom_examples` is a complete program.
+
+What `add` returns says more about a component:
+
+```cpp
+sequence.add(controller, crom::Inputs(scan), command).hz(30.0);          // its own rate
+sequence.add(planner, crom::Inputs(map), plan).every(500ms).deadline(200ms);
+sequence.add(driver, crom::Inputs(), work, [&](crom::Transition transition) {return ready(transition);});
+```
+
+- **A rate of its own.** `.hz(f)` or `.every(period)`: the component runs in the first
+  cycle of the sequence at or after each of its own instants, without drift, instead of in
+  every one. Thirty times per second in a sequence at fifty is thirty times per second.
+  It cannot be more often than the sequence. `crom ps` shows each component at its rate.
+- **Its deadline.** `.deadline(d)` is how long after the start of the cycle of the sequence
+  the component may end; by default, the deadline of the sequence.
+- **Code for its transitions.** A fourth argument to `add`, as in `Component::run`: in a
+  cycle of the sequence a component is first taken through the transitions asked of it,
+  and then its step runs, if it is active. `.start_in(state)` is where it starts.
+
+### A fast loop and a slow one in one component
+
+A component can have other cycles besides its main ones, each with a name, its rate and
+its thread:
+
+```cpp
+// On its own:
+std::thread fast([&] {component.run_as("fast", crom::Schedule::hz(500.0), crom::Inputs(imu), balance);});
+component.run(crom::Schedule::hz(10.0), crom::Inputs(map), plan);
+
+// Or as a stage of another sequence:
+fast_sequence.add(controller, crom::Inputs(scan), command).cycle("fast").hz(50.0);
+slow_sequence.add(controller, crom::Inputs(map), plan);
+```
+
+`crom ps` and `crom trace` show them as `/component:name`. The component has one life
+cycle: its main cycles take it through it, and the others follow (their step runs while the
+component is active). The parameters are served by the main cycles, between their steps; a
+step of the others that needs one value from start to end reads it once.
+`component.tf("fast")` is the picture of the frames those cycles keep. A component has one
+cycle with each name at a time, and one main cycle. `two_rates.cpp` in `crom_examples` is a
+complete program.
 
 ## Actions
 
@@ -436,8 +477,9 @@ complete programs.
 
 ## Threads and lifetime
 
-An object is used by one thread at a time; different objects (even of the same topic) may
-be used from different threads. Inputs and outputs can be moved, and keep working after
+An input, an output or a parameter is used by one thread at a time; different objects (even
+of the same topic) may be used from different threads. A component may be used from the
+threads of its cycles at once. Inputs and outputs can be moved, and keep working after
 their `Component` is destroyed.
 
 ## `crom::Rate`

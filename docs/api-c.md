@@ -48,8 +48,9 @@ crom_out_set(out, bytes, len, NULL);
 | `crom_type_description`, `crom_describe_type`, `crom_string_free` | the description of a message type, as JSON |
 | `crom_in_set_max_age` | the freshness contract of an input |
 | `crom_cycle_create` (of a component), `crom_cycle_begin`, `crom_cycle_end`, `crom_cycle_stop`, `crom_cycle_report`, `crom_cycle_destroy` | cycles at a fixed rate on a picture of the inputs |
+| `crom_cycle_create_named`, `crom_tf_create_for` | other cycles of a component besides its main ones, with a name: a fast loop next to a slow one, each in its thread; they follow the life cycle the main ones drive |
 | `crom_cycle_transition_done`, `crom_cycle_state` | the life cycle: accept or refuse a transition, and the state |
-| `crom_cycle_begin_within`, `crom_cycle_lead` | a cycle as one stage of another: several components in a fixed order, on the clock of their domain |
+| `crom_cycle_begin_within`, `crom_cycle_lead` | a cycle as one stage of another: several components in a fixed order, on the clock of their domain; a stage with a longer period goes at that rate of its own (`CROM_TICK_REST` in the cycles that are not its own), and one with a managed schedule is handed its transitions |
 | `crom_serve`, `crom_server_take`, `crom_server_reply`, `crom_server_destroy` | the server of a service: the requests that arrived, and their answers |
 | `crom_client_create`, `crom_client_ask` (all in one; refused in a step), `crom_client_answer`, `crom_in_step`, `crom_client_ready`, `crom_client_call`, `crom_client_take`, `crom_client_wait`, `crom_client_destroy` | a client of a service: ask, and take the answers |
 | `crom_serve_action`, `crom_action_server_poll`, `_offer`, `_decide`, `_goal`, `_stop_requested`, `_feedback`, `_finish`, `_when_busy`, `_destroy` | the server of an action, one goal at a time |

@@ -205,10 +205,44 @@ Every cycle runs the step of each component in the order they were added, in one
 A component takes the picture of its inputs right before its own step: it works on what
 the components before it published in this same cycle. Each one keeps its freshness
 contracts (its step is held if they do not hold; the others still run), its counters
-(`report.stages`), and its line in `crom ps` and `crom trace`. The rate, the deadline (which
-counts for every component from the start of the cycle), the real-time scheduling and the
-end of the run are those of the sequence (`report.whole`). `pipeline.rs` in `crom_examples`
-is a complete program.
+(`report.stages`), and its line in `crom ps` and `crom trace`. The real-time scheduling and
+the end of the run are those of the sequence (`report.whole`), and so are the rate and the
+deadline (which counts for every component from the start of the cycle) unless a component
+says otherwise. `pipeline.rs` in `crom_examples` is a complete program.
+
+What `add` returns says more about a component (`StageSetup`):
+
+```rust
+sequence.add(&controller, &mut scan, command)?.hz(30.0);                     // its own rate
+sequence.add(&planner, &mut map, plan)?.every(HALF_A_SECOND).deadline(SOON);
+sequence.add_managed(&driver, (), |event, _| match event { /* Event::Step, Event::Transition */ })?;
+```
+
+A component with a rate of its own runs in the first cycle of the sequence at or after each
+of its own instants, without drift, instead of in every one: thirty times per second in a
+sequence at fifty is thirty times per second. It cannot be more often than the sequence
+(`run` says so). `add_managed` is for a component with code for its transitions, as in
+`run_managed`: in a cycle of the sequence it is first taken through the transitions asked
+of it, and then its step runs, if it is active; `start_in` is where it starts.
+
+### A fast loop and a slow one in one component
+
+```rust
+std::thread::scope(|threads| {
+    threads.spawn(|| component.run_as("fast", fast_schedule, &mut imu, balance));
+    component.run(slow_schedule, &mut map, plan)
+})?;
+// Or as a stage of another sequence:
+fast_sequence.add(&controller, &mut scan, command)?.cycle("fast").hz(50.0);
+```
+
+A component can have other cycles besides its main ones, each with a name, its rate and its
+thread: `/component:name` in `crom ps` and `crom trace`. The component has one life cycle:
+its main cycles take it through it, and the others follow (their step runs while the
+component is active; `component.state()` tells). The parameters are served by the main
+cycles, between their steps; a step of the others that needs one value from start to end
+reads it once. A component has one cycle with each name at a time, and one main cycle.
+`two_rates.rs` in `crom_examples` is a complete program.
 
 `crom::Cycle` gives the same cycles one at a time (`begin`, `end`), for code that has to
 drive the loop itself.

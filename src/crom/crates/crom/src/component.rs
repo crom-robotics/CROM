@@ -24,6 +24,8 @@ use crom_core::endpoint::{Direction, EndpointFile, EndpointRecord};
 use crom_core::names;
 use crom_idl::cdr::Codec;
 use crom_idl::{Registry, ShareDirs, Source, TypeHash};
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Per-connection settings.
@@ -150,6 +152,8 @@ impl<S: Source> ComponentBuilder<S> {
             domain,
             registry: Mutex::new(Registry::new(self.source)),
             params,
+            life: Arc::new(AtomicU64::new(crate::State::Unconfigured as u64)),
+            cycles: Arc::new(Mutex::new(BTreeSet::new())),
         })
     }
 }
@@ -165,6 +169,10 @@ pub struct Component<S = ShareDirs> {
     // services of its life cycle) does not need the component to be handed over whole.
     registry: Mutex<Registry<S>>,
     params: Arc<ParamShared>,
+    // Its one life cycle, which its main cycle drives and its other cycles follow, and
+    // the names of the cycles it has right now ("" is the main one).
+    life: Arc<AtomicU64>,
+    cycles: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl Component<ShareDirs> {
@@ -215,6 +223,20 @@ impl<S: Source> Component<S> {
 
     pub(crate) fn params(&self) -> &Arc<ParamShared> {
         &self.params
+    }
+
+    pub(crate) fn life(&self) -> &Arc<AtomicU64> {
+        &self.life
+    }
+
+    pub(crate) fn cycles(&self) -> &Arc<Mutex<BTreeSet<String>>> {
+        &self.cycles
+    }
+
+    /// Where the component is in its life: what its main cycle last made of it. A
+    /// component whose main cycle never started is unconfigured.
+    pub fn state(&self) -> crate::State {
+        crate::State::from_code(self.life.load(Ordering::SeqCst)).unwrap_or(crate::State::Unconfigured)
     }
 
     fn registry(&self) -> std::sync::MutexGuard<'_, Registry<S>> {

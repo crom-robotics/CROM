@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 2u
+#define CROM_ABI_VERSION 3u
 
 typedef enum crom_status_t
 {
@@ -317,7 +317,11 @@ typedef enum crom_tick_kind_t
   /* Only with a managed schedule: the component is asked to make a transition (`stop`
    * holds which, a crom_transition_t). Run the code for it and call
    * crom_cycle_transition_done(). */
-  CROM_TICK_TRANSITION = 3
+  CROM_TICK_TRANSITION = 3,
+  /* Only from crom_cycle_begin_within(): this stage has nothing to do in this cycle of its
+   * sequence. Its component is not active, or it goes at a rate of its own and this is not
+   * one of its cycles. Go on with the next stage. */
+  CROM_TICK_REST = 4
 } crom_tick_kind_t;
 
 typedef enum crom_stop_t
@@ -378,6 +382,15 @@ typedef struct crom_cycle_t crom_cycle_t;
 crom_status_t crom_cycle_create(
   crom_component_t * component, const crom_schedule_t * schedule, crom_cycle_t ** cycle);
 
+/* Prepares cycles of `component` besides its main ones, with a name of their own (letters,
+ * digits and '_'): a fast loop next to a slow one, each in its thread, with its rate and
+ * its line in `crom ps` (/component:name). They follow the life cycle of the component,
+ * which its main cycles drive: their step runs while the component is active. A component
+ * has one cycle with each name at a time (and one main cycle). */
+crom_status_t crom_cycle_create_named(
+  crom_component_t * component, const char * name, const crom_schedule_t * schedule,
+  crom_cycle_t ** cycle);
+
 /* The inputs are not touched. */
 void crom_cycle_destroy(crom_cycle_t * cycle);
 
@@ -391,7 +404,14 @@ crom_status_t crom_cycle_begin(
  * of its own that is begun, inside the step of `whole`, with this function instead of
  * crom_cycle_begin(). It does not wait; its deadline counts from the moment the cycle of
  * `whole` had to start; and the picture of its inputs is taken now, so it shows what the
- * components before it published in this same cycle. Close it with crom_cycle_end(). */
+ * components before it published in this same cycle. Close it with crom_cycle_end().
+ *
+ * A stage whose schedule has a longer period than `whole` goes at that rate of its own: it
+ * runs in the first cycle of `whole` at or after each of its instants, without drift, and
+ * rests (CROM_TICK_REST) in the others. A shorter period is an error. Its deadline is the
+ * one of `whole` unless its schedule has one. A stage with a managed schedule is handed
+ * its transitions here (CROM_TICK_TRANSITION): answer with crom_cycle_transition_done()
+ * and begin it again, in the same cycle of `whole`. */
 crom_status_t crom_cycle_begin_within(
   crom_cycle_t * cycle, const crom_cycle_t * whole, crom_in_t * const * inputs, size_t count,
   crom_tick_t * tick);
@@ -769,6 +789,11 @@ typedef struct crom_tf_broadcaster_t crom_tf_broadcaster_t;
 
 /* The transforms between frames, read from /tf and /tf_static. On failure `*tf` is null. */
 crom_status_t crom_tf_create(crom_component_t * component, crom_tf_t ** tf);
+
+/* Like crom_tf_create(), for the cycles of the component with that name
+ * (crom_cycle_create_named()): they keep this buffer up to date, and it holds still
+ * during their steps. */
+crom_status_t crom_tf_create_for(crom_component_t * component, const char * cycle, crom_tf_t ** tf);
 /* Null is accepted. */
 void crom_tf_destroy(crom_tf_t * tf);
 

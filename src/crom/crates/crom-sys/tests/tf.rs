@@ -227,6 +227,9 @@ fn the_cycles_of_a_component_take_the_transforms_in() {
     assert_eq!(unsafe { crom_tf_create(t.asker, &mut other) }, CROM_OK, "{}", last_error());
     unsafe { crom_tf_destroy(other) };
     let unbounded = crom_schedule_t { period_ns: MS, ..unsafe { std::mem::zeroed() } };
+    // The first cycles are over: the component may have main cycles again.
+    unsafe { crom_cycle_destroy(cycle) };
+    let cycle = null_mut();
     let mut again = null_mut();
     assert_eq!(unsafe { crom_cycle_create(t.asker, &unbounded, &mut again) }, CROM_OK, "{}", last_error());
     assert_eq!(unsafe { crom_cycle_begin(again, null(), 0, &mut tick) }, CROM_OK, "{}", last_error());
@@ -234,6 +237,52 @@ fn the_cycles_of_a_component_take_the_transforms_in() {
     unsafe {
         crom_cycle_destroy(again);
         crom_cycle_destroy(cycle);
+    }
+}
+
+#[test]
+fn each_cycle_of_a_component_keeps_its_own_picture_of_the_frames() {
+    let t = Test::new();
+    let schedule = crom_schedule_t { period_ns: MS, ..unsafe { std::mem::zeroed() } };
+    let (name, mut main, mut fast, mut fast_tf) = (c("fast"), null_mut(), null_mut(), null_mut());
+    unsafe {
+        assert_eq!(crom_cycle_create(t.asker, &schedule, &mut main), CROM_OK, "{}", last_error());
+        assert_eq!(crom_cycle_create_named(t.asker, name.as_ptr(), &schedule, &mut fast), CROM_OK, "{}", last_error());
+        assert_eq!(crom_tf_create_for(t.asker, name.as_ptr(), &mut fast_tf), CROM_OK, "{}", last_error());
+    }
+    let latest = |tf: *mut crom_tf_t| {
+        let (target, source, mut found) = (c("odom"), c("base"), empty());
+        match unsafe { crom_tf_latest(tf, target.as_ptr(), source.as_ptr(), &mut found) } {
+            CROM_OK => Some(found.transform.translation[0]),
+            _ => None,
+        }
+    };
+    let mut tick: crom_tick_t = unsafe { std::mem::zeroed() };
+    let step = |cycle: *mut crom_cycle_t, tick: &mut crom_tick_t| {
+        assert_eq!(unsafe { crom_cycle_begin(cycle, null(), 0, tick) }, CROM_OK, "{}", last_error());
+        assert_eq!(tick.kind, CROM_TICK_STEP);
+        assert_eq!(unsafe { crom_cycle_end(cycle, null(), 0) }, CROM_OK);
+    };
+    // The main cycles take in what arrived for their buffer, and leave the other alone.
+    assert_eq!(t.send("odom", "base", T0, planar(1.0, 0.0, 0.0)), CROM_OK);
+    step(main, &mut tick);
+    assert_eq!((latest(t.tf), latest(fast_tf)), (Some(1.0), None));
+    // And the other way around.
+    assert_eq!(t.send("odom", "base", T0 + MS, planar(2.0, 0.0, 0.0)), CROM_OK);
+    step(fast, &mut tick);
+    assert_eq!((latest(t.tf), latest(fast_tf)), (Some(1.0), Some(2.0)));
+
+    // Misuse.
+    let (mut none, empty_name) = (null_mut(), c(""));
+    unsafe {
+        assert_eq!(crom_tf_create_for(null_mut(), name.as_ptr(), &mut none), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_tf_create_for(t.asker, null(), &mut none), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_tf_create_for(t.asker, empty_name.as_ptr(), &mut none), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_tf_create_for(t.asker, name.as_ptr(), null_mut()), CROM_ERR_ARGUMENT);
+        assert!(none.is_null());
+        crom_tf_destroy(fast_tf);
+        crom_cycle_destroy(fast);
+        crom_cycle_destroy(main);
     }
 }
 

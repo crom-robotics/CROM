@@ -33,6 +33,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -1783,6 +1784,16 @@ public:
     return Tf(handle);
   }
 
+  /// The transforms as the cycles of this component with that name see them
+  /// (run_as(), Sequence::Stage::cycle()): they keep the picture up to date, and it holds
+  /// still during their steps.
+  Tf tf(const std::string & cycle)
+  {
+    crom_tf_t * handle = nullptr;
+    detail::check(crom_tf_create_for(handle_.get(), cycle.c_str(), &handle));
+    return Tf(handle);
+  }
+
   /// What tells where frames are. See TfBroadcaster.
   TfBroadcaster tf_broadcaster()
   {
@@ -1884,10 +1895,28 @@ public:
     return run_cycles(managed, inputs, step, on_transition);
   }
 
+  /// Runs other cycles of this component besides its main ones, with a name of their own
+  /// (letters, digits and '_'): a fast loop next to a slow one, each in its thread, with
+  /// its rate and its line in `crom ps` (`/component:name`).
+  ///
+  ///     std::thread fast([&] {component.run_as("fast", crom::Schedule::hz(500.0), crom::Inputs(imu), balance);});
+  ///     component.run(crom::Schedule::hz(10.0), crom::Inputs(map), plan);
+  ///
+  /// They follow the life cycle of the component, which its main cycles drive: the step
+  /// runs while the component is active, and the run ends when it is shut down. The
+  /// parameters are served by the main cycles, between their own steps: a step of these
+  /// that needs one value from start to end reads it once.
+  template<typename Step>
+  RunReport run_as(const std::string & cycle, const Schedule & schedule, const Inputs & inputs, Step && step)
+  {
+    return run_cycles(schedule.c_, inputs, step, [](Transition) {return true;}, &cycle);
+  }
+
 private:
   template<typename Step, typename OnTransition>
   RunReport run_cycles(
-    const crom_schedule_t & schedule, const Inputs & inputs, Step & step, OnTransition && on_transition)
+    const crom_schedule_t & schedule, const Inputs & inputs, Step & step, OnTransition && on_transition,
+    const std::string * named = nullptr)
   {
     struct Deleter
     {
@@ -1908,7 +1937,10 @@ private:
       ~Answer() {crom_cycle_transition_done(cycle, accepted);}
     };
     crom_cycle_t * created = nullptr;
-    detail::check(crom_cycle_create(handle_.get(), &schedule, &created));
+    detail::check(
+      named != nullptr ?
+      crom_cycle_create_named(handle_.get(), named->c_str(), &schedule, &created) :
+      crom_cycle_create(handle_.get(), &schedule, &created));
     const std::unique_ptr<crom_cycle_t, Deleter> cycle(created);
     const auto & handles = inputs.handles_;
     for (;; ) {
@@ -1978,32 +2010,107 @@ struct SequenceReport
 ///     crom::Sequence sequence;
 ///     sequence.add(sensor, crom::Inputs(), [&](crom::Cycle &) {raw.set(read());});
 ///     sequence.add(filter, crom::Inputs(raw_in), [&](crom::Cycle &) {...});
-///     sequence.add(control, crom::Inputs(filtered_in), [&](crom::Cycle &) {...});
+///     sequence.add(control, crom::Inputs(filtered_in), [&](crom::Cycle &) {...}).hz(30.0);
 ///     const auto report = sequence.run(crom::Schedule::hz(100.0));
 ///
 /// A component takes the picture of its inputs right before its own step, so it works on
 /// what the components before it published in this very cycle. Each one keeps its own
 /// freshness contracts (its step is held if they do not hold; the others still run), its
-/// counters, and its line in `crom ps` and `crom trace`. The rate, the deadline, the
-/// real-time scheduling and the end of the run are those of the sequence. The components
-/// and their inputs must outlive the run.
+/// counters, and its line in `crom ps` and `crom trace`. The real-time scheduling and the
+/// end of the run are those of the sequence, and so are the rate and the deadline unless a
+/// component says otherwise (Sequence::Stage). The components and their inputs must
+/// outlive the run.
 class Sequence
 {
 public:
+  /// What is particular to one component of the sequence: what add() returns.
+  class Stage
+  {
+public:
+    /// These are not the main cycles of the component but others, with this name: the
+    /// same component can then be in another sequence (or run on its own) with its main
+    /// ones. See Component::run_as().
+    Stage & cycle(const std::string & name)
+    {
+      cycle_ = name;
+      return *this;
+    }
+
+    /// The component runs `hz` times per second instead of in every cycle of the
+    /// sequence: in the first cycle at or after each of its own instants, without drift.
+    /// It cannot be more often than the sequence: run() says so.
+    Stage & hz(double hz) {return every(Schedule::hz(hz).period());}
+
+    /// Like hz(), by the time between two of its cycles.
+    Stage & every(std::chrono::nanoseconds period)
+    {
+      period_ = Schedule::every(period).period();
+      return *this;
+    }
+
+    /// How long after the start of the cycle of the sequence this component may end. By
+    /// default, the deadline of the sequence.
+    Stage & deadline(std::chrono::nanoseconds deadline)
+    {
+      if (deadline.count() <= 0) {
+        throw Error(Status::Argument, "the deadline of a stage must be more than zero");
+      }
+      deadline_ = deadline;
+      return *this;
+    }
+
+    /// The state this component starts in. By default, the one of the sequence.
+    Stage & start_in(State state)
+    {
+      start_ = state;
+      return *this;
+    }
+
+private:
+    friend class Sequence;
+    crom_component_t * component_{nullptr};
+    std::vector<crom_in_t *> inputs_;
+    std::function<void(Cycle &)> step_;
+    // Null for a component whose transitions are simply made.
+    std::function<bool(Transition)> on_transition_;
+    std::optional<std::string> cycle_;
+    std::optional<std::chrono::nanoseconds> period_;
+    std::optional<std::chrono::nanoseconds> deadline_;
+    std::optional<State> start_;
+  };
+
   /// Adds a component at the end of the sequence, with its inputs and its step, as in
   /// Component::run(). A step that calls Cycle::stop() ends the run of the sequence once
-  /// its cycle is finished by everyone.
+  /// its cycle is finished by everyone. What it returns says more about the component:
+  /// `sequence.add(...).hz(30.0)`.
   template<typename Step>
-  void add(Component & component, const Inputs & inputs, Step && step)
+  Stage & add(Component & component, const Inputs & inputs, Step && step)
   {
-    stages_.push_back(Stage{component.handle_.get(), inputs.handles_, std::forward<Step>(step)});
+    Stage & stage = stages_.emplace_back();
+    stage.component_ = component.handle_.get();
+    stage.inputs_ = inputs.handles_;
+    stage.step_ = std::forward<Step>(step);
+    return stage;
+  }
+
+  /// Like add(), for a component that has code of its own for the transitions of its life
+  /// cycle, as in Component::run(): `on_transition(crom::Transition)` returns whether it
+  /// accepts. In a cycle of the sequence a component is first taken through the
+  /// transitions asked of it, and then its step runs, if it is active.
+  template<typename Step, typename OnTransition>
+  Stage & add(Component & component, const Inputs & inputs, Step && step, OnTransition && on_transition)
+  {
+    Stage & stage = add(component, inputs, std::forward<Step>(step));
+    stage.on_transition_ = std::forward<OnTransition>(on_transition);
+    return stage;
   }
 
   std::size_t size() const {return stages_.size();}
 
   /// Runs the sequence at the rate of `schedule` until it is told to stop, as
   /// Component::run() does. An exception of a step ends the cycle where it happens and
-  /// leaves run().
+  /// leaves run(). The state `schedule` starts in is the one its components start in; the
+  /// sequence itself always runs.
   SequenceReport run(const Schedule & schedule)
   {
     struct Deleter
@@ -2017,23 +2124,49 @@ public:
       const std::vector<crom_in_t *> * handles;
       ~Closer() {crom_cycle_end(cycle, handles->data(), handles->size());}
     };
+    // Answers a transition also when the code for it throws.
+    struct Answer
+    {
+      crom_cycle_t * cycle;
+      bool accepted;
+      ~Answer() {crom_cycle_transition_done(cycle, accepted);}
+    };
     static const std::vector<crom_in_t *> none;
 
-    crom_cycle_t * created = nullptr;
-    detail::check(crom_cycle_create(nullptr, &schedule.c_, &created));
-    const Handle whole(created);
-    // The stages follow the sequence: they neither wait, nor end, nor ask for real time.
-    crom_schedule_t stage_schedule = schedule.c_;
-    stage_schedule.max_cycles = 0;
-    stage_schedule.handle_signals = false;
-    stage_schedule.realtime = CROM_REALTIME_OFF;
-    stage_schedule.pin_cpu = false;
+    // The stages first: one that cannot be made leaves nothing running.
     std::vector<Handle> cycles;
+    crom_cycle_t * created = nullptr;
     for (const auto & stage : stages_) {
-      detail::check(crom_cycle_create(stage.component, &stage_schedule, &created));
+      // A stage follows the sequence: it neither waits, nor ends, nor asks for real time.
+      crom_schedule_t own = schedule.c_;
+      own.max_cycles = 0;
+      own.handle_signals = false;
+      own.realtime = CROM_REALTIME_OFF;
+      own.pin_cpu = false;
+      own.managed = static_cast<bool>(stage.on_transition_);
+      // The deadline of the sequence, unless the stage has one.
+      own.deadline_ns = stage.deadline_ ? stage.deadline_->count() : 0;
+      if (stage.period_) {
+        own.period_ns = stage.period_->count();
+      }
+      if (stage.start_) {
+        own.start_state = static_cast<std::int32_t>(*stage.start_);
+      }
+      detail::check(
+        stage.cycle_ ?
+        crom_cycle_create_named(stage.component_, stage.cycle_->c_str(), &own, &created) :
+        crom_cycle_create(stage.component_, &own, &created));
       cycles.emplace_back(created);
-      // The time of the sequence is the time of its components.
-      detail::check(crom_cycle_lead(whole.get(), created));
+    }
+    // The sequence itself always runs: it is its components that have a life cycle.
+    crom_schedule_t timing = schedule.c_;
+    timing.start_state = 0;
+    timing.managed = false;
+    detail::check(crom_cycle_create(nullptr, &timing, &created));
+    const Handle whole(created);
+    // The time of the sequence is the time of its components.
+    for (const auto & cycle : cycles) {
+      detail::check(crom_cycle_lead(whole.get(), cycle.get()));
     }
     for (;; ) {
       crom_tick_t tick{};
@@ -2041,20 +2174,32 @@ public:
       if (tick.kind == CROM_TICK_STOP) {
         break;
       }
+      if (tick.kind != CROM_TICK_STEP) {
+        continue;
+      }
       Closer whole_closer{whole.get(), &none};
       for (std::size_t i = 0; i < stages_.size(); ++i) {
         auto & stage = stages_[i];
         crom_tick_t own{};
-        detail::check(
-          crom_cycle_begin_within(cycles[i].get(), whole.get(), stage.inputs.data(), stage.inputs.size(), &own));
+        for (;; ) {
+          detail::check(
+            crom_cycle_begin_within(
+              cycles[i].get(), whole.get(), stage.inputs_.data(), stage.inputs_.size(), &own));
+          if (own.kind != CROM_TICK_TRANSITION) {
+            break;
+          }
+          // What follows a transition (another one, the step) is in this same cycle.
+          Answer answer{cycles[i].get(), false};
+          answer.accepted = stage.on_transition_ ? stage.on_transition_(static_cast<Transition>(own.stop)) : true;
+        }
         if (own.kind != CROM_TICK_STEP) {
           continue;
         }
-        Closer closer{cycles[i].get(), &stage.inputs};
+        Closer closer{cycles[i].get(), &stage.inputs_};
         // Stopping from a stage stops the sequence.
         Cycle context(cycles[i].get(), own);
         context.stops_ = whole.get();
-        stage.step(context);
+        stage.step_(context);
       }
     }
     SequenceReport report;
@@ -2066,13 +2211,8 @@ public:
   }
 
 private:
-  struct Stage
-  {
-    crom_component_t * component;
-    std::vector<crom_in_t *> inputs;
-    std::function<void(Cycle &)> step;
-  };
-  std::vector<Stage> stages_;
+  // A deque: what add() returns stays where it is when more are added.
+  std::deque<Stage> stages_;
 };
 
 /// Keeps a period without drift: sleep() waits until the next tick, not "what is left".

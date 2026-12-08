@@ -708,7 +708,8 @@ TEST(Run, a_sequence_runs_its_components_in_order_on_fresh_pictures)
         cycle.stop();
       }
     });
-  sequence.add(control, crom::Inputs(starving), [&](crom::Cycle &) {++starved;});
+  // A component twice in one sequence: the second time, in cycles with a name.
+  sequence.add(control, crom::Inputs(starving), [&](crom::Cycle &) {++starved;}).cycle("starving");
   EXPECT_EQ(sequence.size(), 4u);
   const auto report = sequence.run(every(2ms));
   // What the sensor reads in a cycle reaches the controller in it.
@@ -748,6 +749,146 @@ TEST(Run, a_sequence_runs_its_components_in_order_on_fresh_pictures)
   const auto nothing = empty.run(every(1ms).max_cycles(3));
   EXPECT_EQ(nothing.whole.steps, 3u);
   EXPECT_TRUE(nothing.stages.empty());
+}
+
+TEST(Run, a_component_has_cycles_with_a_name_besides_its_main_ones)
+{
+  Domain domain;
+  auto component = domain.component("robot");
+  std::atomic<std::uint64_t> fast{0}, slow{0};
+  std::atomic<bool> stop{false};
+  crom::RunReport quick;
+  std::thread thread([&] {
+      quick = component.run_as("fast", every(1ms), crom::Inputs(), [&](crom::Cycle & cycle) {
+          ++fast;
+          if (stop) {
+            cycle.stop();
+          }
+        });
+    });
+  // Until the main cycles take the component somewhere, nothing runs.
+  std::this_thread::sleep_for(20ms);
+  EXPECT_EQ(fast.load(), 0u);
+  const auto report = component.run(every(5ms).max_cycles(10), crom::Inputs(), [&](crom::Cycle &) {++slow;});
+  stop = true;
+  thread.join();
+  EXPECT_EQ(report.steps, 10u);
+  EXPECT_EQ(quick.stop, crom::Stop::Step);
+  EXPECT_GE(fast.load(), 3 * slow.load());
+
+  // One with each name at a time, and names a person can type.
+  for (const char * bad : {"", "two words", "a:b", "a/b"}) {
+    EXPECT_EQ(
+      status_of([&] {component.run_as(bad, every(1ms), crom::Inputs(), [](crom::Cycle &) {});}),
+      crom::Status::Argument) << bad;
+  }
+  component.run_as("again", every(1ms).max_cycles(2), crom::Inputs(), [&](crom::Cycle &) {
+      EXPECT_EQ(
+        status_of([&] {component.run_as("again", every(1ms), crom::Inputs(), [](crom::Cycle &) {});}),
+        crom::Status::Argument);
+    });
+
+  // Each of its cycles has its own picture of the frames.
+  auto told = domain.component("teller").tf_broadcaster();
+  auto main_tf = component.tf();
+  auto fast_tf = component.tf("fast");
+  told.send("odom", "base", 1'000'000'000, crom::Transform::from_translation(1.0, 0.0, 0.0));
+  component.run_as("fast", every(1ms).max_cycles(1), crom::Inputs(), [&](crom::Cycle &) {
+      EXPECT_TRUE(fast_tf.latest("odom", "base"));
+      EXPECT_FALSE(main_tf.latest("odom", "base"));
+    });
+  EXPECT_EQ(status_of([&] {component.tf("");}), crom::Status::Argument);
+}
+
+TEST(Run, a_stage_goes_at_a_rate_of_its_own)
+{
+  // Exact while the sequence itself loses no cycle: a run that did is tried again.
+  bool clean = false;
+  for (int attempt = 0; attempt < 10 && !clean; ++attempt) {
+    Domain domain;
+    auto every_cycle = domain.component("every");
+    auto third = domain.component("third");
+    auto uneven = domain.component("uneven");
+    std::uint64_t now = 0;
+    std::vector<std::uint64_t> thirds, unevens;
+    crom::Sequence sequence;
+    sequence.add(every_cycle, crom::Inputs(), [&](crom::Cycle & cycle) {now = cycle.number();});
+    sequence.add(third, crom::Inputs(), [&](crom::Cycle &) {thirds.push_back(now);}).hz(1000.0 / 30.0);
+    sequence.add(uneven, crom::Inputs(), [&](crom::Cycle &) {unevens.push_back(now);}).every(25ms);
+    const auto report = sequence.run(every(10ms).max_cycles(12));
+    ASSERT_EQ(report.stages.size(), 3u);
+    EXPECT_EQ(report.stages[0].steps, 12u);
+    // Never more often than its rate, and never held for it.
+    EXPECT_LE(thirds.size(), 4u);
+    EXPECT_LE(unevens.size(), 5u);
+    EXPECT_EQ(report.stages[1].held + report.stages[2].held, 0u);
+    if (report.whole.skipped == 0) {
+      clean = true;
+      EXPECT_EQ(thirds, (std::vector<std::uint64_t>{1, 4, 7, 10}));
+      // Every 25 ms in cycles of 10: at 0, 30 (for 25), 50, 80 (for 75), 100.
+      EXPECT_EQ(unevens, (std::vector<std::uint64_t>{1, 4, 6, 9, 11}));
+      EXPECT_EQ(report.stages[1].skipped + report.stages[2].skipped, 0u);
+    }
+  }
+  EXPECT_TRUE(clean) << "the sequence lost cycles in every one of ten runs";
+
+  // What makes no sense is refused: when it is said, or when the sequence starts.
+  Domain domain;
+  auto component = domain.component("node");
+  crom::Sequence sequence;
+  auto & stage = sequence.add(component, crom::Inputs(), [](crom::Cycle &) {});
+  EXPECT_EQ(status_of([&] {stage.hz(0.0);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {stage.every(0ms);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {stage.deadline(0ms);}), crom::Status::Argument);
+  stage.every(5ms);
+  EXPECT_EQ(status_of([&] {sequence.run(every(10ms).max_cycles(1));}), crom::Status::Argument);
+  // Nothing of what was refused is left.
+  stage.every(20ms).deadline(15ms);
+  EXPECT_EQ(sequence.run(every(10ms).max_cycles(4)).stages[0].steps, 2u);
+}
+
+TEST(Run, a_stage_runs_its_code_for_its_transitions)
+{
+  Domain domain;
+  auto a = domain.component("a");
+  auto b = domain.component("b");
+  auto c = domain.component("c");
+  std::vector<std::string> log;
+  const auto name = [](crom::Transition transition) -> std::string {
+      return transition == crom::Transition::Configure ? "configure" :
+             transition == crom::Transition::Activate ? "activate" : "other";
+    };
+  int b_steps = 0, c_steps = 0;
+  crom::Sequence sequence;
+  sequence.add(
+    a, crom::Inputs(), [&](crom::Cycle & cycle) {
+      if (cycle.number() == 1) {
+        log.push_back("a step");
+      }
+    },
+    [&](crom::Transition transition) {log.push_back("a " + name(transition)); return true;});
+  // One that does not want to work.
+  sequence.add(
+    b, crom::Inputs(), [&](crom::Cycle &) {++b_steps;},
+    [&](crom::Transition transition) {
+      log.push_back("b " + name(transition));
+      return transition != crom::Transition::Activate;
+    });
+  // One that starts further back than the others, without code for its transitions.
+  sequence.add(c, crom::Inputs(), [&](crom::Cycle &) {++c_steps;}).start_in(crom::State::Inactive);
+  const auto report = sequence.run(every(2ms).max_cycles(5));
+  // In the first cycle each one is taken to where it starts, in order, and runs.
+  EXPECT_EQ(log, (std::vector<std::string>{"a configure", "a activate", "a step", "b configure", "b activate"}));
+  EXPECT_EQ(report.stages[0].steps, 5u);
+  EXPECT_EQ(b_steps + c_steps, 0);
+  EXPECT_EQ(report.stages[1].steps + report.stages[2].steps, 0u);
+
+  // An exception in the code of a transition refuses it and leaves run().
+  crom::Sequence failing;
+  failing.add(
+    a, crom::Inputs(), [](crom::Cycle &) {},
+    [](crom::Transition) -> bool {throw std::runtime_error("in the transition");});
+  EXPECT_THROW(failing.run(every(1ms).max_cycles(1)), std::runtime_error);
 }
 
 TEST(Run, the_life_cycle_of_a_run)

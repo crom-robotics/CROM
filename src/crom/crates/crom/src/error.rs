@@ -82,6 +82,13 @@ pub enum Error {
         /// What is wrong.
         reason: String,
     },
+    /// The cycles of a component cannot be set up like that.
+    Cycle {
+        /// Component involved.
+        name: String,
+        /// What is wrong.
+        reason: String,
+    },
     /// Shared memory failure.
     Shm(crom_shm::Error),
     /// File system failure.
@@ -106,6 +113,7 @@ impl fmt::Display for Error {
                 write!(f, "{name}: {what}: a step must not wait, or it loses its pace")
             }
             Error::Parameter { name, reason } => write!(f, "parameter '{name}': {reason}"),
+            Error::Cycle { name, reason } => write!(f, "the cycles of '{name}': {reason}"),
             Error::Shm(e) => write!(f, "shared memory: {e}"),
             Error::Io(e) => write!(f, "{e}"),
         }

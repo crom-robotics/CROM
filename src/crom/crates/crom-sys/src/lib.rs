@@ -24,18 +24,19 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crom::{
-    Begin, BytesActionClient, BytesClient, BytesGoalServer, BytesIn, BytesOut, BytesServer, Component, Cycle, Domain,
-    Error, GoalStatus, Level, Logger, MessageError, Options, Param, ParamOptions, ParamValue, Port, Ports, Realtime,
-    SampleInfo, Schedule, State, Stop, TfBroadcaster, TfBuffer, Ticket, Transform, WhenBusy,
+    Begin, BytesActionClient, BytesClient, BytesGoalServer, BytesIn, BytesOut, BytesServer, Clock, Component, Cycle,
+    Domain, Error, GoalStatus, Level, Logger, MessageError, Options, Param, ParamOptions, ParamValue, Port, Ports,
+    Realtime, SampleInfo, Schedule, State, Stop, TfBroadcaster, TfBuffer, Ticket, Transform, WhenBusy,
 };
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -71,12 +72,39 @@ pub const CROM_ERR_TRANSFORM: crom_status_t = 13;
 // The transform buffers of a component: its cycles take in what arrived when they begin.
 type TfList = Arc<Mutex<Vec<Weak<Mutex<TfBuffer>>>>>;
 
-/// A component.
+/// A component. Each of its cycles runs in its own thread, so what a step may call (the
+/// time, saying something) does not wait for what another thread sets up.
 pub struct crom_component_t {
-    inner: Component,
+    inner: Mutex<Component>,
+    clock: Clock,
     // Made the first time the component says something.
-    logger: Option<Logger>,
-    tfs: TfList,
+    logger: Mutex<Option<Logger>>,
+    // The buffers of transforms its cycles keep up to date, by the name of the cycles
+    // ("" for the main ones).
+    tfs: Mutex<HashMap<String, TfList>>,
+}
+
+impl crom_component_t {
+    fn locked(&self) -> MutexGuard<'_, Component> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    // The buffers of transforms of the cycles with a name.
+    fn tfs_of(&self, cycle: &str) -> TfList {
+        let mut all = self.tfs.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(all.entry(cycle.to_string()).or_default())
+    }
+
+    fn with_logger(&self, f: impl FnOnce(&mut Logger)) {
+        let mut logger = self.logger.lock().unwrap_or_else(PoisonError::into_inner);
+        f(logger.get_or_insert_with(|| self.locked().logger()));
+    }
+}
+
+// A component: several threads may use it at once.
+unsafe fn shared<'a>(pointer: *mut crom_component_t) -> Result<&'a crom_component_t, Fail> {
+    // SAFETY: a non-null handle was created by this library and lives until it is destroyed.
+    unsafe { pointer.as_ref() }.ok_or_else(|| argument("component is null"))
 }
 
 /// A topic open for reading.
@@ -144,7 +172,7 @@ impl From<Error> for Fail {
             Error::Message { .. } => CROM_ERR_MESSAGE,
             Error::Unanswered { .. } => CROM_ERR_UNANSWERED,
             Error::WouldBlock { .. } => CROM_ERR_WOULD_BLOCK,
-            Error::Parameter { .. } => CROM_ERR_ARGUMENT,
+            Error::Parameter { .. } | Error::Cycle { .. } => CROM_ERR_ARGUMENT,
             Error::Shm(_) => CROM_ERR_SHM,
             Error::Io(_) => CROM_ERR_IO,
         };
@@ -300,8 +328,14 @@ unsafe fn create(
         builder = builder.arguments(arguments);
     }
     let inner = builder.build()?;
+    let made = crom_component_t {
+        clock: inner.clock().clone(),
+        inner: Mutex::new(inner),
+        logger: Mutex::new(None),
+        tfs: Mutex::new(HashMap::new()),
+    };
     // SAFETY: `out` was checked to be non-null and points to a writable pointer.
-    unsafe { out.write(Box::into_raw(Box::new(crom_component_t { inner, logger: None, tfs: TfList::default() }))) };
+    unsafe { out.write(Box::into_raw(Box::new(made))) };
     Ok(())
 }
 
@@ -381,8 +415,8 @@ pub unsafe extern "C" fn crom_type_description(
     guard(|| {
         let out = required(json, "json")?;
         // SAFETY: forwarded from the caller.
-        let (component, ros_type) = unsafe { (handle(component, "component")?, text(ros_type, "type")?) };
-        let description = component.inner.type_description_json(ros_type)?;
+        let (component, ros_type) = unsafe { (shared(component)?, text(ros_type, "type")?) };
+        let description = component.locked().type_description_json(ros_type)?;
         let c = CString::new(description).map_err(|_| Fail(CROM_ERR_TYPE, "description contains NUL".into()))?;
         // SAFETY: `out` was checked to be non-null.
         unsafe { out.write(c.into_raw()) };
@@ -427,8 +461,8 @@ pub unsafe extern "C" fn crom_connect_in(
         let out = required(input, "input")?;
         // SAFETY: forwarded from the caller.
         let (component, topic, ros_type) =
-            unsafe { (handle(component, "component")?, text(topic, "topic")?, text(ros_type, "type")?) };
-        let inner = component.inner.connect_bytes(topic, ros_type, options(opts)?)?;
+            unsafe { (shared(component)?, text(topic, "topic")?, text(ros_type, "type")?) };
+        let inner = component.locked().connect_bytes(topic, ros_type, options(opts)?)?;
         let topic = c_topic(inner.topic());
         // SAFETY: `out` was checked to be non-null.
         unsafe { out.write(Box::into_raw(Box::new(crom_in_t { inner, topic }))) };
@@ -449,8 +483,8 @@ pub unsafe extern "C" fn crom_connect_out(
         let out = required(output, "output")?;
         // SAFETY: forwarded from the caller.
         let (component, topic, ros_type) =
-            unsafe { (handle(component, "component")?, text(topic, "topic")?, text(ros_type, "type")?) };
-        let inner = component.inner.connect_out_bytes(topic, ros_type, options(opts)?)?;
+            unsafe { (shared(component)?, text(topic, "topic")?, text(ros_type, "type")?) };
+        let inner = component.locked().connect_out_bytes(topic, ros_type, options(opts)?)?;
         let topic = c_topic(inner.topic());
         // SAFETY: `out` was checked to be non-null.
         unsafe { out.write(Box::into_raw(Box::new(crom_out_t { inner, topic }))) };
@@ -772,6 +806,8 @@ pub const CROM_TICK_STOP: i32 = 2;
 /// The component is asked to make a transition of its life cycle: `stop` says which
 /// (a `CROM_TRANSITION_` value). Answer with `crom_cycle_transition_done`.
 pub const CROM_TICK_TRANSITION: i32 = 3;
+/// Only for a stage of a sequence: it has nothing to do in this cycle of the sequence.
+pub const CROM_TICK_REST: i32 = 4;
 
 /// From unconfigured to inactive.
 pub const CROM_TRANSITION_CONFIGURE: i32 = 1;
@@ -924,11 +960,40 @@ pub unsafe extern "C" fn crom_cycle_create(
     schedule: *const crom_schedule_t,
     cycle: *mut *mut crom_cycle_t,
 ) -> crom_status_t {
+    // SAFETY: forwarded from the caller.
+    guard(|| unsafe { cycle_create(component, None, schedule, cycle) })
+}
+
+/// Prepares cycles of a component besides its main ones, with a name of their own.
+#[no_mangle]
+pub unsafe extern "C" fn crom_cycle_create_named(
+    component: *mut crom_component_t,
+    name: *const c_char,
+    schedule: *const crom_schedule_t,
+    cycle: *mut *mut crom_cycle_t,
+) -> crom_status_t {
     guard(|| {
+        if component.is_null() {
+            return Err(argument("component is null"));
+        }
+        // SAFETY: forwarded from the caller.
+        let name = unsafe { text(name, "name") }?;
+        // SAFETY: forwarded from the caller.
+        unsafe { cycle_create(component, Some(name), schedule, cycle) }
+    })
+}
+
+unsafe fn cycle_create(
+    component: *mut crom_component_t,
+    name: Option<&str>,
+    schedule: *const crom_schedule_t,
+    cycle: *mut *mut crom_cycle_t,
+) -> Result<(), Fail> {
+    {
         let out = required(cycle, "cycle")?;
         // Without a component: cycles that only keep time, for a sequence of components.
-        // SAFETY: a non-null handle was created by this library and is used by one thread at a time.
-        let component = unsafe { component.as_mut() };
+        // SAFETY: a non-null handle was created by this library and lives until it is destroyed.
+        let component = unsafe { component.as_ref() };
         if schedule.is_null() {
             return Err(argument("schedule is null"));
         }
@@ -992,14 +1057,17 @@ pub unsafe extern "C" fn crom_cycle_create(
         if pin == 1 {
             built = built.cpu(usize::try_from(cpu).unwrap_or(usize::MAX));
         }
-        let (inner, tfs) = match component {
-            Some(component) => (Cycle::for_component(&component.inner, built)?, Arc::clone(&component.tfs)),
-            None => (Cycle::new(built)?, TfList::default()),
+        let (inner, tfs) = match (component, name) {
+            (Some(component), None) => (Cycle::for_component(&component.locked(), built)?, component.tfs_of("")),
+            (Some(component), Some(name)) => {
+                (Cycle::for_component_as(&component.locked(), name, built)?, component.tfs_of(name))
+            }
+            (None, _) => (Cycle::new(built)?, TfList::default()),
         };
         // SAFETY: `out` was checked to be non-null.
         unsafe { out.write(Box::into_raw(Box::new(crom_cycle_t { inner, tfs }))) };
         Ok(())
-    })
+    }
 }
 
 /// Destroys the cycles. The inputs are not touched.
@@ -1032,6 +1100,7 @@ pub unsafe extern "C" fn crom_cycle_begin(
             Begin::Held(t) => (CROM_TICK_HELD, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
             Begin::Stop(stop) => (CROM_TICK_STOP, stop_code(stop), 0, 0, 0),
             Begin::Transition(t) => (CROM_TICK_TRANSITION, t as i32, 0, 0, 0),
+            Begin::Rest => (CROM_TICK_REST, CROM_STOP_STEP, 0, 0, 0),
         };
         let (kind, stop, number, now_ns, late_ns) = found;
         // SAFETY: `out` was checked to be non-null.
@@ -1067,6 +1136,7 @@ pub unsafe extern "C" fn crom_cycle_begin_within(
             Begin::Held(t) => (CROM_TICK_HELD, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
             Begin::Stop(stop) => (CROM_TICK_STOP, stop_code(stop), 0, 0, 0),
             Begin::Transition(t) => (CROM_TICK_TRANSITION, t as i32, 0, 0, 0),
+            Begin::Rest => (CROM_TICK_REST, CROM_STOP_STEP, 0, 0, 0),
         };
         let (kind, stop, number, now_ns, late_ns) = found;
         // SAFETY: `out` was checked to be non-null.
@@ -1238,13 +1308,9 @@ pub unsafe extern "C" fn crom_log(
         // SAFETY: forwarded from the caller.
         let message = unsafe { text(message, "message") }?;
         // SAFETY: forwarded from the caller.
-        let component = unsafe { handle(component, "component") }?;
-        if component.logger.is_none() {
-            component.logger = Some(component.inner.logger());
-        }
-        if let Some(logger) = &mut component.logger {
+        unsafe { shared(component) }?.with_logger(|logger| {
             logger.log(log_level, message);
-        }
+        });
         Ok(())
     })
 }
@@ -1255,13 +1321,7 @@ pub unsafe extern "C" fn crom_log_set_level(component: *mut crom_component_t, lo
     guard(|| {
         let log_level = level(log_level)?;
         // SAFETY: forwarded from the caller.
-        let component = unsafe { handle(component, "component") }?;
-        if component.logger.is_none() {
-            component.logger = Some(component.inner.logger());
-        }
-        if let Some(logger) = &mut component.logger {
-            logger.set_level(log_level);
-        }
+        unsafe { shared(component) }?.with_logger(|logger| logger.set_level(log_level));
         Ok(())
     })
 }
@@ -1301,7 +1361,7 @@ pub unsafe extern "C" fn crom_serve(
         let (name, service_type) = unsafe { (text(name, "name")?, text(service_type, "service_type")?) };
         let opts = options(opts)?;
         // SAFETY: forwarded from the caller.
-        let inner = unsafe { handle(component, "component") }?.inner.serve_bytes(name, service_type, opts)?;
+        let inner = unsafe { shared(component) }?.locked().serve_bytes(name, service_type, opts)?;
         // SAFETY: `out` was checked to be non-null.
         unsafe { out.write(Box::into_raw(Box::new(crom_server_t { inner }))) };
         Ok(())
@@ -1392,7 +1452,7 @@ pub unsafe extern "C" fn crom_client_create(
         let (name, service_type) = unsafe { (text(name, "name")?, text(service_type, "service_type")?) };
         let opts = options(opts)?;
         // SAFETY: forwarded from the caller.
-        let inner = unsafe { handle(component, "component") }?.inner.client_bytes(name, service_type, opts)?;
+        let inner = unsafe { shared(component) }?.locked().client_bytes(name, service_type, opts)?;
         // SAFETY: `out` was checked to be non-null.
         unsafe { out.write(Box::into_raw(Box::new(crom_client_t { inner }))) };
         Ok(())
@@ -1721,7 +1781,7 @@ pub unsafe extern "C" fn crom_param_declare(
             }
         }
         // SAFETY: forwarded from the caller.
-        let inner = unsafe { handle(component, "component") }?.inner.param_with(name, default, options)?;
+        let inner = unsafe { shared(component) }?.locked().param_with(name, default, options)?;
         let made = crom_param_t {
             inner,
             text: CString::default(),
@@ -1816,7 +1876,7 @@ pub unsafe extern "C" fn crom_param_given(
         // SAFETY: forwarded from the caller.
         let name = unsafe { text(name, "name") }?;
         // SAFETY: forwarded from the caller.
-        let value = unsafe { handle(component, "component") }?.inner.param_given(name);
+        let value = unsafe { shared(component) }?.locked().param_given(name);
         // SAFETY: `out` was checked to be non-null.
         unsafe { out.write(value) };
         Ok(())
@@ -1840,7 +1900,7 @@ pub unsafe extern "C" fn crom_param_set(param: *mut crom_param_t, value: *const 
 pub unsafe extern "C" fn crom_component_serve_parameters(component: *mut crom_component_t) -> crom_status_t {
     guard(|| {
         // SAFETY: forwarded from the caller.
-        unsafe { handle(component, "component") }?.inner.serve_parameters();
+        unsafe { shared(component) }?.locked().serve_parameters();
         Ok(())
     })
 }
@@ -1903,7 +1963,7 @@ pub unsafe extern "C" fn crom_serve_action(
         let (name, action_type) = unsafe { (text(name, "name")?, text(action_type, "action_type")?) };
         let opts = options(opts)?;
         // SAFETY: forwarded from the caller.
-        let inner = unsafe { handle(component, "component") }?.inner.serve_goal_bytes(name, action_type, opts)?;
+        let inner = unsafe { shared(component) }?.locked().serve_goal_bytes(name, action_type, opts)?;
         // SAFETY: `out` was checked to be non-null.
         unsafe { out.write(Box::into_raw(Box::new(crom_action_server_t { inner }))) };
         Ok(())
@@ -2064,7 +2124,7 @@ pub unsafe extern "C" fn crom_action_client_create(
         let (name, action_type) = unsafe { (text(name, "name")?, text(action_type, "action_type")?) };
         let opts = options(opts)?;
         // SAFETY: forwarded from the caller.
-        let inner = unsafe { handle(component, "component") }?.inner.action_client_bytes(name, action_type, opts)?;
+        let inner = unsafe { shared(component) }?.locked().action_client_bytes(name, action_type, opts)?;
         // SAFETY: `out` was checked to be non-null.
         unsafe { out.write(Box::into_raw(Box::new(crom_action_client_t { inner }))) };
         Ok(())
@@ -2200,7 +2260,7 @@ pub unsafe extern "C" fn crom_now_ns(component: *mut crom_component_t, now_ns: *
     guard(|| {
         let out = required(now_ns, "now_ns")?;
         // SAFETY: forwarded from the caller.
-        let now = unsafe { handle(component, "component") }?.inner.now_ns();
+        let now = unsafe { shared(component) }?.clock.now_ns();
         // SAFETY: `out` was checked to be non-null.
         unsafe { out.write(now) };
         Ok(())
@@ -2265,20 +2325,43 @@ impl crom_tf_t {
 /// The transforms between frames, read from `/tf` and `/tf_static`.
 #[no_mangle]
 pub unsafe extern "C" fn crom_tf_create(component: *mut crom_component_t, tf: *mut *mut crom_tf_t) -> crom_status_t {
+    // SAFETY: forwarded from the caller.
+    guard(|| unsafe { tf_create(component, "", tf) })
+}
+
+/// Like `crom_tf_create`, for the cycles of the component with that name: they are the
+/// ones that keep this buffer up to date, and it holds still during their steps.
+#[no_mangle]
+pub unsafe extern "C" fn crom_tf_create_for(
+    component: *mut crom_component_t,
+    cycle: *const c_char,
+    tf: *mut *mut crom_tf_t,
+) -> crom_status_t {
     guard(|| {
-        let out = required(tf, "tf")?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(std::ptr::null_mut()) };
         // SAFETY: forwarded from the caller.
-        let component = unsafe { handle(component, "component") }?;
-        let inner = Arc::new(Mutex::new(component.inner.tf()?));
-        let mut known = component.tfs.lock().unwrap_or_else(PoisonError::into_inner);
-        known.retain(|buffer| buffer.strong_count() > 0);
-        known.push(Arc::downgrade(&inner));
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(Box::into_raw(Box::new(crom_tf_t { inner }))) };
-        Ok(())
+        let cycle = unsafe { text(cycle, "cycle") }?;
+        if cycle.is_empty() {
+            return Err(argument("cycle is empty"));
+        }
+        // SAFETY: forwarded from the caller.
+        unsafe { tf_create(component, cycle, tf) }
     })
+}
+
+unsafe fn tf_create(component: *mut crom_component_t, cycle: &str, tf: *mut *mut crom_tf_t) -> Result<(), Fail> {
+    let out = required(tf, "tf")?;
+    // SAFETY: `out` was checked to be non-null.
+    unsafe { out.write(std::ptr::null_mut()) };
+    // SAFETY: forwarded from the caller.
+    let component = unsafe { shared(component) }?;
+    let inner = Arc::new(Mutex::new(component.locked().tf()?));
+    let tfs = component.tfs_of(cycle);
+    let mut known = tfs.lock().unwrap_or_else(PoisonError::into_inner);
+    known.retain(|buffer| buffer.strong_count() > 0);
+    known.push(Arc::downgrade(&inner));
+    // SAFETY: `out` was checked to be non-null.
+    unsafe { out.write(Box::into_raw(Box::new(crom_tf_t { inner }))) };
+    Ok(())
 }
 
 /// Destroys the buffer. Null is accepted.
@@ -2455,7 +2538,7 @@ pub unsafe extern "C" fn crom_tf_broadcaster_create(
         // SAFETY: `out` was checked to be non-null.
         unsafe { out.write(std::ptr::null_mut()) };
         // SAFETY: forwarded from the caller.
-        let inner = unsafe { handle(component, "component") }?.inner.tf_broadcaster()?;
+        let inner = unsafe { shared(component) }?.locked().tf_broadcaster()?;
         // SAFETY: `out` was checked to be non-null.
         unsafe { out.write(Box::into_raw(Box::new(crom_tf_broadcaster_t { inner }))) };
         Ok(())

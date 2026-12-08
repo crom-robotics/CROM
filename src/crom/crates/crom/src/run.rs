@@ -25,7 +25,9 @@ use crom_idl::Source;
 use crom_shm::rt::{self, RealTime};
 use crom_shm::{shutdown, CycleStatus, StatusWriter, TraceWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED};
 use std::cell::Cell;
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 thread_local! {
@@ -509,6 +511,10 @@ pub enum Begin {
     Held(Tick),
     /// The run is over.
     Stop(Stop),
+    /// Only from [`Cycle::begin_within`]: this stage has nothing to do in this cycle of
+    /// its sequence. Its component is not active, or it goes at a rate of its own and
+    /// this is not one of its cycles.
+    Rest,
     /// Only with [`Schedule::managed`]: the component is asked to make this transition.
     /// Whoever drives the cycles runs its code for it and calls
     /// [`Cycle::transition_done`] to accept or refuse it.
@@ -530,7 +536,8 @@ pub enum Begin {
 ///             cycle.end(&mut &mut scan);
 ///         }
 ///         // (Transitions only come to whoever asks for them: `Schedule::managed`.)
-///         Begin::Held(_) | Begin::Transition(_) => {}
+///         // (Rest is only for the stages of a sequence.)
+///         Begin::Held(_) | Begin::Transition(_) | Begin::Rest => {}
 ///         Begin::Stop(_) => break,
 ///     }
 /// }
@@ -576,6 +583,18 @@ pub struct Cycle {
     // next one does, and the epoch of the clock that instant belongs to.
     clock: Option<Clock>,
     logical: Option<(i64, u32)>,
+    // The life cycle of the component, which every cycle of it sees: the main one says
+    // where it is, the others follow.
+    life: Option<Arc<AtomicU64>>,
+    follows: bool,
+    // The name these cycles hold among those of their component, given back at the end.
+    held_name: Option<(Arc<Mutex<BTreeSet<String>>>, String)>,
+    // A stage with a rate of its own: when its next cycle is due, on the time the cycles
+    // of its sequence are counted in (and which time that is).
+    pace: Option<(i64, u64)>,
+    within: Option<(i64, u64)>,
+    // What these cycles are called in what is said about them.
+    label: String,
 }
 
 impl Drop for Cycle {
@@ -583,6 +602,9 @@ impl Drop for Cycle {
         // A cycle that goes away in the middle of a step leaves the thread out of it.
         if self.step.take().is_some() {
             STEPS.with(|steps| steps.set(steps.get().saturating_sub(1)));
+        }
+        if let Some((names, name)) = self.held_name.take() {
+            names.lock().unwrap_or_else(|e| e.into_inner()).remove(&name);
         }
     }
 }
@@ -642,23 +664,79 @@ impl Cycle {
             clock: None,
             logical: None,
             led: Vec::new(),
+            life: None,
+            follows: false,
+            held_name: None,
+            pace: None,
+            within: None,
+            label: String::new(),
         })
     }
 
-    /// Like [`Cycle::new`], for the cycles of `component`: what they do can be seen
-    /// from outside while they run (`crom ps`).
+    /// Like [`Cycle::new`], for the main cycles of `component`: what they do can be seen
+    /// from outside while they run (`crom ps`), and they are the ones that take the
+    /// component through its life cycle. A component has one main cycle at a time.
     pub fn for_component<S: Source>(component: &Component<S>, schedule: Schedule) -> Result<Self, Error> {
+        Self::of(component, None, schedule)
+    }
+
+    /// Like [`Cycle::for_component`], for cycles of `component` besides its main ones,
+    /// with a name of their own (letters, digits and `_`): a fast loop next to a slow
+    /// one, each with its rate, its thread and its line in `crom ps`
+    /// (`/component:name`).
+    ///
+    /// They follow the life cycle of the component, which its main cycle drives: their
+    /// step runs while the component is active. The parameters are served by the main
+    /// cycle, between its own steps.
+    pub fn for_component_as<S: Source>(
+        component: &Component<S>,
+        name: &str,
+        schedule: Schedule,
+    ) -> Result<Self, Error> {
+        Self::of(component, Some(name), schedule)
+    }
+
+    fn of<S: Source>(component: &Component<S>, cycle_name: Option<&str>, schedule: Schedule) -> Result<Self, Error> {
+        let mut name = crom_core::names::node_fqn(component.namespace(), component.name())?;
+        let wrong = |reason: String| Error::Cycle { name: name.clone(), reason };
+        if let Some(cycle_name) = cycle_name {
+            let valid = !cycle_name.is_empty() && cycle_name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            if !valid {
+                return Err(wrong(format!("'{cycle_name}' is not a name for a cycle (letters, digits and '_')")));
+            }
+        }
+        // One cycle with each name at a time: two would tell two stories as one.
+        let key = cycle_name.unwrap_or("").to_string();
+        if !component.cycles().lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()) {
+            return Err(wrong(match cycle_name {
+                Some(cycle_name) => format!("it already has a cycle '{cycle_name}'"),
+                None => "it already has a main cycle; give the others a name".to_string(),
+            }));
+        }
         let mut cycle = Self::new(schedule)?;
-        let name = crom_core::names::node_fqn(component.namespace(), component.name())?;
+        // From here on the name is given back when the cycle goes away, also on error.
+        cycle.held_name = Some((component.cycles().clone(), key));
+        if let Some(cycle_name) = cycle_name {
+            name = format!("{name}:{cycle_name}");
+        }
+        cycle.label.clone_from(&name);
         let writer = StatusWriter::create(&component.domain().status_dir(), &name).map_err(Error::Shm)?;
         cycle.status = Some(Arc::new(writer));
         let trace = TraceWriter::create(&component.domain().trace_dir(), &name, crom_shm::DEFAULT_TRACE_CAPACITY);
         cycle.trace = Some(trace.map_err(Error::Shm)?);
-        cycle.params = Some(component.params().clone());
         cycle.clock = Some(component.clock().clone());
-        if schedule.offers_lifecycle_services() {
-            // Where `lifecycle_msgs` is not installed there are none, and nothing else changes.
-            cycle.lifecycle = LifecycleServices::create(component);
+        cycle.life = Some(component.life().clone());
+        if cycle_name.is_some() {
+            cycle.follows = true;
+            cycle.startup = [None, None];
+            cycle.state = component.state();
+        } else {
+            cycle.params = Some(component.params().clone());
+            if schedule.offers_lifecycle_services() {
+                // Where `lifecycle_msgs` is not installed there are none, and nothing else changes.
+                cycle.lifecycle = LifecycleServices::create(component);
+            }
+            component.life().store(State::Unconfigured as u64, Ordering::SeqCst);
         }
         cycle.publish(CYCLE_RUNNING);
         Ok(cycle)
@@ -783,8 +861,22 @@ impl Cycle {
                 return Ok(self.finish(Stop::Shutdown));
             }
             // The life cycle first: what is still to do to reach the starting state, then
-            // what was asked from outside.
-            if let Some(transition) = self.next_transition() {
+            // what was asked from outside. Cycles besides the main one only look at where
+            // the main one took the component.
+            if self.follows {
+                let now = self.life.as_ref().and_then(|life| State::from_code(life.load(Ordering::SeqCst)));
+                if let Some(now) = now.filter(|now| *now != self.state) {
+                    self.state = now;
+                    // Starting to work: the schedule starts now, with nothing owed.
+                    self.scheduled = if self.driven { self.scheduled } else { Instant::now() };
+                    self.publish(CYCLE_RUNNING);
+                }
+                // Whoever asks these cycles for a transition is told at once that it is
+                // not theirs to make: the life cycle is asked of the component.
+                if let Some((seq, _)) = self.status.as_ref().and_then(|status| status.pending()) {
+                    self.answer(Asker::Mailbox(seq), TRANSITION_INVALID);
+                }
+            } else if let Some(transition) = self.next_transition() {
                 return Ok(Begin::Transition(transition));
             }
             self.serve_parameters();
@@ -793,8 +885,10 @@ impl Cycle {
             }
             if self.state != State::Active {
                 if self.driven {
-                    // A stage that is not active sits this cycle out.
-                    return Ok(Begin::Stop(Stop::Finalized));
+                    // A stage that is not active sits this cycle out, and owes nothing
+                    // when it comes back.
+                    self.pace = None;
+                    return Ok(Begin::Rest);
                 }
                 // Nothing runs; requests are looked at often, and the schedule starts
                 // afresh when the component is activated.
@@ -809,6 +903,11 @@ impl Cycle {
                 self.scheduled = Instant::now();
                 self.logical = None;
                 continue;
+            }
+            // A stage with a rate of its own only runs in the cycles of its sequence
+            // that are its own.
+            if self.driven && !self.due() {
+                return Ok(Begin::Rest);
             }
             // A simulator or a recording drives the clock: the cycles are its instants,
             // as many per second of that time as the schedule says, none while it stands
@@ -961,8 +1060,12 @@ impl Cycle {
                 lifecycle.event(transition, self.state, target, self.clock.as_ref().map_or_else(now_ns, Clock::now_ns));
             }
             self.state = target;
+            if let Some(life) = self.life.as_ref().filter(|_| !self.follows) {
+                life.store(target as u64, Ordering::SeqCst);
+            }
             // Starting to work: the schedule starts now, with nothing owed.
             self.scheduled = Instant::now();
+            self.pace = None;
         } else {
             // What was left to reach the starting state makes no sense any more.
             self.startup = [None, None];
@@ -987,9 +1090,59 @@ impl Cycle {
         if self.step.is_some() {
             self.end(ports);
         }
+        if self.schedule.period < whole.schedule.period {
+            return Err(Error::Cycle {
+                name: self.label.clone(),
+                reason: format!(
+                    "a stage cannot run more often than its sequence ({:?} against {:?})",
+                    self.schedule.period, whole.schedule.period
+                ),
+            });
+        }
         self.driven = true;
         self.scheduled = whole.scheduled;
+        // It has to be done when the cycle of the sequence is, unless it says otherwise.
+        if self.schedule.deadline.is_none() {
+            self.deadline = whole.deadline;
+        }
+        // A rate of its own is kept on the time the cycles of the sequence are counted in.
+        self.within = (self.schedule.period != whole.schedule.period).then(|| whole.nominal());
         self.begin(ports)
+    }
+
+    // The instant the cycle in progress was scheduled for, and which time it is counted
+    // in: the one of the system (0) or the one a source of time drives (its epoch).
+    fn nominal(&self) -> (i64, u64) {
+        match self.logical {
+            Some((instant, epoch)) => (instant, u64::from(epoch) + 1),
+            None => (i64::try_from(self.mono_ns(self.scheduled)).unwrap_or(i64::MAX), 0),
+        }
+    }
+
+    // Whether this cycle of the sequence is one of this stage. Its cycles are fixed
+    // instants one period of its own apart, each run in the first cycle of the sequence
+    // at or after it: no drift, whatever the two rates are.
+    fn due(&mut self) -> bool {
+        let Some((nominal, time)) = self.within else { return true };
+        let period = i64::try_from(self.schedule.period.as_nanos()).unwrap_or(i64::MAX).max(1);
+        // The first one, or the first after time was reset, is due at once.
+        let due = match self.pace {
+            Some((due, counted_in)) if counted_in == time => due,
+            _ => nominal,
+        };
+        if nominal < due {
+            self.pace = Some((due, time));
+            return false;
+        }
+        let mut next = due.saturating_add(period);
+        if next <= nominal {
+            // More than a period behind: the cycles that went by are not replayed.
+            let passed = (nominal - next) / period + 1;
+            self.report.skipped = self.report.skipped.saturating_add(passed.unsigned_abs());
+            next = next.saturating_add(passed.saturating_mul(period));
+        }
+        self.pace = Some((next, time));
+        true
     }
 
     /// Closes the cycle whose step just ran: the ports follow their topics again.
@@ -1106,23 +1259,34 @@ trait Stage {
 struct StageOf<P, F> {
     cycle: Cycle,
     ports: P,
-    step: F,
+    on_event: F,
 }
 
-impl<P: Ports, F: FnMut(&Ctx<'_>, &mut P) -> Result<(), Error>> Stage for StageOf<P, F> {
+impl<P: Ports, F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>> Stage for StageOf<P, F> {
     fn run_once(&mut self, whole: &Cycle) -> Result<bool, Error> {
-        match self.cycle.begin_within(whole, &mut self.ports)? {
-            Begin::Step(tick) => {
-                let ctx =
-                    Ctx { tick, period: self.cycle.period(), stop: Cell::new(false), trace: self.cycle.trace.as_ref() };
-                let result = (self.step)(&ctx, &mut self.ports);
-                let stop = ctx.stop.get();
-                self.cycle.end(&mut self.ports);
-                result.map(|()| stop)
+        loop {
+            match self.cycle.begin_within(whole, &mut self.ports)? {
+                Begin::Step(tick) => {
+                    let ctx = Ctx {
+                        tick,
+                        period: self.cycle.period(),
+                        stop: Cell::new(false),
+                        trace: self.cycle.trace.as_ref(),
+                    };
+                    let result = (self.on_event)(Event::Step(&ctx), &mut self.ports);
+                    let stop = ctx.stop.get();
+                    self.cycle.end(&mut self.ports);
+                    return result.map(|()| stop);
+                }
+                Begin::Transition(transition) => {
+                    // An error here refuses the transition; it does not end the run. What
+                    // follows it (another transition, the step) is in this same cycle.
+                    let accepted = (self.on_event)(Event::Transition(transition), &mut self.ports).is_ok();
+                    self.cycle.transition_done(accepted);
+                }
+                // The end of the run is the business of the sequence, which sees the same request.
+                Begin::Held(_) | Begin::Stop(_) | Begin::Rest => return Ok(false),
             }
-            // The end of the run is the business of the sequence, which sees the same request.
-            // (The stages are not managed: their transitions are made without asking.)
-            Begin::Held(_) | Begin::Stop(_) | Begin::Transition(_) => Ok(false),
         }
     }
 
@@ -1135,7 +1299,57 @@ impl<P: Ports, F: FnMut(&Ctx<'_>, &mut P) -> Result<(), Error>> Stage for StageO
     }
 }
 
-type MakeStage<'a> = Box<dyn FnOnce(Schedule) -> Result<Box<dyn Stage + 'a>, Error> + 'a>;
+/// What is particular to one component of a [`Sequence`]: returned by [`Sequence::add`],
+/// to say more about it.
+///
+/// ```ignore
+/// sequence.add(&controller, &mut scan, |_, scan| { ... })?.cycle("rt").hz(30.0);
+/// ```
+#[derive(Debug, Default)]
+pub struct StageSetup {
+    cycle: Option<String>,
+    period: Option<Result<Duration, f64>>,
+    deadline: Option<Duration>,
+    start: Option<State>,
+}
+
+impl StageSetup {
+    /// These are not the main cycles of the component but others, with this name: see
+    /// [`Cycle::for_component_as`].
+    pub fn cycle(&mut self, name: &str) -> &mut Self {
+        self.cycle = Some(name.to_string());
+        self
+    }
+
+    /// The component runs `hz` times per second instead of in every cycle of the
+    /// sequence: in the first cycle at or after each of its own instants, without drift.
+    /// It cannot be more often than the sequence; [`Sequence::run`] says so.
+    pub fn hz(&mut self, hz: f64) -> &mut Self {
+        self.period = Some(Schedule::hz(hz).map(|schedule| schedule.period).ok_or(hz));
+        self
+    }
+
+    /// Like [`StageSetup::hz`], by the time between two of its cycles.
+    pub fn every(&mut self, period: Duration) -> &mut Self {
+        self.period = Some(Schedule::every(period).map(|schedule| schedule.period).ok_or(period.as_secs_f64()));
+        self
+    }
+
+    /// How long after the start of the cycle of the sequence this component may end.
+    /// By default, the deadline of the sequence.
+    pub fn deadline(&mut self, deadline: Duration) -> &mut Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    /// The state this component starts in. By default, the one of the sequence.
+    pub fn start_in(&mut self, state: State) -> &mut Self {
+        self.start = Some(state);
+        self
+    }
+}
+
+type MakeStage<'a> = Box<dyn FnOnce(Schedule, &StageSetup) -> Result<Box<dyn Stage + 'a>, Error> + 'a>;
 
 /// Several components of one process that run one after the other, in a fixed order,
 /// in every cycle.
@@ -1155,16 +1369,17 @@ type MakeStage<'a> = Box<dyn FnOnce(Schedule) -> Result<Box<dyn Stage + 'a>, Err
 ///
 /// Each component keeps its own freshness contracts (its step is held if they do not
 /// hold; the others still run), its own counters, and its own line in `crom ps` and in
-/// `crom trace`. The rate, the deadline, the real-time scheduling and the end of the run
-/// are those of the sequence.
+/// `crom trace`. The real-time scheduling and the end of the run are those of the
+/// sequence, and so are the rate and the deadline unless a component says otherwise
+/// ([`StageSetup`]).
 #[derive(Default)]
 pub struct Sequence<'a> {
-    stages: Vec<(String, MakeStage<'a>)>,
+    stages: Vec<(String, StageSetup, MakeStage<'a>)>,
 }
 
 impl std::fmt::Debug for Sequence<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_list().entries(self.stages.iter().map(|(name, _)| name)).finish()
+        f.debug_list().entries(self.stages.iter().map(|(name, _, _)| name)).finish()
     }
 }
 
@@ -1184,20 +1399,90 @@ impl<'a> Sequence<'a> {
     }
 
     /// Adds a component at the end of the sequence, with its ports and its step, as in
-    /// [`Component::run`].
-    pub fn add<S, P, F>(&mut self, component: &'a Component<S>, ports: P, step: F) -> Result<(), Error>
+    /// [`Component::run`]. What it returns says more about it: [`StageSetup`].
+    pub fn add<S, P, F>(&mut self, component: &'a Component<S>, ports: P, mut step: F) -> Result<&mut StageSetup, Error>
     where
         S: Source,
         P: Ports + 'a,
         F: FnMut(&Ctx<'_>, &mut P) -> Result<(), Error> + 'a,
     {
+        self.push(component, ports, false, move |event, ports: &mut P| match event {
+            Event::Step(ctx) => step(ctx, ports),
+            Event::Transition(_) => Ok(()),
+        })
+    }
+
+    /// Like [`Sequence::add`], for a component that has code of its own for the
+    /// transitions of its life cycle, as in [`Component::run_managed`]. In a cycle of the
+    /// sequence a component is first taken through the transitions asked of it, and then
+    /// its step runs, if it is active.
+    pub fn add_managed<S, P, F>(
+        &mut self,
+        component: &'a Component<S>,
+        ports: P,
+        on_event: F,
+    ) -> Result<&mut StageSetup, Error>
+    where
+        S: Source,
+        P: Ports + 'a,
+        F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error> + 'a,
+    {
+        self.push(component, ports, true, on_event)
+    }
+
+    fn push<S, P, F>(
+        &mut self,
+        component: &'a Component<S>,
+        ports: P,
+        managed: bool,
+        on_event: F,
+    ) -> Result<&mut StageSetup, Error>
+    where
+        S: Source,
+        P: Ports + 'a,
+        F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error> + 'a,
+    {
         let name = crom_core::names::node_fqn(component.namespace(), component.name())?;
-        let make: MakeStage<'a> = Box::new(move |schedule| {
-            let cycle = Cycle::for_component(component, schedule)?;
-            Ok(Box::new(StageOf { cycle, ports, step }) as Box<dyn Stage + 'a>)
+        let label = name.clone();
+        let make: MakeStage<'a> = Box::new(move |schedule, setup| {
+            let wrong = |reason: String| Error::Cycle { name: label.clone(), reason };
+            let period = match setup.period {
+                None => schedule.period,
+                Some(Ok(period)) if period >= schedule.period => period,
+                Some(Ok(period)) => {
+                    return Err(wrong(format!(
+                        "a stage cannot run more often than its sequence ({period:?} against {:?})",
+                        schedule.period
+                    )))
+                }
+                Some(Err(asked)) => return Err(wrong(format!("{asked} is not a rate for a stage"))),
+            };
+            if setup.deadline.is_some_and(|deadline| deadline.is_zero()) {
+                return Err(wrong("the deadline of a stage must be more than zero".to_string()));
+            }
+            // A stage follows its sequence: it neither waits, nor ends, nor asks for real time.
+            let schedule = Schedule {
+                period,
+                deadline: setup.deadline,
+                max_cycles: None,
+                signals: false,
+                realtime: Realtime::Off,
+                cpu: None,
+                start: setup.start.unwrap_or(schedule.start),
+                managed,
+                ..schedule
+            };
+            let cycle = match &setup.cycle {
+                Some(cycle) => Cycle::for_component_as(component, cycle, schedule)?,
+                None => Cycle::for_component(component, schedule)?,
+            };
+            Ok(Box::new(StageOf { cycle, ports, on_event }) as Box<dyn Stage + 'a>)
         });
-        self.stages.push((name, make));
-        Ok(())
+        self.stages.push((name, StageSetup::default(), make));
+        match self.stages.last_mut() {
+            Some((_, setup, _)) => Ok(setup),
+            None => unreachable!("a stage was just pushed"),
+        }
     }
 
     /// How many components it has.
@@ -1213,21 +1498,19 @@ impl<'a> Sequence<'a> {
     /// Runs the sequence at the rate of `schedule` until it is told to stop: by a step
     /// calling [`Ctx::stop`], by SIGINT or SIGTERM, after [`Schedule::max_cycles`], or by
     /// the first error, which ends the cycle where it happens.
+    ///
+    /// The state `schedule` starts in is the one its components start in; the sequence
+    /// itself always runs.
     pub fn run(self, schedule: Schedule) -> Result<SequenceReport, Error> {
-        // The stages follow the sequence: they neither wait, nor end, nor ask for real time.
-        let stage_schedule = Schedule {
-            max_cycles: None,
-            signals: false,
-            realtime: Realtime::Off,
-            cpu: None,
-            managed: false,
-            ..schedule
-        };
         let mut stages = Vec::with_capacity(self.stages.len());
-        for (name, make) in self.stages {
-            stages.push((name, make(stage_schedule)?));
+        for (name, setup, make) in self.stages {
+            let name = match &setup.cycle {
+                Some(cycle) => format!("{name}:{cycle}"),
+                None => name,
+            };
+            stages.push((name, make(schedule, &setup)?));
         }
-        let mut whole = Cycle::new(schedule)?;
+        let mut whole = Cycle::new(Schedule { start: State::Active, managed: false, ..schedule })?;
         // The time of the sequence is the time of its components.
         for (_, stage) in &stages {
             whole.lead(stage.cycle());
@@ -1244,7 +1527,7 @@ impl<'a> Sequence<'a> {
                         whole.stop();
                     }
                 }
-                Begin::Held(_) | Begin::Transition(_) => {}
+                Begin::Held(_) | Begin::Transition(_) | Begin::Rest => {}
                 Begin::Stop(_) => break,
             }
         }
@@ -1343,7 +1626,50 @@ impl<S: Source> Component<S> {
                     let accepted = on_event(Event::Transition(transition), &mut ports).is_ok();
                     cycle.transition_done(accepted);
                 }
-                Begin::Held(_) => {}
+                Begin::Held(_) | Begin::Rest => {}
+                Begin::Stop(_) => return Ok(cycle.report()),
+            }
+        }
+    }
+
+    /// Runs other cycles of this component besides its main ones, with a name of their
+    /// own: a fast loop next to a slow one, each in its thread, with its rate and its line
+    /// in `crom ps` (`/component:name`).
+    ///
+    /// ```ignore
+    /// std::thread::scope(|threads| {
+    ///     threads.spawn(|| component.run_as("fast", Schedule::hz(500.0).unwrap(), &mut imu, |ctx, imu| { ... }));
+    ///     component.run(Schedule::hz(10.0).unwrap(), &mut map, |ctx, map| { ... })
+    /// })?;
+    /// ```
+    ///
+    /// They follow the life cycle of the component, which its main cycle drives: the step
+    /// runs while the component is active, and the run ends when it is shut down. The
+    /// parameters are served by the main cycle, between its own steps: one read here may
+    /// change between two steps of these cycles at any moment, so a step that needs one
+    /// value from start to end reads it once.
+    pub fn run_as<P: Ports>(
+        &self,
+        name: &str,
+        schedule: Schedule,
+        mut ports: P,
+        mut step: impl FnMut(&Ctx<'_>, &mut P) -> Result<(), Error>,
+    ) -> Result<RunReport, Error> {
+        let mut cycle = Cycle::for_component_as(self, name, schedule.managed(false))?;
+        loop {
+            match cycle.begin(&mut ports)? {
+                Begin::Step(tick) => {
+                    let ctx =
+                        Ctx { tick, period: schedule.period, stop: Cell::new(false), trace: cycle.trace.as_ref() };
+                    let result = step(&ctx, &mut ports);
+                    let stop = ctx.stop.get();
+                    cycle.end(&mut ports);
+                    result?;
+                    if stop {
+                        cycle.stop();
+                    }
+                }
+                Begin::Held(_) | Begin::Transition(_) | Begin::Rest => {}
                 Begin::Stop(_) => return Ok(cycle.report()),
             }
         }

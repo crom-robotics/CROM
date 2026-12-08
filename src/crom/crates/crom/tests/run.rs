@@ -782,7 +782,8 @@ fn a_sequence_ends_when_a_step_says_so_or_fails() {
             ran.borrow_mut().push(("again", ctx.cycle()));
             Ok(())
         })
-        .unwrap();
+        .unwrap()
+        .cycle("again");
     let result = sequence.run(every(1));
     assert!(matches!(result, Err(Error::Io(_))), "{result:?}");
     assert_eq!(*ran.borrow(), [("a", 1), ("again", 1), ("a", 2)]);

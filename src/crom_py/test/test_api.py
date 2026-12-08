@@ -563,7 +563,8 @@ def test_a_sequence_runs_its_components_in_order_on_fresh_pictures(domain):
     sequence.add(sensor, read)
     sequence.add(filt, pass_on, inputs=[raw_in])
     sequence.add(control, decide, inputs=[filtered_in])
-    sequence.add(control, lambda cycle: seen.append('ran'), inputs=[starving])
+    # A component twice in one sequence: the second time, in cycles with a name.
+    sequence.add(control, lambda cycle: seen.append('ran'), inputs=[starving], cycle='starving')
     assert len(sequence) == 4
     whole, stages = sequence.run(period=0.002, handle_signals=False)
     # What the sensor reads in a cycle reaches the controller in it.
@@ -596,6 +597,140 @@ def test_a_sequence_runs_its_components_in_order_on_fresh_pictures(domain):
     assert status_of(crom.Sequence().run) == crom.Status.ARGUMENT
     whole, stages = crom.Sequence().run(hz=1000, max_cycles=3, handle_signals=False)
     assert (whole.steps, stages) == (3, [])
+
+
+def test_a_component_has_cycles_with_a_name_besides_its_main_ones(domain):
+    component = domain.component('robot')
+    counts = {'fast': 0, 'slow': 0}
+    stop = threading.Event()
+    reports = {}
+
+    def fast(cycle):
+        counts['fast'] += 1
+        if stop.is_set():
+            cycle.stop()
+
+    def run_fast():
+        reports['fast'] = component.run(fast, period=0.001, cycle='fast')
+
+    thread = threading.Thread(target=run_fast)
+    thread.start()
+    # Until the main cycles take the component somewhere, nothing runs.
+    time.sleep(0.02)
+    assert counts['fast'] == 0
+
+    def slow(cycle):
+        counts['slow'] += 1
+
+    report = component.run(slow, period=0.005, max_cycles=10, handle_signals=False)
+    stop.set()
+    thread.join(20)
+    assert not thread.is_alive()
+    assert report.steps == 10 and reports['fast'].stop == crom.Stop.STEP
+    assert counts['fast'] >= 3 * counts['slow']
+
+    # One with each name at a time, names a person can type, and the life cycle is not theirs.
+    for bad in ('', 'two words', 'a:b', 'a/b'):
+        assert status_of(component.run, slow, period=0.001, cycle=bad) == crom.Status.ARGUMENT
+    assert status_of(component.run, slow, period=0.001, cycle=7) == crom.Status.ARGUMENT
+    assert status_of(component.run, slow, period=0.001, cycle='x', start='inactive') == crom.Status.ARGUMENT
+    assert status_of(
+        component.run, slow, period=0.001, cycle='x', on_transition=lambda name: True) == crom.Status.ARGUMENT
+
+    def twice(cycle):
+        assert status_of(component.run, slow, period=0.001, cycle='again') == crom.Status.ARGUMENT
+
+    component.run(twice, period=0.001, max_cycles=2, cycle='again')
+
+    # Each of its cycles has its own picture of the frames.
+    told = domain.component('teller').tf_broadcaster()
+    main_tf, fast_tf = component.tf(), component.tf('fast')
+    told.send('odom', 'base', T0, crom.Transform.from_translation(1, 0, 0))
+    seen = []
+    component.run(
+        lambda cycle: seen.append((fast_tf.latest('odom', 'base'), main_tf.latest('odom', 'base'))),
+        period=0.001, max_cycles=1, cycle='fast')
+    assert seen[0][0] is not None and seen[0][1] is None
+    assert status_of(component.tf, '') == crom.Status.ARGUMENT
+    assert status_of(component.tf, 7) == crom.Status.ARGUMENT
+
+
+def test_a_stage_goes_at_a_rate_of_its_own(domain):
+    # Exact while the sequence itself loses no cycle: a run that did is tried again.
+    for attempt in range(10):
+        names = [f'{name}{attempt}' for name in ('every', 'third', 'uneven')]
+        every, third, uneven = (domain.component(name) for name in names)
+        now, ran = [0], {'third': [], 'uneven': []}
+
+        def count(cycle):
+            now[0] = cycle.number
+
+        sequence = crom.Sequence()
+        sequence.add(every, count)
+        sequence.add(third, lambda cycle: ran['third'].append(now[0]), hz=1000 / 30)
+        sequence.add(uneven, lambda cycle: ran['uneven'].append(now[0]), period=0.025)
+        whole, stages = sequence.run(period=0.010, max_cycles=12, handle_signals=False)
+        assert stages[0].steps == 12
+        # Never more often than its rate, and never held for it.
+        assert len(ran['third']) <= 4 and len(ran['uneven']) <= 5
+        assert stages[1].held + stages[2].held == 0
+        if whole.skipped == 0:
+            assert ran['third'] == [1, 4, 7, 10]
+            # Every 25 ms in cycles of 10: at 0, 30 (for 25), 50, 80 (for 75), 100.
+            assert ran['uneven'] == [1, 4, 6, 9, 11]
+            assert stages[1].skipped + stages[2].skipped == 0
+            break
+    else:
+        pytest.fail('the sequence lost cycles in every one of ten runs')
+
+    # What makes no sense is refused: when it is said, or when the sequence starts.
+    node = domain.component('node')
+    sequence = crom.Sequence()
+    for wrong in ({'hz': 0}, {'hz': 'fast'}, {'period': -1}, {'hz': 10, 'period': 0.1},
+                  {'deadline': 0}, {'start': 'asleep'}, {'on_transition': 7}, {'cycle': 7},
+                  {'cycle': 'x', 'start': 'inactive'}):
+        assert status_of(sequence.add, node, lambda cycle: None, **wrong) == crom.Status.ARGUMENT
+    assert len(sequence) == 0
+    sequence.add(node, lambda cycle: None, period=0.005)
+    assert status_of(sequence.run, period=0.010, max_cycles=1, handle_signals=False) == crom.Status.ARGUMENT
+    # Nothing of what was refused is left.
+    sequence = crom.Sequence()
+    sequence.add(node, lambda cycle: None, period=0.020, deadline=0.015)
+    assert sequence.run(period=0.010, max_cycles=4, handle_signals=False)[1][0].steps == 2
+
+
+def test_a_stage_runs_its_code_for_its_transitions(domain):
+    a, b, c = (domain.component(name) for name in 'abc')
+    log, steps = [], {'b': 0, 'c': 0}
+
+    def a_step(cycle):
+        if cycle.number == 1:
+            log.append('a step')
+
+    def b_transition(name):
+        log.append(f'b {name}')
+        return name != 'activate'
+
+    sequence = crom.Sequence()
+    sequence.add(a, a_step, on_transition=lambda name: log.append(f'a {name}'))
+    # One that does not want to work.
+    sequence.add(b, lambda cycle: steps.__setitem__('b', steps['b'] + 1), on_transition=b_transition)
+    # One that starts further back than the others, without code for its transitions.
+    sequence.add(c, lambda cycle: steps.__setitem__('c', steps['c'] + 1), start='inactive')
+    whole, stages = sequence.run(period=0.002, max_cycles=5, handle_signals=False)
+    # In the first cycle each one is taken to where it starts, in order, and runs.
+    assert log == ['a configure', 'a activate', 'a step', 'b configure', 'b activate']
+    assert [stage.steps for stage in stages] == [5, 0, 0]
+    assert steps == {'b': 0, 'c': 0}
+
+    # An exception in the code of a transition refuses it and goes on its way.
+    def broken(name):
+        raise RuntimeError('in the transition')
+
+    failing = crom.Sequence()
+    failing.add(a, lambda cycle: None, on_transition=broken)
+    with pytest.raises(RuntimeError):
+        failing.run(period=0.001, max_cycles=1, handle_signals=False)
 
 
 def test_the_life_cycle_of_a_run(domain):

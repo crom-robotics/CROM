@@ -1430,10 +1430,19 @@ class Component(_Handle):
         _lib.check(_lib.lib.crom_now_ns(self._get(), ctypes.byref(now)))
         return now.value
 
-    def tf(self):
-        """Return the transforms between frames, to ask where things are: a :class:`Tf`."""
+    def tf(self, cycle=None):
+        """Return the transforms between frames, to ask where things are: a :class:`Tf`.
+
+        With ``cycle``, as the cycles of this component with that name see them
+        (``run(..., cycle=name)``): they keep the picture up to date, and it holds still
+        during their steps.
+        """
         pointer = ctypes.c_void_p()
-        _lib.check(_lib.lib.crom_tf_create(self._get(), ctypes.byref(pointer)))
+        if cycle is None:
+            _lib.check(_lib.lib.crom_tf_create(self._get(), ctypes.byref(pointer)))
+        else:
+            _lib.check(_lib.lib.crom_tf_create_for(
+                self._get(), _lib.text(cycle, 'the name of the cycle'), ctypes.byref(pointer)))
         return Tf(pointer)
 
     def tf_broadcaster(self):
@@ -1523,7 +1532,7 @@ class Component(_Handle):
         return wrapper(pointer, found)
 
     def run(self, step, *, hz=None, period=None, inputs=(), deadline=None, max_cycles=None,
-            handle_signals=True, on_transition=None, start='active'):
+            handle_signals=True, on_transition=None, start='active', cycle=None):
         """Run ``step(cycle)`` at a fixed rate until it is told to stop; return a RunReport.
 
         The rate is ``hz`` cycles per second or one cycle every ``period`` seconds. Each
@@ -1547,10 +1556,21 @@ class Component(_Handle):
         ``on_transition(name)`` is called with ``'configure'``, ``'activate'``,
         ``'deactivate'``, ``'cleanup'`` or ``'shutdown'`` when the component is asked to
         change state; returning ``False`` refuses the change.
+
+        ``cycle`` is a name (letters, digits and ``_``) for cycles of this component besides
+        its main ones: a fast loop next to a slow one, each in its thread, with its rate
+        and its line in ``crom ps`` (``/component:name``). They follow the life cycle of
+        the component, which its main cycles drive: their step runs while the component is
+        active, and they take neither ``start`` nor ``on_transition``.
         """
+        if cycle is not None and (on_transition is not None or start != 'active'):
+            raise Error(
+                Status.ARGUMENT,
+                'cycles with a name follow the life cycle of the component: it is the main '
+                'ones that take start and on_transition')
         return _run(
             self._get(), step, hz, period, inputs, deadline, max_cycles, handle_signals,
-            on_transition, start)
+            on_transition, start, cycle)
 
     def log(self, level, message):
         """Say something for people: on the console and on ``/rosout``.
@@ -1764,8 +1784,17 @@ def _report(pointer):
         report.skipped, report.max_step_ns / 1e9, report.max_late_ns / 1e9)
 
 
+def _create_cycle(component, cycle, schedule, pointer):
+    if cycle is None:
+        _lib.check(_lib.lib.crom_cycle_create(component, ctypes.byref(schedule), ctypes.byref(pointer)))
+    else:
+        _lib.check(_lib.lib.crom_cycle_create_named(
+            component, _lib.text(cycle, 'the name of the cycle'), ctypes.byref(schedule),
+            ctypes.byref(pointer)))
+
+
 def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signals,
-         on_transition=None, start='active'):
+         on_transition=None, start='active', cycle=None):
     handles, count = _handles(step, inputs)
     schedule = _schedule(hz, period, deadline, max_cycles)
     if start not in _STATES:
@@ -1778,8 +1807,7 @@ def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signa
     tick, lib = _lib.CTick(), _lib.lib
     with _Signals(schedule, handle_signals):
         try:
-            _lib.check(lib.crom_cycle_create(
-                component, ctypes.byref(schedule), ctypes.byref(pointer)))
+            _create_cycle(component, cycle, schedule, pointer)
             while True:
                 _lib.check(lib.crom_cycle_begin(pointer, handles, count, ctypes.byref(tick)))
                 if tick.kind == _lib.TICK_STOP:
@@ -1824,12 +1852,46 @@ class Sequence:
     def __init__(self):
         self._stages = []
 
-    def add(self, component, step, inputs=()):
-        """Add a component at the end of the sequence, with its step and its inputs."""
+    def add(self, component, step, inputs=(), *, cycle=None, hz=None, period=None,
+            deadline=None, start=None, on_transition=None):
+        """Add a component at the end of the sequence, with its step and its inputs.
+
+        ``hz`` (or ``period``, in seconds) is a rate of its own: the component then runs
+        in the first cycle of the sequence at or after each of its instants, without
+        drift, instead of in every one. It cannot be more often than the sequence.
+        ``deadline`` is how long after the start of the cycle of the sequence it may end
+        (by default, the deadline of the sequence).
+
+        ``cycle`` is a name for cycles of the component besides its main ones, so that the
+        same component can be in another sequence with its main ones; see
+        :meth:`Component.run`. ``start`` is the state the component starts in, and
+        ``on_transition(name)`` its code for the transitions of its life cycle, as in
+        :meth:`Component.run`: in a cycle of the sequence a component is first taken
+        through the transitions asked of it, and then its step runs, if it is active.
+        """
         if not isinstance(component, Component):
             raise Error(Status.ARGUMENT, 'a sequence is made of crom.Component objects')
         handles, count = _handles(step, inputs)
-        self._stages.append((component, step, handles, count))
+        if hz is not None and period is not None:
+            raise Error(Status.ARGUMENT, 'a stage takes either hertz or a period')
+        own = None
+        if hz is not None or period is not None:
+            own = _schedule(hz, period, None, None).period_ns
+        if deadline is not None:
+            deadline = _positive_ns(deadline, 'the deadline')
+        if start is not None and start not in _STATES:
+            raise Error(Status.ARGUMENT, f'the starting state is one of {", ".join(_STATES)}')
+        if on_transition is not None and not callable(on_transition):
+            raise Error(Status.ARGUMENT, 'on_transition must be callable')
+        if cycle is not None:
+            _lib.text(cycle, 'the name of the cycle')
+            if on_transition is not None or start is not None:
+                raise Error(
+                    Status.ARGUMENT,
+                    'cycles with a name follow the life cycle of the component: it is the '
+                    'main ones that take start and on_transition')
+        self._stages.append(
+            (component, step, handles, count, (cycle, own, deadline, start, on_transition)))
 
     def __len__(self):
         return len(self._stages)
@@ -1841,30 +1903,48 @@ class Sequence:
         that calls ``cycle.stop()`` ends the run once its cycle is finished by everyone.
         """
         schedule = _schedule(hz, period, deadline, max_cycles)
-        # The stages follow the sequence: they neither wait nor end on their own.
-        stage_schedule = _lib.CSchedule(schedule.period_ns, schedule.deadline_ns, 0, False)
         lib, tick = _lib.lib, _lib.CTick()
         whole = ctypes.c_void_p()
         cycles = []
         with _Signals(schedule, handle_signals):
             try:
-                _lib.check(lib.crom_cycle_create(None, ctypes.byref(schedule), ctypes.byref(whole)))
-                for component, _step, _handles_, _count in self._stages:
+                # The stages first: one that cannot be made leaves nothing running.
+                for component, _step, _handles_, _count, setup in self._stages:
+                    cycle, own, stage_deadline, start, on_transition = setup
+                    # A stage follows the sequence: it neither waits nor ends on its own,
+                    # and its deadline is the one of the sequence unless it has one.
+                    stage_schedule = _lib.CSchedule(own or schedule.period_ns, stage_deadline or 0, 0, False)
+                    stage_schedule.start_state = _STATES[start] if start is not None else 0
+                    stage_schedule.managed = on_transition is not None
                     pointer = ctypes.c_void_p()
-                    _lib.check(lib.crom_cycle_create(
-                        component._get(), ctypes.byref(stage_schedule), ctypes.byref(pointer)))
+                    _create_cycle(component._get(), cycle, stage_schedule, pointer)
                     cycles.append(pointer)
-                    # The time of the sequence is the time of its components.
+                _lib.check(lib.crom_cycle_create(None, ctypes.byref(schedule), ctypes.byref(whole)))
+                # The time of the sequence is the time of its components.
+                for pointer in cycles:
                     _lib.check(lib.crom_cycle_lead(whole, pointer))
                 while True:
                     _lib.check(lib.crom_cycle_begin(whole, None, 0, ctypes.byref(tick)))
                     if tick.kind == _lib.TICK_STOP:
                         break
+                    if tick.kind != _lib.TICK_STEP:
+                        continue
                     try:
-                        for (_c, step, handles, count), pointer in zip(self._stages, cycles):
+                        for (_c, step, handles, count, setup), pointer in zip(self._stages, cycles):
                             stage = _lib.CTick()
-                            _lib.check(lib.crom_cycle_begin_within(
-                                pointer, whole, handles, count, ctypes.byref(stage)))
+                            while True:
+                                _lib.check(lib.crom_cycle_begin_within(
+                                    pointer, whole, handles, count, ctypes.byref(stage)))
+                                if stage.kind != _lib.TICK_TRANSITION:
+                                    break
+                                # What follows a transition (another one, the step) is in
+                                # this same cycle.
+                                accepted = False
+                                try:
+                                    name = _TRANSITIONS.get(stage.stop, 'unknown')
+                                    accepted = setup[4] is None or setup[4](name) is not False
+                                finally:
+                                    lib.crom_cycle_transition_done(pointer, accepted)
                             if stage.kind != _lib.TICK_STEP:
                                 continue
                             context = _StageCycle(pointer, stage, whole)
