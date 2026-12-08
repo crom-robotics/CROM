@@ -106,6 +106,7 @@ A value returned by `get()` is yours: it does not change when the next one arriv
 |---|---|
 | `set(message)` | publish; returns the sequence number |
 | `capacity` | largest message it accepts |
+| `readers` | how many inputs read it right now (one of them the gateway, while somebody outside asks for the topic) |
 | `remap(topic)` | move the output to another topic |
 
 ## A cycle: `Component.run`
@@ -329,7 +330,8 @@ an empty list). The value is the default unless one is given on the command line
 of `range`, a change to a `read_only` parameter) is refused: at the declaration and in
 `set()` it is a `crom.Error`, from outside the one who asked is told why. Changes from
 outside are applied between cycles by `run()`; a component with a loop of its own calls
-`component.serve_parameters()` there. `component.param_given(name)` tells whether a value
+`component.serve_parameters()` there. Declaring a parameter again the same way gives another
+handle of it, with the value it has now. `component.param_given(name)` tells whether a value
 was given from outside, and `crom.Component(name, arguments=[...])` makes a component with
 a command line of its own. `cruise.py` in `crom_examples` is a complete program.
 

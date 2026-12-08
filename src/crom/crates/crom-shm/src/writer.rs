@@ -282,6 +282,15 @@ impl Writer {
         self.wakes
     }
 
+    /// How many readers have this slot open right now. Words in shared memory: no
+    /// system call. One whose process died counts until its place is reclaimed.
+    #[must_use]
+    pub fn readers(&self) -> usize {
+        (0..self.registry.max_readers())
+            .filter(|index| entry_state(self.registry.entry(*index).word.load(SeqCst)) == ENTRY_ACTIVE)
+            .count()
+    }
+
     /// Total bytes of the data segment.
     #[must_use]
     pub fn segment_size(&self) -> usize {

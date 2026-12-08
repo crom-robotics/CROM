@@ -63,6 +63,9 @@ def test_set_then_get(domain):
     out = component.connect_out(String, '/chatter')
     reader = component.connect('std_msgs/msg/String', 'chatter')
     assert (out.topic, reader.topic, out.capacity) == ('/chatter', '/chatter', 64 * 1024)
+    # Its one reader, from the moment it connects.
+    assert out.readers == 1
+    assert component.connect_out(String, '/nobody').readers == 0
     # Nothing to read before anyone writes.
     assert reader.get() is None and not reader.updated() and reader.info is None
     assert reader.has_writer
@@ -1100,8 +1103,11 @@ def test_what_was_declared_is_what_a_parameter_admits(domain):
     assert status_of(wheels.set, 3) == crom.Status.ARGUMENT
     assert wheels.get() == 4
 
-    # What cannot be declared.
+    # Declared again the same way: another handle of the same parameter, with its value.
+    assert node.param('speed', 0.25, range=(0, 2)).get() == 2.0
+    # What cannot be declared: again with other limits or as another type.
     assert status_of(node.param, 'speed', 1.0) == crom.Status.ARGUMENT
+    assert status_of(node.param, 'speed', 'fast', range=(0, 2)) == crom.Status.ARGUMENT
     for bad in ('', 'two words', '.x', 'a/b'):
         assert status_of(node.param, bad, 1.0) == crom.Status.ARGUMENT, bad
     assert status_of(node.param, 7, 1.0) == crom.Status.ARGUMENT

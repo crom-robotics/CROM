@@ -314,6 +314,16 @@ class Out(_Handle):
         """Largest encoded message this topic accepts."""
         return _lib.lib.crom_out_capacity(self._get())
 
+    @property
+    def readers(self):
+        """How many inputs read this output right now.
+
+        Those of this machine, and one for the gateway while somebody outside (a ROS 2
+        node, another machine) asks for the topic. For work that is only worth doing when
+        somebody looks.
+        """
+        return _lib.lib.crom_out_readers(self._get())
+
     def set(self, value):  # noqa: A003 - the name of the operation in every language
         """Publish a value and return its sequence number.
 

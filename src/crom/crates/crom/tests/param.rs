@@ -285,8 +285,23 @@ fn a_parameter_is_declared_read_and_changed_by_its_component() {
     gains.set(vec![]).unwrap();
     assert!(gains.get().is_empty());
 
-    // What cannot be declared.
-    assert!(reason(c.param("max_speed", 2.0).unwrap_err()).contains("declared twice"));
+    // Declared again the same way: another handle of the same parameter, with the value
+    // it has now, not the default it is given this time.
+    speed.set(1.75).unwrap();
+    let mut again = c.param("max_speed", 2.0).unwrap();
+    assert_eq!(*again.get(), 1.75);
+    again.set(0.5).unwrap();
+    assert!(speed.updated());
+    assert_eq!(*speed.get(), 0.5);
+    speed.set(1.5).unwrap();
+    let mut counted = c.param_with("count", 1i64, ParamOptions::new().range(1.0, 5.0)).unwrap();
+    assert_eq!(*counted.get(), 5);
+    // What cannot be declared: again as something else.
+    assert!(reason(c.param("max_speed", 2i64).unwrap_err()).contains("declared before as double, not integer"));
+    assert!(reason(c.param("count", 3i64).unwrap_err()).contains("declared before with other limits"));
+    let narrower = ParamOptions::new().range(1.0, 4.0);
+    assert!(reason(c.param_with("count", 3i64, narrower).unwrap_err()).contains("other limits"));
+    assert!(reason(c.param("frame", String::from("odom")).unwrap_err()).contains("other limits"));
     for bad in ["", "two words", ".x", "x.", "a/b"] {
         assert!(reason(c.param(bad, 1.0).unwrap_err()).contains("not a name"), "{bad:?}");
     }

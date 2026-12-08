@@ -700,6 +700,13 @@ pub unsafe extern "C" fn crom_out_capacity(output: *const crom_out_t) -> usize {
     unsafe { output.as_ref() }.map_or(0, |o| o.inner.capacity())
 }
 
+/// How many inputs read the output right now; 0 for a null handle.
+#[no_mangle]
+pub unsafe extern "C" fn crom_out_readers(output: *const crom_out_t) -> usize {
+    // SAFETY: a non-null handle was created by this library.
+    unsafe { output.as_ref() }.map_or(0, |o| o.inner.readers())
+}
+
 fn seq_out(seq: *mut u64, value: u64) {
     if !seq.is_null() {
         // SAFETY: a non-null `seq` points to a writable uint64_t.

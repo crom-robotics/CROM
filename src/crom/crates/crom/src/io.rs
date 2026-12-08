@@ -715,6 +715,10 @@ impl RawOut {
     pub(crate) fn capacity(&self) -> usize {
         self.writer.capacity()
     }
+
+    pub(crate) fn readers(&self) -> usize {
+        self.writer.readers()
+    }
 }
 
 /// A topic open for reading.
@@ -950,6 +954,14 @@ impl<T: Message> Out<T> {
         self.raw.capacity()
     }
 
+    /// How many inputs read this output right now: those of this machine, and one for
+    /// the gateway while somebody outside (a ROS 2 node, another machine) asks for the
+    /// topic. For work that is only worth doing when somebody looks. It costs no system
+    /// call; an input whose process died counts until its place is reclaimed.
+    pub fn readers(&self) -> usize {
+        self.raw.readers()
+    }
+
     /// Moves this output to another topic name, while running.
     ///
     /// This output joins the writers of the new topic and leaves the old one,
@@ -1127,6 +1139,11 @@ impl DynOut {
     /// Fully qualified topic name.
     pub fn topic(&self) -> &str {
         self.raw.topic()
+    }
+
+    /// How many inputs read this output right now. See [`Out::readers`].
+    pub fn readers(&self) -> usize {
+        self.raw.readers()
     }
 
     /// Moves this output to another topic name, while running. See [`Out::remap`].
@@ -1354,6 +1371,11 @@ impl BytesOut {
     /// Largest message this topic accepts.
     pub fn capacity(&self) -> usize {
         self.raw.capacity()
+    }
+
+    /// How many inputs read this output right now. See [`Out::readers`].
+    pub fn readers(&self) -> usize {
+        self.raw.readers()
     }
 
     /// Publishes a copy of `bytes`. Returns its sequence number.

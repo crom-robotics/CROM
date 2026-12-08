@@ -30,12 +30,15 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <exception>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -500,6 +503,11 @@ public:
 
   /// Largest encoded message this topic accepts.
   std::size_t capacity() const {return crom_out_capacity(handle_.get());}
+
+  /// How many inputs read this output right now: those of this machine, and one for the
+  /// gateway while somebody outside (a ROS 2 node, another machine) asks for the topic.
+  /// For work that is only worth doing when somebody looks. It costs no system call.
+  std::size_t readers() const {return crom_out_readers(handle_.get());}
 
   /// Publishes a value and returns its sequence number. The message is encoded straight
   /// into shared memory. If it does not fit, or cannot be encoded, nothing is published.
@@ -1857,6 +1865,24 @@ public:
   void error(const std::string & message) {log(Level::Error, message);}
   void fatal(const std::string & message) {log(Level::Fatal, message);}
 
+  /// The same with a format, as printf takes it: `component.warn("%d of %zu left", n, size)`.
+  /// Text goes as `const char *` (`name.c_str()`).
+  template<typename First, typename ... Rest>
+  void log(Level level, const char * format, First first, Rest ... rest)
+  {
+    log(level, formatted(format, first, rest ...));
+  }
+  template<typename First, typename ... Rest>
+  void debug(const char * format, First first, Rest ... rest) {log(Level::Debug, format, first, rest ...);}
+  template<typename First, typename ... Rest>
+  void info(const char * format, First first, Rest ... rest) {log(Level::Info, format, first, rest ...);}
+  template<typename First, typename ... Rest>
+  void warn(const char * format, First first, Rest ... rest) {log(Level::Warn, format, first, rest ...);}
+  template<typename First, typename ... Rest>
+  void error(const char * format, First first, Rest ... rest) {log(Level::Error, format, first, rest ...);}
+  template<typename First, typename ... Rest>
+  void fatal(const char * format, First first, Rest ... rest) {log(Level::Fatal, format, first, rest ...);}
+
   /// Leaves out the messages less serious than `level` (by default Level::Info, or what
   /// CROM_LOG_LEVEL says).
   void set_log_level(Level level)
@@ -1979,6 +2005,26 @@ private:
       report.realtime = c.realtime_priority;
     }
     return report;
+  }
+
+  template<typename ... Args>
+  static std::string formatted(const char * format, Args ... args)
+  {
+    // The arguments are what the format says: checked by who writes it, as with printf.
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-security"
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+#endif
+    const int length = std::snprintf(nullptr, 0, format, args ...);
+    std::string text(length > 0 ? static_cast<std::size_t>(length) : 0, '\0');
+    if (length > 0) {
+      std::snprintf(text.data(), text.size() + 1, format, args ...);
+    }
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+    return text;
   }
 
   // The header this was compiled with and the library in use must speak the same interface.
@@ -2213,6 +2259,43 @@ private:
 private:
   // A deque: what add() returns stays where it is when more are added.
   std::deque<Stage> stages_;
+};
+
+/// Lets something through at most once per period: a message that a step would otherwise
+/// repeat in every cycle.
+///
+///     static crom::Throttle rarely(2s);
+///     if (rarely()) {component.warn("no map yet");}
+///
+/// The first time is let through. It measures real time, and may be shared by threads.
+class Throttle
+{
+public:
+  explicit Throttle(std::chrono::nanoseconds period)
+  : period_(period.count())
+  {
+    if (period.count() <= 0) {
+      throw Error(Status::Argument, "the period of a throttle must be more than zero");
+    }
+  }
+
+  /// Whether a period went by since the last time it said yes.
+  bool operator()()
+  {
+    const std::int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+    std::int64_t last = last_.load(std::memory_order_relaxed);
+    if (last != kNever && now - last < period_) {
+      return false;
+    }
+    // Two threads at once: one of them goes through.
+    return last_.compare_exchange_strong(last, now, std::memory_order_relaxed);
+  }
+
+private:
+  static constexpr std::int64_t kNever = std::numeric_limits<std::int64_t>::min();
+  std::int64_t period_;
+  std::atomic<std::int64_t> last_{kNever};
 };
 
 /// Keeps a period without drift: sleep() waits until the next tick, not "what is left".

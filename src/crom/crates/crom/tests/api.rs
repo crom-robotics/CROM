@@ -173,6 +173,42 @@ fn nothing_to_read_before_anyone_writes() {
 }
 
 #[test]
+fn an_output_knows_how_many_read_it() {
+    let t = TestDomain::new();
+    let (mut a, mut b) = (t.component("a"), t.component("b"));
+    let mut out = a.connect_out::<Text>("/chatter").unwrap();
+    let other = b.connect_out::<Text>("/chatter").unwrap();
+    assert_eq!((out.readers(), other.readers()), (0, 0));
+    // An input reads every writer of its topic, from the moment it connects.
+    let first = a.connect::<Text>("/chatter").unwrap();
+    assert_eq!((out.readers(), other.readers()), (1, 1));
+    let mut second = b.connect::<Text>("/chatter").unwrap();
+    let _elsewhere = b.connect::<Text>("/other").unwrap();
+    assert_eq!((out.readers(), other.readers()), (2, 2));
+    // A writer that arrives later is read once the inputs look again.
+    let late = b.connect_out::<Text>("/chatter").unwrap();
+    second.get().unwrap();
+    assert_eq!(late.readers(), 1);
+    // Publishing changes nothing, and an input that goes away is one less.
+    out.set(&Text("one".into())).unwrap();
+    assert_eq!(out.readers(), 2);
+    drop(first);
+    assert_eq!((out.readers(), other.readers()), (1, 1));
+    // An input moved to another topic reads the other topic.
+    second.remap("/other").unwrap();
+    second.get().unwrap();
+    assert_eq!(out.readers(), 0);
+    // The same for the outputs without a type known at compile time.
+    let dynamic = a.connect_out_dyn("/dynamic", Text::TYPE, Options::default()).unwrap();
+    let bytes = a.connect_out_bytes("/bytes", Text::TYPE, Options::default()).unwrap();
+    assert_eq!((dynamic.readers(), bytes.readers()), (0, 0));
+    let mut reader = b.connect_bytes("/bytes", Text::TYPE, Options::default()).unwrap();
+    let _ = reader.updated();
+    let _ = reader.latest();
+    assert_eq!(bytes.readers(), 1);
+}
+
+#[test]
 fn set_then_get() {
     let t = TestDomain::new();
     let mut c = t.component("node");

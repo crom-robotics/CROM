@@ -487,10 +487,26 @@ impl<S: Source> Component<S> {
         }
         let shared = self.params().clone();
         let mut state = shared.lock();
-        if state.entries.contains_key(name) {
-            return Err(parameter_error(name, "declared twice".into()));
-        }
         let default = default.into_value();
+        // Declared before, the same way: another handle of the same parameter, with the
+        // value it has now. What a part of a component that is made again (a plugin, the
+        // code of a transition) gets when it declares what it declared the first time.
+        if let Some(entry) = state.entries.get(name) {
+            if entry.value.type_code() != default.type_code() {
+                return Err(parameter_error(
+                    name,
+                    format!("declared before as {}, not {}", entry.value.type_name(), default.type_name()),
+                ));
+            }
+            if entry.options.range != options.range || entry.options.read_only != options.read_only {
+                return Err(parameter_error(name, "declared before with other limits".into()));
+            }
+            let (value, version) = (entry.value.clone(), entry.version);
+            drop(state);
+            let value =
+                T::from_value(&value).ok_or_else(|| parameter_error(name, "its value is of another type".into()))?;
+            return Ok(Param { shared, name: name.to_string(), value, version, seen: 0 });
+        }
         if let (Some((min, max)), ParamValue::Integer(_) | ParamValue::Double(_)) = (options.range, &default) {
             if min.is_nan() || max.is_nan() || min > max {
                 return Err(parameter_error(name, format!("its range is empty: {min} to {max}")));

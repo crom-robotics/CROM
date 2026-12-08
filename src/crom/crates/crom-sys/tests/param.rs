@@ -175,8 +175,12 @@ fn every_type_of_parameter_is_declared_read_and_changed() {
     for param in [flag, count, speed, frame, bytes, flags, counts, gains, names, empty] {
         unsafe { crom_param_destroy(param) };
     }
-    // The handle is gone, the parameter is not: it cannot be declared again.
-    assert!(t.refused("speed", &double(1.0), null()).contains("declared twice"));
+    // The handle is gone, the parameter is not: declared again, it has the value it had,
+    // and it cannot be declared as something else.
+    let again = t.declare("speed", &double(1.0), null());
+    assert_eq!(get(again).double_value, 2.0);
+    unsafe { crom_param_destroy(again) };
+    assert!(t.refused("speed", &integer(1), null()).contains("declared before as double"));
 }
 
 #[test]

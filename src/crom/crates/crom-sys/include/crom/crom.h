@@ -211,6 +211,10 @@ size_t crom_in_writers(const crom_in_t * input);
 /* Largest message the topic accepts. */
 size_t crom_out_capacity(const crom_out_t * output);
 
+/* How many inputs read the output right now: those of this machine, and one for the
+ * gateway while somebody outside asks for the topic. No system call. 0 for a null handle. */
+size_t crom_out_readers(const crom_out_t * output);
+
 /* Publishes a copy of `data`. `seq` (may be null) gets its sequence number. */
 crom_status_t crom_out_set(crom_out_t * output, const uint8_t * data, size_t len, uint64_t * seq);
 

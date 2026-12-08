@@ -147,6 +147,7 @@ if (const auto * scan = laser.get()) {
 |---|---|
 | `set(value)` | publish; returns the sequence number. Encoded straight into shared memory |
 | `capacity()` | largest message it accepts |
+| `readers()` | how many inputs read it right now (one of them the gateway, while somebody outside asks for the topic): for work only worth doing when somebody looks |
 | `remap(topic)` | move the output to another topic |
 
 A message larger than the capacity throws `crom::Error` with `Status::TooLarge`, and
@@ -397,7 +398,9 @@ value that breaks what was declared (another type, out of `range`, a change to a
 `read_only` parameter) is refused: at the declaration and in `set()` it is a `crom::Error`,
 from outside the one who asked is told why. Changes from outside are applied between
 cycles by `run()`; a component with a loop of its own calls `component.serve_parameters()`
-there. `component.param_given(name)` tells whether a value was given from outside, and
+there. Declaring a parameter again the same way gives another handle of it, with the value
+it has now: what a part of a component that is made again gets. `component.param_given(name)`
+tells whether a value was given from outside, and
 `crom::Component(name, ns, {"prog", "--ros-args", "-p", "max_speed:=0.5"})` makes a
 component with a command line of its own. `cruise.cpp` in `crom_examples` is a complete
 program.
@@ -407,6 +410,13 @@ program.
 ```cpp
 component.info("ready");
 component.warn("the map is " + std::to_string(age) + " s old");
+```
+
+```cpp
+component.warn("%d of %zu readings left in '%s'", lost, total, name.c_str());   // as printf
+
+static crom::Throttle rarely(2s);        // a message a step would repeat in every cycle
+if (rarely()) {component.warn("no map yet");}
 ```
 
 `debug`, `info`, `warn`, `error` and `fatal` (or `log(crom::Level, text)`) print on the

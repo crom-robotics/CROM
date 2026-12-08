@@ -112,6 +112,9 @@ TEST(Api, set_then_get)
   EXPECT_EQ(out.topic(), "/chatter");
   EXPECT_EQ(input.topic(), "/chatter");
   EXPECT_EQ(out.capacity(), 64u * 1024u);
+  // Its one reader, from the moment it connects.
+  EXPECT_EQ(out.readers(), 1u);
+  EXPECT_EQ(component.connect_out<String>("/nobody").readers(), 0u);
 
   // Nothing to read before anyone writes.
   EXPECT_EQ(input.get(), nullptr);
@@ -929,6 +932,58 @@ TEST(Run, the_life_cycle_of_a_run)
     std::runtime_error);
 }
 
+TEST(Api, messages_with_a_format_and_a_throttle_for_the_ones_that_repeat)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  testing::internal::CaptureStderr();
+  const std::string name = "map";
+  component.info("%d of %zu readings in '%s' (%.1f%%)", 3, std::size_t{4}, name.c_str(), 75.0);
+  component.warn("100%% sure");
+  component.log(crom::Level::Error, "code %d", 7);
+  component.debug("left %s", "out");
+  component.fatal("%s", std::string(5000, 'x').c_str());
+  const std::string said = testing::internal::GetCapturedStderr();
+  EXPECT_NE(said.find("]: 3 of 4 readings in 'map' (75.0%)\n"), std::string::npos) << said;
+  // Without arguments the text is taken as it is.
+  EXPECT_NE(said.find("]: 100%% sure\n"), std::string::npos) << said;
+  EXPECT_NE(said.find("[ERROR] ["), std::string::npos);
+  EXPECT_NE(said.find("]: code 7\n"), std::string::npos);
+  EXPECT_EQ(said.find("left out"), std::string::npos);
+  EXPECT_NE(said.find(std::string(5000, 'x')), std::string::npos);
+
+  // At most once per period, the first time included.
+  crom::Throttle rarely(40ms);
+  int let_through = 0;
+  const auto start = std::chrono::steady_clock::now();
+  while (std::chrono::steady_clock::now() - start < 100ms) {
+    let_through += rarely() ? 1 : 0;
+    std::this_thread::sleep_for(1ms);
+  }
+  EXPECT_GE(let_through, 2);
+  EXPECT_LE(let_through, 3);
+  crom::Throttle never(1h);
+  EXPECT_TRUE(never());
+  EXPECT_FALSE(never());
+  EXPECT_EQ(status_of([] {crom::Throttle wrong(0ms);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([] {crom::Throttle wrong(-1s);}), crom::Status::Argument);
+  // Several threads at once: one of them goes through.
+  crom::Throttle shared(1h);
+  std::atomic<int> through{0};
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 8; ++i) {
+    threads.emplace_back([&] {
+        for (int n = 0; n < 1000; ++n) {
+          through += shared() ? 1 : 0;
+        }
+      });
+  }
+  for (auto & thread : threads) {
+    thread.join();
+  }
+  EXPECT_EQ(through.load(), 1);
+}
+
 TEST(Api, messages_for_people_and_outputs_that_keep_their_messages)
 {
   Domain domain;
@@ -1569,9 +1624,14 @@ TEST(Param, what_was_declared_is_what_is_admitted)
   EXPECT_EQ(status_of([&] {wheels.set(3);}), crom::Status::Argument);
   EXPECT_EQ(wheels.get(), 4);
 
-  // What cannot be declared: twice, a name that is none, a default outside its limits,
-  // limits that are none.
+  // Declared again the same way: another handle of the same parameter, with the value it
+  // has now.
+  auto same = node.param("speed", 0.25, limits);
+  EXPECT_EQ(same.get(), speed.get());
+  // What cannot be declared: again with other limits or as another type, a name that is
+  // none, a default outside its limits, limits that are none.
   EXPECT_EQ(status_of([&] {node.param("speed", 1.0);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {node.param("speed", 1, limits);}), crom::Status::Argument);
   EXPECT_EQ(status_of([&] {node.param("two words", 1.0);}), crom::Status::Argument);
   EXPECT_EQ(status_of([&] {node.param("", 1.0);}), crom::Status::Argument);
   EXPECT_EQ(status_of([&] {node.param("far", 9.0, limits);}), crom::Status::Argument);

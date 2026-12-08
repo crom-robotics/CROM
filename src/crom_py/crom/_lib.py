@@ -205,6 +205,7 @@ def _declare(lib):
         'crom_in_has_writer': (c.c_bool, [void_p]),
         'crom_in_writers': (size_t, [void_p]),
         'crom_out_capacity': (size_t, [void_p]),
+        'crom_out_readers': (size_t, [void_p]),
         'crom_out_set': (c.c_int, [void_p, char_p, size_t, c.POINTER(c.c_uint64)]),
         'crom_out_remap': (c.c_int, [void_p, char_p]),
         'crom_in_set_max_age': (c.c_int, [void_p, c.c_int64]),

@@ -151,6 +151,8 @@ fn set_take_latest_and_drain() {
         assert_eq!(CStr::from_ptr(crom_in_topic(input)).to_str(), Ok("/t"));
         assert_eq!(CStr::from_ptr(crom_out_topic(out)).to_str(), Ok("/t"));
         assert_eq!(crom_out_capacity(out), 65536);
+        // The input reads every writer of its topic.
+        assert_eq!((crom_out_readers(out), crom_out_readers(other), crom_out_readers(null())), (1, 1, 0));
     }
     assert_eq!(sample(crom_in_take, input), None);
     assert_eq!(sample(crom_in_latest, input), None);
