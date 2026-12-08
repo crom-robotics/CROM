@@ -71,7 +71,7 @@ if(BUILD_TESTING)
   find_package(ament_cmake_test REQUIRED)
   ament_add_test(crom_cargo_test
     GENERATE_RESULT_FOR_RETURN_CODE_ZERO
-    COMMAND ${CROM_CARGO_ENV} ${CARGO_EXECUTABLE} test --release --workspace ${CROM_CARGO_ARGS}
+    COMMAND ${CROM_CARGO_ENV} ${CARGO_EXECUTABLE} test --no-fail-fast --release --workspace ${CROM_CARGO_ARGS}
       --target-dir ${CROM_CARGO_TARGET_DIR}
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     TIMEOUT 900

@@ -100,13 +100,13 @@ jobs:
       - *user
       - name: Test
         working-directory: crom
-        run: cargo build -p crom-sys && cargo test --workspace
+        run: cargo build -p crom-sys && cargo test --no-fail-fast --workspace
       - name: Benchmark
         working-directory: crom_bench
-        run: cargo test
+        run: cargo test --no-fail-fast
       - name: Test against ROS 2 nodes
         working-directory: crom
-        run: cargo test -p crom-zenoh -p cromd --test ros_interop -- --ignored
+        run: cargo test --no-fail-fast -p crom-zenoh -p cromd --test ros_interop -- --ignored
 
   msrv:
     name: Rust 1.75, offline
@@ -128,10 +128,10 @@ jobs:
             --config 'source.crates-io.replace-with="crom-vendor"'
             --config 'source.crom-vendor.directory="vendor"')
           cargo build "${flags[@]}"
-          cargo test "${flags[@]}"
+          cargo test --no-fail-fast "${flags[@]}"
       - name: Benchmark
         working-directory: crom_bench
-        run: cargo test --locked --offline
+        run: cargo test --no-fail-fast --locked --offline
 
   verify:
     name: Model checking of the store
@@ -178,7 +178,7 @@ jobs:
             | tar xzf - -C "$HOME/.cargo/bin"
       - name: Measure
         working-directory: crom
-        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+        run: cargo llvm-cov --no-fail-fast --workspace --lcov --output-path lcov.info
       - name: Upload to Codecov
         uses: codecov/codecov-action@v5
         with:
