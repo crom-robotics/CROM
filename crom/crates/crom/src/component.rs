@@ -156,11 +156,16 @@ impl<S: Source> ComponentBuilder<S> {
             self.name = name;
         }
         names::node_fqn(&self.namespace, &self.name)?;
-        let autostart = self.autostart.unwrap_or(self.domain.is_none());
-        let domain = match self.domain {
+        let mut autostart = self.autostart.unwrap_or(self.domain.is_none());
+        let mut domain = match self.domain {
             Some(d) => d,
             None => Domain::from_env()?,
         };
+        if crate::describe::requested() {
+            // Only saying what it declares: a domain of its own, and no daemon.
+            domain = crate::describe::domain(domain.id())?;
+            autostart = false;
+        }
         domain.ensure_private()?;
         // A source of time that was killed left the clock claimed: it is the system's again.
         let _ = crom_shm::release_abandoned_clock(domain.shm_dir());
@@ -169,7 +174,10 @@ impl<S: Source> ComponentBuilder<S> {
             crate::daemon::ensure_running(&domain);
         }
         let node = names::node_fqn(&self.namespace, &self.name)?;
-        let params = Arc::new(ParamShared::new(node, &self.name, arguments.into_iter())?);
+        let params = Arc::new(ParamShared::new(node.clone(), &self.name, arguments.into_iter())?);
+        if crate::describe::requested() {
+            crate::describe::component(&node, &params);
+        }
         Ok(Component {
             name: self.name,
             namespace: self.namespace,
@@ -240,6 +248,11 @@ impl<S> Drop for Component<S> {
     fn drop(&mut self) {
         if let Some(id) = self.member.take() {
             self.life.remove(id);
+        }
+        if crate::describe::requested() {
+            if let Ok(fqn) = names::node_fqn(&self.namespace, &self.name) {
+                crate::describe::component_gone(&fqn);
+            }
         }
     }
 }
@@ -419,6 +432,7 @@ impl<S: Source> Component<S> {
         options: &Options,
     ) -> Result<EndpointRecord, Error> {
         let topic = self.resolve(name)?;
+        crate::describe::declared();
         let description = self.registry().description(ros_type)?;
         let type_hash: TypeHash = description.hash();
         Ok(EndpointRecord {

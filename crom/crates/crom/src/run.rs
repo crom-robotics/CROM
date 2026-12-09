@@ -377,6 +377,23 @@ impl Schedule {
         self.lifecycle_services.unwrap_or(self.managed || self.start != State::Active)
     }
 
+    // What the description of a program says of it (`--crom-describe`).
+    pub(crate) fn deadline_or_period(&self) -> Duration {
+        self.deadline.unwrap_or(self.period)
+    }
+
+    pub(crate) fn realtime_asked(&self) -> bool {
+        self.realtime != Realtime::Off
+    }
+
+    pub(crate) fn cpu_asked(&self) -> Option<usize> {
+        self.cpu
+    }
+
+    pub(crate) fn start_state(&self) -> State {
+        self.start
+    }
+
     /// Time between two cycles.
     pub fn period(&self) -> Duration {
         self.period
@@ -599,6 +616,8 @@ pub struct Cycle {
     within: Option<(i64, u64)>,
     // What these cycles are called in what is said about them.
     label: String,
+    // Its number among the cycles of a program that only describes itself.
+    described: Option<usize>,
 }
 
 impl Drop for Cycle {
@@ -725,6 +744,7 @@ impl Cycle {
             pace: None,
             within: None,
             label: String::new(),
+            described: crate::describe::requested().then(|| crate::describe::cycle(schedule)),
         })
     }
 
@@ -771,6 +791,9 @@ impl Cycle {
         let mut cycle = Self::new(schedule)?;
         // From here on the name is given back when the cycle goes away, also on error.
         cycle.held_name = Some((component.cycles().clone(), key));
+        if let Some(index) = cycle.described {
+            crate::describe::cycle_of(index, &name, cycle_name);
+        }
         if let Some(cycle_name) = cycle_name {
             name = format!("{name}:{cycle_name}");
         }
@@ -813,6 +836,10 @@ impl Cycle {
     /// by the clock of the domain of the stage, and answers for it to a source of time
     /// that runs the cycles in lockstep. Call it before the first [`Cycle::begin`].
     pub fn lead(&mut self, stage: &Cycle) {
+        if let Some(index) = stage.described {
+            // Describing the program: it starts when this one does.
+            crate::describe::led(index);
+        }
         if self.clock.is_none() {
             self.clock.clone_from(&stage.clock);
         }
@@ -894,6 +921,11 @@ impl Cycle {
     /// (from looking at an input) the cycle did not start and the run is not over: the
     /// caller decides.
     pub fn begin<P: Ports + ?Sized>(&mut self, ports: &mut P) -> Result<Begin, Error> {
+        if let Some(index) = self.described {
+            // Describing the program: no cycle runs (see `crom::describe`).
+            crate::describe::started(index);
+            crate::describe::wait();
+        }
         if self.step.is_some() {
             // A step that was never closed is closed here, so that its cycle counts.
             self.end(ports);

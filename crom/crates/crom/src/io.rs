@@ -495,6 +495,15 @@ pub(crate) struct RawIn {
 }
 
 impl RawIn {
+    // The freshness contract of this input, for the description of the program.
+    fn described_max_age(&self, max_age: Option<Duration>) {
+        if crate::describe::requested() {
+            if let Ok(node) = crom_core::names::node_fqn(&self.record.namespace, &self.record.node) {
+                crate::describe::max_age(&node, &self.record.topic, max_age);
+            }
+        }
+    }
+
     pub(crate) fn open(domain: &Domain, record: EndpointRecord) -> Result<Self, Error> {
         let sources = Sources::open(
             domain.shm_dir(),
@@ -802,6 +811,7 @@ impl<T: Message> In<T> {
     /// runs if the input has a value at most `max_age` old by its source timestamp.
     /// `None` (the default) asks for nothing.
     pub fn set_max_age(&mut self, max_age: Option<Duration>) {
+        self.raw.described_max_age(max_age);
         self.cycle.max_age = max_age;
     }
 
@@ -1059,6 +1069,7 @@ impl DynIn {
 
     /// The freshness contract of this input. See [`In::set_max_age`].
     pub fn set_max_age(&mut self, max_age: Option<Duration>) {
+        self.raw.described_max_age(max_age);
         self.cycle.max_age = max_age;
     }
 
@@ -1219,6 +1230,7 @@ impl BytesIn {
 
     /// The freshness contract of this input. See [`In::set_max_age`].
     pub fn set_max_age(&mut self, max_age: Option<Duration>) {
+        self.raw.described_max_age(max_age);
         self.cycle.max_age = max_age;
     }
 

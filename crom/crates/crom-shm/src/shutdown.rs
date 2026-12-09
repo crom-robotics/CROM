@@ -75,3 +75,12 @@ pub fn ask(pid: u32, now: bool) -> std::io::Result<()> {
         Err(std::io::Error::last_os_error())
     }
 }
+
+/// Ends this process at once with `code`, from any thread: no exit handlers, no
+/// destructors of the program, no buffers of the program flushed (flush what must be
+/// written first). For a process whose other threads are in the middle of something
+/// the program owns, where running its exit code could hang or crash.
+pub fn exit_now(code: i32) -> ! {
+    // SAFETY: _exit takes a plain integer and does not return.
+    unsafe { libc::_exit(code) }
+}

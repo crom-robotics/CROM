@@ -99,7 +99,7 @@ impl ParamValue {
             ParamValue::Bools(v) => list(v, bool::to_string),
             ParamValue::Integers(v) => list(v, i64::to_string),
             ParamValue::Doubles(v) => list(v, |d| double_text(*d)),
-            ParamValue::Strings(v) => list(v, |s| format!("{s:?}")),
+            ParamValue::Strings(v) => list(v, |s| crate::param_file::quoted(s)),
         }
     }
 
@@ -139,8 +139,7 @@ impl ParamValue {
                 return ParamValue::Double(v);
             }
         }
-        let unquoted = ['"', '\''].iter().find_map(|q| text.strip_prefix(*q).and_then(|t| t.strip_suffix(*q)));
-        ParamValue::String(unquoted.unwrap_or(text).to_string())
+        ParamValue::String(crate::param_file::unquoted(text).into_owned())
     }
 
     // This value as one of the type of `like`, if it can be taken as one: the same
@@ -176,19 +175,14 @@ fn double_text(d: f64) -> String {
 
 // The items of a list written as text, split at the commas that are not inside quotes.
 fn split_list(inner: &str) -> Vec<String> {
-    let (mut items, mut current, mut quote) = (Vec::new(), String::new(), None);
-    for c in inner.chars() {
-        match (c, quote) {
-            (',', None) => items.push(std::mem::take(&mut current)),
-            ('"' | '\'', None) => {
-                quote = Some(c);
-                current.push(c);
-            }
-            (c, Some(q)) if c == q => {
-                quote = None;
-                current.push(c);
-            }
-            _ => current.push(c),
+    let (mut items, mut current) = (Vec::new(), String::new());
+    let mut quotes = crate::param_file::Quotes::default();
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if quotes.outside(c, chars.peek().copied()) && c == ',' {
+            items.push(std::mem::take(&mut current));
+        } else {
+            current.push(c);
         }
     }
     if !current.trim().is_empty() || !items.is_empty() {
@@ -372,6 +366,14 @@ struct State {
     buffer: Vec<u8>,
 }
 
+/// A parameter as a program declares it.
+pub(crate) struct Declared {
+    pub(crate) name: String,
+    pub(crate) value: ParamValue,
+    pub(crate) range: Option<(f64, f64)>,
+    pub(crate) read_only: bool,
+}
+
 /// The parameters of one component, shared by the component, the handles of its
 /// parameters and the cycles that serve them.
 #[derive(Debug)]
@@ -401,6 +403,18 @@ impl ParamShared {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Every parameter, as `--crom-describe` says it.
+    pub(crate) fn declared(&self) -> Vec<Declared> {
+        let state = self.lock();
+        let each = |(name, e): (&String, &Entry)| Declared {
+            name: name.clone(),
+            value: e.value.clone(),
+            range: e.options.range,
+            read_only: e.options.read_only,
+        };
+        state.entries.iter().map(each).collect()
     }
 
     /// Whether there is anything to serve: a cycle does not look otherwise.
@@ -577,6 +591,7 @@ impl<S: Source> Component<S> {
         entry.value = first.clone();
         entry.options = options;
         state.entries.insert(name.to_string(), entry);
+        crate::describe::declared();
         // The services come with the first parameter: a component without parameters
         // offers none.
         if state.services.is_none() && !state.no_services {

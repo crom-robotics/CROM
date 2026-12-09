@@ -43,17 +43,72 @@ struct Line {
     text: String,
 }
 
+/// Follows the quotes of a line of YAML a character at a time. A quote opens a quoted
+/// text only where a value starts (`don't` is plain text); in double quotes `\` escapes
+/// the next character, in single quotes `''` is a quote.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Quotes {
+    open: Option<char>,
+    skip: bool,
+    before: Option<char>,
+}
+
+impl Quotes {
+    /// Takes `c`, followed by `next`: whether it is outside quotes (and not a quote).
+    pub(crate) fn outside(&mut self, c: char, next: Option<char>) -> bool {
+        let before = self.before.replace(c);
+        if std::mem::take(&mut self.skip) {
+            return false;
+        }
+        match self.open {
+            None => {
+                let starts_value = before.map_or(true, |b| b.is_whitespace() || matches!(b, '[' | ',' | '{'));
+                if matches!(c, '"' | '\'') && starts_value {
+                    self.open = Some(c);
+                    return false;
+                }
+                true
+            }
+            Some('"') => {
+                match c {
+                    '\\' => self.skip = true,
+                    '"' => self.open = None,
+                    _ => {}
+                }
+                false
+            }
+            Some(_) => {
+                if c == '\'' {
+                    if next == Some('\'') {
+                        self.skip = true;
+                    } else {
+                        self.open = None;
+                    }
+                }
+                false
+            }
+        }
+    }
+}
+
+// Each character of `text` with where it is and whether it is outside quotes.
+fn outside_quotes(text: &str) -> impl Iterator<Item = (usize, char, bool)> + '_ {
+    let mut quotes = Quotes::default();
+    let mut chars = text.char_indices().peekable();
+    std::iter::from_fn(move || {
+        let (at, c) = chars.next()?;
+        let next = chars.peek().map(|&(_, n)| n);
+        Some((at, c, quotes.outside(c, next)))
+    })
+}
+
 // A line without its comment and the spaces at its end. A `#` is a comment at the start
 // of the line or after a space, outside quotes.
 fn without_comment(line: &str) -> &str {
-    let mut quote = None;
     let mut before = ' ';
-    for (at, c) in line.char_indices() {
-        match (quote, c) {
-            (None, '"' | '\'') => quote = Some(c),
-            (Some(q), _) if q == c => quote = None,
-            (None, '#') if before.is_whitespace() => return line[..at].trim_end(),
-            _ => {}
+    for (at, c, out) in outside_quotes(line) {
+        if out && c == '#' && before.is_whitespace() {
+            return line[..at].trim_end();
         }
         before = c;
     }
@@ -62,13 +117,11 @@ fn without_comment(line: &str) -> &str {
 
 // How many more brackets are opened than closed, outside quotes.
 fn open_brackets(text: &str) -> i32 {
-    let (mut quote, mut depth) = (None, 0);
-    for c in text.chars() {
-        match (quote, c) {
-            (None, '"' | '\'') => quote = Some(c),
-            (Some(q), _) if q == c => quote = None,
-            (None, '[') => depth += 1,
-            (None, ']') => depth -= 1,
+    let mut depth = 0;
+    for (_, c, out) in outside_quotes(text) {
+        match (out, c) {
+            (true, '[') => depth += 1,
+            (true, ']') => depth -= 1,
             _ => {}
         }
     }
@@ -106,29 +159,107 @@ fn lines(text: &str) -> Result<Vec<Line>, String> {
     }
 }
 
-/// A value without its quotes and the spaces around it.
-pub fn unquoted(text: &str) -> &str {
+/// A value without its quotes and the spaces around it, read as YAML reads it: in
+/// double quotes, its escapes (`\"`, `\\`, `\n`, `\t`, `\u00e9`...); in single quotes,
+/// `''` is a quote. A text that is not quoted as a whole is as it is.
+pub fn unquoted(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
     let text = text.trim();
-    for quote in ['"', '\''] {
-        if let Some(inner) = text.strip_prefix(quote).and_then(|t| t.strip_suffix(quote)) {
-            return inner;
+    // The text inside quotes `q` that open at its start and close at its end.
+    let whole = |q: char| {
+        let inner = text.strip_prefix(q)?.strip_suffix(q)?;
+        let mut quotes = Quotes::default();
+        let mut chars = text.char_indices().peekable();
+        while let Some((at, c)) = chars.next() {
+            let next = chars.peek().map(|&(_, n)| n);
+            quotes.outside(c, next);
+            if at > 0 && quotes.open.is_none() {
+                return (at + c.len_utf8() == text.len()).then_some(inner);
+            }
+        }
+        None
+    };
+    if let Some(inner) = whole('\'') {
+        return if inner.contains("''") { Cow::Owned(inner.replace("''", "'")) } else { Cow::Borrowed(inner) };
+    }
+    let Some(inner) = whole('"') else { return Cow::Borrowed(text) };
+    if !inner.contains('\\') {
+        return Cow::Borrowed(inner);
+    }
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let Some(e) = chars.next() else { break };
+        let hex = |chars: &mut std::str::Chars<'_>, n: usize| -> Option<char> {
+            let digits: String = chars.clone().take(n).collect();
+            let code = (digits.len() == n).then(|| u32::from_str_radix(&digits, 16).ok()).flatten()?;
+            let c = char::from_u32(code)?;
+            for _ in 0..n {
+                chars.next();
+            }
+            Some(c)
+        };
+        let decoded = match e {
+            '0' => Some('\0'),
+            'a' => Some('\u{7}'),
+            'b' => Some('\u{8}'),
+            't' | '\t' => Some('\t'),
+            'n' => Some('\n'),
+            'v' => Some('\u{b}'),
+            'f' => Some('\u{c}'),
+            'r' => Some('\r'),
+            'e' => Some('\u{1b}'),
+            ' ' | '"' | '/' | '\\' => Some(e),
+            'N' => Some('\u{85}'),
+            '_' => Some('\u{a0}'),
+            'L' => Some('\u{2028}'),
+            'P' => Some('\u{2029}'),
+            'x' => hex(&mut chars, 2),
+            'u' => hex(&mut chars, 4),
+            'U' => hex(&mut chars, 8),
+            _ => None,
+        };
+        match decoded {
+            Some(d) => out.push(d),
+            // Not an escape YAML knows: kept as written.
+            None => {
+                out.push('\\');
+                out.push(e);
+            }
         }
     }
-    text
+    Cow::Owned(out)
+}
+
+/// `text` in double quotes, read back by [`unquoted`] (and by YAML) as `text`.
+pub fn quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 || c == '\u{7f}' => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 // `key: value` or `key:`: the key and what follows it. The colon that ends a key is
 // followed by a space or by the end of the line, outside quotes.
-fn key_of(text: &str) -> Option<(&str, &str)> {
-    let mut quote = None;
-    for (at, c) in text.char_indices() {
-        match (quote, c) {
-            (None, '"' | '\'') => quote = Some(c),
-            (Some(q), _) if q == c => quote = None,
-            (None, ':') if text[at + 1..].is_empty() || text[at + 1..].starts_with(' ') => {
-                return Some((unquoted(&text[..at]), text[at + 1..].trim()));
-            }
-            _ => {}
+fn key_of(text: &str) -> Option<(String, &str)> {
+    for (at, c, out) in outside_quotes(text) {
+        if out && c == ':' && (text[at + 1..].is_empty() || text[at + 1..].starts_with(' ')) {
+            return Some((unquoted(&text[..at]).into_owned(), text[at + 1..].trim()));
         }
     }
     None
@@ -137,14 +268,12 @@ fn key_of(text: &str) -> Option<(&str, &str)> {
 // The items of a list written in brackets, each as it is written.
 fn items(inner: &str) -> Vec<String> {
     let (mut found, mut current) = (Vec::new(), String::new());
-    let (mut quote, mut depth) = (None, 0);
-    for c in inner.chars() {
-        match (quote, c) {
-            (None, '"' | '\'') => quote = Some(c),
-            (Some(q), _) if q == c => quote = None,
-            (None, '[') => depth += 1,
-            (None, ']') => depth -= 1,
-            (None, ',') if depth == 0 => {
+    let mut depth = 0;
+    for (_, c, out) in outside_quotes(inner) {
+        match (out, c) {
+            (true, '[') => depth += 1,
+            (true, ']') => depth -= 1,
+            (true, ',') if depth == 0 => {
                 found.push(std::mem::take(&mut current).trim().to_string());
                 continue;
             }
@@ -193,7 +322,7 @@ fn block(lines: &[Line], at: &mut usize, indent: usize) -> Result<Node, String> 
                 if key.is_empty() {
                     return Err(format!("line {}: a value without a name", line.number));
                 }
-                if map.iter().any(|(k, _)| k == key) {
+                if map.iter().any(|(k, _)| *k == key) {
                     return Err(format!("line {}: '{key}' is there twice", line.number));
                 }
                 *at += 1;
@@ -424,5 +553,95 @@ node:
         }
         // Windows line ends are line ends.
         assert_eq!(given("node:\r\n  ros__parameters:\r\n    a: 1\r\n", "/node"), [pair("a", "1")]);
+    }
+
+    #[test]
+    fn quoted_texts_are_read_as_yaml_reads_them() {
+        let cases: &[(&str, &str)] = &[
+            ("plain", "plain"),
+            ("  spaced  ", "spaced"),
+            ("\"double\"", "double"),
+            ("'single'", "single"),
+            ("\"\"", ""),
+            ("''", ""),
+            ("\"a \\\"b\\\" c\"", "a \"b\" c"),
+            ("'it''s'", "it's"),
+            ("'''quoted'''", "'quoted'"),
+            ("\"back\\\\slash\"", "back\\slash"),
+            ("\"line\\nnext\\ttab\\r\"", "line\nnext\ttab\r"),
+            ("\"\\u00e9 \\x41 \\U0001F600 \\/\"", "é A 😀 /"),
+            ("\"\\0\\a\\b\\v\\f\\e\\N\\_\\L\\P\"", "\0\u{7}\u{8}\u{b}\u{c}\u{1b}\u{85}\u{a0}\u{2028}\u{2029}"),
+            // Escapes YAML does not know, or cut short, stay as written.
+            ("\"\\q\"", "\\q"),
+            ("\"\\u12\"", "\\u12"),
+            ("\"\\uD800\"", "\\uD800"),
+            // Single quotes have no escapes.
+            ("'a\\nb'", "a\\nb"),
+            // Not quoted as a whole: as it is.
+            ("\"a\" b", "\"a\" b"),
+            ("'a'b'", "'a'b'"),
+            ("\"a\\\"", "\"a\\\""),
+            ("don't", "don't"),
+            ("\"", "\""),
+            ("'", "'"),
+        ];
+        for (written, read) in cases {
+            assert_eq!(unquoted(written), *read, "{written}");
+        }
+    }
+
+    #[test]
+    fn what_quoted_writes_is_read_back_the_same_also_in_a_file() {
+        let texts = [
+            "",
+            "plain",
+            "a \"quoted\" one",
+            "it's",
+            "back\\slash \\n not a newline",
+            "line\nnext\ttab\rret",
+            "\u{1}\u{1f}\u{7f}",
+            "é 😀",
+            "# not a comment",
+            "key: value",
+            "[1, 2], {a}",
+            "'single'",
+            "\"",
+            "\\",
+            "trailing space ",
+        ];
+        for text in texts {
+            let written = quoted(text);
+            assert_eq!(unquoted(&written), text, "{written}");
+            let file =
+                format!("node:\n  ros__parameters:\n    p: {written}  # a comment\n    l: [{written}, {written}]\n");
+            let found = parameters_for(&file, "/node").unwrap();
+            let value = |name: &str| found.iter().find(|(n, _)| n == name).unwrap().1.clone();
+            assert_eq!(unquoted(&value("p")), text, "{file}");
+            assert_eq!(crate::ParamValue::from_text(&value("p")), crate::ParamValue::String(text.to_string()));
+            assert_eq!(
+                crate::ParamValue::from_text(&value("l")),
+                crate::ParamValue::Strings(vec![text.to_string(), text.to_string()]),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn quotes_hide_comments_colons_commas_and_brackets_and_only_open_a_value() {
+        let file = "node:\n  ros__parameters:\n    a: \"x # y\"  # comment\n    b: don't # comment\n    \
+                    c: 'it''s # no' # yes\n    \"d: e\": 1\n    f: [\"g, h\", 'i''j', \"k\\\"]l\"]\n    \
+                    m: \"n\\\" # o\"\n";
+        let found = parameters_for(file, "/node").unwrap();
+        let value =
+            |name: &str| found.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{name}: {found:?}")).1.clone();
+        assert_eq!(unquoted(&value("a")), "x # y");
+        assert_eq!(value("b"), "don't");
+        assert_eq!(unquoted(&value("c")), "it's # no");
+        assert_eq!(value("d: e"), "1");
+        assert_eq!(
+            crate::ParamValue::from_text(&value("f")),
+            crate::ParamValue::Strings(vec!["g, h".into(), "i'j".into(), "k\"]l".into()])
+        );
+        assert_eq!(unquoted(&value("m")), "n\" # o");
     }
 }

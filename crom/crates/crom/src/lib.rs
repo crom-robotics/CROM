@@ -66,7 +66,7 @@ pub mod param;
 mod param_file;
 /// The part of YAML that parameter files and system descriptions are written in.
 pub mod yaml {
-    pub use crate::param_file::{parse, unquoted, Node as Yaml};
+    pub use crate::param_file::{parse, quoted, unquoted, Node as Yaml};
 }
 mod rate;
 mod run;
@@ -74,6 +74,7 @@ mod service;
 pub mod tf;
 
 pub mod daemon;
+pub mod describe;
 
 pub use action::{
     Action, ActionClient, ActionEvent, ActionServer, BytesActionClient, BytesActionEvent, BytesActionServer,

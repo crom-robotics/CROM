@@ -417,6 +417,46 @@ real connections, and how far behind each reader is. It also lists what exists o
 machine (ROS 2 nodes, other CROM systems, their topics, services and actions), with less
 detail. See [the `crom` command](cli.md).
 
+## A program says what it declares
+
+Any CROM program, in any language, describes itself without running: with
+`CROM_DESCRIBE=1` (or `--crom-describe` on its command line) it writes, as YAML, the
+components it makes, their cycles (rate, deadline, real time, the state they start in), the
+topics they read and write with their types, hashes and freshness contracts, their services,
+actions and parameters, and ends. `CROM_DESCRIBE=file.yaml` writes it to a file instead,
+apart from whatever the program prints.
+
+```
+$ CROM_DESCRIBE=1 ros2 run crom_examples relay
+# What this program declares (crom --crom-describe).
+crom__describe:
+  version: 1
+  crom: 0.0.1
+/relay:
+  crom:
+    cycle:
+      rate: 2.0
+      deadline: 500ms
+    inputs:
+      /chatter:
+        type: example_interfaces/msg/String
+        hash: RIHS01_5509d866a579951f2fc6c19577c32605ba16f308cae7b498341d79536d4eb06b
+        max_age: 2500ms
+    outputs:
+      /relay:
+        type: example_interfaces/msg/String
+        hash: RIHS01_5509d866a579951f2fc6c19577c32605ba16f308cae7b498341d79536d4eb06b
+```
+
+The program runs as far as its cycles, in a domain of its own: nothing of the real domain is
+touched and no daemon starts. No step runs. Once every cycle it made has started and nothing
+was declared for half a second, it writes and ends at once (its exit code does not run). A
+program without cycles, with a loop of its own or waiting for something, is described when
+nothing was declared for three seconds; its loop runs meanwhile, in that domain of its own.
+Parameters are written as a ROS 2 parameter file has them, under `ros__parameters`, with
+their limits under `crom`. What ROS 2 gives every node by itself (the services of
+parameters and of the life cycle, `/rosout`) is not part of it.
+
 ## Languages and platforms
 
 - **Rust**, **C++**, **Python** and **Ada** APIs, with the same model in all of them, and a **C**
