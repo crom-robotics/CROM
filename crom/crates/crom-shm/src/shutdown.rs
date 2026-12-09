@@ -94,16 +94,27 @@ pub fn kill_group(pgid: u32) -> std::io::Result<()> {
     }
 }
 
-/// Whether no process is left in the group `pgid` (those that ended and were collected are
-/// not in it).
+/// Whether no process of the group `pgid` still runs. One that ended and was not collected
+/// yet (a zombie) does not run: where nobody collects orphans (the first process of a
+/// container), they stay so.
 pub fn group_gone(pgid: u32) -> bool {
-    let Ok(pgid) = libc::pid_t::try_from(pgid) else { return true };
     if pgid <= 1 {
         return false;
     }
-    // SAFETY: kill with signal 0 only asks whether the group exists.
-    let r = unsafe { libc::kill(-pgid, 0) };
-    r != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    let Ok(entries) = std::fs::read_dir("/proc") else { return false };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().filter(|n| n.bytes().all(|b| b.is_ascii_digit())) else { continue };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
+        // After the name in parentheses (which may hold anything): state, parent, group.
+        let Some((_, rest)) = stat.rsplit_once(") ") else { continue };
+        let mut fields = rest.split_whitespace();
+        let (state, _, group) = (fields.next(), fields.next(), fields.next());
+        if group.and_then(|g| g.parse::<u32>().ok()) == Some(pgid) && state != Some("Z") {
+            return false;
+        }
+    }
+    true
 }
 
 /// Ends this process at once with `code`, from any thread: no exit handlers, no
