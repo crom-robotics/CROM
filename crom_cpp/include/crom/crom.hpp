@@ -321,6 +321,11 @@ struct ActionServerDeleter
   void operator()(crom_action_server_t * handle) const noexcept {crom_action_server_destroy(handle);}
 };
 
+struct GoalsServerDeleter
+{
+  void operator()(crom_goals_server_t * handle) const noexcept {crom_goals_server_destroy(handle);}
+};
+
 struct ActionClientDeleter
 {
   void operator()(crom_action_client_t * handle) const noexcept {crom_action_client_destroy(handle);}
@@ -889,6 +894,10 @@ enum class WhenBusy
 /// How a goal ended.
 enum class GoalStatus
 {
+  Unknown = CROM_GOAL_UNKNOWN,      ///< Not known to the server.
+  Accepted = CROM_GOAL_ACCEPTED,    ///< Accepted, not pursued yet.
+  Executing = CROM_GOAL_EXECUTING,  ///< Being pursued.
+  Canceling = CROM_GOAL_CANCELING,  ///< Being pursued, and asked to stop.
   Succeeded = CROM_GOAL_SUCCEEDED,  ///< Reached.
   Canceled = CROM_GOAL_CANCELED,    ///< Given up because it was asked to stop.
   Aborted = CROM_GOAL_ABORTED       ///< Given up by the server.
@@ -1020,6 +1029,149 @@ private:
   std::optional<Goal> goal_;
   std::function<bool(const Goal &)> accept_;
   bool started_ = false;
+};
+
+/// The name of a goal of an action (`unique_identifier_msgs/UUID`).
+using GoalId = std::array<std::uint8_t, 16>;
+
+/// The server of an action that pursues several goals at once. `A` is a generated action
+/// type. Each goal has a name; the step decides on the goals asked for, and says how each
+/// one it pursues is going or how it ended:
+///
+///   auto fibonacci = component.serve_action_goals<example_interfaces::action::Fibonacci>("/fibonacci");
+///   // In the step:
+///   while (auto asked = fibonacci.take_goal()) {
+///     auto & [id, goal] = *asked;
+///     if (goal.order >= 0) {fibonacci.accept(id);} else {fibonacci.reject(id);}
+///   }
+///   for (const auto & id : fibonacci.pursued()) { ... fibonacci.feedback(id, news) ... }
+template<typename A>
+class GoalsServer
+{
+public:
+  CROM_SMART_PTR_DEFINITIONS(GoalsServer<A>)
+
+  using Goal = typename A::Goal;
+  using Result = typename A::Result;
+  using Feedback = typename A::Feedback;
+
+  GoalsServer(GoalsServer &&) noexcept = default;
+  GoalsServer & operator=(GoalsServer &&) noexcept = default;
+
+  /// Looks at what arrived. Every other call does it too; a step with nothing else to do
+  /// calls it so that results and requests to stop are attended.
+  void poll() {detail::check(crom_goals_server_poll(handle_.get()));}
+
+  /// The next goal that was asked for and not looked at yet, with its name: it must be
+  /// accepted or rejected. One that cannot be decoded is rejected here, and thrown.
+  std::optional<std::pair<GoalId, Goal>> take_goal()
+  {
+    crom_goal_id_t id{};
+    const std::uint8_t * data = nullptr;
+    std::size_t size = 0;
+    bool available = false;
+    detail::check(crom_goals_server_take_goal(handle_.get(), &id, &data, &size, &available));
+    if (!available) {
+      return std::nullopt;
+    }
+    std::pair<GoalId, Goal> taken;
+    std::copy(std::begin(id.bytes), std::end(id.bytes), taken.first.begin());
+    try {
+      cdr::decode(data, size, taken.second);
+    } catch (...) {
+      reject(taken.first);
+      throw;
+    }
+    return taken;
+  }
+
+  /// Accepts a goal: the server pursues it until it says how it ended.
+  void accept(const GoalId & id) {decide(id, true);}
+  /// Rejects a goal: whoever asked is told.
+  void reject(const GoalId & id) {decide(id, false);}
+
+  /// Where a goal is.
+  GoalStatus status(const GoalId & id)
+  {
+    const crom_goal_id_t c = to_c(id);
+    std::int32_t status = 0;
+    detail::check(crom_goals_server_status(handle_.get(), &c, &status));
+    return static_cast<GoalStatus>(status);
+  }
+
+  /// The next goal that was asked to stop and the step was not told about yet. The
+  /// server keeps pursuing it until the step says how it ended.
+  std::optional<GoalId> take_cancel()
+  {
+    crom_goal_id_t id{};
+    bool available = false;
+    detail::check(crom_goals_server_take_cancel(handle_.get(), &id, &available));
+    if (!available) {
+      return std::nullopt;
+    }
+    GoalId taken;
+    std::copy(std::begin(id.bytes), std::end(id.bytes), taken.begin());
+    return taken;
+  }
+
+  /// The goals being pursued right now.
+  std::vector<GoalId> pursued()
+  {
+    std::size_t count = 0;
+    detail::check(crom_goals_server_pursued(handle_.get(), nullptr, 0, &count));
+    std::vector<crom_goal_id_t> ids(count);
+    detail::check(crom_goals_server_pursued(handle_.get(), ids.data(), ids.size(), &count));
+    std::vector<GoalId> out(std::min(count, ids.size()));
+    for (std::size_t i = 0; i < out.size(); ++i) {
+      std::copy(std::begin(ids[i].bytes), std::end(ids[i].bytes), out[i].begin());
+    }
+    return out;
+  }
+
+  /// Says how a goal is going.
+  void feedback(const GoalId & id, const Feedback & feedback)
+  {
+    const crom_goal_id_t c = to_c(id);
+    detail::encode_into(feedback, buffer_);
+    detail::check(crom_goals_server_feedback(handle_.get(), &c, buffer_.data(), buffer_.size()));
+  }
+
+  /// The goal was reached.
+  void succeed(const GoalId & id, const Result & result) {finish(id, GoalStatus::Succeeded, result);}
+  /// The server gives the goal up.
+  void abort(const GoalId & id, const Result & result) {finish(id, GoalStatus::Aborted, result);}
+  /// The goal was given up because it was asked to stop.
+  void canceled(const GoalId & id, const Result & result) {finish(id, GoalStatus::Canceled, result);}
+
+private:
+  friend class Component;
+  explicit GoalsServer(crom_goals_server_t * handle)
+  : handle_(handle) {}
+
+  static crom_goal_id_t to_c(const GoalId & id)
+  {
+    crom_goal_id_t c{};
+    std::copy(id.begin(), id.end(), std::begin(c.bytes));
+    return c;
+  }
+
+  void decide(const GoalId & id, bool accept)
+  {
+    const crom_goal_id_t c = to_c(id);
+    detail::check(crom_goals_server_decide(handle_.get(), &c, accept));
+  }
+
+  void finish(const GoalId & id, GoalStatus status, const Result & result)
+  {
+    const crom_goal_id_t c = to_c(id);
+    detail::encode_into(result, buffer_);
+    detail::check(
+      crom_goals_server_finish(
+        handle_.get(), &c, static_cast<std::int32_t>(status), buffer_.data(), buffer_.size()));
+  }
+
+  std::unique_ptr<crom_goals_server_t, detail::GoalsServerDeleter> handle_;
+  std::vector<std::uint8_t> buffer_;
 };
 
 /// How a goal ended, and what it left.
@@ -2085,6 +2237,16 @@ public:
     crom_action_server_t * handle = nullptr;
     detail::check(crom_serve_action(handle_.get(), name.c_str(), A::TYPE, &c, &handle));
     return ActionServer<A>(handle);
+  }
+
+  /// Serves an action, several goals at once. `A` is a generated action type.
+  template<typename A>
+  GoalsServer<A> serve_action_goals(const std::string & name, const Options & options = Options())
+  {
+    const crom_options_t c = detail::to_c(options);
+    crom_goals_server_t * handle = nullptr;
+    detail::check(crom_serve_action_goals(handle_.get(), name.c_str(), A::TYPE, &c, &handle));
+    return GoalsServer<A>(handle);
   }
 
   /// Asks an action. It does not need to be served yet.

@@ -41,7 +41,7 @@ from ._lib import Error, Status
 from ._messages import decode as _decode, encode as _encode, message, Message
 
 __all__ = [
-    'Action', 'ActionClient', 'ActionServer', 'clear_shutdown', 'Client', 'Component',
+    'Action', 'ActionClient', 'ActionServer', 'clear_shutdown', 'Client', 'Component', 'GoalsServer',
     'Outcome', 'Cycle', 'Error', 'In', 'Message', 'Options', 'Out',
     'Param', 'Rate', 'request_shutdown', 'RunReport', 'SampleInfo', 'Sequence', 'Server', 'Service',
     'shutdown_requested', 'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket',
@@ -394,6 +394,10 @@ def _action_type(action_type):
 _BUSY = {'replace': 0, 'queue': 1, 'reject': 2}
 #: How a goal ends, with the numbers of action_msgs/msg/GoalStatus.
 _ENDS = {'succeeded': 4, 'canceled': 5, 'aborted': 6}
+#: Where a goal is, by the number the library gives it.
+_GOAL_STATUS = {
+    0: 'unknown', 1: 'accepted', 2: 'executing', 3: 'canceling', 4: 'succeeded',
+    5: 'canceled', 6: 'aborted'}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -414,6 +418,129 @@ def _lent(function, pointer, *before):
     if not available.value:
         return None
     return (ctypes.c_ubyte * size.value).from_address(data.value) if size.value else b''
+
+
+def _goal_id(goal_id):
+    if not isinstance(goal_id, (bytes, bytearray)) or len(goal_id) != 16:
+        raise Error(Status.ARGUMENT, 'a goal is named by the 16 bytes take_goal() gave')
+    c_id = _lib.CGoalId()
+    ctypes.memmove(c_id.bytes, bytes(goal_id), 16)
+    return c_id
+
+
+class GoalsServer(_Handle):
+    """The server of an action that pursues several goals at once.
+
+    Each goal is named by 16 bytes. In each step the server decides on the goals asked
+    for, learns which ones were asked to stop, and says how each one it pursues is going
+    or how it ended::
+
+        fibonacci = component.serve_action_goals(Fibonacci, '/fibonacci')
+
+        def step(cycle):
+            while (asked := fibonacci.take_goal()) is not None:
+                goal_id, goal = asked
+                fibonacci.accept(goal_id) if goal.order >= 0 else fibonacci.reject(goal_id)
+            for goal_id in fibonacci.pursued():
+                fibonacci.feedback(goal_id, news)
+    """
+
+    _destroy = _lib.lib.crom_goals_server_destroy
+
+    def __init__(self, pointer, action_type):
+        super().__init__(pointer)
+        self._action = action_type
+
+    @property
+    def action(self):
+        """The type of the action."""
+        return self._action
+
+    def poll(self):
+        """Look at what arrived; every other call does it too."""
+        _lib.check(_lib.lib.crom_goals_server_poll(self._get()))
+
+    def take_goal(self):
+        """Return the next goal asked for, as ``(goal_id, goal)``, or ``None``.
+
+        It must be accepted or rejected. One that cannot be decoded is rejected here, and
+        raised.
+        """
+        c_id = _lib.CGoalId()
+        offered = _lent(_lib.lib.crom_goals_server_take_goal, self._get(), ctypes.byref(c_id))
+        if offered is None:
+            return None
+        goal_id = bytes(c_id.bytes)
+        try:
+            return goal_id, _decode(self._action.Goal, offered)
+        except Exception:
+            self.reject(goal_id)
+            raise
+
+    def _decide(self, goal_id, accept):
+        _lib.check(_lib.lib.crom_goals_server_decide(self._get(), ctypes.byref(_goal_id(goal_id)), accept))
+
+    def accept(self, goal_id):
+        """Accept a goal: the server pursues it until it says how it ended."""
+        self._decide(goal_id, True)
+
+    def reject(self, goal_id):
+        """Reject a goal: whoever asked is told."""
+        self._decide(goal_id, False)
+
+    def status(self, goal_id):
+        """Where a goal is: ``'unknown'``, ``'accepted'``, ``'executing'``, ``'canceling'``,
+        ``'succeeded'``, ``'canceled'`` or ``'aborted'``."""
+        status = ctypes.c_int32()
+        _lib.check(_lib.lib.crom_goals_server_status(
+            self._get(), ctypes.byref(_goal_id(goal_id)), ctypes.byref(status)))
+        return _GOAL_STATUS.get(status.value, 'unknown')
+
+    def take_cancel(self):
+        """Return the next goal asked to stop that the step was not told about, or ``None``.
+
+        The server keeps pursuing it until the step says how it ended.
+        """
+        c_id, available = _lib.CGoalId(), ctypes.c_bool()
+        _lib.check(_lib.lib.crom_goals_server_take_cancel(
+            self._get(), ctypes.byref(c_id), ctypes.byref(available)))
+        return bytes(c_id.bytes) if available.value else None
+
+    def pursued(self):
+        """Return the goals being pursued right now."""
+        count = ctypes.c_size_t()
+        _lib.check(_lib.lib.crom_goals_server_pursued(self._get(), None, 0, ctypes.byref(count)))
+        ids = (_lib.CGoalId * count.value)()
+        _lib.check(_lib.lib.crom_goals_server_pursued(self._get(), ids, count.value, ctypes.byref(count)))
+        return [bytes(ids[i].bytes) for i in range(min(count.value, len(ids)))]
+
+    def _encoded(self, value, cls):
+        if not isinstance(value, cls):
+            raise Error(Status.MESSAGE, f'expected {cls.TYPE}, got {type(value).__name__}')
+        return _encode(value)
+
+    def feedback(self, goal_id, feedback):
+        """Say how a goal is going."""
+        data = self._encoded(feedback, self._action.Feedback)
+        _lib.check(_lib.lib.crom_goals_server_feedback(
+            self._get(), ctypes.byref(_goal_id(goal_id)), data, len(data)))
+
+    def _finish(self, goal_id, how, result):
+        data = self._encoded(result, self._action.Result)
+        _lib.check(_lib.lib.crom_goals_server_finish(
+            self._get(), ctypes.byref(_goal_id(goal_id)), _ENDS[how], data, len(data)))
+
+    def succeed(self, goal_id, result):
+        """The goal was reached."""
+        self._finish(goal_id, 'succeeded', result)
+
+    def abort(self, goal_id, result):
+        """The server gives the goal up."""
+        self._finish(goal_id, 'aborted', result)
+
+    def canceled(self, goal_id, result):
+        """The goal was given up because it was asked to stop."""
+        self._finish(goal_id, 'canceled', result)
 
 
 class ActionServer(_Handle):
@@ -1594,6 +1721,11 @@ class Component(_Handle):
         server = ActionServer(pointer, found, accept)
         _lib.check(_lib.lib.crom_action_server_when_busy(pointer, _BUSY[when_busy]))
         return server
+
+    def serve_action_goals(self, action_type, name, options=None):
+        """Serve an action, several goals at once; return its :class:`GoalsServer`."""
+        found, pointer = self._action(_lib.lib.crom_serve_action_goals, action_type, name, options)
+        return GoalsServer(pointer, found)
 
     def action_client(self, action_type, name, options=None):
         """Ask an action; return its :class:`ActionClient`. It need not be served yet."""

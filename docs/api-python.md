@@ -292,6 +292,12 @@ also what attends whoever asks for results or asks to stop: call it in every ste
 and is refused inside a step (`Status.WOULD_BLOCK`). `fibonacci_action_server.py` and
 `fibonacci_action_client.py` in `crom_examples` are complete programs.
 
+A server that pursues **several goals at once** has them by name (16 bytes):
+`component.serve_action_goals(Fibonacci, '/fibonacci')` gives a `GoalsServer` with
+`take_goal()` (``(goal_id, goal)`` or `None`, to `accept(goal_id)` or `reject(goal_id)`),
+`take_cancel()`, `pursued()`, `status(goal_id)` and `feedback`, `succeed`, `abort`,
+`canceled`, each with the name of the goal first.
+
 ## Time
 
 `component.now_ns()` and, inside a step, `cycle.now_ns` (the same for the whole step) are

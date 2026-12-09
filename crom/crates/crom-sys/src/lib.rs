@@ -24,9 +24,10 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crom::{
-    Begin, BytesActionClient, BytesClient, BytesGoalServer, BytesIn, BytesOut, BytesServer, Clock, Component, Cycle,
-    Domain, Error, GoalStatus, Level, Logger, MessageError, Options, Param, ParamOptions, ParamValue, Port, Ports,
-    Realtime, SampleInfo, Schedule, State, Stop, TfBroadcaster, TfBuffer, Ticket, Transform, WhenBusy,
+    Begin, BytesActionClient, BytesActionServer, BytesClient, BytesGoalServer, BytesIn, BytesOut, BytesServer, Clock,
+    Component, Cycle, Domain, Error, GoalId, GoalStatus, Level, Logger, MessageError, Options, Param, ParamOptions,
+    ParamValue, Port, Ports, Realtime, SampleInfo, Schedule, State, Stop, TfBroadcaster, TfBuffer, Ticket, Transform,
+    WhenBusy,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -36,7 +37,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 7;
+pub const ABI_VERSION: u32 = 8;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -2369,6 +2370,230 @@ pub unsafe extern "C" fn crom_action_server_finish(
         };
         // SAFETY: forwarded from the caller.
         unsafe { handle(server, "server")?.inner.finish(status, given(data, len)?) }?;
+        Ok(())
+    })
+}
+
+/// A goal of an action, by its name (`unique_identifier_msgs/UUID`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct crom_goal_id_t {
+    /// The sixteen bytes of the name.
+    pub bytes: [u8; 16],
+}
+
+/// Not known to the server.
+pub const CROM_GOAL_UNKNOWN: i32 = 0;
+/// Accepted, not pursued yet.
+pub const CROM_GOAL_ACCEPTED: i32 = 1;
+/// Being pursued.
+pub const CROM_GOAL_EXECUTING: i32 = 2;
+/// Being pursued, and asked to stop.
+pub const CROM_GOAL_CANCELING: i32 = 3;
+
+/// The server of an action that pursues several goals at once.
+pub struct crom_goals_server_t {
+    inner: BytesActionServer,
+}
+
+fn goal_id(id: *const crom_goal_id_t) -> Result<GoalId, Fail> {
+    // SAFETY: a non-null pointer to a goal id, as the header asks.
+    let id = unsafe { id.as_ref() }.ok_or_else(|| argument("id is null"))?;
+    Ok(GoalId(id.bytes))
+}
+
+/// Serves an action, several goals at once.
+#[no_mangle]
+pub unsafe extern "C" fn crom_serve_action_goals(
+    component: *mut crom_component_t,
+    name: *const c_char,
+    action_type: *const c_char,
+    opts: *const crom_options_t,
+    server: *mut *mut crom_goals_server_t,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(server, "server")?;
+        // SAFETY: forwarded from the caller.
+        let (name, action_type) = unsafe { (text(name, "name")?, text(action_type, "action_type")?) };
+        let opts = options(opts)?;
+        // SAFETY: forwarded from the caller.
+        let inner = unsafe { shared(component) }?.locked().serve_action_bytes(name, action_type, opts)?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(Box::into_raw(Box::new(crom_goals_server_t { inner }))) };
+        Ok(())
+    })
+}
+
+/// Destroys the server.
+#[no_mangle]
+pub unsafe extern "C" fn crom_goals_server_destroy(server: *mut crom_goals_server_t) {
+    if !server.is_null() {
+        // SAFETY: a non-null handle was created by crom_serve_action_goals and is not used again.
+        let owned = unsafe { Box::from_raw(server) };
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(owned)));
+    }
+}
+
+/// Looks at what arrived.
+#[no_mangle]
+pub unsafe extern "C" fn crom_goals_server_poll(server: *mut crom_goals_server_t) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(server, "server") }?.inner.poll()?;
+        Ok(())
+    })
+}
+
+/// The next goal that was asked for and not looked at yet: its name and the goal.
+#[no_mangle]
+pub unsafe extern "C" fn crom_goals_server_take_goal(
+    server: *mut crom_goals_server_t,
+    id: *mut crom_goal_id_t,
+    data: *mut *const u8,
+    len: *mut usize,
+    available: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        let id = required(id, "id")?;
+        required(data, "data")?;
+        required(len, "len")?;
+        required(available, "available")?;
+        // SAFETY: forwarded from the caller.
+        let taken = unsafe { handle(server, "server") }?.inner.take_goal()?;
+        // SAFETY: the output pointers were checked above.
+        unsafe {
+            id.write(crom_goal_id_t { bytes: taken.as_ref().map_or([0; 16], |(goal, _)| goal.0) });
+            lend(taken.map(|(_, bytes)| bytes), data, len, available);
+        }
+        Ok(())
+    })
+}
+
+/// Accepts or rejects a goal taken with crom_goals_server_take_goal.
+#[no_mangle]
+pub unsafe extern "C" fn crom_goals_server_decide(
+    server: *mut crom_goals_server_t,
+    id: *const crom_goal_id_t,
+    accept: bool,
+) -> crom_status_t {
+    guard(|| {
+        let id = goal_id(id)?;
+        // SAFETY: forwarded from the caller.
+        let server = unsafe { handle(server, "server") }?;
+        if accept {
+            server.inner.accept(id)?;
+        } else {
+            server.inner.reject(id)?;
+        }
+        Ok(())
+    })
+}
+
+/// Where a goal is: one of CROM_GOAL_*.
+#[no_mangle]
+pub unsafe extern "C" fn crom_goals_server_status(
+    server: *mut crom_goals_server_t,
+    id: *const crom_goal_id_t,
+    status: *mut i32,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(status, "status")?;
+        let id = goal_id(id)?;
+        // SAFETY: forwarded from the caller.
+        let now = unsafe { handle(server, "server") }?.inner.status(id) as i32;
+        // SAFETY: checked above.
+        unsafe { out.write(now) };
+        Ok(())
+    })
+}
+
+/// The next goal that was asked to stop and the component was not told about yet.
+#[no_mangle]
+pub unsafe extern "C" fn crom_goals_server_take_cancel(
+    server: *mut crom_goals_server_t,
+    id: *mut crom_goal_id_t,
+    available: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        let id = required(id, "id")?;
+        let available = required(available, "available")?;
+        // SAFETY: forwarded from the caller.
+        let taken = unsafe { handle(server, "server") }?.inner.take_cancel()?;
+        // SAFETY: checked above.
+        unsafe {
+            id.write(crom_goal_id_t { bytes: taken.map_or([0; 16], |goal| goal.0) });
+            available.write(taken.is_some());
+        }
+        Ok(())
+    })
+}
+
+/// The goals being pursued: up to `capacity` of them in `ids`, and how many there are.
+#[no_mangle]
+pub unsafe extern "C" fn crom_goals_server_pursued(
+    server: *mut crom_goals_server_t,
+    ids: *mut crom_goal_id_t,
+    capacity: usize,
+    count: *mut usize,
+) -> crom_status_t {
+    guard(|| {
+        let count = required(count, "count")?;
+        if ids.is_null() && capacity > 0 {
+            return Err(argument("ids is null"));
+        }
+        // SAFETY: forwarded from the caller.
+        let server = unsafe { handle(server, "server") }?;
+        let mut n = 0;
+        for goal in server.inner.pursued() {
+            if n < capacity {
+                // SAFETY: `ids` holds `capacity` entries, as the header asks.
+                unsafe { ids.add(n).write(crom_goal_id_t { bytes: goal.0 }) };
+            }
+            n += 1;
+        }
+        // SAFETY: checked above.
+        unsafe { count.write(n) };
+        Ok(())
+    })
+}
+
+/// Says how a goal is going.
+#[no_mangle]
+pub unsafe extern "C" fn crom_goals_server_feedback(
+    server: *mut crom_goals_server_t,
+    id: *const crom_goal_id_t,
+    data: *const u8,
+    len: usize,
+) -> crom_status_t {
+    guard(|| {
+        let id = goal_id(id)?;
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(server, "server")?.inner.feedback(id, given(data, len)?) }?;
+        Ok(())
+    })
+}
+
+/// Says how a goal ended (one of CROM_GOAL_SUCCEEDED, _CANCELED, _ABORTED), with its result.
+#[no_mangle]
+pub unsafe extern "C" fn crom_goals_server_finish(
+    server: *mut crom_goals_server_t,
+    id: *const crom_goal_id_t,
+    status: i32,
+    data: *const u8,
+    len: usize,
+) -> crom_status_t {
+    guard(|| {
+        let id = goal_id(id)?;
+        // SAFETY: forwarded from the caller.
+        let server = unsafe { handle(server, "server") }?;
+        // SAFETY: forwarded from the caller.
+        let result = unsafe { given(data, len) }?;
+        match status {
+            CROM_GOAL_SUCCEEDED => server.inner.succeed(id, result)?,
+            CROM_GOAL_CANCELED => server.inner.canceled(id, result)?,
+            CROM_GOAL_ABORTED => server.inner.abort(id, result)?,
+            other => return Err(argument(&format!("{other} is not a way for a goal to end"))),
+        }
         Ok(())
     })
 }

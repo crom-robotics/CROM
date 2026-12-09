@@ -1570,6 +1570,56 @@ def fibonacci_step(server, sequence):
         server.feedback(Fibonacci.Feedback(sequence=sequence))
 
 
+def test_an_action_with_several_goals_at_once(domain):
+    node = domain.component('node')
+    server = node.serve_action_goals(Fibonacci, '/fibonacci')
+    assert server.action is Fibonacci
+    clients = [node.action_client(Fibonacci, '/fibonacci') for _ in range(3)]
+    assert server.take_goal() is None and server.pursued() == []
+    for client, order in zip(clients, [3, 5, -1]):
+        client.send(Fibonacci.Goal(order=order))
+
+    # Three goals asked for, in order: the ones with a sense are taken.
+    server.poll()
+    taken = []
+    while (asked := server.take_goal()) is not None:
+        goal_id, goal = asked
+        taken.append((goal_id, goal.order))
+        if goal.order >= 0:
+            server.accept(goal_id)
+        else:
+            server.reject(goal_id)
+    assert [order for _, order in taken] == [3, 5, -1]
+    (three, _), (five, _), (wrong, _) = taken
+    assert len(three) == 16
+    assert server.status(three) == 'executing' and server.status(wrong) == 'unknown'
+    assert sorted(server.pursued()) == sorted([three, five])
+    assert status_of(clients[2].result) == crom.Status.UNANSWERED
+
+    # News for each goal reach its own client.
+    server.feedback(three, Fibonacci.Feedback(sequence=[0, 1, 1]))
+    assert clients[0].feedback().sequence == [0, 1, 1]
+    assert clients[1].feedback() is None
+
+    # One asked to stop: the server is told which, and says how it ended.
+    clients[1].stop()
+    server.poll()
+    assert server.take_cancel() == five and server.take_cancel() is None
+    assert server.status(five) == 'canceling'
+    server.canceled(five, Fibonacci.Result(sequence=[0, 1]))
+    server.succeed(three, Fibonacci.Result(sequence=[0, 1, 1, 2]))
+    server.poll()
+    first, second = clients[0].result(), clients[1].result()
+    assert (first.status, first.result.sequence) == ('succeeded', [0, 1, 1, 2])
+    assert (second.status, second.result.sequence) == ('canceled', [0, 1])
+    assert server.pursued() == [] and server.status(three) == 'succeeded'
+
+    # Misuse is refused.
+    assert status_of(server.accept, b'short') == crom.Status.ARGUMENT
+    assert status_of(server.feedback, three, Fibonacci.Result()) == crom.Status.MESSAGE
+    assert status_of(server.feedback, wrong, Fibonacci.Feedback()) != 0
+
+
 def test_an_action_one_goal_at_a_time_and_nothing_to_keep_track_of(domain):
     node = domain.component('node')
     client = node.action_client(Fibonacci, '/fibonacci')

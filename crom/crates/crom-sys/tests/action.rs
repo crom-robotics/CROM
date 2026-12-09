@@ -266,3 +266,115 @@ fn misuse_is_refused_and_harms_nobody() {
         crom_action_client_destroy(client);
     }
 }
+
+fn goals_server(t: &Test, name: &str) -> *mut crom_goals_server_t {
+    let (name, ty, mut server) = (c(name), c(TYPE), null_mut());
+    let status = unsafe { crom_serve_action_goals(t.component, name.as_ptr(), ty.as_ptr(), null(), &mut server) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    server
+}
+
+// The goals asked for, with their order, after looking at what arrived.
+fn take_goals(server: *mut crom_goals_server_t) -> Vec<(crom_goal_id_t, i32)> {
+    let mut taken = Vec::new();
+    let (mut id, mut data, mut len, mut any) = (crom_goal_id_t::default(), null(), 0, false);
+    unsafe {
+        assert_eq!(crom_goals_server_poll(server), CROM_OK, "{}", last_error());
+        while crom_goals_server_take_goal(server, &mut id, &mut data, &mut len, &mut any) == CROM_OK && any {
+            let order = i32::from_le_bytes(std::slice::from_raw_parts(data, len)[4..8].try_into().unwrap());
+            taken.push((id, order));
+        }
+    }
+    taken
+}
+
+fn status_of(server: *mut crom_goals_server_t, id: &crom_goal_id_t) -> i32 {
+    let mut status = -1;
+    assert_eq!(unsafe { crom_goals_server_status(server, id, &mut status) }, CROM_OK, "{}", last_error());
+    status
+}
+
+fn pursued(server: *mut crom_goals_server_t, capacity: usize) -> (Vec<crom_goal_id_t>, usize) {
+    let mut ids = vec![crom_goal_id_t::default(); capacity];
+    let mut count = 0;
+    assert_eq!(unsafe { crom_goals_server_pursued(server, ids.as_mut_ptr(), capacity, &mut count) }, CROM_OK);
+    ids.truncate(count.min(capacity));
+    (ids, count)
+}
+
+#[test]
+fn several_goals_are_pursued_at_once_through_the_c_interface() {
+    let t = Test::new();
+    let server = goals_server(&t, "/fib");
+    let clients: Vec<_> = (0..3).map(|_| t.client("/fib")).collect();
+    unsafe {
+        for (client, order) in clients.iter().zip([3, 5, 0]) {
+            let sent = goal(order);
+            assert_eq!(crom_action_client_send(*client, sent.as_ptr(), sent.len()), CROM_OK, "{}", last_error());
+        }
+        // Three goals asked for: the ones with an order are taken, the other one is not.
+        let taken = take_goals(server);
+        assert_eq!(taken.iter().map(|(_, order)| *order).collect::<Vec<_>>(), [3, 5, 0]);
+        for (id, order) in &taken {
+            assert_eq!(crom_goals_server_decide(server, id, *order > 0), CROM_OK, "{}", last_error());
+        }
+        let (three, five, zero) = (taken[0].0, taken[1].0, taken[2].0);
+        assert_eq!(status_of(server, &three), CROM_GOAL_EXECUTING);
+        assert_eq!(status_of(server, &zero), CROM_GOAL_UNKNOWN);
+        let (ids, count) = pursued(server, 8);
+        assert_eq!(count, 2);
+        assert!(ids.contains(&three) && ids.contains(&five));
+        // A list shorter than the goals still says how many there are.
+        assert_eq!(pursued(server, 1).1, 2);
+        assert_eq!(take_goals(server), []);
+        assert_eq!(result(clients[2]), Err(CROM_ERR_UNANSWERED));
+
+        // News of one goal reach the client that asked for it.
+        let news = sequence(&[0, 1, 1]);
+        assert_eq!(crom_goals_server_feedback(server, &three, news.as_ptr(), news.len()), CROM_OK);
+        let (mut data, mut len, mut any) = (null(), 0, false);
+        assert_eq!(crom_action_client_feedback(clients[0], true, &mut data, &mut len, &mut any), CROM_OK);
+        assert!(any);
+        assert_eq!(numbers(std::slice::from_raw_parts(data, len)), [0, 1, 1]);
+        assert_eq!(crom_action_client_feedback(clients[1], true, &mut data, &mut len, &mut any), CROM_OK);
+        assert!(!any, "news of a goal are not for another client");
+
+        // One is asked to stop: the server is told which, and says how it ended.
+        assert_eq!(crom_action_client_stop(clients[1]), CROM_OK);
+        let (mut id, mut asked) = (crom_goal_id_t::default(), false);
+        assert_eq!(crom_goals_server_poll(server), CROM_OK);
+        assert_eq!(crom_goals_server_take_cancel(server, &mut id, &mut asked), CROM_OK);
+        assert!(asked && id == five);
+        assert_eq!(status_of(server, &five), CROM_GOAL_CANCELING);
+        assert_eq!(crom_goals_server_take_cancel(server, &mut id, &mut asked), CROM_OK);
+        assert!(!asked);
+        let partial = sequence(&[0, 1]);
+        assert_eq!(
+            crom_goals_server_finish(server, &five, CROM_GOAL_CANCELED, partial.as_ptr(), partial.len()),
+            CROM_OK
+        );
+        let done = sequence(&[0, 1, 1, 2]);
+        assert_eq!(crom_goals_server_finish(server, &three, CROM_GOAL_SUCCEEDED, done.as_ptr(), done.len()), CROM_OK);
+        assert_eq!(crom_goals_server_poll(server), CROM_OK);
+        assert_eq!(result(clients[0]), Ok(Some((CROM_GOAL_SUCCEEDED, vec![0, 1, 1, 2]))));
+        assert_eq!(result(clients[1]), Ok(Some((CROM_GOAL_CANCELED, vec![0, 1]))));
+        assert_eq!(pursued(server, 8).1, 0);
+        assert_eq!(status_of(server, &three), CROM_GOAL_SUCCEEDED);
+
+        // Misuse is refused and harms nobody.
+        assert_eq!(crom_goals_server_decide(server, null(), true), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_goals_server_finish(server, &three, 2, null(), 0), CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("not a way for a goal to end"), "{}", last_error());
+        assert_ne!(crom_goals_server_feedback(server, &zero, news.as_ptr(), news.len()), CROM_OK);
+        assert_eq!(crom_goals_server_take_goal(server, null_mut(), &mut data, &mut len, &mut any), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_goals_server_pursued(server, null_mut(), 1, &mut len), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_goals_server_poll(null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_goals_server_poll(server), CROM_OK);
+
+        for client in clients {
+            crom_action_client_destroy(client);
+        }
+        crom_goals_server_destroy(server);
+        crom_goals_server_destroy(null_mut());
+    }
+}

@@ -364,6 +364,12 @@ not end in time, and is refused inside a step (`Status::WouldBlock`).
 `fibonacci_action_server.cpp` and `fibonacci_action_client.cpp` in `crom_examples` are
 complete programs.
 
+A server that pursues **several goals at once** has them by name (`crom::GoalId`, 16
+bytes): `component.serve_action_goals<A>(name)` gives a `GoalsServer<A>` with
+`take_goal()` (the next goal asked for, with its name, to `accept(id)` or `reject(id)`),
+`take_cancel()` (the next one asked to stop), `pursued()`, `status(id)`, and
+`feedback(id, ..)`, `succeed(id, ..)`, `abort(id, ..)`, `canceled(id, ..)`.
+
 ## Time
 
 `component.now_ns()` and, inside a step, `cycle.now_ns()` (the same for the whole step)

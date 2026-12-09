@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 7u
+#define CROM_ABI_VERSION 8u
 
 typedef enum crom_status_t
 {
@@ -699,6 +699,72 @@ crom_status_t crom_action_server_feedback(
  * server is free for the next goal. */
 crom_status_t crom_action_server_finish(
   crom_action_server_t * server, int32_t status, const uint8_t * data, size_t len);
+
+/* ---- An action server that pursues several goals at once ----
+ *
+ * Each goal has a name. In each step the server looks at what arrived, decides on the
+ * goals asked for, learns which ones were asked to stop, and says how each one it
+ * pursues is going or how it ended:
+ *
+ *   crom_goals_server_poll(server);
+ *   while (crom_goals_server_take_goal(server, &id, &data, &len, &any) == CROM_OK && any) {
+ *     crom_goals_server_decide(server, &id, wanted(data, len));
+ *   }
+ *   while (crom_goals_server_take_cancel(server, &id, &any) == CROM_OK && any) { ... }
+ *   crom_goals_server_feedback(server, &id, ...) or crom_goals_server_finish(server, &id, ...)
+ */
+
+typedef struct crom_goals_server_t crom_goals_server_t;
+
+/* The name of a goal (unique_identifier_msgs/UUID). */
+typedef struct crom_goal_id_t
+{
+  uint8_t bytes[16];
+} crom_goal_id_t;
+
+enum
+{
+  CROM_GOAL_UNKNOWN = 0,    /* not known to the server */
+  CROM_GOAL_ACCEPTED = 1,   /* accepted, not pursued yet */
+  CROM_GOAL_EXECUTING = 2,  /* being pursued */
+  CROM_GOAL_CANCELING = 3   /* being pursued, and asked to stop */
+};
+
+/* Serves action `name` of type `action_type`, several goals at once. */
+crom_status_t crom_serve_action_goals(
+  crom_component_t * component, const char * name, const char * action_type,
+  const crom_options_t * options, crom_goals_server_t ** server);
+void crom_goals_server_destroy(crom_goals_server_t * server);
+
+/* Looks at what arrived. Every other call does it too. */
+crom_status_t crom_goals_server_poll(crom_goals_server_t * server);
+
+/* The next goal asked for and not looked at yet (`*available` tells): its name and the
+ * goal. It must be decided with crom_goals_server_decide; `*data` stays valid until then. */
+crom_status_t crom_goals_server_take_goal(
+  crom_goals_server_t * server, crom_goal_id_t * id, const uint8_t ** data, size_t * len,
+  bool * available);
+crom_status_t crom_goals_server_decide(crom_goals_server_t * server, const crom_goal_id_t * id, bool accept);
+
+/* Where a goal is: one of CROM_GOAL_*. */
+crom_status_t crom_goals_server_status(crom_goals_server_t * server, const crom_goal_id_t * id, int32_t * status);
+
+/* The next goal that was asked to stop and the component was not told about yet. The
+ * server keeps pursuing it until the component says how it ended. */
+crom_status_t crom_goals_server_take_cancel(crom_goals_server_t * server, crom_goal_id_t * id, bool * available);
+
+/* The goals being pursued: up to `capacity` of them in `ids`, and how many there are. */
+crom_status_t crom_goals_server_pursued(
+  crom_goals_server_t * server, crom_goal_id_t * ids, size_t capacity, size_t * count);
+
+/* Says how a goal is going. */
+crom_status_t crom_goals_server_feedback(
+  crom_goals_server_t * server, const crom_goal_id_t * id, const uint8_t * data, size_t len);
+
+/* Says how a goal ended: CROM_GOAL_SUCCEEDED, _CANCELED or _ABORTED, with its result. */
+crom_status_t crom_goals_server_finish(
+  crom_goals_server_t * server, const crom_goal_id_t * id, int32_t status, const uint8_t * data,
+  size_t len);
 
 /* Asks action `name`. It does not need to be served yet. */
 crom_status_t crom_action_client_create(

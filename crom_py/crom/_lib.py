@@ -18,7 +18,7 @@ import ctypes
 import enum
 import os
 
-ABI_VERSION = 7
+ABI_VERSION = 8
 
 
 class Status(enum.IntEnum):
@@ -66,6 +66,10 @@ class CSampleInfo(ctypes.Structure):
         ('stamp_ns', ctypes.c_int64),
         ('writer', ctypes.c_uint64),
     ]
+
+
+class CGoalId(ctypes.Structure):
+    _fields_ = [('bytes', ctypes.c_uint8 * 16)]
 
 
 class CSchedule(ctypes.Structure):
@@ -274,6 +278,20 @@ def _declare(lib):
         'crom_action_server_stop_requested': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
         'crom_action_server_feedback': (c.c_int, [void_p, char_p, size_t]),
         'crom_action_server_finish': (c.c_int, [void_p, c.c_int32, char_p, size_t]),
+        'crom_serve_action_goals': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
+        'crom_goals_server_destroy': (None, [void_p]),
+        'crom_goals_server_poll': (c.c_int, [void_p]),
+        'crom_goals_server_take_goal': (c.c_int, [
+            void_p, c.POINTER(CGoalId), c.POINTER(void_p), c.POINTER(size_t), c.POINTER(c.c_bool)]),
+        'crom_goals_server_decide': (c.c_int, [void_p, c.POINTER(CGoalId), c.c_bool]),
+        'crom_goals_server_status': (c.c_int, [void_p, c.POINTER(CGoalId), c.POINTER(c.c_int32)]),
+        'crom_goals_server_take_cancel': (c.c_int, [
+            void_p, c.POINTER(CGoalId), c.POINTER(c.c_bool)]),
+        'crom_goals_server_pursued': (c.c_int, [
+            void_p, c.POINTER(CGoalId), size_t, c.POINTER(size_t)]),
+        'crom_goals_server_feedback': (c.c_int, [void_p, c.POINTER(CGoalId), char_p, size_t]),
+        'crom_goals_server_finish': (c.c_int, [
+            void_p, c.POINTER(CGoalId), c.c_int32, char_p, size_t]),
         'crom_action_client_create': (c.c_int, [
             void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
         'crom_action_client_destroy': (None, [void_p]),

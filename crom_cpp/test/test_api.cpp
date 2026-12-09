@@ -2169,6 +2169,79 @@ TEST(Action, one_goal_at_a_time_and_nothing_to_keep_track_of)
   EXPECT_EQ(status_of([&] {other.result();}), crom::Status::Unanswered);
 }
 
+TEST(Action, several_goals_at_once)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  auto server = node.serve_action_goals<Fibonacci>("/fibonacci");
+  std::vector<crom::ActionClient<Fibonacci>> clients;
+  for (int i = 0; i < 3; ++i) {
+    clients.push_back(node.action_client<Fibonacci>("/fibonacci"));
+  }
+  EXPECT_FALSE(server.take_goal());
+  EXPECT_TRUE(server.pursued().empty());
+  clients[0].send(order(3));
+  clients[1].send(order(5));
+  clients[2].send(order(-1));
+
+  // Three goals asked for, in order: the ones with a sense are taken.
+  server.poll();
+  std::vector<crom::GoalId> taken;
+  std::vector<std::int32_t> orders;
+  while (auto asked = server.take_goal()) {
+    orders.push_back(asked->second.order);
+    taken.push_back(asked->first);
+    if (asked->second.order >= 0) {
+      server.accept(asked->first);
+    } else {
+      server.reject(asked->first);
+    }
+  }
+  EXPECT_EQ(orders, (std::vector<std::int32_t>{3, 5, -1}));
+  ASSERT_EQ(taken.size(), 3u);
+  EXPECT_EQ(server.status(taken[0]), crom::GoalStatus::Executing);
+  EXPECT_EQ(server.status(taken[2]), crom::GoalStatus::Unknown);
+  const auto pursued = server.pursued();
+  EXPECT_EQ(pursued.size(), 2u);
+  EXPECT_NE(std::find(pursued.begin(), pursued.end(), taken[1]), pursued.end());
+  EXPECT_EQ(status_of([&] {clients[2].result();}), crom::Status::Unanswered);
+
+  // News for each goal reach its own client.
+  Fibonacci::Feedback news;
+  news.sequence = {0, 1, 1};
+  server.feedback(taken[0], news);
+  const auto heard = clients[0].feedback();
+  ASSERT_TRUE(heard);
+  EXPECT_EQ(heard->sequence, news.sequence);
+  EXPECT_FALSE(clients[1].feedback());
+
+  // One asked to stop: the server is told which, and says how it ended.
+  clients[1].stop();
+  server.poll();
+  const auto stop = server.take_cancel();
+  ASSERT_TRUE(stop);
+  EXPECT_EQ(*stop, taken[1]);
+  EXPECT_EQ(server.status(taken[1]), crom::GoalStatus::Canceling);
+  EXPECT_FALSE(server.take_cancel());
+  Fibonacci::Result partial, done;
+  partial.sequence = {0, 1};
+  done.sequence = {0, 1, 1, 2};
+  server.canceled(taken[1], partial);
+  server.succeed(taken[0], done);
+  server.poll();
+  const auto first = clients[0].result();
+  const auto second = clients[1].result();
+  ASSERT_TRUE(first && second);
+  EXPECT_EQ(first->status, crom::GoalStatus::Succeeded);
+  EXPECT_EQ(first->result.sequence, done.sequence);
+  EXPECT_EQ(second->status, crom::GoalStatus::Canceled);
+  EXPECT_EQ(second->result.sequence, partial.sequence);
+  EXPECT_TRUE(server.pursued().empty());
+  EXPECT_EQ(server.status(taken[0]), crom::GoalStatus::Succeeded);
+  // A goal that is not pursued gets no news.
+  EXPECT_NE(status_of([&] {server.feedback(taken[2], news);}), static_cast<crom::Status>(0));
+}
+
 TEST(Action, asking_and_waiting_all_in_one_but_never_in_a_step)
 {
   Domain domain;
