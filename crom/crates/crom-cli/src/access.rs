@@ -1,0 +1,220 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Who may do what on a secured network (D-77): `access:` in `crom.system.yaml`, by machine,
+//! made into the access control of Zenoh.
+//!
+//! A machine is known by the common name of its certificate (`crom security`). A machine
+//! named in `access:` may only publish, subscribe, call and serve what is listed for it;
+//! the others members may do everything, as without `access:`. What exists (the graph of
+//! ROS 2 and what CROM daemons tell each other) always passes, so the tools can say what
+//! is there and why its data does not flow.
+//!
+//! Zenoh lets an explicit denial win over any permission, so "only this" is said the other
+//! way round: nothing is allowed by default, each restricted machine is allowed its list,
+//! and every other member (they are known: the authority issued them) everything.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+/// What one machine may do: names from the root, with `*` where anything goes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rights {
+    /// Topics it may write.
+    pub publish: Vec<String>,
+    /// Topics it may read.
+    pub subscribe: Vec<String>,
+    /// Services and actions it may call.
+    pub call: Vec<String>,
+    /// Services and actions it may serve.
+    pub serve: Vec<String>,
+}
+
+/// The rights of the restricted machines, by name.
+pub type Access = BTreeMap<String, Rights>;
+
+/// The key expressions of the data of a name of ROS 2 under `rmw_zenoh`:
+/// `<domain>/<name>/<dds type>/<hash>[/...]`. The chunk of the type (it always has `dds_`)
+/// anchors it: allowing `/odom` does not allow `/odom/raw`. A `*` stays within one level of
+/// the name, but a trailing one also covers the levels below (`/map*`, `/robot/*`).
+pub fn keys(pattern: &str) -> String {
+    let name = pattern.trim_start_matches('/');
+    let chunks: Vec<String> = name.split('/').map(|c| c.replace('*', "$*")).collect();
+    let deeper = if pattern.ends_with('*') { "/**" } else { "" };
+    format!("*/{}{deeper}/$*dds_$*/*/**", chunks.join("/"))
+}
+
+const ALL_MESSAGES: &str = "\"put\", \"delete\", \"declare_subscriber\", \"query\", \"reply\", \"declare_queryable\", \
+                            \"liveliness_token\", \"liveliness_query\", \"declare_liveliness_subscriber\"";
+
+fn rule(out: &mut String, id: &str, messages: &str, flows: &str, keys: &[String]) {
+    let keys: Vec<String> = keys.iter().map(|k| format!("\"{k}\"")).collect();
+    let _ = writeln!(
+        out,
+        "      {{ id: \"{id}\", permission: \"allow\", messages: [{messages}], flows: [{flows}], key_exprs: [{}] }},",
+        keys.join(", ")
+    );
+}
+
+// The keys of a service or action name: the service itself, and the services of the action.
+fn service_keys(names: &[String]) -> Vec<String> {
+    names.iter().flat_map(|n| [keys(n), keys(&format!("{}/_action/*", n.trim_end_matches('*')))]).collect()
+}
+
+// The topics of an action (its feedback and status), which its client reads.
+fn action_topics(names: &[String]) -> Vec<String> {
+    names.iter().map(|n| keys(&format!("{}/_action/*", n.trim_end_matches('*')))).collect()
+}
+
+/// The `access_control` entry of a Zenoh configuration: `restricted` may do what it lists,
+/// `others` (the names of the other members) everything.
+pub fn control(restricted: &Access, others: &[String]) -> String {
+    let mut rules = String::new();
+    let mut subjects = String::new();
+    let mut policies = String::new();
+    // What exists: everybody, always.
+    rule(&mut rules, "graph", ALL_MESSAGES, "\"ingress\", \"egress\"", &["@ros2_lv/**".into(), "@crom/**".into()]);
+    rule(&mut rules, "everything", ALL_MESSAGES, "\"ingress\", \"egress\"", &["**".into()]);
+    // Every member by name: Zenoh does not match names any more beside a subject for anybody.
+    let everybody: Vec<String> = others.iter().chain(restricted.keys()).map(|n| format!("\"{n}\"")).collect();
+    let _ = writeln!(subjects, "      {{ id: \"members\", cert_common_names: [{}] }},", everybody.join(", "));
+    let _ = writeln!(policies, "      {{ id: \"graph\", rules: [\"graph\"], subjects: [\"members\"] }},");
+    if !others.is_empty() {
+        let names: Vec<String> = others.iter().map(|n| format!("\"{n}\"")).collect();
+        let _ = writeln!(subjects, "      {{ id: \"unrestricted\", cert_common_names: [{}] }},", names.join(", "));
+        let _ = writeln!(
+            policies,
+            "      {{ id: \"unrestricted\", rules: [\"everything\"], subjects: [\"unrestricted\"] }},"
+        );
+    }
+    for (i, (machine, r)) in restricted.iter().enumerate() {
+        let mut ids = Vec::new();
+        let mut add = |rules: &mut String, what: &str, messages: &str, flows: &str, keys: Vec<String>| {
+            if !keys.is_empty() {
+                let id = format!("m{i}_{what}");
+                rule(rules, &id, messages, flows, &keys);
+                ids.push(format!("\"{id}\""));
+            }
+        };
+        // Who reads what it may write, so that it sends it; and what it writes.
+        let publish: Vec<String> = r.publish.iter().map(|n| keys(n)).chain(action_topics(&r.serve)).collect();
+        add(&mut rules, "publish_in", "\"put\", \"delete\"", "\"ingress\"", publish.clone());
+        add(&mut rules, "publish_out", "\"declare_subscriber\"", "\"egress\"", publish);
+        let mut subscribe: Vec<String> = r.subscribe.iter().map(|n| keys(n)).collect();
+        subscribe.extend(action_topics(&r.call));
+        add(&mut rules, "subscribe_in", "\"declare_subscriber\"", "\"ingress\"", subscribe.clone());
+        add(&mut rules, "subscribe_out", "\"put\", \"delete\"", "\"egress\"", subscribe);
+        add(&mut rules, "call_in", "\"query\"", "\"ingress\"", service_keys(&r.call));
+        add(&mut rules, "call_out", "\"reply\", \"declare_queryable\"", "\"egress\"", service_keys(&r.call));
+        let mut served = service_keys(&r.serve);
+        add(&mut rules, "serve_in", "\"declare_queryable\", \"reply\"", "\"ingress\"", served.clone());
+        add(&mut rules, "serve_out", "\"query\"", "\"egress\"", std::mem::take(&mut served));
+        let _ = writeln!(subjects, "      {{ id: \"m{i}\", cert_common_names: [\"{machine}\"] }},");
+        if !ids.is_empty() {
+            let _ = writeln!(policies, "      {{ id: \"m{i}\", rules: [{}], subjects: [\"m{i}\"] }},", ids.join(", "));
+        }
+    }
+    format!(
+        "access_control: {{\n    enabled: true,\n    default_permission: \"deny\",\n    rules: [\n{rules}    ],\n    \
+         subjects: [\n{subjects}    ],\n    policies: [\n{policies}    ],\n  }},\n"
+    )
+}
+
+/// `config` (a JSON5 configuration whose last `}` closes it) with `fragment` as one more entry.
+pub fn inject(config: &str, fragment: &str) -> Result<String, String> {
+    let end = config.rfind('}').ok_or("not a configuration: no closing brace")?;
+    let before = config[..end].trim_end();
+    let comma = if before.ends_with(',') || before.ends_with('{') { "" } else { "," };
+    Ok(format!("{before}{comma}\n  {fragment}}}\n"))
+}
+
+/// The rights as lines for people (and `crom why`): `<machine> publish /a, /b`.
+pub fn describe(restricted: &Access) -> String {
+    let mut out = String::new();
+    for (machine, r) in restricted {
+        for (what, names) in
+            [("publish", &r.publish), ("subscribe", &r.subscribe), ("call", &r.call), ("serve", &r.serve)]
+        {
+            let list = if names.is_empty() { "nothing".to_string() } else { names.join(", ") };
+            let _ = writeln!(out, "{machine} {what} {list}");
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_become_the_keys_of_their_data() {
+        assert_eq!(keys("/odom"), "*/odom/$*dds_$*/*/**");
+        assert_eq!(keys("/robot/cmd_vel"), "*/robot/cmd_vel/$*dds_$*/*/**");
+        assert_eq!(keys("/map*"), "*/map$*/**/$*dds_$*/*/**");
+        assert_eq!(keys("/robot/*"), "*/robot/$*/**/$*dds_$*/*/**");
+        assert_eq!(keys("/*"), "*/$*/**/$*dds_$*/*/**");
+    }
+
+    #[test]
+    fn a_restricted_machine_gets_its_list_and_the_others_everything() {
+        let mut access = Access::new();
+        access.insert(
+            "laptop".into(),
+            Rights {
+                publish: vec!["/goal_pose".into()],
+                subscribe: vec!["/odom".into(), "/map*".into()],
+                call: vec!["/navigate".into()],
+                serve: vec![],
+            },
+        );
+        let text = control(&access, &["robot".into(), "base".into()]);
+        assert!(text.contains("default_permission: \"deny\""));
+        assert!(text.contains("{ id: \"unrestricted\", cert_common_names: [\"robot\", \"base\"] }"), "{text}");
+        assert!(text.contains("{ id: \"m0\", cert_common_names: [\"laptop\"] }"));
+        assert!(text.contains("id: \"m0_publish_in\", permission: \"allow\", messages: [\"put\", \"delete\"], flows: [\"ingress\"], key_exprs: [\"*/goal_pose/$*dds_$*/*/**\"]"), "{text}");
+        // Reading an action it calls: its feedback and status.
+        assert!(text.contains("\"*/navigate/_action/$*/**/$*dds_$*/*/**\""), "{text}");
+        assert!(!text.contains("m0_serve"), "nothing to serve: no rule");
+        assert!(text.contains("rules: [\"graph\"], subjects: [\"members\"]"));
+        assert!(text.contains("{ id: \"members\", cert_common_names: [\"robot\", \"base\", \"laptop\"] }"), "{text}");
+        // Nobody else: nothing but the graph for the restricted, and no unrestricted subject.
+        let alone = control(&access, &[]);
+        assert!(!alone.contains("unrestricted"));
+    }
+
+    #[test]
+    fn the_entry_goes_inside_the_configuration() {
+        let frag = "access_control: { enabled: true },\n";
+        assert_eq!(
+            inject("{\n  mode: \"peer\",\n}\n", frag).unwrap(),
+            "{\n  mode: \"peer\",\n  access_control: { enabled: true },\n}\n"
+        );
+        assert_eq!(
+            inject("{ mode: \"peer\" }", frag).unwrap(),
+            "{ mode: \"peer\",\n  access_control: { enabled: true },\n}\n"
+        );
+        assert_eq!(inject("{}", frag).unwrap(), "{\n  access_control: { enabled: true },\n}\n");
+        assert!(inject("nothing", frag).is_err());
+    }
+
+    #[test]
+    fn rights_in_words() {
+        let mut access = Access::new();
+        access.insert("laptop".into(), Rights { publish: vec!["/a".into(), "/b".into()], ..Rights::default() });
+        assert_eq!(
+            describe(&access),
+            "laptop publish /a, /b\nlaptop subscribe nothing\nlaptop call nothing\nlaptop serve nothing\n"
+        );
+    }
+}

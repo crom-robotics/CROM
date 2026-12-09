@@ -331,6 +331,10 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
                 text.push_str(
                     "  security/ (the certificate of the authority and one for the machine, made when deployed)\n",
                 );
+                if !system.access.is_empty() {
+                    crate::security::stage_access(&system, &dir.join("security"))?;
+                    text.push_str("  security/access.json5, security/access.txt (who may do what)\n");
+                }
             }
             say(out, &text);
             Ok(())

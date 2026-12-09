@@ -1034,3 +1034,26 @@ fn the_graph_shows_what_stays_here_while_somebody_outside_waits_for_it() {
     let picture = crom_cli::livegraph::picture(None, &t.view(), false, false);
     assert!(picture.contains("kept here"), "{picture}");
 }
+
+#[test]
+fn why_says_when_the_access_rules_keep_out_what_a_machine_publishes() {
+    let t = TestDomain::new();
+    let mut base = t.component("/", "base");
+    let _cmd = base.connect_dyn("/cmd_vel", TEXT, Options::default()).unwrap();
+    t.outside(vec![entry(GraphKind::Publisher, "", "/teleop", "/cmd_vel", TEXT)]);
+    let mut view = t.view();
+    let plain = monitor::why(&view, "/cmd_vel");
+    assert!(plain.contains("none of their data has arrived here yet") && !plain.contains("access rules"), "{plain}");
+    view.access = vec![
+        "laptop publish /goal_pose, /initialpose".into(),
+        "laptop subscribe /odom".into(),
+        "tablet publish /cmd_*".into(),
+        "kiosk publish nothing".into(),
+    ];
+    let why = monitor::why(&view, "/cmd_vel");
+    assert!(
+        why.contains("  ! the access rules of this system do not let it in from laptop (it may publish only /goal_pose, /initialpose), kiosk (it may publish only nothing): a node there is seen, its data is not\n"),
+        "{why}"
+    );
+    assert!(!why.contains("tablet"), "the tablet may publish /cmd_*: {why}");
+}

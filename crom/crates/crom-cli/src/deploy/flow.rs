@@ -210,6 +210,9 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
         .map_err(|e| format!("cannot write the release note: {e}"))?;
     if system.security {
         crate::security::stage_machine(&machine.name, &local.join("security"))?;
+        if !system.access.is_empty() {
+            crate::security::stage_access(system, &local.join("security"))?;
+        }
     }
     let from = format!("{}/", local.display());
     release::rsync(&target, &[from], &format!("{root}/releases/{n}/"), &[], Duration::from_secs(300))?;

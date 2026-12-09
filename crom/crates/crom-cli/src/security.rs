@@ -86,6 +86,16 @@ impl Files {
     pub fn key(&self, member: &str) -> PathBuf {
         self.dir.join(format!("{member}.key"))
     }
+
+    /// Who may do what (the `access_control` of Zenoh), when there are rules.
+    pub fn access(&self) -> PathBuf {
+        self.dir.join("access.json5")
+    }
+
+    /// The same rules, in words.
+    pub fn access_text(&self) -> PathBuf {
+        self.dir.join("access.txt")
+    }
 }
 
 /// The member this machine is in its own directory.
@@ -143,7 +153,7 @@ pub fn host_name() -> String {
 }
 
 // A name that is safe in a certificate subject and a file name.
-fn valid_member(name: &str) -> Result<(), String> {
+pub(crate) fn valid_member(name: &str) -> Result<(), String> {
     let ok = !name.is_empty()
         && name.len() <= 63
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
@@ -244,11 +254,48 @@ pub fn ensure_machine(files: &Files, machine: &str) -> Result<bool, String> {
     ensure_certificate(files, &cert, &key, machine)
 }
 
+/// The common name of a certificate: how the others know the machine that has it.
+pub fn common_name(cert: &Path) -> Option<String> {
+    let out = Command::new("openssl")
+        .args(["x509", "-noout", "-subject", "-nameopt", "RFC2253", "-in"])
+        .arg(cert)
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let subject = text.trim().strip_prefix("subject=")?;
+    subject.split(',').find_map(|part| part.trim().strip_prefix("CN=")).map(str::to_string)
+}
+
+/// Issues this machine's certificate, known to the others by its host name.
+pub fn ensure_this_machine(files: &Files) -> Result<bool, String> {
+    ensure_certificate(files, &files.certificate(THIS_MACHINE), &files.key(THIS_MACHINE), &host_name())
+}
+
+/// The names of the members this authority issued: this machine and those deploy installs.
+pub fn members(files: &Files) -> Vec<String> {
+    let mut out: Vec<String> = common_name(&files.certificate(THIS_MACHINE)).into_iter().collect();
+    if let Ok(entries) = std::fs::read_dir(files.dir.join("machines")) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let Some(machine) = name.strip_suffix(".pem") {
+                out.push(machine.to_string());
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 fn ensure_certificate(files: &Files, cert: &Path, key: &Path, name: &str) -> Result<bool, String> {
+    valid_member(name)?;
     let pem = |p: &Path| p.to_string_lossy().into_owned();
+    // Kept if the authority signed it and it still names the machine.
     if cert.exists()
         && key.exists()
         && openssl(&files.dir, &["verify", "-CAfile", &pem(&files.authority()), &pem(cert)]).is_ok()
+        && common_name(cert).as_deref() == Some(name)
     {
         return Ok(false);
     }
@@ -464,11 +511,17 @@ pub fn enable(files: &Files) -> Result<String, String> {
         && files.certificate(THIS_MACHINE).exists()
         && files.key(THIS_MACHINE).exists();
     let (made_authority, made_member) =
-        if member_only { (false, false) } else { (ensure_authority(files)?, ensure_member(files, THIS_MACHINE)?) };
+        if member_only { (false, false) } else { (ensure_authority(files)?, ensure_this_machine(files)?) };
     let mut warnings = Vec::new();
+    // Who may do what, when deploy brought it (`access:` in crom.system.yaml).
+    let access = std::fs::read_to_string(files.access()).ok();
     for router in [false, true] {
         let side = if router { "ROUTER" } else { "SESSION" };
         let (text, warning) = configuration(router, files, THIS_MACHINE, installed_template(side).as_deref());
+        let text = match &access {
+            Some(fragment) => crate::access::inject(&text, fragment)?,
+            None => text,
+        };
         let path = if router { paths::router_file(&files.dir) } else { paths::session_file(&files.dir) };
         write(&path, &text)?;
         warnings.extend(warning);
@@ -596,7 +649,17 @@ pub fn status(files: &Files, daemon: Option<&DaemonNetwork>, shell_variable: Opt
         let _ = writeln!(out, "    authority valid until {}", until(&files.authority()));
         let machine = files.certificate(THIS_MACHINE);
         if machine.exists() {
-            let _ = writeln!(out, "    this machine valid until {}", until(&machine));
+            let name = common_name(&machine).unwrap_or_else(|| "?".to_string());
+            let _ = writeln!(out, "    this machine, known to the others as {name}, valid until {}", until(&machine));
+        }
+        if let Ok(rights) = std::fs::read_to_string(files.access_text()) {
+            out.push_str(
+                "  access: only these machines are restricted, the others may do everything
+",
+            );
+            for line in rights.lines() {
+                let _ = writeln!(out, "    {line}");
+            }
         }
     } else if on {
         let _ = writeln!(out, "  ! no certificates in {}: run crom security enable", files.dir.display());
@@ -673,6 +736,26 @@ pub fn stage_machine(machine: &str, into: &Path) -> Result<(), String> {
         std::fs::copy(&from, &to).map_err(|e| format!("cannot copy {} to {}: {e}", from.display(), to.display()))?;
     }
     private(&into.join("machine.key"))
+}
+
+/// Puts in `into` who may do what (`access:` of the system): the rules of Zenoh, and the
+/// same in words. The unrestricted are every member this authority issued, and every machine
+/// of the system (it gets its certificate when it is deployed), but the restricted ones.
+pub fn stage_access(system: &crate::deploy::system::System, into: &Path) -> Result<(), String> {
+    let files = Files::of_user()?;
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(into)
+        .map_err(|e| format!("cannot make {}: {e}", into.display()))?;
+    let mut others = members(&files);
+    others.extend(system.machines.iter().map(|m| m.name.clone()));
+    others.sort();
+    others.dedup();
+    others.retain(|n| !system.access.contains_key(n));
+    write(&into.join("access.json5"), &crate::access::control(&system.access, &others))?;
+    write(&into.join("access.txt"), &crate::access::describe(&system.access))
 }
 
 /// Runs a request for this user.

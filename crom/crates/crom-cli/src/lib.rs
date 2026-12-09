@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+pub mod access;
 pub mod bag;
 pub mod complete;
 pub mod daemon;

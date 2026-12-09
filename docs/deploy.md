@@ -136,7 +136,31 @@ nodes the release starts join it. A node without the certificate does not get in
 not seen.
 
 To see the robot from your computer, your sessions need a certificate of the same
-authority: `crom security enable` on your computer makes one.
+authority: `crom security enable` on your computer makes one. Each machine is known to the
+others by the name in its certificate: the name of the machine in `crom.system.yaml` for
+those deploy installs, the host name for your computer (`crom security` says it).
+
+### Who may do what: `access:`
+
+With security on, the machines named in `access:` may only do what is listed for them; any
+other machine with a certificate may do everything, as without it:
+
+```yaml
+security: on
+access:
+  laptop:                       # the name in its certificate
+    publish: [/goal_pose, /initialpose]
+    subscribe: [/odom, /scan, /tf, /map*]
+    call: [/navigate_to_pose]   # services and actions, by name
+    serve: []
+```
+
+The rules go into the router and the nodes of the machine deployed, where they are checked
+for every message that comes in or goes out. What exists is always seen: a node of the
+laptop that publishes `/cmd_vel` appears in `ros2 topic list` and `crom graph`, and
+`crom why /cmd_vel` on the robot says that the access rules keep its data out. A `*` stays
+within one level of a name, but a trailing one also covers the levels below. `crom deploy
+--dry-run` writes the rules (`security/access.json5`) and them in words (`access.txt`).
 
 ## Is the robot ready? `crom doctor`
 

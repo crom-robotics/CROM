@@ -959,3 +959,29 @@ fn network_says_what_leaves_and_enters_the_machine_and_cromd_is_told() {
         errors(&KOBUKI.replace("    clock: system\n", "    clock: system\n    network:\n      import: [\"/a'b\"]\n"));
     assert!(has(&bad, "is not a name from the root"), "{bad:?}");
 }
+
+#[test]
+fn access_says_what_each_named_machine_may_do_and_needs_security() {
+    let text = KOBUKI.replace(
+        "machines:\n",
+        "security: on\naccess:\n  laptop:\n    publish: [/goal_pose]\n    subscribe: [/odom, /map*]\n    call: [/navigate]\nmachines:\n",
+    );
+    let s = System::parse(&text).unwrap();
+    let laptop = &s.access["laptop"];
+    assert_eq!(laptop.publish, ["/goal_pose"]);
+    assert_eq!(laptop.subscribe, ["/odom", "/map*"]);
+    assert_eq!(laptop.call, ["/navigate"]);
+    assert!(laptop.serve.is_empty());
+    assert!(System::parse(KOBUKI).unwrap().access.is_empty(), "no access: nobody restricted");
+
+    let bad = errors(&KOBUKI.replace("machines:\n", "access:\n  laptop:\n    publish: [/goal_pose]\nmachines:\n"));
+    assert!(has(&bad, "access: it needs security: on"), "{bad:?}");
+    let bad = errors(&text.replace("call: [/navigate]", "drive: [/cmd_vel]"));
+    assert!(has(&bad, "access.laptop: unknown key 'drive'"), "{bad:?}");
+    let bad = errors(&text.replace("publish: [/goal_pose]", "publish: [goal_pose]"));
+    assert!(has(&bad, "access.laptop.publish: 'goal_pose' is not a name from the root"), "{bad:?}");
+    let bad = errors(&text.replace("  laptop:\n", "  \"lap top\":\n"));
+    assert!(has(&bad, "is not the name of a machine"), "{bad:?}");
+    let bad = errors(&KOBUKI.replace("machines:\n", "security: on\naccess: everybody\nmachines:\n"));
+    assert!(has(&bad, "access: expected machines by name"), "{bad:?}");
+}

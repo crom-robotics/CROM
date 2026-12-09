@@ -46,6 +46,8 @@ pub struct System {
     /// Mutual TLS between the router, the ROS 2 nodes and cromd of every machine (`crom
     /// security`): deploy brings each machine its certificate, and every process its variables.
     pub security: bool,
+    /// What the machines named in it may do on the secured network; the others, everything.
+    pub access: crate::access::Access,
     /// The machines, in the order of the file.
     pub machines: Vec<Machine>,
 }
@@ -182,8 +184,18 @@ impl System {
     pub fn parse(text: &str) -> Result<System, Vec<String>> {
         let root = parse(text).map_err(|e| vec![e])?;
         let mut errors = Vec::new();
-        let top =
-            ["system", "domain", "leader", "start_timeout", "environment", "build", "build_on", "security", "machines"];
+        let top = [
+            "system",
+            "domain",
+            "leader",
+            "start_timeout",
+            "environment",
+            "build",
+            "build_on",
+            "security",
+            "access",
+            "machines",
+        ];
         let Some(f) = Fields::new("the file", &root, &top, &mut errors) else { return Err(errors) };
         let name = f.required("system", &mut errors).unwrap_or_default();
         if !name.is_empty() && !is_name(&name) {
@@ -211,6 +223,36 @@ impl System {
                 false
             }
         };
+        let mut access = crate::access::Access::new();
+        match f.map.get("access") {
+            None => {}
+            Some(Yaml::Map(entries)) => {
+                if !security {
+                    errors.push("access: it needs security: on (the machines are known by their certificates)".into());
+                }
+                for (machine, node) in entries {
+                    let at = format!("access.{machine}");
+                    if crate::security::valid_member(machine).is_err() {
+                        errors.push(format!("{at}: '{machine}' is not the name of a machine"));
+                    }
+                    let keys = ["publish", "subscribe", "call", "serve"];
+                    let Some(r) = Fields::new(&at, node, &keys, &mut errors) else { continue };
+                    let mut lists: Vec<Vec<String>> = Vec::new();
+                    for key in keys {
+                        let names = r.list(key, &mut errors);
+                        for name in &names {
+                            if let Err(e) = crom_core::policy::valid_pattern(name) {
+                                errors.push(format!("{at}.{key}: {e}"));
+                            }
+                        }
+                        lists.push(names);
+                    }
+                    let [publish, subscribe, call, serve]: [Vec<String>; 4] = lists.try_into().unwrap_or_default();
+                    access.insert(machine.to_string(), crate::access::Rights { publish, subscribe, call, serve });
+                }
+            }
+            Some(_) => errors.push("access: expected machines by name, each with what it may do".into()),
+        }
         let mut machines = Vec::new();
         match f.map.get("machines") {
             None => errors.push("the file: 'machines' is missing: where does the system run?".to_string()),
@@ -223,7 +265,8 @@ impl System {
             }
             Some(_) => errors.push("machines: expected one machine or more, by name".to_string()),
         }
-        let system = System { name, domain, leader, start_timeout, environment, build, build_on, security, machines };
+        let system =
+            System { name, domain, leader, start_timeout, environment, build, build_on, security, access, machines };
         if errors.is_empty() {
             Ok(system)
         } else {

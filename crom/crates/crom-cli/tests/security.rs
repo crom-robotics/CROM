@@ -115,6 +115,9 @@ fn enable_writes_private_keys_and_keeps_them_disable_keeps_them_too() {
     let status = text(&crom(&d.0, &[], false));
     assert!(status.starts_with("security is on"), "{status}");
     assert!(status.contains("authority valid until"), "{status}");
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap().trim().to_string();
+    assert!(status.contains(&format!("this machine, known to the others as {host}, valid until")), "{status}");
+    assert_eq!(crom_cli::security::common_name(&d.file("machine.pem")).as_deref(), Some(host.as_str()));
     assert!(status.contains("ZENOH_SESSION_CONFIG_URI is not set"), "{status}");
     assert!(status.contains("cromd: not running"), "{status}");
 
@@ -271,4 +274,237 @@ fn members_get_in_strangers_do_not_with_rmw_zenohs_configuration() {
 #[test]
 fn members_get_in_strangers_do_not_with_the_fallback_configuration() {
     members_get_in_strangers_do_not(false);
+}
+
+// The key of the data of a ROS 2 topic under rmw_zenoh, in domain 0.
+fn ros_key(topic: &str) -> String {
+    format!("0{topic}/example_interfaces::msg::dds_::String_/RIHS01_{}", "a".repeat(64))
+}
+
+// A session of member `member` (its files as `machines/<name>`), a router or a node: it
+// listens on `listen` and connects to `connect`, with the rules `access` if any.
+fn member_session(
+    files: &crom_cli::security::Files,
+    member: &str,
+    router: bool,
+    listen: &str,
+    connect: Option<&str>,
+    access: Option<&str>,
+) -> Session {
+    let (text, _) = crom_cli::security::configuration(router, files, &format!("machines/{member}"), None);
+    let text = match access {
+        Some(a) => crom_cli::access::inject(&text, a).unwrap(),
+        None => text,
+    };
+    let path = files.dir.join(format!("{member}-{router}.json5"));
+    std::fs::write(&path, text).unwrap();
+    let mut config =
+        Config::new().with_file(&path.to_string_lossy()).set("listen/endpoints", &format!("[\"{listen}\"]"));
+    config = match connect {
+        Some(c) => config.connecting_to(c),
+        None => config.set("connect/endpoints", "[]"),
+    };
+    Session::open(&config).unwrap_or_else(|e| panic!("{member}: {e}"))
+}
+
+// Whether what `from` puts on `topic` reaches `to`, within a second or so.
+fn flows(from: &Session, to: &Session, topic: &str) -> bool {
+    let (tx, rx) = channel();
+    let tx = std::sync::Mutex::new(tx);
+    let _sub = to
+        .declare_subscriber(&ros_key(topic), move |s| {
+            let _ = tx.lock().unwrap().send(s.payload.to_vec());
+        })
+        .unwrap();
+    let publisher = from.declare_publisher(&ros_key(topic)).unwrap();
+    (0..30).any(|_| {
+        publisher.put(b"x", None).unwrap();
+        rx.recv_timeout(Duration::from_millis(50)).is_ok()
+    })
+}
+
+fn port() -> String {
+    format!("tls/127.0.0.1:{}", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port())
+}
+
+#[test]
+fn a_restricted_machine_may_do_only_what_it_is_given_and_the_others_everything() {
+    if !have_openssl() {
+        return;
+    }
+    let d = Dir::new("access");
+    std::fs::create_dir_all(&d.0).unwrap();
+    let files = crom_cli::security::Files { dir: d.0.clone() };
+    crom_cli::security::ensure_authority(&files).unwrap();
+    for m in ["robot", "laptop", "lab"] {
+        crom_cli::security::ensure_machine(&files, m).unwrap();
+    }
+    let mut access = crom_cli::access::Access::new();
+    access.insert(
+        "laptop".into(),
+        crom_cli::access::Rights {
+            publish: vec!["/goal_pose".into()],
+            subscribe: vec!["/odom".into(), "/map*".into()],
+            ..Default::default()
+        },
+    );
+    let rules = crom_cli::access::control(&access, &["robot".into(), "lab".into()]);
+    // A router per machine, as with rmw_zenoh on several machines; the robot's has the rules,
+    // and so has its node. The others join the robot's router.
+    let robot_router_at = port();
+    let _robot_router = member_session(&files, "robot", true, &robot_router_at, None, Some(&rules));
+    let robot = member_session(&files, "robot", false, &port(), Some(&robot_router_at), Some(&rules));
+    let laptop_router_at = port();
+    let _laptop_router = member_session(&files, "laptop", true, &laptop_router_at, Some(&robot_router_at), None);
+    let laptop = member_session(&files, "laptop", false, &port(), Some(&laptop_router_at), None);
+    let lab_router_at = port();
+    let _lab_router = member_session(&files, "lab", true, &lab_router_at, Some(&robot_router_at), None);
+    let lab = member_session(&files, "lab", false, &port(), Some(&lab_router_at), None);
+
+    // The restricted machine: what it is given, and nothing else, either way.
+    assert!(flows(&laptop, &robot, "/goal_pose"), "the laptop may publish /goal_pose");
+    assert!(!flows(&laptop, &robot, "/cmd_vel"), "the laptop may not publish /cmd_vel");
+    assert!(flows(&robot, &laptop, "/odom"), "the laptop may read /odom");
+    assert!(flows(&robot, &laptop, "/map_updates"), "the laptop may read /map*");
+    assert!(!flows(&robot, &laptop, "/odom/raw"), "/odom does not open /odom/raw");
+    assert!(!flows(&robot, &laptop, "/secret"), "the laptop may not read /secret");
+    // A member that is not named: everything, as without rules.
+    assert!(flows(&lab, &robot, "/cmd_vel"), "the lab machine may publish anything");
+    assert!(flows(&robot, &lab, "/secret"), "the lab machine may read anything");
+    // What exists passes for everybody: the laptop's node is seen by the robot.
+    let (tx, rx) = channel();
+    let tx = std::sync::Mutex::new(tx);
+    let _seen = robot
+        .declare_liveliness_subscriber("@ros2_lv/**", true, move |s| {
+            let _ = tx.lock().unwrap().send(s.key.to_string());
+        })
+        .unwrap();
+    let _token = laptop.declare_token("@ros2_lv/0/laptopzid/0/0/NN/%/%/teleop").unwrap();
+    let seen = (0..40).any(|_| rx.recv_timeout(Duration::from_millis(50)).is_ok_and(|k| k.ends_with("/teleop")));
+    assert!(seen, "the robot sees the laptop's node");
+}
+
+fn ros_program(package: &str, name: &str) -> Option<PathBuf> {
+    let mut prefixes = Vec::new();
+    for var in ["AMENT_PREFIX_PATH", "CONDA_PREFIX"] {
+        if let Some(v) = std::env::var_os(var) {
+            prefixes.extend(std::env::split_paths(&v));
+        }
+    }
+    prefixes.into_iter().map(|p| p.join("lib").join(package).join(name)).find(|p| p.is_file())
+}
+
+struct Kill(std::process::Child);
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+#[ignore = "needs a ROS 2 environment with rmw_zenoh_cpp and demo_nodes_cpp"]
+fn with_ros_2_a_restricted_laptop_publishes_and_reads_only_what_it_is_given() {
+    if !have_openssl() {
+        return;
+    }
+    let (zenohd, talker, listener) = (
+        ros_program("rmw_zenoh_cpp", "rmw_zenohd").expect("rmw_zenohd"),
+        ros_program("demo_nodes_cpp", "talker").expect("talker"),
+        ros_program("demo_nodes_cpp", "listener").expect("listener"),
+    );
+    // The authority, and the robot and the laptop as deploy leaves them: members.
+    let d = Dir::new("access-ros");
+    let auth = crom_cli::security::Files { dir: d.0.join("authority") };
+    std::fs::create_dir_all(&auth.dir).unwrap();
+    crom_cli::security::ensure_authority(&auth).unwrap();
+    let mut access = crom_cli::access::Access::new();
+    access.insert(
+        "laptop".into(),
+        crom_cli::access::Rights {
+            publish: vec!["/goal_pose".into()],
+            subscribe: vec!["/odom".into()],
+            ..Default::default()
+        },
+    );
+    for m in ["robot", "laptop"] {
+        crom_cli::security::ensure_machine(&auth, m).unwrap();
+        let dir = d.0.join(m);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cert, key) = crom_cli::security::machine_files(&auth, m);
+        std::fs::copy(auth.authority(), dir.join("ca.pem")).unwrap();
+        std::fs::copy(cert, dir.join("machine.pem")).unwrap();
+        std::fs::copy(key, dir.join("machine.key")).unwrap();
+        if m == "robot" {
+            std::fs::write(dir.join("access.json5"), crom_cli::access::control(&access, &["robot".into()])).unwrap();
+        }
+        let out = crom(&dir, &["enable"], true);
+        assert!(text(&out).contains("given by the authority"), "{}", text(&out));
+    }
+    let port = |_| TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (rp, lp) = (port(0), port(1));
+    let ros = |program: &PathBuf, side: &str, args: &[&str], connect: Option<u16>, log: &str| {
+        let mut c = Command::new(program);
+        c.args(args)
+            .env("ROS_DOMAIN_ID", "64")
+            .env("RMW_IMPLEMENTATION", "rmw_zenoh_cpp")
+            .env("ROS_LOG_DIR", d.0.join("log"))
+            .env("ZENOH_SESSION_CONFIG_URI", d.0.join(side).join("session.json5"))
+            .env("ZENOH_ROUTER_CONFIG_URI", d.0.join(side).join("router.json5"))
+            .stdin(std::process::Stdio::null())
+            // ROS 2 logs on stderr.
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(d.0.join(log)).unwrap());
+        if let Some(p) = connect {
+            c.env("ZENOH_CONFIG_OVERRIDE", format!("connect/endpoints=[\"tls/127.0.0.1:{p}\"]"));
+        }
+        Kill(c.spawn().unwrap())
+    };
+    let mut keep = Vec::new();
+    let router = |side: &str, listen: u16, connect: Option<u16>| {
+        let mut c = Command::new(&zenohd);
+        let over = match connect {
+            Some(p) => {
+                format!("listen/endpoints=[\"tls/127.0.0.1:{listen}\"];connect/endpoints=[\"tls/127.0.0.1:{p}\"]")
+            }
+            None => format!("listen/endpoints=[\"tls/127.0.0.1:{listen}\"]"),
+        };
+        c.env("ZENOH_ROUTER_CONFIG_URI", d.0.join(side).join("router.json5"))
+            .env("ZENOH_CONFIG_OVERRIDE", over)
+            .env("ROS_LOG_DIR", d.0.join("log"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        Kill(c.spawn().unwrap())
+    };
+    keep.push(router("robot", rp, None));
+    std::thread::sleep(Duration::from_secs(1));
+    keep.push(router("laptop", lp, Some(rp)));
+    std::thread::sleep(Duration::from_secs(1));
+    let remap = |t: &str| ["--ros-args".to_string(), "-r".into(), format!("chatter:={t}")];
+    let args = |t: &str| remap(t);
+    let mut run = |program: &PathBuf, side: &str, topic: &str, p: u16, log: &str| {
+        let a = args(topic);
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        keep.push(ros(program, side, &a, Some(p), log));
+    };
+    run(&talker, "laptop", "goal_pose", lp, "t1.log");
+    run(&talker, "laptop", "cmd_vel", lp, "t2.log");
+    run(&talker, "robot", "odom", rp, "t3.log");
+    run(&talker, "robot", "secret", rp, "t4.log");
+    run(&listener, "robot", "goal_pose", rp, "goal_pose.log");
+    run(&listener, "robot", "cmd_vel", rp, "cmd_vel.log");
+    run(&listener, "laptop", "odom", lp, "odom.log");
+    run(&listener, "laptop", "secret", lp, "secret.log");
+    let heard = |log: &str| std::fs::read_to_string(d.0.join(log)).unwrap_or_default().matches("I heard").count();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while (heard("goal_pose.log") < 3 || heard("odom.log") < 3) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(heard("goal_pose.log") >= 3, "the laptop may publish /goal_pose");
+    assert!(heard("odom.log") >= 3, "the laptop may read /odom");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(heard("cmd_vel.log"), 0, "the laptop may not publish /cmd_vel");
+    assert_eq!(heard("secret.log"), 0, "the laptop may not read /secret");
+    drop(keep);
 }

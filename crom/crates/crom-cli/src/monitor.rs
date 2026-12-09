@@ -62,6 +62,9 @@ pub struct View {
     pub cycles: Vec<StatusInfo>,
     /// Whether the daemon reaches the router, and with which security.
     pub network: Option<crate::security::DaemonNetwork>,
+    /// Who may do what on the secured network, in words (`<machine> publish /a, /b`), when
+    /// this machine has access rules.
+    pub access: Vec<String>,
 }
 
 pub(crate) fn alive(pid: u32) -> bool {
@@ -117,6 +120,13 @@ impl View {
             .filter(|info| info.alive)
             .collect();
         let network = outside.as_ref().and_then(|_| crate::security::DaemonNetwork::read(domain));
+        let access = match crom_core::security::session_source() {
+            crom_core::security::SessionSource::Plain => Vec::new(),
+            _ => crom_core::security::dir()
+                .and_then(|d| std::fs::read_to_string(d.join("access.txt")).ok())
+                .map(|t| t.lines().map(str::to_string).collect())
+                .unwrap_or_default(),
+        };
         Ok(View {
             mono_ns: crom_shm::monotonic_now_ns(),
             records,
@@ -126,6 +136,7 @@ impl View {
             outside,
             cycles,
             network,
+            access,
         })
     }
 
@@ -810,6 +821,24 @@ pub fn why(view: &View, topic: &str) -> String {
         facts.push(format!("written outside this machine by {}", names.join(", ")));
         if !readers.is_empty() && !slots.iter().any(|s| s.writer == GATEWAY_WRITER) {
             problems.push("it has publishers outside, but none of their data has arrived here yet".to_string());
+            // Machines that may not publish it: what they write does not enter.
+            let barred: Vec<String> = view
+                .access
+                .iter()
+                .filter_map(|l| {
+                    let (machine, list) = l.split_once(" publish ")?;
+                    let names: Vec<&str> = list.split(", ").filter(|n| *n != "nothing").collect();
+                    let allowed =
+                        names.iter().any(|p| crom_core::policy::matches(p, crom_core::policy::policy_name(topic)));
+                    (!allowed).then(|| format!("{machine} (it may publish only {list})"))
+                })
+                .collect();
+            if !barred.is_empty() {
+                problems.push(format!(
+                    "the access rules of this system do not let it in from {}: a node there is seen, its data is not",
+                    barred.join(", ")
+                ));
+            }
         }
     }
     if readers.is_empty() && outside_subs.is_empty() {
