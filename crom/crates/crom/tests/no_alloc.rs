@@ -236,3 +236,78 @@ fn saying_a_missed_deadline_or_a_stale_input_does_not_allocate() {
     drop((late, held, starving, c));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Messages with strings and sequences: once what the input keeps is large enough, reading
+// them reuses it (D-47).
+#[test]
+fn reading_messages_with_strings_and_sequences_does_not_allocate() {
+    use crom::msg::sensor::{Header, Image, PointCloud2, PointField, Time};
+    let dir = format!("/dev/shm/crom-noalloc-{}-strings", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut source = MemorySource::new();
+    source
+        .insert("builtin_interfaces/msg/Time", "int32 sec\nuint32 nanosec")
+        .insert("std_msgs/msg/Header", "builtin_interfaces/Time stamp\nstring frame_id")
+        .insert("std_msgs/msg/String", "string data")
+        .insert(
+            "sensor_msgs/msg/Image",
+            "std_msgs/Header header\nuint32 height\nuint32 width\nstring encoding\nuint8 is_bigendian\nuint32 step\nuint8[] data",
+        )
+        .insert("sensor_msgs/msg/PointField", "string name\nuint32 offset\nuint8 datatype\nuint32 count")
+        .insert(
+            "sensor_msgs/msg/PointCloud2",
+            "std_msgs/Header header\nuint32 height\nuint32 width\nsensor_msgs/PointField[] fields\nbool is_bigendian\n\
+             uint32 point_step\nuint32 row_step\nuint8[] data\nbool is_dense",
+        );
+    let domain = Domain::with_dir(7, std::path::Path::new(&dir)).unwrap();
+    let mut c = Component::builder("node").domain(domain).interfaces(source).build().unwrap();
+    let mut text_out = c.connect_out::<crom::msg::StdString>("/text").unwrap();
+    let mut text_in = c.connect::<crom::msg::StdString>("/text").unwrap();
+    let mut image_out = c.connect_out::<Image>("/image").unwrap();
+    let mut image_in = c.connect::<Image>("/image").unwrap();
+    let mut cloud_out = c.connect_out::<PointCloud2>("/cloud").unwrap();
+    let mut cloud_in = c.connect::<PointCloud2>("/cloud").unwrap();
+    // Two of each, of different sizes, written in turns: what was read before is reused.
+    let texts = [crom::msg::StdString::new("short"), crom::msg::StdString::new("a somewhat longer text")];
+    let image = |n: u32| Image {
+        header: Header { stamp: Time { sec: n as i32, nanosec: 0 }, frame_id: format!("camera_{n}") },
+        height: 2 + n,
+        width: 3,
+        encoding: if n % 2 == 0 { "rgb8".into() } else { "mono16".into() },
+        is_bigendian: 0,
+        step: 9,
+        data: vec![n as u8; 9 * (2 + n as usize)],
+    };
+    let cloud = |n: u32| PointCloud2 {
+        header: Header { stamp: Time::default(), frame_id: "lidar".into() },
+        height: 1,
+        width: n,
+        fields: (0..n).map(|i| PointField::new(&format!("f{i}"), 4 * i, 7)).collect(),
+        is_bigendian: false,
+        point_step: 4 * n,
+        row_step: 4 * n * n,
+        data: vec![1; (4 * n * n) as usize],
+        is_dense: true,
+    };
+    let (images, clouds) = ([image(1), image(2)], [cloud(2), cloud(3)]);
+    let mut round = |k: usize| {
+        text_out.set(&texts[k % 2]).unwrap();
+        image_out.set(&images[k % 2]).unwrap();
+        cloud_out.set(&clouds[k % 2]).unwrap();
+        assert_eq!(text_in.get().unwrap().unwrap(), &texts[k % 2]);
+        assert_eq!(image_in.get().unwrap().unwrap(), &images[k % 2]);
+        assert_eq!(cloud_in.get().unwrap().unwrap(), &clouds[k % 2]);
+    };
+    // The first rounds make what is kept, at its largest.
+    for k in 0..4 {
+        round(k);
+    }
+    let allocations = allocations_in(|| {
+        for k in 4..200 {
+            round(k);
+        }
+    });
+    assert_eq!(allocations, 0, "reading allocated");
+    drop((text_out, text_in, image_out, image_in, cloud_out, cloud_in, c));
+    let _ = std::fs::remove_dir_all(&dir);
+}

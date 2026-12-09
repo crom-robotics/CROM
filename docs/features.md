@@ -415,8 +415,10 @@ the status of the component and tracing its steps reserve no memory and make no 
 call: two tests run thousands of cycles, one counting every allocation and the other every
 system call of the thread (through seccomp), and fail on the first one. Waiting for the
 next cycle is the only call a cycle makes, and a late cycle that is said on the console
-writes that line. (A message type that itself allocates when it is decoded, like one with
-strings, still does; and so does the moment a writer of a topic appears or leaves.)
+writes that line. Messages with strings and sequences are read into what the value before
+held, so in Rust and C++ they stop allocating once what is kept is large enough (Python and
+Ada still allocate when they read them). The moment a writer of a topic appears or leaves
+is not part of the steady state, and does.
 
 Whether the writers of a topic are alive (`has_writer`, `writers`) is known without asking
 the system either. Each process that writes has a word in shared memory that says it died,

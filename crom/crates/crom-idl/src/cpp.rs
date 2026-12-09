@@ -389,7 +389,8 @@ impl Generator {
             }
             _ if primitive => format!("reader_.get_sequence({name});{bound}"),
             _ => format!(
-                "{name}.clear(); {name}.resize(reader_.count({})); for (auto & item_ : {name}) {{ {} }}{bound}",
+                // Resized, not cleared: the elements kept reuse what their strings hold.
+                "{name}.resize(reader_.count({})); for (auto & item_ : {name}) {{ {} }}{bound}",
                 Self::min_size(&f.ty.base),
                 Self::read_elem(&f.ty.base, "item_", &f.name)
             ),
@@ -687,9 +688,9 @@ mod tests {
             "    reader_.string(short_name); reader_.bound(::crom::cdr::utf8_length(short_name), 5ULL, \"short_name\");\n",
             "    reader_.get_array(matrix.data(), matrix.size());\n",
             "    reader_.get_sequence(data);\n",
-            "    times.clear(); times.resize(reader_.count(1)); for (auto & item_ : times) { item_.decode(reader_); }\n",
+            "    times.resize(reader_.count(1)); for (auto & item_ : times) { item_.decode(reader_); }\n",
             "    reader_.get_sequence(few); reader_.bound(few.size(), 3ULL, \"few\");\n",
-            "    words.clear(); words.resize(reader_.count(4)); for (auto & item_ : words) { reader_.string(item_); }\n",
+            "    words.resize(reader_.count(4)); for (auto & item_ : words) { reader_.string(item_); }\n",
             "    return header == other_.header &&\n           flag == other_.flag &&",
         ] {
             assert!(h.contains(expected), "missing {expected:?} in:\n{h}");

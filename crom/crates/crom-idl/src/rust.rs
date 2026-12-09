@@ -220,6 +220,45 @@ impl<S: Source> Generator<'_, S> {
         }
     }
 
+    // Statement reading one element into `x` (a `&mut` to it), reusing what it holds.
+    fn read_elem_into(base: &BaseType, what: &str) -> String {
+        match base {
+            BaseType::Primitive(p) => format!("*x = r.{}()?;", prim_type(*p)),
+            BaseType::String { bound } | BaseType::WString { bound } => {
+                let check = bound.map_or(String::new(), |b| format!("r.bound(s.chars().count(), {b}, \"{what}\")?; "));
+                format!("{{ let s = r.str()?; {check}x.clear(); x.push_str(s); }}")
+            }
+            BaseType::Nested(_) => "x.read_into(r)?;".to_string(),
+        }
+    }
+
+    // Statement reading a field into `self`, reusing the strings and sequences it holds:
+    // once they are large enough, nothing is allocated.
+    fn read_field_into(&self, f: &Field) -> String {
+        let what = &f.name;
+        let me = format!("self.{}", ident(&f.name));
+        let elem = Self::read_elem_into(&f.ty.base, what);
+        let byte = is_byte(&f.ty.base);
+        let bound = |len: &str| match f.ty.arity {
+            Arity::BoundedSequence(b) => format!("r.bound({len}, {b}, \"{what}\")?; "),
+            _ => String::new(),
+        };
+        match f.ty.arity {
+            Arity::Single => format!("{{ let x = &mut {me}; {elem} }}"),
+            Arity::Array(n) if byte => format!("{me}.copy_from_slice(r.raw({n})?);"),
+            Arity::Array(_) => format!("for x in {me}.iter_mut() {{ {elem} }}"),
+            _ if byte => {
+                format!("{{ let b = r.bytes()?; {}{me}.clear(); {me}.extend_from_slice(b); }}", bound("b.len()"))
+            }
+            _ => format!(
+                "{{ let n = r.count({})?; {}{me}.truncate(n); {me}.resize_with(n, ::std::default::Default::default); \
+                 for x in {me}.iter_mut() {{ {elem} }} }}",
+                Self::min_size(&f.ty.base),
+                bound("n")
+            ),
+        }
+    }
+
     fn min_size(base: &BaseType) -> usize {
         match base {
             BaseType::Primitive(p) => p.size(),
@@ -348,7 +387,15 @@ impl<S: Source> Generator<'_, S> {
         for f in &spec.fields {
             w(out, format!("            {}: {},\n", ident(&f.name), self.read_field(f, false)));
         }
-        w(out, "        })\n    }\n}\n\n".to_string());
+        w(out, "        })\n    }\n\n    /// Reads the fields from CDR into this value, reusing its strings and sequences.\n    \
+                  pub fn read_into(&mut self, r: &mut ::crom::msg::cdr::Reader<'_>) -> ::std::result::Result<(), ::crom::MessageError> {\n".to_string());
+        if spec.fields.is_empty() {
+            w(out, "        r.u8()?;\n".to_string());
+        }
+        for f in &spec.fields {
+            w(out, format!("        {}\n", self.read_field_into(f)));
+        }
+        w(out, "        ::std::result::Result::Ok(())\n    }\n}\n\n".to_string());
 
         w(out, format!(
             "impl ::crom::Message for {name} {{\n    const TYPE: &'static str = \"{full}\";\n    const IN_PLACE: bool = true;\n\n    \
@@ -356,6 +403,8 @@ impl<S: Source> Generator<'_, S> {
              self.write(&mut ::crom::msg::cdr::Writer::new(out))\n    }}\n\n    \
              fn decode(bytes: &[u8]) -> ::std::result::Result<Self, ::crom::MessageError> {{\n        \
              Self::read(&mut ::crom::msg::cdr::Reader::new(bytes)?)\n    }}\n\n    \
+             fn decode_into(&mut self, bytes: &[u8]) -> ::std::result::Result<(), ::crom::MessageError> {{\n        \
+             self.read_into(&mut ::crom::msg::cdr::Reader::new(bytes)?)\n    }}\n\n    \
              fn encode_into(&self, buf: &mut [u8]) -> ::std::result::Result<usize, ::crom::MessageError> {{\n        \
              let mut sink = ::crom::msg::cdr::SliceSink::new(buf);\n        \
              self.write(&mut ::crom::msg::cdr::Writer::new(&mut sink))?;\n        \

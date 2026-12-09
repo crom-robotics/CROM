@@ -365,9 +365,7 @@ public:
     detail::check(crom_in_take(handle_.get(), &data, &size, &info, &available));
     if (available) {
       // The sample counts as taken even if it cannot be decoded: a bad one is not retried forever.
-      T decoded;
-      cdr::decode(data, size, decoded);
-      value_ = std::move(decoded);
+      keep(data, size);
       info_ = SampleInfo{info.seq, info.stamp_ns, info.writer};
     }
     return value_ ? &*value_ : nullptr;
@@ -416,12 +414,10 @@ public:
         Context * c = static_cast<Context *>(user);
         // Nothing may be thrown through the C interface.
         try {
-          T decoded;
-          cdr::decode(data, size, decoded);
+          c->self->keep(data, size);
           const SampleInfo sample{info->seq, info->stamp_ns, info->writer};
-          (*c->receive)(static_cast<const T &>(decoded), sample);
-          c->self->value_ = std::move(decoded);
           c->self->info_ = sample;
+          (*c->receive)(static_cast<const T &>(*c->self->value_), sample);
         } catch (...) {
           if (!c->failure) {
             c->failure = std::current_exception();
@@ -492,7 +488,20 @@ private:
   }
 
   std::unique_ptr<crom_in_t, detail::InDeleter> handle_;
+  // Decodes into the spare value and makes it the value, the old one becoming the next
+  // spare: in steady state strings and sequences reuse what they hold. A message that
+  // cannot be decoded throws and leaves the value as it was.
+  void keep(const std::uint8_t * data, std::size_t size)
+  {
+    if (!spare_) {
+      spare_.emplace();
+    }
+    cdr::decode(data, size, *spare_);
+    std::swap(value_, spare_);
+  }
+
   std::optional<T> value_;
+  std::optional<T> spare_;
   std::optional<SampleInfo> info_;
   std::optional<std::chrono::nanoseconds> max_age_;
 };

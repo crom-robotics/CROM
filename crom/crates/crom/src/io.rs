@@ -51,6 +51,14 @@ pub trait Message: Sized {
     /// Decodes a message.
     fn decode(bytes: &[u8]) -> Result<Self, MessageError>;
 
+    /// Decodes a message into this value. Generated types reuse the strings and sequences
+    /// it holds, so that reading a topic allocates nothing once they are large enough
+    /// (D-47); the default decodes a new one. After an error the value is unspecified.
+    fn decode_into(&mut self, bytes: &[u8]) -> Result<(), MessageError> {
+        *self = Self::decode(bytes)?;
+        Ok(())
+    }
+
     /// True when [`Message::encode_into`] writes straight into the destination.
     /// [`Out::set`] then encodes into shared memory, saving one copy of the message.
     const IN_PLACE: bool = false;
@@ -936,13 +944,28 @@ impl RawOut {
 pub struct In<T> {
     raw: RawIn,
     value: Option<T>,
+    // The value before, decoded into next time: what it holds is reused.
+    spare: Option<T>,
     info: Option<SampleInfo>,
     cycle: Snapshot,
 }
 
+// Decodes `bytes` into `spare` and makes it the value, the old value becoming the next
+// spare: in steady state strings and sequences reuse what they hold (D-47). A message that
+// cannot be decoded leaves the value as it was.
+fn keep<T: Message>(value: &mut Option<T>, spare: &mut Option<T>, bytes: &[u8], topic: &str) -> Result<(), Error> {
+    let failed = |e: MessageError| Error::Message { topic: topic.to_string(), reason: e.0 };
+    match spare {
+        Some(old) => old.decode_into(bytes).map_err(failed)?,
+        None => *spare = Some(T::decode(bytes).map_err(failed)?),
+    }
+    std::mem::swap(value, spare);
+    Ok(())
+}
+
 impl<T: Message> In<T> {
     pub(crate) fn new(raw: RawIn) -> Self {
-        In { raw, value: None, info: None, cycle: Snapshot::default() }
+        In { raw, value: None, spare: None, info: None, cycle: Snapshot::default() }
     }
 
     /// Fully qualified topic name.
@@ -963,11 +986,8 @@ impl<T: Message> In<T> {
         self.settle()?;
         if !self.cycle.frozen {
             let topic = self.raw.topic_shared();
-            let taken = self
-                .raw
-                .take(|bytes| T::decode(bytes).map_err(|e| Error::Message { topic: topic.to_string(), reason: e.0 }))?;
-            if let Some((value, info)) = taken {
-                self.value = Some(value);
+            let (value, spare) = (&mut self.value, &mut self.spare);
+            if let Some(((), info)) = self.raw.take(|bytes| keep(value, spare, bytes, &topic))? {
                 self.info = Some(info);
             }
         }
@@ -978,9 +998,7 @@ impl<T: Message> In<T> {
     fn settle(&mut self) -> Result<(), Error> {
         let Some(info) = self.cycle.pending.take() else { return Ok(()) };
         let Some((bytes, _)) = self.raw.held() else { return Ok(()) };
-        let value =
-            T::decode(bytes).map_err(|e| Error::Message { topic: self.raw.topic().to_string(), reason: e.0 })?;
-        self.value = Some(value);
+        keep(&mut self.value, &mut self.spare, bytes, self.raw.topic())?;
         self.info = Some(info);
         Ok(())
     }
@@ -1096,11 +1114,12 @@ impl<T: Message> In<T> {
         self.outside();
         self.settle()?;
         let topic = self.raw.topic_shared();
-        let (value, last) = (&mut self.value, &mut self.info);
+        let (value, spare, last) = (&mut self.value, &mut self.spare, &mut self.info);
         self.raw.take_each(|bytes, info| {
-            let decoded = T::decode(bytes).map_err(|e| Error::Message { topic: topic.to_string(), reason: e.0 })?;
-            f(&decoded, info);
-            *value = Some(decoded);
+            keep(value, spare, bytes, &topic)?;
+            if let Some(decoded) = value.as_ref() {
+                f(decoded, info);
+            }
             *last = Some(info);
             Ok(())
         })

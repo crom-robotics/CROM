@@ -67,5 +67,25 @@ where
     if T::decode(&default_bytes).map_err(|e| format!("decode of the default: {e}"))? != default {
         return Err("the default value does not round trip".into());
     }
+
+    // Decoded into a value that held something else, larger or smaller, reusing what it
+    // has: the same value as decoding anew.
+    let mut reused = T::default();
+    reused.decode_into(bytes).map_err(|e| format!("decode_into a default: {e}"))?;
+    if reused != value {
+        return Err(format!("decode_into a default differs: {reused:?} != {value:?}"));
+    }
+    reused.decode_into(&default_bytes).map_err(|e| format!("decode_into, shrinking: {e}"))?;
+    if reused != default {
+        return Err(format!("decode_into, shrinking, differs: {reused:?} != {default:?}"));
+    }
+    reused.decode_into(&encoded).map_err(|e| format!("decode_into, growing: {e}"))?;
+    if reused != value {
+        return Err(format!("decode_into, growing, differs: {reused:?} != {value:?}"));
+    }
+    reused.decode_into(bytes).map_err(|e| format!("decode_into the same: {e}"))?;
+    if reused != value {
+        return Err("decode_into the same message twice differs".into());
+    }
     Ok(encoded)
 }

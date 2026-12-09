@@ -59,6 +59,18 @@ impl Header {
     }
 }
 
+// Puts `text` in `s`, reusing what it holds.
+fn set(s: &mut String, text: &str) {
+    s.clear();
+    s.push_str(text);
+}
+
+// Puts `bytes` in `v`, reusing what it holds.
+fn set_bytes(v: &mut Vec<u8>, bytes: &[u8]) {
+    v.clear();
+    v.extend_from_slice(bytes);
+}
+
 /// A [`Header`] read in place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeaderView<'a> {
@@ -124,6 +136,16 @@ impl Message for Image {
             step: v.step,
             data: v.data.to_vec(),
         })
+    }
+
+    fn decode_into(&mut self, bytes: &[u8]) -> Result<(), MessageError> {
+        let v = Self::view(bytes)?;
+        self.header.stamp = v.header.stamp;
+        set(&mut self.header.frame_id, v.header.frame_id);
+        (self.height, self.width, self.is_bigendian, self.step) = (v.height, v.width, v.is_bigendian, v.step);
+        set(&mut self.encoding, v.encoding);
+        set_bytes(&mut self.data, v.data);
+        Ok(())
     }
 
     const IN_PLACE: bool = true;
@@ -261,6 +283,29 @@ impl Message for PointCloud2 {
             data: v.data.to_vec(),
             is_dense: v.is_dense,
         })
+    }
+
+    fn decode_into(&mut self, bytes: &[u8]) -> Result<(), MessageError> {
+        let mut r = Reader::new(bytes)?;
+        let header = HeaderView::read(&mut r)?;
+        self.header.stamp = header.stamp;
+        set(&mut self.header.frame_id, header.frame_id);
+        (self.height, self.width) = (r.u32()?, r.u32()?);
+        let n = r.u32()? as usize;
+        // Each field takes at least 13 bytes: refuse counts the buffer cannot hold.
+        if n > r.remaining() / 13 {
+            return Err(MessageError("truncated message".into()));
+        }
+        self.fields.truncate(n);
+        self.fields.resize_with(n, PointField::default);
+        for f in &mut self.fields {
+            set(&mut f.name, r.str()?);
+            (f.offset, f.datatype, f.count) = (r.u32()?, r.u8()?, r.u32()?);
+        }
+        (self.is_bigendian, self.point_step, self.row_step) = (r.bool()?, r.u32()?, r.u32()?);
+        set_bytes(&mut self.data, r.bytes()?);
+        self.is_dense = r.bool()?;
+        Ok(())
     }
 
     const IN_PLACE: bool = true;

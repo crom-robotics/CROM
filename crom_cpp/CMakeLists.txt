@@ -99,6 +99,12 @@ if(BUILD_TESTING)
     rcl_interfaces/msg/ParameterDescriptor sensor_msgs/msg/NavSatStatus std_msgs/msg/Empty
     example_interfaces/srv/AddTwoInts example_interfaces/action/Fibonacci)
 
+  # Without sanitizers: it replaces operator new to count what reading allocates.
+  ament_add_gtest(test_no_alloc test/test_no_alloc.cpp TIMEOUT 300)
+  target_link_libraries(test_no_alloc crom_cpp)
+  crom_cpp_generate_for_tests(test_no_alloc
+    std_msgs/msg/String sensor_msgs/msg/Image rcl_interfaces/msg/ListParametersResult)
+
   crom_cpp_test(test_smart_ptr)
   crom_cpp_generate_for_tests(test_smart_ptr
     std_msgs/msg/String example_interfaces/srv/AddTwoInts example_interfaces/action/Fibonacci)

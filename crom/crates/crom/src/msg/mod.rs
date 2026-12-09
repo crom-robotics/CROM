@@ -29,6 +29,10 @@ fn encode_string<S: cdr::Sink>(s: &str, out: &mut S) -> Result<(), MessageError>
 }
 
 fn decode_string(bytes: &[u8]) -> Result<String, MessageError> {
+    decode_str(bytes).map(str::to_string)
+}
+
+fn decode_str(bytes: &[u8]) -> Result<&str, MessageError> {
     let short = || MessageError("truncated string message".into());
     if !matches!(bytes.get(..2), Some([0x00, 0x01])) {
         return Err(MessageError("not a little-endian CDR message".into()));
@@ -42,7 +46,7 @@ fn decode_string(bytes: &[u8]) -> Result<String, MessageError> {
         Some((0, text)) => text,
         Some(_) => return Err(MessageError("string without terminator".into())),
     };
-    String::from_utf8(text.to_vec()).map_err(|_| MessageError("string is not UTF-8".into()))
+    std::str::from_utf8(text).map_err(|_| MessageError("string is not UTF-8".into()))
 }
 
 macro_rules! string_message {
@@ -70,6 +74,13 @@ macro_rules! string_message {
 
             fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
                 Ok($name { data: decode_string(bytes)? })
+            }
+
+            fn decode_into(&mut self, bytes: &[u8]) -> Result<(), MessageError> {
+                let text = decode_str(bytes)?;
+                self.data.clear();
+                self.data.push_str(text);
+                Ok(())
             }
 
             const IN_PLACE: bool = true;
