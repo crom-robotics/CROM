@@ -73,6 +73,11 @@ machines:
         memory: 1G          # killed and started again above it
         env:
           RMW_IMPLEMENTATION: rmw_zenoh_cpp
+external: [/scan, /odom]    # written by ROS 2 programs, outside what crom check asks
+chains:                     # paths that must be quick enough (crom check)
+  scan_to_cmd:
+    path: [/scan, /system_node, /cmd_vel]
+    max_latency: 100ms
 ```
 
 Each process is a command line, run by bash from the root of the workspace (so
@@ -80,6 +85,13 @@ Each process is a command line, run by bash from the root of the workspace (so
 `after` starts it after others of the same machine; a process that waits in a circle, or
 for one that is not there, is an error. `crom deploy check` reads the description and
 says every mistake at once, with where it is; nothing is sent until it is right.
+
+Then `crom check` asks every process what it declares (`CROM_DESCRIBE`, see
+[features](features.md#checked-before-it-runs)) and says whether they fit together: who
+writes what is read, types, freshness, chains. `crom deploy check` and `crom deploy` run it,
+and a deploy sends nothing if it fails (`--no-check` skips it). A process that only runs on
+the robot, a driver, gets `describe: no` (the profiles of `crom deploy init` put it on
+theirs); a process that is not a CROM program is only a warning.
 `crom deploy --dry-run` writes the scripts and units of a release in
 `build/crom_deploy/<machine>`, to read them.
 
@@ -288,9 +300,9 @@ topic cannot be made, with what was needed.
 ```
 crom deploy init --ssh user@robot [--robot R] [--name N] [--platform P] [--distro D] [--force] [--dir D]
 crom deploy init --list
-crom deploy check [--file F]
+crom deploy check [--no-check] [--file F]
 crom doctor [--target M] [--file F]
-crom deploy [--target M] [--dry-run] [--file F]
+crom deploy [--target M] [--dry-run] [--no-check] [--file F]
 crom deploy status [--target M] [--file F]
 crom deploy rollback [--target M] [--file F]
 crom deploy logs [<process>|cromd] [-f] [-n N] [--target M] [--file F]

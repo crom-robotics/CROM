@@ -282,27 +282,44 @@ fn check_and_dry_run_from_the_command_line() {
     std::fs::write(&file, KOBUKI).unwrap();
     let f = file.to_str().unwrap();
 
-    assert_eq!(deploy::parse(&["check", "--file", f]).unwrap(), Request::Check { file: file.clone() });
+    assert_eq!(deploy::parse(&["check", "--file", f]).unwrap(), Request::Check { file: file.clone(), check: true });
+    assert_eq!(
+        deploy::parse(&["check", "--no-check", "--file", f]).unwrap(),
+        Request::Check { file: file.clone(), check: false }
+    );
     assert_eq!(
         deploy::parse(&["--target", "kobuki", "--dry-run", "--file", f]).unwrap(),
-        Request::Deploy { file: file.clone(), target: Some("kobuki".into()), dry_run: true }
+        Request::Deploy { file: file.clone(), target: Some("kobuki".into()), dry_run: true, check: true }
     );
     assert_eq!(
         deploy::parse(&[]).unwrap(),
-        Request::Deploy { file: PathBuf::from("crom.system.yaml"), target: None, dry_run: false }
+        Request::Deploy { file: PathBuf::from("crom.system.yaml"), target: None, dry_run: false, check: true }
     );
+    assert_eq!(
+        deploy::parse(&["--no-check"]).unwrap(),
+        Request::Deploy { file: PathBuf::from("crom.system.yaml"), target: None, dry_run: false, check: false }
+    );
+    assert!(deploy::parse(&["status", "--no-check"]).is_err());
     assert!(deploy::parse(&["check", "--dry-run"]).is_err());
     assert!(deploy::parse(&["--target"]).is_err());
     assert!(deploy::parse(&["--bogus"]).is_err());
 
-    let said = run_to_string(&Request::Check { file: file.clone() }).unwrap();
+    let said = run_to_string(&Request::Check { file: file.clone(), check: true }).unwrap();
     assert!(said.contains("system kobuki_nav (domain 7), good when /system_node is Active within 90 s"), "{said}");
+    // crom check ran its processes: none is a program here, and that is said, not hidden.
+    assert!(said.contains("crom check: 0 components in 3 processes (not described: "), "{said}");
+    assert!(said.contains("~ process driver: ended with code 127 before saying what it declares"), "{said}");
+    assert!(said.contains("fine: 0 errors, 3 warnings"), "{said}");
+    let quiet = run_to_string(&Request::Check { file: file.clone(), check: false }).unwrap();
+    assert!(!quiet.contains("crom check"), "{quiet}");
     assert!(
         said.contains("easynav: system_main") && said.contains("after driver, lidar; realtime 50; cpus 2,3; memory 1G"),
         "{said}"
     );
 
-    let said = run_to_string(&Request::Deploy { file: file.clone(), target: None, dry_run: true }).unwrap();
+    let said =
+        run_to_string(&Request::Deploy { file: file.clone(), target: None, dry_run: true, check: true }).unwrap();
+    assert!(said.contains("crom check: 0 components in 3 processes"), "{said}");
     let release = dir.join("build/crom_deploy/kobuki");
     for path in [
         "bin/cromd",
@@ -325,9 +342,9 @@ fn check_and_dry_run_from_the_command_line() {
 
     // A file with mistakes says them all; no file says how to start one.
     std::fs::write(&file, "system: a b\ndomain: x\n").unwrap();
-    let e = run_to_string(&Request::Check { file: file.clone() }).unwrap_err();
+    let e = run_to_string(&Request::Check { file: file.clone(), check: true }).unwrap_err();
     assert!(e.contains("3 problem(s)") && e.contains("  ! "), "{e}");
-    let e = run_to_string(&Request::Check { file: dir.join("nothing.yaml") }).unwrap_err();
+    let e = run_to_string(&Request::Check { file: dir.join("nothing.yaml"), check: true }).unwrap_err();
     assert!(e.contains("crom deploy init"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }

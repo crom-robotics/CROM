@@ -35,6 +35,7 @@ pub struct Profile {
 const ROUTER: &str = r"      # The router of the ROS 2 nodes of the robot (rmw_zenoh), which cromd joins.
       router:
         run: ros2 run rmw_zenoh_cpp rmw_zenohd
+        describe: no        # not CROM: crom check does not run it
 ";
 
 const KOBUKI: &str = "\
@@ -56,12 +57,14 @@ machines:
       # environment (RoboStack); it is built on the robot.
       base:
         run: ros2 launch kobuki_node kobuki_node-launch.py
+        describe: no        # not CROM: crom check does not run it
         after: router
         env:
           RMW_IMPLEMENTATION: rmw_zenoh_cpp
       # CHECK: the driver of your lidar and its port.
       lidar:
         run: ros2 launch sllidar_ros2 sllidar_s2_launch.py serial_port:=/dev/ttyUSB0
+        describe: no        # not CROM: crom check does not run it
         after: router
         env:
           RMW_IMPLEMENTATION: rmw_zenoh_cpp
@@ -93,6 +96,7 @@ machines:
       # CHECK: zenoh-bridge-ros2dds must be in the environment or on the robot.
       dds_bridge:
         run: zenoh-bridge-ros2dds -e tcp/localhost:7447
+        describe: no        # not CROM: crom check does not run it
         after: router
 {LIDAR}      # CHECK: start from the parameters of the iCreate playground of EasyNav.
       easynav:
@@ -106,11 +110,13 @@ const ICREATE3_LIDAR: &str = r"      # CHECK: the lidar on the Raspberry Pi (her
       # robot (x 0.02, z 0.22, turned half a turn).
       lidar:
         run: ros2 launch sllidar_ros2 sllidar_s2_launch.py serial_port:=/dev/ttyUSB0
+        describe: no        # not CROM: crom check does not run it
         after: router
         env:
           RMW_IMPLEMENTATION: rmw_zenoh_cpp
       laser_tf:
         run: ros2 run tf2_ros static_transform_publisher --x 0.02 --z 0.22 --yaw 3.14159 --frame-id base_link --child-frame-id laser
+        describe: no        # not CROM: crom check does not run it
         after: router
         env:
           RMW_IMPLEMENTATION: rmw_zenoh_cpp
@@ -121,11 +127,13 @@ const TURTLEBOT4_LIDAR: &str = r"      # CHECK: the RPLIDAR of the TurtleBot 4 a
       # turtlebot4 packages (robot_state_publisher).
       lidar:
         run: ros2 launch rplidar_ros rplidar.launch.py serial_port:=/dev/RPLIDAR
+        describe: no        # not CROM: crom check does not run it
         after: router
         env:
           RMW_IMPLEMENTATION: rmw_zenoh_cpp
       description:
         run: ros2 launch turtlebot4_description robot_description.launch.py
+        describe: no        # not CROM: crom check does not run it
         after: router
         env:
           RMW_IMPLEMENTATION: rmw_zenoh_cpp

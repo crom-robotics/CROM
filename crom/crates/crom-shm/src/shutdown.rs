@@ -76,6 +76,24 @@ pub fn ask(pid: u32, now: bool) -> std::io::Result<()> {
     }
 }
 
+/// Ends every process of the group `pgid` at once (SIGKILL): a command and whatever it
+/// started. A group that is gone already is not an error.
+pub fn kill_group(pgid: u32) -> std::io::Result<()> {
+    let pgid = libc::pid_t::try_from(pgid).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    // Never 0 (our own group) or 1 (every process we may signal).
+    if pgid <= 1 {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
+    // SAFETY: kill takes plain integers; a negative pid names one process group.
+    if unsafe { libc::kill(-pgid, libc::SIGKILL) } == 0 {
+        return Ok(());
+    }
+    match std::io::Error::last_os_error() {
+        e if e.raw_os_error() == Some(libc::ESRCH) => Ok(()),
+        e => Err(e),
+    }
+}
+
 /// Ends this process at once with `code`, from any thread: no exit handlers, no
 /// destructors of the program, no buffers of the program flushed (flush what must be
 /// written first). For a process whose other threads are in the middle of something

@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 
 pub mod access;
 pub mod bag;
+pub mod check;
 pub mod complete;
 pub mod daemon;
 pub mod deploy;
@@ -52,6 +53,11 @@ usage: crom <command>
                                     the system as a live map: boxes coloured by health,
                                     ─ topics, ═ services, ≡ actions, and what flows on them
   why <topic>                       what is going on with a topic
+  check [--file F] [--timeout S] [<description>...]
+                                    whether the components of crom.system.yaml fit together,
+                                    from what each process declares (CROM_DESCRIBE): writers,
+                                    types, freshness, loops, chains; before anything runs
+  check --live                      the same, of the running domain
   node list                         nodes of the domain
   topic list [-t]                   topics; -t adds their types
   service list [-t]                 services: of this machine, of ROS 2 nodes and of other machines
@@ -89,10 +95,14 @@ usage: crom <command>
   deploy init --ssh user@robot [--robot kobuki|icreate3|turtlebot4|custom] [--distro D]
                                     a first crom.system.yaml (and pixi.toml) for a robot;
                                     --list says the robots there are profiles for
-  deploy check [--file F]           read and check crom.system.yaml: what runs where
+  deploy check [--file F] [--no-check]
+                                    read and check crom.system.yaml: what runs where, and
+                                    (crom check) whether its components fit together
   doctor [--target M]               whether the machine can take the system, and what to change
-  deploy [--target M] [--dry-run]   install the system on its machine and start it;
-                                    --dry-run writes what would be installed, and sends nothing
+  deploy [--target M] [--dry-run] [--no-check]
+                                    install the system on its machine and start it, after
+                                    crom check; --dry-run writes what would be installed, and
+                                    sends nothing
   deploy status | rollback          what runs there, releases kept; back to the previous good one
   deploy logs [<process>] [-f] [-n N]
                                     what the processes said, from the journal of the machine
@@ -528,6 +538,8 @@ pub enum Command {
         /// With the topics every component has (`/rosout`, `/parameter_events`...).
         all: bool,
     },
+    /// `check [--file F] [--live] [--timeout S] [<description>...]`
+    Check(check::Request),
     /// `why <topic>`
     Why {
         /// Topic name.
@@ -722,6 +734,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             }
             Ok(Command::Graph { mode, all })
         }
+        ["check", rest @ ..] => Ok(Command::Check(check::parse_args(rest)?)),
         ["why", topic] if !topic.starts_with('-') => Ok(Command::Why { topic: topic.to_string() }),
         ["service", "list"] => Ok(Command::ServiceList { with_types: false }),
         ["service", "list", "-t"] => Ok(Command::ServiceList { with_types: true }),

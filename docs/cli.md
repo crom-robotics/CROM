@@ -5,6 +5,7 @@ crom ps [--json]                       components and nodes
 crom top [--once] [--period S] [--json]  topics, live
 crom graph [--once|--table|--dot] [--all]  the live map: who is connected to whom
 crom why <topic>                       what is going on with a topic
+crom check [--live] [<description>...]  whether the components of crom.system.yaml fit together
 crom deploy init|check|status|rollback|logs   install a system on a robot (see deploy.md)
 crom doctor                            can the robot take it, and what to change
 crom trace stats|gantt|hist|record     what the components executed, and when
@@ -176,6 +177,25 @@ What stays on this machine while somebody outside waits for it (an endpoint decl
 or a name the machine does not export or import) is a link of its own in `crom graph`,
 `(kept here)`, to look at, with the reason in its detail; `--table` and `--dot` show it as
 `kept`.
+
+## `crom check`
+
+Whether the components of a system fit together, from what each one declares: every
+process of `crom.system.yaml` is asked (`CROM_DESCRIBE`), all at once and off the network.
+Errors (`!`) make it fail; warnings (`~`) are said and do not.
+
+```
+$ crom check
+crom check: 4 components in 5 processes (not described: camera)
+  ! /listener reads /chater (example_interfaces/msg/String): nobody writes it, and it is not external
+  ~ /relay reads /chatter with max_age 600ms: /talker writes it every 500ms, up to 1s old when it runs late
+    chain chatter_to_relay (/chatter → /relay → /relay): at most 1s (limit 1500ms)
+1 error, 1 warning
+```
+
+`crom check a.yaml b.yaml` adds descriptions written before (or checks them alone);
+`--timeout S` gives each process more time (15 s by default); `--live` checks the running
+domain instead. What it checks: [features](features.md#checked-before-it-runs).
 
 ## `crom topic echo` and `crom topic hz`
 

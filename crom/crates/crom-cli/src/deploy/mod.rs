@@ -32,12 +32,15 @@ use system::{System, FILE};
 /// What `crom deploy` was asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
-    /// `deploy check [--file F]`: the description, read and checked.
+    /// `deploy check [--file F] [--no-check]`: the description, read and checked, and
+    /// whether its components fit together (`crom check`).
     Check {
         /// The description.
         file: PathBuf,
+        /// Run `crom check` on its processes.
+        check: bool,
     },
-    /// `deploy [--target M] [--dry-run] [--file F]`.
+    /// `deploy [--target M] [--dry-run] [--no-check] [--file F]`.
     Deploy {
         /// The description.
         file: PathBuf,
@@ -45,6 +48,8 @@ pub enum Request {
         target: Option<String>,
         /// Write what would be installed into a local directory, and send nothing.
         dry_run: bool,
+        /// Run `crom check` first, and send nothing if it fails.
+        check: bool,
     },
     /// `deploy status [--target M] [--file F]`: what runs there.
     Status {
@@ -135,7 +140,7 @@ pub fn parse(args: &[&str]) -> Result<Request, String> {
         Some(&w @ ("check" | "doctor" | "status" | "rollback" | "logs")) => (w, &args[1..]),
         _ => ("deploy", args),
     };
-    let (mut file, mut target, mut dry_run) = (PathBuf::from(FILE), None, false);
+    let (mut file, mut target, mut dry_run, mut check) = (PathBuf::from(FILE), None, false, true);
     let (mut process, mut follow, mut lines) = (None, false, 100u32);
     let mut it = rest.iter();
     while let Some(word) = it.next() {
@@ -145,6 +150,7 @@ pub fn parse(args: &[&str]) -> Result<Request, String> {
                 target = Some(it.next().ok_or(format!("{verb}: --target needs a machine"))?.to_string())
             }
             "--dry-run" if verb == "deploy" => dry_run = true,
+            "--no-check" if matches!(verb, "deploy" | "check") => check = false,
             "-f" | "--follow" if verb == "logs" => follow = true,
             "-n" if verb == "logs" => {
                 lines = it
@@ -158,12 +164,12 @@ pub fn parse(args: &[&str]) -> Result<Request, String> {
         }
     }
     Ok(match verb {
-        "check" => Request::Check { file },
+        "check" => Request::Check { file, check },
         "doctor" => Request::Doctor { file, target },
         "status" => Request::Status { file, target },
         "rollback" => Request::Rollback { file, target },
         "logs" => Request::Logs { file, target, process, follow, lines },
-        _ => Request::Deploy { file, target, dry_run },
+        _ => Request::Deploy { file, target, dry_run, check },
     })
 }
 
@@ -261,12 +267,29 @@ fn say(out: &mut dyn Write, text: &str) {
     let _ = out.flush();
 }
 
+// `crom check` of the processes of `system`, said to `out`: an error if they do not fit.
+fn checked(system: &System, file: &Path, out: &mut dyn Write) -> Result<(), String> {
+    let (text, errors) = crate::check::check_system(Some(system), file, &[], crate::check::collect::TIMEOUT)?;
+    say(out, &text);
+    if errors == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "crom check found {errors} error(s) in {}: fix them, or skip the check with --no-check",
+            file.display()
+        ))
+    }
+}
+
 /// Runs a request, saying what it does to `out` as it goes.
 pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
     match request {
-        Request::Check { file } => {
+        Request::Check { file, check } => {
             let system = load(file)?;
             say(out, &format!("{}{} is fine\n", summary(&system), file.display()));
+            if *check {
+                checked(&system, file, out)?;
+            }
             Ok(())
         }
         Request::Status { file, target } => {
@@ -312,9 +335,12 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
                 Err(format!("{} is not ready for {}", machine.name, system.name))
             }
         }
-        Request::Deploy { file, target, dry_run: true } => {
+        Request::Deploy { file, target, dry_run: true, check } => {
             let system = load(file)?;
             let machine = system.machine(target.as_deref())?;
+            if *check {
+                checked(&system, file, out)?;
+            }
             let dir = file.parent().unwrap_or(Path::new(".")).join("build/crom_deploy").join(&machine.name);
             let _ = std::fs::remove_dir_all(&dir);
             let written = write_release_files(&system, &machine.name, &dir)?;
@@ -339,9 +365,12 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
             say(out, &text);
             Ok(())
         }
-        Request::Deploy { file, target, dry_run: false } => {
+        Request::Deploy { file, target, dry_run: false, check } => {
             let system = load(file)?;
             let machine = system.machine(target.as_deref())?;
+            if *check {
+                checked(&system, file, out)?;
+            }
             let workspace =
                 std::fs::canonicalize(file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))
                     .map_err(|e| format!("cannot find the workspace of {}: {e}", file.display()))?;

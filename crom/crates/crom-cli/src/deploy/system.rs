@@ -50,6 +50,35 @@ pub struct System {
     pub access: crate::access::Access,
     /// The machines, in the order of the file.
     pub machines: Vec<Machine>,
+    /// Topics, services and actions written or served outside the system (ROS 2 nodes,
+    /// another system): `crom check` does not look for them here. `*` where anything goes.
+    pub external: Vec<String>,
+    /// Topics with several writers on purpose.
+    pub multi: Vec<String>,
+    /// Paths from a topic to a topic through components, each with the longest time it may take.
+    pub chains: Vec<Chain>,
+}
+
+/// A path of data that must be quick enough: topic, component, topic, component, topic...
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chain {
+    /// Its name in the file.
+    pub name: String,
+    /// Topics at the even places, components at the odd ones.
+    pub path: Vec<String>,
+    /// The longest a value may take from the first topic to the last.
+    pub max_latency: std::time::Duration,
+}
+
+/// How `crom check` learns what a process declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Describe {
+    /// It runs the process with `CROM_DESCRIBE` (the default).
+    Run,
+    /// It reads this file (relative to the workspace): a description written before.
+    File(String),
+    /// It does not: what the process writes is unknown (a driver that only runs on the robot).
+    No,
 }
 
 /// A machine of the system.
@@ -94,6 +123,8 @@ pub struct Process {
     pub memory: Option<String>,
     /// Variables added to its environment, in the order of the file.
     pub env: Vec<(String, String)>,
+    /// How `crom check` learns what it declares.
+    pub describe: Describe,
 }
 
 // Names of systems, machines and processes go into file and unit names.
@@ -195,6 +226,9 @@ impl System {
             "security",
             "access",
             "machines",
+            "external",
+            "multi",
+            "chains",
         ];
         let Some(f) = Fields::new("the file", &root, &top, &mut errors) else { return Err(errors) };
         let name = f.required("system", &mut errors).unwrap_or_default();
@@ -265,8 +299,43 @@ impl System {
             }
             Some(_) => errors.push("machines: expected one machine or more, by name".to_string()),
         }
-        let system =
-            System { name, domain, leader, start_timeout, environment, build, build_on, security, access, machines };
+        let mut names = |key: &str| {
+            let names = f.list(key, &mut errors);
+            for name in &names {
+                if let Err(e) = crom_core::policy::valid_pattern(name) {
+                    errors.push(format!("{key}: {e}"));
+                }
+            }
+            names
+        };
+        let (external, multi) = (names("external"), names("multi"));
+        let mut chains = Vec::new();
+        match f.map.get("chains") {
+            None => {}
+            Some(Yaml::Map(entries)) => {
+                for (chain, node) in entries {
+                    if let Some(c) = Chain::parse(chain, node, &mut errors) {
+                        chains.push(c);
+                    }
+                }
+            }
+            Some(_) => errors.push("chains: expected chains by name, each with path and max_latency".into()),
+        }
+        let system = System {
+            name,
+            domain,
+            leader,
+            start_timeout,
+            environment,
+            build,
+            build_on,
+            security,
+            access,
+            machines,
+            external,
+            multi,
+            chains,
+        };
         if errors.is_empty() {
             Ok(system)
         } else {
@@ -286,6 +355,44 @@ impl System {
             None if self.machines.len() == 1 => Ok(&self.machines[0]),
             None => Err(format!("{FILE} has several machines ({}): say which with --target", names())),
         }
+    }
+}
+
+impl Chain {
+    fn parse(name: &str, node: &Yaml, errors: &mut Vec<String>) -> Option<Chain> {
+        let at = format!("chains.{name}");
+        let f = Fields::new(&at, node, &["path", "max_latency"], errors)?;
+        let path = match f.map.get("path") {
+            Some(Yaml::List(_)) => f.list("path", errors),
+            None => {
+                errors.push(format!("{at}: 'path' is missing"));
+                Vec::new()
+            }
+            Some(_) => {
+                errors.push(format!("{at}.path: expected [topic, component, topic, ...]"));
+                Vec::new()
+            }
+        };
+        if !path.is_empty() && (path.len() < 3 || path.len() % 2 == 0) {
+            errors.push(format!("{at}.path: expected [topic, component, topic, ...]: it starts and ends with a topic"));
+        }
+        for (i, item) in path.iter().enumerate() {
+            let what = if i % 2 == 0 { "topic" } else { "component" };
+            if crom_core::names::resolve("/", "crom", item).ok().as_deref() != Some(item.as_str()) {
+                errors.push(format!("{at}.path: '{item}' is not the full name of a {what} (as /scan)"));
+            }
+        }
+        let max_latency = match f.required("max_latency", errors) {
+            Some(text) => match crate::check::duration(&text) {
+                Ok(d) if !d.is_zero() => d,
+                _ => {
+                    errors.push(format!("{at}.max_latency: '{text}' is not a duration, as 30ms"));
+                    std::time::Duration::ZERO
+                }
+            },
+            None => std::time::Duration::ZERO,
+        };
+        Some(Chain { name: name.to_string(), path, max_latency })
     }
 }
 
@@ -372,7 +479,7 @@ impl Process {
         if name == "cromd" {
             errors.push(format!("{at}: 'cromd' is the daemon every machine has: choose another name"));
         }
-        let keys = ["run", "after", "realtime", "nice", "cpus", "memory", "env"];
+        let keys = ["run", "after", "realtime", "nice", "cpus", "memory", "env", "describe"];
         let f = Fields::new(at, node, &keys, errors)?;
         let run = f.required("run", errors).unwrap_or_default();
         if run.contains('\n') {
@@ -418,7 +525,16 @@ impl Process {
             }
             Some(_) => errors.push(format!("{at}.env: expected NAME: value below it")),
         }
-        Some(Process { name: name.to_string(), run, after, realtime, nice, cpus, memory, env })
+        let describe = match f.scalar("describe", errors).as_deref() {
+            None | Some("run" | "yes" | "true") => Describe::Run,
+            Some("no" | "false") => Describe::No,
+            Some(file) if file.contains('\n') => {
+                errors.push(format!("{at}.describe: one line"));
+                Describe::No
+            }
+            Some(file) => Describe::File(file.to_string()),
+        };
+        Some(Process { name: name.to_string(), run, after, realtime, nice, cpus, memory, env, describe })
     }
 }
 

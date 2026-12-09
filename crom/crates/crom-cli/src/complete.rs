@@ -133,7 +133,8 @@ const TRANSITIONS: &[&str] = &["configure", "activate", "deactivate", "cleanup",
 const MCAP: Kind = Kind::Files(Some(".mcap"));
 
 const PARAM_FLAGS: &[Flag] = &[TIMEOUT];
-const DEPLOY_FLAGS: &[Flag] = &[TARGET, flag(&["--dry-run"]), SYSTEM_FILE];
+const NO_CHECK: Flag = flag(&["--no-check"]);
+const DEPLOY_FLAGS: &[Flag] = &[TARGET, flag(&["--dry-run"]), NO_CHECK, SYSTEM_FILE];
 
 static ROOT: Cmd = group(
     "crom",
@@ -248,7 +249,7 @@ static ROOT: Cmd = group(
                         flag(&["--list"]),
                     ],
                 ),
-                leaf("check", &[], &[SYSTEM_FILE]),
+                leaf("check", &[], &[NO_CHECK, SYSTEM_FILE]),
                 leaf("status", &[], &[TARGET, SYSTEM_FILE]),
                 leaf("rollback", &[], &[TARGET, SYSTEM_FILE]),
                 leaf("logs", &[Kind::Process], &[flag(&["-f", "--follow"]), valued(&["-n"], N), TARGET, SYSTEM_FILE]),
@@ -258,6 +259,7 @@ static ROOT: Cmd = group(
             flags: DEPLOY_FLAGS,
         },
         leaf("doctor", &[], &[TARGET, SYSTEM_FILE]),
+        many("check", &[Kind::Files(Some(".yaml"))], &[SYSTEM_FILE, flag(&["--live"]), TIMEOUT]),
         group("clock", &[leaf("pin", &[Kind::Fixed(&["system", "sim"])], &[]), leaf("unpin", &[], &[])]),
         group("daemon", &[leaf("status", &[], &[]), leaf("stop", &[], &[TIMEOUT]), leaf("restart", &[], &[TIMEOUT])]),
         group("security", &[leaf("enable", &[], &[]), leaf("disable", &[], &[]), leaf("status", &[], &[])]),
@@ -659,7 +661,7 @@ mod tests {
     #[test]
     fn machines_and_processes_of_the_description() {
         let deploy = w("deploy ");
-        for word in ["init", "check", "logs", "--target", "--dry-run", "--file"] {
+        for word in ["init", "check", "logs", "--target", "--dry-run", "--no-check", "--file"] {
             assert!(deploy.contains(&word.to_string()), "{word}: {deploy:?}");
         }
         assert_eq!(w("deploy --target "), s(&["kobuki", "laptop"]));
@@ -667,7 +669,9 @@ mod tests {
         assert_eq!(w("deploy --file other.yaml --target "), s(&["lab"]));
         // Of the machine given; of none when there are several and none is given.
         assert_eq!(w("deploy logs --target kobuki "), s(&["cromd", "driver", "easynav"]));
-        assert_eq!(w("deploy --dry-run "), s(&["--file", "--target"]), "after a flag, no subcommand");
+        assert_eq!(w("deploy --dry-run "), s(&["--file", "--no-check", "--target"]), "after a flag, no subcommand");
+        assert_eq!(w("deploy check "), s(&["--file", "--no-check"]));
+        assert_eq!(w("check --"), s(&["--file", "--live", "--timeout"]));
         assert_eq!(w("deploy logs --file other.yaml "), s(&["camera", "cromd"]));
         assert_eq!(w("deploy logs "), s(&["cromd"]));
         assert_eq!(w("deploy init --robot t"), s(&["turtlebot4"]));

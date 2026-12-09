@@ -274,6 +274,10 @@ fn a_component_says_its_cycle_ports_and_parameters_and_nothing_runs() {
         assert!(d.took < Duration::from_secs(5), "{:?}", d.took);
         let y = description(&d.stdout());
         assert_eq!(scalar(&y, &["crom__describe", "version"]), "1");
+        // What runs it: this test binary.
+        let exe = std::env::current_exe().unwrap();
+        let exe = exe.file_name().unwrap().to_string_lossy();
+        assert_eq!(crom::yaml::unquoted(scalar(&y, &["crom__describe", "program"])), exe);
         let c = ["/controller", "crom"];
         assert_eq!(scalar(&y, &[c[0], c[1], "cycle", "rate"]), "100.0");
         assert_eq!(scalar(&y, &[c[0], c[1], "cycle", "deadline"]), "5ms");
@@ -363,6 +367,40 @@ fn to_a_file_the_description_is_alone_whatever_the_program_prints() {
     assert_eq!(d.output.status.code(), Some(1));
     let err = String::from_utf8_lossy(&d.output.stderr);
     assert!(err.contains("crom: --crom-describe: cannot write /nonexistent/dir/d.yaml"), "{err}");
+    nothing_left(&d.real);
+}
+
+#[test]
+fn to_a_directory_each_process_writes_its_own_file_whole() {
+    let dir = real_domain().with_extension("dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = format!("{}/", dir.display());
+    let one = describe("noisy", &[("CROM_DESCRIBE", &target)], &[]);
+    let two = describe("controller", &[("CROM_DESCRIBE", &target)], &[]);
+    for d in [&one, &two] {
+        assert!(d.output.status.success(), "{}", String::from_utf8_lossy(&d.output.stderr));
+        assert!(!d.stdout().contains("What this program declares"));
+    }
+    let mut names: Vec<String> =
+        std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    // One file per process, named by its pid, and nothing half written.
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names.iter().all(|n| n.ends_with(".yaml") && n.trim_end_matches(".yaml").parse::<u32>().is_ok()));
+    let mut components: Vec<String> = names
+        .iter()
+        .flat_map(|n| keys(&parse(&std::fs::read_to_string(dir.join(n)).unwrap()).unwrap(), &[]))
+        .filter(|k| k != "crom__describe")
+        .collect();
+    components.sort();
+    assert_eq!(components, ["/controller", "/noisy"]);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // A directory that is not there: said, and a failure.
+    let d = describe("noisy", &[("CROM_DESCRIBE", "/nonexistent/dir/")], &[]);
+    assert_eq!(d.output.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&d.output.stderr);
+    assert!(err.contains("crom: --crom-describe: cannot write /nonexistent/dir/"), "{err}");
     nothing_left(&d.real);
 }
 

@@ -47,6 +47,13 @@ fn run() -> Result<(), String> {
     if let Command::Deploy(request) = &command {
         return crom_cli::deploy::run(request, &mut std::io::stdout());
     }
+    // Checking reads files and runs processes on their own; --live looks at the domain.
+    if let Command::Check(request) = &command {
+        let domain = if request.live { Some(Domain::from_env().map_err(|e| e.to_string())?) } else { None };
+        let (text, errors) = crom_cli::check::run(request, domain.as_ref())?;
+        print!("{text}");
+        return if errors == 0 { Ok(()) } else { Err("check: the system does not fit together".to_string()) };
+    }
     // Security is of the user, not of a domain; its status says what the domain's cromd does.
     if let Command::Security(request) = &command {
         let domain = Domain::from_env().ok();
@@ -65,7 +72,7 @@ fn run() -> Result<(), String> {
             .map_err(|e| e.to_string())
     };
     match command {
-        Command::Help | Command::Deploy(_) | Command::Security(_) => {}
+        Command::Help | Command::Deploy(_) | Command::Security(_) | Command::Check(_) => {}
         Command::Daemon(request) => print!("{}", crom_cli::daemon::run(&request, &domain)?),
         Command::Ps { json } => {
             let view = View::take(&domain)?;

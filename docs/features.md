@@ -424,7 +424,8 @@ Any CROM program, in any language, describes itself without running: with
 components it makes, their cycles (rate, deadline, real time, the state they start in), the
 topics they read and write with their types, hashes and freshness contracts, their services,
 actions and parameters, and ends. `CROM_DESCRIBE=file.yaml` writes it to a file instead,
-apart from whatever the program prints.
+apart from whatever the program prints; a directory ending in `/`, one file per process
+(`<pid>.yaml`), for a command that starts several.
 
 ```
 $ CROM_DESCRIBE=1 ros2 run crom_examples relay
@@ -448,6 +449,8 @@ crom__describe:
         hash: RIHS01_5509d866a579951f2fc6c19577c32605ba16f308cae7b498341d79536d4eb06b
 ```
 
+(`program:` under `crom__describe` names the executable, `python3.12` for Python.)
+
 The program runs as far as its cycles, in a domain of its own: nothing of the real domain is
 touched and no daemon starts. No step runs. Once every cycle it made has started and nothing
 was declared for half a second, it writes and ends at once (its exit code does not run). A
@@ -456,6 +459,57 @@ nothing was declared for three seconds; its loop runs meanwhile, in that domain 
 Parameters are written as a ROS 2 parameter file has them, under `ros__parameters`, with
 their limits under `crom`. What ROS 2 gives every node by itself (the services of
 parameters and of the life cycle, `/rosout`) is not part of it.
+
+## Checked before it runs
+
+`crom check` asks every process of `crom.system.yaml` what it declares, all at once and
+each in a domain of its own, and says whether they fit together:
+
+```
+$ crom check
+crom check: 4 components in 5 processes (not described: camera)
+  ! /chatter has 2 writers (/talker, /talker2): add it to multi: if that is meant
+  ! /controller reads /odom with max_age 50ms: /base writes it every 100ms, so it is often older
+  ~ process lidar: ended with code 1 before saying what it declares: cannot open /dev/ttyUSB0
+    chain scan_to_cmd (/scan → /controller → /cmd_vel): at most 15ms (limit 30ms)
+2 errors, 1 warning
+```
+
+- Everything read has a writer, and everything called a server, or is said to come from
+  outside (`external:`).
+- One type, and one definition (hash), per name.
+- One writer per topic, unless the topic is in `multi:` (`/tf` and `/tf_static` always
+  are), and one server per service and action.
+- Freshness that can be met: a `max_age` below the period of its writer is an error; below
+  its period plus its deadline (the value of a writer that runs late), a warning.
+- Loops of components without cycles, where each value may set off the next without end.
+- Chains: a path of data with the longest it may take. Its bound is the period plus the
+  deadline of each component on it; a component without cycles, or in Python, cannot be
+  bounded.
+
+```yaml
+external: [/image_raw]               # written outside the system (a ROS 2 driver)
+multi: [/diagnostics]                # several writers, on purpose
+chains:
+  scan_to_cmd:
+    path: [/scan, /controller, /cmd_vel]
+    max_latency: 30ms
+machines:
+  robot:
+    processes:
+      camera:
+        run: ros2 run usb_cam usb_cam_node_exe
+        describe: no                 # only runs on the robot: not asked
+```
+
+A process that is not a CROM program, fails or says nothing in 15 s (`--timeout`) is a
+warning, never hidden; what it might write makes a missing writer a warning that names it.
+`describe: <file>` reads a description written before instead (for a cross-compiled
+program, or by hand). What runs to describe itself is kept off the network: ROS 2
+discovery off, no Zenoh router. `crom check a.yaml b.yaml` checks descriptions alone;
+`crom check --live` checks the running domain as it is (without ages, which are only in
+descriptions). `crom deploy` runs `crom check` first and sends nothing if it fails
+(`--no-check` skips it).
 
 ## Languages and platforms
 

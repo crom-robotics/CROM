@@ -34,7 +34,8 @@ use std::sync::{Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 /// The variable that asks for the description: `1` writes it on stdout, a path writes it
-/// to that file.
+/// to that file, a path ending in `/` to `<pid>.yaml` in that directory (several
+/// processes of one command, as a launch file starts them).
 pub const VARIABLE: &str = "CROM_DESCRIBE";
 /// The same, on the command line.
 pub const FLAG: &str = "--crom-describe";
@@ -51,12 +52,14 @@ const QUIET_WITHOUT_CYCLES: Duration = Duration::from_secs(3);
 enum Target {
     Stdout,
     File(PathBuf),
+    Dir(PathBuf),
 }
 
 fn target_of(variable: Option<&str>, arguments: &[String]) -> Option<Target> {
     match variable.map(str::trim) {
         Some("" | "0") | None => arguments.iter().any(|a| a == FLAG).then_some(Target::Stdout),
         Some("1") => Some(Target::Stdout),
+        Some(path) if path.ends_with('/') => Some(Target::Dir(PathBuf::from(path))),
         Some(path) => Some(Target::File(PathBuf::from(path))),
     }
 }
@@ -251,6 +254,14 @@ fn write_when_done() {
         Some(Target::File(path)) => {
             std::fs::write(path, &text).map_err(|e| format!("cannot write {}: {e}", path.display()))
         }
+        Some(Target::Dir(dir)) => {
+            // Whole or not at all: whoever reads the directory never sees half a file.
+            let path = dir.join(format!("{}.yaml", std::process::id()));
+            let part = dir.join(format!(".{}.yaml.part", std::process::id()));
+            std::fs::write(&part, &text)
+                .and_then(|()| std::fs::rename(&part, &path))
+                .map_err(|e| format!("cannot write {}: {e}", path.display()))
+        }
         _ => {
             use std::io::Write as _;
             let mut out = std::io::stdout().lock();
@@ -278,6 +289,32 @@ fn standard(record: &EndpointRecord, node: &str) -> bool {
     (own && standard_type) || matches!(record.topic.as_str(), "/rosout" | "/parameter_events")
 }
 
+/// What an endpoint of the component `fqn` is in its description: the kind (`inputs`,
+/// `outputs`, `services`, `clients`, `actions`, `action_clients`), the name and the type.
+/// `None` for what is not part of it: what ROS 2 gives every node, what CROM uses inside,
+/// and the parts of an action other than the one that names it.
+pub fn port(record: &EndpointRecord, fqn: &str) -> Option<(&'static str, String, String)> {
+    if is_internal(&record.topic) || standard(record, fqn) {
+        return None;
+    }
+    let goal = record.topic.ends_with("/_action/send_goal");
+    Some(match (record.direction, record.topic.find("/_action/")) {
+        (Direction::ServiceServer, Some(at)) if goal => {
+            ("actions", record.topic[..at].to_string(), record.ros_type.trim_end_matches("_SendGoal").to_string())
+        }
+        (Direction::ServiceClient, Some(at)) if goal => (
+            "action_clients",
+            record.topic[..at].to_string(),
+            record.ros_type.trim_end_matches("_SendGoal").to_string(),
+        ),
+        (_, Some(_)) => return None,
+        (Direction::Publisher, None) => ("outputs", record.topic.clone(), record.ros_type.clone()),
+        (Direction::Subscription, None) => ("inputs", record.topic.clone(), record.ros_type.clone()),
+        (Direction::ServiceServer, None) => ("services", record.topic.clone(), record.ros_type.clone()),
+        (Direction::ServiceClient, None) => ("clients", record.topic.clone(), record.ros_type.clone()),
+    })
+}
+
 /// A duration as the description writes it: `5ms`, `1500us`, `2s`.
 pub fn duration_text(d: Duration) -> String {
     let ns = d.as_nanos();
@@ -297,6 +334,14 @@ pub fn rate_text(period: Duration) -> String {
         text.pop();
     }
     text
+}
+
+/// What runs this process: the name of its executable (`python3.12` for Python).
+fn program() -> String {
+    std::fs::read_link("/proc/self/exe")
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 fn value_text(value: &ParamValue) -> String {
@@ -323,8 +368,9 @@ fn text(r: &Registry) -> String {
         .filter_map(|(_, record)| record.ok())
         .collect();
     let mut out = format!(
-        "# What this program declares (crom {FLAG}).\ncrom__describe:\n  version: {VERSION}\n  crom: {}\n",
-        env!("CARGO_PKG_VERSION")
+        "# What this program declares (crom {FLAG}).\ncrom__describe:\n  version: {VERSION}\n  crom: {}\n  program: {}\n",
+        env!("CARGO_PKG_VERSION"),
+        crate::param_file::quoted(&program())
     );
     let mut fqns: Vec<&str> = r.components.iter().map(|c| c.fqn.as_str()).collect();
     fqns.sort_unstable();
@@ -361,26 +407,10 @@ fn text(r: &Registry) -> String {
         }
         // What it connects, by kind.
         let mut kinds: BTreeMap<&str, BTreeMap<String, Port>> = BTreeMap::new();
-        let mine = records.iter().filter(|rec| {
-            crom_core::names::node_fqn(&rec.namespace, &rec.node).is_ok_and(|n| n == fqn) && !is_internal(&rec.topic)
-        });
-        for rec in mine.filter(|rec| !standard(rec, fqn)) {
-            let (kind, name, ros_type) = match (rec.direction, rec.topic.find("/_action/")) {
-                (Direction::ServiceServer, Some(at)) if rec.topic.ends_with("/_action/send_goal") => {
-                    ("actions", rec.topic[..at].to_string(), rec.ros_type.trim_end_matches("_SendGoal").to_string())
-                }
-                (Direction::ServiceClient, Some(at)) if rec.topic.ends_with("/_action/send_goal") => (
-                    "action_clients",
-                    rec.topic[..at].to_string(),
-                    rec.ros_type.trim_end_matches("_SendGoal").to_string(),
-                ),
-                // The other parts of an action are part of it.
-                (_, Some(_)) => continue,
-                (Direction::Publisher, None) => ("outputs", rec.topic.clone(), rec.ros_type.clone()),
-                (Direction::Subscription, None) => ("inputs", rec.topic.clone(), rec.ros_type.clone()),
-                (Direction::ServiceServer, None) => ("services", rec.topic.clone(), rec.ros_type.clone()),
-                (Direction::ServiceClient, None) => ("clients", rec.topic.clone(), rec.ros_type.clone()),
-            };
+        let mine =
+            records.iter().filter(|rec| crom_core::names::node_fqn(&rec.namespace, &rec.node).is_ok_and(|n| n == fqn));
+        for rec in mine {
+            let Some((kind, name, ros_type)) = port(rec, fqn) else { continue };
             let hash = if kind.starts_with("action") { String::new() } else { rec.type_hash.to_string() };
             let age = match kind {
                 "inputs" => r.max_ages.get(&(fqn.to_string(), rec.topic.clone())).copied(),
@@ -451,6 +481,8 @@ mod tests {
         assert_eq!(target_of(Some("1"), &args("prog")), Some(Target::Stdout));
         assert_eq!(target_of(Some(" 1 "), &args("prog")), Some(Target::Stdout));
         assert_eq!(target_of(Some("/tmp/d.yaml"), &args("prog")), Some(Target::File("/tmp/d.yaml".into())));
+        assert_eq!(target_of(Some("/tmp/d/"), &args("prog")), Some(Target::Dir("/tmp/d/".into())));
+        assert_eq!(target_of(Some("d/"), &args("prog --crom-describe")), Some(Target::Dir("d/".into())));
         assert_eq!(target_of(None, &args("prog --crom-describe")), Some(Target::Stdout));
         assert_eq!(target_of(None, &args("prog --ros-args -p a:=1 --crom-describe")), Some(Target::Stdout));
         assert_eq!(target_of(Some("0"), &args("prog --crom-describe")), Some(Target::Stdout));

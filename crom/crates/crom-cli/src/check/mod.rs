@@ -1,0 +1,756 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! `crom check`: whether the components of a system fit together, before it runs.
+//!
+//! What each component declares comes from `--crom-describe` (or from a file with the
+//! same form); the system adds what is outside it (`external`), the topics with several
+//! writers on purpose (`multi`) and the paths that must be quick (`chains`). Every
+//! problem is found at once, each said with the components it is about.
+
+pub mod collect;
+pub mod live;
+
+use crate::deploy::system::Chain;
+use crom::yaml::{parse, unquoted, Yaml};
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+/// The kinds of port a component has, as a description names them.
+pub const KINDS: [&str; 6] = ["inputs", "outputs", "services", "clients", "actions", "action_clients"];
+
+/// Topics every ROS 2 system writes from many places.
+const ALWAYS_MULTI: [&str; 2] = ["/tf", "/tf_static"];
+
+/// A duration as descriptions and systems write it: `30ms`, `1500us`, `2s`, `0.5s`, `100ns`.
+pub fn duration(text: &str) -> Result<Duration, String> {
+    let text = text.trim();
+    let bad = || format!("'{text}' is not a duration (as 30ms, 1500us, 2s)");
+    let at = text.find(|c: char| c.is_ascii_alphabetic()).ok_or_else(bad)?;
+    let (number, unit) = text.split_at(at);
+    let scale = match unit {
+        "ns" => 1e-9,
+        "us" => 1e-6,
+        "ms" => 1e-3,
+        "s" => 1.0,
+        _ => return Err(bad()),
+    };
+    let number: f64 = number.trim().parse().map_err(|_| bad())?;
+    if !number.is_finite() || number < 0.0 || number * scale > 1e9 {
+        return Err(bad());
+    }
+    Ok(Duration::from_secs_f64(number * scale))
+}
+
+/// A duration as `crom check` says it.
+pub fn duration_text(d: Duration) -> String {
+    crom::describe::duration_text(d)
+}
+
+/// A port: what flows through it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Port {
+    /// `pkg/msg/Name`, `pkg/srv/Name` or `pkg/action/Name`.
+    pub ros_type: String,
+    /// `RIHS01_...`; empty when unknown.
+    pub hash: String,
+    /// How old a value it reads may be (inputs).
+    pub max_age: Option<Duration>,
+}
+
+/// A cycle of a component.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cycle {
+    /// Its name; `None` for the main one.
+    pub name: Option<String>,
+    /// Time between two cycles.
+    pub period: Duration,
+    /// How long a cycle may take.
+    pub deadline: Duration,
+}
+
+/// What a component declares.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Component {
+    /// Its full name.
+    pub fqn: String,
+    /// Where it was learnt from: `process talker`, `file d.yaml`, `ROS 2`...
+    pub from: String,
+    /// What runs it (`python3.12`), when known.
+    pub program: Option<String>,
+    /// A ROS 2 node seen in a running system: what it reads is not checked.
+    pub ros2: bool,
+    /// Its cycles.
+    pub cycles: Vec<Cycle>,
+    /// Its ports by kind (one of [`KINDS`]) and name.
+    pub ports: BTreeMap<String, BTreeMap<String, Port>>,
+}
+
+impl Component {
+    fn has(&self, kind: &str, name: &str) -> bool {
+        self.ports.get(kind).is_some_and(|p| p.contains_key(name))
+    }
+
+    /// Whether Python runs it.
+    pub fn is_python(&self) -> bool {
+        self.program.as_deref().is_some_and(|p| p.starts_with("python"))
+    }
+
+    // The longest a value can wait for it and be worked on: a period to be seen, a
+    // deadline to be written. `None` without cycles.
+    fn worst(&self) -> Option<Duration> {
+        self.cycles.iter().map(|c| c.period + c.deadline).max()
+    }
+}
+
+// The node name of a key of a file: `controller` is `/controller`.
+fn node_name(key: &str) -> Option<String> {
+    let name = if key.starts_with('/') { key.to_string() } else { format!("/{key}") };
+    let (ns, node) = name.rsplit_once('/')?;
+    crom_core::names::node_fqn(if ns.is_empty() { "/" } else { ns }, node).ok()
+}
+
+fn scalar(node: &Yaml) -> Option<String> {
+    match node {
+        Yaml::Scalar(s) if !unquoted(s).is_empty() => Some(unquoted(s).into_owned()),
+        _ => None,
+    }
+}
+
+fn map<'a>(node: &'a Yaml, at: &str, errors: &mut Vec<String>) -> &'a [(String, Yaml)] {
+    match node {
+        Yaml::Map(entries) => entries,
+        _ => {
+            errors.push(format!("{at}: expected names and values below it"));
+            &[]
+        }
+    }
+}
+
+fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) -> Option<Cycle> {
+    let (mut period, mut deadline) = (None, None);
+    for (key, value) in map(node, at, errors) {
+        let text = scalar(value);
+        match (key.as_str(), text) {
+            ("rate", Some(t)) => match t.parse::<f64>() {
+                Ok(hz) if hz.is_finite() && hz > 0.0 && hz <= 1e9 => period = Some(Duration::from_secs_f64(1.0 / hz)),
+                _ => errors.push(format!("{at}.rate: '{t}' is not a rate in hertz")),
+            },
+            ("deadline", Some(t)) => match duration(&t) {
+                Ok(d) if !d.is_zero() => deadline = Some(d),
+                _ => errors.push(format!("{at}.deadline: '{t}' is not a duration, as 5ms")),
+            },
+            ("realtime" | "cpu" | "start", Some(_)) => {}
+            (key, _) => errors.push(format!("{at}: unexpected '{key}'")),
+        }
+    }
+    let Some(period) = period else {
+        errors.push(format!("{at}: 'rate' is missing"));
+        return None;
+    };
+    Some(Cycle { name, period, deadline: deadline.unwrap_or(period) })
+}
+
+fn port(node: &Yaml, at: &str, kind: &str, errors: &mut Vec<String>) -> Port {
+    let mut port = Port::default();
+    for (key, value) in map(node, at, errors) {
+        match (key.as_str(), scalar(value)) {
+            ("type", Some(t)) => port.ros_type = t,
+            ("hash", Some(h)) if h.starts_with("RIHS01_") => port.hash = h,
+            ("max_age", Some(t)) if kind == "inputs" => match duration(&t) {
+                Ok(d) => port.max_age = Some(d),
+                Err(e) => errors.push(format!("{at}.max_age: {e}")),
+            },
+            ("local", Some(_)) => {}
+            (key, _) => errors.push(format!("{at}: unexpected '{key}'")),
+        }
+    }
+    if port.ros_type.is_empty() {
+        errors.push(format!("{at}: 'type' is missing"));
+    }
+    port
+}
+
+/// The components a description declares, learnt `from` somewhere; or every mistake in it.
+/// The form `--crom-describe` writes; a parameter file with `crom:` blocks is one too, and
+/// its nodes without a `crom:` block are only parameters.
+pub fn read(text: &str, from: &str) -> Result<Vec<Component>, String> {
+    let root = parse(text).map_err(|e| format!("{from}: {e}"))?;
+    let mut errors = Vec::new();
+    let mut program = None;
+    let mut found = Vec::new();
+    for (key, node) in map(&root, from, &mut errors) {
+        let at = format!("{from}: {key}");
+        if key == "crom__describe" {
+            for (k, v) in map(node, &at, &mut errors) {
+                match (k.as_str(), scalar(v)) {
+                    ("version", Some(v)) if v == crom::describe::VERSION.to_string() => {}
+                    ("version", v) => errors.push(format!(
+                        "{at}.version: {} is not {} (a crom of another version wrote it)",
+                        v.unwrap_or_default(),
+                        crom::describe::VERSION
+                    )),
+                    ("program", p) => program = p,
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        let Some(crom) = map(node, &at, &mut errors).iter().find(|(k, _)| k == "crom").map(|(_, v)| v) else {
+            continue;
+        };
+        let Some(fqn) = node_name(key) else {
+            errors.push(format!("{at}: not the name of a node"));
+            continue;
+        };
+        let mut c = Component { fqn, from: from.to_string(), ..Component::default() };
+        for (k, v) in map(crom, &format!("{at}.crom"), &mut errors) {
+            let at = format!("{at}.crom.{k}");
+            match k.as_str() {
+                "cycle" => c.cycles.extend(cycle(None, v, &at, &mut errors)),
+                "cycles" => {
+                    for (name, node) in map(v, &at, &mut errors) {
+                        c.cycles.extend(cycle(Some(name.clone()), node, &format!("{at}.{name}"), &mut errors));
+                    }
+                }
+                kind if KINDS.contains(&kind) => {
+                    let ports = c.ports.entry(kind.to_string()).or_default();
+                    for (name, node) in map(v, &at, &mut errors) {
+                        if crom_core::names::resolve("/", "crom", name).ok().as_deref() != Some(name.as_str()) {
+                            errors.push(format!("{at}: '{name}' is not a full name, as /scan"));
+                        }
+                        ports.insert(name.clone(), port(node, &format!("{at}.{name}"), kind, &mut errors));
+                    }
+                }
+                "parameters" => {}
+                other => errors.push(format!("{at}: unexpected '{other}'")),
+            }
+        }
+        found.push(c);
+    }
+    for c in &mut found {
+        c.program.clone_from(&program);
+    }
+    if errors.is_empty() {
+        Ok(found)
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+/// How bad a finding is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    /// The system does not fit together: `crom check` fails.
+    Error,
+    /// It may not: said, and it does not fail.
+    Warning,
+    /// What was found, for the record (the bound of a chain).
+    Note,
+}
+
+/// One thing `crom check` says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    /// How bad.
+    pub level: Level,
+    /// What, with the names it is about.
+    pub text: String,
+}
+
+fn error(text: String) -> Finding {
+    Finding { level: Level::Error, text }
+}
+
+fn warning(text: String) -> Finding {
+    Finding { level: Level::Warning, text }
+}
+
+/// What is checked: the components and what the system says around them.
+#[derive(Debug, Clone, Default)]
+pub struct Setup {
+    /// Every component known.
+    pub components: Vec<Component>,
+    /// Names written or served outside (patterns with `*`).
+    pub external: Vec<String>,
+    /// Topics with several writers on purpose.
+    pub multi: Vec<String>,
+    /// Paths that must be quick.
+    pub chains: Vec<Chain>,
+    /// Processes whose ports are unknown: they may write what nobody else does.
+    pub unknown: Vec<String>,
+    /// The ages of what is read are known (not in a running system).
+    pub ages_known: bool,
+}
+
+fn matches_any(patterns: &[String], name: &str) -> bool {
+    patterns.iter().any(|p| crom_core::policy::matches(p, name))
+}
+
+fn list(names: &[&str]) -> String {
+    names.join(", ")
+}
+
+// Who has a port of `kind` called `name`.
+fn having<'a>(components: &'a [Component], kind: &str, name: &str) -> Vec<&'a Component> {
+    components.iter().filter(|c| c.has(kind, name)).collect()
+}
+
+/// Everything wrong in `setup`, errors first; the bounds of its chains at the end.
+pub fn check(setup: &Setup) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let cs = &setup.components;
+
+    // The same component twice.
+    let mut seen: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for c in cs {
+        seen.entry(&c.fqn).or_default().push(&c.from);
+    }
+    for (fqn, froms) in &seen {
+        if froms.len() > 1 {
+            out.push(error(format!(
+                "{fqn} is there {} times ({}): node names must be unique",
+                froms.len(),
+                list(froms)
+            )));
+        }
+    }
+
+    // Every name, with every port on it.
+    let families =
+        [("topic", "outputs", "inputs"), ("service", "services", "clients"), ("action", "actions", "action_clients")];
+    for (family, own, use_) in families {
+        let mut names: BTreeSet<&str> = BTreeSet::new();
+        for c in cs {
+            for kind in [own, use_] {
+                names.extend(c.ports.get(kind).into_iter().flat_map(|p| p.keys().map(String::as_str)));
+            }
+        }
+        for name in names {
+            let owners = having(cs, own, name);
+            let users = having(cs, use_, name);
+            // One type, one definition.
+            let mut types: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+            let mut hashes: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+            for (c, kind) in owners.iter().map(|c| (c, own)).chain(users.iter().map(|c| (c, use_))) {
+                let p = &c.ports[kind][name];
+                types.entry(&p.ros_type).or_default().push(&c.fqn);
+                if !p.hash.is_empty() {
+                    hashes.entry(&p.hash).or_default().push(&c.fqn);
+                }
+            }
+            for who in types.values_mut().chain(hashes.values_mut()) {
+                who.sort_unstable();
+            }
+            let said = |m: &BTreeMap<&str, Vec<&str>>| {
+                m.iter().map(|(t, who)| format!("{t} ({})", list(who))).collect::<Vec<_>>().join(", ")
+            };
+            if types.len() > 1 {
+                out.push(error(format!("{name} has {} types: {}", types.len(), said(&types))));
+            } else if hashes.len() > 1 {
+                let ty = types.keys().next().copied().unwrap_or_default();
+                let who: Vec<String> = hashes.values().map(|w| list(w)).collect();
+                out.push(error(format!(
+                    "{name}: {ty} is not the same message for {}: built from different definitions",
+                    who.join(" and ")
+                )));
+            }
+            // Someone at the other side.
+            let external = matches_any(&setup.external, name);
+            if owners.is_empty() && !external {
+                let mut readers: Vec<&str> = users.iter().filter(|c| !c.ros2).map(|c| c.fqn.as_str()).collect();
+                readers.sort_unstable();
+                if !readers.is_empty() {
+                    let ty = users[0].ports[use_][name].ros_type.as_str();
+                    let one = readers.len() == 1;
+                    let (verb, nobody) = match family {
+                        "topic" => (if one { "reads" } else { "read" }, "nobody writes it"),
+                        "service" => (if one { "calls" } else { "call" }, "nobody serves it"),
+                        _ => (if one { "calls the action" } else { "call the action" }, "nobody serves it"),
+                    };
+                    let whom = format!("{} {verb} {name} ({ty})", list(&readers));
+                    if setup.unknown.is_empty() {
+                        out.push(error(format!("{whom}: {nobody}, and it is not external")));
+                    } else {
+                        out.push(warning(format!(
+                            "{whom}: {nobody} of what was described; perhaps {} (not described); \
+                             add it to external: if it comes from outside",
+                            setup.unknown.join(" or ")
+                        )));
+                    }
+                }
+            }
+            // One writer, one server.
+            let mut fqns: Vec<&str> = owners.iter().map(|c| c.fqn.as_str()).collect();
+            fqns.sort_unstable();
+            if owners.len() > 1 {
+                match family {
+                    "topic" if !matches_any(&setup.multi, name) && !ALWAYS_MULTI.contains(&name) => {
+                        out.push(error(format!(
+                            "{name} has {} writers ({}): add it to multi: if that is meant",
+                            owners.len(),
+                            list(&fqns)
+                        )))
+                    }
+                    "topic" => {}
+                    _ => out.push(error(format!(
+                        "{name} is served by {} ({}): a call would go to any of them",
+                        owners.len(),
+                        list(&fqns)
+                    ))),
+                }
+            }
+            // Fresh enough.
+            if family == "topic" && setup.ages_known {
+                for reader in &users {
+                    let Some(age) = reader.ports[use_][name].max_age else { continue };
+                    for writer in &owners {
+                        let Some(fastest) = writer.cycles.iter().map(|c| c.period).min() else { continue };
+                        let worst = writer.worst().unwrap_or(fastest);
+                        if age < fastest {
+                            out.push(error(format!(
+                                "{} reads {name} with max_age {}: {} writes it every {}, so it is often older",
+                                reader.fqn,
+                                duration_text(age),
+                                writer.fqn,
+                                duration_text(fastest)
+                            )));
+                        } else if age < worst {
+                            out.push(warning(format!(
+                                "{} reads {name} with max_age {}: {} writes it every {}, up to {} old when it runs late",
+                                reader.fqn,
+                                duration_text(age),
+                                writer.fqn,
+                                duration_text(fastest),
+                                duration_text(worst)
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Names said to be outside or multi that nothing here uses: a mistake in the file.
+    for pattern in &setup.external {
+        let used =
+            cs.iter().any(|c| c.ports.values().flat_map(|p| p.keys()).any(|n| crom_core::policy::matches(pattern, n)));
+        if !used {
+            out.push(warning(format!("external: nothing here reads or calls {pattern}")));
+        }
+    }
+    for pattern in &setup.multi {
+        let used = cs
+            .iter()
+            .any(|c| c.ports.get("outputs").is_some_and(|p| p.keys().any(|n| crom_core::policy::matches(pattern, n))));
+        if !used {
+            out.push(warning(format!("multi: nothing here writes {pattern}")));
+        }
+    }
+
+    out.extend(loops(cs));
+    for chain in &setup.chains {
+        out.push(chain_finding(chain, cs));
+    }
+    out.sort_by_key(|f| f.level);
+    out
+}
+
+// Loops of data among components that have no cycle: each value may set off the next
+// without end. With a cycle on the way there is always a period between two turns.
+fn loops(cs: &[Component]) -> Vec<Finding> {
+    let index: BTreeMap<&str, usize> = cs.iter().enumerate().map(|(i, c)| (c.fqn.as_str(), i)).collect();
+    let mut next: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); cs.len()];
+    for (i, writer) in cs.iter().enumerate() {
+        for topic in writer.ports.get("outputs").into_iter().flat_map(|p| p.keys()) {
+            for reader in having(cs, "inputs", topic) {
+                next[i].insert(index[reader.fqn.as_str()]);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for group in strongly_connected(&next) {
+        let looped = group.len() > 1 || next[group[0]].contains(&group[0]);
+        if looped && group.iter().all(|&i| cs[i].cycles.is_empty()) {
+            let mut names: Vec<&str> = group.iter().map(|&i| cs[i].fqn.as_str()).collect();
+            names.sort_unstable();
+            out.push(warning(format!(
+                "{} feed each other without a cycle: each value may set off the next without end",
+                list(&names)
+            )));
+        }
+    }
+    out
+}
+
+// Tarjan's components of a graph, each a list of its nodes.
+fn strongly_connected(next: &[BTreeSet<usize>]) -> Vec<Vec<usize>> {
+    struct State<'a> {
+        next: &'a [BTreeSet<usize>],
+        index: Vec<Option<usize>>,
+        low: Vec<usize>,
+        on_stack: Vec<bool>,
+        stack: Vec<usize>,
+        count: usize,
+        groups: Vec<Vec<usize>>,
+    }
+    fn visit(s: &mut State, v: usize) {
+        s.index[v] = Some(s.count);
+        s.low[v] = s.count;
+        s.count += 1;
+        s.stack.push(v);
+        s.on_stack[v] = true;
+        for &w in s.next[v].iter() {
+            match s.index[w] {
+                None => {
+                    visit(s, w);
+                    s.low[v] = s.low[v].min(s.low[w]);
+                }
+                Some(i) if s.on_stack[w] => s.low[v] = s.low[v].min(i),
+                Some(_) => {}
+            }
+        }
+        if Some(s.low[v]) == s.index[v] {
+            let mut group = Vec::new();
+            while let Some(w) = s.stack.pop() {
+                s.on_stack[w] = false;
+                group.push(w);
+                if w == v {
+                    break;
+                }
+            }
+            s.groups.push(group);
+        }
+    }
+    let n = next.len();
+    let mut s = State {
+        next,
+        index: vec![None; n],
+        low: vec![0; n],
+        on_stack: vec![false; n],
+        stack: Vec::new(),
+        count: 0,
+        groups: Vec::new(),
+    };
+    for v in 0..n {
+        if s.index[v].is_none() {
+            visit(&mut s, v);
+        }
+    }
+    s.groups
+}
+
+// A chain: whether it is there, and how long it may take at most.
+fn chain_finding(chain: &Chain, cs: &[Component]) -> Finding {
+    let at = format!("chain {} ({})", chain.name, chain.path.join(" → "));
+    let mut problems = Vec::new();
+    let mut total = Duration::ZERO;
+    let mut parts = Vec::new();
+    for (i, name) in chain.path.iter().enumerate().filter(|(i, _)| i % 2 == 1) {
+        let (before, after) = (&chain.path[i - 1], &chain.path[i + 1]);
+        let Some(c) = cs.iter().find(|c| &c.fqn == name) else {
+            problems.push(format!("{name} is not a component here"));
+            continue;
+        };
+        if !c.has("inputs", before) {
+            problems.push(format!("{name} does not read {before}"));
+        }
+        if !c.has("outputs", after) {
+            problems.push(format!("{name} does not write {after}"));
+        }
+        if c.is_python() {
+            problems.push(format!(
+                "{name} runs in Python ({}): its time is not bounded (garbage collector, interpreter)",
+                c.program.as_deref().unwrap_or_default()
+            ));
+        }
+        match c.worst() {
+            Some(worst) => {
+                total += worst;
+                let main = c.cycles.iter().max_by_key(|c| c.period + c.deadline).expect("it has cycles");
+                parts.push(format!(
+                    "{name} {} period + {} deadline",
+                    duration_text(main.period),
+                    duration_text(main.deadline)
+                ));
+            }
+            None => problems.push(format!("{name} has no cycle: its time cannot be bounded")),
+        }
+    }
+    if !problems.is_empty() {
+        return error(format!("{at}: {}", problems.join("; ")));
+    }
+    let bound = format!("at most {} (limit {})", duration_text(total), duration_text(chain.max_latency));
+    if total > chain.max_latency {
+        error(format!("{at}: {bound}: {}", parts.join(", ")))
+    } else {
+        Finding { level: Level::Note, text: format!("{at}: {bound}") }
+    }
+}
+
+/// The findings as `crom check` prints them, after `header`, and how many errors there are.
+pub fn report(header: &str, findings: &[Finding]) -> (String, usize) {
+    let mut out = format!("{header}\n");
+    for f in findings {
+        let mark = match f.level {
+            Level::Error => "!",
+            Level::Warning => "~",
+            Level::Note => " ",
+        };
+        out.push_str(&format!("  {mark} {}\n", f.text));
+    }
+    let errors = findings.iter().filter(|f| f.level == Level::Error).count();
+    let warnings = findings.iter().filter(|f| f.level == Level::Warning).count();
+    let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+    let fine = if errors == 0 { "fine: " } else { "" };
+    out.push_str(&format!("{fine}{}, {}\n", plural(errors, "error"), plural(warnings, "warning")));
+    (out, errors)
+}
+
+/// What `crom check` was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    /// The system; `crom.system.yaml` here if there is one.
+    pub file: Option<std::path::PathBuf>,
+    /// Descriptions written before (by `--crom-describe` or by hand).
+    pub descriptions: Vec<std::path::PathBuf>,
+    /// Look at the running domain instead of asking the processes.
+    pub live: bool,
+    /// How long each process has to describe itself.
+    pub timeout: Duration,
+}
+
+impl Default for Request {
+    fn default() -> Self {
+        Request { file: None, descriptions: Vec::new(), live: false, timeout: collect::TIMEOUT }
+    }
+}
+
+/// Reads the arguments after `check`.
+pub fn parse_args(args: &[&str]) -> Result<Request, String> {
+    let mut r = Request::default();
+    let mut it = args.iter();
+    while let Some(word) = it.next() {
+        match *word {
+            "--file" => r.file = Some(it.next().ok_or("check: --file needs a file")?.into()),
+            "--live" => r.live = true,
+            "--timeout" => {
+                r.timeout = it
+                    .next()
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .filter(|s| s.is_finite() && *s > 0.0 && *s <= 3600.0)
+                    .map(Duration::from_secs_f64)
+                    .ok_or("check: --timeout needs seconds, from more than 0 to 3600")?
+            }
+            w if w.starts_with('-') => return Err(format!("check: unexpected argument '{w}'")),
+            w => r.descriptions.push(w.into()),
+        }
+    }
+    if r.live && !r.descriptions.is_empty() {
+        return Err("check: --live looks at the running domain; descriptions are for a check before it runs".into());
+    }
+    Ok(r)
+}
+
+fn setup_of(system: Option<&crate::deploy::system::System>) -> Setup {
+    let mut setup = Setup { ages_known: true, ..Setup::default() };
+    if let Some(s) = system {
+        setup.external.clone_from(&s.external);
+        setup.multi.clone_from(&s.multi);
+        setup.chains.clone_from(&s.chains);
+    }
+    setup
+}
+
+fn header(start: String, setup: &Setup) -> String {
+    let mut h = start;
+    if !setup.unknown.is_empty() {
+        h.push_str(&format!(" (not described: {})", setup.unknown.join(", ")));
+    }
+    if !setup.external.is_empty() {
+        h.push_str(&format!("; external: {}", setup.external.join(", ")));
+    }
+    h
+}
+
+/// `crom check` of the processes of `system` (its file is `file`) and of `descriptions`:
+/// the report, and how many errors it found.
+pub fn check_system(
+    system: Option<&crate::deploy::system::System>,
+    file: &std::path::Path,
+    descriptions: &[std::path::PathBuf],
+    timeout: Duration,
+) -> Result<(String, usize), String> {
+    let mut setup = setup_of(system);
+    let mut findings = Vec::new();
+    let mut said = Vec::new();
+    if let Some(system) = system {
+        let workspace = file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+        let collected = collect::collect(system, workspace, timeout)?;
+        said.push(format!("{} process{}", collected.processes, if collected.processes == 1 { "" } else { "es" }));
+        setup.components = collected.components;
+        setup.unknown = collected.unknown;
+        findings = collected.findings;
+    }
+    for d in descriptions {
+        let text = std::fs::read_to_string(d).map_err(|e| format!("cannot read {}: {e}", d.display()))?;
+        match read(&text, &d.display().to_string()) {
+            Ok(found) => setup.components.extend(found),
+            Err(e) => findings.push(error(e)),
+        }
+    }
+    if !descriptions.is_empty() {
+        said.push(format!("{} file{}", descriptions.len(), if descriptions.len() == 1 { "" } else { "s" }));
+    }
+    let n = setup.components.len();
+    let start = format!("crom check: {n} component{} in {}", if n == 1 { "" } else { "s" }, said.join(" and "));
+    findings.extend(check(&setup));
+    findings.sort_by_key(|f| f.level);
+    Ok(report(&header(start, &setup), &findings))
+}
+
+/// `crom check --live`: the running domain, with what `system` says around it.
+pub fn check_live(system: Option<&crate::deploy::system::System>, view: &crate::View) -> (String, usize) {
+    let mut setup = setup_of(system);
+    setup.ages_known = false;
+    setup.components = live::components(view);
+    let n = setup.components.len();
+    let ros2 = setup.components.iter().filter(|c| c.ros2).count();
+    let start = format!(
+        "crom check --live: {n} component{} running ({ros2} of them ROS 2 nodes); max_age is only in \
+         descriptions: freshness not checked",
+        if n == 1 { "" } else { "s" }
+    );
+    let findings = check(&setup);
+    report(&header(start, &setup), &findings)
+}
+
+/// Runs a request: the report, and how many errors it found.
+pub fn run(request: &Request, domain: Option<&crom::Domain>) -> Result<(String, usize), String> {
+    let default = std::path::PathBuf::from(crate::deploy::system::FILE);
+    let file = request.file.clone().unwrap_or_else(|| default.clone());
+    let system = if request.file.is_some() || default.exists() { Some(crate::deploy::load(&file)?) } else { None };
+    if request.live {
+        let domain = domain.ok_or("check --live: no domain to look at")?;
+        return Ok(check_live(system.as_ref(), &crate::View::take(domain)?));
+    }
+    if system.is_none() && request.descriptions.is_empty() {
+        return Err(format!(
+            "check: no {} here, and no descriptions: say what to check (--file F, or files written \
+             with CROM_DESCRIBE)",
+            crate::deploy::system::FILE
+        ));
+    }
+    check_system(system.as_ref(), &file, &request.descriptions, request.timeout)
+}
