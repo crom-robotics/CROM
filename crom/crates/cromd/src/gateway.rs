@@ -308,6 +308,14 @@ impl Gateway {
         // Rewiring for the programs of this machine and the daemons of the others.
         let rewire = crate::rewire::Rewire::start(&session, &config.domain, &zid, &host, hosts.clone())
             .map_err(|e| GatewayError::Io(std::io::Error::other(e)))?;
+        // Without it, the readers look at /proc as before: worth a warning, not a failure.
+        let lifelines = match crom_shm::lifeline::Watcher::start(config.domain.shm_dir()) {
+            Ok(watcher) => Some(watcher),
+            Err(e) => {
+                eprintln!("cromd: the writers of this machine are not watched ({e}): readers look at /proc");
+                None
+            }
+        };
 
         // The clock of the domain: read to stamp what comes from outside, and driven by
         // `/clock` when it has to be (see `sync_clock`). A new daemon starts unpinned.
@@ -340,6 +348,7 @@ impl Gateway {
             _daemons: daemons,
             _presence: presence,
             _rewire: rewire,
+            _lifelines: lifelines,
             _lock: lock,
             written_graph: None,
             next_id: 0,
@@ -494,6 +503,9 @@ struct State {
     _presence: Token,
     // Rewiring for this machine's programs and the other daemons; goes with the state.
     _rewire: crate::rewire::Rewire,
+    // Who of this machine dies, marked as soon as the kernel says it (D-47): the readers
+    // know it without a system call while this runs. Stops with the state.
+    _lifelines: Option<crom_shm::lifeline::Watcher>,
     // Held for as long as the gateway runs.
     _lock: crom_shm::FileLock,
     // Text of the graph snapshot on disk, to rewrite it only when it changes.

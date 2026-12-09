@@ -14,3 +14,7 @@ workspace = true
 crom-core = { path = "../crom-core" }
 crom-idl = { path = "../crom-idl" }
 crom-shm = { path = "../crom-shm" }
+
+[dev-dependencies]
+# Only to count the system calls of the data path (tests/no_syscalls.rs).
+libc = "0.2"

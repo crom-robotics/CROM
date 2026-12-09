@@ -83,6 +83,8 @@ pub struct Reader {
     hazard: Map,
     writer_pid: u32,
     writer_start: u64,
+    // Where the death of the writer is said without a system call; `None` if it made none.
+    lifeline: Option<crate::lifeline::Lifeline>,
     last_seq: u64,
 }
 
@@ -164,7 +166,21 @@ impl Reader {
         let word = entry_word(id, entry_pid(claiming), ENTRY_ACTIVE);
         entry.word.store(word, SeqCst);
         registry.bump();
-        Ok(Self { paths, data, geometry, registry, nonce, index, word, hazard, writer_pid, writer_start, last_seq: 0 })
+        let lifeline = crate::lifeline::Lifeline::open(base, writer_pid, writer_start);
+        Ok(Self {
+            paths,
+            data,
+            geometry,
+            registry,
+            nonce,
+            index,
+            word,
+            hazard,
+            writer_pid,
+            writer_start,
+            lifeline,
+            last_seq: 0,
+        })
     }
 
     fn create_hazard(paths: &Paths, nonce: u64, id: u64) -> Result<Map> {
@@ -376,10 +392,32 @@ impl Reader {
 
     /// Whether the writer process is running and has not closed the slot.
     ///
-    /// Reads `/proc`: not for the real-time path.
+    /// Reads `/proc`: not for the real-time path. A writer found dead is marked in its
+    /// lifeline, for everybody.
     #[must_use]
     pub fn writer_alive(&self) -> bool {
-        self.header().closed.load(SeqCst) == 0 && proc::is_alive(self.writer_pid, self.writer_start)
+        if self.writer_known_gone() {
+            return false;
+        }
+        match &self.lifeline {
+            Some(line) => line.check(),
+            None => proc::is_alive(self.writer_pid, self.writer_start),
+        }
+    }
+
+    /// Whether the writer closed the slot or was found dead, as far as anybody knows. No
+    /// system call: what the daemon or other readers found out, without looking again.
+    #[must_use]
+    pub fn writer_known_gone(&self) -> bool {
+        self.header().closed.load(SeqCst) != 0 || self.lifeline.as_ref().is_some_and(crate::lifeline::Lifeline::dead)
+    }
+
+    /// Whether the watcher of generation `generation` (see
+    /// [`crate::lifeline::WatchView::watching`]) has the writer in hand: its death is then
+    /// known without looking at `/proc`.
+    #[must_use]
+    pub fn writer_watched_by(&self, generation: u32) -> bool {
+        self.lifeline.as_ref().is_some_and(|line| line.watched_by(generation))
     }
 
     /// Largest payload of the slot.

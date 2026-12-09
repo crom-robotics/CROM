@@ -112,6 +112,9 @@ mod history;
 mod inspect;
 #[cfg(not(loom))]
 mod layout;
+/// Whether a process that writes topics is alive, without a system call (D-47).
+#[cfg(not(loom))]
+pub mod lifeline;
 #[cfg(not(loom))]
 mod lock;
 #[cfg(not(loom))]

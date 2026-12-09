@@ -44,7 +44,7 @@ impl TestDir {
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             // The change counter of the directory stays for as long as the directory.
-            .filter(|name| name != ".epoch")
+            .filter(|name| name != ".epoch" && name != "lifelines")
             .collect();
         names.sort();
         names

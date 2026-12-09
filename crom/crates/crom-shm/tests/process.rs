@@ -418,11 +418,15 @@ fn killed_writer_leftovers_are_removed_by_remove_stale() {
     assert_eq!(kid.line(), "ready");
     let mut reader_kid = Kid::spawn("pin_and_hang", dir.path(), 0);
     assert!(reader_kid.line().starts_with("pinned seq=5"));
+    // The writer has its lifeline; the reader, which writes nothing, has none.
+    assert_eq!(crom_shm::lifeline::listed(dir.path()).len(), 1);
     kid.kill9();
     reader_kid.kill9();
     assert_eq!(dir.files().len(), 3, "data, registry and one hazard: {:?}", dir.files());
     assert!(remove_stale(dir.path(), SLOT).unwrap());
     assert!(dir.files().is_empty());
+    // What the killed writer left of its lifeline goes with its slot.
+    assert!(crom_shm::lifeline::listed(dir.path()).is_empty());
     assert!(!remove_stale(dir.path(), SLOT).unwrap());
 }
 

@@ -9,6 +9,7 @@ dependencies = [
  "crom-core",
  "crom-idl",
  "crom-shm",
+ "libc",
 ]
 
 [[package]]

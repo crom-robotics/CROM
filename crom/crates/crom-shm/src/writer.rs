@@ -106,6 +106,8 @@ pub struct Writer {
     wakes: u64,
     /// Change counter of the directory, bumped when the slot appears and goes.
     epoch: Epoch,
+    /// The lifeline of this process, while it has writers (D-47).
+    lifeline: Option<crate::lifeline::Own>,
 }
 
 impl std::fmt::Debug for Writer {
@@ -125,6 +127,8 @@ impl Writer {
     pub fn create(base: &Path, name: &str, type_hash: &[u8; TYPE_HASH_LEN], config: WriterConfig) -> Result<Self> {
         let paths = Paths::new(base, name)?;
         let geometry = config.geometry()?;
+        // Before the slot can be found: whoever reads it can tell at once if we die.
+        let lifeline = crate::lifeline::own(base);
         for _attempt in 0..2 {
             let epoch = Epoch::open(base)?;
             match Self::try_create(&paths, name, type_hash, geometry, config.max_readers, epoch) {
@@ -133,7 +137,8 @@ impl Writer {
                         return Err(Error::AlreadyExists);
                     }
                 }
-                Ok(writer) => {
+                Ok(mut writer) => {
+                    writer.lifeline = lifeline;
                     // Readers of the topic find the new slot without polling.
                     writer.epoch.bump();
                     return Ok(writer);
@@ -161,10 +166,12 @@ impl Writer {
         if !remove_stale(base, name)? && paths.data().exists() {
             return Err(Error::AlreadyExists);
         }
+        let lifeline = crate::lifeline::own(base);
         // Dropped, and its file with it, if the slot cannot be made.
         let history = HistoryWriter::create(&history_path(base, name)?, geometry.capacity, depth)?;
         let epoch = Epoch::open(base)?;
-        let writer = Self::try_create(&paths, name, type_hash, geometry, config.max_readers, epoch)?;
+        let mut writer = Self::try_create(&paths, name, type_hash, geometry, config.max_readers, epoch)?;
+        writer.lifeline = lifeline;
         // Readers of the topic find the new slot without polling.
         writer.epoch.bump();
         Ok((writer, history))
@@ -254,6 +261,7 @@ impl Writer {
             latest_idx: 0,
             wakes: 0,
             epoch,
+            lifeline: None,
         })
     }
 
@@ -495,11 +503,16 @@ pub fn remove_stale(base: &Path, name: &str) -> Result<bool> {
         let map = Map::new(&file, HEADER_SIZE, false)?;
         // SAFETY: the mapping holds a whole header; plain fields are immutable.
         let header = unsafe { map.at::<DataHeader>(0) };
-        let alive = header.magic == DATA_MAGIC
-            && header.closed.load(SeqCst) == 0
-            && proc::is_alive(header.writer_pid, header.writer_start);
-        if alive {
+        let process_alive = proc::is_alive(header.writer_pid, header.writer_start);
+        if header.magic == DATA_MAGIC && header.closed.load(SeqCst) == 0 && process_alive {
             return Ok(false);
+        }
+        // A dead process: its lifeline goes too, marked for whoever still has it. One that
+        // only closed this slot keeps its own.
+        if header.magic == DATA_MAGIC && !process_alive {
+            if let Some(line) = crate::lifeline::Lifeline::open(base, header.writer_pid, header.writer_start) {
+                line.mark_dead();
+            }
         }
     }
     // Garbage or orphaned: every file of the slot goes (prefix is unambiguous).

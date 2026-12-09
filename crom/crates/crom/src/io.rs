@@ -159,6 +159,9 @@ struct Sources {
     next_attempt: Instant,
     // How many writers were alive, and when that was found out; `None` after a change.
     alive: std::cell::Cell<Option<(Instant, usize)>>,
+    // The beat of the daemon that watches the writers (D-47): while it is fresh, the
+    // lifelines say who died, without looking at /proc.
+    watch: std::cell::RefCell<Option<crom_shm::lifeline::WatchView>>,
     // What a drain is delivering, and the bytes of what came from histories; reused.
     events: Vec<Event>,
     arena: Vec<u8>,
@@ -192,6 +195,8 @@ impl Sources {
             fresh: Vec::new(),
             next_attempt: Instant::now(),
             alive: std::cell::Cell::new(None),
+            // Found when connecting, not in a cycle; looked for again off the data path.
+            watch: std::cell::RefCell::new(crom_shm::lifeline::WatchView::open(base)),
             events: Vec::new(),
             arena: Vec::new(),
             backlog,
@@ -427,17 +432,44 @@ impl Sources {
         self.writers() > 0
     }
 
-    // No system call unless the writers changed or what is known is older than
-    // `LIVENESS_PERIOD`.
+    // No system call while the daemon watches the writers, or inside a step: what is known
+    // is enough, and is kept up to date between cycles. Otherwise, a look at /proc when
+    // what is known is older than `LIVENESS_PERIOD`.
     fn writers(&self) -> usize {
-        let now = Instant::now();
-        if let Some((at, count)) = self.alive.get() {
-            if now.saturating_duration_since(at) < LIVENESS_PERIOD {
+        if self.watched() || crate::run::in_step() {
+            return self.list.iter().filter(|s| !s.reader.writer_known_gone()).count();
+        }
+        self.look()
+    }
+
+    // Between cycles: the look at /proc a step does not make, unless the daemon makes it.
+    fn check_writers(&self) {
+        if !self.watched() {
+            self.look();
+        }
+    }
+
+    // Whether the daemon watches every writer of the topic right now, each one already in
+    // its hands. No system call.
+    fn watched(&self) -> bool {
+        let watching = self.watch.borrow().as_ref().map_or(0, crom_shm::lifeline::WatchView::watching);
+        watching != 0 && self.list.iter().all(|s| s.reader.writer_watched_by(watching))
+    }
+
+    // Looks at /proc for the writers, at most every `LIVENESS_PERIOD`; who is found dead
+    // is marked for everybody. Also finds the daemon, if it came meanwhile.
+    fn look(&self) -> usize {
+        let at = Instant::now();
+        if let Some((last, count)) = self.alive.get() {
+            if at.saturating_duration_since(last) < LIVENESS_PERIOD {
                 return count;
             }
         }
+        if self.watch.borrow().is_none() {
+            *self.watch.borrow_mut() = crom_shm::lifeline::WatchView::open(&self.base);
+        }
         let count = self.list.iter().filter(|s| s.reader.writer_alive()).count();
-        self.alive.set(Some((now, count)));
+        self.alive.set(Some((at, count)));
         count
     }
 }
@@ -712,6 +744,11 @@ impl RawIn {
     /// How many live writers the topic has, as of the last look.
     pub(crate) fn writers(&self) -> usize {
         self.sources.writers()
+    }
+
+    /// See [`crate::run::Port::between_cycles`].
+    pub(crate) fn check_writers(&self) {
+        self.sources.check_writers();
     }
 }
 
@@ -1120,6 +1157,10 @@ impl<T: Message> Port for In<T> {
     fn port_topic(&self) -> &str {
         self.raw.topic()
     }
+
+    fn between_cycles(&mut self) {
+        self.raw.check_writers();
+    }
 }
 
 /// A topic open for writing.
@@ -1330,6 +1371,10 @@ impl Port for DynIn {
     fn port_topic(&self) -> &str {
         self.raw.topic()
     }
+
+    fn between_cycles(&mut self) {
+        self.raw.check_writers();
+    }
 }
 
 /// A topic open for writing, with values encoded from the type definition at run time.
@@ -1537,6 +1582,10 @@ impl Port for BytesIn {
 
     fn port_topic(&self) -> &str {
         self.raw.topic()
+    }
+
+    fn between_cycles(&mut self) {
+        self.raw.check_writers();
     }
 }
 

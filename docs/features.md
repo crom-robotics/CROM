@@ -408,15 +408,22 @@ A component says things with a level (debug, info, warn, error, fatal). They go 
 console in the format of ROS 2 and to `/rosout`, where the tools of ROS 2 show them, none
 of them lost. Logging never fails the component.
 
-## A data path that does not allocate
+## A data path without allocations or system calls
 
 In steady state, reading and writing a topic, taking the picture of a cycle, publishing
 the status of the component and tracing its steps reserve no memory and make no system
-call besides reading the clock: a test counts the allocations of thousands of cycles and
-fails on the first one. (A message type that itself allocates when it is decoded, like one
-with strings, still does; and so does the moment a writer of a topic appears or leaves.)
-`has_writer` and `writers` tell what was true at most a tenth of a second ago, instead of
-asking the system on every call.
+call: two tests run thousands of cycles, one counting every allocation and the other every
+system call of the thread (through seccomp), and fail on the first one. Waiting for the
+next cycle is the only call a cycle makes, and a late cycle that is said on the console
+writes that line. (A message type that itself allocates when it is decoded, like one with
+strings, still does; and so does the moment a writer of a topic appears or leaves.)
+
+Whether the writers of a topic are alive (`has_writer`, `writers`) is known without asking
+the system either. Each process that writes has a word in shared memory that says it died,
+marked by whoever finds out first: the daemon, told by the kernel the moment it happens,
+or a reader that looks. With the daemon running, nobody else needs to look. Without it,
+the cycles look while they wait for the next one, only if there is time; a step asks
+without a system call, and a program outside cycles looks at most ten times a second.
 
 ## A life cycle for every component
 

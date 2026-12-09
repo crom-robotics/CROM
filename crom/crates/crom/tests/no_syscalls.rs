@@ -1,0 +1,436 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The data path makes no system calls in steady state (D-47): reading, writing and the
+//! cycles of a component. Every system call of the thread under test is seen through a
+//! seccomp filter that hands it to another thread (`SECCOMP_RET_USER_NOTIF`), which notes
+//! it and lets it go on: an exact count, with the name of each call, and no privileges.
+
+use crom::{Begin, Component, Cycle, Domain, Message, MessageError, Options, Schedule};
+use crom_idl::MemorySource;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::SeqCst};
+use std::sync::Mutex;
+use std::time::Duration;
+
+/// Seeing the system calls of one thread.
+mod watch {
+    use super::*;
+
+    #[repr(C)]
+    struct SeccompData {
+        nr: i32,
+        arch: u32,
+        instruction_pointer: u64,
+        args: [u64; 6],
+    }
+
+    #[repr(C)]
+    struct Notif {
+        id: u64,
+        pid: u32,
+        flags: u32,
+        data: SeccompData,
+    }
+
+    #[repr(C)]
+    struct Resp {
+        id: u64,
+        val: i64,
+        error: i32,
+        flags: u32,
+    }
+
+    // <linux/seccomp.h>; the ioctls are _IOWR('!', n, struct), the same on every architecture.
+    const SET_MODE_FILTER: libc::c_ulong = 1;
+    const FLAG_NEW_LISTENER: libc::c_ulong = 1 << 3;
+    const RET_USER_NOTIF: u32 = 0x7fc0_0000;
+    const USER_NOTIF_FLAG_CONTINUE: u32 = 1;
+    const IOCTL_NOTIF_RECV: libc::c_ulong = 0xc050_2100;
+    const IOCTL_NOTIF_SEND: libc::c_ulong = 0xc018_2101;
+
+    /// What the thread under test uses to say which of its calls count.
+    pub struct Gate {
+        counting: AtomicBool,
+    }
+
+    impl Gate {
+        /// From here on, every system call counts. No system call itself.
+        pub fn on(&self) {
+            self.counting.store(true, SeqCst);
+        }
+
+        pub fn off(&self) {
+            self.counting.store(false, SeqCst);
+        }
+    }
+
+    /// Runs `body` on a thread of its own and returns what it returns, with the numbers of
+    /// the system calls it made while its gate was on.
+    pub fn calls<R: Send>(body: impl FnOnce(&Gate) -> R + Send) -> (R, Vec<i64>) {
+        let gate = Gate { counting: AtomicBool::new(false) };
+        let listener = AtomicI32::new(-1);
+        let done = AtomicBool::new(false);
+        let seen = Mutex::new(Vec::new());
+        let result = std::thread::scope(|threads| {
+            threads.spawn(|| supervise(&listener, &done, &gate, &seen));
+            let watched = threads.spawn(|| {
+                let fd = install();
+                // The supervisor takes it from here: telling it is no system call.
+                listener.store(fd, SeqCst);
+                body(&gate)
+            });
+            let result = watched.join();
+            done.store(true, SeqCst);
+            result
+        });
+        let fd = listener.load(SeqCst);
+        if fd >= 0 {
+            // SAFETY: the listener is ours and nobody uses it any more.
+            unsafe { libc::close(fd) };
+        }
+        match result {
+            Ok(r) => (r, seen.into_inner().unwrap()),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
+    // Puts the calling thread under a filter that hands every system call over.
+    fn install() -> i32 {
+        let filter =
+            [libc::sock_filter { code: (libc::BPF_RET | libc::BPF_K) as u16, jt: 0, jf: 0, k: RET_USER_NOTIF }];
+        let program = libc::sock_fprog { len: 1, filter: filter.as_ptr().cast_mut() };
+        // SAFETY: plain system calls with valid arguments; the filter only covers this thread.
+        unsafe {
+            assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0, "no_new_privs");
+            let fd = libc::syscall(libc::SYS_seccomp, SET_MODE_FILTER, FLAG_NEW_LISTENER, std::ptr::addr_of!(program));
+            assert!(
+                fd >= 0,
+                "seccomp with a listener (Linux 5.5 or later) is needed to count system calls: {}",
+                std::io::Error::last_os_error()
+            );
+            fd as i32
+        }
+    }
+
+    fn supervise(listener: &AtomicI32, done: &AtomicBool, gate: &Gate, seen: &Mutex<Vec<i64>>) {
+        let fd = loop {
+            let fd = listener.load(SeqCst);
+            if fd >= 0 {
+                break fd;
+            }
+            if done.load(SeqCst) {
+                return;
+            }
+            std::thread::yield_now();
+        };
+        loop {
+            let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            // SAFETY: one valid pollfd.
+            let ready = unsafe { libc::poll(&mut poll, 1, 50) };
+            if ready > 0 && poll.revents & libc::POLLIN != 0 {
+                // SAFETY: the kernel asks for a zeroed notification to fill.
+                let mut notif: Notif = unsafe { std::mem::zeroed() };
+                // SAFETY: a notification of the size the ioctl says.
+                if unsafe { libc::ioctl(fd, IOCTL_NOTIF_RECV, &mut notif) } != 0 {
+                    // The thread went away meanwhile.
+                    continue;
+                }
+                // The thread is stopped in this call: its gate cannot change meanwhile.
+                if gate.counting.load(SeqCst) {
+                    let nr = i64::from(notif.data.nr);
+                    if nr == libc::SYS_openat {
+                        // Same address space, and the thread waits in this call: its path
+                        // can be read, for the message of a failure.
+                        // SAFETY: the second argument of openat is a C string of the thread.
+                        let path = unsafe { std::ffi::CStr::from_ptr(notif.data.args[1] as *const libc::c_char) };
+                        OPENED.lock().unwrap().push(path.to_string_lossy().into_owned());
+                    }
+                    seen.lock().unwrap().push(nr);
+                }
+                let resp = Resp { id: notif.id, val: 0, error: 0, flags: USER_NOTIF_FLAG_CONTINUE };
+                // SAFETY: a response of the size the ioctl says. An error means the thread
+                // is gone.
+                let _ = unsafe { libc::ioctl(fd, IOCTL_NOTIF_SEND, &resp) };
+            } else if poll.revents & libc::POLLHUP != 0 || (ready == 0 && done.load(SeqCst)) {
+                return;
+            }
+        }
+    }
+
+    /// The files opened while counting, by the last watch.
+    pub static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// The name of a system call, for the message of a failure.
+    pub fn name(nr: i64) -> String {
+        let known = [
+            (libc::SYS_futex, "futex"),
+            (libc::SYS_clock_nanosleep, "clock_nanosleep"),
+            (libc::SYS_clock_gettime, "clock_gettime"),
+            (libc::SYS_openat, "openat"),
+            (libc::SYS_read, "read"),
+            (libc::SYS_write, "write"),
+            (libc::SYS_close, "close"),
+            (libc::SYS_mmap, "mmap"),
+            (libc::SYS_munmap, "munmap"),
+            (libc::SYS_madvise, "madvise"),
+            (libc::SYS_getdents64, "getdents64"),
+            (libc::SYS_statx, "statx"),
+            (libc::SYS_newfstatat, "newfstatat"),
+            (libc::SYS_getpid, "getpid"),
+            (libc::SYS_gettid, "gettid"),
+            (libc::SYS_sched_yield, "sched_yield"),
+            (libc::SYS_kill, "kill"),
+            (libc::SYS_getrandom, "getrandom"),
+        ];
+        known.iter().find(|(n, _)| *n == nr).map_or_else(|| format!("syscall {nr}"), |(_, s)| s.to_string())
+    }
+
+    /// What sleeping until the next cycle uses: the wait, not the primitive.
+    pub fn sleeps(nr: i64) -> bool {
+        #[cfg(target_arch = "x86_64")]
+        if nr == libc::SYS_nanosleep {
+            return true;
+        }
+        nr == libc::SYS_clock_nanosleep
+    }
+}
+
+// A message of fixed size, written straight into the buffer it is given.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Reading {
+    count: u64,
+    value: f64,
+}
+
+impl Message for Reading {
+    const TYPE: &'static str = "test_msgs/msg/Reading";
+    const IN_PLACE: bool = true;
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        out.resize(20, 0);
+        self.encode_into(out).map(|_| ())
+    }
+
+    fn encode_into(&self, buf: &mut [u8]) -> Result<usize, MessageError> {
+        if let Some(dst) = buf.get_mut(..20) {
+            dst[..4].copy_from_slice(&crom::cdr::HEADER_LE);
+            dst[4..12].copy_from_slice(&self.count.to_le_bytes());
+            dst[12..20].copy_from_slice(&self.value.to_le_bytes());
+        }
+        Ok(20)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        let field = |o: usize| -> Result<[u8; 8], MessageError> {
+            bytes.get(o..o + 8).and_then(|b| b.try_into().ok()).ok_or(MessageError(String::new()))
+        };
+        Ok(Reading { count: u64::from_le_bytes(field(4)?), value: f64::from_le_bytes(field(12)?) })
+    }
+}
+
+fn component(dir: &str, name: &str) -> Component<MemorySource> {
+    let mut source = MemorySource::new();
+    source.insert(Reading::TYPE, "uint64 count\nfloat64 value");
+    let domain = Domain::with_dir(7, std::path::Path::new(dir)).unwrap();
+    Component::builder(name).domain(domain).interfaces(source).build().unwrap()
+}
+
+// Waits until the watcher has every writer under `dir` in hand, as a daemon has them a
+// moment after they come.
+fn until_watched(dir: &str) {
+    let base = std::path::Path::new(dir);
+    let start = std::time::Instant::now();
+    loop {
+        let watching = crom_shm::lifeline::WatchView::open(base).map_or(0, |w| w.watching());
+        let lines = crom_shm::lifeline::listed(base);
+        if watching != 0
+            && !lines.is_empty()
+            && lines.iter().all(|&(pid, start)| {
+                crom_shm::lifeline::Lifeline::open(base, pid, start).is_some_and(|l| l.watched_by(watching))
+            })
+        {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "the watcher never took the writers");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+// The calls made, by name, apart from those `allowed` lets through.
+fn unexpected(calls: &[i64], allowed: impl Fn(i64) -> bool) -> Vec<String> {
+    calls.iter().filter(|&&nr| !allowed(nr)).map(|&nr| watch::name(nr)).collect()
+}
+
+#[test]
+fn reading_and_writing_make_no_system_calls() {
+    let dir = format!("/dev/shm/crom-nosyscall-{}-io", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = component(&dir, "node");
+    let mut out = c.connect_out::<Reading>("/reading").unwrap();
+    let mut other = c.connect_out::<Reading>("/reading").unwrap();
+    let mut input = c.connect::<Reading>("/reading").unwrap();
+    let mut bytes = c.connect_bytes("/reading", Reading::TYPE, Options::default()).unwrap();
+    // The daemon, come after the component: the death of a writer is marked as soon as it
+    // happens, and the readers, once they find it (the first round), need not look at /proc.
+    let watcher = crom_shm::lifeline::Watcher::start(std::path::Path::new(&dir)).unwrap();
+    until_watched(&dir);
+    let (rounds, calls) = watch::calls(|gate| {
+        let mut round = |n: u64| {
+            out.set(&Reading { count: n, value: 0.5 }).unwrap();
+            assert!(input.updated().unwrap());
+            assert_eq!(input.get().unwrap().unwrap().count, n);
+            assert!(input.get_fresh(Duration::from_secs(60)).unwrap().is_some());
+            assert!(bytes.take().unwrap().is_some());
+            assert!(bytes.latest().unwrap().is_some() && !bytes.updated().unwrap());
+            out.set(&Reading { count: n, value: 1.5 }).unwrap();
+            other.set(&Reading { count: n, value: 2.5 }).unwrap();
+            let mut sum = 0.0;
+            assert_eq!(input.drain(|m, _| sum += m.value).unwrap(), 2);
+            assert!(input.has_writer() && input.writers() == 2);
+        };
+        // The first round finds the writers.
+        round(1);
+        gate.on();
+        // Longer than the 100 ms the writers of a topic are remembered.
+        let start = std::time::Instant::now();
+        let mut n = 2;
+        while start.elapsed() < Duration::from_millis(300) {
+            round(n);
+            n += 1;
+        }
+        gate.off();
+        n
+    });
+    assert!(rounds > 100, "only {rounds} rounds");
+    assert_eq!(unexpected(&calls, |_| false), Vec::<String>::new(), "the data path made system calls");
+    drop((out, other, input, bytes, c, watcher));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_cycles_of_a_component_make_no_system_calls_but_to_wait() {
+    let dir = format!("/dev/shm/crom-nosyscall-{}-cycle", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // The daemon, there before the component, as it usually is.
+    let watcher = crom_shm::lifeline::Watcher::start(std::path::Path::new(&dir)).unwrap();
+    let mut c = component(&dir, "node");
+    let mut out = c.connect_out::<Reading>("/reading").unwrap();
+    let mut input = c.connect::<Reading>("/reading").unwrap();
+    let mut starving = c.connect::<Reading>("/nobody").unwrap();
+    input.set_max_age(Some(Duration::from_secs(60)));
+    starving.set_max_age(Some(Duration::from_secs(60)));
+    let schedule = Schedule::every(Duration::from_micros(500)).unwrap().handle_signals(false);
+    until_watched(&dir);
+    let (steps, calls) = watch::calls(|gate| {
+        let mut cycle = Cycle::for_component(&c, schedule).unwrap();
+        let mut held = Cycle::for_component_as(&c, "held", schedule).unwrap();
+        let mut one = |n: u64| {
+            out.set(&Reading { count: n, value: 0.25 }).unwrap();
+            let mut ports = (&mut input,);
+            match cycle.begin(&mut ports).unwrap() {
+                Begin::Step(_) => {
+                    let span = cycle.span("work");
+                    assert_eq!(ports.0.get().unwrap().unwrap().count, n);
+                    assert!(ports.0.has_writer());
+                    drop(span);
+                    cycle.end(&mut ports);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+            assert!(matches!(held.begin(&mut &mut starving).unwrap(), Begin::Held(_)));
+        };
+        // The first cycles make the transitions to the starting state and name the stretch.
+        one(1);
+        one(2);
+        gate.on();
+        for n in 3..=600 {
+            one(n);
+        }
+        gate.off();
+        let report = cycle.report();
+        drop((cycle, held));
+        (report.steps, report.deadline_misses)
+    });
+    assert_eq!(steps.0, 600);
+    // A late cycle is said on the console, at once and then at most every ten seconds: that
+    // one line is the only other call, and only on a busy machine.
+    let said = calls.iter().filter(|&&nr| nr == libc::SYS_write).count();
+    assert!(said == 0 || (steps.1 > 0 && said == 1), "{said} lines for {} late cycles", steps.1);
+    assert_eq!(
+        unexpected(&calls, |nr| watch::sleeps(nr) || nr == libc::SYS_write),
+        Vec::<String>::new(),
+        "a cycle made system calls (opened: {:?})",
+        watch::OPENED.lock().unwrap()
+    );
+    drop((out, input, starving, c, watcher));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Without the daemon, the writers are looked at between cycles, when there is time; a step
+// asks without a system call.
+#[test]
+fn without_the_daemon_a_step_still_makes_no_system_calls() {
+    let dir = format!("/dev/shm/crom-nosyscall-{}-alone", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = component(&dir, "node");
+    let mut out = c.connect_out::<Reading>("/reading").unwrap();
+    let mut input = c.connect::<Reading>("/reading").unwrap();
+    let schedule = Schedule::every(Duration::from_millis(2)).unwrap().handle_signals(false);
+    let (steps, calls) = watch::calls(|gate| {
+        let mut cycle = Cycle::for_component(&c, schedule).unwrap();
+        // Long enough for the writers to be looked at again between cycles.
+        for n in 1..=150 {
+            out.set(&Reading { count: n, value: 0.25 }).unwrap();
+            let mut ports = (&mut input,);
+            match cycle.begin(&mut ports).unwrap() {
+                Begin::Step(_) => {
+                    // Only the step counts here: the wait may look at /proc.
+                    if n > 2 {
+                        gate.on();
+                    }
+                    assert_eq!(ports.0.get().unwrap().unwrap().count, n);
+                    assert!(ports.0.has_writer() && ports.0.writers() == 1);
+                    gate.off();
+                    cycle.end(&mut ports);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        let steps = cycle.report().steps;
+        drop(cycle);
+        steps
+    });
+    assert_eq!(steps, 150);
+    assert_eq!(unexpected(&calls, |_| false), Vec::<String>::new(), "a step made system calls");
+    drop((out, input, c));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The watch itself: it sees what it must, and only while the gate is on.
+#[test]
+fn the_watch_sees_every_call_and_only_while_asked() {
+    let ((), calls) = watch::calls(|gate| {
+        // SAFETY: plain system calls.
+        unsafe { libc::getpid() };
+        gate.on();
+        unsafe {
+            libc::getppid();
+            libc::sched_yield();
+        }
+        gate.off();
+        unsafe { libc::getpid() };
+    });
+    assert_eq!(calls, vec![libc::SYS_getppid, libc::SYS_sched_yield]);
+}

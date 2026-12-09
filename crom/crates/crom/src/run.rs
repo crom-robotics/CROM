@@ -85,6 +85,10 @@ pub trait Port {
 
     /// Fully qualified topic name.
     fn port_topic(&self) -> &str;
+
+    /// Bookkeeping that may make system calls, done while the cycle waits for the next
+    /// one and only if there is time: never inside a step (D-47). Nothing by default.
+    fn between_cycles(&mut self) {}
 }
 
 /// The inputs and outputs handed to [`Component::run`]: one, a tuple of up to twelve,
@@ -288,6 +292,9 @@ pub struct Schedule {
 
 /// How often, at most, the cycles say they missed their deadline.
 const WARN_EVERY: Duration = Duration::from_secs(10);
+
+// What the bookkeeping of the ports between cycles is taken to cost until it is measured.
+const IDLE_COST: Duration = Duration::from_micros(100);
 
 /// Longest window of cycles [`Schedule::on_miss`] counts in.
 pub const MAX_MISS_WINDOW: u32 = 64;
@@ -682,6 +689,9 @@ pub struct Cycle {
     misses: u64,
     stale_run: u32,
     stale_warned: Option<Instant>,
+    // Whether the ports did their bookkeeping in this wait, and the longest it ever took.
+    idled: bool,
+    idle_cost: Duration,
     warned: (Option<Instant>, u64, Duration),
     reaction: Option<Transition>,
 }
@@ -827,6 +837,8 @@ impl Cycle {
             misses: 0,
             stale_run: 0,
             stale_warned: None,
+            idled: false,
+            idle_cost: IDLE_COST,
             warned: (None, 0, Duration::ZERO),
             reaction: None,
         })
@@ -1143,8 +1155,18 @@ impl Cycle {
                 }
                 continue;
             }
+            // What the ports have to do that may take system calls, once per wait and only
+            // if it fits with room to spare (D-47).
+            if !self.idled && left >= self.idle_cost.saturating_mul(2) {
+                self.idled = true;
+                let started = Instant::now();
+                ports.each(&mut |port| port.between_cycles());
+                self.idle_cost = self.idle_cost.max(started.elapsed());
+                continue;
+            }
             std::thread::sleep(left.min(SLEEP_SLICE));
         }
+        self.idled = false;
         self.number += 1;
         let started = Instant::now();
         let late = started.saturating_duration_since(self.scheduled);

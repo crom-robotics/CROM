@@ -44,8 +44,9 @@ impl TestDir {
         let mut names: Vec<String> = std::fs::read_dir(&self.0)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            // The change counter of the directory stays for as long as the directory.
-            .filter(|name| name != ".epoch")
+            // The change counter of the directory stays for as long as the directory, and
+            // the lifelines of the processes for as long as they have writers.
+            .filter(|name| name != ".epoch" && name != "lifelines")
             .collect();
         names.sort();
         names
