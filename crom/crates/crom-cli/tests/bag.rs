@@ -323,12 +323,19 @@ fn what_is_kept_about_a_topic() {
 }
 
 // Publishes `count` texts on a topic, one every `period`, keeping the last ones.
-fn publish(t: &TestDomain, node: &str, topic: &str, word: &str, count: u32, period: Duration) {
+// Publishes `count` texts. A topic the recorder takes (`recorded`) stays until the recorder
+// reads it, however slow the machine: what a topic gone before that held is lost.
+fn publish(t: &TestDomain, node: &str, topic: &str, word: &str, count: u32, period: Duration, recorded: bool) {
     let mut c = t.component(node);
     let mut out = c.connect_out_dyn(topic, "t/msg/Text", Options { history: 64, ..Options::default() }).unwrap();
     for n in 1..=count {
         out.set(&text(&format!("{word} {n}"))).unwrap();
         std::thread::sleep(period);
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while recorded && out.readers() == 0 {
+        assert!(Instant::now() < deadline, "the recorder never read {topic}");
+        std::thread::sleep(Duration::from_millis(5));
     }
     // Still there for a while: what was published last is read.
     std::thread::sleep(Duration::from_millis(300));
@@ -392,13 +399,13 @@ fn what_is_published_is_recorded_and_played_back() {
         // The recorder is there first; one topic appears later, and one is hidden.
         std::thread::sleep(Duration::from_millis(200));
         let early = [
-            scope.spawn(|| publish(&t, "left", "/shared", "left", 60, Duration::from_millis(2))),
-            scope.spawn(|| publish(&t, "right", "/shared", "right", 60, Duration::from_millis(2))),
-            scope.spawn(|| publish(&t, "burst", "/burst", "burst", 50, Duration::ZERO)),
-            scope.spawn(|| publish(&t, "shy", "/thing/_hidden", "hidden", 5, Duration::from_millis(2))),
+            scope.spawn(|| publish(&t, "left", "/shared", "left", 60, Duration::from_millis(2), true)),
+            scope.spawn(|| publish(&t, "right", "/shared", "right", 60, Duration::from_millis(2), true)),
+            scope.spawn(|| publish(&t, "burst", "/burst", "burst", 50, Duration::ZERO, true)),
+            scope.spawn(|| publish(&t, "shy", "/thing/_hidden", "hidden", 5, Duration::from_millis(2), false)),
         ];
         std::thread::sleep(Duration::from_millis(700));
-        let late = scope.spawn(|| publish(&t, "late", "/late", "late", 20, Duration::from_millis(2)));
+        let late = scope.spawn(|| publish(&t, "late", "/late", "late", 20, Duration::from_millis(2), true));
         for thread in early {
             thread.join().unwrap();
         }
@@ -513,8 +520,8 @@ fn recording_named_topics_for_a_while() {
     };
     let begun = Instant::now();
     let (report, _) = std::thread::scope(|scope| {
-        scope.spawn(|| publish(&t, "a", "/wanted", "wanted", 10, Duration::from_millis(5)));
-        scope.spawn(|| publish(&t, "b", "/other", "other", 10, Duration::from_millis(5)));
+        scope.spawn(|| publish(&t, "a", "/wanted", "wanted", 10, Duration::from_millis(5), true));
+        scope.spawn(|| publish(&t, "b", "/other", "other", 10, Duration::from_millis(5), false));
         // Both are done before the recording starts.
         std::thread::sleep(Duration::from_millis(150));
         record_until(&t, &options, &never)

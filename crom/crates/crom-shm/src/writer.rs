@@ -170,6 +170,13 @@ impl Writer {
         Ok((writer, history))
     }
 
+    /// Tells every process of the base directory that something changed, as creating and
+    /// closing a slot do. For what is announced after the slot exists (its endpoint record):
+    /// who looks on the change then finds it.
+    pub fn announce(&self) {
+        self.epoch.bump();
+    }
+
     fn try_create(
         paths: &Paths,
         name: &str,

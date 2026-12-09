@@ -630,12 +630,13 @@ pub(crate) struct RawOut {
     domain: Domain,
     options: Options,
     record: EndpointRecord,
+    // Dropped before the writer: the record is gone when closing the slot announces it.
+    _file: EndpointFile,
     writer: Writer,
     // The messages before the latest one, if the options ask for them.
     history: Option<HistoryWriter>,
     // The clock of the domain: what is published is stamped with it.
     clock: Clock,
-    _file: EndpointFile,
 }
 
 impl RawOut {
@@ -672,8 +673,10 @@ impl RawOut {
                 (writer, Some(history))
             }
         };
-        // Announced only once the slot really exists.
+        // Announced only once the slot really exists, and the change told again: who looked
+        // when the slot appeared did not find the record yet.
         let file = EndpointFile::publish(&domain.endpoints_dir(), &record)?;
+        writer.announce();
         Ok((record, writer, history, file))
     }
 
@@ -688,9 +691,10 @@ impl RawOut {
         let record = EndpointRecord { topic, ..self.record.clone() };
         let (record, writer, history, file) = Self::open(&self.domain, record, &self.options)?;
         self.record = record;
+        // The old record goes before the old slot, whose closing announces it.
+        self._file = file;
         self.writer = writer;
         self.history = history;
-        self._file = file;
         Ok(())
     }
 

@@ -1507,3 +1507,86 @@ fn the_command_line_moves_a_component_to_a_namespace() {
     assert!(make("planner", &["prog", "--ros-args", "-r", "__ns:=/bad name"]).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Looks at the records of the domain only when its change counter moves, as `crom bag
+// record -a` and `crom graph` do: what it saw after the last change.
+struct Watcher {
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    looks: std::sync::Arc<AtomicU32>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Watcher {
+    fn start(t: &TestDomain) -> Self {
+        let (dir, endpoints) = (t.domain().shm_dir().to_path_buf(), t.domain().endpoints_dir());
+        let epoch = crom_shm::Epoch::open(&dir).unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let looks = std::sync::Arc::new(AtomicU32::new(0));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (s, l, st) = (seen.clone(), looks.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            let mut last = None;
+            while !st.load(Ordering::SeqCst) {
+                let now = epoch.value();
+                if last != Some(now) {
+                    last = Some(now);
+                    let topics = scan(&endpoints).unwrap_or_default().into_iter();
+                    *s.lock().unwrap() = topics.filter_map(|(_, r)| r.ok()).map(|r| r.topic).collect();
+                    l.fetch_add(1, Ordering::SeqCst);
+                } else {
+                    std::hint::spin_loop();
+                }
+            }
+        });
+        Watcher { seen, looks, stop, thread: Some(thread) }
+    }
+
+    // What it saw once the counter has been still for a while.
+    fn settled(&self) -> Vec<String> {
+        let mut before = self.looks.load(Ordering::SeqCst);
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+            let now = self.looks.load(Ordering::SeqCst);
+            if now == before {
+                return self.seen.lock().unwrap().clone();
+            }
+            before = now;
+        }
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[test]
+fn whoever_looks_when_the_domain_changes_finds_an_output_as_it_comes_and_goes() {
+    let t = TestDomain::new();
+    let mut c = t.component("comer");
+    let watcher = Watcher::start(&t);
+    // Many times, with and without history: the record was once announced before it was
+    // written, and a watcher that looked in between missed it until it looked again.
+    for n in 0..40 {
+        let options = Options { history: if n % 2 == 0 { 0 } else { 8 }, ..Options::default() };
+        let topic = format!("/come_{n}");
+        let out = c.connect_out_dyn(&topic, "builtin_interfaces/msg/Time", options).unwrap();
+        assert!(watcher.settled().contains(&topic), "{topic} not seen when it came");
+        drop(out);
+        assert!(!watcher.settled().contains(&topic), "{topic} still seen when it was gone");
+    }
+    // Moved to another name: the new one is there, the old one is not.
+    let mut out = c.connect_out_dyn("/before", "builtin_interfaces/msg/Time", Options::default()).unwrap();
+    for n in 0..20 {
+        let (from, to) =
+            (if n == 0 { "/before".to_string() } else { format!("/moved_{}", n - 1) }, format!("/moved_{n}"));
+        out.remap(&to).unwrap();
+        let seen = watcher.settled();
+        assert!(seen.contains(&to) && !seen.contains(&from), "{from} -> {to}: {seen:?}");
+    }
+}
