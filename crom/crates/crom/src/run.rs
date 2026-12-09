@@ -1387,10 +1387,8 @@ impl Cycle {
             return true;
         }
         self.entered = life.enter_step();
-        if !self.entered {
-            // Leaving: what the group is now is seen at the top of the loop.
-            self.state = if self.follows { life.state() } else { self.state };
-        }
+        // Not entered: what the group is now is taken at the top of the loop, which also
+        // says it in the status page. Taken here, it would never be said.
         self.entered
     }
 
