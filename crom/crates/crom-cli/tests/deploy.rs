@@ -878,3 +878,43 @@ fn a_cromignore_keeps_what_it_says_here() {
     assert!(!to.join("build").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn security_on_gives_every_process_and_cromd_the_files_of_the_machine() {
+    let off = System::parse(KOBUKI).unwrap();
+    assert!(!off.security, "off unless asked");
+    let m = &off.machines[0];
+    assert!(!units::script(&off, &m.processes[0]).contains("ZENOH_SESSION_CONFIG_URI"));
+    assert!(!units::cromd_script(&off, m).contains("CROM_SECURITY_DIR"));
+    assert!(!deploy::summary(&off).contains("security"));
+
+    for word in ["on", "true"] {
+        let on = System::parse(&KOBUKI.replace("machines:\n", &format!("security: {word}\nmachines:\n"))).unwrap();
+        assert!(on.security, "{word}");
+        let m = &on.machines[0];
+        for script in [units::script(&on, &m.processes[0]), units::cromd_script(&on, m), units::run_script(&on)] {
+            assert!(script.contains("export CROM_SECURITY_DIR=\"$release/security\"\n"), "{script}");
+            assert!(
+                script.contains("export ZENOH_SESSION_CONFIG_URI=\"$release/security/session.json5\"\n"),
+                "{script}"
+            );
+            assert!(script.contains("export ZENOH_ROUTER_CONFIG_URI=\"$release/security/router.json5\"\n"));
+            // Before the process sets its own: what it says goes over it.
+            let at = |what: &str| script.find(what).unwrap_or(usize::MAX);
+            assert!(at("ZENOH_SESSION_CONFIG_URI") < at("exec "), "{script}");
+        }
+        assert!(deploy::summary(&on).contains("security on: each machine gets a certificate"));
+        let s = release::security_script(m, 4);
+        assert!(s.contains("release=\"$HOME\"/'crom'/releases/4\n"), "{s}");
+        assert!(s.contains("chmod 600 \"$release/security/machine.key\""));
+        assert!(s.contains("\"$release/bin/run\" crom security enable"));
+    }
+    for word in ["off", "false"] {
+        let s = System::parse(&KOBUKI.replace("machines:\n", &format!("security: {word}\nmachines:\n"))).unwrap();
+        assert!(!s.security, "{word}");
+    }
+    let bad = errors(&KOBUKI.replace("machines:\n", "security: tls\nmachines:\n"));
+    assert!(has(&bad, "security: 'tls' is not on or off"), "{bad:?}");
+    let bad = errors(&KOBUKI.replace("machines:\n", "security: [on]\nmachines:\n"));
+    assert!(has(&bad, "security: expected a single value"), "{bad:?}");
+}

@@ -60,11 +60,17 @@ fn preamble(system: &System, what: &str) -> String {
          source \"$release/env/activate.sh\"\n\
          set +u\n\
          if [ -f \"$release/install/setup.bash\" ]; then source \"$release/install/setup.bash\"; fi\n\
-         export ROS_DOMAIN_ID={domain}\n",
+         export ROS_DOMAIN_ID={domain}\n{security}",
         name = system.name,
-        domain = system.domain
+        domain = system.domain,
+        security = if system.security { SECURITY } else { "" },
     )
 }
+
+// With security on: the certificates of the machine, and the configurations made on it.
+const SECURITY: &str = "export CROM_SECURITY_DIR=\"$release/security\"\n\
+                        export ZENOH_SESSION_CONFIG_URI=\"$release/security/session.json5\"\n\
+                        export ZENOH_ROUTER_CONFIG_URI=\"$release/security/router.json5\"\n";
 
 /// The script of a process: its environment, then its command, from the root of the
 /// workspace.

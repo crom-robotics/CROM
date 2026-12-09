@@ -161,6 +161,13 @@ pub fn ensure_authority(files: &Files) -> Result<bool, String> {
     match (cert.exists(), key.exists()) {
         (true, true) => return Ok(false),
         (false, false) => {}
+        (true, false) => {
+            return Err(format!(
+                "{} has the certificate of an authority but not its key, and no certificate for this machine: \
+                 the machine that has the key gives them (crom deploy does, with security: on)",
+                files.dir.display()
+            ))
+        }
         _ => {
             return Err(format!(
                 "{} has half an authority ({} without {}): remove what is left, or put back what is missing",
@@ -212,27 +219,52 @@ pub fn ensure_authority(files: &Files) -> Result<bool, String> {
 /// authority signed. True if it was made now.
 pub fn ensure_member(files: &Files, member: &str) -> Result<bool, String> {
     valid_member(member)?;
-    let (cert, key) = (files.certificate(member), files.key(member));
+    ensure_certificate(files, &files.certificate(member), &files.key(member), member)
+}
+
+/// The certificate and key of a machine `crom deploy` installs, issued by this authority.
+pub fn machine_files(files: &Files, machine: &str) -> (PathBuf, PathBuf) {
+    let dir = files.dir.join("machines");
+    (dir.join(format!("{machine}.pem")), dir.join(format!("{machine}.key")))
+}
+
+/// Issues the certificate of a machine `crom deploy` installs, if it has none the authority
+/// signed. True if it was made now.
+pub fn ensure_machine(files: &Files, machine: &str) -> Result<bool, String> {
+    valid_member(machine)?;
+    let (cert, key) = machine_files(files, machine);
+    if let Some(dir) = cert.parent() {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    }
+    ensure_certificate(files, &cert, &key, machine)
+}
+
+fn ensure_certificate(files: &Files, cert: &Path, key: &Path, name: &str) -> Result<bool, String> {
     let pem = |p: &Path| p.to_string_lossy().into_owned();
     if cert.exists()
         && key.exists()
-        && openssl(&files.dir, &["verify", "-CAfile", &pem(&files.authority()), &pem(&cert)]).is_ok()
+        && openssl(&files.dir, &["verify", "-CAfile", &pem(&files.authority()), &pem(cert)]).is_ok()
     {
         return Ok(false);
     }
-    let tmp = |ext: &str| format!("{member}.{ext}.new");
-    let ext = files.dir.join(format!("{member}.ext.new"));
+    let tmp = |ext: &str| PathBuf::from(format!("{}.{ext}.new", cert.with_extension("").display()));
+    let (tmp_key, tmp_csr, tmp_pem, tmp_ext) = (tmp("key"), tmp("csr"), tmp("pem"), tmp("ext"));
     std::fs::write(
-        &ext,
+        &tmp_ext,
         format!(
-            "subjectAltName=DNS:{member},DNS:localhost,IP:127.0.0.1,IP:::1\n\
+            "subjectAltName=DNS:{name},DNS:localhost,IP:127.0.0.1,IP:::1\n\
              basicConstraints=critical,CA:FALSE\n\
              keyUsage=critical,digitalSignature,keyEncipherment\n\
              extendedKeyUsage=serverAuth,clientAuth\n"
         ),
     )
-    .map_err(|e| format!("cannot write in {}: {e}", files.dir.display()))?;
-    let subject = format!("/CN={member}");
+    .map_err(|e| format!("cannot write {}: {e}", tmp_ext.display()))?;
+    let subject = format!("/CN={name}");
     let made = openssl(
         &files.dir,
         &[
@@ -243,9 +275,9 @@ pub fn ensure_member(files: &Files, member: &str) -> Result<bool, String> {
             "ec_paramgen_curve:P-256",
             "-nodes",
             "-keyout",
-            &tmp("key"),
+            &pem(&tmp_key),
             "-out",
-            &tmp("csr"),
+            &pem(&tmp_csr),
             "-subj",
             &subject,
         ],
@@ -257,7 +289,7 @@ pub fn ensure_member(files: &Files, member: &str) -> Result<bool, String> {
                 "x509",
                 "-req",
                 "-in",
-                &tmp("csr"),
+                &pem(&tmp_csr),
                 "-CA",
                 "ca.pem",
                 "-CAkey",
@@ -265,24 +297,24 @@ pub fn ensure_member(files: &Files, member: &str) -> Result<bool, String> {
                 "-set_serial",
                 &serial(),
                 "-out",
-                &tmp("pem"),
+                &pem(&tmp_pem),
                 "-days",
                 DAYS,
                 "-extfile",
-                &tmp("ext"),
+                &pem(&tmp_ext),
             ],
         )
     });
-    let _ = std::fs::remove_file(&ext);
-    let _ = std::fs::remove_file(files.dir.join(tmp("csr")));
+    let _ = std::fs::remove_file(&tmp_ext);
+    let _ = std::fs::remove_file(&tmp_csr);
     if let Err(e) = made {
-        let _ = std::fs::remove_file(files.dir.join(tmp("key")));
-        let _ = std::fs::remove_file(files.dir.join(tmp("pem")));
+        let _ = std::fs::remove_file(&tmp_key);
+        let _ = std::fs::remove_file(&tmp_pem);
         return Err(e);
     }
-    private(&files.dir.join(tmp("key")))?;
-    for (from, to) in [(tmp("key"), &key), (tmp("pem"), &cert)] {
-        std::fs::rename(files.dir.join(from), to).map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+    private(&tmp_key)?;
+    for (from, to) in [(&tmp_key, key), (&tmp_pem, cert)] {
+        std::fs::rename(from, to).map_err(|e| format!("cannot write {}: {e}", to.display()))?;
     }
     Ok(true)
 }
@@ -426,8 +458,13 @@ pub fn enable(files: &Files) -> Result<String, String> {
         .mode(0o700)
         .create(&files.dir)
         .map_err(|e| format!("cannot make {}: {e}", files.dir.display()))?;
-    let made_authority = ensure_authority(files)?;
-    let made_member = ensure_member(files, THIS_MACHINE)?;
+    // A member: the authority gave it its certificate and kept its key (crom deploy).
+    let member_only = files.authority().exists()
+        && !files.authority_key().exists()
+        && files.certificate(THIS_MACHINE).exists()
+        && files.key(THIS_MACHINE).exists();
+    let (made_authority, made_member) =
+        if member_only { (false, false) } else { (ensure_authority(files)?, ensure_member(files, THIS_MACHINE)?) };
     let mut warnings = Vec::new();
     for router in [false, true] {
         let side = if router { "ROUTER" } else { "SESSION" };
@@ -445,6 +482,7 @@ pub fn enable(files: &Files) -> Result<String, String> {
         match (made_authority, made_member) {
             (true, _) => "a new authority and this machine's",
             (false, true) => "the authority kept, a new one for this machine",
+            (false, false) if member_only => "given by the authority",
             (false, false) => "kept",
         }
     );
@@ -597,6 +635,30 @@ pub fn status(files: &Files, daemon: Option<&DaemonNetwork>, shell_variable: Opt
         out.push_str(&how_to_join(files));
     }
     out
+}
+
+/// Puts in `into` what a machine `crom deploy` installs needs to be a member: the
+/// certificate of the authority of this user (made if there is none, without turning
+/// security on here) and one of its own. The key of the authority stays here.
+pub fn stage_machine(machine: &str, into: &Path) -> Result<(), String> {
+    let files = Files::of_user()?;
+    use std::os::unix::fs::DirBuilderExt;
+    for dir in [&files.dir, into] {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    }
+    ensure_authority(&files)?;
+    ensure_machine(&files, machine)?;
+    let (cert, key) = machine_files(&files, machine);
+    let copies = [(files.authority(), "ca.pem"), (cert, "machine.pem"), (key, "machine.key")];
+    for (from, name) in copies {
+        let to = into.join(name);
+        std::fs::copy(&from, &to).map_err(|e| format!("cannot copy {} to {}: {e}", from.display(), to.display()))?;
+    }
+    private(&into.join("machine.key"))
 }
 
 /// Runs a request for this user.

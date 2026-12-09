@@ -43,6 +43,9 @@ pub struct System {
     /// Where they are built: `robot` (there, with colcon: what changed builds fast) or
     /// `here` (as conda packages for the platform of the robot, which only unpacks them).
     pub build_on: String,
+    /// Mutual TLS between the router, the ROS 2 nodes and cromd of every machine (`crom
+    /// security`): deploy brings each machine its certificate, and every process its variables.
+    pub security: bool,
     /// The machines, in the order of the file.
     pub machines: Vec<Machine>,
 }
@@ -175,7 +178,8 @@ impl System {
     pub fn parse(text: &str) -> Result<System, Vec<String>> {
         let root = parse(text).map_err(|e| vec![e])?;
         let mut errors = Vec::new();
-        let top = ["system", "domain", "leader", "start_timeout", "environment", "build", "build_on", "machines"];
+        let top =
+            ["system", "domain", "leader", "start_timeout", "environment", "build", "build_on", "security", "machines"];
         let Some(f) = Fields::new("the file", &root, &top, &mut errors) else { return Err(errors) };
         let name = f.required("system", &mut errors).unwrap_or_default();
         if !name.is_empty() && !is_name(&name) {
@@ -195,6 +199,14 @@ impl System {
         if !["robot", "here"].contains(&build_on.as_str()) {
             errors.push(format!("build_on: '{build_on}' is not robot or here"));
         }
+        let security = match f.scalar("security", &mut errors).as_deref() {
+            None | Some("off" | "false") => false,
+            Some("on" | "true") => true,
+            Some(other) => {
+                errors.push(format!("security: '{other}' is not on or off"));
+                false
+            }
+        };
         let mut machines = Vec::new();
         match f.map.get("machines") {
             None => errors.push("the file: 'machines' is missing: where does the system run?".to_string()),
@@ -207,7 +219,7 @@ impl System {
             }
             Some(_) => errors.push("machines: expected one machine or more, by name".to_string()),
         }
-        let system = System { name, domain, leader, start_timeout, environment, build, build_on, machines };
+        let system = System { name, domain, leader, start_timeout, environment, build, build_on, security, machines };
         if errors.is_empty() {
             Ok(system)
         } else {

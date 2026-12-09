@@ -28,6 +28,9 @@ deadline 600 "$HERE/start.sh" "$WORK/key.pub" "$PORT" "$NAME" || exit 2
 trap 'podman rm -f "$NAME" >/dev/null 2>&1' EXIT
 rm -f "$WORK/known_hosts"
 export CROM_SSH_OPTIONS="-i $WORK/key -o UserKnownHostsFile=$WORK/known_hosts"
+# The authority of the test, not the one of the user.
+export CROM_SECURITY_DIR="$WORK/security"
+on_robot() { deadline 60 ssh -p "$PORT" $CROM_SSH_OPTIONS -o BatchMode=yes crom@localhost "$@"; }
 
 cd "$WORK/ws"
 ln -sfn "$CROM_SRC" src/CROM
@@ -110,6 +113,38 @@ deadline 120 "$CROM" deploy rollback > rollback.log 2>&1
 check "rollback goes to release 1" grep -q "release 1 of e2e runs again" rollback.log
 deadline 60 "$CROM" deploy status > status3.txt 2>&1
 check "and it runs" bash -c "grep -q '^release 1,' status3.txt && test \$(grep -c ' active ' status3.txt) -eq 4"
+
+# Security on: the router and the ROS 2 nodes the release starts have the certificate of the
+# machine; a node started without it is not seen.
+secured() {
+  good | sed 's/^machines:/security: on\nmachines:/'
+  cat <<'EOF'
+      router:
+        run: ros2 run rmw_zenoh_cpp rmw_zenohd
+      member:
+        run: ros2 topic pub /secured std_msgs/msg/Empty -r 2
+        after: router
+        env:
+          RMW_IMPLEMENTATION: rmw_zenoh_cpp
+      stranger:
+        run: env -u ZENOH_SESSION_CONFIG_URI ros2 topic pub /plain std_msgs/msg/Empty -r 2
+        after: router
+        env:
+          RMW_IMPLEMENTATION: rmw_zenoh_cpp
+EOF
+}
+secured > crom.system.yaml
+deadline 3600 "$CROM" deploy > deploy4.log 2>&1
+check "a secured release comes up" grep -q "release 4 of e2e is on fakebot" deploy4.log
+sleep 5
+on_robot '~/crom/current/bin/run crom security' > security.txt 2>&1
+check "cromd reaches the secured router" grep -q "cromd: reaches the router" security.txt
+check "with the certificate of the machine" grep -q "security from ZENOH_SESSION_CONFIG_URI" security.txt
+on_robot '~/crom/current/bin/run crom topic list' > topics.txt 2>&1
+check "the node with the certificate is seen" grep -qx /secured topics.txt
+check "the node without it is not" bash -c "! grep -qx /plain topics.txt"
+check "the key of the authority stays here" on_robot 'test -e ~/crom/current/security/machine.key && test ! -e ~/crom/current/security/ca.key'
+good > crom.system.yaml
 
 if [ $FAILED = 0 ]; then echo "crom deploy end to end: passed"; else echo "crom deploy end to end: FAILED (logs in $WORK/ws)"; fi
 exit $FAILED

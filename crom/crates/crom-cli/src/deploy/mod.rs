@@ -195,6 +195,12 @@ pub fn summary(system: &System) -> String {
     let build = if system.build.is_empty() { "the whole workspace".to_string() } else { system.build.join(", ") };
     let place = if system.build_on == "here" { "here, as conda packages for the robot" } else { "on the robot" };
     out.push_str(&format!("environment '{}', builds {build} {place}\n", system.environment));
+    if system.security {
+        out.push_str(
+            "security on: each machine gets a certificate of your authority (crom security), and the router, \
+             the ROS 2 nodes and cromd use it\n",
+        );
+    }
     for m in &system.machines {
         out.push_str(&format!("machine {} ({}, {}) at {}, clock {}\n", m.name, m.ssh, m.platform, m.root, m.clock));
         for p in &m.processes {
@@ -312,6 +318,11 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
             ));
             for path in written {
                 text.push_str(&format!("  {}\n", path.strip_prefix(&dir).unwrap_or(&path).display()));
+            }
+            if system.security {
+                text.push_str(
+                    "  security/ (the certificate of the authority and one for the machine, made when deployed)\n",
+                );
             }
             say(out, &text);
             Ok(())

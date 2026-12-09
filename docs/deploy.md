@@ -47,6 +47,7 @@ start_timeout: 90           # ...within this many seconds (60 by default)
 environment: robot          # the pixi environment packed for the robot (default: default)
 build: [easynav_system]     # built with what they need; everything by default
 build_on: robot             # robot (the default) or here: see below
+security: off               # on: mutual TLS for the router, ROS 2 nodes and cromd (below)
 machines:
   kobuki:
     ssh: crom@192.168.1.10  # user@host[:port], or an alias of ~/.ssh/config
@@ -118,6 +119,21 @@ release 4 of here_demo is on armbot
 The sources are still sent (parameters and maps are read from them). `pixi` and
 `pixi-pack` are needed here; `pixi-unpack` for the robot is fetched once and sent with the
 first environment.
+
+## A secured network: `security: on`
+
+Off by default. With `security: on`, deploy gives each machine a certificate signed by your
+authority (the one of `crom security`, made the first time if you have none; your own
+computer is not secured by this), and the release carries it in `security/` with the
+certificate of the authority, never its key. On the robot, the configurations of the router
+and of the sessions are made from the `rmw_zenoh` the robot has, and every process of the
+release, `cromd` included, gets `ZENOH_SESSION_CONFIG_URI` and `ZENOH_ROUTER_CONFIG_URI`:
+the router (`ros2 run rmw_zenoh_cpp rmw_zenohd` as a process) listens with TLS, and the ROS 2
+nodes the release starts join it. A node without the certificate does not get in, and is
+not seen.
+
+To see the robot from your computer, your sessions need a certificate of the same
+authority: `crom security enable` on your computer makes one.
 
 ## Is the robot ready? `crom doctor`
 

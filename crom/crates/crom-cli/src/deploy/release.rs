@@ -271,6 +271,17 @@ pub fn source_options() -> Vec<String> {
     out
 }
 
+/// The script that makes the configurations of a secured release on its machine, with the
+/// certificates deploy brought, as `crom security enable` makes them for a member.
+pub fn security_script(machine: &Machine, n: u32) -> String {
+    format!(
+        "set -e\nrelease={root}/releases/{n}\nchmod 700 \"$release/security\"\n\
+         chmod 600 \"$release/security/machine.key\"\n\
+         \"$release/bin/run\" crom security enable\n",
+        root = super::doctor::shell_root(machine)
+    )
+}
+
 /// What the release says about itself.
 pub fn release_note(system: &System, machine: &Machine, n: u32, id: &str, workspace: &Path) -> String {
     let version = Command::new("git")

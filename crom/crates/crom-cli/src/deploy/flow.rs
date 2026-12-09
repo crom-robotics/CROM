@@ -208,9 +208,22 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
     super::write_release_files(system, &machine.name, &local)?;
     std::fs::write(local.join("release.txt"), release::release_note(system, machine, n, &id, workspace))
         .map_err(|e| format!("cannot write the release note: {e}"))?;
+    if system.security {
+        crate::security::stage_machine(&machine.name, &local.join("security"))?;
+    }
     let from = format!("{}/", local.display());
     release::rsync(&target, &[from], &format!("{root}/releases/{n}/"), &[], Duration::from_secs(300))?;
+    // The configurations are made there, from the rmw_zenoh it has.
+    let mut notes = Vec::new();
+    if system.security {
+        let said =
+            on_machine(&target, &release::security_script(machine, n), Duration::from_secs(60), "setting up security")?;
+        notes.extend(said.lines().filter_map(|l| l.trim().strip_prefix("! ")).map(str::to_string));
+    }
     steps.end(&format!("release {n} is ready"));
+    for note in notes {
+        steps.line(&format!("        warn {note}"));
+    }
 
     steps.begin(&format!("starting release {n}"));
     on_machine(&target, &start::switch_script(system, machine, n), Duration::from_secs(120), "starting")?;

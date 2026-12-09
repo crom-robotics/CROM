@@ -139,13 +139,32 @@ fn a_new_authority_gets_a_new_member_certificate_and_half_an_authority_is_refuse
     let d = Dir::new("renew");
     assert!(crom(&d.0, &["enable"], false).status.success());
     let machine = std::fs::read(d.file("machine.pem")).unwrap();
+    // Without the key of the authority but with its own certificate: a member, as crom
+    // deploy leaves a robot. It writes its configurations and makes nothing.
+    let key = std::fs::read(d.file("ca.key")).unwrap();
     std::fs::remove_file(d.file("ca.key")).unwrap();
+    let member = crom(&d.0, &["enable"], false);
+    assert!(member.status.success(), "{}", text(&member));
+    assert!(text(&member).contains("given by the authority"), "{}", text(&member));
+    assert_eq!(std::fs::read(d.file("machine.pem")).unwrap(), machine);
+    assert!(!d.file("ca.key").exists());
+
+    // Without its own certificate either: it cannot make one.
+    std::fs::rename(d.file("machine.pem"), d.file("machine.pem.kept")).unwrap();
+    let lost = crom(&d.0, &["enable"], false);
+    assert!(!lost.status.success());
+    assert!(text(&lost).contains("the machine that has the key gives them"), "{}", text(&lost));
+    std::fs::rename(d.file("machine.pem.kept"), d.file("machine.pem")).unwrap();
+
+    // A key without its certificate is half an authority.
+    std::fs::write(d.file("ca.key"), key).unwrap();
+    std::fs::remove_file(d.file("ca.pem")).unwrap();
     let half = crom(&d.0, &["enable"], false);
     assert!(!half.status.success());
     assert!(text(&half).contains("half an authority"), "{}", text(&half));
+    std::fs::remove_file(d.file("ca.key")).unwrap();
 
     // Without an authority at all, a new one; the old certificate is not signed by it.
-    std::fs::remove_file(d.file("ca.pem")).unwrap();
     let renewed = crom(&d.0, &["enable"], false);
     assert!(text(&renewed).contains("a new authority"), "{}", text(&renewed));
     assert_ne!(std::fs::read(d.file("machine.pem")).unwrap(), machine);
