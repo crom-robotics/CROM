@@ -1412,8 +1412,10 @@ fn a_pin_lasts_as_long_as_the_daemon() {
     f.gateway.take();
     assert!(!domain.daemon_clock_pin().exists(), "gone with its daemon");
     assert!(!domain.daemon_clock().exists());
-    // And a daemon that starts finds none left by another.
+    // And a daemon that starts finds none left by another (that one wrote it before).
     std::fs::write(domain.daemon_clock_pin(), "sim\n").unwrap();
+    let before = std::time::SystemTime::now() - Duration::from_secs(1);
+    std::fs::File::options().write(true).open(domain.daemon_clock_pin()).unwrap().set_modified(before).unwrap();
     let mut config = GatewayConfig::new(domain.clone(), Config::listening_peer("tcp/127.0.0.1:0"));
     config.scan_period = Duration::from_millis(10);
     // Other tests of this process start processes: one may hold a copy of the lock of the

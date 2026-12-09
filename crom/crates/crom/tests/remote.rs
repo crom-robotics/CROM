@@ -378,3 +378,41 @@ fn what_cannot_be_rewired_is_said() {
     // Pages of processes that are gone are not components.
     assert!(remote::ports(&t.domain()).is_empty());
 }
+
+#[test]
+fn rules_for_several_ports_of_a_cycle_land_in_the_same_cycle_however_they_arrive() {
+    let t = TestDomain::new();
+    let domain = t.domain();
+    let mixed = Arc::new(AtomicU32::new(0));
+    let steps = Arc::new(AtomicU32::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (m, n, s) = (mixed.clone(), steps.clone(), stop.clone());
+    let runner = std::thread::spawn(move || {
+        let mut c = Component::builder("pair").domain(domain).interfaces(interfaces()).build().unwrap();
+        let mut one = c.connect::<Text>("/a1").unwrap();
+        let mut two = c.connect::<Text>("/a2").unwrap();
+        let schedule = Schedule::hz(1000.0).unwrap().handle_signals(false);
+        c.run(schedule, (&mut one, &mut two), |ctx, (one, two)| {
+            // Both on a, or both on b: never one of each.
+            let pair = (one.topic().chars().nth(1), two.topic().chars().nth(1));
+            if pair.0 != pair.1 {
+                m.fetch_add(1, Ordering::SeqCst);
+            }
+            n.fetch_add(1, Ordering::SeqCst);
+            if s.load(Ordering::SeqCst) {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    });
+    wait_for("the component runs", || ports_of(&t, "/pair").len() == 2);
+    for round in 0..100 {
+        let (x, y) = if round % 2 == 0 { ("/b1", "/b2") } else { ("/a1", "/a2") };
+        remote::remap(&t.domain(), "/pair", &[("/a1", x), ("/a2", y)], None, WAIT).unwrap();
+    }
+    stop.store(true, Ordering::SeqCst);
+    runner.join().unwrap();
+    assert!(steps.load(Ordering::SeqCst) > 100, "{}", steps.load(Ordering::SeqCst));
+    assert_eq!(mixed.load(Ordering::SeqCst), 0, "steps that saw one port moved and the other not");
+}

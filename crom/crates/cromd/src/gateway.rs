@@ -218,12 +218,34 @@ pub struct Gateway {
     zid: String,
 }
 
+// What time it is by the clock files are stamped with (coarser than the system's: a
+// file written a moment later can carry an earlier time than SystemTime::now said).
+fn file_time_now(dir: &std::path::Path) -> std::time::SystemTime {
+    let mark = dir.join(format!(".cromd-start-{}", std::process::id()));
+    let time = std::fs::write(&mark, b"").and_then(|()| std::fs::metadata(&mark)?.modified());
+    let _ = std::fs::remove_file(&mark);
+    // Nowhere to write: the system's clock, nearly as good.
+    time.unwrap_or_else(|_| std::time::SystemTime::now())
+}
+
+// The pin a daemon before this one left. Only one written before this daemon started:
+// a pin is only taken while a daemon holds the lock, so a newer one is for this daemon
+// (`crom clock pin` asked while it was still opening its session), and stays.
+fn remove_stale_pin(pin: &std::path::Path, started: std::time::SystemTime) {
+    let written = std::fs::metadata(pin).and_then(|m| m.modified());
+    // Stamped by the same clock as `started`: one written after it is not older.
+    if written.is_ok_and(|w| w < started) {
+        let _ = std::fs::remove_file(pin);
+    }
+}
+
 impl Gateway {
     /// Opens the Zenoh session and starts serving the domain.
     pub fn start(config: GatewayConfig) -> Result<Self, GatewayError> {
         config.domain.ensure_private().map_err(|e| GatewayError::Io(std::io::Error::other(e.to_string())))?;
         // One gateway per domain and machine: two would announce everything twice. The
         // kernel releases the lock when this process ends, however it ends.
+        let started = file_time_now(config.domain.shm_dir());
         let lock = crom_shm::FileLock::try_acquire(&config.domain.daemon_lock())
             .map_err(GatewayError::Io)?
             .ok_or(GatewayError::AlreadyRunning)?;
@@ -288,7 +310,7 @@ impl Gateway {
         // `/clock` when it has to be (see `sync_clock`). A new daemon starts unpinned.
         let shm = |e: crom_shm::Error| GatewayError::Io(std::io::Error::other(e.to_string()));
         let clock = Arc::new(crom_shm::ClockReader::open(config.domain.shm_dir()).map_err(shm)?);
-        let _ = std::fs::remove_file(config.domain.daemon_clock_pin());
+        remove_stale_pin(&config.domain.daemon_clock_pin(), started);
         let common = Common::start(&session, &config, &zid, &host, clock.clone()).map_err(GatewayError::Session)?;
 
         let mut state = State {
@@ -1521,6 +1543,29 @@ impl InboundSink {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_pin_of_a_daemon_before_goes_and_one_for_this_daemon_stays() {
+        let dir = std::env::temp_dir().join(format!("cromd-pin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pin = dir.join("pin");
+        // Left by a daemon before: written before this one started.
+        std::fs::write(&pin, "sim\n").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&pin).unwrap().set_modified(old).unwrap();
+        remove_stale_pin(&pin, std::time::SystemTime::now());
+        assert!(!pin.exists());
+        // Asked of this daemon while it was still starting, however soon: kept.
+        let started = file_time_now(&dir);
+        std::fs::write(&pin, "sim\n").unwrap();
+        remove_stale_pin(&pin, started);
+        assert_eq!(std::fs::read_to_string(&pin).unwrap(), "sim\n");
+        // None: nothing to do.
+        std::fs::remove_file(&pin).unwrap();
+        remove_stale_pin(&pin, started);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]

@@ -38,6 +38,49 @@ fn remappable(record: &EndpointRecord) -> bool {
         && !matches!(record.topic.as_str(), "/rosout" | "/parameter_events")
 }
 
+// While a cycle begins its ports: the request number each page had when the first of its
+// ports looked, so that every port of the cycle sees the same request (a rule for two of
+// them never lands one cycle apart). Fixed room: nothing is allocated.
+const FROZEN_PAGES: usize = 8;
+
+std::thread_local! {
+    static FROZEN: std::cell::Cell<Option<[(usize, u64); FROZEN_PAGES]>> = const { std::cell::Cell::new(None) };
+}
+
+/// Held while a cycle begins its ports; see `FROZEN`.
+pub(crate) struct Frozen(());
+
+impl Frozen {
+    pub(crate) fn begin() -> Frozen {
+        FROZEN.with(|f| f.set(Some([(0, 0); FROZEN_PAGES])));
+        Frozen(())
+    }
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        FROZEN.with(|f| f.set(None));
+    }
+}
+
+// The request number of `page` for this port: the live one, or the one the cycle took.
+fn seq_of(page: &Arc<Control>) -> u64 {
+    let key = Arc::as_ptr(page) as usize;
+    FROZEN.with(|f| {
+        let Some(mut pages) = f.get() else { return page.seq() };
+        if let Some(&(_, seq)) = pages.iter().find(|(k, _)| *k == key) {
+            return seq;
+        }
+        let seq = page.seq();
+        // More pages than room: those are read live, as outside a cycle.
+        if let Some(free) = pages.iter_mut().find(|(k, _)| *k == 0) {
+            *free = (key, seq);
+            f.set(Some(pages));
+        }
+        seq
+    })
+}
+
 /// A request a port took and is still carrying out.
 #[derive(Debug)]
 pub(crate) struct Taken {
@@ -93,16 +136,19 @@ impl ControlPort {
 
     /// Whether a request came that it has not looked at yet. One load, no allocation.
     pub(crate) fn news(&self) -> bool {
-        self.page.seq() != self.seen
+        seq_of(&self.page) != self.seen
     }
 
     /// A rule for it, if a new request has one. One load when there is nothing new.
     pub(crate) fn asked(&mut self) -> Option<Taken> {
-        if self.page.seq() == self.seen {
+        let expected = seq_of(&self.page);
+        if expected == self.seen {
             return None;
         }
         match self.page.asked(self.index) {
             Asked::Later => None,
+            // A newer request came while the cycle began: the next cycle takes it, for all.
+            Asked::Nothing(seq) | Asked::Remap { seq, .. } if seq != expected => None,
             Asked::Nothing(seq) => {
                 self.seen = seq;
                 None
@@ -135,5 +181,72 @@ pub(crate) fn code_of(result: &Result<(), crate::Error>) -> (u64, String) {
         Err(e @ crate::Error::TypeMismatch { .. }) => (REMAP_TYPE, e.to_string()),
         Err(e @ crate::Error::Name(_)) => (REMAP_NAME, e.to_string()),
         Err(e) => (REMAP_FAILED, e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crom_shm::control::{ask, ControlRule, REMAP_OK};
+    use std::time::Duration;
+
+    fn port(page: &Arc<Control>, name: &str) -> ControlPort {
+        let index = page.add_port(false, name, "t/msg/T").unwrap();
+        ControlPort { page: page.clone(), index, seen: page.seq() }
+    }
+
+    #[test]
+    fn a_request_that_comes_while_a_cycle_begins_its_ports_waits_for_the_next_cycle_for_all() {
+        let dir = std::env::temp_dir().join(format!("crom-frozen-{}", std::process::id()));
+        let page = Arc::new(Control::create(&dir, "/pair").unwrap());
+        let (mut one, mut two) = (port(&page, "/a1"), port(&page, "/a2"));
+        let path = page.path().to_path_buf();
+        let rules = vec![
+            ControlRule { port: one.index, target: "/b1".into(), wait: None },
+            ControlRule { port: two.index, target: "/b2".into(), wait: None },
+        ];
+
+        // A cycle begins: the first port looks and finds nothing...
+        let frozen = Frozen::begin();
+        assert!(!one.news());
+        assert!(one.asked().is_none());
+        // ...the request comes now...
+        let before = page.seq();
+        let asker = std::thread::spawn(move || ask(&path, &rules, Duration::from_secs(5)).unwrap());
+        while page.seq() == before || page.seq() % 2 == 1 {
+            std::thread::yield_now();
+        }
+        // ...and the second port does not take it in this cycle either.
+        assert!(!two.news());
+        assert!(two.asked().is_none());
+        drop(frozen);
+
+        // The next cycle: both take it.
+        let frozen = Frozen::begin();
+        let (a, b) = (one.asked().unwrap(), two.asked().unwrap());
+        assert_eq!((a.target.as_str(), b.target.as_str()), ("/b1", "/b2"));
+        assert_eq!(a.seq, b.seq);
+        assert!(one.answer(&a, REMAP_OK, "") && two.answer(&b, REMAP_OK, ""));
+        drop(frozen);
+        let answers = asker.join().unwrap();
+        assert!(answers.iter().all(|a| matches!(a, Some((REMAP_OK, _)))));
+
+        // Outside a cycle, the live number: a port sees a request at once.
+        assert!(!one.news());
+        drop((one, two));
+        drop(page);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn more_pages_than_room_in_one_cycle_are_read_live() {
+        let dir = std::env::temp_dir().join(format!("crom-frozen-many-{}", std::process::id()));
+        let pages: Vec<Arc<Control>> =
+            (0..FROZEN_PAGES + 3).map(|i| Arc::new(Control::create(&dir, &format!("/n{i}")).unwrap())).collect();
+        let _frozen = Frozen::begin();
+        for p in &pages {
+            assert_eq!(seq_of(p), p.seq());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

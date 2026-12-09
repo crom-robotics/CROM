@@ -1071,12 +1071,16 @@ impl Cycle {
         // The picture of the inputs, and whether their contracts hold.
         let mut state = PortState::Ready;
         let mut failure = None;
-        ports.each(&mut |port| match port.begin_cycle(tick.now_ns) {
-            Ok(s) => state = state.max(s),
-            Err(e) => {
-                failure.get_or_insert(e);
-            }
-        });
+        {
+            // Every port sees the same request from outside, if one comes meanwhile.
+            let _frozen = crate::control::Frozen::begin();
+            ports.each(&mut |port| match port.begin_cycle(tick.now_ns) {
+                Ok(s) => state = state.max(s),
+                Err(e) => {
+                    failure.get_or_insert(e);
+                }
+            });
+        }
         if let Some(e) = failure {
             ports.each(&mut |port| port.end_cycle());
             self.leave_step();
