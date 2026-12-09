@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
 const MAGIC: u32 = 0x5453_5243; // "CRST"
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const SIZE: usize = 4096;
 const EXTENSION: &str = "status";
 /// Longest component name a status file holds.
@@ -54,6 +54,12 @@ const OFF_RESULT: usize = 544;
 const OFF_ID: usize = 552;
 const OFF_ACK_NEXT: usize = 560;
 const OFF_ACK_SEQ: usize = 568;
+// Why the component is not working, if a reaction took it out (a text, by words).
+const OFF_CAUSE_SEQ: usize = 576;
+const OFF_CAUSE_LEN: usize = 584;
+const OFF_CAUSE: usize = 592;
+/// Longest cause a status keeps.
+pub const MAX_CAUSE: usize = 512;
 
 /// How a reader tries to get a copy that no update touched, before giving up.
 const READ_ATTEMPTS: usize = 64;
@@ -222,6 +228,20 @@ impl StatusWriter {
         for (index, value) in status.words().into_iter().enumerate() {
             self.word64(OFF_WORDS + index * 8).store(value, SeqCst);
         }
+        seq.fetch_add(1, SeqCst);
+    }
+
+    /// Says why a reaction took the component out of work; empty when it works again.
+    pub fn set_cause(&self, cause: &str) {
+        let bytes = &cause.as_bytes()[..cause.len().min(MAX_CAUSE)];
+        let seq = self.word64(OFF_CAUSE_SEQ);
+        seq.fetch_add(1, SeqCst);
+        for (i, chunk) in bytes.chunks(8).enumerate() {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.word64(OFF_CAUSE + i * 8).store(u64::from_le_bytes(word), SeqCst);
+        }
+        self.word64(OFF_CAUSE_LEN).store(bytes.len() as u64, SeqCst);
         seq.fetch_add(1, SeqCst);
     }
 
@@ -435,6 +455,29 @@ pub struct StatusInfo {
     pub alive: bool,
     /// What its cycles were doing.
     pub status: CycleStatus,
+    /// Why a reaction took it out of work (a deadline missed, an input stale); empty if none.
+    pub cause: String,
+}
+
+// The cause in the page, read whole (it is written a word at a time, under its own number).
+fn read_cause(word64: &dyn Fn(usize) -> u64) -> String {
+    for _ in 0..READ_ATTEMPTS {
+        let before = word64(OFF_CAUSE_SEQ);
+        if before % 2 == 1 {
+            std::hint::spin_loop();
+            continue;
+        }
+        let len = usize::try_from(word64(OFF_CAUSE_LEN)).unwrap_or(0).min(MAX_CAUSE);
+        let mut bytes = Vec::with_capacity(len);
+        for i in 0..len.div_ceil(8) {
+            bytes.extend_from_slice(&word64(OFF_CAUSE + i * 8).to_le_bytes());
+        }
+        bytes.truncate(len);
+        if word64(OFF_CAUSE_SEQ) == before {
+            return String::from_utf8_lossy(&bytes).into_owned();
+        }
+    }
+    String::new()
 }
 
 /// Reads one status file. `None` if it is not a complete status file, or if no
@@ -478,7 +521,8 @@ pub fn read_status(path: &Path) -> Result<Option<StatusInfo>> {
         }
         if word32(OFF_SEQ) == before {
             let alive = proc::is_alive(pid, word64(OFF_START));
-            return Ok(Some(StatusInfo { name, pid, alive, status: CycleStatus::from_words(words) }));
+            let cause = read_cause(&word64);
+            return Ok(Some(StatusInfo { name, pid, alive, status: CycleStatus::from_words(words), cause }));
         }
     }
     Ok(None)

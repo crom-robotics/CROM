@@ -69,9 +69,23 @@ fn state_label(id: u8) -> &'static str {
     }
 }
 
+// `lifecycle_msgs/Transition`: the error processing, recovered or not.
+const ERROR_SUCCESS: u8 = 60;
+const ERROR_FAILURE: u8 = 61;
+
 // The number ROS 2 gives a transition that starts in `from`.
 fn transition_id(transition: Transition, from: State) -> u8 {
     TRANSITIONS.iter().find(|(_, t, s, _)| *t == transition && *s == from).map_or(transition as u8, |t| t.0)
+}
+
+// The number of a transition made, in its event: the error processing is numbered by
+// how it ended.
+fn event_id(transition: Transition, from: State, to: State) -> u8 {
+    match (transition, to) {
+        (Transition::Error, State::Finalized) => ERROR_FAILURE,
+        (Transition::Error, _) => ERROR_SUCCESS,
+        _ => transition_id(transition, from),
+    }
 }
 
 // The transition a request stands for: by its number, or by its name if the number is
@@ -198,7 +212,7 @@ impl LifecycleServices {
         let mut w = Writer::new(&mut self.buffer);
         // Microseconds since the epoch, as a managed node of ROS 2 gives it.
         w.u64(u64::try_from(stamp_ns / 1000).unwrap_or(0));
-        put_transition(&mut w, transition_id(transition, from), transition);
+        put_transition(&mut w, event_id(transition, from, to), transition);
         put_state(&mut w, from as u8);
         put_state(&mut w, to as u8);
         let _ = self.events.set(&self.buffer);
@@ -237,6 +251,12 @@ mod tests {
         assert_eq!(asked(99, "activate"), Some(Transition::Activate));
         assert_eq!(asked(99, "fly"), None);
         assert_eq!(asked(0, ""), None);
+        // The error processing is not asked for from outside: it comes from the cycles.
+        assert_eq!(asked(60, ""), None);
+        assert_eq!(asked(61, "error"), None);
+        assert_eq!(event_id(Transition::Error, State::Active, State::Unconfigured), 60);
+        assert_eq!(event_id(Transition::Error, State::Inactive, State::Finalized), 61);
+        assert_eq!(event_id(Transition::Shutdown, State::Active, State::Finalized), 7);
     }
 
     #[test]

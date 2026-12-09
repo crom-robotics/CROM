@@ -19,15 +19,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 // Directory where cargo put libcrom_c.so: the profile directory, some levels above this test
-// executable. `cargo test` alone does not produce the shared library: `cargo build` does.
+// executable. `cargo test` alone does not produce the shared library, and one left by an
+// earlier `cargo build` may be stale: it is always brought up to date here, into the same
+// target directory and profile, with what is already compiled. No network is used.
 fn library_dir() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     let find = || exe.ancestors().find(|dir| dir.join("libcrom_c.so").exists()).map(Path::to_path_buf);
-    if let Some(dir) = find() {
-        return dir;
-    }
-    // Not built yet (a bare `cargo test`, a coverage run): build it into the same target
-    // directory and profile, with what is already compiled. No network is used.
     let profile = exe
         .ancestors()
         .find(|dir| matches!(dir.file_name().and_then(|n| n.to_str()), Some("debug" | "release")))

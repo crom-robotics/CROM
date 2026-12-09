@@ -1639,7 +1639,8 @@ class Component(_Handle):
         return wrapper(pointer, found)
 
     def run(self, step, *, hz=None, period=None, inputs=(), deadline=None, max_cycles=None,
-            handle_signals=True, on_transition=None, start='active', cycle=None):
+            handle_signals=True, on_transition=None, start='active', cycle=None,
+            on_miss=None, on_stale=None):
         """Run ``step(cycle)`` at a fixed rate until it is told to stop; return a RunReport.
 
         The rate is ``hz`` cycles per second or one cycle every ``period`` seconds. Each
@@ -1652,6 +1653,15 @@ class Component(_Handle):
         counted. ``deadline`` (seconds, by default the period) says how long a cycle may
         take before it counts as late.
 
+        ``on_miss`` says what to do when the deadline is missed: ``'warn'`` (the default:
+        say it, at most every ten seconds), ``'deactivate'`` (inactive until something
+        activates it again), ``'fault'`` (the error processing of ROS 2: ``on_transition``
+        gets ``'error'``; accepted, the component is unconfigured, refused, finalized) or
+        ``'stop'`` (the run ends with ``Stop.DEADLINE_MISSED``). ``('stop', 2, 5)`` reacts
+        after 2 misses in the last 5 cycles (at most 64). ``on_stale`` does the same when an
+        input keeps being stale: ``('stop', 3)`` after 3 held cycles in a row
+        (``Stop.STALE``). Only on the clock of the system.
+
         The run ends when the step calls ``cycle.stop()``, on SIGINT or SIGTERM (the cycle
         in progress finishes first; ``handle_signals=False`` leaves them alone), after
         ``max_cycles``, when the component is shut down, or when the step raises: the
@@ -1662,7 +1672,7 @@ class Component(_Handle):
         ``'unconfigured'`` or ``'inactive'`` to wait for ``crom lifecycle set``).
         ``on_transition(name)`` is called with ``'configure'``, ``'activate'``,
         ``'deactivate'``, ``'cleanup'`` or ``'shutdown'`` when the component is asked to
-        change state; returning ``False`` refuses the change.
+        change state, and ``'error'`` after a fault; returning ``False`` refuses the change.
 
         ``cycle`` is a name (letters, digits and ``_``) for cycles of this component besides
         its main ones: a fast loop next to a slow one, each in its thread, with its rate
@@ -1677,7 +1687,7 @@ class Component(_Handle):
                 'ones that take start and on_transition')
         return _run(
             self._get(), step, hz, period, inputs, deadline, max_cycles, handle_signals,
-            on_transition, start, cycle)
+            on_transition, start, cycle, on_miss, on_stale)
 
     def log(self, level, message):
         """Say something for people: on the console and on ``/rosout``.
@@ -1732,7 +1742,9 @@ _LEVELS = {'debug': 10, 'info': 20, 'warn': 30, 'error': 40, 'fatal': 50}
 #: The states of the life cycle of a component, with the numbers the library gives them.
 _STATES = {'unconfigured': 1, 'inactive': 2, 'active': 3, 'finalized': 4}
 #: The transitions, by the number the library hands out.
-_TRANSITIONS = {1: 'configure', 2: 'cleanup', 3: 'activate', 4: 'deactivate', 5: 'shutdown'}
+_TRANSITIONS = {1: 'configure', 2: 'cleanup', 3: 'activate', 4: 'deactivate', 5: 'shutdown', 60: 'error'}
+#: What the cycles do when they keep missing their deadline, or an input keeps being stale.
+_MISSES = {'warn': 0, 'deactivate': 1, 'fault': 2, 'stop': 3}
 
 
 class Stop(enum.IntEnum):
@@ -1746,6 +1758,10 @@ class Stop(enum.IntEnum):
     MAX_CYCLES = 2
     #: The component was shut down: its life cycle reached the final state.
     FINALIZED = 3
+    #: The deadline was missed as often as ``on_miss`` allows, with ``'stop'``.
+    DEADLINE_MISSED = 4
+    #: An input was stale as long as ``on_stale`` allows, with ``'stop'``.
+    STALE = 5
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1852,6 +1868,20 @@ def _schedule(hz, period, deadline, max_cycles):
     return schedule
 
 
+def _reaction(value, what, counts):
+    """A reaction as given to run: a name, or a name followed by `counts` whole numbers."""
+    parts = value if isinstance(value, tuple) else (value,)
+    usage = f"{what} is one of {', '.join(map(repr, _MISSES))}, or a tuple of one and " + (
+        'how many misses in how many cycles' if counts == 2 else 'how many cycles in a row')
+    if not parts or parts[0] not in _MISSES or len(parts) not in (1, 1 + counts) or not all(
+            isinstance(n, int) and not isinstance(n, bool) and 0 < n < 2**32 for n in parts[1:]):
+        raise Error(Status.ARGUMENT, usage)
+    reaction = (_MISSES[parts[0]],) + tuple(parts[1:]) + (1,) * (counts + 1 - len(parts))
+    if counts == 2 and not reaction[1] <= reaction[2] <= 64:
+        raise Error(Status.ARGUMENT, f'{what}: the misses are at most the cycles, and those at most 64')
+    return reaction
+
+
 def _handles(step, inputs):
     if not callable(step):
         raise Error(Status.ARGUMENT, 'the step must be callable')
@@ -1901,9 +1931,13 @@ def _create_cycle(component, cycle, schedule, pointer):
 
 
 def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signals,
-         on_transition=None, start='active', cycle=None):
+         on_transition=None, start='active', cycle=None, on_miss=None, on_stale=None):
     handles, count = _handles(step, inputs)
     schedule = _schedule(hz, period, deadline, max_cycles)
+    if on_miss is not None:
+        schedule.on_miss, schedule.miss_after, schedule.miss_within = _reaction(on_miss, 'on_miss', 2)
+    if on_stale is not None:
+        schedule.on_stale, schedule.stale_after = _reaction(on_stale, 'on_stale', 1)
     if start not in _STATES:
         raise Error(Status.ARGUMENT, f'the starting state is one of {", ".join(_STATES)}')
     if on_transition is not None and not callable(on_transition):

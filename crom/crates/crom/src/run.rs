@@ -192,6 +192,10 @@ pub enum Transition {
     Cleanup = 2,
     /// From any state to finalized.
     Shutdown = 5,
+    /// Only made by the cycles, when a reaction asks for it ([`Miss::Fault`]): the error
+    /// processing of ROS 2. Its code accepts it (the component recovered: unconfigured) or
+    /// refuses it (finalized). Never asked from outside.
+    Error = 60,
 }
 
 /// A request for a transition was done.
@@ -226,6 +230,7 @@ impl Transition {
             Transition::Deactivate => "deactivate",
             Transition::Cleanup => "cleanup",
             Transition::Shutdown => "shutdown",
+            Transition::Error => "error",
         }
     }
 
@@ -242,6 +247,8 @@ impl Transition {
             (Transition::Deactivate, State::Active) => Some(State::Inactive),
             (Transition::Cleanup, State::Inactive) => Some(State::Unconfigured),
             (Transition::Shutdown, s) if s != State::Finalized => Some(State::Finalized),
+            // Where it goes if its code recovers; refused, it is finalized.
+            (Transition::Error, s) if s != State::Finalized => Some(State::Unconfigured),
             _ => None,
         }
     }
@@ -272,7 +279,17 @@ pub struct Schedule {
     start: State,
     managed: bool,
     lifecycle_services: Option<bool>,
+    // What to do when the deadline is missed `after` times in the last `within` cycles,
+    // and when inputs are stale `after` cycles in a row.
+    miss: (Miss, u32, u32),
+    stale: Option<(Miss, u32)>,
 }
+
+/// How often, at most, the cycles say they missed their deadline.
+const WARN_EVERY: Duration = Duration::from_secs(10);
+
+/// Longest window of cycles [`Schedule::on_miss`] counts in.
+pub const MAX_MISS_WINDOW: u32 = 64;
 
 impl Schedule {
     /// `hz` cycles per second. `None` unless `hz` is a positive number whose period can
@@ -303,6 +320,8 @@ impl Schedule {
             start: State::Active,
             managed: false,
             lifecycle_services: None,
+            miss: (Miss::Warn, 1, 1),
+            stale: None,
         })
     }
 
@@ -310,6 +329,23 @@ impl Schedule {
     /// is counted as late. By default, the period.
     pub fn deadline(mut self, deadline: Duration) -> Self {
         self.deadline = Some(deadline);
+        self
+    }
+
+    /// What to do when the deadline is missed `after` times in the last `within` cycles
+    /// (`within` at most [`MAX_MISS_WINDOW`]): a single slow cycle need not be a fault. By
+    /// default [`Miss::Warn`]. Only on the clock of the system: a clock driven by a
+    /// simulator or a recording says nothing of how late a cycle is.
+    pub fn on_miss(mut self, miss: Miss, after: u32, within: u32) -> Self {
+        self.miss = (miss, after, within);
+        self
+    }
+
+    /// What to do when an input breaks its freshness contract (the cycle is held) `after`
+    /// cycles in a row. By default nothing more than holding the cycles; [`Miss::Warn`]
+    /// says it, at most every ten seconds.
+    pub fn on_stale(mut self, miss: Miss, after: u32) -> Self {
+        self.stale = Some((miss, after));
         self
     }
 
@@ -485,6 +521,27 @@ pub enum Stop {
     MaxCycles,
     /// The component was shut down: its life cycle reached the final state.
     Finalized,
+    /// Its cycles kept missing their deadline, and [`Schedule::on_miss`] said to stop.
+    DeadlineMissed,
+    /// An input kept breaking its freshness contract, and [`Schedule::on_stale`] said to stop.
+    Stale,
+}
+
+/// What the cycles of a component do when they keep missing their deadline, or when an
+/// input keeps breaking its freshness contract ([`Schedule::on_miss`], [`Schedule::on_stale`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Miss {
+    /// Say it, at most once every ten seconds, and go on: what every cycle does by default.
+    Warn,
+    /// Go to `Inactive`: the step does not run and nothing is published until something
+    /// activates it again.
+    Deactivate,
+    /// The error processing of ROS 2 ([`Transition::Error`]): its code recovers
+    /// (`Unconfigured`) or not (`Finalized`).
+    Fault,
+    /// End the run ([`Stop::DeadlineMissed`] or [`Stop::Stale`]): for a program, or
+    /// systemd, that starts it again.
+    Stop,
 }
 
 /// What happened during a run.
@@ -618,6 +675,14 @@ pub struct Cycle {
     label: String,
     // Its number among the cycles of a program that only describes itself.
     described: Option<usize>,
+    // The last cycles, a bit each, 1 for a deadline missed; held cycles in a row; what was
+    // missed since the last warning and when that was; when stale inputs were last said;
+    // a transition a reaction asks for.
+    misses: u64,
+    stale_run: u32,
+    stale_warned: Option<Instant>,
+    warned: (Option<Instant>, u64, Duration),
+    reaction: Option<Transition>,
 }
 
 impl Drop for Cycle {
@@ -690,11 +755,24 @@ enum Asker {
     Service(Ticket),
     // The cycles themselves: the leader undoes what a follower refused.
     Rollback,
+    // The cycles themselves: a reaction to deadlines missed or inputs stale.
+    Reaction,
 }
 
 impl Cycle {
     /// Prepares the cycles of `schedule`; the first one starts at the first [`Cycle::begin`].
     pub fn new(schedule: Schedule) -> Result<Self, Error> {
+        let (_, after, within) = schedule.miss;
+        let wrong = |reason: String| Error::Cycle { name: "the cycles".into(), reason };
+        if !(1..=MAX_MISS_WINDOW).contains(&within) || !(1..=within).contains(&after) {
+            return Err(wrong(format!(
+                "on_miss: {after} misses in {within} cycles makes no sense: from 1 to {MAX_MISS_WINDOW} cycles, and at \
+                 most as many misses"
+            )));
+        }
+        if let Some((_, 0)) = schedule.stale {
+            return Err(wrong("on_stale: after 0 cycles makes no sense: at least 1".into()));
+        }
         if schedule.signals {
             shutdown::install()?;
         }
@@ -745,6 +823,11 @@ impl Cycle {
             within: None,
             label: String::new(),
             described: crate::describe::requested().then(|| crate::describe::cycle(schedule)),
+            misses: 0,
+            stale_run: 0,
+            stale_warned: None,
+            warned: (None, 0, Duration::ZERO),
+            reaction: None,
         })
     }
 
@@ -1071,11 +1154,19 @@ impl Cycle {
         // The picture of the inputs, and whether their contracts hold.
         let mut state = PortState::Ready;
         let mut failure = None;
+        // Which input is stale, only when a reaction may have to say it.
+        let mut stale: Option<String> = None;
+        let name_stale = self.schedule.stale.is_some();
         {
             // Every port sees the same request from outside, if one comes meanwhile.
             let _frozen = crate::control::Frozen::begin();
             ports.each(&mut |port| match port.begin_cycle(tick.now_ns) {
-                Ok(s) => state = state.max(s),
+                Ok(s) => {
+                    if name_stale && s == PortState::Stale && stale.is_none() {
+                        stale = Some(port.port_topic().to_string());
+                    }
+                    state = state.max(s)
+                }
                 Err(e) => {
                     failure.get_or_insert(e);
                 }
@@ -1088,6 +1179,7 @@ impl Cycle {
             return Err(e);
         }
         if state == PortState::Ready {
+            self.stale_run = 0;
             self.step = Some(Instant::now());
             STEPS.with(|steps| steps.set(steps.get() + 1));
             return Ok(Begin::Step(tick));
@@ -1095,6 +1187,28 @@ impl Cycle {
         ports.each(&mut |port| port.end_cycle());
         self.leave_step();
         self.report.held += 1;
+        self.stale_run = self.stale_run.saturating_add(1);
+        if let Some((miss, after)) = self.schedule.stale {
+            let what = stale.as_deref().unwrap_or("an input");
+            if miss == Miss::Warn {
+                // Said once a run gets that long, and at most every WARN_EVERY.
+                let now = Instant::now();
+                let due = self.stale_warned.map_or(true, |last| now.saturating_duration_since(last) >= WARN_EVERY);
+                if self.stale_run == after && due {
+                    self.stale_warned = Some(now);
+                    self.say(
+                        crate::log::Level::Warn,
+                        &format!(
+                            "stale {what}: {after} cycle(s) in a row without fresh data (said at most every {} s)",
+                            WARN_EVERY.as_secs()
+                        ),
+                    );
+                }
+            } else if self.stale_run >= after && self.state == State::Active && self.reaction.is_none() {
+                let cause = format!("stale {what}: {} cycle(s) in a row without fresh data", self.stale_run);
+                self.react(miss, &cause, Stop::Stale);
+            }
+        }
         if let Some(trace) = &self.trace {
             let now = self.mono_ns(started);
             trace.record(crom_shm::SPAN_HELD, now, now, self.mono_ns(self.scheduled));
@@ -1116,6 +1230,8 @@ impl Cycle {
         loop {
             let (request, transition) = if let Some(first) = self.startup.iter_mut().find_map(Option::take) {
                 (Asker::Startup, first)
+            } else if let Some(reaction) = self.reaction.take() {
+                (Asker::Reaction, reaction)
             } else if let Some((seq, code)) = self.status.as_ref().and_then(|status| status.pending()) {
                 let Some(transition) = Transition::from_code(code) else {
                     self.answer(Asker::Mailbox(seq), TRANSITION_UNKNOWN);
@@ -1165,7 +1281,7 @@ impl Cycle {
 
     fn answer(&mut self, request: Asker, result: u64) {
         match request {
-            Asker::Startup | Asker::Rollback => {}
+            Asker::Startup | Asker::Rollback | Asker::Reaction => {}
             Asker::Mailbox(seq) => {
                 if let Some(status) = &self.status {
                     status.complete(seq, result);
@@ -1183,7 +1299,12 @@ impl Cycle {
     /// component is in its new state; refused, it stays where it was, and whoever asked
     /// for the transition is told.
     pub fn transition_done(&mut self, mut accepted: bool) {
-        let Some((request, transition, target)) = self.awaiting.take() else { return };
+        let Some((request, transition, mut target)) = self.awaiting.take() else { return };
+        // The error processing of ROS 2: recovered, unconfigured; not, finalized.
+        if transition == Transition::Error && !accepted {
+            accepted = true;
+            target = State::Finalized;
+        }
         if matches!(request, Asker::Rollback) {
             return;
         }
@@ -1216,6 +1337,14 @@ impl Cycle {
             self.state = target;
             if let Some(life) = self.life.as_ref().filter(|_| !self.follows) {
                 life.store(target);
+            }
+            // Working again: what took it out is over, and the misses before do not count.
+            if target == State::Active {
+                self.misses = 0;
+                self.stale_run = 0;
+                if let Some(status) = &self.status {
+                    status.set_cause("");
+                }
             }
             // Starting to work: the schedule starts now, with nothing owed.
             self.scheduled = Instant::now();
@@ -1363,11 +1492,86 @@ impl Cycle {
         Begin::Stop(stop)
     }
 
+    // Says how the deadline goes (at most once every ten seconds) and, when the misses reach
+    // what the schedule says, reacts. Nothing is allocated while nothing is said.
+    fn watch_deadline(&mut self, missed: bool, took: Duration, now: Instant) {
+        let (miss, after, within) = self.schedule.miss;
+        let mask = if within >= 64 { u64::MAX } else { (1u64 << within) - 1 };
+        self.misses = ((self.misses << 1) | u64::from(missed)) & mask;
+        if missed {
+            self.warned.1 += 1;
+            self.warned.2 = self.warned.2.max(took);
+        }
+        // The first at once; then at most one every WARN_EVERY, with what came meanwhile.
+        let due = self.warned.0.map_or(true, |last| now.saturating_duration_since(last) >= WARN_EVERY);
+        if self.warned.1 > 0 && due {
+            let (n, worst) = (self.warned.1, self.warned.2);
+            self.say(
+                crate::log::Level::Warn,
+                &format!(
+                    "{n} cycle(s) over their deadline of {} (the worst took {}; said at most every {} s)",
+                    crate::describe::duration_text(self.deadline),
+                    crate::describe::duration_text(Duration::from_micros(
+                        u64::try_from(worst.as_micros()).unwrap_or(0)
+                    )),
+                    WARN_EVERY.as_secs()
+                ),
+            );
+            self.warned = (Some(now), 0, Duration::ZERO);
+        }
+        if missed && miss != Miss::Warn && self.misses.count_ones() >= after && self.state == State::Active {
+            let cause = format!(
+                "deadline: {} of the last {within} cycles over {}",
+                self.misses.count_ones(),
+                crate::describe::duration_text(self.deadline)
+            );
+            self.react(miss, &cause, Stop::DeadlineMissed);
+        }
+    }
+
+    // Takes the component out of work as `miss` says, with why.
+    fn react(&mut self, miss: Miss, cause: &str, stop: Stop) {
+        let done = match miss {
+            Miss::Warn => return,
+            Miss::Deactivate => {
+                self.reaction = Some(Transition::Deactivate);
+                "deactivated"
+            }
+            Miss::Fault => {
+                self.reaction = Some(Transition::Error);
+                "fault"
+            }
+            Miss::Stop => {
+                if self.over.is_none() {
+                    self.finish(stop);
+                }
+                "stopped"
+            }
+        };
+        if let Some(status) = &self.status {
+            status.set_cause(&format!("{done}: {cause}"));
+        }
+        self.say(crate::log::Level::Error, &format!("{cause}: {done}"));
+    }
+
+    // A line of what happens to these cycles, on the console as the log of ROS 2 writes it.
+    fn say(&self, level: crate::log::Level, text: &str) {
+        let stamp = self.clock.as_ref().map_or_else(now_ns, Clock::now_ns);
+        eprintln!("{}", crate::log::console_line(level, stamp, &self.label, text));
+    }
+
     // Accounts for the cycle that just finished and schedules the next one.
     fn advance(&mut self, state: u64) {
         let finished = Instant::now();
-        if finished.saturating_duration_since(self.scheduled) > self.deadline {
+        let took = finished.saturating_duration_since(self.scheduled);
+        let missed = took > self.deadline;
+        if missed {
             self.report.deadline_misses += 1;
+        }
+        // Late is only late on the clock of the system: a simulator or a recording that
+        // drives the time says nothing of it.
+        if !self.driven && self.logical.is_none() && state == CYCLE_RUNNING {
+            self.watch_deadline(missed, took, finished);
         }
         if self.over.is_none() && self.schedule.max_cycles.is_some_and(|max| self.number >= max) {
             self.finish(Stop::MaxCycles);

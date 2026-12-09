@@ -175,6 +175,27 @@ be, and the step does not run while that does not hold, so it never works on sta
 Late and skipped cycles are counted, and SIGINT or SIGTERM end the loop in order. See the
 API page of each language.
 
+### When a cycle misses its deadline
+
+With nothing declared, a cycle that misses its deadline is said on the console, at once
+and then at most every ten seconds, and the component goes on. A schedule can ask for
+more, after a number of misses in the last cycles (a single slow cycle need not be a
+fault), or after a number of cycles in a row held by a stale input:
+
+| reaction | what happens |
+|---|---|
+| warn | said, at most every ten seconds (the default for deadlines) |
+| deactivate | the component goes to inactive: no step runs until something activates it |
+| fault | the error processing of ROS 2: its code for the `error` transition runs; accepted, the component is unconfigured, refused, finalized |
+| stop | the run ends, and says why (`DeadlineMissed`, `Stale`) |
+
+The reaction is said as an error on the console, and `crom ps` shows its cause next to the
+state, for instance `running (deactivated: deadline: 3 of the last 5 cycles over 10ms)`.
+A managed node of ROS 2 sees the fault as the transitions 60 or 61 of `lifecycle_msgs`.
+Deadlines only count on the clock of the system: a simulator or a recording that drives
+the time says nothing of how late a cycle is. The `watchdog` example shows it in every
+language.
+
 ## Events that are not lost
 
 A topic holds its latest value, and that is all a topic of state needs. For events,

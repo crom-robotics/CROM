@@ -141,6 +141,12 @@ let report = component.run(schedule, (&mut scan, &mut cmd), |ctx, (scan, cmd)| {
 - **Monitors.** `Schedule::deadline(d)` says how long a cycle may take (by default, the
   period). The `RunReport` that `run` returns counts steps, held cycles, deadline misses and
   skipped cycles, and gives the longest step and the longest late start.
+- **Reactions.** A missed deadline is said, at most every ten seconds.
+  `Schedule::on_miss(Miss::Stop, 3, 5)` stops after 3 misses in the last 5 cycles (at most
+  64); `Miss::Deactivate` takes the component to inactive, and `Miss::Fault` runs the error
+  processing of ROS 2 (`Transition::Error`: accepted, unconfigured; refused, finalized).
+  `Schedule::on_stale(miss, n)` does the same after `n` cycles in a row held by a stale
+  input. A run stopped this way ends with `Stop::DeadlineMissed` or `Stop::Stale`.
 - **An orderly end.** The run ends when the step calls `ctx.stop()`, after
   `Schedule::max_cycles(n)`, with the first error, or on SIGINT or SIGTERM: the cycle in
   progress finishes, `run` returns, and the component releases what it holds. A second

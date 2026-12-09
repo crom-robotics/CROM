@@ -18,7 +18,7 @@ import ctypes
 import enum
 import os
 
-ABI_VERSION = 6
+ABI_VERSION = 7
 
 
 class Status(enum.IntEnum):
@@ -79,6 +79,11 @@ class CSchedule(ctypes.Structure):
         ('cpu', ctypes.c_uint32),
         ('start_state', ctypes.c_int32),
         ('managed', ctypes.c_bool),
+        ('on_miss', ctypes.c_int32),
+        ('miss_after', ctypes.c_uint32),
+        ('miss_within', ctypes.c_uint32),
+        ('on_stale', ctypes.c_int32),
+        ('stale_after', ctypes.c_uint32),
     ]
 
 

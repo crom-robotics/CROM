@@ -182,6 +182,12 @@ const auto report = component.run(
 - **Monitors.** `.deadline(d)` says how long a cycle may take (by default, the period). The
   `RunReport` counts `steps`, `held`, `deadline_misses` and `skipped`, and gives `max_step`
   and `max_late`.
+- **Reactions.** A missed deadline is said, at most every ten seconds.
+  `.on_miss(crom::Miss::Stop, 3, 5)` stops after 3 misses in the last 5 cycles (at most
+  64); `Miss::Deactivate` takes the component to inactive, and `Miss::Fault` runs the error
+  processing of ROS 2 (`Transition::Error`: accepted, unconfigured; refused, finalized).
+  `.on_stale(miss, n)` does the same after `n` cycles in a row held by a stale input. A run
+  stopped this way ends with `Stop::DeadlineMissed` or `Stop::Stale`.
 - **An orderly end.** The run ends when the step calls `cycle.stop()`, after
   `.max_cycles(n)`, on SIGINT or SIGTERM (the cycle in progress finishes first; a second
   signal terminates the process; `.handle_signals(false)` leaves them alone), or when the

@@ -175,6 +175,11 @@ private package Crom.C is
       Cpu            : Unsigned_32;
       Start_State    : Integer_32;
       Managed        : unsigned_char;
+      On_Miss        : Integer_32;
+      Miss_After     : Unsigned_32;
+      Miss_Within    : Unsigned_32;
+      On_Stale       : Integer_32;
+      Stale_After    : Unsigned_32;
    end record
      with Convention => C;
 

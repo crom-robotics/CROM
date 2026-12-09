@@ -141,7 +141,9 @@ package Crom is
    function State (C : Component) return Lifecycle_State;
 
    --  The changes of state.
-   type Transition is (Configure, Cleanup, Activate, Deactivate, Shutdown);
+   --  Error is the error processing of ROS 2, after a fault (see Miss): accepted, the
+   --  component is unconfigured; refused, finalized. It is never asked for with Make.
+   type Transition is (Configure, Cleanup, Activate, Deactivate, Shutdown, Error);
 
    --  Makes the life cycle of Leader the life cycle of C too: several components of one
    --  process that are configured, activated and shut down as one. Every cycle of C then
@@ -200,6 +202,14 @@ package Crom is
       If_Permitted,  --  real time if the system allows it; the report tells
       Required);     --  real time, or Run raises IO_Error and nothing runs
 
+   --  What the cycles do when they keep missing their deadline, or an input keeps being
+   --  stale.
+   type Miss is
+     (Warn,        --  say it, at most every ten seconds, and go on
+      Deactivate,  --  go to inactive: the step does not run until something activates it
+      Fault,       --  the error processing of ROS 2 (Transition Error)
+      Stop);       --  end the run (By_Deadline_Missed, By_Stale)
+
    --  When the step of a component runs.
    type Schedule is record
       --  Time between two cycles: more than zero, at most a day.
@@ -217,6 +227,15 @@ package Crom is
       Realtime : Realtime_Mode := Off;
       --  The processor the cycles are tied to; negative for any. Only with real time.
       Cpu : Integer := -1;
+      --  What to do when the deadline is missed Miss_After times in the last Miss_Within
+      --  cycles (at most 64). Only on the clock of the system.
+      On_Miss     : Miss := Warn;
+      Miss_After  : Positive := 1;
+      Miss_Within : Positive := 1;
+      --  What to do when an input is stale Stale_After cycles in a row. Zero: nothing more
+      --  than holding the cycles.
+      On_Stale    : Miss := Warn;
+      Stale_After : Natural := 0;
    end record;
 
    --  A schedule of Rate cycles per second: a positive number.
@@ -258,7 +277,9 @@ package Crom is
      (By_Step,        --  the step called Stop
       By_Shutdown,    --  SIGINT, SIGTERM or Request_Shutdown
       By_Max_Cycles,  --  the cycles of the schedule were done
-      By_Finalized);  --  the component (its group) was shut down
+      By_Finalized,   --  the component (its group) was shut down
+      By_Deadline_Missed,  --  On_Miss is Stop, and the deadline was missed that often
+      By_Stale);           --  On_Stale is Stop, and an input was stale that long
 
    --  What happened during a run.
    type Run_Report is record

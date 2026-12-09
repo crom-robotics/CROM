@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 6u
+#define CROM_ABI_VERSION 7u
 
 typedef enum crom_status_t
 {
@@ -355,7 +355,33 @@ typedef struct crom_schedule_t
   /* Whether the caller is told of every transition of the life cycle (CROM_TICK_TRANSITION),
    * to run code of its own and accept or refuse it. Otherwise they are simply made. */
   bool managed;
+  /* What to do when the deadline is missed `miss_after` times in the last `miss_within`
+   * cycles: a crom_miss_t (zero: warn, at most every ten seconds, and go on). Only on the
+   * clock of the system. */
+  int32_t on_miss;
+  /* See on_miss; zero for 1. */
+  uint32_t miss_after;
+  /* See on_miss; zero for 1; at most 64. */
+  uint32_t miss_within;
+  /* What to do when an input is stale `stale_after` cycles in a row: a crom_miss_t. Zero
+   * here and in stale_after: nothing more than holding the cycles. */
+  int32_t on_stale;
+  /* See on_stale; zero for 1, but with CROM_MISS_WARN zero is nothing declared. */
+  uint32_t stale_after;
 } crom_schedule_t;
+
+/* What the cycles do when they keep missing their deadline, or an input keeps being stale. */
+typedef enum crom_miss_t
+{
+  /* Say it, at most every ten seconds, and go on. */
+  CROM_MISS_WARN = 0,
+  /* Go to inactive: the step does not run until something activates it again. */
+  CROM_MISS_DEACTIVATE = 1,
+  /* The error processing of ROS 2 (CROM_TRANSITION_ERROR). */
+  CROM_MISS_FAULT = 2,
+  /* End the cycles (CROM_STOP_DEADLINE_MISSED, CROM_STOP_STALE). */
+  CROM_MISS_STOP = 3
+} crom_miss_t;
 
 /* Where a component is in its life: the states of a ROS 2 managed node, with the numbers
  * lifecycle_msgs gives them. The step only runs while the component is active. */
@@ -379,7 +405,11 @@ typedef enum crom_transition_t
   /* From active to inactive. */
   CROM_TRANSITION_DEACTIVATE = 4,
   /* From any state to finalized: the cycles end. */
-  CROM_TRANSITION_SHUTDOWN = 5
+  CROM_TRANSITION_SHUTDOWN = 5,
+  /* Only made by the cycles, when a reaction asks for it (CROM_MISS_FAULT): the error
+   * processing of ROS 2. Accepted (the component recovered): unconfigured; refused:
+   * finalized. Never asked from outside. */
+  CROM_TRANSITION_ERROR = 60
 } crom_transition_t;
 
 typedef enum crom_tick_kind_t
@@ -409,7 +439,11 @@ typedef enum crom_stop_t
   /* The cycles of the schedule were done. */
   CROM_STOP_MAX_CYCLES = 2,
   /* The component was shut down: its life cycle reached the final state. */
-  CROM_STOP_FINALIZED = 3
+  CROM_STOP_FINALIZED = 3,
+  /* The deadline kept being missed, and the schedule said to stop. */
+  CROM_STOP_DEADLINE_MISSED = 4,
+  /* An input kept being stale, and the schedule said to stop. */
+  CROM_STOP_STALE = 5
 } crom_stop_t;
 
 /* What crom_cycle_begin() found. */

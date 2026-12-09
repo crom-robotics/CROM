@@ -1,0 +1,325 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! What the cycles do when they keep missing their deadline, or an input keeps being stale:
+//! a warning by default; deactivate, fault or stop when the schedule says so.
+
+use crom::{Component, Domain, Error, Event, Miss, Options, Schedule, State, Stop, Transition, TRANSITION_OK};
+use crom_idl::MemorySource;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const MS: Duration = Duration::from_millis(1);
+
+struct TestDomain {
+    dir: PathBuf,
+}
+
+impl TestDomain {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-reactions-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        TestDomain { dir }
+    }
+
+    fn domain(&self) -> Domain {
+        Domain::with_dir(7, &self.dir).unwrap()
+    }
+
+    fn component(&self, name: &str) -> Component<MemorySource> {
+        let mut s = MemorySource::new();
+        s.insert("t/msg/Text", "string data");
+        Component::builder(name).domain(self.domain()).interfaces(s).build().unwrap()
+    }
+
+    fn status(&self, name: &str) -> Option<crom_shm::StatusInfo> {
+        crom_shm::scan_status(&self.domain().status_dir()).unwrap().into_iter().map(|(_, i)| i).find(|i| i.name == name)
+    }
+
+    fn ask(&self, name: &str, transition: Transition) -> u64 {
+        let start = Instant::now();
+        loop {
+            let found = crom_shm::scan_status(&self.domain().status_dir()).unwrap();
+            if let Some((path, _)) = found.into_iter().find(|(_, info)| info.name == name) {
+                return crom_shm::request(&path, transition as u64, Duration::from_secs(5)).unwrap();
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "{name} never appeared");
+            std::thread::sleep(MS);
+        }
+    }
+}
+
+impl Drop for TestDomain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn every(ms: u64) -> Schedule {
+    Schedule::every(Duration::from_millis(ms)).unwrap().handle_signals(false)
+}
+
+fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        std::thread::sleep(MS);
+    }
+}
+
+#[test]
+fn reactions_that_make_no_sense_are_refused() {
+    let t = TestDomain::new();
+    for (schedule, part) in [
+        (every(10).on_miss(Miss::Fault, 0, 3), "0 misses in 3 cycles"),
+        (every(10).on_miss(Miss::Fault, 4, 3), "4 misses in 3 cycles"),
+        (every(10).on_miss(Miss::Fault, 1, 0), "1 misses in 0 cycles"),
+        (every(10).on_miss(Miss::Fault, 1, crom::MAX_MISS_WINDOW + 1), "from 1 to 64 cycles"),
+        (every(10).on_stale(Miss::Stop, 0), "on_stale: after 0 cycles"),
+    ] {
+        let mut c = t.component("c");
+        match c.run(schedule, (), |_, ()| Ok(())) {
+            Err(e @ Error::Cycle { .. }) => assert!(e.to_string().contains(part), "{e}"),
+            other => panic!("{part}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_cycle_that_keeps_missing_its_deadline_stops_when_asked() {
+    let t = TestDomain::new();
+    let mut c = t.component("slow");
+    let n = AtomicU32::new(0);
+    // Two slow cycles in four: on the second, the run ends.
+    let schedule = every(5).deadline(2 * MS).on_miss(Miss::Stop, 2, 4);
+    let report = c
+        .run(schedule, (), |_, ()| {
+            let i = n.fetch_add(1, Ordering::SeqCst);
+            if i == 3 || i == 5 {
+                std::thread::sleep(6 * MS);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(report.stop, Stop::DeadlineMissed);
+    assert_eq!(n.load(Ordering::SeqCst), 6, "it stopped at the second miss");
+    assert!(report.deadline_misses >= 2);
+}
+
+#[test]
+fn misses_out_of_the_window_do_not_count() {
+    let t = TestDomain::new();
+    let mut c = t.component("sometimes");
+    let n = AtomicU32::new(0);
+    // A slow cycle every fifth: never two in the last three.
+    let schedule = every(5).deadline(2 * MS).on_miss(Miss::Stop, 2, 3).max_cycles(30);
+    let report = c
+        .run(schedule, (), |_, ()| {
+            if n.fetch_add(1, Ordering::SeqCst) % 5 == 0 {
+                std::thread::sleep(6 * MS);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(report.stop, Stop::MaxCycles);
+    assert!(report.deadline_misses >= 5, "{report:?}");
+}
+
+#[test]
+fn a_cycle_deactivated_by_its_misses_says_why_and_works_again_when_activated() {
+    let t = TestDomain::new();
+    let slow = Arc::new(AtomicBool::new(true));
+    let steps = Arc::new(AtomicU32::new(0));
+    let (s, n, dir) = (slow.clone(), steps.clone(), t.dir.clone());
+    let runner = std::thread::spawn(move || {
+        let t = TestDomain { dir };
+        let mut c = t.component("worker");
+        let schedule = every(5).deadline(2 * MS).on_miss(Miss::Deactivate, 2, 2);
+        let report = c.run(schedule, (), |_, ()| {
+            n.fetch_add(1, Ordering::SeqCst);
+            if s.load(Ordering::SeqCst) {
+                std::thread::sleep(6 * MS);
+            }
+            Ok(())
+        });
+        std::mem::forget(t);
+        report
+    });
+    wait_for("deactivated", || t.status("/worker").is_some_and(|i| i.status.lifecycle == State::Inactive as u64));
+    let info = t.status("/worker").unwrap();
+    assert_eq!(info.cause, "deactivated: deadline: 2 of the last 2 cycles over 2ms");
+    // Inactive: no step runs.
+    let frozen = steps.load(Ordering::SeqCst);
+    std::thread::sleep(30 * MS);
+    assert_eq!(steps.load(Ordering::SeqCst), frozen);
+    // Fixed, and activated from outside: it works again, and the cause is gone.
+    slow.store(false, Ordering::SeqCst);
+    assert_eq!(t.ask("/worker", Transition::Activate), TRANSITION_OK);
+    wait_for("working again", || steps.load(Ordering::SeqCst) > frozen + 3);
+    assert_eq!(t.status("/worker").unwrap().cause, "");
+    assert_eq!(t.ask("/worker", Transition::Shutdown), TRANSITION_OK);
+    assert_eq!(runner.join().unwrap().unwrap().stop, Stop::Finalized);
+}
+
+#[test]
+fn a_fault_runs_the_error_processing_of_ros_2_recovered_or_not() {
+    for recovers in [true, false] {
+        let t = TestDomain::new();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let n = Arc::new(AtomicU32::new(0));
+        let (seen2, n2, dir) = (seen.clone(), n.clone(), t.dir.clone());
+        let runner = std::thread::spawn(move || {
+            let t = TestDomain { dir };
+            let mut c = t.component("faulty");
+            let schedule = every(5).deadline(2 * MS).on_miss(Miss::Fault, 1, 1).managed(true);
+            let report = c.run_managed(schedule, (), |event, ()| match event {
+                Event::Step(_) => {
+                    if n2.fetch_add(1, Ordering::SeqCst) == 2 {
+                        std::thread::sleep(6 * MS);
+                    }
+                    Ok(())
+                }
+                Event::Transition(tr) => {
+                    seen2.lock().unwrap().push(tr);
+                    if tr == Transition::Error && !recovers {
+                        return Err(Error::Cycle { name: "faulty".into(), reason: "cannot recover".into() });
+                    }
+                    Ok(())
+                }
+            });
+            std::mem::forget(t);
+            report
+        });
+        if recovers {
+            // Recovered: unconfigured, saying why, and no step runs until it is set up again.
+            // It starts unconfigured too: the cause says it is the fault that put it there.
+            wait_for("unconfigured", || {
+                t.status("/faulty")
+                    .is_some_and(|i| i.status.lifecycle == State::Unconfigured as u64 && !i.cause.is_empty())
+            });
+            let info = t.status("/faulty").unwrap();
+            assert!(info.cause.contains("deadline: 1 of the last 1 cycles over 2ms"), "{}", info.cause);
+            std::thread::sleep(30 * MS);
+            assert_eq!(n.load(Ordering::SeqCst), 3, "no step after the fault");
+            assert_eq!(t.ask("/faulty", Transition::Shutdown), TRANSITION_OK);
+            assert_eq!(runner.join().unwrap().unwrap().stop, Stop::Finalized);
+        } else {
+            // Not recovered: finalized, and the run ends.
+            assert_eq!(runner.join().unwrap().unwrap().stop, Stop::Finalized);
+            assert_eq!(n.load(Ordering::SeqCst), 3);
+        }
+        let seen = seen.lock().unwrap().clone();
+        assert!(seen.contains(&Transition::Error), "{seen:?}");
+    }
+}
+
+#[test]
+fn an_input_that_keeps_being_stale_reacts_with_its_name() {
+    let t = TestDomain::new();
+    let mut writer = t.component("sensor");
+    let mut out = writer.connect_out_dyn("/scan", "t/msg/Text", Options::default()).unwrap();
+    out.set(&crom::Value::Struct(vec![crom::Value::String("old".into())])).unwrap();
+    std::thread::sleep(20 * MS);
+    let mut c = t.component("planner");
+    let mut scan = c.connect_dyn("/scan", "t/msg/Text", Options::default()).unwrap();
+    scan.set_max_age(Some(5 * MS));
+    let ran = AtomicBool::new(false);
+    let report = c
+        .run(every(5).on_stale(Miss::Stop, 3), &mut scan, |_, _| {
+            ran.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(report.stop, Stop::Stale);
+    assert_eq!(report.held, 3);
+    assert!(!ran.load(Ordering::SeqCst));
+}
+
+// The warning of a cycle that misses its deadline with nothing declared: in a process of
+// its own, to read what it says.
+#[test]
+fn program() {
+    match std::env::var("CROM_TEST_PROGRAM").as_deref() {
+        Ok("slow") => slow_program(),
+        Ok("stale") => stale_program(),
+        _ => {}
+    }
+}
+
+fn stale_program() {
+    let t = TestDomain::new();
+    let mut writer = t.component("sensor");
+    let mut out = writer.connect_out_dyn("/scan", "t/msg/Text", Options::default()).unwrap();
+    out.set(&crom::Value::Struct(vec![crom::Value::String("old".into())])).unwrap();
+    std::thread::sleep(20 * MS);
+    let mut c = t.component("planner");
+    let mut scan = c.connect_dyn("/scan", "t/msg/Text", Options::default()).unwrap();
+    scan.set_max_age(Some(5 * MS));
+    let report = c.run(every(2).on_stale(Miss::Warn, 3).max_cycles(30), &mut scan, |_, _| Ok(())).unwrap();
+    assert_eq!(report.stop, Stop::MaxCycles, "a warning only: it goes on");
+    assert_eq!(report.held, 30);
+}
+
+fn slow_program() {
+    let t = TestDomain::new();
+    let mut c = t.component("slow");
+    let n = AtomicU32::new(0);
+    let report = c
+        .run(every(5).max_cycles(40), (), |_, ()| {
+            if n.fetch_add(1, Ordering::SeqCst) % 4 == 0 {
+                std::thread::sleep(8 * MS);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(report.stop, Stop::MaxCycles, "nothing declared: it goes on");
+}
+
+#[test]
+fn with_nothing_declared_a_missed_deadline_is_only_said_and_not_too_often() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "program", "--nocapture", "--test-threads", "1", "--quiet"])
+        .env("CROM_TEST_PROGRAM", "slow")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let err = String::from_utf8_lossy(&out.stderr);
+    let warnings: Vec<&str> = err.lines().filter(|l| l.contains("over their deadline")).collect();
+    assert_eq!(warnings.len(), 1, "once, then at most every 10 s: {err}");
+    assert!(warnings[0].starts_with("[WARN] ["), "{}", warnings[0]);
+    assert!(warnings[0].contains("[/slow]: 1 cycle(s) over their deadline of 5ms (the worst took "), "{}", warnings[0]);
+}
+
+#[test]
+fn a_stale_input_with_a_warning_declared_is_said_once_with_its_name() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "program", "--nocapture", "--test-threads", "1", "--quiet"])
+        .env("CROM_TEST_PROGRAM", "stale")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let err = String::from_utf8_lossy(&out.stderr);
+    let warnings: Vec<&str> = err.lines().filter(|l| l.contains("without fresh data")).collect();
+    assert_eq!(warnings.len(), 1, "once for the whole run: {err}");
+    assert!(warnings[0].starts_with("[WARN] ["), "{}", warnings[0]);
+    assert!(warnings[0].contains("[/planner]: stale /scan: 3 cycle(s) in a row without fresh data"), "{}", warnings[0]);
+}

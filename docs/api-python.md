@@ -138,6 +138,12 @@ report = component.run(step, hz=20.0, inputs=[scan])
 - **Monitors.** `deadline=` says how long a cycle may take (by default, the period). The
   `RunReport` has `stop`, `steps`, `held`, `deadline_misses`, `skipped`, `max_step` and
   `max_late`.
+- **Reactions.** A missed deadline is said, at most every ten seconds.
+  `on_miss=('stop', 3, 5)` stops after 3 misses in the last 5 cycles (at most 64);
+  `'deactivate'` takes the component to inactive, and `'fault'` runs the error processing
+  of ROS 2 (`on_transition` gets `'error'`: accepted, unconfigured; refused, finalized).
+  `on_stale=('stop', n)` does the same after `n` cycles in a row held by a stale input. A
+  run stopped this way ends with `Stop.DEADLINE_MISSED` or `Stop.STALE`.
 - **An orderly end.** The run ends when the step calls `cycle.stop()`, after
   `max_cycles=`, on SIGINT or SIGTERM, or when the step raises: the exception leaves
   `run()`. On a signal the cycle in progress finishes and `run()` returns with

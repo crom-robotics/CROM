@@ -98,9 +98,9 @@ pub use param::{Param, ParamOptions, ParamType, ParamValue};
 pub use rate::Rate;
 pub use run::in_step;
 pub use run::{
-    Begin, Ctx, Cycle, Event, Port, PortState, Ports, Realtime, RunReport, Schedule, Sequence, SequenceReport,
-    SpanGuard, StageSetup, State, Stop, Tick, Transition, TRANSITION_FAILED, TRANSITION_INVALID, TRANSITION_OK,
-    TRANSITION_UNKNOWN,
+    Begin, Ctx, Cycle, Event, Miss, Port, PortState, Ports, Realtime, RunReport, Schedule, Sequence, SequenceReport,
+    SpanGuard, StageSetup, State, Stop, Tick, Transition, MAX_MISS_WINDOW, TRANSITION_FAILED, TRANSITION_INVALID,
+    TRANSITION_OK, TRANSITION_UNKNOWN,
 };
 pub use service::{BytesClient, BytesServer, Client, Server, Service, Ticket};
 pub use tf::{Stamped, TfBroadcaster, TfBuffer, TfError, TfTree, Transform};

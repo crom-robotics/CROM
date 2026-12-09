@@ -907,6 +907,59 @@ def test_no_code_for_a_transition_runs_while_a_step_of_the_group_does(domain):
     assert said[-1] == 'system:shutdown'
 
 
+def test_reactions_to_missed_deadlines_and_stale_inputs(domain):
+    component = domain.component('node')
+    # Reactions that make no sense are refused at once.
+    for wrong in ('crash', ('stop', 2, 1), ('stop', 0, 1), ('stop', 1, 65), ('stop', 1), ('stop', True, 2), ()):
+        with pytest.raises(crom.Error) as e:
+            component.run(lambda c: None, period=0.001, on_miss=wrong, handle_signals=False)
+        assert e.value.status == crom.Status.ARGUMENT, wrong
+    with pytest.raises(crom.Error):
+        component.run(lambda c: None, period=0.001, on_stale=('stop', 0), handle_signals=False)
+
+    # Stop after two misses in the last three cycles.
+    steps = []
+
+    def slow_every_other(cycle):
+        steps.append(cycle.number)
+        if len(steps) % 2 == 0:
+            time.sleep(0.006)
+
+    report = component.run(
+        slow_every_other, period=0.005, deadline=0.002, on_miss=('stop', 2, 3), max_cycles=200,
+        handle_signals=False)
+    assert (report.stop, report.deadline_misses, len(steps)) == (crom.Stop.DEADLINE_MISSED, 2, 4)
+
+    # A fault runs the error processing of ROS 2; refused, the component is finalized.
+    seen, steps = [], []
+
+    def slow_third(cycle):
+        steps.append(cycle.number)
+        if len(steps) == 3:
+            time.sleep(0.006)
+
+    def on_transition(name):
+        seen.append(name)
+        return name != 'error'
+
+    report = domain.component('faulty').run(
+        slow_third, period=0.005, deadline=0.002, on_miss='fault', on_transition=on_transition,
+        handle_signals=False)
+    assert report.stop == crom.Stop.FINALIZED
+    assert (seen, len(steps)) == (['configure', 'activate', 'error'], 3)
+
+    # An input that keeps being stale stops the cycles, which never ran the step.
+    writer = domain.component('sensor')
+    writer.connect_out(String, '/scan').set(String(data='old'))
+    time.sleep(0.02)
+    scan = component.connect(String, '/scan')
+    scan.max_age = 0.005
+    steps = []
+    report = component.run(
+        lambda c: steps.append(1), period=0.005, inputs=[scan], on_stale=('stop', 3), handle_signals=False)
+    assert (report.stop, report.held, steps) == (crom.Stop.STALE, 3, [])
+
+
 def test_the_life_cycle_of_a_run(domain):
     component = domain.component('node')
     log = []

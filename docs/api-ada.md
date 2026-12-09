@@ -234,6 +234,12 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
   skipped, not replayed.
 - **Monitors.** The `Run_Report` has `Reason`, `Steps`, `Held`, `Deadline_Misses`,
   `Skipped`, `Max_Step` and `Max_Late`.
+- **Reactions.** A missed deadline is said, at most every ten seconds. With
+  `On_Miss => Crom.Stop, Miss_After => 3, Miss_Within => 5` the run stops after 3 misses
+  in the last 5 cycles (at most 64); `Crom.Deactivate` takes the component to inactive,
+  and `Crom.Fault` runs the error processing of ROS 2 (the transition `Error`).
+  `On_Stale` and `Stale_After` do the same after that many cycles in a row held by a stale
+  input. A run stopped this way ends with `By_Deadline_Missed` or `By_Stale`.
 - **An orderly end.** The run ends when the step calls `Cycle.Stop`, after `Max_Cycles`,
   on SIGINT or SIGTERM (the cycle in progress finishes first), or when the step raises:
   the exception leaves `Run`.

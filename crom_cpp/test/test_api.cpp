@@ -1056,6 +1056,7 @@ std::string name_of(crom::Transition transition)
     case crom::Transition::Activate: return "activate";
     case crom::Transition::Deactivate: return "deactivate";
     case crom::Transition::Shutdown: return "shutdown";
+    case crom::Transition::Error: return "error";
   }
   return "unknown";
 }
@@ -1217,6 +1218,65 @@ TEST(Group, no_code_for_a_transition_runs_while_a_step_of_the_group_does)
   EXPECT_EQ(said.back(), "system:shutdown");
 }
 
+TEST(Run, reactions_to_missed_deadlines_and_stale_inputs)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  // Reactions that make no sense are refused at once.
+  EXPECT_EQ(status_of([] {every(1ms).on_miss(crom::Miss::Stop, 2, 1);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([] {every(1ms).on_miss(crom::Miss::Stop, 0, 1);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([] {every(1ms).on_miss(crom::Miss::Stop, 1, 65);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([] {every(1ms).on_stale(crom::Miss::Stop, 0);}), crom::Status::Argument);
+
+  // Stop after two misses in the last three cycles.
+  int steps = 0;
+  auto report = component.run(
+    every(5ms).deadline(2ms).on_miss(crom::Miss::Stop, 2, 3).max_cycles(200), crom::Inputs(),
+    [&](crom::Cycle &) {
+      if (++steps % 2 == 0) {
+        std::this_thread::sleep_for(6ms);
+      }
+    });
+  EXPECT_EQ(report.stop, crom::Stop::DeadlineMissed);
+  EXPECT_EQ(report.deadline_misses, 2u);
+  EXPECT_EQ(steps, 4);
+
+  // A fault runs the error processing of ROS 2; refused, the component is finalized.
+  auto faulty = domain.component("faulty");
+  std::vector<crom::Transition> seen;
+  steps = 0;
+  report = faulty.run(
+    every(5ms).deadline(2ms).on_miss(crom::Miss::Fault), crom::Inputs(),
+    [&](crom::Cycle &) {
+      if (++steps == 3) {
+        std::this_thread::sleep_for(6ms);
+      }
+    },
+    [&](crom::Transition transition) {
+      seen.push_back(transition);
+      return transition != crom::Transition::Error;
+    });
+  EXPECT_EQ(report.stop, crom::Stop::Finalized);
+  EXPECT_EQ(steps, 3);
+  EXPECT_EQ(
+    seen, (std::vector<crom::Transition>{crom::Transition::Configure, crom::Transition::Activate,
+      crom::Transition::Error}));
+
+  // An input that keeps being stale stops the cycles, which never ran the step.
+  auto writer = domain.component("sensor");
+  auto out = writer.connect_out<String>("/scan");
+  out.set(text("old"));
+  std::this_thread::sleep_for(20ms);
+  auto scan = component.connect<String>("/scan");
+  scan.set_max_age(5ms);
+  steps = 0;
+  report = component.run(
+    every(5ms).on_stale(crom::Miss::Stop, 3), crom::Inputs(scan), [&](crom::Cycle &) {++steps;});
+  EXPECT_EQ(report.stop, crom::Stop::Stale);
+  EXPECT_EQ(report.held, 3u);
+  EXPECT_EQ(steps, 0);
+}
+
 TEST(Run, the_life_cycle_of_a_run)
 {
   Domain domain;
@@ -1229,6 +1289,7 @@ TEST(Run, the_life_cycle_of_a_run)
         case crom::Transition::Activate: return "activate";
         case crom::Transition::Deactivate: return "deactivate";
         case crom::Transition::Shutdown: return "shutdown";
+        case crom::Transition::Error: return "error";
       }
       return "unknown";
     };

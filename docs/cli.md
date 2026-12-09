@@ -73,6 +73,7 @@ what happened so far.
 | `unconfigured`, `inactive`, `finalized` | the component is not active: its step does not run |
 | `running` | the last cycle ran its step |
 | `rt80` | after the state: the cycles run under real-time scheduling, with that priority |
+| `(deactivated: ...)` | after the state: a reaction of its schedule took it out of work, and why |
 | `held` | the last cycle did not: an input has no data recent enough for its contract |
 | `stalled` | no cycle finished for much longer than the period: a step that does not return |
 | `steps`, `held` | cycles that ran their step, and cycles that were held |

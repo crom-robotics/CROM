@@ -1199,6 +1199,22 @@ enum class Transition
   Deactivate = CROM_TRANSITION_DEACTIVATE,
   /// From any state to finalized: the run ends.
   Shutdown = CROM_TRANSITION_SHUTDOWN,
+  /// The error processing of ROS 2, after Miss::Fault: accepted, the component is
+  /// unconfigured; refused, finalized. Never asked for from outside.
+  Error = CROM_TRANSITION_ERROR,
+};
+
+/// What the cycles do when they keep missing their deadline, or an input keeps being stale.
+enum class Miss
+{
+  /// Say it, at most every ten seconds, and go on.
+  Warn = CROM_MISS_WARN,
+  /// Go to inactive: the step does not run until something activates it again.
+  Deactivate = CROM_MISS_DEACTIVATE,
+  /// The error processing of ROS 2 (Transition::Error).
+  Fault = CROM_MISS_FAULT,
+  /// End the cycles (Stop::DeadlineMissed, Stop::Stale).
+  Stop = CROM_MISS_STOP,
 };
 
 namespace detail
@@ -1290,6 +1306,33 @@ public:
     return *this;
   }
 
+  /// What to do when the deadline is missed `after` times in the last `within` cycles
+  /// (`within` at most 64): a single slow cycle need not be a fault. By default
+  /// Miss::Warn. Only on the clock of the system.
+  Schedule & on_miss(Miss miss, std::uint32_t after = 1, std::uint32_t within = 1)
+  {
+    if (within == 0 || within > 64 || after == 0 || after > within) {
+      throw Error(Status::Argument, "on_miss: `after` must be between 1 and `within`, and `within` between 1 and 64");
+    }
+    c_.on_miss = static_cast<std::int32_t>(miss);
+    c_.miss_after = after;
+    c_.miss_within = within;
+    return *this;
+  }
+
+  /// What to do when an input breaks its freshness contract (the cycle is held) `after`
+  /// cycles in a row. By default nothing more than holding the cycles; Miss::Warn says
+  /// it, at most every ten seconds.
+  Schedule & on_stale(Miss miss, std::uint32_t after = 1)
+  {
+    if (after == 0) {
+      throw Error(Status::Argument, "on_stale: `after` must be at least 1");
+    }
+    c_.on_stale = static_cast<std::int32_t>(miss);
+    c_.stale_after = after;
+    return *this;
+  }
+
   /// Stops after this many cycles, counting the ones that were held.
   Schedule & max_cycles(std::uint64_t cycles)
   {
@@ -1340,7 +1383,7 @@ private:
   friend class Component;
   friend class Sequence;
   Schedule() = default;
-  crom_schedule_t c_{0, 0, 0, true, false, CROM_REALTIME_OFF, 0, 0, false};
+  crom_schedule_t c_{0, 0, 0, true, false, CROM_REALTIME_OFF, 0, 0, false, CROM_MISS_WARN, 0, 0, CROM_MISS_WARN, 0};
 };
 
 /// The inputs whose picture a cycle takes: `crom::Inputs(scan, odom)`.
@@ -1489,6 +1532,10 @@ enum class Stop
   MaxCycles = CROM_STOP_MAX_CYCLES,
   /// The component was shut down: its life cycle reached the final state.
   Finalized = CROM_STOP_FINALIZED,
+  /// The deadline was missed as often as Schedule::on_miss() allows, with Miss::Stop.
+  DeadlineMissed = CROM_STOP_DEADLINE_MISSED,
+  /// An input was stale as long as Schedule::on_stale() allows, with Miss::Stop.
+  Stale = CROM_STOP_STALE,
 };
 
 /// What happened during a run.

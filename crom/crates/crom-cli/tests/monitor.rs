@@ -1057,3 +1057,48 @@ fn why_says_when_the_access_rules_keep_out_what_a_machine_publishes() {
     );
     assert!(!why.contains("tablet"), "the tablet may publish /cmd_*: {why}");
 }
+
+#[test]
+fn a_component_taken_out_by_its_misses_says_why() {
+    let t = TestDomain::new();
+    let mut worker = t.component("/robot", "worker");
+    let slow = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let s = slow.clone();
+    let thread = std::thread::spawn(move || {
+        let schedule = crom::Schedule::hz(200.0)
+            .unwrap()
+            .deadline(Duration::from_millis(2))
+            .on_miss(crom::Miss::Deactivate, 1, 1)
+            .handle_signals(false);
+        worker
+            .run(schedule, (), |_, ()| {
+                if s.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(6));
+                }
+                Ok(())
+            })
+            .unwrap()
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let line = loop {
+        let ps = monitor::ps(&t.view());
+        if let Some(line) = ps.lines().find(|l| l.starts_with("/robot/worker ") && l.contains("(deactivated")) {
+            break line.to_string();
+        }
+        assert!(Instant::now() < deadline, "never deactivated: {ps}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(line.contains("(deactivated: deadline: 1 of the last 1 cycles over 2ms): 200 Hz, "), "{line}");
+    let json = monitor::ps_json(&t.view());
+    assert!(json.contains("\"cause\":\"deactivated: deadline: 1 of the last 1 cycles over 2ms\""), "{json}");
+    // Shut down from outside: the run ends.
+    slow.store(false, Ordering::SeqCst);
+    let path = crom_shm::scan_status(&t.domain().status_dir())
+        .unwrap()
+        .into_iter()
+        .find(|(_, i)| i.name == "/robot/worker")
+        .unwrap()
+        .0;
+    crom_shm::request(&path, crom::Transition::Shutdown as u64, Duration::from_secs(5)).unwrap();
+    assert_eq!(thread.join().unwrap().stop, crom::Stop::Finalized);
+}

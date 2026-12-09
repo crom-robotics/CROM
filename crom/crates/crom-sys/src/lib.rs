@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 6;
+pub const ABI_VERSION: u32 = 7;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -998,6 +998,38 @@ pub struct crom_schedule_t {
     pub start_state: i32,
     /// Whether the caller is told of every transition (`CROM_TICK_TRANSITION`).
     pub managed: bool,
+    /// What to do when the deadline is missed `miss_after` times in the last `miss_within`
+    /// cycles: a `CROM_MISS_` value (zero: warn, at most every ten seconds).
+    pub on_miss: i32,
+    /// See `on_miss`; zero for 1.
+    pub miss_after: u32,
+    /// See `on_miss`; zero for 1; at most 64.
+    pub miss_within: u32,
+    /// What to do when an input is stale `stale_after` cycles in a row: a `CROM_MISS_`
+    /// value. Zero here and in `stale_after`: nothing more than holding the cycles.
+    pub on_stale: i32,
+    /// See `on_stale`; zero for 1, but with `CROM_MISS_WARN` zero is nothing declared.
+    pub stale_after: u32,
+}
+
+/// Say it, at most every ten seconds, and go on.
+pub const CROM_MISS_WARN: i32 = 0;
+/// Go to inactive.
+pub const CROM_MISS_DEACTIVATE: i32 = 1;
+/// The error processing of ROS 2 (`CROM_TRANSITION_ERROR`): recovered, unconfigured; not,
+/// finalized.
+pub const CROM_MISS_FAULT: i32 = 2;
+/// End the cycles (`CROM_STOP_DEADLINE_MISSED`, `CROM_STOP_STALE`).
+pub const CROM_MISS_STOP: i32 = 3;
+
+fn miss_of(code: i32, what: &str) -> Result<crom::Miss, Fail> {
+    match code {
+        CROM_MISS_WARN => Ok(crom::Miss::Warn),
+        CROM_MISS_DEACTIVATE => Ok(crom::Miss::Deactivate),
+        CROM_MISS_FAULT => Ok(crom::Miss::Fault),
+        CROM_MISS_STOP => Ok(crom::Miss::Stop),
+        other => Err(argument(&format!("schedule: {what}: {other} is not a CROM_MISS_ value"))),
+    }
 }
 
 /// Ordinary scheduling.
@@ -1049,6 +1081,10 @@ pub const CROM_STOP_STEP: i32 = 0;
 pub const CROM_STOP_SHUTDOWN: i32 = 1;
 /// The cycles of the schedule were done.
 pub const CROM_STOP_MAX_CYCLES: i32 = 2;
+/// The deadline kept being missed, and the schedule said to stop.
+pub const CROM_STOP_DEADLINE_MISSED: i32 = 4;
+/// An input kept being stale, and the schedule said to stop.
+pub const CROM_STOP_STALE: i32 = 5;
 
 /// What `crom_cycle_begin` found.
 #[repr(C)]
@@ -1150,6 +1186,8 @@ fn stop_code(stop: Stop) -> i32 {
         Stop::Shutdown => CROM_STOP_SHUTDOWN,
         Stop::MaxCycles => CROM_STOP_MAX_CYCLES,
         Stop::Finalized => CROM_STOP_FINALIZED,
+        Stop::DeadlineMissed => CROM_STOP_DEADLINE_MISSED,
+        Stop::Stale => CROM_STOP_STALE,
     }
 }
 
@@ -1267,6 +1305,21 @@ unsafe fn cycle_create(
         built = built.realtime(realtime).start_in(start).managed(managed == 1);
         if pin == 1 {
             built = built.cpu(usize::try_from(cpu).unwrap_or(usize::MAX));
+        }
+        // SAFETY: as above.
+        let (on_miss, after, within, on_stale, stale_after) = unsafe {
+            (
+                std::ptr::addr_of!((*schedule).on_miss).read(),
+                std::ptr::addr_of!((*schedule).miss_after).read(),
+                std::ptr::addr_of!((*schedule).miss_within).read(),
+                std::ptr::addr_of!((*schedule).on_stale).read(),
+                std::ptr::addr_of!((*schedule).stale_after).read(),
+            )
+        };
+        built = built.on_miss(miss_of(on_miss, "on_miss")?, after.max(1), within.max(1));
+        // Nothing declared: held cycles, and nothing more.
+        if on_stale != CROM_MISS_WARN || stale_after != 0 {
+            built = built.on_stale(miss_of(on_stale, "on_stale")?, stale_after.max(1));
         }
         let (inner, tfs) = match (component, name) {
             (Some(component), None) => (Cycle::for_component(&component.locked(), built)?, component.tfs_of("")),

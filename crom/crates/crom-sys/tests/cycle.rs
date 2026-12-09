@@ -97,6 +97,11 @@ fn schedule(period_ms: i64, max_cycles: u64) -> crom_schedule_t {
         cpu: 0,
         start_state: 0,
         managed: false,
+        on_miss: CROM_MISS_WARN,
+        miss_after: 0,
+        miss_within: 0,
+        on_stale: CROM_MISS_WARN,
+        stale_after: 0,
     }
 }
 
@@ -289,6 +294,11 @@ fn stopping_deadlines_and_reports() {
             cpu: 0,
             start_state: 0,
             managed: false,
+            on_miss: CROM_MISS_WARN,
+            miss_after: 0,
+            miss_within: 0,
+            on_stale: CROM_MISS_WARN,
+            stale_after: 0,
         },
     );
     for number in 1..=3u64 {
@@ -326,6 +336,11 @@ fn a_request_to_shut_down_ends_the_cycles() {
         cpu: 0,
         start_state: 0,
         managed: false,
+        on_miss: CROM_MISS_WARN,
+        miss_after: 0,
+        miss_within: 0,
+        on_stale: CROM_MISS_WARN,
+        stale_after: 0,
     };
     let cycle = create(t.component, slow);
     assert!(!crom_shutdown_requested());

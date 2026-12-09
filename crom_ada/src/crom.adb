@@ -27,7 +27,7 @@ package body Crom is
    use type Ada.Real_Time.Time;
    use type Ada.Real_Time.Time_Span;
 
-   ABI_Version : constant := 6;
+   ABI_Version : constant := 7;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -270,6 +270,8 @@ package body Crom is
          raise Argument_Error with "the period of a schedule must be more than zero and at most a day";
       elsif S.Deadline < 0.0 or else S.Deadline > Day then
          raise Argument_Error with "the deadline of a schedule must be between zero and a day";
+      elsif S.Miss_Within > 64 or else S.Miss_After > S.Miss_Within then
+         raise Argument_Error with "Miss_After must be at most Miss_Within, and that at most 64";
       end if;
       Settings :=
         (Period_Ns      => To_Ns (S.Period),
@@ -280,7 +282,12 @@ package body Crom is
          Realtime       => Realtime_Mode'Pos (S.Realtime),
          Cpu            => Interfaces.Unsigned_32 (Integer'Max (S.Cpu, 0)),
          Start_State    => 0,
-         Managed        => 0);
+         Managed        => 0,
+         On_Miss        => Miss'Pos (S.On_Miss),
+         Miss_After     => Interfaces.Unsigned_32 (S.Miss_After),
+         Miss_Within    => Interfaces.Unsigned_32 (S.Miss_Within),
+         On_Stale       => Miss'Pos (S.On_Stale),
+         Stale_After    => Interfaces.Unsigned_32 (S.Stale_After));
       for Index in 1 .. Inputs.Count loop
          Handles (Index) := Open_Handle (Inputs.Items (Index).all);
       end loop;
@@ -391,7 +398,7 @@ package body Crom is
    -- Life cycle --
 
    Transition_Codes : constant array (Transition) of Interfaces.Integer_32 :=
-     (Configure => 1, Cleanup => 2, Activate => 3, Deactivate => 4, Shutdown => 5);
+     (Configure => 1, Cleanup => 2, Activate => 3, Deactivate => 4, Shutdown => 5, Error => 60);
 
    function State (C : Component) return Lifecycle_State is
       Now : aliased Interfaces.Integer_32 := 0;

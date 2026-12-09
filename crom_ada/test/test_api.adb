@@ -1271,6 +1271,85 @@ procedure Test_Api is
 
    procedure T21 is new Test (Components_Are_Rewired_From_Outside);
 
+   procedure Reactions_To_Missed_Deadlines_And_Stale_Inputs is
+      Node   : Crom.Component;
+      Sensor : Crom.Component;
+      Out_1  : Strings.Output;
+      In_1   : Strings.Input;
+      Inputs : Crom.Input_Set;
+      Report : Crom.Run_Report;
+      Steps  : Natural := 0;
+
+      procedure Slow_Every_Other (C : in out Crom.Cycle) is
+         pragma Unreferenced (C);
+      begin
+         Steps := Steps + 1;
+         if Steps mod 2 = 0 then
+            delay 0.006;
+         end if;
+      end Slow_Every_Other;
+
+      procedure Count (C : in out Crom.Cycle) is
+         pragma Unreferenced (C);
+      begin
+         Steps := Steps + 1;
+      end Count;
+
+      procedure Run_Slow is new Crom.Run_Alone (Slow_Every_Other);
+      procedure Run_Count is new Crom.Run (Count);
+      Made : Boolean;
+      Dir  : constant String := New_Domain;
+   begin
+      Create (Node, Dir, "node");
+      --  Reactions that make no sense are refused.
+      begin
+         Run_Slow
+           (Node, (Period => 0.005, Handle_Signals => False, On_Miss => Crom.Stop, Miss_After => 2,
+                   Miss_Within => 1, others => <>), Report);
+         Check (False, "more misses than cycles");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      begin
+         Run_Slow
+           (Node, (Period => 0.005, Handle_Signals => False, On_Miss => Crom.Stop, Miss_Within => 65,
+                   others => <>), Report);
+         Check (False, "a window over 64");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      --  The error processing is not asked for from outside.
+      begin
+         Made := Crom.Make_Transition (Node, Crom.Error);
+         Check (False, "error made from outside" & Boolean'Image (Made));
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      --  Stop after two misses in the last three cycles.
+      Steps := 0;
+      Run_Slow
+        (Node, (Period => 0.005, Deadline => 0.002, Max_Cycles => 200, Handle_Signals => False,
+                On_Miss => Crom.Stop, Miss_After => 2, Miss_Within => 3, others => <>), Report);
+      Check
+        (Report.Reason = Crom.By_Deadline_Missed and then Report.Deadline_Misses = 2 and then Steps = 4,
+         "stopped by its misses");
+      --  An input that keeps being stale stops the cycles, which never ran the step.
+      Create (Sensor, Dir, "sensor");
+      Strings.Connect (Out_1, Sensor, "/scan");
+      Strings.Set (Out_1, Text ("old"));
+      delay 0.02;
+      Strings.Connect (In_1, Node, "/scan");
+      Crom.Set_Max_Age (In_1, 0.005);
+      Crom.Watch (Inputs, In_1);
+      Steps := 0;
+      Run_Count
+        (Node, (Period => 0.005, Handle_Signals => False, On_Stale => Crom.Stop, Stale_After => 3, others => <>),
+         Inputs, Report);
+      Check (Report.Reason = Crom.By_Stale and then Report.Held = 3 and then Steps = 0, "stopped by a stale input");
+   end Reactions_To_Missed_Deadlines_And_Stale_Inputs;
+
+   procedure T22 is new Test (Reactions_To_Missed_Deadlines_And_Stale_Inputs);
+
 begin
    --  Our own directory in shared memory, removed at the end.
    Root :=
@@ -1298,6 +1377,7 @@ begin
    T19 ("messages for people and kept messages");
    T20 ("a group runs the code of each member in order");
    T21 ("components are rewired from outside");
+   T22 ("reactions to missed deadlines and stale inputs");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");
