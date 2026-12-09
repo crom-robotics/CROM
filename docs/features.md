@@ -420,6 +420,22 @@ held, so in Rust and C++ they stop allocating once what is kept is large enough 
 Ada still allocate when they read them). The moment a writer of a topic appears or leaves
 is not part of the steady state, and does.
 
+How long each primitive takes at worst is measured by `crom_bench_wcet` (package
+`crom_bench`): a component at 1 kHz that times, in every cycle, setting and getting a short
+string and an image, and how late the cycle started. On a laptop (Intel Core Ultra 9 285H,
+a generic kernel, real time with priority 80, 5 s, nothing else running), in microseconds:
+
+| | p50 | p99 | p99.99 | max |
+|---|---|---|---|---|
+| set, 64-byte string | 0.1 | 1.1 | 6.5 | 18.8 |
+| get, 64-byte string | 0.2 | 0.8 | 4.6 | 17.5 |
+| set, 320x240 rgb8 image | 3.0 | 9.1 | 39.7 | 67.8 |
+| get, 320x240 rgb8 image | 3.1 | 8.9 | 31.3 | 56.1 |
+| late start of a cycle | 6.1 | 22.0 | 240.8 | 240.8 |
+
+What counts is the figure on the machine and kernel of the robot (`PREEMPT_RT`), with its
+own load: `crom_bench_wcet rt 60` there.
+
 Whether the writers of a topic are alive (`has_writer`, `writers`) is known without asking
 the system either. Each process that writes has a word in shared memory that says it died,
 marked by whoever finds out first: the daemon, told by the kernel the moment it happens,

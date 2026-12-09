@@ -41,6 +41,7 @@ add_custom_target(crom_bench_cargo_build ALL
 install(PROGRAMS
   ${CROM_BENCH_TARGET_DIR}/release/crom_bench_pub
   ${CROM_BENCH_TARGET_DIR}/release/crom_bench_sub
+  ${CROM_BENCH_TARGET_DIR}/release/crom_bench_wcet
   DESTINATION lib/${PROJECT_NAME}
 )
 
