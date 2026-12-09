@@ -1031,7 +1031,7 @@ impl State {
                 clock: self.clock.clone(),
                 interfaces: self.config.interfaces.clone(),
                 clocks: self.outside_clocks.clone(),
-                headers: Mutex::new(None),
+                headers: Mutex::new(Headers::Unknown),
             });
             let live = sink.clone();
             match self.session.declare_subscriber_raw(&key, move |s| {
@@ -1224,6 +1224,18 @@ impl Forwarder {
 }
 
 // Writes the samples of one external topic into shared memory.
+// Where the headers of a type are, to move their stamps.
+enum Headers {
+    // Not looked for yet.
+    Unknown,
+    // Its definition could not be read, at that time.
+    Missing(Instant),
+    Known(crom_idl::cdr::Codec),
+}
+
+// How long a definition that could not be read waits before it is read again.
+const HEADERS_RETRY: Duration = Duration::from_secs(5);
+
 struct InboundSink {
     base: PathBuf,
     record: EndpointRecord,
@@ -1241,9 +1253,8 @@ struct InboundSink {
     interfaces: crom_idl::ShareDirs,
     // The clocks outside, shared with every other topic that comes in (D-28).
     clocks: Arc<Mutex<Clocks>>,
-    // Where the headers of the type are, once its description was looked for (`None`
-    // inside: it is not installed here).
-    headers: Mutex<Option<Option<crom_idl::cdr::Codec>>>,
+    // Where the headers of the type are, once its description was looked for.
+    headers: Mutex<Headers>,
 }
 
 /// The type of `/clock` as it appears in the key its samples travel on.
@@ -1415,13 +1426,23 @@ impl InboundSink {
     fn move_stamps(&self, bytes: &mut [u8], attachment: &Attachment, live: bool) {
         let found = {
             let mut headers = self.headers.lock().unwrap_or_else(|e| e.into_inner());
-            let codec = headers.get_or_insert_with(|| {
+            // A definition that could not be read (being installed, or written at that very
+            // moment) is read again a while later, not given up for good.
+            let retry = match &*headers {
+                Headers::Unknown => true,
+                Headers::Missing(since) => since.elapsed() >= HEADERS_RETRY,
+                Headers::Known(_) => false,
+            };
+            if retry {
                 let mut registry = crom_idl::Registry::new(self.interfaces.clone());
-                crom_idl::cdr::Codec::new(&mut registry, &self.record.ros_type).ok()
-            });
-            match codec {
-                Some(codec) => codec.find(bytes, HEADER_TYPE).unwrap_or_default(),
-                None => return,
+                *headers = match crom_idl::cdr::Codec::new(&mut registry, &self.record.ros_type) {
+                    Ok(codec) => Headers::Known(codec),
+                    Err(_) => Headers::Missing(Instant::now()),
+                };
+            }
+            match &*headers {
+                Headers::Known(codec) => codec.find(bytes, HEADER_TYPE).unwrap_or_default(),
+                _ => return,
             }
         };
         if found.is_empty() {

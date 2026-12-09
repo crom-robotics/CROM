@@ -54,16 +54,24 @@ fn interfaces() -> MemorySource {
 }
 
 // A share directory with the types with a header, made once.
+// Written once for every test of the process: a gateway reading a definition while
+// another test rewrites it would find it empty.
 fn share_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cromd-test-share-{}", std::process::id()));
-    for (name, text) in HEADER_TYPES {
-        let mut parts = name.split('/');
-        let (package, kind, file) = (parts.next().unwrap(), parts.next().unwrap(), parts.next().unwrap());
-        let at = dir.join(package).join(kind);
-        std::fs::create_dir_all(&at).unwrap();
-        std::fs::write(at.join(format!("{file}.{kind}")), text).unwrap();
-    }
-    dir
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("cromd-test-share-{}", std::process::id()));
+        for (name, text) in HEADER_TYPES {
+            let mut parts = name.split('/');
+            let (package, kind, file) = (parts.next().unwrap(), parts.next().unwrap(), parts.next().unwrap());
+            let at = dir.join(package).join(kind);
+            std::fs::create_dir_all(&at).unwrap();
+            let tmp = at.join(format!("{file}.{kind}.tmp"));
+            std::fs::write(&tmp, text).unwrap();
+            std::fs::rename(&tmp, at.join(format!("{file}.{kind}"))).unwrap();
+        }
+        dir
+    })
+    .clone()
 }
 
 fn hash_of(ros_type: &str) -> TypeHash {
@@ -131,6 +139,11 @@ impl Fixture {
 
     // With `sim`, a gateway whose clock follows `/clock` whoever publishes it (pinned).
     fn with_clock(sim: bool) -> Self {
+        Self::start(sim, share_dir())
+    }
+
+    // A gateway that reads the definitions of the types in `share`.
+    fn start(sim: bool, share: PathBuf) -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         let dir =
             PathBuf::from(format!("/dev/shm/cromd-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
@@ -146,7 +159,7 @@ impl Fixture {
                 config.scan_period = Duration::from_millis(10);
                 config.host = Some("machine a".into());
                 config.clock = if sim { ClockPolicy::Sim } else { ClockPolicy::Auto };
-                config.interfaces = crom_idl::ShareDirs::new([share_dir()]);
+                config.interfaces = crom_idl::ShareDirs::new([share.clone()]);
                 Gateway::start(config).ok().map(|g| (g, endpoint))
             })
             .expect("gateway");
@@ -1524,4 +1537,63 @@ fn what_comes_from_a_clock_that_is_off_is_moved_to_the_clock_of_this_machine() {
     let other = clocks.iter().find(|l| l.contains("/synced")).unwrap();
     assert!(!other.contains("moved") && other.ends_with(": /synced"), "{said}");
     assert_eq!(f.stats().errors, 0);
+}
+
+#[test]
+fn a_definition_that_could_not_be_read_is_read_again_later() {
+    // The definitions are not there when the first samples come: being installed.
+    let share = std::env::temp_dir().join(format!("cromd-test-late-share-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&share);
+    std::fs::create_dir_all(&share).unwrap();
+    let f = Fixture::start(false, share.clone());
+    let mut c = f.component("/", "listener");
+    let mut input = c.connect_with::<Stamped>("/scan", Options::with_capacity(128)).unwrap();
+    f.wait_stats("the bridge", |s| s.inbound == 1);
+    let key = topic_key(DOMAIN, "/scan", STAMPED, &hash_of(STAMPED), None).unwrap();
+    let publisher = f.ext.declare_publisher(&key).unwrap();
+    const BEHIND: i64 = 1_500_000_000;
+    let mut k = 0i64;
+    // Sends from a clock 1.5 s behind, headers 10 ms before sending, for `seconds`; the last
+    // sample as it arrived, and its header as it was sent.
+    let mut send = |seconds: f64| {
+        let until = Instant::now() + Duration::from_secs_f64(seconds);
+        let mut header = 0;
+        while Instant::now() < until {
+            k += 1;
+            let sent = wall() - BEHIND;
+            header = sent - 10_000_000;
+            let msg = Stamped {
+                sec: (header / 1_000_000_000) as i32,
+                nanosec: (header % 1_000_000_000) as u32,
+                data: format!("{k}"),
+            };
+            let mut bytes = Vec::new();
+            msg.encode(&mut bytes).unwrap();
+            let attachment = Attachment { sequence: k, timestamp_ns: sent, gid: [9; 16] };
+            publisher.put(&bytes, Some(&attachment.encode())).unwrap();
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let last = format!("{k}");
+        (eventually("the last one", || input.get().unwrap().filter(|m| m.data == last).cloned()), header)
+    };
+    let (unmoved, header) = send(1.5);
+    assert_eq!(ns(&unmoved), header, "without its definition, the header cannot be found: as sent");
+
+    // Installed now: within the retry, the headers are moved.
+    let at = share.join("test_msgs/msg");
+    std::fs::create_dir_all(&at).unwrap();
+    std::fs::create_dir_all(share.join("std_msgs/msg")).unwrap();
+    std::fs::create_dir_all(share.join("builtin_interfaces/msg")).unwrap();
+    for (name, text) in HEADER_TYPES {
+        let mut parts = name.split('/');
+        let (package, kind, file) = (parts.next().unwrap(), parts.next().unwrap(), parts.next().unwrap());
+        std::fs::write(share.join(package).join(kind).join(format!("{file}.{kind}")), text).unwrap();
+    }
+    let (moved, header) = send(7.0);
+    assert!(
+        (ns(&moved) - (header + BEHIND)).abs() < 50_000_000,
+        "moved to this clock: {} ms",
+        (ns(&moved) - header) / 1_000_000
+    );
+    let _ = std::fs::remove_dir_all(&share);
 }
