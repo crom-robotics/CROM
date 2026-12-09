@@ -58,6 +58,8 @@ machines:
     network:                # the only names that leave it, and that enter (all by default)
       export: [/odom, /scan, /tf, /map*]
       import: [/goal_pose, /initialpose]
+    cromd:                  # its daemon: realtime, nice, cpus, memory, as a process (none by default)
+      nice: -10
     processes:
       router:
         run: ros2 run rmw_zenoh_cpp rmw_zenohd
@@ -85,6 +87,15 @@ Each process is a command line, run by bash from the root of the workspace (so
 `after` starts it after others of the same machine; a process that waits in a circle, or
 for one that is not there, is an error. `crom deploy check` reads the description and
 says every mistake at once, with where it is; nothing is sent until it is right.
+
+The daemon (`cromd:`) runs with ordinary scheduling unless told otherwise. It is out of
+the path of data between the components of a machine: only what comes from ROS 2 or from
+other machines goes through it, and the network is not bounded however high it runs.
+`nice: -10`, and CPUs apart from the critical components, help it when the machine is busy.
+Under real time it would run Zenoh's threads at that priority: `crom check` warns when it is
+at or above the threads of the network interrupts (50 under PREEMPT_RT), or at or above a
+component of its machine that runs in real time. `crom doctor` checks that the user may use
+the priority and the niceness asked for, the daemon's too.
 
 Then `crom check` asks every process what it declares (`CROM_DESCRIBE`, see
 [features](features.md#checked-before-it-runs)) and says whether they fit together: who

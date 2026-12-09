@@ -78,6 +78,8 @@ pub struct Cycle {
     pub period: Duration,
     /// How long a cycle may take.
     pub deadline: Duration,
+    /// It runs under real-time scheduling, with the priority its deadline gives.
+    pub realtime: bool,
 }
 
 /// What a component declares.
@@ -91,6 +93,8 @@ pub struct Component {
     pub program: Option<String>,
     /// A ROS 2 node seen in a running system: what it reads is not checked.
     pub ros2: bool,
+    /// The machine of `crom.system.yaml` it runs on, when known.
+    pub machine: Option<String>,
     /// Its cycles.
     pub cycles: Vec<Cycle>,
     /// Its ports by kind (one of [`KINDS`]) and name.
@@ -139,7 +143,7 @@ fn map<'a>(node: &'a Yaml, at: &str, errors: &mut Vec<String>) -> &'a [(String, 
 }
 
 fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) -> Option<Cycle> {
-    let (mut period, mut deadline) = (None, None);
+    let (mut period, mut deadline, mut realtime) = (None, None, false);
     for (key, value) in map(node, at, errors) {
         let text = scalar(value);
         match (key.as_str(), text) {
@@ -151,7 +155,8 @@ fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) 
                 Ok(d) if !d.is_zero() => deadline = Some(d),
                 _ => errors.push(format!("{at}.deadline: '{t}' is not a duration, as 5ms")),
             },
-            ("realtime" | "cpu" | "start", Some(_)) => {}
+            ("realtime", Some(t)) => realtime = t == "true",
+            ("cpu" | "start", Some(_)) => {}
             (key, _) => errors.push(format!("{at}: unexpected '{key}'")),
         }
     }
@@ -159,7 +164,7 @@ fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) 
         errors.push(format!("{at}: 'rate' is missing"));
         return None;
     };
-    Some(Cycle { name, period, deadline: deadline.unwrap_or(period) })
+    Some(Cycle { name, period, deadline: deadline.unwrap_or(period), realtime })
 }
 
 fn port(node: &Yaml, at: &str, kind: &str, errors: &mut Vec<String>) -> Port {
@@ -292,6 +297,8 @@ pub struct Setup {
     pub unknown: Vec<String>,
     /// The ages of what is read are known (not in a running system).
     pub ages_known: bool,
+    /// The machines whose daemon runs under real-time scheduling, with its priority.
+    pub cromd_realtime: Vec<(String, u32)>,
 }
 
 fn matches_any(patterns: &[String], name: &str) -> bool {
@@ -460,10 +467,48 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
     }
 
     out.extend(loops(cs));
+    out.extend(daemon_priorities(setup));
     for chain in &setup.chains {
         out.push(chain_finding(chain, cs));
     }
     out.sort_by_key(|f| f.level);
+    out
+}
+
+/// The priority of the interrupts of the network under PREEMPT_RT.
+const NETWORK_INTERRUPTS: u32 = 50;
+
+// A daemon under real-time scheduling: above the interrupts of the network it delays what
+// it waits for; at or above a component, a burst of network delays the component.
+fn daemon_priorities(setup: &Setup) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for (machine, priority) in &setup.cromd_realtime {
+        if *priority >= NETWORK_INTERRUPTS {
+            out.push(warning(format!(
+                "cromd of {machine} runs at realtime {priority}, at or above the threads of the network \
+                 interrupts ({NETWORK_INTERRUPTS} under PREEMPT_RT): it can delay the packets it waits for"
+            )));
+        }
+        let mut below: Vec<String> = Vec::new();
+        for c in setup.components.iter().filter(|c| c.machine.as_deref() == Some(machine.as_str())) {
+            for cycle in c.cycles.iter().filter(|c| c.realtime) {
+                let theirs = u32::try_from(crom_shm::rt::priority_for(
+                    u64::try_from(cycle.deadline.as_nanos()).unwrap_or(u64::MAX),
+                ))
+                .unwrap_or(0);
+                if *priority >= theirs {
+                    below.push(format!("{} ({theirs}, by its {} deadline)", c.fqn, duration_text(cycle.deadline)));
+                }
+            }
+        }
+        if !below.is_empty() {
+            out.push(warning(format!(
+                "cromd of {machine} runs at realtime {priority}, at or above {}: a burst from the network can \
+                 delay them",
+                below.join(", ")
+            )));
+        }
+    }
     out
 }
 
@@ -666,6 +711,8 @@ pub fn parse_args(args: &[&str]) -> Result<Request, String> {
 fn setup_of(system: Option<&crate::deploy::system::System>) -> Setup {
     let mut setup = Setup { ages_known: true, ..Setup::default() };
     if let Some(s) = system {
+        setup.cromd_realtime =
+            s.machines.iter().filter_map(|m| m.cromd.realtime.map(|r| (m.name.clone(), r))).collect();
         setup.external.clone_from(&s.external);
         setup.multi.clone_from(&s.multi);
         setup.chains.clone_from(&s.chains);

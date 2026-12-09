@@ -102,6 +102,46 @@ pub struct Machine {
     pub import: Option<Vec<String>>,
     /// What runs on it, in an order where each process comes after those it waits for.
     pub processes: Vec<Process>,
+    /// How its daemon is scheduled: as any process by default.
+    pub cromd: Scheduling,
+}
+
+/// How the daemon of a machine is scheduled and limited.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Scheduling {
+    /// `SCHED_FIFO` priority, 1 to 99.
+    pub realtime: Option<u32>,
+    /// Niceness, -20 to 19.
+    pub nice: Option<i32>,
+    /// The CPUs it may run on.
+    pub cpus: Vec<u32>,
+    /// Its memory limit as systemd writes it (`512M`, `2G`).
+    pub memory: Option<String>,
+}
+
+// What schedules and limits a process or the daemon, from its keys.
+fn scheduling(at: &str, f: &Fields, errors: &mut Vec<String>) -> Scheduling {
+    let realtime = f.number("realtime", (1u32, 99u32), errors);
+    let nice = f.number("nice", (-20i32, 19i32), errors);
+    if realtime.is_some() && nice.is_some() {
+        errors.push(format!("{at}: realtime or nice, not both"));
+    }
+    let mut cpus = Vec::new();
+    for cpu in f.list("cpus", errors) {
+        match cpu.parse::<u32>() {
+            Ok(c) if c < 1024 && !cpus.contains(&c) => cpus.push(c),
+            _ => errors.push(format!("{at}.cpus: '{cpu}' is not a CPU number, or is there twice")),
+        }
+    }
+    let memory = f.scalar("memory", errors);
+    if let Some(m) = &memory {
+        let digits = m.trim_end_matches(['K', 'M', 'G']);
+        let unit = m.len() - digits.len();
+        if unit > 1 || digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) || digits == "0" {
+            errors.push(format!("{at}.memory: '{m}' is not as 512M or 2G"));
+        }
+    }
+    Scheduling { realtime, nice, cpus, memory }
 }
 
 /// A process of a machine.
@@ -405,7 +445,7 @@ impl Machine {
         let f = Fields::new(
             &at,
             node,
-            &["ssh", "platform", "root", "clock", "time_reference", "network", "processes"],
+            &["ssh", "platform", "root", "clock", "time_reference", "network", "processes", "cromd"],
             errors,
         )?;
         let ssh = f.required("ssh", errors).unwrap_or_default();
@@ -467,7 +507,26 @@ impl Machine {
             Some(_) => errors.push(format!("{at}.processes: expected one process or more, by name")),
         }
         let processes = in_order(&at, processes, errors);
-        Some(Machine { name: name.to_string(), ssh, platform, root, clock, time_reference, export, import, processes })
+        let at_cromd = format!("{at}.cromd");
+        let cromd = match f.map.get("cromd") {
+            None => Scheduling::default(),
+            Some(node) => match Fields::new(&at_cromd, node, &["realtime", "nice", "cpus", "memory"], errors) {
+                Some(c) => scheduling(&at_cromd, &c, errors),
+                None => Scheduling::default(),
+            },
+        };
+        Some(Machine {
+            name: name.to_string(),
+            ssh,
+            platform,
+            root,
+            clock,
+            time_reference,
+            export,
+            import,
+            processes,
+            cromd,
+        })
     }
 }
 
@@ -486,26 +545,7 @@ impl Process {
             errors.push(format!("{at}.run: one line"));
         }
         let after = f.list("after", errors);
-        let realtime = f.number("realtime", (1u32, 99u32), errors);
-        let nice = f.number("nice", (-20i32, 19i32), errors);
-        if realtime.is_some() && nice.is_some() {
-            errors.push(format!("{at}: realtime or nice, not both"));
-        }
-        let mut cpus = Vec::new();
-        for cpu in f.list("cpus", errors) {
-            match cpu.parse::<u32>() {
-                Ok(c) if c < 1024 && !cpus.contains(&c) => cpus.push(c),
-                _ => errors.push(format!("{at}.cpus: '{cpu}' is not a CPU number, or is there twice")),
-            }
-        }
-        let memory = f.scalar("memory", errors);
-        if let Some(m) = &memory {
-            let digits = m.trim_end_matches(['K', 'M', 'G']);
-            let unit = m.len() - digits.len();
-            if unit > 1 || digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) || digits == "0" {
-                errors.push(format!("{at}.memory: '{m}' is not as 512M or 2G"));
-            }
-        }
+        let Scheduling { realtime, nice, cpus, memory } = scheduling(at, &f, errors);
         let mut env = Vec::new();
         match f.map.get("env") {
             None => {}

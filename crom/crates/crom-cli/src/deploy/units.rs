@@ -124,9 +124,29 @@ pub fn cromd_script(system: &System, machine: &Machine) -> String {
     out
 }
 
+// How a unit is scheduled and limited.
+fn scheduling(realtime: Option<u32>, nice: Option<i32>, cpus: &[u32], memory: Option<&String>) -> String {
+    let mut out = String::new();
+    if let Some(priority) = realtime {
+        out.push_str(&format!("CPUSchedulingPolicy=fifo\nCPUSchedulingPriority={priority}\nLimitRTPRIO={priority}\n"));
+    }
+    if let Some(nice) = nice {
+        out.push_str(&format!("Nice={nice}\n"));
+    }
+    if !cpus.is_empty() {
+        let cpus: Vec<String> = cpus.iter().map(u32::to_string).collect();
+        out.push_str(&format!("CPUAffinity={}\n", cpus.join(" ")));
+    }
+    if let Some(memory) = memory {
+        out.push_str(&format!("MemoryMax={memory}\n"));
+    }
+    out
+}
+
 /// The unit of the daemon.
 pub fn cromd_unit(system: &System, machine: &Machine) -> String {
-    format!(
+    let c = &machine.cromd;
+    let mut out = format!(
         "[Unit]\n\
          Description=CROM daemon of {name}\n\
          PartOf={target}\n\
@@ -140,7 +160,9 @@ pub fn cromd_unit(system: &System, machine: &Machine) -> String {
         name = system.name,
         target = target_name(system),
         root = unit_root(machine),
-    )
+    );
+    out.push_str(&scheduling(c.realtime, c.nice, &c.cpus, c.memory.as_ref()));
+    out
 }
 
 /// The unit of a process.
@@ -167,19 +189,7 @@ pub fn process_unit(system: &System, machine: &Machine, process: &Process) -> St
         after = after.join(" "),
         root = unit_root(machine),
     );
-    if let Some(priority) = process.realtime {
-        out.push_str(&format!("CPUSchedulingPolicy=fifo\nCPUSchedulingPriority={priority}\nLimitRTPRIO={priority}\n"));
-    }
-    if let Some(nice) = process.nice {
-        out.push_str(&format!("Nice={nice}\n"));
-    }
-    if !process.cpus.is_empty() {
-        let cpus: Vec<String> = process.cpus.iter().map(u32::to_string).collect();
-        out.push_str(&format!("CPUAffinity={}\n", cpus.join(" ")));
-    }
-    if let Some(memory) = &process.memory {
-        out.push_str(&format!("MemoryMax={memory}\n"));
-    }
+    out.push_str(&scheduling(process.realtime, process.nice, &process.cpus, process.memory.as_ref()));
     out
 }
 

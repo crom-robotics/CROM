@@ -71,7 +71,7 @@ if mkdir -p "$root" 2>/dev/null && touch "$root/.crom-doctor" 2>/dev/null; then 
 echo "ntp=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)"
 echo "shm_kb=$(df -Pk /dev/shm 2>/dev/null | awk 'NR==2 {{print $2}}')"
 manager=$(pgrep -u "$(id -u)" -x systemd | head -1)
-if [ -n "$manager" ]; then echo "rtprio=$(awk '/Max realtime priority/ {{print $5}}' /proc/$manager/limits)"; fi
+if [ -n "$manager" ]; then echo "rtprio=$(awk '/Max realtime priority/ {{print $5}}' /proc/$manager/limits)"; echo "nice=$(awk '/Max nice priority/ {{print $5}}' /proc/$manager/limits)"; fi
 echo "cpus=$(nproc --all)"
 echo "controllers=$(cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers 2>/dev/null)"
 for t in rsync tar bash; do if command -v $t >/dev/null; then echo "has_$t=yes"; else echo "has_$t=no"; fi; done
@@ -178,7 +178,17 @@ pub fn evaluate(system: &System, machine: &Machine, answers: &str) -> Vec<Check>
         Err(_) => say(Level::Fail, "there is no /dev/shm: CROM keeps its topics there".to_string()),
     }
 
-    let wanted = machine.processes.iter().filter_map(|p| p.realtime.map(|r| (r, &p.name))).max();
+    // What each process asks for, and the daemon.
+    let daemon = "cromd".to_string();
+    let asked = || {
+        machine.processes.iter().map(|p| (&p.name, p.realtime, p.nice, &p.cpus)).chain(std::iter::once((
+            &daemon,
+            machine.cromd.realtime,
+            machine.cromd.nice,
+            &machine.cromd.cpus,
+        )))
+    };
+    let wanted = asked().filter_map(|(name, realtime, _, _)| realtime.map(|r| (r, name))).max();
     if let Some((priority, process)) = wanted {
         match get("rtprio").parse::<u32>() {
             Ok(n) if n >= priority => say(Level::Ok, format!("realtime priorities up to {n} allowed")),
@@ -193,7 +203,24 @@ pub fn evaluate(system: &System, machine: &Machine, answers: &str) -> Vec<Check>
             Err(_) => say(Level::Warn, "the realtime limit of the services is unknown".to_string()),
         }
     }
-    let highest = machine.processes.iter().flat_map(|p| p.cpus.iter().map(move |c| (*c, &p.name))).max();
+    // A niceness below zero needs the limit too (RLIMIT_NICE n allows down to 20 - n).
+    let lowest = asked().filter_map(|(name, _, nice, _)| nice.filter(|n| *n < 0).map(|n| (n, name))).min();
+    if let Some((nice, process)) = lowest {
+        match get("nice").parse::<i32>() {
+            Ok(n) if 20 - n <= nice => say(Level::Ok, format!("niceness down to {} allowed", 20 - n)),
+            Ok(n) => say(
+                Level::Fail,
+                format!(
+                    "{process} asks for nice {nice}, {user} may go down to {}: add `{user} - nice -20` to \
+                     /etc/security/limits.d/crom.conf, then sudo systemctl restart user@{}",
+                    20 - n,
+                    get("uid")
+                ),
+            ),
+            Err(_) => say(Level::Warn, "the niceness limit of the services is unknown".to_string()),
+        }
+    }
+    let highest = asked().flat_map(|(name, _, _, cpus)| cpus.iter().map(move |c| (*c, name))).max();
     match (highest, get("cpus").parse::<u32>()) {
         (Some((cpu, process)), Ok(n)) if cpu >= n => say(
             Level::Fail,

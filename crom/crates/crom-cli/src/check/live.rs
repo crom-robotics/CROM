@@ -88,6 +88,7 @@ pub fn components(view: &View) -> Vec<Component> {
                 name: None,
                 period,
                 deadline: if deadline.is_zero() { period } else { deadline },
+                realtime: info.status.rt_priority > 0,
             });
         }
     }

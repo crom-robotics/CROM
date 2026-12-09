@@ -430,7 +430,7 @@ fn the_probe_answers_on_this_machine() {
     assert_eq!(doctor::shell_root(&s.machines[0]), "\"$HOME\"/'crom'");
 }
 
-const GOOD: &str = "user=crom\nuid=1001\nmachine=aarch64\nsystemd=running\nlinger=yes\nfree_kb=90000000\nwritable=yes\nntp=yes\nshm_kb=2000000\nrtprio=99\ncpus=4\ncontrollers=cpuset cpu io memory pids\nhas_rsync=yes\nhas_tar=yes\nhas_bash=yes\ndone=yes\n";
+const GOOD: &str = "user=crom\nuid=1001\nmachine=aarch64\nsystemd=running\nlinger=yes\nfree_kb=90000000\nwritable=yes\nntp=yes\nshm_kb=2000000\nrtprio=99\nnice=40\ncpus=4\ncontrollers=cpuset cpu io memory pids\nhas_rsync=yes\nhas_tar=yes\nhas_bash=yes\ndone=yes\n";
 
 fn checks(answers: &str) -> Vec<doctor::Check> {
     let s = System::parse(KOBUKI).unwrap();
@@ -463,6 +463,56 @@ fn a_machine_ready_for_the_system() {
 }
 
 #[test]
+fn the_daemon_is_scheduled_as_the_file_says_and_the_doctor_checks_it_too() {
+    let text = format!(
+        "{}    cromd:\n      realtime: 40\n      cpus: [0, 5]\n      memory: 256M\n",
+        "system: a\nmachines:\n  m:\n    ssh: h\n    processes:\n      p:\n        run: x\n"
+    );
+    let s = System::parse(&text).unwrap();
+    let c = &s.machines[0].cromd;
+    assert_eq!((c.realtime, c.nice, c.cpus.clone(), c.memory.as_deref()), (Some(40), None, vec![0, 5], Some("256M")));
+    let unit = units::cromd_unit(&s, &s.machines[0]);
+    for line in
+        ["CPUSchedulingPolicy=fifo", "CPUSchedulingPriority=40", "LimitRTPRIO=40", "CPUAffinity=0 5", "MemoryMax=256M"]
+    {
+        assert!(unit.lines().any(|l| l == line), "no '{line}' in\n{unit}");
+    }
+    assert!(deploy::summary(&s).contains("  cromd: realtime 40; cpus 0,5; memory 256M\n"), "{}", deploy::summary(&s));
+    // The doctor counts it: its priority, its CPUs.
+    let c = doctor::evaluate(&s, &s.machines[0], &with("rtprio", "30"));
+    assert_eq!(level_of(&c, "cromd asks for realtime 40"), Level::Fail);
+    let c = doctor::evaluate(&s, &s.machines[0], &with("cpus", "4"));
+    assert_eq!(level_of(&c, "cromd is given CPU 5"), Level::Fail);
+    let nice = text.replace("realtime: 40", "nice: -10");
+    let s = System::parse(&nice).unwrap();
+    assert!(units::cromd_unit(&s, &s.machines[0]).lines().any(|l| l == "Nice=-10"));
+    assert_eq!(
+        level_of(&doctor::evaluate(&s, &s.machines[0], &with("nice", "0")), "cromd asks for nice -10"),
+        Level::Fail
+    );
+    // As by default: nothing of it in its unit or in the summary.
+    let plain =
+        System::parse("system: a\nmachines:\n  m:\n    ssh: h\n    processes:\n      p:\n        run: x\n").unwrap();
+    let unit = units::cromd_unit(&plain, &plain.machines[0]);
+    assert!(!unit.contains("CPUScheduling") && !unit.contains("Nice=") && !unit.contains("CPUAffinity"), "{unit}");
+    assert!(!deploy::summary(&plain).contains("cromd:"));
+    // Its mistakes, each with where it is.
+    let bad = text
+        .replace("realtime: 40", "realtime: 100\n      nice: -3\n      colour: red")
+        .replace("cpus: [0, 5]", "cpus: [0, 0]");
+    let e = System::parse(&bad).unwrap_err().join("\n");
+    for part in [
+        "machines.m.cromd.realtime: '100' is not a number from 1 to 99",
+        "machines.m.cromd: unknown key 'colour'",
+        "machines.m.cromd.cpus: '0' is not a CPU number, or is there twice",
+    ] {
+        assert!(e.contains(part), "{part:?} not in:\n{e}");
+    }
+    let both = text.replace("realtime: 40", "realtime: 40\n      nice: -3");
+    assert!(System::parse(&both).unwrap_err().join("\n").contains("machines.m.cromd: realtime or nice, not both"));
+}
+
+#[test]
 fn what_the_doctor_finds_and_what_it_says_to_do() {
     let fail = |key: &str, value: &str, what: &str| {
         let c = checks(&with(key, value));
@@ -488,6 +538,11 @@ fn what_the_doctor_finds_and_what_it_says_to_do() {
     fail("rtprio", "0", "add `crom - rtprio 99`");
     fail("rtprio", "49", "sudo systemctl restart user@1001");
     fail("cpus", "2", "easynav is given CPU 3, and the machine has 2 (0 to 1)");
+    // The driver asks for nice -5: a limit of 0 allows none below 20, of 25 down to -5.
+    fail("nice", "0", "driver asks for nice -5, crom may go down to 20: add `crom - nice -20`");
+    fail("nice", "24", "may go down to -4");
+    assert_eq!(level_of(&checks(&with("nice", "25")), "niceness down to -5"), Level::Ok);
+    warn("nice", "", "the niceness limit of the services is unknown");
     warn("controllers", "cpu pids", "memory limits would be ignored");
     fail("has_rsync", "no", "sudo apt install rsync");
     // A probe cut short says so, and nothing else.
@@ -502,7 +557,10 @@ fn what_the_doctor_finds_and_what_it_says_to_do() {
         &plain.machines[0],
         &with("rtprio", "0").replace("controllers=cpuset cpu io memory pids", "controllers="),
     );
-    assert!(c.iter().all(|c| !c.text.contains("realtime") && !c.text.contains("memory limits")), "{c:#?}");
+    assert!(
+        c.iter().all(|c| !c.text.contains("realtime") && !c.text.contains("memory limits") && !c.text.contains("nice")),
+        "{c:#?}"
+    );
     let (text, ready) = doctor::report(&plain.machines[0], &checks(&with("ntp", "no")));
     assert!(ready && text.ends_with("ready, with 1 warning(s)\n"), "{text}");
     let (text, ready) = doctor::report(&plain.machines[0], &checks(&with("linger", "no")));

@@ -191,6 +191,24 @@ pub fn load(file: &Path) -> Result<System, String> {
     })
 }
 
+// How something is scheduled, in words.
+fn scheduling_words(realtime: Option<u32>, nice: Option<i32>, cpus: &[u32], memory: Option<&str>) -> Vec<String> {
+    let mut how = Vec::new();
+    if let Some(r) = realtime {
+        how.push(format!("realtime {r}"));
+    }
+    if let Some(n) = nice {
+        how.push(format!("nice {n}"));
+    }
+    if !cpus.is_empty() {
+        how.push(format!("cpus {}", cpus.iter().map(u32::to_string).collect::<Vec<_>>().join(",")));
+    }
+    if let Some(m) = memory {
+        how.push(format!("memory {m}"));
+    }
+    how
+}
+
 /// What a checked description holds, as `deploy check` says it.
 pub fn summary(system: &System) -> String {
     let mut out = format!("system {} (domain {})", system.name, system.domain);
@@ -217,23 +235,17 @@ pub fn summary(system: &System) -> String {
         if m.export.is_some() || m.import.is_some() {
             out.push_str(&format!("  network: exports {}; imports {}\n", names(&m.export), names(&m.import)));
         }
+        let c = &m.cromd;
+        let daemon = scheduling_words(c.realtime, c.nice, &c.cpus, c.memory.as_deref());
+        if !daemon.is_empty() {
+            out.push_str(&format!("  cromd: {}\n", daemon.join("; ")));
+        }
         for p in &m.processes {
             let mut how = Vec::new();
             if !p.after.is_empty() {
                 how.push(format!("after {}", p.after.join(", ")));
             }
-            if let Some(r) = p.realtime {
-                how.push(format!("realtime {r}"));
-            }
-            if let Some(n) = p.nice {
-                how.push(format!("nice {n}"));
-            }
-            if !p.cpus.is_empty() {
-                how.push(format!("cpus {}", p.cpus.iter().map(u32::to_string).collect::<Vec<_>>().join(",")));
-            }
-            if let Some(m) = &p.memory {
-                how.push(format!("memory {m}"));
-            }
+            how.extend(scheduling_words(p.realtime, p.nice, &p.cpus, p.memory.as_deref()));
             let how = if how.is_empty() { String::new() } else { format!(" ({})", how.join("; ")) };
             out.push_str(&format!("  {}: {}{how}\n", p.name, p.run));
         }

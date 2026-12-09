@@ -59,7 +59,7 @@ fn comp(fqn: &str) -> Component {
 }
 
 fn cycle(mut c: Component, period_ms: u64, deadline_ms: u64) -> Component {
-    c.cycles.push(Cycle { name: None, period: MS(period_ms), deadline: MS(deadline_ms) });
+    c.cycles.push(Cycle { name: None, period: MS(period_ms), deadline: MS(deadline_ms), realtime: false });
     c
 }
 
@@ -187,9 +187,9 @@ fn a_description_is_read_whole() {
     assert_eq!(
         c.cycles,
         [
-            Cycle { name: None, period: MS(10), deadline: MS(5) },
+            Cycle { name: None, period: MS(10), deadline: MS(5), realtime: true },
             // Without a deadline, its period.
-            Cycle { name: Some("slow".into()), period: MS(2000), deadline: MS(2000) },
+            Cycle { name: Some("slow".into()), period: MS(2000), deadline: MS(2000), realtime: false },
         ]
     );
     let scan = &c.ports["inputs"]["/scan"];
@@ -582,6 +582,39 @@ fn the_report_says_errors_first_and_counts_them() {
     );
     let two = [Finding { level: Level::Error, text: "a".into() }, Finding { level: Level::Error, text: "b".into() }];
     assert!(report("h", &two).0.ends_with("\n2 errors, 0 warnings\n"));
+}
+
+#[test]
+fn a_daemon_in_real_time_above_the_network_or_a_component_is_said() {
+    let rt = |mut c: Component, machine: &str| {
+        c.cycles[0].realtime = true;
+        c.machine = Some(machine.into());
+        c
+    };
+    // 1 ms is priority 80, 10 ms is 70, 100 ms is 60.
+    let cs = vec![
+        rt(cycle(comp("/fast"), 1, 1), "robot"),
+        rt(cycle(comp("/mid"), 10, 10), "robot"),
+        rt(cycle(comp("/slow"), 100, 100), "robot"),
+        rt(cycle(comp("/elsewhere"), 100, 100), "laptop"),
+        Component { machine: Some("robot".into()), ..cycle(comp("/plain"), 100, 100) },
+    ];
+    let with = |machine: &str, p: u32| Setup { cromd_realtime: vec![(machine.into(), p)], ..setup(cs.clone()) };
+    let w = warnings(&with("robot", 70));
+    assert_eq!(w.len(), 2, "{w:#?}");
+    one(
+        &w,
+        "cromd of robot runs at realtime 70, at or above the threads of the network interrupts (50 under PREEMPT_RT)",
+    );
+    one(&w, "cromd of robot runs at realtime 70, at or above /mid (70, by its 10ms deadline), /slow (60, by its 100ms deadline)");
+    // Below everything and below the interrupts: nothing to say.
+    assert!(warnings(&with("robot", 40)).is_empty());
+    // Only the components of its machine count; those without real time, none.
+    let w = warnings(&with("laptop", 45));
+    assert!(w.is_empty(), "{w:#?}");
+    let w = warnings(&with("laptop", 60));
+    one(&w, "/elsewhere (60, by its 100ms deadline)");
+    assert!(!w.iter().any(|t| t.contains("/plain") || t.contains("/slow")));
 }
 
 // ---------------------------------------------------------------- the system file
