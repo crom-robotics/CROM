@@ -17,9 +17,22 @@ crom topic echo <topic> [<type>] [--once | --count N] [--timeout S]
 crom topic hz <topic> [<type>] [--window N] [--timeout S]
 crom service list [-t]
 crom action list [-t]
+crom daemon [stop|restart]             the cromd of the domain
+crom security [enable|disable]         a secured network (mutual TLS)
+crom completion bash|zsh|fish          the completion script of a shell
 ```
 
 The domain is taken from `ROS_DOMAIN_ID` and `CROM_SHM_DIR`, like the components do.
+
+Tab completes everything: commands, flags, and what lives in the system: the topics of the
+domain (here and outside), the components with a life cycle and their transitions, the
+nodes with parameters and their parameter names, the installed types (for `topic echo`, the
+type of the topic first), the machines and processes of `crom.system.yaml`, the robot
+profiles, and the files a command takes (`.mcap` for `bag`). In bash and zsh, sourcing the
+setup of the workspace loads it; in fish, `crom completion fish | source` (it is also
+installed in `share/fish/vendor_completions.d`). It reads what is on disk and in shared
+memory; only the parameters of a node are asked for, with a limit of 300 ms, so the shell
+never waits.
 
 ## Two kinds of information
 

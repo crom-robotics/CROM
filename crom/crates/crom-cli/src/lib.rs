@@ -29,6 +29,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 pub mod bag;
+pub mod complete;
 pub mod daemon;
 pub mod deploy;
 pub mod livegraph;
@@ -96,6 +97,8 @@ usage: crom <command>
                                     what the processes said, from the journal of the machine
   daemon [stop | restart]           which cromd serves the domain; stop it in order, or stop
                                     it and start another (it takes a change of security)
+  completion bash|zsh|fish          the completion script of a shell (the setup of the
+                                    workspace loads it for bash and zsh)
   security [enable | disable]       whether the network is secured (mutual TLS), and what is
                                     missing for every node to be seen; enable makes the
                                     certificates and configurations, disable turns it off

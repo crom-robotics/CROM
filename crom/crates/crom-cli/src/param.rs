@@ -124,7 +124,11 @@ fn names_request(names: &[String]) -> Result<Vec<u8>, String> {
 }
 
 // The names of the parameters of a node.
-fn list<S: Source>(component: &mut Component<S>, node: &str, timeout: Duration) -> Result<Vec<String>, String> {
+pub(crate) fn list<S: Source>(
+    component: &mut Component<S>,
+    node: &str,
+    timeout: Duration,
+) -> Result<Vec<String>, String> {
     let mut request = Vec::new();
     {
         // No prefixes, and all the way down.

@@ -107,6 +107,9 @@ ament_export_include_directories(include)
 ament_export_libraries(crom_c)
 set(AMENT_CMAKE_ENVIRONMENT_HOOKS_DESC_crom_library_path "prepend-non-duplicate;LIBRARY_PATH;lib")
 ament_environment_hooks(env-hooks/crom_library_path.sh.in)
+# Completion of the crom command: the setup of the workspace loads it in bash and zsh.
+ament_environment_hooks(crates/crom-cli/completion/crom.bash crates/crom-cli/completion/crom.zsh)
+install(FILES crates/crom-cli/completion/crom.fish DESTINATION share/fish/vendor_completions.d)
 
 # Messages serialized by ROS 2 itself, for the tests of the language APIs
 install(FILES crates/crom-idl/tests/data/cdr_fixtures.txt DESTINATION share/${PROJECT_NAME}/test)
