@@ -98,6 +98,10 @@ fn main() {
     if let Err(e) = crom_shm::shutdown::install() {
         eprintln!("cromd: cannot handle signals ({e}): a signal will kill it without cleaning up");
     }
+    // Zenoh's own warnings and errors (a refused handshake, a port in use) go to stdout.
+    if let Err(e) = crom_zenoh::session::init_log() {
+        eprintln!("cromd: {e}: Zenoh's warnings and errors will not be shown");
+    }
     let domain = match Domain::from_env() {
         Ok(d) => d,
         Err(e) => {

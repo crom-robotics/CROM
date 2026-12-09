@@ -21,6 +21,7 @@
 //! the release switches everything, commands and limits included.
 
 use super::system::{Machine, Process, System};
+use crom_core::security::{LOG_FILTER, ROUTER_VARIABLE, SESSION_VARIABLE};
 
 /// The name units of `system` start with.
 pub fn prefix(system: &System) -> String {
@@ -63,14 +64,20 @@ fn preamble(system: &System, what: &str) -> String {
          export ROS_DOMAIN_ID={domain}\n{security}",
         name = system.name,
         domain = system.domain,
-        security = if system.security { SECURITY } else { "" },
+        security = if system.security { security() } else { String::new() },
     )
 }
 
-// With security on: the certificates of the machine, and the configurations made on it.
-const SECURITY: &str = "export CROM_SECURITY_DIR=\"$release/security\"\n\
-                        export ZENOH_SESSION_CONFIG_URI=\"$release/security/session.json5\"\n\
-                        export ZENOH_ROUTER_CONFIG_URI=\"$release/security/router.json5\"\n";
+// With security on: the certificates of the machine, the configurations made on it, and
+// Zenoh's log without the expected notice about TLS names, unless RUST_LOG says otherwise.
+fn security() -> String {
+    format!(
+        "export CROM_SECURITY_DIR=\"$release/security\"\n\
+         export {SESSION_VARIABLE}=\"$release/security/session.json5\"\n\
+         export {ROUTER_VARIABLE}=\"$release/security/router.json5\"\n\
+         export RUST_LOG=\"${{RUST_LOG:-{LOG_FILTER}}}\"\n"
+    )
+}
 
 /// The script of a process: its environment, then its command, from the root of the
 /// workspace.

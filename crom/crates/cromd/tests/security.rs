@@ -17,10 +17,12 @@
 //! without it, the tests say so and pass.
 
 use crom_zenoh::session::{Config, Session};
+use std::io::Read;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const CROMD: &str = env!("CARGO_BIN_EXE_cromd");
@@ -142,6 +144,8 @@ impl Network {
 struct Daemon {
     shm: Dir,
     proc: Proc,
+    // What it writes, read as it comes so that a full pipe never stops it.
+    err: Arc<Mutex<String>>,
 }
 
 impl Daemon {
@@ -153,13 +157,56 @@ impl Daemon {
             .env("CROM_SECURITY_DIR", security_dir)
             .env_remove("ZENOH_SESSION_CONFIG_URI")
             .env_remove("CROM_ZENOH_ROUTER")
+            .env_remove("RUST_LOG")
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for (k, v) in env {
             c.env(k, v);
         }
-        Daemon { proc: Proc(c.spawn().expect("cromd")), shm }
+        let mut child = c.spawn().expect("cromd");
+        let err = Arc::new(Mutex::new(String::new()));
+        // Zenoh writes its log on stdout, cromd on stderr: both kept, together.
+        let pipes: [Box<dyn Read + Send>; 2] =
+            [Box::new(child.stdout.take().unwrap()), Box::new(child.stderr.take().unwrap())];
+        for mut pipe in pipes {
+            let sink = err.clone();
+            std::thread::spawn(move || {
+                let mut chunk = [0u8; 4096];
+                while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+                    sink.lock().unwrap().push_str(&String::from_utf8_lossy(&chunk[..n]));
+                }
+            });
+        }
+        Daemon { proc: Proc(child), shm, err }
+    }
+
+    // Without the colours Zenoh puts in its log.
+    fn output(&self) -> String {
+        let raw = self.err.lock().unwrap().clone();
+        let mut out = String::with_capacity(raw.len());
+        let mut chars = raw.chars();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' {
+                chars.by_ref().find(|c| c.is_ascii_alphabetic());
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    // Waits until it writes `what`, and gives all it wrote.
+    fn wait_output(&self, what: &str) -> String {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let now = self.output();
+            if now.contains(what) {
+                return now;
+            }
+            assert!(Instant::now() < deadline, "cromd never wrote '{what}'; it wrote: {now:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     fn network(&self) -> String {
@@ -254,10 +301,45 @@ fn a_configuration_that_cannot_be_read_stops_cromd_with_its_name() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert_eq!(status.code(), Some(1));
-    let mut err = String::new();
-    use std::io::Read;
-    d.proc.0.stderr.take().unwrap().read_to_string(&mut err).unwrap();
-    assert!(err.contains(&dir.0.join("session.json5").display().to_string()), "{err}");
+    d.wait_output(&dir.0.join("session.json5").display().to_string());
+}
+
+const NAME_NOTICE: &str = "Skipping name verification of TLS server";
+
+#[test]
+fn cromd_shows_zenohs_warnings_but_not_the_expected_notice_about_tls_names() {
+    let Some(net) = Network::start() else { return };
+    net.mark(true);
+
+    // Secured and well: it reaches the router and says nothing about names.
+    let d = Daemon::start(&net.dir.0, &[]);
+    d.wait_for("router reached");
+    let quiet = d.wait_output("cromd: reached the router");
+    assert!(!quiet.contains(NAME_NOTICE), "{quiet}");
+    assert!(!quiet.contains("cannot set up Zenoh's log"), "{quiet}");
+
+    // A RUST_LOG of the user goes over the filter: there it is.
+    let d = Daemon::start(&net.dir.0, &[("RUST_LOG", "warn")]);
+    d.wait_for("router reached");
+    d.wait_output(NAME_NOTICE);
+
+    // Something wrong is not silent: a router that does not speak TLS gets Zenoh's warning.
+    let plain = TcpListener::bind("127.0.0.1:0").unwrap();
+    let plain_router = format!("tcp/{}", plain.local_addr().unwrap());
+    drop(plain);
+    let d = Daemon::start(&net.dir.0, &[("CROM_ZENOH_ROUTER", &plain_router)]);
+    d.wait_for("router not reached");
+    let said = d.wait_output(" WARN ");
+    assert!(said.contains("zenoh"), "{said}");
+    assert!(!said.contains(NAME_NOTICE), "{said}");
+
+    // A RUST_LOG that cannot be read: Zenoh takes the filter, so the warning is still there.
+    for bad in ["zenoh=nonsense[", "=", "warn,,=x"] {
+        let d = Daemon::start(&net.dir.0, &[("RUST_LOG", bad), ("CROM_ZENOH_ROUTER", &plain_router)]);
+        d.wait_for("router not reached");
+        let said = d.wait_output(" WARN ");
+        assert!(!said.contains(NAME_NOTICE), "{bad}: {said}");
+    }
 }
 
 fn ros_executable(package: &str, name: &str) -> PathBuf {

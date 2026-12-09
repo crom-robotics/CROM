@@ -56,6 +56,7 @@ type QueryFn = unsafe extern "C" fn(*mut c_void, *const c_void, *const u8, usize
 type ReplyFn = unsafe extern "C" fn(*mut c_void, c_int, *const u8, usize, *const u8, usize);
 
 extern "C" {
+    fn crom_z_init_log(filter: *const c_char) -> c_int;
     fn crom_z_open(
         file: *const c_char,
         keys: *const *const c_char,
@@ -147,6 +148,8 @@ pub enum SessionError {
     InteriorNul(String),
     /// A query could not be sent.
     QueryFailed(String),
+    /// Zenoh's log could not be set up.
+    Log,
 }
 
 impl fmt::Display for SessionError {
@@ -161,6 +164,7 @@ impl fmt::Display for SessionError {
             SessionError::PutFailed => write!(f, "cannot send the sample"),
             SessionError::InteriorNul(s) => write!(f, "string with a NUL byte: {s:?}"),
             SessionError::QueryFailed(k) => write!(f, "cannot query key expression '{k}'"),
+            SessionError::Log => write!(f, "cannot set up Zenoh's log"),
         }
     }
 }
@@ -278,6 +282,23 @@ impl Drop for SessionInner {
 #[derive(Clone)]
 pub struct Session {
     inner: Arc<SessionInner>,
+}
+
+/// Zenoh's log level when `RUST_LOG` is not set: every warning and error, except the
+/// notice that the name of a TLS server is not checked. CROM trusts members by their
+/// certificate from the authority, not by name, so that notice is expected, not a problem.
+pub const LOG_FILTER: &str = "warn,zenoh_link_tls::utils=error";
+
+/// Sends Zenoh's log to stdout, filtered by `RUST_LOG`, or by [`LOG_FILTER`] if unset.
+/// Once per process: later calls change nothing. A `RUST_LOG` Zenoh cannot read is
+/// replaced by [`LOG_FILTER`].
+pub fn init_log() -> Result<(), SessionError> {
+    let filter = cstring(LOG_FILTER)?;
+    // SAFETY: a valid NUL-terminated string that outlives the call.
+    if unsafe { crom_z_init_log(filter.as_ptr()) } < 0 {
+        return Err(SessionError::Log);
+    }
+    Ok(())
 }
 
 impl Session {

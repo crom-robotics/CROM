@@ -130,7 +130,9 @@ authority (the one of `crom security`, made the first time if you have none; you
 computer is not secured by this), and the release carries it in `security/` with the
 certificate of the authority, never its key. On the robot, the configurations of the router
 and of the sessions are made from the `rmw_zenoh` the robot has, and every process of the
-release, `cromd` included, gets `ZENOH_SESSION_CONFIG_URI` and `ZENOH_ROUTER_CONFIG_URI`:
+release, `cromd` included, gets `ZENOH_SESSION_CONFIG_URI` and `ZENOH_ROUTER_CONFIG_URI`
+(and `RUST_LOG=warn,zenoh_link_tls::utils=error` unless the process sets its own, which
+hides only the expected notice about TLS names, see `crom security` in the CLI reference):
 the router (`ros2 run rmw_zenoh_cpp rmw_zenohd` as a process) listens with TLS, and the ROS 2
 nodes the release starts join it. A node without the certificate does not get in, and is
 not seen.

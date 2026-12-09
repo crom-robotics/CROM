@@ -21,7 +21,7 @@
 //! mark and keeps the certificates. Every member trusts the authority, not a host name: the
 //! same certificates work whatever address a machine is reached at.
 
-use crom_core::security::{self as paths, ROUTER_VARIABLE, SESSION_VARIABLE};
+use crom_core::security::{self as paths, LOG_FILTER, ROUTER_VARIABLE, SESSION_VARIABLE};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -552,6 +552,8 @@ fn how_to_join(files: &Files) -> String {
         "Everything has to use it, or it is not seen:\n  \
          the router:   {ROUTER_VARIABLE}={} ros2 run rmw_zenoh_cpp rmw_zenohd\n  \
          ROS 2 nodes:  export {SESSION_VARIABLE}={}   (each shell, or ~/.bashrc)\n  \
+         \x20             export RUST_LOG={LOG_FILTER}   (optional: hides \"Skipping name\n  \
+         \x20             verification of TLS server\", expected: members are checked by certificate)\n  \
          cromd:        takes it when it starts (crom daemon restart)\n\
          crom security disable turns it off.\n",
         router.display(),

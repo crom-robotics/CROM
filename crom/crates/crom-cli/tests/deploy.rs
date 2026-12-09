@@ -885,6 +885,7 @@ fn security_on_gives_every_process_and_cromd_the_files_of_the_machine() {
     assert!(!off.security, "off unless asked");
     let m = &off.machines[0];
     assert!(!units::script(&off, &m.processes[0]).contains("ZENOH_SESSION_CONFIG_URI"));
+    assert!(!units::script(&off, &m.processes[0]).contains("RUST_LOG"), "off: Zenoh's log as rmw_zenoh sets it");
     assert!(!units::cromd_script(&off, m).contains("CROM_SECURITY_DIR"));
     assert!(!deploy::summary(&off).contains("security"));
 
@@ -899,6 +900,7 @@ fn security_on_gives_every_process_and_cromd_the_files_of_the_machine() {
                 "{script}"
             );
             assert!(script.contains("export ZENOH_ROUTER_CONFIG_URI=\"$release/security/router.json5\"\n"));
+            assert!(script.contains("export RUST_LOG=\"${RUST_LOG:-warn,zenoh_link_tls::utils=error}\"\n"), "{script}");
             // Before the process sets its own: what it says goes over it.
             let at = |what: &str| script.find(what).unwrap_or(usize::MAX);
             assert!(at("ZENOH_SESSION_CONFIG_URI") < at("exec "), "{script}");
@@ -912,6 +914,26 @@ fn security_on_gives_every_process_and_cromd_the_files_of_the_machine() {
     for word in ["off", "false"] {
         let s = System::parse(&KOBUKI.replace("machines:\n", &format!("security: {word}\nmachines:\n"))).unwrap();
         assert!(!s.security, "{word}");
+    }
+
+    // Run by bash: the filter when RUST_LOG is unset or empty, the user's own otherwise.
+    let on = System::parse(&KOBUKI.replace("machines:\n", "security: on\nmachines:\n")).unwrap();
+    let script = units::run_script(&on);
+    let line = script.lines().find(|l| l.contains("RUST_LOG")).unwrap();
+    for (given, expected) in [
+        (None, "warn,zenoh_link_tls::utils=error"),
+        (Some(""), "warn,zenoh_link_tls::utils=error"),
+        (Some("debug"), "debug"),
+        (Some("warn,zenoh=info"), "warn,zenoh=info"),
+    ] {
+        let mut c = std::process::Command::new("bash");
+        c.arg("-c").arg(format!("set -eu; {line}; printf %s \"$RUST_LOG\"")).env_remove("RUST_LOG");
+        if let Some(v) = given {
+            c.env("RUST_LOG", v);
+        }
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{given:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{given:?}");
     }
     let bad = errors(&KOBUKI.replace("machines:\n", "security: tls\nmachines:\n"));
     assert!(has(&bad, "security: 'tls' is not on or off"), "{bad:?}");

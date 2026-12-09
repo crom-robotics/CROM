@@ -91,6 +91,9 @@ fn enable_writes_private_keys_and_keeps_them_disable_keeps_them_too() {
     assert!(said.contains("only the settings that matter"), "without rmw_zenoh's file, said: {said}");
     assert!(said.contains(&format!("ZENOH_ROUTER_CONFIG_URI={}", d.file("router.json5").display())));
     assert!(said.contains(&format!("export ZENOH_SESSION_CONFIG_URI={}", d.file("session.json5").display())));
+    // How to hide the expected notice about TLS names, and only that one.
+    assert!(said.contains("export RUST_LOG=warn,zenoh_link_tls::utils=error   (optional"), "{said}");
+    assert!(said.contains("verification of TLS server\", expected: members are checked by certificate"), "{said}");
     assert_eq!(mode(&d.0), 0o700);
     assert_eq!(mode(&d.file("ca.key")), 0o600);
     assert_eq!(mode(&d.file("machine.key")), 0o600);
@@ -507,4 +510,9 @@ fn with_ros_2_a_restricted_laptop_publishes_and_reads_only_what_it_is_given() {
     assert_eq!(heard("cmd_vel.log"), 0, "the laptop may not publish /cmd_vel");
     assert_eq!(heard("secret.log"), 0, "the laptop may not read /secret");
     drop(keep);
+}
+
+#[test]
+fn the_log_filter_told_to_ros_2_nodes_is_the_one_cromd_uses() {
+    assert_eq!(crom_core::security::LOG_FILTER, crom_zenoh::session::LOG_FILTER);
 }

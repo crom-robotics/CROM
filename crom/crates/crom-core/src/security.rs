@@ -26,6 +26,10 @@ use std::path::{Path, PathBuf};
 pub const SESSION_VARIABLE: &str = "ZENOH_SESSION_CONFIG_URI";
 /// The variable `rmw_zenohd` reads its configuration from.
 pub const ROUTER_VARIABLE: &str = "ZENOH_ROUTER_CONFIG_URI";
+/// Zenoh's log filter with security on, when `RUST_LOG` is not set: every warning and
+/// error, but not the notice that the name of a TLS server is not checked (members are
+/// trusted by their certificate from the authority, so it is expected, not a problem).
+pub const LOG_FILTER: &str = "warn,zenoh_link_tls::utils=error";
 
 /// Directory of the certificates and configurations: `$CROM_SECURITY_DIR`, else
 /// `$XDG_CONFIG_HOME/crom/security`, else `~/.config/crom/security`.

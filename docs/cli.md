@@ -319,6 +319,8 @@ security is on
 Everything has to use it, or it is not seen:
   the router:   ZENOH_ROUTER_CONFIG_URI=/home/me/.config/crom/security/router.json5 ros2 run rmw_zenoh_cpp rmw_zenohd
   ROS 2 nodes:  export ZENOH_SESSION_CONFIG_URI=/home/me/.config/crom/security/session.json5   (each shell, or ~/.bashrc)
+                export RUST_LOG=warn,zenoh_link_tls::utils=error   (optional: hides "Skipping name
+                verification of TLS server", expected: members are checked by certificate)
   cromd:        takes it when it starts (crom daemon restart)
 crom security disable turns it off.
 ```
@@ -329,6 +331,13 @@ with `openssl`, a certificate authority of the user and a certificate for this m
 the ones `rmw_zenoh` installed, with `tls/` endpoints and the certificates. Every member
 trusts the authority, not a host name, so the same files work whatever address a machine
 is reached at. Its key (`ca.key`) lets new members in: keep it private.
+
+As the name is not checked, every Zenoh session warns `Skipping name verification of TLS
+server` when it connects. It is expected: to get in, a machine needs a certificate of your
+authority, and what a member may do is the work of `access:` (see deploy), not of names.
+The `RUST_LOG` line hides that notice and nothing else: every other warning and error of
+Zenoh is still shown, and a `RUST_LOG` Zenoh cannot read falls back to it. `cromd` uses it
+when `RUST_LOG` is not set and writes Zenoh's log on its output.
 
 `crom security` says whether it is on, until when the certificates are valid, whether the
 nodes of this shell would join, and whether `cromd` reaches the router, with which security,

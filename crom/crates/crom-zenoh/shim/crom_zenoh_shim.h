@@ -49,6 +49,10 @@ typedef void (*crom_z_raw_fn)(void *ctx, const char *key, size_t key_len,
 // Copies up to len bytes of a payload into dst. Returns how many were copied.
 size_t crom_z_payload_read(const void *payload, uint8_t *dst, size_t len);
 
+// Sends Zenoh's log to stdout: RUST_LOG if set and valid, else filter. Returns 0, or <0.
+// Later calls change nothing.
+int crom_z_init_log(const char *filter);
+
 // Opens a session. keys/values are n pairs of JSON5 config entries.
 // Returns NULL on failure; *bad_entry is the index of a rejected entry, or -1.
 crom_z_session *crom_z_open(const char *file, const char *const *keys, const char *const *values, size_t n,

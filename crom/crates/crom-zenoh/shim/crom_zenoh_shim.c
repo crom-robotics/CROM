@@ -83,6 +83,8 @@ static void on_drop(void *arg) {
   free(c);
 }
 
+int crom_z_init_log(const char *filter) { return zc_init_log_from_env_or(filter) < 0 ? -1 : 0; }
+
 crom_z_session *crom_z_open(const char *file, const char *const *keys, const char *const *values, size_t n,
                             int *bad_entry) {
   if (bad_entry != NULL) {
