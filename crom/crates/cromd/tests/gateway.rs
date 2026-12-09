@@ -1357,7 +1357,10 @@ fn the_clock_follows_clock_while_a_node_publishes_it_unless_pinned() {
     let simulator = external_entity(&f, EntityKind::Publisher, 7, Some(("/clock", "rosgraph_msgs/msg/Clock")));
     let token = f.ext.declare_token(&simulator.token().unwrap()).unwrap();
     eventually("following /clock", || (clock.state().source == ClockSource::Simulation).then_some(()));
-    assert!(said().contains("auto: follows /clock, from /ros/outsider"), "{}", said());
+    // The shared clock changes a moment before the daemon says why.
+    eventually("auto: follows /clock, from /ros/outsider", || {
+        said().contains("auto: follows /clock, from /ros/outsider").then_some(())
+    });
     let key = format!("{DOMAIN}/clock/rosgraph_msgs::msg::dds_::Clock_/RIHS01_00");
     let ticks = f.ext.declare_publisher(&key).unwrap();
     eventually("its time", || {
@@ -1372,7 +1375,10 @@ fn the_clock_follows_clock_while_a_node_publishes_it_unless_pinned() {
     // Pinned to the system's while it still publishes: ignored, and said.
     std::fs::write(domain.daemon_clock_pin(), "system\n").unwrap();
     eventually("pinned", || (clock.state().source == ClockSource::System).then_some(()));
-    assert!(said().contains("/clock, from /ros/outsider is ignored"), "{}", said());
+    // The shared clock changes a moment before the daemon says why.
+    eventually("/clock, from /ros/outsider is ignored", || {
+        said().contains("/clock, from /ros/outsider is ignored").then_some(())
+    });
     std::fs::remove_file(domain.daemon_clock_pin()).unwrap();
     eventually("following again", || (clock.state().source == ClockSource::Simulation).then_some(()));
 
@@ -1386,7 +1392,10 @@ fn the_clock_follows_clock_while_a_node_publishes_it_unless_pinned() {
     // Pinned to /clock with nobody publishing it: it stands still, waiting.
     std::fs::write(domain.daemon_clock_pin(), "sim\n").unwrap();
     eventually("waiting for /clock", || (clock.state().source == ClockSource::Simulation).then_some(()));
-    assert!(said().contains("stands still until a node publishes it"), "{}", said());
+    // The shared clock changes a moment before the daemon says why.
+    eventually("stands still until a node publishes it", || {
+        said().contains("stands still until a node publishes it").then_some(())
+    });
 }
 
 #[test]
@@ -1401,7 +1410,9 @@ fn a_pin_lasts_as_long_as_the_daemon() {
     std::fs::write(domain.daemon_clock_pin(), "sim\n").unwrap();
     let mut config = GatewayConfig::new(domain.clone(), Config::listening_peer("tcp/127.0.0.1:0"));
     config.scan_period = Duration::from_millis(10);
-    let _gateway = Gateway::start(config).unwrap();
+    // Other tests of this process start processes: one may hold a copy of the lock of the
+    // gateway just dropped for the moment between its fork and its exec.
+    let _gateway = eventually("the domain free", || Gateway::start(config.clone()).ok());
     assert!(!domain.daemon_clock_pin().exists());
 }
 
