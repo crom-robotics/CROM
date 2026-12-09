@@ -112,6 +112,12 @@ impl Domain {
         self.shm_dir.join("status")
     }
 
+    /// Directory of the control pages of the components: their ports, and what is asked
+    /// of them from outside (remapping while they run).
+    pub fn control_dir(&self) -> PathBuf {
+        self.shm_dir.join("control")
+    }
+
     /// Directory where the components leave the traces of what they execute.
     pub fn trace_dir(&self) -> PathBuf {
         self.shm_dir.join("trace")

@@ -56,6 +56,7 @@
 mod action;
 mod clock;
 mod component;
+mod control;
 mod error;
 mod group;
 mod io;
@@ -76,6 +77,7 @@ pub mod tf;
 
 pub mod daemon;
 pub mod describe;
+pub mod remote;
 
 pub use action::{
     Action, ActionClient, ActionEvent, ActionServer, BytesActionClient, BytesActionEvent, BytesActionServer,

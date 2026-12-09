@@ -2104,3 +2104,6 @@ class Rate:
             return
         time.sleep(self._next - now)
         self._next += self.period
+
+# `crom.remote`: rewiring components from outside, also after a bare `import crom`.
+from . import remote  # noqa: E402, F401

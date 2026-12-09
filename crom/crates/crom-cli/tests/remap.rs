@@ -1,0 +1,204 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! `crom remap`: the command line, what it says, and the command run against components
+//! of another process.
+
+use crom::{Component, Domain, Options};
+use crom_cli::{parse, remap_list, remap_run, Command};
+use crom_idl::MemorySource;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+struct TestDomain {
+    dir: PathBuf,
+}
+
+impl TestDomain {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-remap-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        TestDomain { dir }
+    }
+
+    fn domain(&self) -> Domain {
+        Domain::with_dir(9, &self.dir).unwrap()
+    }
+
+    fn component(&self, name: &str) -> Component<MemorySource> {
+        let mut s = MemorySource::new();
+        s.insert("t/msg/Text", "string data");
+        Component::builder(name).domain(self.domain()).interfaces(s).build().unwrap()
+    }
+}
+
+impl Drop for TestDomain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn args(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_string).collect()
+}
+
+fn remap(text: &str) -> Result<Command, String> {
+    parse(&args(text))
+}
+
+#[test]
+fn the_command_line_of_remap() {
+    let five = Duration::from_secs(5);
+    assert_eq!(
+        remap("remap").unwrap(),
+        Command::Remap { node: None, rules: vec![], when_ready: None, timeout: five, reset: false }
+    );
+    assert_eq!(
+        remap("remap /fusion").unwrap(),
+        Command::Remap { node: Some("/fusion".into()), rules: vec![], when_ready: None, timeout: five, reset: false }
+    );
+    assert_eq!(
+        remap("remap fusion /scan:=/back odom:=/odom2 --when-ready 1.5 --timeout 2").unwrap(),
+        Command::Remap {
+            node: Some("fusion".into()),
+            rules: vec![("/scan".into(), "/back".into()), ("odom".into(), "/odom2".into())],
+            when_ready: Some(Duration::from_millis(1500)),
+            timeout: Duration::from_secs(2),
+            reset: false,
+        }
+    );
+    assert_eq!(
+        remap("remap /fusion --reset").unwrap(),
+        Command::Remap { node: Some("/fusion".into()), rules: vec![], when_ready: None, timeout: five, reset: true }
+    );
+    for (bad, part) in [
+        ("remap /scan:=/back", "say the component first"),
+        ("remap /fusion /scan", "'/scan' is not port:=topic"),
+        ("remap /fusion /scan:=", "is not port:=topic"),
+        ("remap /fusion :=/x", "is not port:=topic"),
+        ("remap /fusion /scan:=/b --reset", "--reset puts every port back"),
+        ("remap --reset", "say which component"),
+        ("remap --when-ready 1", "say which component"),
+        ("remap /fusion --when-ready", "--when-ready needs"),
+        ("remap /fusion --when-ready -1", "--when-ready needs"),
+        ("remap /fusion --timeout x", "--timeout needs"),
+        ("remap /fusion --bogus", "unexpected argument '--bogus'"),
+    ] {
+        let e = remap(bad).unwrap_err();
+        assert!(e.contains(part), "{bad}: {e}");
+    }
+}
+
+// A component that uses its ports all the time, in another thread.
+struct Busy {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Busy {
+    fn new(t: &TestDomain, name: &str, input: &str, output: &str) -> Busy {
+        let mut c = t.component(name);
+        let mut i = c.connect_bytes(input, "t/msg/Text", Options::default()).unwrap();
+        let mut o = c.connect_out_bytes(output, "t/msg/Text", Options::default()).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let _keep = c;
+            while !s.load(Ordering::SeqCst) {
+                let _ = i.take();
+                let _ = o.set(&[0, 1, 0, 0, 1, 0, 0, 0, 0]);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        Busy { stop, thread: Some(thread) }
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[test]
+fn what_remap_says_of_ports_and_of_what_it_changed() {
+    let t = TestDomain::new();
+    let d = t.domain();
+    assert_eq!(remap_list(&d, None).unwrap(), "no component runs here\n");
+    let busy = Busy::new(&t, "fusion", "/scan", "/fused");
+    let _empty = t.component("empty");
+    let pid = std::process::id();
+    assert_eq!(
+        remap_list(&d, None).unwrap(),
+        format!(
+            "/empty (pid {pid})\n  (no ports)\n/fusion (pid {pid})\n  in  {:<40} t/msg/Text\n  out {:<40} t/msg/Text\n",
+            "/scan", "/fused"
+        )
+    );
+    let five = Duration::from_secs(5);
+    let rules = vec![("scan".to_string(), "/back".to_string())];
+    assert_eq!(remap_run(&d, "fusion", &rules, None, five, false).unwrap(), "/fusion: in  /scan → /back (was /scan)\n");
+    assert_eq!(
+        remap_list(&d, Some("/fusion")).unwrap(),
+        format!("/fusion (pid {pid})\n  in  {:<40} t/msg/Text\n  out {:<40} t/msg/Text\n", "/scan → /back", "/fused")
+    );
+    assert_eq!(remap_run(&d, "/fusion", &[], None, five, true).unwrap(), "/fusion: in  /scan → /scan (was /back)\n");
+    assert_eq!(remap_run(&d, "/fusion", &[], None, five, true).unwrap(), "/fusion: nothing to change\n");
+    let e = remap_list(&d, Some("/nobody")).unwrap_err();
+    assert_eq!(e, "remapping: no component called /nobody runs here");
+    let e = remap_run(&d, "/fusion", &[("/none".into(), "/x".into())], None, five, false).unwrap_err();
+    assert!(e.contains("/fusion has no port /none (it has: /scan, /fused)"), "{e}");
+    drop(busy);
+}
+
+#[test]
+fn crom_remap_rewires_a_component_of_another_process() {
+    let t = TestDomain::new();
+    let _busy = Busy::new(&t, "listener", "/chatter", "/heard");
+    let crom = env!("CARGO_BIN_EXE_crom");
+    let run = |words: &str| {
+        std::process::Command::new(crom)
+            .args(args(words))
+            .env("CROM_SHM_DIR", &t.dir)
+            .env("ROS_DOMAIN_ID", "9")
+            .env("CROM_AUTOSTART", "0")
+            .output()
+            .unwrap()
+    };
+    let out = run("remap /listener /chatter:=/other");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "/listener: in  /chatter → /other (was /chatter)\n");
+    let out = run("remap");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("/chatter → /other"));
+    // What cannot be done fails, says why, and changes nothing.
+    let out = run("remap /listener /heard:=/x /nothing:=/y");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.starts_with("crom: remapping: nothing changed: /nothing:=/y: /listener has no port /nothing"), "{err}");
+    let out = run("remap /listener --reset");
+    assert!(out.status.success());
+    let out = run("remap /ghost /a:=/b");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no component called /ghost runs here"));
+}

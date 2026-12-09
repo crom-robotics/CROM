@@ -138,10 +138,21 @@ fn live_components(domain: &Domain) -> usize {
     pids.len()
 }
 
+// Whether `pid` is a process that still runs: one that ended and was not collected yet
+// (a zombie) does not.
+fn running_process(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| stat.rsplit_once(") ").map(|(_, rest)| !rest.starts_with('Z')))
+        .unwrap_or(false)
+}
+
 // Asks the daemon to leave and waits; kills it if it does not. What happened, in words.
-fn stop(domain: &Domain, d: &Running, timeout: Duration) -> Result<String, String> {
+fn stop(d: &Running, timeout: Duration) -> Result<String, String> {
     crom_shm::shutdown::ask(d.pid, false).map_err(|e| format!("cannot ask cromd (pid {}) to stop: {e}", d.pid))?;
-    let gone = |d: &Running| !alive(d.pid) || !held(domain);
+    // Gone is gone: a daemon that let go of its lock may still be ending, and "stopped"
+    // is only said once its process is not there.
+    let gone = |d: &Running| !running_process(d.pid);
     if wait_until(timeout, || gone(d)) {
         return Ok(format!("cromd (pid {}) stopped", d.pid));
     }
@@ -191,7 +202,7 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
                      systemctl --user stop {unit}, or crom daemon restart"
                 ));
             }
-            let _ = writeln!(out, "{}", stop(domain, &d, *timeout)?);
+            let _ = writeln!(out, "{}", stop(&d, *timeout)?);
             let left = live_components(domain);
             if left > 0 {
                 let _ = writeln!(
@@ -205,7 +216,7 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
             let old = current.as_ref().map(|d| d.pid);
             let by_systemd = current.as_ref().and_then(|d| d.unit.clone());
             if let Some(d) = &current {
-                let _ = writeln!(out, "{}", stop(domain, d, *timeout)?);
+                let _ = writeln!(out, "{}", stop(d, *timeout)?);
             }
             // systemd starts its own again; otherwise one is started as a component would.
             if by_systemd.is_none() {

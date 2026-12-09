@@ -114,6 +114,10 @@ fn run() -> Result<(), String> {
                 }
             }
         }
+        Command::Remap { node, rules, when_ready, timeout, reset } => match (&node, rules.is_empty() && !reset) {
+            (Some(n), false) => print!("{}", crom_cli::remap_run(&domain, n, &rules, when_ready, timeout, reset)?),
+            _ => print!("{}", crom_cli::remap_list(&domain, node.as_deref())?),
+        },
         Command::Why { topic } => {
             let topic = crom_core::names::resolve("/", "crom", &topic).map_err(|e| e.to_string())?;
             print!("{}", monitor::why(&View::take(&domain)?, &topic));

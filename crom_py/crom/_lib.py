@@ -18,7 +18,7 @@ import ctypes
 import enum
 import os
 
-ABI_VERSION = 4
+ABI_VERSION = 5
 
 
 class Status(enum.IntEnum):
@@ -196,6 +196,9 @@ def _declare(lib):
         'crom_component_destroy': (None, [void_p]),
         'crom_describe_type': (c.c_int, [char_p, c.POINTER(void_p)]),
         'crom_string_free': (None, [void_p]),
+        'crom_remote_ports': (c.c_int, [c.POINTER(void_p)]),
+        'crom_remote_remap': (c.c_int, [char_p, char_p, c.c_int64, c.c_int64, c.POINTER(void_p)]),
+        'crom_remote_reset': (c.c_int, [char_p, c.c_int64, c.POINTER(void_p)]),
         'crom_connect_in': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
         'crom_connect_out': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
         'crom_in_destroy': (None, [void_p]),

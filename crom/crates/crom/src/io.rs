@@ -16,6 +16,7 @@
 
 use crate::clock::Clock;
 use crate::component::Options;
+use crate::control::{ControlPort, Taken};
 use crate::error::{Error, MessageError};
 use crate::run::{Port, PortState};
 use crom_core::domain::Domain;
@@ -492,6 +493,10 @@ pub(crate) struct RawIn {
     // The clock of the domain: how old a value is, is told by it.
     clock: Clock,
     _file: EndpointFile,
+    // Its place in the control page of its component, where it is asked from outside to
+    // point elsewhere; and a switch asked to wait for data on its target, while it waits.
+    control: Option<ControlPort>,
+    waiting: Option<(Taken, Sources, Instant)>,
 }
 
 impl RawIn {
@@ -514,6 +519,7 @@ impl RawIn {
             record.local,
         )?;
         let file = EndpointFile::publish(&domain.endpoints_dir(), &record)?;
+        let control = ControlPort::attach(&domain.control_dir(), &record, false);
         Ok(RawIn {
             topic: record.topic.as_str().into(),
             endpoints: domain.endpoints_dir(),
@@ -522,6 +528,8 @@ impl RawIn {
             sources,
             clock: Clock::of(domain)?,
             _file: file,
+            control,
+            waiting: None,
         })
     }
 
@@ -547,21 +555,31 @@ impl RawIn {
         if topic == self.record.topic {
             return Ok(true);
         }
-        // A topic of another type is refused here, before anything is touched.
-        let mut candidate = Sources::open(
-            &self.base,
-            &topic,
-            &self.record.ros_type,
-            self.record.type_hash,
-            self.record.transient_local,
-            self.record.local,
-        )?;
+        let mut candidate = self.candidate(&topic)?;
         if let Some(timeout) = wait_for_data {
             if !candidate.wait(timeout)? {
                 // Nothing arrived in time: the candidate is dropped, the old topic stays.
                 return Ok(false);
             }
         }
+        self.switch(topic, candidate)?;
+        Ok(true)
+    }
+
+    // The writers of `topic`, to read them instead. A topic of another type is refused
+    // here, before anything is touched.
+    fn candidate(&self, topic: &str) -> Result<Sources, Error> {
+        Sources::open(
+            &self.base,
+            topic,
+            &self.record.ros_type,
+            self.record.type_hash,
+            self.record.transient_local,
+            self.record.local,
+        )
+    }
+
+    fn switch(&mut self, topic: String, candidate: Sources) -> Result<(), Error> {
         let record = EndpointRecord { topic, ..self.record.clone() };
         // The new record appears before the old one goes: the daemon never sees neither.
         let file = EndpointFile::publish(&self.endpoints, &record)?;
@@ -569,7 +587,68 @@ impl RawIn {
         self.record = record;
         self.sources = candidate;
         self._file = file;
-        Ok(true)
+        if let Some(control) = &self.control {
+            control.moved(&self.record.topic);
+        }
+        Ok(())
+    }
+
+    /// Does what was asked of it from outside (`crom remap`), if anything: whether it
+    /// points elsewhere now. One load when nothing was asked.
+    pub(crate) fn outside(&mut self) -> bool {
+        // Nothing asked: one load, nothing allocated (the data path does not allocate).
+        if self.waiting.is_none() && !self.control.as_ref().is_some_and(ControlPort::news) {
+            return false;
+        }
+        let previous = self.record.topic.clone();
+        let (taken, result) = if let Some((taken, mut candidate, deadline)) = self.waiting.take() {
+            // A switch that waits for data on its target.
+            match candidate.updated() {
+                Ok(true) => {
+                    let result = self.switch(taken.target.clone(), candidate);
+                    (taken, result)
+                }
+                Ok(false) if Instant::now() < deadline => {
+                    self.waiting = Some((taken, candidate, deadline));
+                    return false;
+                }
+                Ok(false) => {
+                    if let Some(control) = &self.control {
+                        let said = format!("no data on {} in time: it still reads {previous}", taken.target);
+                        control.answer(&taken, crom_shm::control::REMAP_NO_DATA, &said);
+                    }
+                    return false;
+                }
+                Err(e) => (taken, Err(e)),
+            }
+        } else {
+            let Some(mut taken) = self.control.as_mut().and_then(ControlPort::asked) else { return false };
+            let topic = crom_core::names::resolve(&self.record.namespace, &self.record.node, &taken.target);
+            match (topic, taken.wait) {
+                (Err(e), _) => (taken, Err(e.into())),
+                (Ok(topic), _) if topic == previous => (taken, Ok(())),
+                (Ok(topic), None) => {
+                    let result = self.candidate(&topic).and_then(|c| self.switch(topic, c));
+                    (taken, result)
+                }
+                (Ok(topic), Some(wait)) => match self.candidate(&topic) {
+                    Ok(candidate) => {
+                        taken.target = topic;
+                        self.waiting = Some((taken, candidate, Instant::now() + wait));
+                        // Data may be there already.
+                        return self.outside();
+                    }
+                    Err(e) => (taken, Err(e)),
+                },
+            }
+        };
+        let (code, message) = crate::control::code_of(&result);
+        let kept = self.control.as_ref().is_some_and(|c| c.answer(&taken, code, &message));
+        if result.is_ok() && !kept && self.record.topic != previous {
+            // Whoever asked gave up meanwhile: as it was.
+            let _ = self.remap(&previous, None);
+        }
+        self.record.topic != previous
     }
 
     /// True when a sample newer than the last one taken is available.
@@ -646,13 +725,28 @@ pub(crate) struct RawOut {
     history: Option<HistoryWriter>,
     // The clock of the domain: what is published is stamped with it.
     clock: Clock,
+    // Its place in the control page of its component, and whether a cycle is on (what
+    // is asked from outside waits for its end).
+    control: Option<ControlPort>,
+    cycling: bool,
 }
 
 impl RawOut {
     pub(crate) fn create(domain: &Domain, record: EndpointRecord, options: &Options) -> Result<Self, Error> {
         let (record, writer, history, file) = Self::open(domain, record, options)?;
         let clock = Clock::of(domain)?;
-        Ok(RawOut { domain: domain.clone(), options: *options, record, writer, history, clock, _file: file })
+        let control = ControlPort::attach(&domain.control_dir(), &record, true);
+        Ok(RawOut {
+            domain: domain.clone(),
+            options: *options,
+            record,
+            writer,
+            history,
+            clock,
+            _file: file,
+            control,
+            cycling: false,
+        })
     }
 
     fn open(
@@ -704,7 +798,28 @@ impl RawOut {
         self._file = file;
         self.writer = writer;
         self.history = history;
+        if let Some(control) = &self.control {
+            control.moved(&self.record.topic);
+        }
         Ok(())
+    }
+
+    /// Does what was asked of it from outside (`crom remap`), if anything: whether it
+    /// writes elsewhere now. One load when nothing was asked. An output does not wait
+    /// for data: it is the one that brings it.
+    pub(crate) fn outside(&mut self) -> bool {
+        if self.cycling || !self.control.as_ref().is_some_and(ControlPort::news) {
+            return false;
+        }
+        let Some(taken) = self.control.as_mut().and_then(ControlPort::asked) else { return false };
+        let previous = self.record.topic.clone();
+        let result = self.remap(&taken.target);
+        let (code, message) = crate::control::code_of(&result);
+        let kept = self.control.as_ref().is_some_and(|c| c.answer(&taken, code, &message));
+        if result.is_ok() && !kept && self.record.topic != previous {
+            let _ = self.remap(&previous);
+        }
+        self.record.topic != previous
     }
 
     pub(crate) fn topic(&self) -> &str {
@@ -712,6 +827,7 @@ impl RawOut {
     }
 
     pub(crate) fn set(&mut self, bytes: &[u8]) -> Result<u64, Error> {
+        self.outside();
         let stamp = self.clock.now_ns();
         let seq = self.writer.set(bytes, stamp).map_err(|e| shm_error(&self.record.topic, &self.record.ros_type, e))?;
         if let Some(history) = &self.history {
@@ -728,6 +844,7 @@ impl RawOut {
         &mut self,
         encode: impl FnOnce(&mut [u8]) -> Result<usize, MessageError>,
     ) -> Result<u64, Error> {
+        self.outside();
         let capacity = self.writer.capacity();
         let loan_seq = self.writer.seq() + 1;
         let (topic, ros_type) = (&self.record.topic, &self.record.ros_type);
@@ -743,6 +860,17 @@ impl RawOut {
             let _ = history.push(&loan, loan_seq, stamp);
         }
         Ok(loan.commit(stamp))
+    }
+
+    // A cycle begins: what was asked from outside is done now, and not again until it ends.
+    pub(crate) fn begin_cycle(&mut self) {
+        self.cycling = false;
+        self.outside();
+        self.cycling = true;
+    }
+
+    pub(crate) fn end_cycle(&mut self) {
+        self.cycling = false;
     }
 
     pub(crate) fn capacity(&self) -> usize {
@@ -782,6 +910,7 @@ impl<T: Message> In<T> {
     /// Inside a cycle of [`crate::Component::run`] it is the value the topic held when
     /// the cycle began, however many times it is asked.
     pub fn get(&mut self) -> Result<Option<&T>, Error> {
+        self.outside();
         self.settle()?;
         if !self.cycle.frozen {
             let topic = self.raw.topic_shared();
@@ -837,6 +966,7 @@ impl<T: Message> In<T> {
     /// True when a value newer than the one last returned by [`In::get`] is available.
     /// Inside a cycle: whether the cycle began with a new value.
     pub fn updated(&mut self) -> Result<bool, Error> {
+        self.outside();
         if self.cycle.frozen {
             return Ok(self.cycle.fresh);
         }
@@ -848,6 +978,7 @@ impl<T: Message> In<T> {
     /// Returns `false` on timeout. Sleeps in the kernel without polling while the
     /// topic has a writer. Not for a real-time thread that must not block.
     pub fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+        self.outside();
         // A step has a pace to keep: it looks (`updated`), it does not wait.
         if !timeout.is_zero() {
             crate::run::may_wait(self.topic(), "wait()", "updated() and get()")?;
@@ -913,6 +1044,7 @@ impl<T: Message> In<T> {
     /// Inside a cycle it still looks at the topic when called: it is not part of the
     /// picture taken when the cycle began.
     pub fn drain(&mut self, mut f: impl FnMut(&T, SampleInfo)) -> Result<usize, Error> {
+        self.outside();
         self.settle()?;
         let topic = self.raw.topic_shared();
         let (value, last) = (&mut self.value, &mut self.info);
@@ -923,6 +1055,17 @@ impl<T: Message> In<T> {
             *last = Some(info);
             Ok(())
         })
+    }
+
+    // What was asked from outside (`crom remap`), done between cycles: what the old topic
+    // gave is forgotten.
+    fn outside(&mut self) {
+        if !self.cycle.frozen && self.raw.outside() {
+            self.value = None;
+            self.info = None;
+            self.cycle.pending = None;
+            self.cycle.fresh = false;
+        }
     }
 }
 
@@ -935,6 +1078,7 @@ impl<T: Viewable> In<T> {
     ///
     /// Inside a cycle it is the value the topic held when the cycle began.
     pub fn view(&mut self) -> Result<Option<T::View<'_>>, Error> {
+        self.outside();
         let topic = self.raw.topic_shared();
         let sample = if self.cycle.frozen {
             self.raw.held()
@@ -951,6 +1095,7 @@ impl<T: Viewable> In<T> {
 
 impl<T: Message> Port for In<T> {
     fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
+        self.outside();
         let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
         self.cycle.begin(taken);
         Ok(self.cycle.state(now_ns, self.info))
@@ -1040,6 +1185,7 @@ impl DynIn {
     /// The latest value, or `None` if nothing was ever written.
     /// Inside a cycle, the value the topic held when the cycle began: see [`In::get`].
     pub fn get(&mut self) -> Result<Option<&Value>, Error> {
+        self.outside();
         self.settle()?;
         if !self.cycle.frozen {
             let (codec, topic) = (&self.codec, self.raw.topic_shared());
@@ -1081,6 +1227,7 @@ impl DynIn {
     /// True when a value newer than the one last returned by [`DynIn::get`] is available.
     /// Inside a cycle: whether the cycle began with a new value.
     pub fn updated(&mut self) -> Result<bool, Error> {
+        self.outside();
         if self.cycle.frozen {
             return Ok(self.cycle.fresh);
         }
@@ -1092,6 +1239,7 @@ impl DynIn {
     /// Returns `false` on timeout. Sleeps in the kernel without polling while the
     /// topic has a writer. Not for a real-time thread that must not block.
     pub fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+        self.outside();
         // A step has a pace to keep: it looks (`updated`), it does not wait.
         if !timeout.is_zero() {
             crate::run::may_wait(self.topic(), "wait()", "updated() and get()")?;
@@ -1129,6 +1277,7 @@ impl DynIn {
 
     /// Calls `f` with the new value of every writer of the topic, oldest first. See [`In::drain`].
     pub fn drain(&mut self, mut f: impl FnMut(&Value, SampleInfo)) -> Result<usize, Error> {
+        self.outside();
         self.settle()?;
         let (codec, topic) = (&self.codec, self.raw.topic_shared());
         let (value, last) = (&mut self.value, &mut self.info);
@@ -1141,10 +1290,22 @@ impl DynIn {
             Ok(())
         })
     }
+
+    // What was asked from outside (`crom remap`), done between cycles: what the old topic
+    // gave is forgotten.
+    fn outside(&mut self) {
+        if !self.cycle.frozen && self.raw.outside() {
+            self.value = None;
+            self.info = None;
+            self.cycle.pending = None;
+            self.cycle.fresh = false;
+        }
+    }
 }
 
 impl Port for DynIn {
     fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
+        self.outside();
         let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
         self.cycle.begin(taken);
         Ok(self.cycle.state(now_ns, self.info))
@@ -1222,6 +1383,7 @@ impl BytesIn {
     /// True when a sample newer than the last one taken is available.
     /// Inside a cycle: whether its picture holds a sample not taken yet.
     pub fn updated(&mut self) -> Result<bool, Error> {
+        self.outside();
         if self.cycle.frozen || self.owed {
             return Ok(self.owed);
         }
@@ -1241,6 +1403,7 @@ impl BytesIn {
 
     /// Blocks until [`BytesIn::updated`] would be true, for at most `timeout`.
     pub fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+        self.outside();
         // A step has a pace to keep: it looks (`updated`), it does not wait.
         if !timeout.is_zero() {
             crate::run::may_wait(self.topic(), "wait()", "updated() and get()")?;
@@ -1255,6 +1418,7 @@ impl BytesIn {
     /// it was not taken yet; it is handed out once. A sample that a cycle took and
     /// nobody asked for is not lost: it is handed out later, unless a newer one came.
     pub fn take(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
+        self.outside();
         if self.cycle.frozen {
             if !self.owed {
                 return Ok(None);
@@ -1278,6 +1442,7 @@ impl BytesIn {
     /// The newest sample the topic holds, taken before or not, borrowed from shared memory.
     /// Inside a cycle: the one the topic held when the cycle began.
     pub fn latest(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
+        self.outside();
         if self.cycle.frozen {
             return Ok(self.raw.held());
         }
@@ -1290,6 +1455,7 @@ impl BytesIn {
 
     /// Calls `f` with the new sample of every writer of the topic, oldest first. See [`In::drain`].
     pub fn drain(&mut self, mut f: impl FnMut(&[u8], SampleInfo)) -> Result<usize, Error> {
+        self.outside();
         self.raw.take_each(|bytes, info| {
             f(bytes, info);
             Ok(())
@@ -1327,10 +1493,21 @@ impl BytesIn {
     pub fn writers(&self) -> usize {
         self.raw.writers()
     }
+
+    // What was asked from outside (`crom remap`), done between cycles: what the old topic
+    // gave is forgotten.
+    fn outside(&mut self) {
+        if !self.cycle.frozen && self.raw.outside() {
+            self.last = None;
+            self.owed = false;
+            self.cycle.fresh = false;
+        }
+    }
 }
 
 impl Port for BytesIn {
     fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
+        self.outside();
         let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
         if taken.is_some() {
             self.last = taken;
@@ -1354,10 +1531,13 @@ impl Port for BytesIn {
 // Outputs take part in a cycle so that they can be handed to it with the inputs.
 impl<T: Message> Port for Out<T> {
     fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+        self.raw.begin_cycle();
         Ok(PortState::Ready)
     }
 
-    fn end_cycle(&mut self) {}
+    fn end_cycle(&mut self) {
+        self.raw.end_cycle();
+    }
 
     fn port_topic(&self) -> &str {
         self.raw.topic()
@@ -1366,10 +1546,13 @@ impl<T: Message> Port for Out<T> {
 
 impl Port for DynOut {
     fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+        self.raw.begin_cycle();
         Ok(PortState::Ready)
     }
 
-    fn end_cycle(&mut self) {}
+    fn end_cycle(&mut self) {
+        self.raw.end_cycle();
+    }
 
     fn port_topic(&self) -> &str {
         self.raw.topic()
@@ -1378,10 +1561,13 @@ impl Port for DynOut {
 
 impl Port for BytesOut {
     fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+        self.raw.begin_cycle();
         Ok(PortState::Ready)
     }
 
-    fn end_cycle(&mut self) {}
+    fn end_cycle(&mut self) {
+        self.raw.end_cycle();
+    }
 
     fn port_topic(&self) -> &str {
         self.raw.topic()

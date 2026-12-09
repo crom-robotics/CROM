@@ -422,6 +422,14 @@ gets only its own answers. `Options.capacity` is the largest request and the lar
 response. `add_two_ints_server.py` and `add_two_ints_client.py` in `crom_examples` are
 complete programs.
 
+## Rewiring from outside: `crom.remote`
+
+For a program that rewires others while they run (a GUI, a supervisor), what `crom remap`
+does: `crom.remote.ports()` (each component and its ports: declared, current, type),
+`crom.remote.remap(node, {port: topic}, when_ready=None, timeout=5.0)` and
+`crom.remote.reset(node)`. All or nothing; a failure is a `crom.Error` that says why.
+Example: `switchboard_py`.
+
 ## Lifetime and threads
 
 Components, inputs and outputs are released when they are no longer referenced, with

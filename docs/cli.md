@@ -6,6 +6,7 @@ crom top [--once] [--period S] [--json]  topics, live
 crom graph [--once|--table|--dot] [--all]  the live map: who is connected to whom
 crom why <topic>                       what is going on with a topic
 crom check [--live] [<description>...]  whether the components of crom.system.yaml fit together
+crom remap [<component> <port>:=<topic>...]  point ports elsewhere while they run
 crom deploy init|check|status|rollback|logs   install a system on a robot (see deploy.md)
 crom doctor                            can the robot take it, and what to change
 crom trace stats|gantt|hist|record     what the components executed, and when
@@ -177,6 +178,17 @@ What stays on this machine while somebody outside waits for it (an endpoint decl
 or a name the machine does not export or import) is a link of its own in `crom graph`,
 `(kept here)`, to look at, with the reason in its detail; `--table` and `--dot` show it as
 `kept`.
+
+## `crom remap`
+
+What each port of each component reads or writes, and pointing ports elsewhere while they
+run: see [features](features.md#changing-connections-at-run-time).
+
+```
+crom remap [<component>]
+crom remap <component> <port>:=<topic>... [--when-ready S] [--timeout S]
+crom remap <component> --reset
+```
 
 ## `crom check`
 

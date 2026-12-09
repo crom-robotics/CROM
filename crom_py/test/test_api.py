@@ -1659,3 +1659,46 @@ def test_asking_for_a_goal_all_in_one_but_never_in_a_step(domain):
         stop.set()
         worker.join()
 
+
+
+def test_components_are_rewired_from_outside(domain, monkeypatch):
+    # crom.remote looks at the domain of the variables of the process.
+    monkeypatch.setenv('CROM_SHM_DIR', domain.dir)
+    monkeypatch.setenv('ROS_DOMAIN_ID', '8')
+    component = domain.component('listener')
+    reader = component.connect(String, '/chatter')
+    stop = threading.Event()
+
+    def read():
+        while not stop.is_set():
+            reader.get()
+            time.sleep(0.001)
+
+    thread = threading.Thread(target=read)
+    thread.start()
+    try:
+        [found] = crom.remote.ports()
+        assert found.node == '/listener' and found.pid == os.getpid()
+        assert found.ports == (crom.remote.Port(False, '/chatter', '/chatter', 'std_msgs/msg/String'),)
+        done = crom.remote.remap('/listener', {'/chatter': '/other'})
+        assert done == [crom.remote.Remapped(False, '/chatter', '/chatter', '/other')]
+        assert crom.remote.ports()[0].ports[0].current == '/other'
+        # Pairs too; and by the name it points at now.
+        assert crom.remote.remap('listener', [('/other', '/third')])[0].now == '/third'
+        assert crom.remote.reset('/listener')[0].now == '/chatter'
+        assert crom.remote.reset('/listener') == []
+        # What cannot be done raises, says why, and changes nothing.
+        with pytest.raises(crom.Error) as caught:
+            crom.remote.remap('/listener', {'/nothing': '/x'})
+        assert '/listener has no port /nothing' in str(caught.value)
+        assert status_of(crom.remote.remap, '/ghost', {'/a': '/b'}) == crom.Status.NAME
+        for bad in [{'/a': 'b c'}, {'': '/x'}, [('/a',)], [1], {'/a': 3}]:
+            assert status_of(crom.remote.remap, '/listener', bad) == crom.Status.ARGUMENT
+        for when_ready, timeout in [(-1, 5.0), ('x', 5.0), (None, float('nan')), (None, True)]:
+            assert status_of(crom.remote.remap, '/listener', {'/chatter': '/x'}, when_ready, timeout) == \
+                crom.Status.ARGUMENT
+        assert status_of(crom.remote.reset, 3) == crom.Status.ARGUMENT
+        assert crom.remote.ports()[0].ports[0].current == '/chatter'
+    finally:
+        stop.set()
+        thread.join()

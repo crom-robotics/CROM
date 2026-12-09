@@ -75,7 +75,8 @@ pub enum Error {
         /// The call, and what to use in a step instead.
         what: String,
     },
-    /// A remapping rule of the command line (`--ros-args -r from:=to`) that cannot be read.
+    /// A remapping rule of the command line (`--ros-args -r from:=to`) that cannot be read,
+    /// or a remapping asked from outside (`crom remap`) that could not be done (`rule` empty).
     Remap {
         /// The rule as written.
         rule: String,
@@ -120,6 +121,7 @@ impl fmt::Display for Error {
                 write!(f, "{name}: {what}: a step must not wait, or it loses its pace")
             }
             Error::Parameter { name, reason } => write!(f, "parameter '{name}': {reason}"),
+            Error::Remap { rule, reason } if rule.is_empty() => write!(f, "remapping: {reason}"),
             Error::Remap { rule, reason } => write!(f, "remapping rule '{rule}': {reason}"),
             Error::Cycle { name, reason } => write!(f, "the cycles of '{name}': {reason}"),
             Error::Shm(e) => write!(f, "shared memory: {e}"),

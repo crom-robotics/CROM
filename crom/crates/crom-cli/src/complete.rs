@@ -65,6 +65,10 @@ pub trait Live {
     fn packages(&self) -> Vec<String>;
     /// Machines of a system description, and the processes of each.
     fn machines(&self, file: &Path) -> Vec<(String, Vec<String>)>;
+    /// Components of this machine whose ports can be pointed elsewhere.
+    fn remappable(&self) -> Vec<String>;
+    /// The ports of one of them, by the name each was declared with.
+    fn ports(&self, node: &str) -> Vec<String>;
 }
 
 // What an argument or the value of a flag is.
@@ -74,6 +78,9 @@ enum Kind {
     Topic,
     TopicType,
     Cycle,
+    Remappable,
+    // `port:=` for each port of the component given first, not given yet.
+    PortRule,
     ParamNode,
     Param,
     Type,
@@ -143,6 +150,11 @@ static ROOT: Cmd = group(
         leaf("top", &[], &[flag(&["--once"]), valued(&["--period"], N), flag(&["--json"])]),
         leaf("graph", &[], &[flag(&["--once"]), flag(&["--table"]), flag(&["--dot"]), flag(&["--all"])]),
         leaf("why", &[Kind::Topic], &[]),
+        many(
+            "remap",
+            &[Kind::Remappable, Kind::PortRule],
+            &[valued(&["--when-ready"], N), TIMEOUT, flag(&["--reset"])],
+        ),
         group("node", &[leaf("list", &[], &[])]),
         group(
             "topic",
@@ -394,6 +406,19 @@ fn kinds(kind: Kind, current: &str, c: &Context<'_>) -> Reply {
             None => c.live.types(),
         },
         Kind::Cycle => c.live.cycle_components(),
+        Kind::Remappable => c.live.remappable(),
+        Kind::PortRule => match c.args.first() {
+            Some(node) => {
+                let given: Vec<&str> = c.args[1..].iter().filter_map(|a| a.split_once(":=").map(|(p, _)| p)).collect();
+                c.live
+                    .ports(node)
+                    .into_iter()
+                    .filter(|p| !given.contains(&p.as_str()))
+                    .map(|p| format!("{p}:="))
+                    .collect()
+            }
+            None => Vec::new(),
+        },
         Kind::ParamNode => c.live.parameter_nodes(),
         // Of the node given first; the names already given are not offered again.
         Kind::Param => match c.args.first() {
@@ -459,6 +484,23 @@ impl Live for System {
 
     fn cycle_components(&self) -> Vec<String> {
         self.view().map_or_else(Vec::new, |v| v.cycles.iter().map(|c| c.name.clone()).collect())
+    }
+
+    fn remappable(&self) -> Vec<String> {
+        let Some(domain) = &self.domain else { return Vec::new() };
+        crom::remote::ports(domain).into_iter().map(|c| c.node).collect()
+    }
+
+    fn ports(&self, node: &str) -> Vec<String> {
+        let (Some(domain), Ok(node)) = (&self.domain, crom_core::names::resolve("/", "crom", node)) else {
+            return Vec::new();
+        };
+        crom::remote::ports(domain)
+            .into_iter()
+            .filter(|c| c.node == node)
+            .flat_map(|c| c.ports)
+            .map(|p| p.declared)
+            .collect()
     }
 
     fn parameter_nodes(&self) -> Vec<String> {
@@ -537,6 +579,15 @@ mod tests {
         fn cycle_components(&self) -> Vec<String> {
             s(&["metronome", "planner"])
         }
+        fn remappable(&self) -> Vec<String> {
+            s(&["/fusion", "/listener"])
+        }
+        fn ports(&self, node: &str) -> Vec<String> {
+            match node {
+                "/fusion" => s(&["/scan", "/odom", "/fused"]),
+                _ => Vec::new(),
+            }
+        }
         fn parameter_nodes(&self) -> Vec<String> {
             s(&["/planner", "/talker"])
         }
@@ -580,7 +631,9 @@ mod tests {
     #[test]
     fn commands_and_subcommands() {
         let top = w("");
-        for cmd in ["ps", "top", "graph", "why", "topic", "param", "deploy", "daemon", "security", "completion"] {
+        for cmd in
+            ["ps", "top", "graph", "why", "remap", "topic", "param", "deploy", "daemon", "security", "completion"]
+        {
             assert!(top.contains(&cmd.to_string()), "{cmd}");
         }
         assert_eq!(w("t"), s(&["top", "topic", "trace"]));
@@ -621,6 +674,11 @@ mod tests {
         assert_eq!(w("lifecycle get "), s(&["metronome", "planner"]));
         assert_eq!(w("lifecycle set planner "), s(&["activate", "cleanup", "configure", "deactivate", "shutdown"]));
         assert_eq!(w("lifecycle set planner configure "), s(&["--timeout"]));
+        // remap: components, then the ports of the one given (not those already given).
+        assert_eq!(w("remap "), s(&["/fusion", "/listener"]));
+        assert_eq!(w("remap /fusion "), s(&["/fused:=", "/odom:=", "/scan:="]));
+        assert_eq!(w("remap /fusion /scan:=/back "), s(&["/fused:=", "/odom:="]));
+        assert_eq!(w("remap /fusion --"), s(&["--reset", "--timeout", "--when-ready"]));
         assert_eq!(w("param list "), s(&["/planner", "/talker"]));
         assert_eq!(w("param get /planner max"), s(&["max_accel", "max_speed"]));
         assert!(w("param set /planner max_speed ").is_empty(), "a value: nothing to offer");

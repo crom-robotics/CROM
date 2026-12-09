@@ -295,6 +295,57 @@ TEST(Api, remapping_while_running)
   EXPECT_EQ(input.topic(), "/empty");
 }
 
+TEST(Api, components_are_rewired_from_outside)
+{
+  Domain domain;
+  // The functions of crom::remote look at the domain of the variables of the process.
+  setenv("CROM_SHM_DIR", domain.dir().c_str(), 1);
+  setenv("ROS_DOMAIN_ID", "6", 1);
+  auto component = domain.component("listener");
+  auto input = component.connect<String>("/chatter");
+  std::atomic<bool> stop{false};
+  std::thread reader([&] {
+      while (!stop) {
+        input.get();
+        std::this_thread::sleep_for(1ms);
+      }
+    });
+  auto all = crom::remote::ports();
+  ASSERT_EQ(all.size(), 1u);
+  EXPECT_EQ(all[0].node, "/listener");
+  EXPECT_EQ(all[0].pid, static_cast<std::uint32_t>(getpid()));
+  ASSERT_EQ(all[0].ports.size(), 1u);
+  EXPECT_FALSE(all[0].ports[0].output);
+  EXPECT_EQ(all[0].ports[0].declared, "/chatter");
+  EXPECT_EQ(all[0].ports[0].ros_type, "std_msgs/msg/String");
+
+  auto done = crom::remote::remap("/listener", {{"/chatter", "/other"}});
+  ASSERT_EQ(done.size(), 1u);
+  EXPECT_EQ(done[0].port, "/chatter");
+  EXPECT_EQ(done[0].before, "/chatter");
+  EXPECT_EQ(done[0].now, "/other");
+  EXPECT_FALSE(done[0].output);
+  EXPECT_EQ(crom::remote::ports()[0].ports[0].current, "/other");
+  done = crom::remote::reset("/listener");
+  ASSERT_EQ(done.size(), 1u);
+  EXPECT_EQ(done[0].now, "/chatter");
+  EXPECT_TRUE(crom::remote::reset("/listener").empty());
+
+  // What cannot be done is an exception that says why, and nothing changed.
+  EXPECT_EQ(status_of([&] {crom::remote::remap("/ghost", {{"/a", "/b"}});}), crom::Status::Name);
+  try {
+    crom::remote::remap("/listener", {{"/nothing", "/x"}});
+    ADD_FAILURE() << "no exception";
+  } catch (const crom::Error & e) {
+    EXPECT_NE(std::string(e.what()).find("/listener has no port /nothing"), std::string::npos) << e.what();
+  }
+  EXPECT_EQ(crom::remote::ports()[0].ports[0].current, "/chatter");
+  stop = true;
+  reader.join();
+  unsetenv("CROM_SHM_DIR");
+  unsetenv("ROS_DOMAIN_ID");
+}
+
 TEST(Api, failures_are_exceptions_with_their_kind)
 {
   Domain domain;

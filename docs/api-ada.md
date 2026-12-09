@@ -291,6 +291,13 @@ the leader last; the group goes down whoever refuses. `Crom.Make_Transition (Rob
 Crom.Configure, Robot_Code'Access)` makes a transition by hand, with no cycle of the group
 running. `group_ada` in `crom_examples` is a complete program.
 
+## Rewiring from outside: `Crom.Remote`
+
+For a program that rewires others while they run (a GUI, a supervisor), what `crom remap`
+does: `Crom.Remote.Ports` (each component and its ports), `Crom.Remote.Remap (Node,
+"port:=topic ...", When_Ready, Timeout)` and `Crom.Remote.Reset (Node)`. All or nothing; a
+failure raises `Name_Error` or `Argument_Error` with the reason. Example: `switchboard_ada`.
+
 ## Exceptions
 
 `Argument_Error`, `Name_Error`, `Domain_Error`, `Type_Error`, `Type_Mismatch_Error`,

@@ -507,6 +507,13 @@ more when they are smaller), and `drain` on any input of the topic delivers ever
 them, oldest first. Without it a topic holds its latest value only. `get` is the latest
 value either way, and reading it skips what came before.
 
+## Rewiring from outside: `crom::remote`
+
+For a program that rewires others while they run (a GUI, a supervisor), what `crom remap`
+does: `remote::ports(&domain)`, `remote::remap(&domain, node, &[(port, topic)], when_ready,
+timeout)` and `remote::reset(&domain, node, timeout)`. All or nothing; a failure is an
+`Error::Remap` that says why for each rule. Example: `switchboard`.
+
 ## Timing
 
 `Rate::new(hz)` keeps a period without drift (`sleep()` waits until the next tick, not

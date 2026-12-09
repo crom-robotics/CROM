@@ -1,0 +1,73 @@
+--  Copyright 2026 Intelligent Robotics Lab
+--
+--  Licensed under the Apache License, Version 2.0 (the "License");
+--  you may not use this file except in compliance with the License.
+--  You may obtain a copy of the License at
+--
+--      http://www.apache.org/licenses/LICENSE-2.0
+--
+--  Unless required by applicable law or agreed to in writing, software
+--  distributed under the License is distributed on an "AS IS" BASIS,
+--  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+--  See the License for the specific language governing permissions and
+--  limitations under the License.
+
+--  Rewiring the components of the domain while they run, from outside: what each of
+--  their ports reads or writes, and pointing ports elsewhere (what `crom remap` does). A
+--  port does what it is asked the next time it is read or written, between cycles in a
+--  component that runs them. A remapping is all or nothing: if a rule cannot be done,
+--  nothing changed, and the exception says why.
+
+with Ada.Containers.Vectors;
+with Ada.Strings.Unbounded;
+
+package Crom.Remote is
+
+   use Ada.Strings.Unbounded;
+
+   --  A port of a component, as seen from outside.
+   type Port is record
+      Output   : Boolean := False;     --  it writes (otherwise it reads)
+      Declared : Unbounded_String;     --  the name it was declared with: what names it
+      Current  : Unbounded_String;     --  where it points now
+      Ros_Type : Unbounded_String;
+   end record;
+
+   package Port_Vectors is new Ada.Containers.Vectors (Positive, Port);
+
+   --  A component that can be rewired, and its ports.
+   type Component_Ports is record
+      Node  : Unbounded_String;
+      Pid   : Natural := 0;
+      Ports : Port_Vectors.Vector;
+   end record;
+
+   package Component_Vectors is new Ada.Containers.Vectors (Positive, Component_Ports);
+
+   --  What a rule did.
+   type Remapped is record
+      Output : Boolean := False;
+      Port   : Unbounded_String;       --  by the name it was declared with
+      Before : Unbounded_String;
+      Now    : Unbounded_String;
+   end record;
+
+   package Remapped_Vectors is new Ada.Containers.Vectors (Positive, Remapped);
+
+   --  The components of the domain (of ROS_DOMAIN_ID and CROM_SHM_DIR) that can be
+   --  rewired, and their ports.
+   function Ports return Component_Vectors.Vector;
+
+   --  Points ports of component Node elsewhere. Rules: "port:=topic" rules separated by
+   --  spaces, each port by the name it was declared with. Inputs switch only once their
+   --  new topic has data within When_Ready, if it is not zero.
+   function Remap
+     (Node       : String;
+      Rules      : String;
+      When_Ready : Duration := 0.0;
+      Timeout    : Duration := 5.0) return Remapped_Vectors.Vector;
+
+   --  Points every port of component Node back where it was declared.
+   function Reset (Node : String; Timeout : Duration := 5.0) return Remapped_Vectors.Vector;
+
+end Crom.Remote;

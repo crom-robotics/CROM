@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 5;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -563,6 +563,86 @@ pub unsafe extern "C" fn crom_describe_type(ros_type: *const c_char, json: *mut 
         // SAFETY: `out` was checked to be non-null.
         unsafe { out.write(c.into_raw()) };
         Ok(())
+    })
+}
+
+fn give_text(out: *mut *mut c_char, text: String) -> Result<(), Fail> {
+    let c = CString::new(text).map_err(|_| argument("a name contains NUL"))?;
+    // SAFETY: `out` was checked to be non-null by the caller.
+    unsafe { out.write(c.into_raw()) };
+    Ok(())
+}
+
+fn remapped_text(done: &[crom::remote::Remapped]) -> String {
+    let way = |output: bool| if output { "out" } else { "in" };
+    done.iter().map(|d| format!("{}\t{}\t{}\t{}\n", way(d.output), d.port, d.before, d.now)).collect()
+}
+
+/// The components of the domain (of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`) that can be
+/// rewired, and their ports, as text: a line `node\tpid` per component, then a line
+/// `\tin|out\tdeclared\tcurrent\ttype` per port of it.
+#[no_mangle]
+pub unsafe extern "C" fn crom_remote_ports(text: *mut *mut c_char) -> crom_status_t {
+    guard(|| {
+        let out = required(text, "text")?;
+        let domain = crom::Domain::from_env().map_err(crom::Error::from)?;
+        let mut said = String::new();
+        for c in crom::remote::ports(&domain) {
+            said.push_str(&format!("{}\t{}\n", c.node, c.pid));
+            for p in c.ports {
+                let way = if p.output { "out" } else { "in" };
+                said.push_str(&format!("\t{way}\t{}\t{}\t{}\n", p.declared, p.current, p.ros_type));
+            }
+        }
+        give_text(out, said)
+    })
+}
+
+/// Points ports of component `node` elsewhere while it runs: `rules` is `port:=topic`
+/// rules separated by spaces. Inputs switch once their new topic has data within
+/// `when_ready_ns` if it is positive. Waits `timeout_ns` at most. All or nothing. What
+/// changed, as text: a line `in|out\tport\tbefore\tnow` per port.
+#[no_mangle]
+pub unsafe extern "C" fn crom_remote_remap(
+    node: *const c_char,
+    rules: *const c_char,
+    when_ready_ns: i64,
+    timeout_ns: i64,
+    text: *mut *mut c_char,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(text, "text")?;
+        // SAFETY: forwarded from the caller.
+        let (node, rules) = unsafe { (self::text(node, "node")?, self::text(rules, "rules")?) };
+        let mut pairs = Vec::new();
+        for rule in rules.split_whitespace() {
+            match rule.split_once(":=") {
+                Some((from, to)) if !from.is_empty() && !to.is_empty() => pairs.push((from, to)),
+                _ => return Err(argument(&format!("'{rule}' is not port:=topic"))),
+            }
+        }
+        let domain = crom::Domain::from_env().map_err(crom::Error::from)?;
+        let wait = (when_ready_ns > 0).then(|| timeout(when_ready_ns));
+        let done = crom::remote::remap(&domain, node, &pairs, wait, timeout(timeout_ns))?;
+        give_text(out, remapped_text(&done))
+    })
+}
+
+/// Points every port of component `node` back where it was declared. What changed, as
+/// [`crom_remote_remap`] says it.
+#[no_mangle]
+pub unsafe extern "C" fn crom_remote_reset(
+    node: *const c_char,
+    timeout_ns: i64,
+    text: *mut *mut c_char,
+) -> crom_status_t {
+    guard(|| {
+        let out = required(text, "text")?;
+        // SAFETY: forwarded from the caller.
+        let node = unsafe { self::text(node, "node") }?;
+        let domain = crom::Domain::from_env().map_err(crom::Error::from)?;
+        let done = crom::remote::reset(&domain, node, timeout(timeout_ns))?;
+        give_text(out, remapped_text(&done))
     })
 }
 

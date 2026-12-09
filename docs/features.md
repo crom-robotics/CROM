@@ -135,6 +135,30 @@ An input or an output can be pointed to another topic of the same type while the
 runs: `remap()`. An input can also switch only once the new topic has data
 (`remap_when_ready`), so it is never left without a value. The ROS 2 graph follows.
 
+And from outside, without touching its code: `crom remap` (or `crom::remote`, in every
+language, for a program such as a GUI that rewires a system while it runs).
+
+```
+$ crom remap /fusion
+/fusion (pid 4242)
+  in  /scan                                    sensor_msgs/msg/LaserScan
+  out /fused                                   sensor_msgs/msg/LaserScan
+$ crom remap /fusion /scan:=/scan_back --when-ready 2
+/fusion: in  /scan → /scan_back (was /scan)
+$ crom remap /fusion --reset
+```
+
+- A port is named by the name it was declared with, wherever it points now.
+- Each port does what it is asked the next time it is read or written: between two cycles
+  in a component that runs them, never in the middle of a step. Nothing is needed in the
+  component for it.
+- Several rules at once are all or nothing: if one cannot be done (another type, a port it
+  does not have, a port not used in time), those that were done are undone, and the reason
+  is said for each.
+- `--when-ready S`: an input switches only once its new topic has data, within S seconds.
+- A remapping lasts while the process does; when started again, it follows its command
+  line or `crom.system.yaml`. A ROS 2 node cannot be rewired while it runs: it is said.
+
 ## Cycles with a contract
 
 A component can hand its loop to CROM (`run`, in every language). The step then

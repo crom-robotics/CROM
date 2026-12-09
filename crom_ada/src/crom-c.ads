@@ -247,4 +247,22 @@ private package Crom.C is
    procedure Shutdown_Clear
      with Import, Convention => C, External_Name => "crom_shutdown_clear";
 
+   procedure String_Free (Text : Strings.chars_ptr)
+     with Import, Convention => C, External_Name => "crom_string_free";
+
+   function Remote_Ports (Text : access Strings.chars_ptr) return int
+     with Import, Convention => C, External_Name => "crom_remote_ports";
+
+   function Remote_Remap
+     (Node          : char_array;
+      Rules         : char_array;
+      When_Ready_Ns : Integer_64;
+      Timeout_Ns    : Integer_64;
+      Text          : access Strings.chars_ptr) return int
+     with Import, Convention => C, External_Name => "crom_remote_remap";
+
+   function Remote_Reset
+     (Node : char_array; Timeout_Ns : Integer_64; Text : access Strings.chars_ptr) return int
+     with Import, Convention => C, External_Name => "crom_remote_reset";
+
 end Crom.C;

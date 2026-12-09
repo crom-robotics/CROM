@@ -20,12 +20,14 @@ with Ada.Calendar;
 with Ada.Characters.Handling;
 with Ada.Command_Line;
 with Ada.Directories;
+with Ada.Environment_Variables;
 with Ada.Exceptions;
 with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;
 with Ada.Text_IO;
 with Ada.Unchecked_Conversion;
 with Crom.Bytes;
+with Crom.Remote;
 with Crom.CDR;
 with Crom.Topics;
 with Interfaces;
@@ -1195,6 +1197,79 @@ procedure Test_Api is
    procedure T19 is new Test (Messages_For_People_And_Kept_Messages);
    procedure T20 is new Test (A_Group_Runs_The_Code_Of_Each_Member_In_Order);
 
+   --  Rewiring from outside: Crom.Remote looks at the domain of the variables of the process.
+   procedure Components_Are_Rewired_From_Outside is
+      Dir  : constant String := New_Domain;
+      Node : Crom.Component;
+      In_1 : Strings.Input;
+      Stop : Boolean := False
+        with Atomic;
+      use type Crom.Remote.Remapped_Vectors.Vector;
+   begin
+      Ada.Environment_Variables.Set ("CROM_SHM_DIR", Dir);
+      Ada.Environment_Variables.Set ("ROS_DOMAIN_ID", "12");
+      Create (Node, Dir, "listener");
+      Strings.Connect (In_1, Node, "/chatter");
+      declare
+         --  The program reads it all the time, as a listener does.
+         task Reader;
+         task body Reader is
+         begin
+            while not Stop loop
+               if Strings.Updated (In_1) then
+                  null;
+               end if;
+               delay 0.001;
+            end loop;
+         end Reader;
+         All_Of : constant Crom.Remote.Component_Vectors.Vector := Crom.Remote.Ports;
+      begin
+         Check (Natural (All_Of.Length) = 1 and then To_String (All_Of.First_Element.Node) = "/listener", "seen");
+         declare
+            P : constant Crom.Remote.Port := All_Of.First_Element.Ports.First_Element;
+         begin
+            Check (not P.Output and then To_String (P.Declared) = "/chatter" and then To_String (P.Current) = "/chatter"
+                     and then To_String (P.Ros_Type) = "std_msgs/msg/String", "its port");
+         end;
+         declare
+            Done : constant Crom.Remote.Remapped_Vectors.Vector := Crom.Remote.Remap ("/listener", "/chatter:=/other");
+         begin
+            Check (Natural (Done.Length) = 1 and then To_String (Done.First_Element.Now) = "/other"
+                     and then To_String (Done.First_Element.Before) = "/chatter", "remapped");
+         end;
+         Check (To_String (Crom.Remote.Ports.First_Element.Ports.First_Element.Current) = "/other", "seen moved");
+         Check (Natural (Crom.Remote.Reset ("/listener").Length) = 1, "reset");
+         Check (Crom.Remote.Reset ("/listener") = Crom.Remote.Remapped_Vectors.Empty_Vector, "nothing more to reset");
+         begin
+            Check (Crom.Remote.Remap ("/listener", "/nothing:=/x").Is_Empty, "no exception");
+         exception
+            when E : Crom.Name_Error =>
+               Check (Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (E), "has no port /nothing") > 0,
+                      "the reason: " & Ada.Exceptions.Exception_Message (E));
+         end;
+         begin
+            Check (Crom.Remote.Remap ("/listener", "/chatter").Is_Empty, "no exception for a bad rule");
+         exception
+            when Crom.Argument_Error => null;
+         end;
+         begin
+            Check (Crom.Remote.Remap ("/listener", "/chatter:=/x", When_Ready => -1.0).Is_Empty, "no exception");
+         exception
+            when Crom.Argument_Error => null;
+         end;
+         Stop := True;
+      exception
+         when others =>
+            --  The reader ends before the failure goes on.
+            Stop := True;
+            raise;
+      end;
+      Ada.Environment_Variables.Clear ("CROM_SHM_DIR");
+      Ada.Environment_Variables.Clear ("ROS_DOMAIN_ID");
+   end Components_Are_Rewired_From_Outside;
+
+   procedure T21 is new Test (Components_Are_Rewired_From_Outside);
+
 begin
    --  Our own directory in shared memory, removed at the end.
    Root :=
@@ -1221,6 +1296,7 @@ begin
    T18 ("stretches of a step with a name");
    T19 ("messages for people and kept messages");
    T20 ("a group runs the code of each member in order");
+   T21 ("components are rewired from outside");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

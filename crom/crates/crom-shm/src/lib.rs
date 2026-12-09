@@ -101,6 +101,8 @@ pub mod protocol;
 
 #[cfg(not(loom))]
 mod clock;
+#[cfg(not(loom))]
+pub mod control;
 mod error;
 #[cfg(not(loom))]
 mod futex;

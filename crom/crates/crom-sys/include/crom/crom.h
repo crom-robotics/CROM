@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 4u
+#define CROM_ABI_VERSION 5u
 
 typedef enum crom_status_t
 {
@@ -205,6 +205,28 @@ crom_status_t crom_describe_type(const char * ros_type, char ** json);
 
 /* Frees text returned by this library. */
 void crom_string_free(char * text);
+
+/* Rewiring components while they run, from outside (crom remap). They are those of the
+ * domain of ROS_DOMAIN_ID and CROM_SHM_DIR. Each port does what it is asked the next
+ * time it is read or written (between cycles, in a component that runs them).
+ *
+ * The components that can be rewired and their ports, as text: a line "node\tpid" per
+ * component, then a line "\tin|out\tdeclared\tcurrent\ttype" per port of it. Free it
+ * with crom_string_free(). */
+crom_status_t crom_remote_ports(char ** text);
+
+/* Points ports of component `node` elsewhere: `rules` is "port:=topic" rules separated by
+ * spaces, each port by the name it was declared with. Inputs switch only once their new
+ * topic has data within `when_ready_ns`, if it is positive. Waits `timeout_ns` at most.
+ * All or nothing: on failure nothing changed, and crom_last_error() says why for each
+ * rule. What changed, as text: a line "in|out\tport\tbefore\tnow" per port. Free it
+ * with crom_string_free(). */
+crom_status_t crom_remote_remap(
+  const char * node, const char * rules, int64_t when_ready_ns, int64_t timeout_ns, char ** text);
+
+/* Points every port of component `node` back where it was declared; what changed, as
+ * crom_remote_remap() says it. */
+crom_status_t crom_remote_reset(const char * node, int64_t timeout_ns, char ** text);
 
 /* Connects to a topic for reading. `options` may be null for the defaults.
  * The topic does not need to exist yet. */

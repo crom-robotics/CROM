@@ -1,0 +1,380 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Rewiring components while they run, from outside (`crom::remote`): every kind of port,
+//! with and without cycles, all or nothing, waiting for data, and every way it can fail.
+
+use crom::remote::{self, Remapped};
+use crom::{Component, Domain, Error, Message, MessageError, Options, Schedule};
+use crom_idl::MemorySource;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const WAIT: Duration = Duration::from_secs(5);
+
+struct TestDomain {
+    dir: PathBuf,
+}
+
+impl TestDomain {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-remote-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        TestDomain { dir }
+    }
+
+    fn domain(&self) -> Domain {
+        Domain::with_dir(7, &self.dir).unwrap()
+    }
+
+    fn component(&self, name: &str) -> Component<MemorySource> {
+        Component::builder(name).domain(self.domain()).interfaces(interfaces()).build().unwrap()
+    }
+
+    fn with_args(&self, name: &str, args: &[&str]) -> Component<MemorySource> {
+        Component::builder(name)
+            .domain(self.domain())
+            .interfaces(interfaces())
+            .arguments(args.iter().copied())
+            .build()
+            .unwrap()
+    }
+}
+
+impl Drop for TestDomain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn interfaces() -> MemorySource {
+    let mut s = MemorySource::new();
+    s.insert("test_msgs/msg/Text", "string data").insert("test_msgs/msg/Number", "int64 n");
+    s
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Text(String);
+
+impl Message for Text {
+    const TYPE: &'static str = "test_msgs/msg/Text";
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        out.extend_from_slice(&crom::cdr::HEADER_LE);
+        out.extend_from_slice(&(self.0.len() as u32 + 1).to_le_bytes());
+        out.extend_from_slice(self.0.as_bytes());
+        out.push(0);
+        Ok(())
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        let len = bytes.get(4..8).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+        match len.and_then(|l| bytes.get(8..8 + l.checked_sub(1)?)) {
+            Some(text) => Ok(Text(String::from_utf8(text.to_vec()).map_err(|e| MessageError(e.to_string()))?)),
+            None => Err(MessageError("truncated string".into())),
+        }
+    }
+}
+
+fn text(s: &str) -> Text {
+    Text(s.to_string())
+}
+
+// What `remote::ports` says of `node`: (output, declared, current).
+fn ports_of(t: &TestDomain, node: &str) -> Vec<(bool, String, String)> {
+    remote::ports(&t.domain())
+        .into_iter()
+        .filter(|c| c.node == node)
+        .flat_map(|c| c.ports)
+        .map(|p| (p.output, p.declared, p.current))
+        .collect()
+}
+
+fn port(output: bool, declared: &str, current: &str) -> (bool, String, String) {
+    (output, declared.to_string(), current.to_string())
+}
+
+// Keeps calling `f` (the program using its ports) in another thread until told to stop.
+struct Busy {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Busy {
+    fn run(mut f: impl FnMut() + Send + 'static) -> Busy {
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        let thread = std::thread::spawn(move || {
+            while !s.load(Ordering::SeqCst) {
+                f();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        Busy { stop, thread: Some(thread) }
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(start.elapsed() < WAIT, "{what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn the_ports_of_every_component_are_seen_as_declared_and_as_they_point_now() {
+    let t = TestDomain::new();
+    let mut c = t.with_args("fusion", &["p", "--ros-args", "-r", "scan:=/front/scan"]);
+    let mut scan = c.connect::<Text>("scan").unwrap();
+    let _odom = c.connect_out::<Text>("/odom").unwrap();
+    let mut other = t.component("other");
+    let _x = other.connect_out_bytes("/x", "test_msgs/msg/Text", Options::default()).unwrap();
+    // Declared with the name its command line gave it.
+    assert_eq!(ports_of(&t, "/fusion"), [port(false, "/front/scan", "/front/scan"), port(true, "/odom", "/odom")]);
+    // Moved by its own code: seen.
+    scan.remap("/back/scan").unwrap();
+    assert_eq!(ports_of(&t, "/fusion")[0], port(false, "/front/scan", "/back/scan"));
+    let all = remote::ports(&t.domain());
+    assert_eq!(all.iter().map(|c| c.node.as_str()).collect::<Vec<_>>(), ["/fusion", "/other"]);
+    assert!(all.iter().all(|c| c.pid == std::process::id()));
+    let types: Vec<&str> = all[0].ports.iter().map(|p| p.ros_type.as_str()).collect();
+    assert_eq!(types, ["test_msgs/msg/Text", "test_msgs/msg/Text"]);
+    // What ROS 2 gives every node is not a port of it: parameters, /rosout.
+    assert!(all.iter().flat_map(|c| &c.ports).all(|p| !p.declared.contains("parameter") && p.declared != "/rosout"));
+    // A port that goes is no longer there; a component that goes, neither.
+    drop(scan);
+    assert_eq!(ports_of(&t, "/fusion"), [port(true, "/odom", "/odom")]);
+    drop(_odom);
+    drop(c);
+    assert!(ports_of(&t, "/fusion").is_empty());
+}
+
+#[test]
+fn an_input_of_a_program_with_its_own_loop_is_pointed_elsewhere_and_hears_the_new_topic() {
+    let t = TestDomain::new();
+    let mut talkers = t.component("talkers");
+    let mut a = talkers.connect_out::<Text>("/a").unwrap();
+    let mut b = talkers.connect_out::<Text>("/b").unwrap();
+    a.set(&text("from a")).unwrap();
+    b.set(&text("from b")).unwrap();
+    let mut listener = t.component("listener");
+    let heard = Arc::new(std::sync::Mutex::new(String::new()));
+    let h = heard.clone();
+    let mut input = listener.connect::<Text>("/a").unwrap();
+    let busy = Busy::run(move || {
+        if let Ok(Some(v)) = input.get() {
+            *h.lock().unwrap() = v.0.clone();
+        }
+    });
+    wait_for("hears /a", || *heard.lock().unwrap() == "from a");
+    let done = remote::remap(&t.domain(), "/listener", &[("/a", "/b")], None, WAIT).unwrap();
+    assert_eq!(done, [Remapped { port: "/a".into(), output: false, before: "/a".into(), now: "/b".into() }]);
+    // What the old topic gave is forgotten; the new one is heard.
+    b.set(&text("from b again")).unwrap();
+    wait_for("hears /b", || heard.lock().unwrap().starts_with("from b"));
+    a.set(&text("from a, unheard")).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(heard.lock().unwrap().starts_with("from b"));
+    assert_eq!(ports_of(&t, "/listener"), [port(false, "/a", "/b")]);
+    // By the name it points at now, too; and back where it was declared.
+    remote::remap(&t.domain(), "listener", &[("/b", "/c")], None, WAIT).unwrap();
+    assert_eq!(ports_of(&t, "/listener"), [port(false, "/a", "/c")]);
+    let done = remote::reset(&t.domain(), "/listener", WAIT).unwrap();
+    assert_eq!(done[0].now, "/a");
+    assert_eq!(ports_of(&t, "/listener"), [port(false, "/a", "/a")]);
+    // Nothing to put back: nothing asked.
+    assert!(remote::reset(&t.domain(), "/listener", WAIT).unwrap().is_empty());
+    drop(busy);
+}
+
+#[test]
+fn an_output_moves_and_its_readers_follow_the_names() {
+    let t = TestDomain::new();
+    let mut writer = t.component("writer");
+    let mut out = writer.connect_out_bytes("/old", "test_msgs/msg/Text", Options::default()).unwrap();
+    let mut reader = t.component("reader");
+    let mut on_new = reader.connect::<Text>("/new").unwrap();
+    let busy = Busy::run(move || {
+        let _ = out.set(&{
+            let mut v = Vec::new();
+            text("moved").encode(&mut v).unwrap();
+            v
+        });
+    });
+    remote::remap(&t.domain(), "/writer", &[("/old", "/new")], None, WAIT).unwrap();
+    wait_for("the reader of /new hears it", || on_new.get().unwrap().is_some_and(|v| v.0 == "moved"));
+    assert_eq!(ports_of(&t, "/writer"), [port(true, "/old", "/new")]);
+    drop(busy);
+}
+
+#[test]
+fn a_component_with_cycles_switches_between_two_cycles_never_inside_a_step() {
+    let t = TestDomain::new();
+    let mut talkers = t.component("talkers");
+    let mut a = talkers.connect_out::<Text>("/a").unwrap();
+    let mut b = talkers.connect_out::<Text>("/b").unwrap();
+    a.set(&text("a")).unwrap();
+    b.set(&text("b")).unwrap();
+    let domain = t.domain();
+    let switched = Arc::new(AtomicBool::new(false));
+    let s = switched.clone();
+    let runner = std::thread::spawn(move || {
+        let mut c = Component::builder("cycler").domain(domain).interfaces(interfaces()).build().unwrap();
+        let mut input = c.connect::<Text>("/a").unwrap();
+        let mut out = c.connect_out::<Text>("/echo").unwrap();
+        let schedule = Schedule::hz(200.0).unwrap().handle_signals(false);
+        c.run(schedule, (&mut input, &mut out), |ctx, (input, out)| {
+            // The topic and the value it gave stay the same through a whole step.
+            let before = input.topic().to_string();
+            let value = input.get()?.cloned();
+            std::thread::sleep(Duration::from_millis(3));
+            assert_eq!(input.topic(), before, "switched inside a step");
+            assert_eq!(input.get()?.cloned(), value);
+            if let Some(v) = value {
+                out.set(&v)?;
+                if v.0 == "b" && out.topic() == "/echo2" {
+                    s.store(true, Ordering::SeqCst);
+                    ctx.stop();
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    });
+    wait_for("the component runs", || ports_of(&t, "/cycler").len() == 2);
+    // Two ports at once: its input and its output.
+    let done = remote::remap(&t.domain(), "/cycler", &[("/a", "/b"), ("/echo", "/echo2")], None, WAIT).unwrap();
+    assert_eq!(done.len(), 2);
+    runner.join().unwrap();
+    assert!(switched.load(Ordering::SeqCst));
+}
+
+#[test]
+fn all_or_nothing_a_rule_that_cannot_be_done_undoes_the_others() {
+    let t = TestDomain::new();
+    let mut other = t.component("other");
+    let _number = other.connect_out_bytes("/number", "test_msgs/msg/Number", Options::default()).unwrap();
+    let mut c = t.component("two");
+    let mut used = c.connect::<Text>("/used").unwrap();
+    let _idle = c.connect::<Text>("/idle").unwrap();
+    let busy = Busy::run(move || {
+        let _ = used.get();
+    });
+    // Refused before anything is asked: another type, a port it does not have, a name
+    // that is none, the same port twice.
+    for (rules, part) in [
+        (
+            vec![("/used", "/fine"), ("/idle", "/number")],
+            "/number carries test_msgs/msg/Number, and /idle is test_msgs/msg/Text",
+        ),
+        (vec![("/nothing", "/x")], "/two has no port /nothing (it has: /used, /idle)"),
+        (vec![("/used", "bad name")], "'bad name' is not a name"),
+        (vec![("/used", "/x"), ("used", "/y")], "/used is in two rules"),
+    ] {
+        let e = remote::remap(&t.domain(), "/two", &rules, None, WAIT).unwrap_err().to_string();
+        assert!(e.starts_with("remapping: nothing changed: ") && e.contains(part), "{e}");
+    }
+    assert_eq!(ports_of(&t, "/two"), [port(false, "/used", "/used"), port(false, "/idle", "/idle")]);
+    // A port nobody uses does not take it in time: the one that did goes back.
+    let started = Instant::now();
+    let e = remote::remap(
+        &t.domain(),
+        "/two",
+        &[("/used", "/fine"), ("/idle", "/other")],
+        None,
+        Duration::from_millis(300),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    assert!(e.contains("/idle: /two did not take it in") && e.contains("the others were put back"), "{e}");
+    assert_eq!(ports_of(&t, "/two"), [port(false, "/used", "/used"), port(false, "/idle", "/idle")]);
+    drop(busy);
+    // Asked and given up on: when the port is used at last, it does not switch.
+    let _ = remote::remap(&t.domain(), "/two", &[("/idle", "/late")], None, Duration::from_millis(50));
+    let mut idle = _idle;
+    let _ = idle.get();
+    assert_eq!(idle.topic(), "/idle");
+    assert_eq!(ports_of(&t, "/two"), [port(false, "/idle", "/idle")]);
+}
+
+#[test]
+fn an_input_can_wait_for_data_on_its_new_topic_before_it_switches() {
+    let t = TestDomain::new();
+    let mut talkers = t.component("talkers");
+    let mut a = talkers.connect_out::<Text>("/a").unwrap();
+    a.set(&text("a")).unwrap();
+    let mut listener = t.component("listener");
+    let mut input = listener.connect::<Text>("/a").unwrap();
+    let last = Arc::new(std::sync::Mutex::new(String::new()));
+    let l = last.clone();
+    let busy = Busy::run(move || {
+        if let Ok(Some(v)) = input.get() {
+            *l.lock().unwrap() = v.0.clone();
+        }
+    });
+    wait_for("hears /a", || *last.lock().unwrap() == "a");
+    // No data on /backup in time: nothing changes, and it says so.
+    let e = remote::remap(&t.domain(), "/listener", &[("/a", "/backup")], Some(Duration::from_millis(200)), WAIT)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("no data on /backup in time: it still reads /a"), "{e}");
+    assert_eq!(ports_of(&t, "/listener"), [port(false, "/a", "/a")]);
+    // Data comes while it waits: it switches then, never left without a value.
+    let mut backup_writer = t.component("backup");
+    let mut backup = backup_writer.connect_out::<Text>("/backup").unwrap();
+    let feeder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        backup.set(&text("backup")).unwrap();
+        backup
+    });
+    let started = Instant::now();
+    remote::remap(&t.domain(), "/listener", &[("/a", "/backup")], Some(Duration::from_secs(3)), WAIT).unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(250), "{:?}", started.elapsed());
+    wait_for("hears /backup", || *last.lock().unwrap() == "backup");
+    let _backup = feeder.join().unwrap();
+    drop(busy);
+}
+
+#[test]
+fn what_cannot_be_rewired_is_said() {
+    let t = TestDomain::new();
+    let e = remote::remap(&t.domain(), "/nobody", &[("/a", "/b")], None, WAIT).unwrap_err().to_string();
+    assert_eq!(e, "remapping: no component called /nobody runs here");
+    assert!(matches!(remote::remap(&t.domain(), "bad name", &[], None, WAIT), Err(Error::Name(_))));
+    assert!(remote::reset(&t.domain(), "/nobody", WAIT).is_err());
+    let c = t.component("alone");
+    // Nothing asked: nothing to do.
+    assert!(remote::remap(&t.domain(), "/alone", &[], None, WAIT).unwrap().is_empty());
+    drop(c);
+    // Pages of processes that are gone are not components.
+    assert!(remote::ports(&t.domain()).is_empty());
+}

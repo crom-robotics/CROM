@@ -45,6 +45,7 @@ crom_out_set(out, bytes, len, NULL);
 | `crom_in_take`, `crom_in_latest` | the newest sample, borrowed from shared memory until the next call on that input |
 | `crom_in_drain` | the new sample of every writer, through a callback |
 | `crom_in_remap`, `crom_out_remap` | change topic at run time |
+| `crom_remote_ports`, `crom_remote_remap`, `crom_remote_reset` | rewire other components while they run, from outside (what `crom remap` does), as text |
 | `crom_in_has_writer`, `crom_in_writers`, `crom_in_topic`, `crom_out_topic`, `crom_out_capacity`, `crom_out_readers` | state |
 | `crom_out_set` | publish a copy of some bytes |
 | `crom_out_set_with` | publish what a callback writes straight into shared memory |

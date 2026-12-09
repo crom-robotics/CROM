@@ -515,6 +515,14 @@ gets only its own answers. `Options::capacity` is the largest request and the la
 response. `add_two_ints_server.cpp` and `add_two_ints_client.cpp` in `crom_examples` are
 complete programs.
 
+## Rewiring from outside: `crom::remote`
+
+For a program that rewires others while they run (a GUI, a supervisor), what `crom remap`
+does: `crom::remote::ports()` (each component and its ports: declared, current, type),
+`crom::remote::remap(node, {{port, topic}}, when_ready, timeout)` and
+`crom::remote::reset(node)`. All or nothing; a failure is a `crom::Error` that says why.
+Example: `switchboard_cpp`.
+
 ## Threads and lifetime
 
 An input, an output or a parameter is used by one thread at a time; different objects (even

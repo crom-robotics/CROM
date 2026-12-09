@@ -180,6 +180,7 @@ impl<S: Source> ComponentBuilder<S> {
         if crate::describe::requested() {
             crate::describe::component(&node, &params);
         }
+        let control = crate::control::page(&domain.control_dir(), &node);
         Ok(Component {
             name: self.name,
             namespace: self.namespace,
@@ -188,6 +189,7 @@ impl<S: Source> ComponentBuilder<S> {
             registry: Mutex::new(Registry::new(self.source)),
             params,
             remaps,
+            _control: control,
             life: Arc::new(Life::new()),
             cycles: Arc::new(Mutex::new(BTreeSet::new())),
             follows: false,
@@ -239,6 +241,8 @@ pub struct Component<S = ShareDirs> {
     params: Arc<ParamShared>,
     // The remapping rules of its command line (`-r from:=to`).
     remaps: Vec<crate::remap::Rule>,
+    // Its control page, seen from outside even before it has ports (`crom remap`).
+    _control: Option<Arc<crom_shm::control::Control>>,
     // Its one life cycle, which its main cycle drives and its other cycles follow, and
     // the names of the cycles it has right now ("" is the main one).
     life: Arc<Life>,

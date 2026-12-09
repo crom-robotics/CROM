@@ -2569,6 +2569,132 @@ private:
   std::uint64_t missed_{0};
 };
 
+
+/// Rewiring the components of the domain while they run, from outside: what each of
+/// their ports reads or writes, and pointing ports elsewhere (as `crom remap` does). A
+/// port does what it is asked the next time it is read or written, between cycles in a
+/// component that runs them.
+namespace remote
+{
+
+/// A port of a component, as seen from outside.
+struct Port
+{
+  bool output{false};        ///< It writes (otherwise it reads).
+  std::string declared;      ///< The name it was declared with: what names it in a rule.
+  std::string current;       ///< Where it points now.
+  std::string ros_type;      ///< Its type.
+};
+
+/// A component that can be rewired, and its ports.
+struct Component
+{
+  std::string node;          ///< Its full name.
+  std::uint32_t pid{0};      ///< Its process.
+  std::vector<Port> ports;   ///< Its ports.
+};
+
+/// What a rule did.
+struct Remapped
+{
+  bool output{false};        ///< It writes (otherwise it reads).
+  std::string port;          ///< The port, by the name it was declared with.
+  std::string before;        ///< Where it pointed.
+  std::string now;           ///< Where it points now.
+};
+
+namespace detail
+{
+
+inline std::string taken(char * text)
+{
+  std::string said = text ? text : "";
+  crom_string_free(text);
+  return said;
+}
+
+inline std::vector<std::string> fields(const std::string & line)
+{
+  std::vector<std::string> out;
+  std::size_t start = 0;
+  for (std::size_t tab; (tab = line.find('\t', start)) != std::string::npos; start = tab + 1) {
+    out.push_back(line.substr(start, tab - start));
+  }
+  out.push_back(line.substr(start));
+  return out;
+}
+
+inline std::vector<std::string> lines(const std::string & text)
+{
+  std::vector<std::string> out;
+  std::size_t start = 0;
+  for (std::size_t end; (end = text.find('\n', start)) != std::string::npos; start = end + 1) {
+    out.push_back(text.substr(start, end - start));
+  }
+  return out;
+}
+
+inline std::vector<Remapped> remapped(const std::string & text)
+{
+  std::vector<Remapped> out;
+  for (const auto & line : lines(text)) {
+    const auto f = fields(line);
+    if (f.size() == 4) {
+      out.push_back(Remapped{f[0] == "out", f[1], f[2], f[3]});
+    }
+  }
+  return out;
+}
+
+}  // namespace detail
+
+/// The components of the domain that can be rewired, and their ports.
+inline std::vector<Component> ports()
+{
+  char * text = nullptr;
+  crom::detail::check(crom_remote_ports(&text));
+  std::vector<Component> out;
+  for (const auto & line : detail::lines(detail::taken(text))) {
+    const auto f = detail::fields(line);
+    if (f.size() == 2) {
+      out.push_back(Component{f[0], static_cast<std::uint32_t>(std::stoul(f[1])), {}});
+    } else if (f.size() == 5 && !out.empty()) {
+      out.back().ports.push_back(Port{f[1] == "out", f[2], f[3], f[4]});
+    }
+  }
+  return out;
+}
+
+/// Points ports of component `node` elsewhere: each rule is {port, topic}, the port by the
+/// name it was declared with. Inputs switch only once their new topic has data within
+/// `when_ready`, if it is not zero. All or nothing: on failure nothing changed, and the
+/// exception says why for each rule.
+inline std::vector<Remapped> remap(
+  const std::string & node, const std::vector<std::pair<std::string, std::string>> & rules,
+  std::chrono::nanoseconds when_ready = std::chrono::nanoseconds::zero(),
+  std::chrono::nanoseconds timeout = std::chrono::seconds(5))
+{
+  std::string text_rules;
+  for (const auto & [port, topic] : rules) {
+    text_rules += port + ":=" + topic + " ";
+  }
+  char * text = nullptr;
+  crom::detail::check(
+    crom_remote_remap(node.c_str(), text_rules.c_str(), crom::detail::to_ns(when_ready), crom::detail::to_ns(timeout),
+    &text));
+  return detail::remapped(detail::taken(text));
+}
+
+/// Points every port of component `node` back where it was declared.
+inline std::vector<Remapped> reset(const std::string & node, std::chrono::nanoseconds timeout = std::chrono::seconds(5))
+{
+  char * text = nullptr;
+  crom::detail::check(crom_remote_reset(node.c_str(), crom::detail::to_ns(timeout), &text));
+  return detail::remapped(detail::taken(text));
+}
+
+}  // namespace remote
+
 }  // namespace crom
 
 #endif  // CROM__CROM_HPP_
