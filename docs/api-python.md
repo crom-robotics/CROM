@@ -82,7 +82,9 @@ component = crom.Component('planner', '/robot1')
 
 `message_type` is a class from `crom.message()` or the type name. `crom.Options`:
 `capacity` (largest message, 64 KiB by default), `max_readers` (8), and the QoS announced
-to ROS 2 (`depth`, `reliable`, `transient_local`).
+to ROS 2 (`depth`, `reliable`, `transient_local`). `crom.Options(local=True)` keeps a topic on
+this machine: an output is not sent outside, an input is not fed from outside, even when a
+ROS 2 node publishes the topic.
 
 ## Inputs
 

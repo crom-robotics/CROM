@@ -72,6 +72,9 @@ package Crom is
       --  For an output: how many of its last messages are kept besides the latest one,
       --  so that a reader that drains the topic misses none. Zero keeps only the latest.
       History : Natural := 0;
+      --  Never leaves this machine: an output is not sent outside, an input is not fed
+      --  from outside, even when a node outside publishes the topic.
+      Local : Boolean := False;
    end record;
 
    Default_Options : constant Options := (others => <>);

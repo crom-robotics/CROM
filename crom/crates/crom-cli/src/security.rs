@@ -533,6 +533,8 @@ pub struct DaemonNetwork {
     pub security: String,
     /// The security it would take if started again, when it changed.
     pub restart: Option<String>,
+    /// What it lets leave and enter the machine (D-77).
+    pub policy: crom_core::policy::Policy,
 }
 
 impl DaemonNetwork {
@@ -550,6 +552,18 @@ impl DaemonNetwork {
                 "at" => out.at = value.to_string(),
                 "security" => out.security = value.to_string(),
                 "restart" => out.restart = Some(value.to_string()),
+                "export" | "import" => {
+                    let list = match value {
+                        "all" => None,
+                        "nothing" => Some(Vec::new()),
+                        names => Some(names.split(',').map(str::to_string).collect()),
+                    };
+                    if key == "export" {
+                        out.policy.export = list;
+                    } else {
+                        out.policy.import = list;
+                    }
+                }
                 _ => {}
             }
         }

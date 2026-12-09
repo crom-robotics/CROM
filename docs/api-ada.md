@@ -165,7 +165,8 @@ Scans.Connect (Laser, Component, "/scan", (Capacity => 1024 * 1024, others => <>
 ```
 
 `Crom.Options`: `Capacity` (largest message, 64 KiB by default), `Max_Readers` (8), and the
-QoS announced to ROS 2.
+QoS announced to ROS 2. With `Local => True` the topic stays on this machine: an output is
+not sent outside, an input is not fed from outside, even when a ROS 2 node publishes it.
 
 ## Inputs
 

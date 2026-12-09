@@ -165,10 +165,19 @@ struct Sources {
     // of their past (a transient-local reader), and whether it is past its first look.
     backlog: bool,
     started: bool,
+    // A local input: what cromd brings from outside is not for it.
+    local: bool,
 }
 
 impl Sources {
-    fn open(base: &Path, topic: &str, ros_type: &str, type_hash: TypeHash, backlog: bool) -> Result<Self, Error> {
+    fn open(
+        base: &Path,
+        topic: &str,
+        ros_type: &str,
+        type_hash: TypeHash,
+        backlog: bool,
+        local: bool,
+    ) -> Result<Self, Error> {
         let mut sources = Sources {
             base: base.to_path_buf(),
             topic: topic.to_string(),
@@ -186,6 +195,7 @@ impl Sources {
             arena: Vec::new(),
             backlog,
             started: false,
+            local,
         };
         // A type clash is a programming error worth reporting at connect time.
         sources.refresh()?;
@@ -208,6 +218,9 @@ impl Sources {
         let present = crom_shm::writers(&self.base, &self.topic).map_err(Error::Shm)?;
         for writer in &present {
             if self.list.iter().any(|s| s.writer == *writer) {
+                continue;
+            }
+            if self.local && writer == crom_core::endpoint::GATEWAY_WRITER {
                 continue;
             }
             let slot = crom_shm::slot_name(&self.topic, writer).map_err(Error::Shm)?;
@@ -483,8 +496,14 @@ pub(crate) struct RawIn {
 
 impl RawIn {
     pub(crate) fn open(domain: &Domain, record: EndpointRecord) -> Result<Self, Error> {
-        let sources =
-            Sources::open(domain.shm_dir(), &record.topic, &record.ros_type, record.type_hash, record.transient_local)?;
+        let sources = Sources::open(
+            domain.shm_dir(),
+            &record.topic,
+            &record.ros_type,
+            record.type_hash,
+            record.transient_local,
+            record.local,
+        )?;
         let file = EndpointFile::publish(&domain.endpoints_dir(), &record)?;
         Ok(RawIn {
             topic: record.topic.as_str().into(),
@@ -526,6 +545,7 @@ impl RawIn {
             &self.record.ros_type,
             self.record.type_hash,
             self.record.transient_local,
+            self.record.local,
         )?;
         if let Some(timeout) = wait_for_data {
             if !candidate.wait(timeout)? {

@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 3u
+#define CROM_ABI_VERSION 4u
 
 typedef enum crom_status_t
 {
@@ -94,6 +94,9 @@ typedef struct crom_options_t
   bool reliable;
   /* Transient local or volatile, as announced on the ROS graph. */
   bool transient_local;
+  /* Never leaves this machine: an output is not sent outside, an input is not fed from
+   * outside, even when a node outside publishes the topic. */
+  bool local;
   /* For an output: how many of its last messages are kept besides the latest one, so
    * that a reader that drains the topic misses none. Zero keeps only the latest value. */
   uint32_t history;

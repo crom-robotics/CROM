@@ -81,8 +81,15 @@ security` says which and what is still missing. When `cromd` does not reach the 
 `crom why` and `crom graph` say so, and why it may be. `crom security disable` turns it off
 and keeps the certificates.
 
-Not there yet: restricting what each component of the same user may read and write, which
-topics leave or enter a machine, and access control by topic.
+What must never cross the network is said where it is written: an output or an input
+declared local stays on this machine, whatever the nodes outside do. And a machine can say
+the only names that leave it and the only ones that enter (`network:` in
+`crom.system.yaml`, `cromd --export/--import`). By default everything crosses, as in ROS 2;
+`cromd` says in its log what it keeps, and `crom why` says it for a topic, and who outside
+is waiting for it.
+
+Not there yet: restricting what each component of the same user may read and write, and
+access control by topic between machines.
 
 ## The daemon takes care of itself
 

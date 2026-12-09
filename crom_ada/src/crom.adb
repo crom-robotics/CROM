@@ -27,7 +27,7 @@ package body Crom is
    use type Ada.Real_Time.Time;
    use type Ada.Real_Time.Time_Span;
 
-   ABI_Version : constant := 3;
+   ABI_Version : constant := 4;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);

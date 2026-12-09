@@ -45,7 +45,7 @@ const RETRY: Duration = Duration::from_millis(20);
 /// Readers a topic brought in from outside admits.
 const INBOUND_MAX_READERS: u32 = 16;
 /// Writer id of the gateway in the topics it brings in: external publishers share its slot.
-pub const GATEWAY_WRITER: &str = "gw";
+pub const GATEWAY_WRITER: &str = crom_core::endpoint::GATEWAY_WRITER;
 /// Where gateways tell each other which machine they are: `@crom/<domain>/<session>/<host>`.
 pub const DAEMON_PREFIX: &str = "@crom";
 
@@ -78,6 +78,8 @@ pub struct GatewayConfig {
     /// The security this daemon started with: while it runs, a change of `crom security`
     /// is reported, to be taken at the next start.
     pub security: Option<crom_core::security::SessionSource>,
+    /// What may leave and enter the machine; by default everything (D-77).
+    pub policy: crate::policy::Policy,
 }
 
 /// Which clock the domain keeps.
@@ -122,6 +124,7 @@ impl GatewayConfig {
             pretend_clock_offset_ns: 0,
             network: String::new(),
             security: None,
+            policy: crate::policy::Policy::default(),
         }
     }
 }
@@ -295,6 +298,8 @@ impl Gateway {
             clock_missing: None,
             clock_status: String::new(),
             sources_written: None,
+            kept_readers: BTreeSet::new(),
+            kept_said: BTreeSet::new(),
             router_reached: None,
             network_written: None,
             security_changed: false,
@@ -439,6 +444,10 @@ struct State {
     clock_status: String,
     // When what the clocks outside do was last written.
     sources_written: Option<Instant>,
+    // Topics read here by endpoints that stay on this machine: what they read is not freed.
+    kept_readers: BTreeSet<String>,
+    // The endpoints kept here, already said in the log.
+    kept_said: BTreeSet<PathBuf>,
     // Whether the router was reached when last said, and when that was written.
     router_reached: Option<bool>,
     network_written: Option<Instant>,
@@ -491,7 +500,8 @@ impl State {
     }
 
     fn tick(&mut self) {
-        let (records, dead) = self.read_records();
+        let (all, dead) = self.read_records();
+        let records = self.crossing(all);
         // A service can be asked before it is announced, and until after it stops being so.
         self.sync_services(Step::Open, &records);
         self.sync_locals(&records);
@@ -555,6 +565,7 @@ impl State {
         if !self.config.network.is_empty() && !self.config.network.ends_with('\n') {
             text.push('\n');
         }
+        text.push_str(&self.config.policy.describe());
         if changed {
             text.push_str(&format!("restart {}\n", now.describe()));
         }
@@ -700,7 +711,37 @@ impl State {
     }
 
     fn is_read_locally(&self, topic: &str) -> bool {
-        self.locals.values().any(|l| l.record.direction == Direction::Subscription && l.record.topic == topic)
+        self.kept_readers.contains(topic)
+            || self.locals.values().any(|l| l.record.direction == Direction::Subscription && l.record.topic == topic)
+    }
+
+    // The records of what crosses the border of the machine; what stays is said once in the log
+    // and its readers are remembered. The hidden topics of a service go with their service.
+    fn crossing(&mut self, all: BTreeMap<PathBuf, EndpointRecord>) -> BTreeMap<PathBuf, EndpointRecord> {
+        self.kept_readers.clear();
+        let mut out = BTreeMap::new();
+        let mut kept_now = BTreeSet::new();
+        for (path, record) in all {
+            let kept =
+                if crom_core::endpoint::is_internal(&record.topic) { None } else { self.config.policy.kept(&record) };
+            match kept {
+                None => {
+                    out.insert(path, record);
+                }
+                Some(why) => {
+                    if record.direction == Direction::Subscription {
+                        self.kept_readers.insert(record.topic.clone());
+                    }
+                    if !self.kept_said.contains(&path) {
+                        let node = node_fqn(&record.namespace, &record.node).unwrap_or_else(|_| record.node.clone());
+                        self.log(&format!("{} of {node} stays on this machine: {}", record.topic, why.why()));
+                    }
+                    kept_now.insert(path);
+                }
+            }
+        }
+        self.kept_said = kept_now;
+        out
     }
 
     // Removes what components that died left about their cycles.
@@ -1530,6 +1571,7 @@ mod tests {
             transient_local,
             byte_buffer: false,
             slot: "1-0".into(),
+            local: false,
         };
         assert_eq!(State::qos(&record(true, false, 10)), Qos::default());
         let q = State::qos(&record(false, true, 3));
@@ -1553,6 +1595,7 @@ mod tests {
             transient_local: false,
             byte_buffer,
             slot: "1-0".into(),
+            local: false,
         };
         let plain = State::data_key(7, &record(false)).unwrap();
         assert!(plain.starts_with("7/camera/image/sensor_msgs::msg::dds_::Image_/RIHS01_abab"), "{plain}");

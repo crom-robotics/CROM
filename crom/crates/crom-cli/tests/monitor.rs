@@ -921,3 +921,59 @@ fn why_and_the_map_say_when_cromd_does_not_reach_the_router_and_what_security_hi
     GraphSnapshot::remove(&t.dir);
     assert!(t.view().network.is_none());
 }
+
+#[test]
+fn why_says_what_stays_on_this_machine_and_who_outside_waits_for_it() {
+    let t = TestDomain::new();
+    let mut controller = t.component("/", "controller");
+    let mut base = t.component("/", "base");
+    let mut cmd = controller.connect_out_dyn("/cmd_vel", TEXT, Options::default().local()).unwrap();
+    let _reader = base.connect_dyn("/cmd_vel", TEXT, Options::default().local()).unwrap();
+    cmd.set(&text("stop")).unwrap();
+
+    // Nobody outside: a fact, not a problem.
+    t.outside(vec![]);
+    let quiet = monitor::why(&t.view(), "/cmd_vel");
+    assert!(quiet.starts_with("/cmd_vel: nothing wrong found\n"), "{quiet}");
+    assert!(quiet.contains("  - writer /controller: not sent outside, declared local by its component\n"), "{quiet}");
+    assert!(quiet.contains("  - reader /base: not fed from outside, declared local by its component\n"), "{quiet}");
+
+    // Somebody outside reads it, and somebody outside writes it: both are told.
+    t.outside(vec![
+        entry(GraphKind::Subscription, "", "/teleop_monitor", "/cmd_vel", TEXT),
+        entry(GraphKind::Publisher, "", "/joystick", "/cmd_vel", TEXT),
+    ]);
+    let waiting = monitor::why(&t.view(), "/cmd_vel");
+    assert!(
+        waiting.contains("  ! read outside by /teleop_monitor [ros2], but nothing written here leaves this machine\n"),
+        "{waiting}"
+    );
+    assert!(
+        waiting.contains("  ! written outside by /joystick [ros2], but no reader here takes it from outside\n"),
+        "{waiting}"
+    );
+
+    // The policy of the machine, as cromd says it.
+    let mut odom = controller.connect_out_dyn("/odom", TEXT, Options::default()).unwrap();
+    odom.set(&text("here")).unwrap();
+    let _scan = base.connect_dyn("/scan", TEXT, Options::default()).unwrap();
+    std::fs::write(
+        t.domain().daemon_network(),
+        "router reached\nat tcp/localhost:7447\nsecurity off\nexport /map*,/tf\nimport /goal_pose\n",
+    )
+    .unwrap();
+    let odom_why = monitor::why(&t.view(), "/odom");
+    assert!(
+        odom_why.contains("  - writer /controller: not sent outside, this machine exports only /map*, /tf\n"),
+        "{odom_why}"
+    );
+    let scan_why = monitor::why(&t.view(), "/scan");
+    assert!(
+        scan_why.contains("  - reader /base: not fed from outside, this machine imports only /goal_pose\n"),
+        "{scan_why}"
+    );
+    // Everything allowed: nothing said.
+    std::fs::write(t.domain().daemon_network(), "router reached\nat x\nsecurity off\nexport all\nimport all\n")
+        .unwrap();
+    assert!(!monitor::why(&t.view(), "/odom").contains("not sent outside"));
+}

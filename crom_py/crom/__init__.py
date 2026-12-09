@@ -70,6 +70,9 @@ class Options:
     #: For an output: how many of its last messages are kept besides the latest one, so
     #: that a reader that drains the topic misses none. Zero keeps only the latest value.
     history: int = 0
+    #: Never leaves this machine: an output is not sent outside, an input is not fed from
+    #: outside, even when a node outside publishes the topic.
+    local: bool = False
 
     def _to_c(self):
         for name, limit in (
@@ -78,8 +81,9 @@ class Options:
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < limit:
                 raise Error(Status.ARGUMENT, f'options: {name} must be a non-negative integer')
         return _lib.COptions(
-            self.capacity, self.max_readers, self.depth, bool(self.reliable),
-            bool(self.transient_local), self.history)
+            capacity=self.capacity, max_readers=self.max_readers, depth=self.depth,
+            reliable=bool(self.reliable), transient_local=bool(self.transient_local),
+            local=bool(self.local), history=self.history)
 
 
 @dataclasses.dataclass(frozen=True)

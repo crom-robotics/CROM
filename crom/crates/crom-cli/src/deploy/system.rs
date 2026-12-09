@@ -65,6 +65,10 @@ pub struct Machine {
     pub clock: String,
     /// The other machines of the domain take their time from this one.
     pub time_reference: bool,
+    /// The only names that leave it (`None`: all of them), and the only ones that enter.
+    pub export: Option<Vec<String>>,
+    /// See `export`.
+    pub import: Option<Vec<String>>,
     /// What runs on it, in an order where each process comes after those it waits for.
     pub processes: Vec<Process>,
 }
@@ -248,7 +252,12 @@ impl Machine {
         if !is_name(name) {
             errors.push(format!("{at}: a machine name may only have letters, digits, '_' and '-'"));
         }
-        let f = Fields::new(&at, node, &["ssh", "platform", "root", "clock", "time_reference", "processes"], errors)?;
+        let f = Fields::new(
+            &at,
+            node,
+            &["ssh", "platform", "root", "clock", "time_reference", "network", "processes"],
+            errors,
+        )?;
         let ssh = f.required("ssh", errors).unwrap_or_default();
         if let (false, Err(e)) = (ssh.is_empty(), super::remote::Target::parse(&ssh)) {
             errors.push(format!("{at}.ssh: {e}"));
@@ -278,6 +287,23 @@ impl Machine {
                 false
             }
         };
+        let (mut export, mut import) = (None, None);
+        if let Some(node) = f.map.get("network") {
+            if let Some(n) = Fields::new(&format!("{at}.network"), node, &["export", "import"], errors) {
+                for (key, target) in [("export", &mut export), ("import", &mut import)] {
+                    if !n.map.contains_key(key) {
+                        continue;
+                    }
+                    let names = n.list(key, errors);
+                    for name in &names {
+                        if let Err(e) = crom_core::policy::valid_pattern(name) {
+                            errors.push(format!("{at}.network.{key}: {e}"));
+                        }
+                    }
+                    *target = Some(names);
+                }
+            }
+        }
         let mut processes = Vec::new();
         match f.map.get("processes") {
             None => errors.push(format!("{at}: 'processes' is missing: what runs on it?")),
@@ -291,7 +317,7 @@ impl Machine {
             Some(_) => errors.push(format!("{at}.processes: expected one process or more, by name")),
         }
         let processes = in_order(&at, processes, errors);
-        Some(Machine { name: name.to_string(), ssh, platform, root, clock, time_reference, processes })
+        Some(Machine { name: name.to_string(), ssh, platform, root, clock, time_reference, export, import, processes })
     }
 }
 

@@ -918,3 +918,44 @@ fn security_on_gives_every_process_and_cromd_the_files_of_the_machine() {
     let bad = errors(&KOBUKI.replace("machines:\n", "security: [on]\nmachines:\n"));
     assert!(has(&bad, "security: expected a single value"), "{bad:?}");
 }
+
+#[test]
+fn network_says_what_leaves_and_enters_the_machine_and_cromd_is_told() {
+    let open = System::parse(KOBUKI).unwrap();
+    let m = &open.machines[0];
+    assert_eq!((m.export.clone(), m.import.clone()), (None, None), "everything crosses unless said");
+    assert!(!units::cromd_script(&open, m).contains("--export"));
+    assert!(!deploy::summary(&open).contains("network:"));
+
+    let text = KOBUKI.replace(
+        "    clock: system\n",
+        "    clock: system\n    network:\n      export: [/odom, /scan, /map*]\n      import: [/goal_pose]\n",
+    );
+    let s = System::parse(&text).unwrap();
+    let m = &s.machines[0];
+    assert_eq!(m.export.as_deref(), Some(&["/odom".to_string(), "/scan".into(), "/map*".into()][..]));
+    assert_eq!(m.import.as_deref(), Some(&["/goal_pose".to_string()][..]));
+    let script = units::cromd_script(&s, m);
+    assert!(script.contains("--clock system --export '/odom,/scan,/map*' --import '/goal_pose';"), "{script}");
+    assert!(deploy::summary(&s).contains("  network: exports /odom, /scan, /map*; imports /goal_pose\n"));
+
+    // Only one of them: the other lets everything through. An empty list, nothing.
+    let s =
+        System::parse(&KOBUKI.replace("    clock: system\n", "    clock: system\n    network:\n      export: []\n"))
+            .unwrap();
+    let script = units::cromd_script(&s, &s.machines[0]);
+    assert!(script.contains("--export ''") && !script.contains("--import"), "{script}");
+    assert!(deploy::summary(&s).contains("exports nothing; imports everything"));
+
+    // Mistakes, each with where it is.
+    let bad = errors(&KOBUKI.replace("    clock: system\n", "    clock: system\n    network:\n      export: [odom]\n"));
+    assert!(has(&bad, "machines.kobuki.network.export: 'odom' is not a name from the root"), "{bad:?}");
+    let bad =
+        errors(&KOBUKI.replace("    clock: system\n", "    clock: system\n    network:\n      exports: [/odom]\n"));
+    assert!(has(&bad, "machines.kobuki.network: unknown key 'exports'"), "{bad:?}");
+    let bad = errors(&KOBUKI.replace("    clock: system\n", "    clock: system\n    network: open\n"));
+    assert!(has(&bad, "machines.kobuki.network: expected names and values below it"), "{bad:?}");
+    let bad =
+        errors(&KOBUKI.replace("    clock: system\n", "    clock: system\n    network:\n      import: [\"/a'b\"]\n"));
+    assert!(has(&bad, "is not a name from the root"), "{bad:?}");
+}

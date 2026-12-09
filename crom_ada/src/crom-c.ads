@@ -28,6 +28,7 @@ private package Crom.C is
       Depth           : Unsigned_32;
       Reliable        : unsigned_char;
       Transient_Local : unsigned_char;
+      Local           : unsigned_char;
       History         : Unsigned_32;
    end record
      with Convention => C;

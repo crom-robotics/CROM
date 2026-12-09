@@ -18,7 +18,7 @@ import ctypes
 import enum
 import os
 
-ABI_VERSION = 3
+ABI_VERSION = 4
 
 
 class Status(enum.IntEnum):
@@ -54,6 +54,7 @@ class COptions(ctypes.Structure):
         ('depth', ctypes.c_uint32),
         ('reliable', ctypes.c_bool),
         ('transient_local', ctypes.c_bool),
+        ('local', ctypes.c_bool),
         ('history', ctypes.c_uint32),
     ]
 

@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -136,6 +136,8 @@ pub struct crom_options_t {
     pub reliable: bool,
     /// Transient local or volatile.
     pub transient_local: bool,
+    /// Never leaves this machine.
+    pub local: bool,
     /// For an output: how many of its last messages are kept for readers that drain.
     pub history: u32,
 }
@@ -250,7 +252,7 @@ fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
     // Field by field and the flags as bytes: a C caller may leave in a `bool` something
     // that is neither 0 nor 1, which Rust must never read as a `bool`.
     // SAFETY: a non-null pointer refers to a readable crom_options_t, as the header requires.
-    let (history, capacity, max_readers, depth, reliable, transient_local) = unsafe {
+    let (history, capacity, max_readers, depth, reliable, transient_local, local) = unsafe {
         (
             std::ptr::addr_of!((*pointer).history).read(),
             std::ptr::addr_of!((*pointer).capacity).read(),
@@ -258,9 +260,10 @@ fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
             std::ptr::addr_of!((*pointer).depth).read(),
             std::ptr::addr_of!((*pointer).reliable).cast::<u8>().read(),
             std::ptr::addr_of!((*pointer).transient_local).cast::<u8>().read(),
+            std::ptr::addr_of!((*pointer).local).cast::<u8>().read(),
         )
     };
-    if reliable > 1 || transient_local > 1 {
+    if reliable > 1 || transient_local > 1 || local > 1 {
         return Err(argument("options: a flag is neither true nor false"));
     }
     Ok(Options {
@@ -270,6 +273,7 @@ fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
         reliable: reliable == 1,
         transient_local: transient_local == 1,
         history,
+        local: local == 1,
     })
 }
 
@@ -303,6 +307,7 @@ pub extern "C" fn crom_options_default() -> crom_options_t {
         depth: o.depth,
         reliable: o.reliable,
         transient_local: o.transient_local,
+        local: o.local,
         history: o.history,
     }
 }

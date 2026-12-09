@@ -770,6 +770,7 @@ mod tests {
             transient_local: false,
             byte_buffer: false,
             slot: slot.into(),
+            local: false,
         }
     }
 

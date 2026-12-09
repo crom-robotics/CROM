@@ -38,8 +38,10 @@ fn seconds(variable: &str) -> Option<f64> {
 }
 
 fn main() {
-    let usage = "usage: cromd [--autostarted] [--clock auto|system|sim] [--time-reference] [--pretend-clock-offset MS]";
+    let usage = "usage: cromd [--autostarted] [--clock auto|system|sim] [--time-reference] \
+                 [--pretend-clock-offset MS] [--export NAMES] [--import NAMES]";
     let (mut autostarted, mut clock, mut reference, mut pretend) = (false, ClockPolicy::Auto, false, 0i64);
+    let mut policy = cromd::policy::Policy::default();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -56,6 +58,23 @@ fn main() {
                     std::process::exit(2);
                 }
             },
+            // What may leave and enter the machine: names separated by commas, with * where
+            // anything goes; an empty list lets nothing through.
+            which @ ("--export" | "--import") => {
+                let list = rest.next().map(|v| cromd::policy::Policy::list(v));
+                match list {
+                    Some(Ok(names)) if which == "--export" => policy.export = Some(names),
+                    Some(Ok(names)) => policy.import = Some(names),
+                    Some(Err(e)) => {
+                        eprintln!("cromd: {which}: {e}");
+                        std::process::exit(2);
+                    }
+                    None => {
+                        eprintln!("cromd: {which} takes names separated by commas ({usage})");
+                        std::process::exit(2);
+                    }
+                }
+            }
             // A robot that must keep its own time whatever publishes /clock (crom deploy).
             "--clock" => match rest.next().map(String::as_str) {
                 Some("auto") => clock = ClockPolicy::Auto,
@@ -105,6 +124,7 @@ fn main() {
     let mut config = GatewayConfig::new(domain.clone(), zenoh);
     config.network = format!("at {router}\nsecurity {}\n", security.describe());
     config.security = Some(security.clone());
+    config.policy = policy.clone();
     config.verbose = true;
     config.clock = clock;
     config.time_reference = reference;
@@ -141,6 +161,9 @@ fn main() {
         }
     };
     eprintln!("cromd: domain {} at {}, router {router}", domain.id(), domain.shm_dir().display());
+    if policy != cromd::policy::Policy::default() {
+        eprintln!("cromd: what crosses: {}", policy.describe().trim_end().replace('\n', "; "));
+    }
     if security != crom_core::security::SessionSource::Plain {
         eprintln!("cromd: security {}", security.describe());
     }

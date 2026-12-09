@@ -47,12 +47,24 @@ pub struct Options {
     /// messages for people need more. It costs the writer one copy per message and
     /// `history` times `capacity` of memory.
     pub history: u32,
+    /// Never leaves this machine: an output is not sent outside, an input is not fed from
+    /// outside, even when a node outside publishes the topic. For what must stay here
+    /// whatever the network does, such as the speed command of a controller.
+    pub local: bool,
 }
 
 impl Default for Options {
-    /// 64 KiB messages, 8 readers, ROS default QoS.
+    /// 64 KiB messages, 8 readers, ROS default QoS, seen outside.
     fn default() -> Self {
-        Options { capacity: 64 * 1024, max_readers: 8, depth: 10, reliable: true, transient_local: false, history: 0 }
+        Options {
+            capacity: 64 * 1024,
+            max_readers: 8,
+            depth: 10,
+            reliable: true,
+            transient_local: false,
+            history: 0,
+            local: false,
+        }
     }
 }
 
@@ -60,6 +72,11 @@ impl Options {
     /// Default options with another message capacity.
     pub fn with_capacity(capacity: usize) -> Self {
         Options { capacity, ..Self::default() }
+    }
+
+    /// These options, for a topic that never leaves this machine (see [`Options::local`]).
+    pub fn local(self) -> Self {
+        Options { local: true, ..self }
     }
 }
 
@@ -419,6 +436,7 @@ impl<S: Source> Component<S> {
             byte_buffer: description.has_byte_buffer(),
             // Given when the slot is created.
             slot: String::new(),
+            local: options.local,
         })
     }
 

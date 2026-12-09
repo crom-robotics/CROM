@@ -463,7 +463,7 @@ fn bad_text_and_bad_values_are_refused() {
     };
     let flag_offset = std::mem::size_of::<usize>() + 8;
     for garbage in [2u8, 0x80, 0xff] {
-        for which in 0..2 {
+        for which in 0..3 {
             let mut bytes = raw;
             bytes[flag_offset + which] = garbage;
             // Aligned storage for the struct.

@@ -203,6 +203,14 @@ pub fn summary(system: &System) -> String {
     }
     for m in &system.machines {
         out.push_str(&format!("machine {} ({}, {}) at {}, clock {}\n", m.name, m.ssh, m.platform, m.root, m.clock));
+        let names = |l: &Option<Vec<String>>| match l {
+            None => "everything".to_string(),
+            Some(l) if l.is_empty() => "nothing".to_string(),
+            Some(l) => l.join(", "),
+        };
+        if m.export.is_some() || m.import.is_some() {
+            out.push_str(&format!("  network: exports {}; imports {}\n", names(&m.export), names(&m.import)));
+        }
         for p in &m.processes {
             let mut how = Vec::new();
             if !p.after.is_empty() {

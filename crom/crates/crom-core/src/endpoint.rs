@@ -87,7 +87,12 @@ pub struct EndpointRecord {
     /// Id of the writer among those of the topic: with the topic, it names the
     /// shared memory slot the publisher writes. Empty for a subscription.
     pub slot: String,
+    /// Never leaves this machine: not announced outside, not sent, not fed from outside.
+    pub local: bool,
 }
+
+/// The writer id of what `cromd` brings from outside into a topic.
+pub const GATEWAY_WRITER: &str = "gw";
 
 /// A record that cannot be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,11 +134,13 @@ impl EndpointRecord {
         Ok(())
     }
 
-    /// Text form: one `key=value` per line.
+    /// Text form: one `key=value` per line. `local` only when it is: the records of what
+    /// is not local read the same as before it existed.
     pub fn to_text(&self) -> String {
+        let local = if self.local { "local=true\n" } else { "" };
         format!(
             "direction={}\npid={}\nnamespace={}\nnode={}\ntopic={}\ntype={}\nhash={}\ncapacity={}\ndepth={}\n\
-             reliable={}\ntransient_local={}\nbyte_buffer={}\nslot={}\n",
+             reliable={}\ntransient_local={}\nbyte_buffer={}\nslot={}\n{local}",
             match self.direction {
                 Direction::Publisher => "pub",
                 Direction::Subscription => "sub",
@@ -155,9 +162,10 @@ impl EndpointRecord {
         )
     }
 
-    /// Parses the text form. Every key must appear exactly once; unknown keys are errors.
+    /// Parses the text form. Every key must appear exactly once, but `local`, which may be
+    /// missing; unknown keys are errors.
     pub fn parse(text: &str) -> Result<Self, RecordError> {
-        const KEYS: [&str; 13] = [
+        const KEYS: [&str; 14] = [
             "direction",
             "pid",
             "namespace",
@@ -171,8 +179,9 @@ impl EndpointRecord {
             "transient_local",
             "byte_buffer",
             "slot",
+            "local",
         ];
-        let mut values: [Option<&str>; 13] = [None; 13];
+        let mut values: [Option<&str>; 14] = [None; 14];
         for line in text.lines() {
             let (key, value) = line.split_once('=').ok_or_else(|| RecordError(format!("line '{line}'")))?;
             let i = KEYS.iter().position(|k| *k == key).ok_or_else(|| RecordError(format!("unknown key '{key}'")))?;
@@ -219,6 +228,11 @@ impl EndpointRecord {
             transient_local: flag("transient_local")?,
             byte_buffer: flag("byte_buffer")?,
             slot: get("slot")?.to_string(),
+            local: match values[13] {
+                None | Some("false") => false,
+                Some("true") => true,
+                Some(v) => return Err(RecordError(format!("local '{v}'"))),
+            },
         };
         record.validate()?;
         Ok(record)
@@ -317,6 +331,7 @@ mod tests {
             transient_local: false,
             byte_buffer: false,
             slot: "1234-0".into(),
+            local: false,
         }
     }
 

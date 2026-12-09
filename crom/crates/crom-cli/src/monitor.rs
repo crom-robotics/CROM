@@ -30,7 +30,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 /// Writer id of the daemon in the topics it brings in from outside.
-pub(crate) const GATEWAY_WRITER: &str = "gw";
+pub(crate) const GATEWAY_WRITER: &str = crom_core::endpoint::GATEWAY_WRITER;
 
 /// One shared memory slot: what one writer of a topic holds.
 #[derive(Debug, Clone)]
@@ -806,6 +806,8 @@ pub fn why(view: &View, topic: &str) -> String {
         problems.push(unreached(n));
     }
 
+    kept_here(view, &records, &outside_pubs, &outside_subs, &mut problems, &mut facts);
+
     let mut out = format!("{topic}: {}\n", if problems.is_empty() { "nothing wrong found" } else { "problems found" });
     for p in &problems {
         let _ = writeln!(out, "  ! {p}");
@@ -814,6 +816,47 @@ pub fn why(view: &View, topic: &str) -> String {
         let _ = writeln!(out, "  - {f}");
     }
     out
+}
+
+// What of the topic stays on this machine, and why: declared local, or the network policy.
+// A problem when somebody outside is waiting for it.
+fn kept_here(
+    view: &View,
+    records: &[&EndpointRecord],
+    outside_pubs: &[&GraphEntry],
+    outside_subs: &[&GraphEntry],
+    problems: &mut Vec<String>,
+    facts: &mut Vec<String>,
+) {
+    use crom_core::policy::Kept;
+    let policy = view.network.as_ref().map(|n| n.policy.clone()).unwrap_or_default();
+    let list = |l: &Option<Vec<String>>| l.as_ref().map_or(String::new(), |l| l.join(", "));
+    let why = |kept: Kept| match kept {
+        Kept::Local => "declared local by its component".to_string(),
+        Kept::NotExported => format!("this machine exports only {}", list(&policy.export)),
+        Kept::NotImported => format!("this machine imports only {}", list(&policy.import)),
+    };
+    let (mut writers_kept, mut readers_kept) = (0, 0);
+    for r in records {
+        let Some(kept) = policy.kept(r) else { continue };
+        if r.direction == Direction::Publisher {
+            writers_kept += 1;
+            facts.push(format!("writer {}: not sent outside, {}", fqn(r), why(kept)));
+        } else {
+            readers_kept += 1;
+            facts.push(format!("reader {}: not fed from outside, {}", fqn(r), why(kept)));
+        }
+    }
+    let writers_here = records.iter().filter(|r| r.direction == Direction::Publisher).count();
+    let readers_here = records.iter().filter(|r| r.direction == Direction::Subscription).count();
+    if !outside_subs.is_empty() && writers_here > 0 && writers_kept == writers_here {
+        let names: Vec<String> = outside_subs.iter().map(|e| outside_label(e)).collect();
+        problems.push(format!("read outside by {}, but nothing written here leaves this machine", names.join(", ")));
+    }
+    if !outside_pubs.is_empty() && readers_here > 0 && readers_kept == readers_here {
+        let names: Vec<String> = outside_pubs.iter().map(|e| outside_label(e)).collect();
+        problems.push(format!("written outside by {}, but no reader here takes it from outside", names.join(", ")));
+    }
 }
 
 // What it means that cromd does not reach the router, and what to look at.

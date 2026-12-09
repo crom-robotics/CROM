@@ -755,8 +755,15 @@ fn unknown_message_types_are_refused() {
 fn endpoints_are_recorded_for_the_daemon() {
     let t = TestDomain::new();
     let mut c = t.component_in("/robot1", "driver");
-    let options =
-        Options { capacity: 4096, max_readers: 2, depth: 3, reliable: false, transient_local: true, history: 0 };
+    let options = Options {
+        capacity: 4096,
+        max_readers: 2,
+        depth: 3,
+        reliable: false,
+        transient_local: true,
+        history: 0,
+        local: false,
+    };
     let out = c.connect_out_with::<Text>("status", options).unwrap();
     let input = c.connect::<Counter>("/count").unwrap();
 

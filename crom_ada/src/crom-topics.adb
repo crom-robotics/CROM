@@ -50,6 +50,7 @@ package body Crom.Topics is
          Depth           => Interfaces.Unsigned_32 (Opt.Depth),
          Reliable        => Boolean'Pos (Opt.Reliable),
          Transient_Local => Boolean'Pos (Opt.Transient_Local),
+         Local           => Boolean'Pos (Opt.Local),
          History         => Interfaces.Unsigned_32 (Opt.History));
    end To_C;
 

@@ -70,6 +70,9 @@ struct Options
   /// For an output: how many of its last messages are kept besides the latest one, so that
   /// a reader that drains the topic misses none. Zero keeps only the latest value.
   std::uint32_t history{0};
+  /// Never leaves this machine: an output is not sent outside, an input is not fed from
+  /// outside, even when a node outside publishes the topic.
+  bool local{false};
 
   /// Default options with another message capacity.
   static Options with_capacity(std::size_t capacity)
@@ -119,6 +122,7 @@ inline crom_options_t to_c(const Options & options)
   c.depth = options.depth;
   c.reliable = options.reliable;
   c.transient_local = options.transient_local;
+  c.local = options.local;
   return c;
 }
 

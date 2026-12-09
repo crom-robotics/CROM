@@ -144,6 +144,11 @@ impl Fixture {
 
     // A gateway that reads the definitions of the types in `share`.
     fn start(sim: bool, share: PathBuf) -> Self {
+        Self::with_policy(sim, share, cromd::policy::Policy::default())
+    }
+
+    // A gateway that lets cross what `policy` says.
+    fn with_policy(sim: bool, share: PathBuf, policy: cromd::policy::Policy) -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         let dir =
             PathBuf::from(format!("/dev/shm/cromd-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
@@ -160,6 +165,7 @@ impl Fixture {
                 config.host = Some("machine a".into());
                 config.clock = if sim { ClockPolicy::Sim } else { ClockPolicy::Auto };
                 config.interfaces = crom_idl::ShareDirs::new([share.clone()]);
+                config.policy = policy.clone();
                 Gateway::start(config).ok().map(|g| (g, endpoint))
             })
             .expect("gateway");
@@ -1607,4 +1613,84 @@ fn a_definition_that_could_not_be_read_is_read_again_later() {
         (ns(&moved) - header) / 1_000_000
     );
     let _ = std::fs::remove_dir_all(&share);
+}
+
+#[test]
+fn a_local_output_is_neither_announced_nor_sent() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "controller");
+    let mut kept = c.connect_out_with::<Text>("/cmd_vel", Options::default().local()).unwrap();
+    let mut seen = c.connect_out::<Text>("/odom").unwrap();
+    // The other one is announced: the local one is not, now or later.
+    eventually("/odom on the graph", || find(&f.gateway_entities(), EntityKind::Publisher, "/odom").map(|_| ()));
+    f.settle();
+    assert!(find(&f.gateway_entities(), EntityKind::Publisher, "/cmd_vel").is_none());
+    // A subscriber outside asks for it: nothing is sent.
+    let (_token, _sub, rx) = f.external_subscriber("/cmd_vel", TEXT);
+    for i in 0..20 {
+        kept.set(&Text(format!("stop {i}"))).unwrap();
+        seen.set(&Text(format!("odom {i}"))).unwrap();
+    }
+    f.settle();
+    assert_eq!(rx.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout));
+    assert_eq!(f.stats().outbound, 0);
+    // On this machine it is a topic like any other.
+    let mut reader = c.connect::<Text>("/cmd_vel").unwrap();
+    kept.set(&Text("here".into())).unwrap();
+    assert_eq!(reader.get().unwrap(), Some(&Text("here".into())));
+}
+
+#[test]
+fn a_local_input_is_not_fed_from_outside_even_beside_one_that_is() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "base");
+    let mut kept = c.connect_with::<Text>("/cmd_vel", Options::with_capacity(64).local()).unwrap();
+    f.settle();
+    assert_eq!(f.stats().inbound, 0, "only a local reader: nothing comes in");
+    assert!(find(&f.gateway_entities(), EntityKind::Subscription, "/cmd_vel").is_none());
+    // Another reader of the topic that is not local: the bridge comes, the local one ignores it.
+    let mut open = c.connect_with::<Text>("/cmd_vel", Options::with_capacity(64)).unwrap();
+    f.wait_stats("the inbound bridge", |s| s.inbound == 1);
+    let publisher =
+        f.ext.declare_publisher(&topic_key(DOMAIN, "/cmd_vel", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
+    eventually("the open reader to get it", || {
+        publisher.put(&encode_text("from outside"), None).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        open.get().unwrap().cloned()
+    });
+    assert_eq!(kept.get().unwrap(), None, "the local reader never sees what came from outside");
+    assert!(!kept.has_writer());
+    // What is written here reaches both.
+    let mut writer = c.connect_out_with::<Text>("/cmd_vel", Options::default().local()).unwrap();
+    writer.set(&Text("here".into())).unwrap();
+    assert_eq!(kept.get().unwrap(), Some(&Text("here".into())));
+}
+
+#[test]
+fn only_what_the_machine_exports_leaves_and_only_what_it_imports_enters() {
+    let policy = cromd::policy::Policy {
+        export: Some(vec!["/odom".into(), "/map*".into()]),
+        import: Some(vec!["/goal_pose".into()]),
+    };
+    let f = Fixture::with_policy(false, share_dir(), policy);
+    let mut c = f.component("/", "robot");
+    let _odom = c.connect_out::<Text>("/odom").unwrap();
+    let _map = c.connect_out::<Text>("/map_updates").unwrap();
+    let _cmd = c.connect_out::<Text>("/cmd_vel").unwrap();
+    let _goal = c.connect::<Text>("/goal_pose").unwrap();
+    let _scan = c.connect::<Text>("/scan").unwrap();
+    eventually("what is exported and imported, on the graph", || {
+        let e = f.gateway_entities();
+        (find(&e, EntityKind::Publisher, "/odom").is_some()
+            && find(&e, EntityKind::Publisher, "/map_updates").is_some()
+            && find(&e, EntityKind::Subscription, "/goal_pose").is_some())
+        .then_some(())
+    });
+    f.settle();
+    let e = f.gateway_entities();
+    assert!(find(&e, EntityKind::Publisher, "/cmd_vel").is_none(), "not exported");
+    assert!(find(&e, EntityKind::Subscription, "/scan").is_none(), "not imported");
+    assert_eq!(f.stats().inbound, 1, "a bridge for /goal_pose only");
+    let said = std::fs::read_to_string(Domain::with_dir(DOMAIN, &f.dir).unwrap().daemon_network()).unwrap_or_default();
+    assert!(said.contains("export /odom,/map*\nimport /goal_pose\n"), "{said}");
 }

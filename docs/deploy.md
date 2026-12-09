@@ -55,6 +55,9 @@ machines:
     root: ~/crom            # where releases go (the default)
     clock: system           # the clock cromd keeps: system (the default), sim or auto
     time_reference: true    # the other machines of the domain take their time from this one
+    network:                # the only names that leave it, and that enter (all by default)
+      export: [/odom, /scan, /tf, /map*]
+      import: [/goal_pose, /initialpose]
     processes:
       router:
         run: ros2 run rmw_zenoh_cpp rmw_zenohd
