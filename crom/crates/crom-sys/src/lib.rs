@@ -169,7 +169,7 @@ struct Fail(crom_status_t, String);
 impl From<Error> for Fail {
     fn from(e: Error) -> Self {
         let status = match &e {
-            Error::Name(_) => CROM_ERR_NAME,
+            Error::Name(_) | Error::Remap { .. } => CROM_ERR_NAME,
             Error::Domain(_) => CROM_ERR_DOMAIN,
             Error::Type(_) => CROM_ERR_TYPE,
             Error::TypeMismatch { .. } => CROM_ERR_TYPE_MISMATCH,

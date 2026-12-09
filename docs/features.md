@@ -115,6 +115,11 @@ if it is not running: only the ROS 2 side and the cleaning up after crashes need
 - **Namespaces and names** come from the command line as in ROS 2: `--ros-args -r
   __ns:=/robot1` moves a component (and every relative name it uses) to a namespace, and
   `-r __node:=name` renames it; `<node>:__ns:=...` is for one node of a process.
+- **Remapping** too: `--ros-args -r chatter:=/robot/chatter` points every topic, service or
+  action the component calls `chatter` somewhere else, before it connects; `<node>:from:=to`
+  for one node of a process. Relative, absolute and `~` names are resolved as ROS 2 resolves
+  them, and the first rule that matches wins. A rule that cannot be read stops the program
+  with what is wrong in it: it is never ignored.
 - **Parameters** are those of a ROS 2 node: `ros2 param list|get|set|describe|dump`.
 - **Actions** work both ways: `ros2 action send_goal` drives a server written with CROM,
   and a CROM client asks a ROS 2 action server.

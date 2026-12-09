@@ -69,6 +69,7 @@ pub mod yaml {
     pub use crate::param_file::{parse, quoted, unquoted, Node as Yaml};
 }
 mod rate;
+mod remap;
 mod run;
 mod service;
 pub mod tf;

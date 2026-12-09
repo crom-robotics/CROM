@@ -148,6 +148,7 @@ impl<S: Source> ComponentBuilder<S> {
     /// __ns:=/robot1` (its namespace) and `-r __node:=name` (its name).
     pub fn build(mut self) -> Result<Component<S>, Error> {
         let arguments = self.arguments.take().unwrap_or_else(|| std::env::args().collect());
+        let given = self.name.clone();
         let (namespace, name) = crate::param::node_remaps(&arguments, &self.name);
         if let Some(namespace) = namespace {
             self.namespace = namespace;
@@ -156,6 +157,7 @@ impl<S: Source> ComponentBuilder<S> {
             self.name = name;
         }
         names::node_fqn(&self.namespace, &self.name)?;
+        let remaps = crate::remap::rules(&arguments, &given, &self.namespace, &self.name)?;
         let mut autostart = self.autostart.unwrap_or(self.domain.is_none());
         let mut domain = match self.domain {
             Some(d) => d,
@@ -185,6 +187,7 @@ impl<S: Source> ComponentBuilder<S> {
             domain,
             registry: Mutex::new(Registry::new(self.source)),
             params,
+            remaps,
             life: Arc::new(Life::new()),
             cycles: Arc::new(Mutex::new(BTreeSet::new())),
             follows: false,
@@ -234,6 +237,8 @@ pub struct Component<S = ShareDirs> {
     // services of its life cycle) does not need the component to be handed over whole.
     registry: Mutex<Registry<S>>,
     params: Arc<ParamShared>,
+    // The remapping rules of its command line (`-r from:=to`).
+    remaps: Vec<crate::remap::Rule>,
     // Its one life cycle, which its main cycle drives and its other cycles follow, and
     // the names of the cycles it has right now ("" is the main one).
     life: Arc<Life>,
@@ -298,9 +303,10 @@ impl<S: Source> Component<S> {
         self.clock.now_ns()
     }
 
-    /// Resolves a topic name against this component's namespace and name.
+    /// Resolves a topic, service or action name against this component's namespace and
+    /// name, and remaps it as its command line says (`--ros-args -r from:=to`).
     pub fn resolve(&self, name: &str) -> Result<String, Error> {
-        Ok(names::resolve(&self.namespace, &self.name, name)?)
+        Ok(crate::remap::apply(&self.remaps, names::resolve(&self.namespace, &self.name, name)?))
     }
 
     pub(crate) fn params(&self) -> &Arc<ParamShared> {

@@ -75,6 +75,13 @@ pub enum Error {
         /// The call, and what to use in a step instead.
         what: String,
     },
+    /// A remapping rule of the command line (`--ros-args -r from:=to`) that cannot be read.
+    Remap {
+        /// The rule as written.
+        rule: String,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// A parameter cannot be declared or set like that.
     Parameter {
         /// Parameter involved.
@@ -113,6 +120,7 @@ impl fmt::Display for Error {
                 write!(f, "{name}: {what}: a step must not wait, or it loses its pace")
             }
             Error::Parameter { name, reason } => write!(f, "parameter '{name}': {reason}"),
+            Error::Remap { rule, reason } => write!(f, "remapping rule '{rule}': {reason}"),
             Error::Cycle { name, reason } => write!(f, "the cycles of '{name}': {reason}"),
             Error::Shm(e) => write!(f, "shared memory: {e}"),
             Error::Io(e) => write!(f, "{e}"),

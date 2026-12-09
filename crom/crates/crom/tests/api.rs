@@ -1508,6 +1508,69 @@ fn the_command_line_moves_a_component_to_a_namespace() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn the_command_line_remaps_topics_services_and_actions_as_ros_2_does() {
+    let t = TestDomain::new();
+    let make = |name: &str, args: &[&str]| {
+        Component::builder(name).domain(t.domain()).interfaces(interfaces()).arguments(args.iter().copied()).build()
+    };
+    let rules = [
+        "prog",
+        "--ros-args",
+        "-r",
+        "chatter:=/talk",
+        "-r",
+        "/add:=sum",
+        "-r",
+        "planner:~/state:=/state",
+        "-r",
+        "other:chatter:=/never",
+    ];
+    let mut talker = make("planner", &rules).unwrap();
+    assert_eq!(talker.resolve("chatter").unwrap(), "/talk");
+    assert_eq!(talker.resolve("/chatter").unwrap(), "/talk");
+    assert_eq!(talker.resolve("/add").unwrap(), "/sum");
+    assert_eq!(talker.resolve("~/state").unwrap(), "/state");
+    assert_eq!(talker.resolve("chatter2").unwrap(), "/chatter2");
+    // Renamed, a rule for it by either name.
+    let renamed =
+        make("planner", &["prog", "--ros-args", "-r", "__node:=astar", "-r", "astar:a:=b", "-r", "planner:c:=d"])
+            .unwrap();
+    assert_eq!((renamed.resolve("a").unwrap().as_str(), renamed.resolve("c").unwrap().as_str()), ("/b", "/d"));
+
+    // What flows goes by the new name: a reader of /talk hears it, and the records say so.
+    let mut out = talker.connect_out::<Text>("chatter").unwrap();
+    let mut listener = make("listener", &["prog"]).unwrap();
+    let mut heard = listener.connect::<Text>("/talk").unwrap();
+    out.set(&Text("hello".into())).unwrap();
+    let start = Instant::now();
+    while heard.get().unwrap().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5), "/talk heard nothing");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(heard.get().unwrap().unwrap().0, "hello");
+    assert_eq!(out.topic(), "/talk");
+    let topics: Vec<String> = scan(&t.domain().endpoints_dir())
+        .unwrap()
+        .into_iter()
+        .filter_map(|(_, r)| r.ok())
+        .filter(|r| r.node == "planner")
+        .map(|r| r.topic)
+        .collect();
+    assert!(topics.contains(&"/talk".to_string()) && !topics.contains(&"/chatter".to_string()), "{topics:?}");
+
+    // A rule that cannot be read: the component is not made, and it says why.
+    for bad in ["chatter", "chatter:=", "-bad:=x"] {
+        match make("planner", &["prog", "--ros-args", "-r", bad]) {
+            Err(e @ Error::Remap { .. }) => {
+                assert!(e.to_string().starts_with(&format!("remapping rule '{bad}'")), "{e}")
+            }
+            other => panic!("{bad}: {:?}", other.map(|_| ())),
+        }
+    }
+    assert!(matches!(make("planner", &["prog", "--ros-args", "-r"]), Err(Error::Remap { .. })));
+}
+
 // Looks at the records of the domain only when its change counter moves, as `crom bag
 // record -a` and `crom graph` do: what it saw after the last change.
 struct Watcher {
