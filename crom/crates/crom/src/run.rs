@@ -16,6 +16,7 @@
 
 use crate::clock::{Clock, ClockSource};
 use crate::component::Component;
+use crate::describe::DurationText;
 use crate::error::Error;
 use crate::io::now_ns;
 use crate::lifecycle::LifecycleServices;
@@ -1154,16 +1155,17 @@ impl Cycle {
         // The picture of the inputs, and whether their contracts hold.
         let mut state = PortState::Ready;
         let mut failure = None;
-        // Which input is stale, only when a reaction may have to say it.
-        let mut stale: Option<String> = None;
-        let name_stale = self.schedule.stale.is_some();
+        // Which input is stale, only when a reaction is about to say it.
+        let mut stale: Option<Line> = None;
+        let name_stale = self.schedule.stale.is_some_and(|(_, after)| self.stale_run.saturating_add(1) >= after);
         {
             // Every port sees the same request from outside, if one comes meanwhile.
             let _frozen = crate::control::Frozen::begin();
             ports.each(&mut |port| match port.begin_cycle(tick.now_ns) {
                 Ok(s) => {
-                    if name_stale && s == PortState::Stale && stale.is_none() {
-                        stale = Some(port.port_topic().to_string());
+                    // Too old, or never written: either way, the input that holds the cycle.
+                    if name_stale && s != PortState::Ready && stale.is_none() {
+                        stale = Some(line(format_args!("{}", port.port_topic())));
                     }
                     state = state.max(s)
                 }
@@ -1189,24 +1191,22 @@ impl Cycle {
         self.report.held += 1;
         self.stale_run = self.stale_run.saturating_add(1);
         if let Some((miss, after)) = self.schedule.stale {
-            let what = stale.as_deref().unwrap_or("an input");
+            let what = stale.as_ref().map_or("an input", Line::as_str);
             if miss == Miss::Warn {
                 // Said once a run gets that long, and at most every WARN_EVERY.
                 let now = Instant::now();
                 let due = self.stale_warned.map_or(true, |last| now.saturating_duration_since(last) >= WARN_EVERY);
                 if self.stale_run == after && due {
                     self.stale_warned = Some(now);
-                    self.say(
-                        crate::log::Level::Warn,
-                        &format!(
-                            "stale {what}: {after} cycle(s) in a row without fresh data (said at most every {} s)",
-                            WARN_EVERY.as_secs()
-                        ),
-                    );
+                    let text = line(format_args!(
+                        "stale {what}: {after} cycle(s) in a row without fresh data (said at most every {} s)",
+                        WARN_EVERY.as_secs()
+                    ));
+                    self.say(crate::log::Level::Warn, text.as_str());
                 }
             } else if self.stale_run >= after && self.state == State::Active && self.reaction.is_none() {
-                let cause = format!("stale {what}: {} cycle(s) in a row without fresh data", self.stale_run);
-                self.react(miss, &cause, Stop::Stale);
+                let cause = line(format_args!("stale {what}: {} cycle(s) in a row without fresh data", self.stale_run));
+                self.react(miss, cause.as_str(), Stop::Stale);
             }
         }
         if let Some(trace) = &self.trace {
@@ -1493,7 +1493,8 @@ impl Cycle {
     }
 
     // Says how the deadline goes (at most once every ten seconds) and, when the misses reach
-    // what the schedule says, reacts. Nothing is allocated while nothing is said.
+    // what the schedule says, reacts. Nothing is allocated, not even to say it: a cycle that
+    // is already late must not be made later.
     fn watch_deadline(&mut self, missed: bool, took: Duration, now: Instant) {
         let (miss, after, within) = self.schedule.miss;
         let mask = if within >= 64 { u64::MAX } else { (1u64 << within) - 1 };
@@ -1506,26 +1507,22 @@ impl Cycle {
         let due = self.warned.0.map_or(true, |last| now.saturating_duration_since(last) >= WARN_EVERY);
         if self.warned.1 > 0 && due {
             let (n, worst) = (self.warned.1, self.warned.2);
-            self.say(
-                crate::log::Level::Warn,
-                &format!(
-                    "{n} cycle(s) over their deadline of {} (the worst took {}; said at most every {} s)",
-                    crate::describe::duration_text(self.deadline),
-                    crate::describe::duration_text(Duration::from_micros(
-                        u64::try_from(worst.as_micros()).unwrap_or(0)
-                    )),
-                    WARN_EVERY.as_secs()
-                ),
-            );
+            let text = line(format_args!(
+                "{n} cycle(s) over their deadline of {} (the worst took {}; said at most every {} s)",
+                DurationText(self.deadline),
+                DurationText(Duration::from_micros(u64::try_from(worst.as_micros()).unwrap_or(0))),
+                WARN_EVERY.as_secs()
+            ));
+            self.say(crate::log::Level::Warn, text.as_str());
             self.warned = (Some(now), 0, Duration::ZERO);
         }
         if missed && miss != Miss::Warn && self.misses.count_ones() >= after && self.state == State::Active {
-            let cause = format!(
+            let cause = line(format_args!(
                 "deadline: {} of the last {within} cycles over {}",
                 self.misses.count_ones(),
-                crate::describe::duration_text(self.deadline)
-            );
-            self.react(miss, &cause, Stop::DeadlineMissed);
+                DurationText(self.deadline)
+            ));
+            self.react(miss, cause.as_str(), Stop::DeadlineMissed);
         }
     }
 
@@ -1549,15 +1546,19 @@ impl Cycle {
             }
         };
         if let Some(status) = &self.status {
-            status.set_cause(&format!("{done}: {cause}"));
+            status.set_cause(line(format_args!("{done}: {cause}")).as_str());
         }
-        self.say(crate::log::Level::Error, &format!("{cause}: {done}"));
+        self.say(crate::log::Level::Error, line(format_args!("{cause}: {done}")).as_str());
     }
 
-    // A line of what happens to these cycles, on the console as the log of ROS 2 writes it.
+    // A line of what happens to these cycles, on the console as the log of ROS 2 writes it:
+    // written whole, at once, and without allocating.
     fn say(&self, level: crate::log::Level, text: &str) {
         let stamp = self.clock.as_ref().map_or_else(now_ns, Clock::now_ns);
-        eprintln!("{}", crate::log::console_line(level, stamp, &self.label, text));
+        let mut out = Line::new();
+        let _ = crate::log::write_console_line(&mut out, level, stamp, &self.label, text);
+        out.end_line();
+        let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), out.as_str().as_bytes());
     }
 
     // Accounts for the cycle that just finished and schedules the next one.
@@ -2055,4 +2056,61 @@ impl<S: Source> Component<S> {
             }
         }
     }
+}
+
+// Room for what a cycle says: a line of the console, or a part of one.
+const LINE: usize = 1024;
+
+// Text in a buffer of its own, for what the cycles say without allocating. What does not
+// fit is cut where a character ends.
+struct Line {
+    buf: [u8; LINE],
+    len: usize,
+}
+
+impl Line {
+    fn new() -> Self {
+        Line { buf: [0; LINE], len: 0 }
+    }
+
+    fn as_str(&self) -> &str {
+        // Only whole characters are ever copied in.
+        std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+
+    // Ends it with a newline, cutting what it has to make room.
+    fn end_line(&mut self) {
+        if self.len == LINE {
+            let mut end = LINE - 1;
+            while !self.as_str_upto(end) {
+                end -= 1;
+            }
+            self.len = end;
+        }
+        self.buf[self.len] = b'\n';
+        self.len += 1;
+    }
+
+    fn as_str_upto(&self, end: usize) -> bool {
+        std::str::from_utf8(&self.buf[..end]).is_ok()
+    }
+}
+
+impl std::fmt::Write for Line {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let mut n = s.len().min(LINE - self.len);
+        while !s.is_char_boundary(n) {
+            n -= 1;
+        }
+        self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+        self.len += n;
+        Ok(())
+    }
+}
+
+// `args` written into a Line.
+fn line(args: std::fmt::Arguments<'_>) -> Line {
+    let mut out = Line::new();
+    let _ = std::fmt::Write::write_fmt(&mut out, args);
+    out
 }

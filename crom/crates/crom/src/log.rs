@@ -99,8 +99,21 @@ pub struct Logger {
 
 /// The line the console gets for a message: `[INFO] [1700000000.123456789] [name]: text`.
 pub fn console_line(level: Level, stamp_ns: i64, name: &str, text: &str) -> String {
+    let mut line = String::new();
+    let _ = write_console_line(&mut line, level, stamp_ns, name, text);
+    line
+}
+
+/// [`console_line`] written into `out`, which may be a buffer that does not allocate.
+pub(crate) fn write_console_line(
+    out: &mut impl std::fmt::Write,
+    level: Level,
+    stamp_ns: i64,
+    name: &str,
+    text: &str,
+) -> std::fmt::Result {
     let (seconds, nanos) = (stamp_ns.div_euclid(1_000_000_000), stamp_ns.rem_euclid(1_000_000_000));
-    format!("[{}] [{seconds}.{nanos:09}] [{name}]: {text}", level.name())
+    write!(out, "[{}] [{seconds}.{nanos:09}] [{name}]: {text}", level.name())
 }
 
 // The name ROS 2 gives the logger of a node: its namespace and name, joined with dots.

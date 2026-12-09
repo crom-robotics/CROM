@@ -317,13 +317,22 @@ pub fn port(record: &EndpointRecord, fqn: &str) -> Option<(&'static str, String,
 
 /// A duration as the description writes it: `5ms`, `1500us`, `2s`.
 pub fn duration_text(d: Duration) -> String {
-    let ns = d.as_nanos();
-    for (unit, size) in [("s", 1_000_000_000u128), ("ms", 1_000_000), ("us", 1_000)] {
-        if ns >= size && ns % size == 0 {
-            return format!("{}{unit}", ns / size);
+    DurationText(d).to_string()
+}
+
+/// A duration written as [`duration_text`] does, without allocating.
+pub(crate) struct DurationText(pub Duration);
+
+impl std::fmt::Display for DurationText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ns = self.0.as_nanos();
+        for (unit, size) in [("s", 1_000_000_000u128), ("ms", 1_000_000), ("us", 1_000)] {
+            if ns >= size && ns % size == 0 {
+                return write!(f, "{}{unit}", ns / size);
+            }
         }
+        write!(f, "{ns}ns")
     }
-    format!("{ns}ns")
 }
 
 /// A rate in hertz as the description writes it: always with a decimal point.

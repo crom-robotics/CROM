@@ -15,7 +15,7 @@
 //! The data path of a component in steady state does not allocate: reading, writing,
 //! the picture of a cycle, its status and its trace.
 
-use crom::{Begin, Component, Cycle, Domain, Message, MessageError, Options, Schedule};
+use crom::{Begin, Component, Cycle, Domain, Message, MessageError, Miss, Options, Schedule};
 use crom_idl::MemorySource;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -195,5 +195,44 @@ fn the_cycles_of_a_component_do_not_allocate() {
     let report = cycle.report();
     assert_eq!((report.steps, report.held, held.report().held), (300, 0, 300));
     drop((cycle, held, out, input, starving, c));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Saying that a cycle missed its deadline, or that an input keeps being stale, is done when
+// the machine is already struggling: it must not allocate either.
+#[test]
+fn saying_a_missed_deadline_or_a_stale_input_does_not_allocate() {
+    let dir = format!("/dev/shm/crom-noalloc-{}-said", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = component(&dir, "node");
+    let mut starving = c.connect::<Reading>("/nobody").unwrap();
+    starving.set_max_age(Some(Duration::from_secs(60)));
+    let schedule = Schedule::every(Duration::from_millis(2)).unwrap().deadline(Duration::from_millis(1));
+    let mut late = Cycle::for_component(&c, schedule.handle_signals(false)).unwrap();
+    let mut held = Cycle::for_component_as(&c, "held", schedule.on_stale(Miss::Warn, 5).handle_signals(false)).unwrap();
+    let step = |slow: bool, late: &mut Cycle, held: &mut Cycle, starving: &mut crom::In<Reading>| {
+        match late.begin(&mut ()).unwrap() {
+            Begin::Step(_) => {
+                if slow {
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+                late.end(&mut ());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(matches!(held.begin(&mut &mut *starving).unwrap(), Begin::Held(_)));
+    };
+    // The first cycles make the transitions to the starting state, on time.
+    step(false, &mut late, &mut held, &mut starving);
+    step(false, &mut late, &mut held, &mut starving);
+    let allocations = allocations_in(|| {
+        // Late twice (said once), and held long enough to be said.
+        for n in 3..=10 {
+            step(n == 4 || n == 6, &mut late, &mut held, &mut starving);
+        }
+    });
+    assert_eq!(allocations, 0, "saying it allocated");
+    assert!(late.report().deadline_misses >= 2);
+    drop((late, held, starving, c));
     let _ = std::fs::remove_dir_all(&dir);
 }

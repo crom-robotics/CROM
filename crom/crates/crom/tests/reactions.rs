@@ -261,6 +261,7 @@ fn program() {
     match std::env::var("CROM_TEST_PROGRAM").as_deref() {
         Ok("slow") => slow_program(),
         Ok("stale") => stale_program(),
+        Ok("missing") => missing_program(),
         _ => {}
     }
 }
@@ -277,6 +278,15 @@ fn stale_program() {
     let report = c.run(every(2).on_stale(Miss::Warn, 3).max_cycles(30), &mut scan, |_, _| Ok(())).unwrap();
     assert_eq!(report.stop, Stop::MaxCycles, "a warning only: it goes on");
     assert_eq!(report.held, 30);
+}
+
+fn missing_program() {
+    let t = TestDomain::new();
+    let mut c = t.component("planner");
+    let mut scan = c.connect_dyn("/never", "t/msg/Text", Options::default()).unwrap();
+    scan.set_max_age(Some(5 * MS));
+    let report = c.run(every(2).on_stale(Miss::Warn, 3).max_cycles(10), &mut scan, |_, _| Ok(())).unwrap();
+    assert_eq!((report.stop, report.held), (Stop::MaxCycles, 10));
 }
 
 fn slow_program() {
@@ -322,4 +332,16 @@ fn a_stale_input_with_a_warning_declared_is_said_once_with_its_name() {
     assert_eq!(warnings.len(), 1, "once for the whole run: {err}");
     assert!(warnings[0].starts_with("[WARN] ["), "{}", warnings[0]);
     assert!(warnings[0].contains("[/planner]: stale /scan: 3 cycle(s) in a row without fresh data"), "{}", warnings[0]);
+}
+
+#[test]
+fn an_input_that_never_had_data_is_named_too() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "program", "--nocapture", "--test-threads", "1", "--quiet"])
+        .env("CROM_TEST_PROGRAM", "missing")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("[/planner]: stale /never: 3 cycle(s) in a row without fresh data"), "{err}");
 }
