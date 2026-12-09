@@ -39,9 +39,10 @@ fn seconds(variable: &str) -> Option<f64> {
 
 fn main() {
     let usage = "usage: cromd [--autostarted] [--clock auto|system|sim] [--time-reference] \
-                 [--pretend-clock-offset MS] [--export NAMES] [--import NAMES]";
+                 [--pretend-clock-offset MS] [--export NAMES] [--import NAMES] [--sealed FILE [--machine M]]";
     let (mut autostarted, mut clock, mut reference, mut pretend) = (false, ClockPolicy::Auto, false, 0i64);
     let mut policy = cromd::policy::Policy::default();
+    let (mut sealed, mut machine) = (None, None);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -75,6 +76,21 @@ fn main() {
                     }
                 }
             }
+            // A sealed system (D-48): only what the file has may run in the domain.
+            "--sealed" => match rest.next() {
+                Some(file) => sealed = Some(file.clone()),
+                None => {
+                    eprintln!("cromd: --sealed takes the file of the seal ({usage})");
+                    std::process::exit(2);
+                }
+            },
+            "--machine" => match rest.next() {
+                Some(m) => machine = Some(m.clone()),
+                None => {
+                    eprintln!("cromd: --machine takes the name of this machine in the system ({usage})");
+                    std::process::exit(2);
+                }
+            },
             // A robot that must keep its own time whatever publishes /clock (crom deploy).
             "--clock" => match rest.next().map(String::as_str) {
                 Some("auto") => clock = ClockPolicy::Auto,
@@ -109,6 +125,28 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // Sealed before anything runs; a seal that cannot be put is no reason to run open.
+    if let Some(file) = &sealed {
+        let put = std::fs::read_to_string(file)
+            .map_err(|e| format!("cannot read {file}: {e}"))
+            .and_then(|text| crom::sealed::Sealed::parse(&text).map_err(|e| format!("{file}: {e}")))
+            .and_then(|s| {
+                let m = crom::sealed::machine_for(&s, machine.as_deref()).map_err(|e| format!("{e} with --machine"))?;
+                crom::sealed::seal(&domain, &s, &m).map(|()| (s, m))
+            });
+        match put {
+            Ok((s, m)) => {
+                eprintln!("cromd: domain sealed as {m} (fingerprint {})", crom::sealed::short(&s.fingerprint()))
+            }
+            Err(e) => {
+                eprintln!("cromd: --sealed: {e}");
+                std::process::exit(2);
+            }
+        }
+    } else if machine.is_some() {
+        eprintln!("cromd: --machine goes with --sealed ({usage})");
+        std::process::exit(2);
+    }
     // The configuration file of the secured network, if any, with the router given here over it.
     let security = crom_core::security::session_source();
     let given_router = std::env::var("CROM_ZENOH_ROUTER").ok().filter(|r| !r.is_empty());

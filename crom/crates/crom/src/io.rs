@@ -555,6 +555,7 @@ impl RawIn {
         if topic == self.record.topic {
             return Ok(true);
         }
+        self.sealed_against(&topic)?;
         let mut candidate = self.candidate(&topic)?;
         if let Some(timeout) = wait_for_data {
             if !candidate.wait(timeout)? {
@@ -564,6 +565,12 @@ impl RawIn {
         }
         self.switch(topic, candidate)?;
         Ok(true)
+    }
+
+    // Whether a sealed domain refuses pointing this input at `topic`.
+    fn sealed_against(&self, topic: &str) -> Result<(), Error> {
+        let node = crom_core::names::node_fqn(&self.record.namespace, &self.record.node)?;
+        crate::sealed::check_remap(&self.base, &node, topic)
     }
 
     // The writers of `topic`, to read them instead. A topic of another type is refused
@@ -623,9 +630,12 @@ impl RawIn {
             }
         } else {
             let Some(mut taken) = self.control.as_mut().and_then(ControlPort::asked) else { return false };
-            let topic = crom_core::names::resolve(&self.record.namespace, &self.record.node, &taken.target);
+            let topic = crom_core::names::resolve(&self.record.namespace, &self.record.node, &taken.target)
+                .map_err(Error::from)
+                // A sealed system is not rewired.
+                .and_then(|t| if t == previous { Ok(t) } else { self.sealed_against(&t).map(|()| t) });
             match (topic, taken.wait) {
-                (Err(e), _) => (taken, Err(e.into())),
+                (Err(e), _) => (taken, Err(e)),
                 (Ok(topic), _) if topic == previous => (taken, Ok(())),
                 (Ok(topic), None) => {
                     let result = self.candidate(&topic).and_then(|c| self.switch(topic, c));
@@ -791,6 +801,8 @@ impl RawOut {
         if topic == self.record.topic {
             return Ok(());
         }
+        let node = crom_core::names::node_fqn(&self.record.namespace, &self.record.node)?;
+        crate::sealed::check_remap(self.domain.shm_dir(), &node, &topic)?;
         let record = EndpointRecord { topic, ..self.record.clone() };
         let (record, writer, history, file) = Self::open(&self.domain, record, &self.options)?;
         self.record = record;

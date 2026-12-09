@@ -190,6 +190,15 @@ crom remap <component> <port>:=<topic>... [--when-ready S] [--timeout S] [--mach
 crom remap <component> --reset [--machine M]
 ```
 
+## `crom seal`
+
+```
+crom seal [<file>] [--machine M]    seal the domain with a seal of crom check --seal; no file: how it is
+crom seal --off                     lift it
+```
+
+See [features](features.md#a-sealed-system-only-what-was-verified-runs).
+
 ## `crom check`
 
 Whether the components of a system fit together, from what each one declares: every
@@ -207,7 +216,7 @@ crom check: 4 components in 5 processes (not described: camera)
 
 `crom check a.yaml b.yaml` adds descriptions written before (or checks them alone);
 `--timeout S` gives each process more time (15 s by default); `--live` checks the running
-domain instead. What it checks: [features](features.md#checked-before-it-runs).
+domain instead; `--seal F` writes what fits together into F, for `crom seal`. What it checks: [features](features.md#checked-before-it-runs).
 
 ## `crom topic echo` and `crom topic hz`
 

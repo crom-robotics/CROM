@@ -52,6 +52,8 @@ package Crom is
    Message_Error : exception;
    --  Shared memory failure (for example, no reader place left).
    Shm_Error : exception;
+   --  The system is sealed (crom seal) and this is not in the seal.
+   Closed_Error : exception;
    --  File system failure.
    IO_Error : exception;
    --  A defect inside CROM was contained.

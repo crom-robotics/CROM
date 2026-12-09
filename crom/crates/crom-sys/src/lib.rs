@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 5;
+pub const ABI_VERSION: u32 = 6;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -68,6 +68,8 @@ pub const CROM_ERR_UNANSWERED: crom_status_t = 11;
 pub const CROM_ERR_WOULD_BLOCK: crom_status_t = 12;
 /// A transform between two frames is not known, or not at the instant asked for.
 pub const CROM_ERR_TRANSFORM: crom_status_t = 13;
+/// The system is sealed and this is not in what was sealed.
+pub const CROM_ERR_CLOSED: crom_status_t = 14;
 
 // The transform buffers of a component: its cycles take in what arrived when they begin.
 type TfList = Arc<Mutex<Vec<Weak<Mutex<TfBuffer>>>>>;
@@ -171,6 +173,7 @@ impl From<Error> for Fail {
         let status = match &e {
             Error::Name(_) | Error::Remap { .. } => CROM_ERR_NAME,
             Error::Domain(_) => CROM_ERR_DOMAIN,
+            Error::Closed { .. } => CROM_ERR_CLOSED,
             Error::Type(_) => CROM_ERR_TYPE,
             Error::TypeMismatch { .. } => CROM_ERR_TYPE_MISMATCH,
             Error::TooLarge { .. } => CROM_ERR_TOO_LARGE,

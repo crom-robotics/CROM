@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 5u
+#define CROM_ABI_VERSION 6u
 
 typedef enum crom_status_t
 {
@@ -71,7 +71,10 @@ typedef enum crom_status_t
   /* A call that waits was made inside a step, which must not wait. Nothing was sent. */
   CROM_ERR_WOULD_BLOCK = 12,
   /* A transform between two frames is not known, or not at the instant asked for. */
-  CROM_ERR_TRANSFORM = 13
+  CROM_ERR_TRANSFORM = 13,
+  /* The system is sealed (crom seal) and this is not in what was sealed: a component, a
+   * port or a remapping. Nothing was made or changed. */
+  CROM_ERR_CLOSED = 14
 } crom_status_t;
 
 /* A component: it appears on the ROS graph as a node. */

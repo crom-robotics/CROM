@@ -161,6 +161,11 @@ pub fn collect(system: &System, workspace: &Path, timeout: Duration) -> Result<C
             let _ = a.child.wait();
         }
     }
+    // And is gone before this returns: a killed process takes a moment to end.
+    let until = Instant::now() + Duration::from_secs(5);
+    while asked.iter().any(|a| !crom_shm::shutdown::group_gone(a.child.id())) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     for a in asked {
         let mut files: Vec<PathBuf> = std::fs::read_dir(a.dir.join("answers"))
             .map(|d| d.flatten().map(|e| e.path()).collect())

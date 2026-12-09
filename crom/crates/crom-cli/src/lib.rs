@@ -37,6 +37,7 @@ pub mod deploy;
 pub mod livegraph;
 pub mod monitor;
 pub mod param;
+pub mod seal;
 pub mod security;
 pub mod trace;
 pub use monitor::View;
@@ -67,6 +68,10 @@ usage: crom <command>
                                     from what each process declares (CROM_DESCRIBE): writers,
                                     types, freshness, loops, chains; before anything runs
   check --live                      the same, of the running domain
+  check --seal F ...                and seal what fits together into F: only that may run
+  seal [<file> [--machine M]]       seal the domain (or say how it is): what is not in the
+                                    seal is refused, with why; crom ps says if it is complete
+  seal --off                        lift the seal
   node list                         nodes of the domain
   topic list [-t]                   topics; -t adds their types
   service list [-t]                 services: of this machine, of ROS 2 nodes and of other machines
@@ -564,6 +569,8 @@ pub enum Command {
         /// Back to where every port was declared.
         reset: bool,
     },
+    /// `seal [<file> [--machine M] | --off]`
+    Seal(seal::Request),
     /// `why <topic>`
     Why {
         /// Topic name.
@@ -758,6 +765,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             }
             Ok(Command::Graph { mode, all })
         }
+        ["seal", rest @ ..] => Ok(Command::Seal(seal::parse(rest)?)),
         ["check", rest @ ..] => Ok(Command::Check(check::parse_args(rest)?)),
         ["why", topic] if !topic.starts_with('-') => Ok(Command::Why { topic: topic.to_string() }),
         ["service", "list"] => Ok(Command::ServiceList { with_types: false }),

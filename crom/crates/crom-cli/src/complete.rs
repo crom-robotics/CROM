@@ -271,7 +271,12 @@ static ROOT: Cmd = group(
             flags: DEPLOY_FLAGS,
         },
         leaf("doctor", &[], &[TARGET, SYSTEM_FILE]),
-        many("check", &[Kind::Files(Some(".yaml"))], &[SYSTEM_FILE, flag(&["--live"]), TIMEOUT]),
+        many(
+            "check",
+            &[Kind::Files(Some(".yaml"))],
+            &[SYSTEM_FILE, flag(&["--live"]), TIMEOUT, valued(&["--seal"], Kind::Files(Some(".yaml")))],
+        ),
+        leaf("seal", &[Kind::Files(Some(".yaml"))], &[valued(&["--machine"], N), flag(&["--off"])]),
         group("clock", &[leaf("pin", &[Kind::Fixed(&["system", "sim"])], &[]), leaf("unpin", &[], &[])]),
         group("daemon", &[leaf("status", &[], &[]), leaf("stop", &[], &[TIMEOUT]), leaf("restart", &[], &[TIMEOUT])]),
         group("security", &[leaf("enable", &[], &[]), leaf("disable", &[], &[]), leaf("status", &[], &[])]),
@@ -729,7 +734,8 @@ mod tests {
         assert_eq!(w("deploy logs --target kobuki "), s(&["cromd", "driver", "easynav"]));
         assert_eq!(w("deploy --dry-run "), s(&["--file", "--no-check", "--target"]), "after a flag, no subcommand");
         assert_eq!(w("deploy check "), s(&["--file", "--no-check"]));
-        assert_eq!(w("check --"), s(&["--file", "--live", "--timeout"]));
+        assert_eq!(w("check --"), s(&["--file", "--live", "--seal", "--timeout"]));
+        assert_eq!(w("seal --"), s(&["--machine", "--off"]));
         assert_eq!(w("deploy logs --file other.yaml "), s(&["camera", "cromd"]));
         assert_eq!(w("deploy logs "), s(&["cromd"]));
         assert_eq!(w("deploy init --robot t"), s(&["turtlebot4"]));

@@ -83,6 +83,12 @@ pub enum Error {
         /// What is wrong with it.
         reason: String,
     },
+    /// The system is sealed (`crom seal`, D-48) and this is not in what was sealed: a
+    /// component, a port, or a remapping. Nothing was made or changed.
+    Closed {
+        /// Why, with the fingerprint of the seal.
+        reason: String,
+    },
     /// A parameter cannot be declared or set like that.
     Parameter {
         /// Parameter involved.
@@ -121,6 +127,7 @@ impl fmt::Display for Error {
                 write!(f, "{name}: {what}: a step must not wait, or it loses its pace")
             }
             Error::Parameter { name, reason } => write!(f, "parameter '{name}': {reason}"),
+            Error::Closed { reason } => write!(f, "sealed system: {reason}"),
             Error::Remap { rule, reason } if rule.is_empty() => write!(f, "remapping: {reason}"),
             Error::Remap { rule, reason } => write!(f, "remapping rule '{rule}': {reason}"),
             Error::Cycle { name, reason } => write!(f, "the cycles of '{name}': {reason}"),

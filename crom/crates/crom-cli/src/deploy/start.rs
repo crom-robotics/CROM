@@ -74,10 +74,19 @@ pub fn wait_script(system: &System, machine: &Machine) -> String {
         ),
         None => String::new(),
     };
+    // A closed system is good only if everything sealed for this machine runs.
+    let seal_check = if system.closed {
+        r#"  sealed=$("$root/current/bin/run" crom seal 2>/dev/null | head -1 || true)
+  case "$sealed" in *": complete"*) ;; *) ready=no ;; esac"#
+            .to_string()
+    } else {
+        String::new()
+    };
     format!(
         r#"root={root}
 units="{units}"
 state=""
+sealed=""
 steady=0
 end=$((SECONDS + {timeout}))
 while [ $SECONDS -lt $end ]; do
@@ -90,6 +99,7 @@ while [ $SECONDS -lt $end ]; do
     if [ "$active" != active ]; then ready=no; stopped=${{stopped:-$unit}}; fi
   done
 {leader_check}
+{seal_check}
   # Up is not enough: a process that dies a moment after starting makes the release bad.
   if [ $ready = yes ]; then steady=$((steady + 1)); else steady=0; fi
   if [ $steady -ge {STEADY_SECONDS} ]; then echo good=yes; exit 0; fi
@@ -97,6 +107,7 @@ while [ $SECONDS -lt $end ]; do
 done
 echo timeout=yes
 echo "leader_state=$state"
+echo "sealed=$sealed"
 echo "stopped=$stopped"
 "#,
         root = shell_root(machine),
@@ -116,6 +127,8 @@ pub enum Came {
     Stopped(String),
     /// The leader was not Active in time; its state when the time ran out.
     Late(String),
+    /// A closed system: not everything sealed for the machine ran; what its seal said.
+    Incomplete(String),
 }
 
 /// What the wait script said.
@@ -127,6 +140,8 @@ pub fn parse_wait(answer: &str) -> Came {
         Came::Failed(unit.to_string())
     } else if let Some(unit) = get("stopped").filter(|u| !u.is_empty()) {
         Came::Stopped(unit.to_string())
+    } else if let Some(seal) = get("sealed").filter(|s| !s.is_empty() && !s.contains(": complete")) {
+        Came::Incomplete(seal.to_string())
     } else {
         Came::Late(get("leader_state").filter(|s| !s.is_empty()).unwrap_or("not running cycles").to_string())
     }

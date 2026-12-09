@@ -258,6 +258,10 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
             ),
             super::units::service_name(system, "cromd"),
         ),
+        Came::Incomplete(seal) => (
+            format!("not everything sealed for {} ran after {} s ({seal})", machine.name, system.start_timeout),
+            super::units::service_name(system, "cromd"),
+        ),
         Came::Up => unreachable!(),
     };
     let logs = remote::script(&target, &start::bad_script(system, machine, n, &unit), Duration::from_secs(60))
@@ -322,6 +326,7 @@ pub fn rollback(system: &System, machine: &Machine, out: &mut dyn Write) -> Resu
             Err(format!("release {previous} runs, but {unit} does not: crom deploy logs"))
         }
         Came::Late(state) => Err(format!("release {previous} runs, but its leader is {state}: crom deploy logs")),
+        Came::Incomplete(seal) => Err(format!("release {previous} runs, but {seal}: crom deploy logs")),
     }
 }
 

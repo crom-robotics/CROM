@@ -836,11 +836,17 @@ fn a_restarted_gateway_announces_everything_again() {
     assert_eq!(input.get().unwrap(), Some(&Text("no gateway needed".into())));
 
     // A new gateway on the same domain finds the records and announces them again.
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let endpoint = format!("tcp/127.0.0.1:{port}");
-    let mut config = GatewayConfig::new(Domain::with_dir(DOMAIN, &f.dir).unwrap(), Config::listening_peer(&endpoint));
-    config.scan_period = Duration::from_millis(10);
-    let second = Gateway::start(config).expect("second gateway");
+    // On a port another test may take first: another one then.
+    let (second, endpoint) = (0..10)
+        .find_map(|_| {
+            let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let endpoint = format!("tcp/127.0.0.1:{port}");
+            let mut config =
+                GatewayConfig::new(Domain::with_dir(DOMAIN, &f.dir).unwrap(), Config::listening_peer(&endpoint));
+            config.scan_period = Duration::from_millis(10);
+            Gateway::start(config).ok().map(|g| (g, endpoint))
+        })
+        .expect("second gateway");
     let ext = Session::open(&Config::connecting_peer(&endpoint)).unwrap();
     let (tx, rx) = channel();
     let tx = Mutex::new(tx);
@@ -1330,11 +1336,18 @@ fn a_clock_with_another_source_is_not_taken_over() {
     let domain = Domain::with_dir(DOMAIN, &dir).unwrap();
     // A recording is being played with its clock.
     let player = ClockWriter::claim(&dir, ClockSource::Replay, 5_000, 1.0).unwrap().unwrap();
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let mut config = GatewayConfig::new(domain.clone(), Config::listening_peer(&format!("tcp/127.0.0.1:{port}")));
-    config.clock = ClockPolicy::Sim;
-    config.scan_period = Duration::from_millis(10);
-    let gateway = Gateway::start(config).expect("the gateway starts all the same");
+    // The port is free when we ask, but another test may take it before the gateway listens
+    // on it: another one then.
+    let gateway = (0..10)
+        .find_map(|_| {
+            let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let mut config =
+                GatewayConfig::new(domain.clone(), Config::listening_peer(&format!("tcp/127.0.0.1:{port}")));
+            config.clock = ClockPolicy::Sim;
+            config.scan_period = Duration::from_millis(10);
+            Gateway::start(config).ok()
+        })
+        .expect("the gateway starts all the same");
     let said = || std::fs::read_to_string(domain.daemon_clock()).unwrap_or_default();
     eventually("it says why", || said().contains("another source drives the clock").then_some(()));
     assert_eq!(ClockReader::open(&dir).unwrap().state().source, ClockSource::Replay, "it is left as it was");

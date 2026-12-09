@@ -547,6 +547,34 @@ discovery off, no Zenoh router. `crom check a.yaml b.yaml` checks descriptions a
 descriptions). `crom deploy` runs `crom check` first and sends nothing if it fails
 (`--no-check` skips it).
 
+## A sealed system: only what was verified runs
+
+`crom check --seal crom.sealed.yaml` writes what it checked, when it fits together: every
+component, the machine it runs on, its ports with their types and definitions, and what is
+outside, with a fingerprint (SHA-256). `crom seal crom.sealed.yaml` seals a domain with it
+(`closed: true` in `crom.system.yaml`: `crom deploy` does it on every machine, through
+`cromd --sealed`):
+
+```
+$ crom ps
+sealed 3f2a91c4 as robot: complete
+...
+$ ros2 run crom_examples listener --ros-args -r chatter:=/chater
+sealed system: /listener: input /chater (example_interfaces/msg/String) is not in the sealed
+system (fingerprint 3f2a91c4)
+```
+
+- A component, a port, a type or a definition that is not in the seal is refused when it is
+  made, with why, in every language; a component of the seal may start again and connect
+  its ports again.
+- Nothing is rewired: its connections are the ones that were verified.
+- `crom ps` says whether everything sealed for the machine runs (`complete`, or what is
+  missing) and how many things were refused; `crom seal` lists the last ones.
+- The seal stays in the domain until it is lifted (`crom seal --off`), also if `cromd`
+  stops. One that cannot be read, or that was edited after it was sealed (its fingerprint no
+  longer matches), refuses everything new: closed, never open by mistake.
+- A deployed closed system is good only once everything sealed for the machine runs.
+
 ## Languages and platforms
 
 - **Rust**, **C++**, **Python** and **Ada** APIs, with the same model in all of them, and a **C**

@@ -843,6 +843,16 @@ fn ending_a_group_refuses_what_is_not_one_and_a_group_gone_is_fine() {
     assert!(crom_shm::shutdown::kill_group(u32::MAX).is_err());
     // A group nobody has: pid_max is below this.
     assert!(crom_shm::shutdown::kill_group(4_000_000).is_ok());
+    assert!(crom_shm::shutdown::group_gone(4_000_000));
+    assert!(!crom_shm::shutdown::group_gone(0) && !crom_shm::shutdown::group_gone(1));
+    // A group of its own, alive, then killed and gone.
+    use std::os::unix::process::CommandExt;
+    let mut child = std::process::Command::new("sleep").arg("1000").process_group(0).spawn().unwrap();
+    let pgid = child.id();
+    assert!(!crom_shm::shutdown::group_gone(pgid));
+    crom_shm::shutdown::kill_group(pgid).unwrap();
+    let _ = child.wait();
+    assert!(crom_shm::shutdown::group_gone(pgid));
 }
 
 // ---------------------------------------------------------------- real CROM programs

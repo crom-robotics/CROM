@@ -18,7 +18,7 @@ import ctypes
 import enum
 import os
 
-ABI_VERSION = 5
+ABI_VERSION = 6
 
 
 class Status(enum.IntEnum):
@@ -37,6 +37,7 @@ class Status(enum.IntEnum):
     UNANSWERED = 11
     WOULD_BLOCK = 12
     TRANSFORM = 13
+    CLOSED = 14
 
 
 class Error(Exception):

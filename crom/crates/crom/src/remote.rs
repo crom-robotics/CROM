@@ -239,6 +239,10 @@ pub fn remap_here(
     if rules.is_empty() {
         return Ok(Vec::new());
     }
+    // A sealed system is not rewired: said at once, not when its ports are used.
+    if let Some((_, to)) = rules.first() {
+        crate::sealed::check_remap(domain.shm_dir(), &fqn, to)?;
+    }
     // Every rule checked before anything is asked.
     let records: Vec<_> =
         scan(&domain.endpoints_dir()).unwrap_or_default().into_iter().filter_map(|(_, r)| r.ok()).collect();

@@ -88,6 +88,12 @@ Each process is a command line, run by bash from the root of the workspace (so
 for one that is not there, is an error. `crom deploy check` reads the description and
 says every mistake at once, with where it is; nothing is sent until it is right.
 
+With `closed: true`, `crom deploy` seals what `crom check` verified, sends the seal with the
+release, and `cromd` seals the domain of each machine with it before anything starts: only
+what was verified runs there ([features](features.md#a-sealed-system-only-what-was-verified-runs)).
+It cannot go with `--no-check`, and a release is good only once everything sealed for the
+machine runs.
+
 The daemon (`cromd:`) runs with ordinary scheduling unless told otherwise. It is out of
 the path of data between the components of a machine: only what comes from ROS 2 or from
 other machines goes through it, and the network is not bounded however high it runs.

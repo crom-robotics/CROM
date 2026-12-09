@@ -257,7 +257,11 @@ pub fn summary(system: &System) -> String {
 pub fn write_release_files(system: &System, machine: &str, dir: &Path) -> Result<Vec<PathBuf>, String> {
     let machine = system.machine(Some(machine))?;
     let mut written = Vec::new();
-    for (path, contents, executable) in units::files(system, machine) {
+    let mut files = units::files(system, machine);
+    if let Some(seal) = &system.seal {
+        files.push(("crom.sealed.yaml".to_string(), seal.text(), false));
+    }
+    for (path, contents, executable) in files {
         let path = dir.join(path);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
@@ -280,10 +284,16 @@ fn say(out: &mut dyn Write, text: &str) {
 }
 
 // `crom check` of the processes of `system`, said to `out`: an error if they do not fit.
-fn checked(system: &System, file: &Path, out: &mut dyn Write) -> Result<(), String> {
-    let (text, errors) = crate::check::check_system(Some(system), file, &[], crate::check::collect::TIMEOUT)?;
+// A closed system gets its seal from it.
+fn checked(system: &mut System, file: &Path, out: &mut dyn Write) -> Result<(), String> {
+    let (text, errors, setup) = crate::check::checked(Some(system), file, &[], crate::check::collect::TIMEOUT)?;
     say(out, &text);
     if errors == 0 {
+        if system.closed {
+            let seal = crate::check::seal_of(&setup);
+            say(out, &format!("closed: sealed (fingerprint {})\n", crom::sealed::short(&seal.fingerprint())));
+            system.seal = Some(seal);
+        }
         Ok(())
     } else {
         Err(format!(
@@ -293,14 +303,23 @@ fn checked(system: &System, file: &Path, out: &mut dyn Write) -> Result<(), Stri
     }
 }
 
+// A closed system is sealed from its check: it cannot go without it.
+fn closed_needs_check(system: &System, check: bool) -> Result<(), String> {
+    if system.closed && !check {
+        return Err("closed: true is sealed from crom check: --no-check cannot go with it".into());
+    }
+    Ok(())
+}
+
 /// Runs a request, saying what it does to `out` as it goes.
 pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
     match request {
         Request::Check { file, check } => {
-            let system = load(file)?;
+            let mut system = load(file)?;
             say(out, &format!("{}{} is fine\n", summary(&system), file.display()));
+            closed_needs_check(&system, *check)?;
             if *check {
-                checked(&system, file, out)?;
+                checked(&mut system, file, out)?;
             }
             Ok(())
         }
@@ -348,11 +367,13 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
             }
         }
         Request::Deploy { file, target, dry_run: true, check } => {
-            let system = load(file)?;
-            let machine = system.machine(target.as_deref())?;
+            let mut system = load(file)?;
+            system.machine(target.as_deref())?;
+            closed_needs_check(&system, *check)?;
             if *check {
-                checked(&system, file, out)?;
+                checked(&mut system, file, out)?;
             }
+            let machine = system.machine(target.as_deref())?;
             let dir = file.parent().unwrap_or(Path::new(".")).join("build/crom_deploy").join(&machine.name);
             let _ = std::fs::remove_dir_all(&dir);
             let written = write_release_files(&system, &machine.name, &dir)?;
@@ -378,11 +399,13 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
             Ok(())
         }
         Request::Deploy { file, target, dry_run: false, check } => {
-            let system = load(file)?;
-            let machine = system.machine(target.as_deref())?;
+            let mut system = load(file)?;
+            system.machine(target.as_deref())?;
+            closed_needs_check(&system, *check)?;
             if *check {
-                checked(&system, file, out)?;
+                checked(&mut system, file, out)?;
             }
+            let machine = system.machine(target.as_deref())?;
             let workspace =
                 std::fs::canonicalize(file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))
                     .map_err(|e| format!("cannot find the workspace of {}: {e}", file.display()))?;

@@ -176,6 +176,8 @@ impl<S: Source> ComponentBuilder<S> {
             crate::daemon::ensure_running(&domain);
         }
         let node = names::node_fqn(&self.namespace, &self.name)?;
+        // In a sealed system, only a component it has.
+        crate::sealed::check(&domain, &node, None)?;
         let params = Arc::new(ParamShared::new(node.clone(), &self.name, arguments.into_iter())?);
         if crate::describe::requested() {
             crate::describe::component(&node, &params);
@@ -441,11 +443,26 @@ impl<S: Source> Component<S> {
         ros_type: &str,
         options: &Options,
     ) -> Result<EndpointRecord, Error> {
+        let record = self.unchecked_record(direction, name, ros_type, options)?;
+        // In a sealed system, only a port it has.
+        crate::sealed::check(&self.domain, &names::node_fqn(&self.namespace, &self.name)?, Some(&record))?;
+        Ok(record)
+    }
+
+    // The record of an endpoint, without asking the seal: the hidden parts of a service,
+    // which come with the service, checked.
+    fn unchecked_record(
+        &self,
+        direction: Direction,
+        name: &str,
+        ros_type: &str,
+        options: &Options,
+    ) -> Result<EndpointRecord, Error> {
         let topic = self.resolve(name)?;
         crate::describe::declared();
         let description = self.registry().description(ros_type)?;
         let type_hash: TypeHash = description.hash();
-        Ok(EndpointRecord {
+        let record = EndpointRecord {
             direction,
             pid: std::process::id(),
             namespace: self.namespace.clone(),
@@ -461,7 +478,8 @@ impl<S: Source> Component<S> {
             // Given when the slot is created.
             slot: String::new(),
             local: options.local,
-        })
+        };
+        Ok(record)
     }
 
     /// Connects to a topic for reading, with default options.
@@ -576,9 +594,9 @@ impl<S: Source> Component<S> {
             Direction::ServiceServer => (Direction::Subscription, Direction::Publisher),
             _ => (Direction::Publisher, Direction::Subscription),
         };
-        let mut request = self.record(ours, &service.topic, &format!("{service_type}_Request"), &inner)?;
+        let mut request = self.unchecked_record(ours, &service.topic, &format!("{service_type}_Request"), &inner)?;
         request.topic = format!("{}{}", service.topic, crom_core::endpoint::REQUEST_SUFFIX);
-        let mut reply = self.record(theirs, &service.topic, &format!("{service_type}_Response"), &inner)?;
+        let mut reply = self.unchecked_record(theirs, &service.topic, &format!("{service_type}_Response"), &inner)?;
         reply.topic = format!("{}{}", service.topic, crom_core::endpoint::REPLY_SUFFIX);
         Ok((service, request, reply, inner))
     }

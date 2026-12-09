@@ -78,6 +78,7 @@ pub mod tf;
 pub mod daemon;
 pub mod describe;
 pub mod remote;
+pub mod sealed;
 
 pub use action::{
     Action, ActionClient, ActionEvent, ActionServer, BytesActionClient, BytesActionEvent, BytesActionServer,

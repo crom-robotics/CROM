@@ -57,6 +57,10 @@ pub struct System {
     pub multi: Vec<String>,
     /// Paths from a topic to a topic through components, each with the longest time it may take.
     pub chains: Vec<Chain>,
+    /// Only what was checked runs (D-48): deploy checks, seals, and every cromd keeps to it.
+    pub closed: bool,
+    /// The seal of a closed system, made by `crom deploy` from `crom check` (not in the file).
+    pub seal: Option<crom::sealed::Sealed>,
 }
 
 /// A path of data that must be quick enough: topic, component, topic, component, topic...
@@ -269,6 +273,7 @@ impl System {
             "external",
             "multi",
             "chains",
+            "closed",
         ];
         let Some(f) = Fields::new("the file", &root, &top, &mut errors) else { return Err(errors) };
         let name = f.required("system", &mut errors).unwrap_or_default();
@@ -351,6 +356,14 @@ impl System {
             names
         };
         let (external, multi) = (names("external"), names("multi"));
+        let closed = match f.scalar("closed", &mut errors).as_deref() {
+            None | Some("false" | "off") => false,
+            Some("true" | "on") => true,
+            Some(other) => {
+                errors.push(format!("closed: '{other}' is not true or false"));
+                false
+            }
+        };
         let mut chains = Vec::new();
         match f.map.get("chains") {
             None => {}
@@ -377,6 +390,8 @@ impl System {
             external,
             multi,
             chains,
+            closed,
+            seal: None,
         };
         if errors.is_empty() {
             Ok(system)

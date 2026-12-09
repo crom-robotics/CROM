@@ -113,6 +113,10 @@ pub fn cromd_script(system: &System, machine: &Machine) -> String {
         {
             // What may leave and enter (names checked when the file was read: no quotes in them).
             let mut flags = String::from(if machine.time_reference { " --time-reference" } else { "" });
+            // A closed system: only what was sealed runs here (crom deploy writes the seal).
+            if system.closed {
+                flags.push_str(&format!(" --sealed \"$release/crom.sealed.yaml\" --machine {}", quoted(&machine.name)));
+            }
             for (flag, list) in [("--export", &machine.export), ("--import", &machine.import)] {
                 if let Some(names) = list {
                     flags.push_str(&format!(" {flag} '{}'", names.join(",")));

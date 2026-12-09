@@ -94,6 +94,18 @@ pub fn kill_group(pgid: u32) -> std::io::Result<()> {
     }
 }
 
+/// Whether no process is left in the group `pgid` (those that ended and were collected are
+/// not in it).
+pub fn group_gone(pgid: u32) -> bool {
+    let Ok(pgid) = libc::pid_t::try_from(pgid) else { return true };
+    if pgid <= 1 {
+        return false;
+    }
+    // SAFETY: kill with signal 0 only asks whether the group exists.
+    let r = unsafe { libc::kill(-pgid, 0) };
+    r != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
 /// Ends this process at once with `code`, from any thread: no exit handlers, no
 /// destructors of the program, no buffers of the program flushed (flush what must be
 /// written first). For a process whose other threads are in the middle of something

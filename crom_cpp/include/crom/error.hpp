@@ -36,7 +36,8 @@ enum class Status : int
   Internal = 10,     ///< A defect inside CROM was contained.
   Unanswered = 11,   ///< A request got no answer: nobody serves, or it did not come in time.
   WouldBlock = 12,   ///< A call that waits was made inside a step, which must not wait.
-  Transform = 13     ///< A transform between two frames is not known, or not at that instant.
+  Transform = 13,    ///< A transform between two frames is not known, or not at that instant.
+  Closed = 14        ///< The system is sealed and this is not in the seal (`crom seal`).
 };
 
 /// Every failure of the CROM API.

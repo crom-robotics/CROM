@@ -674,11 +674,13 @@ pub struct Request {
     pub live: bool,
     /// How long each process has to describe itself.
     pub timeout: Duration,
+    /// Seal what was checked into this file, if it fits together (D-48).
+    pub seal: Option<std::path::PathBuf>,
 }
 
 impl Default for Request {
     fn default() -> Self {
-        Request { file: None, descriptions: Vec::new(), live: false, timeout: collect::TIMEOUT }
+        Request { file: None, descriptions: Vec::new(), live: false, timeout: collect::TIMEOUT, seal: None }
     }
 }
 
@@ -690,6 +692,7 @@ pub fn parse_args(args: &[&str]) -> Result<Request, String> {
         match *word {
             "--file" => r.file = Some(it.next().ok_or("check: --file needs a file")?.into()),
             "--live" => r.live = true,
+            "--seal" => r.seal = Some(it.next().ok_or("check: --seal needs the file to write")?.into()),
             "--timeout" => {
                 r.timeout = it
                     .next()
@@ -701,6 +704,9 @@ pub fn parse_args(args: &[&str]) -> Result<Request, String> {
             w if w.starts_with('-') => return Err(format!("check: unexpected argument '{w}'")),
             w => r.descriptions.push(w.into()),
         }
+    }
+    if r.live && r.seal.is_some() {
+        return Err("check: a running domain is not sealed from what it shows: --seal checks the processes".into());
     }
     if r.live && !r.descriptions.is_empty() {
         return Err("check: --live looks at the running domain; descriptions are for a check before it runs".into());
@@ -739,6 +745,39 @@ pub fn check_system(
     descriptions: &[std::path::PathBuf],
     timeout: Duration,
 ) -> Result<(String, usize), String> {
+    checked(system, file, descriptions, timeout).map(|(text, errors, _)| (text, errors))
+}
+
+/// What a sealed system allows: the components checked, each on its machine (any, if not
+/// known), with their ports, and what is outside and multi.
+pub fn seal_of(setup: &Setup) -> crom::sealed::Sealed {
+    use crom::sealed::{SealedComponent, SealedPort, ANY_MACHINE};
+    let mut sealed = crom::sealed::Sealed {
+        external: setup.external.clone(),
+        multi: setup.multi.clone(),
+        ..crom::sealed::Sealed::default()
+    };
+    for c in setup.components.iter().filter(|c| !c.ros2) {
+        let mut sc =
+            SealedComponent { machine: c.machine.clone().unwrap_or_else(|| ANY_MACHINE.into()), ..Default::default() };
+        for (kind, ports) in &c.ports {
+            let into = sc.ports.entry(kind.clone()).or_default();
+            for (name, p) in ports {
+                into.insert(name.clone(), SealedPort { ros_type: p.ros_type.clone(), hash: p.hash.clone() });
+            }
+        }
+        sealed.components.insert(c.fqn.clone(), sc);
+    }
+    sealed
+}
+
+/// [`check_system`], and what it checked.
+pub fn checked(
+    system: Option<&crate::deploy::system::System>,
+    file: &std::path::Path,
+    descriptions: &[std::path::PathBuf],
+    timeout: Duration,
+) -> Result<(String, usize, Setup), String> {
     let mut setup = setup_of(system);
     let mut findings = Vec::new();
     let mut said = Vec::new();
@@ -764,7 +803,27 @@ pub fn check_system(
     let start = format!("crom check: {n} component{} in {}", if n == 1 { "" } else { "s" }, said.join(" and "));
     findings.extend(check(&setup));
     findings.sort_by_key(|f| f.level);
-    Ok(report(&header(start, &setup), &findings))
+    let (text, errors) = report(&header(start, &setup), &findings);
+    Ok((text, errors, setup))
+}
+
+/// Writes the seal of `setup` (checked with no errors) into `file`: what it says.
+pub fn write_seal(setup: &Setup, file: &std::path::Path) -> Result<String, String> {
+    let sealed = seal_of(setup);
+    std::fs::write(file, sealed.text()).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    let mut said = format!(
+        "sealed into {} (fingerprint {}): {} component(s)\n",
+        file.display(),
+        crom::sealed::short(&sealed.fingerprint()),
+        sealed.components.len()
+    );
+    if !setup.unknown.is_empty() {
+        said.push_str(&format!(
+            "  ~ not described: {}: if they make CROM components, a sealed system refuses them\n",
+            setup.unknown.join(", ")
+        ));
+    }
+    Ok(said)
 }
 
 /// `crom check --live`: the running domain, with what `system` says around it.
@@ -799,5 +858,13 @@ pub fn run(request: &Request, domain: Option<&crom::Domain>) -> Result<(String, 
             crate::deploy::system::FILE
         ));
     }
-    check_system(system.as_ref(), &file, &request.descriptions, request.timeout)
+    let (mut text, errors, setup) = checked(system.as_ref(), &file, &request.descriptions, request.timeout)?;
+    if let Some(seal) = &request.seal {
+        if errors == 0 {
+            text.push_str(&write_seal(&setup, seal)?);
+        } else {
+            text.push_str(&format!("not sealed into {}: it does not fit together\n", seal.display()));
+        }
+    }
+    Ok((text, errors))
 }

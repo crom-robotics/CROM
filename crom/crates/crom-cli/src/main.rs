@@ -74,8 +74,15 @@ fn run() -> Result<(), String> {
     match command {
         Command::Help | Command::Deploy(_) | Command::Security(_) | Command::Check(_) => {}
         Command::Daemon(request) => print!("{}", crom_cli::daemon::run(&request, &domain)?),
+        Command::Seal(request) => print!("{}", crom_cli::seal::run(&request, &domain)?),
         Command::Ps { json } => {
             let view = View::take(&domain)?;
+            if !json {
+                // A sealed domain says so first: what runs is what was verified, or not all.
+                if let Some(line) = crom_cli::seal::ps_line(&domain) {
+                    print!("{line}");
+                }
+            }
             print!("{}", if json { monitor::ps_json(&view) } else { monitor::ps(&view) });
         }
         Command::Top { once, period, json } => {
