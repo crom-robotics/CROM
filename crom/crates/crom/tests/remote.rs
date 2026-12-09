@@ -416,3 +416,53 @@ fn rules_for_several_ports_of_a_cycle_land_in_the_same_cycle_however_they_arrive
     assert!(steps.load(Ordering::SeqCst) > 100, "{}", steps.load(Ordering::SeqCst));
     assert_eq!(mixed.load(Ordering::SeqCst), 0, "steps that saw one port moved and the other not");
 }
+
+// A component of another machine that, for a moment, looks like a ROS 2 node here (its
+// machine is leaving, or its daemon was not known yet): the daemon is asked all the same.
+#[test]
+fn a_component_that_looks_like_a_ros_2_node_here_is_still_looked_for_on_other_machines() {
+    use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
+    use crom_shm::mailbox::Mailbox;
+    let t = TestDomain::new();
+    let _here = t.component("here");
+    // What exists outside: /camera, announced by a session nobody knows as a daemon.
+    let entry = GraphEntry {
+        kind: GraphKind::Node,
+        host: String::new(),
+        session: "s1".into(),
+        node: "/camera".into(),
+        name: String::new(),
+        ros_type: String::new(),
+    };
+    GraphSnapshot { daemon_pid: std::process::id(), host: "me".into(), entries: vec![entry] }
+        .write(t.domain().shm_dir())
+        .unwrap();
+    // No daemon: it is what the graph says.
+    let e = remote::remap(&t.domain(), "/camera", &[("/raw", "/y")], None, WAIT).unwrap_err().to_string();
+    assert!(e.contains("/camera is a ROS 2 node"), "{e}");
+    // A daemon that knows a CROM /camera on another machine: it is rewired there.
+    let mailbox = Arc::new(Mailbox::create(&t.domain().daemon_mailbox()).unwrap());
+    let answers = Arc::new(std::sync::Mutex::new(vec![
+        Ok("in\t/raw\t/raw\t/y\n".to_string()),
+        Err("no component called /camera runs on any machine of the domain".to_string()),
+    ]));
+    let (m, a) = (mailbox.clone(), answers.clone());
+    let owner = std::thread::spawn(move || {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) && !a.lock().unwrap().is_empty() {
+            if let Some((seq, _)) = m.take() {
+                match a.lock().unwrap().remove(0) {
+                    Ok(text) => m.answer(seq, true, &text),
+                    Err(why) => m.answer(seq, false, &why),
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    let done = remote::remap(&t.domain(), "/camera", &[("/raw", "/y")], None, WAIT).unwrap();
+    assert_eq!(done[0].now, "/y");
+    // Nobody has a component of that name: then it is the ROS 2 node it looked like.
+    let e = remote::remap(&t.domain(), "/camera", &[("/raw", "/y")], None, WAIT).unwrap_err().to_string();
+    assert!(e.contains("/camera is a ROS 2 node"), "{e}");
+    owner.join().unwrap();
+}

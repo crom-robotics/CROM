@@ -205,19 +205,27 @@ fn route(
     if machine.is_none() {
         match &local {
             Ok(_) => return here(&fqn),
-            // A ROS 2 node here, or two components of one name here: said as it is.
-            Err(e) if !e.to_string().ends_with("runs here") => return local.map(|_| Vec::new()),
+            // Two components of one name here: said as it is.
+            Err(e) if e.to_string().contains("processes have a component called") => return local.map(|_| Vec::new()),
+            // Not here (or seen as a ROS 2 node, which a component of a machine that is
+            // leaving can look like for a moment): the daemon knows the other machines.
             Err(_) => {}
         }
     }
+    let ros2 = matches!(&local, Err(e) if e.to_string().contains("is a ROS 2 node"));
     match crom_shm::mailbox::ask(&domain.daemon_mailbox(), &request(fqn.clone()).text(), timeout + GATHER * 3) {
         Ok(Ok(text)) => Ok(wire::parse_remapped(&text)),
+        // No CROM component anywhere, and a ROS 2 node of that name: that is what it is.
+        Ok(Err(reason)) if ros2 && reason.starts_with("no component called") => {
+            Err(local.err().unwrap_or_else(|| fail(reason)))
+        }
         Ok(Err(reason)) => Err(fail(reason)),
         Err(crom_shm::mailbox::MailboxError::Nobody | crom_shm::mailbox::MailboxError::Dead) => match machine {
             Some(m) if m != machine_label(None) => {
                 Err(fail(format!("no cromd here to reach {m}: start one (a component starts it)")))
             }
             Some(_) => local.and_then(|_| here(&fqn)),
+            None if ros2 => Err(local.err().unwrap_or_else(|| fail(String::new()))),
             None => {
                 Err(fail(format!("no component called {fqn} runs here, and no cromd here looks on other machines")))
             }
