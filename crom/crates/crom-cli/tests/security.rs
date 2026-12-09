@@ -326,6 +326,30 @@ fn flows(from: &Session, to: &Session, topic: &str) -> bool {
     })
 }
 
+// Whether `asker` gets an answer from a daemon of `server` asked to rewire `node` (the keys
+// of `cromd::rewire`).
+fn rewired(asker: &Session, server: &Session, server_id: &str, node: &str) -> bool {
+    let key = format!("@crom_rewire/0/{server_id}{node}");
+    let reply_key = key.clone();
+    let _queryable = server
+        .declare_queryable(&key, move |q| {
+            if let Some(p) = q.keep() {
+                let _ = p.reply(&reply_key, b"ok", None);
+            }
+        })
+        .unwrap();
+    (0..20).any(|_| {
+        let (tx, rx) = channel();
+        let tx = std::sync::Mutex::new(tx);
+        asker
+            .get(&key, b"remap", None, Some(Duration::from_millis(300)), move |r| {
+                let _ = tx.lock().unwrap().send(r.ok);
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_millis(400)).unwrap_or(false)
+    })
+}
+
 fn port() -> String {
     format!("tls/127.0.0.1:{}", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port())
 }
@@ -348,6 +372,7 @@ fn a_restricted_machine_may_do_only_what_it_is_given_and_the_others_everything()
         crom_cli::access::Rights {
             publish: vec!["/goal_pose".into()],
             subscribe: vec!["/odom".into(), "/map*".into()],
+            rewire: vec!["/nav/*".into()],
             ..Default::default()
         },
     );
@@ -374,6 +399,12 @@ fn a_restricted_machine_may_do_only_what_it_is_given_and_the_others_everything()
     // A member that is not named: everything, as without rules.
     assert!(flows(&lab, &robot, "/cmd_vel"), "the lab machine may publish anything");
     assert!(flows(&robot, &lab, "/secret"), "the lab machine may read anything");
+    // Rewiring: the laptop only what it is given, the lab anything, and every daemon answers
+    // for its own components.
+    assert!(rewired(&laptop, &robot, "robotzid", "/nav/planner"), "the laptop may rewire /nav/*");
+    assert!(!rewired(&laptop, &robot, "robotzid", "/arm"), "the laptop may not rewire /arm");
+    assert!(rewired(&lab, &robot, "robotzid", "/arm"), "the lab machine may rewire anything");
+    assert!(rewired(&robot, &laptop, "laptopzid", "/viewer"), "the laptop's daemon answers for its own");
     // What exists passes for everybody: the laptop's node is seen by the robot.
     let (tx, rx) = channel();
     let tx = std::sync::Mutex::new(tx);

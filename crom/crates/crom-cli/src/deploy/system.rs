@@ -309,7 +309,7 @@ impl System {
                     if crate::security::valid_member(machine).is_err() {
                         errors.push(format!("{at}: '{machine}' is not the name of a machine"));
                     }
-                    let keys = ["publish", "subscribe", "call", "serve"];
+                    let keys = ["publish", "subscribe", "call", "serve", "rewire"];
                     let Some(r) = Fields::new(&at, node, &keys, &mut errors) else { continue };
                     let mut lists: Vec<Vec<String>> = Vec::new();
                     for key in keys {
@@ -321,8 +321,10 @@ impl System {
                         }
                         lists.push(names);
                     }
-                    let [publish, subscribe, call, serve]: [Vec<String>; 4] = lists.try_into().unwrap_or_default();
-                    access.insert(machine.to_string(), crate::access::Rights { publish, subscribe, call, serve });
+                    let [publish, subscribe, call, serve, rewire]: [Vec<String>; 5] =
+                        lists.try_into().unwrap_or_default();
+                    access
+                        .insert(machine.to_string(), crate::access::Rights { publish, subscribe, call, serve, rewire });
                 }
             }
             Some(_) => errors.push("access: expected machines by name, each with what it may do".into()),

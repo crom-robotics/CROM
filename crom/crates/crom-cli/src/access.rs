@@ -39,6 +39,8 @@ pub struct Rights {
     pub call: Vec<String>,
     /// Services and actions it may serve.
     pub serve: Vec<String>,
+    /// Components (of any machine) whose ports it may point elsewhere (`crom remap`).
+    pub rewire: Vec<String>,
 }
 
 /// The rights of the restricted machines, by name.
@@ -77,6 +79,17 @@ fn action_topics(names: &[String]) -> Vec<String> {
     names.iter().map(|n| keys(&format!("{}/_action/*", n.trim_end_matches('*')))).collect()
 }
 
+/// The key expressions of rewiring the components of a pattern of names (see
+/// `cromd::rewire`): `@crom_rewire/<domain>/<session>/<node>`. A `*` stays within one
+/// level, a trailing one also covers the levels below (`/nav/*`).
+pub fn rewire_keys(pattern: &str) -> String {
+    let name = pattern.trim_start_matches('/');
+    let chunks: Vec<String> =
+        name.split('/').map(|c| if c == "*" { "*".to_string() } else { c.replace('*', "$*") }).collect();
+    let deeper = if pattern.ends_with('*') { "/**" } else { "" };
+    format!("@crom_rewire/*/*/{}{deeper}", chunks.join("/"))
+}
+
 /// The `access_control` entry of a Zenoh configuration: `restricted` may do what it lists,
 /// `others` (the names of the other members) everything.
 pub fn control(restricted: &Access, others: &[String]) -> String {
@@ -86,16 +99,24 @@ pub fn control(restricted: &Access, others: &[String]) -> String {
     // What exists: everybody, always.
     rule(&mut rules, "graph", ALL_MESSAGES, "\"ingress\", \"egress\"", &["@ros2_lv/**".into(), "@crom/**".into()]);
     rule(&mut rules, "everything", ALL_MESSAGES, "\"ingress\", \"egress\"", &["**".into()]);
+    // Rewiring: every daemon answers for its own components; who may ask is by machine
+    // (`**` does not cover a key that starts with `@`).
+    rule(&mut rules, "rewire_answer", "\"declare_queryable\", \"reply\"", "\"ingress\"", &["@crom_rewire/**".into()]);
+    rule(&mut rules, "rewire_asked", "\"query\"", "\"egress\"", &["@crom_rewire/**".into()]);
+    rule(&mut rules, "rewire_all", ALL_MESSAGES, "\"ingress\", \"egress\"", &["@crom_rewire/**".into()]);
     // Every member by name: Zenoh does not match names any more beside a subject for anybody.
     let everybody: Vec<String> = others.iter().chain(restricted.keys()).map(|n| format!("\"{n}\"")).collect();
     let _ = writeln!(subjects, "      {{ id: \"members\", cert_common_names: [{}] }},", everybody.join(", "));
-    let _ = writeln!(policies, "      {{ id: \"graph\", rules: [\"graph\"], subjects: [\"members\"] }},");
+    let _ = writeln!(
+        policies,
+        "      {{ id: \"graph\", rules: [\"graph\", \"rewire_answer\", \"rewire_asked\"], subjects: [\"members\"] }},"
+    );
     if !others.is_empty() {
         let names: Vec<String> = others.iter().map(|n| format!("\"{n}\"")).collect();
         let _ = writeln!(subjects, "      {{ id: \"unrestricted\", cert_common_names: [{}] }},", names.join(", "));
         let _ = writeln!(
             policies,
-            "      {{ id: \"unrestricted\", rules: [\"everything\"], subjects: [\"unrestricted\"] }},"
+            "      {{ id: \"unrestricted\", rules: [\"everything\", \"rewire_all\"], subjects: [\"unrestricted\"] }},"
         );
     }
     for (i, (machine, r)) in restricted.iter().enumerate() {
@@ -120,6 +141,10 @@ pub fn control(restricted: &Access, others: &[String]) -> String {
         let mut served = service_keys(&r.serve);
         add(&mut rules, "serve_in", "\"declare_queryable\", \"reply\"", "\"ingress\"", served.clone());
         add(&mut rules, "serve_out", "\"query\"", "\"egress\"", std::mem::take(&mut served));
+        // Asking to rewire the components it is allowed, and their answers.
+        let rewire: Vec<String> = r.rewire.iter().map(|n| rewire_keys(n)).collect();
+        add(&mut rules, "rewire_in", "\"query\"", "\"ingress\"", rewire.clone());
+        add(&mut rules, "rewire_out", "\"reply\", \"declare_queryable\"", "\"egress\"", rewire);
         let _ = writeln!(subjects, "      {{ id: \"m{i}\", cert_common_names: [\"{machine}\"] }},");
         if !ids.is_empty() {
             let _ = writeln!(policies, "      {{ id: \"m{i}\", rules: [{}], subjects: [\"m{i}\"] }},", ids.join(", "));
@@ -143,9 +168,13 @@ pub fn inject(config: &str, fragment: &str) -> Result<String, String> {
 pub fn describe(restricted: &Access) -> String {
     let mut out = String::new();
     for (machine, r) in restricted {
-        for (what, names) in
-            [("publish", &r.publish), ("subscribe", &r.subscribe), ("call", &r.call), ("serve", &r.serve)]
-        {
+        for (what, names) in [
+            ("publish", &r.publish),
+            ("subscribe", &r.subscribe),
+            ("call", &r.call),
+            ("serve", &r.serve),
+            ("rewire", &r.rewire),
+        ] {
             let list = if names.is_empty() { "nothing".to_string() } else { names.join(", ") };
             let _ = writeln!(out, "{machine} {what} {list}");
         }
@@ -156,6 +185,15 @@ pub fn describe(restricted: &Access) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn components_become_the_keys_of_their_rewiring() {
+        assert_eq!(rewire_keys("/listener"), "@crom_rewire/*/*/listener");
+        assert_eq!(rewire_keys("/nav/planner"), "@crom_rewire/*/*/nav/planner");
+        assert_eq!(rewire_keys("/nav/*"), "@crom_rewire/*/*/nav/*/**");
+        assert_eq!(rewire_keys("/cam*"), "@crom_rewire/*/*/cam$*/**");
+        assert_eq!(rewire_keys("/*"), "@crom_rewire/*/*/*/**");
+    }
 
     #[test]
     fn names_become_the_keys_of_their_data() {
@@ -176,6 +214,7 @@ mod tests {
                 subscribe: vec!["/odom".into(), "/map*".into()],
                 call: vec!["/navigate".into()],
                 serve: vec![],
+                rewire: vec!["/nav/*".into(), "/listener".into()],
             },
         );
         let text = control(&access, &["robot".into(), "base".into()]);
@@ -186,7 +225,15 @@ mod tests {
         // Reading an action it calls: its feedback and status.
         assert!(text.contains("\"*/navigate/_action/$*/**/$*dds_$*/*/**\""), "{text}");
         assert!(!text.contains("m0_serve"), "nothing to serve: no rule");
-        assert!(text.contains("rules: [\"graph\"], subjects: [\"members\"]"));
+        // Rewiring: what it may ask, every daemon answering for its own, everything for the others.
+        assert!(text.contains("id: \"m0_rewire_in\", permission: \"allow\", messages: [\"query\"], flows: [\"ingress\"], key_exprs: [\"@crom_rewire/*/*/nav/*/**\", \"@crom_rewire/*/*/listener\"]"), "{text}");
+        assert!(text.contains("id: \"m0_rewire_out\""), "{text}");
+        assert!(
+            text.contains("rules: [\"graph\", \"rewire_answer\", \"rewire_asked\"], subjects: [\"members\"]"),
+            "{text}"
+        );
+        assert!(text.contains("rules: [\"everything\", \"rewire_all\"], subjects: [\"unrestricted\"]"), "{text}");
+
         assert!(text.contains("{ id: \"members\", cert_common_names: [\"robot\", \"base\", \"laptop\"] }"), "{text}");
         // Nobody else: nothing but the graph for the restricted, and no unrestricted subject.
         let alone = control(&access, &[]);
@@ -211,10 +258,13 @@ mod tests {
     #[test]
     fn rights_in_words() {
         let mut access = Access::new();
-        access.insert("laptop".into(), Rights { publish: vec!["/a".into(), "/b".into()], ..Rights::default() });
+        access.insert(
+            "laptop".into(),
+            Rights { publish: vec!["/a".into(), "/b".into()], rewire: vec!["/nav/*".into()], ..Rights::default() },
+        );
         assert_eq!(
             describe(&access),
-            "laptop publish /a, /b\nlaptop subscribe nothing\nlaptop call nothing\nlaptop serve nothing\n"
+            "laptop publish /a, /b\nlaptop subscribe nothing\nlaptop call nothing\nlaptop serve nothing\nlaptop rewire /nav/*\n"
         );
     }
 }

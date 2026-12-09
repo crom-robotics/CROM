@@ -305,6 +305,9 @@ impl Gateway {
             })
             .map_err(GatewayError::Session)?;
         let presence = session.declare_token(&format!("{daemons_key}/{zid}/{host}")).map_err(GatewayError::Session)?;
+        // Rewiring for the programs of this machine and the daemons of the others.
+        let rewire = crate::rewire::Rewire::start(&session, &config.domain, &zid, &host, hosts.clone())
+            .map_err(|e| GatewayError::Io(std::io::Error::other(e)))?;
 
         // The clock of the domain: read to stamp what comes from outside, and driven by
         // `/clock` when it has to be (see `sync_clock`). A new daemon starts unpinned.
@@ -336,6 +339,7 @@ impl Gateway {
             host,
             _daemons: daemons,
             _presence: presence,
+            _rewire: rewire,
             _lock: lock,
             written_graph: None,
             next_id: 0,
@@ -488,6 +492,8 @@ struct State {
     host: String,
     _daemons: Subscriber,
     _presence: Token,
+    // Rewiring for this machine's programs and the other daemons; goes with the state.
+    _rewire: crate::rewire::Rewire,
     // Held for as long as the gateway runs.
     _lock: crom_shm::FileLock,
     // Text of the graph snapshot on disk, to rewrite it only when it changes.

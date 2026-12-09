@@ -138,6 +138,23 @@ fn a_component_has_one_main_cycle_and_others_with_a_name() {
     let _theirs = Cycle::for_component_as(&d, "fast", every(1)).unwrap();
 }
 
+// Shuts the component down if the test fails, so that its cycles end and the scope that
+// runs them returns.
+struct EndOnPanic<'a>(&'a TestDomain, &'a str);
+
+impl Drop for EndOnPanic<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        // Nothing here may panic again: that would abort the whole test binary.
+        let found = crom_shm::scan_status(&self.0.domain().status_dir()).unwrap_or_default();
+        if let Some((path, _)) = found.into_iter().find(|(_, info)| info.name == self.1) {
+            let _ = crom_shm::request(&path, Transition::Shutdown as u64, Duration::from_secs(5));
+        }
+    }
+}
+
 #[test]
 fn the_cycles_with_a_name_follow_the_life_cycle_the_main_one_drives() {
     let t = TestDomain::new();
@@ -146,6 +163,9 @@ fn the_cycles_with_a_name_follow_the_life_cycle_the_main_one_drives() {
     let (slow, fast) = (AtomicU64::new(0), AtomicU64::new(0));
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // An assertion that fails ends the cycles too: otherwise the scope waits for them
+        // for ever, and the failure is never told.
+        let _end = EndOnPanic(&t, "/robot");
         let quick = scope.spawn(|| {
             c.run_as("fast", every(1), (), |ctx, ()| {
                 fast.fetch_add(1, Ordering::SeqCst);

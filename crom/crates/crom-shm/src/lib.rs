@@ -115,6 +115,8 @@ mod layout;
 #[cfg(not(loom))]
 mod lock;
 #[cfg(not(loom))]
+pub mod mailbox;
+#[cfg(not(loom))]
 mod map;
 #[cfg(not(loom))]
 mod proc;

@@ -1061,10 +1061,11 @@ fn network_says_what_leaves_and_enters_the_machine_and_cromd_is_told() {
 fn access_says_what_each_named_machine_may_do_and_needs_security() {
     let text = KOBUKI.replace(
         "machines:\n",
-        "security: on\naccess:\n  laptop:\n    publish: [/goal_pose]\n    subscribe: [/odom, /map*]\n    call: [/navigate]\nmachines:\n",
+        "security: on\naccess:\n  laptop:\n    publish: [/goal_pose]\n    subscribe: [/odom, /map*]\n    call: [/navigate]\n    rewire: [/nav/*]\nmachines:\n",
     );
     let s = System::parse(&text).unwrap();
     let laptop = &s.access["laptop"];
+    assert_eq!(laptop.rewire, ["/nav/*"]);
     assert_eq!(laptop.publish, ["/goal_pose"]);
     assert_eq!(laptop.subscribe, ["/odom", "/map*"]);
     assert_eq!(laptop.call, ["/navigate"]);
@@ -1075,6 +1076,8 @@ fn access_says_what_each_named_machine_may_do_and_needs_security() {
     assert!(has(&bad, "access: it needs security: on"), "{bad:?}");
     let bad = errors(&text.replace("call: [/navigate]", "drive: [/cmd_vel]"));
     assert!(has(&bad, "access.laptop: unknown key 'drive'"), "{bad:?}");
+    let bad = errors(&text.replace("rewire: [/nav/*]", "rewire: [nav]"));
+    assert!(has(&bad, "access.laptop.rewire: 'nav' is not a name from the root"), "{bad:?}");
     let bad = errors(&text.replace("publish: [/goal_pose]", "publish: [goal_pose]"));
     assert!(has(&bad, "access.laptop.publish: 'goal_pose' is not a name from the root"), "{bad:?}");
     let bad = errors(&text.replace("  laptop:\n", "  \"lap top\":\n"));

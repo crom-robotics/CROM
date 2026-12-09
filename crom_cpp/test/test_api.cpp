@@ -314,6 +314,7 @@ TEST(Api, components_are_rewired_from_outside)
   ASSERT_EQ(all.size(), 1u);
   EXPECT_EQ(all[0].node, "/listener");
   EXPECT_EQ(all[0].pid, static_cast<std::uint32_t>(getpid()));
+  EXPECT_FALSE(all[0].machine.empty());
   ASSERT_EQ(all[0].ports.size(), 1u);
   EXPECT_FALSE(all[0].ports[0].output);
   EXPECT_EQ(all[0].ports[0].declared, "/chatter");

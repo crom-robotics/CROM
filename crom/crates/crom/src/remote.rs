@@ -18,6 +18,11 @@
 //! A request is done by each port the next time it is used (between cycles, in a
 //! component that runs them) and answered. All its rules are done or none: if one
 //! cannot be, those that were are undone.
+//!
+//! A component of another machine is reached through the daemons: this program asks its
+//! `cromd` (a mailbox in shared memory), which asks the `cromd` of that machine, which
+//! does it there. A component is looked for on this machine first; `machine:/node` names
+//! one of another machine (the name `crom remap` shows for it).
 
 use crate::Error;
 use crom_core::domain::Domain;
@@ -43,6 +48,8 @@ pub struct PortView {
 /// A component of the domain and its ports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComponentPorts {
+    /// The machine it runs on, as its daemon names it (its host name by default).
+    pub machine: String,
     /// Its full name.
     pub node: String,
     /// Its process.
@@ -64,18 +71,50 @@ pub struct Remapped {
     pub now: String,
 }
 
-fn view(info: ControlInfo) -> ComponentPorts {
+fn view(info: ControlInfo, machine: &str) -> ComponentPorts {
     let ports = info
         .ports
         .into_iter()
         .map(|p| PortView { output: p.output, declared: p.declared, current: p.current, ros_type: p.ros_type })
         .collect();
-    ComponentPorts { node: info.node, pid: info.pid, ports }
+    ComponentPorts { machine: machine.to_string(), node: info.node, pid: info.pid, ports }
 }
 
-/// The components of `domain` that can be rewired, and their ports.
+/// The name of this machine as a daemon gives it by default: its host name, with what
+/// cannot go in a key of the network made `_`.
+pub fn machine_label(given: Option<&str>) -> String {
+    let name = match given {
+        Some(name) => name.to_string(),
+        None => std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default(),
+    };
+    let label: String = name
+        .trim()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+        .collect();
+    if label.is_empty() {
+        "unknown".to_string()
+    } else {
+        label
+    }
+}
+
+/// How long a daemon gathers what the others say of their components.
+pub const GATHER: Duration = Duration::from_secs(1);
+
+/// The components that can be rewired, and their ports: of every machine of the domain if
+/// this one has a daemon, of this one otherwise.
 pub fn ports(domain: &Domain) -> Vec<ComponentPorts> {
-    control::controls(&domain.control_dir()).into_iter().map(view).collect()
+    match crom_shm::mailbox::ask(&domain.daemon_mailbox(), &wire::Request::Ports.text(), GATHER * 3) {
+        Ok(Ok(text)) => wire::parse_ports(&text),
+        _ => ports_here(domain, &machine_label(None)),
+    }
+}
+
+/// The components of this machine (named `machine`) only.
+#[doc(hidden)]
+pub fn ports_here(domain: &Domain, machine: &str) -> Vec<ComponentPorts> {
+    control::controls(&domain.control_dir()).into_iter().map(|c| view(c, machine)).collect()
 }
 
 fn fail(reason: String) -> Error {
@@ -120,6 +159,76 @@ fn resolve_for(fqn: &str, name: &str) -> Result<String, Error> {
 /// All or nothing: on any failure, what was done is undone, and the error says why for
 /// each rule.
 pub fn remap(
+    domain: &Domain,
+    node: &str,
+    rules: &[(&str, &str)],
+    when_ready: Option<Duration>,
+    timeout: Duration,
+) -> Result<Vec<Remapped>, Error> {
+    let (machine, node) = split_machine(node)?;
+    let request = |fqn: String| wire::Request::Remap {
+        machine: machine.clone(),
+        node: fqn,
+        rules: rules.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+        when_ready,
+        timeout,
+    };
+    route(domain, machine.as_deref(), node, request, |fqn| remap_here(domain, fqn, rules, when_ready, timeout), timeout)
+}
+
+// `machine:/node`, or a node of this machine.
+fn split_machine(node: &str) -> Result<(Option<String>, &str), Error> {
+    match node.split_once(':') {
+        Some((machine, rest)) => {
+            let fine = !machine.is_empty()
+                && machine.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.');
+            if !fine {
+                return Err(fail(format!("'{machine}' is not the name of a machine")));
+            }
+            Ok((Some(machine.to_string()), rest))
+        }
+        None => Ok((None, node)),
+    }
+}
+
+// Here if it is here (and no machine is named); through the daemon otherwise.
+fn route(
+    domain: &Domain,
+    machine: Option<&str>,
+    node: &str,
+    request: impl FnOnce(String) -> wire::Request,
+    here: impl FnOnce(&str) -> Result<Vec<Remapped>, Error>,
+    timeout: Duration,
+) -> Result<Vec<Remapped>, Error> {
+    let fqn = names::resolve("/", "crom", node)?;
+    let local = find(domain, &fqn);
+    if machine.is_none() {
+        match &local {
+            Ok(_) => return here(&fqn),
+            // A ROS 2 node here, or two components of one name here: said as it is.
+            Err(e) if !e.to_string().ends_with("runs here") => return local.map(|_| Vec::new()),
+            Err(_) => {}
+        }
+    }
+    match crom_shm::mailbox::ask(&domain.daemon_mailbox(), &request(fqn.clone()).text(), timeout + GATHER * 3) {
+        Ok(Ok(text)) => Ok(wire::parse_remapped(&text)),
+        Ok(Err(reason)) => Err(fail(reason)),
+        Err(crom_shm::mailbox::MailboxError::Nobody | crom_shm::mailbox::MailboxError::Dead) => match machine {
+            Some(m) if m != machine_label(None) => {
+                Err(fail(format!("no cromd here to reach {m}: start one (a component starts it)")))
+            }
+            Some(_) => local.and_then(|_| here(&fqn)),
+            None => {
+                Err(fail(format!("no component called {fqn} runs here, and no cromd here looks on other machines")))
+            }
+        },
+        Err(e) => Err(fail(format!("cromd here: {e}"))),
+    }
+}
+
+/// [`remap`] of a component of this machine only.
+#[doc(hidden)]
+pub fn remap_here(
     domain: &Domain,
     node: &str,
     rules: &[(&str, &str)],
@@ -213,6 +322,14 @@ pub fn remap(
 
 /// Points every port of component `node` back where it was declared.
 pub fn reset(domain: &Domain, node: &str, timeout: Duration) -> Result<Vec<Remapped>, Error> {
+    let (machine, node) = split_machine(node)?;
+    let request = |fqn: String| wire::Request::Reset { machine: machine.clone(), node: fqn, timeout };
+    route(domain, machine.as_deref(), node, request, |fqn| reset_here(domain, fqn, timeout), timeout)
+}
+
+/// [`reset`] of a component of this machine only.
+#[doc(hidden)]
+pub fn reset_here(domain: &Domain, node: &str, timeout: Duration) -> Result<Vec<Remapped>, Error> {
     let (info, fqn) = find(domain, node)?;
     let rules: Vec<(&str, &str)> = info
         .ports
@@ -220,5 +337,210 @@ pub fn reset(domain: &Domain, node: &str, timeout: Duration) -> Result<Vec<Remap
         .filter(|p| p.current != p.declared)
         .map(|p| (p.declared.as_str(), p.declared.as_str()))
         .collect();
-    remap(domain, &fqn, &rules, None, timeout)
+    remap_here(domain, &fqn, &rules, None, timeout)
+}
+
+/// The texts that travel between a program and its daemon, and between daemons.
+#[doc(hidden)]
+pub mod wire {
+    use super::{ComponentPorts, PortView, Remapped};
+    use std::time::Duration;
+
+    /// What is asked.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Request {
+        /// The components of every machine.
+        Ports,
+        /// Rules for a component, of a machine if named.
+        Remap {
+            /// The machine, if named.
+            machine: Option<String>,
+            /// Its full name.
+            node: String,
+            /// Port and target.
+            rules: Vec<(String, String)>,
+            /// Inputs wait for data this long.
+            when_ready: Option<Duration>,
+            /// How long it may take.
+            timeout: Duration,
+        },
+        /// Every port of a component back where it was declared.
+        Reset {
+            /// The machine, if named.
+            machine: Option<String>,
+            /// Its full name.
+            node: String,
+            /// How long it may take.
+            timeout: Duration,
+        },
+    }
+
+    fn ns(d: Duration) -> u64 {
+        u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    impl Request {
+        /// As it travels: one line, fields by tabs.
+        pub fn text(&self) -> String {
+            match self {
+                Request::Ports => "ports".to_string(),
+                Request::Remap { machine, node, rules, when_ready, timeout } => {
+                    let rules: Vec<String> = rules.iter().map(|(a, b)| format!("{a}:={b}")).collect();
+                    format!(
+                        "remap\t{}\t{node}\t{}\t{}\t{}",
+                        machine.as_deref().unwrap_or(""),
+                        when_ready.map_or(0, ns),
+                        ns(*timeout),
+                        rules.join(" ")
+                    )
+                }
+                Request::Reset { machine, node, timeout } => {
+                    format!("reset\t{}\t{node}\t{}", machine.as_deref().unwrap_or(""), ns(*timeout))
+                }
+            }
+        }
+
+        /// What `text` asks; `None` if it is not a request.
+        pub fn parse(text: &str) -> Option<Request> {
+            let f: Vec<&str> = text.split('\t').collect();
+            let machine = |m: &str| (!m.is_empty()).then(|| m.to_string());
+            let duration = |n: &str| n.parse::<u64>().ok().map(Duration::from_nanos);
+            match f.as_slice() {
+                ["ports"] => Some(Request::Ports),
+                ["remap", m, node, wait, timeout, rules] => {
+                    let mut pairs = Vec::new();
+                    for rule in rules.split_whitespace() {
+                        let (a, b) = rule.split_once(":=")?;
+                        pairs.push((a.to_string(), b.to_string()));
+                    }
+                    let wait = duration(wait)?;
+                    Some(Request::Remap {
+                        machine: machine(m),
+                        node: node.to_string(),
+                        rules: pairs,
+                        when_ready: (!wait.is_zero()).then_some(wait),
+                        timeout: duration(timeout)?,
+                    })
+                }
+                ["reset", m, node, timeout] => {
+                    Some(Request::Reset { machine: machine(m), node: node.to_string(), timeout: duration(timeout)? })
+                }
+                _ => None,
+            }
+        }
+    }
+
+    /// Components and their ports: a line `node\tpid\tmachine`, then
+    /// `\tin|out\tdeclared\tcurrent\ttype` per port.
+    pub fn ports_text(components: &[ComponentPorts]) -> String {
+        let mut out = String::new();
+        for c in components {
+            out.push_str(&format!("{}\t{}\t{}\n", c.node, c.pid, c.machine));
+            for p in &c.ports {
+                let way = if p.output { "out" } else { "in" };
+                out.push_str(&format!("\t{way}\t{}\t{}\t{}\n", p.declared, p.current, p.ros_type));
+            }
+        }
+        out
+    }
+
+    /// What [`ports_text`] wrote.
+    pub fn parse_ports(text: &str) -> Vec<ComponentPorts> {
+        let mut out: Vec<ComponentPorts> = Vec::new();
+        for line in text.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            match f.as_slice() {
+                [node, pid, machine] => out.push(ComponentPorts {
+                    machine: machine.to_string(),
+                    node: node.to_string(),
+                    pid: pid.parse().unwrap_or(0),
+                    ports: Vec::new(),
+                }),
+                ["", way, declared, current, ros_type] => {
+                    if let Some(c) = out.last_mut() {
+                        c.ports.push(PortView {
+                            output: *way == "out",
+                            declared: declared.to_string(),
+                            current: current.to_string(),
+                            ros_type: ros_type.to_string(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// What changed: a line `in|out\tport\tbefore\tnow` per port.
+    pub fn remapped_text(done: &[Remapped]) -> String {
+        done.iter()
+            .map(|d| format!("{}\t{}\t{}\t{}\n", if d.output { "out" } else { "in" }, d.port, d.before, d.now))
+            .collect()
+    }
+
+    /// What [`remapped_text`] wrote.
+    pub fn parse_remapped(text: &str) -> Vec<Remapped> {
+        text.lines()
+            .filter_map(|line| match line.split('\t').collect::<Vec<_>>().as_slice() {
+                [way, port, before, now] => Some(Remapped {
+                    output: *way == "out",
+                    port: port.to_string(),
+                    before: before.to_string(),
+                    now: now.to_string(),
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn requests_and_answers_travel_whole() {
+            let requests = [
+                Request::Ports,
+                Request::Remap {
+                    machine: Some("robot-b".into()),
+                    node: "/nav/planner".into(),
+                    rules: vec![("/scan".into(), "/back".into()), ("odom".into(), "/o2".into())],
+                    when_ready: Some(Duration::from_millis(1500)),
+                    timeout: Duration::from_secs(5),
+                },
+                Request::Remap {
+                    machine: None,
+                    node: "/l".into(),
+                    rules: vec![],
+                    when_ready: None,
+                    timeout: Duration::from_nanos(1),
+                },
+                Request::Reset { machine: None, node: "/l".into(), timeout: Duration::from_secs(2) },
+            ];
+            for r in requests {
+                assert_eq!(Request::parse(&r.text()), Some(r.clone()), "{}", r.text());
+            }
+            for bad in ["", "ports\tx", "remap\t\t/l\tx\t1\t", "remap\t\t/l\t0\t1\ta=b", "reset\t\t/l", "fly"] {
+                assert_eq!(Request::parse(bad), None, "{bad:?}");
+            }
+            let ports = vec![
+                ComponentPorts {
+                    machine: "a".into(),
+                    node: "/x".into(),
+                    pid: 7,
+                    ports: vec![PortView {
+                        output: true,
+                        declared: "/o".into(),
+                        current: "/o2".into(),
+                        ros_type: "t/msg/T".into(),
+                    }],
+                },
+                ComponentPorts { machine: "b".into(), node: "/y".into(), pid: 8, ports: vec![] },
+            ];
+            assert_eq!(parse_ports(&ports_text(&ports)), ports);
+            let done = vec![Remapped { output: false, port: "/a".into(), before: "/a".into(), now: "/b".into() }];
+            assert_eq!(parse_remapped(&remapped_text(&done)), done);
+        }
+    }
 }

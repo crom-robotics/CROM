@@ -427,7 +427,7 @@ complete programs.
 For a program that rewires others while they run (a GUI, a supervisor), what `crom remap`
 does: `crom.remote.ports()` (each component and its ports: declared, current, type),
 `crom.remote.remap(node, {port: topic}, when_ready=None, timeout=5.0)` and
-`crom.remote.reset(node)`. All or nothing; a failure is a `crom.Error` that says why.
+`crom.remote.reset(node)`. A component of another machine is reached through the daemons, named `machine:/node` if it is not on this one only. All or nothing; a failure is a `crom.Error` that says why.
 Example: `switchboard_py`.
 
 ## Lifetime and threads

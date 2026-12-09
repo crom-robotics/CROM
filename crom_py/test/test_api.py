@@ -1678,7 +1678,7 @@ def test_components_are_rewired_from_outside(domain, monkeypatch):
     thread.start()
     try:
         [found] = crom.remote.ports()
-        assert found.node == '/listener' and found.pid == os.getpid()
+        assert found.node == '/listener' and found.pid == os.getpid() and found.machine
         assert found.ports == (crom.remote.Port(False, '/chatter', '/chatter', 'std_msgs/msg/String'),)
         done = crom.remote.remap('/listener', {'/chatter': '/other'})
         assert done == [crom.remote.Remapped(False, '/chatter', '/chatter', '/other')]

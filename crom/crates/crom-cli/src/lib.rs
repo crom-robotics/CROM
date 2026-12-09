@@ -53,11 +53,15 @@ usage: crom <command>
                                     the system as a live map: boxes coloured by health,
                                     ─ topics, ═ services, ≡ actions, and what flows on them
   why <topic>                       what is going on with a topic
-  remap [<component>]               what each port reads or writes: declared → now
-  remap <component> <port>:=<topic>... [--when-ready S] [--timeout S]
+  remap [<component>] [--machine M]
+                                    what each port reads or writes, on every machine of
+                                    the domain: declared → now
+  remap <component> <port>:=<topic>... [--when-ready S] [--timeout S] [--machine M]
                                     point ports elsewhere while it runs, all together or
-                                    none; --when-ready: inputs switch once it has data
-  remap <component> --reset         every port back where it was declared
+                                    none; --when-ready: inputs switch once it has data;
+                                    --machine: of another machine (or `machine:/component`)
+  remap <component> --reset [--machine M]
+                                    every port back where it was declared
   check [--file F] [--timeout S] [<description>...]
                                     whether the components of crom.system.yaml fit together,
                                     from what each process declares (CROM_DESCRIBE): writers,
@@ -545,10 +549,12 @@ pub enum Command {
     },
     /// `check [--file F] [--live] [--timeout S] [<description>...]`
     Check(check::Request),
-    /// `remap [<component> [<port>:=<topic>...] [--when-ready S] [--timeout S] | --reset]`
+    /// `remap [<component> [<port>:=<topic>...] [--when-ready S] [--timeout S] | --reset] [--machine M]`
     Remap {
         /// The component; every one when not given.
         node: Option<String>,
+        /// The machine it runs on, when not this one or there are several.
+        machine: Option<String>,
         /// Each port (by the name it was declared with) and where to point it.
         rules: Vec<(String, String)>,
         /// Inputs switch only once their new topic has data, within this.
@@ -793,6 +799,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         ["remap", rest @ ..] => {
             let (mut node, mut rules, mut when_ready, mut timeout, mut reset) =
                 (None, Vec::new(), None, Duration::from_secs(5), false);
+            let mut machine = None;
             let mut it = rest.iter();
             while let Some(word) = it.next() {
                 match *word {
@@ -801,6 +808,9 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                     }
                     "--timeout" => timeout = Duration::from_secs_f64(number("--timeout", it.next())?.min(86_400.0)),
                     "--reset" => reset = true,
+                    "--machine" => {
+                        machine = Some(it.next().ok_or("remap: --machine needs the name of a machine")?.to_string())
+                    }
                     w if w.starts_with('-') => return Err(format!("remap: unexpected argument '{w}'")),
                     w if node.is_none() && !w.contains(":=") => node = Some(w.to_string()),
                     w => match w.split_once(":=") {
@@ -818,7 +828,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             if (reset || when_ready.is_some()) && node.is_none() {
                 return Err("remap: say which component".into());
             }
-            Ok(Command::Remap { node, rules, when_ready, timeout, reset })
+            Ok(Command::Remap { node, machine, rules, when_ready, timeout, reset })
         }
         ["lifecycle", "set", node, transition, rest @ ..] if !node.starts_with('-') => {
             let transition = crom::Transition::from_name(transition).ok_or_else(|| {
@@ -1239,23 +1249,39 @@ fn port_line(out: &mut String, output: bool, declared: &str, now: &str, ros_type
     let _ = writeln!(out, "  {way} {place:<40} {ros_type}");
 }
 
-/// `crom remap [<component>]`: the ports of every component, or of one.
-pub fn remap_list(domain: &Domain, node: Option<&str>) -> Result<String, String> {
+/// `machine:/node`, or the node and the machine apart (`--machine`): the one name.
+pub fn on_machine(node: &str, machine: Option<&str>) -> Result<String, String> {
+    match machine {
+        Some(_) if node.contains(':') => Err("remap: the machine twice: --machine, or machine:/component".into()),
+        Some(m) => Ok(format!("{m}:{node}")),
+        None => Ok(node.to_string()),
+    }
+}
+
+/// `crom remap [<component>] [--machine M]`: the ports of every component, or of one.
+pub fn remap_list(domain: &Domain, node: Option<&str>, machine: Option<&str>) -> Result<String, String> {
+    let (machine, node) = match node.and_then(|n| n.split_once(':')) {
+        Some((m, n)) if machine.is_none() => (Some(m), Some(n)),
+        _ => (machine, node),
+    };
     let node = node.map(|n| crom_core::names::resolve("/", "crom", n)).transpose().map_err(|e| e.to_string())?;
     let all = crom::remote::ports(domain);
-    let shown: Vec<_> = all.iter().filter(|c| node.as_ref().map_or(true, |n| &c.node == n)).collect();
-    if let (Some(n), true) = (&node, shown.is_empty()) {
-        // Said as remap says it: a ROS 2 node, or nothing there.
-        return Err(crom::remote::remap(domain, n, &[("/x", "/x")], None, Duration::ZERO)
-            .err()
-            .map_or_else(|| format!("no component called {n} runs here"), |e| e.to_string()));
+    let shown: Vec<_> = all
+        .iter()
+        .filter(|c| node.as_ref().map_or(true, |n| &c.node == n) && machine.map_or(true, |m| c.machine == m))
+        .collect();
+    if shown.is_empty() {
+        return match (&node, machine) {
+            (Some(n), _) => {
+                Err(format!("no component called {n} runs{}", machine.map_or(String::new(), |m| format!(" on {m}"))))
+            }
+            (None, Some(m)) => Err(format!("no component runs on {m}")),
+            (None, None) => Ok("no component runs here\n".to_string()),
+        };
     }
     let mut out = String::new();
-    if shown.is_empty() {
-        out.push_str("no component runs here\n");
-    }
     for c in shown {
-        let _ = writeln!(out, "{} (pid {})", c.node, c.pid);
+        let _ = writeln!(out, "{} on {} (pid {})", c.node, c.machine, c.pid);
         if c.ports.is_empty() {
             out.push_str("  (no ports)\n");
         }
@@ -1282,7 +1308,11 @@ pub fn remap_run(
         crom::remote::remap(domain, node, &rules, when_ready, timeout)
     }
     .map_err(|e| e.to_string())?;
-    let node = crom_core::names::resolve("/", "crom", node).map_err(|e| e.to_string())?;
+    // As it was named: with its machine, if it was.
+    let node = match node.split_once(':') {
+        Some((m, n)) => format!("{m}:{}", crom_core::names::resolve("/", "crom", n).map_err(|e| e.to_string())?),
+        None => crom_core::names::resolve("/", "crom", node).map_err(|e| e.to_string())?,
+    };
     let mut out = String::new();
     if done.is_empty() {
         let _ = writeln!(out, "{node}: nothing to change");

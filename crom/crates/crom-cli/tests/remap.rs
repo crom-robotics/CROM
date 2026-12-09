@@ -69,15 +69,23 @@ fn the_command_line_of_remap() {
     let five = Duration::from_secs(5);
     assert_eq!(
         remap("remap").unwrap(),
-        Command::Remap { node: None, rules: vec![], when_ready: None, timeout: five, reset: false }
+        Command::Remap { machine: None, node: None, rules: vec![], when_ready: None, timeout: five, reset: false }
     );
     assert_eq!(
         remap("remap /fusion").unwrap(),
-        Command::Remap { node: Some("/fusion".into()), rules: vec![], when_ready: None, timeout: five, reset: false }
+        Command::Remap {
+            machine: None,
+            node: Some("/fusion".into()),
+            rules: vec![],
+            when_ready: None,
+            timeout: five,
+            reset: false
+        }
     );
     assert_eq!(
         remap("remap fusion /scan:=/back odom:=/odom2 --when-ready 1.5 --timeout 2").unwrap(),
         Command::Remap {
+            machine: None,
             node: Some("fusion".into()),
             rules: vec![("/scan".into(), "/back".into()), ("odom".into(), "/odom2".into())],
             when_ready: Some(Duration::from_millis(1500)),
@@ -87,9 +95,24 @@ fn the_command_line_of_remap() {
     );
     assert_eq!(
         remap("remap /fusion --reset").unwrap(),
-        Command::Remap { node: Some("/fusion".into()), rules: vec![], when_ready: None, timeout: five, reset: true }
+        Command::Remap {
+            machine: None,
+            node: Some("/fusion".into()),
+            rules: vec![],
+            when_ready: None,
+            timeout: five,
+            reset: true
+        }
     );
+    match remap("remap /fusion --machine robot-b --reset").unwrap() {
+        Command::Remap { machine, .. } => assert_eq!(machine.as_deref(), Some("robot-b")),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(crom_cli::on_machine("/fusion", Some("robot-b")).unwrap(), "robot-b:/fusion");
+    assert_eq!(crom_cli::on_machine("robot-b:/fusion", None).unwrap(), "robot-b:/fusion");
+    assert!(crom_cli::on_machine("robot-b:/fusion", Some("robot-c")).unwrap_err().contains("the machine twice"));
     for (bad, part) in [
+        ("remap /fusion --machine", "--machine needs the name of a machine"),
         ("remap /scan:=/back", "say the component first"),
         ("remap /fusion /scan", "'/scan' is not port:=topic"),
         ("remap /fusion /scan:=", "is not port:=topic"),
@@ -145,14 +168,15 @@ impl Drop for Busy {
 fn what_remap_says_of_ports_and_of_what_it_changed() {
     let t = TestDomain::new();
     let d = t.domain();
-    assert_eq!(remap_list(&d, None).unwrap(), "no component runs here\n");
+    assert_eq!(remap_list(&d, None, None).unwrap(), "no component runs here\n");
+    let here = crom::remote::machine_label(None);
     let busy = Busy::new(&t, "fusion", "/scan", "/fused");
     let _empty = t.component("empty");
     let pid = std::process::id();
     assert_eq!(
-        remap_list(&d, None).unwrap(),
+        remap_list(&d, None, None).unwrap(),
         format!(
-            "/empty (pid {pid})\n  (no ports)\n/fusion (pid {pid})\n  in  {:<40} t/msg/Text\n  out {:<40} t/msg/Text\n",
+            "/empty on {here} (pid {pid})\n  (no ports)\n/fusion on {here} (pid {pid})\n  in  {:<40} t/msg/Text\n  out {:<40} t/msg/Text\n",
             "/scan", "/fused"
         )
     );
@@ -160,13 +184,33 @@ fn what_remap_says_of_ports_and_of_what_it_changed() {
     let rules = vec![("scan".to_string(), "/back".to_string())];
     assert_eq!(remap_run(&d, "fusion", &rules, None, five, false).unwrap(), "/fusion: in  /scan → /back (was /scan)\n");
     assert_eq!(
-        remap_list(&d, Some("/fusion")).unwrap(),
-        format!("/fusion (pid {pid})\n  in  {:<40} t/msg/Text\n  out {:<40} t/msg/Text\n", "/scan → /back", "/fused")
+        remap_list(&d, Some("/fusion"), None).unwrap(),
+        format!(
+            "/fusion on {here} (pid {pid})\n  in  {:<40} t/msg/Text\n  out {:<40} t/msg/Text\n",
+            "/scan → /back", "/fused"
+        )
     );
     assert_eq!(remap_run(&d, "/fusion", &[], None, five, true).unwrap(), "/fusion: in  /scan → /scan (was /back)\n");
     assert_eq!(remap_run(&d, "/fusion", &[], None, five, true).unwrap(), "/fusion: nothing to change\n");
-    let e = remap_list(&d, Some("/nobody")).unwrap_err();
-    assert_eq!(e, "remapping: no component called /nobody runs here");
+    let e = remap_list(&d, Some("/nobody"), None).unwrap_err();
+    assert_eq!(e, "no component called /nobody runs");
+    // By machine: this one by its name, and another that is not there.
+    assert!(remap_list(&d, Some(&format!("{here}:/fusion")), None).unwrap().starts_with("/fusion on "));
+    assert!(remap_list(&d, None, Some(&here)).unwrap().contains("/empty on "));
+    assert_eq!(remap_list(&d, None, Some("robot-z")).unwrap_err(), "no component runs on robot-z");
+    assert_eq!(
+        remap_list(&d, Some("/fusion"), Some("robot-z")).unwrap_err(),
+        "no component called /fusion runs on robot-z"
+    );
+    // Named with its machine, it says so; without a daemon, another machine cannot be reached.
+    let five = Duration::from_secs(5);
+    let named = format!("{here}:/fusion");
+    assert_eq!(
+        remap_run(&d, &named, &[("/scan".into(), "/b2".into())], None, five, false).unwrap(),
+        format!("{named}: in  /scan → /b2 (was /scan)\n")
+    );
+    let e = remap_run(&d, "robot-z:/fusion", &[("/scan".into(), "/b3".into())], None, five, false).unwrap_err();
+    assert!(e.contains("no cromd here to reach robot-z"), "{e}");
     let e = remap_run(&d, "/fusion", &[("/none".into(), "/x".into())], None, five, false).unwrap_err();
     assert!(e.contains("/fusion has no port /none (it has: /scan, /fused)"), "{e}");
     drop(busy);

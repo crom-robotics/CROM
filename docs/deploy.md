@@ -178,13 +178,16 @@ access:
     subscribe: [/odom, /scan, /tf, /map*]
     call: [/navigate_to_pose]   # services and actions, by name
     serve: []
+    rewire: [/viewer/*]         # components it may point elsewhere (crom remap), anywhere
 ```
 
 The rules go into the router and the nodes of the machine deployed, where they are checked
 for every message that comes in or goes out. What exists is always seen: a node of the
 laptop that publishes `/cmd_vel` appears in `ros2 topic list` and `crom graph`, and
 `crom why /cmd_vel` on the robot says that the access rules keep its data out. A `*` stays
-within one level of a name, but a trailing one also covers the levels below. `crom deploy
+within one level of a name, but a trailing one also covers the levels below. A machine not
+named may rewire any component (`crom remap`); one named, only those in `rewire:`; a
+request refused is said as not answered. `crom deploy
 --dry-run` writes the rules (`security/access.json5`) and them in words (`access.txt`).
 
 ## Is the robot ready? `crom doctor`

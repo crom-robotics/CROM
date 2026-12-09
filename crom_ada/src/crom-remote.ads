@@ -37,9 +37,10 @@ package Crom.Remote is
 
    --  A component that can be rewired, and its ports.
    type Component_Ports is record
-      Node  : Unbounded_String;
-      Pid   : Natural := 0;
-      Ports : Port_Vectors.Vector;
+      Node    : Unbounded_String;
+      Pid     : Natural := 0;
+      Ports   : Port_Vectors.Vector;
+      Machine : Unbounded_String;   --  "machine:/node" names it on its machine
    end record;
 
    package Component_Vectors is new Ada.Containers.Vectors (Positive, Component_Ports);
@@ -55,7 +56,7 @@ package Crom.Remote is
    package Remapped_Vectors is new Ada.Containers.Vectors (Positive, Remapped);
 
    --  The components of the domain (of ROS_DOMAIN_ID and CROM_SHM_DIR) that can be
-   --  rewired, and their ports.
+   --  rewired, of every machine if this one has a daemon, and their ports.
    function Ports return Component_Vectors.Vector;
 
    --  Points ports of component Node elsewhere. Rules: "port:=topic" rules separated by

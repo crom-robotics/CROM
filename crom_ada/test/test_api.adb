@@ -1224,7 +1224,8 @@ procedure Test_Api is
          end Reader;
          All_Of : constant Crom.Remote.Component_Vectors.Vector := Crom.Remote.Ports;
       begin
-         Check (Natural (All_Of.Length) = 1 and then To_String (All_Of.First_Element.Node) = "/listener", "seen");
+         Check (Natural (All_Of.Length) = 1 and then To_String (All_Of.First_Element.Node) = "/listener"
+                  and then Length (All_Of.First_Element.Machine) > 0, "seen, with its machine");
          declare
             P : constant Crom.Remote.Port := All_Of.First_Element.Ports.First_Element;
          begin

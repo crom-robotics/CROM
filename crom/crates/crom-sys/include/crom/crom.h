@@ -210,12 +210,13 @@ void crom_string_free(char * text);
  * domain of ROS_DOMAIN_ID and CROM_SHM_DIR. Each port does what it is asked the next
  * time it is read or written (between cycles, in a component that runs them).
  *
- * The components that can be rewired and their ports, as text: a line "node\tpid" per
- * component, then a line "\tin|out\tdeclared\tcurrent\ttype" per port of it. Free it
- * with crom_string_free(). */
+ * The components that can be rewired, of every machine if this one has a daemon, and
+ * their ports, as text: a line "node\tpid\tmachine" per component, then a line
+ * "\tin|out\tdeclared\tcurrent\ttype" per port of it. Free it with crom_string_free(). */
 crom_status_t crom_remote_ports(char ** text);
 
-/* Points ports of component `node` elsewhere: `rules` is "port:=topic" rules separated by
+/* Points ports of component `node` ("machine:/node" for one of another machine; one of
+ * this machine first otherwise) elsewhere: `rules` is "port:=topic" rules separated by
  * spaces, each port by the name it was declared with. Inputs switch only once their new
  * topic has data within `when_ready_ns`, if it is positive. Waits `timeout_ns` at most.
  * All or nothing: on failure nothing changed, and crom_last_error() says why for each

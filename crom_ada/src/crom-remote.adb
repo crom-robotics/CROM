@@ -116,8 +116,8 @@ package body Crom.Remote is
          N : Natural;
       begin
          Split (Line, F, N);
-         if N = 2 then
-            Result.Append ((Node => F (1), Pid => Natural'Value (To_String (F (2))), Ports => <>));
+         if N = 3 then
+            Result.Append ((Node => F (1), Pid => Natural'Value (To_String (F (2))), Ports => <>, Machine => F (3)));
          elsif N = 5 and then not Result.Is_Empty then
             declare
                Last : Component_Ports := Result.Last_Element;

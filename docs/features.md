@@ -158,6 +158,13 @@ $ crom remap /fusion --reset
 - `--when-ready S`: an input switches only once its new topic has data, within S seconds.
 - A remapping lasts while the process does; when started again, it follows its command
   line or `crom.system.yaml`. A ROS 2 node cannot be rewired while it runs: it is said.
+- **On every machine of the domain**: `crom remap` lists the components of all of them
+  (`/listener on robot-b`), and rewires one of another machine the same way. The program
+  asks its `cromd`, which asks the one of that machine, which does it there: all or
+  nothing as at home. A component is looked for on this machine first; `--machine robot-b`
+  (or `robot-b:/listener`, also in the API) names one of another machine, and a name on
+  several other machines has to be named so. With security on, `rewire:` in `access:` says
+  which components a restricted machine may rewire.
 
 ## Cycles with a contract
 

@@ -185,9 +185,9 @@ What each port of each component reads or writes, and pointing ports elsewhere w
 run: see [features](features.md#changing-connections-at-run-time).
 
 ```
-crom remap [<component>]
-crom remap <component> <port>:=<topic>... [--when-ready S] [--timeout S]
-crom remap <component> --reset
+crom remap [<component>] [--machine M]
+crom remap <component> <port>:=<topic>... [--when-ready S] [--timeout S] [--machine M]
+crom remap <component> --reset [--machine M]
 ```
 
 ## `crom check`

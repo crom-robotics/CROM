@@ -153,7 +153,7 @@ static ROOT: Cmd = group(
         many(
             "remap",
             &[Kind::Remappable, Kind::PortRule],
-            &[valued(&["--when-ready"], N), TIMEOUT, flag(&["--reset"])],
+            &[valued(&["--when-ready"], N), TIMEOUT, flag(&["--reset"]), valued(&["--machine"], N)],
         ),
         group("node", &[leaf("list", &[], &[])]),
         group(
@@ -678,7 +678,7 @@ mod tests {
         assert_eq!(w("remap "), s(&["/fusion", "/listener"]));
         assert_eq!(w("remap /fusion "), s(&["/fused:=", "/odom:=", "/scan:="]));
         assert_eq!(w("remap /fusion /scan:=/back "), s(&["/fused:=", "/odom:="]));
-        assert_eq!(w("remap /fusion --"), s(&["--reset", "--timeout", "--when-ready"]));
+        assert_eq!(w("remap /fusion --"), s(&["--machine", "--reset", "--timeout", "--when-ready"]));
         assert_eq!(w("param list "), s(&["/planner", "/talker"]));
         assert_eq!(w("param get /planner max"), s(&["max_accel", "max_speed"]));
         assert!(w("param set /planner max_speed ").is_empty(), "a value: nothing to offer");

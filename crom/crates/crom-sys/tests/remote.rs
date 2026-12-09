@@ -74,7 +74,17 @@ fn components_are_rewired_from_outside_through_the_c_interface() {
     let pid = std::process::id();
     let mut text = null_mut();
     assert_eq!(unsafe { crom_remote_ports(&mut text) }, CROM_OK, "{}", last_error());
-    assert_eq!(taken(text), format!("/listener\t{pid}\n\tin\t/chatter\t/chatter\tstd_msgs/msg/String\n"));
+    let here = crom::remote::machine_label(None);
+    assert_eq!(taken(text), format!("/listener\t{pid}\t{here}\n\tin\t/chatter\t/chatter\tstd_msgs/msg/String\n"));
+    // Named with its machine, the same.
+    let (named, back) = (c(&format!("{here}:/listener")), c("/chatter:=/chatter"));
+    assert_eq!(
+        unsafe { crom_remote_remap(named.as_ptr(), back.as_ptr(), 0, 1_000_000_000, &mut text) },
+        CROM_OK,
+        "{}",
+        last_error()
+    );
+    assert_eq!(taken(text), "in\t/chatter\t/chatter\t/chatter\n");
 
     let (node, rules) = (c("/listener"), c("/chatter:=/other"));
     let second = 1_000_000_000;
@@ -99,7 +109,10 @@ fn components_are_rewired_from_outside_through_the_c_interface() {
     assert!(last_error().contains("'/chatter' is not port:=topic"), "{}", last_error());
     let ghost = c("/ghost");
     assert_eq!(unsafe { crom_remote_remap(ghost.as_ptr(), rules.as_ptr(), 0, second, &mut text) }, CROM_ERR_NAME);
-    assert_eq!(last_error(), "remapping: no component called /ghost runs here");
+    assert_eq!(
+        last_error(),
+        "remapping: no component called /ghost runs here, and no cromd here looks on other machines"
+    );
     let no_port = c("/nothing:=/x");
     assert_eq!(unsafe { crom_remote_remap(node.as_ptr(), no_port.as_ptr(), 0, second, &mut text) }, CROM_ERR_NAME);
     assert!(last_error().contains("/listener has no port /nothing"), "{}", last_error());

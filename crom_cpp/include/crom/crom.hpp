@@ -2592,6 +2592,7 @@ struct Component
   std::string node;          ///< Its full name.
   std::uint32_t pid{0};      ///< Its process.
   std::vector<Port> ports;   ///< Its ports.
+  std::string machine;       ///< The machine it runs on (`machine:/node` names it there).
 };
 
 /// What a rule did.
@@ -2648,7 +2649,8 @@ inline std::vector<Remapped> remapped(const std::string & text)
 
 }  // namespace detail
 
-/// The components of the domain that can be rewired, and their ports.
+/// The components of the domain that can be rewired, and their ports: of every machine if
+/// this one has a daemon.
 inline std::vector<Component> ports()
 {
   char * text = nullptr;
@@ -2656,8 +2658,8 @@ inline std::vector<Component> ports()
   std::vector<Component> out;
   for (const auto & line : detail::lines(detail::taken(text))) {
     const auto f = detail::fields(line);
-    if (f.size() == 2) {
-      out.push_back(Component{f[0], static_cast<std::uint32_t>(std::stoul(f[1])), {}});
+    if (f.size() == 3) {
+      out.push_back(Component{f[0], static_cast<std::uint32_t>(std::stoul(f[1])), {}, f[2]});
     } else if (f.size() == 5 && !out.empty()) {
       out.back().ports.push_back(Port{f[1] == "out", f[2], f[3], f[4]});
     }

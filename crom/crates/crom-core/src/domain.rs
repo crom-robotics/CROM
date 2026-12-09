@@ -123,6 +123,11 @@ impl Domain {
         self.shm_dir.join("trace")
     }
 
+    /// The mailbox where programs ask the daemon of the domain (what is on other machines).
+    pub fn daemon_mailbox(&self) -> PathBuf {
+        self.shm_dir.join(".cromd.mailbox")
+    }
+
     /// File the daemon of the domain keeps locked while it runs: there is never more than one.
     pub fn daemon_lock(&self) -> PathBuf {
         self.shm_dir.join(".cromd.lock")

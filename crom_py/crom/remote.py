@@ -47,11 +47,12 @@ class Port:
 
 @dataclasses.dataclass(frozen=True)
 class Component:
-    """A component that can be rewired, and its ports."""
+    """A component that can be rewired, and its ports; `machine:/node` names it on its machine."""
 
     node: str
     pid: int
     ports: tuple
+    machine: str
 
 
 @dataclasses.dataclass(frozen=True)
@@ -89,15 +90,15 @@ def _remapped(text):
 
 
 def ports():
-    """The components of the domain that can be rewired, and their ports."""
+    """The components of the domain that can be rewired, and their ports: of every machine if this one has a daemon."""
     found = []
     for line in _taken(_lib.lib.crom_remote_ports).splitlines():
         fields = line.split('\t')
-        if len(fields) == 2:
-            found.append((fields[0], int(fields[1]), []))
+        if len(fields) == 3:
+            found.append((fields[0], int(fields[1]), [], fields[2]))
         elif len(fields) == 5 and found:
             found[-1][2].append(Port(fields[1] == 'out', fields[2], fields[3], fields[4]))
-    return [Component(node, pid, tuple(p)) for node, pid, p in found]
+    return [Component(node, pid, tuple(p), machine) for node, pid, p, machine in found]
 
 
 def remap(node, rules, when_ready=None, timeout=5.0):

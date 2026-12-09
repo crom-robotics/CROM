@@ -368,7 +368,7 @@ fn an_input_can_wait_for_data_on_its_new_topic_before_it_switches() {
 fn what_cannot_be_rewired_is_said() {
     let t = TestDomain::new();
     let e = remote::remap(&t.domain(), "/nobody", &[("/a", "/b")], None, WAIT).unwrap_err().to_string();
-    assert_eq!(e, "remapping: no component called /nobody runs here");
+    assert_eq!(e, "remapping: no component called /nobody runs here, and no cromd here looks on other machines");
     assert!(matches!(remote::remap(&t.domain(), "bad name", &[], None, WAIT), Err(Error::Name(_))));
     assert!(remote::reset(&t.domain(), "/nobody", WAIT).is_err());
     let c = t.component("alone");
