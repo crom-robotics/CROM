@@ -977,3 +977,60 @@ fn why_says_what_stays_on_this_machine_and_who_outside_waits_for_it() {
         .unwrap();
     assert!(!monitor::why(&t.view(), "/odom").contains("not sent outside"));
 }
+
+#[test]
+fn the_graph_shows_what_stays_here_while_somebody_outside_waits_for_it() {
+    let t = TestDomain::new();
+    let mut controller = t.component("/", "controller");
+    let mut cmd = controller.connect_out_dyn("/cmd_vel", TEXT, Options::default().local()).unwrap();
+    let mut odom = controller.connect_out_dyn("/odom", TEXT, Options::default()).unwrap();
+    cmd.set(&text("stop")).unwrap();
+    odom.set(&text("here")).unwrap();
+
+    // Nobody outside wants it: nothing to show.
+    t.outside(vec![]);
+    assert!(!monitor::graph(&t.view(), false).contains("kept"));
+
+    // Somebody outside reads both: the open one would flow through cromd, the kept one is
+    // an edge that carries nothing, and says why.
+    t.outside(vec![
+        entry(GraphKind::Subscription, "", "/teleop_monitor", "/cmd_vel", TEXT),
+        entry(GraphKind::Publisher, "", "/joystick", "/scan", TEXT),
+    ]);
+    let mut base = t.component("/", "base");
+    let _scan = base.connect_dyn("/scan", TEXT, Options::default().local()).unwrap();
+    let table = monitor::graph(&t.view(), false);
+    let kept: Vec<&str> = table.lines().filter(|l| l.ends_with("kept")).collect();
+    assert_eq!(kept.len(), 2, "{table}");
+    assert!(
+        kept.iter()
+            .any(|l| l.starts_with("/controller") && l.contains("/cmd_vel") && l.contains("/teleop_monitor [ros2]")),
+        "{table}"
+    );
+    assert!(
+        kept.iter().any(|l| l.starts_with("/joystick [ros2]") && l.contains("/scan") && l.contains("/base")),
+        "{table}"
+    );
+    let dot = monitor::graph(&t.view(), true);
+    assert!(dot.contains("[label=\"/cmd_vel (kept)\", style=dotted, color=orange]"), "{dot}");
+
+    // On the live map: a link to look at, with nothing on it, and the reason in its detail.
+    let model = crom_cli::livegraph::model::model(None, &t.view(), false);
+    let link = model.links.iter().find(|l| l.name == "/cmd_vel (kept here)").expect("the kept link");
+    assert_eq!((link.from.as_str(), link.to.as_str()), ("/controller", "/teleop_monitor [ros2]"));
+    assert_eq!((link.health, link.rate), (crom_cli::livegraph::model::Health::Warn, 0.0));
+    assert!(
+        link.detail.iter().any(|d| d.contains("not sent outside, declared local by its component")),
+        "{:?}",
+        link.detail
+    );
+    assert!(
+        link.detail
+            .iter()
+            .any(|d| d.contains("read outside by /teleop_monitor [ros2], but nothing written here leaves")),
+        "{:?}",
+        link.detail
+    );
+    let picture = crom_cli::livegraph::picture(None, &t.view(), false, false);
+    assert!(picture.contains("kept here"), "{picture}");
+}

@@ -277,6 +277,22 @@ pub fn model(before: Option<&View>, now: &View, all: bool) -> Model {
         if !all && is_infrastructure(&edge.topic) {
             continue;
         }
+        // Kept on this machine while somebody outside waits for it: nothing flows, and why.
+        if edge.via == "kept" {
+            let mut detail = vec![format!("{}: {} -> {}, kept on this machine", edge.topic, edge.from, edge.to)];
+            detail.extend(monitor::why(now, &edge.topic).lines().skip(1).map(|l| format!("  {}", l.trim_start())));
+            links.push(Link {
+                kind: LinkKind::Topic,
+                name: format!("{} (kept here)", edge.topic),
+                from: edge.from.clone(),
+                to: edge.to.clone(),
+                health: Health::Warn,
+                rate: 0.0,
+                back_rate: 0.0,
+                detail,
+            });
+            continue;
+        }
         // A topic that nobody reads is not a connection: it is told in its writer's detail.
         if edge.to == NOBODY {
             if let Some(b) = boxes.get_mut(&edge.from) {

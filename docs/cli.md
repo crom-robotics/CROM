@@ -172,6 +172,11 @@ published, endpoints that disagree on the type, no reader places left, readers t
 behind, publishers outside whose data has not arrived, `cromd` not running, and `cromd` not
 reaching the router (with security on: the router has to be secured too).
 
+What stays on this machine while somebody outside waits for it (an endpoint declared local,
+or a name the machine does not export or import) is a link of its own in `crom graph`,
+`(kept here)`, to look at, with the reason in its detail; `--table` and `--dot` show it as
+`kept`.
+
 ## `crom topic echo` and `crom topic hz`
 
 They read the messages, so unlike the commands above they join the topic as a reader.

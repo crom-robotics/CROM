@@ -606,7 +606,8 @@ pub struct Edge {
     pub topic: String,
     /// Who reads; `(nobody)` if the topic is only written.
     pub to: String,
-    /// `shm` inside the machine, `cromd` through the gateway, `-` when nothing flows.
+    /// `shm` inside the machine, `cromd` through the gateway, `-` when nothing flows, `kept`
+    /// when it stays on this machine while somebody outside waits for it.
     pub via: &'static str,
 }
 
@@ -661,6 +662,22 @@ pub fn edges(view: &View) -> Vec<Edge> {
             }
         }
     }
+    // What stays on this machine while somebody outside waits for it: an edge that carries
+    // nothing, so that it is seen (`via` "kept").
+    let policy = view.network.as_ref().map(|n| n.policy.clone()).unwrap_or_default();
+    for r in &view.records {
+        if policy.kept(r).is_none() || !alive(r.pid) {
+            continue;
+        }
+        let (kind, writer) = match r.direction {
+            Direction::Publisher => (GraphKind::Subscription, true),
+            _ => (GraphKind::Publisher, false),
+        };
+        for e in view.outside_of(kind, &r.topic) {
+            let (from, to) = if writer { (fqn(r), outside_label(e)) } else { (outside_label(e), fqn(r)) };
+            out.insert(Edge { from, topic: r.topic.clone(), to, via: "kept" });
+        }
+    }
     // Local readers that nothing feeds.
     for r in view.records.iter().filter(|r| r.direction == Direction::Subscription) {
         if !fed.contains(&(r.topic.clone(), fqn(r))) {
@@ -677,7 +694,11 @@ pub fn graph(view: &View, dot: bool) -> String {
     if dot {
         out.push_str("digraph crom {\n  rankdir=LR;\n  node [shape=box];\n");
         for e in &all {
-            let style = if e.via == "-" { ", style=dashed" } else { "" };
+            let style = match e.via {
+                "-" => ", style=dashed",
+                "kept" => ", style=dotted, color=orange",
+                _ => "",
+            };
             let _ = writeln!(
                 out,
                 "  {} -> {} [label={}{style}];",
