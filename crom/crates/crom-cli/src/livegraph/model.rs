@@ -104,6 +104,8 @@ pub struct Model {
     pub links: Vec<Link>,
     /// Whether the daemon is serving the domain (without it nothing outside is seen).
     pub daemon: bool,
+    /// What hides the outside although cromd runs: it does not reach the router.
+    pub unreached: Option<String>,
 }
 
 /// Topics every component has that say nothing of the system: hidden unless asked for.
@@ -489,7 +491,11 @@ pub fn model(before: Option<&View>, now: &View, all: bool) -> Model {
     let linked: BTreeSet<&str> = links.iter().flat_map(|l| [l.from.as_str(), l.to.as_str()]).collect();
     let boxes =
         boxes.into_values().filter(|b| b.kind == BoxKind::Component || linked.contains(b.id.as_str())).collect();
-    Model { boxes, links, daemon: now.outside.is_some() }
+    let unreached = now.network.as_ref().filter(|n| !n.reached).map(|n| {
+        let more = if n.security.starts_with("off") { "" } else { ", security on: crom security says how" };
+        format!("cromd does not reach the router ({}): nothing outside this machine is seen{more}", n.at)
+    });
+    Model { boxes, links, daemon: now.outside.is_some(), unreached }
 }
 
 // Links of one kind between the same two boxes are one line: its label is the first name

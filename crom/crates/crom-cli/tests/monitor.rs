@@ -862,3 +862,62 @@ fn services_are_listed_as_services_and_their_topics_stay_hidden() {
     assert!(monitor::topics(None, &view).is_empty());
     assert!(!monitor::ps(&view).contains("_crom_"));
 }
+
+#[test]
+fn why_and_the_map_say_when_cromd_does_not_reach_the_router_and_what_security_hides() {
+    let t = TestDomain::new();
+    t.outside(vec![]);
+    let mut talker = t.component("/", "talker");
+    let mut out = talker.connect_out_dyn("/chatter", TEXT, Options::default()).unwrap();
+    out.set(&text("hello")).unwrap();
+    let network = t.domain().daemon_network();
+
+    // Reached, without security: nothing to say.
+    std::fs::write(&network, "router reached\nat tcp/localhost:7447\nsecurity off\n").unwrap();
+    let fine = monitor::why(&t.view(), "/chatter");
+    assert!(!fine.contains("router"), "{fine}");
+    assert!(monitor::why(&t.view(), "/none").ends_with("nobody declares this topic\n"));
+
+    // Not reached, without security: maybe the router is secured.
+    std::fs::write(&network, "router not reached\nat tcp/localhost:7447\nsecurity off\n").unwrap();
+    let why = monitor::why(&t.view(), "/chatter");
+    assert!(
+        why.contains("  ! cromd does not reach the router (tcp/localhost:7447): ROS 2 nodes and other machines are out of reach; is it running? if it was started secured, cromd needs crom security enable\n"),
+        "{why}"
+    );
+    let none = monitor::why(&t.view(), "/none");
+    assert!(none.contains("nobody declares this topic (cromd does not reach the router"), "{none}");
+    let map = crom_cli::livegraph::picture(None, &t.view(), false, false);
+    assert!(
+        map.contains("(cromd does not reach the router (tcp/localhost:7447): nothing outside this machine is seen)"),
+        "{map}"
+    );
+
+    // Not reached, with security: the router has to be secured too.
+    std::fs::write(
+        &network,
+        "router not reached\nat as /s/session.json5 says\nsecurity on (crom security): /s/session.json5\n",
+    )
+    .unwrap();
+    let why = monitor::why(&t.view(), "/chatter");
+    assert!(
+        why.contains("security is on (crom security): /s/session.json5: the router has to be started with it too"),
+        "{why}"
+    );
+    let map = crom_cli::livegraph::picture(None, &t.view(), false, false);
+    assert!(map.contains("security on: crom security says how"), "{map}");
+
+    // Reached, with security: who has no certificate is not seen.
+    std::fs::write(&network, "router reached\nat tls/localhost:7447\nsecurity on (crom security): /s/session.json5\n")
+        .unwrap();
+    assert!(!monitor::why(&t.view(), "/chatter").contains("  ! "));
+    let none = monitor::why(&t.view(), "/none");
+    assert!(
+        none.contains("security is on: ROS 2 nodes without its certificates cannot join, and are not seen"),
+        "{none}"
+    );
+
+    // A file left by a daemon that is gone says nothing.
+    GraphSnapshot::remove(&t.dir);
+    assert!(t.view().network.is_none());
+}

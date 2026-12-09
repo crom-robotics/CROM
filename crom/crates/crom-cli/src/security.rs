@@ -1,0 +1,723 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! `crom security`: the network of ROS 2 nodes and CROM machines with mutual TLS, in one step.
+//!
+//! Off by default: a secured router does not let in a node without a certificate, and nobody
+//! sees it. `enable` makes a certificate authority of this user and a certificate for this
+//! machine, writes the Zenoh configurations of the router and of the sessions (those of
+//! `rmw_zenoh`, with TLS) and marks security as on, so `cromd` takes it. `disable` removes the
+//! mark and keeps the certificates. Every member trusts the authority, not a host name: the
+//! same certificates work whatever address a machine is reached at.
+
+use crom_core::security::{self as paths, ROUTER_VARIABLE, SESSION_VARIABLE};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Years the authority and the certificates are valid.
+const DAYS: &str = "3650";
+/// How long one openssl call may take.
+const OPENSSL_LIMIT: Duration = Duration::from_secs(60);
+
+/// What `crom security` was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    /// `crom security`: whether it is on and what is missing.
+    Status,
+    /// `crom security enable`
+    Enable,
+    /// `crom security disable`
+    Disable,
+}
+
+/// Reads the arguments after `security`.
+pub fn parse(args: &[&str]) -> Result<Request, String> {
+    match args {
+        [] | ["status"] => Ok(Request::Status),
+        ["enable"] => Ok(Request::Enable),
+        ["disable"] => Ok(Request::Disable),
+        [w, ..] => Err(format!("security: expected enable, disable or status, not '{w}'")),
+    }
+}
+
+/// The files of a secured network, in `dir`.
+#[derive(Debug, Clone)]
+pub struct Files {
+    /// Their directory.
+    pub dir: PathBuf,
+}
+
+impl Files {
+    /// Of the user (see [`crom_core::security::dir`]).
+    pub fn of_user() -> Result<Self, String> {
+        let dir = paths::dir().ok_or("security: no home directory: set CROM_SECURITY_DIR")?;
+        Ok(Files { dir })
+    }
+
+    /// The certificate of the authority, which every member trusts.
+    pub fn authority(&self) -> PathBuf {
+        self.dir.join("ca.pem")
+    }
+
+    /// Its key: whoever has it can let new members in.
+    pub fn authority_key(&self) -> PathBuf {
+        self.dir.join("ca.key")
+    }
+
+    /// The certificate of a member.
+    pub fn certificate(&self, member: &str) -> PathBuf {
+        self.dir.join(format!("{member}.pem"))
+    }
+
+    /// Its key.
+    pub fn key(&self, member: &str) -> PathBuf {
+        self.dir.join(format!("{member}.key"))
+    }
+}
+
+/// The member this machine is in its own directory.
+pub const THIS_MACHINE: &str = "machine";
+
+// Runs openssl in `dir`, with a time limit; its error output when it fails.
+fn openssl(dir: &Path, args: &[&str]) -> Result<(), String> {
+    let mut child = Command::new("openssl")
+        .current_dir(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            format!("cannot run openssl ({e}): it makes the certificates; install it (apt install openssl)")
+        })?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => {
+                let mut text = String::new();
+                if let Some(mut e) = child.stderr.take() {
+                    use std::io::Read;
+                    let _ = e.read_to_string(&mut text);
+                }
+                let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("no reason given");
+                return Err(format!("openssl {} failed: {first}", args.first().unwrap_or(&"")));
+            }
+            Ok(None) if start.elapsed() < OPENSSL_LIMIT => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("openssl did not finish in {OPENSSL_LIMIT:?}"));
+            }
+            Err(e) => return Err(format!("openssl: {e}")),
+        }
+    }
+}
+
+fn private(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| format!("cannot make {} private: {e}", path.display()))
+}
+
+/// The host name of this machine.
+pub fn host_name() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "localhost".to_string())
+}
+
+// A name that is safe in a certificate subject and a file name.
+fn valid_member(name: &str) -> Result<(), String> {
+    let ok = !name.is_empty()
+        && name.len() <= 63
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        && !name.starts_with('.');
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("'{name}' cannot name a member: letters, digits, '-', '_' and '.' only, up to 63"))
+    }
+}
+
+/// Makes the authority if there is none. True if it was made now.
+pub fn ensure_authority(files: &Files) -> Result<bool, String> {
+    let (cert, key) = (files.authority(), files.authority_key());
+    match (cert.exists(), key.exists()) {
+        (true, true) => return Ok(false),
+        (false, false) => {}
+        _ => {
+            return Err(format!(
+                "{} has half an authority ({} without {}): remove what is left, or put back what is missing",
+                files.dir.display(),
+                if cert.exists() { "ca.pem" } else { "ca.key" },
+                if cert.exists() { "ca.key" } else { "ca.pem" }
+            ))
+        }
+    }
+    let subject = format!("/CN=CROM authority of {}", host_name());
+    let made = openssl(
+        &files.dir,
+        &[
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-keyout",
+            "ca.key.new",
+            "-out",
+            "ca.pem.new",
+            "-days",
+            DAYS,
+            "-subj",
+            &subject,
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
+        ],
+    );
+    let new = |n: &str| files.dir.join(format!("{n}.new"));
+    if let Err(e) = made {
+        let _ = std::fs::remove_file(new("ca.key"));
+        let _ = std::fs::remove_file(new("ca.pem"));
+        return Err(e);
+    }
+    private(&new("ca.key"))?;
+    // The key last: an authority is there once both are.
+    std::fs::rename(new("ca.pem"), &cert).map_err(|e| format!("cannot write {}: {e}", cert.display()))?;
+    std::fs::rename(new("ca.key"), &key).map_err(|e| format!("cannot write {}: {e}", key.display()))?;
+    Ok(true)
+}
+
+/// Issues a certificate for `member`, signed by the authority, if it has none that the
+/// authority signed. True if it was made now.
+pub fn ensure_member(files: &Files, member: &str) -> Result<bool, String> {
+    valid_member(member)?;
+    let (cert, key) = (files.certificate(member), files.key(member));
+    let pem = |p: &Path| p.to_string_lossy().into_owned();
+    if cert.exists()
+        && key.exists()
+        && openssl(&files.dir, &["verify", "-CAfile", &pem(&files.authority()), &pem(&cert)]).is_ok()
+    {
+        return Ok(false);
+    }
+    let tmp = |ext: &str| format!("{member}.{ext}.new");
+    let ext = files.dir.join(format!("{member}.ext.new"));
+    std::fs::write(
+        &ext,
+        format!(
+            "subjectAltName=DNS:{member},DNS:localhost,IP:127.0.0.1,IP:::1\n\
+             basicConstraints=critical,CA:FALSE\n\
+             keyUsage=critical,digitalSignature,keyEncipherment\n\
+             extendedKeyUsage=serverAuth,clientAuth\n"
+        ),
+    )
+    .map_err(|e| format!("cannot write in {}: {e}", files.dir.display()))?;
+    let subject = format!("/CN={member}");
+    let made = openssl(
+        &files.dir,
+        &[
+            "req",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-keyout",
+            &tmp("key"),
+            "-out",
+            &tmp("csr"),
+            "-subj",
+            &subject,
+        ],
+    )
+    .and_then(|()| {
+        openssl(
+            &files.dir,
+            &[
+                "x509",
+                "-req",
+                "-in",
+                &tmp("csr"),
+                "-CA",
+                "ca.pem",
+                "-CAkey",
+                "ca.key",
+                "-set_serial",
+                &serial(),
+                "-out",
+                &tmp("pem"),
+                "-days",
+                DAYS,
+                "-extfile",
+                &tmp("ext"),
+            ],
+        )
+    });
+    let _ = std::fs::remove_file(&ext);
+    let _ = std::fs::remove_file(files.dir.join(tmp("csr")));
+    if let Err(e) = made {
+        let _ = std::fs::remove_file(files.dir.join(tmp("key")));
+        let _ = std::fs::remove_file(files.dir.join(tmp("pem")));
+        return Err(e);
+    }
+    private(&files.dir.join(tmp("key")))?;
+    for (from, to) in [(tmp("key"), &key), (tmp("pem"), &cert)] {
+        std::fs::rename(files.dir.join(from), to).map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+    }
+    Ok(true)
+}
+
+// A serial number nobody else used: time and process, in hex.
+fn serial() -> String {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("0x{:x}{:04x}", nanos, std::process::id() & 0xffff)
+}
+
+/// The installed default configuration of `rmw_zenoh` of a side (`SESSION` or `ROUTER`).
+pub fn installed_template(side: &str) -> Option<PathBuf> {
+    let mut prefixes = Vec::new();
+    for var in ["AMENT_PREFIX_PATH", "CONDA_PREFIX"] {
+        if let Some(v) = std::env::var_os(var) {
+            prefixes.extend(std::env::split_paths(&v));
+        }
+    }
+    prefixes
+        .into_iter()
+        .map(|p| p.join(format!("share/rmw_zenoh_cpp/config/DEFAULT_RMW_ZENOH_{side}_CONFIG.json5")))
+        .find(|p| p.is_file())
+}
+
+// JSON5 string of a path.
+fn quoted(p: &Path) -> String {
+    format!("\"{}\"", p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+// The TLS settings of a member: it presents its certificate on both sides and asks the
+// same of the other side; the name is not checked, the authority is.
+fn tls_entries(files: &Files, member: &str) -> Vec<(&'static str, String)> {
+    let (cert, key) = (quoted(&files.certificate(member)), quoted(&files.key(member)));
+    vec![
+        ("root_ca_certificate", quoted(&files.authority())),
+        ("listen_private_key", key.clone()),
+        ("listen_certificate", cert.clone()),
+        ("enable_mtls", "true".to_string()),
+        ("connect_private_key", key),
+        ("connect_certificate", cert),
+        ("verify_name_on_connect", "false".to_string()),
+    ]
+}
+
+/// The configuration `template` (a default one of `rmw_zenoh`) with TLS: its endpoints
+/// `tcp/<x>` named in `endpoints` become `tls/<x>`, and its TLS settings those of `member`.
+/// Every one of them must be found exactly once, outside comments.
+pub fn secure_template(template: &str, endpoints: &[&str], tls: &[(&str, String)]) -> Result<String, String> {
+    let mut found = vec![0usize; endpoints.len() + tls.len()];
+    let mut out = String::with_capacity(template.len() + 512);
+    for line in template.lines() {
+        let trimmed = line.trim();
+        let mut new = line.to_string();
+        if !trimmed.starts_with("//") {
+            let bare = trimmed.trim_end_matches(',');
+            for (i, e) in endpoints.iter().enumerate() {
+                if bare == format!("\"tcp/{e}\"") {
+                    new = line.replacen("\"tcp/", "\"tls/", 1);
+                    found[i] += 1;
+                }
+            }
+            for (i, (key, value)) in tls.iter().enumerate() {
+                if trimmed.starts_with(&format!("{key}:")) {
+                    let indent = &line[..line.len() - line.trim_start().len()];
+                    new = format!("{indent}{key}: {value},");
+                    found[endpoints.len() + i] += 1;
+                }
+            }
+        }
+        out.push_str(&new);
+        out.push('\n');
+    }
+    let names: Vec<String> =
+        endpoints.iter().map(|e| format!("endpoint tcp/{e}")).chain(tls.iter().map(|(k, _)| k.to_string())).collect();
+    let wrong: Vec<String> =
+        found.iter().zip(&names).filter(|(n, _)| **n != 1).map(|(n, what)| format!("{what} ({n} times)")).collect();
+    if wrong.is_empty() {
+        Ok(out)
+    } else {
+        Err(format!("not the configuration expected: {}", wrong.join(", ")))
+    }
+}
+
+// The settings of rmw_zenoh that matter, when its own file cannot be used.
+fn minimal(router: bool, files: &Files, member: &str) -> String {
+    let mut tls = String::new();
+    for (k, v) in tls_entries(files, member) {
+        let _ = writeln!(tls, "        {k}: {v},");
+    }
+    let (mode, endpoints) = if router {
+        ("router", "  listen: { endpoints: [\"tls/[::]:7447\"] },\n".to_string())
+    } else {
+        (
+            "peer",
+            "  connect: { endpoints: [\"tls/localhost:7447\"] },\n  listen: { endpoints: [\"tls/localhost:0\"] },\n"
+                .to_string(),
+        )
+    };
+    format!(
+        "// Made by crom security: rmw_zenoh's own configuration was not found.\n{{\n  mode: \"{mode}\",\n{endpoints}  \
+         scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: true }} }},\n  \
+         timestamping: {{ enabled: {{ router: true, peer: true, client: true }} }},\n  \
+         queries_default_timeout: 600000,\n  transport: {{\n    link: {{\n      tls: {{\n{tls}      }},\n    }},\n  }},\n}}\n"
+    )
+}
+
+/// The configuration of a side (`router` or a session) of `member`, and a warning when it
+/// could not be made from the one `rmw_zenoh` installed.
+pub fn configuration(router: bool, files: &Files, member: &str, template: Option<&Path>) -> (String, Option<String>) {
+    let endpoints: &[&str] = if router { &["[::]:7447"] } else { &["localhost:7447", "localhost:0"] };
+    let Some(path) = template else {
+        return (
+            minimal(router, files, member),
+            Some("rmw_zenoh's default configuration was not found: written with only the settings that matter".into()),
+        );
+    };
+    let made = std::fs::read_to_string(path)
+        .map_err(|e| e.to_string())
+        .and_then(|t| secure_template(&t, endpoints, &tls_entries(files, member)));
+    match made {
+        Ok(text) => (format!("// Made by crom security from {}\n{text}", path.display()), None),
+        Err(e) => (
+            minimal(router, files, member),
+            Some(format!("{}: {e}; written with only the settings that matter", path.display())),
+        ),
+    }
+}
+
+fn write(path: &Path, text: &str) -> Result<(), String> {
+    let tmp = path.with_extension("new");
+    std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// Turns security on for this user: certificates if missing, configurations, the mark.
+pub fn enable(files: &Files) -> Result<String, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&files.dir)
+        .map_err(|e| format!("cannot make {}: {e}", files.dir.display()))?;
+    let made_authority = ensure_authority(files)?;
+    let made_member = ensure_member(files, THIS_MACHINE)?;
+    let mut warnings = Vec::new();
+    for router in [false, true] {
+        let side = if router { "ROUTER" } else { "SESSION" };
+        let (text, warning) = configuration(router, files, THIS_MACHINE, installed_template(side).as_deref());
+        let path = if router { paths::router_file(&files.dir) } else { paths::session_file(&files.dir) };
+        write(&path, &text)?;
+        warnings.extend(warning);
+    }
+    write(&paths::enabled_mark(&files.dir), "")?;
+    let mut out = String::from("security is on\n");
+    let _ = writeln!(
+        out,
+        "  certificates in {}: {}",
+        files.dir.display(),
+        match (made_authority, made_member) {
+            (true, _) => "a new authority and this machine's",
+            (false, true) => "the authority kept, a new one for this machine",
+            (false, false) => "kept",
+        }
+    );
+    for w in warnings {
+        let _ = writeln!(out, "  ! {w}");
+    }
+    out.push_str(&how_to_join(files));
+    Ok(out)
+}
+
+fn how_to_join(files: &Files) -> String {
+    let (router, session) = (paths::router_file(&files.dir), paths::session_file(&files.dir));
+    format!(
+        "Everything has to use it, or it is not seen:\n  \
+         the router:   {ROUTER_VARIABLE}={} ros2 run rmw_zenoh_cpp rmw_zenohd\n  \
+         ROS 2 nodes:  export {SESSION_VARIABLE}={}   (each shell, or ~/.bashrc)\n  \
+         cromd:        takes it when it starts\n\
+         crom security disable turns it off.\n",
+        router.display(),
+        session.display()
+    )
+}
+
+/// Turns security off: the mark goes, the certificates stay.
+pub fn disable(files: &Files) -> Result<String, String> {
+    let mark = paths::enabled_mark(&files.dir);
+    if !mark.exists() {
+        return Ok("security is off already\n".to_string());
+    }
+    std::fs::remove_file(&mark).map_err(|e| format!("cannot remove {}: {e}", mark.display()))?;
+    Ok(format!(
+        "security is off (the certificates stay in {})\n  \
+         the router:   start it without {ROUTER_VARIABLE}\n  \
+         ROS 2 nodes:  unset {SESSION_VARIABLE}\n  \
+         cromd:        plain when it starts again\n",
+        files.dir.display()
+    ))
+}
+
+/// What cromd said of the network: (router reached, where, security, restart note).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DaemonNetwork {
+    /// Whether it is connected to a router.
+    pub reached: bool,
+    /// Where it looks for it.
+    pub at: String,
+    /// The security it started with.
+    pub security: String,
+    /// The security it would take if started again, when it changed.
+    pub restart: Option<String>,
+}
+
+impl DaemonNetwork {
+    /// Reads the file `cromd` writes (see [`crom_core::domain::Domain::daemon_network`]).
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut out = DaemonNetwork::default();
+        let mut seen = false;
+        for line in text.lines() {
+            let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+            match key {
+                "router" => {
+                    seen = true;
+                    out.reached = value == "reached";
+                }
+                "at" => out.at = value.to_string(),
+                "security" => out.security = value.to_string(),
+                "restart" => out.restart = Some(value.to_string()),
+                _ => {}
+            }
+        }
+        seen.then_some(out)
+    }
+
+    /// Read from the domain, if its cromd says.
+    pub fn read(domain: &crom_core::domain::Domain) -> Option<Self> {
+        std::fs::read_to_string(domain.daemon_network()).ok().and_then(|t| Self::parse(&t))
+    }
+}
+
+/// Whether security is on, and what is missing for everything to be seen.
+pub fn status(files: &Files, daemon: Option<&DaemonNetwork>, shell_variable: Option<&str>) -> String {
+    let on = paths::enabled_mark(&files.dir).exists();
+    let mut out = format!("security is {}\n", if on { "on" } else { "off" });
+    if files.authority().exists() {
+        let until = |p: &Path| {
+            Command::new("openssl")
+                .args(["x509", "-noout", "-enddate", "-in"])
+                .arg(p)
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .and_then(|t| t.trim().strip_prefix("notAfter=").map(str::to_string))
+                .unwrap_or_else(|| "unknown".to_string())
+        };
+        let _ = writeln!(out, "  certificates in {}", files.dir.display());
+        let _ = writeln!(out, "    authority valid until {}", until(&files.authority()));
+        let machine = files.certificate(THIS_MACHINE);
+        if machine.exists() {
+            let _ = writeln!(out, "    this machine valid until {}", until(&machine));
+        }
+    } else if on {
+        let _ = writeln!(out, "  ! no certificates in {}: run crom security enable", files.dir.display());
+    }
+    let session = paths::session_file(&files.dir);
+    match shell_variable {
+        Some(v) if Path::new(v.strip_prefix("file://").unwrap_or(v)) == session => {
+            let _ = writeln!(out, "  this shell: {SESSION_VARIABLE} is set: ROS 2 nodes started here join");
+        }
+        Some(v) => {
+            let _ = writeln!(out, "  this shell: {SESSION_VARIABLE}={v}: ROS 2 nodes and cromd started here use that");
+        }
+        None if on => {
+            let _ = writeln!(
+                out,
+                "  ! this shell: {SESSION_VARIABLE} is not set: ROS 2 nodes started here do not reach the router \
+                 (export {SESSION_VARIABLE}={})",
+                session.display()
+            );
+        }
+        None => {}
+    }
+    match daemon {
+        None => out.push_str("  cromd: not running\n"),
+        Some(d) => {
+            let _ = writeln!(
+                out,
+                "  cromd: {} the router ({}), security {}",
+                if d.reached { "reaches" } else { "does not reach" },
+                d.at,
+                d.security
+            );
+            if let Some(r) = &d.restart {
+                let _ = writeln!(out, "  ! cromd started before the change: restart it to take security {r}");
+            }
+            if !d.reached {
+                let hint = if d.security.starts_with("off") {
+                    "if the router was started with a secured configuration, cromd cannot join it".to_string()
+                } else {
+                    format!(
+                        "is the router started with {ROUTER_VARIABLE}={}?",
+                        paths::router_file(&files.dir).display()
+                    )
+                };
+                let _ = writeln!(out, "  ! {hint}");
+            }
+        }
+    }
+    if on {
+        out.push_str(&how_to_join(files));
+    }
+    out
+}
+
+/// Runs a request for this user.
+pub fn run(request: &Request, domain: Option<&crom_core::domain::Domain>) -> Result<String, String> {
+    let files = Files::of_user()?;
+    match request {
+        Request::Enable => enable(&files),
+        Request::Disable => disable(&files),
+        Request::Status => {
+            let daemon = domain.and_then(DaemonNetwork::read);
+            let variable = std::env::var(SESSION_VARIABLE).ok().filter(|v| !v.is_empty());
+            Ok(status(&files, daemon.as_ref(), variable.as_deref()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEMPLATE: &str = r#"{
+  mode: "peer",
+  connect: {
+    /// E.g. tcp/localhost:7447.
+    endpoints: [
+      "tcp/localhost:7447"
+    ],
+  },
+  listen: {
+    endpoints: [
+      "tcp/localhost:0"
+    ],
+  },
+  transport: {
+    link: {
+      tls: {
+        /// Path to the certificate
+        root_ca_certificate: null,
+        listen_private_key: null,
+        listen_certificate: null,
+        enable_mtls: false,
+        connect_private_key: null,
+        connect_certificate: null,
+        // verify_name_on_connect: true,
+        verify_name_on_connect: true
+      },
+    },
+  },
+}
+"#;
+
+    fn files() -> Files {
+        Files { dir: PathBuf::from("/s e/c\"x") }
+    }
+
+    #[test]
+    fn a_template_gets_tls_where_it_says_tcp() {
+        let out =
+            secure_template(TEMPLATE, &["localhost:7447", "localhost:0"], &tls_entries(&files(), "machine")).unwrap();
+        assert!(out.contains("\"tls/localhost:7447\""));
+        assert!(out.contains("\"tls/localhost:0\""));
+        assert!(out.contains("/// E.g. tcp/localhost:7447."), "comments stay as they were");
+        assert!(out.contains("root_ca_certificate: \"/s e/c\\\"x/ca.pem\","), "{out}");
+        assert!(out.contains("enable_mtls: true,"));
+        assert!(out.contains("        verify_name_on_connect: false,"), "indentation kept");
+        assert!(out.contains("// verify_name_on_connect: true,"), "commented lines untouched");
+        assert!(!out.contains("null"));
+    }
+
+    #[test]
+    fn a_template_not_as_expected_is_refused_with_what_is_wrong() {
+        let tls = tls_entries(&files(), "machine");
+        let missing = TEMPLATE.replace("\"tcp/localhost:0\"", "\"tcp/[::]:0\"");
+        let e = secure_template(&missing, &["localhost:7447", "localhost:0"], &tls).unwrap_err();
+        assert!(e.contains("endpoint tcp/localhost:0 (0 times)"), "{e}");
+        let twice = TEMPLATE.replace("enable_mtls: false,", "enable_mtls: false,\n enable_mtls: false,");
+        let e = secure_template(&twice, &["localhost:7447", "localhost:0"], &tls).unwrap_err();
+        assert!(e.contains("enable_mtls (2 times)"), "{e}");
+    }
+
+    #[test]
+    fn without_a_template_the_settings_that_matter_are_written() {
+        let (text, warning) = configuration(false, &files(), "machine", None);
+        assert!(warning.is_some());
+        assert!(text.contains("mode: \"peer\""));
+        assert!(text.contains("tls/localhost:7447") && text.contains("tls/localhost:0"));
+        assert!(text.contains("queries_default_timeout: 600000"));
+        let (text, _) = configuration(true, &files(), "machine", None);
+        assert!(text.contains("mode: \"router\"") && text.contains("tls/[::]:7447"));
+        let (_, warning) = configuration(true, &files(), "machine", Some(Path::new("/nonexistent/x.json5")));
+        assert!(warning.unwrap().contains("/nonexistent/x.json5"));
+    }
+
+    #[test]
+    fn arguments() {
+        assert_eq!(parse(&[]), Ok(Request::Status));
+        assert_eq!(parse(&["status"]), Ok(Request::Status));
+        assert_eq!(parse(&["enable"]), Ok(Request::Enable));
+        assert_eq!(parse(&["disable"]), Ok(Request::Disable));
+        assert!(parse(&["on"]).unwrap_err().contains("'on'"));
+        assert!(parse(&["enable", "x"]).is_err());
+    }
+
+    #[test]
+    fn member_names() {
+        for good in ["machine", "kobuki-1", "robot.local", "a_b"] {
+            assert!(valid_member(good).is_ok(), "{good}");
+        }
+        for bad in ["", ".hidden", "a/b", "a b", "x\"", &"a".repeat(64)] {
+            assert!(valid_member(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn what_cromd_says_of_the_network() {
+        let d = DaemonNetwork::parse("router reached\nat tcp/localhost:7447\nsecurity off\n").unwrap();
+        assert!(d.reached && d.at == "tcp/localhost:7447" && d.security == "off" && d.restart.is_none());
+        let d = DaemonNetwork::parse("router not reached\nrestart on (crom security): /x\n").unwrap();
+        assert!(!d.reached);
+        assert_eq!(d.restart.as_deref(), Some("on (crom security): /x"));
+        assert_eq!(DaemonNetwork::parse(""), None);
+        assert_eq!(DaemonNetwork::parse("garbage"), None);
+    }
+}

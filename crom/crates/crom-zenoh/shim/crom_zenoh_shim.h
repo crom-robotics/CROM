@@ -56,6 +56,8 @@ crom_z_session *crom_z_open(const char *file, const char *const *keys, const cha
 void crom_z_close(crom_z_session *s);
 // Writes the session id as lowercase hex, NUL terminated. Returns its length, or -1.
 int crom_z_zid(const crom_z_session *s, char *out, size_t out_len);
+/* Number of routers the session is connected to, or -1. */
+int crom_z_routers(const crom_z_session *s);
 
 crom_z_publisher *crom_z_declare_publisher(crom_z_session *s, const char *key);
 int crom_z_put(crom_z_publisher *p, const uint8_t *payload, size_t payload_len,

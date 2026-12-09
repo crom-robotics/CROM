@@ -132,6 +132,12 @@ impl Domain {
         self.shm_dir.join(".cromd.clock")
     }
 
+    /// Where the daemon of the domain says whether it reaches the router, and with which
+    /// security.
+    pub fn daemon_network(&self) -> PathBuf {
+        self.shm_dir.join(".cromd.network")
+    }
+
     /// Where the clock of the domain is pinned (`system` or `sim`) for as long as its
     /// daemon lives; without it, the clock follows `/clock` while a node publishes it.
     pub fn daemon_clock_pin(&self) -> PathBuf {

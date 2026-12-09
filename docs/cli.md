@@ -156,7 +156,8 @@ A diagnosis in sentences: problems first (`!`), then facts (`-`).
 
 It reports, among others: nobody writing, a writer that is gone, a writer that never
 published, endpoints that disagree on the type, no reader places left, readers that fall
-behind, publishers outside whose data has not arrived, and `cromd` not running.
+behind, publishers outside whose data has not arrived, `cromd` not running, and `cromd` not
+reaching the router (with security on: the router has to be secured too).
 
 ## `crom topic echo` and `crom topic hz`
 
@@ -269,6 +270,32 @@ publishes it; both last as long as the daemon. `crom clock unpin` goes back to f
 
 `info` reads the whole file and says what it holds; for a recording that was cut short,
 what could be read.
+
+## `crom security`
+
+```
+$ crom security enable
+security is on
+  certificates in /home/me/.config/crom/security: a new authority and this machine's
+Everything has to use it, or it is not seen:
+  the router:   ZENOH_ROUTER_CONFIG_URI=/home/me/.config/crom/security/router.json5 ros2 run rmw_zenoh_cpp rmw_zenohd
+  ROS 2 nodes:  export ZENOH_SESSION_CONFIG_URI=/home/me/.config/crom/security/session.json5   (each shell, or ~/.bashrc)
+  cromd:        takes it when it starts
+crom security disable turns it off.
+```
+
+Mutual TLS between the router, the ROS 2 nodes and `cromd`, off by default. `enable` makes,
+with `openssl`, a certificate authority of the user and a certificate for this machine
+(kept if they are there), and writes the configurations of the router and of the sessions:
+the ones `rmw_zenoh` installed, with `tls/` endpoints and the certificates. Every member
+trusts the authority, not a host name, so the same files work whatever address a machine
+is reached at. Its key (`ca.key`) lets new members in: keep it private.
+
+`crom security` says whether it is on, until when the certificates are valid, whether the
+nodes of this shell would join, and whether `cromd` reaches the router, with which security,
+and whether it started before a change (it takes it when it starts again). `disable`
+turns it off and keeps the certificates. `cromd` takes `ZENOH_SESSION_CONFIG_URI` first,
+when it is set, as ROS 2 nodes do; `CROM_SECURITY_DIR` moves the files somewhere else.
 
 ## `crom generate cpp`, `crom generate ada`
 

@@ -144,6 +144,21 @@ int crom_z_zid(const crom_z_session *s, char *out, size_t out_len) {
   return result;
 }
 
+static void count_zid(const z_id_t *id, void *context) {
+  (void)id;
+  *(int *)context += 1;
+}
+
+int crom_z_routers(const crom_z_session *s) {
+  int count = 0;
+  z_owned_closure_zid_t closure;
+  z_closure_zid(&closure, count_zid, NULL, &count);
+  if (z_info_routers_zid(z_loan(s->session), z_move(closure)) < 0) {
+    return -1;
+  }
+  return count;
+}
+
 crom_z_publisher *crom_z_declare_publisher(crom_z_session *s, const char *key) {
   z_view_keyexpr_t ke;
   if (z_view_keyexpr_from_str(&ke, key) < 0) {

@@ -65,6 +65,7 @@ extern "C" {
     ) -> *mut RawSession;
     fn crom_z_close(s: *mut RawSession);
     fn crom_z_zid(s: *const RawSession, out: *mut c_char, out_len: usize) -> c_int;
+    fn crom_z_routers(s: *const RawSession) -> c_int;
     fn crom_z_declare_publisher(s: *mut RawSession, key: *const c_char) -> *mut RawPublisher;
     fn crom_z_put(p: *mut RawPublisher, payload: *const u8, len: usize, att: *const u8, att_len: usize) -> c_int;
     fn crom_z_undeclare_publisher(p: *mut RawPublisher);
@@ -220,6 +221,11 @@ impl Config {
             .set("scouting/multicast/enabled", "false")
     }
 
+    /// Connects to `endpoint` instead of what the configuration says.
+    pub fn connecting_to(self, endpoint: &str) -> Self {
+        self.set("connect/endpoints", &format!("[{}]", json_string(endpoint)))
+    }
+
     /// Starts from the configuration in `file` (JSON5, as `ZENOH_SESSION_CONFIG_URI` names
     /// for ROS 2 nodes); the entries are applied over it.
     pub fn with_file(mut self, file: &str) -> Self {
@@ -306,6 +312,13 @@ impl Session {
         let n = unsafe { crom_z_zid(self.inner.raw, buf.as_mut_ptr(), buf.len()) };
         let n = usize::try_from(n).unwrap_or(0);
         buf[..n].iter().map(|c| *c as u8 as char).collect()
+    }
+
+    /// How many routers the session is connected to now.
+    pub fn routers(&self) -> usize {
+        // SAFETY: the session is alive.
+        let n = unsafe { crom_z_routers(self.inner.raw) };
+        usize::try_from(n).unwrap_or(0)
     }
 
     /// Declares a publisher on a key expression.

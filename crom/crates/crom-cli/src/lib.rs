@@ -33,6 +33,7 @@ pub mod deploy;
 pub mod livegraph;
 pub mod monitor;
 pub mod param;
+pub mod security;
 pub mod trace;
 pub use monitor::View;
 pub use param::ParamAction;
@@ -92,6 +93,9 @@ usage: crom <command>
   deploy status | rollback          what runs there, releases kept; back to the previous good one
   deploy logs [<process>] [-f] [-n N]
                                     what the processes said, from the journal of the machine
+  security [enable | disable]       whether the network is secured (mutual TLS), and what is
+                                    missing for every node to be seen; enable makes the
+                                    certificates and configurations, disable turns it off
   clock                             what time it is in the domain, and who says so
   clock pin system|sim              keep the clock of the domain the system's, or /clock's,
                                     while its cromd lives (by default it follows /clock
@@ -462,6 +466,8 @@ pub fn topic_hz<S: Source>(
 pub enum Command {
     /// `deploy ...`
     Deploy(deploy::Request),
+    /// `security [enable | disable | status]`
+    Security(security::Request),
     /// `node list`
     NodeList,
     /// `topic list [-t]`
@@ -889,6 +895,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             }
             Ok(Command::BagPlay(options))
         }
+        ["security", rest @ ..] => Ok(Command::Security(security::parse(rest)?)),
         ["deploy", rest @ ..] => Ok(Command::Deploy(deploy::parse(rest)?)),
         ["doctor", rest @ ..] => Ok(Command::Deploy(deploy::parse(&[&["doctor"], rest].concat())?)),
         ["clock"] => Ok(Command::Clock),

@@ -72,8 +72,17 @@ operating system, when a component connects.
 Components do not open network connections. Only `cromd` does, so there is a single place
 where what leaves and enters the machine is decided.
 
-Not there yet: restricting what each component of the same user may read and write, and
-encrypted, authenticated connections to other machines (planned, through Zenoh).
+The network can be secured in one step, and is not by default: a secured router does not let
+in a node without a certificate, and nobody sees it. `crom security enable` makes a
+certificate authority of the user and a certificate for the machine, and writes the Zenoh
+configurations of the router and of the nodes, those of `rmw_zenoh` with mutual TLS. `cromd`
+takes it by itself; the router and the ROS 2 nodes need one variable each, and `crom
+security` says which and what is still missing. When `cromd` does not reach the router,
+`crom why` and `crom graph` say so, and why it may be. `crom security disable` turns it off
+and keeps the certificates.
+
+Not there yet: restricting what each component of the same user may read and write, which
+topics leave or enter a machine, and access control by topic.
 
 ## The daemon takes care of itself
 

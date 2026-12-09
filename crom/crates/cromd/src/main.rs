@@ -22,7 +22,9 @@
 //! `/dev/shm/crom-<uid>-<domain>`), `CROM_ZENOH_ROUTER` (default `tcp/localhost:7447`,
 //! where `rmw_zenohd` listens), `CROM_STATS_PERIOD` (seconds between counter reports on
 //! stderr; off by default), `CROM_IDLE_EXIT` (seconds without components after which an
-//! autostarted daemon leaves; 30 by default).
+//! autostarted daemon leaves; 30 by default), `ZENOH_SESSION_CONFIG_URI` (the Zenoh
+//! configuration to start from, as ROS 2 nodes do; by default the one of `crom security
+//! enable` while security is on, CROM's own otherwise).
 
 use crom_core::domain::Domain;
 use crom_zenoh::session::Config;
@@ -79,8 +81,25 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let router = std::env::var("CROM_ZENOH_ROUTER").unwrap_or_else(|_| "tcp/localhost:7447".to_string());
-    let mut config = GatewayConfig::new(domain.clone(), Config::ros_peer(&router));
+    // The configuration file of the secured network, if any, with the router given here over it.
+    let security = crom_core::security::session_source();
+    let given_router = std::env::var("CROM_ZENOH_ROUTER").ok().filter(|r| !r.is_empty());
+    let (zenoh, router) = match security.file() {
+        None => {
+            let router = given_router.unwrap_or_else(|| "tcp/localhost:7447".to_string());
+            (Config::ros_peer(&router), router)
+        }
+        Some(file) => {
+            let config = Config::new().with_file(&file.to_string_lossy());
+            match given_router {
+                Some(router) => (config.connecting_to(&router), router),
+                None => (config, format!("as {} says", file.display())),
+            }
+        }
+    };
+    let mut config = GatewayConfig::new(domain.clone(), zenoh);
+    config.network = format!("at {router}\nsecurity {}\n", security.describe());
+    config.security = Some(security.clone());
     config.verbose = true;
     config.clock = clock;
     config.time_reference = reference;
@@ -114,6 +133,9 @@ fn main() {
         }
     };
     eprintln!("cromd: domain {} at {}, router {router}", domain.id(), domain.shm_dir().display());
+    if security != crom_core::security::SessionSource::Plain {
+        eprintln!("cromd: security {}", security.describe());
+    }
 
     // CROM_STATS_PERIOD=<seconds> prints the gateway counters periodically.
     let stats_period = seconds("CROM_STATS_PERIOD").map(Duration::from_secs_f64);

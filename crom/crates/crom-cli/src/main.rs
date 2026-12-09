@@ -34,6 +34,12 @@ fn run() -> Result<(), String> {
     if let Command::Deploy(request) = &command {
         return crom_cli::deploy::run(request, &mut std::io::stdout());
     }
+    // Security is of the user, not of a domain; its status says what the domain's cromd does.
+    if let Command::Security(request) = &command {
+        let domain = Domain::from_env().ok();
+        print!("{}", crom_cli::security::run(request, domain.as_ref())?);
+        return Ok(());
+    }
     let domain = Domain::from_env().map_err(|e| e.to_string())?;
     // Subcommands that read data join the domain under a name of their own.
     let component = || {
@@ -46,7 +52,7 @@ fn run() -> Result<(), String> {
             .map_err(|e| e.to_string())
     };
     match command {
-        Command::Help | Command::Deploy(_) => {}
+        Command::Help | Command::Deploy(_) | Command::Security(_) => {}
         Command::Ps { json } => {
             let view = View::take(&domain)?;
             print!("{}", if json { monitor::ps_json(&view) } else { monitor::ps(&view) });

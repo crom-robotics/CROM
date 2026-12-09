@@ -72,6 +72,12 @@ pub struct GatewayConfig {
     /// What this daemon tells others its clock says is this far from it: a machine whose
     /// clock is off, to try the common time on one computer. Zero otherwise.
     pub pretend_clock_offset_ns: i64,
+    /// Where the router is expected and which security the session has, for `crom why`
+    /// and `crom security`; empty if nobody asks.
+    pub network: String,
+    /// The security this daemon started with: while it runs, a change of `crom security`
+    /// is reported, to be taken at the next start.
+    pub security: Option<crom_core::security::SessionSource>,
 }
 
 /// Which clock the domain keeps.
@@ -114,6 +120,8 @@ impl GatewayConfig {
             interfaces: crom_idl::ShareDirs::from_env(),
             time_reference: false,
             pretend_clock_offset_ns: 0,
+            network: String::new(),
+            security: None,
         }
     }
 }
@@ -287,6 +295,9 @@ impl Gateway {
             clock_missing: None,
             clock_status: String::new(),
             sources_written: None,
+            router_reached: None,
+            network_written: None,
+            security_changed: false,
             common,
             outside_clocks: Arc::new(Mutex::new(Clocks::default())),
             session,
@@ -328,6 +339,7 @@ impl Gateway {
                 // A pin lasts as long as the daemon; what it said of the clock too.
                 let _ = std::fs::remove_file(state.config.domain.daemon_clock_pin());
                 let _ = std::fs::remove_file(state.config.domain.daemon_clock());
+                let _ = std::fs::remove_file(state.config.domain.daemon_network());
                 // Dropping the state stops the forwarders and withdraws every token.
             })
             .map_err(GatewayError::Io)?;
@@ -427,6 +439,10 @@ struct State {
     clock_status: String,
     // When what the clocks outside do was last written.
     sources_written: Option<Instant>,
+    // Whether the router was reached when last said, and when that was written.
+    router_reached: Option<bool>,
+    network_written: Option<Instant>,
+    security_changed: bool,
     // The common time of the machines of the domain (D-27). Before the session.
     common: Common,
     // The clocks of the publishers outside, shared by every topic that comes in (D-28).
@@ -488,6 +504,7 @@ impl State {
         self.sync_inbound();
         self.write_graph();
         self.sync_clock();
+        self.write_network();
         // The common time, while no simulator or recording drives the clock.
         let source = self.clock.state().source;
         let free = self.sim_clock.is_none()
@@ -503,6 +520,44 @@ impl State {
         c.services_served.store(served as u64, Ordering::SeqCst);
         c.services_called.store(called as u64, Ordering::SeqCst);
         c.scans.fetch_add(1, Ordering::SeqCst);
+    }
+
+    // Whether the router is reached, said in a file once a second and in the log when it changes.
+    fn write_network(&mut self) {
+        let due = self.network_written.map_or(true, |at| at.elapsed() >= Duration::from_secs(1));
+        if !due {
+            return;
+        }
+        self.network_written = Some(Instant::now());
+        let reached = self.session.routers() > 0;
+        if self.router_reached != Some(reached) {
+            let first = self.router_reached.is_none();
+            if reached {
+                self.log("reached the router");
+            } else if !first {
+                self.log("lost the router: ROS 2 nodes and other machines are out of reach");
+            } else {
+                self.log("the router is not reached yet");
+            }
+            self.router_reached = Some(reached);
+        }
+        let now = crom_core::security::session_source();
+        let changed = self.config.security.as_ref().is_some_and(|at_start| *at_start != now);
+        if changed && !self.security_changed {
+            self.log(&format!("security is now {}: it is taken when cromd starts again", now.describe()));
+        }
+        self.security_changed = changed;
+        let mut text = format!("router {}\n", if reached { "reached" } else { "not reached" });
+        text.push_str(&self.config.network);
+        if !self.config.network.is_empty() && !self.config.network.ends_with('\n') {
+            text.push('\n');
+        }
+        if changed {
+            text.push_str(&format!("restart {}\n", now.describe()));
+        }
+        if let Err(e) = std::fs::write(self.config.domain.daemon_network(), text) {
+            self.problem("network status".into(), &format!("cannot say whether it reaches the router: {e}"));
+        }
     }
 
     // A node of outside that publishes `/clock`: its name.

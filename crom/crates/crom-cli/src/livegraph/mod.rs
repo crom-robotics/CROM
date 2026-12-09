@@ -107,6 +107,8 @@ fn legend(model: &Model, colors: bool) -> String {
     out.push_str("   ─ topic  ═ service  ≡ action");
     if !model.daemon {
         out.push_str(&paint(Health::Warn, "   (cromd is not running: nothing outside this machine is seen)"));
+    } else if let Some(why) = &model.unreached {
+        out.push_str(&paint(Health::Warn, &format!("   ({why})")));
     }
     out
 }

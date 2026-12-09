@@ -273,7 +273,7 @@ fn synthetic(names: &[&str], links: &[(&str, &str, &str)]) -> Model {
             detail: vec![],
         })
         .collect();
-    Model { boxes, links, daemon: true }
+    Model { boxes, links, daemon: true, unreached: None }
 }
 
 // Everything a good layout promises.

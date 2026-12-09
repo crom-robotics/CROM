@@ -60,6 +60,8 @@ pub struct View {
     pub outside: Option<GraphSnapshot>,
     /// What the cycles of the components of this machine are doing.
     pub cycles: Vec<StatusInfo>,
+    /// Whether the daemon reaches the router, and with which security.
+    pub network: Option<crate::security::DaemonNetwork>,
 }
 
 pub(crate) fn alive(pid: u32) -> bool {
@@ -114,7 +116,17 @@ impl View {
             .map(|(_, info)| info)
             .filter(|info| info.alive)
             .collect();
-        Ok(View { mono_ns: crom_shm::monotonic_now_ns(), records, services, slots, service_slots, outside, cycles })
+        let network = outside.as_ref().and_then(|_| crate::security::DaemonNetwork::read(domain));
+        Ok(View {
+            mono_ns: crom_shm::monotonic_now_ns(),
+            records,
+            services,
+            slots,
+            service_slots,
+            outside,
+            cycles,
+            network,
+        })
     }
 
     pub(crate) fn outside_entries(&self) -> &[GraphEntry] {
@@ -698,10 +710,15 @@ pub fn why(view: &View, topic: &str) -> String {
     let mut facts: Vec<String> = Vec::new();
 
     if records.is_empty() && outside_pubs.is_empty() && outside_subs.is_empty() {
-        let hint = if view.outside.is_none() {
-            " (cromd is not running, so nothing outside this machine is visible)"
-        } else {
-            ""
+        let hint = match (&view.outside, &view.network) {
+            (None, _) => " (cromd is not running, so nothing outside this machine is visible)".to_string(),
+            (Some(_), Some(n)) if !n.reached => format!(" ({})", unreached(n)),
+            (Some(_), Some(n)) if !n.security.starts_with("off") => {
+                " (security is on: ROS 2 nodes without its certificates cannot join, and are not seen; \
+                 crom security says how they join)"
+                    .to_string()
+            }
+            _ => String::new(),
         };
         return format!("{topic}: nobody declares this topic{hint}\n");
     }
@@ -785,6 +802,8 @@ pub fn why(view: &View, topic: &str) -> String {
         problems.push(
             "cromd is not running: ROS 2 nodes and other machines neither see this topic nor reach it".to_string(),
         );
+    } else if let Some(n) = view.network.as_ref().filter(|n| !n.reached) {
+        problems.push(unreached(n));
     }
 
     let mut out = format!("{topic}: {}\n", if problems.is_empty() { "nothing wrong found" } else { "problems found" });
@@ -795,6 +814,16 @@ pub fn why(view: &View, topic: &str) -> String {
         let _ = writeln!(out, "  - {f}");
     }
     out
+}
+
+// What it means that cromd does not reach the router, and what to look at.
+fn unreached(n: &crate::security::DaemonNetwork) -> String {
+    let why = if n.security.starts_with("off") {
+        "is it running? if it was started secured, cromd needs crom security enable".to_string()
+    } else {
+        format!("security is {}: the router has to be started with it too (crom security says how)", n.security)
+    };
+    format!("cromd does not reach the router ({}): ROS 2 nodes and other machines are out of reach; {why}", n.at)
 }
 
 fn names_with_types(found: BTreeMap<String, BTreeSet<String>>, with_types: bool) -> String {
