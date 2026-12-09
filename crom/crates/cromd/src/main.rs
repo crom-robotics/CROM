@@ -74,6 +74,11 @@ fn main() {
             }
         }
     }
+    // SIGINT and SIGTERM (crom daemon stop, systemd) end it in order: what it announced is
+    // withdrawn and what it wrote in the domain is removed. A second signal kills it.
+    if let Err(e) = crom_shm::shutdown::install() {
+        eprintln!("cromd: cannot handle signals ({e}): a signal will kill it without cleaning up");
+    }
     let domain = match Domain::from_env() {
         Ok(d) => d,
         Err(e) => {
@@ -114,6 +119,9 @@ fn main() {
     // has components. Started by hand, a failure is reported at once.
     let mut idle_since = Instant::now();
     let gateway = loop {
+        if crom_shm::shutdown::requested() {
+            return;
+        }
         match Gateway::start(config.clone()) {
             Ok(g) => break g,
             Err(GatewayError::AlreadyRunning) if autostarted => return,
@@ -144,6 +152,11 @@ fn main() {
     // Zenoh withdraws our liveliness tokens when the process ends; nothing to clean up.
     loop {
         std::thread::sleep(TICK);
+        if crom_shm::shutdown::requested() {
+            eprintln!("cromd: asked to stop: leaving");
+            drop(gateway);
+            return;
+        }
         if stats_period.is_some_and(|p| last_stats.elapsed() >= p) {
             eprintln!("cromd: {:?}", gateway.stats());
             last_stats = Instant::now();

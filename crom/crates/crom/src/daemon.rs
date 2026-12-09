@@ -73,7 +73,15 @@ pub fn ensure_running(domain: &Domain) -> bool {
     if FileLock::is_held(&domain.daemon_lock()).unwrap_or(true) {
         return false;
     }
-    let Some(program) = find_program() else { return false };
+    start(domain).is_ok()
+}
+
+/// Starts the daemon of `domain` as a component would, whatever `CROM_AUTOSTART` says: it
+/// leaves by itself once the domain has had no component for a while. It does not look
+/// whether one runs: a second one leaves at once.
+pub fn start(domain: &Domain) -> Result<PathBuf, String> {
+    let program = find_program()
+        .ok_or("cromd not found: neither CROM_CROMD, nor the crom package of the environment, nor the PATH have it")?;
     let log = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -95,5 +103,9 @@ pub fn ensure_running(domain: &Domain) -> bool {
         .stderr(log)
         .process_group(0)
         .status();
-    started.is_ok_and(|s| s.success())
+    match started {
+        Ok(s) if s.success() => Ok(program),
+        Ok(s) => Err(format!("cannot start {}: {s}", program.display())),
+        Err(e) => Err(format!("cannot start {}: {e}", program.display())),
+    }
 }

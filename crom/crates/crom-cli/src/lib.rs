@@ -29,6 +29,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 pub mod bag;
+pub mod daemon;
 pub mod deploy;
 pub mod livegraph;
 pub mod monitor;
@@ -93,6 +94,8 @@ usage: crom <command>
   deploy status | rollback          what runs there, releases kept; back to the previous good one
   deploy logs [<process>] [-f] [-n N]
                                     what the processes said, from the journal of the machine
+  daemon [stop | restart]           which cromd serves the domain; stop it in order, or stop
+                                    it and start another (it takes a change of security)
   security [enable | disable]       whether the network is secured (mutual TLS), and what is
                                     missing for every node to be seen; enable makes the
                                     certificates and configurations, disable turns it off
@@ -468,6 +471,8 @@ pub enum Command {
     Deploy(deploy::Request),
     /// `security [enable | disable | status]`
     Security(security::Request),
+    /// `daemon [stop | restart | status]`
+    Daemon(daemon::Request),
     /// `node list`
     NodeList,
     /// `topic list [-t]`
@@ -895,6 +900,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             }
             Ok(Command::BagPlay(options))
         }
+        ["daemon", rest @ ..] => Ok(Command::Daemon(daemon::parse(rest)?)),
         ["security", rest @ ..] => Ok(Command::Security(security::parse(rest)?)),
         ["deploy", rest @ ..] => Ok(Command::Deploy(deploy::parse(rest)?)),
         ["doctor", rest @ ..] => Ok(Command::Deploy(deploy::parse(&[&["doctor"], rest].concat())?)),

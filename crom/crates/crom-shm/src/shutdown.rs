@@ -60,3 +60,18 @@ pub fn request() {
 pub fn clear() {
     REQUESTED.store(false, Ordering::SeqCst);
 }
+
+/// Asks process `pid` for an orderly shutdown (SIGTERM), or ends it at once (`now`: SIGKILL).
+pub fn ask(pid: u32, now: bool) -> std::io::Result<()> {
+    let pid = libc::pid_t::try_from(pid).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    if pid <= 0 {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
+    let signal = if now { libc::SIGKILL } else { libc::SIGTERM };
+    // SAFETY: kill takes plain integers; a positive pid names a single process.
+    if unsafe { libc::kill(pid, signal) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}

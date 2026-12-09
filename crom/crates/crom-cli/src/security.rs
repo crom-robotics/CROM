@@ -499,7 +499,7 @@ fn how_to_join(files: &Files) -> String {
         "Everything has to use it, or it is not seen:\n  \
          the router:   {ROUTER_VARIABLE}={} ros2 run rmw_zenoh_cpp rmw_zenohd\n  \
          ROS 2 nodes:  export {SESSION_VARIABLE}={}   (each shell, or ~/.bashrc)\n  \
-         cromd:        takes it when it starts\n\
+         cromd:        takes it when it starts (crom daemon restart)\n\
          crom security disable turns it off.\n",
         router.display(),
         session.display()
@@ -517,7 +517,7 @@ pub fn disable(files: &Files) -> Result<String, String> {
         "security is off (the certificates stay in {})\n  \
          the router:   start it without {ROUTER_VARIABLE}\n  \
          ROS 2 nodes:  unset {SESSION_VARIABLE}\n  \
-         cromd:        plain when it starts again\n",
+         cromd:        plain when it starts again (crom daemon restart)\n",
         files.dir.display()
     ))
 }
@@ -616,7 +616,7 @@ pub fn status(files: &Files, daemon: Option<&DaemonNetwork>, shell_variable: Opt
                 d.security
             );
             if let Some(r) = &d.restart {
-                let _ = writeln!(out, "  ! cromd started before the change: restart it to take security {r}");
+                let _ = writeln!(out, "  ! cromd started before the change: crom daemon restart takes security {r}");
             }
             if !d.reached {
                 let hint = if d.security.starts_with("off") {

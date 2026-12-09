@@ -544,7 +544,10 @@ impl State {
         let now = crom_core::security::session_source();
         let changed = self.config.security.as_ref().is_some_and(|at_start| *at_start != now);
         if changed && !self.security_changed {
-            self.log(&format!("security is now {}: it is taken when cromd starts again", now.describe()));
+            self.log(&format!(
+                "security is now {}: it is taken when cromd starts again (crom daemon restart)",
+                now.describe()
+            ));
         }
         self.security_changed = changed;
         let mut text = format!("router {}\n", if reached { "reached" } else { "not reached" });

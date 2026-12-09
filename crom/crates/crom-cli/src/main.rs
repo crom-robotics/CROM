@@ -53,6 +53,7 @@ fn run() -> Result<(), String> {
     };
     match command {
         Command::Help | Command::Deploy(_) | Command::Security(_) => {}
+        Command::Daemon(request) => print!("{}", crom_cli::daemon::run(&request, &domain)?),
         Command::Ps { json } => {
             let view = View::take(&domain)?;
             print!("{}", if json { monitor::ps_json(&view) } else { monitor::ps(&view) });

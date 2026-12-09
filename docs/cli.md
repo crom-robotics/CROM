@@ -271,6 +271,27 @@ publishes it; both last as long as the daemon. `crom clock unpin` goes back to f
 `info` reads the whole file and says what it holds; for a recording that was cut short,
 what could be read.
 
+## `crom daemon`
+
+```
+$ crom daemon
+cromd of domain 0: pid 3184875, started by a component: it leaves once the domain has had no component for a while
+  reaches the router (tcp/localhost:7447), security off
+$ crom daemon restart
+cromd (pid 3184875) stopped
+cromd of domain 0 started again: pid 3712004, started by a component: it leaves once the domain has had no component for a while
+  security off
+```
+
+Which `cromd` serves the domain, who started it, and whether it reaches the router. `stop`
+asks it to leave in order (SIGTERM, as SIGINT does): it withdraws what it announced and
+removes what it wrote in the domain; one that has not left after `--timeout` seconds (10 by
+default) is killed. The components go on exchanging data among them, without ROS 2 nodes and
+other machines, until a `cromd` starts again. `restart` stops it and starts another as a
+component would, so that does not wait; it also takes a change of `crom security`. One run
+by systemd (`crom deploy`) is only stopped with `systemctl --user stop`: it would be started
+again.
+
 ## `crom security`
 
 ```
@@ -280,7 +301,7 @@ security is on
 Everything has to use it, or it is not seen:
   the router:   ZENOH_ROUTER_CONFIG_URI=/home/me/.config/crom/security/router.json5 ros2 run rmw_zenoh_cpp rmw_zenohd
   ROS 2 nodes:  export ZENOH_SESSION_CONFIG_URI=/home/me/.config/crom/security/session.json5   (each shell, or ~/.bashrc)
-  cromd:        takes it when it starts
+  cromd:        takes it when it starts (crom daemon restart)
 crom security disable turns it off.
 ```
 
@@ -293,7 +314,7 @@ is reached at. Its key (`ca.key`) lets new members in: keep it private.
 
 `crom security` says whether it is on, until when the certificates are valid, whether the
 nodes of this shell would join, and whether `cromd` reaches the router, with which security,
-and whether it started before a change (it takes it when it starts again). `disable`
+and whether it started before a change (`crom daemon restart` makes it take it). `disable`
 turns it off and keeps the certificates. `cromd` takes `ZENOH_SESSION_CONFIG_URI` first,
 when it is set, as ROS 2 nodes do; `CROM_SECURITY_DIR` moves the files somewhere else.
 
