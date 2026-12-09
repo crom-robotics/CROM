@@ -283,24 +283,42 @@ fn say(out: &mut dyn Write, text: &str) {
     let _ = out.flush();
 }
 
-// `crom check` of the processes of `system`, said to `out`: an error if they do not fit.
-// A closed system gets its seal from it.
+// `crom check` of the processes of `system`, said to `out`. What it finds stops a deploy
+// only in a system that declares rigor (`closed: true`, chains): otherwise it is advice,
+// and the deploy goes on, as with ROS 2. A closed system gets its seal from it.
 fn checked(system: &mut System, file: &Path, out: &mut dyn Write) -> Result<(), String> {
     let (text, errors, setup) = crate::check::checked(Some(system), file, &[], crate::check::collect::TIMEOUT)?;
     say(out, &text);
-    if errors == 0 {
-        if system.closed {
-            let seal = crate::check::seal_of(&setup);
-            say(out, &format!("closed: sealed (fingerprint {})\n", crom::sealed::short(&seal.fingerprint())));
-            system.seal = Some(seal);
+    if errors > 0 {
+        if !declares_rigor(system) {
+            say(
+                out,
+                &format!(
+                    "going on all the same: {} declares no rigor (closed: true or chains: make these stop a \
+                     deploy)\n",
+                    file.display()
+                ),
+            );
+            return Ok(());
         }
-        Ok(())
-    } else {
-        Err(format!(
-            "crom check found {errors} error(s) in {}: fix them, or skip the check with --no-check",
+        return Err(format!(
+            "crom check found {errors} error(s) in {}, which declares rigor: fix them, or skip the check with \
+             --no-check",
             file.display()
-        ))
+        ));
     }
+    if system.closed {
+        let seal = crate::check::seal_of(&setup);
+        say(out, &format!("closed: sealed (fingerprint {})\n", crom::sealed::short(&seal.fingerprint())));
+        system.seal = Some(seal);
+    }
+    Ok(())
+}
+
+/// Whether `system` asks to be held to what `crom check` finds: closed, or with chains that
+/// must be quick enough. Simple by default, strict when declared.
+pub fn declares_rigor(system: &System) -> bool {
+    system.closed || !system.chains.is_empty()
 }
 
 // A closed system is sealed from its check: it cannot go without it.

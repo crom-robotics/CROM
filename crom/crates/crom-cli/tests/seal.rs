@@ -290,3 +290,28 @@ fn a_closed_system_is_checked_sealed_and_kept_by_deploy() {
     assert!(Sealed::parse(&std::fs::read_to_string(&written).unwrap()).is_ok());
     let _ = Options::default();
 }
+
+#[test]
+fn what_check_finds_stops_a_deploy_only_in_a_system_that_declares_rigor() {
+    let d = Dir::new("rigor");
+    // A process whose component reads what nobody writes: an error for crom check.
+    let run = r#"printf '/lonely:\n  crom:\n    inputs:\n      /nobody:\n        type: t/msg/Text\n' > "${CROM_DESCRIBE}1.yaml""#;
+    let base = format!("system: s\nmachines:\n  robot:\n    ssh: h\n    processes:\n      p:\n        run: {run}\n");
+    let deploy_check = |extra: &str| {
+        let file = d.0.join("crom.system.yaml");
+        std::fs::write(&file, format!("{base}{extra}")).unwrap();
+        let mut out = Vec::new();
+        let r = deploy::run(&Request::Check { file, check: true }, &mut out);
+        (r, String::from_utf8(out).unwrap())
+    };
+    // As a beginner writes it: said, and it goes on.
+    let (r, said) = deploy_check("");
+    assert!(r.is_ok(), "{r:?}");
+    assert!(said.contains("! /lonely reads /nobody") && said.contains("going on all the same"), "{said}");
+    assert!(!deploy::declares_rigor(&System::parse(BASE).unwrap()));
+    // Declared rigor: it stops.
+    let (r, _) = deploy_check("closed: true\n");
+    assert!(r.unwrap_err().contains("which declares rigor"));
+    let (r, _) = deploy_check("chains:\n  c:\n    path: [/a, /lonely, /b]\n    max_latency: 10ms\n");
+    assert!(r.unwrap_err().contains("which declares rigor"));
+}
