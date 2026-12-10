@@ -820,7 +820,8 @@ impl RawOut {
         record: EndpointRecord,
         shape: &Shape,
     ) -> Result<(EndpointRecord, Writer, Option<HistoryWriter>, EndpointFile), Error> {
-        let record = EndpointRecord { slot: writer_id(), capacity: shape.capacity as u64, ..record };
+        let record =
+            EndpointRecord { slot: writer_id(), capacity: shape.capacity as u64, fixed: shape.fixed, ..record };
         let base = domain.shm_dir();
         let wrap = |e| shm_error(&record.topic, &record.ros_type, e);
         // What writers that died left in the topic goes away when a new one arrives.

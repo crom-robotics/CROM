@@ -67,6 +67,8 @@ pub struct Port {
     pub hash: String,
     /// How old a value it reads may be (inputs).
     pub max_age: Option<Duration>,
+    /// Its memory is reserved whole and never grows (outputs, D-85).
+    pub fixed: bool,
 }
 
 /// A cycle of a component.
@@ -178,6 +180,7 @@ fn port(node: &Yaml, at: &str, kind: &str, errors: &mut Vec<String>) -> Port {
                 Err(e) => errors.push(format!("{at}.max_age: {e}")),
             },
             ("local", Some(_)) => {}
+            ("fixed", Some(f)) if kind == "outputs" => port.fixed = f == "true",
             (key, _) => errors.push(format!("{at}: unexpected '{key}'")),
         }
     }
@@ -416,6 +419,27 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
                         owners.len(),
                         list(&fqns)
                     ))),
+                }
+            }
+            // A real-time reader of an elastic writer (D-85): when the writer grows, its
+            // new memory is found between cycles, one cycle later.
+            if family == "topic" {
+                let elastic: Vec<&str> = owners
+                    .iter()
+                    .filter(|w| !w.ros2 && !w.ports[own][name].fixed && !w.cycles.iter().any(|c| c.realtime))
+                    .map(|w| w.fqn.as_str())
+                    .collect();
+                for reader in users.iter().filter(|r| r.cycles.iter().any(|c| c.realtime)) {
+                    let writers: Vec<&str> = elastic.iter().copied().filter(|w| *w != reader.fqn).collect();
+                    if !writers.is_empty() {
+                        out.push(warning(format!(
+                            "{} has a real-time cycle and reads {name}, which {} writes with memory that \
+                             grows: when it grows, a real-time cycle sees it one cycle later; declare the \
+                             output fixed, or write it from a real-time cycle",
+                            reader.fqn,
+                            list(&writers)
+                        )));
+                    }
                 }
             }
             // Fresh enough.

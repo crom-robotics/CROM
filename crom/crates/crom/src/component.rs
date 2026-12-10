@@ -517,6 +517,7 @@ impl<S: Source> Component<S> {
             type_hash,
             capacity: capacity.bytes as u64,
             limit: capacity.limit.map_or(0, |limit| limit as u64),
+            fixed: false,
             depth: options.depth,
             reliable: options.reliable,
             transient_local: options.transient_local,

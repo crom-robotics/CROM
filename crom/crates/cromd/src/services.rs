@@ -765,6 +765,7 @@ mod tests {
             type_hash: TypeHash([7; 32]),
             capacity: 1024,
             limit: 0,
+            fixed: false,
             depth: 10,
             reliable: true,
             transient_local: false,

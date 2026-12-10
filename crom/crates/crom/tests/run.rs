@@ -865,6 +865,16 @@ fn a_real_time_cycle_takes_the_memory_of_its_outputs_before_it_starts() {
     assert_eq!((declared.capacity(), tiny.capacity()), (64, 41));
     assert!(matches!(declared.set(&text(&"x".repeat(100))), Err(Error::TooLarge { .. })));
     assert_eq!(input.get().unwrap(), Some(&text("from the cycle")), "the reader followed the new slot");
+    // Its record says it: what the live checks and the tools read.
+    let records: Vec<_> = crom_core::endpoint::scan(&Domain::with_dir(7, &t.dir).unwrap().endpoints_dir())
+        .unwrap()
+        .into_iter()
+        .filter_map(|(_, r)| r.ok())
+        .filter(|r| r.direction == crom_core::endpoint::Direction::Publisher)
+        .map(|r| (r.topic, r.fixed))
+        .collect();
+    assert!(records.contains(&("/declared".to_string(), true)), "{records:?}");
+    assert!(records.contains(&("/free".to_string(), false)), "{records:?}");
     // A cycle that is not real time leaves an output elastic.
     let mut elastic = c.connect_out_with::<Text>("/elastic", Options::with_capacity(16)).unwrap();
     c.run(every(1).max_cycles(1), &mut elastic, |_, _| Ok(())).unwrap();

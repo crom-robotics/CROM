@@ -20,6 +20,12 @@ Growing reserves memory and makes system calls, which real time must not do whil
 - a message that does not fit is an error that gives both sizes, and nothing is published;
 - it needs a known size: from the type, or a declared `capacity`. Without one, connecting is refused, and the error says what to declare.
 
+A cycle declared real-time makes the topics it writes fixed by itself, before it starts:
+at the largest message of the type, or the capacity declared. Its inputs look for new
+writers only between cycles. `crom check` warns when a component with a real-time cycle
+reads a topic written with memory that grows: when it grows, the real-time cycle sees it
+one cycle later.
+
 A fixed topic keeps a buffer for each reader that may read at the same time without ever making the writer wait (`wait_free_readers`, 8 by default when fixed). It keeps two more for the writer.
 
 ## What comes from outside

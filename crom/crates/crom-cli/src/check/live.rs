@@ -76,7 +76,11 @@ pub fn components(view: &View) -> Vec<Component> {
         found[i].program = found[i].program.take().or_else(|| program(r.pid));
         if let Some((kind, port, ros_type)) = crom::describe::port(r, &name) {
             let hash = if kind.starts_with("action") { String::new() } else { r.type_hash.to_string() };
-            found[i].ports.entry(kind.to_string()).or_default().insert(port, Port { ros_type, hash, max_age: None });
+            found[i]
+                .ports
+                .entry(kind.to_string())
+                .or_default()
+                .insert(port, Port { ros_type, hash, max_age: None, fixed: r.fixed });
         }
     }
     for info in &view.cycles {

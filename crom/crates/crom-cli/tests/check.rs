@@ -1092,3 +1092,34 @@ fn a_running_domain_is_checked_as_it_is() {
     let (text, errors) = check_live(Some(&system), &view);
     assert_eq!(errors, 0, "{text}");
 }
+
+#[test]
+fn a_real_time_reader_of_a_writer_whose_memory_grows_is_warned() {
+    let realtime = |mut c: Component| {
+        c = cycle(c, 10, 5);
+        c.cycles[0].realtime = true;
+        c
+    };
+    let said = "has a real-time cycle and reads /scan, which /driver writes with memory that grows";
+    // An ordinary writer, an ordinary output: the real-time reader is told, and what to do.
+    let reader = realtime(input(comp("/control"), "/scan"));
+    let writer = output(cycle(comp("/driver"), 100, 100), "/scan");
+    let w = warnings(&setup(vec![reader.clone(), writer.clone()]));
+    one(&w, said);
+    one(&w, "declare the output fixed, or write it from a real-time cycle");
+    // Declared fixed, or written from a real-time cycle (fixed when it runs): nothing to say.
+    let mut fixed = writer.clone();
+    port(&mut fixed, "outputs", "/scan").fixed = true;
+    assert!(!warnings(&setup(vec![reader.clone(), fixed])).iter().any(|t| t.contains("memory that grows")));
+    let rt_writer = realtime(output(comp("/driver"), "/scan"));
+    assert!(!warnings(&setup(vec![reader.clone(), rt_writer])).iter().any(|t| t.contains("memory that grows")));
+    // An ordinary reader: nothing to say either.
+    let ordinary = input(cycle(comp("/control"), 10, 10), "/scan");
+    assert!(!warnings(&setup(vec![ordinary, writer.clone()])).iter().any(|t| t.contains("memory that grows")));
+    // Read from a description: `fixed: true` is the output's.
+    let text = "/driver:\n  crom:\n    outputs:\n      /scan:\n        type: t/msg/Text\n        fixed: true\n";
+    let read_back = read(text, "d.yaml").unwrap();
+    assert!(read_back[0].ports["outputs"]["/scan"].fixed);
+    assert!(read("/r:\n  crom:\n    inputs:\n      /scan:\n        type: t/msg/Text\n        fixed: true\n", "d.yaml")
+        .is_err());
+}

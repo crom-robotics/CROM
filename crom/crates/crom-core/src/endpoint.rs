@@ -92,6 +92,8 @@ pub struct EndpointRecord {
     pub slot: String,
     /// Never leaves this machine: not announced outside, not sent, not fed from outside.
     pub local: bool,
+    /// A writer whose memory is reserved whole and never grows (D-85): what real time needs.
+    pub fixed: bool,
 }
 
 /// How the writer ids of what `cromd` brings from outside into a topic start:
@@ -149,9 +151,10 @@ impl EndpointRecord {
     pub fn to_text(&self) -> String {
         let local = if self.local { "local=true\n" } else { "" };
         let limit = if self.limit > 0 { format!("limit={}\n", self.limit) } else { String::new() };
+        let fixed = if self.fixed { "fixed=true\n" } else { "" };
         format!(
             "direction={}\npid={}\nnamespace={}\nnode={}\ntopic={}\ntype={}\nhash={}\ncapacity={}\ndepth={}\n\
-             reliable={}\ntransient_local={}\nbyte_buffer={}\nslot={}\n{local}{limit}",
+             reliable={}\ntransient_local={}\nbyte_buffer={}\nslot={}\n{local}{limit}{fixed}",
             match self.direction {
                 Direction::Publisher => "pub",
                 Direction::Subscription => "sub",
@@ -173,10 +176,10 @@ impl EndpointRecord {
         )
     }
 
-    /// Parses the text form. Every key must appear exactly once, but `local` and `limit`,
-    /// which may be missing; unknown keys are errors.
+    /// Parses the text form. Every key must appear exactly once, but `local`, `limit` and
+    /// `fixed`, which may be missing; unknown keys are errors.
     pub fn parse(text: &str) -> Result<Self, RecordError> {
-        const KEYS: [&str; 15] = [
+        const KEYS: [&str; 16] = [
             "direction",
             "pid",
             "namespace",
@@ -192,8 +195,9 @@ impl EndpointRecord {
             "slot",
             "local",
             "limit",
+            "fixed",
         ];
-        let mut values: [Option<&str>; 15] = [None; 15];
+        let mut values: [Option<&str>; 16] = [None; 16];
         for line in text.lines() {
             let (key, value) = line.split_once('=').ok_or_else(|| RecordError(format!("line '{line}'")))?;
             let i = KEYS.iter().position(|k| *k == key).ok_or_else(|| RecordError(format!("unknown key '{key}'")))?;
@@ -245,6 +249,11 @@ impl EndpointRecord {
                 None | Some("false") => false,
                 Some("true") => true,
                 Some(v) => return Err(RecordError(format!("local '{v}'"))),
+            },
+            fixed: match values[15] {
+                None | Some("false") => false,
+                Some("true") => true,
+                Some(v) => return Err(RecordError(format!("fixed '{v}'"))),
             },
         };
         record.validate()?;
@@ -340,6 +349,7 @@ mod tests {
             type_hash: TypeHash::parse(HASH).unwrap(),
             capacity: 65536,
             limit: 0,
+            fixed: false,
             depth: 10,
             reliable: true,
             transient_local: false,
@@ -381,6 +391,11 @@ mod tests {
         assert!(bounded.to_text().ends_with("limit=52\n"));
         assert_eq!(EndpointRecord::parse(&bounded.to_text()), Ok(bounded));
         assert!(!record().to_text().contains("limit"));
+        let fixed = EndpointRecord { fixed: true, ..record() };
+        assert!(fixed.to_text().ends_with("fixed=true\n"));
+        assert_eq!(EndpointRecord::parse(&fixed.to_text()), Ok(fixed));
+        assert!(!record().to_text().contains("fixed"));
+        assert!(EndpointRecord::parse(&format!("{}fixed=yes\n", record().to_text())).is_err());
         for bad in ["limit=-1\n", "limit=x\n", "limit=1\nlimit=1\n"] {
             assert!(EndpointRecord::parse(&format!("{}{bad}", record().to_text())).is_err(), "{bad}");
         }

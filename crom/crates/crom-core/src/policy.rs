@@ -143,6 +143,7 @@ mod tests {
             type_hash: TypeHash::parse(&format!("RIHS01_{}", "0".repeat(64))).unwrap(),
             capacity: 1,
             limit: 0,
+            fixed: false,
             depth: 1,
             reliable: true,
             transient_local: false,

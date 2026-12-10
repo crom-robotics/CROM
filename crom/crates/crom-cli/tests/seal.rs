@@ -55,7 +55,7 @@ fn component(fqn: &str, machine: Option<&str>, kind: &str, name: &str) -> Compon
     c.ports
         .entry(kind.into())
         .or_default()
-        .insert(name.into(), Port { ros_type: "t/msg/Text".into(), hash: String::new(), max_age: None });
+        .insert(name.into(), Port { ros_type: "t/msg/Text".into(), hash: String::new(), max_age: None, fixed: false });
     c
 }
 
