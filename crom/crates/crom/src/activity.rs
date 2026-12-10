@@ -19,7 +19,10 @@
 
 use crate::component::Component;
 use crate::error::Error;
-use crate::run::{Begin, Ctx, Cycle, Ports, RunReport, Schedule, State, Transition};
+use crate::run::{
+    stage_maker, Begin, Ctx, Cycle, Event, MakeSendStage, Ports, RunReport, Schedule, Sequence, SequenceReport, Stage,
+    StageSetup, State, Transition,
+};
 use crom_idl::Source;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -136,6 +139,15 @@ impl<'a> Activity<'a> {
     }
 }
 
+impl Activity<'_> {
+    /// An activity made of `cycle`, which the caller made for its component with a name
+    /// (the bindings to other languages, which hold their components behind a lock).
+    #[doc(hidden)]
+    pub fn from_cycle(name: &str, cycle: Cycle) -> Self {
+        Activity { owner: Owner::new(name), cycle, steps: None }
+    }
+}
+
 impl<S: Source> Component<S> {
     /// An activity of this component, named with letters, digits and `_`: its line in
     /// `crom ps` is `/component:name`. It follows the life cycle of the component, which
@@ -144,6 +156,122 @@ impl<S: Source> Component<S> {
         let cycle = Cycle::for_component_as(self, name, schedule.managed(false).handle_signals(false))?;
         Ok(Activity { owner: Owner::new(name), cycle, steps: None })
     }
+}
+
+/// Several components that run one after the other, in a fixed order, in every cycle, in
+/// a thread CROM makes: a [`Sequence`] that [`run_all`] runs next to the activities, with
+/// the same life cycle, barrier and end. What a loop is given becomes its own, as for an
+/// activity.
+pub struct Loop<'a> {
+    owner: Arc<Owner>,
+    schedule: Schedule,
+    stages: Vec<(String, StageSetup, MakeSendStage<'a>)>,
+}
+
+impl std::fmt::Debug for Loop<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Loop").field("name", &self.owner.name).field("stages", &self.stages.len()).finish()
+    }
+}
+
+impl<'a> Loop<'a> {
+    /// A loop called `name` (what errors say) with the rate, deadline and real time of
+    /// `schedule`.
+    pub fn new(name: &str, schedule: Schedule) -> Self {
+        Loop { owner: Owner::new(name), schedule: schedule.handle_signals(false), stages: Vec::new() }
+    }
+
+    /// Its name.
+    pub fn name(&self) -> &str {
+        &self.owner.name
+    }
+
+    /// Adds a component at the end of the loop, as [`Sequence::add`] does.
+    pub fn add<S, P, F>(&mut self, component: &'a Component<S>, ports: P, mut step: F) -> Result<&mut StageSetup, Error>
+    where
+        S: Source + Send + Sync,
+        P: Ports + Send + 'a,
+        F: FnMut(&Ctx<'_>, &mut P) -> Result<(), Error> + Send + 'a,
+    {
+        self.push(component, ports, false, move |event, ports: &mut P| match event {
+            Event::Step(ctx) => step(ctx, ports),
+            Event::Transition(_) => Ok(()),
+        })
+    }
+
+    /// Like [`Loop::add`], with code for the transitions, as [`Sequence::add_managed`].
+    pub fn add_managed<S, P, F>(
+        &mut self,
+        component: &'a Component<S>,
+        ports: P,
+        on_event: F,
+    ) -> Result<&mut StageSetup, Error>
+    where
+        S: Source + Send + Sync,
+        P: Ports + Send + 'a,
+        F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error> + Send + 'a,
+    {
+        self.push(component, ports, true, on_event)
+    }
+
+    /// Adds a stage made of `cycle`, which the caller made (the bindings to other
+    /// languages), as [`Sequence::add_cycle`].
+    #[doc(hidden)]
+    pub fn add_cycle<P, F>(&mut self, name: &str, cycle: Cycle, mut ports: P, on_event: F) -> Result<(), Error>
+    where
+        P: Ports + Send + 'a,
+        F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error> + Send + 'a,
+    {
+        self.adopt(&mut ports)?;
+        let stage = crate::run::StageOf::new(cycle, ports, on_event);
+        let make: MakeSendStage<'a> = Box::new(move |_, _| Ok(Box::new(stage) as Box<dyn Stage + Send + 'a>));
+        self.stages.push((name.to_string(), StageSetup::default(), make));
+        Ok(())
+    }
+
+    fn adopt<P: Ports>(&self, ports: &mut P) -> Result<(), Error> {
+        let mut failure = None;
+        ports.each(&mut |port| {
+            if let Err(e) = port.adopt(&self.owner) {
+                failure.get_or_insert(e);
+            }
+        });
+        failure.map_or(Ok(()), Err)
+    }
+
+    fn push<S, P, F>(
+        &mut self,
+        component: &'a Component<S>,
+        mut ports: P,
+        managed: bool,
+        on_event: F,
+    ) -> Result<&mut StageSetup, Error>
+    where
+        S: Source + Send + Sync,
+        P: Ports + Send + 'a,
+        F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error> + Send + 'a,
+    {
+        self.adopt(&mut ports)?;
+        let name = crom_core::names::node_fqn(component.namespace(), component.name())?;
+        let make = stage_maker(component, name.clone(), ports, managed, on_event);
+        let make: MakeSendStage<'a> =
+            Box::new(move |schedule, setup| Ok(make(schedule, setup)? as Box<dyn Stage + Send + 'a>));
+        self.stages.push((name, StageSetup::default(), make));
+        match self.stages.last_mut() {
+            Some((_, setup, _)) => Ok(setup),
+            None => unreachable!("a stage was just pushed"),
+        }
+    }
+}
+
+/// What a run of activities and loops did: one report per activity and one per loop, in
+/// the order they were given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reports {
+    /// Each activity.
+    pub activities: Vec<RunReport>,
+    /// Each loop.
+    pub loops: Vec<SequenceReport>,
 }
 
 /// How often the thread that drives the life cycle looks at what is asked from outside.
@@ -164,21 +292,54 @@ pub fn run<S: Source>(component: &Component<S>, activities: Vec<Activity<'_>>) -
 pub fn run_managed<S: Source>(
     component: &Component<S>,
     start: State,
-    mut on_transition: impl FnMut(Transition) -> Result<(), Error>,
+    on_transition: impl FnMut(Transition) -> Result<(), Error>,
     activities: Vec<Activity<'_>>,
 ) -> Result<Vec<RunReport>, Error> {
-    if activities.is_empty() {
-        return Err(Error::Argument("a run needs at least one activity".into()));
+    run_all(component, start, on_transition, activities, Vec::new()).map(|reports| reports.activities)
+}
+
+/// Like [`run_managed`], with loops too: each [`Loop`] runs in a thread of its own, its
+/// stages following the life cycle of their components (which follow `component`).
+pub fn run_all<S: Source>(
+    component: &Component<S>,
+    start: State,
+    on_transition: impl FnMut(Transition) -> Result<(), Error>,
+    activities: Vec<Activity<'_>>,
+    loops: Vec<Loop<'_>>,
+) -> Result<Reports, Error> {
+    if activities.is_empty() && loops.is_empty() {
+        return Err(Error::Argument("a run needs at least one activity or loop".into()));
     }
+    drive(driver(component, start)?, on_transition, activities, loops)
+}
+
+/// The cycles that drive the life cycle of `component` in a run: what [`drive`] needs.
+#[doc(hidden)]
+pub fn driver<S: Source>(component: &Component<S>, start: State) -> Result<Cycle, Error> {
+    let schedule = Schedule::every(DRIVE_PERIOD).expect("a valid period").managed(true).start_in(start);
+    Cycle::for_component(component, schedule)
+}
+
+/// Runs activities and loops with `driver` looking after the life cycle in this thread:
+/// what [`run_all`] does, for the bindings to other languages, which make the driver
+/// themselves ([`driver`]).
+#[doc(hidden)]
+pub fn drive(
+    mut driver: Cycle,
+    mut on_transition: impl FnMut(Transition) -> Result<(), Error>,
+    activities: Vec<Activity<'_>>,
+    loops: Vec<Loop<'_>>,
+) -> Result<Reports, Error> {
     if let Some(idle) = activities.iter().find(|a| a.steps.is_none()) {
         return Err(Error::Cycle { name: idle.cycle.label().to_string(), reason: "it has no step".into() });
     }
-    let schedule = Schedule::every(DRIVE_PERIOD).expect("a valid period").managed(true).start_in(start);
-    let mut driver = Cycle::for_component(component, schedule)?;
+    if let Some(empty) = loops.iter().find(|l| l.stages.is_empty()) {
+        return Err(Error::Cycle { name: empty.owner.name.clone(), reason: "a loop with no stages".into() });
+    }
     let together = Arc::new(AtomicBool::new(false));
     driver.end_with(&together);
     std::thread::scope(|threads| {
-        let handles: Vec<_> = activities
+        let activity_threads: Vec<_> = activities
             .into_iter()
             .map(|activity| {
                 let Activity { owner, mut cycle, steps } = activity;
@@ -189,6 +350,21 @@ pub fn run_managed<S: Source>(
                     let result = {
                         let _running = Running::enter(&owner);
                         steps(&mut cycle)
+                    };
+                    together.store(true, Ordering::SeqCst);
+                    result
+                })
+            })
+            .collect();
+        let loop_threads: Vec<_> = loops
+            .into_iter()
+            .map(|each| {
+                let Loop { owner, schedule, stages } = each;
+                let together = together.clone();
+                threads.spawn(move || {
+                    let result = {
+                        let _running = Running::enter(&owner);
+                        Sequence::from_loop(stages).run_until(schedule, Some(&together))
                     };
                     together.store(true, Ordering::SeqCst);
                     result
@@ -210,11 +386,20 @@ pub fn run_managed<S: Source>(
             }
         };
         together.store(true, Ordering::SeqCst);
-        let mut reports = Vec::with_capacity(handles.len());
         let mut first = driven.err();
-        for handle in handles {
+        let mut reports = Reports { activities: Vec::new(), loops: Vec::new() };
+        for handle in activity_threads {
             match handle.join() {
-                Ok(Ok(report)) => reports.push(report),
+                Ok(Ok(report)) => reports.activities.push(report),
+                Ok(Err(e)) => {
+                    first.get_or_insert(e);
+                }
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        for handle in loop_threads {
+            match handle.join() {
+                Ok(Ok(report)) => reports.loops.push(report),
                 Ok(Err(e)) => {
                     first.get_or_insert(e);
                 }

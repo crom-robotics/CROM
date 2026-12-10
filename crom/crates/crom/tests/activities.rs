@@ -16,7 +16,8 @@
 //! one life cycle that never overlaps a step of any of them.
 
 use crom::{
-    Component, Domain, Error, Message, MessageError, Port, Ports, Schedule, State, Stop, Transition, TRANSITION_OK,
+    Component, Domain, Error, Loop, Message, MessageError, Port, Ports, Schedule, State, Stop, Transition,
+    TRANSITION_OK,
 };
 use crom_idl::MemorySource;
 use std::path::PathBuf;
@@ -441,4 +442,116 @@ fn shutting_the_component_down_ends_every_activity() {
     })
     .unwrap();
     assert!(reports.iter().all(|r| r.stop == Stop::Finalized), "{reports:?}");
+}
+
+#[test]
+fn loops_run_components_in_order_in_their_own_thread_with_one_life_cycle() {
+    let t = TestDomain::new();
+    let system = t.component("system");
+    let (mut a, mut b) = (t.component("a"), t.component("b"));
+    a.follow(&system).unwrap();
+    b.follow(&system).unwrap();
+    let out = a.connect_out::<Text>("/relay").unwrap();
+    let input = b.connect::<Text>("/relay").unwrap();
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let transitioning = Arc::new(AtomicBool::new(false));
+    let overlaps = Arc::new(AtomicU64::new(0));
+    let threads = Arc::new(Mutex::new(Vec::new()));
+    let mut fast = Loop::new("fast", every(2));
+    assert_eq!(fast.name(), "fast");
+    {
+        let (order, transitioning, overlaps, threads) =
+            (order.clone(), transitioning.clone(), overlaps.clone(), threads.clone());
+        fast.add(&a, out, move |ctx, out| {
+            if transitioning.load(Ordering::SeqCst) {
+                overlaps.fetch_add(1, Ordering::SeqCst);
+            }
+            threads.lock().unwrap().push(std::thread::current().id());
+            order.lock().unwrap().push(format!("a{}", ctx.cycle()));
+            out.set(&Text(ctx.cycle().to_string()))?;
+            Ok(())
+        })
+        .unwrap();
+    }
+    {
+        let (order, threads) = (order.clone(), threads.clone());
+        fast.add(&b, input, move |ctx, input| {
+            threads.lock().unwrap().push(std::thread::current().id());
+            // What a published in this same cycle is here already.
+            let seen = input.get()?.map(|t| t.0.clone());
+            order.lock().unwrap().push(format!("b{}:{}", ctx.cycle(), seen.unwrap_or_default()));
+            if ctx.cycle() >= 200 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap()
+        .hz(250.0);
+    }
+    let mut watcher = system.activity("watch", every(5)).unwrap();
+    watcher.step((), |_, _| Ok(())).unwrap();
+    let made = Arc::new(AtomicU64::new(0));
+    let reports = std::thread::scope(|s| {
+        let system = &system;
+        let (transitioning, made) = (transitioning.clone(), made.clone());
+        let run = s.spawn(move || {
+            crom::run_all(
+                system,
+                State::Active,
+                move |_| {
+                    transitioning.store(true, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(3));
+                    made.fetch_add(1, Ordering::SeqCst);
+                    transitioning.store(false, Ordering::SeqCst);
+                    Ok(())
+                },
+                vec![watcher],
+                vec![fast],
+            )
+        });
+        wait_for("the loop", || order.lock().unwrap().len() > 20);
+        for _ in 0..10 {
+            assert_eq!(t.ask("/system", Transition::Deactivate), TRANSITION_OK);
+            assert_eq!(t.ask("/system", Transition::Activate), TRANSITION_OK);
+        }
+        run.join().unwrap()
+    })
+    .unwrap();
+    assert_eq!(overlaps.load(Ordering::SeqCst), 0, "a stage ran during a transition");
+    assert_eq!(made.load(Ordering::SeqCst), 22, "configure, activate and twenty more");
+    // b ran when its rate said (every other cycle of the loop), after a, on what a published.
+    let order = order.lock().unwrap();
+    for (i, entry) in order.iter().enumerate() {
+        if let Some(rest) = entry.strip_prefix('b') {
+            // b counts its own cycles (half as many); it runs right after a, on what a
+            // published in that same cycle of the loop.
+            let (_, seen) = rest.split_once(':').unwrap();
+            assert_eq!(order[i - 1], format!("a{seen}"), "b right after a, seeing what a just published");
+        }
+    }
+    // One thread for the whole loop, not this one.
+    let threads = threads.lock().unwrap();
+    assert!(threads.iter().all(|id| *id == threads[0]) && threads[0] != std::thread::current().id());
+    // The loop ended; the activity ended with it.
+    assert_eq!(reports.loops.len(), 1);
+    assert_eq!(reports.activities[0].stop, Stop::Together);
+    assert_eq!(reports.loops[0].stages.len(), 2);
+}
+
+#[test]
+fn what_a_loop_is_given_is_its_own() {
+    let t = TestDomain::new();
+    let mut c = t.component("robot");
+    let out = Arc::new(Mutex::new(c.connect_out::<Text>("/news").unwrap()));
+    let mut owner = Loop::new("owner", every(2));
+    owner.add(&c, Shared(out.clone()), |_, _| Ok(())).unwrap();
+    // The same output to a second loop: refused, saying whose it is.
+    let mut other = Loop::new("other", every(2));
+    match other.add(&c, Shared(out.clone()), |_, _| Ok(())) {
+        Err(Error::Activity { what, .. }) => assert!(what.contains("'owner'"), "{what}"),
+        other => panic!("{other:?}"),
+    }
+    let empty = Loop::new("empty", every(2));
+    assert!(matches!(crom::run_all(&c, State::Active, |_| Ok(()), vec![], vec![empty]), Err(Error::Cycle { .. })));
+    assert!(matches!(crom::run_all(&c, State::Active, |_| Ok(()), vec![], vec![]), Err(Error::Argument(_))));
 }

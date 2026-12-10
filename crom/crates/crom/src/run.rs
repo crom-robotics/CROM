@@ -1812,7 +1812,7 @@ pub enum Event<'a, 'b> {
 }
 
 // One component of a sequence: its cycles, its ports and its step.
-trait Stage {
+pub(crate) trait Stage {
     // Runs its part of the cycle in progress of `whole`; tells whether it asked to stop.
     fn run_once(&mut self, whole: &Cycle) -> Result<bool, Error>;
     fn report(&self) -> RunReport;
@@ -1856,10 +1856,16 @@ impl Ports for StagePorts<'_, '_> {
     }
 }
 
-struct StageOf<P, F> {
+pub(crate) struct StageOf<P, F> {
     cycle: Cycle,
     ports: P,
     on_event: F,
+}
+
+impl<P, F> StageOf<P, F> {
+    pub(crate) fn new(cycle: Cycle, ports: P, on_event: F) -> Self {
+        StageOf { cycle, ports, on_event }
+    }
 }
 
 impl<P: Ports, F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>> Stage for StageOf<P, F> {
@@ -1954,6 +1960,9 @@ impl StageSetup {
 }
 
 type MakeStage<'a> = Box<dyn FnOnce(Schedule, &StageSetup) -> Result<Box<dyn Stage + 'a>, Error> + 'a>;
+// The same for a loop, which goes to a thread of its own.
+pub(crate) type MakeSendStage<'a> =
+    Box<dyn FnOnce(Schedule, &StageSetup) -> Result<Box<dyn Stage + Send + 'a>, Error> + Send + 'a>;
 
 /// Several components of one process that run one after the other, in a fixed order,
 /// in every cycle.
@@ -1994,6 +2003,56 @@ pub struct SequenceReport {
     pub whole: RunReport,
     /// Each component, by its name, in the order it ran.
     pub stages: Vec<(String, RunReport)>,
+}
+
+// What makes the stage of `component` once the schedule of its sequence is known: for a
+// `Sequence` and for a `crate::Loop` alike.
+pub(crate) fn stage_maker<'a, S, P, F>(
+    component: &'a Component<S>,
+    label: String,
+    ports: P,
+    managed: bool,
+    on_event: F,
+) -> impl FnOnce(Schedule, &StageSetup) -> Result<Box<StageOf<P, F>>, Error> + 'a
+where
+    S: Source,
+    P: Ports + 'a,
+    F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error> + 'a,
+{
+    move |schedule, setup| {
+        let wrong = |reason: String| Error::Cycle { name: label.clone(), reason };
+        let period = match setup.period {
+            None => schedule.period,
+            Some(Ok(period)) if period >= schedule.period => period,
+            Some(Ok(period)) => {
+                return Err(wrong(format!(
+                    "a stage cannot run more often than its sequence ({period:?} against {:?})",
+                    schedule.period
+                )))
+            }
+            Some(Err(asked)) => return Err(wrong(format!("{asked} is not a rate for a stage"))),
+        };
+        if setup.deadline.is_some_and(|deadline| deadline.is_zero()) {
+            return Err(wrong("the deadline of a stage must be more than zero".to_string()));
+        }
+        // A stage follows its sequence: it neither waits, nor ends, nor asks for real time.
+        let schedule = Schedule {
+            period,
+            deadline: setup.deadline,
+            max_cycles: None,
+            signals: false,
+            realtime: Realtime::Off,
+            cpu: None,
+            start: setup.start.unwrap_or(schedule.start),
+            managed,
+            ..schedule
+        };
+        let cycle = match &setup.cycle {
+            Some(cycle) => Cycle::for_component_as(component, cycle, schedule)?,
+            None => Cycle::for_component(component, schedule)?,
+        };
+        Ok(Box::new(StageOf { cycle, ports, on_event }))
+    }
 }
 
 impl<'a> Sequence<'a> {
@@ -2047,46 +2106,41 @@ impl<'a> Sequence<'a> {
         F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error> + 'a,
     {
         let name = crom_core::names::node_fqn(component.namespace(), component.name())?;
-        let label = name.clone();
-        let make: MakeStage<'a> = Box::new(move |schedule, setup| {
-            let wrong = |reason: String| Error::Cycle { name: label.clone(), reason };
-            let period = match setup.period {
-                None => schedule.period,
-                Some(Ok(period)) if period >= schedule.period => period,
-                Some(Ok(period)) => {
-                    return Err(wrong(format!(
-                        "a stage cannot run more often than its sequence ({period:?} against {:?})",
-                        schedule.period
-                    )))
-                }
-                Some(Err(asked)) => return Err(wrong(format!("{asked} is not a rate for a stage"))),
-            };
-            if setup.deadline.is_some_and(|deadline| deadline.is_zero()) {
-                return Err(wrong("the deadline of a stage must be more than zero".to_string()));
-            }
-            // A stage follows its sequence: it neither waits, nor ends, nor asks for real time.
-            let schedule = Schedule {
-                period,
-                deadline: setup.deadline,
-                max_cycles: None,
-                signals: false,
-                realtime: Realtime::Off,
-                cpu: None,
-                start: setup.start.unwrap_or(schedule.start),
-                managed,
-                ..schedule
-            };
-            let cycle = match &setup.cycle {
-                Some(cycle) => Cycle::for_component_as(component, cycle, schedule)?,
-                None => Cycle::for_component(component, schedule)?,
-            };
-            Ok(Box::new(StageOf { cycle, ports, on_event }) as Box<dyn Stage + 'a>)
-        });
+        let make = stage_maker(component, name.clone(), ports, managed, on_event);
+        let make: MakeStage<'a> = Box::new(move |schedule, setup| Ok(make(schedule, setup)? as Box<dyn Stage + 'a>));
         self.stages.push((name, StageSetup::default(), make));
         match self.stages.last_mut() {
             Some((_, setup, _)) => Ok(setup),
             None => unreachable!("a stage was just pushed"),
         }
+    }
+
+    /// Adds a stage made of `cycle`, which the caller made for its component (the
+    /// bindings to other languages, which hold their components behind a lock): its
+    /// schedule already says its rate, its deadline and whether it is managed. `name` is
+    /// what reports call it.
+    #[doc(hidden)]
+    pub fn add_cycle<P, F>(&mut self, name: &str, cycle: Cycle, ports: P, on_event: F)
+    where
+        P: Ports + 'a,
+        F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error> + 'a,
+    {
+        let make: MakeStage<'a> =
+            Box::new(move |_, _| Ok(Box::new(StageOf { cycle, ports, on_event }) as Box<dyn Stage + 'a>));
+        self.stages.push((name.to_string(), StageSetup::default(), make));
+    }
+
+    // A sequence of what a loop made in the thread that owns it.
+    pub(crate) fn from_loop(stages: Vec<(String, StageSetup, MakeSendStage<'a>)>) -> Self {
+        let stages = stages
+            .into_iter()
+            .map(|(name, setup, make)| {
+                let make: MakeStage<'a> =
+                    Box::new(move |schedule, setup| Ok(make(schedule, setup)? as Box<dyn Stage + 'a>));
+                (name, setup, make)
+            })
+            .collect();
+        Sequence { stages }
     }
 
     /// How many components it has.
@@ -2106,6 +2160,15 @@ impl<'a> Sequence<'a> {
     /// The state `schedule` starts in is the one its components start in; the sequence
     /// itself always runs.
     pub fn run(self, schedule: Schedule) -> Result<SequenceReport, Error> {
+        self.run_until(schedule, None)
+    }
+
+    // Runs it, also until `together` is set: the other activities and loops of a run.
+    pub(crate) fn run_until(
+        self,
+        schedule: Schedule,
+        together: Option<&Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Result<SequenceReport, Error> {
         let mut stages = Vec::with_capacity(self.stages.len());
         for (name, setup, make) in self.stages {
             let name = match &setup.cycle {
@@ -2115,6 +2178,9 @@ impl<'a> Sequence<'a> {
             stages.push((name, make(schedule, &setup)?));
         }
         let mut whole = Cycle::new(Schedule { start: State::Active, managed: false, ..schedule })?;
+        if let Some(together) = together {
+            whole.end_with(together);
+        }
         // The time of the sequence is the time of its components.
         for (_, stage) in &stages {
             whole.lead(stage.cycle());
