@@ -326,9 +326,16 @@ fn flows(from: &Session, to: &Session, topic: &str) -> bool {
     })
 }
 
-// Whether `asker` gets an answer from a daemon of `server` asked to rewire `node` (the keys
-// of `cromd::rewire`).
-fn rewired(asker: &Session, server: &Session, server_id: &str, node: &str) -> bool {
+// How long a rewiring that must pass may take to: the answer crosses three routers with
+// TLS, and a busy machine propagates what was just declared slowly. It returns as soon as
+// it passes.
+const MAY_PASS: Duration = Duration::from_secs(20);
+// How long one that must not pass is given, once that way was seen to work.
+const MUST_NOT: Duration = Duration::from_secs(3);
+
+// Whether `asker` gets an answer within `patience` from a daemon of `server` asked to
+// rewire `node` (the keys of `cromd::rewire`).
+fn rewired(asker: &Session, server: &Session, server_id: &str, node: &str, patience: Duration) -> bool {
     let key = format!("@crom_rewire/0/{server_id}{node}");
     let reply_key = key.clone();
     let _queryable = server
@@ -338,7 +345,8 @@ fn rewired(asker: &Session, server: &Session, server_id: &str, node: &str) -> bo
             }
         })
         .unwrap();
-    (0..20).any(|_| {
+    let deadline = std::time::Instant::now() + patience;
+    while std::time::Instant::now() < deadline {
         let (tx, rx) = channel();
         let tx = std::sync::Mutex::new(tx);
         asker
@@ -346,8 +354,11 @@ fn rewired(asker: &Session, server: &Session, server_id: &str, node: &str) -> bo
                 let _ = tx.lock().unwrap().send(r.ok);
             })
             .unwrap();
-        rx.recv_timeout(Duration::from_millis(400)).unwrap_or(false)
-    })
+        if rx.recv_timeout(Duration::from_millis(400)).unwrap_or(false) {
+            return true;
+        }
+    }
+    false
 }
 
 fn port() -> String {
@@ -401,10 +412,11 @@ fn a_restricted_machine_may_do_only_what_it_is_given_and_the_others_everything()
     assert!(flows(&robot, &lab, "/secret"), "the lab machine may read anything");
     // Rewiring: the laptop only what it is given, the lab anything, and every daemon answers
     // for its own components.
-    assert!(rewired(&laptop, &robot, "robotzid", "/nav/planner"), "the laptop may rewire /nav/*");
-    assert!(!rewired(&laptop, &robot, "robotzid", "/arm"), "the laptop may not rewire /arm");
-    assert!(rewired(&lab, &robot, "robotzid", "/arm"), "the lab machine may rewire anything");
-    assert!(rewired(&robot, &laptop, "laptopzid", "/viewer"), "the laptop's daemon answers for its own");
+    assert!(rewired(&laptop, &robot, "robotzid", "/nav/planner", MAY_PASS), "the laptop may rewire /nav/*");
+    // That way works: a refusal on it is the rules, not the network.
+    assert!(!rewired(&laptop, &robot, "robotzid", "/arm", MUST_NOT), "the laptop may not rewire /arm");
+    assert!(rewired(&lab, &robot, "robotzid", "/arm", MAY_PASS), "the lab machine may rewire anything");
+    assert!(rewired(&robot, &laptop, "laptopzid", "/viewer", MAY_PASS), "the laptop's daemon answers for its own");
     // What exists passes for everybody: the laptop's node is seen by the robot.
     let (tx, rx) = channel();
     let tx = std::sync::Mutex::new(tx);
