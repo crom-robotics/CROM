@@ -644,7 +644,7 @@ impl<S: Source> Component<S> {
         let (service, request, reply, inner) =
             self.service_records(Direction::ServiceClient, name, service_type, &options)?;
         let history = if options.history == 0 { crate::service::REQUEST_HISTORY } else { options.history };
-        let replies = RawIn::open(&self.domain, reply)?;
+        let replies = RawIn::open(&self.domain, reply).map_err(|e| crate::service::crowded(&service.topic, e))?;
         let requests = RawOut::create(&self.domain, request, &Options { history, ..inner })?;
         let file = EndpointFile::publish(&self.domain.endpoints_dir(), &service)?;
         Ok(BytesClient::new(requests, replies, Movable::new(&self.domain, service, Some(file), Some(PortKind::Client))))

@@ -692,3 +692,44 @@ fn a_server_handed_to_the_cycles_moves_when_a_cycle_begins() {
     });
     assert_eq!(answer, Some(42));
 }
+
+#[test]
+fn a_client_too_many_is_told_who_decides_how_many_and_more_are_served_if_asked() {
+    let t = TestDomain::new();
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("clients"));
+    let mut server = server_side.serve::<Add>("/add").unwrap();
+    let mut clients: Vec<_> = (0..8).map(|_| client_side.client::<Add>("/add").unwrap()).collect();
+    // The ninth: refused when it is made, saying why and what to change.
+    let Err(e) = client_side.client::<Add>("/add") else { panic!("a ninth client was let in") };
+    assert!(matches!(e, Error::Unanswered { .. }), "{e:?}");
+    let said = e.to_string();
+    assert!(said.starts_with("/add: ") && said.contains("max_readers") && said.contains("served with"), "{said}");
+    // The eight are served.
+    for c in &mut clients {
+        c.call(&AddRequest { a: 1, b: 2 }).unwrap();
+    }
+    assert_eq!(server.serve(add).unwrap(), 8);
+    for c in &mut clients {
+        assert_eq!(c.take().unwrap().map(|(_, r)| r.sum), Some(3));
+    }
+    drop((clients, server));
+
+    // A server that came after its clients: the one too many is told when it looks.
+    let mut early: Vec<_> = (0..9).map(|_| client_side.client::<Add>("/late").unwrap()).collect();
+    let _late = server_side.serve::<Add>("/late").unwrap();
+    let told: Vec<String> = early.iter_mut().filter_map(|c| c.take().err()).map(|e| e.to_string()).collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("its server has a place for no more clients"), "{told:?}");
+
+    // Served with room for more: they all get their answers.
+    let roomy = Options { max_readers: 16, ..Options::default() };
+    let mut server = server_side.serve_with::<Add>("/roomy", roomy).unwrap();
+    let mut many: Vec<_> = (0..12).map(|_| client_side.client::<Add>("/roomy").unwrap()).collect();
+    for (n, c) in many.iter_mut().enumerate() {
+        c.call(&AddRequest { a: n as i64, b: 100 }).unwrap();
+    }
+    assert_eq!(server.serve(add).unwrap(), 12);
+    for (n, c) in many.iter_mut().enumerate() {
+        assert_eq!(c.take().unwrap().map(|(_, r)| r.sum), Some(n as i64 + 100));
+    }
+}

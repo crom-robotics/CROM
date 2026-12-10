@@ -238,6 +238,20 @@ pub(crate) fn follow<T>(
     }
 }
 
+/// What a client is told when the server of its service has a place for no more clients:
+/// the server decides it, not the client.
+pub(crate) fn crowded(name: &str, e: Error) -> Error {
+    match e {
+        Error::Shm(crom_shm::Error::TooManyReaders) => Error::Unanswered {
+            name: name.to_string(),
+            reason: "its server has a place for no more clients: it takes as many as max_readers in the \
+                     options it is served with (8 by default)"
+                .to_string(),
+        },
+        other => other,
+    }
+}
+
 fn request_topic(service: &str) -> String {
     format!("{service}{REQUEST_SUFFIX}")
 }
@@ -420,7 +434,8 @@ impl BytesClient {
     pub fn take(&mut self) -> Result<Option<(u64, &[u8])>, Error> {
         self.outside();
         loop {
-            self.inbox.refill(&mut self.replies, Some(self.id))?;
+            let name = self.movable.name();
+            self.inbox.refill(&mut self.replies, Some(self.id)).map_err(|e| crowded(name, e))?;
             match self.inbox.items.front().copied() {
                 None => return Ok(None),
                 // Answered already (by another server), or an answer to nothing we asked.
@@ -446,7 +461,8 @@ impl BytesClient {
         if !timeout.is_zero() {
             crate::run::may_wait(self.movable.name(), "wait()", "answer() in a later cycle")?;
         }
-        self.replies.wait(timeout)
+        let name = self.movable.name();
+        self.replies.wait(timeout).map_err(|e| crowded(name, e))
     }
 
     /// Asks and waits for the answer, all in one: waits for a server if there is none
