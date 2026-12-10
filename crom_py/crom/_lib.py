@@ -16,6 +16,7 @@
 
 import ctypes
 import enum
+import math
 import os
 
 ABI_VERSION = 9
@@ -210,9 +211,10 @@ def _declare(lib):
         'crom_component_destroy': (None, [void_p]),
         'crom_describe_type': (c.c_int, [char_p, c.POINTER(void_p)]),
         'crom_string_free': (None, [void_p]),
-        'crom_remote_ports': (c.c_int, [c.POINTER(void_p)]),
-        'crom_remote_remap': (c.c_int, [char_p, char_p, c.c_int64, c.c_int64, c.POINTER(void_p)]),
-        'crom_remote_reset': (c.c_int, [char_p, c.c_int64, c.POINTER(void_p)]),
+        'crom_remote_ports': (c.c_int, [void_p, void_p, void_p]),
+        'crom_remote_remap': (c.c_int, [char_p, void_p, c.c_size_t, c.c_int64, c.c_int64, void_p, void_p, void_p]),
+        'crom_remote_reset': (c.c_int, [char_p, c.c_int64, void_p, void_p, void_p]),
+        'crom_remote_free': (None, [void_p]),
         'crom_connect_in': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
         'crom_connect_out': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
         'crom_in_destroy': (None, [void_p]),
@@ -405,3 +407,14 @@ def describe_type(ros_type):
         return ctypes.string_at(pointer).decode('utf-8')
     finally:
         lib.crom_string_free(pointer)
+
+
+def ns(seconds, what):
+    """Seconds to the nanoseconds of the library, as they are: whether they make sense is
+    the library's to say. Only what cannot be written in 64 bits is refused here."""
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or math.isnan(seconds):
+        raise Error(Status.ARGUMENT, f'{what} must be a number of seconds')
+    nanoseconds = seconds * 1e9
+    if not -2**63 <= nanoseconds < 2**63:
+        raise Error(Status.ARGUMENT, f'{what} is out of range')
+    return int(round(nanoseconds))

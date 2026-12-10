@@ -1972,15 +1972,7 @@ def _positive_ns(seconds, what, limit=86400.0):
     return max(1, int(round(seconds * 1e9)))
 
 
-def _ns(seconds, what):
-    # Seconds to the nanoseconds of the library, as they are: whether they make sense is the
-    # library's to say. Only what cannot be written in 64 bits is refused here.
-    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or math.isnan(seconds):
-        raise Error(Status.ARGUMENT, f'{what} must be a number of seconds')
-    ns = seconds * 1e9
-    if not -2**63 <= ns < 2**63:
-        raise Error(Status.ARGUMENT, f'{what} is out of range')
-    return int(round(ns))
+_ns = _lib.ns
 
 
 def _schedule(hz, period, deadline, max_cycles):

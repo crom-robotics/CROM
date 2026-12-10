@@ -234,26 +234,71 @@ void crom_string_free(char * text);
  * domain of ROS_DOMAIN_ID and CROM_SHM_DIR. Each port does what it is asked the next
  * time it is read or written (between cycles, in a component that runs them).
  *
- * The components that can be rewired, of every machine if this one has a daemon, and
- * their ports, as text: a line "node\tpid\tmachine" per component, then a line
- * "\tkind\tdeclared\tcurrent\ttype" per port of it, the kind being in, out (a topic it
- * reads or writes), server, client (a service), action_server or action_client (an
- * action, moved with all its parts). Free it with crom_string_free(). */
-crom_status_t crom_remote_ports(char ** text);
+ * The answers are structures: every text and array in them belongs to the answer
+ * (`crom_remote_t`) and stays valid until crom_remote_free(). An empty list is a NULL
+ * array with a count of 0. */
+typedef struct crom_remote_t crom_remote_t;
+
+/* A port of a component. `kind` is in, out (a topic it reads or writes), server, client
+ * (a service), action_server or action_client (an action, moved with all its parts);
+ * `declared` is the name it was declared with, which names it in a rule. */
+typedef struct crom_remote_port_t
+{
+  const char * kind;
+  const char * declared;
+  const char * current;
+  const char * ros_type;
+} crom_remote_port_t;
+
+/* A component that can be rewired; `machine:/node` names it from another machine. */
+typedef struct crom_remote_component_t
+{
+  const char * node;
+  uint32_t pid;
+  const char * machine;
+  const crom_remote_port_t * ports;
+  size_t port_count;
+} crom_remote_component_t;
+
+/* What a rule did to a port (`kind` as in crom_remote_port_t). */
+typedef struct crom_remote_change_t
+{
+  const char * kind;
+  const char * port;
+  const char * before;
+  const char * now;
+} crom_remote_change_t;
+
+/* A rule: point `port` (by the name it was declared with) to `topic`. */
+typedef struct crom_remote_rule_t
+{
+  const char * port;
+  const char * topic;
+} crom_remote_rule_t;
+
+/* The components that can be rewired, of every machine if this one has a daemon, and
+ * their ports. */
+crom_status_t crom_remote_ports(
+  crom_remote_t ** answer, const crom_remote_component_t ** components, size_t * count);
 
 /* Points ports of component `node` ("machine:/node" for one of another machine; one of
- * this machine first otherwise) elsewhere: `rules` is "port:=topic" rules separated by
- * spaces, each port by the name it was declared with. Inputs switch only once their new
- * topic has data within `when_ready_ns`, if it is positive. Waits `timeout_ns` at most.
- * All or nothing: on failure nothing changed, and crom_last_error() says why for each
- * rule. What changed, as text: a line "kind\tport\tbefore\tnow" per port. Free it
- * with crom_string_free(). */
+ * this machine first otherwise) elsewhere, by `rule_count` rules. Inputs switch only once
+ * their new topic has data within `when_ready_ns`, if it is positive. Waits `timeout_ns`
+ * at most; negative waits are CROM_ERR_ARGUMENT. All or nothing: on failure nothing
+ * changed, and crom_last_error() says why for each rule. `changes` are the ports that
+ * changed. */
 crom_status_t crom_remote_remap(
-  const char * node, const char * rules, int64_t when_ready_ns, int64_t timeout_ns, char ** text);
+  const char * node, const crom_remote_rule_t * rules, size_t rule_count, int64_t when_ready_ns,
+  int64_t timeout_ns, crom_remote_t ** answer, const crom_remote_change_t ** changes, size_t * count);
 
 /* Points every port of component `node` back where it was declared; what changed, as
  * crom_remote_remap() says it. */
-crom_status_t crom_remote_reset(const char * node, int64_t timeout_ns, char ** text);
+crom_status_t crom_remote_reset(
+  const char * node, int64_t timeout_ns, crom_remote_t ** answer, const crom_remote_change_t ** changes,
+  size_t * count);
+
+/* Frees an answer and everything it handed out. NULL does nothing. */
+void crom_remote_free(crom_remote_t * answer);
 
 /* Connects to a topic for reading. `options` may be null for the defaults.
  * The topic does not need to exist yet. */

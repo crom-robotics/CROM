@@ -347,6 +347,11 @@ TEST(Api, components_are_rewired_from_outside)
   } catch (const crom::Error & e) {
     EXPECT_NE(std::string(e.what()).find("/listener has no port /nothing"), std::string::npos) << e.what();
   }
+  // Negative waits are refused by the core; names with spaces are names the core judges.
+  EXPECT_EQ(status_of([&] {crom::remote::remap("/listener", {{"/chatter", "/x"}}, -1ns);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {crom::remote::reset("/listener", -1s);}), crom::Status::Argument);
+  EXPECT_NE(status_of([&] {crom::remote::remap("/listener", {{"/chatter", "/a b"}});}), static_cast<crom::Status>(0));
+  EXPECT_TRUE(crom::remote::remap("/listener", {}).empty());
   EXPECT_EQ(crom::remote::ports()[0].ports[0].current, "/chatter");
   stop = true;
   reader.join();

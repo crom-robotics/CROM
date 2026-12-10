@@ -1283,7 +1283,7 @@ procedure Test_Api is
                      and then To_String (P.Ros_Type) = "std_msgs/msg/String", "its port");
          end;
          declare
-            Done : constant Crom.Remote.Remapped_Vectors.Vector := Crom.Remote.Remap ("/listener", "/chatter:=/other");
+            Done : constant Crom.Remote.Remapped_Vectors.Vector := Crom.Remote.Remap ("/listener", "/chatter", "/other");
          begin
             Check (Natural (Done.Length) = 1 and then To_String (Done.First_Element.Now) = "/other"
                      and then To_String (Done.First_Element.Before) = "/chatter", "remapped");
@@ -1292,22 +1292,32 @@ procedure Test_Api is
          Check (Natural (Crom.Remote.Reset ("/listener").Length) = 1, "reset");
          Check (Crom.Remote.Reset ("/listener") = Crom.Remote.Remapped_Vectors.Empty_Vector, "nothing more to reset");
          begin
-            Check (Crom.Remote.Remap ("/listener", "/nothing:=/x").Is_Empty, "no exception");
+            Check (Crom.Remote.Remap ("/listener", "/nothing", "/x").Is_Empty, "no exception");
          exception
             when E : Crom.Name_Error =>
                Check (Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (E), "has no port /nothing") > 0,
                       "the reason: " & Ada.Exceptions.Exception_Message (E));
          end;
+         --  Whether a name makes sense, the core says; and a negative wait is a mistake.
          begin
-            Check (Crom.Remote.Remap ("/listener", "/chatter").Is_Empty, "no exception for a bad rule");
+            Check (Crom.Remote.Remap ("/listener", "/chatter", "/a b").Is_Empty and False, "a bad topic was taken");
+         exception
+            when E : Crom.Name_Error =>
+               Check (Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (E), "is not a name") > 0,
+                      "the reason: " & Ada.Exceptions.Exception_Message (E));
+         end;
+         begin
+            Check (Crom.Remote.Remap ("/listener", "/chatter", "/x", When_Ready => -1.0).Is_Empty and False,
+                   "a negative wait was taken");
          exception
             when Crom.Argument_Error => null;
          end;
          begin
-            Check (Crom.Remote.Remap ("/listener", "/chatter:=/x", When_Ready => -1.0).Is_Empty, "no exception");
+            Check (Crom.Remote.Reset ("/listener", Timeout => -1.0).Is_Empty and False, "a negative timeout was taken");
          exception
             when Crom.Argument_Error => null;
          end;
+         Check (Crom.Remote.Remap ("/listener", Crom.Remote.Rule_Array'(1 .. 0 => <>)).Is_Empty, "no rules");
          Stop := True;
       exception
          when others =>

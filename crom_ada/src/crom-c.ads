@@ -291,19 +291,53 @@ private package Crom.C is
    procedure String_Free (Text : Strings.chars_ptr)
      with Import, Convention => C, External_Name => "crom_string_free";
 
-   function Remote_Ports (Text : access Strings.chars_ptr) return int
+   --  Rewiring from outside: answers of structures that belong to the answer.
+   type Remote_Port is record
+      Kind, Declared, Current, Ros_Type : Strings.chars_ptr;
+   end record with Convention => C;
+
+   type Remote_Component is record
+      Node       : Strings.chars_ptr;
+      Pid        : Unsigned_32;
+      Machine    : Strings.chars_ptr;
+      Ports      : System.Address;
+      Port_Count : size_t;
+   end record with Convention => C;
+
+   type Remote_Change is record
+      Kind, Port, Before, Now : Strings.chars_ptr;
+   end record with Convention => C;
+
+   type Remote_Rule is record
+      Port, Topic : Strings.chars_ptr;
+   end record with Convention => C;
+
+   type Remote_Rules is array (Positive range <>) of Remote_Rule with Convention => C;
+
+   function Remote_Ports
+     (Answer : access System.Address; Components : access System.Address; Count : access size_t) return int
      with Import, Convention => C, External_Name => "crom_remote_ports";
 
    function Remote_Remap
      (Node          : char_array;
-      Rules         : char_array;
+      Rules         : System.Address;
+      Rule_Count    : size_t;
       When_Ready_Ns : Integer_64;
       Timeout_Ns    : Integer_64;
-      Text          : access Strings.chars_ptr) return int
+      Answer        : access System.Address;
+      Changes       : access System.Address;
+      Count         : access size_t) return int
      with Import, Convention => C, External_Name => "crom_remote_remap";
 
    function Remote_Reset
-     (Node : char_array; Timeout_Ns : Integer_64; Text : access Strings.chars_ptr) return int
+     (Node       : char_array;
+      Timeout_Ns : Integer_64;
+      Answer     : access System.Address;
+      Changes    : access System.Address;
+      Count      : access size_t) return int
      with Import, Convention => C, External_Name => "crom_remote_reset";
+
+   procedure Remote_Free (Answer : System.Address)
+     with Import, Convention => C, External_Name => "crom_remote_free";
 
 end Crom.C;

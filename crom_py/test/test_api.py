@@ -1828,11 +1828,17 @@ def test_components_are_rewired_from_outside(domain, monkeypatch):
             crom.remote.remap('/listener', {'/nothing': '/x'})
         assert '/listener has no port /nothing' in str(caught.value)
         assert status_of(crom.remote.remap, '/ghost', {'/a': '/b'}) == crom.Status.NAME
-        for bad in [{'/a': 'b c'}, {'': '/x'}, [('/a',)], [1], {'/a': 3}]:
+        # What is not a rule is refused here; whether names make sense, the core says.
+        for bad in [[('/a',)], [1], {'/a': 3}, {None: '/x'}]:
             assert status_of(crom.remote.remap, '/listener', bad) == crom.Status.ARGUMENT
-        for when_ready, timeout in [(-1, 5.0), ('x', 5.0), (None, float('nan')), (None, True)]:
+        for bad in [{'/chatter': 'b c'}, {'': '/x'}]:
+            assert status_of(crom.remote.remap, '/listener', bad) not in (crom.Status.ARGUMENT, 0)
+        assert crom.remote.remap('/listener', {}) == []
+        for when_ready, timeout in [(-1, 5.0), ('x', 5.0), (None, float('nan')), (None, True), (None, -0.5)]:
             assert status_of(crom.remote.remap, '/listener', {'/chatter': '/x'}, when_ready, timeout) == \
                 crom.Status.ARGUMENT
+        with pytest.raises(crom.Error, match='timeout cannot be negative'):
+            crom.remote.reset('/listener', -1)
         assert status_of(crom.remote.reset, 3) == crom.Status.ARGUMENT
         assert crom.remote.ports()[0].ports[0].current == '/chatter'
     finally:

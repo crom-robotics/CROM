@@ -70,40 +70,59 @@ class Remapped:
     kind: str = 'in'
 
 
-def _taken(call):
-    pointer = ctypes.c_void_p()
-    _lib.check(call(ctypes.byref(pointer)))
+class _Port(ctypes.Structure):
+    _fields_ = [('kind', ctypes.c_char_p), ('declared', ctypes.c_char_p), ('current', ctypes.c_char_p),
+                ('ros_type', ctypes.c_char_p)]
+
+
+class _Component(ctypes.Structure):
+    _fields_ = [('node', ctypes.c_char_p), ('pid', ctypes.c_uint32), ('machine', ctypes.c_char_p),
+                ('ports', ctypes.POINTER(_Port)), ('port_count', ctypes.c_size_t)]
+
+
+class _Change(ctypes.Structure):
+    _fields_ = [('kind', ctypes.c_char_p), ('port', ctypes.c_char_p), ('before', ctypes.c_char_p),
+                ('now', ctypes.c_char_p)]
+
+
+class _Rule(ctypes.Structure):
+    _fields_ = [('port', ctypes.c_char_p), ('topic', ctypes.c_char_p)]
+
+
+def _text(raw):
+    return raw.decode('utf-8')
+
+
+def _answer(call, item):
+    # The core's answer, copied into Python and freed.
+    answer, items, count = ctypes.c_void_p(), ctypes.POINTER(item)(), ctypes.c_size_t()
+    _lib.check(call(ctypes.byref(answer), ctypes.byref(items), ctypes.byref(count)))
     try:
-        return ctypes.string_at(pointer).decode('utf-8') if pointer.value else ''
+        return [items[i] for i in range(count.value)], answer
+    except BaseException:
+        _lib.lib.crom_remote_free(answer)
+        raise
+
+
+def _remapped(call):
+    changes, answer = _answer(call, _Change)
+    try:
+        return [Remapped(_text(c.kind) == 'out', _text(c.port), _text(c.before), _text(c.now), _text(c.kind))
+                for c in changes]
     finally:
-        _lib.lib.crom_string_free(pointer)
-
-
-def _seconds(value, what):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value < 0:
-        raise Error(Status.ARGUMENT, f'{what} must be a number of seconds, not {value!r}')
-    return int(min(value, 86400.0) * 1e9)
-
-
-def _remapped(text):
-    out = []
-    for line in text.splitlines():
-        fields = line.split('\t')
-        if len(fields) == 4:
-            out.append(Remapped(fields[0] == 'out', fields[1], fields[2], fields[3], fields[0]))
-    return out
+        _lib.lib.crom_remote_free(answer)
 
 
 def ports():
     """The components of the domain that can be rewired, and their ports: of every machine if this one has a daemon."""
-    found = []
-    for line in _taken(_lib.lib.crom_remote_ports).splitlines():
-        fields = line.split('\t')
-        if len(fields) == 3:
-            found.append((fields[0], int(fields[1]), [], fields[2]))
-        elif len(fields) == 5 and found:
-            found[-1][2].append(Port(fields[1] == 'out', fields[2], fields[3], fields[4], fields[1]))
-    return [Component(node, pid, tuple(p), machine) for node, pid, p, machine in found]
+    found, answer = _answer(_lib.lib.crom_remote_ports, _Component)
+    try:
+        return [Component(_text(c.node), c.pid,
+                          tuple(Port(_text(p.kind) == 'out', _text(p.declared), _text(p.current), _text(p.ros_type),
+                                     _text(p.kind)) for p in (c.ports[j] for j in range(c.port_count))),
+                          _text(c.machine)) for c in found]
+    finally:
+        _lib.lib.crom_remote_free(answer)
 
 
 def remap(node, rules, when_ready=None, timeout=5.0):
@@ -114,23 +133,19 @@ def remap(node, rules, when_ready=None, timeout=5.0):
     many seconds. Waits `timeout` seconds at most. Returns what changed.
     """
     pairs = list(rules.items()) if isinstance(rules, dict) else list(rules)
-    words = []
-    for pair in pairs:
+    given = (_Rule * max(len(pairs), 1))()
+    for i, pair in enumerate(pairs):
         if not (isinstance(pair, (tuple, list)) and len(pair) == 2):
             raise Error(Status.ARGUMENT, f'a rule is a port and a topic, not {pair!r}')
-        port, topic = (_lib.text(p, 'a rule').decode('utf-8') for p in pair)
-        if not port or not topic or any(c.isspace() for c in port + topic):
-            raise Error(Status.ARGUMENT, f'{port!r}:={topic!r} is not a port and a topic')
-        words.append(f'{port}:={topic}')
-    wait = 0 if when_ready is None else max(_seconds(when_ready, 'when_ready'), 1)
+        given[i] = _Rule(_lib.text(pair[0], 'the port of a rule'), _lib.text(pair[1], 'the topic of a rule'))
+    wait = 0 if when_ready is None else _lib.ns(when_ready, 'when_ready')
+    limit = _lib.ns(timeout, 'timeout')
     node = _lib.text(node, 'the component')
-    joined = ' '.join(words).encode('utf-8')
-    limit = _seconds(timeout, 'timeout')
-    return _remapped(_taken(lambda out: _lib.lib.crom_remote_remap(node, joined, wait, limit, out)))
+    return _remapped(lambda *out: _lib.lib.crom_remote_remap(node, given, len(pairs), wait, limit, *out))
 
 
 def reset(node, timeout=5.0):
     """Point every port of `node` back where it was declared. Returns what changed."""
     node = _lib.text(node, 'the component')
-    limit = _seconds(timeout, 'timeout')
-    return _remapped(_taken(lambda out: _lib.lib.crom_remote_reset(node, limit, out)))
+    limit = _lib.ns(timeout, 'timeout')
+    return _remapped(lambda *out: _lib.lib.crom_remote_reset(node, limit, *out))

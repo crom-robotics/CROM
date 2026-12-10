@@ -612,77 +612,255 @@ pub unsafe extern "C" fn crom_describe_type(ros_type: *const c_char, json: *mut 
     })
 }
 
-fn give_text(out: *mut *mut c_char, text: String) -> Result<(), Fail> {
-    let c = CString::new(text).map_err(|_| argument("a name contains NUL"))?;
-    // SAFETY: `out` was checked to be non-null by the caller.
-    unsafe { out.write(c.into_raw()) };
-    Ok(())
+/// A port of a component, as [`crom_remote_ports`] gives it. The texts belong to the
+/// answer.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct crom_remote_port_t {
+    /// `in`, `out` (a topic it reads or writes), `server`, `client` (a service),
+    /// `action_server` or `action_client` (an action, moved with all its parts).
+    pub kind: *const c_char,
+    /// The name it was declared with: what names it in a rule.
+    pub declared: *const c_char,
+    /// Where it points now.
+    pub current: *const c_char,
+    /// Its type.
+    pub ros_type: *const c_char,
 }
 
-fn remapped_text(done: &[crom::remote::Remapped]) -> String {
-    crom::remote::wire::remapped_text(done)
+/// A component that can be rewired, and its ports.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct crom_remote_component_t {
+    /// Its full name.
+    pub node: *const c_char,
+    /// Its process.
+    pub pid: u32,
+    /// The machine it runs on (`machine:/node` names it there).
+    pub machine: *const c_char,
+    /// Its ports.
+    pub ports: *const crom_remote_port_t,
+    /// How many.
+    pub port_count: usize,
+}
+
+/// What a rule did.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct crom_remote_change_t {
+    /// What the port is, as [`crom_remote_port_t::kind`] says.
+    pub kind: *const c_char,
+    /// The port, by the name it was declared with.
+    pub port: *const c_char,
+    /// Where it pointed.
+    pub before: *const c_char,
+    /// Where it points now.
+    pub now: *const c_char,
+}
+
+/// A rule: point `port` (by the name it was declared with) to `topic`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct crom_remote_rule_t {
+    /// The port.
+    pub port: *const c_char,
+    /// Its new topic (or service, or action).
+    pub topic: *const c_char,
+}
+
+/// What a remote call answered: it owns every text and array it hands out, until
+/// [`crom_remote_free`].
+pub struct crom_remote_t {
+    texts: Vec<CString>,
+    ports: Vec<crom_remote_port_t>,
+    components: Vec<crom_remote_component_t>,
+    changes: Vec<crom_remote_change_t>,
+}
+
+impl crom_remote_t {
+    fn new() -> Box<Self> {
+        Box::new(Self { texts: Vec::new(), ports: Vec::new(), components: Vec::new(), changes: Vec::new() })
+    }
+
+    // A text kept by the answer; its buffer does not move when the answer does.
+    fn keep(&mut self, text: &str) -> Result<*const c_char, Fail> {
+        let c = CString::new(text).map_err(|_| argument("a name contains NUL"))?;
+        let pointer = c.as_ptr();
+        self.texts.push(c);
+        Ok(pointer)
+    }
+
+    fn of_ports(list: &[crom::remote::ComponentPorts]) -> Result<Box<Self>, Fail> {
+        let mut answer = Self::new();
+        // Every port first, so that the array the components point into never moves.
+        answer.ports.reserve_exact(list.iter().map(|c| c.ports.len()).sum());
+        for c in list {
+            for p in &c.ports {
+                let port = crom_remote_port_t {
+                    kind: answer.keep(p.kind.name())?,
+                    declared: answer.keep(&p.declared)?,
+                    current: answer.keep(&p.current)?,
+                    ros_type: answer.keep(&p.ros_type)?,
+                };
+                answer.ports.push(port);
+            }
+        }
+        let mut first = 0;
+        for c in list {
+            let component = crom_remote_component_t {
+                node: answer.keep(&c.node)?,
+                pid: c.pid,
+                machine: answer.keep(&c.machine)?,
+                ports: if c.ports.is_empty() { std::ptr::null() } else { answer.ports[first..].as_ptr() },
+                port_count: c.ports.len(),
+            };
+            first += c.ports.len();
+            answer.components.push(component);
+        }
+        Ok(answer)
+    }
+
+    fn of_changes(done: &[crom::remote::Remapped]) -> Result<Box<Self>, Fail> {
+        let mut answer = Self::new();
+        for d in done {
+            let change = crom_remote_change_t {
+                kind: answer.keep(d.kind.name())?,
+                port: answer.keep(&d.port)?,
+                before: answer.keep(&d.before)?,
+                now: answer.keep(&d.now)?,
+            };
+            answer.changes.push(change);
+        }
+        Ok(answer)
+    }
+}
+
+// Hands an answer and its array over; nothing is written unless everything can be.
+unsafe fn give_answer<T>(
+    answer: Box<crom_remote_t>,
+    items: impl Fn(&crom_remote_t) -> &[T],
+    out: *mut *mut crom_remote_t,
+    array: *mut *const T,
+    count: *mut usize,
+) {
+    let (pointer, len) = {
+        let list = items(&answer);
+        (if list.is_empty() { std::ptr::null() } else { list.as_ptr() }, list.len())
+    };
+    // SAFETY: the three were checked to be non-null by the caller.
+    unsafe {
+        out.write(Box::into_raw(answer));
+        array.write(pointer);
+        count.write(len);
+    }
+}
+
+// A wait from the caller: negative is a mistake, not "no wait".
+fn wait_of(ns: i64, what: &str) -> Result<Duration, Fail> {
+    u64::try_from(ns).map(Duration::from_nanos).map_err(|_| argument(&format!("{what} cannot be negative")))
 }
 
 /// The components of the domain (of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`) that can be
-/// rewired, on every machine if this one has a daemon, and their ports, as text: a line
-/// `node\tpid\tmachine` per component, then a line `\tkind\tdeclared\tcurrent\ttype` per
-/// port of it (`in`, `out`, `server`, `client`, `action_server` or `action_client`).
+/// rewired, on every machine if this one has a daemon, and their ports.
 #[no_mangle]
-pub unsafe extern "C" fn crom_remote_ports(text: *mut *mut c_char) -> crom_status_t {
+pub unsafe extern "C" fn crom_remote_ports(
+    answer: *mut *mut crom_remote_t,
+    components: *mut *const crom_remote_component_t,
+    count: *mut usize,
+) -> crom_status_t {
     guard(|| {
-        let out = required(text, "text")?;
+        let (answer, components, count) = (
+            required(answer, "answer")?,
+            required(components.cast::<*const u8>(), "components")?,
+            required(count, "count")?,
+        );
         let domain = crom::Domain::from_env().map_err(crom::Error::from)?;
-        give_text(out, crom::remote::wire::ports_text(&crom::remote::ports(&domain)))
+        let built = crom_remote_t::of_ports(&crom::remote::ports(&domain))?;
+        // SAFETY: all three checked above.
+        unsafe { give_answer(built, |a| &a.components, answer, components.cast(), count) };
+        Ok(())
     })
 }
 
 /// Points ports of component `node` (`machine:/node` for one of another machine)
-/// elsewhere while it runs: `rules` is `port:=topic`
-/// rules separated by spaces. Inputs switch once their new topic has data within
-/// `when_ready_ns` if it is positive. Waits `timeout_ns` at most. All or nothing. What
-/// changed, as text: a line `kind\tport\tbefore\tnow` per port.
+/// elsewhere while it runs. Inputs switch once their new topic has data within
+/// `when_ready_ns` if it is positive. Waits `timeout_ns` at most. All or nothing.
 #[no_mangle]
 pub unsafe extern "C" fn crom_remote_remap(
     node: *const c_char,
-    rules: *const c_char,
+    rules: *const crom_remote_rule_t,
+    rule_count: usize,
     when_ready_ns: i64,
     timeout_ns: i64,
-    text: *mut *mut c_char,
+    answer: *mut *mut crom_remote_t,
+    changes: *mut *const crom_remote_change_t,
+    count: *mut usize,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(text, "text")?;
+        let (answer, changes, count) =
+            (required(answer, "answer")?, required(changes.cast::<*const u8>(), "changes")?, required(count, "count")?);
         // SAFETY: forwarded from the caller.
-        let (node, rules) = unsafe { (self::text(node, "node")?, self::text(rules, "rules")?) };
-        let mut pairs = Vec::new();
-        for rule in rules.split_whitespace() {
-            match rule.split_once(":=") {
-                Some((from, to)) if !from.is_empty() && !to.is_empty() => pairs.push((from, to)),
-                _ => return Err(argument(&format!("'{rule}' is not port:=topic"))),
-            }
+        let node = unsafe { self::text(node, "node") }?;
+        if rules.is_null() && rule_count > 0 {
+            return Err(argument("rules is null"));
         }
+        let given = if rule_count == 0 {
+            &[][..]
+        } else {
+            // SAFETY: the caller passes `rule_count` rules, as the header requires.
+            unsafe { std::slice::from_raw_parts(rules, rule_count) }
+        };
+        let mut pairs = Vec::with_capacity(given.len());
+        for rule in given {
+            // SAFETY: forwarded from the caller.
+            pairs.push(unsafe {
+                (self::text(rule.port, "the port of a rule")?, self::text(rule.topic, "the topic of a rule")?)
+            });
+        }
+        let ready = wait_of(when_ready_ns, "when_ready")?;
+        let limit = wait_of(timeout_ns, "timeout")?;
         let domain = crom::Domain::from_env().map_err(crom::Error::from)?;
-        let wait = (when_ready_ns > 0).then(|| timeout(when_ready_ns));
-        let done = crom::remote::remap(&domain, node, &pairs, wait, timeout(timeout_ns))?;
-        give_text(out, remapped_text(&done))
+        let done = crom::remote::remap(&domain, node, &pairs, (!ready.is_zero()).then_some(ready), limit)?;
+        let built = crom_remote_t::of_changes(&done)?;
+        // SAFETY: all three checked above.
+        unsafe { give_answer(built, |a| &a.changes, answer, changes.cast(), count) };
+        Ok(())
     })
 }
 
-/// Points every port of component `node` back where it was declared. What changed, as
+/// Points every port of component `node` back where it was declared; what changed, as
 /// [`crom_remote_remap`] says it.
 #[no_mangle]
 pub unsafe extern "C" fn crom_remote_reset(
     node: *const c_char,
     timeout_ns: i64,
-    text: *mut *mut c_char,
+    answer: *mut *mut crom_remote_t,
+    changes: *mut *const crom_remote_change_t,
+    count: *mut usize,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(text, "text")?;
+        let (answer, changes, count) =
+            (required(answer, "answer")?, required(changes.cast::<*const u8>(), "changes")?, required(count, "count")?);
         // SAFETY: forwarded from the caller.
         let node = unsafe { self::text(node, "node") }?;
+        let limit = wait_of(timeout_ns, "timeout")?;
         let domain = crom::Domain::from_env().map_err(crom::Error::from)?;
-        let done = crom::remote::reset(&domain, node, timeout(timeout_ns))?;
-        give_text(out, remapped_text(&done))
+        let done = crom::remote::reset(&domain, node, limit)?;
+        let built = crom_remote_t::of_changes(&done)?;
+        // SAFETY: all three checked above.
+        unsafe { give_answer(built, |a| &a.changes, answer, changes.cast(), count) };
+        Ok(())
     })
+}
+
+/// Frees an answer of [`crom_remote_ports`], [`crom_remote_remap`] or
+/// [`crom_remote_reset`], and everything it handed out.
+#[no_mangle]
+pub unsafe extern "C" fn crom_remote_free(answer: *mut crom_remote_t) {
+    if !answer.is_null() {
+        // SAFETY: a non-null answer came from Box::into_raw in this library and is freed once.
+        drop(unsafe { Box::from_raw(answer) });
+    }
 }
 
 /// Frees text returned by this library.

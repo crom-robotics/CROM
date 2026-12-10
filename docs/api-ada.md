@@ -304,7 +304,7 @@ running. `group_ada` in `crom_examples` is a complete program.
 For a program that rewires others while they run (a GUI, a supervisor), what `crom remap`
 does: `Crom.Remote.Ports` (each component and its ports, with their `Kind`: `in`, `out`,
 `server`, `client`, `action_server` or `action_client`; a service or an action moves as one), `Crom.Remote.Remap (Node,
-"port:=topic ...", When_Ready, Timeout)` and `Crom.Remote.Reset (Node)`. A component of another machine is reached through the daemons, named `machine:/node` if it is not on this one only. All or nothing; a
+Port, Topic, When_Ready, Timeout)` (or several rules: `(To_Rule (Port, Topic), ...)`) and `Crom.Remote.Reset (Node)`. A component of another machine is reached through the daemons, named `machine:/node` if it is not on this one only. All or nothing; a
 failure raises `Name_Error` or `Argument_Error` with the reason. Example: `switchboard_ada`.
 
 ## Exceptions

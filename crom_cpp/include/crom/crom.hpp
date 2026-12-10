@@ -136,9 +136,10 @@ inline crom_options_t to_c(const Options & options)
   return c;
 }
 
+// A wait as it is: what a negative one means, the core says.
 inline std::int64_t to_ns(std::chrono::nanoseconds duration)
 {
-  return duration.count() < 0 ? 0 : static_cast<std::int64_t>(duration.count());
+  return static_cast<std::int64_t>(duration.count());
 }
 
 // Encodes a message into a buffer that is kept from one message to the next.
@@ -2834,42 +2835,17 @@ struct Remapped
 namespace detail
 {
 
-inline std::string taken(char * text)
-{
-  std::string said = text ? text : "";
-  crom_string_free(text);
-  return said;
-}
+/// An answer of the core, freed when it goes.
+using Answer = std::unique_ptr<crom_remote_t, decltype(&crom_remote_free)>;
 
-inline std::vector<std::string> fields(const std::string & line)
+inline std::vector<Remapped> remapped(crom_remote_t * answer, const crom_remote_change_t * list, std::size_t count)
 {
-  std::vector<std::string> out;
-  std::size_t start = 0;
-  for (std::size_t tab; (tab = line.find('\t', start)) != std::string::npos; start = tab + 1) {
-    out.push_back(line.substr(start, tab - start));
-  }
-  out.push_back(line.substr(start));
-  return out;
-}
-
-inline std::vector<std::string> lines(const std::string & text)
-{
-  std::vector<std::string> out;
-  std::size_t start = 0;
-  for (std::size_t end; (end = text.find('\n', start)) != std::string::npos; start = end + 1) {
-    out.push_back(text.substr(start, end - start));
-  }
-  return out;
-}
-
-inline std::vector<Remapped> remapped(const std::string & text)
-{
+  const Answer owned(answer, &crom_remote_free);
   std::vector<Remapped> out;
-  for (const auto & line : lines(text)) {
-    const auto f = fields(line);
-    if (f.size() == 4) {
-      out.push_back(Remapped{f[0] == "out", f[1], f[2], f[3], f[0]});
-    }
+  out.reserve(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    const std::string kind = list[i].kind;
+    out.push_back(Remapped{kind == "out", list[i].port, list[i].before, list[i].now, kind});
   }
   return out;
 }
@@ -2880,16 +2856,21 @@ inline std::vector<Remapped> remapped(const std::string & text)
 /// this one has a daemon.
 inline std::vector<Component> ports()
 {
-  char * text = nullptr;
-  crom::detail::check(crom_remote_ports(&text));
+  crom_remote_t * answer = nullptr;
+  const crom_remote_component_t * list = nullptr;
+  std::size_t count = 0;
+  crom::detail::check(crom_remote_ports(&answer, &list, &count));
+  const detail::Answer owned(answer, &crom_remote_free);
   std::vector<Component> out;
-  for (const auto & line : detail::lines(detail::taken(text))) {
-    const auto f = detail::fields(line);
-    if (f.size() == 3) {
-      out.push_back(Component{f[0], static_cast<std::uint32_t>(std::stoul(f[1])), {}, f[2]});
-    } else if (f.size() == 5 && !out.empty()) {
-      out.back().ports.push_back(Port{f[1] == "out", f[2], f[3], f[4], f[1]});
+  out.reserve(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    Component component{list[i].node, list[i].pid, {}, list[i].machine};
+    for (std::size_t j = 0; j < list[i].port_count; ++j) {
+      const crom_remote_port_t & p = list[i].ports[j];
+      const std::string kind = p.kind;
+      component.ports.push_back(Port{kind == "out", p.declared, p.current, p.ros_type, kind});
     }
+    out.push_back(std::move(component));
   }
   return out;
 }
@@ -2903,23 +2884,30 @@ inline std::vector<Remapped> remap(
   std::chrono::nanoseconds when_ready = std::chrono::nanoseconds::zero(),
   std::chrono::nanoseconds timeout = std::chrono::seconds(5))
 {
-  std::string text_rules;
+  std::vector<crom_remote_rule_t> given;
+  given.reserve(rules.size());
   for (const auto & [port, topic] : rules) {
-    text_rules += port + ":=" + topic + " ";
+    given.push_back(crom_remote_rule_t{port.c_str(), topic.c_str()});
   }
-  char * text = nullptr;
+  crom_remote_t * answer = nullptr;
+  const crom_remote_change_t * list = nullptr;
+  std::size_t count = 0;
   crom::detail::check(
-    crom_remote_remap(node.c_str(), text_rules.c_str(), crom::detail::to_ns(when_ready), crom::detail::to_ns(timeout),
-    &text));
-  return detail::remapped(detail::taken(text));
+    crom_remote_remap(
+      node.c_str(), given.data(), given.size(), crom::detail::to_ns(when_ready),
+      crom::detail::to_ns(timeout), &answer, &list, &count));
+  return detail::remapped(answer, list, count);
 }
 
 /// Points every port of component `node` back where it was declared.
 inline std::vector<Remapped> reset(const std::string & node, std::chrono::nanoseconds timeout = std::chrono::seconds(5))
 {
-  char * text = nullptr;
-  crom::detail::check(crom_remote_reset(node.c_str(), crom::detail::to_ns(timeout), &text));
-  return detail::remapped(detail::taken(text));
+  crom_remote_t * answer = nullptr;
+  const crom_remote_change_t * list = nullptr;
+  std::size_t count = 0;
+  crom::detail::check(
+    crom_remote_reset(node.c_str(), crom::detail::to_ns(timeout), &answer, &list, &count));
+  return detail::remapped(answer, list, count);
 }
 
 }  // namespace remote

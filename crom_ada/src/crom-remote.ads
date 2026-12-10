@@ -63,14 +63,34 @@ package Crom.Remote is
    --  rewired, of every machine if this one has a daemon, and their ports.
    function Ports return Component_Vectors.Vector;
 
-   --  Points ports of component Node elsewhere. Rules: "port:=topic" rules separated by
-   --  spaces, each port by the name it was declared with. Inputs switch only once their
-   --  new topic has data within When_Ready, if it is not zero.
+   --  A rule: point Port (by the name it was declared with) to Topic.
+   type Rule is record
+      Port  : Unbounded_String;
+      Topic : Unbounded_String;
+   end record;
+
+   type Rule_Array is array (Positive range <>) of Rule;
+
+   function To_Rule (Port : String; Topic : String) return Rule
+     is ((To_Unbounded_String (Port), To_Unbounded_String (Topic)));
+
+   --  Points ports of component Node elsewhere. Inputs switch only once their new topic
+   --  has data within When_Ready, if it is not zero. Whether rules and waits make sense,
+   --  the core says (Crom.Name_Error, Crom.Argument_Error...).
    function Remap
      (Node       : String;
-      Rules      : String;
+      Rules      : Rule_Array;
       When_Ready : Duration := 0.0;
       Timeout    : Duration := 5.0) return Remapped_Vectors.Vector;
+
+   --  The same with one rule.
+   function Remap
+     (Node       : String;
+      Port       : String;
+      Topic      : String;
+      When_Ready : Duration := 0.0;
+      Timeout    : Duration := 5.0) return Remapped_Vectors.Vector
+     is (Remap (Node, (1 => To_Rule (Port, Topic)), When_Ready, Timeout));
 
    --  Points every port of component Node back where it was declared.
    function Reset (Node : String; Timeout : Duration := 5.0) return Remapped_Vectors.Vector;

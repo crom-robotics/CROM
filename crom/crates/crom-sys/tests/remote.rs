@@ -29,12 +29,78 @@ fn last_error() -> String {
     unsafe { CStr::from_ptr(crom_last_error()) }.to_str().unwrap().to_string()
 }
 
-// Takes the text the library gives, and frees it.
-fn taken(text: *mut c_char) -> String {
-    assert!(!text.is_null());
-    let said = unsafe { CStr::from_ptr(text) }.to_str().unwrap().to_string();
-    unsafe { crom_string_free(text) };
-    said
+fn text_of(p: *const c_char) -> String {
+    assert!(!p.is_null());
+    unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_string()
+}
+
+// The components and ports the library gives, as lines, and the answer freed.
+fn ports() -> Vec<String> {
+    let (mut answer, mut list, mut count) = (null_mut(), null(), usize::MAX);
+    assert_eq!(unsafe { crom_remote_ports(&mut answer, &mut list, &mut count) }, CROM_OK, "{}", last_error());
+    assert!(!answer.is_null() && (count == 0) == list.is_null());
+    let mut out = Vec::new();
+    for c in (0..count).map(|i| unsafe { *list.add(i) }) {
+        out.push(format!("{} {} {}", text_of(c.node), c.pid, text_of(c.machine)));
+        assert_eq!(c.port_count == 0, c.ports.is_null());
+        for p in (0..c.port_count).map(|j| unsafe { *c.ports.add(j) }) {
+            out.push(format!(
+                "  {} {} {} {}",
+                text_of(p.kind),
+                text_of(p.declared),
+                text_of(p.current),
+                text_of(p.ros_type)
+            ));
+        }
+    }
+    unsafe { crom_remote_free(answer) };
+    out
+}
+
+// What changed, as lines, and the answer freed.
+fn changes(answer: *mut crom_remote_t, list: *const crom_remote_change_t, count: usize) -> Vec<String> {
+    assert!(!answer.is_null() && (count == 0) == list.is_null());
+    let out = (0..count)
+        .map(|i| unsafe { *list.add(i) })
+        .map(|c| format!("{} {} {} {}", text_of(c.kind), text_of(c.port), text_of(c.before), text_of(c.now)))
+        .collect();
+    unsafe { crom_remote_free(answer) };
+    out
+}
+
+fn remap(node: &str, rules: &[(&str, &str)], ready: i64, timeout: i64) -> Result<Vec<String>, (i32, String)> {
+    let node = c(node);
+    let texts: Vec<(CString, CString)> = rules.iter().map(|(p, t)| (c(p), c(t))).collect();
+    let rules: Vec<crom_remote_rule_t> =
+        texts.iter().map(|(p, t)| crom_remote_rule_t { port: p.as_ptr(), topic: t.as_ptr() }).collect();
+    let (mut answer, mut list, mut count) = (null_mut(), null(), 0usize);
+    let status = unsafe {
+        crom_remote_remap(
+            node.as_ptr(),
+            rules.as_ptr(),
+            rules.len(),
+            ready,
+            timeout,
+            &mut answer,
+            &mut list,
+            &mut count,
+        )
+    };
+    if status != CROM_OK {
+        assert!(answer.is_null(), "nothing handed out on failure");
+        return Err((status, last_error()));
+    }
+    Ok(changes(answer, list, count))
+}
+
+fn reset(node: &str, timeout: i64) -> Result<Vec<String>, (i32, String)> {
+    let node = c(node);
+    let (mut answer, mut list, mut count) = (null_mut(), null(), 0usize);
+    let status = unsafe { crom_remote_reset(node.as_ptr(), timeout, &mut answer, &mut list, &mut count) };
+    if status != CROM_OK {
+        return Err((status, last_error()));
+    }
+    Ok(changes(answer, list, count))
 }
 
 struct Input(*mut crom_in_t);
@@ -72,62 +138,69 @@ fn components_are_rewired_from_outside_through_the_c_interface() {
         port
     });
     let pid = std::process::id();
-    let mut text = null_mut();
-    assert_eq!(unsafe { crom_remote_ports(&mut text) }, CROM_OK, "{}", last_error());
     let here = crom::remote::machine_label(None);
-    assert_eq!(taken(text), format!("/listener\t{pid}\t{here}\n\tin\t/chatter\t/chatter\tstd_msgs/msg/String\n"));
+    assert_eq!(ports(), [format!("/listener {pid} {here}"), "  in /chatter /chatter std_msgs/msg/String".into()]);
     // Named with its machine, the same.
-    let (named, back) = (c(&format!("{here}:/listener")), c("/chatter:=/chatter"));
-    assert_eq!(
-        unsafe { crom_remote_remap(named.as_ptr(), back.as_ptr(), 0, 1_000_000_000, &mut text) },
-        CROM_OK,
-        "{}",
-        last_error()
-    );
-    assert_eq!(taken(text), "in\t/chatter\t/chatter\t/chatter\n");
-
-    let (node, rules) = (c("/listener"), c("/chatter:=/other"));
     let second = 1_000_000_000;
+    let named = format!("{here}:/listener");
+    assert_eq!(remap(&named, &[("/chatter", "/chatter")], 0, second), Ok(vec!["in /chatter /chatter /chatter".into()]));
+
     assert_eq!(
-        unsafe { crom_remote_remap(node.as_ptr(), rules.as_ptr(), 0, 5 * second, &mut text) },
-        CROM_OK,
-        "{}",
-        last_error()
+        remap("/listener", &[("/chatter", "/other")], 0, 5 * second),
+        Ok(vec!["in /chatter /chatter /other".into()])
     );
-    assert_eq!(taken(text), "in\t/chatter\t/chatter\t/other\n");
-    assert_eq!(unsafe { crom_remote_ports(&mut text) }, CROM_OK);
-    assert!(taken(text).contains("\tin\t/chatter\t/other\t"));
-    assert_eq!(unsafe { crom_remote_reset(node.as_ptr(), 5 * second, &mut text) }, CROM_OK, "{}", last_error());
-    assert_eq!(taken(text), "in\t/chatter\t/other\t/chatter\n");
-    // Nothing more to put back: nothing said.
-    assert_eq!(unsafe { crom_remote_reset(node.as_ptr(), 5 * second, &mut text) }, CROM_OK);
-    assert_eq!(taken(text), "");
+    assert!(ports().contains(&"  in /chatter /other std_msgs/msg/String".into()));
+    assert_eq!(reset("/listener", 5 * second), Ok(vec!["in /chatter /other /chatter".into()]));
+    // Nothing more to put back: nothing said; no rules, nothing done.
+    assert_eq!(reset("/listener", 5 * second), Ok(vec![]));
+    assert_eq!(remap("/listener", &[], 0, second), Ok(vec![]));
+    // Names with spaces or ":=" are just names now: the core says what is wrong with them.
+    let (status, why) = remap("/listener", &[("/chatter", "/a b")], 0, second).unwrap_err();
+    assert!(status != CROM_OK && why.contains("'/a b' is not a name"), "{why}");
 
     // Failures: a status, and the reason in crom_last_error().
-    let bad = c("/chatter");
-    assert_eq!(unsafe { crom_remote_remap(node.as_ptr(), bad.as_ptr(), 0, second, &mut text) }, CROM_ERR_ARGUMENT);
-    assert!(last_error().contains("'/chatter' is not port:=topic"), "{}", last_error());
-    let ghost = c("/ghost");
-    assert_eq!(unsafe { crom_remote_remap(ghost.as_ptr(), rules.as_ptr(), 0, second, &mut text) }, CROM_ERR_NAME);
     assert_eq!(
-        last_error(),
-        "remapping: no component called /ghost runs here, and no cromd here looks on other machines"
+        remap("/ghost", &[("/chatter", "/other")], 0, second),
+        Err((
+            CROM_ERR_NAME,
+            "remapping: no component called /ghost runs here, and no cromd here looks on other machines".into()
+        ))
     );
-    let no_port = c("/nothing:=/x");
-    assert_eq!(unsafe { crom_remote_remap(node.as_ptr(), no_port.as_ptr(), 0, second, &mut text) }, CROM_ERR_NAME);
-    assert!(last_error().contains("/listener has no port /nothing"), "{}", last_error());
-    assert_eq!(unsafe { crom_remote_reset(ghost.as_ptr(), second, &mut text) }, CROM_ERR_NAME);
-    for status in [
-        unsafe { crom_remote_ports(null_mut()) },
-        unsafe { crom_remote_remap(null(), rules.as_ptr(), 0, second, &mut text) },
-        unsafe { crom_remote_remap(node.as_ptr(), null(), 0, second, &mut text) },
-        unsafe { crom_remote_remap(node.as_ptr(), rules.as_ptr(), 0, second, null_mut()) },
-        unsafe { crom_remote_reset(null(), second, &mut text) },
-        unsafe { crom_remote_reset(node.as_ptr(), second, null_mut()) },
-    ] {
+    let (status, why) = remap("/listener", &[("/nothing", "/x")], 0, second).unwrap_err();
+    assert!(status == CROM_ERR_NAME && why.contains("/listener has no port /nothing"), "{why}");
+    let (status, why) = remap("/listener", &[("", "/x")], 0, second).unwrap_err();
+    assert!(status == CROM_ERR_NAME && why.contains("has no port"), "{why}");
+    assert_eq!(reset("/ghost", second).unwrap_err().0, CROM_ERR_NAME);
+    // Negative waits are mistakes, said by the core.
+    for (ready, timeout, what) in [(-1, second, "when_ready"), (0, -1, "timeout")] {
+        let (status, why) = remap("/listener", &[("/chatter", "/other")], ready, timeout).unwrap_err();
+        assert!(status == CROM_ERR_ARGUMENT && why == format!("{what} cannot be negative"), "{why}");
+    }
+    assert_eq!(reset("/listener", -5), Err((CROM_ERR_ARGUMENT, "timeout cannot be negative".into())));
+    let (node, port) = (c("/listener"), c("/chatter"));
+    let half = [crom_remote_rule_t { port: port.as_ptr(), topic: null() }];
+    let (mut answer, mut list, mut count) = (null_mut(), null(), 0usize);
+    let (mut components, mut found) = (null(), 0usize);
+    for status in unsafe {
+        [
+            crom_remote_ports(null_mut(), &mut components, &mut found),
+            crom_remote_ports(&mut answer, null_mut(), &mut found),
+            crom_remote_ports(&mut answer, &mut components, null_mut()),
+            crom_remote_remap(null(), half.as_ptr(), 0, 0, second, &mut answer, &mut list, &mut count),
+            crom_remote_remap(node.as_ptr(), null(), 1, 0, second, &mut answer, &mut list, &mut count),
+            crom_remote_remap(node.as_ptr(), half.as_ptr(), 1, 0, second, &mut answer, &mut list, &mut count),
+            crom_remote_remap(node.as_ptr(), half.as_ptr(), 0, 0, second, null_mut(), &mut list, &mut count),
+            crom_remote_remap(node.as_ptr(), half.as_ptr(), 0, 0, second, &mut answer, null_mut(), &mut count),
+            crom_remote_remap(node.as_ptr(), half.as_ptr(), 0, 0, second, &mut answer, &mut list, null_mut()),
+            crom_remote_reset(null(), second, &mut answer, &mut list, &mut count),
+            crom_remote_reset(node.as_ptr(), second, null_mut(), &mut list, &mut count),
+        ]
+    } {
         assert_eq!(status, CROM_ERR_ARGUMENT);
         assert!(last_error().ends_with("is null"), "{}", last_error());
     }
+    assert!(answer.is_null(), "nothing handed out on failure");
+    unsafe { crom_remote_free(null_mut()) };
 
     stop.store(true, Ordering::SeqCst);
     let port = reader.join().unwrap();
@@ -135,7 +208,6 @@ fn components_are_rewired_from_outside_through_the_c_interface() {
         crom_in_destroy(port.0);
         crom_component_destroy(component);
     }
-    assert_eq!(unsafe { crom_remote_ports(&mut text) }, CROM_OK);
-    assert_eq!(taken(text), "");
+    assert!(ports().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
