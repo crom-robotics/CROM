@@ -974,3 +974,38 @@ fn a_drain_in_a_step_gets_what_arrived_between_cycles() {
     assert_eq!(after, ["three"]);
     assert_eq!(kept.drain(|_, _| panic!("handed out twice")).unwrap(), 0);
 }
+
+#[test]
+fn a_stage_of_a_real_time_sequence_finds_a_writer_that_comes_later() {
+    // The sequence waits for all its stages: what their inputs do between cycles (look for
+    // new writers, in real time only then) happens in its wait.
+    let t = TestDomain::new();
+    let (feeder, mut reader) = (t.component("feeder"), t.component("reader"));
+    let mut late_writer = t.component("late_writer");
+    let mut pose = reader.connect::<Text>("/late_pose").unwrap();
+    pose.set_max_age(Some(Duration::from_millis(200)));
+    let writer = std::cell::RefCell::new(None);
+    let ran = std::cell::Cell::new(0u32);
+    let mut sequence = Sequence::new();
+    sequence
+        .add(&feeder, (), |ctx, _| {
+            // The writer appears while the sequence already runs.
+            if ctx.cycle() == 3 {
+                *writer.borrow_mut() = Some(late_writer.connect_out::<Text>("/late_pose")?);
+            }
+            if let Some(out) = writer.borrow_mut().as_mut() {
+                out.set(&text("here"))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    sequence
+        .add(&reader, &mut pose, |_, pose| {
+            assert_eq!(pose.get()?, Some(&text("here")), "a step ran without a fresh pose");
+            ran.set(ran.get() + 1);
+            Ok(())
+        })
+        .unwrap();
+    sequence.run(every(10).max_cycles(20).realtime(Realtime::IfPermitted)).unwrap();
+    assert!(ran.get() >= 10, "the stage ran {} times of 20: it never found the writer", ran.get());
+}

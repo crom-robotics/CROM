@@ -1485,19 +1485,6 @@ impl Cycle {
         }
         // A rate of its own is kept on the time the cycles of the sequence are counted in.
         self.within = (self.schedule.period != whole.schedule.period).then(|| whole.nominal());
-        // A stage of a real-time sequence: its ports are only known now, in its first
-        // cycle, and they get ready for real time then.
-        if self.number == 0 && whole.schedule.realtime != Realtime::Off {
-            let mut failure = None;
-            ports.each(&mut |port| {
-                if let Err(e) = port.prepare_realtime() {
-                    failure.get_or_insert(e);
-                }
-            });
-            if let Some(e) = failure {
-                return Err(e);
-            }
-        }
         self.begin(ports)
     }
 
@@ -1722,6 +1709,43 @@ trait Stage {
     fn run_once(&mut self, whole: &Cycle) -> Result<bool, Error>;
     fn report(&self) -> RunReport;
     fn cycle(&self) -> &Cycle;
+    // Its ports, for what the sequence does for them while it waits.
+    fn each_port(&mut self, f: &mut dyn FnMut(&mut dyn Port));
+}
+
+// The ports of the stages, as the cycle of the sequence sees them: it does not take their
+// picture (each stage takes its own, when it runs), but what is done for a port before
+// real time starts and between cycles is done for them in its wait, never inside a step.
+struct StagePorts<'a, 'b>(&'a mut [(String, Box<dyn Stage + 'b>)]);
+
+struct OutsideTheStep<'a>(&'a mut dyn Port);
+
+impl Port for OutsideTheStep<'_> {
+    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+        Ok(PortState::Ready)
+    }
+
+    fn end_cycle(&mut self) {}
+
+    fn port_topic(&self) -> &str {
+        self.0.port_topic()
+    }
+
+    fn between_cycles(&mut self) {
+        self.0.between_cycles();
+    }
+
+    fn prepare_realtime(&mut self) -> Result<(), Error> {
+        self.0.prepare_realtime()
+    }
+}
+
+impl Ports for StagePorts<'_, '_> {
+    fn each(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
+        for (_, stage) in self.0.iter_mut() {
+            stage.each_port(&mut |port| f(&mut OutsideTheStep(port)));
+        }
+    }
 }
 
 struct StageOf<P, F> {
@@ -1764,6 +1788,10 @@ impl<P: Ports, F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error>> Stage for S
 
     fn cycle(&self) -> &Cycle {
         &self.cycle
+    }
+
+    fn each_port(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
+        self.ports.each(f);
     }
 }
 
@@ -1984,7 +2012,7 @@ impl<'a> Sequence<'a> {
             whole.lead(stage.cycle());
         }
         loop {
-            match whole.begin(&mut ())? {
+            match whole.begin(&mut StagePorts(&mut stages))? {
                 Begin::Step(_) => {
                     let mut stop = false;
                     for (_, stage) in &mut stages {
