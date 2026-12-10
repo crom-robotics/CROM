@@ -361,7 +361,7 @@ fn watch_loop(base: &Path, watch: &Watch, stop: &std::sync::atomic::AtomicBool) 
                 continue;
             }
             let Some(line) = Lifeline::open(base, pid, start) else { continue };
-            let pidfd = pidfd_open(pid);
+            let pidfd = crate::sys::pidfd_open(pid);
             // After the pidfd: the process it names is the one of the lifeline, or that
             // one is already gone.
             if !proc::is_alive(pid, start) {
@@ -389,8 +389,7 @@ fn watch_loop(base: &Path, watch: &Watch, stop: &std::sync::atomic::AtomicBool) 
         if polls.is_empty() {
             std::thread::sleep(BEAT_EVERY);
         } else {
-            // SAFETY: a valid array of pollfds, of the length given.
-            let ready = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as libc::nfds_t, timeout) };
+            let ready = crate::sys::poll(&mut polls, timeout).unwrap_or(0);
             if ready > 0 {
                 for (poll, key) in polls.iter().zip(&keys) {
                     if poll.revents != 0 {
@@ -405,16 +404,6 @@ fn watch_loop(base: &Path, watch: &Watch, stop: &std::sync::atomic::AtomicBool) 
         watched.retain(|_, w| w.pidfd.is_some() || w.line.check());
     }
     watch.stop();
-}
-
-// A descriptor that becomes readable when process `pid` ends; `None` if it cannot be had.
-fn pidfd_open(pid: u32) -> Option<std::os::fd::OwnedFd> {
-    use std::os::fd::FromRawFd;
-    let pid = libc::pid_t::try_from(pid).ok()?;
-    // SAFETY: a plain system call; the descriptor it returns is ours.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-    // SAFETY: a valid descriptor just made, owned from here on.
-    (fd >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) })
 }
 
 #[cfg(test)]

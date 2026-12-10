@@ -56,12 +56,7 @@ pub(crate) fn is_alive(pid: u32, start: u64) -> bool {
 
 /// Monotonic clock in nanoseconds.
 pub(crate) fn monotonic_ns() -> u64 {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: ts is a valid out pointer; CLOCK_MONOTONIC always exists.
-    unsafe {
-        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
-    }
-    (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64
+    u64::try_from(crate::sys::monotonic().as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// Random value naming one incarnation of a slot.

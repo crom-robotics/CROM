@@ -86,13 +86,11 @@ pub(crate) fn reserve(file: &File, len: u64) -> io::Result<()> {
     let Ok(size) = libc::off_t::try_from(len) else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "segment too large"));
     };
-    // SAFETY: a valid descriptor, and a range within the file just sized.
-    let r = unsafe { libc::posix_fallocate(file.as_raw_fd(), 0, size) };
-    match r {
+    match crate::sys::fallocate(file, size) {
         0 => Ok(()),
         libc::ENOSPC => {
             let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
-            let free = free_bytes(file).map_or(String::new(), |f| format!(", {:.1} MiB left", mib(f)));
+            let free = crate::sys::free_bytes(file).map_or(String::new(), |f| format!(", {:.1} MiB left", mib(f)));
             Err(io::Error::other(format!(
                 "no room in shared memory for a segment of {:.1} MiB{free}: give /dev/shm more space \
                      (it is half of the memory by default; in a container, --shm-size)",
@@ -103,14 +101,4 @@ pub(crate) fn reserve(file: &File, len: u64) -> io::Result<()> {
         libc::EOPNOTSUPP | libc::EINVAL => Ok(()),
         e => Err(io::Error::from_raw_os_error(e)),
     }
-}
-
-fn free_bytes(file: &File) -> Option<u64> {
-    // SAFETY: zeroed statvfs filled by the kernel for a valid descriptor.
-    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    if unsafe { libc::fstatvfs(file.as_raw_fd(), &mut s) } != 0 {
-        return None;
-    }
-    Some(s.f_bavail as u64 * s.f_frsize as u64)
 }

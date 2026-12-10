@@ -113,7 +113,6 @@ mod clock;
 pub mod control;
 mod error;
 #[cfg(not(loom))]
-#[allow(unsafe_code)]
 mod futex;
 #[cfg(not(loom))]
 #[allow(unsafe_code)]
@@ -128,7 +127,6 @@ mod layout;
 #[allow(unsafe_code)]
 pub mod lifeline;
 #[cfg(not(loom))]
-#[allow(unsafe_code)]
 mod lock;
 #[cfg(not(loom))]
 #[allow(unsafe_code)]
@@ -137,7 +135,6 @@ pub mod mailbox;
 #[allow(unsafe_code)]
 mod map;
 #[cfg(not(loom))]
-#[allow(unsafe_code)]
 mod proc;
 #[cfg(not(loom))]
 #[allow(unsafe_code)]
@@ -146,16 +143,16 @@ mod reader;
 #[allow(unsafe_code)]
 mod registry;
 #[cfg(not(loom))]
-#[allow(unsafe_code)]
 pub mod rt;
 #[cfg(not(loom))]
-#[allow(unsafe_code)]
 pub mod shutdown;
 #[cfg(not(loom))]
 #[allow(unsafe_code)]
 mod status;
 #[cfg(not(loom))]
 #[allow(unsafe_code)]
+mod sys;
+#[cfg(not(loom))]
 pub mod terminal;
 #[cfg(not(loom))]
 #[allow(unsafe_code)]

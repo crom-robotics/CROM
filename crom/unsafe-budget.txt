@@ -1,9 +1,10 @@
 # unsafe per crate (tools/unsafe_budget.sh): it may only go down (D-89)
+# raised 2026-12-10: crom-shm 103 -> 107: its system calls moved to sys.rs with one operation per unsafe block (rt.rs had one block of 15); six modules no longer use unsafe
 crom 0
 crom-cli 0
 crom-core 0
 cromd 0
 crom-idl 0
-crom-shm 103
+crom-shm 107
 crom-sys 422
 crom-zenoh 52

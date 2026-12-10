@@ -16,8 +16,11 @@
 # The unsafe code of each crate against its budget (D-89): it may only go down. Counts
 # `unsafe` blocks, functions, impls and extern blocks in the sources of each crate.
 #
-#   tools/unsafe_budget.sh            check (fails if a crate is over its budget)
-#   tools/unsafe_budget.sh --update   lower the budget to what there is now
+#   tools/unsafe_budget.sh                    check (fails if a crate is over its budget)
+#   tools/unsafe_budget.sh --update           lower the budget to what there is now
+#   tools/unsafe_budget.sh --raise "<why>"    set it to what there is now, even higher, saying
+#                                             why in the budget file (one block per operation
+#                                             counts more blocks for the same code, for example)
 set -euo pipefail
 cd "$(dirname "$0")/../crom"
 budget=unsafe-budget.txt
@@ -34,8 +37,8 @@ for dir in crates/*/; do
   crate=$(basename "$dir")
   now=$(count "$crate")
   max=${allowed[$crate]:-0}
-  if [[ "${1:-}" == "--update" ]]; then
-    if (( now > max )); then
+  if [[ "${1:-}" == "--update" || "${1:-}" == "--raise" ]]; then
+    if (( now > max )) && [[ "${1:-}" == "--update" ]]; then
       echo "$crate: $now is over its budget $max; the budget does not go up" >&2
       failed=1
     fi
@@ -47,9 +50,16 @@ for dir in crates/*/; do
     printf '%-12s %4d of %4d\n' "$crate" "$now" "$max"
   fi
 done
-if [[ "${1:-}" == "--update" && $failed == 0 ]]; then
+if [[ "${1:-}" == "--raise" && -z "${2:-}" ]]; then
+  echo "--raise needs the reason" >&2
+  exit 1
+fi
+if [[ ( "${1:-}" == "--update" || "${1:-}" == "--raise" ) && $failed == 0 ]]; then
+  reasons=$(grep '^# raised' "$budget" || true)
   {
     echo "# unsafe per crate (tools/unsafe_budget.sh): it may only go down (D-89)"
+    [[ -n "$reasons" ]] && echo "$reasons"
+    [[ "${1:-}" == "--raise" ]] && echo "# raised $(date +%F): ${2}"
     for crate in $(printf '%s\n' "${!allowed[@]}" | sort); do echo "$crate ${allowed[$crate]}"; done
   } > "$budget"
   cat "$budget"

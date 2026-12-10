@@ -161,21 +161,7 @@ impl ClockState {
 /// chrony); `None` where it cannot be asked.
 #[must_use]
 pub fn system_clock_synchronized() -> Option<bool> {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        // SAFETY: a zeroed timex with no mode only reads; the kernel fills it.
-        let mut t: libc::timex = unsafe { std::mem::zeroed() };
-        // SAFETY: `t` is a valid timex for the call.
-        let state = unsafe { libc::adjtimex(&mut t) };
-        if state < 0 {
-            return None;
-        }
-        Some(state != libc::TIME_ERROR && t.status & libc::STA_UNSYNC == 0)
-    }
-    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-    {
-        None
-    }
+    crate::sys::clock_synced()
 }
 
 /// The clock of the system, nanoseconds since the Unix epoch.

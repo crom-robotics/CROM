@@ -29,19 +29,9 @@ extern "C" fn on_signal(_signal: libc::c_int) {
 /// removes itself, so a second signal terminates the process as usual. May be
 /// called any number of times.
 pub fn install() -> std::io::Result<()> {
+    // The handler only stores to an atomic: what is safe inside a signal handler.
     for signal in [libc::SIGINT, libc::SIGTERM] {
-        // SAFETY: the struct is fully initialized before use, the handler only
-        // stores to an atomic, and the pointers passed are valid for the call.
-        let failed = unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
-            action.sa_flags = libc::SA_RESETHAND;
-            libc::sigemptyset(&mut action.sa_mask);
-            libc::sigaction(signal, &action, std::ptr::null_mut()) != 0
-        };
-        if failed {
-            return Err(std::io::Error::last_os_error());
-        }
+        crate::sys::on_signal_once(signal, on_signal)?;
     }
     Ok(())
 }
@@ -68,12 +58,7 @@ pub fn ask(pid: u32, now: bool) -> std::io::Result<()> {
         return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
     }
     let signal = if now { libc::SIGKILL } else { libc::SIGTERM };
-    // SAFETY: kill takes plain integers; a positive pid names a single process.
-    if unsafe { libc::kill(pid, signal) } == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
+    crate::sys::kill(pid, signal)
 }
 
 /// Ends every process of the group `pgid` at once (SIGKILL): a command and whatever it
@@ -84,13 +69,10 @@ pub fn kill_group(pgid: u32) -> std::io::Result<()> {
     if pgid <= 1 {
         return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
     }
-    // SAFETY: kill takes plain integers; a negative pid names one process group.
-    if unsafe { libc::kill(-pgid, libc::SIGKILL) } == 0 {
-        return Ok(());
-    }
-    match std::io::Error::last_os_error() {
-        e if e.raw_os_error() == Some(libc::ESRCH) => Ok(()),
-        e => Err(e),
+    // A negative pid names one process group.
+    match crate::sys::kill(-pgid, libc::SIGKILL) {
+        Err(e) if e.raw_os_error() != Some(libc::ESRCH) => Err(e),
+        _ => Ok(()),
     }
 }
 
@@ -122,6 +104,5 @@ pub fn group_gone(pgid: u32) -> bool {
 /// written first). For a process whose other threads are in the middle of something
 /// the program owns, where running its exit code could hang or crash.
 pub fn exit_now(code: i32) -> ! {
-    // SAFETY: _exit takes a plain integer and does not return.
-    unsafe { libc::_exit(code) }
+    crate::sys::exit_now(code)
 }
