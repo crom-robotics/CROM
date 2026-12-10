@@ -140,6 +140,17 @@ fn run_program(which: &str) {
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
+        "chatty" => {
+            // A loop of its own that prints without a pause, from two threads.
+            let mut c = component("chatty");
+            let _out = text_out(&mut c, "/said");
+            std::thread::spawn(|| loop {
+                println!("talking");
+            });
+            loop {
+                println!("talking");
+            }
+        }
         "waits" => {
             let mut c = component("asker");
             let mut ask = c.client_bytes("/nobody_serves", "t/srv/Add", Options::default()).unwrap();
@@ -208,15 +219,28 @@ fn describe(which: &str, how: &[(&str, &str)], args: &[&str]) -> Described {
     }
     let started = Instant::now();
     let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    // Read while it runs: a program that prints a lot must never wait for us to read.
+    let drain = |mut from: Box<dyn std::io::Read + Send>| {
+        std::thread::spawn(move || {
+            let mut all = Vec::new();
+            let _ = from.read_to_end(&mut all);
+            all
+        })
+    };
+    let out = drain(Box::new(child.stdout.take().unwrap()));
+    let err = drain(Box::new(child.stderr.take().unwrap()));
     let deadline = started + Duration::from_secs(20);
-    while child.try_wait().unwrap().is_none() {
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
         if Instant::now() > deadline {
             let _ = child.kill();
             panic!("{which} did not describe itself in 20 s");
         }
         std::thread::sleep(Duration::from_millis(20));
-    }
-    let output = child.wait_with_output().unwrap();
+    };
+    let output = Output { status, stdout: out.join().unwrap(), stderr: err.join().unwrap() };
     Described { output, took: started.elapsed(), real }
 }
 
@@ -434,6 +458,18 @@ fn a_program_with_a_loop_of_its_own_is_described_once_it_is_quiet_and_stopped() 
     let before = &d.stdout()[..d.stdout().find("# What this program declares").unwrap()];
     assert!(before.matches("published").count() >= 20, "{before}");
     assert!(!d.stdout()[d.stdout().find("# What").unwrap()..].contains("published"));
+    nothing_left(&d.real);
+}
+
+#[test]
+fn what_a_program_prints_never_lands_inside_or_after_its_description() {
+    let d = describe("chatty", &[("CROM_DESCRIBE", "1")], &[]);
+    assert!(d.output.status.success(), "{}", String::from_utf8_lossy(&d.output.stderr));
+    let out = d.stdout();
+    let y = description(&out);
+    assert_eq!(keys(&y, &["/chatty", "crom", "outputs"]), ["/said"]);
+    let after = &out[out.find("# What this program declares").unwrap()..];
+    assert!(!after.contains("talking"), "{after}");
     nothing_left(&d.real);
 }
 

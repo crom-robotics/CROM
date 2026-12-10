@@ -250,6 +250,9 @@ fn write_when_done() {
             break (text(&r), r.domain.as_ref().map(|d| d.shm_dir().to_path_buf()));
         }
     };
+    // From here until the process ends, nothing else the program prints reaches stdout:
+    // not inside the description, nor after it, where it would break it. Held to the end.
+    let held = std::io::stdout().lock();
     let written = match target() {
         Some(Target::File(path)) => {
             std::fs::write(path, &text).map_err(|e| format!("cannot write {}: {e}", path.display()))
@@ -264,8 +267,11 @@ fn write_when_done() {
         }
         _ => {
             use std::io::Write as _;
-            let mut out = std::io::stdout().lock();
-            out.write_all(text.as_bytes()).and_then(|()| out.flush()).map_err(|e| format!("cannot write: {e}"))
+            let mut out = held;
+            let done = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+            // Still held: the exit below comes before anybody else writes.
+            std::mem::forget(out);
+            done.map_err(|e| format!("cannot write: {e}"))
         }
     };
     if let Some(dir) = dir {
