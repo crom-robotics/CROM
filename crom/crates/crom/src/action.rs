@@ -1647,6 +1647,20 @@ macro_rules! action_port {
             fn port_topic(&self) -> &str {
                 self.name()
             }
+
+            fn between_cycles(&mut self) {
+                self.each_part(&mut |port| port.between_cycles());
+            }
+
+            fn prepare_realtime(&mut self) -> Result<(), Error> {
+                let mut first = None;
+                self.each_part(&mut |port| {
+                    if let Err(e) = port.prepare_realtime() {
+                        first.get_or_insert(e);
+                    }
+                });
+                first.map_or(Ok(()), Err)
+            }
         }
     };
 }
@@ -1665,8 +1679,38 @@ macro_rules! wrapped_action_port {
             fn port_topic(&self) -> &str {
                 self.name()
             }
+
+            fn between_cycles(&mut self) {
+                self.raw.between_cycles();
+            }
+
+            fn prepare_realtime(&mut self) -> Result<(), Error> {
+                self.raw.prepare_realtime()
+            }
         }
     };
+}
+
+impl BytesActionServer {
+    // The services and topics it is made of.
+    fn each_part(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
+        f(&mut self.send_goal);
+        f(&mut self.cancel_goal);
+        f(&mut self.get_result);
+        f(&mut self.feedback);
+        f(&mut self.status);
+    }
+}
+
+impl BytesActionClient {
+    // The services and topics it is made of.
+    fn each_part(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
+        f(&mut self.send_goal);
+        f(&mut self.cancel_goal);
+        f(&mut self.get_result);
+        f(&mut self.feedback);
+        f(&mut self._status);
+    }
 }
 
 action_port!(BytesActionServer);

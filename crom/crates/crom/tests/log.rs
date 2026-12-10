@@ -89,10 +89,16 @@ fn messages_reach_rosout_as_ros_defines_them() {
         let Value::Struct(fields) = message else { panic!("not a message") };
         levels.push((fields[1].clone(), text(&fields[3]), info.seq));
     });
-    assert_eq!(drained.unwrap(), 3);
+    // The warning `get` read above comes too: a drain brings every message once.
+    assert_eq!(drained.unwrap(), 4);
     assert_eq!(
         levels,
-        [(Value::U8(20), "i".to_string(), 2), (Value::U8(40), "e".to_string(), 3), (Value::U8(50), "f".to_string(), 4)]
+        [
+            (Value::U8(30), "the map is 12 s old: ñandú €".to_string(), 1),
+            (Value::U8(20), "i".to_string(), 2),
+            (Value::U8(40), "e".to_string(), 3),
+            (Value::U8(50), "f".to_string(), 4)
+        ]
     );
     // What is below the level is left out: nothing is published.
     assert!(!log.debug("noise"));

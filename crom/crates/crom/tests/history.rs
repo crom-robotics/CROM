@@ -135,10 +135,13 @@ fn a_drain_gets_every_message_of_a_writer_that_keeps_them() {
     assert!(backlog.len() >= 8 && backlog.last().unwrap() == "event 40", "{}", backlog.len());
     assert_eq!(latched.drain(|_, _| panic!("delivered twice")).unwrap(), 0);
 
-    // Reading the latest value skips what came before it: a drain does not bring it back.
+    // Reading the latest value is another reading: a drain still brings it, once.
     let mut mixed = c.connect::<Text>("/events").unwrap();
     assert_eq!(mixed.get().unwrap().unwrap().0.trim_end(), "event 40");
-    assert_eq!(mixed.drain(|_, _| panic!("what `get` skipped came back")).unwrap(), 0);
+    let mut again = Vec::new();
+    mixed.drain(|m, _| again.push(m.0.trim_end().to_string())).unwrap();
+    assert_eq!(again, ["event 40"]);
+    assert_eq!(mixed.drain(|_, _| panic!("handed out twice")).unwrap(), 0);
     events.set(&Text("event 41".into())).unwrap();
     events.set(&Text("event 42".into())).unwrap();
     let mut after = Vec::new();

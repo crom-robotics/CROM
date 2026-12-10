@@ -98,6 +98,8 @@ pub struct Shape {
     pub fixed: bool,
     /// The largest a message can be, if bounded: it never grows past it.
     pub limit: Option<usize>,
+    /// Whether its capacity was declared or said by its type, not a start.
+    pub known: bool,
 }
 
 impl Shape {
@@ -125,6 +127,7 @@ impl Shape {
             history,
             fixed: options.fixed,
             limit: capacity.limit,
+            known: capacity.known,
         })
     }
 
@@ -152,6 +155,35 @@ impl Shape {
     pub fn for_readers(self) -> Option<Shape> {
         let most = self.readers + 2;
         (!self.fixed && self.buffers < most).then(|| Shape { buffers: (self.buffers * 2).min(most), ..self })
+    }
+
+    /// The fixed shape a real-time cycle needs (D-85, point 7): the largest message its
+    /// type allows, or the capacity declared (or reached, if larger), and a buffer for
+    /// each reader that may hold one at once. An error, saying what to declare, when
+    /// nothing says how large a message can be.
+    pub fn fixed_for_realtime(self, topic: &str) -> Result<Shape, Error> {
+        if self.fixed {
+            return Ok(self);
+        }
+        let capacity = match (self.limit, self.known) {
+            (Some(limit), _) => limit.max(self.capacity),
+            (None, true) => self.capacity,
+            (None, false) => {
+                return Err(Error::Options {
+                    topic: topic.to_string(),
+                    reason: "a real-time cycle uses it, and its type has no largest size: declare its \
+                             capacity (Options::capacity), or make it fixed"
+                        .to_string(),
+                })
+            }
+        };
+        let buffers = self.buffers.max(FIXED_WAIT_FREE.min(self.readers) + 2);
+        // The history keeps its bytes (see `for_message`).
+        let history = match self.history {
+            0 => 0,
+            n => (u128::from(n) * self.capacity as u128 / capacity.max(1) as u128).max(1) as u32,
+        };
+        Ok(Shape { capacity, buffers, history, fixed: true, ..self })
     }
 
     /// The shape that would take what failed in the store: a message that did not fit,
@@ -247,6 +279,33 @@ mod tests {
         assert!(e.contains("/scan") && e.contains("capacity must be declared"), "{e}");
         let declared = Shape::new(Class::Topic, capacity(2048, None, 0), &fixed, "/scan").unwrap();
         assert_eq!(declared.capacity, 2048);
+    }
+
+    #[test]
+    fn a_real_time_cycle_makes_a_shape_fixed_or_says_what_to_declare() {
+        // Bounded: the largest message of the type, whatever it started with.
+        let bounded = Shape::new(Class::Topic, capacity(16, Some(100), 0), &options(), "/t").unwrap();
+        let f = bounded.fixed_for_realtime("/t").unwrap();
+        assert_eq!((f.capacity, f.buffers, f.fixed), (100, 10, true));
+        assert_eq!((f.for_message(101), f.for_readers()), (None, None));
+        // Declared: what was declared, or what it grew to.
+        let declared = Shape::new(Class::Topic, capacity(2048, None, 0), &options(), "/t").unwrap();
+        assert_eq!(declared.fixed_for_realtime("/t").unwrap().capacity, 2048);
+        let grown = declared.for_message(5000).unwrap();
+        assert_eq!(grown.fixed_for_realtime("/t").unwrap().capacity, 8192);
+        // Neither: refused, saying what to declare.
+        let start = Shape::new(Class::Topic, capacity(0, None, 0), &options(), "/scan").unwrap();
+        let e = start.fixed_for_realtime("/scan").unwrap_err().to_string();
+        assert!(e.contains("/scan") && e.contains("declare its capacity"), "{e}");
+        // Already fixed: as it is.
+        let fixed =
+            Shape::new(Class::Topic, capacity(64, None, 0), &Options { fixed: true, ..options() }, "/t").unwrap();
+        assert_eq!(fixed.fixed_for_realtime("/t").unwrap(), fixed);
+        // Few readers: no more buffers than they can hold; the history keeps its bytes.
+        let few = Options { max_readers: 2, history: 8, ..options() };
+        let small = Shape::new(Class::Topic, capacity(1024, None, 0), &few, "/t").unwrap();
+        let f = small.for_message(1500).unwrap().fixed_for_realtime("/t").unwrap();
+        assert_eq!((f.capacity, f.buffers, f.history), (2048, 4, 4));
     }
 
     #[test]

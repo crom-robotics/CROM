@@ -415,12 +415,15 @@ fn drain_gives_the_latest_of_each_writer() {
     assert_eq!(input.get().unwrap().map(|c| c.value), Some(30));
     assert_eq!(input.info().unwrap().seq, 1);
 
-    // `get` and `drain` take from the same pool.
+    // `get` and `drain` are two readings: what `get` read, a drain still brings, once.
     outs[0].set(&Counter { value: 21, x: 0.0 }).unwrap();
     outs[2].set(&Counter { value: 31, x: 0.0 }).unwrap();
     assert_eq!(input.get().unwrap().map(|c| c.value), Some(31));
     assert_eq!(input.info().unwrap().writer, who[2], "a writer keeps its number");
-    assert_eq!(input.drain(|_, _| panic!("already skipped")).unwrap(), 0);
+    seen.clear();
+    assert_eq!(input.drain(|v, _| seen.push(v.value)).unwrap(), 2);
+    assert_eq!(seen, [21, 31]);
+    assert_eq!(input.drain(|_, _| panic!("handed out twice")).unwrap(), 0);
 
     // A writer that left still delivers what it published before leaving.
     outs[1].set(&Counter { value: 12, x: 0.0 }).unwrap();

@@ -753,6 +753,16 @@ impl Port for TfBuffer {
     fn port_topic(&self) -> &str {
         "/tf"
     }
+
+    fn between_cycles(&mut self) {
+        self.moving.between_cycles();
+        self.fixed.between_cycles();
+    }
+
+    fn prepare_realtime(&mut self) -> Result<(), Error> {
+        self.moving.prepare_realtime()?;
+        self.fixed.prepare_realtime()
+    }
 }
 
 /// Tells where frames are: on `/tf` the ones that move, on `/tf_static` the ones that

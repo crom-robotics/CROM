@@ -24,6 +24,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const TEXT: &str = "test_msgs/msg/Text";
+// A type with a largest message: a string of 8 characters at most.
+const TINY: &str = "test_msgs/msg/Tiny";
 
 // A private domain directory per test, removed at the end.
 struct TestDomain {
@@ -45,6 +47,7 @@ impl TestDomain {
     fn component(&self, name: &str) -> Component<MemorySource> {
         let mut source = MemorySource::new();
         source.insert(TEXT, "string data");
+        source.insert(TINY, "string<=8 data");
         let domain = Domain::with_dir(7, &self.dir).unwrap();
         Component::builder(name).domain(domain).interfaces(source).build().unwrap()
     }
@@ -824,4 +827,140 @@ fn a_step_looks_at_its_inputs_it_does_not_wait_for_them() {
     let started = Instant::now();
     assert!(!input.wait(Duration::from_millis(30)).unwrap());
     assert!(started.elapsed() >= Duration::from_millis(30));
+}
+
+#[test]
+fn a_real_time_cycle_takes_the_memory_of_its_outputs_before_it_starts() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let realtime = || every(1).realtime(Realtime::IfPermitted);
+    // Nothing says how large its messages can be: the run does not start, and says why.
+    let mut free = c.connect_out::<Text>("/free").unwrap();
+    let mut ran = 0;
+    let result = c.run(realtime().max_cycles(1), &mut free, |_, _| {
+        ran += 1;
+        Ok(())
+    });
+    match result {
+        Err(Error::Options { topic, reason }) => {
+            assert_eq!(topic, "/free");
+            assert!(reason.contains("declare its capacity"), "{reason}");
+        }
+        other => panic!("expected an options error, got {other:?}"),
+    }
+    assert_eq!(ran, 0);
+    // Declared: fixed at it, and a larger message is refused from then on. Bounded:
+    // fixed at its largest message, whatever it started with.
+    let mut declared = c.connect_out_with::<Text>("/declared", Options::with_capacity(64)).unwrap();
+    let mut tiny = c.connect_out_bytes("/tiny", TINY, Options::with_capacity(4)).unwrap();
+    let mut input = c.connect::<Text>("/declared").unwrap();
+    let report = c
+        .run(realtime().max_cycles(2), (&mut declared, &mut tiny), |_, (declared, _)| {
+            declared.set(&text("from the cycle"))?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(report.steps, 2);
+    // A bounded string counts four bytes a character (UTF-8): 4 + 4 + 8 * 4 + 1.
+    assert_eq!((declared.capacity(), tiny.capacity()), (64, 41));
+    assert!(matches!(declared.set(&text(&"x".repeat(100))), Err(Error::TooLarge { .. })));
+    assert_eq!(input.get().unwrap(), Some(&text("from the cycle")), "the reader followed the new slot");
+    // A cycle that is not real time leaves an output elastic.
+    let mut elastic = c.connect_out_with::<Text>("/elastic", Options::with_capacity(16)).unwrap();
+    c.run(every(1).max_cycles(1), &mut elastic, |_, _| Ok(())).unwrap();
+    elastic.set(&text(&"y".repeat(100))).unwrap();
+    assert!(elastic.capacity() >= 100);
+}
+
+#[test]
+fn a_real_time_input_looks_for_new_writers_only_between_cycles() {
+    let t = TestDomain::new();
+    let mut c = t.component("reader");
+    let mut writer_side = t.component("writer");
+    let mut late = c.connect::<Text>("/late").unwrap();
+    let mut ordinary = c.connect::<Text>("/late").unwrap();
+    late.prepare_realtime().unwrap();
+    let mut kept = None;
+    let mut inside = None;
+    c.run(every(1).max_cycles(1), (), |_, _| {
+        let mut out = writer_side.connect_out::<Text>("/late")?;
+        out.set(&text("hello"))?;
+        kept = Some(out);
+        // Inside a cycle a real-time input reads what it had: no look for the writer
+        // that just came. An ordinary one looks.
+        late.begin_cycle(0)?;
+        late.end_cycle();
+        inside = Some((late.get()?.cloned(), ordinary.get()?.cloned()));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(inside, Some((None, Some(text("hello")))));
+    // Between cycles it finds it, and nothing was missed.
+    late.between_cycles();
+    assert_eq!(late.get().unwrap(), Some(&text("hello")));
+    drop(kept);
+}
+
+#[test]
+fn a_real_time_run_never_misses_what_a_growing_writer_publishes() {
+    let t = TestDomain::new();
+    let mut c = t.component("reader");
+    let mut writer_side = t.component("writer");
+    let mut input = c.connect::<Text>("/news").unwrap();
+    let mut out = writer_side.connect_out_with::<Text>("/news", Options::with_capacity(16)).unwrap();
+    let long = "a message much longer than sixteen bytes".to_string();
+    let mut got = Vec::new();
+    let mut cycle = 0;
+    c.run(every(20).max_cycles(4).realtime(Realtime::IfPermitted), &mut input, |_, input| {
+        cycle += 1;
+        if cycle == 2 {
+            // The writer grows in the middle of the run: a new slot, found between cycles.
+            out.set(&text("short"))?;
+            out.set(&text(&long))?;
+        }
+        got.push(input.get()?.map(|m| m.0.clone()));
+        Ok(())
+    })
+    .unwrap();
+    // Found between cycles: the cycle after it grew already reads from the new slot.
+    assert_eq!(got, [None, None, Some(long.clone()), Some(long)]);
+}
+
+#[test]
+fn a_drain_in_a_step_gets_what_arrived_between_cycles() {
+    // The picture of the cycle and a drain are two readings: the one does not take from
+    // the other.
+    let t = TestDomain::new();
+    let mut c = t.component("reader");
+    let mut writer_side = t.component("writer");
+    let mut kept = c.connect::<Text>("/kept").unwrap();
+    let mut plain = c.connect::<Text>("/plain").unwrap();
+    let mut with_history =
+        writer_side.connect_out_with::<Text>("/kept", Options { history: 8, ..Options::default() }).unwrap();
+    let mut latest_only = writer_side.connect_out::<Text>("/plain").unwrap();
+    let (mut drained, mut pictured) = (Vec::new(), Vec::new());
+    let mut cycle = 0;
+    c.run(every(10).max_cycles(3), (&mut kept, &mut plain), |_, (kept, plain)| {
+        cycle += 1;
+        pictured.push((kept.get()?.cloned(), plain.get()?.cloned()));
+        kept.drain(|m, _| drained.push(m.0.clone()))?;
+        plain.drain(|m, _| drained.push(m.0.clone()))?;
+        if cycle == 1 {
+            // Between this cycle and the next.
+            with_history.set(&text("one"))?;
+            with_history.set(&text("two"))?;
+            latest_only.set(&text("only"))?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(drained, ["one", "two", "only"]);
+    assert_eq!(pictured[1], (Some(text("two")), Some(text("only"))));
+    // And outside a cycle, a drain after a get still brings what the get read.
+    with_history.set(&text("three")).unwrap();
+    assert_eq!(kept.get().unwrap(), Some(&text("three")));
+    let mut after = Vec::new();
+    kept.drain(|m, _| after.push(m.0.clone())).unwrap();
+    assert_eq!(after, ["three"]);
+    assert_eq!(kept.drain(|_, _| panic!("handed out twice")).unwrap(), 0);
 }

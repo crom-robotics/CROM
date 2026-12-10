@@ -114,7 +114,9 @@ def test_several_writers_and_drain(domain):
     # get() is the value published last, whoever wrote it.
     outs[2].set(String(data='c2'))
     outs[0].set(String(data='a2'))
-    assert reader.get().data == 'a2' and reader.drain() == []
+    assert reader.get().data == 'a2'
+    # get() and drain() are two readings: what get() read, a drain still brings, once.
+    assert [m.data for m, _ in reader.drain()] == ['c2', 'a2'] and reader.drain() == []
     # With a callback, it returns how many there were.
     outs[1].set(String(data='b3'))
     seen = []

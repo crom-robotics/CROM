@@ -200,6 +200,10 @@ TEST(Api, several_writers_and_drain)
   outs[2].set(text("c2"));
   outs[0].set(text("a2"));
   EXPECT_EQ(input.get()->data, "a2");
+  // get() and drain() are two readings: what get() read, a drain still brings, once.
+  seen.clear();
+  EXPECT_EQ(input.drain(collect), 2u);
+  EXPECT_EQ(seen, (std::vector<std::string>{"c2", "a2"}));
   EXPECT_EQ(input.drain(collect), 0u);
 }
 

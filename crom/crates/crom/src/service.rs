@@ -712,6 +712,16 @@ macro_rules! service_port {
             fn port_topic(&self) -> &str {
                 self.name()
             }
+
+            fn between_cycles(&mut self) {
+                self.parts().0.between_cycles();
+            }
+
+            fn prepare_realtime(&mut self) -> Result<(), Error> {
+                let (input, output) = self.parts();
+                input.prepare_realtime();
+                output.prepare_realtime()
+            }
         }
     };
 }
@@ -730,8 +740,30 @@ macro_rules! typed_service_port {
             fn port_topic(&self) -> &str {
                 self.name()
             }
+
+            fn between_cycles(&mut self) {
+                self.raw.between_cycles();
+            }
+
+            fn prepare_realtime(&mut self) -> Result<(), Error> {
+                self.raw.prepare_realtime()
+            }
         }
     };
+}
+
+impl BytesServer {
+    // The input and the output it is made of: what it is asked, and what it answers.
+    fn parts(&mut self) -> (&mut RawIn, &mut RawOut) {
+        (&mut self.requests, &mut self.replies)
+    }
+}
+
+impl BytesClient {
+    // The input and the output it is made of: the answers it gets, and what it asks.
+    fn parts(&mut self) -> (&mut RawIn, &mut RawOut) {
+        (&mut self.replies, &mut self.requests)
+    }
 }
 
 service_port!(BytesServer);

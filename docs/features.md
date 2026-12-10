@@ -214,7 +214,8 @@ requests and messages for people, an output can keep its last messages
 (`Options::history`): a reader that drains the topic then gets every one of them, in order,
 and `cromd` forwards every one of them to ROS 2. The writer never waits for a reader: when
 the history is full the oldest messages go, and a reader can tell by the sequence numbers.
-`get` still gives the latest value, and reading it skips what came before.
+`get` still gives the latest value. It is another reading: what `get` read, a drain still
+brings, once, inside a cycle too.
 
 ## Services without callbacks
 

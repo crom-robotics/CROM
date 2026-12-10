@@ -230,7 +230,15 @@ mod tests {
 
     #[test]
     fn the_history_takes_no_more_than_its_bytes() {
-        let shape = |capacity, history| Shape { capacity, buffers: 4, readers: 64, history, fixed: false, limit: None };
+        let shape = |capacity, history| Shape {
+            capacity,
+            buffers: 4,
+            readers: 64,
+            history,
+            fixed: false,
+            limit: None,
+            known: false,
+        };
         assert_eq!(bounded(shape(1024, 100), 64 * 1024).history, 64);
         assert_eq!(bounded(shape(1024, 10), 64 * 1024).history, 10);
         // Fewer than two is none: the latest is the slot itself.

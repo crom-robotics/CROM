@@ -512,7 +512,8 @@ let mut events = component.connect_out_with::<Event>("/events", options)?;
 With `history`, the output keeps its last messages (about that many of the largest size,
 more when they are smaller), and `drain` on any input of the topic delivers every one of
 them, oldest first. Without it a topic holds its latest value only. `get` is the latest
-value either way, and reading it skips what came before.
+value either way. `get` and `drain` are two readings: what `get` read, a drain still
+brings, once; inside a cycle, `get` is the picture taken when it began.
 
 ## Rewiring from outside: `crom::remote`
 

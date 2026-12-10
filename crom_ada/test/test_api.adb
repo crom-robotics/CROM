@@ -232,8 +232,13 @@ procedure Test_Api is
       Strings.Set (Outs (1), Text ("a2"));
       Strings.Get (In_1, M, Fresh);
       Check (M = Text ("a2"), "the last publication wins");
+      --  Get and Drain are two readings: what Get read, a drain still brings, once.
+      Seen := Null_Unbounded_String;
+      Seen_Count := 0;
       Drain (In_1, Count);
-      Check (Count = 0, "the older one was skipped");
+      Check (Count = 2 and then Seen = "c2,a2,", "a drain brings what get read: " & To_String (Seen));
+      Drain (In_1, Count);
+      Check (Count = 0, "once");
 
       --  An exception in the callback does not cross the library, and the rest is delivered.
       Seen := Null_Unbounded_String;

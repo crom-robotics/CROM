@@ -34,6 +34,30 @@ use std::time::{Duration, Instant};
 thread_local! {
     // How many steps this thread is inside of (a stage of a sequence is inside two).
     static STEPS: Cell<u32> = const { Cell::new(0) };
+    // Whether this thread is taking the picture of the inputs, as a cycle begins.
+    static BEGINNING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this thread is inside a cycle: taking the picture of its inputs, or in its
+/// step. What a real-time cycle must not do (look for new writers) waits for the end.
+pub(crate) fn in_cycle() -> bool {
+    in_step() || BEGINNING.with(Cell::get)
+}
+
+// Marks the picture of the inputs as being taken, while it lives.
+struct Beginning;
+
+impl Beginning {
+    fn enter() -> Self {
+        BEGINNING.with(|b| b.set(true));
+        Beginning
+    }
+}
+
+impl Drop for Beginning {
+    fn drop(&mut self) {
+        BEGINNING.with(|b| b.set(false));
+    }
 }
 
 /// Whether this thread is running the step of a component right now.
@@ -89,6 +113,14 @@ pub trait Port {
     /// Bookkeeping that may make system calls, done while the cycle waits for the next
     /// one and only if there is time: never inside a step (D-47). Nothing by default.
     fn between_cycles(&mut self) {}
+
+    /// Readies the port for cycles that run in real time, before the first one (D-85):
+    /// what it writes gets all its memory now and never grows again, and what it reads
+    /// looks for new writers only between cycles. Fails, saying what to declare, when
+    /// what it writes has no known largest size. Nothing by default.
+    fn prepare_realtime(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 /// The inputs and outputs handed to [`Component::run`]: one, a tuple of up to twelve,
@@ -1044,6 +1076,17 @@ impl Cycle {
         if self.number == 0 && !self.driven {
             // Real time belongs to the thread that runs the cycles: this one.
             if self.rt.is_none() && self.schedule.realtime != Realtime::Off {
+                // Declaring real time declares rigor, whether the system grants it or not:
+                // the ports take all their memory now, before the regime starts.
+                let mut failure = None;
+                ports.each(&mut |port| {
+                    if let Err(e) = port.prepare_realtime() {
+                        failure.get_or_insert(e);
+                    }
+                });
+                if let Some(e) = failure {
+                    return Err(e);
+                }
                 let ns = u64::try_from(self.deadline.as_nanos()).unwrap_or(u64::MAX);
                 match RealTime::enter(rt::priority_for(ns), self.schedule.cpu) {
                     Ok(entered) => {
@@ -1192,6 +1235,7 @@ impl Cycle {
         {
             // Every port sees the same request from outside, if one comes meanwhile.
             let _frozen = crate::control::Frozen::begin();
+            let _beginning = Beginning::enter();
             ports.each(&mut |port| match port.begin_cycle(tick.now_ns) {
                 Ok(s) => {
                     // Too old, or never written: either way, the input that holds the cycle.
@@ -1441,6 +1485,19 @@ impl Cycle {
         }
         // A rate of its own is kept on the time the cycles of the sequence are counted in.
         self.within = (self.schedule.period != whole.schedule.period).then(|| whole.nominal());
+        // A stage of a real-time sequence: its ports are only known now, in its first
+        // cycle, and they get ready for real time then.
+        if self.number == 0 && whole.schedule.realtime != Realtime::Off {
+            let mut failure = None;
+            ports.each(&mut |port| {
+                if let Err(e) = port.prepare_realtime() {
+                    failure.get_or_insert(e);
+                }
+            });
+            if let Some(e) = failure {
+                return Err(e);
+            }
+        }
         self.begin(ports)
     }
 

@@ -133,8 +133,9 @@ struct Source {
     reader: Reader,
     // The messages before the latest one, if the writer keeps them.
     history: Option<HistoryReader>,
-    // Sequence number of the last message of this writer that was handed out. Reading
-    // the latest value skips the ones before it: a drain does not bring them back.
+    // Sequence number of the last message of this writer a drain handed out. Reading the
+    // latest value (`get`, the picture of a cycle) is another reading and does not move
+    // it: a drain still brings every message once.
     taken: u64,
 }
 
@@ -179,6 +180,9 @@ struct Sources {
     started: bool,
     // A local input: what cromd brings from outside is not for it.
     local: bool,
+    // Read by a real-time cycle: new writers are looked for between cycles, never inside
+    // one (D-85, point 7).
+    deferred: bool,
 }
 
 impl Sources {
@@ -210,6 +214,7 @@ impl Sources {
             backlog,
             started: false,
             local,
+            deferred: false,
         };
         // A type clash is a programming error worth reporting at connect time.
         sources.refresh()?;
@@ -219,6 +224,10 @@ impl Sources {
 
     // Brings the list in line with the directory. Costs one atomic load unless a writer came or went.
     fn refresh(&mut self) -> Result<(), Error> {
+        // Inside a real-time cycle what is there is read; the rest waits for the end.
+        if self.deferred && crate::run::in_cycle() {
+            return Ok(());
+        }
         // Loaded before looking: a change during the scan is seen next time.
         let epoch = self.epoch.value();
         if self.seen == Some(epoch) {
@@ -325,23 +334,13 @@ impl Sources {
     fn take(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
         self.collect(true)?;
         let Some(&(_, index)) = self.fresh.last() else { return Ok(None) };
-        self.skip_to_latest();
         self.current = Some(index);
         Ok(self.sample(index))
     }
 
-    // What every writer holds now counts as handed out, and so does all that came before.
-    fn skip_to_latest(&mut self) {
-        for i in 0..self.fresh.len() {
-            let index = self.fresh[i].1;
-            if let Some(seq) = self.sample(index).map(|(_, info)| info.seq) {
-                self.list[index].taken = seq;
-            }
-        }
-    }
-
-    /// Calls `f` with what is new, oldest first, and returns how many there were: every
-    /// message of the writers that keep a history, and the latest value of the others.
+    /// Calls `f` with what no drain handed out yet, oldest first, and returns how many
+    /// there were: every message of the writers that keep a history, and the latest value
+    /// of the others; what `get` read too.
     fn take_each(&mut self, mut f: impl FnMut(&[u8], SampleInfo) -> Result<(), Error>) -> Result<usize, Error> {
         // The latest values are taken too, so that they do not count as news afterwards.
         self.collect(true)?;
@@ -372,10 +371,11 @@ impl Sources {
             }
         }
         // The latest value of the writers that keep no history, and of the ones whose
-        // history brought nothing newer (a writer that was there before this reader).
-        for &(_, index) in &self.fresh {
+        // history brought nothing newer (a writer that was there before this reader): the
+        // one read now, or the one `get` read before, if no drain handed it out yet.
+        for index in 0..self.list.len() {
             if let Some((_, info)) = self.sample(index) {
-                if self.list[index].history.is_none() || info.seq > self.list[index].taken {
+                if info.seq > self.list[index].taken {
                     events.push(Event { stamp: info.stamp_ns, source: index, seq: info.seq, range: None });
                 }
             }
@@ -412,7 +412,6 @@ impl Sources {
     fn latest(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
         self.collect(false)?;
         let Some(&(_, index)) = self.fresh.last() else { return Ok(None) };
-        self.skip_to_latest();
         self.current = Some(index);
         Ok(self.sample(index))
     }
@@ -626,7 +625,8 @@ impl RawIn {
         )
     }
 
-    fn switch(&mut self, topic: String, candidate: Sources) -> Result<(), Error> {
+    fn switch(&mut self, topic: String, mut candidate: Sources) -> Result<(), Error> {
+        candidate.deferred = self.sources.deferred;
         let record = EndpointRecord { topic, ..self.record.clone() };
         // The new record appears before the old one goes: the daemon never sees neither.
         let file = EndpointFile::publish(&self.endpoints, &record)?;
@@ -754,9 +754,19 @@ impl RawIn {
         self.sources.writers()
     }
 
-    /// See [`crate::run::Port::between_cycles`].
-    pub(crate) fn check_writers(&self) {
+    /// See [`crate::run::Port::between_cycles`]: the look at /proc a step does not make,
+    /// and, for a real-time cycle, the writers that came or went.
+    pub(crate) fn between_cycles(&mut self) {
         self.sources.check_writers();
+        if self.sources.deferred {
+            // A failure (a writer of another type) is told when the input is read.
+            let _ = self.sources.refresh();
+        }
+    }
+
+    /// See [`crate::run::Port::prepare_realtime`].
+    pub(crate) fn prepare_realtime(&mut self) {
+        self.sources.deferred = true;
     }
 }
 
@@ -849,6 +859,16 @@ impl RawOut {
             control.moved(&self.record.topic);
         }
         Ok(())
+    }
+
+    /// See [`crate::run::Port::prepare_realtime`]: an elastic output takes the memory it
+    /// will have for good, once, before the cycles start.
+    pub(crate) fn prepare_realtime(&mut self) -> Result<(), Error> {
+        if self.shape.fixed {
+            return Ok(());
+        }
+        let shape = self.shape.fixed_for_realtime(&self.record.topic)?;
+        self.reshape(shape)
     }
 
     /// Writes with memory of shape `shape` from now on: a new writer of the same topic,
@@ -1193,6 +1213,11 @@ impl<T: Viewable> In<T> {
 }
 
 impl<T: Message> Port for In<T> {
+    fn prepare_realtime(&mut self) -> Result<(), Error> {
+        self.raw.prepare_realtime();
+        Ok(())
+    }
+
     fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
         self.outside();
         let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
@@ -1209,7 +1234,7 @@ impl<T: Message> Port for In<T> {
     }
 
     fn between_cycles(&mut self) {
-        self.raw.check_writers();
+        self.raw.between_cycles();
     }
 }
 
@@ -1407,6 +1432,11 @@ impl DynIn {
 }
 
 impl Port for DynIn {
+    fn prepare_realtime(&mut self) -> Result<(), Error> {
+        self.raw.prepare_realtime();
+        Ok(())
+    }
+
     fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
         self.outside();
         let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
@@ -1423,7 +1453,7 @@ impl Port for DynIn {
     }
 
     fn between_cycles(&mut self) {
-        self.raw.check_writers();
+        self.raw.between_cycles();
     }
 }
 
@@ -1613,6 +1643,11 @@ impl BytesIn {
 }
 
 impl Port for BytesIn {
+    fn prepare_realtime(&mut self) -> Result<(), Error> {
+        self.raw.prepare_realtime();
+        Ok(())
+    }
+
     fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
         self.outside();
         let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
@@ -1635,12 +1670,16 @@ impl Port for BytesIn {
     }
 
     fn between_cycles(&mut self) {
-        self.raw.check_writers();
+        self.raw.between_cycles();
     }
 }
 
 // Outputs take part in a cycle so that they can be handed to it with the inputs.
 impl<T: Message> Port for Out<T> {
+    fn prepare_realtime(&mut self) -> Result<(), Error> {
+        self.raw.prepare_realtime()
+    }
+
     fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
         self.raw.begin_cycle();
         Ok(PortState::Ready)
@@ -1656,6 +1695,10 @@ impl<T: Message> Port for Out<T> {
 }
 
 impl Port for DynOut {
+    fn prepare_realtime(&mut self) -> Result<(), Error> {
+        self.raw.prepare_realtime()
+    }
+
     fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
         self.raw.begin_cycle();
         Ok(PortState::Ready)
@@ -1671,6 +1714,10 @@ impl Port for DynOut {
 }
 
 impl Port for BytesOut {
+    fn prepare_realtime(&mut self) -> Result<(), Error> {
+        self.raw.prepare_realtime()
+    }
+
     fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
         self.raw.begin_cycle();
         Ok(PortState::Ready)
