@@ -221,6 +221,12 @@ crom_status_t crom_type_description(crom_component_t * component, const char * r
  * needs. Free it with crom_string_free(). */
 crom_status_t crom_describe_type(const char * ros_type, char ** json);
 
+/* The one rule for the text of a CDR string, for the codecs of every language: UTF-8
+ * without NUL, else CROM_ERR_MESSAGE and crom_last_error() says which. `*characters` (when
+ * not NULL) gets its code points, which is what bounds count. `data` may be NULL when
+ * `size` is 0. Does not allocate unless it fails. */
+crom_status_t crom_cdr_text(const char * data, size_t size, size_t * characters);
+
 /* Frees text returned by this library. */
 void crom_string_free(char * text);
 
@@ -947,8 +953,14 @@ typedef enum crom_log_level_t
 } crom_log_level_t;
 
 /* A message of the component. Logging does not fail for lack of /rosout: the console
- * still gets it. It allocates: not for a step that runs in real time. */
+ * still gets it, nor for what the text says: what is not UTF-8 shows as U+FFFD. It
+ * allocates: not for a step that runs in real time. */
 crom_status_t crom_log(crom_component_t * component, int32_t level, const char * message);
+
+/* The same with a text of `length` bytes (it may be NULL when `length` is 0). The one rule
+ * for every language: a NUL inside shows as a space, it does not cut the text short. */
+crom_status_t crom_log_n(
+  crom_component_t * component, int32_t level, const char * message, size_t length);
 
 /* Leaves out the messages less serious than `level` (by default, CROM_LOG_INFO, or what
  * CROM_LOG_LEVEL says). */

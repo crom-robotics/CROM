@@ -86,7 +86,8 @@ package Crom.CDR is
    --  Raises Crom.Message_Error if Length exceeds the bound declared for a field.
    procedure Check_Bound (Length : Natural; Bound : Natural; What : String);
 
-   --  Number of characters (code points) of a UTF-8 string; bounds of strings count these.
+   --  Number of characters (code points) of a string, which is what bounds count. Raises
+   --  Crom.Message_Error if it is not text by the core's rule (UTF-8 without NUL).
    function UTF8_Length (Text : Ada.Strings.Unbounded.Unbounded_String) return Natural;
 
 private

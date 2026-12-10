@@ -22,9 +22,7 @@ use crate::{Message, MessageError};
 
 fn encode_string<S: cdr::Sink>(s: &str, out: &mut S) -> Result<(), MessageError> {
     // Checked first, so that a refused message writes nothing.
-    if s.as_bytes().contains(&0) {
-        return Err(MessageError("a string cannot contain a NUL character".into()));
-    }
+    cdr::text(s.as_bytes())?;
     cdr::Writer::new(out).string(s)
 }
 
@@ -46,7 +44,7 @@ fn decode_str(bytes: &[u8]) -> Result<&str, MessageError> {
         Some((0, text)) => text,
         Some(_) => return Err(MessageError("string without terminator".into())),
     };
-    std::str::from_utf8(text).map_err(|_| MessageError("string is not UTF-8".into()))
+    cdr::text(text)
 }
 
 macro_rules! string_message {
@@ -219,8 +217,8 @@ pub struct Log {
 impl Log {
     fn write<S: cdr::Sink>(&self, out: &mut S) -> Result<(), MessageError> {
         // Checked first, so that a refused message writes nothing.
-        if [&self.name, &self.msg, &self.file, &self.function].iter().any(|s| s.as_bytes().contains(&0)) {
-            return Err(MessageError("a string cannot contain a NUL character".into()));
+        for text in [&self.name, &self.msg, &self.file, &self.function] {
+            cdr::text(text.as_bytes())?;
         }
         let mut w = cdr::Writer::new(out);
         // builtin_interfaces/Time: seconds and the nanoseconds within the second.

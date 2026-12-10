@@ -807,3 +807,63 @@ fn schedules_are_built_and_checked_by_the_core() {
         }
     }
 }
+
+#[test]
+fn texts_of_messages_follow_one_rule_in_the_core() {
+    let t = TestDir::new();
+    let component = t.component("talker");
+    let (topic, ty) = (c("/rosout"), c("rcl_interfaces/msg/Log"));
+    let mut rosout = null_mut();
+    let status = unsafe { crom_connect_in(component, topic.as_ptr(), ty.as_ptr(), null(), &mut rosout) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    let said = |rosout| sample(crom_in_take, rosout).map(|(bytes, _)| bytes).unwrap_or_default();
+    let has = |all: &[u8], part: &[u8]| all.windows(part.len()).any(|w| w == part);
+    unsafe {
+        // With its length: a NUL shows as a space, what is not UTF-8 as U+FFFD.
+        let text = b"a\0b\xffc";
+        assert_eq!(crom_log_n(component, CROM_LOG_WARN, text.as_ptr().cast(), text.len()), CROM_OK);
+        let got = said(rosout);
+        assert!(has(&got, b"a b\xef\xbf\xbdc") && !has(&got, b"\xff"), "{got:?}");
+        // Ending at its NUL: the same rule for what is not UTF-8 (it used to be refused).
+        let bad = b"x\xfey\0";
+        assert_eq!(crom_log(component, CROM_LOG_INFO, bad.as_ptr().cast()), CROM_OK);
+        assert!(has(&said(rosout), b"x\xef\xbf\xbdy"));
+        // Nothing to say is fine, from nowhere too; a length from nowhere is not.
+        assert_eq!(crom_log_n(component, CROM_LOG_INFO, null(), 0), CROM_OK);
+        assert_eq!(crom_log_n(component, CROM_LOG_INFO, null(), 3), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_log(component, CROM_LOG_INFO, null()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_log_n(component, 0, b"x".as_ptr().cast(), 1), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_log_n(null_mut(), CROM_LOG_INFO, b"x".as_ptr().cast(), 1), CROM_ERR_ARGUMENT);
+        crom_in_destroy(rosout);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn the_text_of_a_string_has_one_rule_for_every_language() {
+    let cases = include_str!("../../crom-idl/tests/data/text_cases.txt");
+    let mut checked = 0;
+    for line in cases.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let bytes: Vec<u8> = if fields[0] == "-" {
+            Vec::new()
+        } else {
+            (0..fields[0].len()).step_by(2).map(|i| u8::from_str_radix(&fields[0][i..i + 2], 16).unwrap()).collect()
+        };
+        let mut characters = usize::MAX;
+        let status = unsafe { crom_cdr_text(bytes.as_ptr().cast(), bytes.len(), &mut characters) };
+        match fields[1] {
+            "ok" => assert_eq!((status, characters.to_string().as_str()), (CROM_OK, fields[2]), "{line}"),
+            "nul" => assert!(status == CROM_ERR_MESSAGE && last_error().contains("NUL"), "{line}"),
+            _ => assert!(status == CROM_ERR_MESSAGE && last_error().contains("UTF-8"), "{line}"),
+        }
+        checked += 1;
+    }
+    assert!(checked >= 30, "{checked}");
+    unsafe {
+        // Without asking for the characters; nothing from nowhere; a length from nowhere.
+        assert_eq!(crom_cdr_text(b"ab".as_ptr().cast(), 2, null_mut()), CROM_OK);
+        assert_eq!(crom_cdr_text(null(), 0, null_mut()), CROM_OK);
+        assert_eq!(crom_cdr_text(null(), 1, null_mut()), CROM_ERR_ARGUMENT);
+    }
+}

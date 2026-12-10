@@ -1032,7 +1032,11 @@ def test_messages_for_people_and_outputs_that_keep_their_messages(domain, capfd)
     for bad in ('loud', None, 20):
         assert status_of(component.log, bad, 'x') == crom.Status.ARGUMENT
         assert status_of(component.set_log_level, bad) == crom.Status.ARGUMENT
-    assert status_of(component.info, 'a\0b') == crom.Status.ARGUMENT
+    # The core's one rule: a NUL is a space, a lone surrogate (not UTF-8) shows as U+FFFD.
+    component.info('a\0b')
+    component.warn('odd \udc80 text')
+    said = capfd.readouterr().err.splitlines()
+    assert said[0].endswith('[robot.node]: a b') and said[1].endswith('[robot.node]: odd \ufffd\ufffd\ufffd text')
 
     # An output that keeps its last messages: a drain gets every one of them.
     events = component.connect_out(String, '/events', crom.Options(capacity=256, history=8))

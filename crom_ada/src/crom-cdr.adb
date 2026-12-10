@@ -13,6 +13,8 @@
 --  limitations under the License.
 
 with Ada.Unchecked_Conversion;
+with Crom.C;
+with Interfaces.C.Strings;
 with System.Storage_Elements;
 
 package body Crom.CDR is
@@ -50,6 +52,7 @@ package body Crom.CDR is
    function To_F64 is new Ada.Unchecked_Conversion (Unsigned_64, IEEE_Float_64);
 
    procedure Fail (What : String) with No_Return;
+   function Text (Data : System.Address; Size : Natural) return Natural;
 
    procedure Fail (What : String) is
    begin
@@ -169,12 +172,8 @@ package body Crom.CDR is
 
    procedure Put (W : in out Writer; V : Unbounded_String) is
       Text : constant String := To_String (V);
+      Checked : constant Natural := CDR.Text (Text'Address, Text'Length) with Unreferenced;
    begin
-      for Ch of Text loop
-         if Ch = ASCII.NUL then
-            Fail ("a string cannot contain a NUL character");
-         end if;
-      end loop;
       if Text'Length = Natural'Last then
          Fail ("a string is too long for a message");
       end if;
@@ -332,57 +331,19 @@ package body Crom.CDR is
       Count := Natural (Raw);
    end Get_Count;
 
-   --  Whether Text is well-formed UTF-8.
-   function Valid_UTF8 (Text : String) return Boolean is
-      I : Natural := Text'First;
+   --  The core's one rule for the text of a string (UTF-8 without NUL), both ways; its
+   --  characters (code points), which is what bounds count.
+   function Text (Data : System.Address; Size : Natural) return Natural is
+      use type Interfaces.C.int;
+      Characters : aliased Interfaces.C.size_t := 0;
    begin
-      while I <= Text'Last loop
-         declare
-            C     : constant Natural := Character'Pos (Text (I));
-            Extra : Natural;
-            Code  : Natural;
-         begin
-            if C < 16#80# then
-               Extra := 0;
-               Code := C;
-            elsif C in 16#C2# .. 16#DF# then
-               Extra := 1;
-               Code := C mod 16#20#;
-            elsif C in 16#E0# .. 16#EF# then
-               Extra := 2;
-               Code := C mod 16#10#;
-            elsif C in 16#F0# .. 16#F4# then
-               Extra := 3;
-               Code := C mod 16#08#;
-            else
-               return False;
-            end if;
-            if Text'Last - I < Extra then
-               return False;
-            end if;
-            for K in 1 .. Extra loop
-               declare
-                  Next : constant Natural := Character'Pos (Text (I + K));
-               begin
-                  if Next not in 16#80# .. 16#BF# then
-                     return False;
-                  end if;
-                  Code := Code * 16#40# + Next mod 16#40#;
-               end;
-            end loop;
-            --  Overlong forms, surrogates and values past the last code point.
-            if (Extra = 2 and then Code < 16#800#)
-              or else (Extra = 3 and then Code < 16#1_0000#)
-              or else Code in 16#D800# .. 16#DFFF#
-              or else Code > 16#10_FFFF#
-            then
-               return False;
-            end if;
-            I := I + Extra + 1;
-         end;
-      end loop;
-      return True;
-   end Valid_UTF8;
+      if Crom.C.CDR_Text
+          ((if Size = 0 then System.Null_Address else Data), Interfaces.C.size_t (Size), Characters'Access) /= 0
+      then
+         Fail (Interfaces.C.Strings.Value (Crom.C.Last_Error));
+      end if;
+      return Natural (Characters);
+   end Text;
 
    procedure Get (R : in out Reader; V : out Unbounded_String) is
       Length : Natural;
@@ -396,10 +357,11 @@ package body Crom.CDR is
          if Length /= 0 and then Raw (Length) /= ASCII.NUL then
             Fail ("string without terminator");
          end if;
-         if not Valid_UTF8 (Raw (1 .. Last)) then
-            Fail ("string is not UTF-8");
-         end if;
-         V := To_Unbounded_String (Raw (1 .. Last));
+         declare
+            Checked : constant Natural := Text (Raw'Address, Last) with Unreferenced;
+         begin
+            V := To_Unbounded_String (Raw (1 .. Last));
+         end;
       end;
    end Get;
 
@@ -427,15 +389,9 @@ package body Crom.CDR is
    end Check_Bound;
 
    function UTF8_Length (Text : Unbounded_String) return Natural is
-      Count : Natural := 0;
+      Raw : constant String := To_String (Text);
    begin
-      for I in 1 .. Length (Text) loop
-         --  Every byte that is not a continuation starts a character.
-         if Character'Pos (Element (Text, I)) not in 16#80# .. 16#BF# then
-            Count := Count + 1;
-         end if;
-      end loop;
-      return Count;
+      return CDR.Text (Raw'Address, Raw'Length);
    end UTF8_Length;
 
 end Crom.CDR;

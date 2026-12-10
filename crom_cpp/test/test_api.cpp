@@ -1353,6 +1353,12 @@ TEST(Api, messages_with_a_format_and_a_throttle_for_the_ones_that_repeat)
   EXPECT_EQ(said.find("left out"), std::string::npos);
   EXPECT_NE(said.find(std::string(5000, 'x')), std::string::npos);
 
+  // The core's one rule for every language: a NUL is a space, what is not UTF-8 is U+FFFD.
+  testing::internal::CaptureStderr();
+  component.warn(std::string("a\0b\xff" "c", 5));
+  const std::string odd = testing::internal::GetCapturedStderr();
+  EXPECT_NE(odd.find("]: a b\xef\xbf\xbd" "c\n"), std::string::npos) << odd;
+
   // At most once per period, the first time included.
   crom::Throttle rarely(40ms);
   int let_through = 0;

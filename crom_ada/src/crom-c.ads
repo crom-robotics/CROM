@@ -56,6 +56,9 @@ private package Crom.C is
    function Last_Error return Strings.chars_ptr
      with Import, Convention => C, External_Name => "crom_last_error";
 
+   function CDR_Text (Data : System.Address; Size : size_t; Characters : access size_t) return int
+     with Import, Convention => C, External_Name => "crom_cdr_text";
+
    function Component_Create
      (Name : char_array; Node_Namespace : char_array; Component : access System.Address) return int
      with Import, Convention => C, External_Name => "crom_component_create";
@@ -260,6 +263,11 @@ private package Crom.C is
 
    function Log (Component : System.Address; Level : Integer_32; Message : char_array) return int
      with Import, Convention => C, External_Name => "crom_log";
+
+   function Log_N
+     (Component : System.Address; Level : Integer_32; Message : System.Address; Length : size_t)
+      return int
+     with Import, Convention => C, External_Name => "crom_log_n";
 
    function Log_Set_Level (Component : System.Address; Level : Integer_32) return int
      with Import, Convention => C, External_Name => "crom_log_set_level";

@@ -574,6 +574,29 @@ pub unsafe extern "C" fn crom_type_description(
     })
 }
 
+/// The one rule for the text of a CDR string (UTF-8 without NUL), for the codecs of every
+/// language, and its characters (code points), which is what bounds count.
+#[no_mangle]
+pub unsafe extern "C" fn crom_cdr_text(data: *const c_char, size: usize, characters: *mut usize) -> crom_status_t {
+    guard(|| {
+        if data.is_null() && size > 0 {
+            return Err(argument("data is null"));
+        }
+        let bytes = if size == 0 {
+            &[][..]
+        } else {
+            // SAFETY: the caller passes `size` readable bytes, as the header requires.
+            unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) }
+        };
+        let text = crom::msg::cdr::text(bytes).map_err(|e| Fail(CROM_ERR_MESSAGE, e.0))?;
+        if !characters.is_null() {
+            // SAFETY: a non-null pointer from the caller, to a size_t.
+            unsafe { characters.write(text.chars().count()) };
+        }
+        Ok(())
+    })
+}
+
 /// The fields, constants and defaults of an installed type, as JSON.
 #[no_mangle]
 pub unsafe extern "C" fn crom_describe_type(ros_type: *const c_char, json: *mut *mut c_char) -> crom_status_t {
@@ -1616,20 +1639,46 @@ fn level(code: i32) -> Result<Level, Fail> {
         .ok_or_else(|| argument(&format!("{code} is not a level of a message")))
 }
 
-/// A message of the component for people: on the console and on /rosout.
+/// A message of the component for people: on the console and on /rosout. The text ends
+/// at its NUL; what is not UTF-8 shows as U+FFFD.
 #[no_mangle]
 pub unsafe extern "C" fn crom_log(
     component: *mut crom_component_t,
     log_level: i32,
     message: *const c_char,
 ) -> crom_status_t {
+    if message.is_null() {
+        return guard(|| Err(argument("message is null")));
+    }
+    // SAFETY: the caller passes a NUL-terminated string, as the header requires.
+    let length = unsafe { CStr::from_ptr(message) }.to_bytes().len();
+    // SAFETY: forwarded from the caller, with the length of its text.
+    unsafe { crom_log_n(component, log_level, message, length) }
+}
+
+/// A message of `length` bytes, for languages whose texts carry their length: a NUL
+/// shows as a space and what is not UTF-8 as U+FFFD, the same rule for all of them.
+#[no_mangle]
+pub unsafe extern "C" fn crom_log_n(
+    component: *mut crom_component_t,
+    log_level: i32,
+    message: *const c_char,
+    length: usize,
+) -> crom_status_t {
     guard(|| {
         let log_level = level(log_level)?;
-        // SAFETY: forwarded from the caller.
-        let message = unsafe { text(message, "message") }?;
+        if message.is_null() && length > 0 {
+            return Err(argument("message is null"));
+        }
+        let text = if length == 0 {
+            &[][..]
+        } else {
+            // SAFETY: the caller passes `length` readable bytes, as the header requires.
+            unsafe { std::slice::from_raw_parts(message.cast::<u8>(), length) }
+        };
         // SAFETY: forwarded from the caller.
         unsafe { shared(component) }?.with_logger(|logger| {
-            logger.log(log_level, message);
+            logger.log_bytes(log_level, text);
         });
         Ok(())
     })

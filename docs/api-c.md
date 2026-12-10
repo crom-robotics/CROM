@@ -27,7 +27,7 @@ crom_out_set(out, bytes, len, NULL);
 - It returns a `crom_status_t`. On failure, `crom_last_error()` describes it (per thread),
   and the output arguments are left untouched.
 - A null pointer where one is required, or text that is not UTF-8, is `CROM_ERR_ARGUMENT`:
-  never a crash.
+  never a crash. Messages for people are the exception: their text is shown, not refused.
 - A handle is used by one thread at a time; different handles may be used from different threads.
 - Destroying a null handle does nothing. Inputs and outputs outlive their component.
 - Callbacks must not throw or long-jump.
@@ -67,7 +67,14 @@ crom_out_set(out, bytes, len, NULL);
 | `crom_tf_broadcaster_create`, `crom_tf_send`, `crom_tf_send_static`, `crom_tf_broadcaster_destroy` | TF: telling where frames are |
 | `crom_transform_then`, `crom_transform_inverse`, `crom_transform_apply`, `crom_transform_from_xy_yaw`, `crom_transform_yaw` | composing transforms and moving points |
 | `crom_now_ns` | the time of the domain: the system's, or what a simulator or a recording say |
-| `crom_log`, `crom_log_set_level` | messages for people: console and `/rosout` |
+| `crom_log`, `crom_log_n` (a text with its length), `crom_log_set_level` | messages for people: console and `/rosout`. One rule for every language: a NUL shows as a space and what is not UTF-8 as U+FFFD; logging never fails because of what it says |
+| `crom_in_age` | the age of what an input took, by the clock of the domain (simulated or recorded time too) |
+| `crom_client_call_wait`, `crom_action_client_ask` (with a callback for the news) | ask and wait, in the core: the wait ends early on shutdown, and a goal that runs out of time is stopped |
+| `crom_shutdown_take_signals` | for languages with their own signal handlers (Python): the core handles Ctrl-C while it waits |
+| `crom_rate_create_hz`, `crom_rate_create`, `crom_rate_sleep`, `crom_rate_missed`, `crom_rate_period_ns`, `crom_rate_destroy` | a loop at a fixed rate outside the cycles, and the ticks it missed |
+| `crom_throttle_create`, `crom_throttle_allow`, `crom_throttle_destroy` | at most once per period (for messages that repeat) |
+| `crom_schedule_hz`, `crom_schedule_every`, `crom_schedule_check` | a schedule built and checked by the core: languages build one and ask, with no rules of their own |
+| `crom_cdr_text` | the one rule for the text of a CDR string, for the codecs of every language: UTF-8 without NUL, and its characters for bounds |
 | `crom_monotonic_ns`, `crom_cycle_trace` | a stretch of a step with a name, in the execution trace |
 | `crom_shutdown_requested`, `crom_shutdown_request`, `crom_shutdown_clear` | ending the cycles of the process in order |
 | `crom_options_default`, `crom_abi_version`, `crom_last_error` | |

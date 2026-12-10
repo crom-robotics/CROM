@@ -178,9 +178,7 @@ impl<'a, S: Sink> Writer<'a, S> {
 
     /// `string`.
     pub fn string(&mut self, s: &str) -> Result<(), MessageError> {
-        if s.as_bytes().contains(&0) {
-            return Err(MessageError("a string cannot contain a NUL character".into()));
-        }
+        text(s.as_bytes())?;
         self.len(s.len() + 1)?;
         self.out.put(s.as_bytes());
         self.out.put(&[0]);
@@ -322,7 +320,7 @@ impl<'a> Reader<'a> {
             Some((0, text)) => text,
             Some(_) => return Err(MessageError("string without terminator".into())),
         };
-        std::str::from_utf8(text).map_err(|_| MessageError("string is not UTF-8".into()))
+        self::text(text)
     }
 
     /// A sequence of `uint8`, borrowed.
@@ -335,6 +333,11 @@ impl<'a> Reader<'a> {
     pub fn remaining(&self) -> usize {
         self.body.len() - self.pos
     }
+}
+
+/// The one rule for the text of a CDR string ([`crom_idl::cdr::text`]): UTF-8 without NUL.
+pub fn text(bytes: &[u8]) -> Result<&str, MessageError> {
+    crom_idl::cdr::text(bytes).map_err(|e| MessageError(e.into()))
 }
 
 #[cfg(test)]

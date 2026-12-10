@@ -112,7 +112,8 @@ ament_environment_hooks(crates/crom-cli/completion/crom.bash crates/crom-cli/com
 install(FILES crates/crom-cli/completion/crom.fish DESTINATION share/fish/vendor_completions.d)
 
 # Messages serialized by ROS 2 itself, for the tests of the language APIs
-install(FILES crates/crom-idl/tests/data/cdr_fixtures.txt DESTINATION share/${PROJECT_NAME}/test)
+install(FILES crates/crom-idl/tests/data/cdr_fixtures.txt crates/crom-idl/tests/data/text_cases.txt
+  DESTINATION share/${PROJECT_NAME}/test)
 
 # The sources of the crates, for other packages with Rust code (see cmake/crom-extras.cmake)
 install(FILES Cargo.toml Cargo.lock DESTINATION share/${PROJECT_NAME}/cargo)

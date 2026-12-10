@@ -27,6 +27,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "crom/crom.h"
 #include "crom/error.hpp"
 
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
@@ -41,60 +42,26 @@ namespace cdr
 /// Bytes of the header: little-endian CDR, no options.
 constexpr std::size_t HEADER_SIZE = 4;
 
-/// Whether `size` bytes at `data` are well-formed UTF-8.
-inline bool valid_utf8(const char * data, std::size_t size) noexcept
-{
-  const unsigned char * s = reinterpret_cast<const unsigned char *>(data);
-  std::size_t i = 0;
-  while (i < size) {
-    const unsigned char c = s[i];
-    std::size_t extra;
-    std::uint32_t code;
-    if (c < 0x80) {
-      ++i;
-      continue;
-    } else if (c >= 0xc2 && c <= 0xdf) {
-      extra = 1; code = c & 0x1fu;
-    } else if (c >= 0xe0 && c <= 0xef) {
-      extra = 2; code = c & 0x0fu;
-    } else if (c >= 0xf0 && c <= 0xf4) {
-      extra = 3; code = c & 0x07u;
-    } else {
-      return false;
-    }
-    if (size - i <= extra) {
-      return false;
-    }
-    for (std::size_t k = 1; k <= extra; ++k) {
-      if ((s[i + k] & 0xc0u) != 0x80u) {
-        return false;
-      }
-      code = (code << 6) | (s[i + k] & 0x3fu);
-    }
-    // Overlong forms, surrogates and values past the last code point.
-    if ((extra == 2 && code < 0x800u) || (extra == 3 && code < 0x10000u) ||
-      (code >= 0xd800u && code <= 0xdfffu) || code > 0x10ffffu)
-    {
-      return false;
-    }
-    i += extra + 1;
-  }
-  return true;
-}
-
-/// Number of characters (code points) of a UTF-8 string; bounds of strings count these.
-inline std::size_t utf8_length(const std::string & text) noexcept
-{
-  std::size_t n = 0;
-  for (const char c : text) {
-    n += (static_cast<unsigned char>(c) & 0xc0u) != 0x80u;
-  }
-  return n;
-}
-
 [[noreturn]] inline void fail(const std::string & what)
 {
   throw Error(Status::Message, what);
+}
+
+/// The core's one rule for the text of a string (UTF-8 without NUL), for both directions;
+/// returns its characters (code points), which is what bounds count.
+inline std::size_t text(const char * data, std::size_t size)
+{
+  std::size_t characters = 0;
+  if (crom_cdr_text(data, size, &characters) != CROM_OK) {
+    fail(crom_last_error());
+  }
+  return characters;
+}
+
+/// Characters of a string, for its bound; what is not text by the core's rule is refused.
+inline std::size_t utf8_length(const std::string & text)
+{
+  return cdr::text(text.data(), text.size());
 }
 
 /// Writes a message into a buffer.
@@ -167,9 +134,7 @@ public:
   /// A string: its length counting the terminator, the text and the terminator.
   void string(const std::string & text)
   {
-    if (text.find('\0') != std::string::npos) {
-      fail("a string cannot contain a NUL character");
-    }
+    cdr::text(text.data(), text.size());
     length(text.size() + 1);
     raw(text.data(), text.size());
     const std::uint8_t terminator = 0;
@@ -316,9 +281,7 @@ public:
       }
       size = length - 1;
     }
-    if (!valid_utf8(start, size)) {
-      fail("string is not UTF-8");
-    }
+    cdr::text(start, size);
     text.assign(start, size);
     position_ += length;
   }

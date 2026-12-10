@@ -1,0 +1,42 @@
+# The one rule for the text of a CDR string (crom_cdr_text): UTF-8 without NUL.
+# Shared by the core and every language. One case per line:
+#   <bytes in hex, "-" for none>  ok <characters>  |  <bytes>  nul  |  <bytes>  utf8
+-                       ok 0
+61                      ok 1
+c280                    ok 1
+c3b1                    ok 1
+dfbf                    ok 1
+e0a080                  ok 1
+e282ac                  ok 1
+ed9fbf                  ok 1
+ee8080                  ok 1
+efbfbf                  ok 1
+f0908080                ok 1
+f09f9880                ok 1
+f48fbfbf                ok 1
+61c3b1e282acf09f9880    ok 4
+616263                  ok 3
+00                      nul
+610062                  nul
+c3b100                  nul
+ff                      utf8
+fe                      utf8
+80                      utf8
+bf                      utf8
+c0af                    utf8
+c1bf                    utf8
+e080af                  utf8
+e09fbf                  utf8
+f0808080                utf8
+f08fbfbf                utf8
+eda080                  utf8
+edbfbf                  utf8
+f4908080                utf8
+f5808080                utf8
+f8888080                utf8
+c3                      utf8
+e282                    utf8
+f09f98                  utf8
+c341                    utf8
+e228a1                  utf8
+61ff62                  utf8

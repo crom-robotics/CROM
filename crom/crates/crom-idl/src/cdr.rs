@@ -21,6 +21,16 @@
 use crate::{Arity, BaseType, Error, Primitive, Registry, Source};
 use std::fmt;
 
+/// The one rule for the text of a CDR string, for every language and both directions
+/// (the C interface gives it to the others): UTF-8 without NUL, which would end it early
+/// for whoever reads it as a C string. `Err` says which of the two it broke.
+pub fn text(bytes: &[u8]) -> Result<&str, &'static str> {
+    if bytes.contains(&0) {
+        return Err("a string cannot contain a NUL character");
+    }
+    std::str::from_utf8(bytes).map_err(|_| "string is not UTF-8")
+}
+
 /// Encapsulation header of little-endian plain CDR, as ROS 2 writes it.
 pub const HEADER_LE: [u8; 4] = [0x00, 0x01, 0x00, 0x00];
 
@@ -466,9 +476,7 @@ fn write_elem<'a>(w: &mut Writer, elem: &'a Elem, value: &Value, path: &mut Vec<
                     return Err(CdrError::Length { at: join(path), limit: *b, found: chars });
                 }
             }
-            if s.as_bytes().contains(&0) {
-                return Err(CdrError::InvalidString { at: join(path) });
-            }
+            text(s.as_bytes()).map_err(|_| CdrError::InvalidString { at: join(path) })?;
             // Length counts the terminating NUL.
             w.put_u32(len_u32(s.len() + 1, path)?);
             w.buf.extend_from_slice(s.as_bytes());
@@ -684,10 +692,7 @@ fn read_elem<'a>(r: &mut Reader<'_>, elem: &'a Elem, path: &mut Vec<&'a str>) ->
                 Some((0, text)) => text,
                 Some(_) => return Err(CdrError::InvalidString { at: join(path) }),
             };
-            let s = std::str::from_utf8(text).map_err(|_| CdrError::InvalidString { at: join(path) })?;
-            if s.as_bytes().contains(&0) {
-                return Err(CdrError::InvalidString { at: join(path) });
-            }
+            let s = self::text(text).map_err(|_| CdrError::InvalidString { at: join(path) })?;
             if let Some(b) = bound {
                 let chars = s.chars().count() as u64;
                 if chars > *b {

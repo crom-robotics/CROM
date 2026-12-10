@@ -127,18 +127,18 @@ package body Crom is
    Level_Codes : constant array (Log_Level) of Interfaces.Integer_32 := (10, 20, 30, 40, 50);
 
    procedure Log (C : in out Component; Level : Log_Level; Message : String) is
-      Clean : String := Message;
    begin
-      --  A NUL would cut the text short.
-      for Ch of Clean loop
-         if Ch = ASCII.NUL then
-            Ch := ' ';
-         end if;
-      end loop;
       if C.Handle = System.Null_Address then
          raise Argument_Error with "this component was not created, or was closed";
       end if;
-      Check (Integer (Crom.C.Log (C.Handle, Level_Codes (Level), Interfaces.C.To_C (Clean))));
+      --  The bytes as they are: the core has the one rule for NUL and what is not UTF-8.
+      Check
+        (Integer
+           (Crom.C.Log_N
+              (C.Handle,
+               Level_Codes (Level),
+               (if Message'Length = 0 then System.Null_Address else Message'Address),
+               Interfaces.C.size_t (Message'Length))));
    end Log;
 
    procedure Log_Debug (C : in out Component; Message : String) is

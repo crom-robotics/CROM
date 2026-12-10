@@ -1818,7 +1818,9 @@ class Component(_Handle):
         """
         if level not in _LEVELS:
             raise Error(Status.ARGUMENT, f'the level of a message is one of {", ".join(_LEVELS)}')
-        _lib.check(_lib.lib.crom_log(self._get(), _LEVELS[level], _lib.text(str(message), 'the message')))
+        # The core's rule for NUL and what is not UTF-8; lone surrogates go to it as they are.
+        text = str(message).encode('utf-8', 'surrogatepass')
+        _lib.check(_lib.lib.crom_log_n(self._get(), _LEVELS[level], text, len(text)))
 
     def debug(self, message):
         """Say something for whoever is debugging."""

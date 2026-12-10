@@ -132,6 +132,16 @@ fn fitted(text: &str) -> &str {
     &text[..end]
 }
 
+/// The one rule for the text of a message, for every language: a NUL becomes a space (it
+/// would cut the text short for whoever reads it). Copies only when there is one.
+pub(crate) fn shown(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\0') {
+        std::borrow::Cow::Owned(text.replace('\0', " "))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 impl<S: Source> Component<S> {
     /// The logger of this component. Messages below `info` are left out unless the
     /// environment says otherwise (`CROM_LOG_LEVEL=debug`, or `warn`, `error`, `fatal`).
@@ -172,12 +182,19 @@ impl Logger {
         self.console = console;
     }
 
+    /// Says the text given as bytes, from another language: what is not UTF-8 shows as
+    /// U+FFFD. Saying something never fails because of what it says.
+    pub fn log_bytes(&mut self, level: Level, text: &[u8]) -> bool {
+        level >= self.level && self.log(level, &String::from_utf8_lossy(text))
+    }
+
     /// A message of the given level. Returns whether it was let through.
     pub fn log(&mut self, level: Level, text: &str) -> bool {
         if level < self.level {
             return false;
         }
         let stamp_ns = self.clock.as_ref().map_or_else(now_ns, crate::Clock::now_ns);
+        let text = &*shown(text);
         if self.console {
             // A console that is gone is no reason to fail.
             let _ = writeln!(std::io::stderr().lock(), "{}", console_line(level, stamp_ns, &self.name, text));
@@ -187,8 +204,7 @@ impl Logger {
                 stamp_ns,
                 level: level as u8,
                 name: self.name.clone(),
-                // A NUL would cut the text short for whoever reads it.
-                msg: fitted(text).replace('\0', " "),
+                msg: fitted(text).to_owned(),
                 file: String::new(),
                 function: String::new(),
                 line: 0,

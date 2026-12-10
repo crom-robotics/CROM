@@ -120,6 +120,16 @@ fn messages_reach_rosout_as_ros_defines_them() {
     );
     assert!(log.info("before\0after"));
     assert_eq!(typed.get().unwrap().unwrap().msg, "before after");
+    // Bytes from another language: one rule for NUL, and what is not UTF-8 shows as U+FFFD.
+    assert!(log.log_bytes(Level::Warn, b"a\0b\xffc\xe2\x82"));
+    let odd = typed.get().unwrap().unwrap().clone();
+    assert_eq!((odd.msg.as_str(), odd.level), ("a b\u{FFFD}c\u{FFFD}", 30));
+    assert!(log.log_bytes(Level::Info, "€ ok".as_bytes()));
+    assert_eq!(typed.get().unwrap().unwrap().msg, "€ ok");
+    assert!(log.log_bytes(Level::Info, b"\0") && typed.get().unwrap().unwrap().msg == " ");
+    log.set_level(Level::Error);
+    assert!(!log.log_bytes(Level::Warn, b"left out") && !typed.updated().unwrap());
+    log.set_level(Level::Info);
     assert!(log.info(""));
     let empty = typed.get().unwrap().unwrap();
     assert_eq!((empty.msg.as_str(), empty.level), ("", 20));

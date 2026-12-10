@@ -170,7 +170,9 @@ fn a_plain_component_is_active_from_the_start_and_obeys_from_outside() {
     assert_eq!(t.ask("/plain", Transition::Shutdown), TRANSITION_OK);
     let report = runner.join().unwrap();
     assert_eq!(report.stop, Stop::Finalized);
-    assert!(report.steps >= 6 && report.skipped == 0, "inactivity is not lateness: {report:?}");
+    // Counted as lateness, the 30 ms inactive would skip ~30 ticks of 1 ms; a loaded
+    // machine may skip one or two for real (seen in CI: skipped 1, late 2.6 ms).
+    assert!(report.steps >= 6 && report.skipped < 10, "inactivity is not lateness: {report:?}");
     assert!(crom_shm::scan_status(&t.domain().status_dir()).unwrap().is_empty());
 }
 

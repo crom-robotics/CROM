@@ -22,7 +22,7 @@ import crom
 import pytest
 
 
-def fixtures():
+def fixtures_path():
     # Where the build says they are; otherwise, in the crom package of the environment.
     candidates = [os.environ.get('CROM_FIXTURES', '')]
     for variable in ('AMENT_PREFIX_PATH', 'CONDA_PREFIX'):
@@ -30,9 +30,13 @@ def fixtures():
             candidates.append(os.path.join(prefix, 'share', 'crom', 'test', 'cdr_fixtures.txt'))
     for path in candidates:
         if path and os.path.isfile(path):
-            with open(path) as file:
-                return [(line.split('\t')[0], bytes.fromhex(line.split('\t')[1])) for line in file if '\t' in line]
+            return path
     raise AssertionError(f'cdr_fixtures.txt not found; looked in {candidates}')
+
+
+def fixtures():
+    with open(fixtures_path()) as file:
+        return [(line.split('\t')[0], bytes.fromhex(line.split('\t')[1])) for line in file if '\t' in line]
 
 
 FIXTURES = fixtures()
@@ -229,3 +233,29 @@ def test_known_bytes():
             String.decode(broken)
     with pytest.raises(crom.Error, match='boolean'):
         crom.message('std_msgs/msg/Bool').decode(bytes([0, 1, 0, 0, 2]))
+
+
+def test_the_text_of_a_string_follows_the_cores_rule():
+    # The cases the core checks on its C interface, next to the fixtures.
+    path = os.path.join(os.path.dirname(fixtures_path()), 'text_cases.txt')
+    String = crom.message('std_msgs/msg/String')
+    checked = 0
+    with open(path) as file:
+        for line in file:
+            if line.startswith('#') or not line.strip():
+                continue
+            fields = line.split()
+            raw = b'' if fields[0] == '-' else bytes.fromhex(fields[0])
+            message = bytes([0, 1, 0, 0]) + (len(raw) + 1).to_bytes(4, 'little') + raw + b'\0'
+            if fields[1] == 'ok':
+                value = String.decode(message).data
+                assert len(value) == int(fields[2]) and String(data=value).encode() == message, line
+            else:
+                with pytest.raises(crom.Error, match='NUL' if fields[1] == 'nul' else 'UTF-8'):
+                    String.decode(message)
+            checked += 1
+    assert checked >= 30
+    # Both ways: a NUL is not sent, nor what cannot be UTF-8.
+    for text, why in (('a\0b', 'NUL'), ('\udc80', 'UTF-8')):
+        with pytest.raises(crom.Error, match=why):
+            String(data=text).encode()

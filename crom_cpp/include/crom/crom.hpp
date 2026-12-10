@@ -2310,7 +2310,7 @@ public:
   /// for a step that runs in real time.
   void log(Level level, const std::string & message)
   {
-    detail::check(crom_log(handle_.get(), static_cast<std::int32_t>(level), message.c_str()));
+    detail::check(crom_log_n(handle_.get(), static_cast<std::int32_t>(level), message.data(), message.size()));
   }
   void debug(const std::string & message) {log(Level::Debug, message);}
   void info(const std::string & message) {log(Level::Info, message);}

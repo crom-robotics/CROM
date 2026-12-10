@@ -265,10 +265,13 @@ def _get_string(reader, field, where):
         if raw[-1] != 0:
             _fail('string without terminator')
         raw = raw[:-1]
+    # The core's one rule (crom_cdr_text), with the codec of the language: UTF-8 without NUL.
     try:
         value = raw.decode('utf-8')
     except UnicodeDecodeError:
         _fail('string is not UTF-8')
+    if '\0' in value:
+        _fail('a string cannot contain a NUL character')
     if field.string_bound is not None and len(value) > field.string_bound:
         _fail(f'{where}: length {len(value)} exceeds the bound {field.string_bound}')
     return value

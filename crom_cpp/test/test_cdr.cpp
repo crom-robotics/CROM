@@ -171,8 +171,13 @@ TEST(Cdr, malformed_strings_are_refused)
     message.push_back(0);
     EXPECT_NE(read(message).find("UTF-8"), std::string::npos);
   }
-  EXPECT_TRUE(crom::cdr::valid_utf8("", 0));
-  EXPECT_TRUE(crom::cdr::valid_utf8("a\xc3\xb1\xe2\x82\xac\xf0\x9f\x98\x80", 10));
+  // The core's one rule, both ways: a NUL inside is not read either, and what is not
+  // UTF-8 is not sent (the whole list of cases is checked on the core's C interface).
+  EXPECT_NE(read({0, 1, 0, 0, 4, 0, 0, 0, 'a', 0, 'b', 0}).find("NUL"), std::string::npos);
+  EXPECT_NE(failure_of([] {Writer w(nullptr, 0); w.string("a\xff");}).find("UTF-8"), std::string::npos);
+  EXPECT_NE(failure_of([] {crom::cdr::utf8_length("\xc0\xaf");}).find("UTF-8"), std::string::npos);
+  EXPECT_EQ(crom::cdr::text("a\xc3\xb1\xe2\x82\xac\xf0\x9f\x98\x80", 10), 4u);
+  EXPECT_EQ(crom::cdr::text(nullptr, 0), 0u);
 }
 
 TEST(Cdr, sequences_and_arrays)
