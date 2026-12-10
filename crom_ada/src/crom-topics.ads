@@ -107,6 +107,11 @@ package Crom.Topics is
    function Has_Value (I : Input) return Boolean;
    function Info (I : Input) return Sample_Info;
 
+   --  How old the value last given by Get is, by its source timestamp and the clock of the
+   --  domain (a simulator's or a recording's when they drive it); zero if it is stamped
+   --  ahead. Available is False before any value.
+   procedure Age (I : Input; Value : out Duration; Available : out Boolean);
+
    --  Whether the topic has a live writer, and how many, as of the last read.
    function Has_Writer (I : Input) return Boolean;
    function Writers (I : Input) return Natural;

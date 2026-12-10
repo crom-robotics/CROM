@@ -144,7 +144,14 @@ procedure Test_Api is
       Strings.Get (In_1, M, Fresh);
       Check (Fresh and then M = Text ("hello"), "the value arrives");
       Check (not Strings.Updated (In_1), "taken");
-      Check (Strings.Info (In_1).Seq = 1 and then Crom.Age (Strings.Info (In_1)) < 10.0, "its information");
+      Check (Strings.Info (In_1).Seq = 1, "its information");
+      declare
+         Old   : Duration;
+         Known : Boolean;
+      begin
+         Strings.Age (In_1, Old, Known);
+         Check (Known and then Old < 10.0, "its age, by the clock of the domain");
+      end;
       M := Text ("");
       Strings.Get (In_1, M, Fresh);
       Check (Fresh and then M = Text ("hello"), "without news, the same value again");

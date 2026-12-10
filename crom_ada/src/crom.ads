@@ -99,9 +99,6 @@ package Crom is
       Writer : Interfaces.Unsigned_64 := 0;
    end record;
 
-   --  Time elapsed since the source timestamp; zero if the stamp is in the future.
-   function Age (Info : Sample_Info) return Duration;
-
    --  A component. It appears on the ROS graph as a node with its name.
    type Component is tagged limited private;
 

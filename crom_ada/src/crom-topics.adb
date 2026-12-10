@@ -229,7 +229,13 @@ package body Crom.Topics is
    procedure Get_Fresh (I : in out Input; Max_Age : Duration; M : in out Message; Available : out Boolean) is
    begin
       Take (I);
-      Available := I.Has_Value and then Age (I.Last) <= Max_Age;
+      declare
+         Old   : Duration;
+         Known : Boolean;
+      begin
+         Age (I, Old, Known);
+         Available := I.Has_Value and then Known and then Old <= Max_Age;
+      end;
       if Available then
          M := I.Value;
       end if;
@@ -284,6 +290,15 @@ package body Crom.Topics is
    function Has_Value (I : Input) return Boolean is (I.Has_Value);
 
    function Info (I : Input) return Sample_Info is (I.Last);
+
+   procedure Age (I : Input; Value : out Duration; Available : out Boolean) is
+      Ns   : aliased Interfaces.Integer_64 := 0;
+      Flag : aliased Interfaces.C.unsigned_char := 0;
+   begin
+      Check (Integer (Crom.C.In_Age (Checked (I.Handle, "input"), Ns'Access, Flag'Access)));
+      Available := Flag /= 0;
+      Value := (if Available then Duration (Long_Float (Ns) / 1.0E9) else 0.0);
+   end Age;
 
    function Has_Writer (I : Input) return Boolean is
      (Crom.C.In_Has_Writer (Checked (I.Handle, "input")) /= 0);

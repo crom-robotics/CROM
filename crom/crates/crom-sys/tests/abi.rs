@@ -677,3 +677,26 @@ fn crom_c_slots(t: &TestDir) -> Vec<String> {
         .filter(|n| n.ends_with(".data"))
         .collect()
 }
+
+#[test]
+fn the_age_of_what_was_taken_comes_from_the_core() {
+    let t = TestDir::new();
+    let component = t.component("node");
+    let out = connect_out(component, "/aged", None);
+    let input = connect_in(component, "/aged");
+    let (mut age, mut available) = (-1i64, true);
+    unsafe {
+        assert_eq!(crom_in_age(input, &mut age, &mut available), CROM_OK);
+        assert!(!available, "nothing taken yet");
+        assert_eq!(set(out, b"x"), 1);
+        assert!(sample(crom_in_take, input).is_some());
+        assert_eq!(crom_in_age(input, &mut age, &mut available), CROM_OK);
+        assert!(available && (0..5_000_000_000).contains(&age), "{age}");
+        assert_eq!(crom_in_age(null(), &mut age, &mut available), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_in_age(input, null_mut(), &mut available), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_in_age(input, &mut age, null_mut()), CROM_ERR_ARGUMENT);
+        crom_in_destroy(input);
+        crom_out_destroy(out);
+        crom_component_destroy(component);
+    }
+}

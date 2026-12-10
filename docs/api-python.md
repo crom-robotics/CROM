@@ -95,6 +95,7 @@ ROS 2 node publishes the topic.
 | `updated()` | whether a value newer than the last one read is available |
 | `wait(timeout)` | sleep until there is one, for at most that many seconds |
 | `get_fresh(max_age)` | the value only if it is at most that many seconds old |
+| `age()` | how many seconds old the last value is, by the clock of the domain |
 | `drain()` | the new value of every writer, oldest first, as a list of `(message, info)` |
 | `drain(receive)` | the same through `receive(message, info)`; returns how many there were |
 | `info` | sequence number, source timestamp and writer of the value last read |

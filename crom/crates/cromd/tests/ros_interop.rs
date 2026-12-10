@@ -260,7 +260,7 @@ fn a_ros_talker_is_read_by_a_crom_listener() {
         if chatter.updated().unwrap() {
             let text = chatter.get().unwrap().expect("updated implies a value").data.clone();
             seen.push(counter_after(&text, "Hello World: ").unwrap_or_else(|| panic!("unexpected text {text:?}")));
-            assert!(chatter.info().unwrap().age() < Duration::from_secs(10), "the stamp comes from the ROS publisher");
+            assert!(chatter.age().unwrap() < Duration::from_secs(10), "the stamp comes from the ROS publisher");
         }
         std::thread::sleep(Duration::from_millis(10));
     }

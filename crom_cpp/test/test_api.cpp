@@ -125,6 +125,7 @@ TEST(Api, set_then_get)
   EXPECT_FALSE(input.info().has_value());
   EXPECT_TRUE(input.has_writer());
 
+  EXPECT_FALSE(input.age().has_value()) << "nothing read yet";
   EXPECT_EQ(out.set(text("hello")), 1u);
   EXPECT_TRUE(input.updated());
   const String * got = input.get();
@@ -133,7 +134,8 @@ TEST(Api, set_then_get)
   EXPECT_FALSE(input.updated());
   ASSERT_TRUE(input.info().has_value());
   EXPECT_EQ(input.info()->seq, 1u);
-  EXPECT_LT(input.info()->age(), 10s);
+  ASSERT_TRUE(input.age().has_value());
+  EXPECT_LT(*input.age(), 10s);
   // Without news, the same value again.
   ASSERT_NE(input.get(), nullptr);
   EXPECT_EQ(input.get()->data, "hello");

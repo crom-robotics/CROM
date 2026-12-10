@@ -134,6 +134,7 @@ not fed from outside, even when a ROS 2 node publishes the topic.
 | `updated()` | whether a value newer than the last one read is available |
 | `wait(timeout)` | sleep until there is one; not for a thread that must not block |
 | `get_fresh(max_age)` | the value only if it is at most that old |
+| `age()` | how old the last value is, by the clock of the domain (simulated or recorded time too) |
 | `drain(f)` | call `f(const T &, const crom::SampleInfo &)` with the new value of every writer, oldest first |
 | `info()` | sequence number, source timestamp and writer of the value last read |
 | `has_writer()`, `writers()` | whether the topic has live writers, and how many |

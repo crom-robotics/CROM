@@ -107,10 +107,6 @@ class SampleInfo:
     #: Which writer of the topic it comes from, among those this input has seen.
     writer: int
 
-    def age(self):
-        """Seconds elapsed since the source timestamp; zero if it is in the future."""
-        return max(0.0, (time.time_ns() - self.stamp_ns) / 1e9)
-
 
 def _seconds_to_ns(seconds, what):
     if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or math.isnan(seconds):
@@ -221,12 +217,23 @@ class In(_Handle):
         return self._value
 
     def get_fresh(self, max_age):
-        """Like :meth:`get`, but only if the value is at most ``max_age`` seconds old."""
+        """Like :meth:`get`, but only if the value is at most ``max_age`` seconds old (see
+        :meth:`age`)."""
         limit = _seconds_to_ns(max_age, 'max_age') / 1e9
         self.get()
-        if self._info is not None and self._info.age() <= limit:
+        age = self.age()
+        if age is not None and age <= limit:
             return self._value
         return None
+
+    def age(self):
+        """Seconds the value last returned by :meth:`get` is old, by its source timestamp and
+        the clock of the domain (a simulator's or a recording's when they drive it); zero if it
+        is stamped ahead. ``None`` before any value."""
+        age_ns = ctypes.c_int64()
+        available = ctypes.c_bool()
+        _lib.check(_lib.lib.crom_in_age(self._get(), ctypes.byref(age_ns), ctypes.byref(available)))
+        return age_ns.value / 1e9 if available.value else None
 
     def updated(self):
         """Tell whether a value newer than the one last returned by get() is available."""

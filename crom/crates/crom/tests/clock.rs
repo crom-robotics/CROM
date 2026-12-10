@@ -665,3 +665,25 @@ fn a_stage_keeps_a_rate_of_its_own_on_the_clock_of_the_domain() {
         assert!(report.stages.iter().all(|(_, stage)| stage.skipped == 0 && stage.held == 0), "{report:?}");
     });
 }
+
+#[test]
+fn the_age_of_a_value_is_counted_by_the_clock_of_the_domain() {
+    // A simulator holds time still at T0, far from the wall clock: what was written at T0
+    // is that old by the simulator, whatever the system says (the bindings measured it with
+    // the system's clock, which made get_fresh disagree with the freshness contracts).
+    let t = TestDomain::new();
+    let simulator = t.simulator(T0);
+    let mut writer = t.component("writer");
+    let mut reader = t.component("reader");
+    let mut out = writer.connect_out_bytes("/data", TEXT, Options::default()).unwrap();
+    let mut typed = reader.connect_bytes("/data", TEXT, Options::default()).unwrap();
+    assert_eq!(typed.age(), None, "nothing taken yet");
+    out.set(&[0, 1, 0, 0, 2, 0, 0, 0, b'a', 0]).unwrap();
+    assert!(typed.take().unwrap().is_some());
+    assert_eq!(typed.age(), Some(Duration::ZERO));
+    simulator.set(T0 + 2_000 * MS, 0.0);
+    assert_eq!(typed.age(), Some(Duration::from_secs(2)));
+    // Back before the stamp: stamped ahead, zero.
+    simulator.set(T0 - MS, 0.0);
+    assert_eq!(typed.age(), Some(Duration::ZERO));
+}

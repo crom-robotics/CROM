@@ -218,6 +218,7 @@ def _declare(lib):
         'crom_in_topic': (char_p, [void_p]),
         'crom_out_topic': (char_p, [void_p]),
         'crom_in_updated': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
+        'crom_in_age': (c.c_int, [void_p, c.POINTER(c.c_int64), c.POINTER(c.c_bool)]),
         'crom_in_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_bool)]),
         'crom_in_take': (c.c_int, [
             void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(CSampleInfo),

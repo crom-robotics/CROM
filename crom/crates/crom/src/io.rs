@@ -98,15 +98,6 @@ pub struct SampleInfo {
     pub writer: u64,
 }
 
-impl SampleInfo {
-    /// Time elapsed since the source timestamp by the clock of the system; zero if the
-    /// stamp is in the future. In a domain whose clock is driven by a simulator or a
-    /// recording, [`crate::Clock::age_of`] is the age that means something.
-    pub fn age(&self) -> Duration {
-        Duration::from_nanos(u64::try_from(now_ns().saturating_sub(self.stamp_ns)).unwrap_or(0))
-    }
-}
-
 pub(crate) fn now_ns() -> i64 {
     let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)
@@ -1111,6 +1102,13 @@ impl<T: Message> In<T> {
         self.info
     }
 
+    /// How old the value last returned by [`In::get`] is, by its source timestamp and the
+    /// clock of the domain (a simulator's or a recording's when they drive it); zero if it
+    /// is stamped ahead. `None` before any value.
+    pub fn age(&self) -> Option<Duration> {
+        self.info.map(|info| self.raw.clock().age_of(info.stamp_ns))
+    }
+
     /// Points this input at another topic of the same type, while running.
     ///
     /// The name is resolved like in `connect`. The value read from the old topic
@@ -1382,6 +1380,11 @@ impl DynIn {
         self.info
     }
 
+    /// How old the value last returned by [`DynIn::get`] is. See [`In::age`].
+    pub fn age(&self) -> Option<Duration> {
+        self.info.map(|info| self.raw.clock().age_of(info.stamp_ns))
+    }
+
     /// Points this input at another topic of the same type, while running. See [`In::remap`].
     pub fn remap(&mut self, name: &str) -> Result<(), Error> {
         let before = self.raw.topic().to_string();
@@ -1512,6 +1515,11 @@ pub struct BytesIn {
 impl BytesIn {
     pub(crate) fn new(raw: RawIn) -> Self {
         BytesIn { raw, last: None, owed: false, cycle: Snapshot::default() }
+    }
+
+    /// How old the sample handed out last is. See [`In::age`].
+    pub fn age(&self) -> Option<Duration> {
+        self.last.map(|info| self.raw.clock().age_of(info.stamp_ns))
     }
 
     /// Fully qualified topic name.

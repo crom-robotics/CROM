@@ -126,6 +126,10 @@ private package Crom.C is
    function In_Updated (Input : System.Address; Updated : access unsigned_char) return int
      with Import, Convention => C, External_Name => "crom_in_updated";
 
+   function In_Age
+     (Input : System.Address; Age_Ns : access Integer_64; Available : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_in_age";
+
    function In_Wait
      (Input : System.Address; Timeout_Ns : Integer_64; Updated : access unsigned_char) return int
      with Import, Convention => C, External_Name => "crom_in_wait";

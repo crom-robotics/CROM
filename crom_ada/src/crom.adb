@@ -12,8 +12,6 @@
 --  See the License for the specific language governing permissions and
 --  limitations under the License.
 
-with Ada.Calendar;
-with Ada.Calendar.Conversions;
 with Ada.Exceptions;
 with System.Address_To_Access_Conversions;
 with Crom.C;
@@ -69,18 +67,6 @@ package body Crom is
       end loop;
       return Interfaces.C.To_C (Text);
    end To_C;
-
-   function Age (Info : Sample_Info) return Duration is
-      Now : constant Interfaces.Integer_64 :=
-        Interfaces.Integer_64 (Ada.Calendar.Conversions.To_Unix_Nano_Time (Ada.Calendar.Clock));
-   begin
-      if Now <= Info.Stamp_Ns then
-         return 0.0;
-      end if;
-      return Duration (Long_Float (Now - Info.Stamp_Ns) / 1.0E9);
-   exception
-      when Constraint_Error => return Duration'Last;
-   end Age;
 
    procedure Create (C : in out Component; Name : String; Namespace : String := "/") is
       Handle : aliased System.Address := System.Null_Address;

@@ -68,6 +68,7 @@ writes it.
 | `updated()` | whether a value newer than the last one read is available |
 | `wait(timeout)` | sleep until there is one; not for a thread that must not block |
 | `get_fresh(max_age)` | the value only if it is at most that old |
+| `age()` | how old the last value is, by the clock of the domain |
 | `view()` | the value in place, borrowed from shared memory (types that support it) |
 | `drain(f)` | call `f` with the new value of every writer, oldest first |
 | `info()` | sequence number, source timestamp and writer of the value last read |

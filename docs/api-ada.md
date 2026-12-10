@@ -177,6 +177,7 @@ not sent outside, an input is not fed from outside, even when a ROS 2 node publi
 | `Updated (I)` | whether a value newer than the last one read is available |
 | `Wait (I, Timeout)` | sleep until there is one; not for a task that must not block |
 | `Get_Fresh (I, Max_Age, M, Available)` | the value only if it is at most that old |
+| `Age (I, Value, Available)` | how old the last value is, by the clock of the domain |
 | `Drain` (generic) | calls `Receive (M, Info)` with the new value of every writer, oldest first |
 | `Info (I)`, `Has_Value (I)` | sequence number, source timestamp and writer of the value last read |
 | `Has_Writer (I)`, `Writers (I)` | whether the topic has live writers, and how many |

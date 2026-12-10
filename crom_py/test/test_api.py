@@ -69,13 +69,14 @@ def test_set_then_get(domain):
     assert component.connect_out(String, '/nobody').readers == 0
     # Nothing to read before anyone writes.
     assert reader.get() is None and not reader.updated() and reader.info is None
+    assert reader.age() is None
     assert reader.has_writer
 
     assert out.set(String(data='hello')) == 1
     assert reader.updated()
     assert reader.get().data == 'hello'
     assert not reader.updated()
-    assert reader.info.seq == 1 and reader.info.age() < 10
+    assert reader.info.seq == 1 and reader.age() < 10
     assert reader.get().data == 'hello', 'without news, the same value again'
     assert out.set(String(data='ñandú €')) == 2
     assert reader.get().data == 'ñandú €' and reader.info.seq == 2

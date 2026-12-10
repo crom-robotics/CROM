@@ -223,7 +223,8 @@ fn set_then_get() {
     assert!(!input.updated().unwrap(), "taken: no longer new");
     let info = input.info().unwrap();
     assert_eq!(info.seq, 1);
-    assert!(info.age() < Duration::from_secs(5), "stamp is the time of writing: {:?}", info.age());
+    let age = input.age().unwrap();
+    assert!(age < Duration::from_secs(5), "stamp is the time of writing: {age:?}");
 
     // Without a new write, the same value stays available.
     assert_eq!(input.get().unwrap(), Some(&Text("one".into())));
@@ -1264,7 +1265,7 @@ fn stale_values_are_not_handed_out_as_fresh() {
     assert_eq!(input.get().unwrap(), Some(&Text("reading".into())));
     assert_eq!(input.get_fresh(Duration::from_millis(100)).unwrap(), None, "older than accepted");
     assert_eq!(input.get_fresh(Duration::from_secs(60)).unwrap(), Some(&Text("reading".into())));
-    assert!(input.info().unwrap().age() >= Duration::from_millis(120));
+    assert!(input.age().unwrap() >= Duration::from_millis(120));
 
     // A new value is fresh again.
     let mut out = c.connect_out::<Text>("/sensor").unwrap();

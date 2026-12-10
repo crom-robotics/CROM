@@ -475,7 +475,7 @@ fn external_data_reaches_local_readers() {
     assert_eq!(first, Text("from outside".into()));
     // Sent, by the clock of whoever sent it, in 1970: stamped with the time of this machine.
     let stamp = input.info().unwrap().stamp_ns;
-    assert!(stamp > 1_700_000_000_000_000_000 && input.info().unwrap().age() < Duration::from_secs(5), "{stamp}");
+    assert!(stamp > 1_700_000_000_000_000_000 && input.age().unwrap() < Duration::from_secs(5), "{stamp}");
     assert!(input.has_writer());
     // Counted after the sample is in shared memory: the count may trail the reader.
     f.wait_stats("the sample to be counted", |s| s.forwarded_in >= 1);
@@ -491,7 +491,7 @@ fn external_data_reaches_local_readers() {
     publisher.put(&encode_text("no metadata"), None).unwrap();
     let got = eventually("the next sample", || input.get().unwrap().filter(|t| t.0 == "no metadata").cloned());
     assert_eq!(got.0, "no metadata");
-    assert!(input.info().unwrap().age() < Duration::from_secs(5));
+    assert!(input.age().unwrap() < Duration::from_secs(5));
     assert_eq!(f.stats().errors, 0);
 
     // When the last local reader goes, so does the bridge.
@@ -1536,7 +1536,7 @@ fn what_comes_from_a_clock_that_is_off_is_moved_to_the_clock_of_this_machine() {
     assert!((now - ns(&scan)).abs() < 500_000_000, "moved to now: {} ms off", (now - ns(&scan)) / 1_000_000);
     assert!((ns(&scan) - (last[0] + BEHIND)).abs() < 50_000_000, "by how far the clock is");
     for input in &inputs {
-        let age = input.info().unwrap().age();
+        let age = input.age().unwrap();
         assert!(age < Duration::from_millis(500), "every sample stamped when it was sent, here: {age:?}");
     }
     // A scan and a transform of the same machine: moved by exactly the same, so that they are

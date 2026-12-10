@@ -827,6 +827,24 @@ pub unsafe extern "C" fn crom_in_take(
     })
 }
 
+/// How old the sample handed out last is, by the clock of the domain.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_age(input: *const crom_in_t, age_ns: *mut i64, available: *mut bool) -> crom_status_t {
+    guard(|| {
+        let age_out = required(age_ns, "age_ns")?;
+        let available_out = required(available, "available")?;
+        // SAFETY: forwarded from the caller.
+        let input = unsafe { input.as_ref() }.ok_or_else(|| argument("input is null"))?;
+        let age = input.inner.age();
+        // SAFETY: both checked to be non-null above.
+        unsafe {
+            age_out.write(age.map_or(0, |a| i64::try_from(a.as_nanos()).unwrap_or(i64::MAX)));
+            available_out.write(age.is_some());
+        }
+        Ok(())
+    })
+}
+
 /// The newest sample the topic holds.
 #[no_mangle]
 pub unsafe extern "C" fn crom_in_latest(

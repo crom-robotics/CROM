@@ -269,6 +269,11 @@ crom_status_t crom_in_updated(crom_in_t * input, bool * updated);
 /* Blocks until crom_in_updated() would be true, for at most `timeout_ns` (negative: no wait). */
 crom_status_t crom_in_wait(crom_in_t * input, int64_t timeout_ns, bool * updated);
 
+/* How old the sample handed out last (crom_in_take, crom_in_latest, crom_in_drain) is, by its
+ * source timestamp and the clock of the domain (a simulator's or a recording's when they
+ * drive it); 0 if it is stamped ahead. `available` is false before any sample. */
+crom_status_t crom_in_age(const crom_in_t * input, int64_t * age_ns, bool * available);
+
 /* The newest sample, if it has not been taken yet: `*available` tells. `*data` points
  * into shared memory and stays valid and unchanged until the next call on this input. */
 crom_status_t crom_in_take(

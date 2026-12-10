@@ -108,14 +108,6 @@ struct SampleInfo
   std::int64_t stamp_ns{0};
   /// Which writer of the topic it comes from, among those this input has seen.
   std::uint64_t writer{0};
-
-  /// Time elapsed since the source timestamp; zero if the stamp is in the future.
-  std::chrono::nanoseconds age() const
-  {
-    const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
-      std::chrono::system_clock::now().time_since_epoch()).count();
-    return std::chrono::nanoseconds(now > stamp_ns ? now - stamp_ns : 0);
-  }
 };
 
 namespace detail
@@ -394,11 +386,26 @@ public:
     return value_ ? &*value_ : nullptr;
   }
 
-  /// Like get(), but only if the value is at most `max_age` old by its source timestamp.
+  /// Like get(), but only if the value is at most `max_age` old (see age()).
   const T * get_fresh(std::chrono::nanoseconds max_age)
   {
     get();
-    return (info_ && info_->age() <= max_age && value_) ? &*value_ : nullptr;
+    const auto old = age();
+    return (old && *old <= max_age && value_) ? &*value_ : nullptr;
+  }
+
+  /// How old the value last returned by get() is, by its source timestamp and the clock of
+  /// the domain (a simulator's or a recording's when they drive it); zero if it is stamped
+  /// ahead. Nothing before any value.
+  std::optional<std::chrono::nanoseconds> age() const
+  {
+    std::int64_t ns = 0;
+    bool available = false;
+    detail::check(crom_in_age(handle_.get(), &ns, &available));
+    if (!available) {
+      return std::nullopt;
+    }
+    return std::chrono::nanoseconds(ns);
   }
 
   /// Whether a value newer than the one last returned by get() is available.
