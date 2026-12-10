@@ -17,6 +17,8 @@
 //! - `tests/model.rs`: random operation sequences against a reference model (proptest).
 //! - `tests/loom.rs`: every interleaving of the pin/publish protocol (loom), run with
 //!   `RUSTFLAGS="--cfg loom"`.
+//! - `tests/loom_ring.rs`: every interleaving of the mailbox ring (loom), the same way.
+//! - `tests/ring_model.rs`: random sends and takes of the ring against a queue (proptest).
 //!
 //! The protocol source is compiled here a second time so that, under `cfg(loom)`,
 //! its atomics are loom's. `crom-shm` itself never depends on loom.
@@ -24,3 +26,7 @@
 #[allow(missing_docs, dead_code)]
 #[path = "../../crates/crom-shm/src/protocol.rs"]
 pub mod protocol;
+
+#[allow(missing_docs, dead_code)]
+#[path = "../../crates/crom-shm/src/ring.rs"]
+pub mod ring;

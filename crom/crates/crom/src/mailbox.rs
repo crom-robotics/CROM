@@ -1,0 +1,340 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Notices between the activities of a component (D-87): any activity sends, the one
+//! that holds the receiver takes them, in the order they were sent, each once. Sending
+//! never waits: a full mailbox says so, and nothing is lost in silence.
+//!
+//! A bounded ring ([`crom_shm::ring`], model checked) of cells of atomic words
+//! ([`crate::words`]): no `unsafe`. Its memory is taken when it is made and never grows.
+
+use crate::error::Error;
+use crate::io::Message;
+use crate::run::{Port, PortState};
+use crate::shared::{adopt, check};
+use crate::words::Words;
+use crate::Owner;
+use crom_shm::ring::{self, AtomicU64};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::Arc;
+
+struct Inner {
+    name: Arc<str>,
+    size: usize,
+    tail: AtomicU64,
+    stamps: Box<[AtomicU64]>,
+    cells: Box<[Words]>,
+    receiver: AtomicBool,
+}
+
+impl Inner {
+    fn cap(&self) -> u64 {
+        self.cells.len() as u64
+    }
+
+    fn cell(&self, pos: u64) -> usize {
+        (pos % self.cap()) as usize
+    }
+
+    // Puts `bytes` in: `Ok(false)` if full. Never waits.
+    fn send(&self, bytes: &[u8]) -> Result<bool, Error> {
+        if bytes.len() > self.size {
+            return Err(Error::TooLarge { topic: self.name.to_string(), len: bytes.len(), capacity: self.size });
+        }
+        let Some(pos) = ring::claim(&self.tail, |p| &self.stamps[self.cell(p)]) else { return Ok(false) };
+        let cell = self.cell(pos);
+        // Claimed: no other sender has it, and the receiver waits for the commit.
+        self.cells[cell].write(bytes);
+        ring::commit(&self.stamps[cell], pos);
+        Ok(true)
+    }
+
+    // Copies the message at `head` into `out`, if it arrived, and lets its cell go.
+    fn take(&self, head: u64, out: &mut Vec<u8>) -> bool {
+        let cell = self.cell(head);
+        if !ring::ready(&self.stamps[cell], head) {
+            return false;
+        }
+        // Committed and not released: no sender touches it.
+        self.cells[cell].read_into(out);
+        ring::release(&self.stamps[cell], head, self.cap());
+        true
+    }
+}
+
+/// A mailbox of encoded messages: the bytes behind [`Mailbox`], for other languages.
+#[derive(Clone)]
+pub struct MailboxBytes {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for MailboxBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MailboxBytes").field("name", &self.inner.name).field("capacity", &self.inner.cap()).finish()
+    }
+}
+
+impl MailboxBytes {
+    /// A mailbox called `name` (what errors say) for `capacity` messages at a time, each
+    /// of `size` bytes at most: its memory is taken now and never grows.
+    pub fn new(name: &str, capacity: usize, size: usize) -> Result<Self, Error> {
+        if capacity == 0 {
+            return Err(Error::Argument(format!("mailbox '{name}' needs room for one message at least")));
+        }
+        let inner = Inner {
+            name: name.into(),
+            size,
+            tail: AtomicU64::new(0),
+            stamps: (0..capacity as u64).map(|i| AtomicU64::new(ring::initial(i))).collect(),
+            cells: (0..capacity).map(|_| Words::new(size)).collect(),
+            receiver: AtomicBool::new(false),
+        };
+        Ok(MailboxBytes { inner: Arc::new(inner) })
+    }
+
+    /// Its name.
+    pub fn name(&self) -> &str {
+        &self.inner.name
+    }
+
+    /// Messages it holds at most.
+    pub fn capacity(&self) -> usize {
+        self.inner.cells.len()
+    }
+
+    /// Largest message, in bytes.
+    pub fn size(&self) -> usize {
+        self.inner.size
+    }
+
+    /// A sender: as many as wanted, from any thread.
+    pub fn sender(&self) -> MailboxBytesSender {
+        MailboxBytesSender { inner: self.inner.clone() }
+    }
+
+    /// Its receiver: there is one.
+    pub fn receiver(&self) -> Result<MailboxBytesReceiver, Error> {
+        if self.inner.receiver.swap(true, SeqCst) {
+            return Err(Error::Argument(format!("mailbox '{}' already has its receiver", self.inner.name)));
+        }
+        let copy = Vec::with_capacity(self.inner.size.div_ceil(8) * 8);
+        Ok(MailboxBytesReceiver { inner: self.inner.clone(), head: 0, copy, owner: None })
+    }
+}
+
+/// A sender of a [`MailboxBytes`].
+#[derive(Clone)]
+pub struct MailboxBytesSender {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for MailboxBytesSender {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MailboxBytesSender").field("name", &self.inner.name).finish()
+    }
+}
+
+impl MailboxBytesSender {
+    /// Puts `bytes` in the mailbox: `Ok(false)` if it is full (nothing was sent). Never
+    /// waits; a message larger than its size is [`Error::TooLarge`].
+    pub fn send(&self, bytes: &[u8]) -> Result<bool, Error> {
+        self.inner.send(bytes)
+    }
+}
+
+/// The receiver of a [`MailboxBytes`].
+pub struct MailboxBytesReceiver {
+    inner: Arc<Inner>,
+    head: u64,
+    copy: Vec<u8>,
+    owner: Option<Arc<Owner>>,
+}
+
+impl std::fmt::Debug for MailboxBytesReceiver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MailboxBytesReceiver").field("name", &self.inner.name).field("head", &self.head).finish()
+    }
+}
+
+impl MailboxBytesReceiver {
+    /// The next message, in the order they were sent; `None` when there is none. Valid
+    /// until the next call.
+    pub fn take(&mut self) -> Result<Option<&[u8]>, Error> {
+        check(&self.owner, &self.inner.name)?;
+        if !self.inner.take(self.head, &mut self.copy) {
+            return Ok(None);
+        }
+        self.head += 1;
+        Ok(Some(&self.copy))
+    }
+}
+
+/// Notices between the activities of a component: any of them sends, the one that holds
+/// the receiver takes them in order, each once, and sending never waits (D-87).
+///
+/// ```ignore
+/// let events = crom::Mailbox::new("events", 8, Text::new("brake"))?;
+/// plan.step(events.sender(), |_, events| { if !events.send(&Text::new("brake"))? { /* full */ } Ok(()) })?;
+/// control.step(events.receiver()?, |_, events| events.drain(|event| brake(event)).map(|_| ()))?;
+/// ```
+///
+/// Its memory is taken when it is made and never grows: messages as large as the
+/// prototype fit ([`Mailbox::with_size`] for more). Given to a step, the receiver belongs
+/// to that activity: taking from anywhere else while it runs is [`Error::Activity`].
+#[derive(Debug)]
+pub struct Mailbox<T> {
+    bytes: MailboxBytes,
+    prototype: T,
+}
+
+impl<T: Message + Clone> Mailbox<T> {
+    /// A mailbox called `name` for `capacity` messages at a time, each encoding to no more
+    /// bytes than `prototype` does.
+    pub fn new(name: &str, capacity: usize, prototype: T) -> Result<Self, Error> {
+        let mut encoded = Vec::new();
+        prototype.encode(&mut encoded).map_err(|e| Error::Message { topic: name.to_string(), reason: e.0 })?;
+        Self::with_size(name, capacity, prototype, encoded.len())
+    }
+
+    /// Like [`Mailbox::new`], for messages of `size` bytes at most.
+    pub fn with_size(name: &str, capacity: usize, prototype: T, size: usize) -> Result<Self, Error> {
+        Ok(Mailbox { bytes: MailboxBytes::new(name, capacity, size)?, prototype })
+    }
+
+    /// Its name.
+    pub fn name(&self) -> &str {
+        self.bytes.name()
+    }
+
+    /// A sender: as many as wanted.
+    pub fn sender(&self) -> MailboxSender<T> {
+        MailboxSender {
+            raw: self.bytes.sender(),
+            scratch: Vec::with_capacity(self.bytes.size()),
+            _type: std::marker::PhantomData,
+        }
+    }
+
+    /// Its receiver: there is one.
+    pub fn receiver(&self) -> Result<MailboxReceiver<T>, Error> {
+        Ok(MailboxReceiver { raw: self.bytes.receiver()?, value: self.prototype.clone() })
+    }
+}
+
+/// A sender of a [`Mailbox`].
+#[derive(Debug)]
+pub struct MailboxSender<T> {
+    raw: MailboxBytesSender,
+    scratch: Vec<u8>,
+    _type: std::marker::PhantomData<fn(&T)>,
+}
+
+impl<T> Clone for MailboxSender<T> {
+    fn clone(&self) -> Self {
+        let scratch = Vec::with_capacity(self.scratch.capacity());
+        MailboxSender { raw: self.raw.clone(), scratch, _type: std::marker::PhantomData }
+    }
+}
+
+impl<T: Message> MailboxSender<T> {
+    /// Sends `message`: `Ok(false)` if the mailbox is full (nothing was sent). Never waits,
+    /// allocates nothing; one larger than its size is [`Error::TooLarge`].
+    pub fn send(&mut self, message: &T) -> Result<bool, Error> {
+        self.scratch.clear();
+        message
+            .encode(&mut self.scratch)
+            .map_err(|e| Error::Message { topic: self.raw.inner.name.to_string(), reason: e.0 })?;
+        self.raw.send(&self.scratch)
+    }
+}
+
+/// The receiver of a [`Mailbox`].
+#[derive(Debug)]
+pub struct MailboxReceiver<T> {
+    raw: MailboxBytesReceiver,
+    value: T,
+}
+
+impl<T: Message> MailboxReceiver<T> {
+    /// Hands every message that arrived to `each`, in the order they were sent, each once.
+    /// Returns how many there were.
+    pub fn drain(&mut self, mut each: impl FnMut(&T)) -> Result<usize, Error> {
+        let mut taken = 0;
+        while let Some(bytes) = self.raw.take()? {
+            self.value
+                .decode_into(bytes)
+                .map_err(|e| Error::Message { topic: self.raw.inner.name.to_string(), reason: e.0 })?;
+            taken += 1;
+            each(&self.value);
+        }
+        Ok(taken)
+    }
+}
+
+impl<T: Message> Port for MailboxReceiver<T> {
+    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+        Ok(PortState::Ready)
+    }
+
+    fn end_cycle(&mut self) {}
+
+    fn port_topic(&self) -> &str {
+        &self.raw.inner.name
+    }
+
+    fn adopt(&mut self, owner: &Arc<Owner>) -> Result<(), Error> {
+        self.raw.adopt(owner)
+    }
+}
+
+impl Port for MailboxBytesReceiver {
+    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+        Ok(PortState::Ready)
+    }
+
+    fn end_cycle(&mut self) {}
+
+    fn port_topic(&self) -> &str {
+        &self.inner.name
+    }
+
+    fn adopt(&mut self, owner: &Arc<Owner>) -> Result<(), Error> {
+        adopt(&mut self.owner, owner, &self.inner.name, "receiver")
+    }
+}
+
+// A sender goes with any step: it belongs to nobody.
+impl<T: Message> Port for MailboxSender<T> {
+    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+        Ok(PortState::Ready)
+    }
+
+    fn end_cycle(&mut self) {}
+
+    fn port_topic(&self) -> &str {
+        &self.raw.inner.name
+    }
+}
+
+impl Port for MailboxBytesSender {
+    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+        Ok(PortState::Ready)
+    }
+
+    fn end_cycle(&mut self) {}
+
+    fn port_topic(&self) -> &str {
+        &self.inner.name
+    }
+}

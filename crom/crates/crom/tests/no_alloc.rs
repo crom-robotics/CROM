@@ -311,3 +311,31 @@ fn reading_messages_with_strings_and_sequences_does_not_allocate() {
     drop((text_out, text_in, image_out, image_in, cloud_out, cloud_in, c));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn shared_states_and_mailboxes_do_not_allocate_once_warm() {
+    let shared = crom::Shared::new("/state", Reading { count: 0, value: 0.0 }).unwrap();
+    let (mut writer, mut reader) = (shared.writer().unwrap(), shared.reader().unwrap());
+    let mailbox = crom::Mailbox::new("/events", 4, Reading { count: 0, value: 0.0 }).unwrap();
+    let (mut sender, mut receiver) = (mailbox.sender(), mailbox.receiver().unwrap());
+    // Warm: every buffer and cell has been used once.
+    for n in 0..8 {
+        writer.write().count = n;
+        writer.publish().unwrap();
+        reader.get().unwrap();
+        sender.send(&Reading { count: n, value: 1.0 }).unwrap();
+        receiver.drain(|_| {}).unwrap();
+    }
+    let mut seen = 0;
+    let n = allocations_in(|| {
+        for n in 0..1000u64 {
+            writer.write().count = n;
+            writer.publish().unwrap();
+            seen += reader.get().unwrap().map_or(0, |r| r.count);
+            sender.send(&Reading { count: n, value: 2.0 }).unwrap();
+            receiver.drain(|r| seen += r.count).unwrap();
+        }
+    });
+    assert_eq!(n, 0, "allocations in steady state");
+    assert!(seen > 0);
+}

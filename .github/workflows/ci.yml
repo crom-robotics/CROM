@@ -134,7 +134,7 @@ jobs:
         run: cargo test --no-fail-fast --locked --offline
 
   verify:
-    name: Model checking of the store
+    name: Model checking of the store and the mailbox ring
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container: *container
@@ -147,14 +147,14 @@ jobs:
       - *user
       - name: Model against a reference
         working-directory: crom
-        run: cargo test --manifest-path verify/Cargo.toml --test model
+        run: cargo test --manifest-path verify/Cargo.toml --test model --test ring_model
       - name: Interleavings (loom)
         working-directory: crom
         env:
           RUSTFLAGS: --cfg loom
           LOOM_MAX_PREEMPTIONS: "3"
           CARGO_TARGET_DIR: verify/target-loom
-        run: cargo test --manifest-path verify/Cargo.toml --release --test loom
+        run: cargo test --manifest-path verify/Cargo.toml --release --test loom --test loom_ring
       - name: Generated message code
         working-directory: crom
         run: cargo test --manifest-path gentest/Cargo.toml

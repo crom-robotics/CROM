@@ -1,0 +1,387 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! What the activities of a component share without locks (D-87): the latest state
+//! (`Shared`) and notices (`Mailbox`). Behaviour, limits, many threads at once, and who may
+//! write them.
+
+use crom::{Component, Domain, Error, Mailbox, Message, MessageError, Port, Schedule, Shared, MAX_READERS};
+use crom_idl::MemorySource;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+// Two numbers that must always be seen together: a torn read shows them different.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Pair {
+    a: u64,
+    b: u64,
+    // Text that grows: buffers have to grow with it, and nothing may tear.
+    note: String,
+}
+
+impl Message for Pair {
+    const TYPE: &'static str = "test_msgs/msg/Pair";
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        out.extend_from_slice(&crom::cdr::HEADER_LE);
+        out.extend_from_slice(&self.a.to_le_bytes());
+        out.extend_from_slice(&self.b.to_le_bytes());
+        out.extend_from_slice(self.note.as_bytes());
+        Ok(())
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        let word = |at: usize| bytes.get(at..at + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()));
+        match (word(4), word(12)) {
+            (Some(a), Some(b)) => Ok(Pair {
+                a,
+                b,
+                note: String::from_utf8(bytes[20..].to_vec()).map_err(|e| MessageError(e.to_string()))?,
+            }),
+            _ => Err(MessageError("short".into())),
+        }
+    }
+}
+
+fn pair(n: u64) -> Pair {
+    Pair { a: n, b: n, note: "x".repeat((n % 97) as usize) }
+}
+
+#[test]
+fn a_shared_state_gives_its_latest_value() {
+    let shared = Shared::with_capacity("/target", Pair::default(), 20 + 100).unwrap();
+    assert_eq!(shared.name(), "/target");
+    let mut writer = shared.writer().unwrap();
+    assert!(matches!(shared.writer(), Err(Error::Argument(_))), "one writer");
+    let mut reader = shared.reader().unwrap();
+    assert_eq!(reader.get().unwrap(), None, "nothing before the first");
+    assert_eq!(reader.seq(), 0);
+    // The writer's copy keeps what it last published.
+    writer.write().a = 7;
+    assert_eq!(reader.get().unwrap(), None, "not seen before it is published");
+    assert_eq!(writer.publish().unwrap(), 1);
+    writer.write().b = 9;
+    assert_eq!(writer.publish().unwrap(), 2);
+    assert_eq!(reader.get().unwrap().map(|p| (p.a, p.b)), Some((7, 9)));
+    assert_eq!(reader.seq(), 2);
+    // A reader that comes late sees the latest at once.
+    let mut late = shared.reader().unwrap();
+    assert_eq!(late.get().unwrap().map(|p| p.b), Some(9));
+    // Up to MAX_READERS readers, then a clear error.
+    let mut more: Vec<_> = (2..MAX_READERS).map(|_| shared.reader().unwrap()).collect();
+    match shared.reader() {
+        Err(Error::Argument(why)) => assert!(why.contains("readers already"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    // All of them work, and the writer always finds a free buffer.
+    for n in 0..50 {
+        *writer.write() = pair(n);
+        writer.publish().unwrap();
+        for r in more.iter_mut() {
+            assert_eq!(r.get().unwrap().map(|p| p.a), Some(n));
+        }
+    }
+}
+
+#[test]
+fn memory_is_taken_when_made_and_what_does_not_fit_is_refused() {
+    // As large as the prototype, by default.
+    let shared = Shared::new("/small", pair(3)).unwrap();
+    let (mut writer, mut reader) = (shared.writer().unwrap(), shared.reader().unwrap());
+    *writer.write() = pair(3);
+    assert_eq!(writer.publish().unwrap(), 1);
+    *writer.write() = pair(4);
+    match writer.publish() {
+        Err(Error::TooLarge { topic, len, capacity }) => {
+            assert_eq!((topic.as_str(), len, capacity), ("/small", 24, 23))
+        }
+        other => panic!("{other:?}"),
+    }
+    // Nothing changed: the last that fit is still the latest, and the next number follows it.
+    assert_eq!(reader.get().unwrap().map(|p| p.a), Some(3));
+    *writer.write() = pair(2);
+    assert_eq!(writer.publish().unwrap(), 2);
+    // A prototype larger than the room declared is refused when made.
+    assert!(matches!(Shared::with_capacity("/x", pair(50), 10), Err(Error::TooLarge { .. })));
+    let mailbox = Mailbox::new("/small", 2, pair(1)).unwrap();
+    let mut sender = mailbox.sender();
+    assert!(matches!(sender.send(&pair(2)), Err(Error::TooLarge { .. })));
+    assert!(sender.send(&pair(0)).unwrap());
+    let mut receiver = mailbox.receiver().unwrap();
+    assert_eq!(receiver.drain(|p| assert_eq!(p.a, 0)).unwrap(), 1);
+}
+
+#[test]
+fn a_mailbox_hands_its_messages_in_order_and_says_when_it_is_full() {
+    assert!(matches!(Mailbox::new("/none", 0, Pair::default()), Err(Error::Argument(_))));
+    let mailbox = Mailbox::with_size("/events", 3, Pair::default(), 20 + 100).unwrap();
+    assert_eq!(mailbox.name(), "/events");
+    let mut sender = mailbox.sender();
+    let mut receiver = mailbox.receiver().unwrap();
+    assert!(matches!(mailbox.receiver(), Err(Error::Argument(_))), "one receiver");
+    assert_eq!(receiver.drain(|_| panic!("nothing was sent")).unwrap(), 0);
+    for n in 0..3 {
+        assert!(sender.send(&pair(n)).unwrap());
+    }
+    assert!(!sender.send(&pair(3)).unwrap(), "full is said");
+    let mut got = Vec::new();
+    assert_eq!(receiver.drain(|p| got.push(p.a)).unwrap(), 3);
+    assert_eq!(got, [0, 1, 2]);
+    // Round and round: room again, and the order kept.
+    let mut other = sender.clone();
+    for round in 0..10u64 {
+        assert!(sender.send(&pair(round * 2)).unwrap());
+        assert!(other.send(&pair(round * 2 + 1)).unwrap());
+        let mut got = Vec::new();
+        receiver.drain(|p| got.push(p.a)).unwrap();
+        assert_eq!(got, [round * 2, round * 2 + 1]);
+    }
+    // In bytes, for other languages: the same.
+    let bytes = crom::MailboxBytes::new("/raw", 2, 4).unwrap();
+    let (raw_sender, mut raw_receiver) = (bytes.sender(), bytes.receiver().unwrap());
+    assert!(raw_sender.send(b"one").unwrap() && raw_sender.send(b"two").unwrap() && !raw_sender.send(b"six").unwrap());
+    // Larger than its size: refused, said, and nothing taken.
+    assert!(matches!(raw_sender.send(b"seven"), Err(Error::TooLarge { len: 5, capacity: 4, .. })));
+    assert_eq!(raw_receiver.take().unwrap(), Some(&b"one"[..]));
+    assert_eq!(raw_receiver.take().unwrap(), Some(&b"two"[..]));
+    assert_eq!(raw_receiver.take().unwrap(), None);
+}
+
+#[test]
+fn readers_never_see_a_value_half_written_nor_go_back() {
+    let shared = Shared::with_capacity("/pair", Pair::default(), 20 + 100).unwrap();
+    let mut writer = shared.writer().unwrap();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                let mut reader = shared.reader().unwrap();
+                let done = &done;
+                s.spawn(move || {
+                    let (mut last, mut reads) = (0u64, 0u64);
+                    while !done.load(Ordering::Relaxed) {
+                        if let Some(p) = reader.get().unwrap() {
+                            assert_eq!(p.a, p.b, "torn");
+                            assert_eq!(p.note.len(), (p.a % 97) as usize, "torn");
+                            assert!(p.a >= last, "went back from {last} to {}", p.a);
+                            last = p.a;
+                            reads += 1;
+                        }
+                    }
+                    reads
+                })
+            })
+            .collect();
+        // Readers that come while it runs, too.
+        let mut late = shared.reader().unwrap();
+        for n in 1..=300_000 {
+            *writer.write() = pair(n);
+            writer.publish().unwrap();
+            if n == 1000 {
+                assert!(late.get().unwrap().is_some());
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+        for r in readers {
+            assert!(r.join().unwrap() > 0);
+        }
+    });
+}
+
+#[test]
+fn many_senders_lose_nothing_and_keep_their_order() {
+    const SENDERS: u64 = 4;
+    const EACH: u64 = 100_000;
+    let mailbox = Mailbox::new("/many", 64, Pair::default()).unwrap();
+    let mut receiver = mailbox.receiver().unwrap();
+    let refused = AtomicU64::new(0);
+    std::thread::scope(|s| {
+        for id in 0..SENDERS {
+            let (mut sender, refused) = (mailbox.sender(), &refused);
+            s.spawn(move || {
+                for n in 0..EACH {
+                    // Full is said: whoever sends decides. Here, it tries again.
+                    while !sender.send(&Pair { a: id, b: n, note: String::new() }).unwrap() {
+                        refused.fetch_add(1, Ordering::Relaxed);
+                        std::hint::spin_loop();
+                    }
+                }
+            });
+        }
+        let mut next = [0u64; SENDERS as usize];
+        let mut total = 0;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while total < SENDERS * EACH {
+            receiver
+                .drain(|p| {
+                    assert_eq!(p.b, next[p.a as usize], "sender {} out of order", p.a);
+                    next[p.a as usize] += 1;
+                    total += 1;
+                })
+                .unwrap();
+            assert!(Instant::now() < deadline, "{total} received");
+        }
+        assert!(next.iter().all(|n| *n == EACH));
+    });
+    // Everything was taken: nothing more comes.
+    assert_eq!(receiver.drain(|_| panic!("a message twice")).unwrap(), 0);
+}
+
+struct TestDomain {
+    dir: PathBuf,
+}
+
+impl TestDomain {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-exchange-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        TestDomain { dir }
+    }
+
+    fn component(&self, name: &str) -> Component<MemorySource> {
+        let domain = Domain::with_dir(7, &self.dir).unwrap();
+        Component::builder(name).domain(domain).interfaces(MemorySource::new()).build().unwrap()
+    }
+}
+
+impl Drop for TestDomain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn every(ms: u64) -> Schedule {
+    Schedule::every(Duration::from_millis(ms)).unwrap().handle_signals(false)
+}
+
+#[test]
+fn activities_cooperate_through_a_shared_state_and_a_mailbox() {
+    let t = TestDomain::new();
+    let c = t.component("base");
+    let target = Shared::with_capacity("target", Pair::default(), 20 + 100).unwrap();
+    let events = Mailbox::with_size("events", 8, Pair::default(), 20 + 8).unwrap();
+    let (stops, steady, changed_inside) =
+        (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+
+    let mut plan = c.activity("plan", every(3)).unwrap();
+    plan.step((target.writer().unwrap(), events.sender()), |ctx, (target, events)| {
+        *target.write() = pair(ctx.cycle());
+        target.publish()?;
+        if ctx.cycle() % 10 == 0 {
+            events.send(&Pair { a: ctx.cycle(), b: 0, note: "stop".into() })?;
+        }
+        if ctx.cycle() >= 100 {
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    let mut control = c.activity("control", every(1)).unwrap();
+    {
+        let (stops, steady, changed_inside) = (stops.clone(), steady.clone(), changed_inside.clone());
+        control
+            .step((target.reader().unwrap(), events.receiver().unwrap()), move |_, (target, events)| {
+                events.drain(|e| {
+                    assert_eq!(e.note, "stop");
+                    stops.fetch_add(1, Ordering::SeqCst);
+                })?;
+                // The value holds still for the whole step, whatever plan publishes.
+                let first = target.get()?.cloned();
+                std::thread::sleep(Duration::from_micros(500));
+                if target.get()?.cloned() != first {
+                    changed_inside.fetch_add(1, Ordering::SeqCst);
+                }
+                if let Some(p) = first {
+                    assert_eq!(p.a, p.b);
+                    steady.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    let reports = crom::run(&c, vec![plan, control]).unwrap();
+    assert_eq!(reports[0].steps, 100);
+    assert_eq!(changed_inside.load(Ordering::SeqCst), 0, "a shared value changed inside a step");
+    assert!(steady.load(Ordering::SeqCst) > 0);
+    // Ten notices sent; the last may arrive after control ended.
+    assert!((9..=10).contains(&stops.load(Ordering::SeqCst)), "{}", stops.load(Ordering::SeqCst));
+}
+
+// A writer or a receiver shared with code outside its step, to try using it from where it
+// does not belong: what handles in other languages allow and Rust ownership does not.
+struct Lent<P>(Arc<Mutex<P>>);
+
+impl<P: Port> Port for Lent<P> {
+    fn begin_cycle(&mut self, now_ns: i64) -> Result<crom::PortState, Error> {
+        self.0.lock().unwrap().begin_cycle(now_ns)
+    }
+
+    fn end_cycle(&mut self) {
+        self.0.lock().unwrap().end_cycle();
+    }
+
+    fn port_topic(&self) -> &str {
+        "lent"
+    }
+
+    fn adopt(&mut self, owner: &Arc<crom::Owner>) -> Result<(), Error> {
+        self.0.lock().unwrap().adopt(owner)
+    }
+}
+
+#[test]
+fn a_writer_and_a_receiver_are_used_only_by_their_activity_while_it_runs() {
+    let t = TestDomain::new();
+    let c = t.component("base");
+    let shared = Shared::new("target", Pair::default()).unwrap();
+    let mailbox = Mailbox::new("events", 4, Pair::default()).unwrap();
+    let writer = Arc::new(Mutex::new(shared.writer().unwrap()));
+    let receiver = Arc::new(Mutex::new(mailbox.receiver().unwrap()));
+    let mut owner = c.activity("owner", every(2)).unwrap();
+    owner.step((Lent(writer.clone()), Lent(receiver.clone())), |_, _| Ok(())).unwrap();
+    let results = Arc::new(Mutex::new(Vec::new()));
+    let mut other = c.activity("other", every(2)).unwrap();
+    {
+        let (writer, receiver, results) = (writer.clone(), receiver.clone(), results.clone());
+        other
+            .step((), move |ctx, _| {
+                let published = writer.lock().unwrap().publish().map(|_| ());
+                let drained = receiver.lock().unwrap().drain(|_| {}).map(|_| ());
+                results.lock().unwrap().push((published, drained));
+                if ctx.cycle() >= 5 {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    crom::run(&c, vec![owner, other]).unwrap();
+    let results = results.lock().unwrap();
+    assert_eq!(results.len(), 5);
+    for (published, drained) in results.iter() {
+        assert!(matches!(published, Err(Error::Activity { .. })), "{published:?}");
+        assert!(matches!(drained, Err(Error::Activity { .. })), "{drained:?}");
+    }
+    // A sender goes anywhere; and after the run, the writer is anybody's again.
+    assert!(mailbox.sender().send(&Pair::default()).unwrap());
+    writer.lock().unwrap().publish().unwrap();
+}

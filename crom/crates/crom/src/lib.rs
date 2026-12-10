@@ -63,6 +63,7 @@ mod group;
 mod io;
 mod lifecycle;
 mod log;
+mod mailbox;
 pub mod msg;
 pub mod param;
 mod param_file;
@@ -75,8 +76,10 @@ mod remap;
 mod run;
 mod service;
 pub mod shape;
+mod shared;
 pub mod tf;
 mod throttle;
+mod words;
 
 pub mod daemon;
 pub mod describe;
@@ -98,6 +101,7 @@ pub use crom_shm::shutdown;
 pub use error::{Error, MessageError};
 pub use io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, SampleInfo, Viewable};
 pub use log::{console_line, Level, Logger, MAX_LOG_TEXT};
+pub use mailbox::{Mailbox, MailboxBytes, MailboxBytesReceiver, MailboxBytesSender, MailboxReceiver, MailboxSender};
 pub use param::{Param, ParamOptions, ParamType, ParamValue};
 pub use rate::Rate;
 pub use run::in_step;
@@ -107,6 +111,7 @@ pub use run::{
     TRANSITION_OK, TRANSITION_UNKNOWN,
 };
 pub use service::{BytesClient, BytesServer, Client, Server, Service, Ticket};
+pub use shared::{Shared, SharedBytes, SharedBytesReader, SharedBytesWriter, SharedReader, SharedWriter, MAX_READERS};
 pub use tf::{Stamped, TfBroadcaster, TfBuffer, TfError, TfTree, Transform};
 pub use throttle::Throttle;
 

@@ -296,6 +296,41 @@ with no step of any activity in progress: an activity that would start a step me
 holds that cycle (counted in `held`), so one in real time never waits. `activities.rs` in
 `crom_examples` is a complete program.
 
+### Cooperation without locks: `Shared` and `Mailbox`
+
+```rust
+let speed = crom::Shared::new("speed", Twist::default())?;           // the latest value
+let notices = crom::Mailbox::new("notices", 8, Text::default())?;    // notices, in order
+plan.step((speed.writer()?, notices.sender()), |_, (speed, notices)| {
+    *speed.write() = decide();
+    speed.publish()?;
+    if must_brake() && !notices.send(&Text::new("brake"))? { /* full: said, not waited */ }
+    Ok(())
+})?;
+control.step((speed.reader()?, notices.receiver()?), |_, (speed, notices)| {
+    notices.drain(|notice| brake(notice))?;
+    if let Some(speed) = speed.get()? { /* the same value for the whole step */ }
+    Ok(())
+})?;
+```
+
+`Shared<T>` is the latest state of something: one writer, up to `MAX_READERS` (16) readers,
+and nobody ever waits. The writer changes its own copy (`write`, which keeps what it last
+published) and makes it seen with `publish`; a reader in a step sees the value there was when
+its cycle began, the same until the step ends. It is the protocol of the topics in the memory
+of the process: `readers + 2` buffers, so the writer always finds a free one and a reader
+never sees a value half written. `Mailbox<T>` carries notices: any activity sends (`send`
+says `false` when it is full: nothing is lost in silence), the one that holds the receiver
+takes them in the order they were sent, each once. Both keep encoded messages in memory
+taken when they are made, which never grows: values as large as the prototype fit, and
+`Shared::with_capacity` or `Mailbox::with_size` declare more; a larger one is
+`Error::TooLarge`, and nothing changes. They allocate nothing while they work, and contain
+no `unsafe` code: their buffers are atomic words, so even a fault in their (model checked)
+protocols could give wrong bytes, never undefined behaviour. The writer of a
+`Shared` and the receiver of a `Mailbox` given to a step belong to that activity
+(`Error::Activity` from anywhere else while it runs); readers and senders go anywhere.
+`SharedBytes` and `MailboxBytes` are the same with encoded bytes, for other languages.
+
 `crom::Cycle` gives the same cycles one at a time (`begin`, `end`), for code that has to
 drive the loop itself.
 

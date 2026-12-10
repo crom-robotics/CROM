@@ -98,6 +98,7 @@
 //! ```
 
 pub mod protocol;
+pub mod ring;
 
 #[cfg(not(loom))]
 mod clock;
