@@ -15,7 +15,7 @@
 //! Actions through the C interface: good use and misuse.
 
 use crom_c::*;
-use std::ffi::{CStr, CString};
+use std::ffi::{c_void, CStr, CString};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -376,5 +376,135 @@ fn several_goals_are_pursued_at_once_through_the_c_interface() {
         }
         crom_goals_server_destroy(server);
         crom_goals_server_destroy(null_mut());
+    }
+}
+
+// A pointer that may go to another thread: the component is usable from several (ABI 3).
+struct Shared<T>(*mut T);
+unsafe impl<T> Send for Shared<T> {}
+
+#[test]
+fn asking_for_a_goal_and_waiting_for_it_is_one_call_of_the_core() {
+    let t = Test::new();
+    let (server, client) = (t.server("/fib"), t.client("/fib"));
+    let serving = Shared(server);
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let over = done.clone();
+    // A server that pursues every goal: two pieces of news, and then the result; it goes
+    // on serving until the client has it (the result is asked for after the goal ends).
+    let pursuer = std::thread::spawn(move || {
+        let server = serving;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut pursued = false;
+        while std::time::Instant::now() < deadline && !over.load(Ordering::SeqCst) {
+            if let Some((order, true)) = step(server.0, true) {
+                unsafe {
+                    for partial in [&[0, 1][..], &[0, 1, 1]] {
+                        let news = sequence(partial);
+                        assert_eq!(crom_action_server_feedback(server.0, news.as_ptr(), news.len()), CROM_OK);
+                    }
+                    let finished = sequence(&[0, 1, 1, order]);
+                    let code =
+                        crom_action_server_finish(server.0, CROM_GOAL_SUCCEEDED, finished.as_ptr(), finished.len());
+                    assert_eq!(code, CROM_OK);
+                }
+                pursued = true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(pursued, "no goal came");
+    });
+    unsafe extern "C" fn heard(data: *const u8, len: usize, user: *mut c_void) {
+        let seen = unsafe { &mut *user.cast::<Vec<Vec<i32>>>() };
+        seen.push(numbers(unsafe { std::slice::from_raw_parts(data, len) }));
+    }
+    let mut seen: Vec<Vec<i32>> = Vec::new();
+    let (mut status, mut data, mut len) = (0, null(), 0);
+    let asked = goal(7);
+    unsafe {
+        let code = crom_action_client_ask(
+            client,
+            asked.as_ptr(),
+            asked.len(),
+            20_000_000_000,
+            Some(heard),
+            (&mut seen as *mut Vec<Vec<i32>>).cast(),
+            &mut status,
+            &mut data,
+            &mut len,
+        );
+        assert_eq!(code, CROM_OK, "{}", last_error());
+        assert_eq!((status, numbers(std::slice::from_raw_parts(data, len))), (CROM_GOAL_SUCCEEDED, vec![0, 1, 1, 7]));
+    }
+    done.store(true, Ordering::SeqCst);
+    pursuer.join().unwrap();
+    assert_eq!(seen, [vec![0, 1], vec![0, 1, 1]], "every piece of news, in order");
+    unsafe {
+        // Nobody serves any more: said after the time given; the news may be null.
+        crom_action_server_destroy(server);
+        let code = crom_action_client_ask(
+            client,
+            asked.as_ptr(),
+            asked.len(),
+            50_000_000,
+            None,
+            null_mut(),
+            &mut status,
+            &mut data,
+            &mut len,
+        );
+        assert_eq!(code, CROM_ERR_UNANSWERED);
+        assert!(last_error().contains("nobody serves"), "{}", last_error());
+        // What it needs, or it is refused.
+        for code in [
+            crom_action_client_ask(
+                null_mut(),
+                asked.as_ptr(),
+                asked.len(),
+                0,
+                None,
+                null_mut(),
+                &mut status,
+                &mut data,
+                &mut len,
+            ),
+            crom_action_client_ask(client, null(), 4, 0, None, null_mut(), &mut status, &mut data, &mut len),
+            crom_action_client_ask(
+                client,
+                asked.as_ptr(),
+                asked.len(),
+                0,
+                None,
+                null_mut(),
+                null_mut(),
+                &mut data,
+                &mut len,
+            ),
+            crom_action_client_ask(
+                client,
+                asked.as_ptr(),
+                asked.len(),
+                0,
+                None,
+                null_mut(),
+                &mut status,
+                null_mut(),
+                &mut len,
+            ),
+            crom_action_client_ask(
+                client,
+                asked.as_ptr(),
+                asked.len(),
+                0,
+                None,
+                null_mut(),
+                &mut status,
+                &mut data,
+                null_mut(),
+            ),
+        ] {
+            assert_eq!(code, CROM_ERR_ARGUMENT);
+        }
+        crom_action_client_destroy(client);
     }
 }

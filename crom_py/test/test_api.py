@@ -1816,3 +1816,26 @@ def test_components_are_rewired_from_outside(domain, monkeypatch):
     finally:
         stop.set()
         thread.join()
+
+
+def test_ctrl_c_ends_a_wait_in_the_library_at_once(domain):
+    # The wait is the core's (crom_client_ask): Python runs its handlers only between
+    # calls, so the library takes the signal meanwhile and the wait ends; it is raised as
+    # Python would, and the interpreter has its handlers back.
+    import os
+    import signal
+    import threading
+    node = domain.component('asker')
+    client = node.client(AddTwoInts, '/nobody_serves')
+    before = signal.getsignal(signal.SIGINT)
+    threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGINT)).start()
+    started = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        client.ask(AddTwoInts.Request(a=1, b=2), timeout=30.0)
+    assert 0.15 < time.monotonic() - started < 2.0
+    assert signal.getsignal(signal.SIGINT) is before
+    assert not crom._lib.lib.crom_shutdown_requested()
+    # Without a signal it waits its time, and says nobody serves.
+    with pytest.raises(crom.Error) as caught:
+        client.ask(AddTwoInts.Request(a=1, b=2), timeout=0.1)
+    assert caught.value.status == crom.Status.UNANSWERED

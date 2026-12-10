@@ -163,6 +163,8 @@ pub struct crom_sample_info_t {
 
 /// Fills a buffer with a message; returns its size or a negative number.
 pub type crom_fill_fn = Option<unsafe extern "C" fn(buffer: *mut u8, capacity: usize, user: *mut c_void) -> i64>;
+/// Receives one message, encoded.
+pub type crom_bytes_fn = Option<unsafe extern "C" fn(data: *const u8, len: usize, user: *mut c_void)>;
 /// Receives one sample.
 pub type crom_sample_fn =
     Option<unsafe extern "C" fn(data: *const u8, len: usize, info: *const crom_sample_info_t, user: *mut c_void)>;
@@ -1536,6 +1538,12 @@ pub extern "C" fn crom_shutdown_requested() -> bool {
     crom::shutdown::requested()
 }
 
+/// Makes SIGINT and SIGTERM request a shutdown, which every wait of the library sees.
+#[no_mangle]
+pub extern "C" fn crom_shutdown_take_signals() -> crom_status_t {
+    guard(|| crom::shutdown::install().map_err(|e| Fail(CROM_ERR_IO, format!("cannot take the signals: {e}"))))
+}
+
 /// Requests a shutdown from the program itself.
 #[no_mangle]
 pub extern "C" fn crom_shutdown_request() {
@@ -1857,6 +1865,32 @@ pub unsafe extern "C" fn crom_client_ask(
             let bytes = handle(client, "client")?.inner.ask(request, timeout(timeout_ns))?;
             answer.write(bytes.as_ptr());
             answer_len.write(bytes.len());
+        }
+        Ok(())
+    })
+}
+
+/// Sends a request and waits for its answer, for at most `timeout_ns`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_client_call_wait(
+    client: *mut crom_client_t,
+    data: *const u8,
+    len: usize,
+    timeout_ns: i64,
+    answer: *mut *const u8,
+    answer_len: *mut usize,
+    available: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        required(answer, "answer")?;
+        required(answer_len, "answer_len")?;
+        required(available, "available")?;
+        // SAFETY: a non-null pointer refers to `len` readable bytes, as the header requires.
+        let request = unsafe { given(data, len) }?;
+        // SAFETY: forwarded from the caller; the output pointers were checked above.
+        unsafe {
+            let got = handle(client, "client")?.inner.call_wait(request, timeout(timeout_ns))?;
+            lend(got, answer, answer_len, available);
         }
         Ok(())
     })
@@ -2730,6 +2764,41 @@ pub unsafe extern "C" fn crom_action_client_result(
             let ended = handle(client, "client")?.inner.result()?;
             status.write(ended.map_or(0, |(how, _)| how as i32));
             lend(ended.map(|(_, result)| result), data, len, available);
+        }
+        Ok(())
+    })
+}
+
+/// Asks for a goal and waits until it ends, giving each piece of news to `news`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_action_client_ask(
+    client: *mut crom_action_client_t,
+    goal: *const u8,
+    len: usize,
+    timeout_ns: i64,
+    news: crom_bytes_fn,
+    user: *mut c_void,
+    status: *mut i32,
+    result: *mut *const u8,
+    result_len: *mut usize,
+) -> crom_status_t {
+    guard(|| {
+        required(status, "status")?;
+        required(result, "result")?;
+        required(result_len, "result_len")?;
+        // SAFETY: a non-null pointer refers to `len` readable bytes, as the header requires.
+        let goal = unsafe { given(goal, len) }?;
+        // SAFETY: forwarded from the caller; the output pointers were checked above.
+        unsafe {
+            let (how, bytes) = handle(client, "client")?.inner.ask(goal, timeout(timeout_ns), |piece| {
+                if let Some(news) = news {
+                    // SAFETY: the callback gets a valid buffer for the duration of the call.
+                    news(piece.as_ptr(), piece.len(), user);
+                }
+            })?;
+            status.write(how as i32);
+            result.write(bytes.as_ptr());
+            result_len.write(bytes.len());
         }
         Ok(())
     })

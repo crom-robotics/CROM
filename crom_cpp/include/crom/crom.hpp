@@ -878,25 +878,20 @@ public:
   /// that must not block.
   std::optional<Response> call_wait(const Request & request, std::chrono::nanoseconds timeout)
   {
-    if (crom_in_step()) {
-      throw Error(
-              Status::WouldBlock,
-              "call_wait() waits; in a step use call() and, in a later cycle, answer()");
+    detail::encode_into(request, buffer_);
+    const std::uint8_t * data = nullptr;
+    std::size_t size = 0;
+    bool available = false;
+    detail::check(
+      crom_client_call_wait(
+        handle_.get(), buffer_.data(), buffer_.size(), detail::to_ns(timeout), &data, &size,
+        &available));
+    if (!available) {
+      return std::nullopt;
     }
-    const std::uint64_t number = call(request);
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    for (;; ) {
-      while (auto answer = take()) {
-        if (answer->first == number) {
-          return std::move(answer->second);
-        }
-      }
-      const auto left = deadline - std::chrono::steady_clock::now();
-      if (left <= std::chrono::nanoseconds::zero()) {
-        return std::nullopt;
-      }
-      wait(std::chrono::duration_cast<std::chrono::nanoseconds>(left));
-    }
+    Response response;
+    cdr::decode(data, size, response);
+    return response;
   }
 
 private:
@@ -1289,38 +1284,41 @@ public:
   template<typename F>
   Outcome<A> ask(const Goal & goal, std::chrono::nanoseconds timeout, F && on_news)
   {
-    if (crom_in_step()) {
-      throw Error(
-              Status::WouldBlock,
-              "ask() waits; in a step use send() and, in the cycles that follow, feedback() and "
-              "result()");
+    // The core asks and waits (crom_action_client_ask); this only decodes and hands over.
+    detail::encode_into(goal, buffer_);
+    struct Call
+    {
+      F * on_news;
+      Feedback news;
+      std::exception_ptr thrown;
+    } call{&on_news, Feedback(), nullptr};
+    // An exception of `on_news` does not cross the library: it is thrown here, once the
+    // goal has ended, and the news after it are not given.
+    const crom_bytes_fn hand_over = [](const std::uint8_t * data, std::size_t size, void * user) {
+        auto & c = *static_cast<Call *>(user);
+        if (c.thrown) {
+          return;
+        }
+        try {
+          cdr::decode(data, size, c.news);
+          (*c.on_news)(static_cast<const Feedback &>(c.news));
+        } catch (...) {
+          c.thrown = std::current_exception();
+        }
+      };
+    std::int32_t status = 0;
+    const std::uint8_t * data = nullptr;
+    std::size_t size = 0;
+    const auto code = crom_action_client_ask(
+      handle_.get(), buffer_.data(), buffer_.size(), detail::to_ns(timeout), hand_over, &call,
+      &status, &data, &size);
+    if (call.thrown) {
+      std::rethrow_exception(call.thrown);
     }
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!server_ready()) {
-      if (std::chrono::steady_clock::now() >= deadline) {
-        throw Error(Status::Unanswered, "nobody serves the action");
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    send(goal);
-    for (;; ) {
-      // Every piece of news, in order: whoever waits here has time for all of them.
-      while (auto heard = news(false)) {
-        on_news(static_cast<const Feedback &>(*heard));
-      }
-      if (auto outcome = result()) {
-        return std::move(*outcome);
-      }
-      const auto left = deadline - std::chrono::steady_clock::now();
-      if (left <= std::chrono::nanoseconds::zero()) {
-        // Nobody is waiting for it any more.
-        stop();
-        throw Error(Status::Unanswered, "the goal did not end in time");
-      }
-      bool happened = false;
-      const auto slice = std::min<std::chrono::nanoseconds>(left, std::chrono::milliseconds(50));
-      detail::check(crom_action_client_wait(handle_.get(), detail::to_ns(slice), &happened));
-    }
+    detail::check(code);
+    Outcome<A> outcome{static_cast<GoalStatus>(status), Result()};
+    cdr::decode(data, size, outcome.result);
+    return outcome;
   }
 
   /// Like ask(), without caring for the news.

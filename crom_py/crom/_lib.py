@@ -167,6 +167,8 @@ SAMPLE_FN = ctypes.CFUNCTYPE(
     None, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(CSampleInfo), ctypes.c_void_p)
 
 TRANSITION_FN = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_int32)
+# One message, encoded: crom_bytes_fn.
+BytesFn = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)
 
 
 def _load():
@@ -268,6 +270,9 @@ def _declare(lib):
         'crom_in_step': (c.c_bool, []),
         'crom_client_ask': (c.c_int, [
             void_p, char_p, size_t, c.c_int64, c.POINTER(void_p), c.POINTER(size_t)]),
+        'crom_client_call_wait': (c.c_int, [
+            void_p, char_p, size_t, c.c_int64, c.POINTER(void_p), c.POINTER(size_t),
+            c.POINTER(c.c_bool)]),
         'crom_serve_action': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
         'crom_action_server_destroy': (None, [void_p]),
         'crom_action_server_when_busy': (c.c_int, [void_p, c.c_int32]),
@@ -308,6 +313,9 @@ def _declare(lib):
         'crom_action_client_busy': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
         'crom_action_client_stop': (c.c_int, [void_p]),
         'crom_action_client_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_bool)]),
+        'crom_action_client_ask': (c.c_int, [
+            void_p, char_p, size_t, c.c_int64, BytesFn, void_p, c.POINTER(c.c_int32),
+            c.POINTER(void_p), c.POINTER(size_t)]),
         'crom_param_declare': (c.c_int, [
             void_p, char_p, c.POINTER(CParamValue), c.POINTER(CParamOptions), out_ptr]),
         'crom_param_destroy': (None, [void_p]),
@@ -343,6 +351,7 @@ def _declare(lib):
             c.c_double, c.c_double, c.c_double, c.POINTER(CTransform)]),
         'crom_transform_yaw': (c.c_double, [c.POINTER(CTransform)]),
         'crom_shutdown_requested': (c.c_bool, []),
+        'crom_shutdown_take_signals': (c.c_int, []),
         'crom_shutdown_request': (None, []),
         'crom_shutdown_clear': (None, []),
     }

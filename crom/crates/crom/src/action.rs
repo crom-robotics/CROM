@@ -668,6 +668,61 @@ impl BytesActionClient {
         Ok(())
     }
 
+    /// Asks for a goal and waits until it ends, all in one: waits for a server if there
+    /// is none yet, sends the goal (a message of the goal type), calls `news` with each
+    /// piece of news in order, and returns how it ended. Within `timeout` in all; past it
+    /// the server is asked to stop, and it is an [`Error::Unanswered`], as it is if nobody
+    /// serves, the goal is rejected, or the process is being shut down (Ctrl-C).
+    ///
+    /// Not for a step that must not block: there, [`BytesActionClient::send`] and
+    /// [`BytesActionClient::result`].
+    pub fn ask(
+        &mut self,
+        goal: &[u8],
+        timeout: Duration,
+        mut news: impl FnMut(&[u8]),
+    ) -> Result<(GoalStatus, &[u8]), Error> {
+        crate::run::may_wait(&self.name, "ask()", "send() and, in the cycles that follow, feedback() and result()")?;
+        let deadline = Instant::now() + timeout;
+        while !self.server_ready() {
+            if Instant::now() >= deadline {
+                return Err(Error::Unanswered {
+                    name: self.name.clone(),
+                    reason: format!("nobody serves it (waited {timeout:?})"),
+                });
+            }
+            crate::service::interrupted(&self.name)?;
+            std::thread::sleep(Duration::from_millis(2).min(deadline.saturating_duration_since(Instant::now())));
+        }
+        self.send(goal)?;
+        loop {
+            // Every piece of news, in order: whoever waits here has time for all of them.
+            self.follow()?;
+            while let Some(piece) = self.news.pop_front() {
+                news(&piece);
+            }
+            if self.outcome.is_some() {
+                let name = self.name.clone();
+                return self
+                    .result()?
+                    .ok_or(Error::Unanswered { name, reason: "the goal ended without an outcome".to_string() });
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || crate::shutdown::requested() {
+                // Nobody is waiting for it any more.
+                self.stop()?;
+                self.followed = None;
+                let reason = if left.is_zero() {
+                    format!("the goal did not end in {timeout:?}")
+                } else {
+                    "the process is shutting down".to_string()
+                };
+                return Err(Error::Unanswered { name: self.name.clone(), reason });
+            }
+            self.wait(left.min(crate::service::WAIT_SLICE))?;
+        }
+    }
+
     /// Sends a goal, which becomes the one this client follows: [`BytesActionClient::feedback`]
     /// and [`BytesActionClient::result`] speak of it. It does not wait.
     pub fn send(&mut self, goal: &[u8]) -> Result<(), Error> {
@@ -1527,35 +1582,24 @@ impl<A: Action> ActionClient<A> {
         timeout: Duration,
         mut news: impl FnMut(&A::Feedback),
     ) -> Result<Outcome<A>, Error> {
-        crate::run::may_wait(
-            self.raw.name(),
-            "ask()",
-            "send() and, in the cycles that follow, feedback() and result()",
-        )?;
-        let deadline = Instant::now() + timeout;
-        while !self.server_ready() {
-            if Instant::now() >= deadline {
-                return Err(self.unanswered(format!("nobody serves it (waited {timeout:?})")));
+        // The core's ask, of the encoded messages: one implementation for every language.
+        self.buffer.clear();
+        goal.encode(&mut self.buffer).map_err(|e| typed(self.raw.name(), e))?;
+        let name = self.raw.name().to_string();
+        let mut wrong = None;
+        let (status, result) = self.raw.ask(&self.buffer, timeout, |bytes| match A::Feedback::decode(bytes) {
+            Ok(feedback) => news(&feedback),
+            Err(e) => {
+                wrong.get_or_insert(e);
             }
-            std::thread::sleep(Duration::from_millis(2).min(deadline.saturating_duration_since(Instant::now())));
-        }
-        self.send(goal)?;
-        loop {
-            // Every piece of news, in order: whoever waits here has time for all of them.
-            self.follow()?;
-            while let Some(feedback) = self.news.pop_front() {
-                news(&feedback);
-            }
-            if let Some(outcome) = self.result()? {
-                return Ok(outcome);
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                // Nobody is waiting for it any more.
-                self.stop()?;
-                return Err(self.unanswered(format!("the goal did not end in {timeout:?}")));
-            }
-            self.raw.wait(left.min(Duration::from_millis(50)))?;
+        })?;
+        let result = A::Result::decode(result).map_err(|e| typed(&name, e))?;
+        // The goal it asked for is over: this client follows none.
+        (self.current, self.outcome) = (None, None);
+        self.news.clear();
+        match wrong {
+            Some(e) => Err(typed(&name, e)),
+            None => Ok(Outcome { status, result }),
         }
     }
 

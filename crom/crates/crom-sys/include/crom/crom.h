@@ -130,6 +130,10 @@ typedef struct crom_sample_info_t
  * long-jump. */
 typedef int64_t (* crom_fill_fn)(uint8_t * buffer, size_t capacity, void * user);
 
+/* Receives one message, encoded; `data` is only valid during the call. It must not throw or
+ * long-jump. */
+typedef void (* crom_bytes_fn)(const uint8_t * data, size_t len, void * user);
+
 /* Receives one sample; `data` is only valid during the call. It must not throw or long-jump. */
 typedef void (* crom_sample_fn)(
   const uint8_t * data, size_t len, const crom_sample_info_t * info, void * user);
@@ -641,6 +645,13 @@ crom_status_t crom_client_ask(
   crom_client_t * client, const uint8_t * data, size_t len, int64_t timeout_ns,
   const uint8_t ** answer, size_t * answer_len);
 
+/* Sends a request and waits for its answer, for at most `timeout_ns`: `*available` is false
+ * if it did not arrive in time (it may still: crom_client_take() hands it out then). Ends
+ * at once when the process is being shut down. Not for a step that must not block. */
+crom_status_t crom_client_call_wait(
+  crom_client_t * client, const uint8_t * data, size_t len, int64_t timeout_ns,
+  const uint8_t ** answer, size_t * answer_len, bool * available);
+
 /* Blocks until an answer may have arrived, for at most `timeout_ns`. Not for a step that
  * must not block. */
 crom_status_t crom_client_wait(crom_client_t * client, int64_t timeout_ns, bool * arrived);
@@ -807,6 +818,17 @@ crom_status_t crom_action_client_feedback(
 crom_status_t crom_action_client_result(
   crom_action_client_t * client, int32_t * status, const uint8_t ** data, size_t * len,
   bool * available);
+
+/* Asks for a goal and waits until it ends, all in one: waits for a server if there is
+ * none, sends the goal, gives each piece of news to `news` (may be null) in order, and
+ * says how it ended: its status (one of CROM_GOAL_*) and its result, valid until the
+ * next call on this client. Within `timeout_ns` in all; past it the server is asked to
+ * stop and it is CROM_ERR_UNANSWERED, as it is if nobody serves, the goal is rejected, or
+ * the process is being shut down. Not for a step that must not block. */
+crom_status_t crom_action_client_ask(
+  crom_action_client_t * client, const uint8_t * goal, size_t len, int64_t timeout_ns,
+  crom_bytes_fn news, void * user, int32_t * status, const uint8_t ** result,
+  size_t * result_len);
 
 /* Whether this client follows a goal that has not ended yet. */
 crom_status_t crom_action_client_busy(crom_action_client_t * client, bool * busy);
@@ -1070,6 +1092,12 @@ uint64_t crom_monotonic_ns(void);
  * component of `cycle`. Names longer than 63 bytes are cut; a trace holds 256 names. */
 crom_status_t crom_cycle_trace(
   crom_cycle_t * cycle, const char * name, uint64_t start_ns, uint64_t end_ns);
+
+/* Makes SIGINT and SIGTERM request a shutdown (crom_shutdown_requested()) instead of what
+ * they did, until the first one arrives: the second ends the process as usual. A binding
+ * whose language runs its own handlers only between calls (Python) takes the signals
+ * this way around a call that waits in the library, which then ends at once. */
+crom_status_t crom_shutdown_take_signals(void);
 
 /* Whether a shutdown was requested, by a signal a cycle handles or by crom_shutdown_request(). */
 bool crom_shutdown_requested(void);

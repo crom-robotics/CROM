@@ -38,6 +38,18 @@ use std::time::{Duration, Instant};
 /// Who asked, and which of its requests it is: 16 bytes before the message.
 pub(crate) const HEADER: usize = 16;
 
+/// How long a wait of a client sleeps at most before looking whether the process is being
+/// shut down (Ctrl-C): a wait is never longer than this past it.
+pub(crate) const WAIT_SLICE: Duration = Duration::from_millis(50);
+
+/// A wait of a client ends at once when the process is being shut down.
+pub(crate) fn interrupted(name: &str) -> Result<(), Error> {
+    if crate::shutdown::requested() {
+        return Err(Error::Unanswered { name: name.to_string(), reason: "the process is shutting down".to_string() });
+    }
+    Ok(())
+}
+
 /// A service type: what `pkg/srv/Name` describes.
 pub trait Service {
     /// ROS type name, `pkg/srv/Name`.
@@ -473,6 +485,7 @@ impl BytesClient {
             if Instant::now() >= deadline {
                 return Err(unanswered(self.movable.name(), format!("nobody serves it (waited {:?})", timeout)));
             }
+            interrupted(self.movable.name())?;
             std::thread::sleep(Duration::from_millis(2).min(deadline.saturating_duration_since(Instant::now())));
         }
         let number = self.call(request)?;
@@ -484,7 +497,28 @@ impl BytesClient {
             if left.is_zero() {
                 return Err(unanswered(self.movable.name(), format!("no answer in {:?}", timeout)));
             }
-            self.wait(left)?;
+            interrupted(self.movable.name())?;
+            self.wait(left.min(WAIT_SLICE))?;
+        }
+    }
+
+    /// Sends a request and waits for its answer, for at most `timeout`. `None` if it did
+    /// not arrive in time (it may still arrive: [`BytesClient::take`] hands it out then).
+    /// Not for a step that must not block.
+    pub fn call_wait(&mut self, request: &[u8], timeout: Duration) -> Result<Option<&[u8]>, Error> {
+        crate::run::may_wait(self.movable.name(), "call_wait()", "call() and, in a later cycle, answer()")?;
+        let number = self.call(request)?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.keep_answer_to(number)? {
+                return Ok(Some(&self.answer));
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            interrupted(self.movable.name())?;
+            self.wait(left.min(WAIT_SLICE))?;
         }
     }
 
@@ -675,20 +709,12 @@ impl<S: Service> Client<S> {
     /// not arrive in time (it may still arrive: [`Client::take`] hands it out then). Not
     /// for a step that must not block.
     pub fn call_wait(&mut self, request: &S::Request, timeout: Duration) -> Result<Option<S::Response>, Error> {
-        crate::run::may_wait(self.raw.name(), "call_wait()", "call() and, in a later cycle, answer()")?;
-        let number = self.call(request)?;
-        let deadline = Instant::now() + timeout;
-        loop {
-            while let Some((answered, response)) = self.take()? {
-                if answered == number {
-                    return Ok(Some(response));
-                }
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(None);
-            }
-            self.raw.wait(left)?;
+        self.buffer.clear();
+        request.encode(&mut self.buffer).map_err(|e| message_error(self.raw.name(), e))?;
+        let name = self.raw.name().to_string();
+        match self.raw.call_wait(&self.buffer, timeout)? {
+            Some(bytes) => S::Response::decode(bytes).map(Some).map_err(|e| message_error(&name, e)),
+            None => Ok(None),
         }
     }
 }

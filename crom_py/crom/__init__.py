@@ -709,11 +709,14 @@ class ActionClient(_Handle):
 
     def send(self, goal):
         """Send a goal, which becomes the one this client follows. It does not wait."""
+        data = self._encode_goal(goal)
+        _lib.check(_lib.lib.crom_action_client_send(self._get(), data, len(data)))
+
+    def _encode_goal(self, goal):
         if not isinstance(goal, self._action.Goal):
             raise Error(
                 Status.MESSAGE, f'expected {self._action.Goal.TYPE}, got {type(goal).__name__}')
-        data = _encode(goal)
-        _lib.check(_lib.lib.crom_action_client_send(self._get(), data, len(data)))
+        return _encode(goal)
 
     def _news(self, latest):
         heard = _lent(_lib.lib.crom_action_client_feedback, self._get(), latest)
@@ -762,41 +765,34 @@ class ActionClient(_Handle):
         (``Status.WOULD_BLOCK``): a step must not wait, or it loses its pace. There,
         :meth:`send`, :meth:`feedback` and :meth:`result`.
         """
-        if _lib.lib.crom_in_step():
-            raise Error(
-                Status.WOULD_BLOCK,
-                f'{self._name}: ask() waits; in a step use send() and, in the cycles that '
-                'follow, feedback() and result(): a step must not wait, or it loses its pace')
         if news is not None and not callable(news):
             raise Error(Status.ARGUMENT, 'news must be callable')
-        limit = _seconds_to_ns(timeout, 'timeout') / 1e9
-        deadline = time.monotonic() + limit
-        while not self.server_ready():
-            if time.monotonic() >= deadline:
-                raise Error(
-                    Status.UNANSWERED, f'{self._name}: nobody serves it (waited {limit:g} s)')
-            time.sleep(min(0.002, max(deadline - time.monotonic(), 0.0)))
-        self.send(goal)
-        happened = ctypes.c_bool()
-        while True:
-            # Every piece of news, in order: whoever waits here has time for all of them.
-            while True:
-                heard = self._news(False)
-                if heard is None:
-                    break
-                if news is not None:
-                    news(heard)
-            outcome = self.result()
-            if outcome is not None:
-                return outcome
-            left = deadline - time.monotonic()
-            if left <= 0:
-                # Nobody is waiting for it any more.
-                self.stop()
-                raise Error(
-                    Status.UNANSWERED, f'{self._name}: the goal did not end in {limit:g} s')
-            _lib.check(_lib.lib.crom_action_client_wait(
-                self._get(), int(min(left, 0.05) * 1e9), ctypes.byref(happened)))
+        data = self._encode_goal(goal)
+        thrown = []
+
+        # What the library hands over: decoded and given to `news`. An exception of `news`
+        # does not cross the library: it is raised once the goal has ended.
+        def hand_over(pointer, size, _user):
+            if thrown or news is None:
+                return
+            try:
+                news(_decode(self._action.Feedback, ctypes.string_at(pointer, size)))
+            except BaseException as error:  # noqa: B902 - given back below, whatever it is
+                thrown.append(error)
+
+        callback = _lib.BytesFn(hand_over)
+        status = ctypes.c_int32()
+        result = ctypes.c_void_p()
+        size = ctypes.c_size_t()
+        with _WaitInTheCore():
+            code = _lib.lib.crom_action_client_ask(
+                self._get(), data, len(data), _seconds_to_ns(timeout, 'timeout'), callback, None,
+                ctypes.byref(status), ctypes.byref(result), ctypes.byref(size))
+        if thrown:
+            raise thrown[0]
+        _lib.check(code)
+        how = {code: name for name, code in _ENDS.items()}.get(status.value, 'aborted')
+        return Outcome(how, _decode(self._action.Result, ctypes.string_at(result.value or 0, size.value)))
 
 
 #: The types a parameter can have, with the numbers of rcl_interfaces/msg/ParameterType.
@@ -1265,15 +1261,6 @@ class Ticket:
     seq: int
 
 
-def _refuse_in_step(name, call):
-    # A step has a pace to keep: what waits for somebody else is not for it.
-    if _lib.lib.crom_in_step():
-        raise Error(
-            Status.WOULD_BLOCK,
-            f'{name}: {call} waits; in a step use call() and, in a later cycle, answer(): '
-            'a step must not wait, or it loses its pace')
-
-
 def _view(data, size):
     # Decoded straight from memory that stays untouched until the next call.
     return (ctypes.c_ubyte * size.value).from_address(data.value) if size.value else b''
@@ -1393,14 +1380,17 @@ class Client(_Handle):
 
     def call(self, request):
         """Send a request, without waiting; return its number, which its answer carries."""
+        data = self._encode_request(request)
+        seq = ctypes.c_uint64()
+        _lib.check(_lib.lib.crom_client_call(self._get(), data, len(data), ctypes.byref(seq)))
+        return seq.value
+
+    def _encode_request(self, request):
         if not isinstance(request, self._service.Request):
             raise Error(
                 Status.MESSAGE,
                 f'expected {self._service.Request.TYPE}, got {type(request).__name__}')
-        data = _encode(request)
-        seq = ctypes.c_uint64()
-        _lib.check(_lib.lib.crom_client_call(self._get(), data, len(data), ctypes.byref(seq)))
-        return seq.value
+        return _encode(request)
 
     def take(self):
         """Return the next answer that arrived, as ``(number, response)``, or ``None``."""
@@ -1438,31 +1428,15 @@ class Client(_Handle):
         (``Status.WOULD_BLOCK``): a step must not wait, or it loses its pace. There,
         :meth:`call` and :meth:`answer`.
         """
-        _refuse_in_step(self.name, 'ask()')
-        if not isinstance(request, self._service.Request):
-            raise Error(
-                Status.MESSAGE,
-                f'expected {self._service.Request.TYPE}, got {type(request).__name__}')
-        limit = _seconds_to_ns(timeout, 'timeout') / 1e9
-        deadline = time.monotonic() + limit
-        # In slices, so that Ctrl-C is answered promptly. The request is sent once.
-        while not self.server_ready():
-            if time.monotonic() >= deadline:
-                raise Error(
-                    Status.UNANSWERED, f'{self.name}: nobody serves it (waited {limit:g} s)')
-            time.sleep(min(0.002, max(deadline - time.monotonic(), 0.0)))
-        number = self.call(request)
-        while True:
-            while True:
-                answer = self.take()
-                if answer is None:
-                    break
-                if answer[0] == number:
-                    return answer[1]
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise Error(Status.UNANSWERED, f'{self.name}: no answer in {limit:g} s')
-            self.wait(left)
+        data = self._encode_request(request)
+        answer = ctypes.c_void_p()
+        size = ctypes.c_size_t()
+        with _WaitInTheCore():
+            code = _lib.lib.crom_client_ask(
+                self._get(), data, len(data), _seconds_to_ns(timeout, 'timeout'),
+                ctypes.byref(answer), ctypes.byref(size))
+        _lib.check(code)
+        return _decode(self._service.Response, ctypes.string_at(answer.value or 0, size.value))
 
     def call_wait(self, request, timeout):
         """Send a request and wait for its answer, for at most ``timeout`` seconds.
@@ -1470,20 +1444,18 @@ class Client(_Handle):
         Returns ``None`` if it did not arrive in time (it may still arrive: :meth:`take`
         hands it out then). Not for a step that must not block.
         """
-        _refuse_in_step(self.name, 'call_wait()')
-        deadline = time.monotonic() + _seconds_to_ns(timeout, 'timeout') / 1e9
-        number = self.call(request)
-        while True:
-            while True:
-                answer = self.take()
-                if answer is None:
-                    break
-                if answer[0] == number:
-                    return answer[1]
-            left = deadline - time.monotonic()
-            if left <= 0:
-                return None
-            self.wait(left)
+        data = self._encode_request(request)
+        answer = ctypes.c_void_p()
+        size = ctypes.c_size_t()
+        available = ctypes.c_bool()
+        with _WaitInTheCore():
+            code = _lib.lib.crom_client_call_wait(
+                self._get(), data, len(data), _seconds_to_ns(timeout, 'timeout'),
+                ctypes.byref(answer), ctypes.byref(size), ctypes.byref(available))
+        _lib.check(code)
+        if not available.value:
+            return None
+        return _decode(self._service.Response, ctypes.string_at(answer.value or 0, size.value))
 
     def answer(self):
         """Return the answer to the last request sent with :meth:`call`, once.
@@ -2038,6 +2010,36 @@ def _handles(step, inputs):
     if not all(isinstance(i, In) for i in inputs):
         raise Error(Status.ARGUMENT, 'the inputs of a run must be crom.In objects')
     return (ctypes.c_void_p * len(inputs))(*(i._get() for i in inputs)), len(inputs)
+
+
+class _WaitInTheCore:
+    """Around a call that waits inside the library: Ctrl-C ends the wait at once.
+
+    Python runs its signal handlers only between calls, so the library takes SIGINT and
+    SIGTERM while it waits (the wait then ends with a shutdown requested), and they are
+    given back to the interpreter after; a signal that came is raised as Python would.
+    Only the main thread receives signals, so only there is anything done.
+    """
+
+    def __enter__(self):
+        self._previous = {}
+        if threading.current_thread() is threading.main_thread():
+            self._previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+            self._before = _lib.lib.crom_shutdown_requested()
+            _lib.check(_lib.lib.crom_shutdown_take_signals())
+        return self
+
+    def __exit__(self, kind, error, trace):
+        if not self._previous:
+            return False
+        for number, handler in self._previous.items():
+            if handler is not None:
+                signal.signal(number, handler)
+        if not self._before and _lib.lib.crom_shutdown_requested():
+            # The signal was for this program: as Python would have said it.
+            _lib.lib.crom_shutdown_clear()
+            raise KeyboardInterrupt
+        return False
 
 
 class _Signals:

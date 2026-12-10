@@ -295,3 +295,69 @@ fn misuse_is_refused_and_harms_nobody() {
         crom_client_destroy(client);
     }
 }
+
+struct Shared<T>(*mut T);
+unsafe impl<T> Send for Shared<T> {}
+
+#[test]
+fn sending_and_waiting_for_the_answer_is_one_call_of_the_core() {
+    let t = Test::new();
+    let (server, client) = (t.server("/add"), t.client("/add"));
+    let serving = Shared(server);
+    // A server that answers the sum of what it is asked, once.
+    let answerer = std::thread::spawn(move || {
+        let server = serving;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if let Some((values, ticket)) = take_request(server.0) {
+                reply(server.0, &ticket, &[values.iter().sum()]);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("no request came");
+    });
+    let request = encode(&[2, 3]);
+    let (mut data, mut len, mut available) = (null(), 0, false);
+    unsafe {
+        let code = crom_client_call_wait(
+            client,
+            request.as_ptr(),
+            request.len(),
+            10_000_000_000,
+            &mut data,
+            &mut len,
+            &mut available,
+        );
+        assert_eq!(code, CROM_OK, "{}", last_error());
+        assert!(available);
+        assert_eq!(decode(std::slice::from_raw_parts(data, len)), [5]);
+    }
+    answerer.join().unwrap();
+    unsafe {
+        // Nobody answers now: not available after the time given, and no error.
+        let started = std::time::Instant::now();
+        let code = crom_client_call_wait(
+            client,
+            request.as_ptr(),
+            request.len(),
+            50_000_000,
+            &mut data,
+            &mut len,
+            &mut available,
+        );
+        assert_eq!(code, CROM_OK, "{}", last_error());
+        assert!(!available && started.elapsed() >= std::time::Duration::from_millis(50));
+        for code in [
+            crom_client_call_wait(null_mut(), request.as_ptr(), request.len(), 0, &mut data, &mut len, &mut available),
+            crom_client_call_wait(client, null(), 4, 0, &mut data, &mut len, &mut available),
+            crom_client_call_wait(client, request.as_ptr(), request.len(), 0, null_mut(), &mut len, &mut available),
+            crom_client_call_wait(client, request.as_ptr(), request.len(), 0, &mut data, null_mut(), &mut available),
+            crom_client_call_wait(client, request.as_ptr(), request.len(), 0, &mut data, &mut len, null_mut()),
+        ] {
+            assert_eq!(code, CROM_ERR_ARGUMENT);
+        }
+        crom_client_destroy(client);
+        crom_server_destroy(server);
+    }
+}
