@@ -169,6 +169,12 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 impl StatusWriter {
     /// Creates the status file of component `name` in `dir` (created if missing).
     pub fn create(dir: &Path, name: &str) -> Result<Self> {
+        Self::create_with(dir, name, None)
+    }
+
+    /// Like [`StatusWriter::create`], with what the page says from the start: whoever finds
+    /// the page finds it, never a page that says nothing yet.
+    pub fn create_with(dir: &Path, name: &str, initial: Option<&CycleStatus>) -> Result<Self> {
         if name.is_empty() || name.len() > MAX_STATUS_NAME {
             return Err(Error::InvalidName);
         }
@@ -205,6 +211,9 @@ impl StatusWriter {
         writer.word64(OFF_ID).store(id, SeqCst);
         writer.word64(OFF_ACK_SEQ).store(u64::MAX, SeqCst);
         writer.word32(OFF_VERSION).store(VERSION, SeqCst);
+        if let Some(initial) = initial {
+            writer.write(initial);
+        }
         // Last: a reader takes the file as complete from here on.
         writer.word32(OFF_MAGIC).store(MAGIC, SeqCst);
         Ok(writer)
@@ -547,6 +556,13 @@ pub fn scan_status(dir: &Path) -> Result<Vec<(PathBuf, StatusInfo)>> {
             found.push((path, info));
         }
     }
-    found.sort_by(|a, b| a.0.cmp(&b.0));
+    // In the order they were made: by process, then by number (`<pid>-<n>`), as numbers.
+    found.sort_by_key(|(path, _)| (made_order(path), path.clone()));
     Ok(found)
+}
+
+// The process and the number in the name of a status file; past the rest if it has none.
+fn made_order(path: &Path) -> (u64, u64) {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    stem.split_once('-').and_then(|(pid, n)| Some((pid.parse().ok()?, n.parse().ok()?))).unwrap_or((u64::MAX, u64::MAX))
 }

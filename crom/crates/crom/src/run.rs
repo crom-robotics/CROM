@@ -894,8 +894,6 @@ impl Cycle {
             name = format!("{name}:{cycle_name}");
         }
         cycle.label.clone_from(&name);
-        let writer = StatusWriter::create(&component.domain().status_dir(), &name).map_err(Error::Shm)?;
-        cycle.status = Some(Arc::new(writer));
         let trace = TraceWriter::create(&component.domain().trace_dir(), &name, crom_shm::DEFAULT_TRACE_CAPACITY);
         cycle.trace = Some(trace.map_err(Error::Shm)?);
         cycle.clock = Some(component.clock().clone());
@@ -923,7 +921,12 @@ impl Cycle {
             cycle.state = now;
             cycle.startup = path(now, schedule.start);
         }
-        cycle.publish(CYCLE_RUNNING);
+        // Seen from outside only once it says where the component is: made here, and the
+        // state written at once.
+        let initial = cycle.status_now(CYCLE_RUNNING);
+        let writer =
+            StatusWriter::create_with(&component.domain().status_dir(), &name, Some(&initial)).map_err(Error::Shm)?;
+        cycle.status = Some(Arc::new(writer));
         Ok(cycle)
     }
 
@@ -990,9 +993,15 @@ impl Cycle {
 
     // Tells the monitoring tools. Words in shared memory: no system call but the clock.
     fn publish(&self, state: u64) {
-        let Some(status) = &self.status else { return };
+        if let Some(status) = &self.status {
+            status.write(&self.status_now(state));
+        }
+    }
+
+    // What the status page says of these cycles now.
+    fn status_now(&self, state: u64) -> CycleStatus {
         let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
-        status.write(&CycleStatus {
+        CycleStatus {
             period_ns: ns(self.schedule.period),
             deadline_ns: ns(self.deadline),
             cycle: self.number,
@@ -1008,7 +1017,7 @@ impl Cycle {
             state,
             rt_priority: self.report.realtime.and_then(|p| u64::try_from(p).ok()).unwrap_or(0),
             lifecycle: self.state as u64,
-        });
+        }
     }
 
     /// Waits until the next cycle has to start and takes the picture of the inputs.

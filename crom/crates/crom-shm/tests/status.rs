@@ -98,6 +98,29 @@ fn what_is_written_is_what_is_read() {
 }
 
 #[test]
+fn a_page_made_with_what_it_says_is_never_found_saying_nothing() {
+    let dir = TestDir::new("status-initial");
+    let sub = dir.path().join("status");
+    // Whoever looks while it is made finds no page, or one that says it all.
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            while !stop.load(Ordering::SeqCst) {
+                for (_, info) in scan_status(&sub).unwrap_or_default() {
+                    assert_eq!(info.status, all(3), "found a page that does not say it all yet");
+                }
+            }
+        });
+        for _ in 0..200 {
+            let writer = StatusWriter::create_with(&sub, "/robot/fresh", Some(&all(3))).unwrap();
+            drop(writer);
+        }
+        stop.store(true, Ordering::SeqCst);
+    });
+    std::fs::remove_dir(&sub).unwrap();
+}
+
+#[test]
 fn names_have_limits() {
     let dir = TestDir::new("status-names");
     assert!(matches!(StatusWriter::create(dir.path(), ""), Err(crom_shm::Error::InvalidName)));
