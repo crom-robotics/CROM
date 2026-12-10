@@ -35,7 +35,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Largest request and answer of the parameter services.
-const CAPACITY: usize = 64 * 1024;
+// Answers start this large and grow when one does not fit: most are a few hundred bytes.
+const CAPACITY: usize = 4 * 1024;
+// Clients at once of each service: tools, lifecycle managers, dashboards.
+const CLIENTS: u32 = 32;
+// Answers kept for clients that did not look yet: they look at once.
+const ANSWERS_KEPT: u32 = 8;
 /// Changes kept on `/parameter_events` for whoever looks later.
 const EVENTS: u32 = 64;
 /// Longest name of a parameter.
@@ -690,7 +695,7 @@ impl Services {
     // `None` where the interfaces of `rcl_interfaces` are not installed: the parameters
     // work all the same, seen and changed from inside the component only.
     fn create<S: Source>(component: &Component<S>, node: &str) -> Option<Self> {
-        let options = Options { capacity: CAPACITY, ..Options::default() };
+        let options = Options { capacity: CAPACITY, max_readers: CLIENTS, history: ANSWERS_KEPT, ..Options::default() };
         let serve = |name: &str, service: &str| {
             let service = format!("rcl_interfaces/srv/{service}");
             component.serve_bytes_shared(&format!("{node}/{name}"), &service, options).ok()
@@ -829,7 +834,7 @@ impl State {
             Ok(())
         });
         if written.is_ok() {
-            let _ = events.set(&self.buffer);
+            let _ = events.set_growing(&self.buffer);
         }
     }
 }

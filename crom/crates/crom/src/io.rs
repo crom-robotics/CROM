@@ -861,6 +861,22 @@ impl RawOut {
         Ok(())
     }
 
+    /// Writes messages of up to `capacity` bytes from now on: a new writer of the same
+    /// topic, which its readers find as any writer that arrives; the old one goes. On
+    /// error nothing changes.
+    pub(crate) fn grow(&mut self, capacity: usize) -> Result<(), Error> {
+        let options = Options { capacity, ..self.options };
+        let record = EndpointRecord { capacity: capacity as u64, ..self.record.clone() };
+        let (record, writer, history, file) = Self::open(&self.domain, record, &options)?;
+        self.record = record;
+        self.options = options;
+        // The old record goes before the old slot, whose closing announces it.
+        self._file = file;
+        self.writer = writer;
+        self.history = history;
+        Ok(())
+    }
+
     /// Does what was asked of it from outside (`crom remap`), if anything: whether it
     /// writes elsewhere now. One load when nothing was asked. An output does not wait
     /// for data: it is the one that brings it.
@@ -1663,6 +1679,18 @@ pub struct BytesOut {
 impl BytesOut {
     pub(crate) fn new(raw: RawOut) -> Self {
         BytesOut { raw }
+    }
+
+    /// Publishes `bytes`, making room for them if they do not fit: for what the library
+    /// publishes for a component, small most of the time. See `RawOut::grow`.
+    pub(crate) fn set_growing(&mut self, bytes: &[u8]) -> Result<u64, Error> {
+        match self.raw.set(bytes) {
+            Err(Error::TooLarge { len, capacity, .. }) => {
+                self.raw.grow(len.next_power_of_two().max(capacity.saturating_mul(2)))?;
+                self.raw.set(bytes)
+            }
+            other => other,
+        }
     }
 
     /// Fully qualified topic name.

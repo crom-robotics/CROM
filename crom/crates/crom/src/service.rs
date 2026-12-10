@@ -126,6 +126,9 @@ pub struct BytesServer {
     inbox: Inbox,
     buffer: Vec<u8>,
     movable: Movable,
+    // Starts small and makes room for an answer that does not fit: what the library serves
+    // for a component (its parameters), whose answers are small but can be long.
+    grows: bool,
 }
 
 /// What lets a service or an action be pointed elsewhere from outside (`crom remap`), as
@@ -261,8 +264,8 @@ fn reply_topic(service: &str) -> String {
 }
 
 impl BytesServer {
-    pub(crate) fn new(requests: RawIn, replies: RawOut, movable: Movable) -> Self {
-        BytesServer { requests, replies, inbox: Inbox::default(), buffer: Vec::new(), movable }
+    pub(crate) fn new(requests: RawIn, replies: RawOut, movable: Movable, grows: bool) -> Self {
+        BytesServer { requests, replies, inbox: Inbox::default(), buffer: Vec::new(), movable, grows }
     }
 
     /// Fully qualified name of the service.
@@ -320,7 +323,14 @@ impl BytesServer {
         self.buffer.clear();
         self.buffer.extend_from_slice(&header(ticket.client, ticket.seq));
         self.buffer.extend_from_slice(response);
-        self.replies.set(&self.buffer).map(|_| ())
+        match self.replies.set(&self.buffer) {
+            // Room made for it, and sent: the clients find the larger writer by themselves.
+            Err(Error::TooLarge { len, capacity, .. }) if self.grows => {
+                self.replies.grow(len.next_power_of_two().max(capacity.saturating_mul(2)))?;
+                self.replies.set(&self.buffer).map(|_| ())
+            }
+            other => other.map(|_| ()),
+        }
     }
 
     /// Largest request and largest response, in bytes.

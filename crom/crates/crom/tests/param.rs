@@ -689,3 +689,66 @@ fn without_the_interfaces_parameters_still_work_inside_the_component() {
     let records = crom_core::endpoint::scan(&t.domain().endpoints_dir()).unwrap();
     assert!(records.is_empty(), "{records:?}");
 }
+
+// What the parameter services of `node` take in shared memory, in bytes: their answers
+// (the requests are written, and paid for, by the clients).
+fn parameter_memory(dir: &std::path::Path, node: &str) -> u64 {
+    let prefix = format!("%2F{node}%2F");
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with(&prefix) && name.contains("_crom_reply")
+        })
+        .map(|e| e.metadata().unwrap().len())
+        .sum()
+}
+
+#[test]
+fn long_answers_of_the_parameters_grow_their_room_and_small_ones_take_little() {
+    let t = TestDomain::new();
+    let mut c = t.component("big");
+    let mut asker = t.component("tool");
+    let mut tool = Tool::new(&mut asker, "/big");
+    // Many parameters with long names and descriptions, and a long text.
+    let names: Vec<String> = (0..300).map(|i| format!("group_{}.a_rather_long_parameter_name_{i}", i % 7)).collect();
+    let mut params: Vec<_> = names
+        .iter()
+        .map(|name| {
+            c.param_with(name, 1i64, ParamOptions::new().description(&"what it is for, said at length ".repeat(4)))
+                .unwrap()
+        })
+        .collect();
+    let long = "x".repeat(20_000);
+    let mut text = c.param("text", long.clone()).unwrap();
+    assert!(tool.ready());
+    // Small until something long is asked: a few hundred kilobytes for every service.
+    let before = parameter_memory(&t.dir, "big");
+    assert!(before < 2 * 1024 * 1024, "{before} bytes before anything long was asked");
+    let serve = || c.serve_parameters();
+
+    // Every answer comes whole, however long.
+    let (listed, _) = tool.list(&[], 0, &serve);
+    assert_eq!(listed.len(), 301);
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let described = tool.describe(&refs, &serve);
+    assert_eq!(described.len(), 300);
+    assert!(described.iter().all(|d| d.description.starts_with("what it is for")));
+    assert_eq!(tool.get(&["text"], &serve), [Some(ParamValue::String(long.clone()))]);
+    // And so does the change of a long one, told on /parameter_events.
+    tool.events();
+    let other = "y".repeat(30_000);
+    assert_eq!(tool.set(&[("text", Some(ParamValue::String(other.clone())))], &serve), [Ok(())]);
+    let told = tool.events();
+    assert!(
+        told.iter().any(|(_, _, changed)| changed == &[named("text", ParamValue::String(other.clone()))]),
+        "{}",
+        told.len()
+    );
+    // Only what grew takes more.
+    let after = parameter_memory(&t.dir, "big");
+    assert!(after < 8 * 1024 * 1024, "{after} bytes after the long answers");
+    assert_eq!(text.get(), &other);
+    params.clear();
+}

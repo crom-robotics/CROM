@@ -636,7 +636,9 @@ impl<S: Source> Component<S> {
         // nothing asked once the server can be seen is thrown away.
         let replies = RawOut::create(&self.domain, reply, &Options { history, ..inner })?;
         let file = EndpointFile::publish(&self.domain.endpoints_dir(), &service)?;
-        Ok(BytesServer::new(requests, replies, Movable::new(&self.domain, service, Some(file), kind)))
+        // What the library serves for a component starts small and grows if it has to.
+        let grows = kind.is_none();
+        Ok(BytesServer::new(requests, replies, Movable::new(&self.domain, service, Some(file), kind), grows))
     }
 
     /// Makes requests to a service whose type is only known by name, as encoded messages.
