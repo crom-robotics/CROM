@@ -40,6 +40,7 @@ package body Crom is
          when 8 => raise Shm_Error with Text;
          when 9 => raise IO_Error with Text;
          when 14 => raise Closed_Error with Text;
+         when 15 => raise Activity_Error with Text;
          when others => raise Internal_Error with Text;
       end case;
    end Check;

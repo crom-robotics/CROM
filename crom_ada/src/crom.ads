@@ -53,6 +53,8 @@ package Crom is
    Shm_Error : exception;
    --  The system is sealed (crom seal) and this is not in the seal.
    Closed_Error : exception;
+   --  A port used outside the activity it belongs to.
+   Activity_Error : exception;
    --  File system failure.
    IO_Error : exception;
    --  A defect inside CROM was contained.
@@ -283,7 +285,8 @@ package Crom is
       By_Max_Cycles,  --  the cycles of the schedule were done
       By_Finalized,   --  the component (its group) was shut down
       By_Deadline_Missed,  --  On_Miss is Stop, and the deadline was missed that often
-      By_Stale);           --  On_Stale is Stop, and an input was stale that long
+      By_Stale,            --  On_Stale is Stop, and an input was stale that long
+      By_Together);        --  another activity of the same run ended
 
    --  What happened during a run.
    type Run_Report is record

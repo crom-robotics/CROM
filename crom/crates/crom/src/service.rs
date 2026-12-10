@@ -322,6 +322,11 @@ impl BytesServer {
         Ok(self.inbox.pop().map(|(client, seq, body)| (body, Ticket { client, seq })))
     }
 
+    /// Whether a request is waiting to be taken.
+    pub(crate) fn waiting(&mut self) -> bool {
+        self.inbox.refill(&mut self.requests, None).is_ok() && !self.inbox.items.is_empty()
+    }
+
     /// Answers the request `ticket` came with.
     pub fn reply(&mut self, ticket: Ticket, response: &[u8]) -> Result<(), Error> {
         self.outside();

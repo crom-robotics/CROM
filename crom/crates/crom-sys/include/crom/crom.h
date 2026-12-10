@@ -74,7 +74,10 @@ typedef enum crom_status_t
   CROM_ERR_TRANSFORM = 13,
   /* The system is sealed (crom seal) and this is not in what was sealed: a component, a
    * port or a remapping. Nothing was made or changed. */
-  CROM_ERR_CLOSED = 14
+  CROM_ERR_CLOSED = 14,
+  /* A port used outside the activity it belongs to: written from another thread while
+   * its activity runs, or given to a second activity. Nothing was written. */
+  CROM_ERR_ACTIVITY = 15
 } crom_status_t;
 
 /* A component: it appears on the ROS graph as a node. */
@@ -517,7 +520,9 @@ typedef enum crom_stop_t
   /* The deadline kept being missed, and the schedule said to stop. */
   CROM_STOP_DEADLINE_MISSED = 4,
   /* An input kept being stale, and the schedule said to stop. */
-  CROM_STOP_STALE = 5
+  CROM_STOP_STALE = 5,
+  /* Another activity of the same run ended, and the run ended with it. */
+  CROM_STOP_TOGETHER = 6
 } crom_stop_t;
 
 /* What crom_cycle_begin() found. */

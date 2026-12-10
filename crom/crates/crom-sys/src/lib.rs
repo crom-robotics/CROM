@@ -71,6 +71,8 @@ pub const CROM_ERR_WOULD_BLOCK: crom_status_t = 12;
 pub const CROM_ERR_TRANSFORM: crom_status_t = 13;
 /// The system is sealed and this is not in what was sealed.
 pub const CROM_ERR_CLOSED: crom_status_t = 14;
+/// A port used outside the activity it belongs to.
+pub const CROM_ERR_ACTIVITY: crom_status_t = 15;
 
 // The transform buffers of a component: its cycles take in what arrived when they begin.
 type TfList = Arc<Mutex<Vec<Weak<Mutex<TfBuffer>>>>>;
@@ -181,6 +183,7 @@ impl From<Error> for Fail {
             Error::Name(_) | Error::Remap { .. } => CROM_ERR_NAME,
             Error::Domain(_) => CROM_ERR_DOMAIN,
             Error::Closed { .. } => CROM_ERR_CLOSED,
+            Error::Activity { .. } => CROM_ERR_ACTIVITY,
             Error::Type(_) => CROM_ERR_TYPE,
             Error::TypeMismatch { .. } => CROM_ERR_TYPE_MISMATCH,
             Error::TooLarge { .. } => CROM_ERR_TOO_LARGE,
@@ -1324,6 +1327,8 @@ pub const CROM_STOP_MAX_CYCLES: i32 = 2;
 pub const CROM_STOP_DEADLINE_MISSED: i32 = 4;
 /// An input kept being stale, and the schedule said to stop.
 pub const CROM_STOP_STALE: i32 = 5;
+/// Another activity of the same run ended, and the run ended with it.
+pub const CROM_STOP_TOGETHER: i32 = 6;
 
 /// What `crom_cycle_begin` found.
 #[repr(C)]
@@ -1427,6 +1432,7 @@ fn stop_code(stop: Stop) -> i32 {
         Stop::Finalized => CROM_STOP_FINALIZED,
         Stop::DeadlineMissed => CROM_STOP_DEADLINE_MISSED,
         Stop::Stale => CROM_STOP_STALE,
+        Stop::Together => CROM_STOP_TOGETHER,
     }
 }
 

@@ -18,6 +18,7 @@ use crate::clock::{Clock, ClockSource};
 use crate::component::Component;
 use crate::describe::DurationText;
 use crate::error::Error;
+use crate::group::Entry;
 use crate::io::now_ns;
 use crate::lifecycle::LifecycleServices;
 use crate::param::ParamShared;
@@ -121,6 +122,13 @@ pub trait Port {
     fn prepare_realtime(&mut self) -> Result<(), Error> {
         Ok(())
     }
+
+    /// Makes the port belong to an activity (D-87): an output is then written only by the
+    /// thread of that activity while it runs, or it is [`Error::Activity`]. Nothing by
+    /// default: inputs are read by whoever holds them.
+    fn adopt(&mut self, _owner: &Arc<crate::Owner>) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 /// The inputs and outputs handed to [`Component::run`]: one, a tuple of up to twelve,
@@ -134,15 +142,36 @@ impl Ports for () {
     fn each(&mut self, _f: &mut dyn FnMut(&mut dyn Port)) {}
 }
 
-impl<P: Port> Ports for &mut P {
-    fn each(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
-        f(&mut **self);
+// A port lent is a port: ports go to a cycle by value (an activity keeps them) or lent.
+impl<P: Port + ?Sized> Port for &mut P {
+    fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
+        (**self).begin_cycle(now_ns)
+    }
+
+    fn end_cycle(&mut self) {
+        (**self).end_cycle();
+    }
+
+    fn port_topic(&self) -> &str {
+        (**self).port_topic()
+    }
+
+    fn between_cycles(&mut self) {
+        (**self).between_cycles();
+    }
+
+    fn prepare_realtime(&mut self) -> Result<(), Error> {
+        (**self).prepare_realtime()
+    }
+
+    fn adopt(&mut self, owner: &Arc<crate::Owner>) -> Result<(), Error> {
+        (**self).adopt(owner)
     }
 }
 
-impl Ports for &mut dyn Port {
+impl<P: Port> Ports for P {
     fn each(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
-        f(&mut **self);
+        f(self);
     }
 }
 
@@ -164,9 +193,9 @@ impl Ports for Vec<&mut dyn Port> {
 
 macro_rules! ports_for_tuple {
     ($($name:ident $index:tt),+) => {
-        impl<$($name: Port),+> Ports for ($(&mut $name,)+) {
+        impl<$($name: Port),+> Ports for ($($name,)+) {
             fn each(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
-                $(f(&mut *self.$index);)+
+                $(f(&mut self.$index);)+
             }
         }
     };
@@ -585,6 +614,8 @@ pub enum Stop {
     DeadlineMissed,
     /// An input kept breaking its freshness contract, and [`Schedule::on_stale`] said to stop.
     Stale,
+    /// Another activity of the same [`crate::run`] ended, and the run ends with it (D-87).
+    Together,
 }
 
 /// What the cycles of a component do when they keep missing their deadline, or when an
@@ -723,6 +754,10 @@ pub struct Cycle {
     follows: bool,
     // A step of the group counted in, from the moment it is let start to its end.
     entered: bool,
+    // This cycle holds the steps of the group out while a transition is made (D-87).
+    holding: bool,
+    // Ends these cycles when another activity of the same run ends (D-87).
+    together: Option<Arc<std::sync::atomic::AtomicBool>>,
     // The leader's own transition up to undo, because a follower refused it.
     rollback: Option<Transition>,
     // The name these cycles hold among those of their component, given back at the end.
@@ -755,6 +790,7 @@ impl Drop for Cycle {
             STEPS.with(|steps| steps.set(steps.get().saturating_sub(1)));
         }
         self.leave_step();
+        self.release();
         if let Some(life) = &self.life {
             life.cycle_ended();
         }
@@ -870,6 +906,8 @@ impl Cycle {
             life: None,
             follows: false,
             entered: false,
+            holding: false,
+            together: None,
             rollback: None,
             held_name: None,
             pace: None,
@@ -1119,6 +1157,11 @@ impl Cycle {
             if shutdown::requested() && !self.driven {
                 return Ok(self.finish(Stop::Shutdown));
             }
+            if self.together.as_ref().is_some_and(|t| t.load(Ordering::SeqCst)) {
+                // The component shut down ends them all for that reason, not for each other.
+                let finalized = self.life.as_ref().is_some_and(|life| life.state() == State::Finalized);
+                return Ok(self.finish(if finalized { Stop::Finalized } else { Stop::Together }));
+            }
             // The life cycle first: what is still to do to reach the starting state, then
             // what was asked from outside. Cycles besides the main one only look at where
             // the main one took the component.
@@ -1187,10 +1230,11 @@ impl Cycle {
                     let turn = self.acknowledge(state.sequence(), next);
                     if now >= next && turn == Some(state.turn) {
                         self.scheduled = Instant::now();
-                        if self.enter_step() {
-                            break;
+                        match self.enter_step() {
+                            Entry::Entered => break,
+                            Entry::Barrier => return Ok(self.held_out()),
+                            Entry::Inactive => continue,
                         }
-                        continue;
                     }
                     clock.wait_change(&state, SLEEP_SLICE)?;
                     continue;
@@ -1198,10 +1242,11 @@ impl Cycle {
                 if now >= next {
                     // Its deadline counts from here: computing is measured on the wall.
                     self.scheduled = Instant::now();
-                    if self.enter_step() {
-                        break;
+                    match self.enter_step() {
+                        Entry::Entered => break,
+                        Entry::Barrier => return Ok(self.held_out()),
+                        Entry::Inactive => continue,
                     }
-                    continue;
                 }
                 clock.sleep_until(next, SLEEP_SLICE)?;
                 continue;
@@ -1212,10 +1257,11 @@ impl Cycle {
             }
             let left = self.scheduled.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                if self.enter_step() {
-                    break;
+                match self.enter_step() {
+                    Entry::Entered => break,
+                    Entry::Barrier => return Ok(self.held_out()),
+                    Entry::Inactive => continue,
                 }
-                continue;
             }
             // What the ports have to do that may take system calls, once per wait and only
             // if it fits with room to spare (D-47).
@@ -1308,6 +1354,7 @@ impl Cycle {
         if let Some(back) = self.rollback.take() {
             self.awaiting = Some((Asker::Rollback, back, self.state));
             if self.schedule.managed {
+                self.hold();
                 return Some(back);
             }
             self.awaiting = None;
@@ -1338,6 +1385,8 @@ impl Cycle {
                 continue;
             };
             self.awaiting = Some((request, transition, target));
+            // No step of the group runs while a transition is made (D-87).
+            self.hold();
             // Going down, the followers first: once no step of the group is in progress.
             if crate::group::goes_down(transition) {
                 if let Some(life) = self.life.as_ref().filter(|life| life.has_members()) {
@@ -1361,7 +1410,12 @@ impl Cycle {
             return;
         }
         self.params_served = Some(now);
-        params.poll();
+        // A change waits for no step of the group to be in progress: a step sees one value
+        // from start to end, whichever cycle of the component it belongs to (D-87).
+        match &self.life {
+            Some(life) => params.poll_quiet(&mut |apply| life.quiet(&self.label, apply)),
+            None => params.poll(),
+        }
     }
 
     fn answer(&mut self, request: Asker, result: u64) {
@@ -1383,7 +1437,13 @@ impl Cycle {
     /// Accepts or refuses the transition [`Cycle::begin`] handed out. Accepted, the
     /// component is in its new state; refused, it stays where it was, and whoever asked
     /// for the transition is told.
-    pub fn transition_done(&mut self, mut accepted: bool) {
+    pub fn transition_done(&mut self, accepted: bool) {
+        self.finish_transition(accepted);
+        // Made or refused, the steps of the group go on.
+        self.release();
+    }
+
+    fn finish_transition(&mut self, mut accepted: bool) {
         let Some((request, transition, mut target)) = self.awaiting.take() else { return };
         // The error processing of ROS 2: recovered, unconfigured; not, finalized.
         if transition == Transition::Error && !accepted {
@@ -1443,16 +1503,54 @@ impl Cycle {
         self.answer(request, if accepted { TRANSITION_OK } else { TRANSITION_FAILED });
     }
 
-    // Lets a step of the group start, if the group is active: counted in until its end.
-    fn enter_step(&mut self) -> bool {
-        let Some(life) = &self.life else { return true };
+    // Lets a step of the group start, if the group is active and not held out: counted in
+    // until its end. Not entered because inactive: what the group is now is taken at the
+    // top of the loop, which also says it in the status page.
+    fn enter_step(&mut self) -> Entry {
+        let Some(life) = &self.life else { return Entry::Entered };
         if self.entered {
-            return true;
+            return Entry::Entered;
         }
-        self.entered = life.enter_step();
-        // Not entered: what the group is now is taken at the top of the loop, which also
-        // says it in the status page. Taken here, it would never be said.
-        self.entered
+        let entry = life.enter_step();
+        self.entered = entry == Entry::Entered;
+        entry
+    }
+
+    // A cycle held because a transition or a change of parameters is under way: counted
+    // as held, the schedule goes on, and nothing waits (a real-time cycle never does).
+    fn held_out(&mut self) -> Begin {
+        self.idled = false;
+        self.number += 1;
+        let started = Instant::now();
+        let late = started.saturating_duration_since(self.scheduled);
+        self.last_late = late;
+        let tick = Tick { cycle: self.number, now_ns: self.clock.as_ref().map_or_else(now_ns, Clock::now_ns), late };
+        self.report.held += 1;
+        if let Some(trace) = &self.trace {
+            let now = self.mono_ns(started);
+            trace.record(crom_shm::SPAN_HELD, now, now, self.mono_ns(self.scheduled));
+        }
+        self.advance(CYCLE_HELD);
+        Begin::Held(tick)
+    }
+
+    // Holds the steps of the group out for a transition, if other cycles may be in one.
+    fn hold(&mut self) {
+        if self.holding {
+            return;
+        }
+        if let Some(life) = &self.life {
+            life.hold(&self.label);
+            self.holding = true;
+        }
+    }
+
+    fn release(&mut self) {
+        if std::mem::take(&mut self.holding) {
+            if let Some(life) = &self.life {
+                life.release();
+            }
+        }
     }
 
     fn leave_step(&mut self) {
@@ -2162,23 +2260,45 @@ impl<S: Source> Component<S> {
         mut step: impl FnMut(&Ctx<'_>, &mut P) -> Result<(), Error>,
     ) -> Result<RunReport, Error> {
         let mut cycle = Cycle::for_component_as(self, name, schedule.managed(false))?;
+        cycle.run_steps(&mut ports, &mut step)
+    }
+}
+
+impl Cycle {
+    // The cycles of a step that follows the life cycle of its component, until they end:
+    // what `run_as` and an activity do.
+    pub(crate) fn run_steps<P: Ports + ?Sized>(
+        &mut self,
+        ports: &mut P,
+        step: &mut dyn FnMut(&Ctx<'_>, &mut P) -> Result<(), Error>,
+    ) -> Result<RunReport, Error> {
+        let period = self.schedule.period;
         loop {
-            match cycle.begin(&mut ports)? {
+            match self.begin(ports)? {
                 Begin::Step(tick) => {
-                    let ctx =
-                        Ctx { tick, period: schedule.period, stop: Cell::new(false), trace: cycle.trace.as_ref() };
-                    let result = step(&ctx, &mut ports);
+                    let ctx = Ctx { tick, period, stop: Cell::new(false), trace: self.trace.as_ref() };
+                    let result = step(&ctx, ports);
                     let stop = ctx.stop.get();
-                    cycle.end(&mut ports);
+                    self.end(ports);
                     result?;
                     if stop {
-                        cycle.stop();
+                        self.stop();
                     }
                 }
                 Begin::Held(_) | Begin::Transition(_) | Begin::Rest => {}
-                Begin::Stop(_) => return Ok(cycle.report()),
+                Begin::Stop(_) => return Ok(self.report()),
             }
         }
+    }
+
+    // Ends these cycles when `together` is set: the other activities of a run (D-87).
+    pub(crate) fn end_with(&mut self, together: &Arc<std::sync::atomic::AtomicBool>) {
+        self.together = Some(together.clone());
+    }
+
+    // What these cycles are called in what is said about them.
+    pub(crate) fn label(&self) -> &str {
+        &self.label
     }
 }
 

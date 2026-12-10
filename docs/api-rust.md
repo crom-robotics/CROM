@@ -269,10 +269,32 @@ fast_sequence.add(&controller, &mut scan, command)?.cycle("fast").hz(50.0);
 A component can have other cycles besides its main ones, each with a name, its rate and its
 thread: `/component:name` in `crom ps` and `crom trace`. The component has one life cycle:
 its main cycles take it through it, and the others follow (their step runs while the
-component is active; `component.state()` tells). The parameters are served by the main
-cycles, between their steps; a step of the others that needs one value from start to end
-reads it once. A component has one cycle with each name at a time, and one main cycle.
-`two_rates.rs` in `crom_examples` is a complete program.
+component is active; `component.state()` tells). No step of any of them runs while a
+transition is made or a change of parameters is applied: one that would start meanwhile
+holds its cycle instead of waiting. A component has one cycle with each name at a time,
+and one main cycle. `two_rates.rs` in `crom_examples` is a complete program.
+
+### Activities: threads CROM makes
+
+```rust
+let mut control = base.activity("control", Schedule::every(ms(2))?.deadline(us(500)).realtime(Realtime::Required))?;
+control.step((encoders, motors), |ctx, (encoders, motors)| { /* ... */ Ok(()) })?;
+let mut plan = base.activity("plan", Schedule::hz(10.0).unwrap())?;
+plan.step(cmd_vel, |ctx, cmd_vel| { /* ... */ Ok(()) })?;
+let reports = crom::run(&base, vec![control, plan])?;  // or crom::run_managed(&base, start, on_transition, ...)
+```
+
+An activity is one way a component runs: its schedule (rate, deadline, real time, processor),
+its ports and its step, in a thread CROM makes, prioritizes and stops: nobody writes a
+thread, a lock or a barrier. The ports given to `step` become the activity's: while it
+runs, its outputs are written from its step only (`Error::Activity` otherwise, from another
+activity or from anywhere else), and its inputs show, during each step, what their topics
+held when its cycle began. `crom::run` runs them until one ends (`ctx.stop()`, an error, the
+component shut down, Ctrl-C): the others end with it (`Stop::Together`), and the first
+error is returned. The thread that calls it looks after the life cycle and the parameters,
+with no step of any activity in progress: an activity that would start a step meanwhile
+holds that cycle (counted in `held`), so one in real time never waits. `activities.rs` in
+`crom_examples` is a complete program.
 
 `crom::Cycle` gives the same cycles one at a time (`begin`, `end`), for code that has to
 drive the loop itself.

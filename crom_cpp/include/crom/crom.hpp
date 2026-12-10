@@ -1722,6 +1722,8 @@ enum class Stop
   DeadlineMissed = CROM_STOP_DEADLINE_MISSED,
   /// An input was stale as long as Schedule::on_stale() allows, with Miss::Stop.
   Stale = CROM_STOP_STALE,
+  /// Another activity of the same run ended, and the run ended with it.
+  Together = CROM_STOP_TOGETHER,
 };
 
 /// What happened during a run.

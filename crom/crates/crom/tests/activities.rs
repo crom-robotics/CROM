@@ -1,0 +1,444 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Activities (D-87): several ways one component runs, each in a thread CROM makes, with
+//! one life cycle that never overlaps a step of any of them.
+
+use crom::{
+    Component, Domain, Error, Message, MessageError, Port, Ports, Schedule, State, Stop, Transition, TRANSITION_OK,
+};
+use crom_idl::MemorySource;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const TEXT: &str = "test_msgs/msg/Text";
+const LONG: Duration = Duration::from_secs(20);
+
+struct TestDomain {
+    dir: PathBuf,
+}
+
+impl TestDomain {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-activity-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        TestDomain { dir }
+    }
+
+    fn domain(&self) -> Domain {
+        Domain::with_dir(7, &self.dir).unwrap()
+    }
+
+    fn component(&self, name: &str) -> Component<MemorySource> {
+        let mut source = MemorySource::new();
+        source.insert(TEXT, "string data");
+        Component::builder(name).domain(self.domain()).interfaces(source).build().unwrap()
+    }
+
+    fn status_of(&self, name: &str) -> PathBuf {
+        let deadline = Instant::now() + LONG;
+        loop {
+            let found = crom_shm::scan_status(&self.domain().status_dir()).unwrap();
+            if let Some((path, _)) = found.into_iter().find(|(_, info)| info.name == name) {
+                return path;
+            }
+            assert!(Instant::now() < deadline, "{name} never appeared");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn state_of(&self, name: &str) -> Option<State> {
+        let info = crom_shm::read_status(&self.status_of(name)).unwrap()?;
+        State::from_code(info.status.lifecycle)
+    }
+
+    fn ask(&self, name: &str, transition: Transition) -> u64 {
+        crom_shm::request(&self.status_of(name), transition as u64, LONG).unwrap()
+    }
+}
+
+impl Drop for TestDomain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Text(String);
+
+impl Message for Text {
+    const TYPE: &'static str = TEXT;
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        out.extend_from_slice(&crom::cdr::HEADER_LE);
+        out.extend_from_slice(&(self.0.len() as u32 + 1).to_le_bytes());
+        out.extend_from_slice(self.0.as_bytes());
+        out.push(0);
+        Ok(())
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        let len = bytes.get(4..8).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+        match len.and_then(|l| bytes.get(8..8 + l.checked_sub(1)?)) {
+            Some(text) => Ok(Text(String::from_utf8(text.to_vec()).map_err(|e| MessageError(e.to_string()))?)),
+            None => Err(MessageError("truncated string".into())),
+        }
+    }
+}
+
+fn every(ms: u64) -> Schedule {
+    Schedule::every(Duration::from_millis(ms)).unwrap().handle_signals(false)
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + LONG;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+// An output shared with code outside the step, to try writing it from where it does not
+// belong: what C, C++, Python and Ada handles allow and Rust ownership does not.
+struct Shared(Arc<Mutex<crom::Out<Text>>>);
+
+impl Ports for Shared {
+    fn each(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
+        f(&mut *self.0.lock().unwrap());
+    }
+}
+
+#[test]
+fn activities_run_in_their_own_threads_and_end_together() {
+    let t = TestDomain::new();
+    let c = t.component("robot");
+    let (fast, slow) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    let threads = Arc::new(Mutex::new(Vec::new()));
+    let mut a = c.activity("fast", every(1)).unwrap();
+    let mut b = c.activity("slow", every(20)).unwrap();
+    assert_eq!((a.name(), b.name()), ("fast", "slow"));
+    {
+        let (fast, threads) = (fast.clone(), threads.clone());
+        a.step((), move |_, _| {
+            if fast.fetch_add(1, Ordering::SeqCst) == 0 {
+                threads.lock().unwrap().push(std::thread::current().id());
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    {
+        let (slow, threads) = (slow.clone(), threads.clone());
+        b.step((), move |ctx, _| {
+            if slow.fetch_add(1, Ordering::SeqCst) == 0 {
+                threads.lock().unwrap().push(std::thread::current().id());
+            }
+            // The slow one ends the run after a while; the fast one ends with it.
+            if ctx.cycle() >= 5 {
+                ctx.stop();
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    // A step is given once.
+    assert!(matches!(b.step((), |_, _| Ok(())), Err(Error::Cycle { .. })));
+    let reports = crom::run(&c, vec![a, b]).unwrap();
+    assert_eq!(reports.len(), 2);
+    assert_eq!((reports[0].stop, reports[1].stop), (Stop::Together, Stop::Step));
+    assert_eq!(reports[1].steps, 5);
+    assert!(reports[0].steps > reports[1].steps * 5, "{reports:?}");
+    // Each in a thread of its own, none of them this one.
+    let threads = threads.lock().unwrap();
+    assert!(threads.len() == 2 && threads[0] != threads[1]);
+    assert!(!threads.contains(&std::thread::current().id()));
+    // The names were given back: the same activities can be made again.
+    let mut again = c.activity("fast", every(1)).unwrap();
+    again
+        .step((), |ctx, _| {
+            ctx.stop();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(crom::run(&c, vec![again]).unwrap()[0].stop, Stop::Step);
+}
+
+#[test]
+fn what_cannot_run_is_refused_before_anything_starts() {
+    let t = TestDomain::new();
+    let c = t.component("robot");
+    assert!(matches!(crom::run(&c, vec![]), Err(Error::Argument(_))));
+    let lazy = c.activity("lazy", every(1)).unwrap();
+    assert!(matches!(crom::run(&c, vec![lazy]), Err(Error::Cycle { .. })));
+    // Names: letters, digits and '_', and one activity with each name at a time.
+    assert!(c.activity("bad name", every(1)).is_err());
+    let held = c.activity("twice", every(1)).unwrap();
+    assert!(c.activity("twice", every(1)).is_err());
+    drop(held);
+    assert!(c.activity("twice", every(1)).is_ok());
+}
+
+#[test]
+fn the_first_error_of_an_activity_ends_the_run_and_is_returned() {
+    let t = TestDomain::new();
+    let c = t.component("robot");
+    let mut good = c.activity("good", every(1)).unwrap();
+    good.step((), |_, _| Ok(())).unwrap();
+    let mut bad = c.activity("bad", every(2)).unwrap();
+    bad.step((), |ctx, _| {
+        if ctx.cycle() == 3 {
+            return Err(Error::Argument("the step failed on purpose".into()));
+        }
+        Ok(())
+    })
+    .unwrap();
+    let started = Instant::now();
+    match crom::run(&c, vec![good, bad]) {
+        Err(Error::Argument(text)) => assert_eq!(text, "the step failed on purpose"),
+        other => panic!("{other:?}"),
+    }
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn an_output_is_written_only_by_its_activity_while_it_runs() {
+    let t = TestDomain::new();
+    let mut c = t.component("robot");
+    let out = Arc::new(Mutex::new(c.connect_out::<Text>("/news").unwrap()));
+    let mut reader = c.connect::<Text>("/news").unwrap();
+    // Before the run, anybody sets it up.
+    out.lock().unwrap().set(&Text("before".into())).unwrap();
+    let mut writer = c.activity("writer", every(2)).unwrap();
+    let mut other = c.activity("other", every(2)).unwrap();
+    let written = Arc::new(AtomicU64::new(0));
+    {
+        let written = written.clone();
+        writer
+            .step(Shared(out.clone()), move |_, shared| {
+                let mut wrote = None;
+                shared.each(&mut |_| {});
+                if let Ok(mut out) = shared.0.try_lock() {
+                    wrote = Some(out.set(&Text("from its step".into())));
+                }
+                if let Some(result) = wrote {
+                    result?;
+                    written.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    let refused = Arc::new(Mutex::new(Vec::new()));
+    {
+        let (out, refused) = (out.clone(), refused.clone());
+        other
+            .step((), move |ctx, _| {
+                // Another activity: refused, and nothing is written.
+                if let Ok(mut out) = out.try_lock() {
+                    refused.lock().unwrap().push(out.set(&Text("from elsewhere".into())));
+                }
+                if ctx.cycle() >= 40 {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    // From the thread that runs them, while they run: refused too.
+    let from_outside = Arc::new(Mutex::new(None));
+    let report = std::thread::scope(|s| {
+        let (out, from_outside) = (out.clone(), from_outside.clone());
+        let c = &c;
+        let run = s.spawn(move || crom::run(c, vec![writer, other]));
+        wait_for("the writer to write", || written.load(Ordering::SeqCst) > 3);
+        *from_outside.lock().unwrap() = Some(out.lock().unwrap().set(&Text("from outside".into())));
+        run.join().unwrap()
+    });
+    report.unwrap();
+    let refused = refused.lock().unwrap();
+    assert!(!refused.is_empty());
+    for result in refused.iter() {
+        match result {
+            Err(Error::Activity { port, what }) => {
+                assert_eq!(port, "/news");
+                assert!(what.contains("activity 'writer'"), "{what}");
+            }
+            other => panic!("written from another activity: {other:?}"),
+        }
+    }
+    assert!(matches!(from_outside.lock().unwrap().take(), Some(Err(Error::Activity { .. }))));
+    // What is there is what its step wrote.
+    assert_eq!(reader.get().unwrap().map(|t| t.0.as_str()), Some("from its step"));
+    // After the run, it is anybody's again.
+    out.lock().unwrap().set(&Text("after".into())).unwrap();
+}
+
+#[test]
+fn no_step_of_any_activity_runs_during_a_transition() {
+    let t = TestDomain::new();
+    let c = t.component("robot");
+    // Steps in progress, and whether one was seen during a transition.
+    let inside = Arc::new(AtomicI64::new(0));
+    let transitioning = Arc::new(AtomicBool::new(false));
+    let overlaps = Arc::new(AtomicU64::new(0));
+    let steps = Arc::new(AtomicU64::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut activities = Vec::new();
+    for (name, ms) in [("a", 1), ("b", 1), ("c", 3)] {
+        let mut activity = c.activity(name, every(ms)).unwrap();
+        let (inside, transitioning, overlaps, steps, stop) =
+            (inside.clone(), transitioning.clone(), overlaps.clone(), steps.clone(), stop.clone());
+        activity
+            .step((), move |ctx, _| {
+                inside.fetch_add(1, Ordering::SeqCst);
+                if transitioning.load(Ordering::SeqCst) {
+                    overlaps.fetch_add(1, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_micros(300));
+                if transitioning.load(Ordering::SeqCst) {
+                    overlaps.fetch_add(1, Ordering::SeqCst);
+                }
+                inside.fetch_sub(1, Ordering::SeqCst);
+                steps.fetch_add(1, Ordering::SeqCst);
+                if stop.load(Ordering::SeqCst) {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap();
+        activities.push(activity);
+    }
+    let made = Arc::new(Mutex::new(Vec::new()));
+    let busy_inside = Arc::new(AtomicU64::new(0));
+    let reports = std::thread::scope(|s| {
+        let c = &c;
+        let (inside, transitioning, made, busy_inside) =
+            (inside.clone(), transitioning.clone(), made.clone(), busy_inside.clone());
+        let run = s.spawn(move || {
+            crom::run_managed(
+                c,
+                State::Active,
+                move |transition| {
+                    transitioning.store(true, Ordering::SeqCst);
+                    if inside.load(Ordering::SeqCst) != 0 {
+                        busy_inside.fetch_add(1, Ordering::SeqCst);
+                    }
+                    // Long enough for the steps of the others to try to start meanwhile.
+                    std::thread::sleep(Duration::from_millis(2));
+                    made.lock().unwrap().push(transition);
+                    transitioning.store(false, Ordering::SeqCst);
+                    Ok(())
+                },
+                activities,
+            )
+        });
+        // Up from the start: configure and activate, then a hundred down and up.
+        wait_for("the steps", || steps.load(Ordering::SeqCst) > 20);
+        for _ in 0..50 {
+            assert_eq!(t.ask("/robot", Transition::Deactivate), TRANSITION_OK);
+            assert_eq!(t.state_of("/robot"), Some(State::Inactive));
+            assert_eq!(t.ask("/robot", Transition::Activate), TRANSITION_OK);
+            let now = steps.load(Ordering::SeqCst);
+            wait_for("steps after activating", || steps.load(Ordering::SeqCst) > now);
+        }
+        stop.store(true, Ordering::SeqCst);
+        run.join().unwrap()
+    })
+    .unwrap();
+    assert_eq!(overlaps.load(Ordering::SeqCst), 0, "a step ran during a transition");
+    assert_eq!(busy_inside.load(Ordering::SeqCst), 0, "a transition started with a step in progress");
+    let made = made.lock().unwrap();
+    assert_eq!(made.len(), 102, "configure, activate and a hundred more");
+    assert_eq!(&made[..2], &[Transition::Configure, Transition::Activate]);
+    // Steps that would have started meanwhile were held, not made to wait.
+    assert!(reports.iter().map(|r| r.held).sum::<u64>() > 0, "{reports:?}");
+}
+
+#[test]
+fn a_refused_transition_leaves_every_activity_working() {
+    let t = TestDomain::new();
+    let c = t.component("robot");
+    let steps = Arc::new(AtomicU64::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut worker = c.activity("worker", every(1)).unwrap();
+    {
+        let (steps, stop) = (steps.clone(), stop.clone());
+        worker
+            .step((), move |ctx, _| {
+                steps.fetch_add(1, Ordering::SeqCst);
+                if stop.load(Ordering::SeqCst) {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    std::thread::scope(|s| {
+        let c = &c;
+        let run = s.spawn(move || {
+            crom::run_managed(
+                c,
+                State::Active,
+                |transition| match transition {
+                    Transition::Deactivate => Err(Error::Argument("not now".into())),
+                    _ => Ok(()),
+                },
+                vec![worker],
+            )
+        });
+        wait_for("the steps", || steps.load(Ordering::SeqCst) > 5);
+        assert_ne!(t.ask("/robot", Transition::Deactivate), TRANSITION_OK);
+        assert_eq!(t.state_of("/robot"), Some(State::Active));
+        // The barrier was let go: the steps go on.
+        let now = steps.load(Ordering::SeqCst);
+        wait_for("steps after the refusal", || steps.load(Ordering::SeqCst) > now + 5);
+        stop.store(true, Ordering::SeqCst);
+        run.join().unwrap().unwrap();
+    });
+}
+
+#[test]
+fn shutting_the_component_down_ends_every_activity() {
+    let t = TestDomain::new();
+    let c = t.component("robot");
+    let started = Arc::new(AtomicU64::new(0));
+    let mut activities = Vec::new();
+    for name in ["one", "two"] {
+        let mut activity = c.activity(name, every(5)).unwrap();
+        let started = started.clone();
+        activity
+            .step((), move |_, _| {
+                started.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+            .unwrap();
+        activities.push(activity);
+    }
+    let reports = std::thread::scope(|s| {
+        let c = &c;
+        let run = s.spawn(move || crom::run(c, activities));
+        wait_for("the steps", || started.load(Ordering::SeqCst) > 4);
+        assert_eq!(t.ask("/robot", Transition::Shutdown), TRANSITION_OK);
+        run.join().unwrap()
+    })
+    .unwrap();
+    assert!(reports.iter().all(|r| r.stop == Stop::Finalized), "{reports:?}");
+}

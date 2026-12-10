@@ -1885,6 +1885,8 @@ class Stop(enum.IntEnum):
     DEADLINE_MISSED = 4
     #: An input was stale as long as ``on_stale`` allows, with ``'stop'``.
     STALE = 5
+    #: Another activity of the same run ended, and the run ended with it.
+    TOGETHER = 6
 
 
 @dataclasses.dataclass(frozen=True)

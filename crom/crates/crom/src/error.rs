@@ -106,6 +106,14 @@ pub enum Error {
         /// What is wrong.
         reason: String,
     },
+    /// A port used by an activity it does not belong to (D-87): written from another
+    /// thread while its activity runs, or given to a second activity.
+    Activity {
+        /// Its topic.
+        port: String,
+        /// What happened.
+        what: String,
+    },
     /// The cycles of a component cannot be set up like that.
     Cycle {
         /// Component involved.
@@ -142,6 +150,7 @@ impl fmt::Display for Error {
             Error::Closed { reason } => write!(f, "sealed system: {reason}"),
             Error::Remap { rule, reason } if rule.is_empty() => write!(f, "remapping: {reason}"),
             Error::Remap { rule, reason } => write!(f, "remapping rule '{rule}': {reason}"),
+            Error::Activity { port, what } => write!(f, "{port}: {what}"),
             Error::Cycle { name, reason } => write!(f, "the cycles of '{name}': {reason}"),
             Error::Shm(e) => write!(f, "shared memory: {e}"),
             Error::Io(e) => write!(f, "{e}"),

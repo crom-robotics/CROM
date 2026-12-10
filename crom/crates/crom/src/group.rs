@@ -35,6 +35,9 @@ pub(crate) struct Life {
     state: AtomicU64,
     // Steps of the group in progress, in any thread: going down waits for them.
     steps: AtomicU64,
+    // Asked by whoever drives the group for something no step may overlap (a change of
+    // parameters): steps that would start now are held instead, and never wait (D-87).
+    barrier: AtomicU64,
     // Cycles of the group that exist: a transition by hand is only made without them.
     cycles: AtomicU64,
     // The followers with code for the transitions, in the order they followed.
@@ -49,6 +52,17 @@ impl std::fmt::Debug for Life {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Life").field("state", &self.state()).field("members", &self.members().len()).finish()
     }
+}
+
+/// Whether a step may start ([`Life::enter_step`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Entry {
+    /// It started: counted in until it ends.
+    Entered,
+    /// The group is not active.
+    Inactive,
+    /// Something no step may overlap is under way: this cycle is held.
+    Barrier,
 }
 
 /// The transition that undoes one made going up.
@@ -102,6 +116,7 @@ impl Life {
         Life {
             state: AtomicU64::new(State::Unconfigured as u64),
             steps: AtomicU64::new(0),
+            barrier: AtomicU64::new(0),
             cycles: AtomicU64::new(0),
             members: Mutex::new(Vec::new()),
             gone: Mutex::new(Vec::new()),
@@ -163,27 +178,44 @@ impl Life {
         self.cycles.load(Ordering::SeqCst) > 0
     }
 
-    /// A step starts, if the group is active. Counted first and looked at after, so a
-    /// transition down either sees it or is seen by it.
-    pub(crate) fn enter_step(&self) -> bool {
+    /// A step starts, if the group is active and nothing is under way that no step may
+    /// overlap. Counted first and looked at after, so whoever asks for quiet either sees
+    /// it or is seen by it.
+    pub(crate) fn enter_step(&self) -> Entry {
         self.steps.fetch_add(1, Ordering::SeqCst);
-        if self.state() == State::Active {
-            return true;
-        }
+        let refused = if self.state() != State::Active {
+            Entry::Inactive
+        } else if self.barrier.load(Ordering::SeqCst) > 0 {
+            Entry::Barrier
+        } else {
+            return Entry::Entered;
+        };
         self.steps.fetch_sub(1, Ordering::SeqCst);
-        false
+        refused
     }
 
-    pub(crate) fn leave_step(&self) {
-        self.steps.fetch_sub(1, Ordering::SeqCst);
+    /// Runs `work` with no step of the group in progress, in any thread: steps that would
+    /// start meanwhile are held, not made to wait. The caller is not in a step of its own.
+    pub(crate) fn quiet<R>(&self, who: &str, work: impl FnOnce() -> R) -> R {
+        self.barrier.fetch_add(1, Ordering::SeqCst);
+        self.wait_steps(who);
+        let result = work();
+        self.barrier.fetch_sub(1, Ordering::SeqCst);
+        result
     }
 
-    /// Stops new steps and waits for those in progress, in any thread: no code for a
-    /// transition runs while a step of the group does.
-    fn quiesce(&self, who: &str) {
-        if self.state() == State::Active {
-            self.store(State::Inactive);
-        }
+    /// Asks for quiet until [`Life::release`]: what `quiet` does, for a transition that
+    /// is handed to the caller and answered later.
+    pub(crate) fn hold(&self, who: &str) {
+        self.barrier.fetch_add(1, Ordering::SeqCst);
+        self.wait_steps(who);
+    }
+
+    pub(crate) fn release(&self) {
+        self.barrier.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    fn wait_steps(&self, who: &str) {
         let started = Instant::now();
         let mut said = false;
         while self.steps.load(Ordering::SeqCst) > 0 {
@@ -193,6 +225,19 @@ impl Life {
             }
             std::thread::sleep(Duration::from_micros(50));
         }
+    }
+
+    pub(crate) fn leave_step(&self) {
+        self.steps.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// Stops new steps and waits for those in progress, in any thread: no code for a
+    /// transition runs while a step of the group does.
+    pub(crate) fn quiesce(&self, who: &str) {
+        if self.state() == State::Active {
+            self.store(State::Inactive);
+        }
+        self.wait_steps(who);
     }
 
     /// The followers' part of a transition up, after the leader made its own: in their

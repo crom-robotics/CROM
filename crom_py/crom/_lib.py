@@ -39,6 +39,7 @@ class Status(enum.IntEnum):
     WOULD_BLOCK = 12
     TRANSFORM = 13
     CLOSED = 14
+    ACTIVITY = 15
 
 
 class Error(Exception):

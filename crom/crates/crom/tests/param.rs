@@ -631,6 +631,62 @@ fn a_change_from_outside_is_applied_between_two_steps_never_inside_one() {
 }
 
 #[test]
+fn a_change_from_outside_never_lands_inside_a_step_of_any_activity() {
+    let t = TestDomain::new();
+    let mut c = t.component("robot");
+    let seen = Arc::new(Mutex::new(Vec::<(String, f64, f64)>::new()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut activities = Vec::new();
+    for (name, ms) in [("fast", 1), ("slow", 4)] {
+        // Each activity reads the parameter with a handle of its own.
+        let mut speed = c.param("max_speed", 1.0).unwrap();
+        let mut activity = c.activity(name, every(ms)).unwrap();
+        let (seen, stop) = (seen.clone(), stop.clone());
+        activity
+            .step((), move |ctx, _| {
+                let before = *speed.get();
+                std::thread::sleep(Duration::from_micros(700));
+                let after = *speed.get();
+                seen.lock().unwrap().push((name.to_string(), before, after));
+                if stop.load(Ordering::SeqCst) {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap();
+        activities.push(activity);
+    }
+    let mut asker = t.component("tool");
+    let mut tool = Tool::new(&mut asker, "/robot");
+    std::thread::scope(|s| {
+        let c = &c;
+        let run = s.spawn(move || crom::run(c, activities));
+        let deadline = Instant::now() + LONG;
+        while !tool.ready() {
+            assert!(Instant::now() < deadline, "the parameters never appeared");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        for n in 1..=40 {
+            let value = 1.0 + f64::from(n);
+            assert_eq!(tool.set(&[("max_speed", Some(ParamValue::Double(value)))], &|| {}), [Ok(())]);
+            assert_eq!(tool.get(&["max_speed"], &|| {}), [Some(ParamValue::Double(value))]);
+        }
+        stop.store(true, Ordering::SeqCst);
+        run.join().unwrap().unwrap();
+    });
+    let seen = seen.lock().unwrap();
+    for name in ["fast", "slow"] {
+        let mut previous = 1.0;
+        for (_, before, after) in seen.iter().filter(|(n, _, _)| n == name) {
+            assert_eq!(before, after, "{name}: the parameter changed inside a step");
+            assert!(*before >= previous, "{name}: an old value came back");
+            previous = *before;
+        }
+        assert_eq!(previous, 41.0, "{name} saw the last value");
+    }
+}
+
+#[test]
 fn an_empty_list_given_from_outside_fits_a_list_of_any_type() {
     let t = TestDomain::new();
     let mut c = t.component_with(

@@ -420,13 +420,29 @@ impl ParamShared {
 
     /// Answers what was asked about the parameters and applies the changes asked for.
     pub(crate) fn poll(&self) {
+        self.poll_quiet(&mut |apply| apply());
+    }
+
+    /// Like [`ParamShared::poll`], with the changes applied inside `quiet`: what keeps
+    /// every step of the component out meanwhile (D-87). The lock is let go inside it, and
+    /// the count of changes moves inside it too: a step that starts after sees the new
+    /// values from its start, and does not wait for the lock.
+    pub(crate) fn poll_quiet(&self, quiet: &mut dyn FnMut(&mut dyn FnMut())) {
         if !self.served() {
             return;
         }
-        let mut state = self.lock();
-        let changed = state.serve();
-        if changed > 0 {
-            self.changes.fetch_add(changed, Ordering::SeqCst);
+        let asked = {
+            let mut state = self.lock();
+            state.serve_queries();
+            state.changes_asked()
+        };
+        if asked {
+            quiet(&mut || {
+                let changed = self.lock().serve_changes();
+                if changed > 0 {
+                    self.changes.fetch_add(changed, Ordering::SeqCst);
+                }
+            });
         }
     }
 }
@@ -733,9 +749,15 @@ fn read_names(r: &mut Reader<'_>) -> Result<Vec<String>, MessageError> {
 }
 
 impl State {
-    // Serves every request that arrived. Returns how many parameters changed.
-    fn serve(&mut self) -> u64 {
-        let Some(mut services) = self.services.take() else { return 0 };
+    // Whether a change was asked for: only then do the cycles of the component have to
+    // stand still while it is applied.
+    fn changes_asked(&mut self) -> bool {
+        self.services.as_mut().is_some_and(|s| s.set.waiting() || s.set_atomically.waiting())
+    }
+
+    // Answers what was asked about the parameters, changing nothing.
+    fn serve_queries(&mut self) {
+        let Some(mut services) = self.services.take() else { return };
         let mut buffer = std::mem::take(&mut self.buffer);
         let entries = &self.entries;
         answer_each(&mut services.get, &mut buffer, |r, out| {
@@ -770,6 +792,14 @@ impl State {
             found.iter().try_for_each(|prefix| w.string(prefix))
         });
 
+        self.buffer = buffer;
+        self.services = Some(services);
+    }
+
+    // Applies the changes asked for. Returns how many parameters changed.
+    fn serve_changes(&mut self) -> u64 {
+        let Some(mut services) = self.services.take() else { return 0 };
+        let mut buffer = std::mem::take(&mut self.buffer);
         // The changes: each on its own, or all of them or none.
         let mut changed: Vec<(String, ParamValue)> = Vec::new();
         let entries = &mut self.entries;

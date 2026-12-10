@@ -27,6 +27,7 @@ use crom_shm::{Epoch, HistoryReader, HistoryWriter, Reader, Writer};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How often a reader that found a writer of another type looks again.
@@ -786,6 +787,8 @@ pub(crate) struct RawOut {
     // is asked from outside waits for its end).
     control: Option<ControlPort>,
     cycling: bool,
+    // The activity it belongs to, if any: only its thread writes it while it runs (D-87).
+    owner: Option<Arc<crate::Owner>>,
 }
 
 impl RawOut {
@@ -803,7 +806,30 @@ impl RawOut {
             _file: file,
             control,
             cycling: false,
+            owner: None,
         })
+    }
+
+    // Makes the output belong to an activity: one owner, for good.
+    pub(crate) fn adopt(&mut self, owner: &Arc<crate::Owner>) -> Result<(), Error> {
+        match &self.owner {
+            Some(had) if !Arc::ptr_eq(had, owner) => Err(Error::Activity {
+                port: self.record.topic.clone(),
+                what: format!("it belongs to activity '{}', not to '{}'", had.name(), owner.name()),
+            }),
+            _ => {
+                self.owner = Some(owner.clone());
+                Ok(())
+            }
+        }
+    }
+
+    // Whether this thread may write it now: one check of a thread-local word.
+    fn may_write(&self) -> Result<(), Error> {
+        match &self.owner {
+            Some(owner) => owner.check(&self.record.topic),
+            None => Ok(()),
+        }
     }
 
     fn open(
@@ -902,6 +928,7 @@ impl RawOut {
     }
 
     pub(crate) fn set(&mut self, bytes: &[u8]) -> Result<u64, Error> {
+        self.may_write()?;
         self.outside();
         let stamp = self.clock.now_ns();
         let seq = loop {
@@ -929,6 +956,7 @@ impl RawOut {
         &mut self,
         mut encode: impl FnMut(&mut [u8]) -> Result<usize, MessageError>,
     ) -> Result<u64, Error> {
+        self.may_write()?;
         self.outside();
         let (mut loan, len, loan_seq) = loop {
             let capacity = self.writer.capacity();
@@ -1690,6 +1718,10 @@ impl<T: Message> Port for Out<T> {
         self.raw.prepare_realtime()
     }
 
+    fn adopt(&mut self, owner: &Arc<crate::Owner>) -> Result<(), Error> {
+        self.raw.adopt(owner)
+    }
+
     fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
         self.raw.begin_cycle();
         Ok(PortState::Ready)
@@ -1709,6 +1741,10 @@ impl Port for DynOut {
         self.raw.prepare_realtime()
     }
 
+    fn adopt(&mut self, owner: &Arc<crate::Owner>) -> Result<(), Error> {
+        self.raw.adopt(owner)
+    }
+
     fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
         self.raw.begin_cycle();
         Ok(PortState::Ready)
@@ -1726,6 +1762,10 @@ impl Port for DynOut {
 impl Port for BytesOut {
     fn prepare_realtime(&mut self) -> Result<(), Error> {
         self.raw.prepare_realtime()
+    }
+
+    fn adopt(&mut self, owner: &Arc<crate::Owner>) -> Result<(), Error> {
+        self.raw.adopt(owner)
     }
 
     fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
