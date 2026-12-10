@@ -345,6 +345,26 @@ impl Schedule {
         Self::every(Duration::from_secs_f64(period))
     }
 
+    /// Whether the cycles can run like this: the checks of [`Cycle::new`], for whoever
+    /// builds a schedule and wants to know before (the bindings of other languages).
+    pub fn validate(&self) -> Result<(), Error> {
+        let (_, after, within) = self.miss;
+        let wrong = |reason: String| Error::Cycle { name: "the cycles".into(), reason };
+        if !(1..=MAX_MISS_WINDOW).contains(&within) || !(1..=within).contains(&after) {
+            return Err(wrong(format!(
+                "on_miss: {after} misses in {within} cycles makes no sense: from 1 to {MAX_MISS_WINDOW} cycles, and at \
+                 most as many misses"
+            )));
+        }
+        if let Some((_, 0)) = self.stale {
+            return Err(wrong("on_stale: after 0 cycles makes no sense: at least 1".into()));
+        }
+        if self.max_cycles == Some(0) {
+            return Err(wrong("max_cycles: zero cycles makes no sense: at least 1".into()));
+        }
+        Ok(())
+    }
+
     /// One cycle every `period`. `None` for a period of zero or longer than a day.
     pub fn every(period: Duration) -> Option<Self> {
         if period.is_zero() || period > Duration::from_secs(86_400) {
@@ -805,17 +825,7 @@ enum Asker {
 impl Cycle {
     /// Prepares the cycles of `schedule`; the first one starts at the first [`Cycle::begin`].
     pub fn new(schedule: Schedule) -> Result<Self, Error> {
-        let (_, after, within) = schedule.miss;
-        let wrong = |reason: String| Error::Cycle { name: "the cycles".into(), reason };
-        if !(1..=MAX_MISS_WINDOW).contains(&within) || !(1..=within).contains(&after) {
-            return Err(wrong(format!(
-                "on_miss: {after} misses in {within} cycles makes no sense: from 1 to {MAX_MISS_WINDOW} cycles, and at \
-                 most as many misses"
-            )));
-        }
-        if let Some((_, 0)) = schedule.stale {
-            return Err(wrong("on_stale: after 0 cycles makes no sense: at least 1".into()));
-        }
+        schedule.validate()?;
         if schedule.signals {
             shutdown::install()?;
         }

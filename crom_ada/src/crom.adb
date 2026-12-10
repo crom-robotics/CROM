@@ -221,13 +221,12 @@ package body Crom is
       Set.Items (Set.Count) := I'Unchecked_Access;
    end Watch;
 
+   --  The period as the library computes it from the hertz (crom_schedule_hz).
    function Hz (Rate : Long_Float) return Schedule is
+      Settings : aliased Crom.C.Schedule;
    begin
-      --  Written so that not-a-number fails the test too.
-      if not (Rate > 0.0) or else not (Rate <= 1.0E9) or else not (1.0 / Rate <= Long_Float (Day)) then
-         raise Argument_Error with "a rate must be a positive number of hertz, between one cycle a day and 1e9";
-      end if;
-      return (Period => Duration'Max (Duration (1.0 / Rate), Duration'Small), others => <>);
+      Check (Integer (Crom.C.Schedule_Hz (Interfaces.C.double (Rate), Settings'Access)));
+      return (Period => To_Duration (Settings.Period_Ns), others => <>);
    end Hz;
 
    function Number (C : Cycle) return Interfaces.Unsigned_64 is (C.Number);
@@ -250,13 +249,7 @@ package body Crom is
       Tick     : aliased Crom.C.Tick := (0, 0, 0, 0, 0);
       Result   : aliased Crom.C.Run_Report := (0, 0, 0, 0, 0, 0, 0, 0);
    begin
-      if S.Period <= 0.0 or else S.Period > Day then
-         raise Argument_Error with "the period of a schedule must be more than zero and at most a day";
-      elsif S.Deadline < 0.0 or else S.Deadline > Day then
-         raise Argument_Error with "the deadline of a schedule must be between zero and a day";
-      elsif S.Miss_Within > 64 or else S.Miss_After > S.Miss_Within then
-         raise Argument_Error with "Miss_After must be at most Miss_Within, and that at most 64";
-      end if;
+      --  Whether it makes sense is the library's to say (crom_schedule_check, below).
       Settings :=
         (Period_Ns      => To_Ns (S.Period),
          Deadline_Ns    => To_Ns (S.Deadline),
@@ -272,6 +265,7 @@ package body Crom is
          Miss_Within    => Interfaces.Unsigned_32 (S.Miss_Within),
          On_Stale       => Miss'Pos (S.On_Stale),
          Stale_After    => Interfaces.Unsigned_32 (S.Stale_After));
+      Check (Integer (Crom.C.Schedule_Check (Settings'Access)));
       for Index in 1 .. Inputs.Count loop
          Handles (Index) := Open_Handle (Inputs.Items (Index).all);
       end loop;

@@ -1460,34 +1460,30 @@ public:
   /// at most a day.
   static Schedule hz(double hz)
   {
-    // Written so that NaN fails the test too.
-    if (!(hz > 0.0) || !(hz <= 1e9) || !(1.0 / hz <= 86400.0)) {
-      throw Error(Status::Argument, "a rate must be a positive number of hertz, between one cycle a day and 1e9");
-    }
-    const auto period = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(1.0 / hz));
-    return every(period.count() > 0 ? period : std::chrono::nanoseconds(1));
+    Schedule schedule;
+    detail::check(crom_schedule_hz(hz, &schedule.c_));
+    return schedule;
   }
 
   /// One cycle every `period`: more than zero, at most a day.
   static Schedule every(std::chrono::nanoseconds period)
   {
-    if (period.count() <= 0 || period > std::chrono::hours(24)) {
-      throw Error(Status::Argument, "the period of a schedule must be more than zero and at most a day");
-    }
     Schedule schedule;
-    schedule.c_.period_ns = period.count();
+    detail::check(crom_schedule_every(period.count(), &schedule.c_));
     return schedule;
   }
 
   /// How long a cycle may take, from the moment it had to start, before it counts as
-  /// late. By default, the period.
+  /// late: more than zero. By default, the period.
   Schedule & deadline(std::chrono::nanoseconds deadline)
   {
-    if (deadline.count() <= 0) {
+    // Zero is what the library reads as "the period": not a deadline anybody gives.
+    if (deadline.count() == 0) {
       throw Error(Status::Argument, "the deadline of a schedule must be more than zero");
     }
-    c_.deadline_ns = deadline.count();
-    return *this;
+    auto next = c_;
+    next.deadline_ns = deadline.count();
+    return checked(next);
   }
 
   /// What to do when the deadline is missed `after` times in the last `within` cycles
@@ -1495,13 +1491,11 @@ public:
   /// Miss::Warn. Only on the clock of the system.
   Schedule & on_miss(Miss miss, std::uint32_t after = 1, std::uint32_t within = 1)
   {
-    if (within == 0 || within > 64 || after == 0 || after > within) {
-      throw Error(Status::Argument, "on_miss: `after` must be between 1 and `within`, and `within` between 1 and 64");
-    }
-    c_.on_miss = static_cast<std::int32_t>(miss);
-    c_.miss_after = after;
-    c_.miss_within = within;
-    return *this;
+    auto next = c_;
+    next.on_miss = static_cast<std::int32_t>(miss);
+    next.miss_after = after;
+    next.miss_within = within;
+    return checked(next);
   }
 
   /// What to do when an input breaks its freshness contract (the cycle is held) `after`
@@ -1509,22 +1503,22 @@ public:
   /// it, at most every ten seconds.
   Schedule & on_stale(Miss miss, std::uint32_t after = 1)
   {
-    if (after == 0) {
-      throw Error(Status::Argument, "on_stale: `after` must be at least 1");
-    }
-    c_.on_stale = static_cast<std::int32_t>(miss);
-    c_.stale_after = after;
-    return *this;
+    auto next = c_;
+    next.on_stale = static_cast<std::int32_t>(miss);
+    next.stale_after = after;
+    return checked(next);
   }
 
   /// Stops after this many cycles, counting the ones that were held.
   Schedule & max_cycles(std::uint64_t cycles)
   {
+    // Zero is what the library reads as "no limit": not a limit anybody gives.
     if (cycles == 0) {
       throw Error(Status::Argument, "a schedule cannot be limited to zero cycles");
     }
-    c_.max_cycles = cycles;
-    return *this;
+    auto next = c_;
+    next.max_cycles = cycles;
+    return checked(next);
   }
 
   /// Whether SIGINT and SIGTERM stop the run in order (the default) or are left as the
@@ -1567,6 +1561,13 @@ private:
   friend class Component;
   friend class Sequence;
   Schedule() = default;
+  // The core says whether the cycles can run like that; nothing changes if not.
+  Schedule & checked(const crom_schedule_t & next)
+  {
+    detail::check(crom_schedule_check(&next));
+    c_ = next;
+    return *this;
+  }
   crom_schedule_t c_{0, 0, 0, true, false, CROM_REALTIME_OFF, 0, 0, false, CROM_MISS_WARN, 0, 0, CROM_MISS_WARN, 0};
 };
 

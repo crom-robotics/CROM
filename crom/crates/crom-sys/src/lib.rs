@@ -1038,14 +1038,15 @@ pub struct crom_schedule_t {
     /// What to do when the deadline is missed `miss_after` times in the last `miss_within`
     /// cycles: a `CROM_MISS_` value (zero: warn, at most every ten seconds).
     pub on_miss: i32,
-    /// See `on_miss`; zero for 1.
+    /// See `on_miss`: from 1 to `miss_within`; zero (with `on_miss` warn and
+    /// `miss_within` zero) is nothing declared.
     pub miss_after: u32,
-    /// See `on_miss`; zero for 1; at most 64.
+    /// See `on_miss`: from 1 to 64.
     pub miss_within: u32,
     /// What to do when an input is stale `stale_after` cycles in a row: a `CROM_MISS_`
     /// value. Zero here and in `stale_after`: nothing more than holding the cycles.
     pub on_stale: i32,
-    /// See `on_stale`; zero for 1, but with `CROM_MISS_WARN` zero is nothing declared.
+    /// See `on_stale`: at least 1; zero with `CROM_MISS_WARN` is nothing declared.
     pub stale_after: u32,
 }
 
@@ -1269,6 +1270,94 @@ pub unsafe extern "C" fn crom_cycle_create_named(
     })
 }
 
+/// The schedule a crom_schedule_t asks for, every field checked: what a cycle would run.
+unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail> {
+    if schedule.is_null() {
+        return Err(argument("schedule is null"));
+    }
+    // Field by field and the flags as bytes, as with the options.
+    // SAFETY: a non-null pointer refers to a readable crom_schedule_t, as the header requires.
+    let (start_state, managed) = unsafe {
+        (
+            std::ptr::addr_of!((*schedule).start_state).read(),
+            std::ptr::addr_of!((*schedule).managed).cast::<u8>().read(),
+        )
+    };
+    if managed > 1 {
+        return Err(argument("schedule: managed is neither true nor false"));
+    }
+    let start = match start_state {
+        // What a structure of zeroes asks for: a component that simply works.
+        0 => State::Active,
+        other => u64::try_from(other)
+            .ok()
+            .and_then(State::from_code)
+            .ok_or_else(|| argument(&format!("schedule: {other} is not a state")))?,
+    };
+    // SAFETY: as above.
+    let (period_ns, deadline_ns, max_cycles, signals, pin, realtime, cpu) = unsafe {
+        (
+            std::ptr::addr_of!((*schedule).period_ns).read(),
+            std::ptr::addr_of!((*schedule).deadline_ns).read(),
+            std::ptr::addr_of!((*schedule).max_cycles).read(),
+            std::ptr::addr_of!((*schedule).handle_signals).cast::<u8>().read(),
+            std::ptr::addr_of!((*schedule).pin_cpu).cast::<u8>().read(),
+            std::ptr::addr_of!((*schedule).realtime).read(),
+            std::ptr::addr_of!((*schedule).cpu).read(),
+        )
+    };
+    if signals > 1 {
+        return Err(argument("schedule: handle_signals is neither true nor false"));
+    }
+    if pin > 1 {
+        return Err(argument("schedule: pin_cpu is neither true nor false"));
+    }
+    let realtime = match realtime {
+        CROM_REALTIME_OFF => Realtime::Off,
+        CROM_REALTIME_IF_PERMITTED => Realtime::IfPermitted,
+        CROM_REALTIME_REQUIRED => Realtime::Required,
+        other => return Err(argument(&format!("schedule: {other} is not a way of asking for real time"))),
+    };
+    let period = u64::try_from(period_ns).ok().map(Duration::from_nanos);
+    let mut built = period
+        .and_then(Schedule::every)
+        .ok_or_else(|| argument("schedule: the period must be more than zero and at most a day"))?
+        .handle_signals(signals == 1);
+    match deadline_ns {
+        0 => {}
+        d if d > 0 => built = built.deadline(Duration::from_nanos(d.unsigned_abs())),
+        _ => return Err(argument("schedule: the deadline is negative")),
+    }
+    if max_cycles > 0 {
+        built = built.max_cycles(max_cycles);
+    }
+    built = built.realtime(realtime).start_in(start).managed(managed == 1);
+    if pin == 1 {
+        built = built.cpu(usize::try_from(cpu).unwrap_or(usize::MAX));
+    }
+    // SAFETY: as above.
+    let (on_miss, after, within, on_stale, stale_after) = unsafe {
+        (
+            std::ptr::addr_of!((*schedule).on_miss).read(),
+            std::ptr::addr_of!((*schedule).miss_after).read(),
+            std::ptr::addr_of!((*schedule).miss_within).read(),
+            std::ptr::addr_of!((*schedule).on_stale).read(),
+            std::ptr::addr_of!((*schedule).stale_after).read(),
+        )
+    };
+    // Zeroes are "nothing declared" (warn, once a cycle is missed); anything else is
+    // checked as it is, never corrected.
+    if on_miss != CROM_MISS_WARN || after != 0 || within != 0 {
+        built = built.on_miss(miss_of(on_miss, "on_miss")?, after, within);
+    }
+    // Nothing declared: held cycles, and nothing more.
+    if on_stale != CROM_MISS_WARN || stale_after != 0 {
+        built = built.on_stale(miss_of(on_stale, "on_stale")?, stale_after);
+    }
+    built.validate()?;
+    Ok(built)
+}
+
 unsafe fn cycle_create(
     component: *mut crom_component_t,
     name: Option<&str>,
@@ -1280,84 +1369,8 @@ unsafe fn cycle_create(
         // Without a component: cycles that only keep time, for a sequence of components.
         // SAFETY: a non-null handle was created by this library and lives until it is destroyed.
         let component = unsafe { component.as_ref() };
-        if schedule.is_null() {
-            return Err(argument("schedule is null"));
-        }
-        // Field by field and the flags as bytes, as with the options.
-        // SAFETY: a non-null pointer refers to a readable crom_schedule_t, as the header requires.
-        let (start_state, managed) = unsafe {
-            (
-                std::ptr::addr_of!((*schedule).start_state).read(),
-                std::ptr::addr_of!((*schedule).managed).cast::<u8>().read(),
-            )
-        };
-        if managed > 1 {
-            return Err(argument("schedule: managed is neither true nor false"));
-        }
-        let start = match start_state {
-            // What a structure of zeroes asks for: a component that simply works.
-            0 => State::Active,
-            other => u64::try_from(other)
-                .ok()
-                .and_then(State::from_code)
-                .ok_or_else(|| argument(&format!("schedule: {other} is not a state")))?,
-        };
-        // SAFETY: as above.
-        let (period_ns, deadline_ns, max_cycles, signals, pin, realtime, cpu) = unsafe {
-            (
-                std::ptr::addr_of!((*schedule).period_ns).read(),
-                std::ptr::addr_of!((*schedule).deadline_ns).read(),
-                std::ptr::addr_of!((*schedule).max_cycles).read(),
-                std::ptr::addr_of!((*schedule).handle_signals).cast::<u8>().read(),
-                std::ptr::addr_of!((*schedule).pin_cpu).cast::<u8>().read(),
-                std::ptr::addr_of!((*schedule).realtime).read(),
-                std::ptr::addr_of!((*schedule).cpu).read(),
-            )
-        };
-        if signals > 1 {
-            return Err(argument("schedule: handle_signals is neither true nor false"));
-        }
-        if pin > 1 {
-            return Err(argument("schedule: pin_cpu is neither true nor false"));
-        }
-        let realtime = match realtime {
-            CROM_REALTIME_OFF => Realtime::Off,
-            CROM_REALTIME_IF_PERMITTED => Realtime::IfPermitted,
-            CROM_REALTIME_REQUIRED => Realtime::Required,
-            other => return Err(argument(&format!("schedule: {other} is not a way of asking for real time"))),
-        };
-        let period = u64::try_from(period_ns).ok().map(Duration::from_nanos);
-        let mut built = period
-            .and_then(Schedule::every)
-            .ok_or_else(|| argument("schedule: the period must be more than zero and at most a day"))?
-            .handle_signals(signals == 1);
-        match deadline_ns {
-            0 => {}
-            d if d > 0 => built = built.deadline(Duration::from_nanos(d.unsigned_abs())),
-            _ => return Err(argument("schedule: the deadline is negative")),
-        }
-        if max_cycles > 0 {
-            built = built.max_cycles(max_cycles);
-        }
-        built = built.realtime(realtime).start_in(start).managed(managed == 1);
-        if pin == 1 {
-            built = built.cpu(usize::try_from(cpu).unwrap_or(usize::MAX));
-        }
-        // SAFETY: as above.
-        let (on_miss, after, within, on_stale, stale_after) = unsafe {
-            (
-                std::ptr::addr_of!((*schedule).on_miss).read(),
-                std::ptr::addr_of!((*schedule).miss_after).read(),
-                std::ptr::addr_of!((*schedule).miss_within).read(),
-                std::ptr::addr_of!((*schedule).on_stale).read(),
-                std::ptr::addr_of!((*schedule).stale_after).read(),
-            )
-        };
-        built = built.on_miss(miss_of(on_miss, "on_miss")?, after.max(1), within.max(1));
-        // Nothing declared: held cycles, and nothing more.
-        if on_stale != CROM_MISS_WARN || stale_after != 0 {
-            built = built.on_stale(miss_of(on_stale, "on_stale")?, stale_after.max(1));
-        }
+        // SAFETY: forwarded from the caller.
+        let built = unsafe { schedule_of(schedule) }?;
         let (inner, tfs) = match (component, name) {
             (Some(component), None) => (Cycle::for_component(&component.locked(), built)?, component.tfs_of("")),
             (Some(component), Some(name)) => {
@@ -3366,4 +3379,61 @@ pub unsafe extern "C" fn crom_throttle_destroy(throttle: *mut crom_throttle_t) {
         // SAFETY: a non-null handle came from Box::into_raw in this library and is destroyed once.
         let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(throttle) })));
     }
+}
+
+/// Checks a schedule as a cycle would, without making one: CROM_OK, or what is wrong.
+#[no_mangle]
+pub unsafe extern "C" fn crom_schedule_check(schedule: *const crom_schedule_t) -> crom_status_t {
+    // SAFETY: forwarded from the caller.
+    guard(|| unsafe { schedule_of(schedule) }.map(|_| ()))
+}
+
+// A schedule of that period, everything else as a structure of zeroes asks (but the
+// signals, handled).
+fn schedule_with(period: Duration) -> crom_schedule_t {
+    crom_schedule_t {
+        period_ns: i64::try_from(period.as_nanos()).unwrap_or(i64::MAX),
+        deadline_ns: 0,
+        max_cycles: 0,
+        handle_signals: true,
+        pin_cpu: false,
+        realtime: CROM_REALTIME_OFF,
+        cpu: 0,
+        start_state: 0,
+        managed: false,
+        on_miss: CROM_MISS_WARN,
+        miss_after: 0,
+        miss_within: 0,
+        on_stale: CROM_MISS_WARN,
+        stale_after: 0,
+    }
+}
+
+/// A schedule of `hz` cycles per second, the period as the core computes it.
+#[no_mangle]
+pub unsafe extern "C" fn crom_schedule_hz(hz: f64, schedule: *mut crom_schedule_t) -> crom_status_t {
+    guard(|| {
+        let out = required(schedule, "schedule")?;
+        let built = Schedule::hz(hz).ok_or_else(|| {
+            argument(&format!("a schedule of {hz} Hz: a positive number of hertz, from one cycle a day to 1e9"))
+        })?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(schedule_with(built.period())) };
+        Ok(())
+    })
+}
+
+/// A schedule of one cycle every `period_ns`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_schedule_every(period_ns: i64, schedule: *mut crom_schedule_t) -> crom_status_t {
+    guard(|| {
+        let out = required(schedule, "schedule")?;
+        let built = u64::try_from(period_ns)
+            .ok()
+            .and_then(|ns| Schedule::every(Duration::from_nanos(ns)))
+            .ok_or_else(|| argument("the period of a schedule must be more than zero and at most a day"))?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(schedule_with(built.period())) };
+        Ok(())
+    })
 }

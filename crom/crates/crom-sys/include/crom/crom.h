@@ -381,14 +381,15 @@ typedef struct crom_schedule_t
    * cycles: a crom_miss_t (zero: warn, at most every ten seconds, and go on). Only on the
    * clock of the system. */
   int32_t on_miss;
-  /* See on_miss; zero for 1. */
+  /* See on_miss: from 1 to miss_within. Zero in both, with on_miss warn: nothing declared;
+   * any other zero is refused, never corrected. */
   uint32_t miss_after;
-  /* See on_miss; zero for 1; at most 64. */
+  /* See on_miss: from 1 to 64. */
   uint32_t miss_within;
   /* What to do when an input is stale `stale_after` cycles in a row: a crom_miss_t. Zero
    * here and in stale_after: nothing more than holding the cycles. */
   int32_t on_stale;
-  /* See on_stale; zero for 1, but with CROM_MISS_WARN zero is nothing declared. */
+  /* See on_stale: at least 1; zero with CROM_MISS_WARN is nothing declared. */
   uint32_t stale_after;
 } crom_schedule_t;
 
@@ -505,6 +506,15 @@ typedef struct crom_run_report_t
 } crom_run_report_t;
 
 /* The cycles of a component. */
+/* A schedule of `hz` cycles per second, or of one cycle every `period_ns`, the period as
+ * the core computes it and the rest as a structure of zeroes asks (with the signals
+ * handled). Then change what is needed, and crom_schedule_check() says whether the cycles
+ * can run like that, as crom_cycle_create() would, without making one: a binding asks it
+ * instead of checking the fields itself. */
+crom_status_t crom_schedule_hz(double hz, crom_schedule_t * schedule);
+crom_status_t crom_schedule_every(int64_t period_ns, crom_schedule_t * schedule);
+crom_status_t crom_schedule_check(const crom_schedule_t * schedule);
+
 typedef struct crom_cycle_t crom_cycle_t;
 
 /* Prepares the cycles of `component` with `schedule`. The first one starts at the first

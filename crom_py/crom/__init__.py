@@ -1970,22 +1970,40 @@ def _positive_ns(seconds, what, limit=86400.0):
     return max(1, int(round(seconds * 1e9)))
 
 
+def _ns(seconds, what):
+    # Seconds to the nanoseconds of the library, as they are: whether they make sense is the
+    # library's to say. Only what cannot be written in 64 bits is refused here.
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or math.isnan(seconds):
+        raise Error(Status.ARGUMENT, f'{what} must be a number of seconds')
+    ns = seconds * 1e9
+    if not -2**63 <= ns < 2**63:
+        raise Error(Status.ARGUMENT, f'{what} is out of range')
+    return int(round(ns))
+
+
 def _schedule(hz, period, deadline, max_cycles):
+    # Built and checked by the library (crom_schedule_hz, crom_schedule_every,
+    # crom_schedule_check): this only says it in Python.
     if (hz is None) == (period is None):
         raise Error(Status.ARGUMENT, 'a run takes either hertz or a period')
+    schedule = _lib.CSchedule()
     if period is None:
-        if isinstance(hz, bool) or not isinstance(hz, (int, float)) or not (
-                math.isfinite(hz) and hz > 0):
-            raise Error(Status.ARGUMENT, 'a run needs a positive, finite number of hertz')
-        period = 1.0 / hz
-    schedule = _lib.CSchedule(_positive_ns(period, 'the period'), 0, 0, False)
+        if isinstance(hz, bool) or not isinstance(hz, (int, float)):
+            raise Error(Status.ARGUMENT, 'a run needs a number of hertz')
+        _lib.check(_lib.lib.crom_schedule_hz(float(hz), ctypes.byref(schedule)))
+    else:
+        _lib.check(_lib.lib.crom_schedule_every(_ns(period, 'the period'), ctypes.byref(schedule)))
     if deadline is not None:
-        schedule.deadline_ns = _positive_ns(deadline, 'the deadline')
+        # Zero is what the library reads as "the period": not a deadline anybody gives.
+        schedule.deadline_ns = _ns(deadline, 'the deadline')
+        if schedule.deadline_ns == 0:
+            raise Error(Status.ARGUMENT, 'the deadline must be more than zero')
     if max_cycles is not None:
-        if isinstance(max_cycles, bool) or not isinstance(max_cycles, int) or not (
-                0 < max_cycles < 2**64):
-            raise Error(Status.ARGUMENT, 'max_cycles must be a positive whole number')
+        # Zero is what the library reads as "no limit": None says that here.
+        if isinstance(max_cycles, bool) or not isinstance(max_cycles, int) or not 0 < max_cycles < 2**64:
+            raise Error(Status.ARGUMENT, 'max_cycles must be a positive whole number (None: no limit)')
         schedule.max_cycles = max_cycles
+    _lib.check(_lib.lib.crom_schedule_check(ctypes.byref(schedule)))
     return schedule
 
 
@@ -1994,13 +2012,11 @@ def _reaction(value, what, counts):
     parts = value if isinstance(value, tuple) else (value,)
     usage = f"{what} is one of {', '.join(map(repr, _MISSES))}, or a tuple of one and " + (
         'how many misses in how many cycles' if counts == 2 else 'how many cycles in a row')
+    # Only the shape is Python's; whether the numbers make sense is the library's to say.
     if not parts or parts[0] not in _MISSES or len(parts) not in (1, 1 + counts) or not all(
-            isinstance(n, int) and not isinstance(n, bool) and 0 < n < 2**32 for n in parts[1:]):
+            isinstance(n, int) and not isinstance(n, bool) and 0 <= n < 2**32 for n in parts[1:]):
         raise Error(Status.ARGUMENT, usage)
-    reaction = (_MISSES[parts[0]],) + tuple(parts[1:]) + (1,) * (counts + 1 - len(parts))
-    if counts == 2 and not reaction[1] <= reaction[2] <= 64:
-        raise Error(Status.ARGUMENT, f'{what}: the misses are at most the cycles, and those at most 64')
-    return reaction
+    return (_MISSES[parts[0]],) + tuple(parts[1:]) + (1,) * (counts + 1 - len(parts))
 
 
 def _handles(step, inputs):
@@ -2089,6 +2105,7 @@ def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signa
         schedule.on_miss, schedule.miss_after, schedule.miss_within = _reaction(on_miss, 'on_miss', 2)
     if on_stale is not None:
         schedule.on_stale, schedule.stale_after = _reaction(on_stale, 'on_stale', 1)
+    _lib.check(_lib.lib.crom_schedule_check(ctypes.byref(schedule)))
     if start not in _STATES:
         raise Error(Status.ARGUMENT, f'the starting state is one of {", ".join(_STATES)}')
     if on_transition is not None and not callable(on_transition):

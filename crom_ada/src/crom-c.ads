@@ -232,6 +232,12 @@ private package Crom.C is
    function In_Set_Max_Age (Input : System.Address; Max_Age_Ns : Integer_64) return int
      with Import, Convention => C, External_Name => "crom_in_set_max_age";
 
+   function Schedule_Hz (Hz : double; S : access Schedule) return int
+     with Import, Convention => C, External_Name => "crom_schedule_hz";
+
+   function Schedule_Check (S : access Schedule) return int
+     with Import, Convention => C, External_Name => "crom_schedule_check";
+
    function Cycle_Create
      (Component : System.Address; S : access constant Schedule; Cycle : access System.Address) return int
      with Import, Convention => C, External_Name => "crom_cycle_create";

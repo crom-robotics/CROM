@@ -757,3 +757,53 @@ fn rates_and_throttles_are_the_cores() {
         crom_throttle_destroy(null_mut());
     }
 }
+
+#[test]
+fn schedules_are_built_and_checked_by_the_core() {
+    unsafe {
+        let mut s = std::mem::zeroed::<crom_schedule_t>();
+        assert_eq!(crom_schedule_hz(200.0, &mut s), CROM_OK);
+        assert_eq!((s.period_ns, s.deadline_ns, s.max_cycles, s.handle_signals), (5_000_000, 0, 0, true));
+        assert_eq!(crom_schedule_check(&s), CROM_OK);
+        assert_eq!(crom_schedule_hz(1.0 / 86_400.0, &mut s), CROM_OK, "one cycle a day");
+        assert_eq!(s.period_ns, 86_400_000_000_000);
+        assert_eq!(crom_schedule_every(3_000_000, &mut s), CROM_OK);
+        assert_eq!(s.period_ns, 3_000_000);
+        // What is not a schedule.
+        for hz in [0.0, -1.0, f64::NAN, f64::INFINITY, 2e9, 1.0 / 100_000.0] {
+            assert_eq!(crom_schedule_hz(hz, &mut s), CROM_ERR_ARGUMENT, "{hz}");
+        }
+        for period in [0, -1, 86_400_000_000_001] {
+            assert_eq!(crom_schedule_every(period, &mut s), CROM_ERR_ARGUMENT, "{period}");
+        }
+        assert_eq!(crom_schedule_hz(10.0, null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_schedule_check(null()), CROM_ERR_ARGUMENT);
+        // Checked as a cycle would: reactions, and zeroes that are not "nothing declared".
+        let good = {
+            let mut g = std::mem::zeroed::<crom_schedule_t>();
+            assert_eq!(crom_schedule_every(1_000_000, &mut g), CROM_OK);
+            g
+        };
+        let checked = |change: &dyn Fn(&mut crom_schedule_t)| {
+            let mut s = good;
+            change(&mut s);
+            crom_schedule_check(&s)
+        };
+        assert_eq!(checked(&|s| (s.on_miss, s.miss_after, s.miss_within) = (CROM_MISS_STOP, 2, 3)), CROM_OK);
+        assert_eq!(checked(&|s| (s.on_stale, s.stale_after) = (CROM_MISS_STOP, 5)), CROM_OK);
+        assert_eq!(checked(&|s| s.deadline_ns = 500_000), CROM_OK);
+        assert_eq!(checked(&|s| s.max_cycles = 7), CROM_OK);
+        for (what, code) in [
+            ("on_miss 4 in 3", checked(&|s| (s.on_miss, s.miss_after, s.miss_within) = (CROM_MISS_STOP, 4, 3))),
+            ("on_miss in 65", checked(&|s| (s.on_miss, s.miss_after, s.miss_within) = (CROM_MISS_STOP, 1, 65))),
+            ("on_miss stop with zeroes", checked(&|s| s.on_miss = CROM_MISS_STOP)),
+            ("on_miss after 0", checked(&|s| (s.miss_after, s.miss_within) = (0, 3))),
+            ("on_stale stop after 0", checked(&|s| s.on_stale = CROM_MISS_STOP)),
+            ("a negative deadline", checked(&|s| s.deadline_ns = -1)),
+            ("no such reaction", checked(&|s| s.on_miss = 99)),
+            ("no such realtime", checked(&|s| s.realtime = 7)),
+        ] {
+            assert_eq!(code, CROM_ERR_ARGUMENT, "{what}");
+        }
+    }
+}
