@@ -147,13 +147,11 @@ struct Page {
 
 impl Page {
     fn w32(&self, offset: usize) -> &AtomicU32 {
-        // SAFETY: inside the mapping, aligned, and only used atomically.
-        unsafe { self.map.at::<AtomicU32>(offset) }
+        self.map.word32(offset)
     }
 
     fn w64(&self, offset: usize) -> &AtomicU64 {
-        // SAFETY: inside the mapping, aligned, and only used atomically.
-        unsafe { self.map.at::<AtomicU64>(offset) }
+        self.map.word64(offset)
     }
 
     // A text of at most `cap` bytes at `offset`: its length, then its bytes eight at a time.
@@ -264,11 +262,6 @@ impl std::fmt::Debug for Control {
         f.debug_struct("Control").field("path", &self.path).finish()
     }
 }
-
-// SAFETY: once created, the page is only read and written through atomics.
-unsafe impl Sync for Control {}
-// SAFETY: as above; the mapping is not tied to a thread.
-unsafe impl Send for Control {}
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 

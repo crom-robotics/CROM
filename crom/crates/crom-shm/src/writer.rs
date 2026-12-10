@@ -14,6 +14,7 @@
 
 //! Writer side of a slot.
 
+use crate::MAX_NAME_LEN;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -75,13 +76,11 @@ struct ReaderView {
 
 impl ReaderView {
     fn hazard(&self) -> &AtomicU64 {
-        // SAFETY: the mapping was checked to hold a whole HazHeader.
-        unsafe { &self.map.at::<HazHeader>(0).hazard }
+        &self.map.view::<HazHeader>(0).hazard
     }
 
     fn waiting(&self) -> &AtomicU32 {
-        // SAFETY: the mapping was checked to hold a whole HazHeader.
-        unsafe { &self.map.at::<HazHeader>(0).waiting }
+        &self.map.view::<HazHeader>(0).waiting
     }
 }
 
@@ -203,29 +202,29 @@ impl Writer {
             // Only this user opens it; readers map it read-only, so stray writes fault.
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
             crate::map::reserve(&file, geometry.total as u64)?;
-            let map = Map::new(&file, geometry.total, true)?;
-            // SAFETY: the mapping holds a whole header, is page aligned, zero
-            // filled, and nobody else can see the file before the link below.
-            unsafe {
-                let header = map.ptr().cast::<DataHeader>();
-                std::ptr::addr_of_mut!((*header).magic).write(DATA_MAGIC);
-                std::ptr::addr_of_mut!((*header).version).write(VERSION);
-                std::ptr::addr_of_mut!((*header).header_size).write(HEADER_SIZE as u32);
-                std::ptr::addr_of_mut!((*header).type_hash).write(*type_hash);
-                std::ptr::addr_of_mut!((*header).name_len).write(name.len() as u32);
-                std::ptr::addr_of_mut!((*header).n_buffers).write(geometry.n_buffers);
-                std::ptr::addr_of_mut!((*header).capacity).write(geometry.capacity as u64);
-                std::ptr::addr_of_mut!((*header).stride).write(geometry.stride as u64);
-                std::ptr::addr_of_mut!((*header).total_size).write(geometry.total as u64);
-                std::ptr::addr_of_mut!((*header).writer_pid).write(pid);
-                std::ptr::addr_of_mut!((*header).writer_start).write(start);
-                std::ptr::addr_of_mut!((*header).nonce).write(nonce);
-                std::ptr::copy_nonoverlapping(
-                    name.as_ptr(),
-                    std::ptr::addr_of_mut!((*header).name).cast::<u8>(),
-                    name.len(),
-                );
-            }
+            let mut map = Map::new(&file, geometry.total, true)?;
+            // Nobody else can see the file before the link below.
+            let mut name_bytes = [0u8; MAX_NAME_LEN];
+            name_bytes[..name.len()].copy_from_slice(name.as_bytes());
+            let header = DataHeader {
+                magic: DATA_MAGIC,
+                version: VERSION,
+                header_size: HEADER_SIZE as u32,
+                type_hash: *type_hash,
+                name_len: name.len() as u32,
+                n_buffers: geometry.n_buffers,
+                capacity: geometry.capacity as u64,
+                stride: geometry.stride as u64,
+                total_size: geometry.total as u64,
+                writer_pid: pid,
+                closed: AtomicU32::new(0),
+                writer_start: start,
+                nonce,
+                latest: AtomicU64::new(0),
+                name: name_bytes,
+                notify: AtomicU32::new(0),
+            };
+            map.write(0, header);
             // Atomic and exclusive publication of the fully initialised file.
             std::fs::hard_link(&tmp_path, paths.data()).map_err(|err| {
                 if err.kind() == io::ErrorKind::AlreadyExists {
@@ -266,8 +265,7 @@ impl Writer {
     }
 
     fn header(&self) -> &DataHeader {
-        // SAFETY: the mapping holds a whole header; plain fields are immutable.
-        unsafe { self.data.at::<DataHeader>(0) }
+        self.data.view::<DataHeader>(0)
     }
 
     /// Largest payload of the slot.
@@ -419,8 +417,7 @@ pub(crate) fn open_hazard(paths: &Paths, nonce: u64, id: u64) -> Result<Map> {
         return Err(Error::Corrupt("hazard segment is truncated"));
     }
     let map = Map::new(&file, HAZ_SIZE, false)?;
-    // SAFETY: the mapping holds a whole HazHeader; plain fields are immutable.
-    let header = unsafe { map.at::<HazHeader>(0) };
+    let header = map.view::<HazHeader>(0);
     if header.magic != HAZ_MAGIC || header.version != VERSION || header.id != id {
         return Err(Error::Corrupt("hazard segment header is invalid"));
     }
@@ -440,12 +437,9 @@ impl Loan<'_> {
         let writer = self.writer;
         let seq = writer.seq + 1;
         let header = BufHeader { seq, stamp, write_mono: proc::monotonic_ns(), len: self.len as u64 };
-        // SAFETY: idx < n_buffers, so the header is inside the mapping and
-        // aligned; the buffer is free (not latest, not pinned), so no reader
-        // reads it until the publish below.
-        unsafe {
-            writer.data.ptr().add(writer.geometry.buf_offset(self.idx)).cast::<BufHeader>().write(header);
-        }
+        // The buffer is free (not latest, not pinned): no reader reads it until the publish.
+        let at = writer.geometry.buf_offset(self.idx);
+        writer.data.write(at, header);
         let slot = writer.header();
         protocol::publish(&slot.latest, seq, self.idx);
         let waiters = writer.readers.iter().flatten().map(ReaderView::waiting);
@@ -481,17 +475,15 @@ impl std::ops::Deref for Loan<'_> {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
         let offset = self.writer.geometry.payload_offset(self.idx);
-        // SAFETY: len <= capacity keeps the slice inside buffer idx; the buffer
-        // is free, so only this loan (which borrows the writer) touches it.
-        unsafe { std::slice::from_raw_parts(self.writer.data.ptr().add(offset), self.len) }
+        // The buffer is free: only this loan (which borrows the writer) touches it.
+        self.writer.data.bytes(offset, self.len)
     }
 }
 
 impl std::ops::DerefMut for Loan<'_> {
     fn deref_mut(&mut self) -> &mut [u8] {
         let offset = self.writer.geometry.payload_offset(self.idx);
-        // SAFETY: as in deref, and the loan is borrowed mutably.
-        unsafe { std::slice::from_raw_parts_mut(self.writer.data.ptr().add(offset), self.len) }
+        self.writer.data.bytes_mut(offset, self.len)
     }
 }
 
@@ -509,8 +501,7 @@ pub fn remove_stale(base: &Path, name: &str) -> Result<bool> {
     let len = file.metadata()?.len();
     if len >= HEADER_SIZE as u64 {
         let map = Map::new(&file, HEADER_SIZE, false)?;
-        // SAFETY: the mapping holds a whole header; plain fields are immutable.
-        let header = unsafe { map.at::<DataHeader>(0) };
+        let header = map.view::<DataHeader>(0);
         let process_alive = proc::is_alive(header.writer_pid, header.writer_start);
         if header.magic == DATA_MAGIC && header.closed.load(SeqCst) == 0 && process_alive {
             return Ok(false);
@@ -546,6 +537,6 @@ impl Writer {
         self.readers.iter().flatten().count()
     }
     pub(crate) fn payload_addr(&self, idx: u32) -> usize {
-        self.data.ptr() as usize + self.geometry.payload_offset(idx)
+        self.data.address(self.geometry.payload_offset(idx))
     }
 }

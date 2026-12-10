@@ -122,8 +122,7 @@ impl Epoch {
     }
 
     fn word(&self) -> &AtomicU32 {
-        // SAFETY: the mapping holds EPOCH_SIZE bytes, page aligned; the word is only used atomically.
-        unsafe { self.map.at::<AtomicU32>(0) }
+        self.map.word32(0)
     }
 
     /// Current value. It only tells whether something changed since an earlier load.

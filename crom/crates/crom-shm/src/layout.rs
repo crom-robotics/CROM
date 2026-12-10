@@ -119,6 +119,19 @@ pub(crate) struct HazHeader {
     pub read_seq: AtomicU64,
 }
 
+// SAFETY: (this and the next four) `#[repr(C)]`, made of integers, byte arrays and atomics, so
+// every bit pattern is valid; the plain fields are written once, before the file is seen
+// by anybody else, and only the atomic ones change afterwards (BufHeader is only copied).
+unsafe impl crate::map::Shared for DataHeader {}
+// SAFETY: as above.
+unsafe impl crate::map::Shared for BufHeader {}
+// SAFETY: as above.
+unsafe impl crate::map::Shared for RegHeader {}
+// SAFETY: as above.
+unsafe impl crate::map::Shared for RegEntry {}
+// SAFETY: as above.
+unsafe impl crate::map::Shared for HazHeader {}
+
 const _: () = assert!(core::mem::size_of::<DataHeader>() <= HEADER_SIZE);
 const _: () = assert!(core::mem::size_of::<BufHeader>() <= BUF_HEADER_SIZE);
 const _: () = assert!(core::mem::size_of::<RegHeader>() <= REG_HEADER_SIZE);

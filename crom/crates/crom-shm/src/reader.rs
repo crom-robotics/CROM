@@ -100,9 +100,7 @@ impl std::fmt::Debug for Reader {
 
 /// Checks a mapped data segment and returns its geometry.
 fn validate(map: &Map, name: &str, type_hash: &[u8; TYPE_HASH_LEN]) -> Result<Geometry> {
-    // SAFETY: the caller mapped at least HEADER_SIZE bytes; any bit pattern is
-    // valid for the header fields.
-    let header = unsafe { map.at::<DataHeader>(0) };
+    let header = map.view::<DataHeader>(0);
     if header.magic != DATA_MAGIC {
         return Err(Error::BadMagic);
     }
@@ -145,8 +143,7 @@ impl Reader {
         // Read-only descriptor and mapping: this process cannot write the data.
         let data = Map::new(&file, len, false)?;
         let geometry = validate(&data, name, type_hash)?;
-        // SAFETY: validated above; plain fields are immutable.
-        let header = unsafe { data.at::<DataHeader>(0) };
+        let header = data.view::<DataHeader>(0);
         let (nonce, writer_pid, writer_start) = (header.nonce, header.writer_pid, header.writer_start);
         let registry = Registry::open(&paths.registry(nonce), nonce)?;
 
@@ -189,16 +186,17 @@ impl Reader {
         let built = (|| -> Result<Map> {
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
             crate::map::reserve(&file, HAZ_SIZE as u64)?;
-            let map = Map::new(&file, HAZ_SIZE, true)?;
-            // SAFETY: the mapping holds a whole HazHeader and the writer does
-            // not open the file until the registry entry is ACTIVE.
-            unsafe {
-                let header = map.ptr().cast::<HazHeader>();
-                std::ptr::addr_of_mut!((*header).magic).write(HAZ_MAGIC);
-                std::ptr::addr_of_mut!((*header).version).write(VERSION);
-                std::ptr::addr_of_mut!((*header).id).write(id);
-                (*header).hazard.store(NO_HAZARD, SeqCst);
-            }
+            let mut map = Map::new(&file, HAZ_SIZE, true)?;
+            // The writer does not open the file until the registry entry is ACTIVE.
+            let header = HazHeader {
+                magic: HAZ_MAGIC,
+                version: VERSION,
+                waiting: AtomicU32::new(0),
+                id,
+                hazard: AtomicU64::new(NO_HAZARD),
+                read_seq: AtomicU64::new(0),
+            };
+            map.write(0, header);
             Ok(map)
         })();
         if built.is_err() {
@@ -208,18 +206,15 @@ impl Reader {
     }
 
     fn header(&self) -> &DataHeader {
-        // SAFETY: validated at connect; plain fields are immutable.
-        unsafe { self.data.at::<DataHeader>(0) }
+        self.data.view::<DataHeader>(0)
     }
 
     fn hazard(&self) -> &AtomicU64 {
-        // SAFETY: the hazard mapping holds a whole HazHeader.
-        unsafe { &self.hazard.at::<HazHeader>(0).hazard }
+        &self.hazard.view::<HazHeader>(0).hazard
     }
 
     fn waiting(&self) -> &AtomicU32 {
-        // SAFETY: the hazard mapping holds a whole HazHeader.
-        unsafe { &self.hazard.at::<HazHeader>(0).waiting }
+        &self.hazard.view::<HazHeader>(0).waiting
     }
 
     /// Pins and returns the latest sample, or `None` if nothing was published.
@@ -234,21 +229,18 @@ impl Reader {
             protocol::unpin(self.hazard());
             return Err(Error::Corrupt("latest buffer index out of range"));
         }
-        // SAFETY: idx < n_buffers keeps the header inside the mapping, aligned
-        // to 64 bytes; the buffer is pinned, so the writer does not touch it.
-        let header = unsafe { self.data.ptr().add(self.geometry.buf_offset(idx)).cast::<BufHeader>().read() };
+        // The buffer is pinned: the writer does not touch it.
+        let header = self.data.read::<BufHeader>(self.geometry.buf_offset(idx));
         let len = usize::try_from(header.len).unwrap_or(usize::MAX);
         if header.seq != seq || len > self.geometry.capacity {
             protocol::unpin(self.hazard());
             return Err(Error::Corrupt("buffer header does not match"));
         }
-        // SAFETY: len <= capacity keeps the slice inside buffer idx, which
-        // stays pinned (hence unmodified) while `self` is mutably borrowed.
-        let bytes = unsafe { std::slice::from_raw_parts(self.data.ptr().add(self.geometry.payload_offset(idx)), len) };
+        // Pinned, hence not written, while `self` is borrowed.
+        let bytes = self.data.bytes(self.geometry.payload_offset(idx), len);
         self.last_seq = seq;
         // For the tools that show how far behind each reader is; nothing depends on it.
-        // SAFETY: the hazard mapping holds a whole HazHeader.
-        unsafe { &self.hazard.at::<HazHeader>(0).read_seq }.store(seq, Relaxed);
+        self.hazard.view::<HazHeader>(0).read_seq.store(seq, Relaxed);
         Ok(Some(Sample { bytes, seq, stamp: header.stamp, write_time: header.write_mono }))
     }
 
@@ -307,12 +299,10 @@ impl Reader {
             NO_HAZARD => return None,
             idx => u32::try_from(idx).ok().filter(|idx| *idx < self.geometry.n_buffers)?,
         };
-        // SAFETY: idx < n_buffers keeps the header inside the mapping; the
-        // buffer was validated when it was pinned and stays unmodified since.
-        let header = unsafe { self.data.ptr().add(self.geometry.buf_offset(idx)).cast::<BufHeader>().read() };
+        // Validated when it was pinned, and unmodified since.
+        let header = self.data.read::<BufHeader>(self.geometry.buf_offset(idx));
         let len = usize::try_from(header.len).ok().filter(|len| *len <= self.geometry.capacity)?;
-        // SAFETY: len <= capacity keeps the slice inside the pinned buffer.
-        let bytes = unsafe { std::slice::from_raw_parts(self.data.ptr().add(self.geometry.payload_offset(idx)), len) };
+        let bytes = self.data.bytes(self.geometry.payload_offset(idx), len);
         Some(Sample { bytes, seq: header.seq, stamp: header.stamp, write_time: header.write_mono })
     }
 

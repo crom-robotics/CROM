@@ -408,7 +408,13 @@ mod tests {
         assert!(!try_lock(&second).unwrap());
         assert!(is_locked(&second).unwrap());
         drop(first);
-        assert!(try_lock(&second).unwrap());
+        // Free once nobody shares that open file any more: a child another test is starting
+        // shares it between its fork and its exec (which closes it), for microseconds.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !try_lock(&second).unwrap() {
+            assert!(std::time::Instant::now() < deadline, "the lock was never let go");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert_eq!(fallocate(&second, 4096), 0);
         assert!(free_bytes(&second).is_some_and(|free| free > 0));
         let _ = std::fs::remove_file(&path);

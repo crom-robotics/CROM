@@ -28,7 +28,7 @@ use std::cell::Cell;
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 
 const MAGIC: u32 = 0x4948_5243; // "CRHI"
 const VERSION: u32 = 1;
@@ -60,8 +60,7 @@ pub fn history_path(base: &Path, name: &str) -> Result<PathBuf> {
 }
 
 fn word(map: &Map, offset: usize) -> &AtomicU64 {
-    // SAFETY: callers keep `offset` inside the mapping and aligned to 8; only used atomically.
-    unsafe { map.at::<AtomicU64>(offset) }
+    map.word64(offset)
 }
 
 /// The history of one writer, written by it. The file goes away with it.
@@ -110,12 +109,9 @@ impl HistoryWriter {
         word(&map, OFF_START).store(proc::start_time(pid).unwrap_or(0), SeqCst);
         word(&map, OFF_RING).store(ring, SeqCst);
         word(&map, OFF_MAX_PAYLOAD).store(max_payload as u64, SeqCst);
-        // SAFETY: inside the mapping, aligned, only used atomically.
-        unsafe {
-            map.at::<AtomicU32>(OFF_VERSION).store(VERSION, SeqCst);
-            // Last: a reader takes the file as complete from here on.
-            map.at::<AtomicU32>(OFF_MAGIC).store(MAGIC, SeqCst);
-        }
+        map.word32(OFF_VERSION).store(VERSION, SeqCst);
+        // Last: a reader takes the file as complete from here on.
+        map.word32(OFF_MAGIC).store(MAGIC, SeqCst);
         Ok(HistoryWriter {
             map,
             path: path.to_path_buf(),
@@ -246,9 +242,7 @@ impl HistoryReader {
             return Ok(None);
         }
         let map = Map::new(&file, len as usize, false)?;
-        // SAFETY: inside the mapping, aligned, only read atomically.
-        let (magic, version) =
-            unsafe { (map.at::<AtomicU32>(OFF_MAGIC).load(SeqCst), map.at::<AtomicU32>(OFF_VERSION).load(SeqCst)) };
+        let (magic, version) = (map.word32(OFF_MAGIC).load(SeqCst), map.word32(OFF_VERSION).load(SeqCst));
         if magic != MAGIC || version != VERSION {
             return Ok(None);
         }

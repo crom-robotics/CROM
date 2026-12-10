@@ -93,8 +93,7 @@ pub fn inspect(base: &Path, name: &str) -> Result<SlotInfo> {
         return Err(Error::Truncated);
     }
     let data = Map::new(&file, len, false)?;
-    // SAFETY: the mapping holds a whole header; any bit pattern is valid for its fields.
-    let header = unsafe { data.at::<DataHeader>(0) };
+    let header = data.view::<DataHeader>(0);
     if header.magic != DATA_MAGIC {
         return Err(Error::BadMagic);
     }
@@ -119,9 +118,8 @@ pub fn inspect(base: &Path, name: &str) -> Result<SlotInfo> {
         if seq == 0 || idx >= geometry.n_buffers {
             break;
         }
-        // SAFETY: idx < n_buffers keeps the header inside the mapping, aligned to 64 bytes;
-        // every bit pattern is a valid BufHeader, and a torn one is discarded below.
-        let read = unsafe { data.ptr().add(geometry.buf_offset(idx)).cast::<BufHeader>().read_volatile() };
+        // A torn copy is discarded below.
+        let read = data.read::<BufHeader>(geometry.buf_offset(idx));
         if header.latest.load(SeqCst) == word && read.seq == seq {
             newest = read;
             break;
@@ -143,8 +141,7 @@ pub fn inspect(base: &Path, name: &str) -> Result<SlotInfo> {
             let pid = entry_pid(word);
             // A reader may leave between the registry and its segment: it is simply not listed.
             let Ok(map) = open_hazard(&paths, header.nonce, entry_id(word)) else { continue };
-            // SAFETY: open_hazard checked that the mapping holds a whole HazHeader.
-            let hazard = unsafe { map.at::<HazHeader>(0) };
+            let hazard = map.view::<HazHeader>(0);
             readers.push(ReaderInfo {
                 pid,
                 alive: proc::is_alive(pid, entry.start.load(SeqCst)),

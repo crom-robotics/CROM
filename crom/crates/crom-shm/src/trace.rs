@@ -128,11 +128,9 @@ impl TraceWriter {
         writer.word64(OFF_START).store(proc::start_time(pid).unwrap_or(0), SeqCst);
         writer.word64(OFF_OWNER_LEN).store(owner.len() as u64, SeqCst);
         writer.word64(OFF_CAPACITY).store(capacity as u64, SeqCst);
-        // SAFETY: the owner fits before OFF_CAPACITY (checked above), nobody reads it
-        // before the magic number is there, and it is never written again.
-        unsafe {
-            std::ptr::copy_nonoverlapping(owner.as_ptr(), writer.map.ptr().add(OFF_OWNER), owner.len());
-        }
+        // It fits before OFF_CAPACITY (checked above), and nobody reads it before the magic
+        // number is there.
+        writer.map.put_text(OFF_OWNER, owner.as_bytes());
         for name in RESERVED {
             writer.add_name(name);
         }
@@ -143,13 +141,11 @@ impl TraceWriter {
     }
 
     fn word32(&self, offset: usize) -> &AtomicU32 {
-        // SAFETY: inside the mapping, aligned, and only used atomically.
-        unsafe { self.map.at::<AtomicU32>(offset) }
+        self.map.word32(offset)
     }
 
     fn word64(&self, offset: usize) -> &AtomicU64 {
-        // SAFETY: inside the mapping, aligned, and only used atomically.
-        unsafe { self.map.at::<AtomicU64>(offset) }
+        self.map.word64(offset)
     }
 
     // Appends a name to the table; the caller checked that there is room.
@@ -158,13 +154,9 @@ impl TraceWriter {
         let mut names = self.names.borrow_mut();
         let index = names.len();
         let slot = OFF_NAME_TABLE + index * NAME_SLOT;
-        // SAFETY: the slot lies inside the table (index < MAX_SPAN_NAMES) and the name
-        // fits in it; readers only look at slots below the published count.
-        unsafe {
-            let base = self.map.ptr().add(slot);
-            base.write(name.len() as u8);
-            std::ptr::copy_nonoverlapping(name.as_ptr(), base.add(1), name.len());
-        }
+        // Readers only look at slots below the published count.
+        self.map.put_text(slot, &[name.len() as u8]);
+        self.map.put_text(slot + 1, name.as_bytes());
         names.push(name.to_string());
         self.word64(OFF_NAMES).store(names.len() as u64, SeqCst);
         index as u32
@@ -256,11 +248,8 @@ impl TraceReader {
             return Ok(None);
         }
         let map = Map::new(&file, len, false)?;
-        // SAFETY: every offset used below is inside the mapping (its length was checked) and
-        // aligned, and the word is only read atomically.
-        let word32 = |offset: usize| unsafe { map.at::<AtomicU32>(offset) }.load(SeqCst);
-        // SAFETY: as above.
-        let word64 = |offset: usize| unsafe { map.at::<AtomicU64>(offset) }.load(SeqCst);
+        let word32 = |offset: usize| map.word32(offset).load(SeqCst);
+        let word64 = |offset: usize| map.word64(offset).load(SeqCst);
         if word32(OFF_MAGIC) != MAGIC || word32(OFF_VERSION) != VERSION {
             return Ok(None);
         }
@@ -272,10 +261,7 @@ impl TraceReader {
             return Ok(None);
         };
         let mut owner = vec![0u8; owner_len];
-        // SAFETY: the owner lies inside the mapping and is never written once the magic is set.
-        unsafe {
-            std::ptr::copy_nonoverlapping(map.ptr().add(OFF_OWNER), owner.as_mut_ptr(), owner_len);
-        }
+        map.get_text(OFF_OWNER, &mut owner);
         let Ok(owner) = String::from_utf8(owner) else { return Ok(None) };
         let head = word64(OFF_HEAD);
         let start = word64(OFF_START);
@@ -307,9 +293,7 @@ impl TraceReader {
     }
 
     fn word64(&self, offset: usize) -> u64 {
-        // SAFETY: inside the mapping (the caller keeps offsets within what `open` checked),
-        // aligned, only read atomically.
-        unsafe { self.map.at::<AtomicU64>(offset) }.load(SeqCst)
+        self.map.word64(offset).load(SeqCst)
     }
 
     // Brings the names this reader knows in line with the ones published.
@@ -318,10 +302,7 @@ impl TraceReader {
         while self.names.len() < published {
             let slot = OFF_NAME_TABLE + self.names.len() * NAME_SLOT;
             let mut bytes = [0u8; NAME_SLOT];
-            // SAFETY: the slot lies inside the mapping and is not written again once published.
-            unsafe {
-                std::ptr::copy_nonoverlapping(self.map.ptr().add(slot), bytes.as_mut_ptr(), NAME_SLOT);
-            }
+            self.map.get_text(slot, &mut bytes);
             let len = usize::from(bytes[0]).min(MAX_SPAN_NAME);
             self.names.push(String::from_utf8_lossy(&bytes[1..=len]).into_owned());
         }

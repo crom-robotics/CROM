@@ -823,7 +823,8 @@ fn texts_of_messages_follow_one_rule_in_the_core() {
         let text = b"a\0b\xffc";
         assert_eq!(crom_log_n(component, CROM_LOG_WARN, text.as_ptr().cast(), text.len()), CROM_OK);
         let got = said(rosout);
-        assert!(has(&got, b"a b\xef\xbf\xbdc") && !has(&got, b"\xff"), "{got:?}");
+        // The text, not the stamp of the message (whose bytes may be anything).
+        assert!(has(&got, b"a b\xef\xbf\xbdc\0") && !has(&got, b"b\xffc"), "{got:?}");
         // Ending at its NUL: the same rule for what is not UTF-8 (it used to be refused).
         let bad = b"x\xfey\0";
         assert_eq!(crom_log(component, CROM_LOG_INFO, bad.as_ptr().cast()), CROM_OK);

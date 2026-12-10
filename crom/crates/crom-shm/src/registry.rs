@@ -20,6 +20,7 @@
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::SeqCst;
 
 use crate::error::{Error, Result};
@@ -44,15 +45,17 @@ impl Registry {
         // Readers of this user register here; the mode does not depend on the umask.
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         crate::map::reserve(&file, size as u64)?;
-        let map = Map::new(&file, size, true)?;
-        // SAFETY: the mapping holds a whole header, is page aligned and still private to us.
-        unsafe {
-            let header = map.ptr().cast::<RegHeader>();
-            std::ptr::addr_of_mut!((*header).magic).write(REG_MAGIC);
-            std::ptr::addr_of_mut!((*header).version).write(VERSION);
-            std::ptr::addr_of_mut!((*header).max_readers).write(max_readers);
-            std::ptr::addr_of_mut!((*header).nonce).write(nonce);
-        }
+        let mut map = Map::new(&file, size, true)?;
+        // Still ours alone: nobody can find the file yet.
+        let header = RegHeader {
+            magic: REG_MAGIC,
+            version: VERSION,
+            max_readers,
+            nonce,
+            generation: AtomicU64::new(0),
+            next_id: AtomicU64::new(0),
+        };
+        map.write(0, header);
         Ok(Self { map, max_readers })
     }
 
@@ -64,8 +67,7 @@ impl Registry {
             return Err(Error::Truncated);
         }
         let map = Map::new(&file, len, true)?;
-        // SAFETY: the mapping holds a whole header; its plain fields are immutable.
-        let header = unsafe { map.at::<RegHeader>(0) };
+        let header = map.view::<RegHeader>(0);
         if header.magic != REG_MAGIC {
             return Err(Error::BadMagic);
         }
@@ -86,16 +88,14 @@ impl Registry {
     }
 
     fn header(&self) -> &RegHeader {
-        // SAFETY: checked at creation/open; plain fields are immutable.
-        unsafe { self.map.at::<RegHeader>(0) }
+        self.map.view::<RegHeader>(0)
     }
 
     /// Entry `index`; must be below `max_readers`.
     pub fn entry(&self, index: u32) -> &RegEntry {
         assert!(index < self.max_readers);
         let offset = REG_HEADER_SIZE + index as usize * std::mem::size_of::<RegEntry>();
-        // SAFETY: the mapping was checked to hold `max_readers` entries of atomics.
-        unsafe { self.map.at::<RegEntry>(offset) }
+        self.map.view::<RegEntry>(offset)
     }
 
     /// Number of entries.
@@ -150,8 +150,7 @@ fn read_nonce(paths: &Paths) -> Result<u64> {
         return Err(Error::Truncated);
     }
     let map = Map::new(&file, HEADER_SIZE, false)?;
-    // SAFETY: the mapping holds a whole header; plain fields are immutable.
-    let header = unsafe { map.at::<DataHeader>(0) };
+    let header = map.view::<DataHeader>(0);
     if header.magic != DATA_MAGIC {
         return Err(Error::BadMagic);
     }

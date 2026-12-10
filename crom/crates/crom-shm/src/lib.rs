@@ -106,30 +106,25 @@ pub mod protocol;
 pub mod ring;
 
 #[cfg(not(loom))]
-#[allow(unsafe_code)]
 mod clock;
 #[cfg(not(loom))]
-#[allow(unsafe_code)]
 pub mod control;
 mod error;
 #[cfg(not(loom))]
 mod futex;
 #[cfg(not(loom))]
-#[allow(unsafe_code)]
 mod history;
 #[cfg(not(loom))]
-#[allow(unsafe_code)]
 mod inspect;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 mod layout;
 /// Whether a process that writes topics is alive, without a system call (D-47).
 #[cfg(not(loom))]
-#[allow(unsafe_code)]
 pub mod lifeline;
 #[cfg(not(loom))]
 mod lock;
 #[cfg(not(loom))]
-#[allow(unsafe_code)]
 pub mod mailbox;
 #[cfg(not(loom))]
 #[allow(unsafe_code)]
@@ -137,17 +132,14 @@ mod map;
 #[cfg(not(loom))]
 mod proc;
 #[cfg(not(loom))]
-#[allow(unsafe_code)]
 mod reader;
 #[cfg(not(loom))]
-#[allow(unsafe_code)]
 mod registry;
 #[cfg(not(loom))]
 pub mod rt;
 #[cfg(not(loom))]
 pub mod shutdown;
 #[cfg(not(loom))]
-#[allow(unsafe_code)]
 mod status;
 #[cfg(not(loom))]
 #[allow(unsafe_code)]
@@ -155,13 +147,10 @@ mod sys;
 #[cfg(not(loom))]
 pub mod terminal;
 #[cfg(not(loom))]
-#[allow(unsafe_code)]
 mod topic;
 #[cfg(not(loom))]
-#[allow(unsafe_code)]
 mod trace;
 #[cfg(not(loom))]
-#[allow(unsafe_code)]
 mod writer;
 
 #[cfg(not(loom))]

@@ -794,8 +794,19 @@ fn mapping_rejects_what_the_kernel_would() {
     // The plain case works and sees the file contents.
     let map = Map::new(&file, 4, false).unwrap();
     assert_eq!(map.len(), 4);
-    // SAFETY: 4 bytes are mapped and u8 has no alignment or validity needs.
-    assert_eq!(unsafe { *map.at::<[u8; 4]>(0) }, [1, 2, 3, 4]);
+    assert_eq!(map.bytes(0, 4), [1, 2, 3, 4]);
+    let mut text = [0u8; 3];
+    map.get_text(1, &mut text);
+    assert_eq!(text, [2, 3, 4]);
+    // Asking for what is outside the mapping, or misaligned, stops: it is never read.
+    for outside in [
+        std::panic::catch_unwind(|| map.bytes(1, 4).len()),
+        std::panic::catch_unwind(|| map.bytes(usize::MAX, 2).len()),
+        std::panic::catch_unwind(|| map.word32(4).load(std::sync::atomic::Ordering::SeqCst) as usize),
+        std::panic::catch_unwind(|| map.word32(1).load(std::sync::atomic::Ordering::SeqCst) as usize),
+    ] {
+        assert!(outside.is_err());
+    }
     drop(map);
     std::fs::remove_file(path).unwrap();
 }

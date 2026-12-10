@@ -471,11 +471,12 @@ fn read_requests(
     wanted: Arc<Mutex<BTreeSet<Slot>>>,
     shared: Arc<CalledShared>,
     timeout: Option<Duration>,
+    mut readers: BTreeMap<Slot, SlotReader>,
     stop: Arc<AtomicBool>,
 ) {
-    // What a client asked before the service could be seen was asked to nobody.
+    // What a client asked before the service could be seen was asked to nobody: the readers
+    // of the clients there were then come connected from there (see `call`).
     let before: BTreeSet<Slot> = locked(&wanted).clone();
-    let mut readers: BTreeMap<Slot, SlotReader> = BTreeMap::new();
     let mut sequence = 0i64;
     while !stop.load(Ordering::SeqCst) {
         let now = locked(&wanted).clone();
@@ -738,10 +739,17 @@ fn call(
     let timeout = name.ends_with(GET_RESULT).then_some(Duration::MAX);
     let (base, session, slots, answered) =
         (context.base.to_path_buf(), context.session.clone(), wanted.clone(), shared.clone());
-    // The requests are read before the clients can see that someone serves.
-    let requests =
-        Worker::start("cromd-requests", move |stop| read_requests(base, session, slots, answered, timeout, stop))
-            .map_err(|e| problem(&e.to_string()))?;
+    // The requests of the clients there are now are read from now on, connected here, before
+    // the clients can see that someone serves: what they ask after seeing it is never lost,
+    // and what they asked before is not taken for a request to this server.
+    let readers: BTreeMap<Slot, SlotReader> = locked(&wanted)
+        .iter()
+        .filter_map(|slot| Some((slot.clone(), SlotReader::connect(&base, &slot.name, &slot.type_hash, false)?)))
+        .collect();
+    let requests = Worker::start("cromd-requests", move |stop| {
+        read_requests(base, session, slots, answered, timeout, readers, stop)
+    })
+    .map_err(|e| problem(&e.to_string()))?;
     let topic = format!("{name}{REPLY_SUFFIX}");
     let replies =
         Channel::create(context, &topic, &shape, Class::Replies).ok_or_else(|| problem("no slot for its replies"))?;

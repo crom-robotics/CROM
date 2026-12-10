@@ -155,13 +155,11 @@ struct Page(Map);
 
 impl Page {
     fn w32(&self, offset: usize) -> &AtomicU32 {
-        // SAFETY: offsets inside the page, aligned; only atomics are used on it.
-        unsafe { self.0.at::<AtomicU32>(offset) }
+        self.0.word32(offset)
     }
 
     fn w64(&self, offset: usize) -> &AtomicU64 {
-        // SAFETY: as above.
-        unsafe { self.0.at::<AtomicU64>(offset) }
+        self.0.word64(offset)
     }
 }
 

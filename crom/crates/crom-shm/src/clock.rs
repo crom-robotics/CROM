@@ -192,14 +192,11 @@ fn open(base: &Path, writable: bool) -> Result<Map> {
 }
 
 fn word(map: &Map, offset: usize) -> &AtomicU32 {
-    // SAFETY: the mapping holds CLOCK_SIZE bytes, page aligned; `offset` is one of the
-    // constants above, aligned and inside it; the word is only used atomically.
-    unsafe { map.at::<AtomicU32>(offset) }
+    map.word32(offset)
 }
 
 fn long(map: &Map, offset: usize) -> &AtomicU64 {
-    // SAFETY: as in `word`.
-    unsafe { map.at::<AtomicU64>(offset) }
+    map.word64(offset)
 }
 
 // What the page says: a consistent picture of it.
@@ -271,9 +268,6 @@ impl std::fmt::Debug for ClockReader {
         f.debug_struct("ClockReader").field("state", &self.state()).finish()
     }
 }
-
-// SAFETY: the page is only read through atomics.
-unsafe impl Sync for ClockReader {}
 
 impl ClockReader {
     /// Opens the clock of `base`, creating it (and the directory) if missing.

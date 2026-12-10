@@ -160,9 +160,6 @@ impl std::fmt::Debug for StatusWriter {
     }
 }
 
-// SAFETY: once created, the page is only read and written through atomics.
-unsafe impl Sync for StatusWriter {}
-
 static NEXT: AtomicU64 = AtomicU64::new(0);
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -201,11 +198,9 @@ impl StatusWriter {
         writer.word64(OFF_PID).store(u64::from(pid), SeqCst);
         writer.word64(OFF_START).store(proc::start_time(pid).unwrap_or(0), SeqCst);
         writer.word64(OFF_NAME_LEN).store(name.len() as u64, SeqCst);
-        // SAFETY: the name fits between OFF_NAME and OFF_WORDS (checked above), nobody reads
-        // it before the magic number is there, and it is never written again.
-        unsafe {
-            std::ptr::copy_nonoverlapping(name.as_ptr(), writer.map.ptr().add(OFF_NAME), name.len());
-        }
+        // It fits between OFF_NAME and OFF_WORDS (checked above), and nobody reads it before
+        // the magic number is there.
+        writer.map.put_text(OFF_NAME, name.as_bytes());
         // Never zero, and of nobody else on this machine while this process lives.
         let id = (u64::from(pid) << 32) | ((NEXT_ID.fetch_add(1, SeqCst) & 0x7fff_ffff) + 1);
         writer.word64(OFF_ID).store(id, SeqCst);
@@ -220,13 +215,11 @@ impl StatusWriter {
     }
 
     fn word32(&self, offset: usize) -> &AtomicU32 {
-        // SAFETY: inside the mapping, aligned, and only used atomically.
-        unsafe { self.map.at::<AtomicU32>(offset) }
+        self.map.word32(offset)
     }
 
     fn word64(&self, offset: usize) -> &AtomicU64 {
-        // SAFETY: inside the mapping, aligned, and only used atomically.
-        unsafe { self.map.at::<AtomicU64>(offset) }
+        self.map.word64(offset)
     }
 
     /// Publishes `status`. No system call, no allocation.
@@ -329,11 +322,8 @@ pub fn request(path: &Path, code: u64, timeout: std::time::Duration) -> std::res
         return Err(RequestError::NotAStatus);
     }
     let map = Map::new(&file, SIZE, true).map_err(RequestError::Io)?;
-    // SAFETY: every offset used below is inside the mapping and aligned (the layout of a
-    // status page), and the word is only used atomically.
-    let word32 = |offset: usize| unsafe { map.at::<AtomicU32>(offset) };
-    // SAFETY: as above.
-    let word64 = |offset: usize| unsafe { map.at::<AtomicU64>(offset) };
+    let word32 = |offset: usize| map.word32(offset);
+    let word64 = |offset: usize| map.word64(offset);
     if word32(OFF_MAGIC).load(SeqCst) != MAGIC || word32(OFF_VERSION).load(SeqCst) != VERSION {
         return Err(RequestError::NotAStatus);
     }
@@ -414,14 +404,12 @@ impl StatusWatch {
         let Some(info) = read_status(path)? else { return Ok(None) };
         let file = OpenOptions::new().read(true).open(path).map_err(Error::Io)?;
         let map = Map::new(&file, SIZE, false)?;
-        // SAFETY: inside the mapping, aligned, only read atomically.
-        let start = unsafe { map.at::<AtomicU64>(OFF_START) }.load(SeqCst);
+        let start = map.word64(OFF_START).load(SeqCst);
         Ok(Some(StatusWatch { map, name: info.name, pid: info.pid, start }))
     }
 
     fn word64(&self, offset: usize) -> u64 {
-        // SAFETY: inside the mapping, aligned, only read atomically.
-        unsafe { self.map.at::<AtomicU64>(offset) }.load(SeqCst)
+        self.map.word64(offset).load(SeqCst)
     }
 
     /// The name the component gave.
@@ -504,11 +492,8 @@ pub fn read_status(path: &Path) -> Result<Option<StatusInfo>> {
         return Ok(None);
     }
     let map = Map::new(&file, SIZE, false)?;
-    // SAFETY: every offset used below is inside the mapping and aligned (the layout of a
-    // status page), and the word is only read atomically.
-    let word32 = |offset: usize| unsafe { map.at::<AtomicU32>(offset) }.load(SeqCst);
-    // SAFETY: as above.
-    let word64 = |offset: usize| unsafe { map.at::<AtomicU64>(offset) }.load(SeqCst);
+    let word32 = |offset: usize| map.word32(offset).load(SeqCst);
+    let word64 = |offset: usize| map.word64(offset).load(SeqCst);
     if word32(OFF_MAGIC) != MAGIC || word32(OFF_VERSION) != VERSION {
         return Ok(None);
     }
@@ -517,10 +502,7 @@ pub fn read_status(path: &Path) -> Result<Option<StatusInfo>> {
         return Ok(None);
     };
     let mut name = vec![0u8; name_len];
-    // SAFETY: the name lies inside the mapping and is never written once the magic is set.
-    unsafe {
-        std::ptr::copy_nonoverlapping(map.ptr().add(OFF_NAME), name.as_mut_ptr(), name_len);
-    }
+    map.get_text(OFF_NAME, &mut name);
     let Ok(name) = String::from_utf8(name) else { return Ok(None) };
     for _ in 0..READ_ATTEMPTS {
         let before = word32(OFF_SEQ);
