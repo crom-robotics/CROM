@@ -25,16 +25,34 @@ pub struct Rate {
 }
 
 impl Rate {
-    /// A rate of `hz` cycles per second. Panics if `hz` is not a positive finite number.
+    /// A rate of `hz` cycles per second. Panics if `hz` is not a positive finite number
+    /// (see [`Rate::try_new`]).
     pub fn new(hz: f64) -> Self {
-        assert!(hz.is_finite() && hz > 0.0, "rate must be a positive number of hertz, got {hz}");
-        Self::from_period(Duration::from_secs_f64(1.0 / hz))
+        Self::try_new(hz).unwrap_or_else(|e| panic!("{e}"))
     }
 
-    /// A rate given by its period. Panics on a zero period.
+    /// A rate given by its period. Panics on a zero period (see [`Rate::try_from_period`]).
     pub fn from_period(period: Duration) -> Self {
-        assert!(!period.is_zero(), "period must be greater than zero");
-        Rate { period, next: Instant::now() + period, missed: 0 }
+        Self::try_from_period(period).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// A rate of `hz` cycles per second, or why it is none: `hz` must be a positive, finite
+    /// number whose period is at least a nanosecond.
+    pub fn try_new(hz: f64) -> Result<Self, crate::Error> {
+        let wrong = || crate::Error::Argument(format!("a rate is a positive number of hertz, not {hz}"));
+        if !(hz.is_finite() && hz > 0.0) {
+            return Err(wrong());
+        }
+        let period = Duration::try_from_secs_f64(1.0 / hz).map_err(|_| wrong())?;
+        Self::try_from_period(period).map_err(|_| wrong())
+    }
+
+    /// A rate given by its period, which must be greater than zero.
+    pub fn try_from_period(period: Duration) -> Result<Self, crate::Error> {
+        if period.is_zero() {
+            return Err(crate::Error::Argument("the period of a rate must be greater than zero".to_string()));
+        }
+        Ok(Rate { period, next: Instant::now() + period, missed: 0 })
     }
 
     /// The period.

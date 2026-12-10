@@ -2724,39 +2724,33 @@ private:
 ///     if (rarely()) {component.warn("no map yet");}
 ///
 /// The first time is let through. It measures real time, and may be shared by threads.
+/// It is the core's (crom_throttle_*): this only adapts it.
 class Throttle
 {
 public:
   CROM_SMART_PTR_DEFINITIONS(Throttle)
 
   explicit Throttle(std::chrono::nanoseconds period)
-  : period_(period.count())
   {
-    if (period.count() <= 0) {
-      throw Error(Status::Argument, "the period of a throttle must be more than zero");
-    }
+    crom_throttle_t * created = nullptr;
+    detail::check(crom_throttle_create(period.count(), &created));
+    handle_.reset(created);
   }
 
   /// Whether a period went by since the last time it said yes.
-  bool operator()()
-  {
-    const std::int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
-      std::chrono::steady_clock::now().time_since_epoch()).count();
-    std::int64_t last = last_.load(std::memory_order_relaxed);
-    if (last != kNever && now - last < period_) {
-      return false;
-    }
-    // Two threads at once: one of them goes through.
-    return last_.compare_exchange_strong(last, now, std::memory_order_relaxed);
-  }
+  bool operator()() {return crom_throttle_allow(handle_.get());}
 
 private:
-  static constexpr std::int64_t kNever = std::numeric_limits<std::int64_t>::min();
-  std::int64_t period_;
-  std::atomic<std::int64_t> last_{kNever};
+  struct Deleter
+  {
+    void operator()(crom_throttle_t * t) const {crom_throttle_destroy(t);}
+  };
+  std::unique_ptr<crom_throttle_t, Deleter> handle_;
 };
 
-/// Keeps a period without drift: sleep() waits until the next tick, not "what is left".
+/// Keeps a period without drift: sleep() waits until the next tick, not "what is left". If
+/// one or more ticks already passed, it does not sleep, counts them as missed and goes on
+/// from now. It is the core's (crom_rate_*): this only adapts it.
 class Rate
 {
 public:
@@ -2764,50 +2758,37 @@ public:
 
   /// A rate of `hz` cycles per second: a positive, finite number.
   explicit Rate(double hz)
-  : Rate(period_of(hz)) {}
+  {
+    crom_rate_t * created = nullptr;
+    detail::check(crom_rate_create_hz(hz, &created));
+    handle_.reset(created);
+  }
 
   /// A rate given by its period, which must be greater than zero.
   explicit Rate(std::chrono::nanoseconds period)
-  : period_(period), next_(std::chrono::steady_clock::now() + period)
   {
-    if (period.count() <= 0) {
-      throw Error(Status::Argument, "the period of a rate must be greater than zero");
-    }
+    crom_rate_t * created = nullptr;
+    detail::check(crom_rate_create(period.count(), &created));
+    handle_.reset(created);
   }
 
-  std::chrono::nanoseconds period() const {return period_;}
-
-  /// Sleeps until the next tick. If one or more ticks already passed, it does not sleep,
-  /// counts them as missed and schedules from now.
-  void sleep()
+  std::chrono::nanoseconds period() const
   {
-    const auto now = std::chrono::steady_clock::now();
-    if (now >= next_) {
-      missed_ += static_cast<std::uint64_t>((now - next_) / period_) + 1;
-      next_ = now + period_;
-      return;
-    }
-    std::this_thread::sleep_until(next_);
-    next_ += period_;
+    return std::chrono::nanoseconds(crom_rate_period_ns(handle_.get()));
   }
+
+  /// Sleeps until the next tick.
+  void sleep() {detail::check(crom_rate_sleep(handle_.get()));}
 
   /// Ticks that could not be kept.
-  std::uint64_t missed() const {return missed_;}
+  std::uint64_t missed() const {return crom_rate_missed(handle_.get());}
 
 private:
-  static std::chrono::nanoseconds period_of(double hz)
+  struct Deleter
   {
-    // Written so that NaN fails the test too.
-    if (!(hz > 0.0) || !(hz <= 1e9)) {
-      throw Error(Status::Argument, "a rate must be a positive number of hertz, at most 1e9");
-    }
-    const auto period = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(1.0 / hz));
-    return period.count() > 0 ? period : std::chrono::nanoseconds(1);
-  }
-
-  std::chrono::nanoseconds period_;
-  std::chrono::steady_clock::time_point next_;
-  std::uint64_t missed_{0};
+    void operator()(crom_rate_t * r) const {crom_rate_destroy(r);}
+  };
+  std::unique_ptr<crom_rate_t, Deleter> handle_;
 };
 
 

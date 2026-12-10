@@ -96,6 +96,9 @@ pub enum Error {
         /// Why, with the fingerprint of the seal.
         reason: String,
     },
+    /// A value given to the library that is not one it can take (a rate of no hertz, a
+    /// period of zero): says what and why.
+    Argument(String),
     /// A parameter cannot be declared or set like that.
     Parameter {
         /// Parameter involved.
@@ -135,6 +138,7 @@ impl fmt::Display for Error {
                 write!(f, "{name}: {what}: a step must not wait, or it loses its pace")
             }
             Error::Parameter { name, reason } => write!(f, "parameter '{name}': {reason}"),
+            Error::Argument(reason) => write!(f, "{reason}"),
             Error::Closed { reason } => write!(f, "sealed system: {reason}"),
             Error::Remap { rule, reason } if rule.is_empty() => write!(f, "remapping: {reason}"),
             Error::Remap { rule, reason } => write!(f, "remapping rule '{rule}': {reason}"),

@@ -30,7 +30,6 @@
 --  tasks.
 
 with Ada.Finalization;
-with Ada.Real_Time;
 with Interfaces;
 with System;
 
@@ -336,6 +335,7 @@ package Crom is
    procedure Clear_Shutdown;
 
    --  Keeps a period without drift: Sleep waits until the next tick, not "what is left".
+   --  It is the library's (crom_rate_*): this only adapts it.
    type Rate is tagged limited private;
 
    --  A rate of Hz cycles per second: a positive number.
@@ -347,6 +347,16 @@ package Crom is
 
    --  Ticks that could not be kept.
    function Missed (R : Rate) return Natural;
+
+   --  Lets something through at most once per period: a message that a loop would otherwise
+   --  repeat in every cycle. The first time goes through; real time, from any task.
+   type Throttle is tagged limited private;
+
+   --  A throttle of that period: more than zero.
+   procedure Start (T : in out Throttle; Period : Duration);
+
+   --  Whether a period went by since the last time it said yes.
+   function Allow (T : Throttle) return Boolean;
 
 private
 
@@ -367,11 +377,15 @@ private
 
    overriding procedure Finalize (C : in out Component);
 
-   type Rate is tagged limited record
-      Period : Ada.Real_Time.Time_Span := Ada.Real_Time.Time_Span_Zero;
-      Next   : Ada.Real_Time.Time := Ada.Real_Time.Time_First;
-      Missed : Natural := 0;
+   type Rate is new Ada.Finalization.Limited_Controlled with record
+      Handle : System.Address := System.Null_Address;
    end record;
+   overriding procedure Finalize (R : in out Rate);
+
+   type Throttle is new Ada.Finalization.Limited_Controlled with record
+      Handle : System.Address := System.Null_Address;
+   end record;
+   overriding procedure Finalize (T : in out Throttle);
 
    type Any_Input is abstract new Ada.Finalization.Limited_Controlled with record
       Handle : System.Address := System.Null_Address;

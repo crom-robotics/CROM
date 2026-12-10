@@ -75,6 +75,7 @@ mod run;
 mod service;
 pub mod shape;
 pub mod tf;
+mod throttle;
 
 pub mod daemon;
 pub mod describe;
@@ -105,6 +106,7 @@ pub use run::{
 };
 pub use service::{BytesClient, BytesServer, Client, Server, Service, Ticket};
 pub use tf::{Stamped, TfBroadcaster, TfBuffer, TfError, TfTree, Transform};
+pub use throttle::Throttle;
 
 /// Describes an installed message type as JSON, without a component: fields, constants
 /// and default values of the type and of every type it contains.

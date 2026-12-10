@@ -706,6 +706,28 @@ procedure Test_Api is
       exception
          when Crom.Argument_Error => null;
       end;
+      --  A slow rate is one too (it was not: a 32-bit count of nanoseconds).
+      declare
+         Slow : Crom.Rate;
+      begin
+         Crom.Start (Slow, 0.1);
+      end;
+      declare
+         Rarely : Crom.Throttle;
+         Unset  : Crom.Throttle;
+      begin
+         Crom.Start (Rarely, 0.05);
+         Check (Crom.Allow (Rarely) and then not Crom.Allow (Rarely), "the first goes through, then none");
+         delay 0.06;
+         Check (Crom.Allow (Rarely) and then not Crom.Allow (Rarely), "one per period");
+         Check (not Crom.Allow (Unset), "a throttle that was not started lets nothing through");
+         begin
+            Crom.Start (Unset, 0.0);
+            Check (False, "a throttle of no period was accepted");
+         exception
+            when Crom.Argument_Error => null;
+         end;
+      end;
    end Rates;
 
    ------------------------------------------------------------------

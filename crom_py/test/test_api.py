@@ -377,6 +377,24 @@ def test_rate():
     assert status_of(crom.Rate, period=0) == crom.Status.ARGUMENT
 
 
+def test_throttle():
+    rarely = crom.Throttle(0.05)
+    assert rarely() and not rarely()
+    time.sleep(0.06)
+    assert rarely() and not rarely()
+    for bad in (0, -1.0, float('nan'), 'x', None):
+        assert status_of(crom.Throttle, bad) == crom.Status.ARGUMENT
+    # From many threads at once, one goes through.
+    once = crom.Throttle(3600.0)
+    passed = []
+    workers = [threading.Thread(target=lambda: passed.append(once())) for _ in range(8)]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join()
+    assert passed.count(True) == 1
+
+
 def test_runs_that_make_no_sense_are_refused(domain):
     component = domain.component('node')
     reader = component.connect(String, '/t')

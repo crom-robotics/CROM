@@ -126,6 +126,22 @@ private package Crom.C is
    function In_Updated (Input : System.Address; Updated : access unsigned_char) return int
      with Import, Convention => C, External_Name => "crom_in_updated";
 
+   function Rate_Create_Hz (Hz : double; Rate : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_rate_create_hz";
+   function Rate_Sleep (Rate : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_rate_sleep";
+   function Rate_Missed (Rate : System.Address) return Unsigned_64
+     with Import, Convention => C, External_Name => "crom_rate_missed";
+   procedure Rate_Destroy (Rate : System.Address)
+     with Import, Convention => C, External_Name => "crom_rate_destroy";
+   function Throttle_Create (Period_Ns : Integer_64; Throttle : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_throttle_create";
+   --  A C bool, read as a byte.
+   function Throttle_Allow (Throttle : System.Address) return unsigned_char
+     with Import, Convention => C, External_Name => "crom_throttle_allow";
+   procedure Throttle_Destroy (Throttle : System.Address)
+     with Import, Convention => C, External_Name => "crom_throttle_destroy";
+
    function In_Age
      (Input : System.Address; Age_Ns : access Integer_64; Available : access unsigned_char) return int
      with Import, Convention => C, External_Name => "crom_in_age";

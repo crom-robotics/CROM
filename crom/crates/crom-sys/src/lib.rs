@@ -187,7 +187,9 @@ impl From<Error> for Fail {
             Error::Message { .. } => CROM_ERR_MESSAGE,
             Error::Unanswered { .. } => CROM_ERR_UNANSWERED,
             Error::WouldBlock { .. } => CROM_ERR_WOULD_BLOCK,
-            Error::Parameter { .. } | Error::Cycle { .. } | Error::Options { .. } => CROM_ERR_ARGUMENT,
+            Error::Parameter { .. } | Error::Cycle { .. } | Error::Options { .. } | Error::Argument(_) => {
+                CROM_ERR_ARGUMENT
+            }
             Error::Shm(_) => CROM_ERR_SHM,
             Error::Io(_) => CROM_ERR_IO,
         };
@@ -3267,4 +3269,101 @@ pub unsafe extern "C" fn crom_transform_from_xy_yaw(
 pub unsafe extern "C" fn crom_transform_yaw(transform: *const crom_transform_t) -> f64 {
     // SAFETY: forwarded from the caller.
     catch_unwind(|| unsafe { transform_in(transform, "transform") }.map_or(0.0, |t| t.yaw())).unwrap_or(0.0)
+}
+
+/// A drift-free rate (see `crom::Rate`).
+pub struct crom_rate_t {
+    inner: crom::Rate,
+}
+
+/// A rate of `hz` cycles per second.
+#[no_mangle]
+pub unsafe extern "C" fn crom_rate_create_hz(hz: f64, rate: *mut *mut crom_rate_t) -> crom_status_t {
+    guard(|| {
+        let out = required(rate, "rate")?;
+        let inner = crom::Rate::try_new(hz)?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(Box::into_raw(Box::new(crom_rate_t { inner }))) };
+        Ok(())
+    })
+}
+
+/// A rate given by its period.
+#[no_mangle]
+pub unsafe extern "C" fn crom_rate_create(period_ns: i64, rate: *mut *mut crom_rate_t) -> crom_status_t {
+    guard(|| {
+        let out = required(rate, "rate")?;
+        let period = u64::try_from(period_ns).map_err(|_| argument("the period of a rate is negative"))?;
+        let inner = crom::Rate::try_from_period(Duration::from_nanos(period))?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(Box::into_raw(Box::new(crom_rate_t { inner }))) };
+        Ok(())
+    })
+}
+
+/// Sleeps until the next tick; see `crom::Rate::sleep`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_rate_sleep(rate: *mut crom_rate_t) -> crom_status_t {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(rate, "rate") }?.inner.sleep();
+        Ok(())
+    })
+}
+
+/// Ticks that could not be kept; 0 for a null rate.
+#[no_mangle]
+pub unsafe extern "C" fn crom_rate_missed(rate: *const crom_rate_t) -> u64 {
+    // SAFETY: a non-null handle was created by this library.
+    unsafe { rate.as_ref() }.map_or(0, |r| r.inner.missed())
+}
+
+/// The period in nanoseconds; 0 for a null rate.
+#[no_mangle]
+pub unsafe extern "C" fn crom_rate_period_ns(rate: *const crom_rate_t) -> i64 {
+    // SAFETY: a non-null handle was created by this library.
+    unsafe { rate.as_ref() }.map_or(0, |r| i64::try_from(r.inner.period().as_nanos()).unwrap_or(i64::MAX))
+}
+
+/// Destroys a rate; null is nothing.
+#[no_mangle]
+pub unsafe extern "C" fn crom_rate_destroy(rate: *mut crom_rate_t) {
+    if !rate.is_null() {
+        // SAFETY: a non-null handle came from Box::into_raw in this library and is destroyed once.
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(rate) })));
+    }
+}
+
+/// Lets something through at most once per period (see `crom::Throttle`).
+pub struct crom_throttle_t {
+    inner: crom::Throttle,
+}
+
+/// A throttle of period `period_ns`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_throttle_create(period_ns: i64, throttle: *mut *mut crom_throttle_t) -> crom_status_t {
+    guard(|| {
+        let out = required(throttle, "throttle")?;
+        let period = u64::try_from(period_ns).map_err(|_| argument("the period of a throttle is negative"))?;
+        let inner = crom::Throttle::new(Duration::from_nanos(period))?;
+        // SAFETY: `out` was checked to be non-null.
+        unsafe { out.write(Box::into_raw(Box::new(crom_throttle_t { inner }))) };
+        Ok(())
+    })
+}
+
+/// Whether this one goes through; false for a null throttle. From any thread.
+#[no_mangle]
+pub unsafe extern "C" fn crom_throttle_allow(throttle: *const crom_throttle_t) -> bool {
+    // SAFETY: a non-null handle was created by this library; allow() is for any thread.
+    unsafe { throttle.as_ref() }.is_some_and(|t| t.inner.allow())
+}
+
+/// Destroys a throttle; null is nothing.
+#[no_mangle]
+pub unsafe extern "C" fn crom_throttle_destroy(throttle: *mut crom_throttle_t) {
+    if !throttle.is_null() {
+        // SAFETY: a non-null handle came from Box::into_raw in this library and is destroyed once.
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(throttle) })));
+    }
 }

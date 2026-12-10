@@ -2267,28 +2267,68 @@ class _StageCycle(Cycle):
 
 
 class Rate:
-    """Keeps a period without drift: sleep() waits until the next tick, not 'what is left'."""
+    """Keeps a period without drift: sleep() waits until the next tick, not 'what is left'.
+
+    If one or more ticks already passed it does not sleep, counts them as missed and goes on
+    from now. It is the library's (crom_rate_*): this only adapts it.
+    """
 
     def __init__(self, hz=None, *, period=None):
         if (hz is None) == (period is None):
             raise Error(Status.ARGUMENT, 'a rate takes either hertz or a period')
-        value = hz if period is None else period
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not (
-                math.isfinite(value) and value > 0):
-            raise Error(Status.ARGUMENT, 'a rate needs a positive, finite number')
-        self.period = 1.0 / hz if period is None else float(period)
-        self.missed = 0
-        self._next = time.monotonic() + self.period
+        handle = ctypes.c_void_p()
+        if period is None:
+            if isinstance(hz, bool) or not isinstance(hz, (int, float)):
+                raise Error(Status.ARGUMENT, 'a rate is a positive number of hertz')
+            _lib.check(_lib.lib.crom_rate_create_hz(float(hz), ctypes.byref(handle)))
+        else:
+            _lib.check(_lib.lib.crom_rate_create(_seconds_to_ns(period, 'period'), ctypes.byref(handle)))
+        self._handle = handle
+
+    def __del__(self):
+        handle = getattr(self, '_handle', None)
+        if handle:
+            _lib.lib.crom_rate_destroy(handle)
+
+    @property
+    def period(self):
+        """Seconds between two ticks."""
+        return _lib.lib.crom_rate_period_ns(self._handle) / 1e9
+
+    @property
+    def missed(self):
+        """Ticks that could not be kept."""
+        return _lib.lib.crom_rate_missed(self._handle)
 
     def sleep(self):
         """Sleep until the next tick; ticks already passed are counted as missed."""
-        now = time.monotonic()
-        if now >= self._next:
-            self.missed += int((now - self._next) / self.period) + 1
-            self._next = now + self.period
-            return
-        time.sleep(self._next - now)
-        self._next += self.period
+        _lib.check(_lib.lib.crom_rate_sleep(self._handle))
+
+
+class Throttle:
+    """Lets something through at most once per period: a message a loop would repeat.
+
+        rarely = crom.Throttle(2.0)
+        if rarely():
+            component.warn('no map yet')
+
+    The first time goes through. Real time, from any thread. The library's (crom_throttle_*).
+    """
+
+    def __init__(self, period):
+        handle = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_throttle_create(_seconds_to_ns(period, 'period'), ctypes.byref(handle)))
+        self._handle = handle
+
+    def __del__(self):
+        handle = getattr(self, '_handle', None)
+        if handle:
+            _lib.lib.crom_throttle_destroy(handle)
+
+    def __call__(self):
+        """Whether a period went by since the last time it said yes."""
+        return bool(_lib.lib.crom_throttle_allow(self._handle))
+
 
 # `crom.remote`: rewiring components from outside, also after a bare `import crom`.
 from . import remote  # noqa: E402, F401

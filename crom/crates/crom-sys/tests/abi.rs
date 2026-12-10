@@ -700,3 +700,60 @@ fn the_age_of_what_was_taken_comes_from_the_core() {
         crom_component_destroy(component);
     }
 }
+
+#[test]
+fn rates_and_throttles_are_the_cores() {
+    unsafe {
+        let mut rate = null_mut();
+        assert_eq!(crom_rate_create_hz(200.0, &mut rate), CROM_OK);
+        assert_eq!(crom_rate_period_ns(rate), 5_000_000);
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            assert_eq!(crom_rate_sleep(rate), CROM_OK);
+        }
+        let took = started.elapsed();
+        assert!(
+            took >= std::time::Duration::from_millis(45) && took < std::time::Duration::from_millis(500),
+            "{took:?}"
+        );
+        // Late: the ticks that passed are counted, and it goes on from now.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert_eq!(crom_rate_sleep(rate), CROM_OK);
+        assert!(crom_rate_missed(rate) >= 5, "{}", crom_rate_missed(rate));
+        crom_rate_destroy(rate);
+        // A rate of 0.1 Hz (a period of ten seconds) is one: no 32-bit arithmetic anywhere.
+        assert_eq!(crom_rate_create_hz(0.1, &mut rate), CROM_OK);
+        assert_eq!(crom_rate_period_ns(rate), 10_000_000_000);
+        crom_rate_destroy(rate);
+        assert_eq!(crom_rate_create(2_000_000, &mut rate), CROM_OK);
+        assert_eq!(crom_rate_period_ns(rate), 2_000_000);
+        crom_rate_destroy(rate);
+        // What is not a rate is refused, and says why.
+        for hz in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e300] {
+            let mut none = null_mut();
+            assert_eq!(crom_rate_create_hz(hz, &mut none), CROM_ERR_ARGUMENT, "{hz}");
+            assert!(none.is_null());
+        }
+        assert!(last_error().contains("rate"), "{}", last_error());
+        for period in [0, -1] {
+            assert_eq!(crom_rate_create(period, &mut rate), CROM_ERR_ARGUMENT, "{period}");
+        }
+        assert_eq!(crom_rate_create_hz(1.0, null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_rate_sleep(null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!((crom_rate_missed(null()), crom_rate_period_ns(null())), (0, 0));
+        crom_rate_destroy(null_mut());
+
+        let mut throttle = null_mut();
+        assert_eq!(crom_throttle_create(50_000_000, &mut throttle), CROM_OK);
+        assert!(crom_throttle_allow(throttle) && !crom_throttle_allow(throttle));
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        assert!(crom_throttle_allow(throttle) && !crom_throttle_allow(throttle));
+        crom_throttle_destroy(throttle);
+        for period in [0, -5] {
+            assert_eq!(crom_throttle_create(period, &mut throttle), CROM_ERR_ARGUMENT, "{period}");
+        }
+        assert_eq!(crom_throttle_create(1, null_mut()), CROM_ERR_ARGUMENT);
+        assert!(!crom_throttle_allow(null()));
+        crom_throttle_destroy(null_mut());
+    }
+}

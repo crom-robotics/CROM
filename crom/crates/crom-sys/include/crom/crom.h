@@ -1093,6 +1093,27 @@ uint64_t crom_monotonic_ns(void);
 crom_status_t crom_cycle_trace(
   crom_cycle_t * cycle, const char * name, uint64_t start_ns, uint64_t end_ns);
 
+/* A drift-free rate: crom_rate_sleep() waits until the next tick, not "what is left"; if
+ * ticks already passed it does not sleep, counts them as missed and goes on from now. */
+typedef struct crom_rate_t crom_rate_t;
+/* A rate of `hz` (positive, finite) cycles per second, or of a period (greater than zero). */
+crom_status_t crom_rate_create_hz(double hz, crom_rate_t ** rate);
+crom_status_t crom_rate_create(int64_t period_ns, crom_rate_t ** rate);
+crom_status_t crom_rate_sleep(crom_rate_t * rate);
+/* Ticks that could not be kept; the period. Zero for a null rate. */
+uint64_t crom_rate_missed(const crom_rate_t * rate);
+int64_t crom_rate_period_ns(const crom_rate_t * rate);
+void crom_rate_destroy(crom_rate_t * rate);
+
+/* Lets something through at most once per period (a message that a loop would otherwise
+ * repeat in every cycle), by the monotonic clock; from any thread, without reserving
+ * memory. The first one goes through. */
+typedef struct crom_throttle_t crom_throttle_t;
+crom_status_t crom_throttle_create(int64_t period_ns, crom_throttle_t ** throttle);
+/* Whether this one goes through; false for a null throttle. */
+bool crom_throttle_allow(const crom_throttle_t * throttle);
+void crom_throttle_destroy(crom_throttle_t * throttle);
+
 /* Makes SIGINT and SIGTERM request a shutdown (crom_shutdown_requested()) instead of what
  * they did, until the first one arrives: the second ends the process as usual. A binding
  * whose language runs its own handlers only between calls (Python) takes the signals

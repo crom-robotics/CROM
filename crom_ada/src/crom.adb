@@ -22,8 +22,6 @@ package body Crom is
 
    use type System.Address;
    use type Interfaces.Integer_64;
-   use type Ada.Real_Time.Time;
-   use type Ada.Real_Time.Time_Span;
 
    ABI_Version : constant := 9;
 
@@ -487,32 +485,51 @@ package body Crom is
    end Handle_Of;
 
    procedure Start (R : in out Rate; Hz : Long_Float) is
+      Handle : aliased System.Address := System.Null_Address;
    begin
-      --  Written so that NaN fails the test too.
-      if not (Hz > 0.0) or else not (Hz <= 1.0E9) then
-         raise Argument_Error with "a rate must be a positive number of hertz, at most 1e9";
-      end if;
-      R.Period := Ada.Real_Time.Nanoseconds (Integer'Max (1, Integer (1.0E9 / Hz)));
-      R.Next := Ada.Real_Time.Clock + R.Period;
-      R.Missed := 0;
+      Check (Integer (Crom.C.Rate_Create_Hz (Interfaces.C.double (Hz), Handle'Access)));
+      Finalize (R);
+      R.Handle := Handle;
    end Start;
 
    procedure Sleep (R : in out Rate) is
-      Now : constant Ada.Real_Time.Time := Ada.Real_Time.Clock;
    begin
-      if R.Period = Ada.Real_Time.Time_Span_Zero then
+      if R.Handle = System.Null_Address then
          raise Argument_Error with "the rate was not started";
       end if;
-      if Now >= R.Next then
-         R.Missed := R.Missed + Natural ((Now - R.Next) / R.Period) + 1;
-         R.Next := Now + R.Period;
-         return;
-      end if;
-      delay until R.Next;
-      R.Next := R.Next + R.Period;
+      Check (Integer (Crom.C.Rate_Sleep (R.Handle)));
    end Sleep;
 
-   function Missed (R : Rate) return Natural is (R.Missed);
+   function Missed (R : Rate) return Natural is
+     (Natural (Interfaces.Unsigned_64'Min (Crom.C.Rate_Missed (R.Handle),
+                                           Interfaces.Unsigned_64 (Natural'Last))));
+
+   overriding procedure Finalize (R : in out Rate) is
+   begin
+      if R.Handle /= System.Null_Address then
+         Crom.C.Rate_Destroy (R.Handle);
+         R.Handle := System.Null_Address;
+      end if;
+   end Finalize;
+
+   procedure Start (T : in out Throttle; Period : Duration) is
+      Handle : aliased System.Address := System.Null_Address;
+   begin
+      Check (Integer (Crom.C.Throttle_Create (To_Ns (Period), Handle'Access)));
+      Finalize (T);
+      T.Handle := Handle;
+   end Start;
+
+   function Allow (T : Throttle) return Boolean is
+     (T.Handle /= System.Null_Address and then Interfaces.C."/=" (Crom.C.Throttle_Allow (T.Handle), 0));
+
+   overriding procedure Finalize (T : in out Throttle) is
+   begin
+      if T.Handle /= System.Null_Address then
+         Crom.C.Throttle_Destroy (T.Handle);
+         T.Handle := System.Null_Address;
+      end if;
+   end Finalize;
 
 
 end Crom;
