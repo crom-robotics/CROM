@@ -220,6 +220,96 @@ impl Codec {
     }
 }
 
+// The largest an encoding can be, without its header: where it is exactly (while nothing
+// before it varies), and how far it can reach.
+#[derive(Debug, Clone, Copy)]
+struct Bound {
+    exact: Option<u64>,
+    max: u64,
+}
+
+impl Bound {
+    fn align(&mut self, to: u64) {
+        match self.exact {
+            Some(at) => {
+                let aligned = at.div_ceil(to) * to;
+                (self.exact, self.max) = (Some(aligned), aligned);
+            }
+            // Not known exactly: the largest padding it could take.
+            None => self.max += to - 1,
+        }
+    }
+
+    fn fixed(&mut self, n: u64) {
+        self.exact = self.exact.map(|at| at + n);
+        self.max += n;
+    }
+
+    fn up_to(&mut self, n: u64) {
+        self.exact = None;
+        self.max += n;
+    }
+
+    fn fields(&mut self, fields: &[(String, Slot)]) -> Option<()> {
+        if fields.is_empty() {
+            // Placeholder member of an empty structure.
+            self.fixed(1);
+        }
+        fields.iter().try_for_each(|(_, slot)| self.slot(slot))
+    }
+
+    fn slot(&mut self, slot: &Slot) -> Option<()> {
+        let count = match slot.arity {
+            Arity::Single => return self.elem(&slot.elem),
+            Arity::UnboundedSequence => return None,
+            Arity::Array(n) => n,
+            Arity::BoundedSequence(n) => {
+                self.align(4);
+                self.fixed(4);
+                // How many there are varies: what follows is not known exactly.
+                self.exact = None;
+                n
+            }
+        };
+        match &slot.elem {
+            // Bytes go as they are, without alignment.
+            Elem::Prim(_) if slot.elem.is_byte() => {
+                self.fixed(count);
+                Some(())
+            }
+            elem => (0..count).try_for_each(|_| self.elem(elem)),
+        }
+    }
+
+    fn elem(&mut self, elem: &Elem) -> Option<()> {
+        match elem {
+            Elem::Prim(p) => {
+                self.align(p.size() as u64);
+                self.fixed(p.size() as u64);
+            }
+            Elem::Str(bound) => {
+                self.align(4);
+                self.fixed(4);
+                // A bound counts characters: up to four bytes each, and the NUL.
+                self.up_to(bound.as_ref()?.checked_mul(4)?.checked_add(1)?);
+            }
+            Elem::Struct(_, fields) => self.fields(fields)?,
+        }
+        Some(())
+    }
+}
+
+impl Codec {
+    /// The largest a message of this type can be once encoded, header included; `None`
+    /// if it has no limit (a string or a sequence without a bound). A bound on it, never
+    /// less than what any message of the type takes.
+    pub fn max_size(&self) -> Option<usize> {
+        let mut bound = Bound { exact: Some(0), max: 0 };
+        bound.fields(&self.fields)?;
+        usize::try_from(bound.max).ok()?.checked_add(4)
+    }
+}
+
 fn zero_struct(fields: &[(String, Slot)]) -> Value {
     Value::Struct(fields.iter().map(|(_, slot)| zero_slot(slot)).collect())
 }
@@ -645,6 +735,67 @@ mod tests {
 
     fn one(def: &str) -> Codec {
         codec(&[("p/msg/M", def)], "p/msg/M")
+    }
+
+    #[test]
+    fn a_type_without_anything_that_varies_takes_exactly_its_largest_size() {
+        let twist = codec(
+            &[
+                ("g/msg/Vector3", "float64 x\nfloat64 y\nfloat64 z"),
+                ("g/msg/Twist", "g/Vector3 linear\ng/Vector3 angular"),
+            ],
+            "g/msg/Twist",
+        );
+        assert_eq!(twist.max_size(), Some(4 + 48));
+        assert_eq!(twist.encode(&twist.zero()).unwrap().len(), 52);
+        // Alignment inside: a byte, then a number of eight, in arrays of structures.
+        let mixed =
+            codec(&[("p/msg/P", "bool b\nfloat64 d\nuint8[3] raw"), ("p/msg/M", "p/P[2] two\nint16 last")], "p/msg/M");
+        assert_eq!(Some(mixed.encode(&mixed.zero()).unwrap().len()), mixed.max_size());
+        // A structure without members still takes its placeholder byte.
+        let empty = one("");
+        assert_eq!(empty.max_size(), Some(5));
+        assert_eq!(empty.encode(&empty.zero()).unwrap().len(), 5);
+    }
+
+    #[test]
+    fn a_type_with_something_unbounded_has_no_largest_size() {
+        assert_eq!(one("string name").max_size(), None);
+        assert_eq!(one("int32[] values").max_size(), None);
+        let nested = codec(&[("p/msg/In", "uint8[] data"), ("p/msg/M", "p/In[2] two")], "p/msg/M");
+        assert_eq!(nested.max_size(), None);
+    }
+
+    #[test]
+    fn what_varies_within_its_bounds_never_goes_past_the_largest_size() {
+        let c = codec(
+            &[
+                ("p/msg/In", "uint8 b\nfloat64 d"),
+                ("p/msg/M", "string<=5 s\nint32[<=3] v\np/In[<=2] items\nfloat64 last"),
+            ],
+            "p/msg/M",
+        );
+        let max = c.max_size().unwrap();
+        let mut largest = 0;
+        // Every length of each part, with characters of one byte and of four.
+        for text in ["", "a", "abcde", "ñ", "😀😀😀😀😀"] {
+            for n in 0..=3 {
+                for k in 0..=2 {
+                    let items = (0..k).map(|_| st(vec![Value::U8(1), Value::F64(2.0)])).collect();
+                    let v = st(vec![
+                        Value::String(text.into()),
+                        Value::List((0..n).map(Value::I32).collect()),
+                        Value::List(items),
+                        Value::F64(3.0),
+                    ]);
+                    let len = c.encode(&v).unwrap().len();
+                    assert!(len <= max, "{text:?} {n} {k}: {len} > {max}");
+                    largest = largest.max(len);
+                }
+            }
+        }
+        // A bound, not a guess far above: within the padding it cannot know.
+        assert!(max - largest < 32, "{max} for at most {largest}");
     }
 
     fn st(v: Vec<Value>) -> Value {

@@ -91,7 +91,7 @@ fn codec_matches_ros_serialization() {
         "no ROS share directory found: run inside a ROS environment (AMENT_PREFIX_PATH or CONDA_PREFIX)"
     );
     let mut reg = Registry::new(dirs);
-    let (mut checked, mut skipped, mut padded) = (0usize, 0usize, 0usize);
+    let (mut checked, mut skipped, mut padded, mut bounded) = (0usize, 0usize, 0usize, 0usize);
     let mut types = std::collections::BTreeSet::new();
     let mut failures = Vec::new();
 
@@ -134,15 +134,26 @@ fn codec_matches_ros_serialization() {
             failures.push(format!("line {}: {ty}: encoded bytes differ ({} vs {})", n + 1, ours.len(), ros.len()));
             continue;
         }
+        // A type with a largest size never has a message larger than it; one without
+        // anything that varies takes exactly that.
+        if let Some(max) = codec.max_size() {
+            if used > max {
+                failures.push(format!("line {}: {ty}: {used} bytes, past its largest size {max}", n + 1));
+                continue;
+            }
+            bounded += 1;
+        }
         padded += (ros.len() != ours.len()) as usize;
         types.insert(ty);
         checked += 1;
     }
 
     println!(
-        "CDR cases checked: {checked} over {} types ({padded} with unused bytes at the end), skipped: {skipped}",
+        "CDR cases checked: {checked} over {} types ({padded} with unused bytes at the end, {bounded} of a bounded \
+         type), skipped: {skipped}",
         types.len()
     );
+    assert!(bounded >= 20, "too few cases of a bounded type: {bounded}");
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
     assert!(checked >= 100 && types.len() >= 40, "too few cases checked: {checked} over {} types", types.len());
 }
