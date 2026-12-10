@@ -530,7 +530,9 @@ complete programs.
 ## Rewiring from outside: `crom::remote`
 
 For a program that rewires others while they run (a GUI, a supervisor), what `crom remap`
-does: `crom::remote::ports()` (each component and its ports: declared, current, type),
+does: `crom::remote::ports()` (each component and its ports: declared, current, type,
+and `kind`: `in`, `out`, `server`, `client`, `action_server` or `action_client`; a service
+or an action moves as one),
 `crom::remote::remap(node, {{port, topic}}, when_ready, timeout)` and
 `crom::remote::reset(node)`. A component of another machine is reached through the daemons, named `machine:/node` if it is not on this one only. All or nothing; a failure is a `crom::Error` that says why.
 Example: `switchboard_cpp`.

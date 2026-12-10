@@ -518,7 +518,9 @@ value either way, and reading it skips what came before.
 For a program that rewires others while they run (a GUI, a supervisor), what `crom remap`
 does: `remote::ports(&domain)`, `remote::remap(&domain, node, &[(port, topic)], when_ready,
 timeout)` and `remote::reset(&domain, node, timeout)`. A component of another machine is reached through the daemons, named `machine:/node` if it is not on this one only. All or nothing; a failure is an
-`Error::Remap` that says why for each rule. Example: `switchboard`.
+`Error::Remap` that says why for each rule. Each port has its `kind` (`PortKind::Input`,
+`Output`, `Server`, `Client`, `ActionServer`, `ActionClient`): a service or an action
+moves as one, with all its parts. Example: `switchboard`.
 
 ## Timing
 

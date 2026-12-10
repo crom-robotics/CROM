@@ -285,7 +285,7 @@ fn every_client_follows_its_own_goals() {
             let about: Vec<&ActionEvent<Fibonacci>> = seen
                 .iter()
                 .filter(|event| match event {
-                    ActionEvent::Accepted(i) | ActionEvent::Rejected(i) => i == id,
+                    ActionEvent::Accepted(i) | ActionEvent::Rejected(i) | ActionEvent::Lost(i) => i == id,
                     ActionEvent::Feedback(i, _) | ActionEvent::Finished(i, _, _) => i == id,
                 })
                 .collect();
@@ -788,4 +788,193 @@ fn news_read_before_the_acceptance_come_right_after_it() {
     );
     server.feedback(id, &news(&[1, 2, 3])).unwrap();
     assert_eq!(events(&mut client), [ActionEvent::Feedback(id, news(&[1, 2, 3]))]);
+}
+
+// A thread that keeps using what it made until told to stop, as a program does.
+struct Running {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Running {
+    fn start(dir: PathBuf, body: impl FnOnce(&TestDomain, &AtomicBool) + Send + 'static) -> Running {
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let t = TestDomain { dir };
+            body(&t, &s);
+            std::mem::forget(t);
+        });
+        Running { stop, thread: Some(thread) }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+// A server that ends every goal at once with `numbers`.
+fn quick_server(dir: PathBuf, component: &'static str, name: &'static str, numbers: &'static [i32]) -> Running {
+    Running::start(dir, move |t, stop| {
+        let mut c = t.component(component);
+        let mut server = c.serve_action::<Fibonacci>(name).unwrap();
+        while !stop.load(Ordering::SeqCst) {
+            if server.goal().unwrap().is_some() {
+                server.succeed(&result(numbers)).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    })
+}
+
+#[test]
+fn servers_and_clients_of_actions_are_pointed_elsewhere_from_outside_with_all_their_parts() {
+    use crom::remote::{self, PortKind};
+    let t = TestDomain::new();
+    let _a = quick_server(t.dir.clone(), "first", "/fib_a", &[1]);
+    let _b = quick_server(t.dir.clone(), "second", "/fib_b", &[2]);
+    // A client that keeps sending goals, and says how the last one ended.
+    let ended = Arc::new(std::sync::Mutex::new(None::<FibonacciResult>));
+    let e = ended.clone();
+    let _client = Running::start(t.dir.clone(), move |t, stop| {
+        let mut c = t.component("client");
+        let mut client = c.action_client::<Fibonacci>("/fib_a").unwrap();
+        while !stop.load(Ordering::SeqCst) {
+            // A goal sent where nobody serves is lost: sent again once somebody does.
+            if !client.busy() && client.server_ready() {
+                client.send(&FibonacciGoal { order: 1 }).unwrap();
+            }
+            match client.result() {
+                Ok(Some(outcome)) => *e.lock().unwrap() = Some(outcome.result),
+                Ok(None) => {}
+                // Not taken, or nobody there: the next goal will be.
+                Err(_) => {}
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let last = || ended.lock().unwrap().clone();
+    let until = |what: &str, wanted: &[i32]| {
+        let start = Instant::now();
+        while last() != Some(result(wanted)) {
+            assert!(start.elapsed() < LONG, "{what}: {:?}", last());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    until("the first server", &[1]);
+    let start = Instant::now();
+    while remote::ports(&t.domain()).iter().map(|c| c.ports.len()).sum::<usize>() < 3 {
+        assert!(start.elapsed() < LONG, "the second server never came");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    // An action is one port, with its type; its parts are not ports of their own.
+    let kinds: Vec<(String, PortKind, String)> = remote::ports(&t.domain())
+        .into_iter()
+        .flat_map(|c| c.ports.into_iter().map(|p| (p.declared, p.kind, p.ros_type)))
+        .collect();
+    let fib = FIBONACCI.to_string();
+    assert_eq!(
+        kinds,
+        [
+            ("/fib_a".to_string(), PortKind::ActionClient, fib.clone()),
+            ("/fib_a".to_string(), PortKind::ActionServer, fib.clone()),
+            ("/fib_b".to_string(), PortKind::ActionServer, fib.clone())
+        ]
+    );
+
+    // The client asks the other server.
+    let wait = Duration::from_secs(5);
+    let done = remote::remap(&t.domain(), "/client", &[("/fib_a", "/fib_b")], None, wait).unwrap();
+    assert_eq!(
+        done,
+        [remote::Remapped {
+            port: "/fib_a".into(),
+            kind: PortKind::ActionClient,
+            before: "/fib_a".into(),
+            now: "/fib_b".into()
+        }]
+    );
+    until("the second server", &[2]);
+
+    // The second server moves, every part of it: nothing of it stays where it was.
+    remote::remap(&t.domain(), "/second", &[("/fib_b", "/fib_c")], None, wait).unwrap();
+    let topics: Vec<String> = scan(&t.domain().endpoints_dir())
+        .unwrap()
+        .into_iter()
+        .filter_map(|(_, r)| r.ok())
+        .filter(|r| r.node == "second")
+        .map(|r| r.topic)
+        .collect();
+    assert!(!topics.is_empty() && topics.iter().all(|topic| topic.starts_with("/fib_c/")), "{topics:?}");
+    // The client follows it there, and is answered again.
+    *ended.lock().unwrap() = None;
+    remote::remap(&t.domain(), "/client", &[("/fib_a", "/fib_c")], None, wait).unwrap();
+    until("the second server where it went", &[2]);
+
+    // An action of another type is refused, and nothing changes.
+    let mut other_side = t.component("other");
+    let _other = other_side.serve_action_bytes("/other", "test_actions/action/Other", Options::default()).unwrap();
+    let e = remote::remap(&t.domain(), "/client", &[("/fib_a", "/other")], None, wait).unwrap_err();
+    assert!(e.to_string().contains("/other is test_actions/action/Other"), "{e}");
+    // Back where they were declared.
+    remote::reset(&t.domain(), "/client", wait).unwrap();
+    until("the first server again", &[1]);
+}
+
+#[test]
+fn a_goal_followed_when_its_client_is_pointed_elsewhere_ends_saying_why() {
+    use crom::remote;
+    let t = TestDomain::new();
+    // A server that takes goals and never ends them.
+    let _slow = Running::start(t.dir.clone(), |t, stop| {
+        let mut c = t.component("slow");
+        let mut server = c.serve_action::<Fibonacci>("/slow").unwrap();
+        while !stop.load(Ordering::SeqCst) {
+            let _ = server.goal().unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    let said = Arc::new(std::sync::Mutex::new(None::<(bool, String)>));
+    let s = said.clone();
+    let sent = Arc::new(AtomicBool::new(false));
+    let sent_flag = sent.clone();
+    let _client = Running::start(t.dir.clone(), move |t, stop| {
+        let mut c = t.component("client");
+        let mut client = c.action_client::<Fibonacci>("/slow").unwrap();
+        while !client.server_ready() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        client.send(&FibonacciGoal { order: 5 }).unwrap();
+        sent_flag.store(true, Ordering::SeqCst);
+        while !stop.load(Ordering::SeqCst) {
+            match client.result() {
+                Ok(None) => {}
+                Ok(Some(_)) => *s.lock().unwrap() = Some((client.busy(), "ended".into())),
+                Err(e) => *s.lock().unwrap() = Some((client.busy(), e.to_string())),
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let start = Instant::now();
+    while !sent.load(Ordering::SeqCst) {
+        assert!(start.elapsed() < LONG, "never sent");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(said.lock().unwrap().is_none(), "the goal ended by itself");
+    remote::remap(&t.domain(), "/client", &[("/slow", "/elsewhere")], None, Duration::from_secs(5)).unwrap();
+    let start = Instant::now();
+    while said.lock().unwrap().is_none() {
+        assert!(start.elapsed() < LONG, "the goal never ended");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let (busy, reason) = said.lock().unwrap().clone().unwrap();
+    assert!(!busy, "still busy with a goal nobody will end");
+    assert!(reason.contains("pointed elsewhere before the goal ended"), "{reason}");
 }

@@ -31,6 +31,9 @@ package Crom.Remote is
       Declared : Unbounded_String;     --  the name it was declared with: what names it
       Current  : Unbounded_String;     --  where it points now
       Ros_Type : Unbounded_String;
+      --  What it is: in, out (a topic it reads or writes), server, client (a service),
+      --  action_server or action_client (an action, moved with all its parts).
+      Kind     : Unbounded_String;
    end record;
 
    package Port_Vectors is new Ada.Containers.Vectors (Positive, Port);
@@ -51,6 +54,7 @@ package Crom.Remote is
       Port   : Unbounded_String;       --  by the name it was declared with
       Before : Unbounded_String;
       Now    : Unbounded_String;
+      Kind   : Unbounded_String;       --  what it is, as for a Port
    end record;
 
    package Remapped_Vectors is new Ada.Containers.Vectors (Positive, Remapped);

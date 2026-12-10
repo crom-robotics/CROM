@@ -71,8 +71,59 @@ const P_TYPE: usize = P_CURRENT + TEXT_SIZE;
 const SIZE: usize = (OFF_PORTS + MAX_CONTROL_PORTS * PORT_SIZE).div_ceil(4096) * 4096;
 
 const PORT_FREE: u64 = 0;
-const PORT_INPUT: u64 = 1;
-const PORT_OUTPUT: u64 = 2;
+
+/// What a port is: a topic it reads or writes, or a service or an action it serves or
+/// asks, moved as one (all its hidden topics together).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PortKind {
+    /// Reads a topic.
+    Input = 1,
+    /// Writes a topic.
+    Output = 2,
+    /// Serves a service.
+    Server = 3,
+    /// Asks a service.
+    Client = 4,
+    /// Serves an action.
+    ActionServer = 5,
+    /// Asks an action.
+    ActionClient = 6,
+}
+
+impl PortKind {
+    /// Every kind.
+    pub const ALL: [PortKind; 6] = [
+        PortKind::Input,
+        PortKind::Output,
+        PortKind::Server,
+        PortKind::Client,
+        PortKind::ActionServer,
+        PortKind::ActionClient,
+    ];
+
+    /// As it is written: `in`, `out`, `server`, `client`, `action_server`, `action_client`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            PortKind::Input => "in",
+            PortKind::Output => "out",
+            PortKind::Server => "server",
+            PortKind::Client => "client",
+            PortKind::ActionServer => "action_server",
+            PortKind::ActionClient => "action_client",
+        }
+    }
+
+    /// The kind written `name`.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<PortKind> {
+        PortKind::ALL.into_iter().find(|k| k.name() == name)
+    }
+
+    fn from_state(state: u64) -> Option<PortKind> {
+        PortKind::ALL.into_iter().find(|k| *k as u64 == state)
+    }
+}
 
 /// The rule was applied: the port points at its target.
 pub const REMAP_OK: u64 = 1;
@@ -147,9 +198,11 @@ impl Page {
             if state == PORT_FREE {
                 return None;
             }
+            // A kind this program does not know (a newer one wrote it) is not shown.
+            let kind = PortKind::from_state(state)?;
             let entry = PortEntry {
                 index,
-                output: state == PORT_OUTPUT,
+                kind,
                 declared: self.get(at + P_DECLARED, MAX_CONTROL_TEXT),
                 current: self.get(at + P_CURRENT, MAX_CONTROL_TEXT),
                 ros_type: self.get(at + P_TYPE, MAX_CONTROL_TEXT),
@@ -167,8 +220,8 @@ impl Page {
 pub struct PortEntry {
     /// Its place in the page.
     pub index: usize,
-    /// It writes (otherwise it reads).
-    pub output: bool,
+    /// What it is.
+    pub kind: PortKind,
     /// The name it was declared with (after the remapping of the command line).
     pub declared: String,
     /// Where it points now.
@@ -261,7 +314,7 @@ impl Control {
 
     /// Adds a port; its place, or `None` if the page is full (it is then not remapped
     /// from outside) or a name is too long.
-    pub fn add_port(&self, output: bool, declared: &str, ros_type: &str) -> Option<usize> {
+    pub fn add_port(&self, kind: PortKind, declared: &str, ros_type: &str) -> Option<usize> {
         if declared.len() > MAX_CONTROL_TEXT || ros_type.len() > MAX_CONTROL_TEXT {
             return None;
         }
@@ -273,7 +326,7 @@ impl Control {
         p.put(at + P_DECLARED, MAX_CONTROL_TEXT, declared);
         p.put(at + P_CURRENT, MAX_CONTROL_TEXT, declared);
         p.put(at + P_TYPE, MAX_CONTROL_TEXT, ros_type);
-        p.w64(at + P_STATE).store(if output { PORT_OUTPUT } else { PORT_INPUT }, SeqCst);
+        p.w64(at + P_STATE).store(kind as u64, SeqCst);
         p.w64(at + P_GEN).fetch_add(1, SeqCst);
         Some(index)
     }
@@ -555,11 +608,30 @@ mod tests {
     }
 
     #[test]
+    fn every_kind_of_port_is_seen_as_it_is_and_an_unknown_one_is_not_shown() {
+        let d = dir("kinds");
+        let c = Control::create(&d, "/robot/all").unwrap();
+        for kind in PortKind::ALL {
+            assert_eq!(PortKind::from_name(kind.name()), Some(kind));
+            c.add_port(kind, &format!("/{}", kind.name()), "t/srv/T").unwrap();
+        }
+        assert_eq!(PortKind::from_name("sideways"), None);
+        let seen: Vec<PortKind> = controls(&d)[0].ports.iter().map(|p| p.kind).collect();
+        assert_eq!(seen, PortKind::ALL);
+        // What a newer program could write: a kind this one does not know.
+        let at = Page::port(0);
+        c.page.w64(at + P_STATE).store(99, SeqCst);
+        let seen: Vec<PortKind> = controls(&d)[0].ports.iter().map(|p| p.kind).collect();
+        assert_eq!(seen, PortKind::ALL[1..]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn ports_are_seen_from_outside_as_they_are_and_go_with_the_page() {
         let d = dir("ports");
         let c = Control::create(&d, "/robot/fusion").unwrap();
-        let a = c.add_port(false, "/scan", "sensor_msgs/msg/LaserScan").unwrap();
-        let b = c.add_port(true, "/odom", "nav_msgs/msg/Odometry").unwrap();
+        let a = c.add_port(PortKind::Input, "/scan", "sensor_msgs/msg/LaserScan").unwrap();
+        let b = c.add_port(PortKind::Output, "/odom", "nav_msgs/msg/Odometry").unwrap();
         c.set_current(a, "/scan_back");
         let found = controls(&d);
         assert_eq!(found.len(), 1);
@@ -570,14 +642,14 @@ mod tests {
             [
                 PortEntry {
                     index: a,
-                    output: false,
+                    kind: PortKind::Input,
                     declared: "/scan".into(),
                     current: "/scan_back".into(),
                     ros_type: "sensor_msgs/msg/LaserScan".into()
                 },
                 PortEntry {
                     index: b,
-                    output: true,
+                    kind: PortKind::Output,
                     declared: "/odom".into(),
                     current: "/odom".into(),
                     ros_type: "nav_msgs/msg/Odometry".into()
@@ -587,11 +659,11 @@ mod tests {
         c.remove_port(a);
         assert_eq!(controls(&d)[0].ports.len(), 1);
         // A freed place is taken again; the page holds what fits and refuses the rest.
-        assert_eq!(c.add_port(false, "/x", "t/msg/T"), Some(a));
+        assert_eq!(c.add_port(PortKind::Input, "/x", "t/msg/T"), Some(a));
         let long = format!("/{}", "a".repeat(MAX_CONTROL_TEXT));
-        assert_eq!(c.add_port(false, &long, "t/msg/T"), None);
+        assert_eq!(c.add_port(PortKind::Input, &long, "t/msg/T"), None);
         let mut all = vec![];
-        while let Some(i) = c.add_port(false, "/many", "t/msg/T") {
+        while let Some(i) = c.add_port(PortKind::Input, "/many", "t/msg/T") {
             all.push(i);
         }
         assert_eq!(all.len(), MAX_CONTROL_PORTS - 2);
@@ -611,8 +683,8 @@ mod tests {
     fn a_request_is_answered_by_each_port_and_one_not_answered_in_time_is_withdrawn() {
         let d = dir("ask");
         let c = std::sync::Arc::new(Control::create(&d, "/n").unwrap());
-        let a = c.add_port(false, "/a", "t/msg/T").unwrap();
-        let b = c.add_port(true, "/b", "t/msg/T").unwrap();
+        let a = c.add_port(PortKind::Input, "/a", "t/msg/T").unwrap();
+        let b = c.add_port(PortKind::Output, "/b", "t/msg/T").unwrap();
         let path = c.path().to_path_buf();
         assert_eq!(c.asked(a), Asked::Nothing(0));
         // The ports answer from another thread, as a component using them would.

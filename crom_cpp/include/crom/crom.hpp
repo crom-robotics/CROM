@@ -2798,10 +2798,13 @@ namespace remote
 /// A port of a component, as seen from outside.
 struct Port
 {
-  bool output{false};        ///< It writes (otherwise it reads).
+  bool output{false};        ///< It writes a topic.
   std::string declared;      ///< The name it was declared with: what names it in a rule.
   std::string current;       ///< Where it points now.
   std::string ros_type;      ///< Its type.
+  /// What it is: in, out (a topic it reads or writes), server, client (a service),
+  /// action_server or action_client (an action, moved with all its parts).
+  std::string kind;
 };
 
 /// A component that can be rewired, and its ports.
@@ -2816,10 +2819,11 @@ struct Component
 /// What a rule did.
 struct Remapped
 {
-  bool output{false};        ///< It writes (otherwise it reads).
+  bool output{false};        ///< It writes a topic.
   std::string port;          ///< The port, by the name it was declared with.
   std::string before;        ///< Where it pointed.
   std::string now;           ///< Where it points now.
+  std::string kind;          ///< What it is, as Port::kind says.
 };
 
 namespace detail
@@ -2859,7 +2863,7 @@ inline std::vector<Remapped> remapped(const std::string & text)
   for (const auto & line : lines(text)) {
     const auto f = fields(line);
     if (f.size() == 4) {
-      out.push_back(Remapped{f[0] == "out", f[1], f[2], f[3]});
+      out.push_back(Remapped{f[0] == "out", f[1], f[2], f[3], f[0]});
     }
   }
   return out;
@@ -2879,7 +2883,7 @@ inline std::vector<Component> ports()
     if (f.size() == 3) {
       out.push_back(Component{f[0], static_cast<std::uint32_t>(std::stoul(f[1])), {}, f[2]});
     } else if (f.size() == 5 && !out.empty()) {
-      out.back().ports.push_back(Port{f[1] == "out", f[2], f[3], f[4]});
+      out.back().ports.push_back(Port{f[1] == "out", f[2], f[3], f[4], f[1]});
     }
   }
   return out;

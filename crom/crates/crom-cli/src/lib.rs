@@ -1251,8 +1251,8 @@ pub fn lifecycle_set(
     }
 }
 
-fn port_line(out: &mut String, output: bool, declared: &str, now: &str, ros_type: &str) {
-    let way = if output { "out" } else { "in " };
+fn port_line(out: &mut String, kind: crom::remote::PortKind, declared: &str, now: &str, ros_type: &str) {
+    let way = format!("{:<3}", kind.name());
     let place = if declared == now { declared.to_string() } else { format!("{declared} \u{2192} {now}") };
     let _ = writeln!(out, "  {way} {place:<40} {ros_type}");
 }
@@ -1294,7 +1294,7 @@ pub fn remap_list(domain: &Domain, node: Option<&str>, machine: Option<&str>) ->
             out.push_str("  (no ports)\n");
         }
         for p in &c.ports {
-            port_line(&mut out, p.output, &p.declared, &p.current, &p.ros_type);
+            port_line(&mut out, p.kind, &p.declared, &p.current, &p.ros_type);
         }
     }
     Ok(out)
@@ -1326,7 +1326,7 @@ pub fn remap_run(
         let _ = writeln!(out, "{node}: nothing to change");
     }
     for d in &done {
-        let way = if d.output { "out" } else { "in " };
+        let way = format!("{:<3}", d.kind.name());
         let _ = writeln!(out, "{node}: {way} {} \u{2192} {} (was {})", d.port, d.now, d.before);
     }
     Ok(out)

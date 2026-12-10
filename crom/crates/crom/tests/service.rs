@@ -531,3 +531,164 @@ fn a_service_is_recorded_as_one_and_its_topics_stay_hidden() {
     assert!(hidden.iter().all(|r| r.topic == "/add/_crom_request" || r.topic == "/add/_crom_reply"));
     assert!(!is_internal("/add") && !is_internal("/add/_crom_request/more") && is_internal("/x/_crom_reply"));
 }
+
+// A thread that keeps using what it made until told to stop, as a program does.
+struct Running {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Running {
+    fn start(dir: PathBuf, body: impl FnOnce(&TestDomain, &AtomicBool) + Send + 'static) -> Running {
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let t = TestDomain { dir };
+            body(&t, &s);
+            std::mem::forget(t);
+        });
+        Running { stop, thread: Some(thread) }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn until(what: &str, mut f: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn servers_and_clients_are_pointed_elsewhere_from_outside_as_one() {
+    use crom::remote::{self, PortKind};
+    let t = TestDomain::new();
+    // Two servers in one component: one adds, the other multiplies.
+    let servers = Running::start(t.dir.clone(), |t, stop| {
+        let mut c = t.component("servers");
+        let mut adds = c.serve::<Add>("/add").unwrap();
+        let mut times = c.serve::<Add>("/times").unwrap();
+        while !stop.load(Ordering::SeqCst) {
+            adds.serve(add).unwrap();
+            times.serve(|r: &AddRequest| AddResponse { sum: r.a * r.b }).unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    // A client that keeps asking 3 and 4, and says what it heard last.
+    let heard = Arc::new(std::sync::Mutex::new(None::<i64>));
+    let h = heard.clone();
+    let client = Running::start(t.dir.clone(), move |t, stop| {
+        let mut c = t.component("client");
+        let mut asker = c.client::<Add>("/add").unwrap();
+        while !stop.load(Ordering::SeqCst) {
+            asker.call(&AddRequest { a: 3, b: 4 }).unwrap();
+            while let Some((_, answer)) = asker.take().unwrap() {
+                *h.lock().unwrap() = Some(answer.sum);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let last = || *heard.lock().unwrap();
+    until("the sum", || last() == Some(7));
+
+    // Each one is a port of its own, with its kind and type; what the library serves for
+    // the component (its parameters) is not.
+    let ports = remote::ports(&t.domain());
+    let kinds: Vec<(&str, PortKind, &str)> =
+        ports.iter().flat_map(|c| c.ports.iter().map(|p| (p.declared.as_str(), p.kind, p.ros_type.as_str()))).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("/add", PortKind::Client, "test_srvs/srv/Add"),
+            ("/add", PortKind::Server, "test_srvs/srv/Add"),
+            ("/times", PortKind::Server, "test_srvs/srv/Add")
+        ]
+    );
+
+    // The client asks the other service: the product comes back.
+    let wait = Duration::from_secs(5);
+    let done = remote::remap(&t.domain(), "/client", &[("/add", "/times")], None, wait).unwrap();
+    assert_eq!(
+        done,
+        [remote::Remapped { port: "/add".into(), kind: PortKind::Client, before: "/add".into(), now: "/times".into() }]
+    );
+    until("the product", || last() == Some(12));
+
+    // The server that multiplies moves: nobody answers the client where it asks...
+    remote::remap(&t.domain(), "/servers", &[("/times", "/product")], None, wait).unwrap();
+    *heard.lock().unwrap() = None;
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(last(), None, "answered by a server that left");
+    // ...until it goes there too.
+    remote::remap(&t.domain(), "/client", &[("/add", "/product")], None, wait).unwrap();
+    until("the product again", || last() == Some(12));
+    let now: Vec<(&str, String)> = remote::ports(&t.domain())
+        .iter()
+        .flat_map(|c| c.ports.iter().map(|p| (p.declared.as_str(), p.current.clone())))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|(d, c)| (if d == "/add" { "/add" } else { "/times" }, c))
+        .collect();
+    assert!(now.contains(&("/times", "/product".to_string())), "{now:?}");
+
+    // A service of another type is refused, and nothing changes.
+    let mut other_side = t.component("other");
+    let _other = other_side.serve::<OtherSrv>("/other").unwrap();
+    let e = remote::remap(&t.domain(), "/client", &[("/add", "/other")], None, wait).unwrap_err();
+    assert!(e.to_string().contains("carries test_srvs/srv/Other"), "{e}");
+    // Back where they were declared.
+    remote::reset(&t.domain(), "/client", wait).unwrap();
+    remote::reset(&t.domain(), "/servers", wait).unwrap();
+    until("the sum again", || last() == Some(7));
+    drop((client, servers));
+}
+
+struct OtherSrv;
+
+impl Service for OtherSrv {
+    const TYPE: &'static str = "test_srvs/srv/Other";
+    type Request = AddRequest;
+    type Response = AddResponse;
+}
+
+#[test]
+fn a_server_handed_to_the_cycles_moves_when_a_cycle_begins() {
+    use crom::remote;
+    let t = TestDomain::new();
+    let _servers = Running::start(t.dir.clone(), |t, stop| {
+        let mut c = t.component("cycled");
+        let mut server = c.serve::<Add>("/add").unwrap();
+        let schedule = crom::Schedule::every(Duration::from_millis(2)).unwrap().handle_signals(false);
+        let _ = c.run(schedule, &mut server, |ctx, server| {
+            server.serve(add)?;
+            if stop.load(Ordering::SeqCst) {
+                ctx.stop();
+            }
+            Ok(())
+        });
+    });
+    let mut client_side = t.component("asker");
+    let mut client = client_side.client::<Add>("/moved").unwrap();
+    assert!(!client.server_ready());
+    until("the server is there", || {
+        remote::ports(&t.domain()).iter().any(|c| c.node == "/cycled" && !c.ports.is_empty())
+    });
+    remote::remap(&t.domain(), "/cycled", &[("/add", "/moved")], None, Duration::from_secs(5)).unwrap();
+    until("the server where it went", || client.server_ready());
+    client.call(&AddRequest { a: 20, b: 22 }).unwrap();
+    let mut answer = None;
+    until("the answer", || {
+        answer = client.take().unwrap().map(|(_, r)| r.sum);
+        answer.is_some()
+    });
+    assert_eq!(answer, Some(42));
+}

@@ -17,7 +17,7 @@
 //! used, between cycles in a component that runs them.
 
 use crom_core::endpoint::{is_internal, EndpointRecord};
-use crom_shm::control::{Asked, Control};
+use crom_shm::control::{Asked, Control, PortKind};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -117,13 +117,13 @@ impl ControlPort {
     /// The port of `record` in the page of its component in `dir`; `None` for what is not
     /// declared by it, or when the page cannot be made or is full (it then cannot be
     /// remapped from outside, and works the same).
-    pub(crate) fn attach(dir: &Path, record: &EndpointRecord, output: bool) -> Option<ControlPort> {
+    pub(crate) fn attach(dir: &Path, record: &EndpointRecord, kind: PortKind) -> Option<ControlPort> {
         if !remappable(record) {
             return None;
         }
         let node = crom_core::names::node_fqn(&record.namespace, &record.node).ok()?;
         let page = page(dir, &node)?;
-        let index = page.add_port(output, &record.topic, &record.ros_type)?;
+        let index = page.add_port(kind, &record.topic, &record.ros_type)?;
         // What was asked before it existed is not for it.
         let seen = page.seq();
         Some(ControlPort { page, index, seen })
@@ -191,7 +191,7 @@ mod tests {
     use std::time::Duration;
 
     fn port(page: &Arc<Control>, name: &str) -> ControlPort {
-        let index = page.add_port(false, name, "t/msg/T").unwrap();
+        let index = page.add_port(PortKind::Input, name, "t/msg/T").unwrap();
         ControlPort { page: page.clone(), index, seen: page.seq() }
     }
 

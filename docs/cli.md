@@ -191,6 +191,10 @@ crom remap <component> <port>:=<topic>... [--when-ready S] [--timeout S] [--mach
 crom remap <component> --reset [--machine M]
 ```
 
+A port is a topic it reads (`in`) or writes (`out`), a service it serves (`server`) or asks
+(`client`), or an action it serves (`action_server`) or asks (`action_client`); a service
+or an action moves with all its parts.
+
 ## `crom seal`
 
 ```

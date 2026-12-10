@@ -104,7 +104,7 @@ fn ports_of(t: &TestDomain, node: &str) -> Vec<(bool, String, String)> {
         .into_iter()
         .filter(|c| c.node == node)
         .flat_map(|c| c.ports)
-        .map(|p| (p.output, p.declared, p.current))
+        .map(|p| (p.kind == remote::PortKind::Output, p.declared, p.current))
         .collect()
 }
 
@@ -196,7 +196,10 @@ fn an_input_of_a_program_with_its_own_loop_is_pointed_elsewhere_and_hears_the_ne
     });
     wait_for("hears /a", || *heard.lock().unwrap() == "from a");
     let done = remote::remap(&t.domain(), "/listener", &[("/a", "/b")], None, WAIT).unwrap();
-    assert_eq!(done, [Remapped { port: "/a".into(), output: false, before: "/a".into(), now: "/b".into() }]);
+    assert_eq!(
+        done,
+        [Remapped { port: "/a".into(), kind: remote::PortKind::Input, before: "/a".into(), now: "/b".into() }]
+    );
     // What the old topic gave is forgotten; the new one is heard.
     b.set(&text("from b again")).unwrap();
     wait_for("hears /b", || heard.lock().unwrap().starts_with("from b"));

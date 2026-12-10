@@ -22,12 +22,16 @@
 //! requests of every client, one for the replies of the server. Every message carries
 //! who asked and which of its requests it is, so each client finds its own answers.
 
+use crate::control::{ControlPort, Taken};
 use crate::error::{Error, MessageError};
 use crate::io::{Message, RawIn, RawOut, SampleInfo};
 use crate::run::{Port, PortState};
-use crom_core::endpoint::EndpointFile;
+use crom_core::domain::Domain;
+use crom_core::endpoint::{EndpointFile, EndpointRecord, REPLY_SUFFIX, REQUEST_SUFFIX};
+use crom_shm::control::PortKind;
 use std::collections::VecDeque;
 use std::marker::PhantomData;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -121,29 +125,184 @@ pub struct BytesServer {
     replies: RawOut,
     inbox: Inbox,
     buffer: Vec<u8>,
-    name: String,
-    _file: EndpointFile,
+    movable: Movable,
+}
+
+/// What lets a service or an action be pointed elsewhere from outside (`crom remap`), as
+/// one port of its component: its name, its record, and its place in the control page.
+#[derive(Debug)]
+pub(crate) struct Movable {
+    record: EndpointRecord,
+    endpoints: PathBuf,
+    base: PathBuf,
+    // The service as the graph sees it; an action is seen by its parts.
+    file: Option<EndpointFile>,
+    control: Option<ControlPort>,
+    // A cycle is on: what is asked waits for the next one.
+    cycling: bool,
+}
+
+impl Movable {
+    /// `record` names it and gives its type; `kind` says what it is. `None` for kind:
+    /// what the library serves on behalf of a component, which is not rewired.
+    pub(crate) fn new(
+        domain: &Domain,
+        record: EndpointRecord,
+        file: Option<EndpointFile>,
+        kind: Option<PortKind>,
+    ) -> Self {
+        let control = kind.and_then(|kind| ControlPort::attach(&domain.control_dir(), &record, kind));
+        Movable {
+            record,
+            endpoints: domain.endpoints_dir(),
+            base: domain.shm_dir().to_path_buf(),
+            file,
+            control,
+            cycling: false,
+        }
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.record.topic
+    }
+
+    /// What it is announced with: its name, its type and its component.
+    pub(crate) fn record(&self) -> &EndpointRecord {
+        &self.record
+    }
+
+    // What was asked from outside and not done yet. One load when nothing was.
+    fn asked(&mut self) -> Option<Taken> {
+        if self.cycling || !self.control.as_ref().is_some_and(ControlPort::news) {
+            return None;
+        }
+        self.control.as_mut().and_then(ControlPort::asked)
+    }
+
+    // The full name `name` means for it, if a sealed system lets it go there.
+    pub(crate) fn target(&self, name: &str) -> Result<String, Error> {
+        let topic = crom_core::names::resolve(&self.record.namespace, &self.record.node, name)?;
+        if topic != self.record.topic {
+            let node = crom_core::names::node_fqn(&self.record.namespace, &self.record.node)?;
+            crate::sealed::check_remap(&self.base, &node, &topic)?;
+        }
+        Ok(topic)
+    }
+
+    // It is called `topic` now: so it is announced, and so the control page says.
+    pub(crate) fn moved(&mut self, topic: &str) -> Result<(), Error> {
+        let record = EndpointRecord { topic: topic.to_string(), ..self.record.clone() };
+        if self.file.is_some() {
+            // The new record appears before the old one goes.
+            self.file = Some(EndpointFile::publish(&self.endpoints, &record)?);
+        }
+        self.record = record;
+        if let Some(control) = &self.control {
+            control.moved(topic);
+        }
+        Ok(())
+    }
+
+    // Says how it went; `false` if whoever asked gave up meanwhile (it is to be undone).
+    fn answer(&self, taken: &Taken, result: &Result<(), Error>) -> bool {
+        let (code, message) = crate::control::code_of(result);
+        self.control.as_ref().is_some_and(|c| c.answer(taken, code, &message))
+    }
+
+    pub(crate) fn begin_cycle(&mut self) {
+        self.cycling = false;
+    }
+
+    pub(crate) fn cycle_begun(&mut self) {
+        self.cycling = true;
+    }
+
+    pub(crate) fn end_cycle(&mut self) {
+        self.cycling = false;
+    }
+}
+
+/// Does what was asked from outside of something that moves as one, through `move_to`:
+/// answered, and undone if whoever asked gave up meanwhile.
+pub(crate) fn follow<T>(
+    this: &mut T,
+    movable: fn(&mut T) -> &mut Movable,
+    move_to: fn(&mut T, &str) -> Result<(), Error>,
+) {
+    let Some(taken) = movable(this).asked() else { return };
+    let previous = movable(this).name().to_string();
+    let result = movable(this).target(&taken.target).and_then(|topic| move_to(this, &topic));
+    let moved = movable(this).name() != previous;
+    if !movable(this).answer(&taken, &result) && moved {
+        let _ = move_to(this, &previous);
+    }
+}
+
+fn request_topic(service: &str) -> String {
+    format!("{service}{REQUEST_SUFFIX}")
+}
+
+fn reply_topic(service: &str) -> String {
+    format!("{service}{REPLY_SUFFIX}")
 }
 
 impl BytesServer {
-    pub(crate) fn new(requests: RawIn, replies: RawOut, name: String, file: EndpointFile) -> Self {
-        BytesServer { requests, replies, inbox: Inbox::default(), buffer: Vec::new(), name, _file: file }
+    pub(crate) fn new(requests: RawIn, replies: RawOut, movable: Movable) -> Self {
+        BytesServer { requests, replies, inbox: Inbox::default(), buffer: Vec::new(), movable }
     }
 
     /// Fully qualified name of the service.
     pub fn name(&self) -> &str {
-        &self.name
+        self.movable.name()
+    }
+
+    fn movable(&mut self) -> &mut Movable {
+        &mut self.movable
+    }
+
+    pub(crate) fn record(&self) -> &EndpointRecord {
+        self.movable.record()
+    }
+
+    // What was asked from outside: served under another name. Requests taken and not
+    // answered yet are answered there, where their clients no longer look.
+    fn outside(&mut self) {
+        follow(self, Self::movable, Self::move_to);
+    }
+
+    /// Serves under `topic` (a full name) from now on, all its parts at once. On error,
+    /// nothing changed.
+    pub(crate) fn move_to(&mut self, topic: &str) -> Result<(), Error> {
+        let old = self.movable.name().to_string();
+        if topic == old {
+            return Ok(());
+        }
+        self.requests.remap(&request_topic(topic), None)?;
+        if let Err(e) = self.replies.remap(&reply_topic(topic)) {
+            let _ = self.requests.remap(&request_topic(&old), None);
+            return Err(e);
+        }
+        if let Err(e) = self.movable.moved(topic) {
+            let _ = self.requests.remap(&request_topic(&old), None);
+            let _ = self.replies.remap(&reply_topic(&old));
+            return Err(e);
+        }
+        // What was asked there before it came is not its business, as for a new server.
+        let _ = self.requests.take_each(|_, _| Ok(()));
+        Ok(())
     }
 
     /// The next request that was not taken yet, oldest first, with the ticket its answer
     /// has to carry. `None` when there is none.
     pub fn take(&mut self) -> Result<Option<(&[u8], Ticket)>, Error> {
+        self.outside();
         self.inbox.refill(&mut self.requests, None)?;
         Ok(self.inbox.pop().map(|(client, seq, body)| (body, Ticket { client, seq })))
     }
 
     /// Answers the request `ticket` came with.
     pub fn reply(&mut self, ticket: Ticket, response: &[u8]) -> Result<(), Error> {
+        self.outside();
         self.buffer.clear();
         self.buffer.extend_from_slice(&header(ticket.client, ticket.seq));
         self.buffer.extend_from_slice(response);
@@ -172,12 +331,11 @@ pub struct BytesClient {
     answered: u64,
     // The answer `ask` and `answer` hand out.
     answer: Vec<u8>,
-    name: String,
-    _file: EndpointFile,
+    movable: Movable,
 }
 
 impl BytesClient {
-    pub(crate) fn new(requests: RawOut, replies: RawIn, name: String, file: EndpointFile) -> Self {
+    pub(crate) fn new(requests: RawOut, replies: RawIn, movable: Movable) -> Self {
         // No other client of the machine has this number: the process and a count within it.
         let id = (u64::from(std::process::id()) << 32) | (NEXT_CLIENT.fetch_add(1, Ordering::Relaxed) & 0xffff_ffff);
         BytesClient {
@@ -189,18 +347,52 @@ impl BytesClient {
             next: 1,
             answered: 0,
             answer: Vec::new(),
-            name,
-            _file: file,
+            movable,
         }
     }
 
     /// Fully qualified name of the service.
     pub fn name(&self) -> &str {
-        &self.name
+        self.movable.name()
+    }
+
+    fn movable(&mut self) -> &mut Movable {
+        &mut self.movable
+    }
+
+    pub(crate) fn record(&self) -> &EndpointRecord {
+        self.movable.record()
+    }
+
+    // What was asked from outside: asks another service. An answer still due from the old
+    // one does not come.
+    fn outside(&mut self) {
+        follow(self, Self::movable, Self::move_to);
+    }
+
+    /// Asks `topic` (a full name) from now on, all its parts at once. On error, nothing
+    /// changed.
+    pub(crate) fn move_to(&mut self, topic: &str) -> Result<(), Error> {
+        let old = self.movable.name().to_string();
+        if topic == old {
+            return Ok(());
+        }
+        self.requests.remap(&request_topic(topic))?;
+        if let Err(e) = self.replies.remap(&reply_topic(topic), None) {
+            let _ = self.requests.remap(&request_topic(&old));
+            return Err(e);
+        }
+        if let Err(e) = self.movable.moved(topic) {
+            let _ = self.requests.remap(&request_topic(&old));
+            let _ = self.replies.remap(&reply_topic(&old), None);
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// Whether a server of the service is there.
     pub fn server_ready(&mut self) -> bool {
+        self.outside();
         // Looking is what finds a server that just arrived.
         let _ = self.replies.updated();
         self.replies.has_writer()
@@ -210,6 +402,7 @@ impl BytesClient {
     /// wait. A request sent while no server is there is not answered: see
     /// [`BytesClient::server_ready`].
     pub fn call(&mut self, request: &[u8]) -> Result<u64, Error> {
+        self.outside();
         let seq = self.next;
         self.buffer.clear();
         self.buffer.extend_from_slice(&header(self.id, seq));
@@ -225,6 +418,7 @@ impl BytesClient {
     /// The next answer that arrived, with the number of the request it answers. `None`
     /// when there is none yet.
     pub fn take(&mut self) -> Result<Option<(u64, &[u8])>, Error> {
+        self.outside();
         loop {
             self.inbox.refill(&mut self.replies, Some(self.id))?;
             match self.inbox.items.front().copied() {
@@ -250,7 +444,7 @@ impl BytesClient {
         }
         // Looking without waiting is always allowed.
         if !timeout.is_zero() {
-            crate::run::may_wait(&self.name, "wait()", "answer() in a later cycle")?;
+            crate::run::may_wait(self.movable.name(), "wait()", "answer() in a later cycle")?;
         }
         self.replies.wait(timeout)
     }
@@ -260,12 +454,12 @@ impl BytesClient {
     /// is an [`Error::Unanswered`] that says what was missing. Not for a step that must
     /// not block: there, [`BytesClient::call`] and [`BytesClient::answer`].
     pub fn ask(&mut self, request: &[u8], timeout: Duration) -> Result<&[u8], Error> {
-        crate::run::may_wait(&self.name, "ask()", "call() and, in a later cycle, answer()")?;
+        crate::run::may_wait(self.movable.name(), "ask()", "call() and, in a later cycle, answer()")?;
         let deadline = Instant::now() + timeout;
         let unanswered = |name: &str, reason: String| Error::Unanswered { name: name.to_string(), reason };
         while !self.server_ready() {
             if Instant::now() >= deadline {
-                return Err(unanswered(&self.name, format!("nobody serves it (waited {:?})", timeout)));
+                return Err(unanswered(self.movable.name(), format!("nobody serves it (waited {:?})", timeout)));
             }
             std::thread::sleep(Duration::from_millis(2).min(deadline.saturating_duration_since(Instant::now())));
         }
@@ -276,7 +470,7 @@ impl BytesClient {
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(unanswered(&self.name, format!("no answer in {:?}", timeout)));
+                return Err(unanswered(self.movable.name(), format!("no answer in {:?}", timeout)));
             }
             self.wait(left)?;
         }
@@ -348,7 +542,7 @@ impl<S: Service> Server<S> {
     /// The next request that was not taken yet, oldest first, with the ticket its answer
     /// has to carry. A request that cannot be decoded is an error, and is not seen again.
     pub fn take(&mut self) -> Result<Option<(S::Request, Ticket)>, Error> {
-        let name = self.raw.name.clone();
+        let name = self.raw.name().to_string();
         match self.raw.take()? {
             Some((bytes, ticket)) => {
                 Ok(Some((S::Request::decode(bytes).map_err(|e| message_error(&name, e))?, ticket)))
@@ -425,7 +619,7 @@ impl<S: Service> Client<S> {
 
     /// The next answer that arrived, with the number of the request it answers.
     pub fn take(&mut self) -> Result<Option<(u64, S::Response)>, Error> {
-        let name = self.raw.name.clone();
+        let name = self.raw.name().to_string();
         match self.raw.take()? {
             Some((seq, bytes)) => Ok(Some((seq, S::Response::decode(bytes).map_err(|e| message_error(&name, e))?))),
             None => Ok(None),
@@ -444,7 +638,7 @@ impl<S: Service> Client<S> {
     pub fn ask(&mut self, request: &S::Request, timeout: Duration) -> Result<S::Response, Error> {
         self.buffer.clear();
         request.encode(&mut self.buffer).map_err(|e| message_error(self.raw.name(), e))?;
-        let name = self.raw.name.clone();
+        let name = self.raw.name().to_string();
         let bytes = self.raw.ask(&self.buffer, timeout)?;
         S::Response::decode(bytes).map_err(|e| message_error(&name, e))
     }
@@ -458,7 +652,7 @@ impl<S: Service> Client<S> {
     /// if let Some(response) = add.answer()? { /* ... */ }   // in the ones that follow
     /// ```
     pub fn answer(&mut self) -> Result<Option<S::Response>, Error> {
-        let name = self.raw.name.clone();
+        let name = self.raw.name().to_string();
         match self.raw.answer()? {
             Some(bytes) => Ok(Some(S::Response::decode(bytes).map_err(|e| message_error(&name, e))?)),
             None => Ok(None),
@@ -488,14 +682,20 @@ impl<S: Service> Client<S> {
 }
 
 macro_rules! service_port {
-    ($type:ty, $($generics:tt)*) => {
-        // Servers and clients take part in a cycle so that they can be handed to it.
-        impl<$($generics)*> Port for $type {
+    ($type:ty) => {
+        // Servers and clients take part in a cycle so that they can be handed to it; what
+        // is asked from outside is done when it begins, and not again until it ends.
+        impl Port for $type {
             fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+                self.movable.begin_cycle();
+                self.outside();
+                self.movable.cycle_begun();
                 Ok(PortState::Ready)
             }
 
-            fn end_cycle(&mut self) {}
+            fn end_cycle(&mut self) {
+                self.movable.end_cycle();
+            }
 
             fn port_topic(&self) -> &str {
                 self.name()
@@ -504,7 +704,25 @@ macro_rules! service_port {
     };
 }
 
-service_port!(BytesServer,);
-service_port!(BytesClient,);
-service_port!(Server<S>, S: Service);
-service_port!(Client<S>, S: Service);
+macro_rules! typed_service_port {
+    ($type:ty, $($generics:tt)*) => {
+        impl<$($generics)*> Port for $type {
+            fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
+                self.raw.begin_cycle(now_ns)
+            }
+
+            fn end_cycle(&mut self) {
+                self.raw.end_cycle();
+            }
+
+            fn port_topic(&self) -> &str {
+                self.name()
+            }
+        }
+    };
+}
+
+service_port!(BytesServer);
+service_port!(BytesClient);
+typed_service_port!(Server<S>, S: Service);
+typed_service_port!(Client<S>, S: Service);

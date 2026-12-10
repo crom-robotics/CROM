@@ -578,14 +578,13 @@ fn give_text(out: *mut *mut c_char, text: String) -> Result<(), Fail> {
 }
 
 fn remapped_text(done: &[crom::remote::Remapped]) -> String {
-    let way = |output: bool| if output { "out" } else { "in" };
-    done.iter().map(|d| format!("{}\t{}\t{}\t{}\n", way(d.output), d.port, d.before, d.now)).collect()
+    crom::remote::wire::remapped_text(done)
 }
 
 /// The components of the domain (of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`) that can be
 /// rewired, on every machine if this one has a daemon, and their ports, as text: a line
-/// `node\tpid\tmachine` per component, then a line `\tin|out\tdeclared\tcurrent\ttype` per
-/// port of it.
+/// `node\tpid\tmachine` per component, then a line `\tkind\tdeclared\tcurrent\ttype` per
+/// port of it (`in`, `out`, `server`, `client`, `action_server` or `action_client`).
 #[no_mangle]
 pub unsafe extern "C" fn crom_remote_ports(text: *mut *mut c_char) -> crom_status_t {
     guard(|| {
@@ -599,7 +598,7 @@ pub unsafe extern "C" fn crom_remote_ports(text: *mut *mut c_char) -> crom_statu
 /// elsewhere while it runs: `rules` is `port:=topic`
 /// rules separated by spaces. Inputs switch once their new topic has data within
 /// `when_ready_ns` if it is positive. Waits `timeout_ns` at most. All or nothing. What
-/// changed, as text: a line `in|out\tport\tbefore\tnow` per port.
+/// changed, as text: a line `kind\tport\tbefore\tnow` per port.
 #[no_mangle]
 pub unsafe extern "C" fn crom_remote_remap(
     node: *const c_char,

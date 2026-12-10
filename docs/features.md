@@ -143,12 +143,21 @@ $ crom remap /fusion
 /fusion (pid 4242)
   in  /scan                                    sensor_msgs/msg/LaserScan
   out /fused                                   sensor_msgs/msg/LaserScan
+  client /get_map                              nav_msgs/srv/GetMap
+  action_server /navigate                      nav2_msgs/action/NavigateToPose
 $ crom remap /fusion /scan:=/scan_back --when-ready 2
 /fusion: in  /scan → /scan_back (was /scan)
 $ crom remap /fusion --reset
 ```
 
 - A port is named by the name it was declared with, wherever it points now.
+- A **service** or an **action** is one port, served or asked, and moves as one: its
+  hidden topics (requests and replies; goals, results, news and status) all at once, so
+  it is never half here and half there. What the library serves on behalf of a component
+  (its parameters, its life cycle) is not a port. A server that moves no longer answers
+  the requests it took and did not answer; a client that moves no longer gets what the
+  old server still owed it, and a goal it followed ends saying so
+  (`Error::Unanswered`, "the client was pointed elsewhere before the goal ended").
 - Each port does what it is asked the next time it is read or written: between two cycles
   in a component that runs them, never in the middle of a step. Nothing is needed in the
   component for it.

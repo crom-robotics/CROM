@@ -28,14 +28,15 @@ use crate::Error;
 use crom_core::domain::Domain;
 use crom_core::endpoint::scan;
 use crom_core::names;
+pub use crom_shm::control::PortKind;
 use crom_shm::control::{self, ControlInfo, ControlRule};
 use std::time::Duration;
 
 /// A port of a component, as seen from outside.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortView {
-    /// It writes (otherwise it reads).
-    pub output: bool,
+    /// What it is: a topic it reads or writes, or a service or an action it serves or asks.
+    pub kind: PortKind,
     /// The name it was declared with (after the remapping of its command line): what
     /// names it in a rule, wherever it points.
     pub declared: String,
@@ -63,8 +64,8 @@ pub struct ComponentPorts {
 pub struct Remapped {
     /// The port, by the name it was declared with.
     pub port: String,
-    /// It writes (otherwise it reads).
-    pub output: bool,
+    /// What it is.
+    pub kind: PortKind,
     /// Where it pointed.
     pub before: String,
     /// Where it points now.
@@ -75,7 +76,7 @@ fn view(info: ControlInfo, machine: &str) -> ComponentPorts {
     let ports = info
         .ports
         .into_iter()
-        .map(|p| PortView { output: p.output, declared: p.declared, current: p.current, ros_type: p.ros_type })
+        .map(|p| PortView { kind: p.kind, declared: p.declared, current: p.current, ros_type: p.ros_type })
         .collect();
     ComponentPorts { machine: machine.to_string(), node: info.node, pid: info.pid, ports }
 }
@@ -284,7 +285,17 @@ pub fn remap_here(
             ));
             continue;
         }
-        let wait = if port.output { None } else { when_ready };
+        // An action is seen by its parts: the service that takes its goals says its type.
+        if matches!(port.kind, PortKind::ActionServer | PortKind::ActionClient) {
+            let (part, expected) = (format!("{target}/_action/send_goal"), format!("{}_SendGoal", port.ros_type));
+            if let Some(other) = records.iter().find(|r| r.topic == part && r.ros_type != expected) {
+                let action = other.ros_type.strip_suffix("_SendGoal").unwrap_or(&other.ros_type);
+                problems.push(format!("{said}: {target} is {action}, and {} is {}", port.declared, port.ros_type));
+                continue;
+            }
+        }
+        // Only an input waits for data where it goes.
+        let wait = if port.kind == PortKind::Input { when_ready } else { None };
         asked.push((ControlRule { port: port.index, target, wait }, port));
     }
     if !problems.is_empty() {
@@ -298,7 +309,7 @@ pub fn remap_here(
         match answer {
             Some((control::REMAP_OK, _)) => done.push(Remapped {
                 port: port.declared.clone(),
-                output: port.output,
+                kind: port.kind,
                 before: port.current.clone(),
                 now: rule.target.clone(),
             }),
@@ -355,7 +366,7 @@ pub fn reset_here(domain: &Domain, node: &str, timeout: Duration) -> Result<Vec<
 /// The texts that travel between a program and its daemon, and between daemons.
 #[doc(hidden)]
 pub mod wire {
-    use super::{ComponentPorts, PortView, Remapped};
+    use super::{ComponentPorts, PortKind, PortView, Remapped};
     use std::time::Duration;
 
     /// What is asked.
@@ -443,14 +454,13 @@ pub mod wire {
     }
 
     /// Components and their ports: a line `node\tpid\tmachine`, then
-    /// `\tin|out\tdeclared\tcurrent\ttype` per port.
+    /// `\tkind\tdeclared\tcurrent\ttype` per port, the kind as [`PortKind::name`] writes it.
     pub fn ports_text(components: &[ComponentPorts]) -> String {
         let mut out = String::new();
         for c in components {
             out.push_str(&format!("{}\t{}\t{}\n", c.node, c.pid, c.machine));
             for p in &c.ports {
-                let way = if p.output { "out" } else { "in" };
-                out.push_str(&format!("\t{way}\t{}\t{}\t{}\n", p.declared, p.current, p.ros_type));
+                out.push_str(&format!("\t{}\t{}\t{}\t{}\n", p.kind.name(), p.declared, p.current, p.ros_type));
             }
         }
         out
@@ -469,9 +479,10 @@ pub mod wire {
                     ports: Vec::new(),
                 }),
                 ["", way, declared, current, ros_type] => {
-                    if let Some(c) = out.last_mut() {
+                    // A kind this program does not know (a newer daemon said it) is left out.
+                    if let (Some(c), Some(kind)) = (out.last_mut(), PortKind::from_name(way)) {
                         c.ports.push(PortView {
-                            output: *way == "out",
+                            kind,
                             declared: declared.to_string(),
                             current: current.to_string(),
                             ros_type: ros_type.to_string(),
@@ -484,11 +495,9 @@ pub mod wire {
         out
     }
 
-    /// What changed: a line `in|out\tport\tbefore\tnow` per port.
+    /// What changed: a line `kind\tport\tbefore\tnow` per port.
     pub fn remapped_text(done: &[Remapped]) -> String {
-        done.iter()
-            .map(|d| format!("{}\t{}\t{}\t{}\n", if d.output { "out" } else { "in" }, d.port, d.before, d.now))
-            .collect()
+        done.iter().map(|d| format!("{}\t{}\t{}\t{}\n", d.kind.name(), d.port, d.before, d.now)).collect()
     }
 
     /// What [`remapped_text`] wrote.
@@ -496,7 +505,7 @@ pub mod wire {
         text.lines()
             .filter_map(|line| match line.split('\t').collect::<Vec<_>>().as_slice() {
                 [way, port, before, now] => Some(Remapped {
-                    output: *way == "out",
+                    kind: PortKind::from_name(way)?,
                     port: port.to_string(),
                     before: before.to_string(),
                     now: now.to_string(),
@@ -542,7 +551,7 @@ pub mod wire {
                     node: "/x".into(),
                     pid: 7,
                     ports: vec![PortView {
-                        output: true,
+                        kind: PortKind::Output,
                         declared: "/o".into(),
                         current: "/o2".into(),
                         ros_type: "t/msg/T".into(),
@@ -551,8 +560,16 @@ pub mod wire {
                 ComponentPorts { machine: "b".into(), node: "/y".into(), pid: 8, ports: vec![] },
             ];
             assert_eq!(parse_ports(&ports_text(&ports)), ports);
-            let done = vec![Remapped { output: false, port: "/a".into(), before: "/a".into(), now: "/b".into() }];
+            let done =
+                vec![Remapped { kind: PortKind::Input, port: "/a".into(), before: "/a".into(), now: "/b".into() }];
             assert_eq!(parse_remapped(&remapped_text(&done)), done);
+            // Every kind travels; one that is not known is left out.
+            for kind in PortKind::ALL {
+                let one = vec![Remapped { kind, port: "/s".into(), before: "/s".into(), now: "/t".into() }];
+                assert_eq!(parse_remapped(&remapped_text(&one)), one);
+            }
+            assert_eq!(parse_remapped("sideways\t/a\t/a\t/b\n"), vec![]);
+            assert_eq!(parse_ports("/x\t7\ta\n\tsideways\t/o\t/o\tt/msg/T\n")[0].ports, vec![]);
         }
     }
 }

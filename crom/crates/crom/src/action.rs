@@ -28,9 +28,11 @@ use crate::component::{Component, Options};
 use crate::error::{Error, MessageError};
 use crate::io::{now_ns, BytesIn, BytesOut, Message};
 use crate::run::{Port, PortState};
-use crate::service::{BytesClient, BytesServer, Ticket};
+use crate::service::{follow, BytesClient, BytesServer, Movable, Ticket};
+use crom_core::endpoint::EndpointRecord;
 use crom_idl::cdr::{CdrError, Codec, Value};
 use crom_idl::Source;
+use crom_shm::control::PortKind;
 use std::collections::{BTreeMap, VecDeque};
 use std::marker::PhantomData;
 use std::time::{Duration, Instant};
@@ -259,9 +261,58 @@ pub struct BytesActionServer {
     // The goals asked to stop that the component was not told about yet.
     canceled: VecDeque<GoalId>,
     goal: Vec<u8>,
+    movable: Movable,
+}
+
+// Why a goal that did not end with a result ended for its client.
+const REJECTED: &str = "the server rejected the goal";
+const LOST: &str = "the client was pointed elsewhere before the goal ended";
+
+// The record an action is a port with: its name and type, in the component of its parts.
+fn action_record(part: &EndpointRecord, name: &str, action_type: &str) -> EndpointRecord {
+    EndpointRecord { topic: name.to_string(), ros_type: action_type.to_string(), ..part.clone() }
 }
 
 impl BytesActionServer {
+    fn movable(&mut self) -> &mut Movable {
+        &mut self.movable
+    }
+
+    // What was asked from outside: served under another name, all its parts at once.
+    // Goals pursued go on, and their news and results go out under the new name.
+    fn outside(&mut self) {
+        follow(self, Self::movable, Self::move_to);
+    }
+
+    fn move_to(&mut self, topic: &str) -> Result<(), Error> {
+        let old = self.name.clone();
+        if topic == old {
+            return Ok(());
+        }
+        let action_type = self.movable.record().ros_type.clone();
+        let (new, back) = (Parts::new(topic, &action_type), Parts::new(&old, &action_type));
+        let moved = (|| {
+            self.feedback.remap(&new.feedback.0)?;
+            self.status.remap(&new.status.0)?;
+            self.get_result.move_to(&new.get_result.0)?;
+            self.cancel_goal.move_to(&new.cancel_goal.0)?;
+            self.send_goal.move_to(&new.send_goal.0)?;
+            self.movable.moved(topic)
+        })();
+        if let Err(e) = moved {
+            // As it was, every part.
+            let _ = self.feedback.remap(&back.feedback.0);
+            let _ = self.status.remap(&back.status.0);
+            let _ = self.get_result.move_to(&back.get_result.0);
+            let _ = self.cancel_goal.move_to(&back.cancel_goal.0);
+            let _ = self.send_goal.move_to(&back.send_goal.0);
+            return Err(e);
+        }
+        self.name = topic.to_string();
+        // Who looks at the status there learns what this server pursues.
+        self.tell_status()
+    }
+
     /// Fully qualified name of the action.
     pub fn name(&self) -> &str {
         &self.name
@@ -275,6 +326,7 @@ impl BytesActionServer {
     /// other operation does it too; a server that has nothing else to do in a step
     /// calls it so that results and requests to stop are attended.
     pub fn poll(&mut self) -> Result<(), Error> {
+        self.outside();
         let mut first_error = None;
         // Goals. One that cannot be read is not a goal: it gets no answer.
         while let Some((request, ticket)) = self.send_goal.take()? {
@@ -536,6 +588,9 @@ pub enum BytesActionEvent {
     Feedback(GoalId, Vec<u8>),
     /// How it ended, and a message of the result type.
     Finished(GoalId, GoalStatus, Vec<u8>),
+    /// The client was pointed elsewhere (`crom remap`) before it ended: nothing more of
+    /// it will come.
+    Lost(GoalId),
 }
 
 /// A client of an action, as encoded messages.
@@ -561,11 +616,60 @@ pub struct BytesActionClient {
     // how it ended (`Err` for a goal the server did not take), and what was lent last.
     followed: Option<GoalId>,
     news: VecDeque<Vec<u8>>,
-    outcome: Option<Result<(GoalStatus, Vec<u8>), ()>>,
+    outcome: Option<Result<(GoalStatus, Vec<u8>), String>>,
     lent: Vec<u8>,
+    movable: Movable,
 }
 
 impl BytesActionClient {
+    fn movable(&mut self) -> &mut Movable {
+        &mut self.movable
+    }
+
+    // What was asked from outside: asks another action, all its parts at once. What is
+    // still due from the old server does not come.
+    fn outside(&mut self) {
+        follow(self, Self::movable, Self::move_to);
+    }
+
+    fn move_to(&mut self, topic: &str) -> Result<(), Error> {
+        let old = self.name.clone();
+        if topic == old {
+            return Ok(());
+        }
+        let action_type = self.movable.record().ros_type.clone();
+        let (new, back) = (Parts::new(topic, &action_type), Parts::new(&old, &action_type));
+        let moved = (|| {
+            self.feedback.remap(&new.feedback.0)?;
+            self._status.remap(&new.status.0)?;
+            self.get_result.move_to(&new.get_result.0)?;
+            self.cancel_goal.move_to(&new.cancel_goal.0)?;
+            self.send_goal.move_to(&new.send_goal.0)?;
+            self.movable.moved(topic)
+        })();
+        if let Err(e) = moved {
+            let _ = self.feedback.remap(&back.feedback.0);
+            let _ = self._status.remap(&back.status.0);
+            let _ = self.get_result.move_to(&back.get_result.0);
+            let _ = self.cancel_goal.move_to(&back.cancel_goal.0);
+            let _ = self.send_goal.move_to(&back.send_goal.0);
+            return Err(e);
+        }
+        self.name = topic.to_string();
+        // What was asked of the old server will not come: said once for each goal, and
+        // the client is free for the next one.
+        let mut lost: Vec<GoalId> = self.sent.values().chain(self.results.values()).copied().collect();
+        lost.append(&mut self.pursued);
+        lost.extend(self.followed);
+        lost.sort_unstable();
+        lost.dedup();
+        self.sent.clear();
+        self.results.clear();
+        self.early.clear();
+        self.events.extend(lost.into_iter().map(BytesActionEvent::Lost));
+        Ok(())
+    }
+
     /// Sends a goal, which becomes the one this client follows: [`BytesActionClient::feedback`]
     /// and [`BytesActionClient::result`] speak of it. It does not wait.
     pub fn send(&mut self, goal: &[u8]) -> Result<(), Error> {
@@ -580,7 +684,10 @@ impl BytesActionClient {
         while let Some(event) = self.take()? {
             match event {
                 BytesActionEvent::Feedback(id, news) if Some(id) == self.followed => self.news.push_back(news),
-                BytesActionEvent::Rejected(id) if Some(id) == self.followed => self.outcome = Some(Err(())),
+                BytesActionEvent::Rejected(id) if Some(id) == self.followed => {
+                    self.outcome = Some(Err(REJECTED.to_string()));
+                }
+                BytesActionEvent::Lost(id) if Some(id) == self.followed => self.outcome = Some(Err(LOST.to_string())),
                 BytesActionEvent::Finished(id, status, result) if Some(id) == self.followed => {
                     self.outcome = Some(Ok((status, result)));
                 }
@@ -619,10 +726,7 @@ impl BytesActionClient {
                         self.lent = result;
                         Ok(Some((status, &self.lent)))
                     }
-                    Err(()) => Err(Error::Unanswered {
-                        name: self.name.clone(),
-                        reason: "the server rejected the goal".to_string(),
-                    }),
+                    Err(reason) => Err(Error::Unanswered { name: self.name.clone(), reason }),
                 }
             }
         }
@@ -653,12 +757,14 @@ impl BytesActionClient {
     /// Whether a server of the action is there. A goal sent while there is none is
     /// asked of nobody.
     pub fn server_ready(&mut self) -> bool {
+        self.outside();
         self.send_goal.server_ready() && self.get_result.server_ready() && self.cancel_goal.server_ready()
     }
 
     /// Sends a goal (a message of the goal type of the action) and returns the name it
     /// was given. It does not wait: [`BytesActionClient::take`] tells what happens to it.
     pub fn send_goal(&mut self, goal: &[u8]) -> Result<GoalId, Error> {
+        self.outside();
         let id = GoalId::new();
         let goal = self.codecs.goal.decode(goal).map_err(|e| self.cdr(e))?;
         let request = Value::Struct(vec![uuid(id), goal]);
@@ -678,6 +784,7 @@ impl BytesActionClient {
 
     // Looks at what arrived and queues what it means.
     fn poll(&mut self) -> Result<(), Error> {
+        self.outside();
         while let Some((number, answer)) = self.send_goal.take()? {
             let Some(id) = self.sent.remove(&number) else { continue };
             let accepted = self
@@ -811,6 +918,8 @@ impl<S: Source> Component<S> {
         let get_result = self.serve_bytes(&parts.get_result.0, &parts.get_result.1, options)?;
         let cancel_goal = self.serve_bytes(&parts.cancel_goal.0, &parts.cancel_goal.1, options)?;
         let send_goal = self.serve_bytes(&parts.send_goal.0, &parts.send_goal.1, options)?;
+        let record = action_record(send_goal.record(), &name, action_type);
+        let movable = Movable::new(self.domain(), record, None, Some(PortKind::ActionServer));
         let mut server = BytesActionServer {
             name,
             send_goal,
@@ -824,6 +933,7 @@ impl<S: Source> Component<S> {
             goals: BTreeMap::new(),
             canceled: VecDeque::new(),
             goal: Vec::new(),
+            movable,
         };
         // Nobody is being pursued: said from the start, for whoever looks at the status.
         server.tell_status()?;
@@ -847,6 +957,8 @@ impl<S: Source> Component<S> {
         let send_goal = self.client_bytes(&parts.send_goal.0, &parts.send_goal.1, options)?;
         let cancel_goal = self.client_bytes(&parts.cancel_goal.0, &parts.cancel_goal.1, options)?;
         let get_result = self.client_bytes(&parts.get_result.0, &parts.get_result.1, options)?;
+        let record = action_record(send_goal.record(), &name, action_type);
+        let movable = Movable::new(self.domain(), record, None, Some(PortKind::ActionClient));
         Ok(BytesActionClient {
             name,
             send_goal,
@@ -864,6 +976,7 @@ impl<S: Source> Component<S> {
             news: VecDeque::new(),
             outcome: None,
             lent: Vec::new(),
+            movable,
         })
     }
 
@@ -1314,6 +1427,9 @@ pub enum ActionEvent<A: Action> {
     Feedback(GoalId, A::Feedback),
     /// How it ended, and its result.
     Finished(GoalId, GoalStatus, A::Result),
+    /// The client was pointed elsewhere (`crom remap`) before it ended: nothing more of
+    /// it will come.
+    Lost(GoalId),
 }
 
 /// A client of an action.
@@ -1337,7 +1453,7 @@ pub struct ActionClient<A: Action> {
     // (`Err` for a goal the server did not take).
     current: Option<GoalId>,
     news: VecDeque<A::Feedback>,
-    outcome: Option<Result<Outcome<A>, ()>>,
+    outcome: Option<Result<Outcome<A>, String>>,
     _action: PhantomData<A>,
 }
 
@@ -1377,6 +1493,7 @@ impl<A: Action> ActionClient<A> {
             None => None,
             Some(BytesActionEvent::Accepted(id)) => Some(ActionEvent::Accepted(id)),
             Some(BytesActionEvent::Rejected(id)) => Some(ActionEvent::Rejected(id)),
+            Some(BytesActionEvent::Lost(id)) => Some(ActionEvent::Lost(id)),
             Some(BytesActionEvent::Feedback(id, bytes)) => {
                 Some(ActionEvent::Feedback(id, A::Feedback::decode(&bytes).map_err(|e| typed(&name, e))?))
             }
@@ -1461,7 +1578,10 @@ impl<A: Action> ActionClient<A> {
         while let Some(event) = self.take()? {
             match event {
                 ActionEvent::Feedback(id, news) if Some(id) == self.current => self.news.push_back(news),
-                ActionEvent::Rejected(id) if Some(id) == self.current => self.outcome = Some(Err(())),
+                ActionEvent::Rejected(id) if Some(id) == self.current => {
+                    self.outcome = Some(Err(REJECTED.to_string()));
+                }
+                ActionEvent::Lost(id) if Some(id) == self.current => self.outcome = Some(Err(LOST.to_string())),
                 ActionEvent::Finished(id, status, result) if Some(id) == self.current => {
                     self.outcome = Some(Ok(Outcome { status, result }));
                 }
@@ -1488,7 +1608,7 @@ impl<A: Action> ActionClient<A> {
             None => Ok(None),
             Some(ended) => {
                 self.current = None;
-                ended.map(Some).map_err(|()| self.unanswered("the server rejected the goal".to_string()))
+                ended.map(Some).map_err(|reason| self.unanswered(reason))
             }
         }
     }
@@ -1509,14 +1629,20 @@ impl<A: Action> ActionClient<A> {
 }
 
 macro_rules! action_port {
-    ($type:ty, $($generics:tt)*) => {
-        // Servers and clients take part in a cycle so that they can be handed to it.
-        impl<$($generics)*> Port for $type {
+    ($type:ty) => {
+        // Servers and clients take part in a cycle so that they can be handed to it; what
+        // is asked from outside is done when it begins, and not again until it ends.
+        impl Port for $type {
             fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+                self.movable.begin_cycle();
+                self.outside();
+                self.movable.cycle_begun();
                 Ok(PortState::Ready)
             }
 
-            fn end_cycle(&mut self) {}
+            fn end_cycle(&mut self) {
+                self.movable.end_cycle();
+            }
 
             fn port_topic(&self) -> &str {
                 self.name()
@@ -1525,12 +1651,30 @@ macro_rules! action_port {
     };
 }
 
-action_port!(BytesActionServer,);
-action_port!(BytesActionClient,);
-action_port!(BytesGoalServer,);
-action_port!(ActionServer<A>, A: Action);
-action_port!(GoalsServer<A>, A: Action);
-action_port!(ActionClient<A>, A: Action);
+macro_rules! wrapped_action_port {
+    ($type:ty, $($generics:tt)*) => {
+        impl<$($generics)*> Port for $type {
+            fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
+                self.raw.begin_cycle(now_ns)
+            }
+
+            fn end_cycle(&mut self) {
+                self.raw.end_cycle();
+            }
+
+            fn port_topic(&self) -> &str {
+                self.name()
+            }
+        }
+    };
+}
+
+action_port!(BytesActionServer);
+action_port!(BytesActionClient);
+wrapped_action_port!(BytesGoalServer,);
+wrapped_action_port!(ActionServer<A>, A: Action);
+wrapped_action_port!(GoalsServer<A>, A: Action);
+wrapped_action_port!(ActionClient<A>, A: Action);
 
 #[cfg(test)]
 mod tests {

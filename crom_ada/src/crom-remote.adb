@@ -99,7 +99,7 @@ package body Crom.Remote is
       begin
          Split (Line, F, N);
          if N = 4 then
-            Result.Append ((Output => F (1) = "out", Port => F (2), Before => F (3), Now => F (4)));
+            Result.Append ((Output => F (1) = "out", Port => F (2), Before => F (3), Now => F (4), Kind => F (1)));
          end if;
       end One;
       procedure Each is new For_Lines (One);
@@ -123,7 +123,8 @@ package body Crom.Remote is
                Last : Component_Ports := Result.Last_Element;
             begin
                Last.Ports.Append
-                 ((Output => F (2) = "out", Declared => F (3), Current => F (4), Ros_Type => F (5)));
+                 ((Output => F (2) = "out", Declared => F (3), Current => F (4), Ros_Type => F (5),
+                   Kind => F (2)));
                Result.Replace_Element (Result.Last_Index, Last);
             end;
          end if;

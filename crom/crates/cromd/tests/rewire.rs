@@ -195,7 +195,15 @@ fn a_component_of_another_machine_is_rewired_through_the_daemons() {
 
     // Asked from A, done on B: all or nothing, as at home.
     let done = remote::remap(&a.domain, "/base/driver", &[("/cmd", "/cmd2")], None, WAIT).unwrap();
-    assert_eq!(done, [Remapped { output: false, port: "/cmd".into(), before: "/cmd".into(), now: "/cmd2".into() }]);
+    assert_eq!(
+        done,
+        [Remapped {
+            kind: crom::remote::PortKind::Input,
+            port: "/cmd".into(),
+            before: "/cmd".into(),
+            now: "/cmd2".into()
+        }]
+    );
     assert_eq!(current(&b, "robot-b", "/base/driver").as_deref(), Some("/cmd2"));
     // Named with its machine, the same.
     let done = remote::remap(&a.domain, "robot-b:/base/driver", &[("/cmd", "/cmd3")], None, WAIT).unwrap();

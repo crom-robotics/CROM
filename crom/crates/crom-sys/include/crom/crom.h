@@ -215,7 +215,9 @@ void crom_string_free(char * text);
  *
  * The components that can be rewired, of every machine if this one has a daemon, and
  * their ports, as text: a line "node\tpid\tmachine" per component, then a line
- * "\tin|out\tdeclared\tcurrent\ttype" per port of it. Free it with crom_string_free(). */
+ * "\tkind\tdeclared\tcurrent\ttype" per port of it, the kind being in, out (a topic it
+ * reads or writes), server, client (a service), action_server or action_client (an
+ * action, moved with all its parts). Free it with crom_string_free(). */
 crom_status_t crom_remote_ports(char ** text);
 
 /* Points ports of component `node` ("machine:/node" for one of another machine; one of
@@ -223,7 +225,7 @@ crom_status_t crom_remote_ports(char ** text);
  * spaces, each port by the name it was declared with. Inputs switch only once their new
  * topic has data within `when_ready_ns`, if it is positive. Waits `timeout_ns` at most.
  * All or nothing: on failure nothing changed, and crom_last_error() says why for each
- * rule. What changed, as text: a line "in|out\tport\tbefore\tnow" per port. Free it
+ * rule. What changed, as text: a line "kind\tport\tbefore\tnow" per port. Free it
  * with crom_string_free(). */
 crom_status_t crom_remote_remap(
   const char * node, const char * rules, int64_t when_ready_ns, int64_t timeout_ns, char ** text);

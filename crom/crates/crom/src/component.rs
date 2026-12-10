@@ -18,13 +18,14 @@ use crate::clock::Clock;
 use crate::group::{self, Life};
 use crate::io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, RawIn, RawOut};
 use crate::param::ParamShared;
-use crate::service::{BytesClient, BytesServer, Client, Server, Service};
+use crate::service::{BytesClient, BytesServer, Client, Movable, Server, Service};
 use crate::Error;
 use crom_core::domain::Domain;
 use crom_core::endpoint::{Direction, EndpointFile, EndpointRecord};
 use crom_core::names;
 use crom_idl::cdr::Codec;
 use crom_idl::{Registry, ShareDirs, Source, TypeHash};
+use crom_shm::control::PortKind;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -603,15 +604,26 @@ impl<S: Source> Component<S> {
 
     /// Serves a service whose type is only known by name (`pkg/srv/Name`), as encoded messages.
     pub fn serve_bytes(&mut self, name: &str, service_type: &str, options: Options) -> Result<BytesServer, Error> {
-        self.serve_bytes_shared(name, service_type, options)
+        self.serve_bytes_as(name, service_type, options, Some(PortKind::Server))
     }
 
-    // Like `serve_bytes`, for what the library serves on behalf of a component.
+    // Like `serve_bytes`, for what the library serves on behalf of a component: it is not
+    // rewired from outside.
     pub(crate) fn serve_bytes_shared(
         &self,
         name: &str,
         service_type: &str,
         options: Options,
+    ) -> Result<BytesServer, Error> {
+        self.serve_bytes_as(name, service_type, options, None)
+    }
+
+    fn serve_bytes_as(
+        &self,
+        name: &str,
+        service_type: &str,
+        options: Options,
+        kind: Option<PortKind>,
     ) -> Result<BytesServer, Error> {
         let (service, request, reply, inner) =
             self.service_records(Direction::ServiceServer, name, service_type, &options)?;
@@ -624,7 +636,7 @@ impl<S: Source> Component<S> {
         // nothing asked once the server can be seen is thrown away.
         let replies = RawOut::create(&self.domain, reply, &Options { history, ..inner })?;
         let file = EndpointFile::publish(&self.domain.endpoints_dir(), &service)?;
-        Ok(BytesServer::new(requests, replies, service.topic, file))
+        Ok(BytesServer::new(requests, replies, Movable::new(&self.domain, service, Some(file), kind)))
     }
 
     /// Makes requests to a service whose type is only known by name, as encoded messages.
@@ -635,7 +647,7 @@ impl<S: Source> Component<S> {
         let replies = RawIn::open(&self.domain, reply)?;
         let requests = RawOut::create(&self.domain, request, &Options { history, ..inner })?;
         let file = EndpointFile::publish(&self.domain.endpoints_dir(), &service)?;
-        Ok(BytesClient::new(requests, replies, service.topic, file))
+        Ok(BytesClient::new(requests, replies, Movable::new(&self.domain, service, Some(file), Some(PortKind::Client))))
     }
 
     pub(crate) fn codec(&self, name: &str, ros_type: &str) -> Result<Codec, Error> {

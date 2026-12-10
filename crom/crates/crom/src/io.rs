@@ -559,7 +559,7 @@ impl RawIn {
             record.local,
         )?;
         let file = EndpointFile::publish(&domain.endpoints_dir(), &record)?;
-        let control = ControlPort::attach(&domain.control_dir(), &record, false);
+        let control = ControlPort::attach(&domain.control_dir(), &record, crom_shm::control::PortKind::Input);
         Ok(RawIn {
             topic: record.topic.as_str().into(),
             endpoints: domain.endpoints_dir(),
@@ -790,7 +790,7 @@ impl RawOut {
     pub(crate) fn create(domain: &Domain, record: EndpointRecord, options: &Options) -> Result<Self, Error> {
         let (record, writer, history, file) = Self::open(domain, record, options)?;
         let clock = Clock::of(domain)?;
-        let control = ControlPort::attach(&domain.control_dir(), &record, true);
+        let control = ControlPort::attach(&domain.control_dir(), &record, crom_shm::control::PortKind::Output);
         Ok(RawOut {
             domain: domain.clone(),
             options: *options,

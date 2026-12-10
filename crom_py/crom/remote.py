@@ -43,6 +43,9 @@ class Port:
     declared: str
     current: str
     ros_type: str
+    #: What it is: 'in', 'out' (a topic it reads or writes), 'server', 'client' (a service),
+    #: 'action_server' or 'action_client' (an action, moved with all its parts).
+    kind: str = 'in'
 
 
 @dataclasses.dataclass(frozen=True)
@@ -63,6 +66,8 @@ class Remapped:
     port: str
     before: str
     now: str
+    #: What it is, as :attr:`Port.kind` says.
+    kind: str = 'in'
 
 
 def _taken(call):
@@ -85,7 +90,7 @@ def _remapped(text):
     for line in text.splitlines():
         fields = line.split('\t')
         if len(fields) == 4:
-            out.append(Remapped(fields[0] == 'out', fields[1], fields[2], fields[3]))
+            out.append(Remapped(fields[0] == 'out', fields[1], fields[2], fields[3], fields[0]))
     return out
 
 
@@ -97,7 +102,7 @@ def ports():
         if len(fields) == 3:
             found.append((fields[0], int(fields[1]), [], fields[2]))
         elif len(fields) == 5 and found:
-            found[-1][2].append(Port(fields[1] == 'out', fields[2], fields[3], fields[4]))
+            found[-1][2].append(Port(fields[1] == 'out', fields[2], fields[3], fields[4], fields[1]))
     return [Component(node, pid, tuple(p), machine) for node, pid, p, machine in found]
 
 
