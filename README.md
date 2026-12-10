@@ -149,6 +149,7 @@ there is nothing to launch for it.
 | [`crom_interfaces`](crom_interfaces) | The types of the usual ROS 2 interface packages: `crom_std_msgs`, `crom_sensor_msgs`... |
 | [`crom_examples`](https://github.com/crom-robotics/crom_examples) (own repository) | Small components that talk to each other and to ROS 2 nodes |
 | [`crom_bench`](crom_bench) | The same publisher and subscriber as CROM components and as ROS 2 nodes, to measure |
+| [`crom_guide_test`](crom_guide_test) | Builds and runs the first package of the guide as it is written there (tests only) |
 
 ## The name
 

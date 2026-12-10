@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>crom_guide_test</name>
+  <version>0.0.1</version>
+  <description>Builds and runs the first package of the CROM guide as it is written there; not part of the released packages.</description>
+  <maintainer email="fmrico@gmail.com">Francisco Martín Rico</maintainer>
+  <license>Apache-2.0</license>
+  <author email="fmrico@gmail.com">Francisco Martín Rico</author>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>python3-pytest</test_depend>
+  <!-- What the guide uses, as a beginner would have it installed. -->
+  <test_depend>crom</test_depend>
+  <test_depend>crom_cpp</test_depend>
+  <test_depend>crom_py</test_depend>
+  <test_depend>crom_std_msgs</test_depend>
+  <test_depend>std_msgs</test_depend>
+  <test_depend>ros2run</test_depend>
+  <test_depend>python3-colcon-common-extensions</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

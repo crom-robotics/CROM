@@ -688,6 +688,157 @@ ros2 bag record --topics /chatter      # a CROM system, recorded by ROS 2
 crom bag play rosbag2_*/*.mcap
 ```
 
+## 16. Your first package
+
+What you write with CROM is what you write with ROS 2: a package, a component that
+publishes, one that listens. No configuration file, no option. In a workspace of your own:
+
+```bash
+mkdir -p ~/my_ws/src/my_robot/src && cd ~/my_ws
+```
+
+**`src/my_robot/package.xml`**
+
+```xml
+<?xml version="1.0"?>
+<package format="3">
+  <name>my_robot</name>
+  <version>0.0.1</version>
+  <description>My first CROM components</description>
+  <maintainer email="me@example.com">Me</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>crom_cpp</depend>
+  <depend>crom_std_msgs</depend>
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
+```
+
+**`src/my_robot/CMakeLists.txt`**
+
+```cmake
+cmake_minimum_required(VERSION 3.16)
+project(my_robot)
+
+find_package(ament_cmake REQUIRED)
+find_package(crom_cpp REQUIRED)
+find_package(crom_std_msgs REQUIRED)
+
+foreach(program talker listener)
+  add_executable(${program} src/${program}.cpp)
+  target_link_libraries(${program} crom_cpp::crom_cpp crom::std_msgs)
+  install(TARGETS ${program} DESTINATION lib/${PROJECT_NAME})
+endforeach()
+
+ament_package()
+```
+
+**`src/my_robot/src/talker.cpp`**
+
+```cpp
+#include <iostream>
+#include <string>
+
+#include "crom/crom.hpp"
+#include "std_msgs/msg/string.hpp"
+
+int main()
+{
+  crom::Component component("talker");
+  auto chatter = component.connect_out<std_msgs::msg::String>("/chatter");
+  crom::Rate rate(2.0);
+  std_msgs::msg::String message;
+  for (int count = 1;; ++count) {
+    message.data = "Hello from C++: " + std::to_string(count);
+    std::cout << "Publishing: " << message.data << std::endl;
+    chatter.set(message);
+    rate.sleep();
+  }
+}
+```
+
+**`src/my_robot/src/listener.cpp`**
+
+```cpp
+#include <iostream>
+
+#include "crom/crom.hpp"
+#include "std_msgs/msg/string.hpp"
+
+int main()
+{
+  crom::Component component("listener");
+  auto chatter = component.connect<std_msgs::msg::String>("/chatter");
+  crom::Rate rate(100.0);
+  while (true) {
+    chatter.drain(
+      [](const std_msgs::msg::String & message, const crom::SampleInfo &) {
+        std::cout << "I heard: " << message.data << std::endl;
+      });
+    rate.sleep();
+  }
+}
+```
+
+Build it and run it, as any ROS 2 package:
+
+```bash
+colcon build
+source install/setup.bash
+ros2 run my_robot talker
+```
+```bash
+ros2 run my_robot listener
+```
+
+In Python there is nothing to build: a script is a component.
+
+**`talker.py`**
+
+```python
+import crom
+
+String = crom.message('std_msgs/msg/String')
+component = crom.Component('py_talker')
+chatter = component.connect_out(String, '/chatter')
+rate = crom.Rate(2.0)
+count = 0
+while True:
+    count += 1
+    message = String(data=f'Hello from Python: {count}')
+    print(f'Publishing: {message.data}', flush=True)
+    chatter.set(message)
+    rate.sleep()
+```
+
+**`listener.py`**
+
+```python
+import crom
+
+String = crom.message('std_msgs/msg/String')
+component = crom.Component('py_listener')
+chatter = component.connect(String, '/chatter')
+rate = crom.Rate(100.0)
+while True:
+    for message, _info in chatter.drain():
+        print(f'I heard: {message.data}', flush=True)
+    rate.sleep()
+```
+
+```bash
+python3 talker.py
+```
+```bash
+python3 listener.py
+```
+
+Every listener hears every talker, in either language, and `ros2 topic echo /chatter`
+hears them too once a Zenoh router runs (section 2). This section is built and run as it
+is written here by the tests of CROM.
+
 ## Notes
 
 - Everything uses domain 0 unless `ROS_DOMAIN_ID` says otherwise; set it the same in every
