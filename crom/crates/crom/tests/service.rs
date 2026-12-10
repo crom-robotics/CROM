@@ -627,6 +627,8 @@ fn servers_and_clients_are_pointed_elsewhere_from_outside_as_one() {
 
     // The server that multiplies moves: nobody answers the client where it asks...
     remote::remap(&t.domain(), "/servers", &[("/times", "/product")], None, wait).unwrap();
+    // What it answered before it left still arrives (nothing written is lost): let it.
+    std::thread::sleep(Duration::from_millis(100));
     *heard.lock().unwrap() = None;
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(last(), None, "answered by a server that left");
