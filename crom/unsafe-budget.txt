@@ -1,0 +1,9 @@
+# unsafe per crate (tools/unsafe_budget.sh): it may only go down (D-89)
+crom 0
+crom-cli 0
+crom-core 0
+cromd 0
+crom-idl 0
+crom-shm 103
+crom-sys 422
+crom-zenoh 52

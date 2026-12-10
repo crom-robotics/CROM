@@ -256,8 +256,10 @@ impl TraceReader {
             return Ok(None);
         }
         let map = Map::new(&file, len, false)?;
-        // SAFETY (all `at` below): inside the mapping, aligned, only read atomically.
+        // SAFETY: every offset used below is inside the mapping (its length was checked) and
+        // aligned, and the word is only read atomically.
         let word32 = |offset: usize| unsafe { map.at::<AtomicU32>(offset) }.load(SeqCst);
+        // SAFETY: as above.
         let word64 = |offset: usize| unsafe { map.at::<AtomicU64>(offset) }.load(SeqCst);
         if word32(OFF_MAGIC) != MAGIC || word32(OFF_VERSION) != VERSION {
             return Ok(None);

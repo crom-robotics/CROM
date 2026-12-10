@@ -329,8 +329,10 @@ pub fn request(path: &Path, code: u64, timeout: std::time::Duration) -> std::res
         return Err(RequestError::NotAStatus);
     }
     let map = Map::new(&file, SIZE, true).map_err(RequestError::Io)?;
-    // SAFETY (all `at` below): inside the mapping, aligned, only used atomically.
+    // SAFETY: every offset used below is inside the mapping and aligned (the layout of a
+    // status page), and the word is only used atomically.
     let word32 = |offset: usize| unsafe { map.at::<AtomicU32>(offset) };
+    // SAFETY: as above.
     let word64 = |offset: usize| unsafe { map.at::<AtomicU64>(offset) };
     if word32(OFF_MAGIC).load(SeqCst) != MAGIC || word32(OFF_VERSION).load(SeqCst) != VERSION {
         return Err(RequestError::NotAStatus);
@@ -502,8 +504,10 @@ pub fn read_status(path: &Path) -> Result<Option<StatusInfo>> {
         return Ok(None);
     }
     let map = Map::new(&file, SIZE, false)?;
-    // SAFETY (all `at` below): inside the mapping, aligned, only read atomically.
+    // SAFETY: every offset used below is inside the mapping and aligned (the layout of a
+    // status page), and the word is only read atomically.
     let word32 = |offset: usize| unsafe { map.at::<AtomicU32>(offset) }.load(SeqCst);
+    // SAFETY: as above.
     let word64 = |offset: usize| unsafe { map.at::<AtomicU64>(offset) }.load(SeqCst);
     if word32(OFF_MAGIC) != MAGIC || word32(OFF_VERSION) != VERSION {
         return Ok(None);

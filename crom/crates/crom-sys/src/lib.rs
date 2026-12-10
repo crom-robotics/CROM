@@ -19,6 +19,7 @@
 //! panic never unwinds into foreign code, and a failed call leaves its output
 //! arguments untouched.
 
+#![deny(clippy::undocumented_unsafe_blocks)]
 #![allow(non_camel_case_types)]
 // Every function here is the documented C interface: its safety contract is the header's.
 #![allow(clippy::missing_safety_doc)]
@@ -2284,18 +2285,24 @@ unsafe fn param_value(pointer: *const crom_param_value_t) -> Result<ParamValue, 
         }
         Ok(())
     };
-    // SAFETY (all blocks below): `array` was checked to hold `count` items of the type
-    // the caller said, and each text is NUL terminated.
     Ok(match v.type_ {
         CROM_PARAM_BOOL if v.bool_value <= 1 => ParamValue::Bool(v.bool_value == 1),
         CROM_PARAM_BOOL => return Err(argument("value: neither true nor false")),
         CROM_PARAM_INTEGER => ParamValue::Integer(v.integer_value),
         CROM_PARAM_DOUBLE => ParamValue::Double(v.double_value),
-        CROM_PARAM_STRING => ParamValue::String(unsafe { text(v.string_value, "value: the text") }?.to_string()),
+        CROM_PARAM_STRING => {
+            // SAFETY: a text the caller gives, NUL terminated as the header requires.
+            ParamValue::String(unsafe { text(v.string_value, "value: the text") }?.to_string())
+        }
         CROM_PARAM_BYTE_ARRAY | CROM_PARAM_BOOL_ARRAY => {
             array("bytes")?;
-            let bytes: &[u8] =
-                if v.count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(v.array.cast(), v.count) } };
+            let bytes: &[u8] = if v.count == 0 {
+                &[]
+            } else {
+                // SAFETY: `array` was checked to be there; it holds `count` items of the
+                // type the caller said, as the header requires.
+                unsafe { std::slice::from_raw_parts(v.array.cast(), v.count) }
+            };
             if v.type_ == CROM_PARAM_BYTE_ARRAY {
                 ParamValue::Bytes(bytes.to_vec())
             } else if bytes.iter().all(|b| *b <= 1) {
@@ -2306,22 +2313,40 @@ unsafe fn param_value(pointer: *const crom_param_value_t) -> Result<ParamValue, 
         }
         CROM_PARAM_INTEGER_ARRAY => {
             array("whole numbers")?;
-            let items: &[i64] =
-                if v.count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(v.array.cast(), v.count) } };
+            let items: &[i64] = if v.count == 0 {
+                &[]
+            } else {
+                // SAFETY: `array` was checked to be there; it holds `count` items of the
+                // type the caller said, as the header requires.
+                unsafe { std::slice::from_raw_parts(v.array.cast(), v.count) }
+            };
             ParamValue::Integers(items.to_vec())
         }
         CROM_PARAM_DOUBLE_ARRAY => {
             array("numbers")?;
-            let items: &[f64] =
-                if v.count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(v.array.cast(), v.count) } };
+            let items: &[f64] = if v.count == 0 {
+                &[]
+            } else {
+                // SAFETY: `array` was checked to be there; it holds `count` items of the
+                // type the caller said, as the header requires.
+                unsafe { std::slice::from_raw_parts(v.array.cast(), v.count) }
+            };
             ParamValue::Doubles(items.to_vec())
         }
         CROM_PARAM_STRING_ARRAY => {
             array("texts")?;
-            let items: &[*const c_char] =
-                if v.count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(v.array.cast(), v.count) } };
-            let texts: Result<Vec<String>, Fail> =
-                items.iter().map(|item| unsafe { text(*item, "value: a text") }.map(str::to_string)).collect();
+            let items: &[*const c_char] = if v.count == 0 {
+                &[]
+            } else {
+                // SAFETY: `array` was checked to be there; it holds `count` items of the
+                // type the caller said, as the header requires.
+                unsafe { std::slice::from_raw_parts(v.array.cast(), v.count) }
+            };
+            let texts: Result<Vec<String>, Fail> = items
+                .iter()
+                // SAFETY: each item is a text the caller gives, NUL terminated.
+                .map(|item| unsafe { text(*item, "value: a text") }.map(str::to_string))
+                .collect();
             ParamValue::Strings(texts?)
         }
         other => return Err(argument(&format!("value: {other} is not a type of parameter"))),

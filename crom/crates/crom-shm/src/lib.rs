@@ -97,50 +97,74 @@
 //! # Ok::<(), crom_shm::Error>(())
 //! ```
 
+// Unsafe code only where it is allowed below, module by module, each block with its
+// SAFETY comment (D-89): the list is what remains to be made safe or kept on purpose.
+#![deny(unsafe_code)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 pub mod protocol;
 pub mod ring;
 
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 mod clock;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 pub mod control;
 mod error;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 mod futex;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 mod history;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 mod inspect;
 #[cfg(not(loom))]
 mod layout;
 /// Whether a process that writes topics is alive, without a system call (D-47).
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 pub mod lifeline;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 mod lock;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 pub mod mailbox;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 mod map;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 mod proc;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 mod reader;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 mod registry;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 pub mod rt;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 pub mod shutdown;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 mod status;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 pub mod terminal;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 mod topic;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 mod trace;
 #[cfg(not(loom))]
+#[allow(unsafe_code)]
 mod writer;
 
 #[cfg(not(loom))]
@@ -177,4 +201,5 @@ pub use trace::{
 pub use writer::{remove_stale, Loan, Writer, WriterConfig};
 
 #[cfg(all(test, not(loom)))]
+#[allow(unsafe_code)]
 mod tests;

@@ -22,6 +22,7 @@
 //! `libzenohc`, the library ROS ships in `zenoh_cpp_vendor`: the same Zenoh
 //! version `rmw_zenoh` uses in that distribution.
 
+#![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(unsafe_code)]
 
 pub mod protocol;

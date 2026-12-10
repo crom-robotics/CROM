@@ -85,6 +85,8 @@ jobs:
           for pkg in crom crom_bench; do
             (cd $pkg && cargo clippy --workspace --all-targets -- -D warnings)
           done
+      - name: Unsafe code within its budget (it only goes down)
+        run: tools/unsafe_budget.sh
 
   test:
     name: Rust tests
