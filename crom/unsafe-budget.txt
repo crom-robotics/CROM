@@ -1,10 +1,11 @@
 # unsafe per crate (tools/unsafe_budget.sh): it may only go down (D-89)
 # raised 2026-12-10: crom-shm 103 -> 107: its system calls moved to sys.rs with one operation per unsafe block (rt.rs had one block of 15); six modules no longer use unsafe
+# raised 2026-12-11: crom-sys 422 -> 498: the C interface of activities, loops, shared states and mailboxes (D-87, step 4); D-89 gathers its pointers in a few helpers next
 crom 0
 crom-cli 0
 crom-core 0
 cromd 0
 crom-idl 0
 crom-shm 53
-crom-sys 422
+crom-sys 498
 crom-zenoh 52

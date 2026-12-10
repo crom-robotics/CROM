@@ -1,0 +1,369 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Activities, loops, shared states and mailboxes through the C interface (D-87): the
+//! core runs them and calls the code back.
+
+use crom_c::*;
+use std::ffi::{c_void, CStr, CString};
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::Mutex;
+
+const TYPE: &str = "std_msgs/msg/String";
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-sys-activities-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        TestDir(dir)
+    }
+
+    fn component(&self, name: &str) -> *mut crom_component_t {
+        let (name, dir) = (c(name), c(self.0.to_str().unwrap()));
+        let mut component = null_mut();
+        let status = unsafe { crom_component_create_in(name.as_ptr(), null(), 5, dir.as_ptr(), &mut component) };
+        assert_eq!(status, CROM_OK, "{}", last_error());
+        component
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn c(text: &str) -> CString {
+    CString::new(text).unwrap()
+}
+
+fn last_error() -> String {
+    unsafe { CStr::from_ptr(crom_last_error()) }.to_str().unwrap().to_string()
+}
+
+fn every_ms(ms: i64) -> crom_schedule_t {
+    let mut schedule = crom_schedule_t::default();
+    assert_eq!(unsafe { crom_schedule_every(ms * 1_000_000, &mut schedule) }, CROM_OK);
+    schedule.handle_signals = false;
+    schedule
+}
+
+// What the steps of a test see and do, shared with their code.
+#[derive(Default)]
+struct Book {
+    steps: AtomicU64,
+    stop_after: AtomicU64,
+    fail_after: AtomicU64,
+    transitions: Mutex<Vec<i32>>,
+    refuse: AtomicI32,
+    order: Mutex<Vec<String>>,
+    out: AtomicU64,
+    written: Mutex<Vec<i32>>,
+}
+
+unsafe extern "C" fn count_step(user: *mut c_void, step: *mut crom_step_t, tick: *const crom_tick_t) -> crom_status_t {
+    let book = unsafe { &*(user as *const Book) };
+    let n = book.steps.fetch_add(1, Ordering::SeqCst) + 1;
+    let tick = unsafe { &*tick };
+    assert_eq!(tick.kind, CROM_TICK_STEP);
+    assert!(tick.now_ns > 0 && tick.cycle >= 1);
+    let name = c("work");
+    assert_eq!(unsafe { crom_step_trace(step, name.as_ptr(), 1, 2) }, CROM_OK);
+    if book.fail_after.load(Ordering::SeqCst) == n {
+        return CROM_ERR_INTERNAL;
+    }
+    // Writes the output it was given, if any: an output of another activity is refused.
+    let out = book.out.load(Ordering::SeqCst) as *mut crom_out_t;
+    if !out.is_null() {
+        let text = b"\x00\x01\x00\x00\x02\x00\x00\x00x\x00";
+        let status = unsafe { crom_out_set(out, text.as_ptr(), text.len(), null_mut()) };
+        book.written.lock().unwrap().push(status);
+    }
+    if book.stop_after.load(Ordering::SeqCst) == n {
+        assert_eq!(unsafe { crom_step_stop(step) }, CROM_OK);
+    }
+    CROM_OK
+}
+
+unsafe extern "C" fn named_step(user: *mut c_void, _step: *mut crom_step_t, tick: *const crom_tick_t) -> crom_status_t {
+    let (book, name) = unsafe { &*(user as *const (Book, &str)) };
+    book.order.lock().unwrap().push(format!("{name}{}", unsafe { (*tick).cycle }));
+    CROM_OK
+}
+
+unsafe extern "C" fn record_transition(user: *mut c_void, transition: i32) -> bool {
+    let book = unsafe { &*(user as *const Book) };
+    book.transitions.lock().unwrap().push(transition);
+    book.refuse.load(Ordering::SeqCst) != transition
+}
+
+fn stage(book: &Book, ports: &[crom_port_t]) -> crom_stage_t {
+    crom_stage_t {
+        component: null_mut(),
+        cycle: null(),
+        period_ns: 0,
+        deadline_ns: 0,
+        start_state: 0,
+        ports: if ports.is_empty() { null() } else { ports.as_ptr() },
+        port_count: ports.len(),
+        step: Some(count_step),
+        transition: None,
+        user: book as *const Book as *mut c_void,
+    }
+}
+
+fn activity(component: *mut crom_component_t, name: &str, ms: i64, stage: &crom_stage_t) -> *mut crom_activity_t {
+    let (name, schedule) = (c(name), every_ms(ms));
+    let mut made = null_mut();
+    let status = unsafe { crom_activity_create(component, name.as_ptr(), &schedule, stage, &mut made) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    made
+}
+
+#[test]
+fn activities_run_from_c_with_the_life_cycle_driven_here() {
+    let t = TestDir::new();
+    let component = t.component("robot");
+    let (fast, slow) = (Book::default(), Book::default());
+    slow.stop_after.store(5, Ordering::SeqCst);
+    let a = activity(component, "fast", 1, &stage(&fast, &[]));
+    let b = activity(component, "slow", 10, &stage(&slow, &[]));
+    let driver = Book::default();
+    let mut reports = [crom_run_report_t::default(); 2];
+    let status = unsafe {
+        crom_run(
+            component,
+            0,
+            Some(record_transition),
+            &driver as *const Book as *mut c_void,
+            [a, b].as_ptr(),
+            2,
+            null(),
+            0,
+            reports.as_mut_ptr(),
+            2,
+        )
+    };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    // Configure and activate, from the driving thread, before any step.
+    assert_eq!(*driver.transitions.lock().unwrap(), [1, 3]);
+    assert_eq!((reports[0].stop, reports[1].stop), (CROM_STOP_TOGETHER, CROM_STOP_STEP));
+    assert_eq!((reports[1].steps, slow.steps.load(Ordering::SeqCst)), (5, 5));
+    assert!(reports[0].steps > 20 && reports[0].steps == fast.steps.load(Ordering::SeqCst));
+    // Used up: a second run of the same activities is refused, and nothing is broken.
+    let again = unsafe { crom_run(component, 0, None, null_mut(), [a].as_ptr(), 1, null(), 0, null_mut(), 0) };
+    assert_eq!(again, CROM_ERR_ARGUMENT);
+    unsafe {
+        crom_activity_destroy(a);
+        crom_activity_destroy(b);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn a_step_that_fails_ends_the_run_with_an_error_and_a_refused_start_too() {
+    let t = TestDir::new();
+    let component = t.component("robot");
+    let book = Book::default();
+    book.fail_after.store(3, Ordering::SeqCst);
+    let a = activity(component, "work", 1, &stage(&book, &[]));
+    let status = unsafe { crom_run(component, 0, None, null_mut(), [a].as_ptr(), 1, null(), 0, null_mut(), 0) };
+    assert_ne!(status, CROM_OK);
+    assert!(last_error().contains("its step failed"), "{}", last_error());
+    assert_eq!(book.steps.load(Ordering::SeqCst), 3);
+    // Nothing to run, null lists, and code that is missing: refused.
+    let empty = unsafe { crom_run(component, 0, None, null_mut(), null(), 0, null(), 0, null_mut(), 0) };
+    assert_eq!(empty, CROM_ERR_ARGUMENT);
+    let nulls = unsafe { crom_run(component, 0, None, null_mut(), null(), 1, null(), 0, null_mut(), 0) };
+    assert_eq!(nulls, CROM_ERR_ARGUMENT);
+    let mut no_step = stage(&book, &[]);
+    no_step.step = None;
+    let (name, schedule) = (c("lazy"), every_ms(1));
+    let mut made = null_mut();
+    let refused = unsafe { crom_activity_create(component, name.as_ptr(), &schedule, &no_step, &mut made) };
+    assert_eq!(refused, CROM_ERR_ARGUMENT);
+    let bad_port = [crom_port_t { kind: 99, handle: 1 as *mut c_void }];
+    let refused =
+        unsafe { crom_activity_create(component, name.as_ptr(), &schedule, &stage(&book, &bad_port), &mut made) };
+    assert_eq!(refused, CROM_ERR_ARGUMENT);
+    unsafe {
+        crom_activity_destroy(a);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn an_output_given_to_an_activity_is_written_only_from_its_step() {
+    let t = TestDir::new();
+    let component = t.component("robot");
+    let (topic, ty) = (c("/owned"), c(TYPE));
+    let mut out = null_mut();
+    assert_eq!(unsafe { crom_connect_out(component, topic.as_ptr(), ty.as_ptr(), null(), &mut out) }, CROM_OK);
+    let (owner, other) = (Book::default(), Book::default());
+    owner.out.store(out as u64, Ordering::SeqCst);
+    other.out.store(out as u64, Ordering::SeqCst);
+    other.stop_after.store(4, Ordering::SeqCst);
+    let ports = [crom_port_t { kind: CROM_PORT_OUT, handle: out.cast() }];
+    let a = activity(component, "owner", 1, &stage(&owner, &ports));
+    let b = activity(component, "other", 2, &stage(&other, &[]));
+    let status = unsafe { crom_run(component, 0, None, null_mut(), [a, b].as_ptr(), 2, null(), 0, null_mut(), 0) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert!(owner.written.lock().unwrap().iter().all(|s| *s == CROM_OK));
+    let refused = other.written.lock().unwrap();
+    assert_eq!(refused.len(), 4);
+    assert!(refused.iter().all(|s| *s == CROM_ERR_ACTIVITY), "{refused:?}");
+    unsafe {
+        crom_activity_destroy(a);
+        crom_activity_destroy(b);
+        crom_out_destroy(out);
+        crom_component_destroy(component);
+    }
+}
+
+fn add_named(looped: *mut crom_loop_t, component: *mut crom_component_t, book: &(Book, &str), cycle: Option<&CStr>) {
+    let mut s = stage(&book.0, &[]);
+    s.component = component;
+    s.step = Some(named_step);
+    s.user = book as *const (Book, &str) as *mut c_void;
+    s.cycle = cycle.map_or(null(), CStr::as_ptr);
+    assert_eq!(unsafe { crom_loop_add(looped, &s) }, CROM_OK, "{}", last_error());
+}
+
+#[test]
+fn loops_run_components_in_order_alone_or_in_a_run() {
+    let t = TestDir::new();
+    let (first, second) = (t.component("first"), t.component("second"));
+    let books = [(Book::default(), "a"), (Book::default(), "b")];
+    let name = c("pair");
+    // Alone, in this thread, for ten cycles: each component with its main cycles.
+    let mut limited = every_ms(2);
+    limited.max_cycles = 10;
+    let mut alone = null_mut();
+    assert_eq!(unsafe { crom_loop_create(name.as_ptr(), &limited, &mut alone) }, CROM_OK);
+    add_named(alone, first, &books[0], None);
+    add_named(alone, second, &books[1], None);
+    // A stage faster than its loop, or without a component: refused.
+    let mut fast = stage(&books[0].0, &[]);
+    fast.component = first;
+    fast.period_ns = 1_000_000;
+    fast.cycle = b"other\0".as_ptr().cast();
+    assert_eq!(unsafe { crom_loop_add(alone, &fast) }, CROM_ERR_ARGUMENT);
+    let mut orphan = stage(&books[0].0, &[]);
+    orphan.component = null_mut();
+    assert_eq!(unsafe { crom_loop_add(alone, &orphan) }, CROM_ERR_ARGUMENT);
+    let mut whole = crom_run_report_t::default();
+    let mut stages = [crom_run_report_t::default(); 2];
+    assert_eq!(unsafe { crom_loop_run(alone, &mut whole, stages.as_mut_ptr(), 2) }, CROM_OK, "{}", last_error());
+    assert_eq!((whole.stop, whole.steps, stages[0].steps, stages[1].steps), (CROM_STOP_MAX_CYCLES, 10, 10, 10));
+    // In each cycle, a and then b.
+    let (a, b) = (books[0].0.order.lock().unwrap().clone(), books[1].0.order.lock().unwrap().clone());
+    assert_eq!((a.len(), b.len()), (10, 10));
+    // Used up: it runs once.
+    assert_eq!(unsafe { crom_loop_run(alone, null_mut(), null_mut(), 0) }, CROM_ERR_ARGUMENT);
+    unsafe { crom_loop_destroy(alone) };
+
+    // In a run driven by a leader, which a follower follows, next to an activity that ends
+    // it (new components: these two are active already).
+    unsafe {
+        crom_component_destroy(second);
+        crom_component_destroy(first);
+    }
+    let (first, second) = (t.component("leader"), t.component("follower"));
+    assert_eq!(unsafe { crom_component_follow(second, first) }, CROM_OK, "{}", last_error());
+    let mut looped = null_mut();
+    assert_eq!(unsafe { crom_loop_create(name.as_ptr(), &every_ms(2), &mut looped) }, CROM_OK);
+    let cycle = c("pair");
+    add_named(looped, first, &books[0], Some(&cycle));
+    add_named(looped, second, &books[1], Some(&cycle));
+    let stopper = Book::default();
+    stopper.stop_after.store(10, Ordering::SeqCst);
+    let act = activity(first, "stopper", 3, &stage(&stopper, &[]));
+    let mut reports = [crom_run_report_t::default(); 4];
+    let status = unsafe {
+        crom_run(first, 0, None, null_mut(), [act].as_ptr(), 1, [looped].as_ptr(), 1, reports.as_mut_ptr(), 4)
+    };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!((reports[0].stop, reports[1].stop), (CROM_STOP_STEP, CROM_STOP_TOGETHER));
+    assert!(reports[1].steps > 5, "{:?}", reports[1]);
+    // Then each stage of the loop.
+    assert_eq!(reports[3].steps as usize, books[1].0.order.lock().unwrap().len() - 10);
+    assert!(books[1].0.order.lock().unwrap().len() > 15, "second ran in the loop");
+    unsafe {
+        crom_activity_destroy(act);
+        crom_loop_destroy(looped);
+        crom_component_destroy(second);
+        crom_component_destroy(first);
+    }
+}
+
+#[test]
+fn shared_states_and_mailboxes_in_bytes() {
+    let name = c("state");
+    let mut shared = null_mut();
+    assert_eq!(unsafe { crom_shared_create(name.as_ptr(), 8, &mut shared) }, CROM_OK);
+    let (mut writer, mut reader, mut second) = (null_mut(), null_mut(), null_mut());
+    unsafe {
+        assert_eq!(crom_shared_writer(shared, &mut writer), CROM_OK);
+        assert_eq!(crom_shared_writer(shared, &mut second), CROM_ERR_ARGUMENT, "one writer");
+        assert_eq!(crom_shared_reader(shared, &mut reader), CROM_OK);
+        let (mut data, mut len, mut seq, mut available) = (null(), 0usize, 0u64, true);
+        assert_eq!(crom_shared_get(reader, &mut data, &mut len, &mut seq, &mut available), CROM_OK);
+        assert!(!available);
+        let mut number = 0;
+        assert_eq!(crom_shared_publish(writer, b"hello".as_ptr(), 5, &mut number), CROM_OK);
+        assert_eq!(number, 1);
+        assert_eq!(crom_shared_publish(writer, b"too long!".as_ptr(), 9, null_mut()), CROM_ERR_TOO_LARGE);
+        assert_eq!(crom_shared_get(reader, &mut data, &mut len, &mut seq, &mut available), CROM_OK);
+        assert!(available && seq == 1);
+        assert_eq!(std::slice::from_raw_parts(data, len), b"hello");
+        assert_eq!(crom_shared_get(null_mut(), &mut data, &mut len, &mut seq, &mut available), CROM_ERR_ARGUMENT);
+        crom_shared_reader_destroy(reader);
+        crom_shared_writer_destroy(writer);
+        crom_shared_destroy(shared);
+    }
+    let mut mailbox = null_mut();
+    assert_eq!(unsafe { crom_mailbox_create(name.as_ptr(), 2, 4, &mut mailbox) }, CROM_OK);
+    let (mut sender, mut receiver, mut again) = (null_mut(), null_mut(), null_mut());
+    unsafe {
+        assert_eq!(crom_mailbox_sender(mailbox, &mut sender), CROM_OK);
+        assert_eq!(crom_mailbox_receiver(mailbox, &mut receiver), CROM_OK);
+        assert_eq!(crom_mailbox_receiver(mailbox, &mut again), CROM_ERR_ARGUMENT, "one receiver");
+        let mut sent = false;
+        for (word, fits) in [(&b"one"[..], true), (b"two", true), (b"six", false)] {
+            assert_eq!(crom_mailbox_send(sender, word.as_ptr(), word.len(), &mut sent), CROM_OK);
+            assert_eq!(sent, fits);
+        }
+        assert_eq!(crom_mailbox_send(sender, b"seven".as_ptr(), 5, &mut sent), CROM_ERR_TOO_LARGE);
+        let (mut data, mut len, mut available) = (null(), 0usize, false);
+        for expected in [&b"one"[..], b"two"] {
+            assert_eq!(crom_mailbox_take(receiver, &mut data, &mut len, &mut available), CROM_OK);
+            assert!(available);
+            assert_eq!(std::slice::from_raw_parts(data, len), expected);
+        }
+        assert_eq!(crom_mailbox_take(receiver, &mut data, &mut len, &mut available), CROM_OK);
+        assert!(!available);
+        crom_mailbox_sender_destroy(sender);
+        crom_mailbox_receiver_destroy(receiver);
+        crom_mailbox_destroy(mailbox);
+    }
+}

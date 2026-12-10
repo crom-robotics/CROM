@@ -30,6 +30,9 @@ use crom::{
     ParamValue, Port, Ports, Realtime, SampleInfo, Schedule, State, Stop, TfBroadcaster, TfBuffer, Ticket, Transform,
     WhenBusy,
 };
+mod activities;
+pub use activities::*;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -38,7 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 9;
+pub const ABI_VERSION: u32 = 10;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -1220,7 +1223,7 @@ pub unsafe extern "C" fn crom_out_remap(output: *mut crom_out_t, topic: *const c
 
 /// When the cycles of a component run.
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct crom_schedule_t {
     /// Time between two cycles, in nanoseconds: more than zero, at most a day.
     pub period_ns: i64,
@@ -1349,7 +1352,7 @@ pub struct crom_tick_t {
 
 /// What happened during the cycles so far.
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct crom_run_report_t {
     /// Why they ended: one of the `CROM_STOP_` values.
     pub stop: i32,

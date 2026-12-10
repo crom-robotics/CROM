@@ -523,6 +523,41 @@ impl Schedule {
     pub fn period(&self) -> Duration {
         self.period
     }
+
+    /// The schedule of a stage of a sequence that runs on this one: its own period (no
+    /// shorter than this one's), deadline and starting state, or this one's. A stage
+    /// follows its sequence: it neither waits, nor ends, nor asks for real time. What makes
+    /// no sense is said.
+    #[doc(hidden)]
+    pub fn for_stage(
+        self,
+        period: Option<Duration>,
+        deadline: Option<Duration>,
+        start: Option<State>,
+        managed: bool,
+    ) -> Result<Schedule, String> {
+        let period = period.unwrap_or(self.period);
+        if period < self.period {
+            return Err(format!(
+                "a stage cannot run more often than its sequence ({period:?} against {:?})",
+                self.period
+            ));
+        }
+        if deadline.is_some_and(|deadline| deadline.is_zero()) {
+            return Err("the deadline of a stage must be more than zero".to_string());
+        }
+        Ok(Schedule {
+            period,
+            deadline,
+            max_cycles: None,
+            signals: false,
+            realtime: Realtime::Off,
+            cpu: None,
+            start: start.unwrap_or(self.start),
+            managed,
+            ..self
+        })
+    }
 }
 
 /// A stretch of a step with a name, in the execution trace of the component: it starts
@@ -571,6 +606,15 @@ impl Ctx<'_> {
     /// shared memory. The first use of a name registers it; a trace holds 256 names.
     pub fn span(&self, name: &str) -> SpanGuard<'_> {
         span_of(self.trace, name)
+    }
+
+    /// Records in the execution trace a stretch that already happened, between two
+    /// readings of `crom_shm::monotonic_now_ns`: for the bindings to other languages.
+    #[doc(hidden)]
+    pub fn trace_span(&self, name: &str, start_ns: u64, end_ns: u64) {
+        if let Some(trace) = self.trace {
+            trace.record(trace.name_id(name), start_ns, end_ns.max(start_ns), 0);
+        }
     }
 
     /// Number of this cycle, starting at 1. Cycles that were held count.
@@ -2020,33 +2064,16 @@ where
     F: FnMut(Event<'_, '_>, &mut P) -> Result<(), Error> + 'a,
 {
     move |schedule, setup| {
-        let wrong = |reason: String| Error::Cycle { name: label.clone(), reason };
         let period = match setup.period {
-            None => schedule.period,
-            Some(Ok(period)) if period >= schedule.period => period,
-            Some(Ok(period)) => {
-                return Err(wrong(format!(
-                    "a stage cannot run more often than its sequence ({period:?} against {:?})",
-                    schedule.period
-                )))
+            None => None,
+            Some(Ok(period)) => Some(period),
+            Some(Err(asked)) => {
+                return Err(Error::Cycle { name: label.clone(), reason: format!("{asked} is not a rate for a stage") })
             }
-            Some(Err(asked)) => return Err(wrong(format!("{asked} is not a rate for a stage"))),
         };
-        if setup.deadline.is_some_and(|deadline| deadline.is_zero()) {
-            return Err(wrong("the deadline of a stage must be more than zero".to_string()));
-        }
-        // A stage follows its sequence: it neither waits, nor ends, nor asks for real time.
-        let schedule = Schedule {
-            period,
-            deadline: setup.deadline,
-            max_cycles: None,
-            signals: false,
-            realtime: Realtime::Off,
-            cpu: None,
-            start: setup.start.unwrap_or(schedule.start),
-            managed,
-            ..schedule
-        };
+        let schedule = schedule
+            .for_stage(period, setup.deadline, setup.start, managed)
+            .map_err(|reason| Error::Cycle { name: label.clone(), reason })?;
         let cycle = match &setup.cycle {
             Some(cycle) => Cycle::for_component_as(component, cycle, schedule)?,
             None => Cycle::for_component(component, schedule)?,

@@ -40,6 +40,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -595,6 +596,7 @@ public:
   }
 
 private:
+  friend class Inputs;
   friend class Component;
   explicit Out(crom_out_t * handle)
   : handle_(handle) {}
@@ -1454,6 +1456,18 @@ enum class Realtime
 };
 
 /// When the step of a component runs.
+class Activity;
+class Component;
+class Loop;
+struct RunReports;
+namespace detail
+{
+struct StageCode;
+struct Runner;
+}  // namespace detail
+RunReports run(Component &, const std::vector<Activity *> &, const std::vector<Loop *> &, State,
+  std::function<bool(Transition)>);
+
 class Schedule
 {
 public:
@@ -1561,6 +1575,10 @@ public:
 private:
   friend class Component;
   friend class Sequence;
+  friend class Loop;
+  friend class Activity;
+  friend RunReports run(Component &, const std::vector<Activity *> &, const std::vector<Loop *> &, State,
+    std::function<bool(Transition)>);
   Schedule() = default;
   // The core says whether the cycles can run like that; nothing changes if not.
   Schedule & checked(const crom_schedule_t & next)
@@ -1578,15 +1596,40 @@ class Inputs
 public:
   Inputs() = default;
 
-  template<typename ... T>
-  explicit Inputs(In<T> & ... inputs)
-  : handles_{inputs.handle_.get() ...} {}
+  /// The ports given: inputs, outputs, and the ends of shared states and mailboxes. Given
+  /// to a loop or an activity, they become its own (D-87): its outputs are written only
+  /// from its step while it runs, and one in real time has them all ready before it starts.
+  template<typename ... P>
+  explicit Inputs(P & ... ports)
+  {
+    (add(ports), ...);
+  }
 
 private:
   friend class Component;
   friend class Sequence;
+  friend class Loop;
+  friend class Activity;
+  template<typename T>
+  void add(In<T> & input)
+  {
+    handles_.push_back(input.handle_.get());
+    ports_.push_back(crom_port_t{CROM_PORT_IN, input.handle_.get()});
+  }
+  template<typename T>
+  void add(Out<T> & output) {ports_.push_back(crom_port_t{CROM_PORT_OUT, output.handle_.get()});}
+  template<typename P>
+  auto add(P & end) -> decltype(end.port_(), void())
+  {
+    ports_.push_back(end.port_());
+  }
+  // The inputs, for a cycle run here; every port, for a loop or an activity of the core.
   std::vector<crom_in_t *> handles_;
+  std::vector<crom_port_t> ports_;
 };
+
+/// The ports of a loop or an activity: the same as Inputs, by a name that says so.
+using Ports = Inputs;
 
 /// The name of a span, checked once and kept: Cycle::span() with it copies nothing, so a
 /// real-time step can mark its stretches with names made at run time (e.g. that of a
@@ -1615,10 +1658,11 @@ class Span
 {
 public:
   Span(Span && other) noexcept
-  : cycle_(other.cycle_), owned_(std::move(other.owned_)), owns_(other.owns_),
+  : cycle_(other.cycle_), step_(other.step_), owned_(std::move(other.owned_)), owns_(other.owns_),
     name_(owns_ ? owned_.c_str() : other.name_), start_(other.start_)
   {
     other.cycle_ = nullptr;
+    other.step_ = nullptr;
   }
   Span(const Span &) = delete;
   Span & operator=(const Span &) = delete;
@@ -1626,7 +1670,9 @@ public:
 
   ~Span()
   {
-    if (cycle_ != nullptr) {
+    if (step_ != nullptr) {
+      crom_step_trace(step_, name_, start_, crom_monotonic_ns());
+    } else if (cycle_ != nullptr) {
       crom_cycle_trace(cycle_, name_, start_, crom_monotonic_ns());
     }
   }
@@ -1637,19 +1683,22 @@ public:
 private:
   friend class Cycle;
   // A name of its own (a copy).
-  Span(crom_cycle_t * cycle, std::string name)
-  : cycle_(cycle), owned_(std::move(name)), owns_(true), name_(owned_.c_str()),
+  Span(crom_cycle_t * cycle, crom_step_t * step, std::string name)
+  : cycle_(cycle), step_(step), owned_(std::move(name)), owns_(true), name_(owned_.c_str()),
     start_(crom_monotonic_ns()) {}
   // A name that outlives it: a literal or a SpanName. Nothing is copied.
-  Span(crom_cycle_t * cycle, const char * name)
-  : cycle_(cycle), name_(name), start_(crom_monotonic_ns()) {}
+  Span(crom_cycle_t * cycle, crom_step_t * step, const char * name)
+  : cycle_(cycle), step_(step), name_(name), start_(crom_monotonic_ns()) {}
 
   crom_cycle_t * cycle_;
+  // In a step the core runs: the trace goes through it.
+  crom_step_t * step_{nullptr};
   std::string owned_;
   bool owns_ {false};
   const char * name_;
   std::uint64_t start_;
 };
+
 
 /// What a step knows about its cycle.
 class Cycle
@@ -1667,7 +1716,7 @@ public:
     if (name.empty() || name.find('\0') != std::string::npos) {
       throw Error(Status::Argument, "the name of a span cannot be empty or hold a NUL");
     }
-    return Span(handle_, name);
+    return Span(handle_, step_, name);
   }
 
   /// A span named by a literal: nothing is copied.
@@ -1677,11 +1726,11 @@ public:
     if (N < 2 || std::char_traits<char>::length(name) != N - 1) {
       throw Error(Status::Argument, "the name of a span cannot be empty or hold a NUL");
     }
-    return Span(handle_, static_cast<const char *>(name));
+    return Span(handle_, step_, static_cast<const char *>(name));
   }
 
   /// A span named by a SpanName, which must outlive it: nothing is copied.
-  [[nodiscard]] Span span(const SpanName & name) {return Span(handle_, name.str().c_str());}
+  [[nodiscard]] Span span(const SpanName & name) {return Span(handle_, step_, name.str().c_str());}
 
   /// Number of this cycle, starting at 1. Cycles that were held count.
   std::uint64_t number() const {return tick_.cycle;}
@@ -1693,15 +1742,23 @@ public:
   std::chrono::nanoseconds late() const {return std::chrono::nanoseconds(tick_.late_ns);}
 
   /// Makes this cycle the last one.
-  void stop() {detail::check(crom_cycle_stop(stops_ != nullptr ? stops_ : handle_));}
+  void stop()
+  {
+    detail::check(step_ != nullptr ? crom_step_stop(step_) : crom_cycle_stop(stops_ != nullptr ? stops_ : handle_));
+  }
 
 private:
   friend class Component;
   friend class Sequence;
+  friend struct detail::StageCode;
   Cycle(crom_cycle_t * handle, const crom_tick_t & tick)
   : handle_(handle), tick_(tick) {}
+  // A step the core runs: a loop or an activity.
+  Cycle(crom_step_t * step, const crom_tick_t & tick)
+  : handle_(nullptr), step_(step), tick_(tick) {}
 
   crom_cycle_t * handle_;
+  crom_step_t * step_{nullptr};
   // In a sequence, the cycle that ends the run.
   crom_cycle_t * stops_{nullptr};
   crom_tick_t tick_;
@@ -2394,6 +2451,12 @@ public:
     return run_cycles(schedule.c_, inputs, step, [](Transition) {return true;}, &cycle);
   }
 
+  /// An activity of this component (D-87): one way it runs, with its schedule, called
+  /// `name` (letters, digits and '_'; `/component:name` in `crom ps`). Give it its ports
+  /// and its step with Activity::step(), and run it with crom::run(), which makes its
+  /// thread: `component.activity("control", crom::Schedule::hz(500.0)).step(...)`.
+  Activity activity(const std::string & name, const Schedule & schedule);
+
 private:
   template<typename Step, typename OnTransition>
   RunReport run_cycles(
@@ -2444,11 +2507,19 @@ private:
   }
 
   friend class Sequence;
+  friend class Loop;
+  friend RunReports run(Component &, const std::vector<Activity *> &, const std::vector<Loop *> &, State,
+    std::function<bool(Transition)>);
 
   static RunReport report_of(crom_cycle_t * cycle)
   {
     crom_run_report_t c{};
     detail::check(crom_cycle_report(cycle, &c));
+    return report_from(c);
+  }
+
+  static RunReport report_from(const crom_run_report_t & c)
+  {
     RunReport report;
     report.stop = static_cast<Stop>(c.stop);
     report.steps = c.steps;
@@ -2576,6 +2647,7 @@ private:
     friend class Sequence;
     crom_component_t * component_{nullptr};
     std::vector<crom_in_t *> inputs_;
+    std::vector<crom_port_t> ports_;
     std::function<void(Cycle &)> step_;
     // Null for a component whose transitions are simply made.
     std::function<bool(Transition)> on_transition_;
@@ -2595,6 +2667,7 @@ private:
     Stage & stage = stages_.emplace_back();
     stage.component_ = component.handle_.get();
     stage.inputs_ = inputs.handles_;
+    stage.ports_ = inputs.ports_;
     stage.step_ = std::forward<Step>(step);
     return stage;
   }
@@ -2617,108 +2690,560 @@ private:
   /// Component::run() does. An exception of a step ends the cycle where it happens and
   /// leaves run(). The state `schedule` starts in is the one its components start in; the
   /// sequence itself always runs.
-  SequenceReport run(const Schedule & schedule)
-  {
-    struct Deleter
-    {
-      void operator()(crom_cycle_t * handle) const noexcept {crom_cycle_destroy(handle);}
-    };
-    using Handle = std::unique_ptr<crom_cycle_t, Deleter>;
-    struct Closer
-    {
-      crom_cycle_t * cycle;
-      const std::vector<crom_in_t *> * handles;
-      ~Closer() {crom_cycle_end(cycle, handles->data(), handles->size());}
-    };
-    // Answers a transition also when the code for it throws.
-    struct Answer
-    {
-      crom_cycle_t * cycle;
-      bool accepted;
-      ~Answer() {crom_cycle_transition_done(cycle, accepted);}
-    };
-    static const std::vector<crom_in_t *> none;
+  SequenceReport run(const Schedule & schedule);
 
-    // The stages first: one that cannot be made leaves nothing running.
-    std::vector<Handle> cycles;
-    crom_cycle_t * created = nullptr;
-    for (const auto & stage : stages_) {
-      // A stage follows the sequence: it neither waits, nor ends, nor asks for real time.
-      crom_schedule_t own = schedule.c_;
-      own.max_cycles = 0;
-      own.handle_signals = false;
-      own.realtime = CROM_REALTIME_OFF;
-      own.pin_cpu = false;
-      own.managed = static_cast<bool>(stage.on_transition_);
-      // The deadline of the sequence, unless the stage has one.
-      own.deadline_ns = stage.deadline_ ? stage.deadline_->count() : 0;
-      if (stage.period_) {
-        own.period_ns = stage.period_->count();
-      }
-      if (stage.start_) {
-        own.start_state = static_cast<std::int32_t>(*stage.start_);
-      }
-      detail::check(
-        stage.cycle_ ?
-        crom_cycle_create_named(stage.component_, stage.cycle_->c_str(), &own, &created) :
-        crom_cycle_create(stage.component_, &own, &created));
-      cycles.emplace_back(created);
+private:
+  friend class Loop;
+  friend RunReports run(Component &, const std::vector<Activity *> &, const std::vector<Loop *> &, State,
+    std::function<bool(Transition)>);
+  // A loop of the core with these stages, their code kept in `codes` (D-87).
+  static crom_loop_t * make_loop(
+    const std::string & name, const crom_schedule_t & schedule, std::deque<Stage> & stages,
+    std::deque<detail::StageCode> & codes, detail::Runner & runner);
+
+  // A deque: what add() returns stays where it is when more are added.
+  std::deque<Stage> stages_;
+};
+
+namespace detail
+{
+
+// What a run keeps of what the code it calls threw: the first exception, thrown again
+// when the run is over.
+struct Runner
+{
+  std::mutex mutex;
+  std::exception_ptr first;
+  // Set with the first: the next step of anyone ends the run.
+  std::atomic<bool> failed{false};
+
+  void keep(std::exception_ptr thrown)
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!first) {
+      first = std::move(thrown);
+      failed = true;
     }
-    // The sequence itself always runs: it is its components that have a life cycle.
-    crom_schedule_t timing = schedule.c_;
-    timing.start_state = 0;
-    timing.managed = false;
-    detail::check(crom_cycle_create(nullptr, &timing, &created));
-    const Handle whole(created);
-    // The time of the sequence is the time of its components.
-    for (const auto & cycle : cycles) {
-      detail::check(crom_cycle_lead(whole.get(), cycle.get()));
+  }
+
+  // After a run: what a step threw, or the error of the core.
+  void finish(crom_status_t status)
+  {
+    if (first) {
+      std::rethrow_exception(first);
     }
-    for (;; ) {
-      crom_tick_t tick{};
-      detail::check(crom_cycle_begin(whole.get(), nullptr, 0, &tick));
-      if (tick.kind == CROM_TICK_STOP) {
-        break;
-      }
-      if (tick.kind != CROM_TICK_STEP) {
-        continue;
-      }
-      Closer whole_closer{whole.get(), &none};
-      for (std::size_t i = 0; i < stages_.size(); ++i) {
-        auto & stage = stages_[i];
-        crom_tick_t own{};
-        for (;; ) {
-          detail::check(
-            crom_cycle_begin_within(
-              cycles[i].get(), whole.get(), stage.inputs_.data(), stage.inputs_.size(), &own));
-          if (own.kind != CROM_TICK_TRANSITION) {
-            break;
-          }
-          // What follows a transition (another one, the step) is in this same cycle.
-          Answer answer{cycles[i].get(), false};
-          answer.accepted = stage.on_transition_ ? stage.on_transition_(static_cast<Transition>(own.stop)) : true;
-        }
-        if (own.kind != CROM_TICK_STEP) {
-          continue;
-        }
-        Closer closer{cycles[i].get(), &stage.inputs_};
-        // Stopping from a stage stops the sequence.
-        Cycle context(cycles[i].get(), own);
-        context.stops_ = whole.get();
-        stage.step_(context);
-      }
+    check(status);
+  }
+};
+
+// The code of a stage, an activity or a driver, called by the core: nothing crosses into
+// it but a status.
+struct StageCode
+{
+  Runner * runner{nullptr};
+  std::function<void(Cycle &)> step;
+  std::function<bool(Transition)> on_transition;
+
+  static crom_status_t step_fn(void * user, crom_step_t * step, const crom_tick_t * tick) noexcept
+  {
+    auto * code = static_cast<StageCode *>(user);
+    if (code->runner->failed) {
+      // Something threw already (the code of a transition): the run ends here.
+      return CROM_ERR_INTERNAL;
     }
+    try {
+      Cycle cycle(step, *tick);
+      code->step(cycle);
+      return CROM_OK;
+    } catch (...) {
+      code->runner->keep(std::current_exception());
+      return CROM_ERR_INTERNAL;
+    }
+  }
+
+  static bool transition_fn(void * user, std::int32_t transition) noexcept
+  {
+    auto * code = static_cast<StageCode *>(user);
+    try {
+      return !code->on_transition || code->on_transition(static_cast<Transition>(transition));
+    } catch (...) {
+      // Refused, and the exception leaves run() (the next step of anyone ends the run).
+      code->runner->keep(std::current_exception());
+      return false;
+    }
+  }
+};
+
+struct LoopDeleter
+{
+  void operator()(crom_loop_t * handle) const noexcept {crom_loop_destroy(handle);}
+};
+
+struct ActivityDeleter
+{
+  void operator()(crom_activity_t * handle) const noexcept {crom_activity_destroy(handle);}
+};
+
+}  // namespace detail
+
+inline crom_loop_t * Sequence::make_loop(
+  const std::string & name, const crom_schedule_t & schedule, std::deque<Stage> & stages,
+  std::deque<detail::StageCode> & codes, detail::Runner & runner)
+{
+  crom_loop_t * made = nullptr;
+  detail::check(crom_loop_create(name.c_str(), &schedule, &made));
+  std::unique_ptr<crom_loop_t, detail::LoopDeleter> looped(made);
+  for (auto & stage : stages) {
+    auto & code = codes.emplace_back();
+    code.runner = &runner;
+    code.step = stage.step_;
+    code.on_transition = stage.on_transition_;
+    crom_stage_t c{};
+    c.component = stage.component_;
+    c.cycle = stage.cycle_ ? stage.cycle_->c_str() : nullptr;
+    c.period_ns = stage.period_ ? stage.period_->count() : 0;
+    c.deadline_ns = stage.deadline_ ? stage.deadline_->count() : 0;
+    c.start_state = stage.start_ ? static_cast<std::int32_t>(*stage.start_) : 0;
+    c.ports = stage.ports_.data();
+    c.port_count = stage.ports_.size();
+    c.step = &detail::StageCode::step_fn;
+    c.transition = stage.on_transition_ ? &detail::StageCode::transition_fn : nullptr;
+    c.user = &code;
+    detail::check(crom_loop_add(looped.get(), &c));
+  }
+  return looped.release();
+}
+
+inline SequenceReport Sequence::run(const Schedule & schedule)
+{
+  // The core runs the sequence and calls each step back (D-87): the same engine as a loop.
+  detail::Runner runner;
+  std::deque<detail::StageCode> codes;
+  std::unique_ptr<crom_loop_t, detail::LoopDeleter> looped(
+    make_loop("sequence", schedule.c_, stages_, codes, runner));
+  crom_run_report_t whole{};
+  std::vector<crom_run_report_t> each(stages_.size());
+  const crom_status_t status = crom_loop_run(looped.get(), &whole, each.data(), each.size());
+  runner.finish(status);
+  SequenceReport report;
+  report.whole = Component::report_from(whole);
+  for (const auto & stage : each) {
+    report.stages.push_back(Component::report_from(stage));
+  }
+  return report;
+}
+
+/// Several components that run one after the other, in a fixed order, in every cycle, in
+/// a thread the core makes (D-87): a Sequence that crom::run() runs next to the
+/// activities, with one life cycle. What its stages are given becomes the loop's own.
+///
+///     crom::Loop rt("rt", crom::Schedule::hz(200.0).realtime(crom::Realtime::IfPermitted));
+///     rt.add(localizer, crom::Inputs(odom), [&](crom::Cycle & c) {localizer.predict(c);});
+///     rt.add(controller, crom::Inputs(pose, cmd), [&](crom::Cycle & c) {controller.compute(c);}).hz(100.0);
+///     crom::run(system, {}, {&rt});
+class Loop
+{
+public:
+  Loop(std::string name, const Schedule & schedule)
+  : name_(std::move(name)), schedule_(schedule) {}
+
+  /// Adds a component at the end of the loop, as Sequence::add() does.
+  template<typename Step>
+  Sequence::Stage & add(Component & component, const Inputs & ports, Step && step)
+  {
+    return stages_.add(component, ports, std::forward<Step>(step));
+  }
+
+  /// Like add(), with code for the transitions, as Sequence::add() does.
+  template<typename Step, typename OnTransition>
+  Sequence::Stage & add(Component & component, const Inputs & ports, Step && step, OnTransition && on_transition)
+  {
+    return stages_.add(component, ports, std::forward<Step>(step), std::forward<OnTransition>(on_transition));
+  }
+
+  /// Its name.
+  const std::string & name() const {return name_;}
+
+  /// Runs it alone, in this thread, as Sequence::run() does.
+  SequenceReport run() {return stages_.run(schedule_);}
+
+private:
+  friend struct RunReports;
+  friend RunReports run(Component &, const std::vector<Activity *> &, const std::vector<Loop *> &, State,
+    std::function<bool(Transition)>);
+  std::string name_;
+  Schedule schedule_;
+  Sequence stages_;
+};
+
+/// One way a component runs (D-87): its schedule, its ports and its step, in a thread the
+/// core makes. Made with Component::activity(); run with crom::run().
+class Activity
+{
+public:
+  /// Its ports and its step: the ports become the activity's own.
+  template<typename Step>
+  Activity & step(const Inputs & ports, Step && step)
+  {
+    ports_ = ports.ports_;
+    step_ = std::forward<Step>(step);
+    return *this;
+  }
+
+  /// Its name.
+  const std::string & name() const {return name_;}
+
+private:
+  friend class Component;
+  friend RunReports run(Component &, const std::vector<Activity *> &, const std::vector<Loop *> &, State,
+    std::function<bool(Transition)>);
+  Activity(crom_component_t * component, std::string name, const Schedule & schedule)
+  : component_(component), name_(std::move(name)), schedule_(schedule) {}
+
+  crom_component_t * component_;
+  std::string name_;
+  Schedule schedule_;
+  std::vector<crom_port_t> ports_;
+  std::function<void(Cycle &)> step_;
+};
+
+inline Activity Component::activity(const std::string & name, const Schedule & schedule)
+{
+  return Activity(handle_.get(), name, schedule);
+}
+
+/// What a run of activities and loops did: one report per activity and one per loop, in
+/// the order they were given.
+struct RunReports
+{
+  std::vector<RunReport> activities;
+  /// Each loop, as a whole and each of its stages.
+  std::vector<SequenceReport> loops;
+};
+
+/// Runs `activities` and `loops`, each in a thread the core makes, until one of them ends:
+/// the others end with it (Stop::Together). This thread drives the life cycle of
+/// `component`: it starts in `start`, and `on_transition` (if given) is called for each
+/// transition with no step of any of them in progress; it returns whether it accepts.
+/// SIGINT and SIGTERM end the run. What a step throws ends the run and leaves run() once
+/// everything stopped.
+inline RunReports run(
+  Component & component, const std::vector<Activity *> & activities, const std::vector<Loop *> & loops = {},
+  State start = State::Active, std::function<bool(Transition)> on_transition = {})
+{
+  detail::Runner runner;
+  std::deque<detail::StageCode> codes;
+  std::vector<std::unique_ptr<crom_activity_t, detail::ActivityDeleter>> made_activities;
+  std::vector<std::unique_ptr<crom_loop_t, detail::LoopDeleter>> made_loops;
+  for (Activity * activity : activities) {
+    if (activity == nullptr || !activity->step_) {
+      throw Error(Status::Argument, "an activity without its step");
+    }
+    auto & code = codes.emplace_back();
+    code.runner = &runner;
+    code.step = activity->step_;
+    crom_stage_t c{};
+    c.ports = activity->ports_.data();
+    c.port_count = activity->ports_.size();
+    c.step = &detail::StageCode::step_fn;
+    c.user = &code;
+    crom_activity_t * made = nullptr;
+    detail::check(crom_activity_create(activity->component_, activity->name_.c_str(), &activity->schedule_.c_, &c, &made));
+    made_activities.emplace_back(made);
+  }
+  for (Loop * looped : loops) {
+    if (looped == nullptr) {
+      throw Error(Status::Argument, "a loop is null");
+    }
+    made_loops.emplace_back(
+      Sequence::make_loop(looped->name_, looped->schedule_.c_, looped->stages_.stages_, codes, runner));
+  }
+  auto & driver = codes.emplace_back();
+  driver.runner = &runner;
+  driver.on_transition = std::move(on_transition);
+  std::vector<crom_activity_t *> activity_handles;
+  for (auto & made : made_activities) {
+    activity_handles.push_back(made.get());
+  }
+  std::vector<crom_loop_t *> loop_handles;
+  for (auto & made : made_loops) {
+    loop_handles.push_back(made.get());
+  }
+  std::size_t room = activity_handles.size();
+  for (Loop * looped : loops) {
+    room += 1 + looped->stages_.size();
+  }
+  std::vector<crom_run_report_t> reports(room);
+  const crom_status_t status = crom_run(
+    component.handle_.get(), static_cast<std::int32_t>(start),
+    driver.on_transition ? &detail::StageCode::transition_fn : nullptr, &driver, activity_handles.data(),
+    activity_handles.size(), loop_handles.data(), loop_handles.size(), reports.data(), reports.size());
+  runner.finish(status);
+  RunReports out;
+  std::size_t at = 0;
+  for (; at < activity_handles.size(); ++at) {
+    out.activities.push_back(Component::report_from(reports[at]));
+  }
+  for (Loop * looped : loops) {
     SequenceReport report;
-    report.whole = Component::report_of(whole.get());
-    for (const auto & cycle : cycles) {
-      report.stages.push_back(Component::report_of(cycle.get()));
+    report.whole = Component::report_from(reports[at++]);
+    for (std::size_t i = 0; i < looped->stages_.size(); ++i) {
+      report.stages.push_back(Component::report_from(reports[at++]));
     }
-    return report;
+    out.loops.push_back(report);
+  }
+  return out;
+}
+
+namespace detail
+{
+struct SharedDeleter
+{
+  void operator()(crom_shared_t * h) const noexcept {crom_shared_destroy(h);}
+};
+struct SharedWriterDeleter
+{
+  void operator()(crom_shared_writer_t * h) const noexcept {crom_shared_writer_destroy(h);}
+};
+struct SharedReaderDeleter
+{
+  void operator()(crom_shared_reader_t * h) const noexcept {crom_shared_reader_destroy(h);}
+};
+struct MailboxDeleter
+{
+  void operator()(crom_mailbox_t * h) const noexcept {crom_mailbox_destroy(h);}
+};
+struct MailboxSenderDeleter
+{
+  void operator()(crom_mailbox_sender_t * h) const noexcept {crom_mailbox_sender_destroy(h);}
+};
+struct MailboxReceiverDeleter
+{
+  void operator()(crom_mailbox_receiver_t * h) const noexcept {crom_mailbox_receiver_destroy(h);}
+};
+
+// The encoded size of `message`, to reserve room for messages like it.
+template<typename T>
+std::size_t encoded_size(const T & message)
+{
+  return cdr::encode(message, nullptr, 0);
+}
+}  // namespace detail
+
+template<typename T>
+class SharedWriter;
+template<typename T>
+class SharedReader;
+
+/// The latest value of something, between the activities of a component (D-87): one
+/// writer, up to 16 readers, and nobody ever waits. The memory is the core's, taken when
+/// it is made: values as large as the prototype fit, or as `capacity` bytes if given.
+///
+///     crom::Shared<Twist> target("target", Twist{});
+///     auto writer = target.writer();   // give it to one activity: target.write() ... publish()
+///     auto reader = target.reader();   // to another: reader.get() holds still in a step
+template<typename T>
+class Shared
+{
+public:
+  explicit Shared(const std::string & name, const T & prototype = T{}, std::size_t capacity = 0)
+  : prototype_(prototype)
+  {
+    const std::size_t room = capacity != 0 ? capacity : detail::encoded_size(prototype);
+    if (room < detail::encoded_size(prototype)) {
+      throw Error(Status::TooLarge, name + ": the prototype does not fit in the room given");
+    }
+    crom_shared_t * made = nullptr;
+    detail::check(crom_shared_create(name.c_str(), room, &made));
+    handle_ = std::shared_ptr<crom_shared_t>(made, detail::SharedDeleter{});
+  }
+
+  /// Its writer: there is one.
+  SharedWriter<T> writer()
+  {
+    crom_shared_writer_t * made = nullptr;
+    detail::check(crom_shared_writer(handle_.get(), &made));
+    return SharedWriter<T>(made, prototype_);
+  }
+
+  /// One more reader.
+  SharedReader<T> reader()
+  {
+    crom_shared_reader_t * made = nullptr;
+    detail::check(crom_shared_reader(handle_.get(), &made));
+    return SharedReader<T>(made, prototype_);
   }
 
 private:
-  // A deque: what add() returns stays where it is when more are added.
-  std::deque<Stage> stages_;
+  std::shared_ptr<crom_shared_t> handle_;
+  T prototype_;
+};
+
+/// The writer of a Shared: its own copy to change, made the latest with publish().
+template<typename T>
+class SharedWriter
+{
+public:
+  /// Its own copy: what it last published (the prototype before).
+  T & write() {return value_;}
+
+  /// Makes the copy the latest value; its number. Never waits; allocates nothing once
+  /// warm. From another activity while its own runs: Status::Activity.
+  std::uint64_t publish()
+  {
+    detail::encode_into(value_, buffer_);
+    std::uint64_t seq = 0;
+    detail::check(crom_shared_publish(handle_.get(), buffer_.data(), buffer_.size(), &seq));
+    return seq;
+  }
+
+private:
+  friend class Shared<T>;
+  friend class Inputs;
+  SharedWriter(crom_shared_writer_t * handle, const T & prototype)
+  : handle_(handle), value_(prototype) {}
+  crom_port_t port_() const {return crom_port_t{CROM_PORT_SHARED_WRITER, handle_.get()};}
+  std::unique_ptr<crom_shared_writer_t, detail::SharedWriterDeleter> handle_;
+  T value_;
+  std::vector<std::uint8_t> buffer_;
+};
+
+/// A reader of a Shared: the latest value, held still for a whole step.
+template<typename T>
+class SharedReader
+{
+public:
+  /// The latest value, nullptr before the first; in a step, the one of the start of its
+  /// cycle. Valid until the next call.
+  const T * get()
+  {
+    const std::uint8_t * data = nullptr;
+    std::size_t len = 0;
+    std::uint64_t seq = 0;
+    bool available = false;
+    detail::check(crom_shared_get(handle_.get(), &data, &len, &seq, &available));
+    if (!available) {
+      return nullptr;
+    }
+    if (seq != decoded_) {
+      cdr::decode(data, len, value_);
+      decoded_ = seq;
+    }
+    return &value_;
+  }
+
+  /// The number of the value get() gave last (0: none yet).
+  std::uint64_t seq() const {return decoded_;}
+
+private:
+  friend class Shared<T>;
+  friend class Inputs;
+  SharedReader(crom_shared_reader_t * handle, const T & prototype)
+  : handle_(handle), value_(prototype) {}
+  crom_port_t port_() const {return crom_port_t{CROM_PORT_SHARED_READER, handle_.get()};}
+  std::unique_ptr<crom_shared_reader_t, detail::SharedReaderDeleter> handle_;
+  T value_;
+  std::uint64_t decoded_{0};
+};
+
+template<typename T>
+class MailboxSender;
+template<typename T>
+class MailboxReceiver;
+
+/// Notices between the activities of a component (D-87): any sends, the one that holds the
+/// receiver takes them in order, each once, and sending never waits (send() says false
+/// when it is full). `capacity` messages, each as large as the prototype (or `size`).
+template<typename T>
+class Mailbox
+{
+public:
+  Mailbox(const std::string & name, std::size_t capacity, const T & prototype = T{}, std::size_t size = 0)
+  : prototype_(prototype)
+  {
+    const std::size_t room = size != 0 ? size : detail::encoded_size(prototype);
+    crom_mailbox_t * made = nullptr;
+    detail::check(crom_mailbox_create(name.c_str(), capacity, room, &made));
+    handle_ = std::shared_ptr<crom_mailbox_t>(made, detail::MailboxDeleter{});
+  }
+
+  /// A sender: as many as wanted.
+  MailboxSender<T> sender()
+  {
+    crom_mailbox_sender_t * made = nullptr;
+    detail::check(crom_mailbox_sender(handle_.get(), &made));
+    return MailboxSender<T>(made);
+  }
+
+  /// Its receiver: there is one.
+  MailboxReceiver<T> receiver()
+  {
+    crom_mailbox_receiver_t * made = nullptr;
+    detail::check(crom_mailbox_receiver(handle_.get(), &made));
+    return MailboxReceiver<T>(made, prototype_);
+  }
+
+private:
+  std::shared_ptr<crom_mailbox_t> handle_;
+  T prototype_;
+};
+
+/// A sender to a Mailbox.
+template<typename T>
+class MailboxSender
+{
+public:
+  /// Sends `message`: false if the mailbox is full (nothing was sent). Never waits.
+  bool send(const T & message)
+  {
+    detail::encode_into(message, buffer_);
+    bool sent = false;
+    detail::check(crom_mailbox_send(handle_.get(), buffer_.data(), buffer_.size(), &sent));
+    return sent;
+  }
+
+private:
+  friend class Mailbox<T>;
+  friend class Inputs;
+  explicit MailboxSender(crom_mailbox_sender_t * handle)
+  : handle_(handle) {}
+  crom_port_t port_() const {return crom_port_t{CROM_PORT_MAILBOX_SENDER, handle_.get()};}
+  std::unique_ptr<crom_mailbox_sender_t, detail::MailboxSenderDeleter> handle_;
+  std::vector<std::uint8_t> buffer_;
+};
+
+/// The receiver of a Mailbox.
+template<typename T>
+class MailboxReceiver
+{
+public:
+  /// Hands every message that arrived to `each`, in order, each once; how many there were.
+  template<typename Each>
+  std::size_t drain(Each && each)
+  {
+    std::size_t taken = 0;
+    for (;; ) {
+      const std::uint8_t * data = nullptr;
+      std::size_t len = 0;
+      bool available = false;
+      detail::check(crom_mailbox_take(handle_.get(), &data, &len, &available));
+      if (!available) {
+        return taken;
+      }
+      cdr::decode(data, len, value_);
+      ++taken;
+      each(static_cast<const T &>(value_));
+    }
+  }
+
+private:
+  friend class Mailbox<T>;
+  friend class Inputs;
+  MailboxReceiver(crom_mailbox_receiver_t * handle, const T & prototype)
+  : handle_(handle), value_(prototype) {}
+  crom_port_t port_() const {return crom_port_t{CROM_PORT_MAILBOX_RECEIVER, handle_.get()};}
+  std::unique_ptr<crom_mailbox_receiver_t, detail::MailboxReceiverDeleter> handle_;
+  T value_;
 };
 
 /// Lets something through at most once per period: a message that a step would otherwise

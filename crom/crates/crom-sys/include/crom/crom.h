@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 9u
+#define CROM_ABI_VERSION 10u
 
 typedef enum crom_status_t
 {
@@ -988,6 +988,141 @@ crom_status_t crom_param_set(crom_param_t * param, const crom_param_value_t * va
  * applies the changes asked for. The cycles of a component do it between steps; a
  * component that runs a loop of its own calls it there. */
 crom_status_t crom_component_serve_parameters(crom_component_t * component);
+
+/* ---- Activities and loops (D-87) ----
+ *
+ * The core runs the work of a component in threads of its own and calls the code of the
+ * program back for each step and each transition. An activity is one way a component
+ * runs (its schedule, its ports, its step); a loop runs several components one after the
+ * other in every cycle. crom_run() runs them all until one ends, the others with it,
+ * while the thread that calls it drives the life cycle: no step of any of them is in
+ * progress while a transition is made or parameters change (one that would start then is
+ * held, never made to wait).
+ *
+ * The ports given to a stage or an activity become its own: while the run lasts its
+ * outputs are written only from its step (CROM_ERR_ACTIVITY otherwise), its inputs show
+ * during each step what their topics held when its cycle began, and one in real time has
+ * them all ready before it starts. The handles given must outlive the run, and only the
+ * threads of the run use them while it lasts. The code is called from those threads. */
+
+typedef struct crom_loop_t crom_loop_t;
+typedef struct crom_activity_t crom_activity_t;
+/* What a step is given while it runs. */
+typedef struct crom_step_t crom_step_t;
+typedef struct crom_shared_t crom_shared_t;
+typedef struct crom_shared_writer_t crom_shared_writer_t;
+typedef struct crom_shared_reader_t crom_shared_reader_t;
+typedef struct crom_mailbox_t crom_mailbox_t;
+typedef struct crom_mailbox_sender_t crom_mailbox_sender_t;
+typedef struct crom_mailbox_receiver_t crom_mailbox_receiver_t;
+
+/* The kind of a port given to a stage or an activity, and so of its handle. */
+typedef enum crom_port_kind_t
+{
+  CROM_PORT_IN = 1,               /* crom_in_t */
+  CROM_PORT_OUT = 2,              /* crom_out_t */
+  CROM_PORT_SHARED_READER = 3,    /* crom_shared_reader_t */
+  CROM_PORT_SHARED_WRITER = 4,    /* crom_shared_writer_t */
+  CROM_PORT_MAILBOX_RECEIVER = 5, /* crom_mailbox_receiver_t */
+  CROM_PORT_MAILBOX_SENDER = 6    /* crom_mailbox_sender_t */
+} crom_port_kind_t;
+
+typedef struct crom_port_t
+{
+  int32_t kind;
+  void * handle;
+} crom_port_t;
+
+/* The code of a step: CROM_OK, or a status that ends the run with an error. */
+typedef crom_status_t (*crom_step_fn)(void * user, crom_step_t * step, const crom_tick_t * tick);
+/* The code of a transition (a crom_transition_t): whether it accepts it. */
+typedef bool (*crom_transition_fn)(void * user, int32_t transition);
+
+/* One component of a loop, or what an activity does. */
+typedef struct crom_stage_t
+{
+  /* Whose cycles they are (a loop; not used by an activity). */
+  crom_component_t * component;
+  /* Not its main cycles but others with this name (a loop); NULL for the main ones. */
+  const char * cycle;
+  /* Its own period (no shorter than the loop's); 0 for the loop's. */
+  int64_t period_ns;
+  /* Its own deadline; 0 for the loop's. */
+  int64_t deadline_ns;
+  /* The state it starts in (a crom_state_t); 0 for the loop's. */
+  int32_t start_state;
+  /* Its ports: they become the loop's or the activity's. */
+  const crom_port_t * ports;
+  size_t port_count;
+  /* Its step. */
+  crom_step_fn step;
+  /* Its code for transitions (a loop); NULL: they are simply made. */
+  crom_transition_fn transition;
+  /* Given back to `step` and `transition`. */
+  void * user;
+} crom_stage_t;
+
+/* A loop called `name` with the rate, deadline and real time of `schedule`. */
+crom_status_t crom_loop_create(const char * name, const crom_schedule_t * schedule, crom_loop_t ** loop);
+/* Adds a component at the end of the loop; its cycle is made now. */
+crom_status_t crom_loop_add(crom_loop_t * loop, const crom_stage_t * stage);
+/* Runs the loop in this thread until it is told to stop (a sequence on its own): its
+ * report and one per stage, up to `stage_count`. The loop is used up. */
+crom_status_t crom_loop_run(
+  crom_loop_t * loop, crom_run_report_t * whole, crom_run_report_t * stages, size_t stage_count);
+void crom_loop_destroy(crom_loop_t * loop);
+
+/* An activity of `component` called `name` (letters, digits and `_`), with its schedule,
+ * its ports and its step (of `stage`, only `ports`, `port_count`, `step` and `user`). */
+crom_status_t crom_activity_create(
+  crom_component_t * component, const char * name, const crom_schedule_t * schedule,
+  const crom_stage_t * stage, crom_activity_t ** activity);
+void crom_activity_destroy(crom_activity_t * activity);
+
+/* Runs activities and loops, each in a thread of its own, until one ends (the others end
+ * with it: CROM_STOP_TOGETHER). This thread drives the life cycle of `component`: it
+ * starts in `start_state` (0: active), and `transition` (NULL: they are simply made) is
+ * called for each transition with no step of any of them in progress. SIGINT and SIGTERM
+ * end the run. Reports: one per activity, then for each loop its whole and one per stage,
+ * up to `report_count`. The activities and loops are used up; the first error of one is
+ * returned. */
+crom_status_t crom_run(
+  crom_component_t * component, int32_t start_state, crom_transition_fn transition, void * user,
+  crom_activity_t * const * activities, size_t activity_count, crom_loop_t * const * loops,
+  size_t loop_count, crom_run_report_t * reports, size_t report_count);
+
+/* In a step: makes this the last cycle of the run. */
+crom_status_t crom_step_stop(crom_step_t * step);
+/* In a step: records a stretch of it in the trace, between two crom_monotonic_ns(). */
+crom_status_t crom_step_trace(crom_step_t * step, const char * name, uint64_t start_ns, uint64_t end_ns);
+
+/* The latest value of something between activities: one writer, up to 16 readers, nobody
+ * waits. Messages of `capacity` bytes at most (more is CROM_ERR_TOO_LARGE). */
+crom_status_t crom_shared_create(const char * name, size_t capacity, crom_shared_t ** shared);
+crom_status_t crom_shared_writer(crom_shared_t * shared, crom_shared_writer_t ** writer);
+crom_status_t crom_shared_reader(crom_shared_t * shared, crom_shared_reader_t ** reader);
+/* Makes the message the latest; its number in `seq` (may be NULL). Never waits. */
+crom_status_t crom_shared_publish(crom_shared_writer_t * writer, const uint8_t * data, size_t len, uint64_t * seq);
+/* The latest message (`*available` false before the first), the one of the start of the
+ * cycle inside a step. Valid until the next call on this reader. */
+crom_status_t crom_shared_get(
+  crom_shared_reader_t * reader, const uint8_t ** data, size_t * len, uint64_t * seq, bool * available);
+void crom_shared_destroy(crom_shared_t * shared);
+void crom_shared_writer_destroy(crom_shared_writer_t * writer);
+void crom_shared_reader_destroy(crom_shared_reader_t * reader);
+
+/* Notices between activities: any sends, the one that holds the receiver takes them in
+ * order, each once; sending never waits (`*sent` false when full). */
+crom_status_t crom_mailbox_create(const char * name, size_t capacity, size_t size, crom_mailbox_t ** mailbox);
+crom_status_t crom_mailbox_sender(crom_mailbox_t * mailbox, crom_mailbox_sender_t ** sender);
+crom_status_t crom_mailbox_receiver(crom_mailbox_t * mailbox, crom_mailbox_receiver_t ** receiver);
+crom_status_t crom_mailbox_send(crom_mailbox_sender_t * sender, const uint8_t * data, size_t len, bool * sent);
+/* The next message (`*available` false when none). Valid until the next call. */
+crom_status_t crom_mailbox_take(
+  crom_mailbox_receiver_t * receiver, const uint8_t ** data, size_t * len, bool * available);
+void crom_mailbox_destroy(crom_mailbox_t * mailbox);
+void crom_mailbox_sender_destroy(crom_mailbox_sender_t * sender);
+void crom_mailbox_receiver_destroy(crom_mailbox_receiver_t * receiver);
 
 /* ---- Messages for people ----
  *

@@ -178,12 +178,25 @@ impl<'a> Loop<'a> {
     /// A loop called `name` (what errors say) with the rate, deadline and real time of
     /// `schedule`.
     pub fn new(name: &str, schedule: Schedule) -> Self {
-        Loop { owner: Owner::new(name), schedule: schedule.handle_signals(false), stages: Vec::new() }
+        Loop { owner: Owner::new(name), schedule, stages: Vec::new() }
     }
 
     /// Its name.
     pub fn name(&self) -> &str {
         &self.owner.name
+    }
+
+    /// Its schedule.
+    pub fn schedule(&self) -> Schedule {
+        self.schedule
+    }
+
+    /// Runs it in this thread until it is told to stop, as [`Sequence::run`] does, with
+    /// what it was given as its own.
+    pub fn run_alone(self) -> Result<SequenceReport, Error> {
+        let Loop { owner, schedule, stages } = self;
+        let _running = Running::enter(&owner);
+        Sequence::from_loop(stages).run_until(schedule, None)
     }
 
     /// Adds a component at the end of the loop, as [`Sequence::add`] does.
@@ -364,7 +377,8 @@ pub fn drive(
                 threads.spawn(move || {
                     let result = {
                         let _running = Running::enter(&owner);
-                        Sequence::from_loop(stages).run_until(schedule, Some(&together))
+                        // The signals are for the thread that drives the run.
+                        Sequence::from_loop(stages).run_until(schedule.handle_signals(false), Some(&together))
                     };
                     together.store(true, Ordering::SeqCst);
                     result

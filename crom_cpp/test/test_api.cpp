@@ -2328,3 +2328,134 @@ TEST(Action, asking_and_waiting_all_in_one_but_never_in_a_step)
   worker.join();
 }
 
+
+// Activities and loops (D-87): the core runs them in its threads and calls the steps back.
+TEST(Activities, run_with_a_loop_a_shared_state_and_a_mailbox)
+{
+  Domain domain;
+  auto system = domain.component("system");
+  auto worker = domain.component("worker");
+  worker.follow(system);
+  crom::Shared<String> speed("speed", text(""), 64);
+  crom::Mailbox<String> notices("notices", 4, text(""), 64);
+  auto writer = speed.writer();
+  auto reader = speed.reader();
+  auto sender = notices.sender();
+  auto receiver = notices.receiver();
+  std::atomic<int> planned{0}, controlled{0}, braked{0}, changed_inside{0};
+  std::vector<int> transitions;
+  std::set<std::thread::id> threads;
+  std::mutex threads_mutex;
+
+  auto plan = system.activity("plan", every(5ms));
+  plan.step(
+    crom::Ports(writer, sender), [&](crom::Cycle & cycle) {
+      writer.write().data = std::to_string(cycle.number());
+      writer.publish();
+      if (cycle.number() == 3) {
+        EXPECT_TRUE(sender.send(text("brake")));
+      }
+      {
+        std::lock_guard<std::mutex> lock(threads_mutex);
+        threads.insert(std::this_thread::get_id());
+      }
+      if (++planned >= 30) {
+        cycle.stop();
+      }
+    });
+  crom::Loop control("control", every(1ms));
+  control.add(
+    worker, crom::Ports(reader, receiver), [&](crom::Cycle &) {
+      receiver.drain([&](const String & notice) {EXPECT_EQ(notice.data, "brake"); ++braked;});
+      const String * first = reader.get();
+      const std::string seen = first ? first->data : "";
+      std::this_thread::sleep_for(200us);
+      const String * again = reader.get();
+      if ((again ? again->data : "") != seen) {
+        ++changed_inside;
+      }
+      std::lock_guard<std::mutex> lock(threads_mutex);
+      threads.insert(std::this_thread::get_id());
+      ++controlled;
+    });
+  const auto reports = crom::run(
+    system, {&plan}, {&control}, crom::State::Active, [&](crom::Transition t) {
+      transitions.push_back(static_cast<int>(t));
+      return true;
+    });
+  ASSERT_EQ(reports.activities.size(), 1u);
+  ASSERT_EQ(reports.loops.size(), 1u);
+  EXPECT_EQ(reports.activities[0].stop, crom::Stop::Step);
+  EXPECT_EQ(reports.loops[0].whole.stop, crom::Stop::Together);
+  ASSERT_EQ(reports.loops[0].stages.size(), 1u);
+  EXPECT_EQ(reports.loops[0].stages[0].steps, static_cast<std::uint64_t>(controlled.load()));
+  EXPECT_EQ(planned.load(), 30);
+  EXPECT_GT(controlled.load(), 60);
+  EXPECT_EQ(braked.load(), 1);
+  EXPECT_EQ(changed_inside.load(), 0) << "a shared value changed inside a step";
+  EXPECT_EQ(transitions, (std::vector<int>{1, 3}));
+  // Two threads made by the core, none of them this one.
+  EXPECT_EQ(threads.size(), 2u);
+  EXPECT_EQ(threads.count(std::this_thread::get_id()), 0u);
+}
+
+TEST(Activities, outputs_belong_to_their_activity_and_exceptions_leave_run)
+{
+  Domain domain;
+  auto component = domain.component("robot");
+  auto out = component.connect_out<String>("/owned");
+  std::vector<crom::Status> refused;
+  auto owner = component.activity("owner", every(1ms));
+  owner.step(crom::Ports(out), [&](crom::Cycle &) {out.set(text("mine"));});
+  auto other = component.activity("other", every(2ms));
+  other.step(
+    crom::Ports(), [&](crom::Cycle & cycle) {
+      try {
+        out.set(text("not mine"));
+      } catch (const crom::Error & e) {
+        refused.push_back(e.status());
+      }
+      if (refused.size() >= 3) {
+        cycle.stop();
+      }
+    });
+  crom::run(component, {&owner, &other});
+  ASSERT_EQ(refused.size(), 3u);
+  for (auto status : refused) {
+    EXPECT_EQ(status, crom::Status::Activity);
+  }
+  // The exception of a step ends the run and leaves it as it was thrown.
+  auto failing = component.activity("failing", every(1ms));
+  failing.step(crom::Ports(), [](crom::Cycle &) {throw std::logic_error("on purpose");});
+  EXPECT_THROW(crom::run(component, {&failing}), std::logic_error);
+  // An activity without its step, or nothing to run: refused.
+  auto lazy = component.activity("lazy", every(1ms));
+  EXPECT_EQ(status_of([&] {crom::run(component, {&lazy});}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {crom::run(component, {});}), crom::Status::Argument);
+}
+
+TEST(Activities, shared_states_and_mailboxes_say_what_does_not_fit)
+{
+  crom::Shared<String> small("small", text("abc"));
+  auto writer = small.writer();
+  auto reader = small.reader();
+  EXPECT_EQ(reader.get(), nullptr);
+  writer.write().data = "xyz";
+  EXPECT_EQ(writer.publish(), 1u);
+  ASSERT_NE(reader.get(), nullptr);
+  EXPECT_EQ(reader.get()->data, "xyz");
+  writer.write().data = "longer than the prototype";
+  EXPECT_EQ(status_of([&] {writer.publish();}), crom::Status::TooLarge);
+  EXPECT_EQ(reader.get()->data, "xyz");
+  EXPECT_EQ(status_of([&] {small.writer();}), crom::Status::Argument);
+  crom::Mailbox<String> box("box", 2, text("abc"));
+  auto sender = box.sender();
+  auto receiver = box.receiver();
+  EXPECT_TRUE(sender.send(text("one")));
+  EXPECT_TRUE(sender.send(text("two")));
+  EXPECT_FALSE(sender.send(text("six")));
+  std::vector<std::string> got;
+  EXPECT_EQ(receiver.drain([&](const String & m) {got.push_back(m.data);}), 2u);
+  EXPECT_EQ(got, (std::vector<std::string>{"one", "two"}));
+  EXPECT_EQ(status_of([&] {box.receiver();}), crom::Status::Argument);
+}
