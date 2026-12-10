@@ -169,11 +169,11 @@ fn many_components_ask_one_broadcaster() {
         assert_eq!(tf.latest("odom", "laser").unwrap().transform.translation[0], 2.5);
     }
     // Past what it admits, the one that does not fit is told why, and the others go on.
-    let mut more: Vec<_> = (0..12).map(|i| t.component(&format!("more_{i}"))).collect();
+    let mut more: Vec<_> = (0..48).map(|i| t.component(&format!("more_{i}"))).collect();
     // Each keeps its buffer: the ones that fit, and the ones that are told they do not.
     let tried: Vec<_> = more.iter_mut().map(|c| c.tf().and_then(|mut tf| tf.update().map(|_| tf))).collect();
     let refused: Vec<String> = tried.iter().filter_map(|t| t.as_ref().err()).map(|e| e.to_string()).collect();
-    assert_eq!(refused.len(), 4, "32 fit, of 36");
+    assert_eq!(refused.len(), 8, "64 fit, of 72");
     assert!(!refused.is_empty());
     assert!(
         refused.iter().all(|why| why.contains("no place for another reader") && why.contains("max_readers")),

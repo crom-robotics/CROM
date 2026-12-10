@@ -36,6 +36,7 @@ mod gateway;
 pub use crom_core::policy;
 mod rewire;
 mod services;
+mod slot;
 pub mod timeline;
 
 pub use gateway::{

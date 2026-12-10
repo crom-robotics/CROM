@@ -73,8 +73,11 @@ pub struct EndpointRecord {
     pub ros_type: String,
     /// Type hash.
     pub type_hash: TypeHash,
-    /// Largest payload in bytes the endpoint handles.
+    /// Largest payload in bytes the endpoint handles now.
     pub capacity: u64,
+    /// The largest any message of its type can be, when the type is bounded; 0 when not.
+    /// Whoever writes for the endpoint (the gateway) grows its slot up to it, never past.
+    pub limit: u64,
     /// History depth announced on the ROS graph.
     pub depth: u32,
     /// Reliable (true) or best effort.
@@ -91,8 +94,15 @@ pub struct EndpointRecord {
     pub local: bool,
 }
 
-/// The writer id of what `cromd` brings from outside into a topic.
+/// How the writer ids of what `cromd` brings from outside into a topic start:
+/// `gw-<pid>-<n>`, a new one for every slot it makes (one larger, or after a restart), so
+/// that readers tell it from the one before, as they do any writer.
 pub const GATEWAY_WRITER: &str = "gw";
+
+/// Whether `writer` is what `cromd` brings from outside.
+pub fn is_gateway(writer: &str) -> bool {
+    writer == GATEWAY_WRITER || writer.strip_prefix(GATEWAY_WRITER).is_some_and(|rest| rest.starts_with('-'))
+}
 
 /// A record that cannot be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,9 +148,10 @@ impl EndpointRecord {
     /// is not local read the same as before it existed.
     pub fn to_text(&self) -> String {
         let local = if self.local { "local=true\n" } else { "" };
+        let limit = if self.limit > 0 { format!("limit={}\n", self.limit) } else { String::new() };
         format!(
             "direction={}\npid={}\nnamespace={}\nnode={}\ntopic={}\ntype={}\nhash={}\ncapacity={}\ndepth={}\n\
-             reliable={}\ntransient_local={}\nbyte_buffer={}\nslot={}\n{local}",
+             reliable={}\ntransient_local={}\nbyte_buffer={}\nslot={}\n{local}{limit}",
             match self.direction {
                 Direction::Publisher => "pub",
                 Direction::Subscription => "sub",
@@ -162,10 +173,10 @@ impl EndpointRecord {
         )
     }
 
-    /// Parses the text form. Every key must appear exactly once, but `local`, which may be
-    /// missing; unknown keys are errors.
+    /// Parses the text form. Every key must appear exactly once, but `local` and `limit`,
+    /// which may be missing; unknown keys are errors.
     pub fn parse(text: &str) -> Result<Self, RecordError> {
-        const KEYS: [&str; 14] = [
+        const KEYS: [&str; 15] = [
             "direction",
             "pid",
             "namespace",
@@ -180,8 +191,9 @@ impl EndpointRecord {
             "byte_buffer",
             "slot",
             "local",
+            "limit",
         ];
-        let mut values: [Option<&str>; 14] = [None; 14];
+        let mut values: [Option<&str>; 15] = [None; 15];
         for line in text.lines() {
             let (key, value) = line.split_once('=').ok_or_else(|| RecordError(format!("line '{line}'")))?;
             let i = KEYS.iter().position(|k| *k == key).ok_or_else(|| RecordError(format!("unknown key '{key}'")))?;
@@ -223,6 +235,7 @@ impl EndpointRecord {
             ros_type: get("type")?.to_string(),
             type_hash: TypeHash::parse(get("hash")?).ok_or_else(|| RecordError("hash".to_string()))?,
             capacity: number("capacity")?,
+            limit: if values[14].is_some() { number("limit")? } else { 0 },
             depth: narrow("depth")?,
             reliable: flag("reliable")?,
             transient_local: flag("transient_local")?,
@@ -326,6 +339,7 @@ mod tests {
             ros_type: "example_interfaces/msg/String".into(),
             type_hash: TypeHash::parse(HASH).unwrap(),
             capacity: 65536,
+            limit: 0,
             depth: 10,
             reliable: true,
             transient_local: false,
@@ -362,6 +376,14 @@ mod tests {
             ..r
         };
         assert_eq!(EndpointRecord::parse(&other.to_text()), Ok(other));
+        // The largest a message can be, only when there is one; a record without it reads.
+        let bounded = EndpointRecord { limit: 52, ..record() };
+        assert!(bounded.to_text().ends_with("limit=52\n"));
+        assert_eq!(EndpointRecord::parse(&bounded.to_text()), Ok(bounded));
+        assert!(!record().to_text().contains("limit"));
+        for bad in ["limit=-1\n", "limit=x\n", "limit=1\nlimit=1\n"] {
+            assert!(EndpointRecord::parse(&format!("{}{bad}", record().to_text())).is_err(), "{bad}");
+        }
     }
 
     #[test]

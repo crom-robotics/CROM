@@ -51,7 +51,9 @@ package body Crom.Topics is
          Reliable        => Boolean'Pos (Opt.Reliable),
          Transient_Local => Boolean'Pos (Opt.Transient_Local),
          Local           => Boolean'Pos (Opt.Local),
-         History         => Interfaces.Unsigned_32 (Opt.History));
+         History         => Interfaces.Unsigned_32 (Opt.History),
+         Wait_Free       => Interfaces.Unsigned_32 (Opt.Wait_Free_Readers),
+         Fixed           => Boolean'Pos (Opt.Fixed));
    end To_C;
 
    --  Nanoseconds of a duration for the C interface: never negative, never overflowing.

@@ -153,7 +153,7 @@ pub use history::{history_path, HistoryReader, HistoryWriter, Past, MAX_HISTORY_
 #[cfg(not(loom))]
 pub use inspect::{inspect, monotonic_now_ns, ReaderInfo, SlotInfo};
 #[cfg(not(loom))]
-pub use layout::{MAX_BUFFERS, MAX_NAME_LEN, MAX_READERS, PAYLOAD_ALIGN, TYPE_HASH_LEN};
+pub use layout::{MAX_BUFFERS, MAX_CAPACITY, MAX_NAME_LEN, MAX_READERS, PAYLOAD_ALIGN, TYPE_HASH_LEN};
 #[cfg(not(loom))]
 pub use lock::FileLock;
 #[cfg(not(loom))]

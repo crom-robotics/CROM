@@ -330,6 +330,25 @@ fn stale_tentative_hazard_cannot_starve_the_writer() {
 // ---------- sequence exhaustion ----------
 
 #[test]
+fn a_writer_that_takes_over_continues_the_numbering() {
+    let dir = TestDir::new("seqcont");
+    let mut writer = slot(&dir, 1);
+    writer.continue_from(41);
+    let mut reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    assert_eq!(writer.set(b"a", 0).unwrap(), 42);
+    assert_eq!(reader.get().unwrap().seq(), 42);
+    // Once it has written, the numbering is its own: asking again changes nothing.
+    writer.continue_from(7);
+    assert_eq!(writer.set(b"b", 0).unwrap(), 43);
+    drop(writer);
+    // Past the end it stops at the maximum, never wraps.
+    let mut writer = slot(&dir, 1);
+    writer.continue_from(u64::MAX);
+    assert_eq!(writer.seq(), MAX_SEQ);
+    assert!(matches!(writer.set(b"c", 0), Err(Error::SeqExhausted)));
+}
+
+#[test]
 fn sequence_counter_stops_at_its_maximum_instead_of_wrapping() {
     let dir = TestDir::new("seqmax");
     let mut writer = slot(&dir, 1);

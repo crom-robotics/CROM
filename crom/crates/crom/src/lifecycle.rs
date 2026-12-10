@@ -30,8 +30,6 @@ use std::time::{Duration, Instant};
 /// How often the services are looked at while cycles run: a fast cycle does not pay for
 /// them every time.
 const POLL: Duration = Duration::from_millis(10);
-/// Largest request and answer of these services, and how many answers are kept.
-const CAPACITY: usize = 2048;
 /// Transitions kept on `transition_event` for whoever looks later.
 const EVENTS: u32 = 16;
 
@@ -139,8 +137,7 @@ impl LifecycleServices {
     /// and its life cycle is still driven with `crom lifecycle`.
     pub(crate) fn create<S: Source>(component: &Component<S>) -> Option<Self> {
         let node = crom_core::names::node_fqn(component.namespace(), component.name()).ok()?;
-        // Room for the clients of the tools and the lifecycle managers of ROS 2 at once.
-        let options = Options { capacity: CAPACITY, max_readers: 32, history: 8, ..Options::default() };
+        let options = Options::default();
         let serve = |name: &str, service: &str| {
             let service = format!("lifecycle_msgs/srv/{service}");
             component.serve_bytes_shared(&format!("{node}/{name}"), &service, options).ok()

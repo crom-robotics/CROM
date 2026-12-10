@@ -25,9 +25,11 @@
 //! - a service **asked locally and served outside** gets the gateway as its server: each
 //!   request of a local client becomes a query, and its answer the reply.
 
-use crate::gateway::{now_ns, Counters, GATEWAY_WRITER};
+use crate::gateway::{now_ns, Counters};
+use crate::slot::GatewaySlot;
+use crom::shape::Class;
 use crom_core::endpoint::{Direction, EndpointRecord, REPLY_SUFFIX, REQUEST_SUFFIX};
-use crom_shm::{HistoryReader, HistoryWriter, Reader, Writer, WriterConfig};
+use crom_shm::{HistoryReader, Reader};
 use crom_zenoh::protocol::{topic_key, Attachment, Entity, EntityKind};
 use crom_zenoh::session::{PendingQuery, Queryable, Session};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -39,10 +41,6 @@ use std::time::{Duration, Instant};
 
 /// Who asked and which of its requests it is: 16 bytes before every message.
 const HEADER: usize = 16;
-/// Messages the gateway keeps in the hidden topics it writes, for readers that are busy.
-const HISTORY: usize = 64;
-/// Readers the hidden topics written by the gateway admit.
-const MAX_READERS: u32 = 16;
 /// Queries of outside waiting for a local server at most; beyond it the oldest is let go.
 const MAX_PENDING: usize = 1024;
 /// Queries of outside that arrived while no local server was alive, kept at most.
@@ -132,33 +130,30 @@ impl SlotReader {
     }
 }
 
-// A hidden topic of a service, written by the gateway.
+// A hidden topic of a service, written by the gateway: requests for a server of this
+// machine, or replies for a client of this machine.
 struct Channel {
-    writer: Writer,
-    history: HistoryWriter,
-    buffer: Vec<u8>,
+    slot: GatewaySlot,
 }
 
 impl Channel {
-    fn create(base: &Path, topic: &str, type_hash: &[u8; 32], capacity: u64) -> Option<Self> {
-        let slot = crom_shm::slot_name(topic, GATEWAY_WRITER).ok()?;
-        let capacity = usize::try_from(capacity).unwrap_or(usize::MAX);
-        // Replaces what an earlier gateway left; readers are told by the store.
-        let config = WriterConfig::new(capacity, MAX_READERS);
-        let (writer, history) = Writer::create_with_history(base, &slot, type_hash, config, HISTORY).ok()?;
-        Some(Channel { writer, history, buffer: Vec::new() })
+    fn create(context: &Context<'_>, topic: &str, shape: &Shape, class: Class) -> Option<Self> {
+        // The gateway asks for many clients of outside at once: as many requests as it
+        // holds for a server are kept. Answers keep what their class keeps (D-85).
+        let history = if class == Class::Requests { MAX_PARKED as u32 } else { 0 };
+        let (base, hash, limit) = (context.base, &shape.hidden_hash, crate::slot::limit(shape.limit));
+        let slot = GatewaySlot::create(base, topic, hash, class, shape.capacity, limit, history, u64::MAX).ok()?;
+        Some(Channel { slot })
     }
 
     fn send(&mut self, client: u64, seq: u64, body: &[u8]) -> Result<(), crom_shm::Error> {
-        self.buffer.clear();
-        self.buffer.extend_from_slice(&client.to_le_bytes());
-        self.buffer.extend_from_slice(&seq.to_le_bytes());
-        self.buffer.extend_from_slice(body);
-        let stamp = now_ns();
-        let number = self.writer.set(&self.buffer, stamp)?;
-        // It fits: the topic just took it.
-        let _ = self.history.push(&self.buffer, number, stamp);
-        Ok(())
+        let published = self.slot.publish(HEADER + body.len(), now_ns(), |buffer| {
+            buffer[..8].copy_from_slice(&client.to_le_bytes());
+            buffer[8..HEADER].copy_from_slice(&seq.to_le_bytes());
+            buffer[HEADER..].copy_from_slice(body);
+            true
+        })?;
+        published.map(|_| ()).ok_or(crom_shm::Error::NotFound)
     }
 }
 
@@ -253,6 +248,8 @@ struct Shape {
     key: String,
     hidden_hash: [u8; 32],
     capacity: u64,
+    // The largest a message can be, as the endpoint of this machine says; 0 if not bounded.
+    limit: u64,
 }
 
 /// What the gateway needs of its owner to bridge services.
@@ -589,6 +586,7 @@ impl Services {
                         key,
                         hidden_hash: requests.type_hash.0,
                         capacity: requests.capacity,
+                        limit: requests.limit,
                     };
                     served.insert(name.clone(), (shape, reply_slots));
                 }
@@ -604,6 +602,7 @@ impl Services {
                         key,
                         hidden_hash: replies.type_hash.0,
                         capacity: replies.capacity,
+                        limit: replies.limit,
                     };
                     called.insert(name.clone(), (shape, slots(&service.request_writers)));
                 }
@@ -695,8 +694,8 @@ fn serve(
 ) -> Result<Served, (String, String)> {
     let problem = |text: &str| (format!("service {name}"), format!("cannot offer service {name} outside: {text}"));
     let topic = format!("{name}{REQUEST_SUFFIX}");
-    let requests = Channel::create(context.base, &topic, &shape.hidden_hash, shape.capacity)
-        .ok_or_else(|| problem("no slot for its requests"))?;
+    let requests =
+        Channel::create(context, &topic, &shape, Class::Requests).ok_or_else(|| problem("no slot for its requests"))?;
     let shared = Arc::new(ServedShared {
         key: shape.key.clone(),
         base: context.base.to_path_buf(),
@@ -744,8 +743,8 @@ fn call(
         Worker::start("cromd-requests", move |stop| read_requests(base, session, slots, answered, timeout, stop))
             .map_err(|e| problem(&e.to_string()))?;
     let topic = format!("{name}{REPLY_SUFFIX}");
-    let replies = Channel::create(context.base, &topic, &shape.hidden_hash, shape.capacity)
-        .ok_or_else(|| problem("no slot for its replies"))?;
+    let replies =
+        Channel::create(context, &topic, &shape, Class::Replies).ok_or_else(|| problem("no slot for its replies"))?;
     *locked(&shared.replies) = Some(replies);
     Ok(Called { shape, shared, wanted, _requests: requests })
 }
@@ -765,6 +764,7 @@ mod tests {
             ros_type: ros_type.into(),
             type_hash: TypeHash([7; 32]),
             capacity: 1024,
+            limit: 0,
             depth: 10,
             reliable: true,
             transient_local: false,

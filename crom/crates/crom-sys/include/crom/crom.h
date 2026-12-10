@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 8u
+#define CROM_ABI_VERSION 9u
 
 typedef enum crom_status_t
 {
@@ -87,7 +87,9 @@ typedef struct crom_out_t crom_out_t;
 /* Settings of one connection. */
 typedef struct crom_options_t
 {
-  /* Largest message in bytes. Writers size their buffers with it. */
+  /* Largest message in bytes. Zero: what its type says if it has a largest size, and
+   * otherwise a small start that grows when a message does not fit. Declared, it is
+   * where an elastic topic starts, and all there is in a fixed one. */
   size_t capacity;
   /* How many readers a written topic admits at once. */
   uint32_t max_readers;
@@ -103,6 +105,12 @@ typedef struct crom_options_t
   /* For an output: how many of its last messages are kept besides the latest one, so
    * that a reader that drains the topic misses none. Zero keeps only the latest value. */
   uint32_t history;
+  /* How many readers reading at once the writer never waits for. Zero: a few to start
+   * with, more if they are needed; in a fixed topic, eight. */
+  uint32_t wait_free_readers;
+  /* The memory of a written topic is reserved whole from the start and never made again:
+   * what does not fit is an error. What real time needs. */
+  bool fixed;
 } crom_options_t;
 
 /* Where a sample comes from. */
@@ -117,7 +125,9 @@ typedef struct crom_sample_info_t
 } crom_sample_info_t;
 
 /* Writes a message into `buffer` (of `capacity` bytes) and returns its size, or a
- * negative number to publish nothing. It must not throw or long-jump. */
+ * negative number to publish nothing. If the size is larger than `capacity`, an elastic
+ * output grows to it and calls again with a larger buffer. It must not throw or
+ * long-jump. */
 typedef int64_t (* crom_fill_fn)(uint8_t * buffer, size_t capacity, void * user);
 
 /* Receives one sample; `data` is only valid during the call. It must not throw or long-jump. */
@@ -131,7 +141,8 @@ uint32_t crom_abi_version(void);
  * Valid until the next failing call in this thread. Never null. */
 const char * crom_last_error(void);
 
-/* 64 KiB messages, 8 readers, ROS default QoS. */
+/* Messages as large as their type needs, 64 readers, memory that grows when needed,
+ * ROS default QoS. */
 crom_options_t crom_options_default(void);
 
 /* Creates a component in the domain given by the environment (ROS_DOMAIN_ID,

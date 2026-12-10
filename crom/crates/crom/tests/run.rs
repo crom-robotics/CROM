@@ -379,7 +379,8 @@ fn an_error_in_the_step_ends_the_run_and_frees_the_inputs() {
     let mut c = t.component("node");
     let mut out = c.connect_out::<Text>("/t").unwrap();
     let mut input = c.connect::<Text>("/t").unwrap();
-    let mut small = c.connect_out_with::<Text>("/small", Options::with_capacity(16)).unwrap();
+    let mut small =
+        c.connect_out_with::<Text>("/small", Options { fixed: true, ..Options::with_capacity(16) }).unwrap();
     out.set(&text("one")).unwrap();
     let mut steps = 0;
     let result = c.run(every(1), (&mut input, &mut small), |_, (input, small)| {

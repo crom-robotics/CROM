@@ -113,7 +113,8 @@ TEST(Api, set_then_get)
   auto input = component.connect<String>("chatter");
   EXPECT_EQ(out.topic(), "/chatter");
   EXPECT_EQ(input.topic(), "/chatter");
-  EXPECT_EQ(out.capacity(), 64u * 1024u);
+  // A string has no largest size: a small start, which grows.
+  EXPECT_EQ(out.capacity(), 4096u);
   // Its one reader, from the moment it connects.
   EXPECT_EQ(out.readers(), 1u);
   EXPECT_EQ(component.connect_out<String>("/nobody").readers(), 0u);
@@ -362,8 +363,8 @@ TEST(Api, failures_are_exceptions_with_their_kind)
   auto out = component.connect_out<String>("/typed");
   EXPECT_EQ(status_of([&] {component.connect<std_msgs::msg::Empty>("/typed");}), crom::Status::TypeMismatch);
 
-  // A message larger than the topic: refused with both sizes, nothing published.
-  auto small = component.connect_out<String>("/small", crom::Options::with_capacity(16));
+  // A message larger than a fixed topic: refused with both sizes, nothing published.
+  auto small = component.connect_out<String>("/small", crom::Options::with_capacity(16).as_fixed());
   auto input = component.connect<String>("/small");
   EXPECT_EQ(small.capacity(), 16u);
   try {
@@ -379,6 +380,15 @@ TEST(Api, failures_are_exceptions_with_their_kind)
   // Exactly the capacity fits: header 4 + length 4 + 7 characters + terminator.
   EXPECT_EQ(small.set(text("1234567")), 2u);
   EXPECT_EQ(status_of([&] {small.set(text("12345678"));}), crom::Status::TooLarge);
+
+  // An elastic topic (the default) makes room instead, with no gap in the numbering.
+  auto roomy = component.connect_out<String>("/roomy", crom::Options::with_capacity(16));
+  auto roomy_input = component.connect<String>("/roomy");
+  EXPECT_EQ(roomy.set(text("short")), 1u);
+  const std::string long_text(5000, 'z');
+  EXPECT_EQ(roomy.set(text(long_text)), 2u);
+  EXPECT_GE(roomy.capacity(), 5000u);
+  EXPECT_EQ(roomy_input.get()->data, long_text);
 
   // A message that cannot be encoded: nothing is published and the output keeps working.
   EXPECT_EQ(status_of([&] {out.set(text(std::string("a\0b", 3)));}), crom::Status::Message);
@@ -489,7 +499,8 @@ TEST(Api, images_travel_whole)
     EXPECT_TRUE(*got == image);
   }
   // One byte more than the topic takes is refused.
-  auto exact = component.connect_out<sensor_msgs::msg::Image>("/exact", crom::Options::with_capacity(crom::cdr::encode(image).size() - 1));
+  auto exact = component.connect_out<sensor_msgs::msg::Image>(
+    "/exact", crom::Options::with_capacity(crom::cdr::encode(image).size() - 1).as_fixed());
   EXPECT_EQ(status_of([&] {exact.set(image);}), crom::Status::TooLarge);
 }
 
@@ -1721,9 +1732,10 @@ TEST(Service, what_is_wrong_is_reported_and_harms_nobody)
   EXPECT_EQ(answer->second.sum, 10);
   EXPECT_FALSE(broken.take());
 
-  // A request that does not fit is refused and uses no number.
+  // A request that does not fit a fixed client is refused and uses no number.
   crom::Options small;
   small.capacity = 16;
+  small.fixed = true;
   auto tight = node.client<AddTwoInts>("/tight", small);
   EXPECT_EQ(status_of([&] {tight.call(numbers(1, 2));}), crom::Status::TooLarge);
 }

@@ -1,0 +1,254 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The slots the gateway writes, shaped as `crom` shapes every written topic (D-85): they
+//! start small and are made again, larger, when a message does not fit or no buffer is
+//! free. Made again is a new writer of the topic, with a new name, which readers find as
+//! any writer that comes; the old one goes.
+
+use crate::gateway::GATEWAY_WRITER;
+use crom::shape::{Capacity, Class, Shape};
+use crom::Options;
+use crom_shm::{HistoryWriter, Writer};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The most a message from outside may take when its type does not say less: what makes
+/// a slot grow comes from the network, and must not take the memory of the machine.
+pub(crate) const MAX_INBOUND_MESSAGE: usize = 64 << 20;
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// The largest a message can be, from the `limit` of the record of the endpoint of this
+/// machine (0 when its type is not bounded): that, or [`MAX_INBOUND_MESSAGE`].
+pub(crate) fn limit(record_limit: u64) -> usize {
+    match usize::try_from(record_limit) {
+        Ok(0) | Err(_) => MAX_INBOUND_MESSAGE,
+        Ok(limit) => limit.min(MAX_INBOUND_MESSAGE),
+    }
+}
+
+// A name no gateway used before: readers know a writer by it.
+fn writer_name() -> String {
+    format!("{GATEWAY_WRITER}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+/// A topic the gateway writes into.
+pub(crate) struct GatewaySlot {
+    base: PathBuf,
+    topic: String,
+    type_hash: [u8; 32],
+    shape: Shape,
+    // The most its history may take, in bytes: a topic of large messages keeps fewer.
+    history_bytes: u64,
+    writer: Writer,
+    history: Option<HistoryWriter>,
+}
+
+impl GatewaySlot {
+    /// A slot of class `class` for messages of `capacity` bytes to start with and `limit`
+    /// at most (see [`limit`]), keeping the last `history` (the class decides if 0)
+    /// while they fit in `history_bytes`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create(
+        base: &Path,
+        topic: &str,
+        type_hash: &[u8; 32],
+        class: Class,
+        capacity: u64,
+        limit: usize,
+        history: u32,
+        history_bytes: u64,
+    ) -> Result<Self, crom_shm::Error> {
+        let limit = limit.max(1);
+        let bytes = usize::try_from(capacity).unwrap_or(usize::MAX).clamp(1, limit);
+        let capacity = Capacity { bytes, known: false, limit: Some(limit) };
+        let options = Options { history, ..Options::default() };
+        // Never fixed: the gateway is not on a real-time path.
+        let shape = Shape::new(class, capacity, &options, topic)
+            .map_err(|_| crom_shm::Error::InvalidConfig("the shape of a gateway slot"))?;
+        let shape = bounded(shape, history_bytes);
+        let (writer, history) = open(base, topic, type_hash, &shape)?;
+        Ok(GatewaySlot {
+            base: base.to_path_buf(),
+            topic: topic.to_string(),
+            type_hash: *type_hash,
+            shape,
+            history_bytes,
+            writer,
+            history,
+        })
+    }
+
+    /// Publishes what `fill` writes into a buffer of `len` bytes, if it says it did.
+    /// `Ok(None)` when it did not: nothing is published.
+    pub(crate) fn publish(
+        &mut self,
+        len: usize,
+        stamp: i64,
+        fill: impl FnOnce(&mut [u8]) -> bool,
+    ) -> Result<Option<u64>, crom_shm::Error> {
+        let mut fill = Some(fill);
+        loop {
+            let number = self.writer.seq() + 1;
+            let grown = match self.writer.loan(len) {
+                Ok(mut loan) => {
+                    let Some(fill) = fill.take() else { return Ok(None) };
+                    if !fill(&mut loan) {
+                        return Ok(None);
+                    }
+                    if let Some(history) = &self.history {
+                        // It fits: the topic is about to take it.
+                        let _ = history.push(&loan, number, stamp);
+                    }
+                    return Ok(Some(loan.commit(stamp)));
+                }
+                Err(e) => self.shape.grow_for(&e).ok_or(e)?,
+            };
+            self.reshape(grown)?;
+        }
+    }
+
+    #[cfg(test)]
+    fn set(&mut self, bytes: &[u8], stamp: i64) -> Result<u64, crom_shm::Error> {
+        let published = self.publish(bytes.len(), stamp, |buffer| {
+            buffer.copy_from_slice(bytes);
+            true
+        })?;
+        published.ok_or(crom_shm::Error::NotFound)
+    }
+
+    // A new writer of the topic, of the shape `shape`, numbering after this one.
+    fn reshape(&mut self, shape: Shape) -> Result<(), crom_shm::Error> {
+        let shape = bounded(shape, self.history_bytes);
+        let (mut writer, history) = open(&self.base, &self.topic, &self.type_hash, &shape)?;
+        writer.continue_from(self.writer.seq());
+        // The old one closes as it is dropped: its readers see it go.
+        self.writer = writer;
+        self.history = history;
+        self.shape = shape;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.writer.capacity()
+    }
+}
+
+// No more history than fits in `bytes`, and none below two messages (the latest is the slot).
+fn bounded(shape: Shape, bytes: u64) -> Shape {
+    let fit = bytes / (shape.capacity.max(1) as u64);
+    let history = u64::from(shape.history).min(fit);
+    Shape { history: if history >= 2 { history as u32 } else { 0 }, ..shape }
+}
+
+fn open(
+    base: &Path,
+    topic: &str,
+    type_hash: &[u8; 32],
+    shape: &Shape,
+) -> Result<(Writer, Option<HistoryWriter>), crom_shm::Error> {
+    // What a gateway that died left in the topic goes, as a component does with its own.
+    for other in crom_shm::writers(base, topic)? {
+        if crom_core::endpoint::is_gateway(&other) {
+            if let Ok(slot) = crom_shm::slot_name(topic, &other) {
+                let _ = crom_shm::remove_stale(base, &slot);
+            }
+        }
+    }
+    let slot = crom_shm::slot_name(topic, &writer_name())?;
+    let (writer, history) = shape.create(base, &slot, type_hash)?;
+    writer.announce();
+    Ok((writer, history))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crom_shm::Reader;
+
+    const HASH: [u8; 32] = [7; 32];
+
+    fn dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cromd-slot-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_message_that_does_not_fit_goes_in_a_larger_slot_numbered_after() {
+        let base = dir("grow");
+        let mut slot = GatewaySlot::create(&base, "/t", &HASH, Class::Topic, 16, 1000, 0, 1 << 20).unwrap();
+        assert_eq!(slot.set(b"small", 1).unwrap(), 1);
+        let first = crom_shm::writers(&base, "/t").unwrap();
+        let big = vec![9u8; 100];
+        assert_eq!(slot.set(&big, 2).unwrap(), 2);
+        assert!(slot.capacity() >= 100);
+        let now = crom_shm::writers(&base, "/t").unwrap();
+        assert_eq!(now.len(), 1);
+        assert_ne!(now, first);
+        assert!(now.iter().all(|w| crom_core::endpoint::is_gateway(w)));
+        let mut reader = Reader::connect(&base, &crom_shm::slot_name("/t", &now[0]).unwrap(), &HASH).unwrap();
+        let sample = reader.get().unwrap();
+        assert_eq!((sample.seq(), sample.bytes()), (2, &big[..]));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_message_larger_than_the_limit_is_refused_and_changes_nothing() {
+        let base = dir("limit");
+        let mut slot = GatewaySlot::create(&base, "/t", &HASH, Class::Topic, 16, 1000, 0, 1 << 20).unwrap();
+        let first = crom_shm::writers(&base, "/t").unwrap();
+        assert!(matches!(slot.set(&[1; 1001], 1), Err(crom_shm::Error::PayloadTooLarge { .. })));
+        assert_eq!(crom_shm::writers(&base, "/t").unwrap(), first);
+        assert_eq!(slot.set(&[2; 1000], 2).unwrap(), 1);
+        assert_eq!(slot.capacity(), 1000, "up to the limit, not past it");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_fill_that_fails_publishes_nothing() {
+        let base = dir("fail");
+        let mut slot = GatewaySlot::create(&base, "/t", &HASH, Class::Topic, 16, 1000, 0, 1 << 20).unwrap();
+        assert_eq!(slot.publish(4, 1, |_| false).unwrap(), None);
+        assert_eq!(slot.set(b"ok", 2).unwrap(), 1, "no gap");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_history_takes_no_more_than_its_bytes() {
+        let shape = |capacity, history| Shape { capacity, buffers: 4, readers: 64, history, fixed: false, limit: None };
+        assert_eq!(bounded(shape(1024, 100), 64 * 1024).history, 64);
+        assert_eq!(bounded(shape(1024, 10), 64 * 1024).history, 10);
+        // Fewer than two is none: the latest is the slot itself.
+        assert_eq!(bounded(shape(40 * 1024, 10), 64 * 1024).history, 0);
+        assert_eq!(bounded(shape(1, 0), 1 << 20).history, 0);
+    }
+
+    #[test]
+    fn the_limit_is_what_the_record_says_or_what_may_come_from_outside() {
+        assert_eq!(limit(52), 52);
+        assert_eq!(limit(0), MAX_INBOUND_MESSAGE);
+        assert_eq!(limit(u64::MAX), MAX_INBOUND_MESSAGE);
+    }
+
+    #[test]
+    fn two_gateways_never_share_a_name() {
+        let (a, b) = (writer_name(), writer_name());
+        assert_ne!(a, b);
+        assert!(crom_core::endpoint::is_gateway(&a) && crom_core::endpoint::is_gateway(&b));
+    }
+}

@@ -130,7 +130,8 @@ procedure Test_Api is
       Strings.Connect (Out_1, Node, "/chatter");
       Strings.Connect (In_1, Node, "chatter");
       Check (Strings.Topic (Out_1) = "/chatter" and then Strings.Topic (In_1) = "/chatter", "topic names");
-      Check (Strings.Capacity (Out_1) = 64 * 1024, "default capacity");
+      --  A string has no largest size: a small start, which grows.
+      Check (Strings.Capacity (Out_1) = 4096, "default capacity");
       --  Nothing to read before anyone writes.
       Strings.Get (In_1, M, Fresh);
       Check (not Fresh and then M = Text ("untouched"), "nothing before anyone writes");
@@ -448,7 +449,7 @@ procedure Test_Api is
    begin
       Create (Node, Dir, "node");
       Strings.Connect (Out_1, Node, "/typed");
-      Strings.Connect (Small, Node, "/small", (Capacity => 16, others => <>));
+      Strings.Connect (Small, Node, "/small", (Capacity => 16, Fixed => True, others => <>));
       Strings.Connect (In_1, Node, "/small");
       Check (R1 = "CROM.NAME_ERROR", "bad node name: " & R1);
       Check (R2 = "CROM.NAME_ERROR", "bad namespace: " & R2);
@@ -467,6 +468,21 @@ procedure Test_Api is
       Check (Seq = 1, "exactly the capacity fits");
       Check (R10 = "CROM.TOO_LARGE_ERROR", "one byte more does not: " & R10);
       Check (R11 = "CROM.MESSAGE_ERROR", "a message that cannot be encoded: " & R11);
+      --  An elastic topic (the default) makes room instead, with no gap in the numbering.
+      declare
+         Roomy  : Strings.Output;
+         Reader : Strings.Input;
+         Long   : constant String (1 .. 5000) := (others => 'z');
+      begin
+         Strings.Connect (Roomy, Node, "/roomy", (Capacity => 16, others => <>));
+         Strings.Connect (Reader, Node, "/roomy");
+         Strings.Set (Roomy, Text ("short"), Seq);
+         Check (Seq = 1, "the first message");
+         Strings.Set (Roomy, Text (Long), Seq);
+         Check (Seq = 2, "a long one, with no gap");
+         Strings.Get (Reader, M, Fresh);
+         Check (Fresh and then To_String (M.data) = Long, "the long one arrives whole");
+      end;
       Strings.Set (Out_1, Text ("fine"), Seq);
       Check (Seq = 1, "the output keeps working");
       Check (R12 = "CROM.ARGUMENT_ERROR", "an output that was never connected: " & R12);

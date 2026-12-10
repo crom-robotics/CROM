@@ -119,8 +119,10 @@ crom::Component component("planner", "/robot1");
 | `connect<T>(topic, options = {})` | open a topic for reading: an `In<T>` |
 | `connect_out<T>(topic, options = {})` | open a topic for writing: an `Out<T>` |
 
-`crom::Options`: `capacity` (largest message, 64 KiB by default;
-`crom::Options::with_capacity(n)`), `max_readers` (8), and the QoS announced to ROS 2. With
+`crom::Options`: `capacity` (largest message: by default what its type allows, or a small
+start that grows; `crom::Options::with_capacity(n)`), `max_readers` (64), `fixed` (memory
+reserved whole and never grown, for real time; `.as_fixed()`), `wait_free_readers`, and
+the QoS announced to ROS 2. With
 `local = true` the topic stays on this machine: an output is not sent outside, an input is
 not fed from outside, even when a ROS 2 node publishes the topic.
 

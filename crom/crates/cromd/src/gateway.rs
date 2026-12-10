@@ -16,13 +16,14 @@
 
 use crate::common::Common;
 use crate::services::{Context, Services, SlotReader, Step};
+use crate::slot::GatewaySlot;
 use crate::timeline::{self, Change, Clocks};
+use crom::shape::Class;
 use crom_core::domain::Domain;
 use crom_core::endpoint::{scan, Direction, EndpointRecord};
 use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
 use crom_core::names::node_fqn;
 use crom_idl::sha256;
-use crom_shm::{Writer, WriterConfig};
 use crom_zenoh::protocol::{
     topic_key, Attachment, Durability, Endpoint, Entity, EntityKind, Qos, Reliability, CPU_BACKEND, LIVELINESS_PREFIX,
 };
@@ -42,9 +43,8 @@ const REACT_AFTER: Duration = Duration::from_millis(2);
 const FORWARD_WAIT: Duration = Duration::from_millis(100);
 /// Pause between attempts to attach to a topic whose writer is not there.
 const RETRY: Duration = Duration::from_millis(20);
-/// Readers a topic brought in from outside admits.
-const INBOUND_MAX_READERS: u32 = 16;
-/// Writer id of the gateway in the topics it brings in: external publishers share its slot.
+/// How the writer ids of the gateway start in the topics it brings in: external
+/// publishers share its slot.
 pub const GATEWAY_WRITER: &str = crom_core::endpoint::GATEWAY_WRITER;
 /// Where gateways tell each other which machine they are: `@crom/<domain>/<session>/<host>`.
 pub const DAEMON_PREFIX: &str = "@crom";
@@ -1070,6 +1070,7 @@ impl State {
                 // that wants the past is enough for the past to be asked for.
                 Some(first) if first.ros_type == r.ros_type => {
                     first.capacity = first.capacity.max(r.capacity);
+                    first.limit = first.limit.max(r.limit);
                     first.depth = first.depth.max(r.depth);
                     first.transient_local |= r.transient_local;
                 }
@@ -1323,7 +1324,7 @@ struct InboundSink {
     // Created with the first sample, so an external topic nobody publishes costs nothing.
     // With the last messages kept, where they fit: a reader that drains gets every one,
     // and one that wants the past finds it.
-    slot: Mutex<Option<(Writer, Option<crom_shm::HistoryWriter>)>>,
+    slot: Mutex<Option<GatewaySlot>>,
     // The last samples written, by who published them and their number: one that comes
     // twice (live, and again as part of the past that was asked for) is written once.
     seen: Mutex<VecDeque<([u8; 16], i64)>>,
@@ -1470,35 +1471,28 @@ impl InboundSink {
         if guard.is_none() {
             *guard = self.create();
         }
-        let Some((writer, history)) = guard.as_mut() else {
+        let Some(slot) = guard.as_mut() else {
             self.counters.errors.fetch_add(1, Ordering::SeqCst);
             return;
         };
-        let number = writer.seq() + 1;
-        match writer.loan(len) {
-            Ok(mut loan) => {
-                if fill(&mut loan) {
-                    if let (Some(a), Some(_)) = (&attachment, offset) {
-                        self.move_stamps(&mut loan, a, live);
-                    }
-                    if let Some(history) = history {
-                        // It fits: the topic is about to take it.
-                        let _ = history.push(&loan, number, stamp);
-                    }
-                    loan.commit(stamp);
-                    self.counters.forwarded_in.fetch_add(1, Ordering::SeqCst);
-                } else {
-                    // A short read: the loan is dropped and nothing is published.
-                    self.counters.errors.fetch_add(1, Ordering::SeqCst);
-                }
+        // A message larger than the slot makes it larger: nothing is dropped for its size.
+        let published = slot.publish(len, stamp, |buffer| {
+            if !fill(buffer) {
+                return false;
             }
-            Err(crom_shm::Error::PayloadTooLarge { .. }) => {
-                self.counters.dropped_in.fetch_add(1, Ordering::SeqCst);
+            if let (Some(a), Some(_)) = (&attachment, offset) {
+                self.move_stamps(buffer, a, live);
             }
-            Err(_) => {
-                self.counters.errors.fetch_add(1, Ordering::SeqCst);
-            }
-        }
+            true
+        });
+        let counter = match published {
+            Ok(Some(_)) => &self.counters.forwarded_in,
+            // Larger than any message of its type, or than what may come from outside.
+            Err(crom_shm::Error::PayloadTooLarge { .. }) => &self.counters.dropped_in,
+            // A short read: nothing is published.
+            Ok(None) | Err(_) => &self.counters.errors,
+        };
+        counter.fetch_add(1, Ordering::SeqCst);
     }
 
     // Moves the stamps of the headers of a sample to this machine's clock, when its
@@ -1539,23 +1533,23 @@ impl InboundSink {
         }
     }
 
-    fn create(&self) -> Option<(Writer, Option<crom_shm::HistoryWriter>)> {
-        let capacity = usize::try_from(self.record.capacity).unwrap_or(usize::MAX);
-        let config = WriterConfig::new(capacity, INBOUND_MAX_READERS);
-        let slot = crom_shm::slot_name(&self.record.topic, GATEWAY_WRITER).ok()?;
-        // As many of the last messages as the readers asked for, while they fit in what
-        // a topic may take: a topic of large messages keeps fewer, or only the latest.
-        let fit = INBOUND_HISTORY_BYTES / self.record.capacity.max(1);
-        let depth = u64::from(self.record.depth).min(fit);
-        // Replaces what an earlier gateway left; readers are told by the store.
-        if depth >= 2 {
-            let depth = usize::try_from(depth).unwrap_or(2);
-            let made = Writer::create_with_history(&self.base, &slot, &self.record.type_hash.0, config, depth);
-            if let Ok((writer, history)) = made {
-                return Some((writer, Some(history)));
-            }
-        }
-        Writer::create(&self.base, &slot, &self.record.type_hash.0, config).ok().map(|writer| (writer, None))
+    // As many of the last messages as the readers asked for, while they fit in what a
+    // topic may take: a topic of large messages keeps fewer, or only the latest.
+    fn create(&self) -> Option<GatewaySlot> {
+        let r = &self.record;
+        let limit = crate::slot::limit(r.limit);
+        let (capacity, depth) = (r.capacity, r.depth);
+        GatewaySlot::create(
+            &self.base,
+            &r.topic,
+            &r.type_hash.0,
+            Class::Topic,
+            capacity,
+            limit,
+            depth,
+            INBOUND_HISTORY_BYTES,
+        )
+        .ok()
     }
 }
 
@@ -1629,6 +1623,7 @@ mod tests {
             ros_type: "a/msg/B".into(),
             type_hash: crom_idl::TypeHash([0; 32]),
             capacity: 1,
+            limit: 0,
             depth,
             reliable,
             transient_local,
@@ -1653,6 +1648,7 @@ mod tests {
             ros_type: "sensor_msgs/msg/Image".into(),
             type_hash: crom_idl::TypeHash([0xab; 32]),
             capacity: 1,
+            limit: 0,
             depth: 10,
             reliable: true,
             transient_local: false,

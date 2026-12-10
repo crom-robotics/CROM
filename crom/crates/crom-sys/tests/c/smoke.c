@@ -75,7 +75,8 @@ int main(int argc, char ** argv)
   CHECK(strcmp(crom_last_error(), "") == 0);
 
   crom_options_t options = crom_options_default();
-  CHECK(options.capacity == 64 * 1024 && options.max_readers == 8 && options.depth == 10);
+  CHECK(options.capacity == 0 && options.max_readers == 64 && options.depth == 10);
+  CHECK(options.wait_free_readers == 0 && !options.fixed);
   CHECK(options.reliable && !options.transient_local);
 
   crom_component_t * component = NULL;
@@ -85,6 +86,7 @@ int main(int argc, char ** argv)
   crom_out_t * out = NULL;
   crom_in_t * in = NULL;
   options.capacity = 128;
+  options.fixed = true;
   CHECK(crom_connect_out(component, "/c_topic", TYPE, &options, &out) == CROM_OK);
   CHECK(crom_connect_in(component, "c_relative", TYPE, NULL, &in) == CROM_OK);
   CHECK(strcmp(crom_out_topic(out), "/c_topic") == 0);

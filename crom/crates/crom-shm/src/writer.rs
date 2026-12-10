@@ -372,6 +372,14 @@ impl Writer {
         Ok(loan.commit(stamp))
     }
 
+    /// Numbers the messages of this writer after `seq`, as the writer it takes over from
+    /// did: its readers see no jump back. Only before the first message; ignored after.
+    pub fn continue_from(&mut self, seq: u64) {
+        if self.seq == 0 {
+            self.seq = seq.min(MAX_SEQ);
+        }
+    }
+
     /// Test hook: jumps the sequence counter (only without readers).
     #[cfg(test)]
     pub(crate) fn force_seq(&mut self, seq: u64) {

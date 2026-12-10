@@ -44,6 +44,13 @@ pub enum Error {
         /// Type this component asked for.
         requested: String,
     },
+    /// What was asked of a port cannot be: its options contradict each other or its type.
+    Options {
+        /// Topic involved.
+        topic: String,
+        /// Why.
+        reason: String,
+    },
     /// The message does not fit in the topic's buffers.
     TooLarge {
         /// Topic involved.
@@ -118,6 +125,7 @@ impl fmt::Display for Error {
             Error::TypeMismatch { topic, requested } => {
                 write!(f, "topic '{topic}' exists with a type other than '{requested}'")
             }
+            Error::Options { topic, reason } => write!(f, "topic '{topic}': {reason}"),
             Error::TooLarge { topic, len, capacity } => {
                 write!(f, "message of {len} bytes does not fit in topic '{topic}' (capacity {capacity})")
             }

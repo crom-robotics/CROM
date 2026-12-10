@@ -30,7 +30,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 /// Writer id of the daemon in the topics it brings in from outside.
-pub(crate) const GATEWAY_WRITER: &str = crom_core::endpoint::GATEWAY_WRITER;
+pub(crate) use crom_core::endpoint::is_gateway;
 
 /// One shared memory slot: what one writer of a topic holds.
 #[derive(Debug, Clone)]
@@ -150,7 +150,7 @@ impl View {
 
     // Node that writes a slot.
     pub(crate) fn writer_node(&self, slot: &LocalSlot) -> String {
-        if slot.writer == GATEWAY_WRITER {
+        if is_gateway(&slot.writer) {
             return "(outside)".to_string();
         }
         self.records
@@ -519,7 +519,7 @@ pub fn topics(before: Option<&View>, now: &View) -> Vec<TopicRow> {
         rows.push(TopicRow {
             topic: topic.to_string(),
             ros_type: types.into_iter().collect::<Vec<_>>().join(", "),
-            writers: slots.iter().filter(|s| s.writer != GATEWAY_WRITER && s.info.writer_alive).count(),
+            writers: slots.iter().filter(|s| !is_gateway(&s.writer) && s.info.writer_alive).count(),
             outside_writers: outside_pubs.len(),
             readers: records.iter().filter(|r| r.direction == Direction::Subscription).count(),
             outside_readers: outside_subs.len(),
@@ -647,7 +647,7 @@ pub fn edges(view: &View) -> Vec<Edge> {
     let mut fed: BTreeSet<(String, String)> = BTreeSet::new();
     for slot in &view.slots {
         let outside_pubs = view.outside_of(GraphKind::Publisher, &slot.topic);
-        let sources: Vec<String> = if slot.writer == GATEWAY_WRITER {
+        let sources: Vec<String> = if is_gateway(&slot.writer) {
             outside_pubs.iter().map(|e| outside_label(e)).collect()
         } else if slot.info.writer_alive {
             vec![view.writer_node(slot)]
@@ -665,7 +665,7 @@ pub fn edges(view: &View) -> Vec<Edge> {
                     "cromd",
                 )
             } else {
-                let via = if slot.writer == GATEWAY_WRITER { "cromd" } else { "shm" };
+                let via = if is_gateway(&slot.writer) { "cromd" } else { "shm" };
                 (view.reader_nodes(reader.pid, &slot.topic), via)
             };
             for to in &targets {
@@ -829,7 +829,7 @@ pub fn why(view: &View, topic: &str) -> String {
     if !outside_pubs.is_empty() {
         let names: Vec<String> = outside_pubs.iter().map(|e| outside_label(e)).collect();
         facts.push(format!("written outside this machine by {}", names.join(", ")));
-        if !readers.is_empty() && !slots.iter().any(|s| s.writer == GATEWAY_WRITER) {
+        if !readers.is_empty() && !slots.iter().any(|s| is_gateway(&s.writer)) {
             problems.push("it has publishers outside, but none of their data has arrived here yet".to_string());
             // Machines that may not publish it: what they write does not enter.
             let barred: Vec<String> = view

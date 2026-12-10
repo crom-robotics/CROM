@@ -19,6 +19,7 @@ use crate::group::{self, Life};
 use crate::io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, RawIn, RawOut};
 use crate::param::ParamShared;
 use crate::service::{BytesClient, BytesServer, Client, Movable, Server, Service};
+use crate::shape::{Capacity, Class, Shape};
 use crate::Error;
 use crom_core::domain::Domain;
 use crom_core::endpoint::{Direction, EndpointFile, EndpointRecord};
@@ -29,13 +30,25 @@ use crom_shm::control::PortKind;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+// The records of a service: itself, and its requests and replies with their capacities.
+type ServiceRecords = (EndpointRecord, (EndpointRecord, Capacity), (EndpointRecord, Capacity));
+
 /// Per-connection settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
-    /// Largest message in bytes. Writers size their buffers with it.
+    /// Largest message in bytes. Zero (the default): what its type says if it has a
+    /// largest size, and otherwise a small start that grows when a message does not fit.
+    /// Declared, it is where an elastic topic starts (it grows, never past what its type
+    /// allows), and all there is in a fixed one.
     pub capacity: usize,
     /// How many readers a written topic admits at once.
     pub max_readers: u32,
+    /// How many of them reading at once the writer never waits for. Zero (the default): a
+    /// few to start with, more if they are needed; in a fixed topic, eight.
+    pub wait_free_readers: u32,
+    /// The memory of a written topic is reserved whole from the start and never made
+    /// again: what does not fit is an error. What real time needs (D-85).
+    pub fixed: bool,
     /// History depth announced on the ROS graph.
     pub depth: u32,
     /// Reliable (default) or best effort, as announced on the ROS graph.
@@ -55,11 +68,14 @@ pub struct Options {
 }
 
 impl Default for Options {
-    /// 64 KiB messages, 8 readers, ROS default QoS, seen outside.
+    /// Messages as large as their type needs, 64 readers, memory that grows when needed,
+    /// ROS default QoS, seen outside.
     fn default() -> Self {
         Options {
-            capacity: 64 * 1024,
-            max_readers: 8,
+            capacity: 0,
+            max_readers: 64,
+            wait_free_readers: 0,
+            fixed: false,
             depth: 10,
             reliable: true,
             transient_local: false,
@@ -78,6 +94,12 @@ impl Options {
     /// These options, for a topic that never leaves this machine (see [`Options::local`]).
     pub fn local(self) -> Self {
         Options { local: true, ..self }
+    }
+
+    /// These options, for a topic whose memory is reserved whole and never made again
+    /// (see [`Options::fixed`]).
+    pub fn fixed(self) -> Self {
+        Options { fixed: true, ..self }
     }
 }
 
@@ -444,25 +466,47 @@ impl<S: Source> Component<S> {
         ros_type: &str,
         options: &Options,
     ) -> Result<EndpointRecord, Error> {
-        let record = self.unchecked_record(direction, name, ros_type, options)?;
-        // In a sealed system, only a port it has.
-        crate::sealed::check(&self.domain, &names::node_fqn(&self.namespace, &self.name)?, Some(&record))?;
-        Ok(record)
+        self.endpoint(direction, name, ros_type, options, 0).map(|(record, _)| record)
     }
 
-    // The record of an endpoint, without asking the seal: the hidden parts of a service,
-    // which come with the service, checked.
-    fn unchecked_record(
+    // The record of an endpoint and how large its messages can be, the seal asked.
+    fn endpoint(
         &self,
         direction: Direction,
         name: &str,
         ros_type: &str,
         options: &Options,
-    ) -> Result<EndpointRecord, Error> {
+        header: usize,
+    ) -> Result<(EndpointRecord, Capacity), Error> {
+        let (record, capacity) = self.unchecked_endpoint(direction, name, ros_type, options, header)?;
+        // In a sealed system, only a port it has.
+        crate::sealed::check(&self.domain, &names::node_fqn(&self.namespace, &self.name)?, Some(&record))?;
+        Ok((record, capacity))
+    }
+
+    // The record of a topic this component writes, and the memory it takes (see `shape`).
+    fn written(&self, name: &str, ros_type: &str, options: &Options) -> Result<(EndpointRecord, Shape), Error> {
+        let (record, capacity) = self.endpoint(Direction::Publisher, name, ros_type, options, 0)?;
+        let shape = Shape::new(Class::Topic, capacity, options, &record.topic)?;
+        Ok((record, shape))
+    }
+
+    // The record of an endpoint, without asking the seal (the hidden parts of a service,
+    // which come with the service, checked), and how large its messages can be, with
+    // `header` bytes before each (see `shape::capacity`).
+    fn unchecked_endpoint(
+        &self,
+        direction: Direction,
+        name: &str,
+        ros_type: &str,
+        options: &Options,
+        header: usize,
+    ) -> Result<(EndpointRecord, Capacity), Error> {
         let topic = self.resolve(name)?;
         crate::describe::declared();
         let description = self.registry().description(ros_type)?;
         let type_hash: TypeHash = description.hash();
+        let capacity = self.capacity_of(ros_type, options, header);
         let record = EndpointRecord {
             direction,
             pid: std::process::id(),
@@ -471,7 +515,8 @@ impl<S: Source> Component<S> {
             topic,
             ros_type: ros_type.to_string(),
             type_hash,
-            capacity: options.capacity as u64,
+            capacity: capacity.bytes as u64,
+            limit: capacity.limit.map_or(0, |limit| limit as u64),
             depth: options.depth,
             reliable: options.reliable,
             transient_local: options.transient_local,
@@ -480,7 +525,7 @@ impl<S: Source> Component<S> {
             slot: String::new(),
             local: options.local,
         };
-        Ok(record)
+        Ok((record, capacity))
     }
 
     /// Connects to a topic for reading, with default options.
@@ -506,8 +551,8 @@ impl<S: Source> Component<S> {
     /// A topic admits several writers, of this or other components; each one
     /// writes its own memory. Readers get the value published last, or one per writer.
     pub fn connect_out_with<T: Message>(&mut self, name: &str, options: Options) -> Result<Out<T>, Error> {
-        let record = self.record(Direction::Publisher, name, T::TYPE, &options)?;
-        Ok(Out::new(RawOut::create(&self.domain, record, &options)?))
+        let (record, shape) = self.written(name, T::TYPE, &options)?;
+        Ok(Out::new(RawOut::create(&self.domain, record, shape)?))
     }
 
     /// Connects for reading a topic whose type is only known by name.
@@ -519,9 +564,9 @@ impl<S: Source> Component<S> {
 
     /// Connects for writing a topic whose type is only known by name.
     pub fn connect_out_dyn(&mut self, name: &str, ros_type: &str, options: Options) -> Result<DynOut, Error> {
-        let record = self.record(Direction::Publisher, name, ros_type, &options)?;
+        let (record, shape) = self.written(name, ros_type, &options)?;
         let codec = self.codec(name, ros_type)?;
-        Ok(DynOut::new(RawOut::create(&self.domain, record, &options)?, codec))
+        Ok(DynOut::new(RawOut::create(&self.domain, record, shape)?, codec))
     }
 
     /// Connects for reading a topic as encoded bytes, with the type given by name.
@@ -542,8 +587,8 @@ impl<S: Source> Component<S> {
         ros_type: &str,
         options: Options,
     ) -> Result<BytesOut, Error> {
-        let record = self.record(Direction::Publisher, name, ros_type, &options)?;
-        Ok(BytesOut::new(RawOut::create(&self.domain, record, &options)?))
+        let (record, shape) = self.written(name, ros_type, &options)?;
+        Ok(BytesOut::new(RawOut::create(&self.domain, record, shape)?))
     }
 
     /// The description of a type and of every type it uses, as the JSON text ROS 2
@@ -587,19 +632,28 @@ impl<S: Source> Component<S> {
         name: &str,
         service_type: &str,
         options: &Options,
-    ) -> Result<(EndpointRecord, EndpointRecord, EndpointRecord, Options), Error> {
+    ) -> Result<ServiceRecords, Error> {
         let service = self.record(direction, name, service_type, options)?;
-        // Room for who asked and which request it is, before the message.
-        let inner = Options { capacity: options.capacity + 16, ..*options };
         let (ours, theirs) = match direction {
             Direction::ServiceServer => (Direction::Subscription, Direction::Publisher),
             _ => (Direction::Publisher, Direction::Subscription),
         };
-        let mut request = self.unchecked_record(ours, &service.topic, &format!("{service_type}_Request"), &inner)?;
-        request.topic = format!("{}{}", service.topic, crom_core::endpoint::REQUEST_SUFFIX);
-        let mut reply = self.unchecked_record(theirs, &service.topic, &format!("{service_type}_Response"), &inner)?;
-        reply.topic = format!("{}{}", service.topic, crom_core::endpoint::REPLY_SUFFIX);
-        Ok((service, request, reply, inner))
+        // Room for who asked and which request it is, before the message.
+        let header = crate::service::HEADER;
+        let mut request =
+            self.unchecked_endpoint(ours, &service.topic, &format!("{service_type}_Request"), options, header)?;
+        request.0.topic = format!("{}{}", service.topic, crom_core::endpoint::REQUEST_SUFFIX);
+        let mut reply =
+            self.unchecked_endpoint(theirs, &service.topic, &format!("{service_type}_Response"), options, header)?;
+        reply.0.topic = format!("{}{}", service.topic, crom_core::endpoint::REPLY_SUFFIX);
+        Ok((service, request, reply))
+    }
+
+    // How large the messages of `ros_type` can be (see `shape::capacity`).
+    fn capacity_of(&self, ros_type: &str, options: &Options, header: usize) -> Capacity {
+        // What the type says is the limit even when the program declares where to start.
+        let largest = Codec::new(&mut self.registry(), ros_type).ok().and_then(|codec| codec.max_size());
+        crate::shape::capacity(options.capacity, largest, header)
     }
 
     /// Serves a service whose type is only known by name (`pkg/srv/Name`), as encoded messages.
@@ -625,29 +679,27 @@ impl<S: Source> Component<S> {
         options: Options,
         kind: Option<PortKind>,
     ) -> Result<BytesServer, Error> {
-        let (service, request, reply, inner) =
+        let (service, (request, _), (reply, capacity)) =
             self.service_records(Direction::ServiceServer, name, service_type, &options)?;
-        let history = if options.history == 0 { crate::service::REPLY_HISTORY } else { options.history };
+        let shape = Shape::new(Class::Replies, capacity, &options, &reply.topic)?;
         // What was asked before this server was there is not its business: a server that
         // starts again must not do once more what another one may have done.
         let mut requests = RawIn::open(&self.domain, request)?;
         let _ = requests.take_each(|_, _| Ok(()));
         // Only then the replies, which is what tells a client that the server is there:
         // nothing asked once the server can be seen is thrown away.
-        let replies = RawOut::create(&self.domain, reply, &Options { history, ..inner })?;
+        let replies = RawOut::create(&self.domain, reply, shape)?;
         let file = EndpointFile::publish(&self.domain.endpoints_dir(), &service)?;
-        // What the library serves for a component starts small and grows if it has to.
-        let grows = kind.is_none();
-        Ok(BytesServer::new(requests, replies, Movable::new(&self.domain, service, Some(file), kind), grows))
+        Ok(BytesServer::new(requests, replies, Movable::new(&self.domain, service, Some(file), kind)))
     }
 
     /// Makes requests to a service whose type is only known by name, as encoded messages.
     pub fn client_bytes(&mut self, name: &str, service_type: &str, options: Options) -> Result<BytesClient, Error> {
-        let (service, request, reply, inner) =
+        let (service, (request, capacity), (reply, _)) =
             self.service_records(Direction::ServiceClient, name, service_type, &options)?;
-        let history = if options.history == 0 { crate::service::REQUEST_HISTORY } else { options.history };
+        let shape = Shape::new(Class::Requests, capacity, &options, &request.topic)?;
         let replies = RawIn::open(&self.domain, reply).map_err(|e| crate::service::crowded(&service.topic, e))?;
-        let requests = RawOut::create(&self.domain, request, &Options { history, ..inner })?;
+        let requests = RawOut::create(&self.domain, request, shape)?;
         let file = EndpointFile::publish(&self.domain.endpoints_dir(), &service)?;
         Ok(BytesClient::new(requests, replies, Movable::new(&self.domain, service, Some(file), Some(PortKind::Client))))
     }

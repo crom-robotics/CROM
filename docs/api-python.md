@@ -81,8 +81,9 @@ component = crom.Component('planner', '/robot1')
 | `connect_out(message_type, topic, options=None)` | open a topic for writing: an `Out` |
 
 `message_type` is a class from `crom.message()` or the type name. `crom.Options`:
-`capacity` (largest message, 64 KiB by default), `max_readers` (8), and the QoS announced
-to ROS 2 (`depth`, `reliable`, `transient_local`). `crom.Options(local=True)` keeps a topic on
+`capacity` (largest message: by default what its type allows, or a small start that grows),
+`max_readers` (64), `fixed` (memory reserved whole and never grown, for real time),
+`wait_free_readers`, and the QoS announced to ROS 2 (`depth`, `reliable`, `transient_local`). `crom.Options(local=True)` keeps a topic on
 this machine: an output is not sent outside, an input is not fed from outside, even when a
 ROS 2 node publishes the topic.
 

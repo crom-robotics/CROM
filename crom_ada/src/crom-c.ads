@@ -30,6 +30,8 @@ private package Crom.C is
       Transient_Local : unsigned_char;
       Local           : unsigned_char;
       History         : Unsigned_32;
+      Wait_Free       : Unsigned_32;
+      Fixed           : unsigned_char;
    end record
      with Convention => C;
 

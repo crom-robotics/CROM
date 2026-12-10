@@ -51,8 +51,9 @@ let mut c = Component::builder("planner").namespace("/robot1").build()?;
 | `connect_bytes`, `connect_out_bytes` | the same with encoded messages (CDR) |
 | `resolve(name)` | the full name a topic name resolves to |
 
-`Options`: `capacity` (largest message, 64 KiB by default), `max_readers` (8), and the
-QoS announced to ROS 2 (`depth`, `reliable`, `transient_local`). `Options::default().local()`
+`Options`: `capacity` (largest message: by default what its type allows, or a small start
+that grows), `max_readers` (64), `fixed` (memory reserved whole and never grown, for real
+time; see [memory](memory.md)), `wait_free_readers`, and the QoS announced to ROS 2 (`depth`, `reliable`, `transient_local`). `Options::default().local()`
 keeps a topic on this machine: an output is not sent outside, an input is not fed from
 outside, even when a ROS 2 node publishes the topic (`local_talker` in the examples).
 

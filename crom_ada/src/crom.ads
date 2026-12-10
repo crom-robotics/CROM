@@ -61,10 +61,12 @@ package Crom is
 
    --  Settings of one connection.
    type Options is record
-      --  Largest message in bytes. Writers size their buffers with it.
-      Capacity : Natural := 64 * 1024;
+      --  Largest message in bytes. Zero (the default): what its type says if it has a
+      --  largest size, and otherwise a small start that grows when a message does not
+      --  fit. Declared, it is where an elastic topic starts, and all there is in a fixed one.
+      Capacity : Natural := 0;
       --  How many readers a written topic admits at once.
-      Max_Readers : Natural := 8;
+      Max_Readers : Natural := 64;
       --  History depth announced on the ROS graph.
       Depth : Natural := 10;
       --  Reliable (default) or best effort, as announced on the ROS graph.
@@ -77,6 +79,12 @@ package Crom is
       --  Never leaves this machine: an output is not sent outside, an input is not fed
       --  from outside, even when a node outside publishes the topic.
       Local : Boolean := False;
+      --  How many readers reading at once the writer never waits for. Zero (the
+      --  default): a few to start with, more if they are needed; in a fixed topic, eight.
+      Wait_Free_Readers : Natural := 0;
+      --  The memory of a written topic is reserved whole from the start and never made
+      --  again: what does not fit is an error. What real time needs.
+      Fixed : Boolean := False;
    end record;
 
    Default_Options : constant Options := (others => <>);

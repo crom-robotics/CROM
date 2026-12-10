@@ -31,8 +31,10 @@ Between components on the same machine the data never leaves shared memory.
 - **No daemon in the data path.** Components keep exchanging data if `cromd` is not running.
 - **Waiting does not poll.** A reader that waits sleeps in the kernel and is woken by the
   publication.
-- **Bounded messages.** A writer declares the largest message it will publish (64 KiB by
-  default). A larger one is refused with an error that says both sizes; nothing is published.
+- **Memory that fits the messages.** A topic takes what its type needs: a bounded type
+  its largest message, any other a small start that grows when a message does not fit.
+  Declared `fixed`, it is reserved whole and never grows, for real time: a larger message
+  is refused with an error that says both sizes, and nothing is published.
 
 ## Several writers, several readers
 

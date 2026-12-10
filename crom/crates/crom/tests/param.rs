@@ -701,7 +701,8 @@ fn parameter_memory(dir: &std::path::Path, node: &str) -> u64 {
             let name = e.file_name().to_string_lossy().into_owned();
             name.starts_with(&prefix) && name.contains("_crom_reply")
         })
-        .map(|e| e.metadata().unwrap().len())
+        // What is really taken: the pages written, not the length of the files.
+        .map(|e| std::os::unix::fs::MetadataExt::blocks(&e.metadata().unwrap()) * 512)
         .sum()
 }
 

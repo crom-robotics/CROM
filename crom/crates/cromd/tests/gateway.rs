@@ -480,10 +480,12 @@ fn external_data_reaches_local_readers() {
     // Counted after the sample is in shared memory: the count may trail the reader.
     f.wait_stats("the sample to be counted", |s| s.forwarded_in >= 1);
 
-    // Larger than the reader asked for: discarded and counted, nothing breaks.
-    publisher.put(&encode_text(&"x".repeat(500)), Some(&stamped.encode())).unwrap();
-    f.wait_stats("the oversized sample to be dropped", |s| s.dropped_in == 1);
-    assert_eq!(input.get().unwrap(), Some(&Text("from outside".into())));
+    // Larger than the reader asked for: the slot grows for it (D-85), nothing is dropped.
+    let long = "x".repeat(500);
+    publisher.put(&encode_text(&long), Some(&stamped.encode())).unwrap();
+    let got = eventually("the long sample", || input.get().unwrap().filter(|t| t.0 == long).cloned());
+    assert_eq!(got.0, long);
+    assert_eq!(f.stats().dropped_in, 0);
 
     // Without attachment the stamp is the arrival time.
     publisher.put(&encode_text("no metadata"), None).unwrap();
@@ -545,7 +547,7 @@ fn local_and_external_writers_share_a_topic() {
     assert_eq!(got.0, "external");
     assert_eq!(input.writers(), 2);
     assert_eq!(crom_shm::writers(&f.dir, "/chatter").unwrap().len(), 2);
-    assert!(crom_shm::writers(&f.dir, "/chatter").unwrap().contains(&cromd::GATEWAY_WRITER.to_string()));
+    assert!(crom_shm::writers(&f.dir, "/chatter").unwrap().iter().any(|w| crom_core::endpoint::is_gateway(w)));
 
     // Both keep arriving, each from its writer.
     f.settle();
@@ -601,7 +603,7 @@ fn what_the_gateway_sends_out_does_not_come_back_in() {
     let s = f.stats();
     assert_eq!((s.forwarded_in, s.dropped_in, s.errors), (0, 0, 0));
     assert_eq!(input.writers(), 1, "the gateway wrote nothing into the topic");
-    assert!(!crom_shm::writers(&f.dir, "/echo").unwrap().contains(&cromd::GATEWAY_WRITER.to_string()));
+    assert!(!crom_shm::writers(&f.dir, "/echo").unwrap().iter().any(|w| crom_core::endpoint::is_gateway(w)));
 }
 
 #[test]

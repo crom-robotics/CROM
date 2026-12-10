@@ -62,7 +62,8 @@ def test_set_then_get(domain):
     component = domain.component('node')
     out = component.connect_out(String, '/chatter')
     reader = component.connect('std_msgs/msg/String', 'chatter')
-    assert (out.topic, reader.topic, out.capacity) == ('/chatter', '/chatter', 64 * 1024)
+    # A string has no largest size: a small start, which grows.
+    assert (out.topic, reader.topic, out.capacity) == ('/chatter', '/chatter', 4096)
     # Its one reader, from the moment it connects.
     assert out.readers == 1
     assert component.connect_out(String, '/nobody').readers == 0
@@ -214,15 +215,15 @@ def test_failures_are_exceptions_with_their_kind(domain):
         assert status_of(component.connect, not_a_type, '/t') == crom.Status.ARGUMENT
     assert status_of(component.connect, String, '/t', options={'capacity': 1}) == crom.Status.ARGUMENT
     for bad in (crom.Options(capacity=-1), crom.Options(max_readers=2**32), crom.Options(depth=1.5),
-                crom.Options(capacity=True)):
+                crom.Options(capacity=True), crom.Options(wait_free_readers=-1)):
         assert status_of(component.connect_out, String, '/t', bad) == crom.Status.ARGUMENT
 
     # A topic that exists with another type.
     out = component.connect_out(String, '/typed')
     assert status_of(component.connect, 'std_msgs/msg/Empty', '/typed') == crom.Status.TYPE_MISMATCH
 
-    # A message larger than the topic: refused with both sizes, nothing published.
-    small = component.connect_out(String, '/small', crom.Options(capacity=16))
+    # A message larger than a fixed topic: refused with both sizes, nothing published.
+    small = component.connect_out(String, '/small', crom.Options(capacity=16, fixed=True))
     reader = component.connect(String, '/small')
     with pytest.raises(crom.Error, match='16') as caught:
         small.set(String(data='this text does not fit in sixteen bytes'))
@@ -231,6 +232,13 @@ def test_failures_are_exceptions_with_their_kind(domain):
     assert small.set(String(data='1234567')) == 1, 'exactly the capacity fits'
     assert status_of(small.set, String(data='12345678')) == crom.Status.TOO_LARGE
     assert reader.get().data == '1234567'
+
+    # An elastic topic (the default) makes room instead, with no gap in the numbering.
+    roomy = component.connect_out(String, '/roomy', crom.Options(capacity=16))
+    roomy_reader = component.connect(String, '/roomy')
+    assert roomy.set(String(data='short')) == 1
+    assert roomy.set(String(data='z' * 5000)) == 2
+    assert roomy_reader.get().data == 'z' * 5000
 
     # Values that are not the message of the topic, or cannot be encoded.
     for wrong in (None, 'text', Image(), {'data': 'x'}):
@@ -290,7 +298,7 @@ def test_images_travel_whole(domain):
     out.set(image)
     reader.get()
     assert kept.encoding == 'rgb8' and len(kept.data) == len(image.data)
-    exact = component.connect_out(Image, '/exact', crom.Options(capacity=len(image.encode()) - 1))
+    exact = component.connect_out(Image, '/exact', crom.Options(capacity=len(image.encode()) - 1, fixed=True))
     assert status_of(exact.set, image) == crom.Status.TOO_LARGE
 
 
@@ -1251,7 +1259,7 @@ def test_what_is_wrong_with_a_service_is_reported_and_harms_nobody(domain):
     assert client.take() == (5, AddTwoInts.Response(sum=10))
 
     # A request that does not fit is refused and uses no number.
-    tight = node.client(AddTwoInts, '/tight', crom.Options(capacity=16))
+    tight = node.client(AddTwoInts, '/tight', crom.Options(capacity=16, fixed=True))
     assert status_of(tight.call, AddTwoInts.Request(a=1, b=2)) == crom.Status.TOO_LARGE
 
     # Closed, they refuse to work.

@@ -15,7 +15,7 @@
 //! What the map shows: a box per component or node, a link per connection, each with how
 //! it is doing. Made from the same views `ps`, `top` and `why` read.
 
-use crate::monitor::{self, CycleRow, LocalSlot, View, GATEWAY_WRITER, NOBODY};
+use crate::monitor::{self, is_gateway, CycleRow, LocalSlot, View, NOBODY};
 use crom_core::endpoint::{Direction, REPLY_SUFFIX, REQUEST_SUFFIX};
 use crom_core::graph::GraphKind;
 use std::collections::{BTreeMap, BTreeSet};
@@ -306,7 +306,7 @@ pub fn model(before: Option<&View>, now: &View, all: bool) -> Model {
             let mut writers: Vec<String> = now
                 .slots
                 .iter()
-                .filter(|s| s.topic == edge.topic && s.writer != GATEWAY_WRITER && s.info.writer_alive)
+                .filter(|s| s.topic == edge.topic && !is_gateway(&s.writer) && s.info.writer_alive)
                 .map(|s| now.writer_node(s))
                 .collect();
             writers.extend(now.outside_of(GraphKind::Publisher, &edge.topic).iter().map(|e| monitor::outside_label(e)));
@@ -335,10 +335,10 @@ pub fn model(before: Option<&View>, now: &View, all: bool) -> Model {
             // The slot this connection reads: its writer's, or the one the daemon brings in.
             let slot = now.slots.iter().find(|s| {
                 s.topic == edge.topic
-                    && if edge.via == "cromd" && edge.from != NOBODY && s.writer == GATEWAY_WRITER {
+                    && if edge.via == "cromd" && edge.from != NOBODY && is_gateway(&s.writer) {
                         true
                     } else {
-                        s.writer != GATEWAY_WRITER && now.writer_node(s) == from
+                        !is_gateway(&s.writer) && now.writer_node(s) == from
                     }
             });
             let rate = slot.map_or(0.0, |s| slot_rate(before, now, topic_slots, s));

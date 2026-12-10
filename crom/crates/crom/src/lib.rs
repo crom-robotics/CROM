@@ -73,6 +73,7 @@ mod rate;
 mod remap;
 mod run;
 mod service;
+pub mod shape;
 pub mod tf;
 
 pub mod daemon;

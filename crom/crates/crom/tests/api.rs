@@ -270,7 +270,8 @@ fn a_reader_attaches_when_the_writer_appears_later() {
 fn several_readers_see_the_same_values() {
     let t = TestDomain::new();
     let mut c = t.component("node");
-    let mut out = c.connect_out::<Counter>("/count").unwrap();
+    let options = Options { max_readers: 8, ..Options::default() };
+    let mut out = c.connect_out_with::<Counter>("/count", options).unwrap();
     let mut readers: Vec<_> = (0..8).map(|_| c.connect::<Counter>("/count").unwrap()).collect();
     for value in 1..=3 {
         out.set(&Counter { value, x: value as f64 }).unwrap();
@@ -278,7 +279,7 @@ fn several_readers_see_the_same_values() {
             assert_eq!(r.get().unwrap(), Some(&Counter { value, x: value as f64 }));
         }
     }
-    // The ninth exceeds the default limit of 8.
+    // The ninth exceeds the limit declared.
     assert!(matches!(c.connect::<Counter>("/count"), Err(Error::Shm(crom_shm::Error::TooManyReaders))));
     // Dropping one frees its place.
     readers.pop();
@@ -642,10 +643,101 @@ fn type_clashes_are_reported() {
 }
 
 #[test]
+fn a_message_that_does_not_fit_makes_an_elastic_output_larger() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let options = Options { history: 16, ..Options::with_capacity(16) };
+    let mut out = c.connect_out_with::<Text>("/grows", options).unwrap();
+    let mut every = c.connect::<Text>("/grows").unwrap();
+    let mut latest = c.connect::<Text>("/grows").unwrap();
+    let (small, first) = (out.capacity(), slots(&t, "/grows"));
+    assert_eq!(out.set(&Text("a".into())).unwrap(), 1);
+    let big = "x".repeat(3 * small);
+    // Published, numbered after the last, in a larger slot that replaced the first.
+    assert_eq!(out.set(&Text(big.clone())).unwrap(), 2);
+    assert!(out.capacity() > big.len() && out.capacity().is_power_of_two(), "{}", out.capacity());
+    assert_eq!(out.set(&Text("b".into())).unwrap(), 3);
+    let now = slots(&t, "/grows");
+    assert_eq!(now.len(), 1);
+    assert_ne!(now, first, "a new writer took over");
+    // Who takes everything gets everything, in order, with no gap; who takes the
+    // latest gets the latest.
+    let mut got = Vec::new();
+    every.drain(|m, info| got.push((m.0.clone(), info.seq))).unwrap();
+    assert_eq!(got, [("a".to_string(), 1), (big, 2), ("b".to_string(), 3)]);
+    assert_eq!(latest.get().unwrap(), Some(&Text("b".into())));
+    // A reader that arrives now finds the larger slot.
+    let mut late = c.connect::<Text>("/grows").unwrap();
+    assert_eq!(late.get().unwrap(), Some(&Text("b".into())));
+}
+
+#[test]
+fn readers_holding_every_buffer_make_an_elastic_output_add_buffers() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut out = c.connect_out::<Counter>("/held").unwrap();
+    let mut readers: Vec<_> = (0..12).map(|_| c.connect::<Counter>("/held").unwrap()).collect();
+    // Each reader keeps the value it took, and the buffer under it, while the writer
+    // goes on: the writer never runs out, it makes room.
+    for (value, reader) in (1..=12).zip(&mut readers) {
+        assert_eq!(out.set(&Counter { value, x: 0.0 }).unwrap(), value);
+        let got = eventually("the reader to take its value", || reader.get().unwrap().cloned());
+        assert_eq!(got.value, value);
+    }
+    assert_eq!(out.set(&Counter { value: 13, x: 0.0 }).unwrap(), 13);
+    for reader in &mut readers {
+        assert_eq!(eventually("the last value", || reader.get().unwrap().cloned()).value, 13);
+    }
+}
+
+#[test]
+fn a_fixed_output_never_grows() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    // Fixed needs to know its size: from the type, or declared.
+    match c.connect_out_with::<Text>("/f", Options { fixed: true, ..Options::default() }) {
+        Err(Error::Options { topic, reason }) => {
+            assert_eq!(topic, "/f");
+            assert!(reason.contains("capacity"), "{reason}");
+        }
+        other => panic!("expected an options error, got {other:?}"),
+    }
+    let options = Options { fixed: true, wait_free_readers: 2, ..Options::with_capacity(64) };
+    let mut out = c.connect_out_with::<Counter>("/f", options).unwrap();
+    let first = slots(&t, "/f");
+    let mut readers: Vec<_> = (0..3).map(|_| c.connect::<Counter>("/f").unwrap()).collect();
+    // Two readers, as declared, are never waited for: 4 buffers, one latest and one free.
+    for (value, reader) in (1..=2).zip(&mut readers) {
+        out.set(&Counter { value, x: 0.0 }).unwrap();
+        assert_eq!(reader.get().unwrap().unwrap().value, value);
+    }
+    out.set(&Counter { value: 3, x: 0.0 }).unwrap();
+    assert_eq!(readers[2].get().unwrap().unwrap().value, 3);
+    // A third holding one is beyond what was declared: no room, and no growing.
+    out.set(&Counter { value: 4, x: 0.0 }).unwrap();
+    assert!(matches!(out.set(&Counter { value: 5, x: 0.0 }), Err(Error::Shm(crom_shm::Error::NoFreeBuffer))));
+    assert_eq!(slots(&t, "/f"), first);
+}
+
+#[test]
+fn an_elastic_output_starts_from_the_size_of_its_type() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    // Bounded: its largest message, exactly; never grows. Not bounded: a small start.
+    let counter = c.connect_out::<Counter>("/bounded").unwrap();
+    assert_eq!(counter.capacity(), 4 + 8 + 8);
+    let text = c.connect_out::<Text>("/unbounded").unwrap();
+    assert_eq!(text.capacity(), 4096);
+    // Declared wins.
+    let declared = c.connect_out_with::<Counter>("/declared", Options::with_capacity(1000)).unwrap();
+    assert_eq!(declared.capacity(), 1000);
+}
+
+#[test]
 fn oversized_messages_are_refused_without_harm() {
     let t = TestDomain::new();
     let mut c = t.component("node");
-    let mut out = c.connect_out_with::<Text>("/small", Options::with_capacity(16)).unwrap();
+    let mut out = c.connect_out_with::<Text>("/small", Options { fixed: true, ..Options::with_capacity(16) }).unwrap();
     let mut input = c.connect::<Text>("/small").unwrap();
     assert!(out.capacity() >= 16);
     let fits = "x".repeat(out.capacity() - 9);
@@ -763,6 +855,8 @@ fn endpoints_are_recorded_for_the_daemon() {
         transient_local: true,
         history: 0,
         local: false,
+        wait_free_readers: 0,
+        fixed: false,
     };
     let out = c.connect_out_with::<Text>("status", options).unwrap();
     let input = c.connect::<Counter>("/count").unwrap();
@@ -901,7 +995,8 @@ fn an_image_larger_than_the_topic_is_refused_with_its_size() {
     use crom::msg::sensor::Image;
     let t = TestDomain::new();
     let mut c = t.component("camera");
-    let mut out = c.connect_out_with::<Image>("/image", Options::with_capacity(256)).unwrap();
+    let mut out =
+        c.connect_out_with::<Image>("/image", Options { fixed: true, ..Options::with_capacity(256) }).unwrap();
     let mut input = c.connect::<Image>("/image").unwrap();
     let capacity = out.capacity();
     // Everything but the pixels takes 48 bytes in this image: CDR header, stamp,
@@ -1462,7 +1557,8 @@ fn the_domain_is_private_to_the_user() {
 #[test]
 fn defaults() {
     let o = Options::default();
-    assert_eq!((o.capacity, o.max_readers, o.depth, o.reliable, o.transient_local), (65536, 8, 10, true, false));
+    assert_eq!((o.capacity, o.max_readers, o.depth, o.reliable, o.transient_local), (0, 64, 10, true, false));
+    assert_eq!((o.wait_free_readers, o.fixed, o.history, o.local), (0, false, 0, false));
     assert_eq!(Options::with_capacity(1), Options { capacity: 1, ..o });
 }
 

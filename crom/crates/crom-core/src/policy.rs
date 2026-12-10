@@ -142,6 +142,7 @@ mod tests {
             ros_type: "std_msgs/msg/String".into(),
             type_hash: TypeHash::parse(&format!("RIHS01_{}", "0".repeat(64))).unwrap(),
             capacity: 1,
+            limit: 0,
             depth: 1,
             reliable: true,
             transient_local: false,

@@ -174,7 +174,7 @@ fn topic_information() {
     );
     assert!(info.contains("Subscribers: 2\n"), "{info}");
     assert_eq!(
-        info.matches(&format!("  /planner (pid {pid}, capacity 65536 B, reliable, volatile, depth 10)\n")).count(),
+        info.matches(&format!("  /planner (pid {pid}, capacity 4096 B, reliable, volatile, depth 10)\n")).count(),
         2
     );
 

@@ -57,10 +57,12 @@ _WAIT_SLICE = 0.1
 class Options:
     """Settings of one connection."""
 
-    #: Largest message in bytes. Writers size their buffers with it.
-    capacity: int = 64 * 1024
+    #: Largest message in bytes. Zero (the default): what its type says if it has a
+    #: largest size, and otherwise a small start that grows when a message does not fit.
+    #: Declared, it is where an elastic topic starts, and all there is in a fixed one.
+    capacity: int = 0
     #: How many readers a written topic admits at once.
-    max_readers: int = 8
+    max_readers: int = 64
     #: History depth announced on the ROS graph.
     depth: int = 10
     #: Reliable (default) or best effort, as announced on the ROS graph.
@@ -73,17 +75,25 @@ class Options:
     #: Never leaves this machine: an output is not sent outside, an input is not fed from
     #: outside, even when a node outside publishes the topic.
     local: bool = False
+    #: How many readers reading at once the writer never waits for. Zero (the default): a
+    #: few to start with, more if they are needed; in a fixed topic, eight.
+    wait_free_readers: int = 0
+    #: The memory of a written topic is reserved whole from the start and never made
+    #: again: what does not fit is an error. What real time needs.
+    fixed: bool = False
 
     def _to_c(self):
         for name, limit in (
-                ('capacity', 2**63), ('max_readers', 2**32), ('depth', 2**32), ('history', 2**32)):
+                ('capacity', 2**63), ('max_readers', 2**32), ('depth', 2**32), ('history', 2**32),
+                ('wait_free_readers', 2**32)):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < limit:
                 raise Error(Status.ARGUMENT, f'options: {name} must be a non-negative integer')
         return _lib.COptions(
             capacity=self.capacity, max_readers=self.max_readers, depth=self.depth,
             reliable=bool(self.reliable), transient_local=bool(self.transient_local),
-            local=bool(self.local), history=self.history)
+            local=bool(self.local), history=self.history,
+            wait_free_readers=self.wait_free_readers, fixed=bool(self.fixed))
 
 
 @dataclasses.dataclass(frozen=True)

@@ -14,7 +14,7 @@
 
 //! Outputs that keep their last messages: a reader that drains the topic misses none.
 
-use crom::{Component, Domain, Message, MessageError, Options};
+use crom::{Component, Domain, Error, Message, MessageError, Options};
 use crom_idl::MemorySource;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -200,9 +200,17 @@ fn writers_with_and_without_history_share_a_topic() {
     assert_eq!(writers.len(), 3);
     assert_eq!(input.get().unwrap(), Some(&Text("other 3".into())));
 
-    // A message that does not fit is refused by the topic, and the history does not get it.
-    assert!(keeper.set(&Text("x".repeat(300))).is_err());
+    // A message that does not fit a fixed output is refused, and its history does not get it.
+    let mut strict = c.connect_out_with::<Text>("/mixed", Options { fixed: true, ..kept(16) }).unwrap();
+    assert!(matches!(strict.set(&Text("x".repeat(300))), Err(Error::TooLarge { .. })));
     assert_eq!(input.drain(|_, _| panic!("a refused message was delivered")).unwrap(), 0);
+    drop(strict);
+    // An elastic one makes room for it, and it arrives with the rest.
+    let big = "y".repeat(300);
+    keeper.set(&Text(big.clone())).unwrap();
+    let mut got = Vec::new();
+    assert_eq!(input.drain(|m, _| got.push(m.0.clone())).unwrap(), 1);
+    assert_eq!(got, [big]);
     // A bad message among good ones: the others are delivered, and it is reported.
     let mut raw = c.connect_out_bytes("/mixed", TEXT, kept(4)).unwrap();
     keeper.set(&Text("good 1".into())).unwrap();

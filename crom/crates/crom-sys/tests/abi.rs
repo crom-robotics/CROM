@@ -105,7 +105,8 @@ fn versions_and_defaults() {
     let header = include_str!("../include/crom/crom.h");
     assert!(header.contains(&format!("#define CROM_ABI_VERSION {ABI_VERSION}u")), "header and library disagree");
     let o = crom_options_default();
-    assert_eq!((o.capacity, o.max_readers, o.depth, o.reliable, o.transient_local), (65536, 8, 10, true, false));
+    assert_eq!((o.capacity, o.max_readers, o.depth, o.reliable, o.transient_local), (0, 64, 10, true, false));
+    assert_eq!((o.wait_free_readers, o.fixed, o.history, o.local), (0, false, 0, false));
 }
 
 #[test]
@@ -150,7 +151,8 @@ fn set_take_latest_and_drain() {
     unsafe {
         assert_eq!(CStr::from_ptr(crom_in_topic(input)).to_str(), Ok("/t"));
         assert_eq!(CStr::from_ptr(crom_out_topic(out)).to_str(), Ok("/t"));
-        assert_eq!(crom_out_capacity(out), 65536);
+        // A string has no largest size: a small start, which grows.
+        assert_eq!(crom_out_capacity(out), 4096);
         // The input reads every writer of its topic.
         assert_eq!((crom_out_readers(out), crom_out_readers(other), crom_out_readers(null())), (1, 1, 0));
     }
@@ -203,7 +205,7 @@ fn set_take_latest_and_drain() {
 fn writing_in_place() {
     let t = TestDir::new();
     let component = t.component("node");
-    let options = crom_options_t { capacity: 32, ..crom_options_default() };
+    let options = crom_options_t { capacity: 32, fixed: true, ..crom_options_default() };
     let out = connect_out(component, "/in_place", Some(options));
     let input = connect_in(component, "/in_place");
 
@@ -241,6 +243,45 @@ fn writing_in_place() {
             assert!(!last_error().is_empty());
         }
     }
+    unsafe {
+        crom_in_destroy(input);
+        crom_out_destroy(out);
+        crom_component_destroy(component);
+    }
+}
+
+#[test]
+fn writing_in_place_into_an_elastic_output_grows_it() {
+    let t = TestDir::new();
+    let component = t.component("node");
+    let options = crom_options_t { capacity: 32, ..crom_options_default() };
+    let out = connect_out(component, "/elastic", Some(options));
+    let input = connect_in(component, "/elastic");
+    // Says how much it needs; fills only when the buffer is large enough.
+    unsafe extern "C" fn fill(buffer: *mut u8, capacity: usize, user: *mut c_void) -> i64 {
+        let (wanted, calls) = unsafe { &mut *user.cast::<(i64, u32)>() };
+        *calls += 1;
+        if *wanted as usize <= capacity {
+            unsafe { std::ptr::write_bytes(buffer, 0x6b, *wanted as usize) };
+        }
+        *wanted
+    }
+    let mut seq = 0;
+    for (wanted, calls) in [(10i64, 1u32), (1000, 2), (900, 1), (5000, 2)] {
+        let mut state = (wanted, 0u32);
+        let got = unsafe { crom_out_set_with(out, Some(fill), (&mut state as *mut (i64, u32)).cast(), &mut seq) };
+        assert_eq!(got, CROM_OK, "{wanted}: {}", last_error());
+        assert_eq!(state.1, calls, "{wanted}: called again only to grow");
+        let (bytes, _) = sample(crom_in_take, input).expect("published");
+        assert_eq!(bytes, vec![0x6b; wanted as usize]);
+    }
+    assert_eq!(seq, 4, "numbered with no gap across the growth");
+    assert!(unsafe { crom_out_capacity(out) } >= 5000);
+    // Past what the store takes: refused, as too large.
+    let mut state = (i64::MAX, 0u32);
+    let got = unsafe { crom_out_set_with(out, Some(fill), (&mut state as *mut (i64, u32)).cast(), &mut seq) };
+    assert_eq!(got, CROM_ERR_TOO_LARGE, "{}", last_error());
+    assert_eq!(seq, 4);
     unsafe {
         crom_in_destroy(input);
         crom_out_destroy(out);
@@ -473,6 +514,17 @@ fn bad_text_and_bad_values_are_refused() {
                 unsafe { crom_connect_out(component, good.as_ptr(), ty.as_ptr(), holder.as_ptr(), &mut out_out) };
             assert_eq!(status, CROM_ERR_ARGUMENT, "flag {which} = {garbage}");
         }
+        // And `fixed`, at the end.
+        let fixed_offset = {
+            let probe = crom_options_default();
+            std::ptr::addr_of!(probe.fixed) as usize - std::ptr::addr_of!(probe) as usize
+        };
+        let mut bytes = raw;
+        bytes[fixed_offset] = garbage;
+        let mut holder = std::mem::MaybeUninit::<crom_options_t>::uninit();
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), holder.as_mut_ptr().cast::<u8>(), bytes.len()) };
+        let status = unsafe { crom_connect_out(component, good.as_ptr(), ty.as_ptr(), holder.as_ptr(), &mut out_out) };
+        assert_eq!(status, CROM_ERR_ARGUMENT, "fixed = {garbage}");
     }
     // Options out of range for the store are its error, not a crash.
     let huge = crom_options_t { capacity: usize::MAX, ..options };
@@ -495,7 +547,7 @@ fn bad_text_and_bad_values_are_refused() {
 fn type_clashes_and_full_topics() {
     let t = TestDir::new();
     let component = t.component("node");
-    let narrow = crom_options_t { max_readers: 1, capacity: 16, ..crom_options_default() };
+    let narrow = crom_options_t { max_readers: 1, capacity: 16, fixed: true, ..crom_options_default() };
     let out = connect_out(component, "/t", Some(narrow));
     let (topic, other_type) = (c("/t"), c("std_msgs/msg/Int32"));
     let mut input = null_mut();

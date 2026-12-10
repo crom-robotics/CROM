@@ -47,7 +47,7 @@ pub(crate) const REG_ENTRY_SIZE: usize = 16;
 /// Bytes of a hazard segment.
 pub(crate) const HAZ_SIZE: usize = 64;
 /// Largest payload capacity accepted (1 TiB), keeps arithmetic far from overflow.
-pub(crate) const MAX_CAPACITY: usize = 1 << 40;
+pub const MAX_CAPACITY: usize = 1 << 40;
 
 /// Header of a data segment. Plain fields are immutable once published.
 #[repr(C)]

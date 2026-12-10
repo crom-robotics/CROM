@@ -15,15 +15,15 @@
 //! Reading and writing topics.
 
 use crate::clock::Clock;
-use crate::component::Options;
 use crate::control::{ControlPort, Taken};
 use crate::error::{Error, MessageError};
 use crate::run::{Port, PortState};
+use crate::shape::Shape;
 use crom_core::domain::Domain;
 use crom_core::endpoint::{EndpointFile, EndpointRecord};
 use crom_idl::cdr::{Codec, Value};
 use crom_idl::TypeHash;
-use crom_shm::{Epoch, HistoryReader, HistoryWriter, Reader, Writer, WriterConfig};
+use crom_shm::{Epoch, HistoryReader, HistoryWriter, Reader, Writer};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -234,7 +234,7 @@ impl Sources {
             if self.list.iter().any(|s| s.writer == *writer) {
                 continue;
             }
-            if self.local && writer == crom_core::endpoint::GATEWAY_WRITER {
+            if self.local && crom_core::endpoint::is_gateway(writer) {
                 continue;
             }
             let slot = crom_shm::slot_name(&self.topic, writer).map_err(Error::Shm)?;
@@ -771,7 +771,8 @@ fn writer_id() -> String {
 #[derive(Debug)]
 pub(crate) struct RawOut {
     domain: Domain,
-    options: Options,
+    // Its memory, as it is now (see `shape`).
+    shape: Shape,
     record: EndpointRecord,
     // Dropped before the writer: the record is gone when closing the slot announces it.
     _file: EndpointFile,
@@ -787,13 +788,13 @@ pub(crate) struct RawOut {
 }
 
 impl RawOut {
-    pub(crate) fn create(domain: &Domain, record: EndpointRecord, options: &Options) -> Result<Self, Error> {
-        let (record, writer, history, file) = Self::open(domain, record, options)?;
+    pub(crate) fn create(domain: &Domain, record: EndpointRecord, shape: Shape) -> Result<Self, Error> {
+        let (record, writer, history, file) = Self::open(domain, record, &shape)?;
         let clock = Clock::of(domain)?;
         let control = ControlPort::attach(&domain.control_dir(), &record, crom_shm::control::PortKind::Output);
         Ok(RawOut {
             domain: domain.clone(),
-            options: *options,
+            shape,
             record,
             writer,
             history,
@@ -807,9 +808,9 @@ impl RawOut {
     fn open(
         domain: &Domain,
         record: EndpointRecord,
-        options: &Options,
+        shape: &Shape,
     ) -> Result<(EndpointRecord, Writer, Option<HistoryWriter>, EndpointFile), Error> {
-        let record = EndpointRecord { slot: writer_id(), ..record };
+        let record = EndpointRecord { slot: writer_id(), capacity: shape.capacity as u64, ..record };
         let base = domain.shm_dir();
         let wrap = |e| shm_error(&record.topic, &record.ros_type, e);
         // What writers that died left in the topic goes away when a new one arrives.
@@ -819,18 +820,7 @@ impl RawOut {
             }
         }
         let slot = crom_shm::slot_name(&record.topic, &record.slot).map_err(wrap)?;
-        let config = WriterConfig::new(options.capacity, options.max_readers);
-        // With a history, it is there before the slot is: a reader that finds the slot
-        // finds its history.
-        let (writer, history) = match options.history {
-            0 => (Writer::create(base, &slot, &record.type_hash.0, config).map_err(wrap)?, None),
-            depth => {
-                let (writer, history) =
-                    Writer::create_with_history(base, &slot, &record.type_hash.0, config, depth as usize)
-                        .map_err(wrap)?;
-                (writer, Some(history))
-            }
-        };
+        let (writer, history) = shape.create(base, &slot, &record.type_hash.0).map_err(wrap)?;
         // Announced only once the slot really exists, and the change told again: who looked
         // when the slot appeared did not find the record yet.
         let file = EndpointFile::publish(&domain.endpoints_dir(), &record)?;
@@ -849,7 +839,7 @@ impl RawOut {
         let node = crom_core::names::node_fqn(&self.record.namespace, &self.record.node)?;
         crate::sealed::check_remap(self.domain.shm_dir(), &node, &topic)?;
         let record = EndpointRecord { topic, ..self.record.clone() };
-        let (record, writer, history, file) = Self::open(&self.domain, record, &self.options)?;
+        let (record, writer, history, file) = Self::open(&self.domain, record, &self.shape)?;
         self.record = record;
         // The old record goes before the old slot, whose closing announces it.
         self._file = file;
@@ -861,15 +851,14 @@ impl RawOut {
         Ok(())
     }
 
-    /// Writes messages of up to `capacity` bytes from now on: a new writer of the same
-    /// topic, which its readers find as any writer that arrives; the old one goes. On
-    /// error nothing changes.
-    pub(crate) fn grow(&mut self, capacity: usize) -> Result<(), Error> {
-        let options = Options { capacity, ..self.options };
-        let record = EndpointRecord { capacity: capacity as u64, ..self.record.clone() };
-        let (record, writer, history, file) = Self::open(&self.domain, record, &options)?;
+    /// Writes with memory of shape `shape` from now on: a new writer of the same topic,
+    /// which its readers find as any writer that arrives; the old one goes. On error
+    /// nothing changes.
+    fn reshape(&mut self, shape: Shape) -> Result<(), Error> {
+        let (record, mut writer, history, file) = Self::open(&self.domain, self.record.clone(), &shape)?;
+        writer.continue_from(self.writer.seq());
         self.record = record;
-        self.options = options;
+        self.shape = shape;
         // The old record goes before the old slot, whose closing announces it.
         self._file = file;
         self.writer = writer;
@@ -902,7 +891,16 @@ impl RawOut {
     pub(crate) fn set(&mut self, bytes: &[u8]) -> Result<u64, Error> {
         self.outside();
         let stamp = self.clock.now_ns();
-        let seq = self.writer.set(bytes, stamp).map_err(|e| shm_error(&self.record.topic, &self.record.ros_type, e))?;
+        let seq = loop {
+            match self.writer.set(bytes, stamp) {
+                Ok(seq) => break seq,
+                // Not room enough: an elastic slot is made larger, and it goes there.
+                Err(e) => match self.shape.grow_for(&e) {
+                    Some(shape) => self.reshape(shape)?,
+                    None => return Err(shm_error(&self.record.topic, &self.record.ros_type, e)),
+                },
+            }
+        };
         if let Some(history) = &self.history {
             // It fits: the topic just took it.
             let _ = history.push(bytes, seq, stamp);
@@ -912,20 +910,37 @@ impl RawOut {
 
     /// Lends a buffer of the full capacity to `encode`, which returns how many
     /// bytes the message takes; publishes exactly those. Nothing is published
-    /// if `encode` fails or the message does not fit.
+    /// if `encode` fails or the message does not fit. In an elastic slot, a message that
+    /// does not fit makes it larger, and `encode` is called again.
     pub(crate) fn set_in_place(
         &mut self,
-        encode: impl FnOnce(&mut [u8]) -> Result<usize, MessageError>,
+        mut encode: impl FnMut(&mut [u8]) -> Result<usize, MessageError>,
     ) -> Result<u64, Error> {
         self.outside();
-        let capacity = self.writer.capacity();
-        let loan_seq = self.writer.seq() + 1;
-        let (topic, ros_type) = (&self.record.topic, &self.record.ros_type);
-        let mut loan = self.writer.loan(capacity).map_err(|e| shm_error(topic, ros_type, e))?;
-        let len = encode(&mut loan).map_err(|e| Error::Message { topic: topic.clone(), reason: e.0 })?;
-        if len > capacity {
-            return Err(Error::TooLarge { topic: topic.clone(), len, capacity });
-        }
+        let (mut loan, len, loan_seq) = loop {
+            let capacity = self.writer.capacity();
+            let loan_seq = self.writer.seq() + 1;
+            let room = match self.writer.loan(capacity) {
+                Ok(mut loan) => {
+                    let topic = &self.record.topic;
+                    let len = encode(&mut loan).map_err(|e| Error::Message { topic: topic.clone(), reason: e.0 })?;
+                    if len <= capacity {
+                        break (loan, len, loan_seq);
+                    }
+                    // Nothing published: the loan, unused from here on, is given back.
+                    self.shape.for_message(len).ok_or_else(|| Error::TooLarge {
+                        topic: topic.clone(),
+                        len,
+                        capacity,
+                    })?
+                }
+                Err(e) => match self.shape.grow_for(&e) {
+                    Some(shape) => shape,
+                    None => return Err(shm_error(&self.record.topic, &self.record.ros_type, e)),
+                },
+            };
+            self.reshape(room)?;
+        };
         loan.truncate(len);
         let stamp = self.clock.now_ns();
         if let Some(history) = &self.history {
@@ -1681,18 +1696,6 @@ impl BytesOut {
         BytesOut { raw }
     }
 
-    /// Publishes `bytes`, making room for them if they do not fit: for what the library
-    /// publishes for a component, small most of the time. See `RawOut::grow`.
-    pub(crate) fn set_growing(&mut self, bytes: &[u8]) -> Result<u64, Error> {
-        match self.raw.set(bytes) {
-            Err(Error::TooLarge { len, capacity, .. }) => {
-                self.raw.grow(len.next_power_of_two().max(capacity.saturating_mul(2)))?;
-                self.raw.set(bytes)
-            }
-            other => other,
-        }
-    }
-
     /// Fully qualified topic name.
     pub fn topic(&self) -> &str {
         self.raw.topic()
@@ -1715,8 +1718,9 @@ impl BytesOut {
 
     /// Lends a shared memory buffer of the full capacity to `fill`, which returns how
     /// many bytes it wrote; publishes exactly those, without copying them. Nothing is
-    /// published if `fill` fails or reports more than the capacity.
-    pub fn set_with(&mut self, fill: impl FnOnce(&mut [u8]) -> Result<usize, MessageError>) -> Result<u64, Error> {
+    /// published if `fill` fails or reports more than the capacity. An elastic output that
+    /// was too small grows to the size `fill` reported and calls it again.
+    pub fn set_with(&mut self, fill: impl FnMut(&mut [u8]) -> Result<usize, MessageError>) -> Result<u64, Error> {
         self.raw.set_in_place(fill)
     }
 

@@ -57,10 +57,18 @@ namespace crom
 /// Settings of one connection.
 struct Options
 {
-  /// Largest message in bytes. Writers size their buffers with it.
-  std::size_t capacity{64 * 1024};
+  /// Largest message in bytes. Zero (the default): what its type says if it has a largest
+  /// size, and otherwise a small start that grows when a message does not fit. Declared, it
+  /// is where an elastic topic starts, and all there is in a fixed one.
+  std::size_t capacity{0};
   /// How many readers a written topic admits at once.
-  std::uint32_t max_readers{8};
+  std::uint32_t max_readers{64};
+  /// How many of them reading at once the writer never waits for. Zero (the default): a
+  /// few to start with, more if they are needed; in a fixed topic, eight.
+  std::uint32_t wait_free_readers{0};
+  /// The memory of a written topic is reserved whole from the start and never made again:
+  /// what does not fit is an error. What real time needs.
+  bool fixed{false};
   /// History depth announced on the ROS graph.
   std::uint32_t depth{10};
   /// Reliable (default) or best effort, as announced on the ROS graph.
@@ -79,6 +87,14 @@ struct Options
   {
     Options options;
     options.capacity = capacity;
+    return options;
+  }
+
+  /// These options, for a topic whose memory is reserved whole and never made again.
+  Options as_fixed() const
+  {
+    Options options = *this;
+    options.fixed = true;
     return options;
   }
 };
@@ -123,6 +139,8 @@ inline crom_options_t to_c(const Options & options)
   c.reliable = options.reliable;
   c.transient_local = options.transient_local;
   c.local = options.local;
+  c.wait_free_readers = options.wait_free_readers;
+  c.fixed = options.fixed;
   return c;
 }
 

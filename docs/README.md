@@ -6,6 +6,7 @@ CROM is in its first steps: these pages describe what works today, and they chan
 |---|---|
 | [Getting started](getting-started.md) | Install, run a talker and a listener, mix them with ROS 2 nodes, look at the system |
 | [Features](features.md) | What CROM does and how it behaves: topics, writers and readers, ROS 2 graph, failures |
+| [Memory of a topic](memory.md) | How much shared memory a topic takes, how it grows, and fixed topics for real time |
 | [The `crom` command](cli.md) | Monitoring and inspection from the terminal |
 | [C++ API](api-cpp.md) | Components, inputs and outputs, generated messages |
 | [Python API](api-python.md) | Components, inputs and outputs, messages built at run time |

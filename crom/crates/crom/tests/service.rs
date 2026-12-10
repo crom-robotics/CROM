@@ -493,12 +493,14 @@ fn what_is_wrong_is_reported_and_harms_nobody() {
     assert_eq!(client.take().unwrap(), Some((2, AddResponse { sum: 7 })));
     assert_eq!((raw.take().unwrap(), server.serve(add).unwrap()), (None, 0));
 
-    // A request or an answer that does not fit is refused, and nothing is sent.
+    // A request or an answer larger than any of its type is refused, and nothing is sent.
     assert!(matches!(raw.call(&[0u8; 70_000]), Err(Error::TooLarge { .. })));
     let number = raw.call(&[0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]).unwrap();
-    let mut raw_server = c.serve_bytes("/small", Add::TYPE, Options::with_capacity(8)).unwrap();
+    // Fixed: what was declared is all there is. Elastic, it would make room.
+    let fixed = Options { fixed: true, ..Options::with_capacity(8) };
+    let mut raw_server = c.serve_bytes("/small", Add::TYPE, fixed).unwrap();
     assert_eq!(raw_server.capacity(), 8);
-    let mut small = c.client_bytes("/small", Add::TYPE, Options::with_capacity(8)).unwrap();
+    let mut small = c.client_bytes("/small", Add::TYPE, fixed).unwrap();
     small.call(&[1, 2, 3]).unwrap();
     let (request, ticket) = raw_server.take().unwrap().unwrap();
     assert_eq!(request, [1, 2, 3]);
@@ -697,7 +699,8 @@ fn a_server_handed_to_the_cycles_moves_when_a_cycle_begins() {
 fn a_client_too_many_is_told_who_decides_how_many_and_more_are_served_if_asked() {
     let t = TestDomain::new();
     let (mut server_side, mut client_side) = (t.component("server"), t.component("clients"));
-    let mut server = server_side.serve::<Add>("/add").unwrap();
+    let eight = Options { max_readers: 8, ..Options::default() };
+    let mut server = server_side.serve_with::<Add>("/add", eight).unwrap();
     let mut clients: Vec<_> = (0..8).map(|_| client_side.client::<Add>("/add").unwrap()).collect();
     // The ninth: refused when it is made, saying why and what to change.
     let Err(e) = client_side.client::<Add>("/add") else { panic!("a ninth client was let in") };
@@ -716,13 +719,13 @@ fn a_client_too_many_is_told_who_decides_how_many_and_more_are_served_if_asked()
 
     // A server that came after its clients: the one too many is told when it looks.
     let mut early: Vec<_> = (0..9).map(|_| client_side.client::<Add>("/late").unwrap()).collect();
-    let _late = server_side.serve::<Add>("/late").unwrap();
+    let _late = server_side.serve_with::<Add>("/late", eight).unwrap();
     let told: Vec<String> = early.iter_mut().filter_map(|c| c.take().err()).map(|e| e.to_string()).collect();
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].contains("its server has a place for no more clients"), "{told:?}");
 
-    // Served with room for more: they all get their answers.
-    let roomy = Options { max_readers: 16, ..Options::default() };
+    // Served with the default room: they all get their answers.
+    let roomy = Options::default();
     let mut server = server_side.serve_with::<Add>("/roomy", roomy).unwrap();
     let mut many: Vec<_> = (0..12).map(|_| client_side.client::<Add>("/roomy").unwrap()).collect();
     for (n, c) in many.iter_mut().enumerate() {

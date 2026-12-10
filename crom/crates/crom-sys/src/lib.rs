@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 8;
+pub const ABI_VERSION: u32 = 9;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -143,6 +143,10 @@ pub struct crom_options_t {
     pub local: bool,
     /// For an output: how many of its last messages are kept for readers that drain.
     pub history: u32,
+    /// Readers at once the writer never waits for.
+    pub wait_free_readers: u32,
+    /// Reserved whole, never made again.
+    pub fixed: bool,
 }
 
 /// Where a sample comes from.
@@ -181,7 +185,7 @@ impl From<Error> for Fail {
             Error::Message { .. } => CROM_ERR_MESSAGE,
             Error::Unanswered { .. } => CROM_ERR_UNANSWERED,
             Error::WouldBlock { .. } => CROM_ERR_WOULD_BLOCK,
-            Error::Parameter { .. } | Error::Cycle { .. } => CROM_ERR_ARGUMENT,
+            Error::Parameter { .. } | Error::Cycle { .. } | Error::Options { .. } => CROM_ERR_ARGUMENT,
             Error::Shm(_) => CROM_ERR_SHM,
             Error::Io(_) => CROM_ERR_IO,
         };
@@ -267,7 +271,14 @@ fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
             std::ptr::addr_of!((*pointer).local).cast::<u8>().read(),
         )
     };
-    if reliable > 1 || transient_local > 1 || local > 1 {
+    // SAFETY: as above.
+    let (wait_free_readers, fixed) = unsafe {
+        (
+            std::ptr::addr_of!((*pointer).wait_free_readers).read(),
+            std::ptr::addr_of!((*pointer).fixed).cast::<u8>().read(),
+        )
+    };
+    if reliable > 1 || transient_local > 1 || local > 1 || fixed > 1 {
         return Err(argument("options: a flag is neither true nor false"));
     }
     Ok(Options {
@@ -278,6 +289,8 @@ fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
         transient_local: transient_local == 1,
         history,
         local: local == 1,
+        wait_free_readers,
+        fixed: fixed == 1,
     })
 }
 
@@ -313,6 +326,8 @@ pub extern "C" fn crom_options_default() -> crom_options_t {
         transient_local: o.transient_local,
         local: o.local,
         history: o.history,
+        wait_free_readers: o.wait_free_readers,
+        fixed: o.fixed,
     }
 }
 
