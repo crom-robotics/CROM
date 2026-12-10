@@ -433,8 +433,25 @@ a generic kernel, real time with priority 80, 5 s, nothing else running), in mic
 | get, 320x240 rgb8 image | 3.1 | 8.9 | 31.3 | 56.1 |
 | late start of a cycle | 6.1 | 22.0 | 240.8 | 240.8 |
 
-What counts is the figure on the machine and kernel of the robot (`PREEMPT_RT`), with its
-own load: `crom_bench_wcet rt 60` there.
+The same laptop with the `PREEMPT_RT` kernel of Ubuntu 26.04 (`linux-realtime` 7.0),
+60 s at 1 kHz with priority 80, idle and with `stress-ng` on 15 of its 16 cores, next to
+`cyclictest` (the latency of the machine itself, without CROM):
+
+| | idle p99.99 | idle max | load p99.99 | load max |
+|---|---|---|---|---|
+| set, 64-byte string | 7.7 | 34.9 | 1.2 | 86.5 |
+| get, 64-byte string | 12.5 | 21.1 | 1.0 | 38.6 |
+| set, 320x240 rgb8 image | 33.4 | 64.4 | 10.2 | 60.6 |
+| get, 320x240 rgb8 image | 21.4 | 52.5 | 6.8 | 124.5 |
+| late start of a cycle | 470.1 | 523.2 | 332.8 | 553.5 |
+| `cyclictest`, the machine alone | | 481 | | 597 |
+
+The late start of a cycle is the latency of the machine: CROM adds nothing measurable to
+it. Idle is worse than loaded because idle cores sleep deep and wake late; a robot that
+needs less limits the sleep states of its processor (`intel_idle.max_cstate=1`, or
+`/dev/cpu_dma_latency`) and keeps the cores of its loops for them (`isolcpus`). What counts
+in the end is the figure on the robot itself, with its own load: `crom_bench_wcet rt 60`
+there.
 
 Whether the writers of a topic are alive (`has_writer`, `writers`) is known without asking
 the system either. Each process that writes has a word in shared memory that says it died,
