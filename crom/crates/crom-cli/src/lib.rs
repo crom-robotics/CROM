@@ -213,7 +213,15 @@ pub fn topic_info(domain: &Domain, topic: &str) -> Result<String, String> {
                 if r.transient_local { "transient local" } else { "volatile" },
                 r.depth
             );
-            let _ = writeln!(out, "  {node} (pid {}, capacity {} B, {qos})", r.pid, r.capacity);
+            // A writer says how its memory is: fixed, or growing, and how often it grew.
+            let memory = match (r.direction, r.fixed, r.grown) {
+                (Direction::Publisher, true, _) => ", fixed".to_string(),
+                (Direction::Publisher, false, 0) => ", grows".to_string(),
+                (Direction::Publisher, false, 1) => ", grows, made again once".to_string(),
+                (Direction::Publisher, false, n) => format!(", grows, made again {n} times"),
+                _ => String::new(),
+            };
+            let _ = writeln!(out, "  {node} (pid {}, capacity {} B{memory}, {qos})", r.pid, r.capacity);
         }
     }
     Ok(out)

@@ -30,8 +30,6 @@ use std::time::{Duration, Instant};
 /// How often the services are looked at while cycles run: a fast cycle does not pay for
 /// them every time.
 const POLL: Duration = Duration::from_millis(10);
-/// Transitions kept on `transition_event` for whoever looks later.
-const EVENTS: u32 = 16;
 
 // The states a managed node of ROS 2 is in while a transition runs.
 const CONFIGURING: u8 = 10;
@@ -148,10 +146,11 @@ impl LifecycleServices {
         let available_transitions = serve("get_available_transitions", "GetAvailableTransitions")?;
         let transition_graph = serve("get_transition_graph", "GetAvailableTransitions")?;
         let events = component
-            .connect_out_bytes_shared(
+            .connect_out_bytes_as(
                 &format!("{node}/transition_event"),
                 "lifecycle_msgs/msg/TransitionEvent",
-                Options { history: EVENTS, ..options },
+                options,
+                crate::shape::Class::Events,
             )
             .ok()?;
         Some(LifecycleServices {

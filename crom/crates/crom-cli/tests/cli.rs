@@ -158,7 +158,7 @@ fn topic_information() {
     let mut driver = t.component("/robot", "driver");
     let mut planner = t.component("/", "planner");
     let options = Options { capacity: 4096, depth: 5, reliable: false, transient_local: true, ..Options::default() };
-    let _out = driver.connect_out_dyn("/scan", "t/msg/Scan", options).unwrap();
+    let mut out = driver.connect_out_bytes("/scan", "t/msg/Scan", options).unwrap();
     let _a = planner.connect_dyn("/scan", "t/msg/Scan", Options::default()).unwrap();
     let _b = planner.connect_dyn("/scan", "t/msg/Scan", Options::default()).unwrap();
 
@@ -168,7 +168,7 @@ fn topic_information() {
     assert!(info.contains("Publishers: 1\n"), "{info}");
     assert!(
         info.contains(&format!(
-            "  /robot/driver (pid {pid}, capacity 4096 B, best effort, transient local, depth 5)\n"
+            "  /robot/driver (pid {pid}, capacity 4096 B, grows, best effort, transient local, depth 5)\n"
         )),
         "{info}"
     );
@@ -177,6 +177,21 @@ fn topic_information() {
         info.matches(&format!("  /planner (pid {pid}, capacity 4096 B, reliable, volatile, depth 10)\n")).count(),
         2
     );
+
+    // A message larger than its memory: made again, larger, and it says so.
+    let mut big = vec![0u8; 10_000];
+    big[1] = 1;
+    out.set(&big).unwrap();
+    let info = topic_info(&t.domain(), "/scan").unwrap();
+    assert!(info.contains("capacity 16384 B, grows, made again once, best effort"), "{info}");
+    out.set(&vec![0u8; 20_000]).unwrap();
+    let info = topic_info(&t.domain(), "/scan").unwrap();
+    assert!(info.contains("capacity 32768 B, grows, made again 2 times, best effort"), "{info}");
+    // A fixed one says that.
+    let fixed = Options { fixed: true, ..options };
+    let _kept = driver.connect_out_bytes("/scan", "t/msg/Scan", fixed).unwrap();
+    let info = topic_info(&t.domain(), "/scan").unwrap();
+    assert!(info.contains("capacity 4096 B, fixed, best effort"), "{info}");
 
     let err = topic_info(&t.domain(), "/nothing").unwrap_err();
     assert!(err.contains("/nothing"), "{err}");

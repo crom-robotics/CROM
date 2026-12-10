@@ -94,6 +94,8 @@ pub struct EndpointRecord {
     pub local: bool,
     /// A writer whose memory is reserved whole and never grows (D-85): what real time needs.
     pub fixed: bool,
+    /// How many times a writer made its memory again (larger, or fixed for real time).
+    pub grown: u32,
 }
 
 /// How the writer ids of what `cromd` brings from outside into a topic start:
@@ -152,9 +154,10 @@ impl EndpointRecord {
         let local = if self.local { "local=true\n" } else { "" };
         let limit = if self.limit > 0 { format!("limit={}\n", self.limit) } else { String::new() };
         let fixed = if self.fixed { "fixed=true\n" } else { "" };
+        let grown = if self.grown > 0 { format!("grown={}\n", self.grown) } else { String::new() };
         format!(
             "direction={}\npid={}\nnamespace={}\nnode={}\ntopic={}\ntype={}\nhash={}\ncapacity={}\ndepth={}\n\
-             reliable={}\ntransient_local={}\nbyte_buffer={}\nslot={}\n{local}{limit}{fixed}",
+             reliable={}\ntransient_local={}\nbyte_buffer={}\nslot={}\n{local}{limit}{fixed}{grown}",
             match self.direction {
                 Direction::Publisher => "pub",
                 Direction::Subscription => "sub",
@@ -176,10 +179,10 @@ impl EndpointRecord {
         )
     }
 
-    /// Parses the text form. Every key must appear exactly once, but `local`, `limit` and
-    /// `fixed`, which may be missing; unknown keys are errors.
+    /// Parses the text form. Every key must appear exactly once, but `local`, `limit`,
+    /// `fixed` and `grown`, which may be missing; unknown keys are errors.
     pub fn parse(text: &str) -> Result<Self, RecordError> {
-        const KEYS: [&str; 16] = [
+        const KEYS: [&str; 17] = [
             "direction",
             "pid",
             "namespace",
@@ -196,8 +199,9 @@ impl EndpointRecord {
             "local",
             "limit",
             "fixed",
+            "grown",
         ];
-        let mut values: [Option<&str>; 16] = [None; 16];
+        let mut values: [Option<&str>; 17] = [None; 17];
         for line in text.lines() {
             let (key, value) = line.split_once('=').ok_or_else(|| RecordError(format!("line '{line}'")))?;
             let i = KEYS.iter().position(|k| *k == key).ok_or_else(|| RecordError(format!("unknown key '{key}'")))?;
@@ -255,6 +259,7 @@ impl EndpointRecord {
                 Some("true") => true,
                 Some(v) => return Err(RecordError(format!("fixed '{v}'"))),
             },
+            grown: if values[16].is_some() { narrow("grown")? } else { 0 },
         };
         record.validate()?;
         Ok(record)
@@ -350,6 +355,7 @@ mod tests {
             capacity: 65536,
             limit: 0,
             fixed: false,
+            grown: 0,
             depth: 10,
             reliable: true,
             transient_local: false,
@@ -396,6 +402,10 @@ mod tests {
         assert_eq!(EndpointRecord::parse(&fixed.to_text()), Ok(fixed));
         assert!(!record().to_text().contains("fixed"));
         assert!(EndpointRecord::parse(&format!("{}fixed=yes\n", record().to_text())).is_err());
+        let grown = EndpointRecord { grown: 3, ..record() };
+        assert!(grown.to_text().ends_with("grown=3\n"));
+        assert_eq!(EndpointRecord::parse(&grown.to_text()), Ok(grown));
+        assert!(EndpointRecord::parse(&format!("{}grown=4294967296\n", record().to_text())).is_err());
         for bad in ["limit=-1\n", "limit=x\n", "limit=1\nlimit=1\n"] {
             assert!(EndpointRecord::parse(&format!("{}{bad}", record().to_text())).is_err(), "{bad}");
         }

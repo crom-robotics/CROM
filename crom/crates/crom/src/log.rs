@@ -138,8 +138,8 @@ impl<S: Source> Component<S> {
     pub fn logger(&mut self) -> Logger {
         // What ROS 2 uses for /rosout: the last thousand messages for whoever comes late.
         // The last messages are kept: several in a row must all get through.
-        let options = Options { depth: 1000, transient_local: true, history: 64, ..Options::default() };
-        let out = self.connect_out_with::<Log>("/rosout", options).ok();
+        let options = Options { depth: 1000, transient_local: true, ..Options::default() };
+        let out = self.connect_out_as::<Log>("/rosout", options, crate::shape::Class::Log).ok();
         let level = std::env::var("CROM_LOG_LEVEL").ok().and_then(|l| Level::from_name(&l)).unwrap_or(Level::Info);
         let clock = Some(self.clock().clone());
         Logger { name: logger_name(self.namespace(), self.name()), out, level, console: true, clock }

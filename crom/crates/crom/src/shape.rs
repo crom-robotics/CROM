@@ -47,6 +47,15 @@ pub enum Class {
     /// The answers of a server: kept until each client looks. All its clients share them,
     /// so they are many: what one look of the server answers at once.
     Replies,
+    /// What changed, told to whoever watches: parameter events, transitions of the life
+    /// cycle. Nobody may miss one.
+    Events,
+    /// The news of a goal while it is pursued (action feedback).
+    Feedback,
+    /// Messages for people (`/rosout`): several in a row must all get through.
+    Log,
+    /// Where frames are (`/tf`): many broadcasters, each reader takes them all.
+    Transforms,
 }
 
 impl Class {
@@ -55,6 +64,10 @@ impl Class {
             Class::Topic => 0,
             Class::Requests => 16,
             Class::Replies => 64,
+            Class::Events => 64,
+            Class::Feedback => 32,
+            Class::Log => 64,
+            Class::Transforms => 100,
         }
     }
 }
@@ -314,6 +327,11 @@ mod tests {
         assert_eq!(Shape::new(Class::Topic, c, &options(), "/t").unwrap().history, 0);
         assert_eq!(Shape::new(Class::Requests, c, &options(), "/t").unwrap().history, 16);
         assert_eq!(Shape::new(Class::Replies, c, &options(), "/t").unwrap().history, 64);
+        let kept = |class| Shape::new(class, c, &options(), "/t").unwrap().history;
+        assert_eq!(
+            (kept(Class::Events), kept(Class::Feedback), kept(Class::Log), kept(Class::Transforms)),
+            (64, 32, 64, 100)
+        );
         let declared = Options { history: 3, ..options() };
         assert_eq!(Shape::new(Class::Replies, c, &declared, "/t").unwrap().history, 3);
         let waits = Options { wait_free_readers: 5, ..options() };

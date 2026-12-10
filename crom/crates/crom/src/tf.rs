@@ -832,10 +832,15 @@ impl<S: Source> Component<S> {
 
     /// Tells where frames are, on `/tf` and `/tf_static`.
     pub fn tf_broadcaster(&mut self) -> Result<TfBroadcaster, Error> {
-        let moving = Options { depth: TF_DEPTH, history: TF_DEPTH, ..Options::default() };
+        let moving = Options { depth: TF_DEPTH, ..Options::default() };
         let fixed = Options { transient_local: true, depth: 1, history: 0, ..Options::default() };
         Ok(TfBroadcaster {
-            moving: self.connect_out_bytes("/tf", "tf2_msgs/msg/TFMessage", moving)?,
+            moving: self.connect_out_bytes_as(
+                "/tf",
+                "tf2_msgs/msg/TFMessage",
+                moving,
+                crate::shape::Class::Transforms,
+            )?,
             fixed: Some(self.connect_out_bytes("/tf_static", "tf2_msgs/msg/TFMessage", fixed)?),
             told: Vec::new(),
             buffer: Vec::new(),

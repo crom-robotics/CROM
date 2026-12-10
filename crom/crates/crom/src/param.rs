@@ -34,8 +34,6 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// Changes kept on `/parameter_events` for whoever looks later.
-const EVENTS: u32 = 64;
 /// Longest name of a parameter.
 pub const MAX_PARAM_NAME: usize = 255;
 
@@ -702,10 +700,11 @@ impl Services {
             set_atomically: serve("set_parameters_atomically", "SetParametersAtomically")?,
             // Telling the changes is a courtesy: the services work without it.
             events: component
-                .connect_out_bytes_shared(
+                .connect_out_bytes_as(
                     "/parameter_events",
                     "rcl_interfaces/msg/ParameterEvent",
-                    Options { history: EVENTS, ..options },
+                    options,
+                    crate::shape::Class::Events,
                 )
                 .ok(),
         })

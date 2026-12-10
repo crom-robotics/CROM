@@ -485,9 +485,15 @@ impl<S: Source> Component<S> {
     }
 
     // The record of a topic this component writes, and the memory it takes (see `shape`).
-    fn written(&self, name: &str, ros_type: &str, options: &Options) -> Result<(EndpointRecord, Shape), Error> {
+    fn written(
+        &self,
+        name: &str,
+        ros_type: &str,
+        options: &Options,
+        class: Class,
+    ) -> Result<(EndpointRecord, Shape), Error> {
         let (record, capacity) = self.endpoint(Direction::Publisher, name, ros_type, options, 0)?;
-        let shape = Shape::new(Class::Topic, capacity, options, &record.topic)?;
+        let shape = Shape::new(class, capacity, options, &record.topic)?;
         Ok((record, shape))
     }
 
@@ -518,6 +524,7 @@ impl<S: Source> Component<S> {
             capacity: capacity.bytes as u64,
             limit: capacity.limit.map_or(0, |limit| limit as u64),
             fixed: false,
+            grown: 0,
             depth: options.depth,
             reliable: options.reliable,
             transient_local: options.transient_local,
@@ -552,7 +559,17 @@ impl<S: Source> Component<S> {
     /// A topic admits several writers, of this or other components; each one
     /// writes its own memory. Readers get the value published last, or one per writer.
     pub fn connect_out_with<T: Message>(&mut self, name: &str, options: Options) -> Result<Out<T>, Error> {
-        let (record, shape) = self.written(name, T::TYPE, &options)?;
+        self.connect_out_as(name, options, Class::Topic)
+    }
+
+    // Like `connect_out_with`, for what the library writes: its class says what it keeps.
+    pub(crate) fn connect_out_as<T: Message>(
+        &self,
+        name: &str,
+        options: Options,
+        class: Class,
+    ) -> Result<Out<T>, Error> {
+        let (record, shape) = self.written(name, T::TYPE, &options, class)?;
         Ok(Out::new(RawOut::create(&self.domain, record, shape)?))
     }
 
@@ -565,7 +582,7 @@ impl<S: Source> Component<S> {
 
     /// Connects for writing a topic whose type is only known by name.
     pub fn connect_out_dyn(&mut self, name: &str, ros_type: &str, options: Options) -> Result<DynOut, Error> {
-        let (record, shape) = self.written(name, ros_type, &options)?;
+        let (record, shape) = self.written(name, ros_type, &options, Class::Topic)?;
         let codec = self.codec(name, ros_type)?;
         Ok(DynOut::new(RawOut::create(&self.domain, record, shape)?, codec))
     }
@@ -578,17 +595,19 @@ impl<S: Source> Component<S> {
 
     /// Connects for writing a topic as encoded bytes, with the type given by name.
     pub fn connect_out_bytes(&mut self, name: &str, ros_type: &str, options: Options) -> Result<BytesOut, Error> {
-        self.connect_out_bytes_shared(name, ros_type, options)
+        self.connect_out_bytes_as(name, ros_type, options, Class::Topic)
     }
 
-    // Like `connect_out_bytes`, for what the library connects on behalf of a component.
-    pub(crate) fn connect_out_bytes_shared(
+    // Like `connect_out_bytes`, for what the library writes on behalf of a component: its
+    // class says what it keeps.
+    pub(crate) fn connect_out_bytes_as(
         &self,
         name: &str,
         ros_type: &str,
         options: Options,
+        class: Class,
     ) -> Result<BytesOut, Error> {
-        let (record, shape) = self.written(name, ros_type, &options)?;
+        let (record, shape) = self.written(name, ros_type, &options, class)?;
         Ok(BytesOut::new(RawOut::create(&self.domain, record, shape)?))
     }
 

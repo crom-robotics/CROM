@@ -766,6 +766,7 @@ mod tests {
             capacity: 1024,
             limit: 0,
             fixed: false,
+            grown: 0,
             depth: 10,
             reliable: true,
             transient_local: false,

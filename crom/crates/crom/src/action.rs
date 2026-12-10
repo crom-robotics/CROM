@@ -43,8 +43,6 @@ const RESULT_KEPT: Duration = Duration::from_secs(10);
 const MAX_KEPT: usize = 256;
 /// Goals asked for and not decided yet, at most; beyond it the oldest is rejected.
 const MAX_OFFERED: usize = 64;
-/// News kept on the feedback topic for a client that is busy.
-const FEEDBACK_HISTORY: u32 = 32;
 
 /// The name a goal has: 16 bytes chosen by whoever asks for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -908,11 +906,8 @@ impl<S: Source> Component<S> {
         let codecs = Codecs::new(self, &name, action_type)?;
         // The topics first, the service that takes goals last: a client that finds the
         // server finds everything it is made of.
-        let feedback = self.connect_out_bytes(
-            &parts.feedback.0,
-            &parts.feedback.1,
-            Options { history: FEEDBACK_HISTORY, ..options },
-        )?;
+        let feedback =
+            self.connect_out_bytes_as(&parts.feedback.0, &parts.feedback.1, options, crate::shape::Class::Feedback)?;
         let status =
             self.connect_out_bytes(&parts.status.0, &parts.status.1, Options { transient_local: true, ..options })?;
         let get_result = self.serve_bytes(&parts.get_result.0, &parts.get_result.1, options)?;
