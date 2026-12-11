@@ -481,12 +481,12 @@ pub fn topic_hz<S: Source>(
             if let Some(stamp) = last {
                 rate.skipped += steps - 1;
                 published += steps;
-                let period = ((info.stamp_ns - stamp) as f64 / 1e9 / steps as f64).max(0.0);
+                let period = ((info.stamp.nanos() - stamp) as f64 / 1e9 / steps as f64).max(0.0);
                 rate.min_period = rate.min_period.min(period);
                 rate.max_period = rate.max_period.max(period);
             }
-            first.get_or_insert(info.stamp_ns);
-            last = Some(info.stamp_ns);
+            first.get_or_insert(info.stamp.nanos());
+            last = Some(info.stamp.nanos());
         }
     }
     if let (Some(t0), Some(t1)) = (first, last) {
@@ -1031,7 +1031,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
 /// `crom clock`: what time it is in the domain, and who says so.
 pub fn clock_report(domain: &Domain) -> Result<String, String> {
     let clock = crom::Clock::of(domain).map_err(|e| e.to_string())?;
-    let (state, now) = (clock.state(), clock.now_ns());
+    let (state, now) = (clock.state(), clock.now().nanos());
     let mut out = String::new();
     let _ = writeln!(out, "Source: {}", state.source.name());
     let _ = writeln!(out, "Now:    {}.{:09}", now.div_euclid(1_000_000_000), now.rem_euclid(1_000_000_000));

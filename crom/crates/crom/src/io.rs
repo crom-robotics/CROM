@@ -19,6 +19,7 @@ use crate::control::{ControlPort, Taken};
 use crate::error::{Error, MessageError};
 use crate::run::{Port, PortState};
 use crate::shape::Shape;
+use crate::time::Time;
 use crom_core::domain::Domain;
 use crom_core::endpoint::{EndpointFile, EndpointRecord};
 use crom_idl::cdr::{Codec, Value};
@@ -92,8 +93,8 @@ pub trait Viewable: Message {
 pub struct SampleInfo {
     /// Sequence number given by its writer, starting at 1. Each writer of a topic counts on its own.
     pub seq: u64,
-    /// Source timestamp, nanoseconds since the Unix epoch.
-    pub stamp_ns: i64,
+    /// Source timestamp, by the clock of the domain.
+    pub stamp: Time,
     /// Which writer of the topic it comes from: a number that tells the writers
     /// this reader has seen apart. It means nothing to other readers.
     pub writer: u64,
@@ -318,7 +319,10 @@ impl Sources {
     fn sample(&self, index: usize) -> Option<(&[u8], SampleInfo)> {
         let source = self.list.get(index)?;
         let sample = source.reader.current()?;
-        Some((sample.bytes(), SampleInfo { seq: sample.seq(), stamp_ns: sample.stamp(), writer: source.key }))
+        Some((
+            sample.bytes(),
+            SampleInfo { seq: sample.seq(), stamp: Time::from_nanos(sample.stamp()), writer: source.key },
+        ))
     }
 
     /// The newest sample not taken yet, whoever wrote it. Older ones waiting
@@ -368,7 +372,7 @@ impl Sources {
         for index in 0..self.list.len() {
             if let Some((_, info)) = self.sample(index) {
                 if info.seq > self.list[index].taken {
-                    events.push(Event { stamp: info.stamp_ns, source: index, seq: info.seq, range: None });
+                    events.push(Event { stamp: info.stamp.nanos(), source: index, seq: info.seq, range: None });
                 }
             }
         }
@@ -380,9 +384,10 @@ impl Sources {
             self.list[event.source].taken = self.list[event.source].taken.max(event.seq);
             let key = self.list[event.source].key;
             let found = match event.range {
-                Some((start, end)) => {
-                    Some((&arena[start..end], SampleInfo { seq: event.seq, stamp_ns: event.stamp, writer: key }))
-                }
+                Some((start, end)) => Some((
+                    &arena[start..end],
+                    SampleInfo { seq: event.seq, stamp: Time::from_nanos(event.stamp), writer: key },
+                )),
                 None => self.sample(event.source),
             };
             if let Some((bytes, info)) = found {
@@ -495,13 +500,13 @@ impl Snapshot {
         }
     }
 
-    // Whether the contract holds at `now_ns` for a value with this information.
-    fn state(&self, now_ns: i64, decoded: Option<SampleInfo>) -> PortState {
+    // Whether the contract holds at `now` for a value with this information.
+    fn state(&self, now: Time, decoded: Option<SampleInfo>) -> PortState {
         let Some(max_age) = self.max_age else { return PortState::Ready };
         match self.pending.or(decoded) {
             None => PortState::Missing,
             Some(info) => {
-                let age = u64::try_from(now_ns.saturating_sub(info.stamp_ns)).unwrap_or(0);
+                let age = u64::try_from(now.nanos().saturating_sub(info.stamp.nanos())).unwrap_or(0);
                 if Duration::from_nanos(age) > max_age {
                     PortState::Stale
                 } else {
@@ -930,7 +935,7 @@ impl RawOut {
     pub(crate) fn set(&mut self, bytes: &[u8]) -> Result<u64, Error> {
         self.may_write()?;
         self.outside();
-        let stamp = self.clock.now_ns();
+        let stamp = self.clock.now().nanos();
         let seq = loop {
             match self.writer.set(bytes, stamp) {
                 Ok(seq) => break seq,
@@ -983,7 +988,7 @@ impl RawOut {
             self.reshape(room)?;
         };
         loan.truncate(len);
-        let stamp = self.clock.now_ns();
+        let stamp = self.clock.now().nanos();
         if let Some(history) = &self.history {
             // This writer is the only one of its slot: the number the commit gives is known.
             let _ = history.push(&loan, loan_seq, stamp);
@@ -1097,7 +1102,7 @@ impl<T: Message> In<T> {
     pub fn get_fresh(&mut self, max_age: Duration) -> Result<Option<&T>, Error> {
         self.get()?;
         Ok(match self.info {
-            Some(info) if self.raw.clock().age_of(info.stamp_ns) <= max_age => self.value.as_ref(),
+            Some(info) if self.raw.clock().age_of(info.stamp) <= max_age => self.value.as_ref(),
             _ => None,
         })
     }
@@ -1134,7 +1139,7 @@ impl<T: Message> In<T> {
     /// clock of the domain (a simulator's or a recording's when they drive it); zero if it
     /// is stamped ahead. `None` before any value.
     pub fn age(&self) -> Option<Duration> {
-        self.info.map(|info| self.raw.clock().age_of(info.stamp_ns))
+        self.info.map(|info| self.raw.clock().age_of(info.stamp))
     }
 
     /// Points this input at another topic of the same type, while running.
@@ -1250,11 +1255,11 @@ impl<T: Message> Port for In<T> {
         Ok(())
     }
 
-    fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
+    fn begin_cycle(&mut self, now: Time) -> Result<PortState, Error> {
         self.outside();
         let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
         self.cycle.begin(taken);
-        Ok(self.cycle.state(now_ns, self.info))
+        Ok(self.cycle.state(now, self.info))
     }
 
     fn end_cycle(&mut self) {
@@ -1414,7 +1419,7 @@ impl DynIn {
 
     /// How old the value last returned by [`DynIn::get`] is. See [`In::age`].
     pub fn age(&self) -> Option<Duration> {
-        self.info.map(|info| self.raw.clock().age_of(info.stamp_ns))
+        self.info.map(|info| self.raw.clock().age_of(info.stamp))
     }
 
     /// Points this input at another topic of the same type, while running. See [`In::remap`].
@@ -1478,11 +1483,11 @@ impl Port for DynIn {
         Ok(())
     }
 
-    fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
+    fn begin_cycle(&mut self, now: Time) -> Result<PortState, Error> {
         self.outside();
         let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
         self.cycle.begin(taken);
-        Ok(self.cycle.state(now_ns, self.info))
+        Ok(self.cycle.state(now, self.info))
     }
 
     fn end_cycle(&mut self) {
@@ -1555,7 +1560,7 @@ impl BytesIn {
 
     /// How old the sample handed out last is. See [`In::age`].
     pub fn age(&self) -> Option<Duration> {
-        self.last.map(|info| self.raw.clock().age_of(info.stamp_ns))
+        self.last.map(|info| self.raw.clock().age_of(info.stamp))
     }
 
     /// Fully qualified topic name.
@@ -1698,7 +1703,7 @@ impl Port for BytesIn {
         Ok(())
     }
 
-    fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
+    fn begin_cycle(&mut self, now: Time) -> Result<PortState, Error> {
         self.outside();
         let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
         if taken.is_some() {
@@ -1708,7 +1713,7 @@ impl Port for BytesIn {
         self.cycle.begin(taken);
         // Nothing is left to decode here: the bytes are handed out as they are.
         self.cycle.pending = None;
-        Ok(self.cycle.state(now_ns, self.last))
+        Ok(self.cycle.state(now, self.last))
     }
 
     fn end_cycle(&mut self) {
@@ -1738,7 +1743,7 @@ impl<T: Message> Port for Out<T> {
         self.raw.adopt(owner)
     }
 
-    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+    fn begin_cycle(&mut self, _now: Time) -> Result<PortState, Error> {
         self.raw.begin_cycle();
         Ok(PortState::Ready)
     }
@@ -1765,7 +1770,7 @@ impl Port for DynOut {
         self.raw.adopt(owner)
     }
 
-    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+    fn begin_cycle(&mut self, _now: Time) -> Result<PortState, Error> {
         self.raw.begin_cycle();
         Ok(PortState::Ready)
     }
@@ -1792,7 +1797,7 @@ impl Port for BytesOut {
         self.raw.adopt(owner)
     }
 
-    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+    fn begin_cycle(&mut self, _now: Time) -> Result<PortState, Error> {
         self.raw.begin_cycle();
         Ok(PortState::Ready)
     }

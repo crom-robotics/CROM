@@ -331,8 +331,8 @@ fn activities_cooperate_through_a_shared_state_and_a_mailbox() {
 struct Lent<P>(Arc<Mutex<P>>);
 
 impl<P: Port> Port for Lent<P> {
-    fn begin_cycle(&mut self, now_ns: i64) -> Result<crom::PortState, Error> {
-        self.0.lock().unwrap().begin_cycle(now_ns)
+    fn begin_cycle(&mut self, now: crom::Time) -> Result<crom::PortState, Error> {
+        self.0.lock().unwrap().begin_cycle(now)
     }
 
     fn end_cycle(&mut self) {

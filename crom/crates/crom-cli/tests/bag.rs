@@ -665,9 +665,9 @@ fn a_recording_that_is_played_can_be_the_time_of_the_domain() {
     // What the listener sees while it is played: the stamps, and what "now" is.
     let watch = || {
         let mut seen = seen.borrow_mut();
-        input.borrow_mut().drain(|_, info| seen.0.push(info.stamp_ns)).unwrap();
+        input.borrow_mut().drain(|_, info| seen.0.push(info.stamp.nanos())).unwrap();
         if clock.source() == crom::ClockSource::Replay {
-            seen.1.push(clock.now_ns());
+            seen.1.push(clock.now().nanos());
             if seen.2.is_empty() {
                 seen.2 = crom_cli::clock_report(&t.domain()).unwrap();
             }
@@ -710,7 +710,8 @@ fn a_recording_that_is_played_can_be_the_time_of_the_domain() {
     assert_eq!(clock.source(), crom::ClockSource::System);
 
     // The clock has one source: a second recording cannot be the time as well.
-    let simulator = crom::ClockDriver::claim(&t.domain(), crom::ClockSource::Simulation, 0, 0.0).unwrap().unwrap();
+    let simulator =
+        crom::ClockDriver::claim(&t.domain(), crom::ClockSource::Simulation, crom::Time::ZERO, 0.0).unwrap().unwrap();
     let refused = bag::play(&mut t.component("p2"), &options, &|| false, |_| {}).unwrap_err();
     assert!(refused.contains("already has a source"), "{refused}");
     drop(simulator);
@@ -759,7 +760,7 @@ fn played_in_lockstep(jitter: u64) -> Vec<(i64, String)> {
                         if !playing.load(Ordering::SeqCst) {
                             return;
                         }
-                        let offset = tick.now_ns - start as i64;
+                        let offset = tick.now.nanos() - start as i64;
                         // Only the steps in the time of the recording: before it is
                         // played, the clock is the one of the system.
                         if (0..1_000_000_000).contains(&offset) {

@@ -22,6 +22,7 @@
 //! monotonic clock of the machine: computing takes what it takes.
 
 use crate::error::Error;
+use crate::time::Time;
 use crom_core::domain::Domain;
 use crom_shm::{ClockReader, ClockWriter, StatusWatch};
 pub use crom_shm::{ClockSource, ClockState};
@@ -51,9 +52,9 @@ impl Clock {
         Ok(Clock(reader))
     }
 
-    /// The time, nanoseconds since the Unix epoch.
-    pub fn now_ns(&self) -> i64 {
-        self.0.now_ns()
+    /// The time, by the clock of the domain.
+    pub fn now(&self) -> Time {
+        Time::from_nanos(self.0.now_ns())
     }
 
     /// Who drives the clock, and what it last said.
@@ -66,9 +67,9 @@ impl Clock {
         self.0.state().source
     }
 
-    /// How old something stamped at `stamp_ns` is by this clock; zero if the stamp is ahead.
-    pub fn age_of(&self, stamp_ns: i64) -> Duration {
-        Duration::from_nanos(u64::try_from(self.now_ns().saturating_sub(stamp_ns)).unwrap_or(0))
+    /// How old something stamped at `stamp` is by this clock; zero if the stamp is ahead.
+    pub fn age_of(&self, stamp: Time) -> Duration {
+        (self.now() - stamp).to_std().unwrap_or_default()
     }
 
     /// Blocks while the clock says what it said in `seen`, for at most `longest`.
@@ -76,11 +77,11 @@ impl Clock {
         self.0.wait_change(seen, longest).map_err(Error::Shm)
     }
 
-    /// Blocks until the clock says `logical_ns`, its source says something new, or
+    /// Blocks until the clock says `instant`, its source says something new, or
     /// `longest` goes by; returns what the clock says then. With time that stands still
     /// (a simulator that is paused) it returns after `longest`: the caller looks again.
-    pub fn sleep_until(&self, logical_ns: i64, longest: Duration) -> Result<ClockState, Error> {
-        self.0.sleep_until(logical_ns, longest).map_err(Error::Shm)
+    pub fn sleep_until(&self, instant: Time, longest: Duration) -> Result<ClockState, Error> {
+        self.0.sleep_until(instant.nanos(), longest).map_err(Error::Shm)
     }
 }
 
@@ -91,29 +92,29 @@ impl Clock {
 pub struct ClockDriver(ClockWriter);
 
 impl ClockDriver {
-    /// Becomes the source of time of `domain`, starting at `now_ns` and going on at
+    /// Becomes the source of time of `domain`, starting at `now` and going on at
     /// `pace` (1 is real time, 0 is time that only advances when [`ClockDriver::set`]
     /// says so). `Ok(None)` if the clock already has a source.
-    pub fn claim(domain: &Domain, source: ClockSource, now_ns: i64, pace: f64) -> Result<Option<Self>, Error> {
+    pub fn claim(domain: &Domain, source: ClockSource, now: Time, pace: f64) -> Result<Option<Self>, Error> {
         if source == ClockSource::System {
             return Err(Error::Parameter {
                 name: "clock".to_string(),
                 reason: "the clock of the system needs nobody to drive it".to_string(),
             });
         }
-        Ok(ClockWriter::claim(domain.shm_dir(), source, now_ns, pace).map_err(Error::Shm)?.map(ClockDriver))
+        Ok(ClockWriter::claim(domain.shm_dir(), source, now.nanos(), pace).map_err(Error::Shm)?.map(ClockDriver))
     }
 
-    /// "It is `now_ns`, and time goes on at `pace`." An instant before the one the clock
+    /// "It is `now`, and time goes on at `pace`." An instant before the one the clock
     /// says is a reset.
-    pub fn set(&self, now_ns: i64, pace: f64) {
-        self.0.set(now_ns, pace);
+    pub fn set(&self, now: Time, pace: f64) {
+        self.0.set(now.nanos(), pace);
     }
 
     /// The same, for a jump that is not the passing of time (a simulator that starts
     /// again, a recording played from its start): cycles and buffers start afresh.
-    pub fn reset(&self, now_ns: i64, pace: f64) {
-        self.0.reset(now_ns, pace);
+    pub fn reset(&self, now: Time, pace: f64) {
+        self.0.reset(now.nanos(), pace);
     }
 }
 
@@ -146,23 +147,24 @@ type Answer = (String, u64, i64);
 pub const DEFAULT_LOCKSTEP_PATIENCE: Duration = Duration::from_secs(10);
 
 impl Lockstep {
-    /// Becomes the source of time of `domain`, standing at `now_ns`. `Ok(None)` if the
+    /// Becomes the source of time of `domain`, standing at `now`. `Ok(None)` if the
     /// clock already has a source.
-    pub fn claim(domain: &Domain, source: ClockSource, now_ns: i64) -> Result<Option<Self>, Error> {
+    pub fn claim(domain: &Domain, source: ClockSource, now: Time) -> Result<Option<Self>, Error> {
         if source == ClockSource::System {
             return Err(Error::Parameter {
                 name: "clock".to_string(),
                 reason: "the clock of the system needs nobody to drive it".to_string(),
             });
         }
-        let Some(driver) = ClockWriter::claim_in_lockstep(domain.shm_dir(), source, now_ns).map_err(Error::Shm)? else {
+        let Some(driver) = ClockWriter::claim_in_lockstep(domain.shm_dir(), source, now.nanos()).map_err(Error::Shm)?
+        else {
             return Ok(None);
         };
         Ok(Some(Lockstep {
             driver,
             status_dir: domain.status_dir(),
             watched: BTreeMap::new(),
-            now_ns,
+            now_ns: now.nanos(),
             patience: DEFAULT_LOCKSTEP_PATIENCE,
         }))
     }
@@ -174,22 +176,22 @@ impl Lockstep {
     }
 
     /// The instant the clock stands at.
-    pub fn now_ns(&self) -> i64 {
-        self.now_ns
+    pub fn now(&self) -> Time {
+        Time::from_nanos(self.now_ns)
     }
 
-    /// Moves the clock to `now_ns`. No cycle runs yet: what belongs to that instant can
+    /// Moves the clock to `now`. No cycle runs yet: what belongs to that instant can
     /// be published first, and then [`Lockstep::run_due`] lets the cycles see it. An
     /// instant before the current one is a reset of time.
-    pub fn advance(&mut self, now_ns: i64) {
-        self.driver.set(now_ns, 0.0);
-        self.now_ns = now_ns;
+    pub fn advance(&mut self, now: Time) {
+        self.driver.set(now.nanos(), 0.0);
+        self.now_ns = now.nanos();
     }
 
-    /// Starts time again at `now_ns`: cycles and buffers start afresh.
-    pub fn reset(&mut self, now_ns: i64) {
-        self.driver.reset(now_ns, 0.0);
-        self.now_ns = now_ns;
+    /// Starts time again at `now`: cycles and buffers start afresh.
+    pub fn reset(&mut self, now: Time) {
+        self.driver.reset(now.nanos(), 0.0);
+        self.now_ns = now.nanos();
     }
 
     // The cycles of the domain that are running, the new ones included.
@@ -256,13 +258,18 @@ impl Lockstep {
     ///
     /// An error if a cycle does not answer, or does not end its step, within the
     /// patience of this source: time cannot go on without it.
-    pub fn run_due(&mut self, stop: &dyn Fn() -> bool) -> Result<Option<i64>, Error> {
+    pub fn run_due(&mut self, stop: &dyn Fn() -> bool) -> Result<Option<Time>, Error> {
         self.look();
         loop {
             let Some(answers) = self.answers(stop)? else { return Ok(None) };
             let Some((_, turn, _)) = answers.iter().find(|(_, _, next)| *next <= self.now_ns) else {
                 // Nobody is due now: time can go on, up to whoever is due first.
-                return Ok(answers.iter().map(|(_, _, next)| *next).filter(|next| *next != i64::MAX).min());
+                return Ok(answers
+                    .iter()
+                    .map(|(_, _, next)| *next)
+                    .filter(|next| *next != i64::MAX)
+                    .min()
+                    .map(Time::from_nanos));
             };
             // Its turn: when it has run, it tells that its next cycle is later.
             self.driver.grant(*turn);

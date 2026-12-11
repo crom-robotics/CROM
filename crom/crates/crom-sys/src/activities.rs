@@ -165,7 +165,7 @@ impl Code {
             kind: CROM_TICK_STEP,
             stop: 0,
             cycle: ctx.cycle(),
-            now_ns: ctx.now_ns(),
+            now_ns: ctx.now().nanos(),
             late_ns: i64::try_from(ctx.late().as_nanos()).unwrap_or(i64::MAX),
         };
         let mut step = crom_step_t { ctx: (ctx as *const Ctx<'_>).cast() };

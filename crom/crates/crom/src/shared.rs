@@ -376,8 +376,8 @@ impl<T: Message> Port for SharedReader<T> {
         "shared reader"
     }
 
-    fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
-        self.raw.begin_cycle(now_ns)
+    fn begin_cycle(&mut self, now: crate::Time) -> Result<PortState, Error> {
+        self.raw.begin_cycle(now)
     }
 
     fn end_cycle(&mut self) {
@@ -394,7 +394,7 @@ impl Port for SharedBytesReader {
         "shared reader"
     }
 
-    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+    fn begin_cycle(&mut self, _now: crate::Time) -> Result<PortState, Error> {
         self.frozen = false;
         self.refresh();
         self.frozen = true;
@@ -415,7 +415,7 @@ impl<T: Message> Port for SharedWriter<T> {
         "shared writer"
     }
 
-    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+    fn begin_cycle(&mut self, _now: crate::Time) -> Result<PortState, Error> {
         Ok(PortState::Ready)
     }
 
@@ -435,7 +435,7 @@ impl Port for SharedBytesWriter {
         "shared writer"
     }
 
-    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+    fn begin_cycle(&mut self, _now: crate::Time) -> Result<PortState, Error> {
         Ok(PortState::Ready)
     }
 

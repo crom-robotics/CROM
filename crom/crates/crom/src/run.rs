@@ -23,6 +23,7 @@ use crate::io::now_ns;
 use crate::lifecycle::LifecycleServices;
 use crate::param::ParamShared;
 use crate::service::Ticket;
+use crate::time::Time;
 use crom_idl::Source;
 use crom_shm::rt::{self, RealTime};
 use crom_shm::{shutdown, CycleStatus, StatusWriter, TraceWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED};
@@ -102,8 +103,8 @@ pub enum PortState {
 /// inputs and outputs of this crate.
 pub trait Port {
     /// Fixes what the port shows until [`Port::end_cycle`], and tells whether its
-    /// freshness contract holds at `now_ns` (nanoseconds since the Unix epoch).
-    fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error>;
+    /// freshness contract holds at `now`.
+    fn begin_cycle(&mut self, now: Time) -> Result<PortState, Error>;
 
     /// Lets the port follow its topic again.
     fn end_cycle(&mut self);
@@ -150,8 +151,8 @@ impl Ports for () {
 
 // A port lent is a port: ports go to a cycle by value (an activity keeps them) or lent.
 impl<P: Port + ?Sized> Port for &mut P {
-    fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
-        (**self).begin_cycle(now_ns)
+    fn begin_cycle(&mut self, now: Time) -> Result<PortState, Error> {
+        (**self).begin_cycle(now)
     }
 
     fn end_cycle(&mut self) {
@@ -636,14 +637,9 @@ impl Ctx<'_> {
         self.tick.cycle
     }
 
-    /// The time of this cycle, nanoseconds since the Unix epoch: the same for the whole step.
-    pub fn now_ns(&self) -> i64 {
-        self.tick.now_ns
-    }
-
     /// The time of this cycle, on the clock of the domain: the same for the whole step.
-    pub fn now(&self) -> crate::Time {
-        crate::Time::from_nanos(self.tick.now_ns)
+    pub fn now(&self) -> Time {
+        self.tick.now
     }
 
     /// Time between two cycles.
@@ -724,8 +720,8 @@ pub struct RunReport {
 pub struct Tick {
     /// Number of the cycle, starting at 1.
     pub cycle: u64,
-    /// The time of the cycle, nanoseconds since the Unix epoch.
-    pub now_ns: i64,
+    /// The time of the cycle, on the clock of the domain.
+    pub now: Time,
     /// How long after its scheduled time it started.
     pub late: Duration,
 }
@@ -1352,7 +1348,7 @@ impl Cycle {
                         Entry::Inactive => continue,
                     }
                 }
-                clock.sleep_until(next, SLEEP_SLICE)?;
+                clock.sleep_until(Time::from_nanos(next), SLEEP_SLICE)?;
                 continue;
             }
             if self.logical.take().is_some() {
@@ -1378,7 +1374,11 @@ impl Cycle {
         let late = started.saturating_duration_since(self.scheduled);
         self.last_late = late;
         self.report.max_late = self.report.max_late.max(late);
-        let tick = Tick { cycle: self.number, now_ns: self.clock.as_ref().map_or_else(now_ns, Clock::now_ns), late };
+        let tick = Tick {
+            cycle: self.number,
+            now: self.clock.as_ref().map_or_else(|| Time::from_nanos(now_ns()), Clock::now),
+            late,
+        };
 
         // The picture of the inputs, and whether their contracts hold.
         let mut state = PortState::Ready;
@@ -1390,7 +1390,7 @@ impl Cycle {
             // Every port sees the same request from outside, if one comes meanwhile.
             let _frozen = crate::control::Frozen::begin();
             let _beginning = Beginning::enter();
-            ports.each(&mut |port| match port.begin_cycle(tick.now_ns) {
+            ports.each(&mut |port| match port.begin_cycle(tick.now) {
                 Ok(s) => {
                     // Too old, or never written: either way, the input that holds the cycle.
                     if name_stale && s != PortState::Ready && stale.is_none() {
@@ -1613,7 +1613,12 @@ impl Cycle {
         }
         if accepted {
             if let Some(lifecycle) = &mut self.lifecycle {
-                lifecycle.event(transition, self.state, target, self.clock.as_ref().map_or_else(now_ns, Clock::now_ns));
+                lifecycle.event(
+                    transition,
+                    self.state,
+                    target,
+                    self.clock.as_ref().map_or_else(now_ns, |c| c.now().nanos()),
+                );
             }
             self.state = target;
             if let Some(life) = self.life.as_ref().filter(|_| !self.follows) {
@@ -1660,7 +1665,11 @@ impl Cycle {
         let started = Instant::now();
         let late = started.saturating_duration_since(self.scheduled);
         self.last_late = late;
-        let tick = Tick { cycle: self.number, now_ns: self.clock.as_ref().map_or_else(now_ns, Clock::now_ns), late };
+        let tick = Tick {
+            cycle: self.number,
+            now: self.clock.as_ref().map_or_else(|| Time::from_nanos(now_ns()), Clock::now),
+            late,
+        };
         self.report.held += 1;
         if let Some(trace) = &self.trace {
             let now = self.mono_ns(started);
@@ -1874,7 +1883,7 @@ impl Cycle {
     // A line of what happens to these cycles, on the console as the log of ROS 2 writes it:
     // written whole, at once, and without allocating.
     fn say(&self, level: crate::log::Level, text: &str) {
-        let stamp = self.clock.as_ref().map_or_else(now_ns, Clock::now_ns);
+        let stamp = self.clock.as_ref().map_or_else(now_ns, |c| c.now().nanos());
         let mut out = Line::new();
         let _ = crate::log::write_console_line(&mut out, level, stamp, &self.label, text);
         out.end_line();
@@ -1968,7 +1977,7 @@ struct StagePorts<'a, 'b>(&'a mut [(String, Box<dyn Stage + 'b>)]);
 struct OutsideTheStep<'a>(&'a mut dyn Port);
 
 impl Port for OutsideTheStep<'_> {
-    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+    fn begin_cycle(&mut self, _now: Time) -> Result<PortState, Error> {
         Ok(PortState::Ready)
     }
 

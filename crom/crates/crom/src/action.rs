@@ -1672,7 +1672,7 @@ macro_rules! action_port {
         // Servers and clients take part in a cycle so that they can be handed to it; what
         // is asked from outside is done when it begins, and not again until it ends.
         impl Port for $type {
-            fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+            fn begin_cycle(&mut self, _now: crate::Time) -> Result<PortState, Error> {
                 self.movable.begin_cycle();
                 self.outside();
                 self.movable.cycle_begun();
@@ -1707,8 +1707,8 @@ macro_rules! action_port {
 macro_rules! wrapped_action_port {
     ($type:ty, $($generics:tt)*) => {
         impl<$($generics)*> Port for $type {
-            fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
-                self.raw.begin_cycle(now_ns)
+            fn begin_cycle(&mut self, now: crate::Time) -> Result<PortState, Error> {
+                self.raw.begin_cycle(now)
             }
 
             fn end_cycle(&mut self) {

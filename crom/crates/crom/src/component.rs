@@ -330,11 +330,10 @@ impl<S: Source> Component<S> {
         &self.clock
     }
 
-    /// What time it is, nanoseconds since the Unix epoch, by the clock of the domain.
-    /// Inside a step, the instant of the cycle (`ctx.now_ns()`) is the one to use: it is
-    /// the same for the whole step.
-    pub fn now_ns(&self) -> i64 {
-        self.clock.now_ns()
+    /// What time it is, by the clock of the domain. Inside a step, the instant of the
+    /// cycle (`ctx.now()`) is the one to use: it is the same for the whole step.
+    pub fn now(&self) -> crate::Time {
+        self.clock.now()
     }
 
     /// Resolves a topic, service or action name against this component's namespace and

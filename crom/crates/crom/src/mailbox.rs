@@ -287,7 +287,7 @@ impl<T: Message> Port for MailboxReceiver<T> {
         "mailbox receiver"
     }
 
-    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+    fn begin_cycle(&mut self, _now: crate::Time) -> Result<PortState, Error> {
         Ok(PortState::Ready)
     }
 
@@ -307,7 +307,7 @@ impl Port for MailboxBytesReceiver {
         "mailbox receiver"
     }
 
-    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+    fn begin_cycle(&mut self, _now: crate::Time) -> Result<PortState, Error> {
         Ok(PortState::Ready)
     }
 
@@ -328,7 +328,7 @@ impl<T: Message> Port for MailboxSender<T> {
         "mailbox sender"
     }
 
-    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+    fn begin_cycle(&mut self, _now: crate::Time) -> Result<PortState, Error> {
         Ok(PortState::Ready)
     }
 
@@ -344,7 +344,7 @@ impl Port for MailboxBytesSender {
         "mailbox sender"
     }
 
-    fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
+    fn begin_cycle(&mut self, _now: crate::Time) -> Result<PortState, Error> {
         Ok(PortState::Ready)
     }
 

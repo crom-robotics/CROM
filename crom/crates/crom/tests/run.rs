@@ -358,10 +358,10 @@ fn the_step_can_stop_the_run_and_knows_its_cycle() {
     let mut times = Vec::new();
     let report = c
         .run(every(2), (), |ctx, _| {
-            let now = ctx.now_ns();
+            let now = ctx.now();
             std::thread::sleep(Duration::from_micros(200));
-            assert_eq!(ctx.now_ns(), now, "the time of a cycle is one");
-            times.push(now);
+            assert_eq!(ctx.now(), now, "the time of a cycle is one");
+            times.push(now.nanos());
             if ctx.cycle() == 3 {
                 ctx.stop();
             }
@@ -898,7 +898,7 @@ fn a_real_time_input_looks_for_new_writers_only_between_cycles() {
         kept = Some(out);
         // Inside a cycle a real-time input reads what it had: no look for the writer
         // that just came. An ordinary one looks.
-        late.begin_cycle(0)?;
+        late.begin_cycle(crom::Time::ZERO)?;
         late.end_cycle();
         inside = Some((late.get()?.cloned(), ordinary.get()?.cloned()));
         Ok(())
@@ -1016,7 +1016,7 @@ struct Slow {
 }
 
 impl Port for Slow {
-    fn begin_cycle(&mut self, _now_ns: i64) -> Result<crom::PortState, crom::Error> {
+    fn begin_cycle(&mut self, _now: crom::Time) -> Result<crom::PortState, crom::Error> {
         Ok(crom::PortState::Ready)
     }
 

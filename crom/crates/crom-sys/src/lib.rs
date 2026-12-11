@@ -393,7 +393,7 @@ unsafe fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
 }
 
 fn info(i: SampleInfo) -> crom_sample_info_t {
-    crom_sample_info_t { seq: i.seq, stamp_ns: i.stamp_ns, writer: i.writer }
+    crom_sample_info_t { seq: i.seq, stamp_ns: i.stamp.nanos(), writer: i.writer }
 }
 
 fn timeout(ns: i64) -> Duration {
@@ -1659,8 +1659,8 @@ pub unsafe extern "C" fn crom_cycle_destroy(cycle: *mut crom_cycle_t) {
 // What a cycle began with, as C sees it.
 fn tick_of(found: Begin) -> crom_tick_t {
     let (kind, stop, cycle, now_ns, late_ns) = match found {
-        Begin::Step(t) => (CROM_TICK_STEP, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
-        Begin::Held(t) => (CROM_TICK_HELD, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
+        Begin::Step(t) => (CROM_TICK_STEP, CROM_STOP_STEP, t.cycle, t.now.nanos(), nanos(t.late)),
+        Begin::Held(t) => (CROM_TICK_HELD, CROM_STOP_STEP, t.cycle, t.now.nanos(), nanos(t.late)),
         Begin::Stop(stop) => (CROM_TICK_STOP, stop_code(stop), 0, 0, 0),
         Begin::Transition(t) => (CROM_TICK_TRANSITION, t as i32, 0, 0, 0),
         Begin::Rest => (CROM_TICK_REST, CROM_STOP_STEP, 0, 0, 0),
@@ -3075,7 +3075,7 @@ pub unsafe extern "C" fn crom_now_ns(component: *mut crom_component_t, now_ns: *
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library and a writable `now_ns`.
         let (mut now_ns, component) = unsafe { (out(now_ns, "now_ns")?, shared(component, "component")?) };
-        now_ns.put(component.clock.now_ns());
+        now_ns.put(component.clock.now().nanos());
         Ok(())
     })
 }
@@ -3261,7 +3261,7 @@ fn looked_up(
     let found = found.map_err(|e| Fail(CROM_ERR_TRANSFORM, e.to_string()))?;
     out.put(crom_stamped_transform_t {
         transform: transform_out(found.transform),
-        stamp_ns: found.stamp_ns,
+        stamp_ns: found.stamp.nanos(),
         extrapolated: found.extrapolated,
     });
     Ok(())
@@ -3281,7 +3281,7 @@ pub unsafe extern "C" fn crom_tf_at(
         // and a writable `found`.
         let (found, target, source, tf) =
             unsafe { (out(found, "found")?, text(target, "target")?, text(source, "source")?, handle(tf, "tf")?) };
-        looked_up(found, tf.buffer().at(target, source, when_ns))
+        looked_up(found, tf.buffer().at(target, source, crom::Time::from_nanos(when_ns)))
     })
 }
 
@@ -3325,7 +3325,16 @@ pub unsafe extern "C" fn crom_tf_at_through(
                 handle(tf, "tf")?,
             )
         };
-        looked_up(found, tf.buffer().tree().at_through(target, target_ns, source, source_ns, fixed))
+        looked_up(
+            found,
+            tf.buffer().tree().at_through(
+                target,
+                crom::Time::from_nanos(target_ns),
+                source,
+                crom::Time::from_nanos(source_ns),
+                fixed,
+            ),
+        )
     })
 }
 
@@ -3378,7 +3387,7 @@ pub unsafe extern "C" fn crom_tf_set(
                 handle(tf, "tf")?,
             )
         };
-        taken.put(tf.buffer().tree_mut().set(parent, child, stamp_ns, transform, fixed));
+        taken.put(tf.buffer().tree_mut().set(parent, child, crom::Time::from_nanos(stamp_ns), transform, fixed));
         Ok(())
     })
 }
@@ -3459,7 +3468,7 @@ pub unsafe extern "C" fn crom_tf_send(
             )
         };
         sound(parent, child, &transform)?;
-        broadcaster?.inner.send(parent, child, stamp_ns, transform)?;
+        broadcaster?.inner.send(parent, child, crom::Time::from_nanos(stamp_ns), transform)?;
         Ok(())
     })
 }

@@ -14,7 +14,7 @@
 
 //! Transforms between components: told on `/tf` and `/tf_static`, asked of a buffer.
 
-use crom::{Component, Domain, Schedule, TfError, Transform};
+use crom::{Component, Domain, Schedule, TfError, Time, Transform};
 use crom_idl::MemorySource;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -86,34 +86,43 @@ fn what_a_component_tells_another_one_can_ask() {
     // A hundred transforms between two looks of whoever asks: none is lost.
     for step in 0..=100i64 {
         let moved = step as f64 * 0.01;
-        told.send("odom", "base", 1_000 * MS + step * 10 * MS, Transform::from_xy_yaw(moved, 0.0, 0.0)).unwrap();
+        told.send(
+            "odom",
+            "base",
+            Time::from_nanos(1_000 * MS + step * 10 * MS),
+            Transform::from_xy_yaw(moved, 0.0, 0.0),
+        )
+        .unwrap();
     }
     assert_eq!(tf.latest("odom", "base").err(), Some(TfError::UnknownFrame("odom".into())), "not looked yet");
     assert_eq!(tf.update().unwrap(), 102);
     assert_eq!(tf.tree().frames(), ["base", "laser", "odom"]);
     // Every one of them is there to interpolate between.
     for step in [0i64, 1, 37, 99] {
-        let at = tf.at("odom", "base", 1_000 * MS + step * 10 * MS + 5 * MS).unwrap();
+        let at = tf.at("odom", "base", Time::from_nanos(1_000 * MS + step * 10 * MS + 5 * MS)).unwrap();
         assert!(near(at.transform.translation[0], step as f64 * 0.01 + 0.005), "step {step}: {at:?}");
         assert!(!at.extrapolated);
     }
     let laser = tf.latest("odom", "laser").unwrap();
-    assert_eq!(laser.stamp_ns, 2_000 * MS);
+    assert_eq!(laser.stamp.nanos(), 2_000 * MS);
     assert!(near(laser.transform.translation[0], 1.2) && near(laser.transform.translation[2], 0.3));
     // A little ahead of the last one: at the speed it had. Too far ahead: not known.
-    let ahead = tf.at("odom", "base", 2_030 * MS).unwrap();
+    let ahead = tf.at("odom", "base", Time::from_nanos(2_030 * MS)).unwrap();
     assert!(ahead.extrapolated && near(ahead.transform.translation[0], 1.03), "{ahead:?}");
-    assert!(matches!(tf.at("odom", "base", 2_100 * MS), Err(TfError::Extrapolation { .. })));
+    assert!(matches!(tf.at("odom", "base", Time::from_nanos(2_100 * MS)), Err(TfError::Extrapolation { .. })));
     tf.tree_mut().set_future_extrapolation(Duration::ZERO);
-    assert!(tf.at("odom", "base", 2_030 * MS).is_err(), "turned off, it is the tf of ROS 2");
+    assert!(tf.at("odom", "base", Time::from_nanos(2_030 * MS)).is_err(), "turned off, it is the tf of ROS 2");
 
     // Whoever arrives later still gets what does not move, and of what moves, where it
     // is now (a topic holds its latest value) and what comes from now on.
     let mut late = t.component("late").tf().unwrap();
     late.update().unwrap();
     assert_eq!(late.tree().frames(), ["base", "laser", "odom"]);
-    assert_eq!(late.latest("odom", "base").unwrap().stamp_ns, 2_000 * MS);
-    assert!(late.at("odom", "base", 1_500 * MS).is_err(), "the past of what moves is not for the late");
+    assert_eq!(late.latest("odom", "base").unwrap().stamp.nanos(), 2_000 * MS);
+    assert!(
+        late.at("odom", "base", Time::from_nanos(1_500 * MS)).is_err(),
+        "the past of what moves is not for the late"
+    );
     assert!(near(late.latest("base", "laser").unwrap().transform.translation[0], 0.2));
     // A second fixed frame of the same broadcaster does not hide the first one.
     told.send_static("base", "camera", Transform::from_translation(0.0, 0.1, 0.5)).unwrap();
@@ -127,9 +136,9 @@ fn what_a_component_tells_another_one_can_ask() {
     // What is not a transform is told, and the rest is taken.
     let mut noise = robot.connect_out_bytes("/tf", "tf2_msgs/msg/TFMessage", crom::Options::default()).unwrap();
     noise.set(&[0, 1, 0, 0, 9, 9]).unwrap();
-    told.send("odom", "base", 3_000 * MS, Transform::IDENTITY).unwrap();
+    told.send("odom", "base", Time::from_nanos(3_000 * MS), Transform::IDENTITY).unwrap();
     assert!(matches!(tf.update(), Err(crom::Error::Message { .. })));
-    assert_eq!(tf.latest("odom", "base").unwrap().stamp_ns, 3_000 * MS);
+    assert_eq!(tf.latest("odom", "base").unwrap().stamp.nanos(), 3_000 * MS);
 }
 
 #[test]
@@ -138,15 +147,15 @@ fn a_step_sees_one_tree_from_start_to_end() {
     let (mut robot, mut planner) = (t.component("robot"), t.component("planner"));
     let mut told = robot.tf_broadcaster().unwrap();
     let mut tf = planner.tf().unwrap();
-    told.send("odom", "base", 1_000 * MS, Transform::from_translation(1.0, 0.0, 0.0)).unwrap();
+    told.send("odom", "base", Time::from_nanos(1_000 * MS), Transform::from_translation(1.0, 0.0, 0.0)).unwrap();
     let schedule = Schedule::every(Duration::from_millis(1)).unwrap().handle_signals(false).max_cycles(3);
     let mut seen = Vec::new();
     planner
         .run(schedule, &mut tf, |ctx, tf| {
-            let before = tf.latest("odom", "base").unwrap().stamp_ns;
+            let before = tf.latest("odom", "base").unwrap().stamp.nanos();
             // Told while the step runs: for the next cycle.
-            told.send("odom", "base", (1_000 + ctx.cycle() as i64) * MS, Transform::IDENTITY)?;
-            let after = tf.latest("odom", "base").unwrap().stamp_ns;
+            told.send("odom", "base", Time::from_nanos((1_000 + ctx.cycle() as i64) * MS), Transform::IDENTITY)?;
+            let after = tf.latest("odom", "base").unwrap().stamp.nanos();
             seen.push((before, after));
             Ok(())
         })
@@ -163,7 +172,7 @@ fn many_components_ask_one_broadcaster() {
     // A navigation stack: far more listeners than an output admits by default.
     let mut askers: Vec<_> = (0..24).map(|i| t.component(&format!("asker_{i}"))).collect();
     let mut buffers: Vec<_> = askers.iter_mut().map(|c| c.tf().unwrap()).collect();
-    told.send("odom", "base", 1_000 * MS, Transform::from_translation(2.0, 0.0, 0.0)).unwrap();
+    told.send("odom", "base", Time::from_nanos(1_000 * MS), Transform::from_translation(2.0, 0.0, 0.0)).unwrap();
     for tf in &mut buffers {
         tf.update().unwrap();
         assert_eq!(tf.latest("odom", "laser").unwrap().transform.translation[0], 2.5);
@@ -179,7 +188,7 @@ fn many_components_ask_one_broadcaster() {
         refused.iter().all(|why| why.contains("no place for another reader") && why.contains("max_readers")),
         "{refused:?}"
     );
-    told.send("odom", "base", 1_010 * MS, Transform::from_translation(3.0, 0.0, 0.0)).unwrap();
+    told.send("odom", "base", Time::from_nanos(1_010 * MS), Transform::from_translation(3.0, 0.0, 0.0)).unwrap();
     for tf in &mut buffers {
         tf.update().unwrap();
         assert_eq!(tf.latest("odom", "laser").unwrap().transform.translation[0], 3.5);

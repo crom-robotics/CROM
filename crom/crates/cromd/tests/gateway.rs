@@ -474,7 +474,7 @@ fn external_data_reaches_local_readers() {
     });
     assert_eq!(first, Text("from outside".into()));
     // Sent, by the clock of whoever sent it, in 1970: stamped with the time of this machine.
-    let stamp = input.info().unwrap().stamp_ns;
+    let stamp = input.info().unwrap().stamp.nanos();
     assert!(stamp > 1_700_000_000_000_000_000 && input.age().unwrap() < Duration::from_secs(5), "{stamp}");
     assert!(input.has_writer());
     // Counted after the sample is in shared memory: the count may trail the reader.
@@ -1221,7 +1221,7 @@ fn a_reader_that_wants_the_past_gets_what_was_published_outside_before_it_arrive
     let mut input = c.connect_with::<Text>("/latched", latched).unwrap();
     let mut got = Vec::new();
     eventually("the past", || {
-        input.drain(|text, info| got.push((text.0.clone(), info.stamp_ns))).unwrap();
+        input.drain(|text, info| got.push((text.0.clone(), info.stamp.nanos()))).unwrap();
         (got.len() >= 2).then_some(())
     });
     assert_eq!(got, [("first".to_string(), 1_001), ("second".to_string(), 1_002)]);
@@ -1311,13 +1311,13 @@ fn pinned_to_sim_the_clock_of_the_domain_is_what_clock_says() {
         std::thread::sleep(Duration::from_millis(20));
         input.get().unwrap().cloned()
     });
-    assert_eq!(input.info().unwrap().stamp_ns, 100_030_000_000);
+    assert_eq!(input.info().unwrap().stamp.nanos(), 100_030_000_000);
     // And what a component publishes, with it too.
     let mut out = c.connect_out::<Text>("/said").unwrap();
     let mut back = c.connect::<Text>("/said").unwrap();
     out.set(&Text("now".into())).unwrap();
     back.get().unwrap();
-    assert_eq!(back.info().unwrap().stamp_ns, 100_030_000_000);
+    assert_eq!(back.info().unwrap().stamp.nanos(), 100_030_000_000);
 
     // The simulator starts again: time goes back, and everybody is told it was reset.
     simulator.put(&clock_message(1, 0), None).unwrap();

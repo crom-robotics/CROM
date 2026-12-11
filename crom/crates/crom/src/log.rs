@@ -193,7 +193,7 @@ impl Logger {
         if level < self.level {
             return false;
         }
-        let stamp_ns = self.clock.as_ref().map_or_else(now_ns, crate::Clock::now_ns);
+        let stamp_ns = self.clock.as_ref().map_or_else(now_ns, |c| c.now().nanos());
         let text = &*shown(text);
         if self.console {
             // A console that is gone is no reason to fail.
