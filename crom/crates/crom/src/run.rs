@@ -641,6 +641,11 @@ impl Ctx<'_> {
         self.tick.now_ns
     }
 
+    /// The time of this cycle, on the clock of the domain: the same for the whole step.
+    pub fn now(&self) -> crate::Time {
+        crate::Time::from_nanos(self.tick.now_ns)
+    }
+
     /// Time between two cycles.
     pub fn period(&self) -> Duration {
         self.period

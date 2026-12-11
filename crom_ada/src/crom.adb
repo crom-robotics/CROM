@@ -23,7 +23,7 @@ package body Crom is
    use type System.Address;
    use type Interfaces.Integer_64;
 
-   ABI_Version : constant := 11;
+   ABI_Version : constant := 12;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -235,6 +235,90 @@ package body Crom is
    function Now_Ns (C : Cycle) return Interfaces.Integer_64 is (C.Now_Ns);
 
    function Late (C : Cycle) return Duration is (C.Late);
+
+   function Now (C : Cycle) return Time is ((Ns => C.Now_Ns));
+
+   ----------
+   -- Time --
+   ----------
+
+
+   function To_Time (Nanoseconds : Interfaces.Integer_64) return Time is ((Ns => Nanoseconds));
+   function Nanoseconds (T : Time) return Interfaces.Integer_64 is (T.Ns);
+   function Seconds (T : Time) return Long_Float is (Long_Float (T.Ns) / 1.0E9);
+
+   function To_Time_Span (Nanoseconds : Interfaces.Integer_64) return Time_Span is ((Ns => Nanoseconds));
+
+   function Seconds_Span (Seconds : Long_Float) return Time_Span is
+      Ns : aliased Interfaces.Integer_64 := 0;
+   begin
+      Check (Integer (Crom.C.Ns_From_Seconds (Interfaces.C.double (Seconds), Ns'Access)));
+      return (Ns => Ns);
+   end Seconds_Span;
+
+   function To_Time_Span (D : Duration) return Time_Span is (Seconds_Span (Long_Float (D)));
+   function Nanoseconds (S : Time_Span) return Interfaces.Integer_64 is (S.Ns);
+   function Seconds (S : Time_Span) return Long_Float is (Long_Float (S.Ns) / 1.0E9);
+
+   function To_Duration (S : Time_Span) return Duration is
+      Value : constant Long_Float := Long_Float (S.Ns) / 1.0E9;
+   begin
+      if Value >= Long_Float (Duration'Last) then
+         return Duration'Last;
+      elsif Value <= Long_Float (Duration'First) then
+         return Duration'First;
+      end if;
+      return Duration (Value);
+   end To_Duration;
+
+   function "+" (T : Time; S : Time_Span) return Time is ((Ns => Crom.C.Ns_Add (T.Ns, S.Ns)));
+   function "-" (T : Time; S : Time_Span) return Time is ((Ns => Crom.C.Ns_Sub (T.Ns, S.Ns)));
+   function "-" (A, B : Time) return Time_Span is ((Ns => Crom.C.Ns_Sub (A.Ns, B.Ns)));
+   function "+" (A, B : Time_Span) return Time_Span is ((Ns => Crom.C.Ns_Add (A.Ns, B.Ns)));
+   function "-" (A, B : Time_Span) return Time_Span is ((Ns => Crom.C.Ns_Sub (A.Ns, B.Ns)));
+   function "-" (S : Time_Span) return Time_Span is ((Ns => Crom.C.Ns_Sub (0, S.Ns)));
+
+   function "*" (S : Time_Span; Factor : Long_Float) return Time_Span is
+      Ns : aliased Interfaces.Integer_64 := 0;
+   begin
+      Check (Integer (Crom.C.Ns_Scale (S.Ns, Interfaces.C.double (Factor), Ns'Access)));
+      return (Ns => Ns);
+   end "*";
+
+   function "<" (A, B : Time) return Boolean is (A.Ns < B.Ns);
+   function "<=" (A, B : Time) return Boolean is (A.Ns <= B.Ns);
+   function ">" (A, B : Time) return Boolean is (A.Ns > B.Ns);
+   function ">=" (A, B : Time) return Boolean is (A.Ns >= B.Ns);
+   function "<" (A, B : Time_Span) return Boolean is (A.Ns < B.Ns);
+   function "<=" (A, B : Time_Span) return Boolean is (A.Ns <= B.Ns);
+   function ">" (A, B : Time_Span) return Boolean is (A.Ns > B.Ns);
+   function ">=" (A, B : Time_Span) return Boolean is (A.Ns >= B.Ns);
+
+   procedure Split_Ns
+     (Ns : Interfaces.Integer_64; Sec : out Interfaces.Integer_32; Nanosec : out Interfaces.Unsigned_32)
+   is
+      S : aliased Interfaces.Integer_32 := 0;
+      N : aliased Interfaces.Unsigned_32 := 0;
+   begin
+      Check (Integer (Crom.C.Ns_To_Msg (Ns, S'Access, N'Access)));
+      Sec := S;
+      Nanosec := N;
+   end Split_Ns;
+
+   procedure Split (T : Time; Sec : out Interfaces.Integer_32; Nanosec : out Interfaces.Unsigned_32) is
+   begin
+      Split_Ns (T.Ns, Sec, Nanosec);
+   end Split;
+
+   procedure Split (S : Time_Span; Sec : out Interfaces.Integer_32; Nanosec : out Interfaces.Unsigned_32) is
+   begin
+      Split_Ns (S.Ns, Sec, Nanosec);
+   end Split;
+
+   function To_Time (Sec : Interfaces.Integer_32; Nanosec : Interfaces.Unsigned_32) return Time is
+     ((Ns => Crom.C.Ns_From_Msg (Sec, Nanosec)));
+   function To_Time_Span (Sec : Interfaces.Integer_32; Nanosec : Interfaces.Unsigned_32) return Time_Span is
+     ((Ns => Crom.C.Ns_From_Msg (Sec, Nanosec)));
 
    procedure Stop (C : in out Cycle) is
    begin

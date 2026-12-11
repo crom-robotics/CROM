@@ -222,8 +222,9 @@ impl Log {
         }
         let mut w = cdr::Writer::new(out);
         // builtin_interfaces/Time: seconds and the nanoseconds within the second.
-        w.i32(i32::try_from(self.stamp_ns.div_euclid(1_000_000_000)).unwrap_or(i32::MAX));
-        w.u32(self.stamp_ns.rem_euclid(1_000_000_000) as u32);
+        let (sec, nanosec) = crate::time::ns_to_msg(self.stamp_ns);
+        w.i32(sec);
+        w.u32(nanosec);
         w.u8(self.level);
         w.string(&self.name)?;
         w.string(&self.msg)?;

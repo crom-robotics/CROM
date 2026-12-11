@@ -868,3 +868,32 @@ fn the_text_of_a_string_has_one_rule_for_every_language() {
         assert_eq!(crom_cdr_text(null(), 1, null_mut()), CROM_ERR_ARGUMENT);
     }
 }
+
+#[test]
+fn time_has_one_set_of_rules_for_every_language() {
+    // D-92: what C++, Python and Ada use for crom::Time and crom::Duration.
+    assert_eq!(crom_ns_add(i64::MAX, 1), i64::MAX);
+    assert_eq!(crom_ns_add(-5, 3), -2);
+    assert_eq!(crom_ns_sub(i64::MIN, 1), i64::MIN);
+    assert_eq!(crom_ns_sub(3, 10), -7);
+    let (mut ns, mut sec, mut nanosec) = (0_i64, 0_i32, 0_u32);
+    assert_eq!(unsafe { crom_ns_from_seconds(-1.5, &mut ns) }, CROM_OK);
+    assert_eq!(ns, -1_500_000_000);
+    assert_eq!(unsafe { crom_ns_to_msg(ns, &mut sec, &mut nanosec) }, CROM_OK);
+    assert_eq!((sec, nanosec), (-2, 500_000_000));
+    assert_eq!(crom_ns_from_msg(sec, nanosec), ns);
+    assert_eq!(unsafe { crom_ns_to_msg(i64::MAX, &mut sec, &mut nanosec) }, CROM_OK);
+    assert_eq!((sec, nanosec), (i32::MAX, 999_999_999));
+    assert_eq!(unsafe { crom_ns_scale(1_000, 2.5, &mut ns) }, CROM_OK);
+    assert_eq!(ns, 2_500);
+    assert_eq!(unsafe { crom_ns_scale(i64::MAX, 4.0, &mut ns) }, CROM_OK);
+    assert_eq!(ns, i64::MAX);
+    // NaN is not a time; a null output is refused; nothing is written on failure.
+    ns = 7;
+    assert_eq!(unsafe { crom_ns_from_seconds(f64::NAN, &mut ns) }, CROM_ERR_ARGUMENT);
+    assert!(last_error().contains("not a number"), "{}", last_error());
+    assert_eq!(unsafe { crom_ns_scale(1, f64::NAN, &mut ns) }, CROM_ERR_ARGUMENT);
+    assert_eq!(ns, 7);
+    assert_eq!(unsafe { crom_ns_from_seconds(1.0, null_mut()) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_ns_to_msg(1, null_mut(), &mut nanosec) }, CROM_ERR_ARGUMENT);
+}

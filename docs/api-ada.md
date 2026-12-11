@@ -259,7 +259,9 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
   the end of the scope where it is declared. `crom trace` shows both.
 
 `Crom.Run_Alone` is the same for a step that reads no inputs. `Cycle.Number`,
-`Cycle.Now_Ns` and `Cycle.Late` tell the step about its cycle. `Crom.Request_Shutdown`
+`Cycle.Now` (a `Crom.Time`), `Cycle.Now_Ns` and `Cycle.Late` tell the step about its cycle. As in
+`Ada.Real_Time`, a span between two instants is a `Crom.Time_Span`, with a sign; their arithmetic
+saturates, and `Split` / `To_Time` convert to and from `builtin_interfaces`. `Crom.Request_Shutdown`
 ends every run of the program.
 
 An Ada component has the same life cycle as the others, and `crom lifecycle` drives it from

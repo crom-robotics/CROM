@@ -131,6 +131,11 @@ let report = component.run(schedule, (&mut scan, &mut cmd), |ctx, (scan, cmd)| {
 })?;
 ```
 
+`ctx.now()` is a `crom::Time`, an instant of the clock of the domain; what is between two is a
+`crom::Duration`, with a sign (`std::time::Duration` has none). Their arithmetic saturates
+instead of overflowing, and `to_msg()` / `from_msg()` give the seconds and nanoseconds of
+`builtin_interfaces`. `ctx.now_ns()` is the same as nanoseconds.
+
 - **A picture of the inputs.** What each input held when the cycle began is what `get`,
   `view`, `updated` and `info` give during the whole step, whatever is published
   meanwhile. Two reads in one step never disagree. (`drain` still looks at the topic.)

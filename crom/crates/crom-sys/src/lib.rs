@@ -41,7 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 11;
+pub const ABI_VERSION: u32 = 12;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -3078,6 +3078,63 @@ pub unsafe extern "C" fn crom_now_ns(component: *mut crom_component_t, now_ns: *
         now_ns.put(component.clock.now_ns());
         Ok(())
     })
+}
+
+/// `a + b` nanoseconds, saturated instead of overflowing (D-92).
+#[no_mangle]
+pub extern "C" fn crom_ns_add(a: i64, b: i64) -> i64 {
+    (crom::Duration::from_nanos(a) + crom::Duration::from_nanos(b)).nanos()
+}
+
+/// `a - b` nanoseconds, saturated.
+#[no_mangle]
+pub extern "C" fn crom_ns_sub(a: i64, b: i64) -> i64 {
+    (crom::Duration::from_nanos(a) - crom::Duration::from_nanos(b)).nanos()
+}
+
+/// `ns` times `factor`, rounded to the nanosecond and saturated; a NaN factor is an error.
+#[no_mangle]
+pub unsafe extern "C" fn crom_ns_scale(ns: i64, factor: f64, scaled: *mut i64) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a writable `scaled`.
+        let mut scaled = unsafe { out(scaled, "scaled") }?;
+        let done =
+            crom::Duration::from_nanos(ns).scaled(factor).ok_or_else(|| argument("the factor is not a number"))?;
+        scaled.put(done.nanos());
+        Ok(())
+    })
+}
+
+/// Seconds as nanoseconds, rounded and saturated; NaN is an error.
+#[no_mangle]
+pub unsafe extern "C" fn crom_ns_from_seconds(seconds: f64, ns: *mut i64) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a writable `ns`.
+        let mut ns = unsafe { out(ns, "ns") }?;
+        let done = crom::Duration::from_secs_f64(seconds).ok_or_else(|| argument("the seconds are not a number"))?;
+        ns.put(done.nanos());
+        Ok(())
+    })
+}
+
+/// Nanoseconds as `builtin_interfaces/Time` and `Duration` have them: seconds and the
+/// nanoseconds within the second, never negative; the nearest that fits beyond 32 bits.
+#[no_mangle]
+pub unsafe extern "C" fn crom_ns_to_msg(ns: i64, sec: *mut i32, nanosec: *mut u32) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: two writable outputs.
+        let (mut sec, mut nanosec) = unsafe { (out(sec, "sec")?, out(nanosec, "nanosec")?) };
+        let (s, n) = crom::Duration::from_nanos(ns).to_msg();
+        sec.put(s);
+        nanosec.put(n);
+        Ok(())
+    })
+}
+
+/// The nanoseconds of what `builtin_interfaces/Time` or `Duration` say.
+#[no_mangle]
+pub extern "C" fn crom_ns_from_msg(sec: i32, nanosec: u32) -> i64 {
+    crom::Duration::from_msg(sec, nanosec).nanos()
 }
 
 /// A rigid transform: a rotation (a unit quaternion: x, y, z, w), then a translation.

@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstdint>
 #include <filesystem>
@@ -2469,4 +2470,55 @@ TEST(Activities, shared_states_and_mailboxes_say_what_does_not_fit)
   EXPECT_EQ(receiver.drain([&](const String & m) {got.push_back(m.data);}), 2u);
   EXPECT_EQ(got, (std::vector<std::string>{"one", "two"}));
   EXPECT_EQ(status_of([&] {box.receiver();}), crom::Status::Argument);
+}
+
+namespace
+{
+struct StampLike
+{
+  std::int32_t sec{0};
+  std::uint32_t nanosec{0};
+};
+}  // namespace
+
+TEST(Time, instants_and_spans_with_the_rules_of_the_core)
+{
+  using namespace std::chrono_literals;
+  const crom::Time t = crom::Time::from_nanoseconds(1'000'000'000);
+  const crom::Duration half = 500ms;
+  EXPECT_EQ((t + half).nanoseconds(), 1'500'000'000);
+  EXPECT_EQ(((t - half) - t).nanoseconds(), -500'000'000);
+  EXPECT_DOUBLE_EQ((t + half).seconds(), 1.5);
+  EXPECT_EQ((half * 3.0).to_chrono(), 1500ms);
+  EXPECT_EQ(-half, crom::Duration(-500ms));
+  EXPECT_LT(t, t + half);
+  // Saturated, never wrapped.
+  const auto latest = crom::Time::from_nanoseconds(INT64_MAX);
+  EXPECT_EQ((latest + half).nanoseconds(), INT64_MAX);
+  EXPECT_EQ((crom::Time::from_nanoseconds(INT64_MIN) - latest).nanoseconds(), INT64_MIN);
+  // Messages: the nanoseconds within the second, never negative.
+  const auto stamp = crom::Duration::from_seconds(-1.5).to_msg<StampLike>();
+  EXPECT_EQ(stamp.sec, -2);
+  EXPECT_EQ(stamp.nanosec, 500'000'000u);
+  EXPECT_EQ(crom::Duration::from_msg(stamp).nanoseconds(), -1'500'000'000);
+  EXPECT_EQ(crom::Time::from_msg(t.to_msg<StampLike>()), t);
+  // What is not a number of seconds is refused.
+  EXPECT_EQ(status_of([] {crom::Duration::from_seconds(std::nan(""));}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {half * std::nan("");}), crom::Status::Argument);
+}
+
+TEST(Time, a_cycle_says_its_time_as_a_crom_time)
+{
+  Domain domain;
+  auto component = domain.component("clock");
+  std::vector<crom::Time> seen;
+  component.run(
+    every(1ms).max_cycles(3), crom::Inputs(), [&](crom::Cycle & cycle) {
+      EXPECT_EQ(cycle.now().nanoseconds(), cycle.now_ns());
+      seen.push_back(cycle.now());
+    });
+  ASSERT_EQ(seen.size(), 3u);
+  EXPECT_LT(seen[0], seen[2]);
+  EXPECT_GE((seen[2] - seen[0]).to_chrono(), 1ms);
+  EXPECT_LE(component.now() - seen[2], crom::Duration(std::chrono::seconds(5)));
 }

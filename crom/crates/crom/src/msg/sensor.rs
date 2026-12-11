@@ -29,11 +29,8 @@ pub struct Time {
 impl Time {
     /// From nanoseconds since the epoch. Saturates at the limits of the type.
     pub fn from_nanos(ns: i64) -> Self {
-        let sec = ns.div_euclid(1_000_000_000);
-        Time {
-            sec: i32::try_from(sec).unwrap_or(if sec < 0 { i32::MIN } else { i32::MAX }),
-            nanosec: ns.rem_euclid(1_000_000_000) as u32,
-        }
+        let (sec, nanosec) = crate::time::ns_to_msg(ns);
+        Time { sec, nanosec }
     }
 
     /// Nanoseconds since the epoch.

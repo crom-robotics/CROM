@@ -79,6 +79,7 @@ pub mod shape;
 mod shared;
 pub mod tf;
 mod throttle;
+mod time;
 mod words;
 
 pub mod daemon;
@@ -115,6 +116,7 @@ pub use service::{BytesClient, BytesServer, Client, Server, Service, Ticket};
 pub use shared::{Shared, SharedBytes, SharedBytesReader, SharedBytesWriter, SharedReader, SharedWriter, MAX_READERS};
 pub use tf::{Stamped, TfBroadcaster, TfBuffer, TfError, TfTree, Transform};
 pub use throttle::Throttle;
+pub use time::{Duration, Time};
 
 /// Describes an installed message type as JSON, without a component: fields, constants
 /// and default values of the type and of every type it contains.

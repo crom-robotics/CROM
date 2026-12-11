@@ -19,7 +19,7 @@ import enum
 import math
 import os
 
-ABI_VERSION = 11
+ABI_VERSION = 12
 
 
 class Status(enum.IntEnum):
@@ -409,6 +409,12 @@ def _declare(lib):
             c.POINTER(void_p), size_t, c.POINTER(CRunReport), size_t]),
         'crom_step_stop': (c.c_int, [void_p]),
         'crom_transition_fail': (c.c_int, [char_p]),
+        'crom_ns_add': (c.c_int64, [c.c_int64, c.c_int64]),
+        'crom_ns_sub': (c.c_int64, [c.c_int64, c.c_int64]),
+        'crom_ns_scale': (c.c_int, [c.c_int64, c.c_double, c.POINTER(c.c_int64)]),
+        'crom_ns_from_seconds': (c.c_int, [c.c_double, c.POINTER(c.c_int64)]),
+        'crom_ns_to_msg': (c.c_int, [c.c_int64, c.POINTER(c.c_int32), c.POINTER(c.c_uint32)]),
+        'crom_ns_from_msg': (c.c_int64, [c.c_int32, c.c_uint32]),
         'crom_step_trace': (c.c_int, [void_p, char_p, c.c_uint64, c.c_uint64]),
         'crom_shared_create': (c.c_int, [char_p, size_t, out_ptr]),
         'crom_shared_writer': (c.c_int, [void_p, out_ptr]),

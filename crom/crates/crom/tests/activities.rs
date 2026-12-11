@@ -520,15 +520,24 @@ fn loops_run_components_in_order_in_their_own_thread_with_one_life_cycle() {
     assert_eq!(overlaps.load(Ordering::SeqCst), 0, "a stage ran during a transition");
     assert_eq!(made.load(Ordering::SeqCst), 22, "configure, activate and twenty more");
     // b ran when its rate said (every other cycle of the loop), after a, on what a published.
+    // A transition that begins between the two holds a (it would start during it) and not b
+    // (it starts after): then b runs on what a published before, as when a contract holds a.
     let order = order.lock().unwrap();
+    let a_held = reports.loops[0].stages[0].1.held;
+    let mut after_a_held = 0;
     for (i, entry) in order.iter().enumerate() {
         if let Some(rest) = entry.strip_prefix('b') {
             // b counts its own cycles (half as many); it runs right after a, on what a
             // published in that same cycle of the loop.
             let (_, seen) = rest.split_once(':').unwrap();
+            if order[i - 1].starts_with('b') {
+                after_a_held += 1;
+                continue;
+            }
             assert_eq!(order[i - 1], format!("a{seen}"), "b right after a, seeing what a just published");
         }
     }
+    assert!(after_a_held <= a_held, "b ran alone {after_a_held} times, but a was held only {a_held}");
     // One thread for the whole loop, not this one.
     let threads = threads.lock().unwrap();
     assert!(threads.iter().all(|id| *id == threads[0]) && threads[0] != std::thread::current().id());

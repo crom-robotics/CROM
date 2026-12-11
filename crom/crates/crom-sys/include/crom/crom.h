@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 11u
+#define CROM_ABI_VERSION 12u
 
 typedef enum crom_status_t
 {
@@ -1174,6 +1174,18 @@ crom_status_t crom_cycle_lead(crom_cycle_t * cycle, const crom_cycle_t * stage);
 /* What time it is, nanoseconds since the Unix epoch, by the clock of the domain. Inside
  * a step, tick.now_ns is the one to use: it is the same for the whole step. */
 crom_status_t crom_now_ns(crom_component_t * component, int64_t * now_ns);
+
+/* Instants and spans of time, in nanoseconds (D-92): the rules every language uses.
+ * Arithmetic saturates instead of overflowing; seconds and factors round to the nearest
+ * nanosecond (NaN is CROM_ERR_ARGUMENT); messages (builtin_interfaces/Time and Duration)
+ * have seconds and the nanoseconds within the second, never negative, the nearest that fits
+ * beyond 32 bits of seconds. */
+int64_t crom_ns_add(int64_t a, int64_t b);
+int64_t crom_ns_sub(int64_t a, int64_t b);
+crom_status_t crom_ns_scale(int64_t ns, double factor, int64_t * scaled);
+crom_status_t crom_ns_from_seconds(double seconds, int64_t * ns);
+crom_status_t crom_ns_to_msg(int64_t ns, int32_t * sec, uint32_t * nanosec);
+int64_t crom_ns_from_msg(int32_t sec, uint32_t nanosec);
 
 /* ---- Transforms between frames: TF ----
  *

@@ -31,6 +31,7 @@ objects may be used from different threads.
 import ctypes
 import dataclasses
 import enum
+import functools
 import math
 import signal
 import threading
@@ -42,6 +43,7 @@ from ._messages import decode as _decode, encode as _encode, message, Message
 
 __all__ = [
     'Action', 'ActionClient', 'ActionServer', 'Activity', 'clear_shutdown', 'Client', 'Component',
+    'Duration', 'Time',
     'GoalsServer', 'Outcome', 'Cycle', 'Error', 'In', 'Loop', 'Mailbox', 'MailboxReceiver',
     'MailboxSender', 'Message', 'Options', 'Out', 'Param', 'Rate', 'request_shutdown', 'run',
     'RunReport', 'RunReports', 'SampleInfo', 'Sequence', 'Server', 'Service', 'Shared',
@@ -1051,7 +1053,156 @@ class StampedTransform:
     extrapolated: bool
 
 
+def _int64(value, what):
+    if isinstance(value, bool) or not isinstance(value, int) or not -2**63 <= value < 2**63:
+        raise Error(Status.ARGUMENT, f'{what} must be a whole number of nanoseconds')
+    return value
+
+
+@functools.total_ordering
+class Duration:
+    """A span of time, with a sign (D-92): what is between two :class:`Time`.
+
+    ``crom.Duration(0.5)`` is half a second; ``crom.Duration(nanoseconds=10)``, ten
+    nanoseconds. Its arithmetic saturates instead of overflowing; the rules are the
+    library's (``crom_ns_*``), the same in every language. NaN is refused.
+    """
+
+    __slots__ = ('_ns',)
+
+    def __init__(self, seconds=0.0, *, nanoseconds=None):
+        if nanoseconds is not None:
+            self._ns = _int64(nanoseconds, 'nanoseconds')
+            return
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+            raise Error(Status.ARGUMENT, 'a duration is a number of seconds')
+        ns = ctypes.c_int64()
+        _lib.check(_lib.lib.crom_ns_from_seconds(float(seconds), ctypes.byref(ns)))
+        self._ns = ns.value
+
+    @classmethod
+    def from_msg(cls, msg):
+        """From a ``builtin_interfaces/msg/Duration`` (or anything with sec and nanosec)."""
+        return cls(nanoseconds=_lib.lib.crom_ns_from_msg(msg.sec, msg.nanosec))
+
+    @property
+    def nanoseconds(self):
+        """Its nanoseconds."""
+        return self._ns
+
+    @property
+    def seconds(self):
+        """Its seconds."""
+        return self._ns / 1e9
+
+    def to_msg(self, cls=None):
+        """As a ``builtin_interfaces/msg/Duration`` (or ``cls``, with sec and nanosec): the
+        nanoseconds within the second, never negative."""
+        return _to_msg(self._ns, cls or message('builtin_interfaces/msg/Duration'))
+
+    def __add__(self, other):
+        if not isinstance(other, Duration):
+            return NotImplemented
+        return Duration(nanoseconds=_lib.lib.crom_ns_add(self._ns, other._ns))
+
+    def __sub__(self, other):
+        if not isinstance(other, Duration):
+            return NotImplemented
+        return Duration(nanoseconds=_lib.lib.crom_ns_sub(self._ns, other._ns))
+
+    def __neg__(self):
+        return Duration(nanoseconds=_lib.lib.crom_ns_sub(0, self._ns))
+
+    def __mul__(self, factor):
+        if isinstance(factor, bool) or not isinstance(factor, (int, float)):
+            return NotImplemented
+        ns = ctypes.c_int64()
+        _lib.check(_lib.lib.crom_ns_scale(self._ns, float(factor), ctypes.byref(ns)))
+        return Duration(nanoseconds=ns.value)
+
+    __rmul__ = __mul__
+
+    def __eq__(self, other):
+        return isinstance(other, Duration) and self._ns == other._ns
+
+    def __lt__(self, other):
+        if not isinstance(other, Duration):
+            return NotImplemented
+        return self._ns < other._ns
+
+    def __hash__(self):
+        return hash(('Duration', self._ns))
+
+    def __repr__(self):
+        return f'crom.Duration(nanoseconds={self._ns})'
+
+
+@functools.total_ordering
+class Time:
+    """An instant of the clock of the domain (D-92): nanoseconds since the Unix epoch, on
+    the clock of the system, of a simulator or of a recording. What ``cycle.now`` says.
+    """
+
+    __slots__ = ('_ns',)
+
+    def __init__(self, nanoseconds=0):
+        self._ns = _int64(nanoseconds, 'nanoseconds')
+
+    @classmethod
+    def from_msg(cls, msg):
+        """From a ``builtin_interfaces/msg/Time`` (or anything with sec and nanosec)."""
+        return cls(_lib.lib.crom_ns_from_msg(msg.sec, msg.nanosec))
+
+    @property
+    def nanoseconds(self):
+        """Nanoseconds since the Unix epoch."""
+        return self._ns
+
+    @property
+    def seconds(self):
+        """Seconds since the Unix epoch."""
+        return self._ns / 1e9
+
+    def to_msg(self, cls=None):
+        """As a ``builtin_interfaces/msg/Time`` (or ``cls``, with sec and nanosec)."""
+        return _to_msg(self._ns, cls or message('builtin_interfaces/msg/Time'))
+
+    def __add__(self, other):
+        if not isinstance(other, Duration):
+            return NotImplemented
+        return Time(_lib.lib.crom_ns_add(self._ns, other.nanoseconds))
+
+    def __sub__(self, other):
+        if isinstance(other, Time):
+            return Duration(nanoseconds=_lib.lib.crom_ns_sub(self._ns, other._ns))
+        if isinstance(other, Duration):
+            return Time(_lib.lib.crom_ns_sub(self._ns, other.nanoseconds))
+        return NotImplemented
+
+    def __eq__(self, other):
+        return isinstance(other, Time) and self._ns == other._ns
+
+    def __lt__(self, other):
+        if not isinstance(other, Time):
+            return NotImplemented
+        return self._ns < other._ns
+
+    def __hash__(self):
+        return hash(('Time', self._ns))
+
+    def __repr__(self):
+        return f'crom.Time({self._ns})'
+
+
+def _to_msg(ns, cls):
+    sec, nanosec = ctypes.c_int32(), ctypes.c_uint32()
+    _lib.check(_lib.lib.crom_ns_to_msg(ns, ctypes.byref(sec), ctypes.byref(nanosec)))
+    return cls(sec=sec.value, nanosec=nanosec.value)
+
+
 def _instant(value, what):
+    if isinstance(value, Time):
+        return value.nanoseconds
     if isinstance(value, bool) or not isinstance(value, int) or not -2**63 <= value < 2**63:
         raise Error(Status.ARGUMENT, f'{what} must be an instant in nanoseconds (cycle.now_ns)')
     return value
@@ -1661,6 +1812,10 @@ class Component(_Handle):
         _lib.check(_lib.lib.crom_now_ns(self._get(), ctypes.byref(now)))
         return now.value
 
+    def now(self):
+        """Return what time it is, as a :class:`Time` (see :meth:`now_ns`)."""
+        return Time(self.now_ns())
+
     def tf(self, cycle=None):
         """Return the transforms between frames, to ask where things are: a :class:`Tf`.
 
@@ -1948,6 +2103,8 @@ class Cycle:
         self.number = tick.cycle
         #: The time of this cycle, nanoseconds since the Unix epoch.
         self.now_ns = tick.now_ns
+        #: The same, as a :class:`Time`: the same for the whole step.
+        self.now = Time(tick.now_ns)
         #: How long after its scheduled time this cycle started, in seconds.
         self.late = tick.late_ns / 1e9
 

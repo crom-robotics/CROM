@@ -156,7 +156,11 @@ report = component.run(step, hz=20.0, inputs=[scan])
 - **Traces.** Every step is traced without asking. `with cycle.span('plan'):` marks a
   stretch inside the step. `crom trace` shows both.
 
-`cycle.number`, `cycle.now_ns` and `cycle.late` tell the step about its cycle.
+`cycle.number`, `cycle.now` and `cycle.late` tell the step about its cycle. `cycle.now` is a
+`crom.Time`, an instant of the clock of the domain; what is between two is a `crom.Duration`
+(`crom.Duration(0.5)` is half a second), with a sign. Their arithmetic saturates instead of
+overflowing, and `to_msg()` / `from_msg()` convert to and from `builtin_interfaces`.
+`cycle.now_ns` is the same as nanoseconds.
 `crom.request_shutdown()` ends every run of the process. Python is never real time, and
 real-time scheduling is not offered in it: expect a jitter of the order of a millisecond
 (`metronome_py` in `crom_examples` measures it).

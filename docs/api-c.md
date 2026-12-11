@@ -72,6 +72,7 @@ crom_out_set(out, bytes, len, NULL);
 | `crom_tf_broadcaster_create`, `crom_tf_send`, `crom_tf_send_static`, `crom_tf_broadcaster_destroy` | TF: telling where frames are |
 | `crom_transform_then`, `crom_transform_inverse`, `crom_transform_apply`, `crom_transform_from_xy_yaw`, `crom_transform_yaw` | composing transforms and moving points |
 | `crom_now_ns` | the time of the domain: the system's, or what a simulator or a recording say |
+| `crom_ns_add`, `crom_ns_sub`, `crom_ns_scale`, `crom_ns_from_seconds`, `crom_ns_to_msg`, `crom_ns_from_msg` | the rules of time every language uses (D-92): saturated arithmetic, seconds and factors rounded to the nanosecond (NaN refused), and the seconds and non-negative nanoseconds of `builtin_interfaces` |
 | `crom_log`, `crom_log_n` (a text with its length), `crom_log_set_level` | messages for people: console and `/rosout`. One rule for every language: a NUL shows as a space and what is not UTF-8 as U+FFFD; logging never fails because of what it says |
 | `crom_in_age` | the age of what an input took, by the clock of the domain (simulated or recorded time too) |
 | `crom_client_call_wait`, `crom_action_client_ask` (with a callback for the news) | ask and wait, in the core: the wait ends early on shutdown, and a goal that runs out of time is stopped |

@@ -253,6 +253,56 @@ package Crom is
    --  A schedule of Rate cycles per second: a positive number.
    function Hz (Rate : Long_Float) return Schedule;
 
+   ----------
+   -- Time --
+   ----------
+
+   --  An instant of the clock of the domain (D-92): nanoseconds since the Unix epoch, on the
+   --  clock of the system, of a simulator or of a recording. What Now says. A span between
+   --  two is a Time_Span, with a sign, as in Ada.Real_Time. Their arithmetic saturates
+   --  instead of overflowing; the rules are the library's (crom_ns_*), the same in every
+   --  language.
+   type Time is private;
+   type Time_Span is private;
+
+   function To_Time (Nanoseconds : Interfaces.Integer_64) return Time;
+   function Nanoseconds (T : Time) return Interfaces.Integer_64;
+   function Seconds (T : Time) return Long_Float;
+
+   function To_Time_Span (Nanoseconds : Interfaces.Integer_64) return Time_Span;
+   --  From Ada's Duration, to the nanosecond.
+   function To_Time_Span (D : Duration) return Time_Span;
+   --  From seconds, rounded to the nanosecond; NaN is Argument_Error.
+   function Seconds_Span (Seconds : Long_Float) return Time_Span;
+   function Nanoseconds (S : Time_Span) return Interfaces.Integer_64;
+   function Seconds (S : Time_Span) return Long_Float;
+   --  As Ada's Duration, saturated at its limits.
+   function To_Duration (S : Time_Span) return Duration;
+
+   function "+" (T : Time; S : Time_Span) return Time;
+   function "-" (T : Time; S : Time_Span) return Time;
+   function "-" (A, B : Time) return Time_Span;
+   function "+" (A, B : Time_Span) return Time_Span;
+   function "-" (A, B : Time_Span) return Time_Span;
+   function "-" (S : Time_Span) return Time_Span;
+   --  Times a factor, rounded to the nanosecond; NaN is Argument_Error.
+   function "*" (S : Time_Span; Factor : Long_Float) return Time_Span;
+   function "<" (A, B : Time) return Boolean;
+   function "<=" (A, B : Time) return Boolean;
+   function ">" (A, B : Time) return Boolean;
+   function ">=" (A, B : Time) return Boolean;
+   function "<" (A, B : Time_Span) return Boolean;
+   function "<=" (A, B : Time_Span) return Boolean;
+   function ">" (A, B : Time_Span) return Boolean;
+   function ">=" (A, B : Time_Span) return Boolean;
+
+   --  As builtin_interfaces/msg/Time and Duration have them: the seconds and the
+   --  nanoseconds within the second, never negative.
+   procedure Split (T : Time; Sec : out Interfaces.Integer_32; Nanosec : out Interfaces.Unsigned_32);
+   procedure Split (S : Time_Span; Sec : out Interfaces.Integer_32; Nanosec : out Interfaces.Unsigned_32);
+   function To_Time (Sec : Interfaces.Integer_32; Nanosec : Interfaces.Unsigned_32) return Time;
+   function To_Time_Span (Sec : Interfaces.Integer_32; Nanosec : Interfaces.Unsigned_32) return Time_Span;
+
    --  What a step knows about its cycle.
    type Cycle is tagged limited private;
 
@@ -264,6 +314,9 @@ package Crom is
 
    --  How long after its scheduled time the cycle started.
    function Late (C : Cycle) return Duration;
+
+   --  The time of the cycle, on the clock of the domain: the same for the whole step.
+   function Now (C : Cycle) return Time;
 
    --  Makes this cycle the last one.
    procedure Stop (C : in out Cycle);
@@ -368,6 +421,14 @@ package Crom is
    function Allow (T : Throttle) return Boolean;
 
 private
+
+   type Time is record
+      Ns : Interfaces.Integer_64 := 0;
+   end record;
+
+   type Time_Span is record
+      Ns : Interfaces.Integer_64 := 0;
+   end record;
 
    --  Code for the transitions, as the library calls it: the handler, and the component
    --  that says what went wrong in it.

@@ -1715,6 +1715,121 @@ private:
 };
 
 
+/// A span of time, with a sign (D-92): what is between two crom::Time, like
+/// rclcpp::Duration. Its arithmetic saturates instead of overflowing; the rules are the
+/// core's (crom_ns_*), the same in every language.
+///
+///     const crom::Duration timeout = 500ms;
+///     if (cycle.now() - last_seen > timeout) {...}
+class Duration
+{
+public:
+  constexpr Duration() = default;
+
+  /// From any std::chrono duration (`500ms`, `std::chrono::seconds(2)`).
+  template<typename Rep, typename Period>
+  constexpr Duration(std::chrono::duration<Rep, Period> d)  // NOLINT(runtime/explicit): as chrono converts
+  : ns_(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count()) {}
+
+  static constexpr Duration from_nanoseconds(std::int64_t ns) {return Duration(ns, 0);}
+
+  /// From seconds, rounded to the nanosecond and saturated; NaN is Status::Argument.
+  static Duration from_seconds(double seconds)
+  {
+    std::int64_t ns = 0;
+    detail::check(crom_ns_from_seconds(seconds, &ns));
+    return from_nanoseconds(ns);
+  }
+
+  /// From a builtin_interfaces/msg/Duration (or anything with `sec` and `nanosec`).
+  template<typename Msg>
+  static Duration from_msg(const Msg & msg) {return from_nanoseconds(crom_ns_from_msg(msg.sec, msg.nanosec));}
+
+  constexpr std::int64_t nanoseconds() const {return ns_;}
+  constexpr double seconds() const {return static_cast<double>(ns_) / 1e9;}
+  constexpr std::chrono::nanoseconds to_chrono() const {return std::chrono::nanoseconds(ns_);}
+
+  /// As a builtin_interfaces/msg/Duration (or anything with `sec` and `nanosec`): the
+  /// nanoseconds within the second, never negative.
+  template<typename Msg>
+  Msg to_msg() const
+  {
+    Msg msg{};
+    std::int32_t sec = 0;
+    std::uint32_t nanosec = 0;
+    detail::check(crom_ns_to_msg(ns_, &sec, &nanosec));
+    msg.sec = sec;
+    msg.nanosec = nanosec;
+    return msg;
+  }
+
+  Duration operator+(Duration other) const {return from_nanoseconds(crom_ns_add(ns_, other.ns_));}
+  Duration operator-(Duration other) const {return from_nanoseconds(crom_ns_sub(ns_, other.ns_));}
+  Duration operator-() const {return from_nanoseconds(crom_ns_sub(0, ns_));}
+  Duration & operator+=(Duration other) {return *this = *this + other;}
+  Duration & operator-=(Duration other) {return *this = *this - other;}
+
+  /// Times `factor`, rounded to the nanosecond and saturated; NaN is Status::Argument.
+  Duration operator*(double factor) const
+  {
+    std::int64_t ns = 0;
+    detail::check(crom_ns_scale(ns_, factor, &ns));
+    return from_nanoseconds(ns);
+  }
+
+  constexpr bool operator==(Duration other) const {return ns_ == other.ns_;}
+  constexpr bool operator!=(Duration other) const {return ns_ != other.ns_;}
+  constexpr bool operator<(Duration other) const {return ns_ < other.ns_;}
+  constexpr bool operator<=(Duration other) const {return ns_ <= other.ns_;}
+  constexpr bool operator>(Duration other) const {return ns_ > other.ns_;}
+  constexpr bool operator>=(Duration other) const {return ns_ >= other.ns_;}
+
+private:
+  constexpr Duration(std::int64_t ns, int) : ns_(ns) {}
+  std::int64_t ns_{0};
+};
+
+/// An instant of the clock of the domain (D-92): nanoseconds since the Unix epoch, on the
+/// clock of the system, of a simulator or of a recording. What Cycle::now() says.
+///
+///     const crom::Time now = cycle.now();
+///     msg.header.stamp = now.to_msg<builtin_interfaces::msg::Time>();
+class Time
+{
+public:
+  constexpr Time() = default;
+
+  static constexpr Time from_nanoseconds(std::int64_t ns) {return Time(ns);}
+
+  /// From a builtin_interfaces/msg/Time (or anything with `sec` and `nanosec`).
+  template<typename Msg>
+  static Time from_msg(const Msg & msg) {return Time(crom_ns_from_msg(msg.sec, msg.nanosec));}
+
+  constexpr std::int64_t nanoseconds() const {return ns_;}
+  constexpr double seconds() const {return static_cast<double>(ns_) / 1e9;}
+
+  /// As a builtin_interfaces/msg/Time (or anything with `sec` and `nanosec`).
+  template<typename Msg>
+  Msg to_msg() const {return Duration::from_nanoseconds(ns_).to_msg<Msg>();}
+
+  Time operator+(Duration d) const {return Time(crom_ns_add(ns_, d.nanoseconds()));}
+  Time operator-(Duration d) const {return Time(crom_ns_sub(ns_, d.nanoseconds()));}
+  Duration operator-(Time earlier) const {return Duration::from_nanoseconds(crom_ns_sub(ns_, earlier.ns_));}
+  Time & operator+=(Duration d) {return *this = *this + d;}
+  Time & operator-=(Duration d) {return *this = *this - d;}
+
+  constexpr bool operator==(Time other) const {return ns_ == other.ns_;}
+  constexpr bool operator!=(Time other) const {return ns_ != other.ns_;}
+  constexpr bool operator<(Time other) const {return ns_ < other.ns_;}
+  constexpr bool operator<=(Time other) const {return ns_ <= other.ns_;}
+  constexpr bool operator>(Time other) const {return ns_ > other.ns_;}
+  constexpr bool operator>=(Time other) const {return ns_ >= other.ns_;}
+
+private:
+  constexpr explicit Time(std::int64_t ns) : ns_(ns) {}
+  std::int64_t ns_{0};
+};
+
 /// What a step knows about its cycle.
 class Cycle
 {
@@ -1752,6 +1867,9 @@ public:
 
   /// The time of this cycle, nanoseconds since the Unix epoch: the same for the whole step.
   std::int64_t now_ns() const {return tick_.now_ns;}
+
+  /// The time of this cycle, on the clock of the domain: the same for the whole step.
+  Time now() const {return Time::from_nanoseconds(tick_.now_ns);}
 
   /// How long after its scheduled time this cycle started.
   std::chrono::nanoseconds late() const {return std::chrono::nanoseconds(tick_.late_ns);}
@@ -2302,6 +2420,9 @@ public:
     detail::check(crom_now_ns(handle_.get(), &now));
     return now;
   }
+
+  /// The same, as a crom::Time.
+  Time now() {return Time::from_nanoseconds(now_ns());}
 
   /// The transforms between frames, to ask where things are. See Tf.
   Tf tf()

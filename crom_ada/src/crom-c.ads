@@ -354,6 +354,24 @@ private package Crom.C is
       Report_Count   : size_t) return int
      with Import, Convention => C, External_Name => "crom_run";
 
+   function Ns_Add (A, B : Integer_64) return Integer_64
+     with Import, Convention => C, External_Name => "crom_ns_add";
+
+   function Ns_Sub (A, B : Integer_64) return Integer_64
+     with Import, Convention => C, External_Name => "crom_ns_sub";
+
+   function Ns_Scale (Ns : Integer_64; Factor : double; Scaled : access Integer_64) return int
+     with Import, Convention => C, External_Name => "crom_ns_scale";
+
+   function Ns_From_Seconds (Seconds : double; Ns : access Integer_64) return int
+     with Import, Convention => C, External_Name => "crom_ns_from_seconds";
+
+   function Ns_To_Msg (Ns : Integer_64; Sec : access Integer_32; Nanosec : access Unsigned_32) return int
+     with Import, Convention => C, External_Name => "crom_ns_to_msg";
+
+   function Ns_From_Msg (Sec : Integer_32; Nanosec : Unsigned_32) return Integer_64
+     with Import, Convention => C, External_Name => "crom_ns_from_msg";
+
    function Transition_Fail (Reason : char_array) return int
      with Import, Convention => C, External_Name => "crom_transition_fail";
 

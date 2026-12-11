@@ -1741,6 +1741,32 @@ procedure Test_Api is
       end;
    end Shared_Values_And_Mailboxes_Say_What_Does_Not_Fit;
 
+   procedure Time_Follows_The_Rules_Of_The_Core is
+      use type Crom.Time;
+      use type Crom.Time_Span;
+      use type Interfaces.Integer_32;
+      T       : constant Crom.Time := Crom.To_Time (Interfaces.Integer_64'(1_000_000_000));
+      Half    : constant Crom.Time_Span := Crom.To_Time_Span (0.5);
+      Latest  : constant Crom.Time := Crom.To_Time (Interfaces.Integer_64'Last);
+      Sec     : Interfaces.Integer_32;
+      Nanosec : Interfaces.Unsigned_32;
+   begin
+      Check (Crom.Nanoseconds (T + Half) = 1_500_000_000 and then Crom.Seconds (T + Half) = 1.5, "an instant moves");
+      Check (Crom.Nanoseconds ((T - Half) - T) = -500_000_000, "a span with a sign");
+      Check (Crom.Nanoseconds (Half * 3.0) = 1_500_000_000 and then -Half < Half and then T < T + Half, "ordered");
+      Check (Crom.To_Duration (Half * 3.0) = 1.5, "as Ada's Duration");
+      --  Saturated, never wrapped.
+      Check (Crom.Nanoseconds (Latest + Half) = Interfaces.Integer_64'Last, "saturated");
+      --  Messages: the nanoseconds within the second, never negative.
+      Crom.Split (Crom.Seconds_Span (-1.5), Sec, Nanosec);
+      Check (Sec = -2 and then Nanosec = 500_000_000, "split as ROS 2 does");
+      Check (Crom.Nanoseconds (Crom.To_Time_Span (Sec, Nanosec)) = -1_500_000_000, "and joined back");
+      Crom.Split (T, Sec, Nanosec);
+      Check (Crom.To_Time (Sec, Nanosec) = T, "an instant too");
+   end Time_Follows_The_Rules_Of_The_Core;
+
+   procedure T26 is new Test (Time_Follows_The_Rules_Of_The_Core);
+
    procedure T23 is new Test (Activities_Sequences_Shared_Values_And_Mailboxes);
    procedure T24 is new Test (Outputs_Belong_To_Their_Activity_And_Exceptions_Leave_Run);
    procedure T25 is new Test (Shared_Values_And_Mailboxes_Say_What_Does_Not_Fit);
@@ -1776,6 +1802,7 @@ begin
    T23 ("activities, sequences, shared values and mailboxes");
    T24 ("outputs belong to their activity and exceptions leave run");
    T25 ("shared values and mailboxes say what does not fit");
+   T26 ("time follows the rules of the core");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

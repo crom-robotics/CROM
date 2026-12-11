@@ -2025,3 +2025,37 @@ def test_code_for_a_transition_that_raises_ends_a_run_instead_of_waiting(domain)
         crom.run(component, [work], on_transition=no_map)
     assert time.monotonic() - started < 5 and steps == []
     assert component.state == 'unconfigured'
+
+
+def test_time_and_duration_follow_the_rules_of_the_core(domain):
+    t = crom.Time(1_000_000_000)
+    half = crom.Duration(0.5)
+    assert (t + half).nanoseconds == 1_500_000_000 and (t + half).seconds == 1.5
+    assert (t - half) - t == crom.Duration(nanoseconds=-500_000_000)
+    assert half * 3 == 3 * half == crom.Duration(1.5) and -half < half and t < t + half
+    # Saturated, never wrapped.
+    latest = crom.Time(2**63 - 1)
+    assert (latest + half).nanoseconds == 2**63 - 1
+    assert (crom.Time(-2**63) - latest).nanoseconds == -2**63
+    # Messages: the nanoseconds within the second, never negative.
+    stamp = crom.Duration(-1.5).to_msg()
+    assert (stamp.sec, stamp.nanosec) == (-2, 500_000_000)
+    assert crom.Duration.from_msg(stamp) == crom.Duration(-1.5)
+    assert crom.Time.from_msg(t.to_msg()) == t and type(t.to_msg()).TYPE == 'builtin_interfaces/msg/Time'
+    assert {t, crom.Time(1_000_000_000)} == {t}
+    # What is not a time is refused.
+    assert status_of(crom.Duration, float('nan')) == crom.Status.ARGUMENT
+    assert status_of(lambda: half * float('nan')) == crom.Status.ARGUMENT
+    for bad in ('1', None, True):
+        assert status_of(crom.Duration, bad) == crom.Status.ARGUMENT
+    assert status_of(crom.Time, 2**63) == crom.Status.ARGUMENT
+    assert status_of(crom.Duration, nanoseconds=1.5) == crom.Status.ARGUMENT
+    with pytest.raises(TypeError):
+        t + t
+    # A cycle says its time; a transform takes it as an instant.
+    component = domain.component('clock')
+    seen = []
+    component.run(lambda cycle: seen.append((cycle.now, cycle.now_ns)), hz=1000, max_cycles=3,
+                  handle_signals=False)
+    assert all(now.nanoseconds == ns for now, ns in seen) and seen[0][0] < seen[2][0]
+    assert component.now() - seen[2][0] < crom.Duration(5.0)

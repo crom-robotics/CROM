@@ -211,8 +211,22 @@ const auto report = component.run(
   real-time step: `crom::SpanName name("mpc.update_rt");` ... `auto s = cycle.span(name);`.
   A `std::string` is copied.
 
-`cycle.number()`, `cycle.now_ns()` (the same for the whole step) and `cycle.late()` tell
+`cycle.number()`, `cycle.now()` (the same for the whole step) and `cycle.late()` tell
 the step about its cycle. `crom::request_shutdown()` ends every run of the process.
+
+`cycle.now()` is a `crom::Time`: an instant of the clock of the domain (the system's, a
+simulator's or a recording's). What is between two is a `crom::Duration`, with a sign, like
+`rclcpp::Duration`; it converts from `std::chrono` (`500ms`) and to it (`to_chrono()`). Their
+arithmetic saturates instead of overflowing, and `to_msg<builtin_interfaces::msg::Time>()` /
+`from_msg()` work with any message that has `sec` and `nanosec`:
+
+```cpp
+const crom::Time now = cycle.now();
+if (now - last_seen > crom::Duration(500ms)) {/* stale */}
+msg.header.stamp = now.to_msg<builtin_interfaces::msg::Time>();
+```
+
+`cycle.now_ns()` is the same as nanoseconds.
 
 ### A life cycle
 
