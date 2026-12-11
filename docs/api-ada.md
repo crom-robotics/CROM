@@ -266,6 +266,46 @@ An Ada component has the same life cycle as the others, and `crom lifecycle` dri
 outside; code of its own for the transitions, and sequences of several components in one
 process (`Sequence` in the other languages), are not offered in Ada yet.
 
+## Activities and sequences: tasks CROM makes
+
+```ada
+with Crom.Activities;
+...
+type Follow is new Crom.Activities.Step_Handler with null record;
+overriding procedure On_Step (H : in out Follow; C : in out Crom.Cycle);
+
+Follower : aliased Follow;
+Control  : aliased Crom.Activities.Activity;
+Fast     : aliased Crom.Activities.Sequence;
+Ports    : Crom.Activities.Port_Set;
+Reports  : Crom.Activities.Report_List (1 .. 3);
+...
+Crom.Activities.Own (Ports, Pose);       --  inputs, outputs, ends of shared values and mailboxes
+Crom.Activities.Own (Ports, Motors);
+Control.Create (Base, "control", Crom.Hz (500.0), Ports, Follower'Access);
+Fast.Create ("fast", Crom.Hz (200.0));   --  a sequence (a loop: `loop` is a word of Ada)
+Fast.Add (Localizer, Odom_Ports, Predictor'Access, Period => 0.01);
+Crom.Activities.Run (Base, (1 => Control'Unchecked_Access), (1 => Fast'Unchecked_Access), Reports);
+```
+
+An activity is one way a component runs: its schedule, its ports and its step (a
+`Step_Handler`), in a task CROM makes; a `Sequence` runs several components one after the
+other in every cycle, the same way. The ports given become its own: while it runs, its
+outputs are written from its steps only (`Crom.Activity_Error` otherwise). `Run` runs them
+until one ends (the others with `By_Together`), while the calling task drives the life cycle
+(`On_Transition`, if given) with no step in progress. An exception of a step ends the run and
+is raised by `Run` once everything stopped. `Report_Count` says how many reports a run gives:
+one per activity, then for each sequence its whole and one per component. The handlers, the
+ports and the activities and sequences must outlive the run. `Sequence.Run` runs one alone,
+in the calling task. `activities.adb` in `crom_examples` is a complete program.
+
+Between activities, without locks, in every instance of `Crom.Topics`: `Shared` (`Create`
+with a capacity in bytes; one `Shared_Writer`, whose `Publish` never waits; up to 16
+`Shared_Reader`, whose `Get` gives one value for the whole step) and `Mailbox` (`Create` with
+how many messages of how many bytes; any `Mailbox_Sender`, whose `Send` is `False` when it is
+full; one `Mailbox_Receiver`, drained with `Drain_Mailbox`). A message that does not fit is
+`Crom.Too_Large_Error`.
+
 ## Messages for people, and events
 
 ```ada

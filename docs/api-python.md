@@ -251,6 +251,42 @@ component is active, and they take neither `start` nor `on_transition`). The par
 served by the main cycles. `component.tf('fast')` is the picture of the frames those cycles
 keep. `two_rates.py` in `crom_examples` is a complete program.
 
+### Activities and loops: threads CROM makes
+
+```python
+control = base.activity('control', follow, period=0.002, inputs=[pose, motors])
+plan = base.activity('plan', replan, hz=10.0, inputs=[goal, path])
+fast = crom.Loop('fast', hz=200.0).add(localizer, predict, [odom]).add(controller, command, [pose], hz=100.0)
+reports = crom.run(base, [control, plan], [fast])     # start=..., on_transition=...
+```
+
+An activity is one way a component runs: its schedule, its ports (`inputs`) and its step, in
+a thread CROM makes; a `crom.Loop` is a `Sequence` with a name and its schedule, run the same
+way. The ports given become the activity's or the loop's own: while it runs, its outputs are
+written from its steps only (`crom.Status.ACTIVITY` otherwise), and its inputs show, during
+each step, what their topics held when its cycle began. `crom.run` runs them until one ends:
+the others end with it (`crom.Stop.TOGETHER`). The thread that calls it looks after the life
+cycle and the parameters, with no step in progress. An exception of a step ends the run and
+leaves `crom.run` as it was raised, once everything stopped. `reports.activities` has one
+report per activity, and `reports.loops` one `(whole, stages)` per loop. `activities.py` in
+`crom_examples` is a complete program. `Sequence.run` goes through the same engine, and its
+stages accept the same ports.
+
+Between activities, without locks:
+
+```python
+speed = crom.Shared('speed', Twist, capacity=256)       # the latest value
+notices = crom.Mailbox('notices', String, 8, size=64)   # notices, in order
+writer, reader = speed.writer(), speed.reader()         # writer.publish(value); reader.get() (None before the first)
+sender, receiver = notices.sender(), notices.receiver() # sender.send(value) is False when full; receiver.drain()
+```
+
+`Shared` is the latest state of something: one writer, up to 16 readers, nobody waits, and a
+reader sees one value for the whole step. `Mailbox` carries notices: anybody sends, and the
+one that holds the receiver takes them in order, each once. Their memory is taken when they
+are made (the prototype, by default an empty message, or `capacity`/`size` bytes); a value
+that does not fit is `crom.Status.TOO_LARGE` and changes nothing.
+
 ## Actions
 
 ```python

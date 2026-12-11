@@ -296,6 +296,21 @@ with no step of any activity in progress: an activity that would start a step me
 holds that cycle (counted in `held`), so one in real time never waits. `activities.rs` in
 `crom_examples` is a complete program.
 
+### Loops: sequences in threads CROM makes
+
+```rust
+let mut rt = crom::Loop::new("rt", Schedule::hz(200.0).unwrap().realtime(Realtime::IfPermitted));
+rt.add(&localizer, odom, |ctx, odom| predict(ctx, odom))?;
+rt.add(&controller, (pose, cmd), |ctx, (pose, cmd)| follow(ctx, pose, cmd))?.hz(100.0);
+let reports = crom::run_all(&system, State::Active, |_| Ok(()), vec![], vec![rt])?;
+```
+
+A `Loop` is a `Sequence` with a name and its schedule that `crom::run_all` runs next to the
+activities, in a thread of its own, with the same life cycle and the same end: when one
+activity or loop ends, all end (`Stop::Together`). What its stages are given becomes the
+loop's own, as with an activity. `loop.run_alone()` runs it in the calling thread, as
+`Sequence::run` does. EasyNav runs on three of them (real time, main and slow).
+
 ### Cooperation without locks: `Shared` and `Mailbox`
 
 ```rust

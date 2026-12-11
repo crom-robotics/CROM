@@ -320,6 +320,48 @@ step of the others that needs one value from start to end reads it once.
 cycle with each name at a time, and one main cycle. `two_rates.cpp` in `crom_examples` is a
 complete program.
 
+### Activities and loops: threads CROM makes
+
+```cpp
+auto control = base.activity("control", crom::Schedule::every(2ms).realtime(crom::Realtime::IfPermitted));
+control.step(crom::Ports(encoders, motors), [&](crom::Cycle & cycle) {/* ... */});
+auto plan = base.activity("plan", crom::Schedule::hz(10.0));
+plan.step(crom::Ports(cmd_vel), [&](crom::Cycle & cycle) {/* ... */});
+crom::Loop rt("rt", crom::Schedule::hz(200.0));
+rt.add(localizer, crom::Inputs(odom), [&](crom::Cycle & c) {localizer.predict(c);});
+const auto reports = crom::run(base, {&control, &plan}, {&rt});  // optional: start state, on_transition
+```
+
+An activity is one way a component runs: its schedule, its ports and its step, in a thread
+CROM makes, prioritizes and stops; a `crom::Loop` is a `Sequence` with a name and its
+schedule, run the same way. Nobody writes a thread, a lock or a barrier. The ports given
+become the activity's or the loop's own: while it runs, its outputs are written from its
+steps only (`crom::Status::Activity` otherwise), and its inputs show, during each step, what
+their topics held when its cycle began. `crom::run` runs them until one ends: the others end
+with it (`crom::Stop::Together`). The thread that calls it looks after the life cycle (with
+`on_transition`, if given) and the parameters, with no step of any of them in progress: one
+that would start meanwhile holds its cycle, so one in real time never waits. What a step
+throws ends the run, and leaves `run` once everything stopped. `RunReports` has one report
+per activity and, per loop, its whole and its stages. `activities.cpp` in `crom_examples` is a
+complete program.
+
+Between activities, without locks:
+
+```cpp
+crom::Shared<Twist> speed("speed", Twist{});                 // the latest value; room: the prototype, or a capacity
+crom::Mailbox<String> notices("notices", 8, String{}, 64);   // notices, in order; 8 of up to 64 bytes
+auto writer = speed.writer();     // to one activity: writer.write() = decide(); writer.publish();
+auto reader = speed.reader();     // to another: const Twist * now = reader.get();  (null before the first)
+auto sender = notices.sender();   // anybody: sender.send(String{...}) is false when full
+auto receiver = notices.receiver();  // one: receiver.drain([](const String & n) {...});
+```
+
+`Shared` is the latest state of something: one writer, up to 16 readers, nobody waits, and a
+reader sees one value for the whole step. `Mailbox` carries notices: anybody sends, and the
+one that holds the receiver takes them in order, each once. Their memory is taken when they
+are made; a value that does not fit is `crom::Status::TooLarge` and changes nothing. The
+writer and the receiver given to a step belong to its activity.
+
 ## Actions
 
 ```cpp
