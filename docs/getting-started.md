@@ -306,20 +306,24 @@ Plan 11: 100 commands on 200 readings so far
 Plan 12: 110 commands on 220 readings so far
 ```
 
-There are two sequences, each in its thread. The fast one runs the sensor and, every other
-cycle, the cycles `fast` of the controller; the slow one runs its main cycles. Each line
-of `crom ps` has its own rate and its own counters:
+Nobody writes a thread: the fast part is a **loop** (a sequence in a thread CROM makes)
+with the sensor and, every other cycle, the cycles `fast` of the controller; the slow part
+is an **activity** of the controller, `plan`. `crom::run` starts both, and when one ends
+the other ends with it. Each line of `crom ps` has its own rate, its own counters, and the
+loop it runs in:
 
 ```
 COMPONENT         WHERE  PID      STATE  IN  OUT  SRV  CYCLE
-/controller       local  2563378  alive  0   0    0    running: 5.0 Hz, 9 steps, 0 held, 0 late, 0 skipped, step 15 us (max 17 us)
-/controller:fast  local  2563378  alive  0   0    0    running: 50 Hz, 81 steps, 0 held, 0 late, 0 skipped, step 0 us (max 0 us)
-/sensor           local  2563378  alive  0   0    0    running: 100 Hz, 161 steps, 0 held, 0 late, 0 skipped, step 0 us (max 1 us)
+/controller       local  2203454  alive  0   1    5    running: 100 Hz, 200 steps, 0 held, 0 late, 0 skipped, step 1 us (max 2 us) [drives the life cycle]
+/controller:fast  local  2203454  alive  0   0    0    running: 50 Hz, 99 steps, 0 held, 0 late, 0 skipped, step 0 us (max 0 us) [loop fast]
+/controller:plan  local  2203454  alive  0   0    0    running: 5.0 Hz, 10 steps, 0 held, 0 late, 0 skipped, step 19 us (max 55 us)
+/sensor           local  2203454  alive  0   0    0    running: 100 Hz, 200 steps, 0 held, 0 late, 0 skipped, step 1 us (max 12 us) [loop fast]
 ```
 
 A rate of its own is kept without drift whatever the two rates are: thirty times per
-second in a sequence at fifty is thirty times per second. The controller is still one
-component, with one life cycle: deactivate it and both of its loops stop.
+second in a loop at fifty is thirty times per second. The controller is still one
+component, with one life cycle, driven by `crom::run`: deactivate it and both the loop and
+the activity stop, with no step in progress while it happens.
 `two_rates_cpp` and `two_rates_py` are the same program.
 
 ## 10. A life cycle, driven from outside
