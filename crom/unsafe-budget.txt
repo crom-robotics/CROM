@@ -8,5 +8,5 @@ crom-core 0
 cromd 0
 crom-idl 0
 crom-shm 53
-crom-sys 500
+crom-sys 378
 crom-zenoh 52

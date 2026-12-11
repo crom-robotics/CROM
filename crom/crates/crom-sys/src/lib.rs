@@ -113,12 +113,6 @@ impl crom_component_t {
     }
 }
 
-// A component: several threads may use it at once.
-unsafe fn shared<'a>(pointer: *mut crom_component_t) -> Result<&'a crom_component_t, Fail> {
-    // SAFETY: a non-null handle was created by this library and lives until it is destroyed.
-    unsafe { pointer.as_ref() }.ok_or_else(|| argument("component is null"))
-}
-
 /// A topic open for reading.
 pub struct crom_in_t {
     inner: BytesIn,
@@ -238,6 +232,10 @@ fn guard(body: impl FnOnce() -> Result<(), Fail>) -> crom_status_t {
     }
 }
 
+// The pointer arguments of a call are turned, once at its entry, into references, slices
+// and outputs; the rest of the call is safe code. These converters stay `unsafe fn`: the
+// header's contract on each pointer is what makes them sound.
+
 // Borrowed text argument.
 unsafe fn text<'a>(pointer: *const c_char, what: &str) -> Result<&'a str, Fail> {
     if pointer.is_null() {
@@ -247,31 +245,125 @@ unsafe fn text<'a>(pointer: *const c_char, what: &str) -> Result<&'a str, Fail> 
     unsafe { CStr::from_ptr(pointer) }.to_str().map_err(|_| argument(&format!("{what} is not valid UTF-8")))
 }
 
+// Text argument that may be null.
+unsafe fn maybe_text<'a>(pointer: *const c_char, what: &str) -> Result<Option<&'a str>, Fail> {
+    // SAFETY: forwarded from the caller.
+    (!pointer.is_null()).then(|| unsafe { text(pointer, what) }).transpose()
+}
+
 unsafe fn handle<'a, T>(pointer: *mut T, what: &str) -> Result<&'a mut T, Fail> {
     // SAFETY: a non-null handle was created by this library and is used by one thread at a time.
     unsafe { pointer.as_mut() }.ok_or_else(|| argument(&format!("{what} is null")))
 }
 
-fn required<T>(pointer: *mut T, what: &str) -> Result<*mut T, Fail> {
+// A handle only read, or one several threads may use at once (a component).
+unsafe fn shared<'a, T>(pointer: *const T, what: &str) -> Result<&'a T, Fail> {
+    // SAFETY: a non-null handle was created by this library and lives until it is destroyed.
+    unsafe { pointer.as_ref() }.ok_or_else(|| argument(&format!("{what} is null")))
+}
+
+// A value the caller passes by pointer, copied.
+unsafe fn value<T: Copy>(pointer: *const T, what: &str) -> Result<T, Fail> {
+    // SAFETY: a non-null pointer refers to a readable value with no invalid bits, as the header requires.
+    unsafe { shared(pointer, what) }.copied()
+}
+
+// `len` bytes at `data`; null is only admitted for none.
+unsafe fn bytes<'a>(data: *const u8, len: usize, what: &str) -> Result<&'a [u8], Fail> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if data.is_null() {
+        return Err(argument(&format!("{what} is null")));
+    }
+    if len > isize::MAX as usize {
+        return Err(argument("len is out of range"));
+    }
+    // SAFETY: a non-null `data` refers to `len` readable bytes, as the header requires.
+    Ok(unsafe { std::slice::from_raw_parts(data, len) })
+}
+
+// `count` values at `pointer`; null is only admitted for none.
+unsafe fn array<'a, T>(pointer: *const T, count: usize, what: &str) -> Result<&'a [T], Fail> {
+    if count == 0 {
+        return Ok(&[]);
+    }
     if pointer.is_null() {
-        Err(argument(&format!("{what} is null")))
-    } else {
-        Ok(pointer)
+        return Err(argument(&format!("{what} is null")));
+    }
+    if count > isize::MAX as usize / std::mem::size_of::<T>().max(1) {
+        return Err(argument(&format!("too many {what}")));
+    }
+    // SAFETY: a non-null `pointer` refers to `count` readable values, as the header requires.
+    Ok(unsafe { std::slice::from_raw_parts(pointer, count) })
+}
+
+// An output argument that must be there.
+unsafe fn out<'a, T: Copy>(pointer: *mut T, what: &str) -> Result<Out<'a, T>, Fail> {
+    // SAFETY: forwarded from the caller.
+    unsafe { Out::new(pointer) }.ok_or_else(|| argument(&format!("{what} is null")))
+}
+
+mod outputs {
+    use std::marker::PhantomData;
+
+    // Where a call writes a value: checked at its entry, written later without unsafe.
+    pub(crate) struct Out<'a, T: Copy> {
+        at: *mut T,
+        lent: PhantomData<&'a mut T>,
+    }
+
+    impl<T: Copy> Out<'_, T> {
+        // None for null. SAFETY (caller): a non-null `at` is aligned and writable for `'a`
+        // (the call), as the header requires.
+        pub(crate) unsafe fn new(at: *mut T) -> Option<Self> {
+            (!at.is_null()).then_some(Self { at, lent: PhantomData })
+        }
+
+        pub(crate) fn put(&mut self, value: T) {
+            // SAFETY: `new` was given a writable pointer; only `new` makes an `Out`.
+            unsafe { self.at.write(value) };
+        }
+    }
+
+    // Where a call writes up to `len` values; null takes none.
+    pub(crate) struct OutArray<'a, T: Copy> {
+        at: *mut T,
+        len: usize,
+        lent: PhantomData<&'a mut [T]>,
+    }
+
+    impl<T: Copy> OutArray<'_, T> {
+        // SAFETY (caller): a non-null `at` refers to `len` aligned, writable values for `'a`
+        // (the call), as the header requires.
+        pub(crate) unsafe fn new(at: *mut T, len: usize) -> Self {
+            Self { at, len: if at.is_null() { 0 } else { len }, lent: PhantomData }
+        }
+
+        // Writes value `i`; nothing past the end.
+        pub(crate) fn put(&mut self, i: usize, value: T) {
+            if i < self.len {
+                // SAFETY: `new` was given `len` writable values at `at`; `i` is below `len`.
+                unsafe { self.at.add(i).write(value) };
+            }
+        }
     }
 }
+use outputs::{Out, OutArray};
 
 fn c_topic(topic: &str) -> CString {
     CString::new(topic).unwrap_or_default()
 }
 
-fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
+// Null is the default options.
+unsafe fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
     if pointer.is_null() {
         return Ok(Options::default());
     }
     // Field by field and the flags as bytes: a C caller may leave in a `bool` something
     // that is neither 0 nor 1, which Rust must never read as a `bool`.
     // SAFETY: a non-null pointer refers to a readable crom_options_t, as the header requires.
-    let (history, capacity, max_readers, depth, reliable, transient_local, local) = unsafe {
+    let (history, capacity, max_readers, depth, reliable, transient_local, local, wait_free_readers, fixed) = unsafe {
         (
             std::ptr::addr_of!((*pointer).history).read(),
             std::ptr::addr_of!((*pointer).capacity).read(),
@@ -280,11 +372,6 @@ fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
             std::ptr::addr_of!((*pointer).reliable).cast::<u8>().read(),
             std::ptr::addr_of!((*pointer).transient_local).cast::<u8>().read(),
             std::ptr::addr_of!((*pointer).local).cast::<u8>().read(),
-        )
-    };
-    // SAFETY: as above.
-    let (wait_free_readers, fixed) = unsafe {
-        (
             std::ptr::addr_of!((*pointer).wait_free_readers).read(),
             std::ptr::addr_of!((*pointer).fixed).cast::<u8>().read(),
         )
@@ -342,23 +429,14 @@ pub extern "C" fn crom_options_default() -> crom_options_t {
     }
 }
 
-unsafe fn create(
-    name: *const c_char,
-    node_namespace: *const c_char,
+fn create(
+    name: &str,
+    namespace: Option<&str>,
     domain: Option<Domain>,
     arguments: Option<Vec<String>>,
-    component: *mut *mut crom_component_t,
+    mut component: Out<'_, *mut crom_component_t>,
 ) -> Result<(), Fail> {
-    let out = required(component, "component")?;
-    // SAFETY: forwarded from the caller.
-    let name = unsafe { text(name, "name") }?;
-    let namespace = if node_namespace.is_null() {
-        "/"
-    } else {
-        // SAFETY: forwarded from the caller.
-        unsafe { text(node_namespace, "namespace") }?
-    };
-    let mut builder = Component::builder(name).namespace(namespace);
+    let mut builder = Component::builder(name).namespace(namespace.unwrap_or("/"));
     if let Some(domain) = domain {
         builder = builder.domain(domain);
     }
@@ -374,8 +452,7 @@ unsafe fn create(
         logger: Mutex::new(None),
         tfs: Mutex::new(HashMap::new()),
     };
-    // SAFETY: `out` was checked to be non-null and points to a writable pointer.
-    unsafe { out.write(Box::into_raw(Box::new(made))) };
+    component.put(Box::into_raw(Box::new(made)));
     Ok(())
 }
 
@@ -386,8 +463,12 @@ pub unsafe extern "C" fn crom_component_create(
     node_namespace: *const c_char,
     component: *mut *mut crom_component_t,
 ) -> crom_status_t {
-    // SAFETY: forwarded from the caller.
-    guard(|| unsafe { create(name, node_namespace, None, None, component) })
+    guard(|| {
+        // SAFETY: the header's contract: NUL-terminated texts and a writable `component`.
+        let (component, name, namespace) =
+            unsafe { (out(component, "component")?, text(name, "name")?, maybe_text(node_namespace, "namespace")?) };
+        create(name, namespace, None, None, component)
+    })
 }
 
 /// Creates a component in a given domain and directory.
@@ -400,15 +481,23 @@ pub unsafe extern "C" fn crom_component_create_in(
     component: *mut *mut crom_component_t,
 ) -> crom_status_t {
     guard(|| {
-        let domain = if shm_dir.is_null() {
-            Domain::new(domain_id)
-        } else {
-            // SAFETY: forwarded from the caller.
-            Domain::with_dir(domain_id, unsafe { text(shm_dir, "shm_dir") }?)
+        // SAFETY: the header's contract: NUL-terminated texts and a writable `component`.
+        let (shm_dir, component, name, namespace) = unsafe {
+            (
+                maybe_text(shm_dir, "shm_dir"),
+                out(component, "component"),
+                text(name, "name"),
+                maybe_text(node_namespace, "namespace"),
+            )
+        };
+        // The domain is checked first, as it always was.
+        let domain = match shm_dir? {
+            None => Domain::new(domain_id),
+            Some(dir) => Domain::with_dir(domain_id, dir),
         }
         .map_err(|e| Fail::from(Error::from(e)))?;
-        // SAFETY: forwarded from the caller.
-        unsafe { create(name, node_namespace, Some(domain), None, component) }
+        let (component, name, namespace) = (component?, name?, namespace?);
+        create(name, namespace, Some(domain), None, component)
     })
 }
 
@@ -423,16 +512,16 @@ pub unsafe extern "C" fn crom_component_create_with(
     component: *mut *mut crom_component_t,
 ) -> crom_status_t {
     guard(|| {
-        if arguments.is_null() && count > 0 {
-            return Err(argument("arguments is null"));
-        }
-        let mut given = Vec::with_capacity(count);
-        for i in 0..count {
-            // SAFETY: the caller says `arguments` holds `count` pointers; each is checked.
-            given.push(unsafe { text(*arguments.add(i), "an argument") }?.to_string());
-        }
-        // SAFETY: forwarded from the caller.
-        unsafe { create(name, node_namespace, None, Some(given), component) }
+        // SAFETY: the header's contract: `count` NUL-terminated texts in `arguments`, the
+        // other texts NUL-terminated, and a writable `component`.
+        let (given, component, name, namespace) = unsafe {
+            let given: Result<Vec<String>, Fail> = array(arguments, count, "arguments")?
+                .iter()
+                .map(|a| text(*a, "an argument").map(str::to_string))
+                .collect();
+            (given?, out(component, "component")?, text(name, "name")?, maybe_text(node_namespace, "namespace")?)
+        };
+        create(name, namespace, None, Some(given), component)
     })
 }
 
@@ -446,10 +535,8 @@ pub unsafe extern "C" fn crom_component_follow(
         if !component.is_null() && std::ptr::eq(component, leader) {
             return Err(argument("a component cannot follow itself"));
         }
-        // SAFETY: forwarded from the caller.
-        let component = unsafe { shared(component) }?;
-        // SAFETY: a non-null handle was created by this library and lives until it is destroyed.
-        let leader = unsafe { leader.as_ref() }.ok_or_else(|| argument("leader is null"))?;
+        // SAFETY: the header's contract: handles made by this library, alive for the call.
+        let (component, leader) = unsafe { (shared(component, "component")?, shared(leader, "leader")?) };
         // Two components, checked above to be different: the two locks never wait for each other
         // in a circle, because nothing else holds both.
         let leader = leader.locked();
@@ -491,10 +578,8 @@ pub unsafe extern "C" fn crom_component_follow_with(
         if !component.is_null() && std::ptr::eq(component, leader) {
             return Err(argument("a component cannot follow itself"));
         }
-        // SAFETY: forwarded from the caller.
-        let component = unsafe { shared(component) }?;
-        // SAFETY: a non-null handle was created by this library and lives until it is destroyed.
-        let leader = unsafe { leader.as_ref() }.ok_or_else(|| argument("leader is null"))?;
+        // SAFETY: the header's contract: handles made by this library, alive for the call.
+        let (component, leader) = unsafe { (shared(component, "component")?, shared(leader, "leader")?) };
         let leader = leader.locked();
         let hook = OnTransition { code, context };
         component.locked().follow_with(&leader, move |t| hook.call(t))?;
@@ -512,16 +597,14 @@ pub unsafe extern "C" fn crom_component_transition(
     made: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(made, "made")?;
         let wanted = u64::try_from(transition).ok().and_then(crom::Transition::from_code);
-        let wanted = wanted.ok_or_else(|| argument(&format!("{transition} is not a transition")))?;
-        // SAFETY: forwarded from the caller.
-        let transitions = unsafe { shared(component) }?.locked().transitions()?;
+        let wanted = wanted.ok_or_else(|| argument(&format!("{transition} is not a transition")));
+        // SAFETY: the header's contract: a handle made by this library and a writable `made`.
+        let (mut made, wanted, component) = unsafe { (out(made, "made")?, wanted?, shared(component, "component")?) };
+        let transitions = component.locked().transitions()?;
         // Without holding the component: its code may use it.
         let hook = on_transition.map(|code| OnTransition { code, context });
-        let done = transitions.make(wanted, |t| hook.as_ref().map_or(true, |h| h.call(t)))?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(done) };
+        made.put(transitions.make(wanted, |t| hook.as_ref().map_or(true, |h| h.call(t)))?);
         Ok(())
     })
 }
@@ -530,11 +613,9 @@ pub unsafe extern "C" fn crom_component_transition(
 #[no_mangle]
 pub unsafe extern "C" fn crom_component_state(component: *mut crom_component_t, state: *mut i32) -> crom_status_t {
     guard(|| {
-        let out = required(state, "state")?;
-        // SAFETY: forwarded from the caller.
-        let now = unsafe { shared(component) }?.locked().state();
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(now as i32) };
+        // SAFETY: the header's contract: a handle made by this library and a writable `state`.
+        let (mut state, component) = unsafe { (out(state, "state")?, shared(component, "component")?) };
+        state.put(component.locked().state() as i32);
         Ok(())
     })
 }
@@ -570,13 +651,13 @@ pub unsafe extern "C" fn crom_type_description(
     json: *mut *mut c_char,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(json, "json")?;
-        // SAFETY: forwarded from the caller.
-        let (component, ros_type) = unsafe { (shared(component)?, text(ros_type, "type")?) };
+        // SAFETY: the header's contract: a handle made by this library, a NUL-terminated
+        // text and a writable `json`.
+        let (mut json, component, ros_type) =
+            unsafe { (out(json, "json")?, shared(component, "component")?, text(ros_type, "type")?) };
         let description = component.locked().type_description_json(ros_type)?;
         let c = CString::new(description).map_err(|_| Fail(CROM_ERR_TYPE, "description contains NUL".into()))?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(c.into_raw()) };
+        json.put(c.into_raw());
         Ok(())
     })
 }
@@ -586,19 +667,11 @@ pub unsafe extern "C" fn crom_type_description(
 #[no_mangle]
 pub unsafe extern "C" fn crom_cdr_text(data: *const c_char, size: usize, characters: *mut usize) -> crom_status_t {
     guard(|| {
-        if data.is_null() && size > 0 {
-            return Err(argument("data is null"));
-        }
-        let bytes = if size == 0 {
-            &[][..]
-        } else {
-            // SAFETY: the caller passes `size` readable bytes, as the header requires.
-            unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) }
-        };
-        let text = crom::msg::cdr::text(bytes).map_err(|e| Fail(CROM_ERR_MESSAGE, e.0))?;
-        if !characters.is_null() {
-            // SAFETY: a non-null pointer from the caller, to a size_t.
-            unsafe { characters.write(text.chars().count()) };
+        // SAFETY: the header's contract: `size` readable bytes and a writable `characters` if not null.
+        let (data, characters) = unsafe { (bytes(data.cast(), size, "data")?, Out::new(characters)) };
+        let text = crom::msg::cdr::text(data).map_err(|e| Fail(CROM_ERR_MESSAGE, e.0))?;
+        if let Some(mut characters) = characters {
+            characters.put(text.chars().count());
         }
         Ok(())
     })
@@ -608,13 +681,11 @@ pub unsafe extern "C" fn crom_cdr_text(data: *const c_char, size: usize, charact
 #[no_mangle]
 pub unsafe extern "C" fn crom_describe_type(ros_type: *const c_char, json: *mut *mut c_char) -> crom_status_t {
     guard(|| {
-        let out = required(json, "json")?;
-        // SAFETY: forwarded from the caller.
-        let ros_type = unsafe { text(ros_type, "type") }?;
+        // SAFETY: the header's contract: a NUL-terminated text and a writable `json`.
+        let (mut json, ros_type) = unsafe { (out(json, "json")?, text(ros_type, "type")?) };
         let description = crom::describe_type(ros_type)?;
         let c = CString::new(description).map_err(|_| Fail(CROM_ERR_TYPE, "description contains NUL".into()))?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(c.into_raw()) };
+        json.put(c.into_raw());
         Ok(())
     })
 }
@@ -743,23 +814,20 @@ impl crom_remote_t {
 }
 
 // Hands an answer and its array over; nothing is written unless everything can be.
-unsafe fn give_answer<T>(
+fn give_answer<T>(
     answer: Box<crom_remote_t>,
     items: impl Fn(&crom_remote_t) -> &[T],
-    out: *mut *mut crom_remote_t,
-    array: *mut *const T,
-    count: *mut usize,
+    mut out: Out<'_, *mut crom_remote_t>,
+    mut array: Out<'_, *const T>,
+    mut count: Out<'_, usize>,
 ) {
     let (pointer, len) = {
         let list = items(&answer);
         (if list.is_empty() { std::ptr::null() } else { list.as_ptr() }, list.len())
     };
-    // SAFETY: the three were checked to be non-null by the caller.
-    unsafe {
-        out.write(Box::into_raw(answer));
-        array.write(pointer);
-        count.write(len);
-    }
+    out.put(Box::into_raw(answer));
+    array.put(pointer);
+    count.put(len);
 }
 
 // A wait from the caller: negative is a mistake, not "no wait".
@@ -776,15 +844,12 @@ pub unsafe extern "C" fn crom_remote_ports(
     count: *mut usize,
 ) -> crom_status_t {
     guard(|| {
-        let (answer, components, count) = (
-            required(answer, "answer")?,
-            required(components.cast::<*const u8>(), "components")?,
-            required(count, "count")?,
-        );
+        // SAFETY: the header's contract: three writable outputs.
+        let (answer, components, count) =
+            unsafe { (out(answer, "answer")?, out(components, "components")?, out(count, "count")?) };
         let domain = crom::Domain::from_env().map_err(crom::Error::from)?;
         let built = crom_remote_t::of_ports(&crom::remote::ports(&domain))?;
-        // SAFETY: all three checked above.
-        unsafe { give_answer(built, |a| &a.components, answer, components.cast(), count) };
+        give_answer(built, |a| &a.components, answer, components, count);
         Ok(())
     })
 }
@@ -804,33 +869,23 @@ pub unsafe extern "C" fn crom_remote_remap(
     count: *mut usize,
 ) -> crom_status_t {
     guard(|| {
-        let (answer, changes, count) =
-            (required(answer, "answer")?, required(changes.cast::<*const u8>(), "changes")?, required(count, "count")?);
-        // SAFETY: forwarded from the caller.
-        let node = unsafe { self::text(node, "node") }?;
-        if rules.is_null() && rule_count > 0 {
-            return Err(argument("rules is null"));
-        }
-        let given = if rule_count == 0 {
-            &[][..]
-        } else {
-            // SAFETY: the caller passes `rule_count` rules, as the header requires.
-            unsafe { std::slice::from_raw_parts(rules, rule_count) }
+        // SAFETY: the header's contract: three writable outputs, NUL-terminated texts, and
+        // `rule_count` rules of two NUL-terminated texts each.
+        let (answer, changes, count, node, pairs) = unsafe {
+            let (answer, changes, count) = (out(answer, "answer")?, out(changes, "changes")?, out(count, "count")?);
+            let node = text(node, "node")?;
+            let pairs: Result<Vec<(&str, &str)>, Fail> = array(rules, rule_count, "rules")?
+                .iter()
+                .map(|rule| Ok((text(rule.port, "the port of a rule")?, text(rule.topic, "the topic of a rule")?)))
+                .collect();
+            (answer, changes, count, node, pairs?)
         };
-        let mut pairs = Vec::with_capacity(given.len());
-        for rule in given {
-            // SAFETY: forwarded from the caller.
-            pairs.push(unsafe {
-                (self::text(rule.port, "the port of a rule")?, self::text(rule.topic, "the topic of a rule")?)
-            });
-        }
         let ready = wait_of(when_ready_ns, "when_ready")?;
         let limit = wait_of(timeout_ns, "timeout")?;
         let domain = crom::Domain::from_env().map_err(crom::Error::from)?;
         let done = crom::remote::remap(&domain, node, &pairs, (!ready.is_zero()).then_some(ready), limit)?;
         let built = crom_remote_t::of_changes(&done)?;
-        // SAFETY: all three checked above.
-        unsafe { give_answer(built, |a| &a.changes, answer, changes.cast(), count) };
+        give_answer(built, |a| &a.changes, answer, changes, count);
         Ok(())
     })
 }
@@ -846,16 +901,14 @@ pub unsafe extern "C" fn crom_remote_reset(
     count: *mut usize,
 ) -> crom_status_t {
     guard(|| {
-        let (answer, changes, count) =
-            (required(answer, "answer")?, required(changes.cast::<*const u8>(), "changes")?, required(count, "count")?);
-        // SAFETY: forwarded from the caller.
-        let node = unsafe { self::text(node, "node") }?;
+        // SAFETY: the header's contract: three writable outputs and a NUL-terminated text.
+        let (answer, changes, count, node) =
+            unsafe { (out(answer, "answer")?, out(changes, "changes")?, out(count, "count")?, text(node, "node")?) };
         let limit = wait_of(timeout_ns, "timeout")?;
         let domain = crom::Domain::from_env().map_err(crom::Error::from)?;
         let done = crom::remote::reset(&domain, node, limit)?;
         let built = crom_remote_t::of_changes(&done)?;
-        // SAFETY: all three checked above.
-        unsafe { give_answer(built, |a| &a.changes, answer, changes.cast(), count) };
+        give_answer(built, |a| &a.changes, answer, changes, count);
         Ok(())
     })
 }
@@ -889,14 +942,20 @@ pub unsafe extern "C" fn crom_connect_in(
     input: *mut *mut crom_in_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(input, "input")?;
-        // SAFETY: forwarded from the caller.
-        let (component, topic, ros_type) =
-            unsafe { (shared(component)?, text(topic, "topic")?, text(ros_type, "type")?) };
-        let inner = component.locked().connect_bytes(topic, ros_type, options(opts)?)?;
+        // SAFETY: the header's contract: a handle made by this library, NUL-terminated texts,
+        // readable options if not null and a writable `input`.
+        let (mut input, component, topic, ros_type, opts) = unsafe {
+            (
+                out(input, "input")?,
+                shared(component, "component")?,
+                text(topic, "topic")?,
+                text(ros_type, "type")?,
+                options(opts)?,
+            )
+        };
+        let inner = component.locked().connect_bytes(topic, ros_type, opts)?;
         let topic = c_topic(inner.topic());
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(Box::into_raw(Box::new(crom_in_t { inner, topic }))) };
+        input.put(Box::into_raw(Box::new(crom_in_t { inner, topic })));
         Ok(())
     })
 }
@@ -911,14 +970,20 @@ pub unsafe extern "C" fn crom_connect_out(
     output: *mut *mut crom_out_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(output, "output")?;
-        // SAFETY: forwarded from the caller.
-        let (component, topic, ros_type) =
-            unsafe { (shared(component)?, text(topic, "topic")?, text(ros_type, "type")?) };
-        let inner = component.locked().connect_out_bytes(topic, ros_type, options(opts)?)?;
+        // SAFETY: the header's contract: a handle made by this library, NUL-terminated texts,
+        // readable options if not null and a writable `output`.
+        let (mut output, component, topic, ros_type, opts) = unsafe {
+            (
+                out(output, "output")?,
+                shared(component, "component")?,
+                text(topic, "topic")?,
+                text(ros_type, "type")?,
+                options(opts)?,
+            )
+        };
+        let inner = component.locked().connect_out_bytes(topic, ros_type, opts)?;
         let topic = c_topic(inner.topic());
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(Box::into_raw(Box::new(crom_out_t { inner, topic }))) };
+        output.put(Box::into_raw(Box::new(crom_out_t { inner, topic })));
         Ok(())
     })
 }
@@ -959,11 +1024,9 @@ pub unsafe extern "C" fn crom_out_topic(output: *const crom_out_t) -> *const c_c
 #[no_mangle]
 pub unsafe extern "C" fn crom_in_updated(input: *mut crom_in_t, updated: *mut bool) -> crom_status_t {
     guard(|| {
-        let out = required(updated, "updated")?;
-        // SAFETY: forwarded from the caller.
-        let value = unsafe { handle(input, "input") }?.inner.updated()?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(value) };
+        // SAFETY: the header's contract: a handle made by this library and a writable output.
+        let (mut updated, input) = unsafe { (out(updated, "updated")?, handle(input, "input")?) };
+        updated.put(input.inner.updated()?);
         Ok(())
     })
 }
@@ -972,51 +1035,40 @@ pub unsafe extern "C" fn crom_in_updated(input: *mut crom_in_t, updated: *mut bo
 #[no_mangle]
 pub unsafe extern "C" fn crom_in_wait(input: *mut crom_in_t, timeout_ns: i64, updated: *mut bool) -> crom_status_t {
     guard(|| {
-        let out = required(updated, "updated")?;
-        // SAFETY: forwarded from the caller.
-        let value = unsafe { handle(input, "input") }?.inner.wait(timeout(timeout_ns))?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(value) };
+        // SAFETY: the header's contract: a handle made by this library and a writable output.
+        let (mut updated, input) = unsafe { (out(updated, "updated")?, handle(input, "input")?) };
+        updated.put(input.inner.wait(timeout(timeout_ns))?);
         Ok(())
     })
 }
 
-unsafe fn sample_out(
-    found: Option<(&[u8], SampleInfo)>,
-    data: *mut *const u8,
-    len: *mut usize,
-    sample_info: *mut crom_sample_info_t,
-    available: *mut bool,
-) {
-    // SAFETY: the four pointers were checked to be non-null by the caller of this function.
-    unsafe {
-        match found {
-            Some((bytes, i)) => {
-                data.write(bytes.as_ptr());
-                len.write(bytes.len());
-                sample_info.write(info(i));
-                available.write(true);
-            }
-            None => {
-                data.write(std::ptr::null());
-                len.write(0);
-                available.write(false);
-            }
-        }
+// Where a call lends bytes: their address, their length, and whether there are any.
+struct Lent<'a> {
+    data: Out<'a, *const u8>,
+    len: Out<'a, usize>,
+    available: Out<'a, bool>,
+}
+
+impl Lent<'_> {
+    fn put(mut self, bytes: Option<&[u8]>) {
+        self.data.put(bytes.map_or(std::ptr::null(), <[u8]>::as_ptr));
+        self.len.put(bytes.map_or(0, <[u8]>::len));
+        self.available.put(bytes.is_some());
     }
 }
 
-fn sample_arguments(
-    data: *mut *const u8,
-    len: *mut usize,
-    sample_info: *mut crom_sample_info_t,
-    available: *mut bool,
-) -> Result<(), Fail> {
-    required(data, "data")?;
-    required(len, "len")?;
-    required(sample_info, "info")?;
-    required(available, "available")?;
-    Ok(())
+// The three outputs of a loan, checked in this order.
+unsafe fn lent<'a>(data: *mut *const u8, len: *mut usize, available: *mut bool) -> Result<Lent<'a>, Fail> {
+    // SAFETY: forwarded from the caller.
+    unsafe { Ok(Lent { data: out(data, "data")?, len: out(len, "len")?, available: out(available, "available")? }) }
+}
+
+// A sample handed out; its info only if there is one.
+fn give_sample(found: Option<(&[u8], SampleInfo)>, lent: Lent<'_>, mut sample_info: Out<'_, crom_sample_info_t>) {
+    if let Some((_, i)) = &found {
+        sample_info.put(info(*i));
+    }
+    lent.put(found.map(|(bytes, _)| bytes));
 }
 
 /// The newest sample, if not taken yet.
@@ -1029,12 +1081,17 @@ pub unsafe extern "C" fn crom_in_take(
     available: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        sample_arguments(data, len, sample_info, available)?;
-        // SAFETY: forwarded from the caller; the output pointers were checked above.
-        unsafe {
-            let found = handle(input, "input")?.inner.take()?;
-            sample_out(found, data, len, sample_info, available);
-        }
+        // SAFETY: the header's contract: a handle made by this library and four writable outputs.
+        let (data, len, sample_info, available, input) = unsafe {
+            (
+                out(data, "data")?,
+                out(len, "len")?,
+                out(sample_info, "info")?,
+                out(available, "available")?,
+                handle(input, "input")?,
+            )
+        };
+        give_sample(input.inner.take()?, Lent { data, len, available }, sample_info);
         Ok(())
     })
 }
@@ -1043,16 +1100,12 @@ pub unsafe extern "C" fn crom_in_take(
 #[no_mangle]
 pub unsafe extern "C" fn crom_in_age(input: *const crom_in_t, age_ns: *mut i64, available: *mut bool) -> crom_status_t {
     guard(|| {
-        let age_out = required(age_ns, "age_ns")?;
-        let available_out = required(available, "available")?;
-        // SAFETY: forwarded from the caller.
-        let input = unsafe { input.as_ref() }.ok_or_else(|| argument("input is null"))?;
+        // SAFETY: the header's contract: a handle made by this library and two writable outputs.
+        let (mut age_ns, mut available, input) =
+            unsafe { (out(age_ns, "age_ns")?, out(available, "available")?, shared(input, "input")?) };
         let age = input.inner.age();
-        // SAFETY: both checked to be non-null above.
-        unsafe {
-            age_out.write(age.map_or(0, |a| i64::try_from(a.as_nanos()).unwrap_or(i64::MAX)));
-            available_out.write(age.is_some());
-        }
+        age_ns.put(age.map_or(0, |a| i64::try_from(a.as_nanos()).unwrap_or(i64::MAX)));
+        available.put(age.is_some());
         Ok(())
     })
 }
@@ -1067,12 +1120,17 @@ pub unsafe extern "C" fn crom_in_latest(
     available: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        sample_arguments(data, len, sample_info, available)?;
-        // SAFETY: forwarded from the caller; the output pointers were checked above.
-        unsafe {
-            let found = handle(input, "input")?.inner.latest()?;
-            sample_out(found, data, len, sample_info, available);
-        }
+        // SAFETY: the header's contract: a handle made by this library and four writable outputs.
+        let (data, len, sample_info, available, input) = unsafe {
+            (
+                out(data, "data")?,
+                out(len, "len")?,
+                out(sample_info, "info")?,
+                out(available, "available")?,
+                handle(input, "input")?,
+            )
+        };
+        give_sample(input.inner.latest()?, Lent { data, len, available }, sample_info);
         Ok(())
     })
 }
@@ -1087,16 +1145,15 @@ pub unsafe extern "C" fn crom_in_drain(
 ) -> crom_status_t {
     guard(|| {
         let receive = receive.ok_or_else(|| argument("receive is null"))?;
-        // SAFETY: forwarded from the caller.
-        let input = unsafe { handle(input, "input") }?;
+        // SAFETY: the header's contract: a handle made by this library and a writable `count` if not null.
+        let (input, count) = unsafe { (handle(input, "input")?, Out::new(count)) };
         let n = input.inner.drain(|bytes, i| {
             let i = info(i);
             // SAFETY: the callback gets a valid buffer and info for the duration of the call.
             unsafe { receive(bytes.as_ptr(), bytes.len(), &i, user) };
         })?;
-        if !count.is_null() {
-            // SAFETY: a non-null `count` points to a writable size_t.
-            unsafe { count.write(n) };
+        if let Some(mut count) = count {
+            count.put(n);
         }
         Ok(())
     })
@@ -1111,8 +1168,9 @@ pub unsafe extern "C" fn crom_in_remap(
     switched: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
-        let (input, topic) = unsafe { (handle(input, "input")?, text(topic, "topic")?) };
+        // SAFETY: the header's contract: a handle made by this library, a NUL-terminated text
+        // and a writable `switched` if not null.
+        let (input, topic, switched) = unsafe { (handle(input, "input")?, text(topic, "topic")?, Out::new(switched)) };
         let done = if wait_ns < 0 {
             input.inner.remap(topic)?;
             true
@@ -1120,9 +1178,8 @@ pub unsafe extern "C" fn crom_in_remap(
             input.inner.remap_when_ready(topic, timeout(wait_ns))?
         };
         input.topic = c_topic(input.inner.topic());
-        if !switched.is_null() {
-            // SAFETY: a non-null `switched` points to a writable bool.
-            unsafe { switched.write(done) };
+        if let Some(mut switched) = switched {
+            switched.put(done);
         }
         Ok(())
     })
@@ -1156,10 +1213,10 @@ pub unsafe extern "C" fn crom_out_readers(output: *const crom_out_t) -> usize {
     unsafe { output.as_ref() }.map_or(0, |o| o.inner.readers())
 }
 
-fn seq_out(seq: *mut u64, value: u64) {
-    if !seq.is_null() {
-        // SAFETY: a non-null `seq` points to a writable uint64_t.
-        unsafe { seq.write(value) };
+// Writes an output the caller may leave out.
+fn put_maybe<T: Copy>(out: Option<Out<'_, T>>, value: T) {
+    if let Some(mut out) = out {
+        out.put(value);
     }
 }
 
@@ -1172,17 +1229,10 @@ pub unsafe extern "C" fn crom_out_set(
     seq: *mut u64,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
-        let output = unsafe { handle(output, "output") }?;
-        if data.is_null() && len != 0 {
-            return Err(argument("data is null"));
-        }
-        if len > isize::MAX as usize {
-            return Err(argument("len is out of range"));
-        }
-        // SAFETY: `data` points to `len` readable bytes, as the header requires; an empty message needs none.
-        let bytes = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len) } };
-        seq_out(seq, output.inner.set(bytes)?);
+        // SAFETY: the header's contract: a handle made by this library, `len` readable bytes
+        // and a writable `seq` if not null.
+        let (output, data, seq) = unsafe { (handle(output, "output")?, bytes(data, len, "data")?, Out::new(seq)) };
+        put_maybe(seq, output.inner.set(data)?);
         Ok(())
     })
 }
@@ -1197,14 +1247,14 @@ pub unsafe extern "C" fn crom_out_set_with(
 ) -> crom_status_t {
     guard(|| {
         let fill = fill.ok_or_else(|| argument("fill is null"))?;
-        // SAFETY: forwarded from the caller.
-        let output = unsafe { handle(output, "output") }?;
+        // SAFETY: the header's contract: a handle made by this library and a writable `seq` if not null.
+        let (output, seq) = unsafe { (handle(output, "output")?, Out::new(seq)) };
         let value = output.inner.set_with(|buffer| {
             // SAFETY: the callback gets a writable buffer of the stated size for the duration of the call.
             let written = unsafe { fill(buffer.as_mut_ptr(), buffer.len(), user) };
             usize::try_from(written).map_err(|_| MessageError("the fill callback reported a failure".into()))
         })?;
-        seq_out(seq, value);
+        put_maybe(seq, value);
         Ok(())
     })
 }
@@ -1213,7 +1263,7 @@ pub unsafe extern "C" fn crom_out_set_with(
 #[no_mangle]
 pub unsafe extern "C" fn crom_out_remap(output: *mut crom_out_t, topic: *const c_char) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
+        // SAFETY: the header's contract: a handle made by this library and a NUL-terminated text.
         let (output, topic) = unsafe { (handle(output, "output")?, text(topic, "topic")?) };
         output.inner.remap(topic)?;
         output.topic = c_topic(output.inner.topic());
@@ -1458,8 +1508,14 @@ pub unsafe extern "C" fn crom_cycle_create(
     schedule: *const crom_schedule_t,
     cycle: *mut *mut crom_cycle_t,
 ) -> crom_status_t {
-    // SAFETY: forwarded from the caller.
-    guard(|| unsafe { cycle_create(component, None, schedule, cycle) })
+    guard(|| {
+        // Without a component: cycles that only keep time, for a sequence of components.
+        // SAFETY: the header's contract: a handle made by this library if not null, a
+        // readable schedule and a writable `cycle`.
+        let (cycle, component, schedule) =
+            unsafe { (out(cycle, "cycle")?, component.as_ref(), schedule_of(schedule)?) };
+        cycle_create(component, None, schedule, cycle)
+    })
 }
 
 /// Prepares cycles of a component besides its main ones, with a name of their own.
@@ -1471,13 +1527,12 @@ pub unsafe extern "C" fn crom_cycle_create_named(
     cycle: *mut *mut crom_cycle_t,
 ) -> crom_status_t {
     guard(|| {
-        if component.is_null() {
-            return Err(argument("component is null"));
-        }
-        // SAFETY: forwarded from the caller.
-        let name = unsafe { text(name, "name") }?;
-        // SAFETY: forwarded from the caller.
-        unsafe { cycle_create(component, Some(name), schedule, cycle) }
+        // SAFETY: the header's contract: a handle made by this library, a NUL-terminated
+        // text, a readable schedule and a writable `cycle`.
+        let (component, name, cycle, schedule) = unsafe {
+            (shared(component, "component")?, text(name, "name")?, out(cycle, "cycle")?, schedule_of(schedule)?)
+        };
+        cycle_create(Some(component), Some(name), schedule, cycle)
     })
 }
 
@@ -1488,10 +1543,37 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
     }
     // Field by field and the flags as bytes, as with the options.
     // SAFETY: a non-null pointer refers to a readable crom_schedule_t, as the header requires.
-    let (start_state, managed) = unsafe {
+    let (
+        start_state,
+        managed,
+        period_ns,
+        deadline_ns,
+        max_cycles,
+        signals,
+        pin,
+        realtime,
+        cpu,
+        on_miss,
+        after,
+        within,
+        on_stale,
+        stale_after,
+    ) = unsafe {
         (
             std::ptr::addr_of!((*schedule).start_state).read(),
             std::ptr::addr_of!((*schedule).managed).cast::<u8>().read(),
+            std::ptr::addr_of!((*schedule).period_ns).read(),
+            std::ptr::addr_of!((*schedule).deadline_ns).read(),
+            std::ptr::addr_of!((*schedule).max_cycles).read(),
+            std::ptr::addr_of!((*schedule).handle_signals).cast::<u8>().read(),
+            std::ptr::addr_of!((*schedule).pin_cpu).cast::<u8>().read(),
+            std::ptr::addr_of!((*schedule).realtime).read(),
+            std::ptr::addr_of!((*schedule).cpu).read(),
+            std::ptr::addr_of!((*schedule).on_miss).read(),
+            std::ptr::addr_of!((*schedule).miss_after).read(),
+            std::ptr::addr_of!((*schedule).miss_within).read(),
+            std::ptr::addr_of!((*schedule).on_stale).read(),
+            std::ptr::addr_of!((*schedule).stale_after).read(),
         )
     };
     if managed > 1 {
@@ -1504,18 +1586,6 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
             .ok()
             .and_then(State::from_code)
             .ok_or_else(|| argument(&format!("schedule: {other} is not a state")))?,
-    };
-    // SAFETY: as above.
-    let (period_ns, deadline_ns, max_cycles, signals, pin, realtime, cpu) = unsafe {
-        (
-            std::ptr::addr_of!((*schedule).period_ns).read(),
-            std::ptr::addr_of!((*schedule).deadline_ns).read(),
-            std::ptr::addr_of!((*schedule).max_cycles).read(),
-            std::ptr::addr_of!((*schedule).handle_signals).cast::<u8>().read(),
-            std::ptr::addr_of!((*schedule).pin_cpu).cast::<u8>().read(),
-            std::ptr::addr_of!((*schedule).realtime).read(),
-            std::ptr::addr_of!((*schedule).cpu).read(),
-        )
     };
     if signals > 1 {
         return Err(argument("schedule: handle_signals is neither true nor false"));
@@ -1546,16 +1616,6 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
     if pin == 1 {
         built = built.cpu(usize::try_from(cpu).unwrap_or(usize::MAX));
     }
-    // SAFETY: as above.
-    let (on_miss, after, within, on_stale, stale_after) = unsafe {
-        (
-            std::ptr::addr_of!((*schedule).on_miss).read(),
-            std::ptr::addr_of!((*schedule).miss_after).read(),
-            std::ptr::addr_of!((*schedule).miss_within).read(),
-            std::ptr::addr_of!((*schedule).on_stale).read(),
-            std::ptr::addr_of!((*schedule).stale_after).read(),
-        )
-    };
     // Zeroes are "nothing declared" (warn, once a cycle is missed); anything else is
     // checked as it is, never corrected.
     if on_miss != CROM_MISS_WARN || after != 0 || within != 0 {
@@ -1569,30 +1629,21 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
     Ok(built)
 }
 
-unsafe fn cycle_create(
-    component: *mut crom_component_t,
+fn cycle_create(
+    component: Option<&crom_component_t>,
     name: Option<&str>,
-    schedule: *const crom_schedule_t,
-    cycle: *mut *mut crom_cycle_t,
+    schedule: Schedule,
+    mut cycle: Out<'_, *mut crom_cycle_t>,
 ) -> Result<(), Fail> {
-    {
-        let out = required(cycle, "cycle")?;
-        // Without a component: cycles that only keep time, for a sequence of components.
-        // SAFETY: a non-null handle was created by this library and lives until it is destroyed.
-        let component = unsafe { component.as_ref() };
-        // SAFETY: forwarded from the caller.
-        let built = unsafe { schedule_of(schedule) }?;
-        let (inner, tfs) = match (component, name) {
-            (Some(component), None) => (Cycle::for_component(&component.locked(), built)?, component.tfs_of("")),
-            (Some(component), Some(name)) => {
-                (Cycle::for_component_as(&component.locked(), name, built)?, component.tfs_of(name))
-            }
-            (None, _) => (Cycle::new(built)?, TfList::default()),
-        };
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(Box::into_raw(Box::new(crom_cycle_t { inner, tfs }))) };
-        Ok(())
-    }
+    let (inner, tfs) = match (component, name) {
+        (Some(component), None) => (Cycle::for_component(&component.locked(), schedule)?, component.tfs_of("")),
+        (Some(component), Some(name)) => {
+            (Cycle::for_component_as(&component.locked(), name, schedule)?, component.tfs_of(name))
+        }
+        (None, _) => (Cycle::new(schedule)?, TfList::default()),
+    };
+    cycle.put(Box::into_raw(Box::new(crom_cycle_t { inner, tfs })));
+    Ok(())
 }
 
 /// Destroys the cycles. The inputs are not touched.
@@ -1605,6 +1656,18 @@ pub unsafe extern "C" fn crom_cycle_destroy(cycle: *mut crom_cycle_t) {
     }
 }
 
+// What a cycle began with, as C sees it.
+fn tick_of(found: Begin) -> crom_tick_t {
+    let (kind, stop, cycle, now_ns, late_ns) = match found {
+        Begin::Step(t) => (CROM_TICK_STEP, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
+        Begin::Held(t) => (CROM_TICK_HELD, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
+        Begin::Stop(stop) => (CROM_TICK_STOP, stop_code(stop), 0, 0, 0),
+        Begin::Transition(t) => (CROM_TICK_TRANSITION, t as i32, 0, 0, 0),
+        Begin::Rest => (CROM_TICK_REST, CROM_STOP_STEP, 0, 0, 0),
+    };
+    crom_tick_t { kind, stop, cycle, now_ns, late_ns }
+}
+
 /// Waits for the next cycle and takes the picture of the inputs.
 #[no_mangle]
 pub unsafe extern "C" fn crom_cycle_begin(
@@ -1614,22 +1677,12 @@ pub unsafe extern "C" fn crom_cycle_begin(
     tick: *mut crom_tick_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(tick, "tick")?;
-        // SAFETY: forwarded from the caller.
-        let given = unsafe { inputs(inputs_list, count) }?;
-        // SAFETY: forwarded from the caller.
-        let cycle = unsafe { handle(cycle, "cycle") }?;
+        // SAFETY: the header's contract: handles made by this library, `count` inputs in
+        // `inputs_list` and a writable `tick`.
+        let (mut tick, given, cycle) =
+            unsafe { (out(tick, "tick")?, inputs(inputs_list, count)?, handle(cycle, "cycle")?) };
         let mut ports = CyclePorts(given, Arc::clone(&cycle.tfs));
-        let found = match cycle.inner.begin(&mut ports)? {
-            Begin::Step(t) => (CROM_TICK_STEP, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
-            Begin::Held(t) => (CROM_TICK_HELD, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
-            Begin::Stop(stop) => (CROM_TICK_STOP, stop_code(stop), 0, 0, 0),
-            Begin::Transition(t) => (CROM_TICK_TRANSITION, t as i32, 0, 0, 0),
-            Begin::Rest => (CROM_TICK_REST, CROM_STOP_STEP, 0, 0, 0),
-        };
-        let (kind, stop, number, now_ns, late_ns) = found;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(crom_tick_t { kind, stop, cycle: number, now_ns, late_ns }) };
+        tick.put(tick_of(cycle.inner.begin(&mut ports)?));
         Ok(())
     })
 }
@@ -1644,28 +1697,19 @@ pub unsafe extern "C" fn crom_cycle_begin_within(
     tick: *mut crom_tick_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(tick, "tick")?;
-        if std::ptr::eq(cycle.cast_const(), whole) {
-            return Err(argument("a cycle cannot be a stage of itself"));
-        }
-        // SAFETY: forwarded from the caller.
-        let given = unsafe { inputs(inputs_list, count) }?;
-        // SAFETY: a non-null handle was created by this library; it is only read here, and
-        // it is not `cycle` (checked above).
-        let whole = unsafe { whole.as_ref() }.ok_or_else(|| argument("whole is null"))?;
-        // SAFETY: forwarded from the caller.
-        let cycle = unsafe { handle(cycle, "cycle") }?;
-        let mut ports = CyclePorts(given, Arc::clone(&cycle.tfs));
-        let found = match cycle.inner.begin_within(&whole.inner, &mut ports)? {
-            Begin::Step(t) => (CROM_TICK_STEP, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
-            Begin::Held(t) => (CROM_TICK_HELD, CROM_STOP_STEP, t.cycle, t.now_ns, nanos(t.late)),
-            Begin::Stop(stop) => (CROM_TICK_STOP, stop_code(stop), 0, 0, 0),
-            Begin::Transition(t) => (CROM_TICK_TRANSITION, t as i32, 0, 0, 0),
-            Begin::Rest => (CROM_TICK_REST, CROM_STOP_STEP, 0, 0, 0),
+        let itself = if std::ptr::eq(cycle.cast_const(), whole) {
+            Err(argument("a cycle cannot be a stage of itself"))
+        } else {
+            Ok(())
         };
-        let (kind, stop, number, now_ns, late_ns) = found;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(crom_tick_t { kind, stop, cycle: number, now_ns, late_ns }) };
+        // `whole` is only read, and it is not `cycle` (checked first).
+        // SAFETY: the header's contract: handles made by this library, `count` inputs in
+        // `inputs_list` and a writable `tick`.
+        let (mut tick, (), given, whole, cycle) = unsafe {
+            (out(tick, "tick")?, itself?, inputs(inputs_list, count)?, shared(whole, "whole")?, handle(cycle, "cycle")?)
+        };
+        let mut ports = CyclePorts(given, Arc::clone(&cycle.tfs));
+        tick.put(tick_of(cycle.inner.begin_within(&whole.inner, &mut ports)?));
         Ok(())
     })
 }
@@ -1677,11 +1721,10 @@ pub unsafe extern "C" fn crom_cycle_lead(cycle: *mut crom_cycle_t, stage: *const
         if std::ptr::eq(cycle.cast_const(), stage) {
             return Err(argument("a cycle cannot be a stage of itself"));
         }
-        // SAFETY: a non-null handle was created by this library; it is only read here, and
-        // it is not `cycle` (checked above).
-        let stage = unsafe { stage.as_ref() }.ok_or_else(|| argument("stage is null"))?;
-        // SAFETY: forwarded from the caller.
-        unsafe { handle(cycle, "cycle") }?.inner.lead(&stage.inner);
+        // `stage` is only read, and it is not `cycle` (checked above).
+        // SAFETY: the header's contract: handles made by this library.
+        let (stage, cycle) = unsafe { (shared(stage, "stage")?, handle(cycle, "cycle")?) };
+        cycle.inner.lead(&stage.inner);
         Ok(())
     })
 }
@@ -1694,10 +1737,9 @@ pub unsafe extern "C" fn crom_cycle_end(
     count: usize,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
-        let mut ports = unsafe { inputs(inputs_list, count) }?;
-        // SAFETY: forwarded from the caller.
-        unsafe { handle(cycle, "cycle") }?.inner.end(&mut ports);
+        // SAFETY: the header's contract: handles made by this library and `count` inputs in `inputs_list`.
+        let (mut ports, cycle) = unsafe { (inputs(inputs_list, count)?, handle(cycle, "cycle")?) };
+        cycle.inner.end(&mut ports);
         Ok(())
     })
 }
@@ -1706,7 +1748,7 @@ pub unsafe extern "C" fn crom_cycle_end(
 #[no_mangle]
 pub unsafe extern "C" fn crom_cycle_transition_done(cycle: *mut crom_cycle_t, accepted: bool) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
+        // SAFETY: the header's contract: a handle made by this library.
         unsafe { handle(cycle, "cycle") }?.inner.transition_done(accepted);
         Ok(())
     })
@@ -1733,11 +1775,9 @@ pub unsafe extern "C" fn crom_transition_fail(reason: *const c_char) -> crom_sta
 #[no_mangle]
 pub unsafe extern "C" fn crom_cycle_state(cycle: *mut crom_cycle_t, state: *mut i32) -> crom_status_t {
     guard(|| {
-        let out = required(state, "state")?;
-        // SAFETY: forwarded from the caller.
-        let value = unsafe { handle(cycle, "cycle") }?.inner.state() as i32;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(value) };
+        // SAFETY: the header's contract: a handle made by this library and a writable `state`.
+        let (mut state, cycle) = unsafe { (out(state, "state")?, handle(cycle, "cycle")?) };
+        state.put(cycle.inner.state() as i32);
         Ok(())
     })
 }
@@ -1746,7 +1786,7 @@ pub unsafe extern "C" fn crom_cycle_state(cycle: *mut crom_cycle_t, state: *mut 
 #[no_mangle]
 pub unsafe extern "C" fn crom_cycle_stop(cycle: *mut crom_cycle_t) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
+        // SAFETY: the header's contract: a handle made by this library.
         unsafe { handle(cycle, "cycle") }?.inner.stop();
         Ok(())
     })
@@ -1756,10 +1796,10 @@ pub unsafe extern "C" fn crom_cycle_stop(cycle: *mut crom_cycle_t) -> crom_statu
 #[no_mangle]
 pub unsafe extern "C" fn crom_cycle_report(cycle: *mut crom_cycle_t, report: *mut crom_run_report_t) -> crom_status_t {
     guard(|| {
-        let out = required(report, "report")?;
-        // SAFETY: forwarded from the caller.
-        let r = unsafe { handle(cycle, "cycle") }?.inner.report();
-        let value = crom_run_report_t {
+        // SAFETY: the header's contract: a handle made by this library and a writable `report`.
+        let (mut report, cycle) = unsafe { (out(report, "report")?, handle(cycle, "cycle")?) };
+        let r = cycle.inner.report();
+        report.put(crom_run_report_t {
             stop: stop_code(r.stop),
             steps: r.steps,
             held: r.held,
@@ -1768,9 +1808,7 @@ pub unsafe extern "C" fn crom_cycle_report(cycle: *mut crom_cycle_t, report: *mu
             max_step_ns: nanos(r.max_step),
             max_late_ns: nanos(r.max_late),
             realtime_priority: r.realtime.unwrap_or(0),
-        };
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(value) };
+        });
         Ok(())
     })
 }
@@ -1814,13 +1852,12 @@ pub unsafe extern "C" fn crom_cycle_trace(
     end_ns: u64,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
-        let name = unsafe { text(name, "name") }?;
+        // SAFETY: the header's contract: a handle made by this library and a NUL-terminated text.
+        let (name, cycle) = unsafe { (text(name, "name")?, handle(cycle, "cycle")) };
         if name.is_empty() {
             return Err(argument("the name of a span is empty"));
         }
-        // SAFETY: forwarded from the caller.
-        unsafe { handle(cycle, "cycle") }?.inner.trace_span(name, start_ns, end_ns);
+        cycle?.inner.trace_span(name, start_ns, end_ns);
         Ok(())
     })
 }
@@ -1855,10 +1892,9 @@ pub unsafe extern "C" fn crom_log(
     if message.is_null() {
         return guard(|| Err(argument("message is null")));
     }
-    // SAFETY: the caller passes a NUL-terminated string, as the header requires.
-    let length = unsafe { CStr::from_ptr(message) }.to_bytes().len();
-    // SAFETY: forwarded from the caller, with the length of its text.
-    unsafe { crom_log_n(component, log_level, message, length) }
+    // SAFETY: the caller passes a NUL-terminated string, as the header requires; the rest
+    // is forwarded, with the length of the text.
+    unsafe { crom_log_n(component, log_level, message, CStr::from_ptr(message).to_bytes().len()) }
 }
 
 /// A message of `length` bytes, for languages whose texts carry their length: a NUL
@@ -1872,17 +1908,9 @@ pub unsafe extern "C" fn crom_log_n(
 ) -> crom_status_t {
     guard(|| {
         let log_level = level(log_level)?;
-        if message.is_null() && length > 0 {
-            return Err(argument("message is null"));
-        }
-        let text = if length == 0 {
-            &[][..]
-        } else {
-            // SAFETY: the caller passes `length` readable bytes, as the header requires.
-            unsafe { std::slice::from_raw_parts(message.cast::<u8>(), length) }
-        };
-        // SAFETY: forwarded from the caller.
-        unsafe { shared(component) }?.with_logger(|logger| {
+        // SAFETY: the header's contract: `length` readable bytes and a handle made by this library.
+        let (text, component) = unsafe { (bytes(message.cast(), length, "message")?, shared(component, "component")?) };
+        component.with_logger(|logger| {
             logger.log_bytes(log_level, text);
         });
         Ok(())
@@ -1894,8 +1922,8 @@ pub unsafe extern "C" fn crom_log_n(
 pub unsafe extern "C" fn crom_log_set_level(component: *mut crom_component_t, log_level: i32) -> crom_status_t {
     guard(|| {
         let log_level = level(log_level)?;
-        // SAFETY: forwarded from the caller.
-        unsafe { shared(component) }?.with_logger(|logger| logger.set_level(log_level));
+        // SAFETY: the header's contract: a handle made by this library.
+        unsafe { shared(component, "component") }?.with_logger(|logger| logger.set_level(log_level));
         Ok(())
     })
 }
@@ -1930,14 +1958,19 @@ pub unsafe extern "C" fn crom_serve(
     server: *mut *mut crom_server_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(server, "server")?;
-        // SAFETY: forwarded from the caller.
-        let (name, service_type) = unsafe { (text(name, "name")?, text(service_type, "service_type")?) };
-        let opts = options(opts)?;
-        // SAFETY: forwarded from the caller.
-        let inner = unsafe { shared(component) }?.locked().serve_bytes(name, service_type, opts)?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(Box::into_raw(Box::new(crom_server_t { inner }))) };
+        // SAFETY: the header's contract: a handle made by this library, NUL-terminated texts,
+        // readable options if not null and a writable `server`.
+        let (mut server, name, service_type, opts, component) = unsafe {
+            (
+                out(server, "server")?,
+                text(name, "name")?,
+                text(service_type, "service_type")?,
+                options(opts)?,
+                shared(component, "component")?,
+            )
+        };
+        let inner = component.locked().serve_bytes(name, service_type, opts)?;
+        server.put(Box::into_raw(Box::new(crom_server_t { inner })));
         Ok(())
     })
 }
@@ -1962,27 +1995,22 @@ pub unsafe extern "C" fn crom_server_take(
     available: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        required(data, "data")?;
-        required(len, "len")?;
-        required(ticket, "ticket")?;
-        required(available, "available")?;
-        // SAFETY: forwarded from the caller; the output pointers were checked above.
-        unsafe {
-            match handle(server, "server")?.inner.take()? {
-                Some((bytes, taken)) => {
-                    let (client, seq) = taken.parts();
-                    data.write(bytes.as_ptr());
-                    len.write(bytes.len());
-                    ticket.write(crom_ticket_t { client, seq });
-                    available.write(true);
-                }
-                None => {
-                    data.write(std::ptr::null());
-                    len.write(0);
-                    available.write(false);
-                }
-            }
+        // SAFETY: the header's contract: a handle made by this library and four writable outputs.
+        let (data, len, mut ticket, available, server) = unsafe {
+            (
+                out(data, "data")?,
+                out(len, "len")?,
+                out(ticket, "ticket")?,
+                out(available, "available")?,
+                handle(server, "server")?,
+            )
+        };
+        let taken = server.inner.take()?;
+        if let Some((_, taken)) = &taken {
+            let (client, seq) = taken.parts();
+            ticket.put(crom_ticket_t { client, seq });
         }
+        Lent { data, len, available }.put(taken.map(|(bytes, _)| bytes));
         Ok(())
     })
 }
@@ -1996,17 +2024,11 @@ pub unsafe extern "C" fn crom_server_reply(
     len: usize,
 ) -> crom_status_t {
     guard(|| {
-        if ticket.is_null() {
-            return Err(argument("ticket is null"));
-        }
-        if data.is_null() && len > 0 {
-            return Err(argument("data is null"));
-        }
-        // SAFETY: a non-null pointer refers to a readable ticket, and `data` to `len` bytes.
-        let (ticket, bytes) =
-            unsafe { (ticket.read(), if len == 0 { &[][..] } else { std::slice::from_raw_parts(data, len) }) };
-        // SAFETY: forwarded from the caller.
-        unsafe { handle(server, "server") }?.inner.reply(Ticket::from_parts(ticket.client, ticket.seq), bytes)?;
+        // SAFETY: the header's contract: a handle made by this library, a readable ticket and
+        // `len` readable bytes.
+        let (ticket, data, server) =
+            unsafe { (value(ticket, "ticket")?, bytes(data, len, "data")?, handle(server, "server")?) };
+        server.inner.reply(Ticket::from_parts(ticket.client, ticket.seq), data)?;
         Ok(())
     })
 }
@@ -2021,14 +2043,19 @@ pub unsafe extern "C" fn crom_client_create(
     client: *mut *mut crom_client_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(client, "client")?;
-        // SAFETY: forwarded from the caller.
-        let (name, service_type) = unsafe { (text(name, "name")?, text(service_type, "service_type")?) };
-        let opts = options(opts)?;
-        // SAFETY: forwarded from the caller.
-        let inner = unsafe { shared(component) }?.locked().client_bytes(name, service_type, opts)?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(Box::into_raw(Box::new(crom_client_t { inner }))) };
+        // SAFETY: the header's contract: a handle made by this library, NUL-terminated texts,
+        // readable options if not null and a writable `client`.
+        let (mut client, name, service_type, opts, component) = unsafe {
+            (
+                out(client, "client")?,
+                text(name, "name")?,
+                text(service_type, "service_type")?,
+                options(opts)?,
+                shared(component, "component")?,
+            )
+        };
+        let inner = component.locked().client_bytes(name, service_type, opts)?;
+        client.put(Box::into_raw(Box::new(crom_client_t { inner })));
         Ok(())
     })
 }
@@ -2047,11 +2074,9 @@ pub unsafe extern "C" fn crom_client_destroy(client: *mut crom_client_t) {
 #[no_mangle]
 pub unsafe extern "C" fn crom_client_ready(client: *mut crom_client_t, ready: *mut bool) -> crom_status_t {
     guard(|| {
-        let out = required(ready, "ready")?;
-        // SAFETY: forwarded from the caller.
-        let value = unsafe { handle(client, "client") }?.inner.server_ready();
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(value) };
+        // SAFETY: the header's contract: a handle made by this library and a writable `ready`.
+        let (mut ready, client) = unsafe { (out(ready, "ready")?, handle(client, "client")?) };
+        ready.put(client.inner.server_ready());
         Ok(())
     })
 }
@@ -2065,14 +2090,10 @@ pub unsafe extern "C" fn crom_client_call(
     seq: *mut u64,
 ) -> crom_status_t {
     guard(|| {
-        if data.is_null() && len > 0 {
-            return Err(argument("data is null"));
-        }
-        // SAFETY: a non-null pointer refers to `len` readable bytes, as the header requires.
-        let bytes = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len) } };
-        // SAFETY: forwarded from the caller.
-        let number = unsafe { handle(client, "client") }?.inner.call(bytes)?;
-        seq_out(seq, number);
+        // SAFETY: the header's contract: a handle made by this library, `len` readable bytes
+        // and a writable `seq` if not null.
+        let (data, client, seq) = unsafe { (bytes(data, len, "data")?, handle(client, "client")?, Out::new(seq)) };
+        put_maybe(seq, client.inner.call(data)?);
         Ok(())
     })
 }
@@ -2087,26 +2108,21 @@ pub unsafe extern "C" fn crom_client_take(
     available: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        required(data, "data")?;
-        required(len, "len")?;
-        required(seq, "seq")?;
-        required(available, "available")?;
-        // SAFETY: forwarded from the caller; the output pointers were checked above.
-        unsafe {
-            match handle(client, "client")?.inner.take()? {
-                Some((number, bytes)) => {
-                    data.write(bytes.as_ptr());
-                    len.write(bytes.len());
-                    seq.write(number);
-                    available.write(true);
-                }
-                None => {
-                    data.write(std::ptr::null());
-                    len.write(0);
-                    available.write(false);
-                }
-            }
+        // SAFETY: the header's contract: a handle made by this library and four writable outputs.
+        let (data, len, mut seq, available, client) = unsafe {
+            (
+                out(data, "data")?,
+                out(len, "len")?,
+                out(seq, "seq")?,
+                out(available, "available")?,
+                handle(client, "client")?,
+            )
+        };
+        let taken = client.inner.take()?;
+        if let Some((number, _)) = &taken {
+            seq.put(*number);
         }
+        Lent { data, len, available }.put(taken.map(|(_, bytes)| bytes));
         Ok(())
     })
 }
@@ -2122,19 +2138,19 @@ pub unsafe extern "C" fn crom_client_ask(
     answer_len: *mut usize,
 ) -> crom_status_t {
     guard(|| {
-        required(answer, "answer")?;
-        required(answer_len, "answer_len")?;
-        if data.is_null() && len > 0 {
-            return Err(argument("data is null"));
-        }
-        // SAFETY: a non-null pointer refers to `len` readable bytes, as the header requires.
-        let request = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len) } };
-        // SAFETY: forwarded from the caller; the output pointers were checked above.
-        unsafe {
-            let bytes = handle(client, "client")?.inner.ask(request, timeout(timeout_ns))?;
-            answer.write(bytes.as_ptr());
-            answer_len.write(bytes.len());
-        }
+        // SAFETY: the header's contract: a handle made by this library, `len` readable bytes
+        // and two writable outputs.
+        let (mut answer, mut answer_len, request, client) = unsafe {
+            (
+                out(answer, "answer")?,
+                out(answer_len, "answer_len")?,
+                bytes(data, len, "data")?,
+                handle(client, "client")?,
+            )
+        };
+        let bytes = client.inner.ask(request, timeout(timeout_ns))?;
+        answer.put(bytes.as_ptr());
+        answer_len.put(bytes.len());
         Ok(())
     })
 }
@@ -2151,16 +2167,20 @@ pub unsafe extern "C" fn crom_client_call_wait(
     available: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        required(answer, "answer")?;
-        required(answer_len, "answer_len")?;
-        required(available, "available")?;
-        // SAFETY: a non-null pointer refers to `len` readable bytes, as the header requires.
-        let request = unsafe { given(data, len) }?;
-        // SAFETY: forwarded from the caller; the output pointers were checked above.
-        unsafe {
-            let got = handle(client, "client")?.inner.call_wait(request, timeout(timeout_ns))?;
-            lend(got, answer, answer_len, available);
-        }
+        // SAFETY: the header's contract: a handle made by this library, `len` readable bytes
+        // and three writable outputs.
+        let (answer, request, client) = unsafe {
+            (
+                Lent {
+                    data: out(answer, "answer")?,
+                    len: out(answer_len, "answer_len")?,
+                    available: out(available, "available")?,
+                },
+                bytes(data, len, "data")?,
+                handle(client, "client")?,
+            )
+        };
+        answer.put(client.inner.call_wait(request, timeout(timeout_ns))?);
         Ok(())
     })
 }
@@ -2174,24 +2194,9 @@ pub unsafe extern "C" fn crom_client_answer(
     available: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        required(data, "data")?;
-        required(len, "len")?;
-        required(available, "available")?;
-        // SAFETY: forwarded from the caller; the output pointers were checked above.
-        unsafe {
-            match handle(client, "client")?.inner.answer()? {
-                Some(bytes) => {
-                    data.write(bytes.as_ptr());
-                    len.write(bytes.len());
-                    available.write(true);
-                }
-                None => {
-                    data.write(std::ptr::null());
-                    len.write(0);
-                    available.write(false);
-                }
-            }
-        }
+        // SAFETY: the header's contract: a handle made by this library and three writable outputs.
+        let (answer, client) = unsafe { (lent(data, len, available)?, handle(client, "client")?) };
+        answer.put(client.inner.answer()?);
         Ok(())
     })
 }
@@ -2210,11 +2215,9 @@ pub unsafe extern "C" fn crom_client_wait(
     arrived: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(arrived, "arrived")?;
-        // SAFETY: forwarded from the caller.
-        let value = unsafe { handle(client, "client") }?.inner.wait(timeout(timeout_ns))?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(value) };
+        // SAFETY: the header's contract: a handle made by this library and a writable `arrived`.
+        let (mut arrived, client) = unsafe { (out(arrived, "arrived")?, handle(client, "client")?) };
+        arrived.put(client.inner.wait(timeout(timeout_ns))?);
         Ok(())
     })
 }
@@ -2288,89 +2291,55 @@ pub struct crom_param_t {
     flags: Vec<u8>,
 }
 
+// The `count` items of the array of a value, of the type its `type_` says.
+// SAFETY (caller): `array` holds `count` items of that type, as the header requires.
+unsafe fn items<'a, T>(v: &crom_param_value_t, what: &str) -> Result<&'a [T], Fail> {
+    if v.count > MAX_PARAM_ITEMS {
+        return Err(argument(&format!("value: {} {what} are too many", v.count)));
+    }
+    if v.array.is_null() && v.count > 0 {
+        return Err(argument("value: the array is null"));
+    }
+    if v.count == 0 {
+        return Ok(&[]);
+    }
+    // SAFETY: guaranteed by the caller; `array` was checked to be there.
+    Ok(unsafe { std::slice::from_raw_parts(v.array.cast(), v.count) })
+}
+
 // SAFETY (caller): a non-null pointer refers to a readable value whose pointers hold
 // what its type and count say, as the header requires.
 unsafe fn param_value(pointer: *const crom_param_value_t) -> Result<ParamValue, Fail> {
-    if pointer.is_null() {
-        return Err(argument("value is null"));
-    }
-    // SAFETY: guaranteed by the caller. Read as plain data: no field is a Rust `bool`.
-    let v = unsafe { pointer.read() };
-    let array = |what: &str| -> Result<(), Fail> {
-        if v.count > MAX_PARAM_ITEMS {
-            return Err(argument(&format!("value: {} {what} are too many", v.count)));
-        }
-        if v.array.is_null() && v.count > 0 {
-            return Err(argument("value: the array is null"));
-        }
-        Ok(())
-    };
-    Ok(match v.type_ {
-        CROM_PARAM_BOOL if v.bool_value <= 1 => ParamValue::Bool(v.bool_value == 1),
-        CROM_PARAM_BOOL => return Err(argument("value: neither true nor false")),
-        CROM_PARAM_INTEGER => ParamValue::Integer(v.integer_value),
-        CROM_PARAM_DOUBLE => ParamValue::Double(v.double_value),
-        CROM_PARAM_STRING => {
-            // SAFETY: a text the caller gives, NUL terminated as the header requires.
-            ParamValue::String(unsafe { text(v.string_value, "value: the text") }?.to_string())
-        }
-        CROM_PARAM_BYTE_ARRAY | CROM_PARAM_BOOL_ARRAY => {
-            array("bytes")?;
-            let bytes: &[u8] = if v.count == 0 {
-                &[]
-            } else {
-                // SAFETY: `array` was checked to be there; it holds `count` items of the
-                // type the caller said, as the header requires.
-                unsafe { std::slice::from_raw_parts(v.array.cast(), v.count) }
-            };
-            if v.type_ == CROM_PARAM_BYTE_ARRAY {
-                ParamValue::Bytes(bytes.to_vec())
-            } else if bytes.iter().all(|b| *b <= 1) {
+    // SAFETY: guaranteed by the caller: the value (plain data, no field is a Rust `bool`),
+    // its text and its array.
+    unsafe {
+        let v = value(pointer, "value")?;
+        Ok(match v.type_ {
+            CROM_PARAM_BOOL if v.bool_value <= 1 => ParamValue::Bool(v.bool_value == 1),
+            CROM_PARAM_BOOL => return Err(argument("value: neither true nor false")),
+            CROM_PARAM_INTEGER => ParamValue::Integer(v.integer_value),
+            CROM_PARAM_DOUBLE => ParamValue::Double(v.double_value),
+            CROM_PARAM_STRING => ParamValue::String(text(v.string_value, "value: the text")?.to_string()),
+            CROM_PARAM_BYTE_ARRAY => ParamValue::Bytes(items::<u8>(&v, "bytes")?.to_vec()),
+            CROM_PARAM_BOOL_ARRAY => {
+                let bytes = items::<u8>(&v, "bytes")?;
+                if bytes.iter().any(|b| *b > 1) {
+                    return Err(argument("value: an item is neither true nor false"));
+                }
                 ParamValue::Bools(bytes.iter().map(|b| *b == 1).collect())
-            } else {
-                return Err(argument("value: an item is neither true nor false"));
             }
-        }
-        CROM_PARAM_INTEGER_ARRAY => {
-            array("whole numbers")?;
-            let items: &[i64] = if v.count == 0 {
-                &[]
-            } else {
-                // SAFETY: `array` was checked to be there; it holds `count` items of the
-                // type the caller said, as the header requires.
-                unsafe { std::slice::from_raw_parts(v.array.cast(), v.count) }
-            };
-            ParamValue::Integers(items.to_vec())
-        }
-        CROM_PARAM_DOUBLE_ARRAY => {
-            array("numbers")?;
-            let items: &[f64] = if v.count == 0 {
-                &[]
-            } else {
-                // SAFETY: `array` was checked to be there; it holds `count` items of the
-                // type the caller said, as the header requires.
-                unsafe { std::slice::from_raw_parts(v.array.cast(), v.count) }
-            };
-            ParamValue::Doubles(items.to_vec())
-        }
-        CROM_PARAM_STRING_ARRAY => {
-            array("texts")?;
-            let items: &[*const c_char] = if v.count == 0 {
-                &[]
-            } else {
-                // SAFETY: `array` was checked to be there; it holds `count` items of the
-                // type the caller said, as the header requires.
-                unsafe { std::slice::from_raw_parts(v.array.cast(), v.count) }
-            };
-            let texts: Result<Vec<String>, Fail> = items
-                .iter()
-                // SAFETY: each item is a text the caller gives, NUL terminated.
-                .map(|item| unsafe { text(*item, "value: a text") }.map(str::to_string))
-                .collect();
-            ParamValue::Strings(texts?)
-        }
-        other => return Err(argument(&format!("value: {other} is not a type of parameter"))),
-    })
+            CROM_PARAM_INTEGER_ARRAY => ParamValue::Integers(items::<i64>(&v, "whole numbers")?.to_vec()),
+            CROM_PARAM_DOUBLE_ARRAY => ParamValue::Doubles(items::<f64>(&v, "numbers")?.to_vec()),
+            CROM_PARAM_STRING_ARRAY => {
+                let texts: Result<Vec<String>, Fail> = items::<*const c_char>(&v, "texts")?
+                    .iter()
+                    .map(|item| text(*item, "value: a text").map(str::to_string))
+                    .collect();
+                ParamValue::Strings(texts?)
+            }
+            other => return Err(argument(&format!("value: {other} is not a type of parameter"))),
+        })
+    }
 }
 
 /// Declares a parameter with its default value, which fixes its type.
@@ -2383,19 +2352,27 @@ pub unsafe extern "C" fn crom_param_declare(
     param: *mut *mut crom_param_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(param, "param")?;
-        // SAFETY: forwarded from the caller.
-        let (name, default) = unsafe { (text(name, "name")?, param_value(default_value)?) };
+        // SAFETY: the header's contract: a handle made by this library, a NUL-terminated text,
+        // a readable value, readable options if not null (their description NUL-terminated if
+        // not null) and a writable `param`.
+        let (mut param, name, default, given, description, component) = unsafe {
+            let given = opts.as_ref().copied();
+            (
+                out(param, "param")?,
+                text(name, "name")?,
+                param_value(default_value)?,
+                given,
+                given.map(|g| maybe_text(g.description, "options: the description")),
+                shared(component, "component"),
+            )
+        };
         let mut options = ParamOptions::new();
-        if !opts.is_null() {
-            // SAFETY: a non-null pointer refers to a readable crom_param_options_t.
-            let given = unsafe { opts.read() };
+        if let Some(given) = given {
             if given.read_only > 1 || given.has_range > 1 {
                 return Err(argument("options: a flag is neither true nor false"));
             }
-            if !given.description.is_null() {
-                // SAFETY: a non-null description is NUL terminated, as the header requires.
-                options = options.description(unsafe { text(given.description, "options: the description") }?);
+            if let Some(description) = description.transpose()?.flatten() {
+                options = options.description(description);
             }
             if given.read_only == 1 {
                 options = options.read_only();
@@ -2404,8 +2381,7 @@ pub unsafe extern "C" fn crom_param_declare(
                 options = options.range(given.min, given.max);
             }
         }
-        // SAFETY: forwarded from the caller.
-        let inner = unsafe { shared(component) }?.locked().param_with(name, default, options)?;
+        let inner = component?.locked().param_with(name, default, options)?;
         let made = crom_param_t {
             inner,
             text: CString::default(),
@@ -2413,8 +2389,7 @@ pub unsafe extern "C" fn crom_param_declare(
             pointers: Vec::new(),
             flags: Vec::new(),
         };
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(Box::into_raw(Box::new(made))) };
+        param.put(Box::into_raw(Box::new(made)));
         Ok(())
     })
 }
@@ -2433,9 +2408,8 @@ pub unsafe extern "C" fn crom_param_destroy(param: *mut crom_param_t) {
 #[no_mangle]
 pub unsafe extern "C" fn crom_param_get(param: *mut crom_param_t, value: *mut crom_param_value_t) -> crom_status_t {
     guard(|| {
-        let out = required(value, "value")?;
-        // SAFETY: forwarded from the caller.
-        let p = unsafe { handle(param, "param") }?;
+        // SAFETY: the header's contract: a handle made by this library and a writable `value`.
+        let (mut value, p) = unsafe { (out(value, "value")?, handle(param, "param")?) };
         let mut lent = crom_param_value_t {
             type_: 0,
             bool_value: 0,
@@ -2469,8 +2443,7 @@ pub unsafe extern "C" fn crom_param_get(param: *mut crom_param_t, value: *mut cr
                 (lent.array, lent.count) = (p.pointers.as_ptr().cast(), p.pointers.len());
             }
         }
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(lent) };
+        value.put(lent);
         Ok(())
     })
 }
@@ -2479,11 +2452,9 @@ pub unsafe extern "C" fn crom_param_get(param: *mut crom_param_t, value: *mut cr
 #[no_mangle]
 pub unsafe extern "C" fn crom_param_updated(param: *mut crom_param_t, updated: *mut bool) -> crom_status_t {
     guard(|| {
-        let out = required(updated, "updated")?;
-        // SAFETY: forwarded from the caller.
-        let value = unsafe { handle(param, "param") }?.inner.updated();
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(value) };
+        // SAFETY: the header's contract: a handle made by this library and a writable `updated`.
+        let (mut updated, param) = unsafe { (out(updated, "updated")?, handle(param, "param")?) };
+        updated.put(param.inner.updated());
         Ok(())
     })
 }
@@ -2496,13 +2467,11 @@ pub unsafe extern "C" fn crom_param_given(
     given: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(given, "given")?;
-        // SAFETY: forwarded from the caller.
-        let name = unsafe { text(name, "name") }?;
-        // SAFETY: forwarded from the caller.
-        let value = unsafe { shared(component) }?.locked().param_given(name);
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(value) };
+        // SAFETY: the header's contract: a handle made by this library, a NUL-terminated text
+        // and a writable `given`.
+        let (mut given, name, component) =
+            unsafe { (out(given, "given")?, text(name, "name")?, shared(component, "component")?) };
+        given.put(component.locked().param_given(name));
         Ok(())
     })
 }
@@ -2511,10 +2480,9 @@ pub unsafe extern "C" fn crom_param_given(
 #[no_mangle]
 pub unsafe extern "C" fn crom_param_set(param: *mut crom_param_t, value: *const crom_param_value_t) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
-        let value = unsafe { param_value(value) }?;
-        // SAFETY: forwarded from the caller.
-        unsafe { handle(param, "param") }?.inner.set(value)?;
+        // SAFETY: the header's contract: a readable value and a handle made by this library.
+        let (value, param) = unsafe { (param_value(value)?, handle(param, "param")?) };
+        param.inner.set(value)?;
         Ok(())
     })
 }
@@ -2523,8 +2491,8 @@ pub unsafe extern "C" fn crom_param_set(param: *mut crom_param_t, value: *const 
 #[no_mangle]
 pub unsafe extern "C" fn crom_component_serve_parameters(component: *mut crom_component_t) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
-        unsafe { shared(component) }?.locked().serve_parameters();
+        // SAFETY: the header's contract: a handle made by this library.
+        unsafe { shared(component, "component") }?.locked().serve_parameters();
         Ok(())
     })
 }
@@ -2552,26 +2520,6 @@ pub struct crom_action_client_t {
     inner: BytesActionClient,
 }
 
-// Hands out borrowed bytes, or says that there are none.
-// SAFETY (caller): the three pointers are valid for writing.
-unsafe fn lend(bytes: Option<&[u8]>, data: *mut *const u8, len: *mut usize, available: *mut bool) {
-    // SAFETY: guaranteed by the caller.
-    unsafe {
-        data.write(bytes.map_or(std::ptr::null(), <[u8]>::as_ptr));
-        len.write(bytes.map_or(0, <[u8]>::len));
-        available.write(bytes.is_some());
-    }
-}
-
-// SAFETY (caller): a non-null `data` refers to `len` readable bytes.
-unsafe fn given<'a>(data: *const u8, len: usize) -> Result<&'a [u8], Fail> {
-    if data.is_null() && len > 0 {
-        return Err(argument("data is null"));
-    }
-    // SAFETY: guaranteed by the caller.
-    Ok(if len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(data, len) } })
-}
-
 /// Serves an action, one goal at a time.
 #[no_mangle]
 pub unsafe extern "C" fn crom_serve_action(
@@ -2582,14 +2530,19 @@ pub unsafe extern "C" fn crom_serve_action(
     server: *mut *mut crom_action_server_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(server, "server")?;
-        // SAFETY: forwarded from the caller.
-        let (name, action_type) = unsafe { (text(name, "name")?, text(action_type, "action_type")?) };
-        let opts = options(opts)?;
-        // SAFETY: forwarded from the caller.
-        let inner = unsafe { shared(component) }?.locked().serve_goal_bytes(name, action_type, opts)?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(Box::into_raw(Box::new(crom_action_server_t { inner }))) };
+        // SAFETY: the header's contract: a handle made by this library, NUL-terminated texts,
+        // readable options if not null and a writable `server`.
+        let (mut server, name, action_type, opts, component) = unsafe {
+            (
+                out(server, "server")?,
+                text(name, "name")?,
+                text(action_type, "action_type")?,
+                options(opts)?,
+                shared(component, "component")?,
+            )
+        };
+        let inner = component.locked().serve_goal_bytes(name, action_type, opts)?;
+        server.put(Box::into_raw(Box::new(crom_action_server_t { inner })));
         Ok(())
     })
 }
@@ -2614,7 +2567,7 @@ pub unsafe extern "C" fn crom_action_server_when_busy(server: *mut crom_action_s
             CROM_BUSY_REJECT => WhenBusy::Reject,
             other => return Err(argument(&format!("{other} is not a way to deal with a goal while busy"))),
         };
-        // SAFETY: forwarded from the caller.
+        // SAFETY: the header's contract: a handle made by this library.
         unsafe { handle(server, "server") }?.inner.when_busy(policy);
         Ok(())
     })
@@ -2624,7 +2577,7 @@ pub unsafe extern "C" fn crom_action_server_when_busy(server: *mut crom_action_s
 #[no_mangle]
 pub unsafe extern "C" fn crom_action_server_poll(server: *mut crom_action_server_t) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
+        // SAFETY: the header's contract: a handle made by this library.
         unsafe { handle(server, "server") }?.inner.poll()?;
         Ok(())
     })
@@ -2639,11 +2592,9 @@ pub unsafe extern "C" fn crom_action_server_offer(
     available: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        required(data, "data")?;
-        required(len, "len")?;
-        required(available, "available")?;
-        // SAFETY: forwarded from the caller; the output pointers were checked above.
-        unsafe { lend(handle(server, "server")?.inner.offer()?, data, len, available) };
+        // SAFETY: the header's contract: a handle made by this library and three writable outputs.
+        let (goal, server) = unsafe { (lent(data, len, available)?, handle(server, "server")?) };
+        goal.put(server.inner.offer()?);
         Ok(())
     })
 }
@@ -2652,7 +2603,7 @@ pub unsafe extern "C" fn crom_action_server_offer(
 #[no_mangle]
 pub unsafe extern "C" fn crom_action_server_decide(server: *mut crom_action_server_t, accept: bool) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
+        // SAFETY: the header's contract: a handle made by this library.
         unsafe { handle(server, "server") }?.inner.decide(accept)?;
         Ok(())
     })
@@ -2668,16 +2619,12 @@ pub unsafe extern "C" fn crom_action_server_goal(
     started: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        required(data, "data")?;
-        required(len, "len")?;
-        required(available, "available")?;
-        required(started, "started")?;
-        // SAFETY: forwarded from the caller; the output pointers were checked above.
-        unsafe {
-            let inner = &handle(server, "server")?.inner;
-            lend(inner.goal(), data, len, available);
-            started.write(inner.goal().is_some() && inner.started());
-        }
+        // SAFETY: the header's contract: a handle made by this library and four writable outputs.
+        let (goal, mut started, server) =
+            unsafe { (lent(data, len, available)?, out(started, "started")?, handle(server, "server")?) };
+        let inner = &server.inner;
+        goal.put(inner.goal());
+        started.put(inner.goal().is_some() && inner.started());
         Ok(())
     })
 }
@@ -2689,11 +2636,9 @@ pub unsafe extern "C" fn crom_action_server_stop_requested(
     requested: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(requested, "requested")?;
-        // SAFETY: forwarded from the caller.
-        let value = unsafe { handle(server, "server") }?.inner.stop_requested()?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(value) };
+        // SAFETY: the header's contract: a handle made by this library and a writable `requested`.
+        let (mut requested, server) = unsafe { (out(requested, "requested")?, handle(server, "server")?) };
+        requested.put(server.inner.stop_requested()?);
         Ok(())
     })
 }
@@ -2706,8 +2651,9 @@ pub unsafe extern "C" fn crom_action_server_feedback(
     len: usize,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
-        unsafe { handle(server, "server")?.inner.feedback(given(data, len)?) }?;
+        // SAFETY: the header's contract: a handle made by this library and `len` readable bytes.
+        let (server, data) = unsafe { (handle(server, "server")?, bytes(data, len, "data")?) };
+        server.inner.feedback(data)?;
         Ok(())
     })
 }
@@ -2727,8 +2673,9 @@ pub unsafe extern "C" fn crom_action_server_finish(
             CROM_GOAL_ABORTED => GoalStatus::Aborted,
             other => return Err(argument(&format!("{other} is not a way for a goal to end"))),
         };
-        // SAFETY: forwarded from the caller.
-        unsafe { handle(server, "server")?.inner.finish(status, given(data, len)?) }?;
+        // SAFETY: the header's contract: a handle made by this library and `len` readable bytes.
+        let (server, data) = unsafe { (handle(server, "server")?, bytes(data, len, "data")?) };
+        server.inner.finish(status, data)?;
         Ok(())
     })
 }
@@ -2755,10 +2702,10 @@ pub struct crom_goals_server_t {
     inner: BytesActionServer,
 }
 
-fn goal_id(id: *const crom_goal_id_t) -> Result<GoalId, Fail> {
-    // SAFETY: a non-null pointer to a goal id, as the header asks.
-    let id = unsafe { id.as_ref() }.ok_or_else(|| argument("id is null"))?;
-    Ok(GoalId(id.bytes))
+// The name of a goal the caller passes.
+unsafe fn goal_id(id: *const crom_goal_id_t) -> Result<GoalId, Fail> {
+    // SAFETY: forwarded from the caller.
+    unsafe { value(id, "id") }.map(|id| GoalId(id.bytes))
 }
 
 /// Serves an action, several goals at once.
@@ -2771,14 +2718,19 @@ pub unsafe extern "C" fn crom_serve_action_goals(
     server: *mut *mut crom_goals_server_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(server, "server")?;
-        // SAFETY: forwarded from the caller.
-        let (name, action_type) = unsafe { (text(name, "name")?, text(action_type, "action_type")?) };
-        let opts = options(opts)?;
-        // SAFETY: forwarded from the caller.
-        let inner = unsafe { shared(component) }?.locked().serve_action_bytes(name, action_type, opts)?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(Box::into_raw(Box::new(crom_goals_server_t { inner }))) };
+        // SAFETY: the header's contract: a handle made by this library, NUL-terminated texts,
+        // readable options if not null and a writable `server`.
+        let (mut server, name, action_type, opts, component) = unsafe {
+            (
+                out(server, "server")?,
+                text(name, "name")?,
+                text(action_type, "action_type")?,
+                options(opts)?,
+                shared(component, "component")?,
+            )
+        };
+        let inner = component.locked().serve_action_bytes(name, action_type, opts)?;
+        server.put(Box::into_raw(Box::new(crom_goals_server_t { inner })));
         Ok(())
     })
 }
@@ -2797,7 +2749,7 @@ pub unsafe extern "C" fn crom_goals_server_destroy(server: *mut crom_goals_serve
 #[no_mangle]
 pub unsafe extern "C" fn crom_goals_server_poll(server: *mut crom_goals_server_t) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
+        // SAFETY: the header's contract: a handle made by this library.
         unsafe { handle(server, "server") }?.inner.poll()?;
         Ok(())
     })
@@ -2813,17 +2765,12 @@ pub unsafe extern "C" fn crom_goals_server_take_goal(
     available: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        let id = required(id, "id")?;
-        required(data, "data")?;
-        required(len, "len")?;
-        required(available, "available")?;
-        // SAFETY: forwarded from the caller.
-        let taken = unsafe { handle(server, "server") }?.inner.take_goal()?;
-        // SAFETY: the output pointers were checked above.
-        unsafe {
-            id.write(crom_goal_id_t { bytes: taken.as_ref().map_or([0; 16], |(goal, _)| goal.0) });
-            lend(taken.map(|(_, bytes)| bytes), data, len, available);
-        }
+        // SAFETY: the header's contract: a handle made by this library and four writable outputs.
+        let (mut id, goal, server) =
+            unsafe { (out(id, "id")?, lent(data, len, available)?, handle(server, "server")?) };
+        let taken = server.inner.take_goal()?;
+        id.put(crom_goal_id_t { bytes: taken.as_ref().map_or([0; 16], |(goal, _)| goal.0) });
+        goal.put(taken.map(|(_, bytes)| bytes));
         Ok(())
     })
 }
@@ -2836,9 +2783,8 @@ pub unsafe extern "C" fn crom_goals_server_decide(
     accept: bool,
 ) -> crom_status_t {
     guard(|| {
-        let id = goal_id(id)?;
-        // SAFETY: forwarded from the caller.
-        let server = unsafe { handle(server, "server") }?;
+        // SAFETY: the header's contract: a handle made by this library and a readable `id`.
+        let (id, server) = unsafe { (goal_id(id)?, handle(server, "server")?) };
         if accept {
             server.inner.accept(id)?;
         } else {
@@ -2856,12 +2802,10 @@ pub unsafe extern "C" fn crom_goals_server_status(
     status: *mut i32,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(status, "status")?;
-        let id = goal_id(id)?;
-        // SAFETY: forwarded from the caller.
-        let now = unsafe { handle(server, "server") }?.inner.status(id) as i32;
-        // SAFETY: checked above.
-        unsafe { out.write(now) };
+        // SAFETY: the header's contract: a handle made by this library, a readable `id` and a
+        // writable `status`.
+        let (mut status, id, server) = unsafe { (out(status, "status")?, goal_id(id)?, handle(server, "server")?) };
+        status.put(server.inner.status(id) as i32);
         Ok(())
     })
 }
@@ -2874,15 +2818,12 @@ pub unsafe extern "C" fn crom_goals_server_take_cancel(
     available: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        let id = required(id, "id")?;
-        let available = required(available, "available")?;
-        // SAFETY: forwarded from the caller.
-        let taken = unsafe { handle(server, "server") }?.inner.take_cancel()?;
-        // SAFETY: checked above.
-        unsafe {
-            id.write(crom_goal_id_t { bytes: taken.map_or([0; 16], |goal| goal.0) });
-            available.write(taken.is_some());
-        }
+        // SAFETY: the header's contract: a handle made by this library and two writable outputs.
+        let (mut id, mut available, server) =
+            unsafe { (out(id, "id")?, out(available, "available")?, handle(server, "server")?) };
+        let taken = server.inner.take_cancel()?;
+        id.put(crom_goal_id_t { bytes: taken.map_or([0; 16], |goal| goal.0) });
+        available.put(taken.is_some());
         Ok(())
     })
 }
@@ -2896,22 +2837,17 @@ pub unsafe extern "C" fn crom_goals_server_pursued(
     count: *mut usize,
 ) -> crom_status_t {
     guard(|| {
-        let count = required(count, "count")?;
-        if ids.is_null() && capacity > 0 {
-            return Err(argument("ids is null"));
-        }
-        // SAFETY: forwarded from the caller.
-        let server = unsafe { handle(server, "server") }?;
+        let missing = if ids.is_null() && capacity > 0 { Err(argument("ids is null")) } else { Ok(()) };
+        // SAFETY: the header's contract: a handle made by this library, `capacity` writable
+        // ids and a writable `count`.
+        let (mut count, (), mut ids, server) =
+            unsafe { (out(count, "count")?, missing?, OutArray::new(ids, capacity), handle(server, "server")?) };
         let mut n = 0;
         for goal in server.inner.pursued() {
-            if n < capacity {
-                // SAFETY: `ids` holds `capacity` entries, as the header asks.
-                unsafe { ids.add(n).write(crom_goal_id_t { bytes: goal.0 }) };
-            }
+            ids.put(n, crom_goal_id_t { bytes: goal.0 });
             n += 1;
         }
-        // SAFETY: checked above.
-        unsafe { count.write(n) };
+        count.put(n);
         Ok(())
     })
 }
@@ -2925,9 +2861,10 @@ pub unsafe extern "C" fn crom_goals_server_feedback(
     len: usize,
 ) -> crom_status_t {
     guard(|| {
-        let id = goal_id(id)?;
-        // SAFETY: forwarded from the caller.
-        unsafe { handle(server, "server")?.inner.feedback(id, given(data, len)?) }?;
+        // SAFETY: the header's contract: a handle made by this library, a readable `id` and
+        // `len` readable bytes.
+        let (id, server, data) = unsafe { (goal_id(id)?, handle(server, "server")?, bytes(data, len, "data")?) };
+        server.inner.feedback(id, data)?;
         Ok(())
     })
 }
@@ -2942,11 +2879,9 @@ pub unsafe extern "C" fn crom_goals_server_finish(
     len: usize,
 ) -> crom_status_t {
     guard(|| {
-        let id = goal_id(id)?;
-        // SAFETY: forwarded from the caller.
-        let server = unsafe { handle(server, "server") }?;
-        // SAFETY: forwarded from the caller.
-        let result = unsafe { given(data, len) }?;
+        // SAFETY: the header's contract: a handle made by this library, a readable `id` and
+        // `len` readable bytes.
+        let (id, server, result) = unsafe { (goal_id(id)?, handle(server, "server")?, bytes(data, len, "data")?) };
         match status {
             CROM_GOAL_SUCCEEDED => server.inner.succeed(id, result)?,
             CROM_GOAL_CANCELED => server.inner.canceled(id, result)?,
@@ -2967,14 +2902,19 @@ pub unsafe extern "C" fn crom_action_client_create(
     client: *mut *mut crom_action_client_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(client, "client")?;
-        // SAFETY: forwarded from the caller.
-        let (name, action_type) = unsafe { (text(name, "name")?, text(action_type, "action_type")?) };
-        let opts = options(opts)?;
-        // SAFETY: forwarded from the caller.
-        let inner = unsafe { shared(component) }?.locked().action_client_bytes(name, action_type, opts)?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(Box::into_raw(Box::new(crom_action_client_t { inner }))) };
+        // SAFETY: the header's contract: a handle made by this library, NUL-terminated texts,
+        // readable options if not null and a writable `client`.
+        let (mut client, name, action_type, opts, component) = unsafe {
+            (
+                out(client, "client")?,
+                text(name, "name")?,
+                text(action_type, "action_type")?,
+                options(opts)?,
+                shared(component, "component")?,
+            )
+        };
+        let inner = component.locked().action_client_bytes(name, action_type, opts)?;
+        client.put(Box::into_raw(Box::new(crom_action_client_t { inner })));
         Ok(())
     })
 }
@@ -2996,11 +2936,9 @@ pub unsafe extern "C" fn crom_action_client_ready(
     ready: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(ready, "ready")?;
-        // SAFETY: forwarded from the caller.
-        let value = unsafe { handle(client, "client") }?.inner.server_ready();
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(value) };
+        // SAFETY: the header's contract: a handle made by this library and a writable `ready`.
+        let (mut ready, client) = unsafe { (out(ready, "ready")?, handle(client, "client")?) };
+        ready.put(client.inner.server_ready());
         Ok(())
     })
 }
@@ -3013,8 +2951,9 @@ pub unsafe extern "C" fn crom_action_client_send(
     len: usize,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
-        unsafe { handle(client, "client")?.inner.send(given(data, len)?) }?;
+        // SAFETY: the header's contract: a handle made by this library and `len` readable bytes.
+        let (client, data) = unsafe { (handle(client, "client")?, bytes(data, len, "data")?) };
+        client.inner.send(data)?;
         Ok(())
     })
 }
@@ -3029,11 +2968,9 @@ pub unsafe extern "C" fn crom_action_client_feedback(
     available: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        required(data, "data")?;
-        required(len, "len")?;
-        required(available, "available")?;
-        // SAFETY: forwarded from the caller; the output pointers were checked above.
-        unsafe { lend(handle(client, "client")?.inner.feedback(latest)?, data, len, available) };
+        // SAFETY: the header's contract: a handle made by this library and three writable outputs.
+        let (news, client) = unsafe { (lent(data, len, available)?, handle(client, "client")?) };
+        news.put(client.inner.feedback(latest)?);
         Ok(())
     })
 }
@@ -3048,16 +2985,12 @@ pub unsafe extern "C" fn crom_action_client_result(
     available: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        required(status, "status")?;
-        required(data, "data")?;
-        required(len, "len")?;
-        required(available, "available")?;
-        // SAFETY: forwarded from the caller; the output pointers were checked above.
-        unsafe {
-            let ended = handle(client, "client")?.inner.result()?;
-            status.write(ended.map_or(0, |(how, _)| how as i32));
-            lend(ended.map(|(_, result)| result), data, len, available);
-        }
+        // SAFETY: the header's contract: a handle made by this library and four writable outputs.
+        let (mut status, result, client) =
+            unsafe { (out(status, "status")?, lent(data, len, available)?, handle(client, "client")?) };
+        let ended = client.inner.result()?;
+        status.put(ended.map_or(0, |(how, _)| how as i32));
+        result.put(ended.map(|(_, result)| result));
         Ok(())
     })
 }
@@ -3076,23 +3009,26 @@ pub unsafe extern "C" fn crom_action_client_ask(
     result_len: *mut usize,
 ) -> crom_status_t {
     guard(|| {
-        required(status, "status")?;
-        required(result, "result")?;
-        required(result_len, "result_len")?;
-        // SAFETY: a non-null pointer refers to `len` readable bytes, as the header requires.
-        let goal = unsafe { given(goal, len) }?;
-        // SAFETY: forwarded from the caller; the output pointers were checked above.
-        unsafe {
-            let (how, bytes) = handle(client, "client")?.inner.ask(goal, timeout(timeout_ns), |piece| {
-                if let Some(news) = news {
-                    // SAFETY: the callback gets a valid buffer for the duration of the call.
-                    news(piece.as_ptr(), piece.len(), user);
-                }
-            })?;
-            status.write(how as i32);
-            result.write(bytes.as_ptr());
-            result_len.write(bytes.len());
-        }
+        // SAFETY: the header's contract: a handle made by this library, `len` readable bytes
+        // and three writable outputs.
+        let (mut status, mut result, mut result_len, goal, client) = unsafe {
+            (
+                out(status, "status")?,
+                out(result, "result")?,
+                out(result_len, "result_len")?,
+                bytes(goal, len, "data")?,
+                handle(client, "client")?,
+            )
+        };
+        let (how, bytes) = client.inner.ask(goal, timeout(timeout_ns), |piece| {
+            if let Some(news) = news {
+                // SAFETY: the callback gets a valid buffer for the duration of the call.
+                unsafe { news(piece.as_ptr(), piece.len(), user) };
+            }
+        })?;
+        status.put(how as i32);
+        result.put(bytes.as_ptr());
+        result_len.put(bytes.len());
         Ok(())
     })
 }
@@ -3101,11 +3037,9 @@ pub unsafe extern "C" fn crom_action_client_ask(
 #[no_mangle]
 pub unsafe extern "C" fn crom_action_client_busy(client: *mut crom_action_client_t, busy: *mut bool) -> crom_status_t {
     guard(|| {
-        let out = required(busy, "busy")?;
-        // SAFETY: forwarded from the caller.
-        let value = unsafe { handle(client, "client") }?.inner.busy();
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(value) };
+        // SAFETY: the header's contract: a handle made by this library and a writable `busy`.
+        let (mut busy, client) = unsafe { (out(busy, "busy")?, handle(client, "client")?) };
+        busy.put(client.inner.busy());
         Ok(())
     })
 }
@@ -3114,7 +3048,7 @@ pub unsafe extern "C" fn crom_action_client_busy(client: *mut crom_action_client
 #[no_mangle]
 pub unsafe extern "C" fn crom_action_client_stop(client: *mut crom_action_client_t) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
+        // SAFETY: the header's contract: a handle made by this library.
         unsafe { handle(client, "client") }?.inner.stop()?;
         Ok(())
     })
@@ -3128,11 +3062,9 @@ pub unsafe extern "C" fn crom_action_client_wait(
     happened: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(happened, "happened")?;
-        // SAFETY: forwarded from the caller.
-        let value = unsafe { handle(client, "client") }?.inner.wait(timeout(timeout_ns))?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(value) };
+        // SAFETY: the header's contract: a handle made by this library and a writable `happened`.
+        let (mut happened, client) = unsafe { (out(happened, "happened")?, handle(client, "client")?) };
+        happened.put(client.inner.wait(timeout(timeout_ns))?);
         Ok(())
     })
 }
@@ -3141,11 +3073,9 @@ pub unsafe extern "C" fn crom_action_client_wait(
 #[no_mangle]
 pub unsafe extern "C" fn crom_now_ns(component: *mut crom_component_t, now_ns: *mut i64) -> crom_status_t {
     guard(|| {
-        let out = required(now_ns, "now_ns")?;
-        // SAFETY: forwarded from the caller.
-        let now = unsafe { shared(component) }?.clock.now_ns();
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(now) };
+        // SAFETY: the header's contract: a handle made by this library and a writable `now_ns`.
+        let (mut now_ns, component) = unsafe { (out(now_ns, "now_ns")?, shared(component, "component")?) };
+        now_ns.put(component.clock.now_ns());
         Ok(())
     })
 }
@@ -3183,12 +3113,8 @@ pub struct crom_tf_broadcaster_t {
 }
 
 unsafe fn transform_in(pointer: *const crom_transform_t, what: &str) -> Result<Transform, Fail> {
-    if pointer.is_null() {
-        return Err(argument(&format!("{what} is null")));
-    }
-    // SAFETY: a non-null pointer refers to a readable crom_transform_t; any bits are numbers.
-    let given = unsafe { pointer.read() };
-    Ok(Transform { translation: given.translation, rotation: given.rotation })
+    // SAFETY: forwarded from the caller; any bits of a crom_transform_t are numbers.
+    unsafe { value(pointer, what) }.map(|given| Transform { translation: given.translation, rotation: given.rotation })
 }
 
 fn transform_out(t: Transform) -> crom_transform_t {
@@ -3208,8 +3134,11 @@ impl crom_tf_t {
 /// The transforms between frames, read from `/tf` and `/tf_static`.
 #[no_mangle]
 pub unsafe extern "C" fn crom_tf_create(component: *mut crom_component_t, tf: *mut *mut crom_tf_t) -> crom_status_t {
-    // SAFETY: forwarded from the caller.
-    guard(|| unsafe { tf_create(component, "", tf) })
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a writable `tf`.
+        let (tf, component) = unsafe { (out(tf, "tf")?, shared(component, "component")) };
+        tf_create(component, "", tf)
+    })
 }
 
 /// Like `crom_tf_create`, for the cycles of the component with that name: they are the
@@ -3221,29 +3150,30 @@ pub unsafe extern "C" fn crom_tf_create_for(
     tf: *mut *mut crom_tf_t,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
-        let cycle = unsafe { text(cycle, "cycle") }?;
+        // SAFETY: the header's contract: a handle made by this library, a NUL-terminated text
+        // and a writable `tf`.
+        let (cycle, tf, component) = unsafe { (text(cycle, "cycle")?, out(tf, "tf"), shared(component, "component")) };
         if cycle.is_empty() {
             return Err(argument("cycle is empty"));
         }
-        // SAFETY: forwarded from the caller.
-        unsafe { tf_create(component, cycle, tf) }
+        tf_create(component, cycle, tf?)
     })
 }
 
-unsafe fn tf_create(component: *mut crom_component_t, cycle: &str, tf: *mut *mut crom_tf_t) -> Result<(), Fail> {
-    let out = required(tf, "tf")?;
-    // SAFETY: `out` was checked to be non-null.
-    unsafe { out.write(std::ptr::null_mut()) };
-    // SAFETY: forwarded from the caller.
-    let component = unsafe { shared(component) }?;
+// `tf` is null if the component is not there either.
+fn tf_create(
+    component: Result<&crom_component_t, Fail>,
+    cycle: &str,
+    mut tf: Out<'_, *mut crom_tf_t>,
+) -> Result<(), Fail> {
+    tf.put(std::ptr::null_mut());
+    let component = component?;
     let inner = Arc::new(Mutex::new(component.locked().tf()?));
     let tfs = component.tfs_of(cycle);
     let mut known = tfs.lock().unwrap_or_else(PoisonError::into_inner);
     known.retain(|buffer| buffer.strong_count() > 0);
     known.push(Arc::downgrade(&inner));
-    // SAFETY: `out` was checked to be non-null.
-    unsafe { out.write(Box::into_raw(Box::new(crom_tf_t { inner }))) };
+    tf.put(Box::into_raw(Box::new(crom_tf_t { inner })));
     Ok(())
 }
 
@@ -3261,24 +3191,22 @@ pub unsafe extern "C" fn crom_tf_destroy(tf: *mut crom_tf_t) {
 #[no_mangle]
 pub unsafe extern "C" fn crom_tf_update(tf: *mut crom_tf_t) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
+        // SAFETY: the header's contract: a handle made by this library.
         unsafe { handle(tf, "tf") }?.buffer().update()?;
         Ok(())
     })
 }
 
-unsafe fn looked_up(
-    out: *mut crom_stamped_transform_t,
+fn looked_up(
+    mut out: Out<'_, crom_stamped_transform_t>,
     found: Result<crom::Stamped, crom::TfError>,
 ) -> Result<(), Fail> {
     let found = found.map_err(|e| Fail(CROM_ERR_TRANSFORM, e.to_string()))?;
-    let value = crom_stamped_transform_t {
+    out.put(crom_stamped_transform_t {
         transform: transform_out(found.transform),
         stamp_ns: found.stamp_ns,
         extrapolated: found.extrapolated,
-    };
-    // SAFETY: the caller checked `out` to be non-null.
-    unsafe { out.write(value) };
+    });
     Ok(())
 }
 
@@ -3292,13 +3220,11 @@ pub unsafe extern "C" fn crom_tf_at(
     found: *mut crom_stamped_transform_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(found, "found")?;
-        // SAFETY: forwarded from the caller.
-        let (target, source) = unsafe { (text(target, "target")?, text(source, "source")?) };
-        // SAFETY: forwarded from the caller.
-        let answer = unsafe { handle(tf, "tf") }?.buffer().at(target, source, when_ns);
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { looked_up(out, answer) }
+        // SAFETY: the header's contract: a handle made by this library, NUL-terminated texts
+        // and a writable `found`.
+        let (found, target, source, tf) =
+            unsafe { (out(found, "found")?, text(target, "target")?, text(source, "source")?, handle(tf, "tf")?) };
+        looked_up(found, tf.buffer().at(target, source, when_ns))
     })
 }
 
@@ -3311,13 +3237,11 @@ pub unsafe extern "C" fn crom_tf_latest(
     found: *mut crom_stamped_transform_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(found, "found")?;
-        // SAFETY: forwarded from the caller.
-        let (target, source) = unsafe { (text(target, "target")?, text(source, "source")?) };
-        // SAFETY: forwarded from the caller.
-        let answer = unsafe { handle(tf, "tf") }?.buffer().latest(target, source);
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { looked_up(out, answer) }
+        // SAFETY: the header's contract: a handle made by this library, NUL-terminated texts
+        // and a writable `found`.
+        let (found, target, source, tf) =
+            unsafe { (out(found, "found")?, text(target, "target")?, text(source, "source")?, handle(tf, "tf")?) };
+        looked_up(found, tf.buffer().latest(target, source))
     })
 }
 
@@ -3333,15 +3257,18 @@ pub unsafe extern "C" fn crom_tf_at_through(
     found: *mut crom_stamped_transform_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(found, "found")?;
-        // SAFETY: forwarded from the caller.
-        let (target, source, fixed) =
-            unsafe { (text(target, "target")?, text(source, "source")?, text(fixed, "fixed")?) };
-        // SAFETY: forwarded from the caller.
-        let answer =
-            unsafe { handle(tf, "tf") }?.buffer().tree().at_through(target, target_ns, source, source_ns, fixed);
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { looked_up(out, answer) }
+        // SAFETY: the header's contract: a handle made by this library, NUL-terminated texts
+        // and a writable `found`.
+        let (found, target, source, fixed, tf) = unsafe {
+            (
+                out(found, "found")?,
+                text(target, "target")?,
+                text(source, "source")?,
+                text(fixed, "fixed")?,
+                handle(tf, "tf")?,
+            )
+        };
+        looked_up(found, tf.buffer().tree().at_through(target, target_ns, source, source_ns, fixed))
     })
 }
 
@@ -3350,7 +3277,7 @@ pub unsafe extern "C" fn crom_tf_at_through(
 pub unsafe extern "C" fn crom_tf_set_future_extrapolation(tf: *mut crom_tf_t, ahead_ns: i64) -> crom_status_t {
     guard(|| {
         let ahead = span(ahead_ns, "ahead_ns")?;
-        // SAFETY: forwarded from the caller.
+        // SAFETY: the header's contract: a handle made by this library.
         unsafe { handle(tf, "tf") }?.buffer().tree_mut().set_future_extrapolation(ahead);
         Ok(())
     })
@@ -3364,7 +3291,7 @@ pub unsafe extern "C" fn crom_tf_set_extrapolation_window(tf: *mut crom_tf_t, wi
         if window.is_zero() {
             return Err(argument("window_ns is zero"));
         }
-        // SAFETY: forwarded from the caller.
+        // SAFETY: the header's contract: a handle made by this library.
         unsafe { handle(tf, "tf") }?.buffer().tree_mut().set_extrapolation_window(window);
         Ok(())
     })
@@ -3383,15 +3310,18 @@ pub unsafe extern "C" fn crom_tf_set(
     taken: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(taken, "taken")?;
-        // SAFETY: forwarded from the caller.
-        let (parent, child) = unsafe { (text(parent, "parent")?, text(child, "child")?) };
-        // SAFETY: forwarded from the caller.
-        let transform = unsafe { transform_in(transform, "transform") }?;
-        // SAFETY: forwarded from the caller.
-        let kept = unsafe { handle(tf, "tf") }?.buffer().tree_mut().set(parent, child, stamp_ns, transform, fixed);
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(kept) };
+        // SAFETY: the header's contract: a handle made by this library, NUL-terminated texts,
+        // a readable transform and a writable `taken`.
+        let (mut taken, parent, child, transform, tf) = unsafe {
+            (
+                out(taken, "taken")?,
+                text(parent, "parent")?,
+                text(child, "child")?,
+                transform_in(transform, "transform")?,
+                handle(tf, "tf")?,
+            )
+        };
+        taken.put(tf.buffer().tree_mut().set(parent, child, stamp_ns, transform, fixed));
         Ok(())
     })
 }
@@ -3404,7 +3334,7 @@ pub unsafe extern "C" fn crom_tf_set_cache(tf: *mut crom_tf_t, cache_ns: i64) ->
         if cache.is_zero() {
             return Err(argument("cache_ns is zero"));
         }
-        // SAFETY: forwarded from the caller.
+        // SAFETY: the header's contract: a handle made by this library.
         unsafe { handle(tf, "tf") }?.buffer().tree_mut().set_cache(cache);
         Ok(())
     })
@@ -3417,13 +3347,12 @@ pub unsafe extern "C" fn crom_tf_broadcaster_create(
     broadcaster: *mut *mut crom_tf_broadcaster_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(broadcaster, "broadcaster")?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(std::ptr::null_mut()) };
-        // SAFETY: forwarded from the caller.
-        let inner = unsafe { shared(component) }?.locked().tf_broadcaster()?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(Box::into_raw(Box::new(crom_tf_broadcaster_t { inner }))) };
+        // SAFETY: the header's contract: a handle made by this library and a writable `broadcaster`.
+        let (mut broadcaster, component) =
+            unsafe { (out(broadcaster, "broadcaster")?, shared(component, "component")) };
+        broadcaster.put(std::ptr::null_mut());
+        let inner = component?.locked().tf_broadcaster()?;
+        broadcaster.put(Box::into_raw(Box::new(crom_tf_broadcaster_t { inner })));
         Ok(())
     })
 }
@@ -3462,13 +3391,18 @@ pub unsafe extern "C" fn crom_tf_send(
     transform: *const crom_transform_t,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
-        let (parent, child) = unsafe { (text(parent, "parent")?, text(child, "child")?) };
-        // SAFETY: forwarded from the caller.
-        let transform = unsafe { transform_in(transform, "transform") }?;
+        // SAFETY: the header's contract: a handle made by this library, NUL-terminated texts
+        // and a readable transform.
+        let (parent, child, transform, broadcaster) = unsafe {
+            (
+                text(parent, "parent")?,
+                text(child, "child")?,
+                transform_in(transform, "transform")?,
+                handle(broadcaster, "broadcaster"),
+            )
+        };
         sound(parent, child, &transform)?;
-        // SAFETY: forwarded from the caller.
-        unsafe { handle(broadcaster, "broadcaster") }?.inner.send(parent, child, stamp_ns, transform)?;
+        broadcaster?.inner.send(parent, child, stamp_ns, transform)?;
         Ok(())
     })
 }
@@ -3482,13 +3416,18 @@ pub unsafe extern "C" fn crom_tf_send_static(
     transform: *const crom_transform_t,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
-        let (parent, child) = unsafe { (text(parent, "parent")?, text(child, "child")?) };
-        // SAFETY: forwarded from the caller.
-        let transform = unsafe { transform_in(transform, "transform") }?;
+        // SAFETY: the header's contract: a handle made by this library, NUL-terminated texts
+        // and a readable transform.
+        let (parent, child, transform, broadcaster) = unsafe {
+            (
+                text(parent, "parent")?,
+                text(child, "child")?,
+                transform_in(transform, "transform")?,
+                handle(broadcaster, "broadcaster"),
+            )
+        };
         sound(parent, child, &transform)?;
-        // SAFETY: forwarded from the caller.
-        unsafe { handle(broadcaster, "broadcaster") }?.inner.send_static(parent, child, transform)?;
+        broadcaster?.inner.send_static(parent, child, transform)?;
         Ok(())
     })
 }
@@ -3501,11 +3440,9 @@ pub unsafe extern "C" fn crom_transform_then(
     out: *mut crom_transform_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(out, "out")?;
-        // SAFETY: forwarded from the caller.
-        let (a, b) = unsafe { (transform_in(a, "a")?, transform_in(b, "b")?) };
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(transform_out(a.then(&b))) };
+        // SAFETY: the header's contract: two readable transforms and a writable `out`.
+        let (mut out, a, b) = unsafe { (self::out(out, "out")?, transform_in(a, "a")?, transform_in(b, "b")?) };
+        out.put(transform_out(a.then(&b)));
         Ok(())
     })
 }
@@ -3517,11 +3454,9 @@ pub unsafe extern "C" fn crom_transform_inverse(
     out: *mut crom_transform_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(out, "out")?;
-        // SAFETY: forwarded from the caller.
-        let transform = unsafe { transform_in(transform, "transform") }?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(transform_out(transform.inverse())) };
+        // SAFETY: the header's contract: a readable transform and a writable `out`.
+        let (mut out, transform) = unsafe { (self::out(out, "out")?, transform_in(transform, "transform")?) };
+        out.put(transform_out(transform.inverse()));
         Ok(())
     })
 }
@@ -3530,11 +3465,12 @@ pub unsafe extern "C" fn crom_transform_inverse(
 #[no_mangle]
 pub unsafe extern "C" fn crom_transform_apply(transform: *const crom_transform_t, point: *mut f64) -> crom_status_t {
     guard(|| {
-        let point = required(point, "point")?.cast::<[f64; 3]>();
-        // SAFETY: forwarded from the caller.
-        let transform = unsafe { transform_in(transform, "transform") }?;
-        // SAFETY: `point` is non-null and refers to three doubles, as the header requires.
-        unsafe { point.write(transform.apply(point.read())) };
+        let point = point.cast::<[f64; 3]>();
+        // SAFETY: the header's contract: a readable transform, and three doubles at `point`
+        // to read and then write.
+        let (mut moved, given, transform) =
+            unsafe { (out(point, "point")?, value(point, "point")?, transform_in(transform, "transform")?) };
+        moved.put(transform.apply(given));
         Ok(())
     })
 }
@@ -3548,9 +3484,8 @@ pub unsafe extern "C" fn crom_transform_from_xy_yaw(
     out: *mut crom_transform_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(out, "out")?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(transform_out(Transform::from_xy_yaw(x, y, yaw))) };
+        // SAFETY: the header's contract: a writable `out`.
+        unsafe { self::out(out, "out") }?.put(transform_out(Transform::from_xy_yaw(x, y, yaw)));
         Ok(())
     })
 }
@@ -3571,10 +3506,10 @@ pub struct crom_rate_t {
 #[no_mangle]
 pub unsafe extern "C" fn crom_rate_create_hz(hz: f64, rate: *mut *mut crom_rate_t) -> crom_status_t {
     guard(|| {
-        let out = required(rate, "rate")?;
+        // SAFETY: the header's contract: a writable `rate`.
+        let mut rate = unsafe { out(rate, "rate") }?;
         let inner = crom::Rate::try_new(hz)?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(Box::into_raw(Box::new(crom_rate_t { inner }))) };
+        rate.put(Box::into_raw(Box::new(crom_rate_t { inner })));
         Ok(())
     })
 }
@@ -3583,11 +3518,11 @@ pub unsafe extern "C" fn crom_rate_create_hz(hz: f64, rate: *mut *mut crom_rate_
 #[no_mangle]
 pub unsafe extern "C" fn crom_rate_create(period_ns: i64, rate: *mut *mut crom_rate_t) -> crom_status_t {
     guard(|| {
-        let out = required(rate, "rate")?;
+        // SAFETY: the header's contract: a writable `rate`.
+        let mut rate = unsafe { out(rate, "rate") }?;
         let period = u64::try_from(period_ns).map_err(|_| argument("the period of a rate is negative"))?;
         let inner = crom::Rate::try_from_period(Duration::from_nanos(period))?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(Box::into_raw(Box::new(crom_rate_t { inner }))) };
+        rate.put(Box::into_raw(Box::new(crom_rate_t { inner })));
         Ok(())
     })
 }
@@ -3596,7 +3531,7 @@ pub unsafe extern "C" fn crom_rate_create(period_ns: i64, rate: *mut *mut crom_r
 #[no_mangle]
 pub unsafe extern "C" fn crom_rate_sleep(rate: *mut crom_rate_t) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
+        // SAFETY: the header's contract: a handle made by this library.
         unsafe { handle(rate, "rate") }?.inner.sleep();
         Ok(())
     })
@@ -3634,11 +3569,11 @@ pub struct crom_throttle_t {
 #[no_mangle]
 pub unsafe extern "C" fn crom_throttle_create(period_ns: i64, throttle: *mut *mut crom_throttle_t) -> crom_status_t {
     guard(|| {
-        let out = required(throttle, "throttle")?;
+        // SAFETY: the header's contract: a writable `throttle`.
+        let mut throttle = unsafe { out(throttle, "throttle") }?;
         let period = u64::try_from(period_ns).map_err(|_| argument("the period of a throttle is negative"))?;
         let inner = crom::Throttle::new(Duration::from_nanos(period))?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(Box::into_raw(Box::new(crom_throttle_t { inner }))) };
+        throttle.put(Box::into_raw(Box::new(crom_throttle_t { inner })));
         Ok(())
     })
 }
@@ -3691,12 +3626,12 @@ fn schedule_with(period: Duration) -> crom_schedule_t {
 #[no_mangle]
 pub unsafe extern "C" fn crom_schedule_hz(hz: f64, schedule: *mut crom_schedule_t) -> crom_status_t {
     guard(|| {
-        let out = required(schedule, "schedule")?;
+        // SAFETY: the header's contract: a writable `schedule`.
+        let mut schedule = unsafe { out(schedule, "schedule") }?;
         let built = Schedule::hz(hz).ok_or_else(|| {
             argument(&format!("a schedule of {hz} Hz: a positive number of hertz, from one cycle a day to 1e9"))
         })?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(schedule_with(built.period())) };
+        schedule.put(schedule_with(built.period()));
         Ok(())
     })
 }
@@ -3705,13 +3640,13 @@ pub unsafe extern "C" fn crom_schedule_hz(hz: f64, schedule: *mut crom_schedule_
 #[no_mangle]
 pub unsafe extern "C" fn crom_schedule_every(period_ns: i64, schedule: *mut crom_schedule_t) -> crom_status_t {
     guard(|| {
-        let out = required(schedule, "schedule")?;
+        // SAFETY: the header's contract: a writable `schedule`.
+        let mut schedule = unsafe { out(schedule, "schedule") }?;
         let built = u64::try_from(period_ns)
             .ok()
             .and_then(|ns| Schedule::every(Duration::from_nanos(ns)))
             .ok_or_else(|| argument("the period of a schedule must be more than zero and at most a day"))?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(schedule_with(built.period())) };
+        schedule.put(schedule_with(built.period()));
         Ok(())
     })
 }

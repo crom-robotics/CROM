@@ -18,8 +18,9 @@
 //! threads of the run while it lasts, as the header says.
 
 use crate::{
-    argument, crom_component_t, crom_in_t, crom_out_t, crom_run_report_t, crom_status_t, crom_tick_t, guard, handle,
-    required, schedule_of, stop_code, text, Fail, TfList, CROM_OK, CROM_TICK_STEP,
+    argument, bytes, crom_component_t, crom_in_t, crom_out_t, crom_run_report_t, crom_status_t, crom_tick_t, guard,
+    handle, maybe_text, out, put_maybe, schedule_of, shared, stop_code, text, Fail, Out, OutArray, TfList, CROM_OK,
+    CROM_TICK_STEP,
 };
 use crom::{
     Activity, Ctx, Cycle, Error, Event, Loop, MailboxBytes, MailboxBytesReceiver, MailboxBytesSender, Port, Ports,
@@ -223,6 +224,33 @@ unsafe fn port_list(ports: *const crom_port_t, count: usize) -> Result<Vec<RawPo
         .collect()
 }
 
+// What a stage gives, checked: its handles, texts and ports.
+struct Stage<'a> {
+    given: &'a crom_stage_t,
+    component: Option<&'a crom_component_t>,
+    cycle: Option<&'a str>,
+    step: crom_step_fn,
+    ports: Vec<RawPort>,
+}
+
+// A stage of a loop (`in_loop`: its component and cycle too) or of an activity, checked in
+// the order the header lists its fields.
+unsafe fn stage_of<'a>(stage: *const crom_stage_t, in_loop: bool) -> Result<Stage<'a>, Fail> {
+    // SAFETY: a non-null stage is readable, its component a handle made by this library, its
+    // cycle a NUL-terminated text and its ports `port_count` of them, as the header requires.
+    unsafe {
+        let given = shared(stage, "stage")?;
+        let (component, cycle) = if in_loop {
+            (Some(shared(given.component, "stage: component")?), maybe_text(given.cycle, "stage: cycle")?)
+        } else {
+            (None, None)
+        };
+        let step = given.step.ok_or_else(|| argument("stage: step is null"))?;
+        let ports = port_list(given.ports, given.port_count)?;
+        Ok(Stage { given, component, cycle, step, ports })
+    }
+}
+
 fn state_of(code: i32, what: &str) -> Result<Option<State>, Fail> {
     match code {
         0 => Ok(None),
@@ -250,12 +278,12 @@ pub unsafe extern "C" fn crom_loop_create(
     created: *mut *mut crom_loop_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(created, "loop")?;
-        // SAFETY: forwarded from the caller.
-        let (name, schedule) = unsafe { (text(name, "name")?, schedule_of(schedule)?) };
+        // SAFETY: the header's contract: a NUL-terminated text, a readable schedule and a
+        // writable `created`.
+        let (mut created, name, schedule) =
+            unsafe { (out(created, "loop")?, text(name, "name")?, schedule_of(schedule)?) };
         let inner = Loop::new(name, schedule);
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(Box::into_raw(Box::new(crom_loop_t { inner: Some(inner) }))) };
+        created.put(Box::into_raw(Box::new(crom_loop_t { inner: Some(inner) })));
         Ok(())
     })
 }
@@ -264,29 +292,18 @@ pub unsafe extern "C" fn crom_loop_create(
 #[no_mangle]
 pub unsafe extern "C" fn crom_loop_add(looped: *mut crom_loop_t, stage: *const crom_stage_t) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
-        let looped = unsafe { handle(looped, "loop") }?;
+        // SAFETY: the header's contract: a handle made by this library and a readable stage.
+        let (looped, stage) = unsafe { (handle(looped, "loop")?, stage_of(stage, true)) };
         let inner = looped.inner.as_mut().ok_or_else(|| argument("the loop already ran"))?;
-        // SAFETY: a non-null pointer refers to a readable stage, as the header requires.
-        let stage = unsafe { stage.as_ref() }.ok_or_else(|| argument("stage is null"))?;
-        // SAFETY: a non-null handle was created by this library and lives until it is destroyed.
-        let component = unsafe { stage.component.as_ref() }.ok_or_else(|| argument("stage: component is null"))?;
-        let cycle_name = if stage.cycle.is_null() {
-            None
-        } else {
-            // SAFETY: forwarded from the caller.
-            Some(unsafe { text(stage.cycle, "stage: cycle") }?)
-        };
-        let step = stage.step.ok_or_else(|| argument("stage: step is null"))?;
-        // SAFETY: forwarded from the caller.
-        let list = unsafe { port_list(stage.ports, stage.port_count) }?;
+        let Stage { given, component, cycle: cycle_name, step, ports: list } = stage?;
+        let component = component.ok_or_else(|| argument("stage: component is null"))?;
         let schedule = inner
             .schedule()
             .for_stage(
-                duration_of(stage.period_ns, "stage: period")?,
-                duration_of(stage.deadline_ns, "stage: deadline")?,
-                state_of(stage.start_state, "stage: start state")?,
-                stage.transition.is_some(),
+                duration_of(given.period_ns, "stage: period")?,
+                duration_of(given.deadline_ns, "stage: deadline")?,
+                state_of(given.start_state, "stage: start state")?,
+                given.transition.is_some(),
             )
             .map_err(|reason| argument(&format!("stage: {reason}")))?;
         let (cycle, tfs, label) = {
@@ -301,7 +318,7 @@ pub unsafe extern "C" fn crom_loop_add(looped: *mut crom_loop_t, stage: *const c
             };
             (cycle, component.tfs_of(cycle_name.unwrap_or("")), label)
         };
-        let code = Code { step, transition: stage.transition, user: stage.user };
+        let code = Code { step, transition: given.transition, user: given.user };
         let named = label.clone();
         inner.add_cycle(&label, cycle, RawPorts { list, tfs }, move |event, _: &mut RawPorts| {
             code.event(&named, event)
@@ -326,19 +343,15 @@ pub unsafe extern "C" fn crom_loop_run(
     stage_count: usize,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
-        let looped = unsafe { handle(looped, "loop") }?;
+        // SAFETY: the header's contract: a handle made by this library, a writable `whole` if
+        // not null and `stage_count` writable reports at `stages` if not null.
+        let (looped, whole, mut stages) =
+            unsafe { (handle(looped, "loop")?, Out::new(whole), OutArray::new(stages, stage_count)) };
         let inner = looped.inner.take().ok_or_else(|| argument("the loop already ran"))?;
         let report = inner.run_alone()?;
-        if !whole.is_null() {
-            // SAFETY: a non-null pointer refers to a writable report, as the header requires.
-            unsafe { whole.write(report_c(&report.whole)) };
-        }
-        if !stages.is_null() {
-            for (i, (_, stage)) in report.stages.iter().enumerate().take(stage_count) {
-                // SAFETY: a non-null pointer refers to `stage_count` writable reports.
-                unsafe { stages.add(i).write(report_c(stage)) };
-            }
+        put_maybe(whole, report_c(&report.whole));
+        for (i, (_, stage)) in report.stages.iter().enumerate().take(stage_count) {
+            stages.put(i, report_c(stage));
         }
         Ok(())
     })
@@ -365,15 +378,17 @@ pub unsafe extern "C" fn crom_activity_create(
     created: *mut *mut crom_activity_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(created, "activity")?;
-        // SAFETY: forwarded from the caller.
-        let (component, name, schedule) =
-            unsafe { (crate::shared(component)?, text(name, "name")?, schedule_of(schedule)?) };
-        // SAFETY: a non-null pointer refers to a readable stage, as the header requires.
-        let stage = unsafe { stage.as_ref() }.ok_or_else(|| argument("stage is null"))?;
-        let step = stage.step.ok_or_else(|| argument("stage: step is null"))?;
-        // SAFETY: forwarded from the caller.
-        let list = unsafe { port_list(stage.ports, stage.port_count) }?;
+        // SAFETY: the header's contract: a handle made by this library, a NUL-terminated text,
+        // a readable schedule, a readable stage and a writable `created`.
+        let (mut created, component, name, schedule, stage) = unsafe {
+            (
+                out(created, "activity")?,
+                shared(component, "component")?,
+                text(name, "name")?,
+                schedule_of(schedule)?,
+                stage_of(stage, false)?,
+            )
+        };
         let (cycle, label) = {
             let locked = component.locked();
             let label = format!("{}:{name}", crom_core_name(&locked)?);
@@ -381,11 +396,10 @@ pub unsafe extern "C" fn crom_activity_create(
             (Cycle::for_component_as(&locked, name, schedule)?, label)
         };
         let mut inner = Activity::from_cycle(name, cycle);
-        let code = Code { step, transition: None, user: stage.user };
-        let ports = RawPorts { list, tfs: component.tfs_of(name) };
+        let code = Code { step: stage.step, transition: None, user: stage.given.user };
+        let ports = RawPorts { list: stage.ports, tfs: component.tfs_of(name) };
         inner.step(ports, move |ctx, _: &mut RawPorts| code.step(&label, ctx))?;
-        // SAFETY: `out` was checked to be non-null.
-        unsafe { out.write(Box::into_raw(Box::new(crom_activity_t { inner: Some(inner) }))) };
+        created.put(Box::into_raw(Box::new(crom_activity_t { inner: Some(inner) })));
         Ok(())
     })
 }
@@ -418,23 +432,26 @@ pub unsafe extern "C" fn crom_run(
     report_count: usize,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
-        let component = unsafe { crate::shared(component) }?;
-        let start = state_of(start_state, "start state")?.unwrap_or(State::Active);
-        // SAFETY: forwarded from the caller.
-        let (activity_list, loop_list) = unsafe { (handles(activities, activity_count)?, handles(loops, loop_count)?) };
-        let mut taken_activities = Vec::with_capacity(activity_list.len());
-        for pointer in activity_list {
-            // SAFETY: checked to be non-null; created by this library.
-            let activity = unsafe { handle(*pointer, "activity") }?;
-            taken_activities.push(activity.inner.take().ok_or_else(|| argument("an activity already ran"))?);
-        }
-        let mut taken_loops = Vec::with_capacity(loop_list.len());
-        for pointer in loop_list {
-            // SAFETY: checked to be non-null; created by this library.
-            let looped = unsafe { handle(*pointer, "loop") }?;
-            taken_loops.push(looped.inner.take().ok_or_else(|| argument("a loop already ran"))?);
-        }
+        let start = state_of(start_state, "start state");
+        // Each handle of the lists is borrowed only while it is taken: one repeated is found
+        // already taken.
+        // SAFETY: the header's contract: handles made by this library, `activity_count` and
+        // `loop_count` of them in the lists, and `report_count` writable reports at `reports`
+        // if not null.
+        let (component, start, taken_activities, taken_loops, mut reports) = unsafe {
+            let component = shared(component, "component")?;
+            let start = start?.unwrap_or(State::Active);
+            let (activity_list, loop_list) = (handles(activities, activity_count)?, handles(loops, loop_count)?);
+            let taken_activities = activity_list
+                .iter()
+                .map(|p| handle(*p, "activity")?.inner.take().ok_or_else(|| argument("an activity already ran")))
+                .collect::<Result<Vec<_>, _>>()?;
+            let taken_loops = loop_list
+                .iter()
+                .map(|p| handle(*p, "loop")?.inner.take().ok_or_else(|| argument("a loop already ran")))
+                .collect::<Result<Vec<_>, _>>()?;
+            (component, start, taken_activities, taken_loops, OutArray::new(reports, report_count))
+        };
         if taken_activities.is_empty() && taken_loops.is_empty() {
             return Err(argument("a run needs at least one activity or loop"));
         }
@@ -452,15 +469,13 @@ pub unsafe extern "C" fn crom_run(
             taken_activities,
             taken_loops,
         )?;
-        if !reports.is_null() {
-            // Each activity; then each loop, as a whole and then each of its stages.
-            let all = done.activities.iter().chain(
-                done.loops.iter().flat_map(|l| std::iter::once(&l.whole).chain(l.stages.iter().map(|(_, r)| r))),
-            );
-            for (i, report) in all.enumerate().take(report_count) {
-                // SAFETY: a non-null pointer refers to `report_count` writable reports.
-                unsafe { reports.add(i).write(report_c(report)) };
-            }
+        // Each activity; then each loop, as a whole and then each of its stages.
+        let all = done
+            .activities
+            .iter()
+            .chain(done.loops.iter().flat_map(|l| std::iter::once(&l.whole).chain(l.stages.iter().map(|(_, r)| r))));
+        for (i, report) in all.enumerate().take(report_count) {
+            reports.put(i, report_c(report));
         }
         Ok(())
     })
@@ -505,10 +520,10 @@ pub(crate) fn report_c(r: &RunReport) -> crom_run_report_t {
 #[no_mangle]
 pub unsafe extern "C" fn crom_step_stop(step: *mut crom_step_t) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller, during its step.
-        let step = unsafe { handle(step, "step") }?;
-        // SAFETY: `ctx` is the context of the step in progress, which outlives the call.
-        unsafe { &*step.ctx.cast::<Ctx<'_>>() }.stop();
+        // SAFETY: the header's contract: the handle of the step in progress, whose context
+        // outlives the call.
+        let ctx = unsafe { &*handle(step, "step")?.ctx.cast::<Ctx<'_>>() };
+        ctx.stop();
         Ok(())
     })
 }
@@ -523,13 +538,13 @@ pub unsafe extern "C" fn crom_step_trace(
     end_ns: u64,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller, during its step.
-        let (step, name) = unsafe { (handle(step, "step")?, text(name, "name")?) };
+        // SAFETY: the header's contract: the handle of the step in progress, whose context
+        // outlives the call, and a NUL-terminated text.
+        let (ctx, name) = unsafe { (&*handle(step, "step")?.ctx.cast::<Ctx<'_>>(), text(name, "name")?) };
         if name.is_empty() {
             return Err(argument("the name of a span is empty"));
         }
-        // SAFETY: `ctx` is the context of the step in progress, which outlives the call.
-        unsafe { &*step.ctx.cast::<Ctx<'_>>() }.trace_span(name, start_ns, end_ns);
+        ctx.trace_span(name, start_ns, end_ns);
         Ok(())
     })
 }
@@ -561,11 +576,6 @@ pub struct crom_mailbox_receiver_t {
     inner: MailboxBytesReceiver,
 }
 
-fn give<T>(out: *mut *mut T, value: T) {
-    // SAFETY: `out` was checked to be non-null by the caller of this.
-    unsafe { out.write(Box::into_raw(Box::new(value))) };
-}
-
 macro_rules! destroy {
     ($name:ident, $type:ty) => {
         /// Destroys the handle.
@@ -594,10 +604,9 @@ pub unsafe extern "C" fn crom_shared_create(
     shared: *mut *mut crom_shared_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(shared, "shared")?;
-        // SAFETY: forwarded from the caller.
-        let name = unsafe { text(name, "name") }?;
-        give(out, crom_shared_t { inner: SharedBytes::new(name, capacity) });
+        // SAFETY: the header's contract: a NUL-terminated text and a writable `shared`.
+        let (mut shared, name) = unsafe { (out(shared, "shared")?, text(name, "name")?) };
+        shared.put(Box::into_raw(Box::new(crom_shared_t { inner: SharedBytes::new(name, capacity) })));
         Ok(())
     })
 }
@@ -609,10 +618,9 @@ pub unsafe extern "C" fn crom_shared_writer(
     writer: *mut *mut crom_shared_writer_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(writer, "writer")?;
-        // SAFETY: forwarded from the caller.
-        let shared = unsafe { handle(shared, "shared") }?;
-        give(out, crom_shared_writer_t { inner: shared.inner.writer()? });
+        // SAFETY: the header's contract: a handle made by this library and a writable `writer`.
+        let (mut writer, shared) = unsafe { (out(writer, "writer")?, handle(shared, "shared")?) };
+        writer.put(Box::into_raw(Box::new(crom_shared_writer_t { inner: shared.inner.writer()? })));
         Ok(())
     })
 }
@@ -624,10 +632,9 @@ pub unsafe extern "C" fn crom_shared_reader(
     reader: *mut *mut crom_shared_reader_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(reader, "reader")?;
-        // SAFETY: forwarded from the caller.
-        let shared = unsafe { handle(shared, "shared") }?;
-        give(out, crom_shared_reader_t { inner: shared.inner.reader()? });
+        // SAFETY: the header's contract: a handle made by this library and a writable `reader`.
+        let (mut reader, shared) = unsafe { (out(reader, "reader")?, handle(shared, "shared")?) };
+        reader.put(Box::into_raw(Box::new(crom_shared_reader_t { inner: shared.inner.reader()? })));
         Ok(())
     })
 }
@@ -641,15 +648,26 @@ pub unsafe extern "C" fn crom_shared_publish(
     seq: *mut u64,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: forwarded from the caller.
-        let (writer, bytes) = unsafe { (handle(writer, "writer")?, bytes(data, len)?) };
-        let number = writer.inner.publish(bytes)?;
-        if !seq.is_null() {
-            // SAFETY: a non-null pointer refers to a writable u64.
-            unsafe { seq.write(number) };
-        }
+        // SAFETY: the header's contract: a handle made by this library, `len` readable bytes
+        // and a writable `seq` if not null.
+        let (writer, data, seq) = unsafe { (handle(writer, "writer")?, bytes(data, len, "data")?, Out::new(seq)) };
+        put_maybe(seq, writer.inner.publish(data)?);
         Ok(())
     })
+}
+
+// The latest message or the next one, if any: `data` and `len` are only written then.
+fn give_message(
+    got: Option<&[u8]>,
+    mut data: Out<'_, *const u8>,
+    mut len: Out<'_, usize>,
+    mut available: Out<'_, bool>,
+) {
+    available.put(got.is_some());
+    if let Some(bytes) = got {
+        data.put(bytes.as_ptr());
+        len.put(bytes.len());
+    }
 }
 
 /// The latest message: `*available` false before the first. Inside a step it is the one
@@ -663,23 +681,19 @@ pub unsafe extern "C" fn crom_shared_get(
     available: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        let (data, len, available) =
-            (required(data, "data")?, required(len, "len")?, required(available, "available")?);
-        // SAFETY: forwarded from the caller.
-        let reader = unsafe { handle(reader, "reader") }?;
-        let got = reader.inner.get().map(|bytes| (bytes.as_ptr(), bytes.len()));
-        // SAFETY: the three were checked to be non-null.
-        unsafe {
-            available.write(got.is_some());
-            if let Some((at, n)) = got {
-                data.write(at);
-                len.write(n);
-            }
-        }
-        if !seq.is_null() {
-            // SAFETY: a non-null pointer refers to a writable u64.
-            unsafe { seq.write(reader.inner.seq()) };
-        }
+        // SAFETY: the header's contract: a handle made by this library, three writable
+        // outputs and a writable `seq` if not null.
+        let (data, len, available, reader, seq) = unsafe {
+            (
+                out(data, "data")?,
+                out(len, "len")?,
+                out(available, "available")?,
+                handle(reader, "reader")?,
+                Out::new(seq),
+            )
+        };
+        give_message(reader.inner.get(), data, len, available);
+        put_maybe(seq, reader.inner.seq());
         Ok(())
     })
 }
@@ -693,10 +707,9 @@ pub unsafe extern "C" fn crom_mailbox_create(
     mailbox: *mut *mut crom_mailbox_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(mailbox, "mailbox")?;
-        // SAFETY: forwarded from the caller.
-        let name = unsafe { text(name, "name") }?;
-        give(out, crom_mailbox_t { inner: MailboxBytes::new(name, capacity, size)? });
+        // SAFETY: the header's contract: a NUL-terminated text and a writable `mailbox`.
+        let (mut mailbox, name) = unsafe { (out(mailbox, "mailbox")?, text(name, "name")?) };
+        mailbox.put(Box::into_raw(Box::new(crom_mailbox_t { inner: MailboxBytes::new(name, capacity, size)? })));
         Ok(())
     })
 }
@@ -708,10 +721,9 @@ pub unsafe extern "C" fn crom_mailbox_sender(
     sender: *mut *mut crom_mailbox_sender_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(sender, "sender")?;
-        // SAFETY: forwarded from the caller.
-        let mailbox = unsafe { handle(mailbox, "mailbox") }?;
-        give(out, crom_mailbox_sender_t { inner: mailbox.inner.sender() });
+        // SAFETY: the header's contract: a handle made by this library and a writable `sender`.
+        let (mut sender, mailbox) = unsafe { (out(sender, "sender")?, handle(mailbox, "mailbox")?) };
+        sender.put(Box::into_raw(Box::new(crom_mailbox_sender_t { inner: mailbox.inner.sender() })));
         Ok(())
     })
 }
@@ -723,10 +735,9 @@ pub unsafe extern "C" fn crom_mailbox_receiver(
     receiver: *mut *mut crom_mailbox_receiver_t,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(receiver, "receiver")?;
-        // SAFETY: forwarded from the caller.
-        let mailbox = unsafe { handle(mailbox, "mailbox") }?;
-        give(out, crom_mailbox_receiver_t { inner: mailbox.inner.receiver()? });
+        // SAFETY: the header's contract: a handle made by this library and a writable `receiver`.
+        let (mut receiver, mailbox) = unsafe { (out(receiver, "receiver")?, handle(mailbox, "mailbox")?) };
+        receiver.put(Box::into_raw(Box::new(crom_mailbox_receiver_t { inner: mailbox.inner.receiver()? })));
         Ok(())
     })
 }
@@ -741,15 +752,12 @@ pub unsafe extern "C" fn crom_mailbox_send(
     sent: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        let out = required(sent, "sent")?;
         // A sender may be used from several threads at once: only shared, never `&mut`.
-        // SAFETY: a non-null handle was created by this library and lives until destroyed;
-        // the bytes are forwarded from the caller.
-        let (sender, bytes) =
-            unsafe { (sender.as_ref().ok_or_else(|| argument("sender is null"))?, bytes(data, len)?) };
-        let done = sender.inner.send(bytes)?;
-        // SAFETY: checked to be non-null.
-        unsafe { out.write(done) };
+        // SAFETY: the header's contract: a handle made by this library, alive until destroyed,
+        // `len` readable bytes and a writable `sent`.
+        let (mut sent, sender, data) =
+            unsafe { (out(sent, "sent")?, shared(sender, "sender")?, bytes(data, len, "data")?) };
+        sent.put(sender.inner.send(data)?);
         Ok(())
     })
 }
@@ -764,28 +772,11 @@ pub unsafe extern "C" fn crom_mailbox_take(
     available: *mut bool,
 ) -> crom_status_t {
     guard(|| {
-        let (data, len, available) =
-            (required(data, "data")?, required(len, "len")?, required(available, "available")?);
-        // SAFETY: forwarded from the caller.
-        let receiver = unsafe { handle(receiver, "receiver") }?;
-        let got = receiver.inner.take()?.map(|bytes| (bytes.as_ptr(), bytes.len()));
-        // SAFETY: the three were checked to be non-null.
-        unsafe {
-            available.write(got.is_some());
-            if let Some((at, n)) = got {
-                data.write(at);
-                len.write(n);
-            }
-        }
+        // SAFETY: the header's contract: a handle made by this library and three writable outputs.
+        let (data, len, available, receiver) = unsafe {
+            (out(data, "data")?, out(len, "len")?, out(available, "available")?, handle(receiver, "receiver")?)
+        };
+        give_message(receiver.inner.take()?, data, len, available);
         Ok(())
     })
-}
-
-unsafe fn bytes<'a>(data: *const u8, len: usize) -> Result<&'a [u8], Fail> {
-    match (data.is_null(), len) {
-        (_, 0) => Ok(&[]),
-        (true, _) => Err(argument("data is null")),
-        // SAFETY: a non-null pointer refers to `len` readable bytes, as the header requires.
-        (false, _) => Ok(unsafe { std::slice::from_raw_parts(data, len) }),
-    }
 }
