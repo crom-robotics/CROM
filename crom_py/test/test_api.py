@@ -1867,3 +1867,136 @@ def test_ctrl_c_ends_a_wait_in_the_library_at_once(domain):
     with pytest.raises(crom.Error) as caught:
         client.ask(AddTwoInts.Request(a=1, b=2), timeout=0.1)
     assert caught.value.status == crom.Status.UNANSWERED
+
+
+def test_run_with_an_activity_a_loop_a_shared_value_and_a_mailbox(domain):
+    system, worker = domain.component('system'), domain.component('worker')
+    speed = crom.Shared('speed', String, capacity=64)
+    notices = crom.Mailbox('notices', String, 4, size=64)
+    writer, reader = speed.writer(), speed.reader()
+    sender, receiver = notices.sender(), notices.receiver()
+    counts = {'planned': 0, 'controlled': 0, 'braked': 0, 'changed_inside': 0}
+    transitions, threads = [], set()
+
+    def plan(cycle):
+        writer.publish(String(data=str(cycle.number)))
+        if cycle.number == 3:
+            assert sender.send(String(data='brake'))
+        threads.add(threading.get_ident())
+        counts['planned'] += 1
+        if counts['planned'] >= 30:
+            cycle.stop()
+
+    def control(cycle):
+        for notice in receiver.drain():
+            assert notice.data == 'brake'
+            counts['braked'] += 1
+        first = reader.get()
+        time.sleep(0.0002)
+        if (first and first.data) != (reader.get() and reader.get().data):
+            counts['changed_inside'] += 1
+        threads.add(threading.get_ident())
+        counts['controlled'] += 1
+
+    planner = system.activity('plan', plan, period=0.005, inputs=[writer, sender])
+    assert planner.name == 'plan'
+    loop = crom.Loop('control', period=0.001).add(worker, control, [reader, receiver])
+    assert (loop.name, len(loop)) == ('control', 1)
+    reports = crom.run(system, [planner], [loop], on_transition=lambda t: transitions.append(t))
+    assert [r.stop for r in reports.activities] == [crom.Stop.STEP]
+    (whole, stages), = reports.loops
+    assert whole.stop == crom.Stop.TOGETHER and len(stages) == 1
+    assert stages[0].steps == counts['controlled'] > 30
+    assert counts['planned'] == 30 and counts['braked'] == 1
+    assert counts['changed_inside'] == 0, 'a shared value changed inside a step'
+    assert transitions == ['configure', 'activate']
+    # Two threads made by the core, none of them this one.
+    assert len(threads) == 2 and threading.get_ident() not in threads
+
+
+def test_outputs_belong_to_their_activity_and_exceptions_leave_run(domain):
+    component = domain.component('robot')
+    out = component.connect_out(String, '/owned')
+    refused = []
+
+    def other(cycle):
+        try:
+            out.set(String(data='not mine'))
+        except crom.Error as error:
+            refused.append(error.status)
+        if len(refused) >= 3:
+            cycle.stop()
+
+    owner = component.activity('owner', lambda c: out.set(String(data='mine')), period=0.001, inputs=[out])
+    crom.run(component, [owner, component.activity('other', other, period=0.002)])
+    assert refused == [crom.Status.ACTIVITY] * 3
+
+    # What a step raises ends the run and leaves it as it was raised.
+    def failing(cycle):
+        raise LookupError('on purpose')
+
+    with pytest.raises(LookupError, match='on purpose'):
+        crom.run(component, [component.activity('failing', failing, period=0.001)])
+
+    # Nothing to run, or what is not an activity or a loop: refused.
+    assert status_of(crom.run, component) == crom.Status.ARGUMENT
+    assert status_of(crom.run, component, [owner, 'owner']) == crom.Status.ARGUMENT
+    assert status_of(crom.run, component, loops=[owner]) == crom.Status.ARGUMENT
+    assert status_of(crom.run, 'robot', [owner]) == crom.Status.ARGUMENT
+    assert status_of(crom.run, component, [owner], start='running') == crom.Status.ARGUMENT
+    assert status_of(crom.run, component, [owner], on_transition=3) == crom.Status.ARGUMENT
+    # A name the core does not take is said when the run starts; the rest when it is made.
+    assert status_of(crom.run, component, [component.activity('no spaces', lambda c: None, hz=1.0)]) == \
+        crom.Status.ARGUMENT
+    assert status_of(component.activity, 'x', 'not callable', hz=1.0) == crom.Status.ARGUMENT
+    assert status_of(component.activity, 'x', lambda c: None) == crom.Status.ARGUMENT
+    assert status_of(component.activity, 'x', lambda c: None, hz=1.0, inputs=[3]) == crom.Status.ARGUMENT
+
+
+def test_a_loop_runs_alone_and_sequences_go_through_the_core(domain):
+    a, b = domain.component('a'), domain.component('b')
+    order = []
+    loop = crom.Loop('pair', period=0.001, max_cycles=5)
+    loop.add(a, lambda cycle: order.append(('a', cycle.number)))
+    loop.add(b, lambda cycle: order.append(('b', cycle.number)), hz=500.0)
+    whole, stages = loop.run(handle_signals=False)
+    assert (whole.stop, whole.steps) == (crom.Stop.MAX_CYCLES, 5)
+    assert [s.steps for s in stages] == [5, 3]
+    assert order[:3] == [('a', 1), ('b', 1), ('a', 2)]
+    # A loop takes a name and a schedule.
+    assert status_of(crom.Loop, 3, hz=1.0) == crom.Status.ARGUMENT
+    assert status_of(crom.Loop, 'fine') == crom.Status.ARGUMENT
+    # Alone, an empty loop runs its cycles like an empty sequence; crom.run refuses it.
+    assert crom.Loop('empty', hz=1000.0, max_cycles=3).run(handle_signals=False)[0].steps == 3
+    assert status_of(crom.run, a, loops=[crom.Loop('empty', hz=1.0)]) == crom.Status.ARGUMENT
+    assert status_of(loop.add, 'a', lambda c: None) == crom.Status.ARGUMENT
+
+
+def test_shared_values_and_mailboxes_say_what_does_not_fit():
+    small = crom.Shared('small', String, prototype=String(data='abc'))
+    writer, reader = small.writer(), small.reader()
+    assert reader.get() is None and reader.seq == 0
+    assert writer.publish(String(data='xyz')) == 1
+    assert reader.get().data == 'xyz' and reader.seq == 1
+    assert status_of(writer.publish, String(data='longer than the prototype')) == crom.Status.TOO_LARGE
+    assert reader.get().data == 'xyz'
+    assert status_of(writer.publish, Image()) == crom.Status.MESSAGE
+    # One writer.
+    assert status_of(small.writer) == crom.Status.ARGUMENT
+    assert status_of(crom.Shared, 'tiny', String, capacity=2, prototype=String(data='abc')) == \
+        crom.Status.TOO_LARGE
+    assert status_of(crom.Shared, 'odd', String, capacity=0) == crom.Status.ARGUMENT
+    assert status_of(crom.Shared, 'odd', String, prototype=Image()) == crom.Status.MESSAGE
+
+    box = crom.Mailbox('box', String, 2, prototype=String(data='abc'))
+    sender, receiver = box.sender(), box.receiver()
+    assert box.sender().send(String(data='one')) and sender.send(String(data='two'))
+    assert not sender.send(String(data='six')), 'full: nothing sent, nothing waited'
+    got = []
+    assert receiver.drain(lambda m: got.append(m.data)) == 2 and got == ['one', 'two']
+    assert receiver.drain() == []
+    assert status_of(sender.send, String(data='far too long for it')) == crom.Status.TOO_LARGE
+    # One receiver.
+    assert status_of(box.receiver) == crom.Status.ARGUMENT
+    for capacity in (0, -1, 2.0, True):
+        assert status_of(crom.Mailbox, 'bad', String, capacity) == crom.Status.ARGUMENT

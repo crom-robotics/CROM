@@ -172,6 +172,33 @@ TRANSITION_FN = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_int32)
 # One message, encoded: crom_bytes_fn.
 BytesFn = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)
 
+# The code of a step of a loop or an activity (D-87): crom_step_fn.
+STEP_FN = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(CTick))
+
+# Kinds of crom_port_t.
+PORT_IN, PORT_OUT = 1, 2
+PORT_SHARED_READER, PORT_SHARED_WRITER = 3, 4
+PORT_MAILBOX_RECEIVER, PORT_MAILBOX_SENDER = 5, 6
+
+
+class CPort(ctypes.Structure):
+    _fields_ = [('kind', ctypes.c_int32), ('handle', ctypes.c_void_p)]
+
+
+class CStage(ctypes.Structure):
+    _fields_ = [
+        ('component', ctypes.c_void_p),
+        ('cycle', ctypes.c_char_p),
+        ('period_ns', ctypes.c_int64),
+        ('deadline_ns', ctypes.c_int64),
+        ('start_state', ctypes.c_int32),
+        ('ports', ctypes.POINTER(CPort)),
+        ('port_count', ctypes.c_size_t),
+        ('step', STEP_FN),
+        ('transition', TRANSITION_FN),
+        ('user', ctypes.c_void_p),
+    ]
+
 
 def _load():
     name = 'libcrom_c.so.0'
@@ -370,6 +397,36 @@ def _declare(lib):
         'crom_throttle_destroy': (None, [void_p]),
         'crom_shutdown_request': (None, []),
         'crom_shutdown_clear': (None, []),
+        'crom_loop_create': (c.c_int, [char_p, c.POINTER(CSchedule), out_ptr]),
+        'crom_loop_add': (c.c_int, [void_p, c.POINTER(CStage)]),
+        'crom_loop_run': (c.c_int, [void_p, c.POINTER(CRunReport), c.POINTER(CRunReport), size_t]),
+        'crom_loop_destroy': (None, [void_p]),
+        'crom_activity_create': (c.c_int, [
+            void_p, char_p, c.POINTER(CSchedule), c.POINTER(CStage), out_ptr]),
+        'crom_activity_destroy': (None, [void_p]),
+        'crom_run': (c.c_int, [
+            void_p, c.c_int32, TRANSITION_FN, void_p, c.POINTER(void_p), size_t,
+            c.POINTER(void_p), size_t, c.POINTER(CRunReport), size_t]),
+        'crom_step_stop': (c.c_int, [void_p]),
+        'crom_step_trace': (c.c_int, [void_p, char_p, c.c_uint64, c.c_uint64]),
+        'crom_shared_create': (c.c_int, [char_p, size_t, out_ptr]),
+        'crom_shared_writer': (c.c_int, [void_p, out_ptr]),
+        'crom_shared_reader': (c.c_int, [void_p, out_ptr]),
+        'crom_shared_publish': (c.c_int, [void_p, char_p, size_t, c.POINTER(c.c_uint64)]),
+        'crom_shared_get': (c.c_int, [
+            void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(c.c_uint64), c.POINTER(c.c_bool)]),
+        'crom_shared_destroy': (None, [void_p]),
+        'crom_shared_writer_destroy': (None, [void_p]),
+        'crom_shared_reader_destroy': (None, [void_p]),
+        'crom_mailbox_create': (c.c_int, [char_p, size_t, size_t, out_ptr]),
+        'crom_mailbox_sender': (c.c_int, [void_p, out_ptr]),
+        'crom_mailbox_receiver': (c.c_int, [void_p, out_ptr]),
+        'crom_mailbox_send': (c.c_int, [void_p, char_p, size_t, c.POINTER(c.c_bool)]),
+        'crom_mailbox_take': (c.c_int, [
+            void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(c.c_bool)]),
+        'crom_mailbox_destroy': (None, [void_p]),
+        'crom_mailbox_sender_destroy': (None, [void_p]),
+        'crom_mailbox_receiver_destroy': (None, [void_p]),
     }
     for name, (result, arguments) in signatures.items():
         function = getattr(lib, name)

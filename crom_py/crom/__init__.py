@@ -41,9 +41,11 @@ from ._lib import Error, Status
 from ._messages import decode as _decode, encode as _encode, message, Message
 
 __all__ = [
-    'Action', 'ActionClient', 'ActionServer', 'clear_shutdown', 'Client', 'Component', 'GoalsServer',
-    'Outcome', 'Cycle', 'Error', 'In', 'Message', 'Options', 'Out',
-    'Param', 'Rate', 'request_shutdown', 'RunReport', 'SampleInfo', 'Sequence', 'Server', 'Service',
+    'Action', 'ActionClient', 'ActionServer', 'Activity', 'clear_shutdown', 'Client', 'Component',
+    'GoalsServer', 'Outcome', 'Cycle', 'Error', 'In', 'Loop', 'Mailbox', 'MailboxReceiver',
+    'MailboxSender', 'Message', 'Options', 'Out', 'Param', 'Rate', 'request_shutdown', 'run',
+    'RunReport', 'RunReports', 'SampleInfo', 'Sequence', 'Server', 'Service', 'Shared',
+    'SharedReader', 'SharedWriter',
     'shutdown_requested', 'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket',
     'Transform',
     'action', 'message', 'service',
@@ -159,6 +161,7 @@ class In(_Handle):
     """A topic open for reading."""
 
     _destroy = _lib.lib.crom_in_destroy
+    _PORT = _lib.PORT_IN
 
     def __init__(self, pointer, cls):
         super().__init__(pointer)
@@ -320,6 +323,7 @@ class Out(_Handle):
     """A topic open for writing."""
 
     _destroy = _lib.lib.crom_out_destroy
+    _PORT = _lib.PORT_OUT
 
     def __init__(self, pointer, cls):
         super().__init__(pointer)
@@ -1810,6 +1814,28 @@ class Component(_Handle):
             self._get(), step, hz, period, inputs, deadline, max_cycles, handle_signals,
             on_transition, start, cycle, on_miss, on_stale)
 
+    def activity(self, name, step, *, hz=None, period=None, inputs=(), deadline=None,
+                 max_cycles=None, on_miss=None, on_stale=None):
+        """An activity of this component (D-87): one way it runs, in a thread CROM makes.
+
+        ``name`` (letters, digits and ``_``) is its line in ``crom ps``
+        (``/component:name``); the rest is as in :meth:`run`. ``inputs`` are its ports
+        (topics, :class:`Shared` readers and writers, :class:`Mailbox` senders and
+        receivers): while it runs they are its own. Run it with :func:`crom.run`::
+
+            control = robot.activity('control', follow, hz=100.0, inputs=[pose, cmd])
+            crom.run(robot, [control])
+        """
+        _lib.text(name, 'the name of the activity')
+        ports, count = _ports(step, inputs)
+        schedule = _schedule(hz, period, deadline, max_cycles)
+        if on_miss is not None:
+            schedule.on_miss, schedule.miss_after, schedule.miss_within = _reaction(on_miss, 'on_miss', 2)
+        if on_stale is not None:
+            schedule.on_stale, schedule.stale_after = _reaction(on_stale, 'on_stale', 1)
+        _lib.check(_lib.lib.crom_schedule_check(ctypes.byref(schedule)))
+        return Activity(self, name, step, schedule, ports, count)
+
     def log(self, level, message):
         """Say something for people: on the console and on ``/rosout``.
 
@@ -1921,9 +1947,13 @@ class Cycle:
         #: How long after its scheduled time this cycle started, in seconds.
         self.late = tick.late_ns / 1e9
 
+    # How it is stopped and traced: a cycle of its own, or a step the core calls (D-87).
+    _stop_fn = staticmethod(lambda pointer: _lib.lib.crom_cycle_stop(pointer))
+    _trace_fn = staticmethod(lambda *args: _lib.lib.crom_cycle_trace(*args))
+
     def stop(self):
         """Make this cycle the last one."""
-        _lib.check(_lib.lib.crom_cycle_stop(self._pointer))
+        _lib.check(self._stop_fn(self._pointer))
 
     def span(self, name):
         """Mark a stretch of the step in the execution trace: ``with cycle.span('plan'):``.
@@ -1934,22 +1964,28 @@ class Cycle:
         encoded = _lib.text(name, 'the name of a span')
         if not encoded:
             raise Error(Status.ARGUMENT, 'the name of a span cannot be empty')
-        return _Span(self._pointer, encoded)
+        return _Span(self._pointer, encoded, self._trace_fn)
+
+
+class _StepCycle(Cycle):
+    """The cycle of a step that the core calls: of an activity, or of a stage of a loop."""
+
+    _stop_fn = staticmethod(lambda pointer: _lib.lib.crom_step_stop(pointer))
+    _trace_fn = staticmethod(lambda *args: _lib.lib.crom_step_trace(*args))
 
 
 class _Span:
     """A stretch of a step; it lasts for as long as its ``with`` block."""
 
-    def __init__(self, pointer, name):
-        self._pointer, self._name, self._start = pointer, name, None
+    def __init__(self, pointer, name, trace):
+        self._pointer, self._name, self._start, self._trace = pointer, name, None, trace
 
     def __enter__(self):
         self._start = _lib.lib.crom_monotonic_ns()
         return self
 
     def __exit__(self, *_):
-        _lib.lib.crom_cycle_trace(
-            self._pointer, self._name, self._start, _lib.lib.crom_monotonic_ns())
+        self._trace(self._pointer, self._name, self._start, _lib.lib.crom_monotonic_ns())
 
 
 def shutdown_requested():
@@ -2022,6 +2058,23 @@ def _handles(step, inputs):
     if not all(isinstance(i, In) for i in inputs):
         raise Error(Status.ARGUMENT, 'the inputs of a run must be crom.In objects')
     return (ctypes.c_void_p * len(inputs))(*(i._get() for i in inputs)), len(inputs)
+
+
+# What may be given to a loop or an activity as one of its ports.
+_PORT_CLASSES = ()
+
+
+def _ports(step, ports):
+    if not callable(step):
+        raise Error(Status.ARGUMENT, 'the step must be callable')
+    ports = tuple(ports)
+    if not all(isinstance(p, _PORT_CLASSES) for p in ports):
+        raise Error(
+            Status.ARGUMENT,
+            'the ports of a run are crom.In, crom.Out, Shared readers and writers and '
+            'Mailbox senders and receivers')
+    array = (_lib.CPort * len(ports))(*(_lib.CPort(p._PORT, p._get()) for p in ports))
+    return array, len(ports)
 
 
 class _WaitInTheCore:
@@ -2151,7 +2204,8 @@ class Sequence:
     takes the picture of its inputs right before its own step, so it works on what the
     components before it published in this very cycle. Each one keeps its own freshness
     contracts (its step is held if they do not hold; the others still run), its counters,
-    and its line in ``crom ps`` and ``crom trace``.
+    and its line in ``crom ps`` and ``crom trace``. The core runs it and calls each step
+    back (D-87): the same engine as a :class:`Loop`.
     """
 
     def __init__(self):
@@ -2159,7 +2213,10 @@ class Sequence:
 
     def add(self, component, step, inputs=(), *, cycle=None, hz=None, period=None,
             deadline=None, start=None, on_transition=None):
-        """Add a component at the end of the sequence, with its step and its inputs.
+        """Add a component at the end of the sequence, with its step and its ports.
+
+        ``inputs`` are its ports: topics, :class:`Shared` readers and writers,
+        :class:`Mailbox` senders and receivers; while it runs they are its own.
 
         ``hz`` (or ``period``, in seconds) is a rate of its own: the component then runs
         in the first cycle of the sequence at or after each of its instants, without
@@ -2176,7 +2233,7 @@ class Sequence:
         """
         if not isinstance(component, Component):
             raise Error(Status.ARGUMENT, 'a sequence is made of crom.Component objects')
-        handles, count = _handles(step, inputs)
+        ports, count = _ports(step, inputs)
         if hz is not None and period is not None:
             raise Error(Status.ARGUMENT, 'a stage takes either hertz or a period')
         own = None
@@ -2196,10 +2253,35 @@ class Sequence:
                     'cycles with a name follow the life cycle of the component: it is the '
                     'main ones that take start and on_transition')
         self._stages.append(
-            (component, step, handles, count, (cycle, own, deadline, start, on_transition)))
+            (component, step, ports, count, (cycle, own, deadline, start, on_transition)))
+        return self
 
     def __len__(self):
         return len(self._stages)
+
+    def _loop(self, name, schedule, runner):
+        # Made in the core with each stage; what the core calls back is kept by `runner`.
+        pointer = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_loop_create(
+            _lib.text(name, 'the name of the loop'), ctypes.byref(schedule), ctypes.byref(pointer)))
+        try:
+            for component, step, ports, count, setup in self._stages:
+                cycle, own, deadline, start, on_transition = setup
+                stage = _lib.CStage()
+                stage.component = component._get()
+                stage.cycle = cycle.encode() if cycle is not None else None
+                stage.period_ns = own or 0
+                stage.deadline_ns = deadline or 0
+                stage.start_state = _STATES[start] if start is not None else 0
+                stage.ports, stage.port_count = ports, count
+                stage.step = runner.step(step)
+                stage.transition = runner.transition(on_transition)
+                runner.keep_alive(stage, ports)
+                _lib.check(_lib.lib.crom_loop_add(pointer, ctypes.byref(stage)))
+        except BaseException:
+            _lib.lib.crom_loop_destroy(pointer)
+            raise
+        return pointer
 
     def run(self, *, hz=None, period=None, deadline=None, max_cycles=None, handle_signals=True):
         """Run the sequence until it is told to stop; return its report and one per component.
@@ -2207,76 +2289,411 @@ class Sequence:
         The arguments and the ways of ending are those of :meth:`Component.run`; a step
         that calls ``cycle.stop()`` ends the run once its cycle is finished by everyone.
         """
-        schedule = _schedule(hz, period, deadline, max_cycles)
-        lib, tick = _lib.lib, _lib.CTick()
-        whole = ctypes.c_void_p()
-        cycles = []
+        return self._run('sequence', _schedule(hz, period, deadline, max_cycles), handle_signals)
+
+    def _run(self, name, schedule, handle_signals):
+        runner = _Runner()
         with _Signals(schedule, handle_signals):
+            pointer = self._loop(name, schedule, runner)
             try:
-                # The stages first: one that cannot be made leaves nothing running.
-                for component, _step, _handles_, _count, setup in self._stages:
-                    cycle, own, stage_deadline, start, on_transition = setup
-                    # A stage follows the sequence: it neither waits nor ends on its own,
-                    # and its deadline is the one of the sequence unless it has one.
-                    stage_schedule = _lib.CSchedule(own or schedule.period_ns, stage_deadline or 0, 0, False)
-                    stage_schedule.start_state = _STATES[start] if start is not None else 0
-                    stage_schedule.managed = on_transition is not None
-                    pointer = ctypes.c_void_p()
-                    _create_cycle(component._get(), cycle, stage_schedule, pointer)
-                    cycles.append(pointer)
-                _lib.check(lib.crom_cycle_create(None, ctypes.byref(schedule), ctypes.byref(whole)))
-                # The time of the sequence is the time of its components.
-                for pointer in cycles:
-                    _lib.check(lib.crom_cycle_lead(whole, pointer))
-                while True:
-                    _lib.check(lib.crom_cycle_begin(whole, None, 0, ctypes.byref(tick)))
-                    if tick.kind == _lib.TICK_STOP:
-                        break
-                    if tick.kind != _lib.TICK_STEP:
-                        continue
-                    try:
-                        for (_c, step, handles, count, setup), pointer in zip(self._stages, cycles):
-                            stage = _lib.CTick()
-                            while True:
-                                _lib.check(lib.crom_cycle_begin_within(
-                                    pointer, whole, handles, count, ctypes.byref(stage)))
-                                if stage.kind != _lib.TICK_TRANSITION:
-                                    break
-                                # What follows a transition (another one, the step) is in
-                                # this same cycle.
-                                accepted = False
-                                try:
-                                    name = _TRANSITIONS.get(stage.stop, 'unknown')
-                                    accepted = setup[4] is None or setup[4](name) is not False
-                                finally:
-                                    lib.crom_cycle_transition_done(pointer, accepted)
-                            if stage.kind != _lib.TICK_STEP:
-                                continue
-                            context = _StageCycle(pointer, stage, whole)
-                            try:
-                                step(context)
-                            finally:
-                                lib.crom_cycle_end(pointer, handles, count)
-                    finally:
-                        lib.crom_cycle_end(whole, None, 0)
-                return _report(whole), [_report(pointer) for pointer in cycles]
+                whole = _lib.CRunReport()
+                each = (_lib.CRunReport * max(len(self._stages), 1))()
+                status = _lib.lib.crom_loop_run(pointer, ctypes.byref(whole), each, len(self._stages))
             finally:
-                for pointer in cycles:
-                    lib.crom_cycle_destroy(pointer)
-                if whole:
-                    lib.crom_cycle_destroy(whole)
+                _lib.lib.crom_loop_destroy(pointer)
+        runner.finish(status)
+        return _report_from(whole), [_report_from(each[i]) for i in range(len(self._stages))]
 
 
-class _StageCycle(Cycle):
-    """The cycle of one component of a sequence: stopping it stops the sequence."""
+class _Runner:
+    """What the core calls back during a run, kept alive, and the first exception raised.
 
-    def __init__(self, pointer, tick, whole):
-        super().__init__(pointer, tick)
-        self._whole = whole
+    An exception of a step ends the run (its step answers with an error, and so does the
+    next step of anyone); the run then raises it, once everything stopped.
+    """
 
-    def stop(self):
-        """Make this cycle the last one of the sequence."""
-        _lib.check(_lib.lib.crom_cycle_stop(self._whole))
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._first = None
+        self._alive = []
+
+    def keep_alive(self, *things):
+        self._alive.extend(things)
+
+    def _keep(self, error):
+        with self._lock:
+            if self._first is None:
+                self._first = error
+
+    def step(self, step):
+        def call(_user, pointer, tick):
+            # Nothing may be raised through the C interface.
+            if self._first is not None:
+                return Status.INTERNAL
+            try:
+                step(_StepCycle(pointer, tick.contents))
+                return 0
+            except BaseException as error:  # noqa: B902 - raised when the run is over
+                self._keep(error)
+                return Status.INTERNAL
+
+        made = _lib.STEP_FN(call)
+        self._alive.append(made)
+        return made
+
+    def transition(self, on_transition):
+        if on_transition is None:
+            return _lib.TRANSITION_FN()
+
+        def call(_user, transition):
+            try:
+                return on_transition(_TRANSITIONS.get(transition, 'unknown')) is not False
+            except BaseException as error:  # noqa: B902 - refused, and raised after the run
+                self._keep(error)
+                return False
+
+        made = _lib.TRANSITION_FN(call)
+        self._alive.append(made)
+        return made
+
+    def finish(self, status):
+        if self._first is not None:
+            raise self._first
+        _lib.check(status)
+
+
+def _report_from(c):
+    return RunReport(
+        Stop(c.stop), c.steps, c.held, c.deadline_misses, c.skipped,
+        c.max_step_ns / 1e9, c.max_late_ns / 1e9)
+
+
+class Loop:
+    """Several components that run one after the other, in a fixed order, in every cycle,
+    in a thread CROM makes (D-87): a :class:`Sequence` that :func:`crom.run` runs next to
+    the activities, with one life cycle::
+
+        fast = crom.Loop('fast', hz=200.0)
+        fast.add(localizer, predict, inputs=[odom])
+        fast.add(controller, follow, inputs=[pose, cmd], hz=100.0)
+        crom.run(robot, loops=[fast])
+
+    The arguments of the loop are those of :meth:`Sequence.run`, and those of ``add``
+    those of :meth:`Sequence.add`. What its stages are given becomes the loop's own.
+    """
+
+    def __init__(self, name, *, hz=None, period=None, deadline=None, max_cycles=None):
+        self._name = name
+        _lib.text(name, 'the name of the loop')
+        self._schedule = _schedule(hz, period, deadline, max_cycles)
+        self._stages = Sequence()
+
+    @property
+    def name(self):
+        """Its name."""
+        return self._name
+
+    def add(self, component, step, inputs=(), **stage):
+        """Add a component at the end of the loop, as :meth:`Sequence.add` does."""
+        self._stages.add(component, step, inputs, **stage)
+        return self
+
+    def __len__(self):
+        return len(self._stages)
+
+    def run(self, *, handle_signals=True):
+        """Run it alone, in this thread, as :meth:`Sequence.run` does."""
+        schedule = _lib.CSchedule.from_buffer_copy(self._schedule)
+        return self._stages._run(self._name, schedule, handle_signals)
+
+
+class Activity:
+    """One way a component runs (D-87): its schedule, its ports and its step, in a thread
+    CROM makes. Made with :meth:`Component.activity`; run with :func:`crom.run`."""
+
+    def __init__(self, component, name, step, schedule, ports, count):
+        self._component, self._name, self._step = component, name, step
+        self._schedule, self._ports, self._count = schedule, ports, count
+
+    @property
+    def name(self):
+        """Its name."""
+        return self._name
+
+
+@dataclasses.dataclass(frozen=True)
+class RunReports:
+    """What a run of activities and loops did, in the order they were given."""
+
+    #: One report per activity.
+    activities: list
+    #: One per loop: its report as a whole and one per stage, ``(whole, stages)``.
+    loops: list
+
+
+def run(component, activities=(), loops=(), *, start='active', on_transition=None):
+    """Run ``activities`` and ``loops``, each in a thread CROM makes, until one ends.
+
+    The others end with it (``Stop.TOGETHER``). This thread drives the life cycle of
+    ``component``: it starts in ``start``, and ``on_transition(name)`` is called for each
+    transition with no step of any of them in progress (returning ``False`` refuses it).
+    SIGINT and SIGTERM end the run. An exception of a step ends the run, and leaves
+    ``run`` once everything stopped. Returns a :class:`RunReports`::
+
+        control = robot.activity('control', follow, hz=100.0, inputs=[pose, cmd])
+        plan = robot.activity('plan', replan, hz=2.0, inputs=[goal, path])
+        reports = crom.run(robot, [control, plan])
+    """
+    if not isinstance(component, Component):
+        raise Error(Status.ARGUMENT, 'a run belongs to a crom.Component')
+    activities, loops = tuple(activities), tuple(loops)
+    if not all(isinstance(a, Activity) for a in activities):
+        raise Error(Status.ARGUMENT, 'the activities of a run are made with Component.activity()')
+    if not all(isinstance(looped, Loop) for looped in loops):
+        raise Error(Status.ARGUMENT, 'the loops of a run are crom.Loop objects')
+    if start not in _STATES:
+        raise Error(Status.ARGUMENT, f'the starting state is one of {", ".join(_STATES)}')
+    if on_transition is not None and not callable(on_transition):
+        raise Error(Status.ARGUMENT, 'on_transition must be callable')
+    runner = _Runner()
+    made_activities, made_loops = [], []
+    previous = {}
+    if threading.current_thread() is threading.main_thread():
+        previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        for activity in activities:
+            stage = _lib.CStage()
+            stage.ports, stage.port_count = activity._ports, activity._count
+            stage.step = runner.step(activity._step)
+            runner.keep_alive(stage, activity._ports)
+            pointer = ctypes.c_void_p()
+            _lib.check(_lib.lib.crom_activity_create(
+                activity._component._get(), _lib.text(activity._name, 'the name of the activity'),
+                ctypes.byref(activity._schedule), ctypes.byref(stage), ctypes.byref(pointer)))
+            made_activities.append(pointer)
+        for looped in loops:
+            made_loops.append(looped._stages._loop(looped._name, looped._schedule, runner))
+        room = len(activities) + sum(1 + len(looped) for looped in loops)
+        reports = (_lib.CRunReport * max(room, 1))()
+        status = _lib.lib.crom_run(
+            component._get(), _STATES[start], runner.transition(on_transition), None,
+            (ctypes.c_void_p * max(len(made_activities), 1))(*made_activities), len(made_activities),
+            (ctypes.c_void_p * max(len(made_loops), 1))(*made_loops), len(made_loops),
+            reports, room)
+    finally:
+        for pointer in made_activities:
+            _lib.lib.crom_activity_destroy(pointer)
+        for pointer in made_loops:
+            _lib.lib.crom_loop_destroy(pointer)
+        # The run took SIGINT and SIGTERM; the interpreter gets them back.
+        for number, handler in previous.items():
+            if handler is not None:
+                signal.signal(number, handler)
+    runner.finish(status)
+    at = len(activities)
+    out = RunReports([_report_from(reports[i]) for i in range(at)], [])
+    for looped in loops:
+        whole = _report_from(reports[at])
+        stages = [_report_from(reports[at + 1 + i]) for i in range(len(looped))]
+        out.loops.append((whole, stages))
+        at += 1 + len(looped)
+    return out
+
+
+def _room(cls, prototype, size, what):
+    # Room for values as large as the prototype, or `size` bytes if given.
+    if prototype is None:
+        prototype = cls()
+    elif not isinstance(prototype, cls):
+        raise Error(Status.MESSAGE, f'expected {cls.TYPE}, got {type(prototype).__name__}')
+    needed = len(_encode(prototype))
+    if size is None:
+        return needed
+    if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+        raise Error(Status.ARGUMENT, f'{what} is a positive number of bytes')
+    if size < needed:
+        raise Error(Status.TOO_LARGE, f'{what}: the prototype does not fit in {size} bytes')
+    return size
+
+
+class Shared(_Handle):
+    """The latest value of something between the activities of a component (D-87).
+
+    One writer, up to 16 readers, nobody waits; a reader sees one value for a whole step.
+    Values as large as ``prototype`` fit (by default an empty message), or as ``capacity``
+    bytes if given::
+
+        target = crom.Shared('target', Twist, capacity=256)
+        writer = target.writer()     # give it to one activity: writer.publish(value)
+        reader = target.reader()     # to another: reader.get()
+    """
+
+    _destroy = _lib.lib.crom_shared_destroy
+
+    def __init__(self, name, message_type, *, capacity=None, prototype=None):
+        cls = _message_class(message_type)
+        room = _room(cls, prototype, capacity, 'capacity')
+        pointer = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_shared_create(
+            _lib.text(name, 'the name of the shared value'), room, ctypes.byref(pointer)))
+        super().__init__(pointer)
+        self._cls = cls
+
+    def writer(self):
+        """Its writer: there is one."""
+        pointer = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_shared_writer(self._get(), ctypes.byref(pointer)))
+        return SharedWriter(pointer, self._cls)
+
+    def reader(self):
+        """One more reader."""
+        pointer = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_shared_reader(self._get(), ctypes.byref(pointer)))
+        return SharedReader(pointer, self._cls)
+
+
+class SharedWriter(_Handle):
+    """The writer of a :class:`Shared`."""
+
+    _destroy = _lib.lib.crom_shared_writer_destroy
+    _PORT = _lib.PORT_SHARED_WRITER
+
+    def __init__(self, pointer, cls):
+        super().__init__(pointer)
+        self._cls = cls
+
+    def publish(self, value):
+        """Make ``value`` the latest; its number. Never waits."""
+        if not isinstance(value, self._cls):
+            raise Error(Status.MESSAGE, f'expected {self._cls.TYPE}, got {type(value).__name__}')
+        data = _encode(value)
+        seq = ctypes.c_uint64()
+        _lib.check(_lib.lib.crom_shared_publish(self._get(), data, len(data), ctypes.byref(seq)))
+        return seq.value
+
+
+class SharedReader(_Handle):
+    """A reader of a :class:`Shared`."""
+
+    _destroy = _lib.lib.crom_shared_reader_destroy
+    _PORT = _lib.PORT_SHARED_READER
+
+    def __init__(self, pointer, cls):
+        super().__init__(pointer)
+        self._cls = cls
+        self._value = None
+        self._seq = 0
+
+    def get(self):
+        """The latest value, ``None`` before the first; in a step, the one of the start of
+        its cycle."""
+        data, size = ctypes.c_void_p(), ctypes.c_size_t()
+        seq, available = ctypes.c_uint64(), ctypes.c_bool()
+        _lib.check(_lib.lib.crom_shared_get(
+            self._get(), ctypes.byref(data), ctypes.byref(size), ctypes.byref(seq),
+            ctypes.byref(available)))
+        if not available.value:
+            return None
+        if seq.value != self._seq:
+            view = (ctypes.c_ubyte * size.value).from_address(data.value) if size.value else b''
+            self._value, self._seq = _decode(self._cls, view), seq.value
+        return self._value
+
+    @property
+    def seq(self):
+        """The number of the value :meth:`get` gave last (0: none yet)."""
+        return self._seq
+
+
+class Mailbox(_Handle):
+    """Notices between the activities of a component (D-87).
+
+    Anybody sends; the one that holds the receiver takes them in order, each once; sending
+    never waits (``send`` says ``False`` when it is full). ``capacity`` messages, each as
+    large as ``prototype`` (by default an empty message) or ``size`` bytes::
+
+        aborts = crom.Mailbox('aborts', String, 8, size=512)
+        sender, receiver = aborts.sender(), aborts.receiver()
+    """
+
+    _destroy = _lib.lib.crom_mailbox_destroy
+
+    def __init__(self, name, message_type, capacity, *, size=None, prototype=None):
+        cls = _message_class(message_type)
+        room = _room(cls, prototype, size, 'size')
+        if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity <= 0:
+            raise Error(Status.ARGUMENT, 'the capacity of a mailbox is a positive number of messages')
+        pointer = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_mailbox_create(
+            _lib.text(name, 'the name of the mailbox'), capacity, room, ctypes.byref(pointer)))
+        super().__init__(pointer)
+        self._cls = cls
+
+    def sender(self):
+        """A sender: as many as wanted."""
+        pointer = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_mailbox_sender(self._get(), ctypes.byref(pointer)))
+        return MailboxSender(pointer, self._cls)
+
+    def receiver(self):
+        """Its receiver: there is one."""
+        pointer = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_mailbox_receiver(self._get(), ctypes.byref(pointer)))
+        return MailboxReceiver(pointer, self._cls)
+
+
+class MailboxSender(_Handle):
+    """A sender to a :class:`Mailbox`."""
+
+    _destroy = _lib.lib.crom_mailbox_sender_destroy
+    _PORT = _lib.PORT_MAILBOX_SENDER
+
+    def __init__(self, pointer, cls):
+        super().__init__(pointer)
+        self._cls = cls
+
+    def send(self, value):
+        """Send ``value``: ``False`` if the mailbox is full (nothing was sent). Never waits."""
+        if not isinstance(value, self._cls):
+            raise Error(Status.MESSAGE, f'expected {self._cls.TYPE}, got {type(value).__name__}')
+        data = _encode(value)
+        sent = ctypes.c_bool()
+        _lib.check(_lib.lib.crom_mailbox_send(self._get(), data, len(data), ctypes.byref(sent)))
+        return sent.value
+
+
+class MailboxReceiver(_Handle):
+    """The receiver of a :class:`Mailbox`."""
+
+    _destroy = _lib.lib.crom_mailbox_receiver_destroy
+    _PORT = _lib.PORT_MAILBOX_RECEIVER
+
+    def __init__(self, pointer, cls):
+        super().__init__(pointer)
+        self._cls = cls
+
+    def drain(self, receive=None):
+        """Take every message that arrived, in order, each once.
+
+        Returns them as a list; with ``receive``, calls ``receive(message)`` for each and
+        returns how many there were.
+        """
+        taken = []
+        while True:
+            data, size, available = ctypes.c_void_p(), ctypes.c_size_t(), ctypes.c_bool()
+            _lib.check(_lib.lib.crom_mailbox_take(
+                self._get(), ctypes.byref(data), ctypes.byref(size), ctypes.byref(available)))
+            if not available.value:
+                break
+            view = (ctypes.c_ubyte * size.value).from_address(data.value) if size.value else b''
+            value = _decode(self._cls, view)
+            if receive is not None:
+                receive(value)
+            taken.append(value)
+        return len(taken) if receive is not None else taken
+
+
+_PORT_CLASSES = (In, Out, SharedReader, SharedWriter, MailboxReceiver, MailboxSender)
 
 
 class Rate:
