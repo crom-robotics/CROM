@@ -1009,7 +1009,7 @@ TEST(Run, a_stage_runs_its_code_for_its_transitions)
   EXPECT_EQ(again.run(every(1ms).max_cycles(2)).stages[0].steps, 2u);
   EXPECT_TRUE(log.empty());
 
-  // An exception in the code of a transition refuses it and leaves run().
+  // An exception in the code of a transition fails it: refused, and it leaves run().
   auto d = domain.component("d");
   crom::Sequence failing;
   failing.add(
@@ -1132,10 +1132,21 @@ TEST(Group, the_code_of_each_member_runs_in_order_all_or_none_going_up)
   EXPECT_EQ(
     log.take(), (Said{"system:activate", "a:activate", "b:activate", "a:deactivate", "system:deactivate"}));
   EXPECT_EQ(b.state(), crom::State::Inactive);
-  // An exception refuses, and does not leave the library.
+  // An exception is a failure: refused and undone like a refusal, and an error.
   log.refused = {"a:throws"};
-  EXPECT_FALSE(leader.transition(crom::Transition::Activate, system));
+  try {
+    leader.transition(crom::Transition::Activate, system);
+    ADD_FAILURE() << "an exception in the code of a follower was taken for a refusal";
+  } catch (const crom::Error & e) {
+    EXPECT_NE(std::string(e.what()).find("its code for activate failed: the code of a"), std::string::npos)
+      << e.what();
+  }
   EXPECT_EQ(log.take(), (Said{"system:activate", "a:activate", "system:deactivate"}));
+  EXPECT_EQ(a.state(), crom::State::Inactive);
+  // The leader's own code: its exception leaves as it was thrown.
+  log.refused = {"system:throws"};
+  EXPECT_THROW(leader.transition(crom::Transition::Activate, system), std::runtime_error);
+  log.take();
   log.refused = {};
   EXPECT_TRUE(leader.transition(crom::Transition::Activate, system));
   log.take();
@@ -1330,7 +1341,7 @@ TEST(Run, the_life_cycle_of_a_run)
   EXPECT_EQ(log, std::vector<std::string>{"shutdown"});
   EXPECT_EQ(report.stop, crom::Stop::Finalized);
 
-  // An exception in the code of a transition refuses it and leaves run().
+  // An exception in the code of a transition fails it: refused, and it leaves run().
   EXPECT_THROW(
     component.run(
       every(1ms), crom::Inputs(), [](crom::Cycle &) {},

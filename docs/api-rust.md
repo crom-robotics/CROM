@@ -189,7 +189,9 @@ component.run_managed(schedule, &mut input, |event, input| match event {
 ```
 
 An error from the code of a transition refuses it: the component stays in the state it was
-in, and whoever asked is told. `Schedule::start_in` is the state the component starts in
+in, and whoever asked is told. A panic in the code of a follower, or `crom::fail_transition`
+(what the other languages use for an exception), is a failure instead: the transition is
+refused and the run that drives it ends with that error. `Schedule::start_in` is the state the component starts in
 (active by default); the transitions that lead there are made at the start, like any other.
 
 A component with `managed(true)`, or that does not start active, also offers the services

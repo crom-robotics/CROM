@@ -367,3 +367,47 @@ fn shared_states_and_mailboxes_in_bytes() {
         crom_mailbox_destroy(mailbox);
     }
 }
+
+unsafe extern "C" fn failing_transition(user: *mut c_void, transition: i32) -> bool {
+    let book = unsafe { &*(user as *const Book) };
+    book.transitions.lock().unwrap().push(transition);
+    // What a binding does with an exception of its language.
+    assert_eq!(unsafe { crom_transition_fail(c("the map is missing").as_ptr()) }, CROM_OK);
+    false
+}
+
+#[test]
+fn code_for_a_transition_that_fails_ends_the_run_with_its_error() {
+    // Refusing would leave the run waiting for ever, unconfigured: failing ends it.
+    let t = TestDir::new();
+    let component = t.component("robot");
+    let book = Book::default();
+    let a = activity(component, "work", 1, &stage(&book, &[]));
+    let driver = Book::default();
+    let started = std::time::Instant::now();
+    let status = unsafe {
+        crom_run(
+            component,
+            0,
+            Some(failing_transition),
+            &driver as *const Book as *mut c_void,
+            [a].as_ptr(),
+            1,
+            null(),
+            0,
+            null_mut(),
+            0,
+        )
+    };
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "it waited");
+    assert_ne!(status, CROM_OK);
+    assert!(last_error().contains("its code for configure failed: the map is missing"), "{}", last_error());
+    assert_eq!(*driver.transitions.lock().unwrap(), [1]);
+    assert_eq!(book.steps.load(Ordering::SeqCst), 0);
+    // Outside code for a transition it is said and forgotten; a null text is "an error".
+    assert_eq!(unsafe { crom_transition_fail(null()) }, CROM_OK);
+    unsafe {
+        crom_activity_destroy(a);
+        crom_component_destroy(component);
+    }
+}

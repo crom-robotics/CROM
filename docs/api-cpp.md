@@ -232,7 +232,9 @@ component.run(
 ```
 
 Returning `false` refuses the transition: the component stays in the state it was in, and
-whoever asked is told. The run ends with `crom::Stop::Finalized` when the component is shut
+whoever asked is told. An exception is not a refusal but a failure: the transition is refused
+and the run ends, the exception leaving `run` (a refused `configure` would otherwise leave it
+waiting for ever). The run ends with `crom::Stop::Finalized` when the component is shut
 down. `heater.cpp` in `crom_examples` is a complete program.
 
 A component with code for its transitions, or that does not start active, is a managed
@@ -246,7 +248,8 @@ runs code for them. `component.state()` tells where a component is; `component.n
 `component.node_namespace()`, what it is called.
 
 Each one can bring its own code for the transitions: `sensors.follow(system,
-[](crom::Transition t) {return ...;})` (an exception refuses, and is said). Going up
+[](crom::Transition t) {return ...;})` (an exception fails: refused, and the run of the
+leader ends with that error). Going up
 (configure, activate) the leader makes it first and then its followers, in the order they
 followed; if one refuses, those that made it are taken back (cleanup, deactivate) in
 reverse order and nobody changes state. Going down (deactivate, cleanup, shutdown) the

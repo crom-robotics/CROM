@@ -19,7 +19,7 @@ import enum
 import math
 import os
 
-ABI_VERSION = 10
+ABI_VERSION = 11
 
 
 class Status(enum.IntEnum):
@@ -408,6 +408,7 @@ def _declare(lib):
             void_p, c.c_int32, TRANSITION_FN, void_p, c.POINTER(void_p), size_t,
             c.POINTER(void_p), size_t, c.POINTER(CRunReport), size_t]),
         'crom_step_stop': (c.c_int, [void_p]),
+        'crom_transition_fail': (c.c_int, [char_p]),
         'crom_step_trace': (c.c_int, [void_p, char_p, c.c_uint64, c.c_uint64]),
         'crom_shared_create': (c.c_int, [char_p, size_t, out_ptr]),
         'crom_shared_writer': (c.c_int, [void_p, out_ptr]),
@@ -440,6 +441,13 @@ if lib.crom_abi_version() != ABI_VERSION:
     raise ImportError(
         f'the CROM library implements interface {lib.crom_abi_version()}, '
         f'but this module was written for interface {ABI_VERSION}')
+
+
+def fail_transition(error):
+    """Tell the core that code for a transition failed with ``error`` (an exception): the
+    transition is refused, and the run that drives it ends with this error."""
+    text = f'{type(error).__name__}: {error}'.encode('utf-8', 'replace').replace(b'\0', b' ')
+    lib.crom_transition_fail(text)
 
 
 def check(status):

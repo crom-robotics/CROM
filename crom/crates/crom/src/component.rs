@@ -249,7 +249,12 @@ impl Transitions {
         if self.life.has_cycles() {
             return Err(wrong("cycles of its group exist: the transitions are asked of them"));
         }
-        Ok(group::transition(&self.life, &self.name, transition, &mut on_transition))
+        let made = group::transition(&self.life, &self.name, transition, &mut on_transition);
+        // Code that failed (it did not just refuse): an error, not a refusal.
+        match self.life.take_failure() {
+            Some(reason) => Err(Error::Cycle { name: self.name.clone(), reason }),
+            None => Ok(made),
+        }
     }
 }
 

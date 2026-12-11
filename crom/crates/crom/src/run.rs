@@ -808,6 +808,9 @@ pub struct Cycle {
     together: Option<Arc<std::sync::atomic::AtomicBool>>,
     // The leader's own transition up to undo, because a follower refused it.
     rollback: Option<Transition>,
+    // Code for a transition that failed (not just refused): the next `begin` gives it, and
+    // the run ends with it.
+    failed: Option<Error>,
     // The name these cycles hold among those of their component, given back at the end.
     held_name: Option<(Arc<Mutex<BTreeSet<String>>>, String)>,
     // A stage with a rate of its own: when its next cycle is due, on the time the cycles
@@ -958,6 +961,7 @@ impl Cycle {
             holding: false,
             together: None,
             rollback: None,
+            failed: None,
             held_name: None,
             pace: None,
             within: None,
@@ -1175,6 +1179,9 @@ impl Cycle {
     /// (from looking at an input) the cycle did not start and the run is not over: the
     /// caller decides.
     pub fn begin<P: Ports + ?Sized>(&mut self, ports: &mut P) -> Result<Begin, Error> {
+        if let Some(failed) = self.failed.take() {
+            return Err(failed);
+        }
         if let Some(index) = self.described {
             // Describing the program: no cycle runs (see `crom::describe`).
             crate::describe::started(index);
@@ -1429,6 +1436,7 @@ impl Cycle {
     fn next_transition(&mut self) -> Option<Transition> {
         if let Some(back) = self.rollback.take() {
             self.awaiting = Some((Asker::Rollback, back, self.state));
+            let _ = crate::group::take_failed();
             if self.schedule.managed {
                 self.hold();
                 return Some(back);
@@ -1461,6 +1469,8 @@ impl Cycle {
                 continue;
             };
             self.awaiting = Some((request, transition, target));
+            // A failure said before its code is asked is not this transition's.
+            let _ = crate::group::take_failed();
             // No step of the group runs while a transition is made (D-87).
             self.hold();
             // Going down, the followers first: once no step of the group is in progress.
@@ -1510,9 +1520,20 @@ impl Cycle {
         }
     }
 
+    // Keeps the first failure of code for a transition: the next `begin` gives it.
+    fn fail(&mut self, reason: String) {
+        if self.failed.is_none() {
+            self.failed = Some(Error::Cycle { name: self.label.clone(), reason });
+        }
+    }
+
     /// Accepts or refuses the transition [`Cycle::begin`] handed out. Accepted, the
     /// component is in its new state; refused, it stays where it was, and whoever asked
-    /// for the transition is told.
+    /// for the transition is told. If its code failed instead ([`fail_transition`]; a
+    /// panic in the code of a follower), it is refused and the next `begin` gives the
+    /// error: the run ends with it.
+    ///
+    /// [`fail_transition`]: crate::fail_transition
     pub fn transition_done(&mut self, accepted: bool) {
         self.finish_transition(accepted);
         // Made or refused, the steps of the group go on.
@@ -1521,6 +1542,13 @@ impl Cycle {
 
     fn finish_transition(&mut self, mut accepted: bool) {
         let Some((request, transition, mut target)) = self.awaiting.take() else { return };
+        // Its code failed, said in this thread (`crom_transition_fail`): refused, and kept.
+        if let Some(reason) = crate::group::take_failed() {
+            accepted = false;
+            let reason = format!("its code for {} failed: {reason}", transition.name());
+            crate::group::report(&self.label, &reason);
+            self.fail(reason);
+        }
         // The error processing of ROS 2: recovered, unconfigured; not, finalized.
         if transition == Transition::Error && !accepted {
             accepted = true;
@@ -1550,6 +1578,10 @@ impl Cycle {
                     self.rollback = crate::group::undo(transition);
                 }
             }
+        }
+        // A follower's code that failed ends the run of whoever drives the group.
+        if let Some(reason) = self.life.as_ref().filter(|_| !self.follows).and_then(|life| life.take_failure()) {
+            self.fail(reason);
         }
         if accepted {
             if let Some(lifecycle) = &mut self.lifecycle {
@@ -1651,6 +1683,9 @@ impl Cycle {
     pub fn begin_within<P: Ports + ?Sized>(&mut self, whole: &Cycle, ports: &mut P) -> Result<Begin, Error> {
         if self.step.is_some() {
             self.end(ports);
+        }
+        if let Some(failed) = self.failed.take() {
+            return Err(failed);
         }
         if self.schedule.period < whole.schedule.period {
             return Err(Error::Cycle {

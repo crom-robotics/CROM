@@ -1407,39 +1407,54 @@ enum class Miss
 namespace detail
 {
 
+// Tells the core that code for a transition failed with the exception being handled: it
+// is refused, and the run that drives it ends with this error (crom_transition_fail).
+inline void fail_transition() noexcept
+{
+  try {
+    throw;
+  } catch (const std::exception & e) {
+    crom_transition_fail(e.what());
+  } catch (...) {
+    crom_transition_fail("an unknown exception");
+  }
+}
+
 // Code of a component for the transitions of its life cycle, called through the C
-// interface: an exception refuses, and is said by the component.
+// interface: false refuses; an exception fails, and is kept (the first) to be thrown
+// again where it can be.
 class TransitionCode
 {
 public:
   template<typename OnTransition>
-  TransitionCode(crom_component_t * component, OnTransition && code)
-  : component_(component), code_(std::forward<OnTransition>(code)) {}
+  explicit TransitionCode(OnTransition && code)
+  : code_(std::forward<OnTransition>(code)) {}
 
   static bool call(void * context, std::int32_t transition) noexcept
   {
     auto * self = static_cast<TransitionCode *>(context);
     try {
       return self->code_(static_cast<Transition>(transition));
-    } catch (const std::exception & e) {
-      self->say(std::string("refused a transition with an exception: ") + e.what());
     } catch (...) {
-      self->say("refused a transition with an unknown exception");
+      if (!self->thrown_) {
+        self->thrown_ = std::current_exception();
+      }
+      fail_transition();
     }
     return false;
   }
 
-private:
-  void say(const std::string & text) const noexcept
+  // What the code threw first, thrown again.
+  void rethrow() const
   {
-    try {
-      crom_log(component_, CROM_LOG_ERROR, text.c_str());
-    } catch (...) {
+    if (thrown_) {
+      std::rethrow_exception(thrown_);
     }
   }
 
-  crom_component_t * component_;
+private:
   std::function<bool(Transition)> code_;
+  std::exception_ptr thrown_;
 };
 
 }  // namespace detail
@@ -2148,8 +2163,9 @@ public:
   }
 
   /// Like follow(), with code of this component for the transitions of the group:
-  /// `on_transition(crom::Transition)` returns whether it accepts each one (an exception
-  /// refuses, and is said).
+  /// `on_transition(crom::Transition)` returns whether it accepts each one. An exception
+  /// is a failure, not a refusal: the transition is refused and the run of the leader
+  /// ends with that error.
   ///
   /// Going up (configure, activate) the leader makes it first and then its followers, in
   /// the order they followed; if one refuses, those that made it are taken back (cleanup,
@@ -2162,8 +2178,7 @@ public:
   template<typename OnTransition>
   void follow(Component & leader, OnTransition && on_transition)
   {
-    auto hook = std::make_unique<detail::TransitionCode>(
-      handle_.get(), std::forward<OnTransition>(on_transition));
+    auto hook = std::make_unique<detail::TransitionCode>(std::forward<OnTransition>(on_transition));
     detail::check(
       crom_component_follow_with(
         handle_.get(), leader.handle_.get(), &detail::TransitionCode::call, hook.get()));
@@ -2178,12 +2193,13 @@ public:
   template<typename OnTransition>
   bool transition(Transition transition, OnTransition && on_transition)
   {
-    detail::TransitionCode code(handle_.get(), std::forward<OnTransition>(on_transition));
+    detail::TransitionCode code(std::forward<OnTransition>(on_transition));
     bool made = false;
-    detail::check(
-      crom_component_transition(
-        handle_.get(), static_cast<std::int32_t>(transition), &detail::TransitionCode::call, &code,
-        &made));
+    const crom_status_t status = crom_component_transition(
+      handle_.get(), static_cast<std::int32_t>(transition), &detail::TransitionCode::call, &code, &made);
+    // What the code threw leaves as it was thrown; then what the core says.
+    code.rethrow();
+    detail::check(status);
     return made;
   }
 
@@ -2424,7 +2440,8 @@ public:
   /// Like run(), for a component that has code of its own for the transitions of its
   /// life cycle: `on_transition(crom::Transition)` is called when the component is asked
   /// to change state (`crom lifecycle set`), and returns whether it accepts. Refused, the
-  /// component stays in the state it was in. An exception refuses it and leaves run().
+  /// component stays in the state it was in. An exception is a failure: the transition
+  /// is refused and the exception leaves run().
   /// The run also ends when the component is shut down.
   template<typename Step, typename OnTransition>
   RunReport run(const Schedule & schedule, const Inputs & inputs, Step && step, OnTransition && on_transition)
@@ -2767,8 +2784,9 @@ struct StageCode
     try {
       return !code->on_transition || code->on_transition(static_cast<Transition>(transition));
     } catch (...) {
-      // Refused, and the exception leaves run() (the next step of anyone ends the run).
+      // Failed: refused, the run ends, and the exception leaves run().
       code->runner->keep(std::current_exception());
+      fail_transition();
       return false;
     }
   }

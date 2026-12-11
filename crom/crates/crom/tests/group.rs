@@ -276,17 +276,106 @@ fn going_down_everybody_is_asked_and_the_group_goes_down_whoever_refuses() {
 }
 
 #[test]
-fn a_hook_that_panics_refuses() {
+fn a_hook_that_panics_fails_the_transition() {
+    // A panic is not a decision to refuse: the transition is refused and undone as a
+    // refusal is, and it is an error, not `false`.
     let t = TestDomain::new();
     let g = Group::new(&t, &["a", "b"]);
     g.refuse("b:panics");
-    assert!(!g.make(Transition::Configure));
-    assert_eq!(g.said(), ["system:configure", "a:configure", "b:configure", "a:cleanup", "system:cleanup"]);
+    let failed = g.leader.transition_with(Transition::Configure, |_| true);
+    assert!(wrong(failed).contains("b: its code for configure failed: it panicked"));
+    assert_eq!(g.said(), ["a:configure", "b:configure", "a:cleanup"]);
     assert_eq!(g.states()[..3], [State::Unconfigured; 3]);
     // The leader's own code too.
+    g.allow_all();
     let panics = g.leader.transition_with(Transition::Configure, |_| panic!("the leader's code"));
-    assert!(!panics.unwrap());
+    assert!(wrong(panics).contains("its code for configure failed: it panicked: the leader's code"));
     assert_eq!(g.leader.state(), State::Unconfigured);
+    // Said once, taken: the next transition is not blamed for it.
+    assert!(g.make(Transition::Configure));
+}
+
+#[test]
+fn a_hook_that_fails_ends_the_run_of_the_leader() {
+    // A follower whose code fails while the leader's cycles run: the run ends with that
+    // error, instead of waiting for ever unconfigured.
+    let t = TestDomain::new();
+    let g = Group::new(&t, &["a", "b"]);
+    g.refuse("b:panics");
+    let log = g.log.clone();
+    let mut sequence = Sequence::new();
+    sequence
+        .add_managed(&g.leader, (), move |event, ()| {
+            if let Event::Transition(t) = event {
+                log.lock().unwrap().push(format!("system:{}", t.name()));
+            }
+            Ok(())
+        })
+        .unwrap()
+        .start_in(State::Active);
+    let started = Instant::now();
+    let failed = sequence.run(every(2));
+    assert!(started.elapsed() < Duration::from_secs(5), "it waited");
+    assert!(wrong(failed).contains("b: its code for configure failed: it panicked"));
+    assert_eq!(g.states(), [State::Unconfigured; 3]);
+}
+
+#[test]
+fn code_that_says_it_failed_ends_the_run_and_only_its_own_transition() {
+    // What a binding does for an exception of its language: `fail_transition`, then false.
+    let t = TestDomain::new();
+    let mut c = t.component("robot");
+    let asked = AtomicU32::new(0);
+    let failed = c.run_managed(every(2).managed(true).start_in(State::Active), (), |event, ()| {
+        if let Event::Transition(Transition::Activate) = event {
+            asked.fetch_add(1, Ordering::SeqCst);
+            crom::fail_transition("the device is gone");
+            return Err(Error::Cycle { name: "robot".into(), reason: "refused".into() });
+        }
+        Ok(())
+    });
+    assert!(wrong(failed).contains("its code for activate failed: the device is gone"));
+    assert_eq!((asked.load(Ordering::SeqCst), c.state()), (1, State::Inactive));
+    // Said outside code for a transition, it is not kept for the next one: this run
+    // configures and activates, and ends when its step says so.
+    crom::fail_transition("nobody asked");
+    let report = c
+        .run_managed(every(2).managed(true).start_in(State::Active), (), |event, ()| {
+            if let Event::Step(ctx) = event {
+                if ctx.cycle() >= 3 {
+                    ctx.stop();
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(report.stop, crom::Stop::Step);
+}
+
+#[test]
+fn code_of_a_run_of_activities_that_fails_ends_the_run() {
+    // The thread that drives a run of activities: its code fails at configure, and the run
+    // ends with the error at once, the activities with it.
+    let t = TestDomain::new();
+    let c = t.component("robot");
+    let mut idle = c.activity("idle", every(1)).unwrap();
+    idle.step((), |_, ()| Ok(())).unwrap();
+    let started = Instant::now();
+    let failed = crom::run_all(
+        &c,
+        State::Active,
+        |transition| {
+            if transition == Transition::Configure {
+                crom::fail_transition("no map");
+            }
+            Ok(())
+        },
+        vec![idle],
+        vec![],
+    );
+    assert!(started.elapsed() < Duration::from_secs(5), "it waited");
+    assert!(wrong(failed).contains("its code for configure failed: no map"));
+    assert_eq!(c.state(), State::Unconfigured);
 }
 
 #[test]

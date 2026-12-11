@@ -45,6 +45,9 @@ pub(crate) struct Life {
     // Followers dropped by code for a transition, while their group held its members:
     // never called again, and taken out once the transition is over.
     gone: Mutex<Vec<u64>>,
+    // The first code for a transition that failed, and why: the run of whoever drives the
+    // group ends with it (`take_failure`).
+    failure: Mutex<Option<String>>,
     next_id: AtomicU64,
 }
 
@@ -105,10 +108,52 @@ impl Drop for InHook {
     }
 }
 
-// Runs a follower's code; a panic is a refusal.
-fn call(member: &mut Member, transition: Transition) -> bool {
+thread_local! {
+    // The code for the transition in progress in this thread failed (an exception of
+    // another language, said with `fail_transition`): why.
+    static FAILED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Says that the code for the transition in progress in this thread failed, instead of
+/// refusing it: an exception in another language. The transition is refused, and the run
+/// of whoever drives it ends with this error. For the bindings (`crom_transition_fail`).
+#[doc(hidden)]
+pub fn fail_transition(reason: &str) {
+    FAILED.with(|failed| {
+        failed.borrow_mut().get_or_insert_with(|| reason.to_string());
+    });
+}
+
+// What `fail_transition` said in this thread, taken.
+pub(crate) fn take_failed() -> Option<String> {
+    FAILED.with(|failed| failed.borrow_mut().take())
+}
+
+// Why a panic happened, as text.
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    match (panic.downcast_ref::<&str>(), panic.downcast_ref::<String>()) {
+        (Some(text), _) => format!("it panicked: {text}"),
+        (_, Some(text)) => format!("it panicked: {text}"),
+        _ => "it panicked".to_string(),
+    }
+}
+
+// Runs code for a transition: whether it accepts it, or why it failed (a panic, or
+// `fail_transition`). A failure is never an acceptance.
+fn outcome(code: impl FnOnce() -> bool) -> Result<bool, String> {
     let _busy = InHook::new();
-    catch_unwind(AssertUnwindSafe(|| (member.hook)(transition))).unwrap_or(false)
+    // What another call left unsaid is not this one's.
+    let _ = take_failed();
+    match catch_unwind(AssertUnwindSafe(code)) {
+        Ok(accepted) => match take_failed() {
+            Some(reason) => Err(reason),
+            None => Ok(accepted),
+        },
+        Err(panic) => {
+            let _ = take_failed();
+            Err(panic_text(panic.as_ref()))
+        }
+    }
 }
 
 impl Life {
@@ -120,8 +165,33 @@ impl Life {
             cycles: AtomicU64::new(0),
             members: Mutex::new(Vec::new()),
             gone: Mutex::new(Vec::new()),
+            failure: Mutex::new(None),
             next_id: AtomicU64::new(1),
         }
+    }
+
+    // Runs a follower's code: a refusal is `false`; a failure is a refusal that is kept.
+    fn call(&self, member: &mut Member, transition: Transition) -> bool {
+        match outcome(|| (member.hook)(transition)) {
+            Ok(accepted) => accepted,
+            Err(reason) => {
+                self.fail(&member.name, transition, &reason);
+                false
+            }
+        }
+    }
+
+    // Keeps the first failure of code for a transition, and says it.
+    pub(crate) fn fail(&self, who: &str, transition: Transition, reason: &str) {
+        let text = format!("its code for {} failed: {reason}", transition.name());
+        report(who, &text);
+        let mut failure = self.failure.lock().unwrap_or_else(|e| e.into_inner());
+        failure.get_or_insert_with(|| format!("{who}: {text}"));
+    }
+
+    /// The first code for a transition of the group that failed, taken.
+    pub(crate) fn take_failure(&self) -> Option<String> {
+        self.failure.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     fn members(&self) -> MutexGuard<'_, Vec<Member>> {
@@ -251,13 +321,13 @@ impl Life {
 
     fn up_with(&self, members: &mut [Member], transition: Transition) -> Result<(), String> {
         for i in 0..members.len() {
-            if self.is_gone(members[i].id) || call(&mut members[i], transition) {
+            if self.is_gone(members[i].id) || self.call(&mut members[i], transition) {
                 continue;
             }
             let refused = members[i].name.clone();
             if let Some(back) = undo(transition) {
                 for member in members[..i].iter_mut().rev() {
-                    if !self.is_gone(member.id) && !call(member, back) {
+                    if !self.is_gone(member.id) && !self.call(member, back) {
                         report(&member.name, &format!("refused to {} while undoing", back.name()));
                     }
                 }
@@ -275,7 +345,7 @@ impl Life {
         let mut members = self.members();
         let mut refused = Vec::new();
         for member in members.iter_mut().rev() {
-            if !self.is_gone(member.id) && !call(member, transition) {
+            if !self.is_gone(member.id) && !self.call(member, transition) {
                 report(&member.name, &format!("refused to {}; the group made it all the same", transition.name()));
                 refused.push(member.name.clone());
             }
@@ -301,9 +371,12 @@ pub(crate) fn transition(
     leader: &mut dyn FnMut(Transition) -> bool,
 ) -> bool {
     let Some(target) = transition.from(life.state()) else { return false };
-    let mut lead = |t: Transition| {
-        let _busy = InHook::new();
-        catch_unwind(AssertUnwindSafe(|| leader(t))).unwrap_or(false)
+    let mut lead = |t: Transition| match outcome(|| leader(t)) {
+        Ok(accepted) => accepted,
+        Err(reason) => {
+            life.fail(name, t, &reason);
+            false
+        }
     };
     if goes_down(transition) {
         life.down(transition, name);

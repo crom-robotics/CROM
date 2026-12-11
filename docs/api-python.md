@@ -176,7 +176,9 @@ def on_transition(name):          # 'configure', 'activate', 'deactivate', 'clea
 component.run(step, hz=10.0, on_transition=on_transition, start='unconfigured')
 ```
 
-The run ends with `crom.Stop.FINALIZED` when the component is shut down. `heater.py` in
+An exception in `on_transition` is a failure, not a refusal: the transition is refused and
+the exception leaves the run, also from `crom.run` and from the code of a follower (the run of
+its leader ends with it). The run ends with `crom.Stop.FINALIZED` when the component is shut down. `heater.py` in
 `crom_examples` is a complete program.
 
 A component with `on_transition`, or with a `start` other than `'active'`, is a managed
@@ -189,7 +191,7 @@ is asked for transitions. `component.state` tells where a component is; `compone
 and `component.namespace`, what it is called.
 
 Each one can bring its own code for the transitions: `sensors.follow_with(system,
-on_transition)` (`False` or an exception refuses). Going up (configure, activate) the
+on_transition)` (`False` refuses; an exception fails, and the run of the leader ends with it). Going up (configure, activate) the
 leader makes it first and then its followers, in the order they followed; if one refuses,
 those that made it are taken back (cleanup, deactivate) in reverse order and nobody
 changes state. Going down (deactivate, cleanup, shutdown) the group stops starting steps

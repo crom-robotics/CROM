@@ -41,7 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 10;
+pub const ABI_VERSION: u32 = 11;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -1708,6 +1708,23 @@ pub unsafe extern "C" fn crom_cycle_transition_done(cycle: *mut crom_cycle_t, ac
     guard(|| {
         // SAFETY: forwarded from the caller.
         unsafe { handle(cycle, "cycle") }?.inner.transition_done(accepted);
+        Ok(())
+    })
+}
+
+/// Says that the code for the transition in progress in this thread failed instead of
+/// refusing it (an exception): it is refused, and the run that drives it ends with this
+/// error. Called from that code, before it returns. Text that is not UTF-8 is shown as is.
+#[no_mangle]
+pub unsafe extern "C" fn crom_transition_fail(reason: *const c_char) -> crom_status_t {
+    guard(|| {
+        let reason = if reason.is_null() {
+            std::borrow::Cow::Borrowed("an error")
+        } else {
+            // SAFETY: a non-null pointer is a NUL-terminated text, as the header requires.
+            unsafe { std::ffi::CStr::from_ptr(reason) }.to_string_lossy()
+        };
+        crom::fail_transition(&reason);
         Ok(())
     })
 }

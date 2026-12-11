@@ -1183,10 +1183,20 @@ procedure Test_Api is
         (Take = "system:activate a:activate b:activate a:deactivate system:deactivate",
          "undone in reverse order");
       Check (Crom.State (B) = Crom.Inactive and then Crom.State (Leader) = Crom.Inactive, "nobody moved");
-      --  An exception refuses, and does not leave the library.
+      --  An exception is a failure: refused and undone like a refusal, and an error.
       Code_B.Refuse := Null_Unbounded_String;
       Code_A.Raises := True;
-      Check (not Crom.Make_Transition (Leader, Crom.Activate, System'Access), "refused by an exception");
+      begin
+         Check (not Crom.Make_Transition (Leader, Crom.Activate, System'Access), "refused by an exception");
+         Check (False, "an exception was taken for a refusal");
+      exception
+         when Error : others =>
+            Check
+              (Ada.Strings.Fixed.Index
+                 (Ada.Exceptions.Exception_Message (Error),
+                  "its code for activate failed: CONSTRAINT_ERROR: the code of a") > 0,
+               "the failure says what: " & Ada.Exceptions.Exception_Message (Error));
+      end;
       Check (Take = "system:activate a:activate system:deactivate", "a raised");
       Code_A.Raises := False;
       Check (Crom.Make_Transition (Leader, Crom.Activate, System'Access), "activated");
@@ -1574,6 +1584,18 @@ procedure Test_Api is
       H.Steps := H.Steps + 1;
    end On_Step;
 
+   type No_Map is new Crom.Transition_Handler with null record;
+   overriding function On_Transition (H : in out No_Map; T : Crom.Transition) return Boolean;
+   overriding function On_Transition (H : in out No_Map; T : Crom.Transition) return Boolean is
+      pragma Unreferenced (H);
+      use type Crom.Transition;
+   begin
+      if T = Crom.Configure then
+         raise Constraint_Error with "no map";
+      end if;
+      return True;
+   end On_Transition;
+
    procedure Outputs_Belong_To_Their_Activity_And_Exceptions_Leave_Run is
       Robot   : Crom.Component;
       Owner   : aliased Crom.Activities.Activity;
@@ -1608,6 +1630,27 @@ procedure Test_Api is
       exception
          when Error : Program_Error =>
             Check (Ada.Exceptions.Exception_Message (Error) = "on purpose", "the same exception");
+      end;
+      --  Code for a transition that raises: the run ends at once with that exception
+      --  (refusing would leave it waiting, unconfigured).
+      declare
+         Fresh   : Crom.Component;
+         Lost    : aliased No_Map;
+         Calm    : aliased Counts;
+         Waiting : aliased Crom.Activities.Activity;
+         Started : constant Ada.Calendar.Time := Ada.Calendar.Clock;
+      begin
+         --  A component still unconfigured: the robot above was left active.
+         Create (Fresh, New_Domain, "lost");
+         Waiting.Create (Fresh, "waiting", Every (0.001), None, Calm'Access);
+         Crom.Activities.Run
+           (Fresh, (1 => Waiting'Unchecked_Access), Crom.Activities.No_Sequences, Reports,
+            On_Transition => Lost'Access);
+         Check (False, "the exception of a transition was lost");
+      exception
+         when Error : Constraint_Error =>
+            Check (Ada.Exceptions.Exception_Message (Error) = "no map", "the same exception");
+            Check (Ada.Calendar.Clock - Started < 5.0 and then Calm.Steps = 0, "at once, no step");
       end;
       --  A name the core does not take, and nothing to run: refused.
       begin

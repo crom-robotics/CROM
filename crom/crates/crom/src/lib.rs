@@ -93,6 +93,7 @@ pub use action::{
 pub use activity::{drive, driver, run, run_all, run_managed, Activity, Loop, Owner, Reports};
 pub use clock::{Clock, ClockDriver, ClockSource, ClockState, Lockstep, DEFAULT_LOCKSTEP_PATIENCE};
 pub use component::{Component, ComponentBuilder, Options, Transitions};
+pub use group::fail_transition;
 pub use crom_core::domain::Domain;
 pub use crom_idl::cdr::{self, Value};
 pub use crom_shm::monotonic_now_ns;

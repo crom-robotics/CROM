@@ -12,7 +12,7 @@
 --  See the License for the specific language governing permissions and
 --  limitations under the License.
 
-with Ada.Exceptions;
+with GNAT.Threads;
 with System.Address_To_Access_Conversions;
 with Crom.C;
 with Interfaces.C;
@@ -23,7 +23,7 @@ package body Crom is
    use type System.Address;
    use type Interfaces.Integer_64;
 
-   ABI_Version : constant := 10;
+   ABI_Version : constant := 11;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -411,13 +411,31 @@ package body Crom is
 
    package Code_Pointers is new System.Address_To_Access_Conversions (Transition_Code);
 
-   --  Called by the library: an exception does not cross it, it refuses and is said.
+   procedure Fail_Transition (Error : Ada.Exceptions.Exception_Occurrence) is
+      Text : constant String :=
+        Ada.Exceptions.Exception_Name (Error) & ": " & Ada.Exceptions.Exception_Message (Error);
+      Safe : String := Text;
+      Ignored : Interfaces.C.int;
+   begin
+      --  A NUL would cut it short in C.
+      for Ch of Safe loop
+         if Ch = ASCII.NUL then
+            Ch := ' ';
+         end if;
+      end loop;
+      Ignored := Crom.C.Transition_Fail (Interfaces.C.To_C (Safe));
+   end Fail_Transition;
+
+   --  Called by the library: an exception does not cross it. It is a failure, not a
+   --  refusal: the core is told, and the run that drives the transition ends with it.
    function Call_Code (Context : System.Address; T : Interfaces.Integer_32) return Interfaces.C.C_bool
      with Convention => C;
 
    function Call_Code (Context : System.Address; T : Interfaces.Integer_32) return Interfaces.C.C_bool is
       use type Interfaces.Integer_32;
-      Code : constant Code_Pointers.Object_Pointer := Code_Pointers.To_Pointer (Context);
+      Code    : constant Code_Pointers.Object_Pointer := Code_Pointers.To_Pointer (Context);
+      --  It may come from a thread the core made (a loop): one the Ada run time knows.
+      Ignored : constant System.Address := GNAT.Threads.Register_Thread;
    begin
       for Kind in Transition loop
          if Transition_Codes (Kind) = T then
@@ -427,19 +445,7 @@ package body Crom is
       return Interfaces.C.False;
    exception
       when Error : others =>
-         begin
-            if Code.Owner /= System.Null_Address then
-               Check
-                 (Integer
-                    (Crom.C.Log
-                       (Code.Owner, 40,
-                        Interfaces.C.To_C
-                          ("refused a transition with an exception: "
-                           & Ada.Exceptions.Exception_Message (Error)))));
-            end if;
-         exception
-            when others => null;
-         end;
+         Fail_Transition (Error);
          return Interfaces.C.False;
    end Call_Code;
 

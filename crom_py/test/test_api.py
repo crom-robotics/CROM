@@ -844,10 +844,17 @@ def test_a_group_runs_the_code_of_each_member_in_order_all_or_none_going_up(doma
     assert log.take() == [
         'system:activate', 'a:activate', 'b:activate', 'a:deactivate', 'system:deactivate']
     assert b.state == 'inactive'
-    # An exception refuses, is said, and does not leave the library.
+    # An exception is a failure: refused and undone like a refusal, and an error.
     log.refused = {'a:raises'}
-    assert not leader.transition('activate', system)
+    with pytest.raises(crom.Error, match='its code for activate failed: RuntimeError: the code of a'):
+        leader.transition('activate', system)
     assert log.take() == ['system:activate', 'a:activate', 'system:deactivate']
+    assert a.state == 'inactive'
+    # The leader's own code: its exception leaves as it was raised.
+    log.refused = {'system:raises'}
+    with pytest.raises(RuntimeError, match='the code of system'):
+        leader.transition('activate', system)
+    log.take()
     log.refused = set()
     assert leader.transition('activate', system)
     log.take()
@@ -2000,3 +2007,21 @@ def test_shared_values_and_mailboxes_say_what_does_not_fit():
     assert status_of(box.receiver) == crom.Status.ARGUMENT
     for capacity in (0, -1, 2.0, True):
         assert status_of(crom.Mailbox, 'bad', String, capacity) == crom.Status.ARGUMENT
+
+
+def test_code_for_a_transition_that_raises_ends_a_run_instead_of_waiting(domain):
+    # Refusing configure would leave the run waiting for ever, unconfigured; an exception
+    # is a failure: the run ends, and the exception leaves crom.run.
+    component = domain.component('robot')
+    steps = []
+    work = component.activity('work', lambda cycle: steps.append(cycle.number), period=0.001)
+
+    def no_map(name):
+        if name == 'configure':
+            raise LookupError('no map')
+
+    started = time.monotonic()
+    with pytest.raises(LookupError, match='no map'):
+        crom.run(component, [work], on_transition=no_map)
+    assert time.monotonic() - started < 5 and steps == []
+    assert component.state == 'unconfigured'

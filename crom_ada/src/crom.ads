@@ -29,6 +29,7 @@
 --  object is used by one task at a time; different objects may be used from different
 --  tasks.
 
+with Ada.Exceptions;
 with Ada.Finalization;
 with Interfaces;
 with System;
@@ -157,7 +158,8 @@ package Crom is
    procedure Follow (C : in out Component; Leader : Component'Class);
 
    --  Code of a component for the transitions of its group: whether it accepts each one.
-   --  An exception refuses, and is said.
+   --  An exception is a failure, not a refusal: the transition is refused and the run that
+   --  drives it ends with that error (Make_Transition raises it).
    type Transition_Handler is abstract tagged limited null record;
 
    function On_Transition (H : in out Transition_Handler; T : Transition) return Boolean is abstract;
@@ -433,6 +435,8 @@ private
    --  For the children of this package: the handle of a component, and the exception
    --  that corresponds to a failed call of the C interface.
    function Handle_Of (C : Component'Class) return System.Address;
+   --  Tells the core that code for a transition failed with Error (crom_transition_fail).
+   procedure Fail_Transition (Error : Ada.Exceptions.Exception_Occurrence);
    procedure Check (Status : Integer);
 
 end Crom;

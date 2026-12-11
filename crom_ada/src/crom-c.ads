@@ -354,6 +354,9 @@ private package Crom.C is
       Report_Count   : size_t) return int
      with Import, Convention => C, External_Name => "crom_run";
 
+   function Transition_Fail (Reason : char_array) return int
+     with Import, Convention => C, External_Name => "crom_transition_fail";
+
    function Step_Stop (Step : System.Address) return int
      with Import, Convention => C, External_Name => "crom_step_stop";
 

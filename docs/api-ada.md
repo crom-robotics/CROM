@@ -330,7 +330,8 @@ a run ended by a shutdown says `By_Finalized`.
 Several components of one process can have one life cycle: `Crom.Follow (Sensors, System)`,
 before `Sensors` has any cycle. With `Crom.Follow_With (Arm, Robot, Arm_Code'Access)` the
 follower brings its own code: a type derived from `Crom.Transition_Handler` whose
-`On_Transition (H, T)` says whether it accepts `T` (an exception refuses, and is said). The
+`On_Transition (H, T)` says whether it accepts `T` (an exception fails: refused, and the run
+that drives it ends with that error; `Make_Transition` raises it). The
 handler must live as long as the component. Going up (configure, activate) the leader makes
 it first and then its followers, in their order; if one refuses, those that made it are taken
 back in reverse order and nobody changes state. Going down (deactivate, cleanup, shutdown) no

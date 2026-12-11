@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 10u
+#define CROM_ABI_VERSION 11u
 
 typedef enum crom_status_t
 {
@@ -620,6 +620,11 @@ crom_status_t crom_cycle_end(crom_cycle_t * cycle, crom_in_t * const * inputs, s
 /* Accepts or refuses the transition the last crom_cycle_begin() handed out. Refused, the
  * component stays in the state it was in, and whoever asked for the transition is told. */
 crom_status_t crom_cycle_transition_done(crom_cycle_t * cycle, bool accepted);
+/* Called from code for a transition (of a cycle, a loop, a run or a follower) that
+ * failed instead of refusing it, an exception for example, before it returns: the
+ * transition is refused, and the run that drives it ends with this error (NULL: "an
+ * error"). Refusing is returning false; failing is a fault. */
+crom_status_t crom_transition_fail(const char * reason);
 
 /* The state of the life cycle of the component: a crom_state_t. */
 crom_status_t crom_cycle_state(crom_cycle_t * cycle, int32_t * state);

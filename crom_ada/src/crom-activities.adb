@@ -138,6 +138,7 @@ package body Crom.Activities is
       --  Refused, and raised once the run is over.
       when Error : others =>
          Keep (K.all, Error);
+         Fail_Transition (Error);
          return Interfaces.C.False;
    end On_Transition_C;
 
