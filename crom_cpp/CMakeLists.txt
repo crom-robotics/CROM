@@ -58,7 +58,7 @@ if(BUILD_TESTING)
   #
   #   crom_cpp_generate_for_tests(my_node sensor_msgs/msg/LaserScan geometry_msgs/msg/Twist)
   #
-  #   #include "sensor_msgs/msg/laser_scan.hpp"     // struct sensor_msgs::msg::LaserScan
+  #   #include "crom/sensor_msgs/msg/laser_scan.hpp"  // struct crom::sensor_msgs::msg::LaserScan
   #
   # The definitions are read from the installed message packages, so those must be found
   # (a <depend> on them in package.xml is enough).
@@ -122,15 +122,15 @@ if(BUILD_TESTING)
   set(cases "")
   set(names "")
   foreach(type ${generated_types})
-    # The header and the type as ROS 2 names them: sensor_msgs/msg/laser_scan.hpp,
-    # ::sensor_msgs::msg::LaserScan.
+    # The header and the type as CROM names them (D-93): crom/sensor_msgs/msg/laser_scan.hpp,
+    # ::crom::sensor_msgs::msg::LaserScan.
     string(REGEX REPLACE "^([^/]+/[^/]+)/(.+)$" "\\1" where "${type}")
     string(REGEX REPLACE "^([^/]+/[^/]+)/(.+)$" "\\2" name "${type}")
     string(REGEX REPLACE "(.)([A-Z][a-z]+)" "\\1_\\2" file "${name}")
     string(REGEX REPLACE "([a-z0-9])([A-Z])" "\\1_\\2" file "${file}")
     string(TOLOWER "${file}" file)
-    set(header "${where}/${file}.hpp")
-    string(REPLACE "/" "::" cpp_type "::${type}")
+    set(header "crom/${where}/${file}.hpp")
+    string(REPLACE "/" "::" cpp_type "::crom::${type}")
     string(APPEND includes "#include \"${header}\"\n")
     string(APPEND cases "  if (type == \"${type}\") {return round_trip<${cpp_type}>(data, size, out);}\n")
     string(APPEND names "  \"${type}\",\n")
