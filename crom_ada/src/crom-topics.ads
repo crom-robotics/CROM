@@ -39,7 +39,7 @@ package Crom.Topics is
    -- A topic open for writing --
    --------------------------------
 
-   type Output is tagged limited private;
+   type Output is new Crom.Any_Port with private;
 
    --  Connects to a topic for writing. A topic admits several writers.
    procedure Connect
@@ -128,11 +128,61 @@ package Crom.Topics is
 
    procedure Close (I : in out Input);
 
+   -----------------------------------------------------
+   -- Between the activities of a component (D-87) --
+   -----------------------------------------------------
+
+   --  The latest value of something between activities: one writer, up to 16 readers,
+   --  nobody waits, and a reader sees one value for a whole step. Values of Capacity
+   --  bytes at most, encoded (more is Too_Large_Error).
+   --
+   --     Target.Create ("target", Capacity => 256);
+   --     Target.Writer (W);   --  give it to one activity: Publish (W, Value)
+   --     Target.Reader (R);   --  to another: Get (R, Value, Available)
+   type Shared is tagged limited private;
+
+   type Shared_Writer is new Crom.Any_Port with private;
+   type Shared_Reader is new Crom.Any_Port with private;
+
+   procedure Create (S : in out Shared; Name : String; Capacity : Positive);
+   --  Its writer: there is one (Argument_Error the second time).
+   procedure Writer (S : in out Shared; W : in out Shared_Writer'Class);
+   --  One more reader.
+   procedure Reader (S : in out Shared; R : in out Shared_Reader'Class);
+
+   --  Makes M the latest value; never waits. From another activity while the one that
+   --  owns it runs: Activity_Error.
+   procedure Publish (W : in out Shared_Writer; M : Message);
+   procedure Publish (W : in out Shared_Writer; M : Message; Seq : out Interfaces.Unsigned_64);
+
+   --  The latest value, if there is one; in a step, the one of the start of its cycle.
+   procedure Get (R : in out Shared_Reader; M : in out Message; Available : out Boolean);
+
+   --  Notices between activities: anybody sends, the one that holds the receiver takes
+   --  them in order, each once, and sending never waits. Capacity messages of Size bytes
+   --  at most, encoded.
+   type Mailbox is tagged limited private;
+
+   type Mailbox_Sender is new Crom.Any_Port with private;
+   type Mailbox_Receiver is new Crom.Any_Port with private;
+
+   procedure Create (B : in out Mailbox; Name : String; Capacity : Positive; Size : Positive);
+   --  A sender: as many as wanted.
+   procedure Sender (B : in out Mailbox; S : in out Mailbox_Sender'Class);
+   --  Its receiver: there is one.
+   procedure Receiver (B : in out Mailbox; R : in out Mailbox_Receiver'Class);
+
+   --  Sends M: False if the mailbox is full (nothing was sent). Never waits.
+   function Send (S : in out Mailbox_Sender; M : Message) return Boolean;
+
+   --  Hands every message that arrived to Receive, in order, each once.
+   generic
+      with procedure Receive (M : Message);
+   procedure Drain_Mailbox (R : in out Mailbox_Receiver; Count : out Natural);
+
 private
 
-   type Output is new Ada.Finalization.Limited_Controlled with record
-      Handle : System.Address := System.Null_Address;
-   end record;
+   type Output is new Crom.Any_Port with null record;
 
    overriding procedure Finalize (O : in out Output);
 
@@ -143,5 +193,36 @@ private
    end record;
 
    overriding procedure Finalize (I : in out Input);
+
+   type Shared is new Ada.Finalization.Limited_Controlled with record
+      Handle   : System.Address := System.Null_Address;
+      Capacity : Natural := 0;
+   end record;
+   overriding procedure Finalize (S : in out Shared);
+
+   type Shared_Writer is new Crom.Any_Port with record
+      Capacity : Natural := 0;
+   end record;
+   overriding procedure Finalize (W : in out Shared_Writer);
+
+   type Shared_Reader is new Crom.Any_Port with record
+      Value : Message;
+      Seq   : Interfaces.Unsigned_64 := 0;
+   end record;
+   overriding procedure Finalize (R : in out Shared_Reader);
+
+   type Mailbox is new Ada.Finalization.Limited_Controlled with record
+      Handle : System.Address := System.Null_Address;
+      Size   : Natural := 0;
+   end record;
+   overriding procedure Finalize (B : in out Mailbox);
+
+   type Mailbox_Sender is new Crom.Any_Port with record
+      Size : Natural := 0;
+   end record;
+   overriding procedure Finalize (S : in out Mailbox_Sender);
+
+   type Mailbox_Receiver is new Crom.Any_Port with null record;
+   overriding procedure Finalize (R : in out Mailbox_Receiver);
 
 end Crom.Topics;

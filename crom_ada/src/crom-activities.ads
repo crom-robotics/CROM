@@ -1,0 +1,161 @@
+--  Copyright 2026 Intelligent Robotics Lab
+--
+--  Licensed under the Apache License, Version 2.0 (the "License");
+--  you may not use this file except in compliance with the License.
+--  You may obtain a copy of the License at
+--
+--      http://www.apache.org/licenses/LICENSE-2.0
+--
+--  Unless required by applicable law or agreed to in writing, software
+--  distributed under the License is distributed on an "AS IS" BASIS,
+--  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+--  See the License for the specific language governing permissions and
+--  limitations under the License.
+
+--  Activities and loops (D-87): CROM runs the work of a component in tasks of its own and
+--  calls the code of the program back for each step.
+--
+--  An activity is one way a component runs: its schedule, its ports and its step. A
+--  sequence (a loop: `loop` is a word of Ada) runs several components one after the
+--  other in every cycle. Run runs them all until one ends, the others with it, while the
+--  task that calls it drives the life cycle: no step of any of them is in progress while
+--  a transition is made.
+--
+--     type Follow is new Crom.Activities.Step_Handler with null record;
+--     overriding procedure On_Step (H : in out Follow; C : in out Crom.Cycle);
+--     ...
+--     Crom.Activities.Own (Ports, Pose);
+--     Crom.Activities.Own (Ports, Cmd);
+--     Control.Create (Robot, "control", Crom.Hz (100.0), Ports, Follower'Access);
+--     Crom.Activities.Run (Robot, (1 => Control'Unchecked_Access), Crom.Activities.No_Sequences, Reports);
+--
+--  The ports given become the activity's own: while the run lasts its outputs are written
+--  only from its step (Activity_Error otherwise), and its inputs show during each step what
+--  their topics held when its cycle began. The ports, the handlers and the activities and
+--  sequences must outlive the run. The steps run in tasks the core makes.
+
+private with Ada.Exceptions;
+private with Ada.Finalization;
+private with Crom.C;
+
+package Crom.Activities is
+
+   --  The ports of an activity or of a component of a sequence: at most 32.
+   type Port_Set is limited private;
+
+   --  Gives P to the set. P must outlive it.
+   procedure Own (Set : in out Port_Set; P : in out Any_Port'Class);
+
+   --  The code of a step. An exception ends the run, and leaves Run once everything stopped.
+   type Step_Handler is abstract tagged limited null record;
+
+   procedure On_Step (H : in out Step_Handler; C : in out Cycle) is abstract;
+
+   --  One way a component runs, in a task CROM makes.
+   type Activity is tagged limited private;
+
+   --  An activity of Node called Name (letters, digits and '_'; `/component:name` in
+   --  `crom ps`) with its schedule, its ports and its step. The schedule's Handle_Signals
+   --  is not used: Run takes the signals.
+   procedure Create
+     (A       : in out Activity;
+      Node    : in out Component'Class;
+      Name    : String;
+      S       : Schedule;
+      Ports   : Port_Set;
+      Handler : not null access Step_Handler'Class);
+
+   --  Several components that run one after the other, in a fixed order, in every cycle.
+   type Sequence is tagged limited private;
+
+   --  A sequence called Name with the rate, deadline and real time of S.
+   procedure Create (Q : in out Sequence; Name : String; S : Schedule);
+
+   --  Adds a component at the end, with its ports and its step. Cycle_Name: not its main
+   --  cycles but others with that name. Period: a rate of its own (not shorter than the
+   --  sequence's; zero for the sequence's). Deadline: zero for the sequence's.
+   --  On_Transition: its code for the transitions of its life cycle; null, they are made.
+   --  At most 32 components.
+   procedure Add
+     (Q             : in out Sequence;
+      Node          : in out Component'Class;
+      Ports         : Port_Set;
+      Handler       : not null access Step_Handler'Class;
+      Cycle_Name    : String := "";
+      Period        : Duration := 0.0;
+      Deadline      : Duration := 0.0;
+      On_Transition : access Transition_Handler'Class := null);
+
+   --  How many components it has.
+   function Length (Q : Sequence) return Natural;
+
+   type Report_List is array (Positive range <>) of Run_Report;
+
+   --  Runs it alone, in this task, until it is told to stop: its report, and one per
+   --  component in Stages (as many as fit). The sequence is used up.
+   procedure Run (Q : in out Sequence; Whole : out Run_Report; Stages : out Report_List);
+
+   type Activity_Access is access all Activity'Class;
+   type Sequence_Access is access all Sequence'Class;
+   type Activity_List is array (Positive range <>) of Activity_Access;
+   type Sequence_List is array (Positive range <>) of Sequence_Access;
+
+   No_Activities : constant Activity_List (1 .. 0) := (others => null);
+   No_Sequences  : constant Sequence_List (1 .. 0) := (others => null);
+
+   --  How many reports a run of these gives: one per activity, then for each sequence one
+   --  for the whole and one per component.
+   function Report_Count (Activities : Activity_List; Loops : Sequence_List) return Natural;
+
+   --  Runs Activities and Loops, each in a task CROM makes, until one of them ends: the
+   --  others end with it (By_Together). This task drives the life cycle of Node: it starts
+   --  in Start, and On_Transition (if given) is called for each transition with no step of
+   --  any of them in progress. SIGINT and SIGTERM end the run. Reports: see Report_Count
+   --  (as many as fit). The activities and sequences are used up.
+   procedure Run
+     (Node          : in out Component'Class;
+      Activities    : Activity_List;
+      Loops         : Sequence_List;
+      Reports       : out Report_List;
+      Start         : Lifecycle_State := Active;
+      On_Transition : access Transition_Handler'Class := null);
+
+private
+
+   Max_Ports  : constant := 32;
+   Max_Stages : constant := 32;
+
+   type Port_Set is limited record
+      Count : Natural := 0;
+      Items : Crom.C.Port_Array (1 .. Max_Ports) := (others => (0, System.Null_Address));
+   end record;
+
+   type Step_Access is access all Step_Handler'Class;
+   type Transition_Access is access all Transition_Handler'Class;
+
+   --  What the core calls back, and the first exception it raised.
+   type Code is limited record
+      Step       : Step_Access;
+      Transition : Transition_Access;
+      Failed     : Boolean := False;
+      Failure    : Ada.Exceptions.Exception_Occurrence;
+   end record;
+
+   type Code_Array is array (1 .. Max_Stages) of aliased Code;
+
+   type Activity is new Ada.Finalization.Limited_Controlled with record
+      Handle : System.Address := System.Null_Address;
+      Code   : aliased Activities.Code;
+   end record;
+
+   overriding procedure Finalize (A : in out Activity);
+
+   type Sequence is new Ada.Finalization.Limited_Controlled with record
+      Handle : System.Address := System.Null_Address;
+      Count  : Natural := 0;
+      Codes  : Code_Array;
+   end record;
+
+   overriding procedure Finalize (Q : in out Sequence);
+
+end Crom.Activities;

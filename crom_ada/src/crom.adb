@@ -238,7 +238,11 @@ package body Crom is
 
    procedure Stop (C : in out Cycle) is
    begin
-      Check (Integer (Crom.C.Cycle_Stop (C.Handle)));
+      if C.In_Step then
+         Check (Integer (Crom.C.Step_Stop (C.Handle)));
+      else
+         Check (Integer (Crom.C.Cycle_Stop (C.Handle)));
+      end if;
    end Stop;
 
    procedure Run (Node : in out Component'Class; S : Schedule; Inputs : Input_Set; Report : out Run_Report) is
@@ -282,7 +286,11 @@ package body Crom is
             if Tick.Kind = Crom.C.Tick_Step then
                declare
                   Context : Cycle :=
-                    (Handle => Handle, Number => Tick.Cycle, Now_Ns => Tick.Now_Ns, Late => To_Duration (Tick.Late_Ns));
+                    (Handle  => Handle,
+                     In_Step => False,
+                     Number  => Tick.Cycle,
+                     Now_Ns  => Tick.Now_Ns,
+                     Late    => To_Duration (Tick.Late_Ns));
                   Ignored : Interfaces.C.int;
                begin
                   Step (Context);
@@ -335,6 +343,7 @@ package body Crom is
       S.Length := Natural'Min (Name'Length, S.Name'Length);
       S.Name (1 .. S.Length) := Name (Name'First .. Name'First + S.Length - 1);
       S.Handle := C.Handle;
+      S.In_Step := C.In_Step;
       S.Start_Ns := Crom.C.Monotonic_Ns;
    end Start;
 
@@ -343,7 +352,10 @@ package body Crom is
       Ignored : Interfaces.C.int;
    begin
       S.Handle := System.Null_Address;
-      if Handle /= System.Null_Address then
+      if Handle /= System.Null_Address and then S.In_Step then
+         Ignored :=
+           Crom.C.Step_Trace (Handle, Interfaces.C.To_C (S.Name (1 .. S.Length)), S.Start_Ns, Crom.C.Monotonic_Ns);
+      elsif Handle /= System.Null_Address then
          Ignored :=
            Crom.C.Cycle_Trace
              (Handle, Interfaces.C.To_C (S.Name (1 .. S.Length)), S.Start_Ns, Crom.C.Monotonic_Ns);

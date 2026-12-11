@@ -26,6 +26,7 @@ with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;
 with Ada.Text_IO;
 with Ada.Unchecked_Conversion;
+with Crom.Activities;
 with Crom.Bytes;
 with Crom.Remote;
 with Crom.CDR;
@@ -1410,6 +1411,297 @@ procedure Test_Api is
 
    procedure T22 is new Test (Reactions_To_Missed_Deadlines_And_Stale_Inputs);
 
+   ------------------------------------------------------------------
+   --  Activities and sequences (D-87)
+
+   Speed_Writer    : Strings.Shared_Writer;
+   Speed_Reader    : Strings.Shared_Reader;
+   Notice_Sender   : Strings.Mailbox_Sender;
+   Notice_Receiver : Strings.Mailbox_Receiver;
+   Owned_Out       : Strings.Output;
+   Braked          : Natural := 0 with Atomic;
+
+   type Planner is new Crom.Activities.Step_Handler with record
+      Planned : Natural := 0;
+   end record;
+
+   overriding procedure On_Step (H : in out Planner; C : in out Crom.Cycle);
+
+   overriding procedure On_Step (H : in out Planner; C : in out Crom.Cycle) is
+   begin
+      Strings.Publish (Speed_Writer, Text (Interfaces.Unsigned_64'Image (Crom.Number (C))));
+      if Crom.Number (C) = 3 then
+         Check (Strings.Send (Notice_Sender, Text ("brake")), "a notice sent");
+      end if;
+      H.Planned := H.Planned + 1;
+      if H.Planned >= 30 then
+         Crom.Stop (C);
+      end if;
+   end On_Step;
+
+   procedure Notice (M : Std_Msgs.String_Msg.Message) is
+   begin
+      Check (M = Text ("brake"), "the notice that was sent");
+      Braked := Braked + 1;
+   end Notice;
+
+   procedure Drain_Notices is new Strings.Drain_Mailbox (Notice);
+
+   type Controller is new Crom.Activities.Step_Handler with record
+      Controlled, Changed_Inside : Natural := 0;
+   end record;
+
+   overriding procedure On_Step (H : in out Controller; C : in out Crom.Cycle);
+
+   overriding procedure On_Step (H : in out Controller; C : in out Crom.Cycle) is
+      pragma Unreferenced (C);
+      First, Again : Std_Msgs.String_Msg.Message;
+      Had, Has     : Boolean;
+      Count        : Natural;
+   begin
+      Drain_Notices (Notice_Receiver, Count);
+      Strings.Get (Speed_Reader, First, Had);
+      delay 0.0002;
+      Strings.Get (Speed_Reader, Again, Has);
+      if Had /= Has or else (Had and then First /= Again) then
+         H.Changed_Inside := H.Changed_Inside + 1;
+      end if;
+      H.Controlled := H.Controlled + 1;
+   end On_Step;
+
+   type Recorder is new Crom.Transition_Handler with record
+      Said : Unbounded_String;
+   end record;
+
+   overriding function On_Transition (H : in out Recorder; T : Crom.Transition) return Boolean;
+
+   overriding function On_Transition (H : in out Recorder; T : Crom.Transition) return Boolean is
+   begin
+      Append (H.Said, Crom.Transition'Image (T) & " ");
+      return True;
+   end On_Transition;
+
+   procedure Activities_Sequences_Shared_Values_And_Mailboxes is
+      use type Crom.Lifecycle_State;
+      Dir      : constant String := New_Domain;
+      System   : Crom.Component;
+      Worker   : Crom.Component;
+      Speed    : Strings.Shared;
+      Notices  : Strings.Mailbox;
+      Plan     : aliased Crom.Activities.Activity;
+      Control  : aliased Crom.Activities.Sequence;
+      Planning : aliased Planner;
+      Steering : aliased Controller;
+      Said     : aliased Recorder;
+      To_Plan  : Crom.Activities.Port_Set;
+      To_Steer : Crom.Activities.Port_Set;
+      Reports  : Crom.Activities.Report_List (1 .. 3);
+   begin
+      Create (System, Dir, "system");
+      Create (Worker, Dir, "worker");
+      Crom.Follow (Worker, System);
+      Strings.Create (Speed, "speed", Capacity => 64);
+      Strings.Writer (Speed, Speed_Writer);
+      Strings.Reader (Speed, Speed_Reader);
+      Strings.Create (Notices, "notices", Capacity => 4, Size => 64);
+      Strings.Sender (Notices, Notice_Sender);
+      Strings.Receiver (Notices, Notice_Receiver);
+      Braked := 0;
+      Crom.Activities.Own (To_Plan, Speed_Writer);
+      Crom.Activities.Own (To_Plan, Notice_Sender);
+      Crom.Activities.Own (To_Steer, Speed_Reader);
+      Crom.Activities.Own (To_Steer, Notice_Receiver);
+      Plan.Create (System, "plan", Every (0.005), To_Plan, Planning'Access);
+      Control.Create ("control", Every (0.001));
+      Control.Add (Worker, To_Steer, Steering'Access);
+      Check (Control.Length = 1, "one component in the sequence");
+      Check
+        (Crom.Activities.Report_Count ((1 => Plan'Unchecked_Access), (1 => Control'Unchecked_Access)) = 3,
+         "three reports: the activity, the sequence and its component");
+      Crom.Activities.Run
+        (System, (1 => Plan'Unchecked_Access), (1 => Control'Unchecked_Access), Reports,
+         On_Transition => Said'Access);
+      Check (Reports (1).Reason = Crom.By_Step, "the activity stopped itself");
+      Check (Reports (2).Reason = Crom.By_Together, "the sequence ended with it");
+      Check (Reports (3).Steps = Interfaces.Unsigned_64 (Steering.Controlled), "its component's steps");
+      Check (Planning.Planned = 30 and then Steering.Controlled > 30, "both ran");
+      Check (Braked = 1, "the notice arrived once");
+      Check (Steering.Changed_Inside = 0, "a shared value changed inside a step");
+      Check (To_String (Said.Said) = "CONFIGURE ACTIVATE ", "the transitions: " & To_String (Said.Said));
+      Check (Crom.State (System) = Crom.Active, "left active");
+   end Activities_Sequences_Shared_Values_And_Mailboxes;
+
+   Refused : Natural := 0 with Atomic;
+
+   type Writes_Its_Own is new Crom.Activities.Step_Handler with null record;
+   overriding procedure On_Step (H : in out Writes_Its_Own; C : in out Crom.Cycle);
+   overriding procedure On_Step (H : in out Writes_Its_Own; C : in out Crom.Cycle) is
+      pragma Unreferenced (H, C);
+   begin
+      Strings.Set (Owned_Out, Text ("mine"));
+   end On_Step;
+
+   type Writes_Another is new Crom.Activities.Step_Handler with null record;
+   overriding procedure On_Step (H : in out Writes_Another; C : in out Crom.Cycle);
+   overriding procedure On_Step (H : in out Writes_Another; C : in out Crom.Cycle) is
+      pragma Unreferenced (H);
+   begin
+      begin
+         Strings.Set (Owned_Out, Text ("not mine"));
+      exception
+         when Crom.Activity_Error => Refused := Refused + 1;
+      end;
+      if Refused >= 3 then
+         Crom.Stop (C);
+      end if;
+   end On_Step;
+
+   type Fails is new Crom.Activities.Step_Handler with null record;
+   overriding procedure On_Step (H : in out Fails; C : in out Crom.Cycle);
+   overriding procedure On_Step (H : in out Fails; C : in out Crom.Cycle) is
+      pragma Unreferenced (H, C);
+   begin
+      raise Program_Error with "on purpose";
+   end On_Step;
+
+   type Counts is new Crom.Activities.Step_Handler with record
+      Steps : Natural := 0;
+   end record;
+   overriding procedure On_Step (H : in out Counts; C : in out Crom.Cycle);
+   overriding procedure On_Step (H : in out Counts; C : in out Crom.Cycle) is
+      pragma Unreferenced (C);
+   begin
+      H.Steps := H.Steps + 1;
+   end On_Step;
+
+   procedure Outputs_Belong_To_Their_Activity_And_Exceptions_Leave_Run is
+      Robot   : Crom.Component;
+      Owner   : aliased Crom.Activities.Activity;
+      Other   : aliased Crom.Activities.Activity;
+      Failing : aliased Crom.Activities.Activity;
+      Mine    : aliased Writes_Its_Own;
+      Theirs  : aliased Writes_Another;
+      Broken  : aliased Fails;
+      Ports   : Crom.Activities.Port_Set;
+      None    : Crom.Activities.Port_Set;
+      Reports : Crom.Activities.Report_List (1 .. 2);
+      Pair    : aliased Crom.Activities.Sequence;
+      A, B    : aliased Counts;
+      Whole   : Crom.Run_Report;
+      Stages  : Crom.Activities.Report_List (1 .. 2);
+   begin
+      Create (Robot, New_Domain, "robot");
+      Strings.Connect (Owned_Out, Robot, "/owned");
+      Crom.Activities.Own (Ports, Owned_Out);
+      Owner.Create (Robot, "owner", Every (0.001), Ports, Mine'Access);
+      Other.Create (Robot, "other", Every (0.002), None, Theirs'Access);
+      Refused := 0;
+      Crom.Activities.Run
+        (Robot, (Owner'Unchecked_Access, Other'Unchecked_Access), Crom.Activities.No_Sequences, Reports);
+      Check (Refused = 3, "another activity cannot write what is not its own");
+      Check (Reports (2).Reason = Crom.By_Step and then Reports (1).Reason = Crom.By_Together, "the reports");
+      --  What a step raises ends the run and leaves it as it was raised.
+      Failing.Create (Robot, "failing", Every (0.001), None, Broken'Access);
+      begin
+         Crom.Activities.Run (Robot, (1 => Failing'Unchecked_Access), Crom.Activities.No_Sequences, Reports);
+         Check (False, "the exception of a step was lost");
+      exception
+         when Error : Program_Error =>
+            Check (Ada.Exceptions.Exception_Message (Error) = "on purpose", "the same exception");
+      end;
+      --  A name the core does not take, and nothing to run: refused.
+      begin
+         Owner.Create (Robot, "no spaces", Every (0.001), None, Mine'Access);
+         Check (False, "a bad name was taken");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      begin
+         Crom.Activities.Run (Robot, Crom.Activities.No_Activities, Crom.Activities.No_Sequences, Reports);
+         Check (False, "a run of nothing");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      --  A sequence alone, in this task: each component at its rate.
+      Pair.Create ("pair", Every (0.001, 5));
+      Pair.Add (Robot, None, A'Access);
+      Pair.Add (Robot, None, B'Access, Cycle_Name => "half", Period => 0.002);
+      Pair.Run (Whole, Stages);
+      Check (Whole.Reason = Crom.By_Max_Cycles and then Whole.Steps = 5, "five cycles");
+      Check (A.Steps = 5 and then B.Steps = 3 and then Stages (2).Steps = 3, "the second at half the rate");
+      begin
+         Pair.Run (Whole, Stages);
+         Check (False, "a sequence ran twice");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end Outputs_Belong_To_Their_Activity_And_Exceptions_Leave_Run;
+
+   Arrived : Unbounded_String;
+
+   procedure Arrival (M : Std_Msgs.String_Msg.Message) is
+   begin
+      Append (Arrived, To_String (M.data) & ",");
+   end Arrival;
+
+   procedure Drain_Arrivals is new Strings.Drain_Mailbox (Arrival);
+
+   procedure Shared_Values_And_Mailboxes_Say_What_Does_Not_Fit is
+      Small     : Strings.Shared;
+      W, W2     : Strings.Shared_Writer;
+      R         : Strings.Shared_Reader;
+      Box       : Strings.Mailbox;
+      S         : Strings.Mailbox_Sender;
+      Rx, Rx2   : Strings.Mailbox_Receiver;
+      M         : Std_Msgs.String_Msg.Message;
+      Available : Boolean;
+      Seq       : Interfaces.Unsigned_64;
+      Count     : Natural;
+   begin
+      Strings.Create (Small, "small", Capacity => 16);
+      Strings.Writer (Small, W);
+      Strings.Reader (Small, R);
+      Strings.Get (R, M, Available);
+      Check (not Available, "nothing before the first");
+      Strings.Publish (W, Text ("xyz"), Seq);
+      Strings.Get (R, M, Available);
+      Check (Available and then Seq = 1 and then M = Text ("xyz"), "the value published");
+      begin
+         Strings.Publish (W, Text ("far longer than sixteen bytes"));
+         Check (False, "a value too large was published");
+      exception
+         when Crom.Too_Large_Error => null;
+      end;
+      Strings.Get (R, M, Available);
+      Check (M = Text ("xyz"), "the value before stays");
+      begin
+         Strings.Writer (Small, W2);
+         Check (False, "a second writer");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Strings.Create (Box, "box", Capacity => 2, Size => 16);
+      Strings.Sender (Box, S);
+      Strings.Receiver (Box, Rx);
+      Check (Strings.Send (S, Text ("one")) and then Strings.Send (S, Text ("two")), "two fit");
+      Check (not Strings.Send (S, Text ("six")), "full: nothing sent, nothing waited");
+      Arrived := Null_Unbounded_String;
+      Drain_Arrivals (Rx, Count);
+      Check (Count = 2 and then To_String (Arrived) = "one,two,", "both taken, in order: " & To_String (Arrived));
+      Drain_Arrivals (Rx, Count);
+      Check (Count = 0, "each once");
+      begin
+         Strings.Receiver (Box, Rx2);
+         Check (False, "a second receiver");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end Shared_Values_And_Mailboxes_Say_What_Does_Not_Fit;
+
+   procedure T23 is new Test (Activities_Sequences_Shared_Values_And_Mailboxes);
+   procedure T24 is new Test (Outputs_Belong_To_Their_Activity_And_Exceptions_Leave_Run);
+   procedure T25 is new Test (Shared_Values_And_Mailboxes_Say_What_Does_Not_Fit);
+
 begin
    --  Our own directory in shared memory, removed at the end.
    Root :=
@@ -1438,6 +1730,9 @@ begin
    T20 ("a group runs the code of each member in order");
    T21 ("components are rewired from outside");
    T22 ("reactions to missed deadlines and stale inputs");
+   T23 ("activities, sequences, shared values and mailboxes");
+   T24 ("outputs belong to their activity and exceptions leave run");
+   T25 ("shared values and mailboxes say what does not fit");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

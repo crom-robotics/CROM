@@ -1,0 +1,360 @@
+--  Copyright 2026 Intelligent Robotics Lab
+--
+--  Licensed under the Apache License, Version 2.0 (the "License");
+--  you may not use this file except in compliance with the License.
+--  You may obtain a copy of the License at
+--
+--      http://www.apache.org/licenses/LICENSE-2.0
+--
+--  Unless required by applicable law or agreed to in writing, software
+--  distributed under the License is distributed on an "AS IS" BASIS,
+--  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+--  See the License for the specific language governing permissions and
+--  limitations under the License.
+
+with GNAT.Threads;
+with Interfaces.C;
+with System.Address_To_Access_Conversions;
+
+package body Crom.Activities is
+
+   use type Interfaces.Integer_32;
+   use type System.Address;
+
+   package Codes is new System.Address_To_Access_Conversions (Code);
+
+   Status_Failed : constant := 10;
+
+   function To_Ns (D : Duration) return Interfaces.Integer_64 is
+     (Interfaces.Integer_64 (Long_Float (D) * 1.0E9));
+
+   function To_Duration (Ns : Interfaces.Integer_64) return Duration is
+   begin
+      return Duration (Long_Float (Ns) / 1.0E9);
+   exception
+      when Constraint_Error => return Duration'Last;
+   end To_Duration;
+
+   function To_C (S : Schedule) return Crom.C.Schedule is
+     (Period_Ns      => To_Ns (S.Period),
+      Deadline_Ns    => To_Ns (S.Deadline),
+      Max_Cycles     => Interfaces.Unsigned_64 (S.Max_Cycles),
+      Handle_Signals => Boolean'Pos (S.Handle_Signals),
+      Pin_Cpu        => Boolean'Pos (S.Cpu >= 0),
+      Realtime       => Realtime_Mode'Pos (S.Realtime),
+      Cpu            => Interfaces.Unsigned_32 (Integer'Max (S.Cpu, 0)),
+      Start_State    => 0,
+      Managed        => 0,
+      On_Miss        => Miss'Pos (S.On_Miss),
+      Miss_After     => Interfaces.Unsigned_32 (S.Miss_After),
+      Miss_Within    => Interfaces.Unsigned_32 (S.Miss_Within),
+      On_Stale       => Miss'Pos (S.On_Stale),
+      Stale_After    => Interfaces.Unsigned_32 (S.Stale_After));
+
+   function To_Report (R : Crom.C.Run_Report) return Run_Report is
+     (Reason            => Stop_Reason'Val (Integer (R.Stop)),
+      Steps             => R.Steps,
+      Held              => R.Held,
+      Deadline_Misses   => R.Deadline_Misses,
+      Skipped           => R.Skipped,
+      Max_Step          => To_Duration (R.Max_Step_Ns),
+      Max_Late          => To_Duration (R.Max_Late_Ns),
+      Realtime_Priority => Natural (Integer'Max (Integer (R.Realtime), 0)));
+
+   function To_C (Text : String; What : String) return Interfaces.C.char_array is
+   begin
+      for Ch of Text loop
+         if Ch = ASCII.NUL then
+            raise Argument_Error with What & " contains a NUL character";
+         end if;
+      end loop;
+      return Interfaces.C.To_C (Text);
+   end To_C;
+
+   --  The first exception of the code, kept to be raised once the run is over.
+   procedure Keep (K : in out Code; Error : Ada.Exceptions.Exception_Occurrence) is
+   begin
+      if not K.Failed then
+         K.Failed := True;
+         Ada.Exceptions.Save_Occurrence (K.Failure, Error);
+      end if;
+   end Keep;
+
+   procedure Reraise (K : Code) is
+   begin
+      if K.Failed then
+         Ada.Exceptions.Reraise_Occurrence (K.Failure);
+      end if;
+   end Reraise;
+
+   --  A step, called by the core from a task (a thread) it made: one the Ada run time
+   --  knows from here on, so that exceptions and tasking work in it.
+   function On_Step_C
+     (User : System.Address; Step : System.Address; T : access constant Crom.C.Tick) return Interfaces.C.int
+     with Convention => C;
+
+   function On_Step_C
+     (User : System.Address; Step : System.Address; T : access constant Crom.C.Tick) return Interfaces.C.int
+   is
+      K       : constant Codes.Object_Pointer := Codes.To_Pointer (User);
+      Ignored : constant System.Address := GNAT.Threads.Register_Thread;
+   begin
+      declare
+         Context : Cycle :=
+           (Handle  => Step,
+            In_Step => True,
+            Number  => T.Cycle,
+            Now_Ns  => T.Now_Ns,
+            Late    => To_Duration (T.Late_Ns));
+      begin
+         K.Step.On_Step (Context);
+      end;
+      return 0;
+   exception
+      --  Nothing may propagate through the C interface: kept, and the run ends.
+      when Error : others =>
+         Keep (K.all, Error);
+         return Status_Failed;
+   end On_Step_C;
+
+   function To_Transition (T : Interfaces.Integer_32) return Transition is
+     (case T is
+        when 1 => Configure,
+        when 2 => Cleanup,
+        when 3 => Activate,
+        when 4 => Deactivate,
+        when 5 => Shutdown,
+        when others => Error);
+
+   function On_Transition_C (User : System.Address; T : Interfaces.Integer_32) return Interfaces.C.C_bool
+     with Convention => C;
+
+   function On_Transition_C (User : System.Address; T : Interfaces.Integer_32) return Interfaces.C.C_bool is
+      K       : constant Codes.Object_Pointer := Codes.To_Pointer (User);
+      Ignored : constant System.Address := GNAT.Threads.Register_Thread;
+   begin
+      return Interfaces.C.C_bool (K.Transition.On_Transition (To_Transition (T)));
+   exception
+      --  Refused, and raised once the run is over.
+      when Error : others =>
+         Keep (K.all, Error);
+         return Interfaces.C.False;
+   end On_Transition_C;
+
+   function Stage_Of (K : not null access Code; Ports : Port_Set) return Crom.C.Stage is
+     (Component   => System.Null_Address,
+      Cycle       => System.Null_Address,
+      Period_Ns   => 0,
+      Deadline_Ns => 0,
+      Start_State => 0,
+      Ports       => (if Ports.Count = 0 then System.Null_Address else Ports.Items (1)'Address),
+      Port_Count  => Interfaces.C.size_t (Ports.Count),
+      Step        => On_Step_C'Access,
+      Transition  => (if K.Transition = null then null else On_Transition_C'Access),
+      User        => K.all'Address);
+
+   ---------------
+   -- Port sets --
+   ---------------
+
+   procedure Own (Set : in out Port_Set; P : in out Any_Port'Class) is
+   begin
+      if P.Handle = System.Null_Address or else P.Kind = 0 then
+         raise Argument_Error with "this port is not open, or was closed";
+      end if;
+      if Set.Count = Max_Ports then
+         raise Argument_Error with "at most" & Integer'Image (Max_Ports) & " ports";
+      end if;
+      Set.Count := Set.Count + 1;
+      Set.Items (Set.Count) := (Kind => P.Kind, Handle => P.Handle);
+   end Own;
+
+   ----------------
+   -- Activities --
+   ----------------
+
+   procedure Create
+     (A       : in out Activity;
+      Node    : in out Component'Class;
+      Name    : String;
+      S       : Schedule;
+      Ports   : Port_Set;
+      Handler : not null access Step_Handler'Class)
+   is
+      Settings : aliased constant Crom.C.Schedule := To_C (S);
+      Stage    : aliased Crom.C.Stage;
+      Handle   : aliased System.Address := System.Null_Address;
+   begin
+      Finalize (A);
+      A.Code.Step := Handler.all'Unchecked_Access;
+      A.Code.Transition := null;
+      A.Code.Failed := False;
+      Stage := Stage_Of (A.Code'Access, Ports);
+      Check
+        (Integer
+           (Crom.C.Activity_Create
+              (Handle_Of (Node), To_C (Name, "the name of the activity"), Settings'Access, Stage'Access,
+               Handle'Access)));
+      A.Handle := Handle;
+   end Create;
+
+   overriding procedure Finalize (A : in out Activity) is
+      Handle : constant System.Address := A.Handle;
+   begin
+      A.Handle := System.Null_Address;
+      if Handle /= System.Null_Address then
+         Crom.C.Activity_Destroy (Handle);
+      end if;
+   end Finalize;
+
+   ---------------
+   -- Sequences --
+   ---------------
+
+   procedure Create (Q : in out Sequence; Name : String; S : Schedule) is
+      Settings : aliased constant Crom.C.Schedule := To_C (S);
+      Handle   : aliased System.Address := System.Null_Address;
+   begin
+      Check (Integer (Crom.C.Loop_Create (To_C (Name, "the name of the sequence"), Settings'Access, Handle'Access)));
+      Finalize (Q);
+      Q.Handle := Handle;
+      Q.Count := 0;
+   end Create;
+
+   procedure Add
+     (Q             : in out Sequence;
+      Node          : in out Component'Class;
+      Ports         : Port_Set;
+      Handler       : not null access Step_Handler'Class;
+      Cycle_Name    : String := "";
+      Period        : Duration := 0.0;
+      Deadline      : Duration := 0.0;
+      On_Transition : access Transition_Handler'Class := null)
+   is
+      Name  : aliased Interfaces.C.char_array := To_C (Cycle_Name, "the name of the cycle");
+      Stage : aliased Crom.C.Stage;
+   begin
+      if Q.Handle = System.Null_Address then
+         raise Argument_Error with "this sequence was not created, or already ran";
+      end if;
+      if Q.Count = Max_Stages then
+         raise Argument_Error with "at most" & Integer'Image (Max_Stages) & " components in a sequence";
+      end if;
+      declare
+         K : Code renames Q.Codes (Q.Count + 1);
+      begin
+         K.Step := Handler.all'Unchecked_Access;
+         K.Transition := (if On_Transition = null then null else On_Transition.all'Unchecked_Access);
+         K.Failed := False;
+         Stage := Stage_Of (K'Access, Ports);
+      end;
+      Stage.Component := Handle_Of (Node);
+      Stage.Cycle := (if Cycle_Name = "" then System.Null_Address else Name'Address);
+      Stage.Period_Ns := To_Ns (Period);
+      Stage.Deadline_Ns := To_Ns (Deadline);
+      Check (Integer (Crom.C.Loop_Add (Q.Handle, Stage'Access)));
+      Q.Count := Q.Count + 1;
+   end Add;
+
+   function Length (Q : Sequence) return Natural is (Q.Count);
+
+   procedure Run (Q : in out Sequence; Whole : out Run_Report; Stages : out Report_List) is
+      Total  : aliased Crom.C.Run_Report := (0, 0, 0, 0, 0, 0, 0, 0);
+      Each   : array (1 .. Natural'Max (Q.Count, 1)) of aliased Crom.C.Run_Report :=
+        (others => (0, 0, 0, 0, 0, 0, 0, 0));
+      Status : Interfaces.C.int;
+   begin
+      if Q.Handle = System.Null_Address then
+         raise Argument_Error with "this sequence was not created, or already ran";
+      end if;
+      Status := Crom.C.Loop_Run (Q.Handle, Total'Access, Each'Address, Interfaces.C.size_t (Q.Count));
+      for Index in 1 .. Q.Count loop
+         Reraise (Q.Codes (Index));
+      end loop;
+      Check (Integer (Status));
+      Whole := To_Report (Total);
+      for Index in Stages'Range loop
+         exit when Index - Stages'First + 1 > Q.Count;
+         Stages (Index) := To_Report (Each (Index - Stages'First + 1));
+      end loop;
+   end Run;
+
+   overriding procedure Finalize (Q : in out Sequence) is
+      Handle : constant System.Address := Q.Handle;
+   begin
+      Q.Handle := System.Null_Address;
+      if Handle /= System.Null_Address then
+         Crom.C.Loop_Destroy (Handle);
+      end if;
+   end Finalize;
+
+   ---------
+   -- Run --
+   ---------
+
+   function Report_Count (Activities : Activity_List; Loops : Sequence_List) return Natural is
+      Count : Natural := Activities'Length;
+   begin
+      for Q of Loops loop
+         if Q /= null then
+            Count := Count + 1 + Q.Count;
+         end if;
+      end loop;
+      return Count;
+   end Report_Count;
+
+   procedure Run
+     (Node          : in out Component'Class;
+      Activities    : Activity_List;
+      Loops         : Sequence_List;
+      Reports       : out Report_List;
+      Start         : Lifecycle_State := Active;
+      On_Transition : access Transition_Handler'Class := null)
+   is
+      Activity_Handles : array (1 .. Natural'Max (Activities'Length, 1)) of System.Address :=
+        (others => System.Null_Address);
+      Loop_Handles     : array (1 .. Natural'Max (Loops'Length, 1)) of System.Address :=
+        (others => System.Null_Address);
+      Count            : constant Natural := Report_Count (Activities, Loops);
+      Each             : array (1 .. Natural'Max (Count, 1)) of aliased Crom.C.Run_Report :=
+        (others => (0, 0, 0, 0, 0, 0, 0, 0));
+      Driver           : aliased Code;
+      Status           : Interfaces.C.int;
+   begin
+      for Index in Activities'Range loop
+         if Activities (Index) = null then
+            raise Argument_Error with "an activity is null";
+         end if;
+         Activity_Handles (Index - Activities'First + 1) := Activities (Index).Handle;
+      end loop;
+      for Index in Loops'Range loop
+         if Loops (Index) = null then
+            raise Argument_Error with "a sequence is null";
+         end if;
+         Loop_Handles (Index - Loops'First + 1) := Loops (Index).Handle;
+      end loop;
+      Driver.Transition := (if On_Transition = null then null else On_Transition.all'Unchecked_Access);
+      Status :=
+        Crom.C.Run
+          (Handle_Of (Node), Lifecycle_State'Pos (Start) + 1,
+           (if On_Transition = null then null else On_Transition_C'Access), Driver'Address,
+           Activity_Handles'Address, Interfaces.C.size_t (Activities'Length), Loop_Handles'Address,
+           Interfaces.C.size_t (Loops'Length), Each'Address, Interfaces.C.size_t (Count));
+      --  What the code raised first, before what the core says of it.
+      for A of Activities loop
+         Reraise (A.Code);
+      end loop;
+      for Q of Loops loop
+         for Index in 1 .. Q.Count loop
+            Reraise (Q.Codes (Index));
+         end loop;
+      end loop;
+      Reraise (Driver);
+      Check (Integer (Status));
+      for Index in Reports'Range loop
+         exit when Index - Reports'First + 1 > Count;
+         Reports (Index) := To_Report (Each (Index - Reports'First + 1));
+      end loop;
+   end Run;
+
+end Crom.Activities;

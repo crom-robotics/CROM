@@ -291,6 +291,134 @@ private package Crom.C is
    procedure String_Free (Text : Strings.chars_ptr)
      with Import, Convention => C, External_Name => "crom_string_free";
 
+   --  Activities and loops (D-87).
+   type Port is record
+      Kind   : Integer_32;
+      Handle : System.Address;
+   end record
+     with Convention => C;
+
+   type Port_Array is array (Positive range <>) of Port with Convention => C;
+
+   type Step_Fn is access function (User : System.Address; Step : System.Address; T : access constant Tick) return int
+     with Convention => C;
+
+   type Stage is record
+      Component   : System.Address;
+      Cycle       : System.Address;
+      Period_Ns   : Integer_64;
+      Deadline_Ns : Integer_64;
+      Start_State : Integer_32;
+      Ports       : System.Address;
+      Port_Count  : size_t;
+      Step        : Step_Fn;
+      Transition  : Transition_Fn;
+      User        : System.Address;
+   end record
+     with Convention => C;
+
+   function Loop_Create (Name : char_array; S : access constant Schedule; Handle : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_loop_create";
+
+   function Loop_Add (Handle : System.Address; S : access constant Stage) return int
+     with Import, Convention => C, External_Name => "crom_loop_add";
+
+   function Loop_Run
+     (Handle : System.Address; Whole : access Run_Report; Stages : System.Address; Count : size_t) return int
+     with Import, Convention => C, External_Name => "crom_loop_run";
+
+   procedure Loop_Destroy (Handle : System.Address)
+     with Import, Convention => C, External_Name => "crom_loop_destroy";
+
+   function Activity_Create
+     (Component : System.Address;
+      Name      : char_array;
+      S         : access constant Schedule;
+      Code      : access constant Stage;
+      Handle    : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_activity_create";
+
+   procedure Activity_Destroy (Handle : System.Address)
+     with Import, Convention => C, External_Name => "crom_activity_destroy";
+
+   function Run
+     (Component      : System.Address;
+      Start_State    : Integer_32;
+      On_Transition  : Transition_Fn;
+      User           : System.Address;
+      Activities     : System.Address;
+      Activity_Count : size_t;
+      Loops          : System.Address;
+      Loop_Count     : size_t;
+      Reports        : System.Address;
+      Report_Count   : size_t) return int
+     with Import, Convention => C, External_Name => "crom_run";
+
+   function Step_Stop (Step : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_step_stop";
+
+   function Step_Trace
+     (Step : System.Address; Name : char_array; Start_Ns : Unsigned_64; End_Ns : Unsigned_64) return int
+     with Import, Convention => C, External_Name => "crom_step_trace";
+
+   function Shared_Create (Name : char_array; Capacity : size_t; Handle : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_shared_create";
+
+   function Shared_Writer (Shared : System.Address; Handle : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_shared_writer";
+
+   function Shared_Reader (Shared : System.Address; Handle : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_shared_reader";
+
+   function Shared_Publish
+     (Writer : System.Address; Data : System.Address; Len : size_t; Seq : access Unsigned_64) return int
+     with Import, Convention => C, External_Name => "crom_shared_publish";
+
+   function Shared_Get
+     (Reader    : System.Address;
+      Data      : access System.Address;
+      Len       : access size_t;
+      Seq       : access Unsigned_64;
+      Available : access C_bool) return int
+     with Import, Convention => C, External_Name => "crom_shared_get";
+
+   procedure Shared_Destroy (Handle : System.Address)
+     with Import, Convention => C, External_Name => "crom_shared_destroy";
+
+   procedure Shared_Writer_Destroy (Handle : System.Address)
+     with Import, Convention => C, External_Name => "crom_shared_writer_destroy";
+
+   procedure Shared_Reader_Destroy (Handle : System.Address)
+     with Import, Convention => C, External_Name => "crom_shared_reader_destroy";
+
+   function Mailbox_Create
+     (Name : char_array; Capacity : size_t; Size : size_t; Handle : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_mailbox_create";
+
+   function Mailbox_Sender (Mailbox : System.Address; Handle : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_mailbox_sender";
+
+   function Mailbox_Receiver (Mailbox : System.Address; Handle : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_mailbox_receiver";
+
+   function Mailbox_Send
+     (Sender : System.Address; Data : System.Address; Len : size_t; Sent : access C_bool) return int
+     with Import, Convention => C, External_Name => "crom_mailbox_send";
+
+   function Mailbox_Take
+     (Receiver : System.Address; Data : access System.Address; Len : access size_t; Available : access C_bool)
+      return int
+     with Import, Convention => C, External_Name => "crom_mailbox_take";
+
+   procedure Mailbox_Destroy (Handle : System.Address)
+     with Import, Convention => C, External_Name => "crom_mailbox_destroy";
+
+   procedure Mailbox_Sender_Destroy (Handle : System.Address)
+     with Import, Convention => C, External_Name => "crom_mailbox_sender_destroy";
+
+   procedure Mailbox_Receiver_Destroy (Handle : System.Address)
+     with Import, Convention => C, External_Name => "crom_mailbox_receiver_destroy";
+
    --  Rewiring from outside: answers of structures that belong to the answer.
    type Remote_Port is record
       Kind, Declared, Current, Ros_Type : Strings.chars_ptr;

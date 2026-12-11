@@ -188,8 +188,12 @@ package Crom is
    -- Cycles --
    ------------
 
+   --  Anything a run of activities and loops can be given as its own (D-87): the inputs
+   --  and outputs of topics, and the ends of shared values and mailboxes (Crom.Topics).
+   type Any_Port is abstract tagged limited private;
+
    --  Any input, whatever its message type: every Crom.Topics.Input is one.
-   type Any_Input is abstract tagged limited private;
+   type Any_Input is abstract new Any_Port with private;
 
    --  The freshness contract of an input: a cycle only runs its step if the input has a
    --  value at most Max_Age old by its source timestamp. By default there is none.
@@ -390,9 +394,13 @@ private
    end record;
    overriding procedure Finalize (T : in out Throttle);
 
-   type Any_Input is abstract new Ada.Finalization.Limited_Controlled with record
+   type Any_Port is abstract new Ada.Finalization.Limited_Controlled with record
       Handle : System.Address := System.Null_Address;
+      --  Its kind for the C interface (crom_port_kind_t), set when it is opened.
+      Kind   : Interfaces.Integer_32 := 0;
    end record;
+
+   type Any_Input is abstract new Any_Port with null record;
 
    type Input_Access is access all Any_Input'Class;
    type Input_List is array (1 .. 32) of Input_Access;
@@ -404,6 +412,7 @@ private
 
    type Span is new Ada.Finalization.Limited_Controlled with record
       Handle   : System.Address := System.Null_Address;
+      In_Step  : Boolean := False;
       Name     : String (1 .. 63) := (others => ' ');
       Length   : Natural := 0;
       Start_Ns : Interfaces.Unsigned_64 := 0;
@@ -413,6 +422,9 @@ private
 
    type Cycle is tagged limited record
       Handle : System.Address := System.Null_Address;
+      --  A step that the core calls (an activity, a stage of a loop): Handle is its
+      --  crom_step_t, not a crom_cycle_t.
+      In_Step : Boolean := False;
       Number : Interfaces.Unsigned_64 := 0;
       Now_Ns : Interfaces.Integer_64 := 0;
       Late   : Duration := 0.0;

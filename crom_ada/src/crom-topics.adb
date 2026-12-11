@@ -90,6 +90,7 @@ package body Crom.Topics is
                C_Opt'Access, Handle'Access)));
       Close (O);
       O.Handle := Handle;
+      O.Kind := 2;
    end Connect;
 
    --  Encodes a message in the buffer the store lends.
@@ -180,6 +181,7 @@ package body Crom.Topics is
                C_Opt'Access, Handle'Access)));
       Close (I);
       I.Handle := Handle;
+      I.Kind := 1;
    end Connect;
 
    procedure Decode_From (Data : System.Address; Len : Interfaces.C.size_t; M : out Message) is
@@ -345,6 +347,222 @@ package body Crom.Topics is
       Close (I);
    exception
       when others => null;
+   end Finalize;
+
+   ---------------------------------
+   -- Shared values and mailboxes --
+   ---------------------------------
+
+   use type Interfaces.Unsigned_64;
+
+   --  Encodes M in Buffer: its size. More than the buffer holds: Too_Large_Error.
+   function Encode_In (M : Message; Buffer : System.Address; Capacity : Natural) return Natural is
+      W : Crom.CDR.Writer;
+   begin
+      Crom.CDR.Open (W, Buffer, Capacity);
+      Encode (M, W);
+      --  The writer counts what does not fit without writing it: never handed on.
+      if Crom.CDR.Size (W) > Capacity then
+         raise Too_Large_Error
+           with "the message takes" & Natural'Image (Crom.CDR.Size (W)) & " bytes, and there is room for"
+           & Natural'Image (Capacity);
+      end if;
+      return Crom.CDR.Size (W);
+   end Encode_In;
+
+   procedure Create (S : in out Shared; Name : String; Capacity : Positive) is
+      Handle : aliased System.Address := System.Null_Address;
+   begin
+      Check
+        (Integer
+           (Crom.C.Shared_Create
+              (To_C (Name, "the name of the shared value"), Interfaces.C.size_t (Capacity), Handle'Access)));
+      Finalize (S);
+      S.Handle := Handle;
+      S.Capacity := Capacity;
+   end Create;
+
+   procedure Writer (S : in out Shared; W : in out Shared_Writer'Class) is
+      Handle : aliased System.Address := System.Null_Address;
+   begin
+      Check (Integer (Crom.C.Shared_Writer (Checked (S.Handle, "shared value"), Handle'Access)));
+      Finalize (W);
+      W.Handle := Handle;
+      W.Kind := 4;
+      W.Capacity := S.Capacity;
+   end Writer;
+
+   procedure Reader (S : in out Shared; R : in out Shared_Reader'Class) is
+      Handle : aliased System.Address := System.Null_Address;
+   begin
+      Check (Integer (Crom.C.Shared_Reader (Checked (S.Handle, "shared value"), Handle'Access)));
+      Finalize (R);
+      R.Handle := Handle;
+      R.Kind := 3;
+      R.Seq := 0;
+   end Reader;
+
+   procedure Publish (W : in out Shared_Writer; M : Message; Seq : out Interfaces.Unsigned_64) is
+      Buffer : aliased Interfaces.C.char_array (1 .. Interfaces.C.size_t (Natural'Max (W.Capacity, 1)));
+      Size   : constant Natural := Encode_In (M, Buffer'Address, W.Capacity);
+      Number : aliased Interfaces.Unsigned_64 := 0;
+   begin
+      Check
+        (Integer
+           (Crom.C.Shared_Publish
+              (Checked (W.Handle, "shared writer"), Buffer'Address, Interfaces.C.size_t (Size), Number'Access)));
+      Seq := Number;
+   end Publish;
+
+   procedure Publish (W : in out Shared_Writer; M : Message) is
+      Ignored : Interfaces.Unsigned_64;
+   begin
+      Publish (W, M, Ignored);
+   end Publish;
+
+   procedure Get (R : in out Shared_Reader; M : in out Message; Available : out Boolean) is
+      Data  : aliased System.Address := System.Null_Address;
+      Len   : aliased Interfaces.C.size_t := 0;
+      Seq   : aliased Interfaces.Unsigned_64 := 0;
+      There : aliased Interfaces.C.C_bool := Interfaces.C.False;
+   begin
+      Check
+        (Integer
+           (Crom.C.Shared_Get
+              (Checked (R.Handle, "shared reader"), Data'Access, Len'Access, Seq'Access, There'Access)));
+      Available := Boolean (There);
+      if not Available then
+         return;
+      end if;
+      if Seq /= R.Seq then
+         declare
+            Decoded : Message;
+         begin
+            Decode_From (Data, Len, Decoded);
+            R.Value := Decoded;
+            R.Seq := Seq;
+         end;
+      end if;
+      M := R.Value;
+   end Get;
+
+   overriding procedure Finalize (S : in out Shared) is
+      Handle : constant System.Address := S.Handle;
+   begin
+      S.Handle := System.Null_Address;
+      if Handle /= System.Null_Address then
+         Crom.C.Shared_Destroy (Handle);
+      end if;
+   end Finalize;
+
+   overriding procedure Finalize (W : in out Shared_Writer) is
+      Handle : constant System.Address := W.Handle;
+   begin
+      W.Handle := System.Null_Address;
+      if Handle /= System.Null_Address then
+         Crom.C.Shared_Writer_Destroy (Handle);
+      end if;
+   end Finalize;
+
+   overriding procedure Finalize (R : in out Shared_Reader) is
+      Handle : constant System.Address := R.Handle;
+   begin
+      R.Handle := System.Null_Address;
+      if Handle /= System.Null_Address then
+         Crom.C.Shared_Reader_Destroy (Handle);
+      end if;
+   end Finalize;
+
+   procedure Create (B : in out Mailbox; Name : String; Capacity : Positive; Size : Positive) is
+      Handle : aliased System.Address := System.Null_Address;
+   begin
+      Check
+        (Integer
+           (Crom.C.Mailbox_Create
+              (To_C (Name, "the name of the mailbox"), Interfaces.C.size_t (Capacity), Interfaces.C.size_t (Size),
+               Handle'Access)));
+      Finalize (B);
+      B.Handle := Handle;
+      B.Size := Size;
+   end Create;
+
+   procedure Sender (B : in out Mailbox; S : in out Mailbox_Sender'Class) is
+      Handle : aliased System.Address := System.Null_Address;
+   begin
+      Check (Integer (Crom.C.Mailbox_Sender (Checked (B.Handle, "mailbox"), Handle'Access)));
+      Finalize (S);
+      S.Handle := Handle;
+      S.Kind := 6;
+      S.Size := B.Size;
+   end Sender;
+
+   procedure Receiver (B : in out Mailbox; R : in out Mailbox_Receiver'Class) is
+      Handle : aliased System.Address := System.Null_Address;
+   begin
+      Check (Integer (Crom.C.Mailbox_Receiver (Checked (B.Handle, "mailbox"), Handle'Access)));
+      Finalize (R);
+      R.Handle := Handle;
+      R.Kind := 5;
+   end Receiver;
+
+   function Send (S : in out Mailbox_Sender; M : Message) return Boolean is
+      Buffer : aliased Interfaces.C.char_array (1 .. Interfaces.C.size_t (Natural'Max (S.Size, 1)));
+      Size   : constant Natural := Encode_In (M, Buffer'Address, S.Size);
+      Sent   : aliased Interfaces.C.C_bool := Interfaces.C.False;
+   begin
+      Check
+        (Integer
+           (Crom.C.Mailbox_Send
+              (Checked (S.Handle, "mailbox sender"), Buffer'Address, Interfaces.C.size_t (Size), Sent'Access)));
+      return Boolean (Sent);
+   end Send;
+
+   procedure Drain_Mailbox (R : in out Mailbox_Receiver; Count : out Natural) is
+      Data  : aliased System.Address := System.Null_Address;
+      Len   : aliased Interfaces.C.size_t := 0;
+      There : aliased Interfaces.C.C_bool := Interfaces.C.False;
+   begin
+      Count := 0;
+      loop
+         Check
+           (Integer
+              (Crom.C.Mailbox_Take (Checked (R.Handle, "mailbox receiver"), Data'Access, Len'Access, There'Access)));
+         exit when not Boolean (There);
+         declare
+            Decoded : Message;
+         begin
+            Decode_From (Data, Len, Decoded);
+            Count := Count + 1;
+            Receive (Decoded);
+         end;
+      end loop;
+   end Drain_Mailbox;
+
+   overriding procedure Finalize (B : in out Mailbox) is
+      Handle : constant System.Address := B.Handle;
+   begin
+      B.Handle := System.Null_Address;
+      if Handle /= System.Null_Address then
+         Crom.C.Mailbox_Destroy (Handle);
+      end if;
+   end Finalize;
+
+   overriding procedure Finalize (S : in out Mailbox_Sender) is
+      Handle : constant System.Address := S.Handle;
+   begin
+      S.Handle := System.Null_Address;
+      if Handle /= System.Null_Address then
+         Crom.C.Mailbox_Sender_Destroy (Handle);
+      end if;
+   end Finalize;
+
+   overriding procedure Finalize (R : in out Mailbox_Receiver) is
+      Handle : constant System.Address := R.Handle;
+   begin
+      R.Handle := System.Null_Address;
+      if Handle /= System.Null_Address then
+         Crom.C.Mailbox_Receiver_Destroy (Handle);
+      end if;
    end Finalize;
 
 end Crom.Topics;
