@@ -732,6 +732,7 @@ pub unsafe extern "C" fn crom_mailbox_receiver(
 }
 
 /// Puts `len` bytes at `data` in the mailbox: `*sent` false if it is full. Never waits.
+/// One sender may be used from several threads at once.
 #[no_mangle]
 pub unsafe extern "C" fn crom_mailbox_send(
     sender: *mut crom_mailbox_sender_t,
@@ -741,8 +742,11 @@ pub unsafe extern "C" fn crom_mailbox_send(
 ) -> crom_status_t {
     guard(|| {
         let out = required(sent, "sent")?;
-        // SAFETY: forwarded from the caller.
-        let (sender, bytes) = unsafe { (handle(sender, "sender")?, bytes(data, len)?) };
+        // A sender may be used from several threads at once: only shared, never `&mut`.
+        // SAFETY: a non-null handle was created by this library and lives until destroyed;
+        // the bytes are forwarded from the caller.
+        let (sender, bytes) =
+            unsafe { (sender.as_ref().ok_or_else(|| argument("sender is null"))?, bytes(data, len)?) };
         let done = sender.inner.send(bytes)?;
         // SAFETY: checked to be non-null.
         unsafe { out.write(done) };

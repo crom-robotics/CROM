@@ -356,6 +356,10 @@ const WARN_EVERY: Duration = Duration::from_secs(10);
 
 // What the bookkeeping of the ports between cycles is taken to cost until it is measured.
 const IDLE_COST: Duration = Duration::from_micros(100);
+// The bookkeeping is done at least this often, between two cycles, also when it does not
+// fit in the wait: a port that never looks for new writers would never find them (an input
+// left blind), which is worse than one late cycle, counted and seen.
+const IDLE_AT_LEAST: Duration = Duration::from_secs(1);
 
 /// Longest window of cycles [`Schedule::on_miss`] counts in.
 pub const MAX_MISS_WINDOW: u32 = 64;
@@ -823,6 +827,7 @@ pub struct Cycle {
     // Whether the ports did their bookkeeping in this wait, and the longest it ever took.
     idled: bool,
     idle_cost: Duration,
+    idle_done: Instant,
     warned: (Option<Instant>, u64, Duration),
     reaction: Option<Transition>,
 }
@@ -963,6 +968,7 @@ impl Cycle {
             stale_warned: None,
             idled: false,
             idle_cost: IDLE_COST,
+            idle_done: Instant::now(),
             warned: (None, 0, Duration::ZERO),
             reaction: None,
         })
@@ -1144,6 +1150,25 @@ impl Cycle {
         }
     }
 
+    // What the ports do that may take system calls (looking for new writers, D-47): in the
+    // wait, never inside a step, whatever clock the cycles go by. Once per wait when it fits
+    // in `left` with room to spare, and at least every IDLE_AT_LEAST whether it fits or not:
+    // an input that never looks would never find its writers. Its cost is what it took
+    // lately, so one slow look cannot stop it for good. Whether it was done now.
+    fn between_cycles<P: Ports + ?Sized>(&mut self, ports: &mut P, left: Duration) -> bool {
+        let overdue = self.idle_done.elapsed() >= IDLE_AT_LEAST;
+        if !overdue && (self.idled || left < self.idle_cost.saturating_mul(2)) {
+            return false;
+        }
+        self.idled = true;
+        let started = Instant::now();
+        ports.each(&mut |port| port.between_cycles());
+        let took = started.elapsed();
+        self.idle_cost = took.max(self.idle_cost.saturating_mul(7) / 8);
+        self.idle_done = Instant::now();
+        true
+    }
+
     /// Waits until the next cycle has to start and takes the picture of the inputs.
     ///
     /// On [`Begin::Step`] the ports show that picture until [`Cycle::end`]. On an error
@@ -1239,6 +1264,9 @@ impl Cycle {
                 // Nothing runs; requests are looked at often, and the schedule starts
                 // afresh when the component is activated.
                 // In lockstep, the source of time is told that no cycle of ours is due.
+                if self.between_cycles(ports, self.schedule.period) {
+                    continue;
+                }
                 match self.lockstep_clock() {
                     Some((clock, state)) => {
                         self.acknowledge(state.sequence(), i64::MAX);
@@ -1259,7 +1287,8 @@ impl Cycle {
             // as many per second of that time as the schedule says, none while it stands
             // still. A stage of another cycle starts when that one says.
             let driven = self.clock.as_ref().filter(|_| !self.driven).map(Clock::state);
-            if let (Some(state), Some(clock)) = (driven.filter(|s| s.source != ClockSource::System), &self.clock) {
+            if let (Some(state), Some(clock)) = (driven.filter(|s| s.source != ClockSource::System), self.clock.clone())
+            {
                 let now = state.at(crom_shm::monotonic_now_ns());
                 // The first cycle, or the first after time was reset, starts at once.
                 let next = match self.logical {
@@ -1267,6 +1296,15 @@ impl Cycle {
                     _ => now,
                 };
                 self.logical = Some((next, state.epoch));
+                // The wait left, on the wall: none if due, all of it while time stands still.
+                let left = match u64::try_from(next.saturating_sub(now)) {
+                    Ok(0) | Err(_) => Duration::ZERO,
+                    Ok(_) if state.pace <= 0.0 => Duration::MAX,
+                    Ok(ns) => Duration::from_secs_f64(ns as f64 / 1e9 / state.pace),
+                };
+                if self.between_cycles(ports, left) {
+                    continue;
+                }
                 if state.lockstep {
                     // The source of time is told when our next cycle is due, and the
                     // cycle that is due waits for its turn: one at a time, in an order
@@ -1300,21 +1338,15 @@ impl Cycle {
                 self.scheduled = Instant::now();
             }
             let left = self.scheduled.saturating_duration_since(Instant::now());
+            if self.between_cycles(ports, left) {
+                continue;
+            }
             if left.is_zero() {
                 match self.enter_step() {
                     Entry::Entered => break,
                     Entry::Barrier => return Ok(self.held_out()),
                     Entry::Inactive => continue,
                 }
-            }
-            // What the ports have to do that may take system calls, once per wait and only
-            // if it fits with room to spare (D-47).
-            if !self.idled && left >= self.idle_cost.saturating_mul(2) {
-                self.idled = true;
-                let started = Instant::now();
-                ports.each(&mut |port| port.between_cycles());
-                self.idle_cost = self.idle_cost.max(started.elapsed());
-                continue;
             }
             std::thread::sleep(left.min(SLEEP_SLICE));
         }

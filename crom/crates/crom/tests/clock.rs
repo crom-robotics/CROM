@@ -687,3 +687,49 @@ fn the_age_of_a_value_is_counted_by_the_clock_of_the_domain() {
     simulator.set(T0 - MS, 0.0);
     assert_eq!(typed.age(), Some(Duration::ZERO));
 }
+
+#[test]
+fn in_real_time_inputs_find_writers_that_come_later_whatever_drives_the_clock() {
+    // A sequence in real time looks for new writers only between cycles. That must happen
+    // also when a simulator or a recording drives the clock, whether there is room in the
+    // wait (pace 1) or hardly any (pace 50: the cycles are back to back on the wall).
+    for pace in [1.0, 50.0] {
+        let t = TestDomain::new();
+        let _simulator = ClockDriver::claim(&t.domain(), ClockSource::Simulation, T0, pace).unwrap().unwrap();
+        let (mut writer, mut reader) = (t.component("writer"), t.component("reader"));
+        let mut input = reader.connect_bytes("/data", TEXT, Options::default()).unwrap();
+        input.set_max_age(Some(Duration::from_millis(500)));
+        let fresh = AtomicU32::new(0);
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // After the sequence is running: a writer it has to find.
+                std::thread::sleep(Duration::from_millis(300));
+                let mut out = writer.connect_out_bytes("/data", TEXT, Options::default()).unwrap();
+                while !done.load(Ordering::SeqCst) {
+                    out.set(&[0, 1, 0, 0, 1, 0, 0, 0, 0]).unwrap();
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            });
+            let mut sequence = crom::Sequence::new();
+            sequence
+                .add(&reader, (&mut input,), |ctx, _| {
+                    if fresh.fetch_add(1, Ordering::SeqCst) >= 20 {
+                        ctx.stop();
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            let begun = Instant::now();
+            // A bound on the wall, so a blind input fails here instead of running for ever.
+            let cycles = (4.0 * 1000.0 / 10.0 * pace) as u64;
+            let report = sequence.run(schedule(10).realtime(crom::Realtime::IfPermitted).max_cycles(cycles)).unwrap();
+            done.store(true, Ordering::SeqCst);
+            assert!(
+                fresh.load(Ordering::SeqCst) > 20,
+                "pace {pace}: blind input after {:?}: {report:?}",
+                begun.elapsed()
+            );
+        });
+    }
+}

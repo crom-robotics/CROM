@@ -1108,6 +1108,7 @@ impl State {
                 record: record.clone(),
                 slot: Mutex::new(None),
                 seen: Mutex::new(VecDeque::new()),
+                told: std::sync::atomic::AtomicBool::new(false),
                 own: gid_prefix(&self.zid),
                 counters: self.counters.clone(),
                 clock: self.clock.clone(),
@@ -1337,6 +1338,8 @@ struct InboundSink {
     clocks: Arc<Mutex<Clocks>>,
     // Where the headers of the type are, once its description was looked for.
     headers: Mutex<Headers>,
+    // Whether it was said that its slot cannot be made: said once, never silent.
+    told: std::sync::atomic::AtomicBool,
 }
 
 /// The type of `/clock` as it appears in the key its samples travel on.
@@ -1549,6 +1552,12 @@ impl InboundSink {
             depth,
             INBOUND_HISTORY_BYTES,
         )
+        .map_err(|e| {
+            // What comes from outside is dropped meanwhile: said once, with why.
+            if !self.told.swap(true, Ordering::SeqCst) {
+                eprintln!("cromd: cannot bring {} from outside: {e}", r.topic);
+            }
+        })
         .ok()
     }
 }

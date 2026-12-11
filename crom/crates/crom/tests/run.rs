@@ -1009,3 +1009,136 @@ fn a_stage_of_a_real_time_sequence_finds_a_writer_that_comes_later() {
     sequence.run(every(10).max_cycles(20).realtime(Realtime::IfPermitted)).unwrap();
     assert!(ran.get() >= 10, "the stage ran {} times of 20: it never found the writer", ran.get());
 }
+
+// A port whose bookkeeping between cycles takes longer than half the period.
+struct Slow {
+    looks: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl Port for Slow {
+    fn begin_cycle(&mut self, _now_ns: i64) -> Result<crom::PortState, crom::Error> {
+        Ok(crom::PortState::Ready)
+    }
+
+    fn end_cycle(&mut self) {}
+
+    fn port_topic(&self) -> &str {
+        "/slow"
+    }
+
+    fn between_cycles(&mut self) {
+        self.looks.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
+#[test]
+fn bookkeeping_that_does_not_fit_in_the_wait_still_happens_now_and_then() {
+    // A cycle of 5 ms whose ports take 4 ms to look for new writers: it never fits with room
+    // to spare after the first time; it still happens at least once a second, between
+    // cycles. Before, a port like this never looked again: an input left blind for good.
+    let looks = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let mut port = Slow { looks: looks.clone() };
+    let mut cycle = crom::Cycle::new(every(5).max_cycles(500)).unwrap();
+    let started = Instant::now();
+    loop {
+        match cycle.begin(&mut port).unwrap() {
+            crom::Begin::Step(_) => cycle.end(&mut port),
+            crom::Begin::Stop(_) => break,
+            _ => {}
+        }
+    }
+    let seconds = started.elapsed().as_secs_f64();
+    let looks = looks.load(Ordering::SeqCst);
+    assert!(seconds > 2.0, "{seconds}");
+    assert!(f64::from(looks) >= seconds.floor(), "{looks} looks in {seconds:.1} s");
+    // And not in every cycle: it does not fit.
+    assert!(looks < 100, "{looks}");
+}
+
+#[test]
+fn a_real_time_sequence_finds_a_writer_that_comes_after_it_started() {
+    // A stage whose input has a freshness contract, in a sequence in real time: the input
+    // looks for writers only between cycles. A writer that comes once the sequence runs
+    // (in EasyNav, another component of the process) must be found, and the stage run.
+    let t = TestDomain::new();
+    let mut reader = t.component("controller");
+    let mut writer = t.component("localizer");
+    let mut input = reader.connect::<Text>("/pose").unwrap();
+    input.set_max_age(Some(Duration::from_millis(500)));
+    let stepped = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let feeder = s.spawn(|| {
+            // Once the sequence runs.
+            std::thread::sleep(Duration::from_millis(300));
+            let mut out = writer.connect_out::<Text>("/pose").unwrap();
+            for n in 0..200 {
+                out.set(&text(&n.to_string())).unwrap();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let mut sequence = Sequence::new();
+        sequence
+            .add(&reader, &mut input, |ctx, input| {
+                assert!(input.get()?.is_some());
+                stepped.store(true, Ordering::SeqCst);
+                ctx.stop();
+                Ok(())
+            })
+            .unwrap();
+        let report = sequence.run(every(5).realtime(Realtime::IfPermitted).max_cycles(600)).unwrap();
+        feeder.join().unwrap();
+        assert!(stepped.load(Ordering::SeqCst), "the writer was never found: {report:?}");
+    });
+}
+
+#[test]
+fn a_real_time_input_keeps_up_with_two_writers_whose_memory_grows() {
+    // What the controller of EasyNav sees: its pose comes from two writers of the localizer
+    // (one fast, one slow), both started after the sequence, with messages that grow (their
+    // slots are made again larger). In real time the input looks for writers only between
+    // cycles; it must still follow both, and its contract hold.
+    let t = TestDomain::new();
+    let reader = t.component("controller");
+    let mut localizer = t.component("localizer");
+    let mut input = {
+        let mut r = t.component("controller_inputs");
+        let mut i = r.connect::<Text>("/pose").unwrap();
+        i.set_max_age(Some(Duration::from_millis(200)));
+        std::mem::forget(r);
+        i
+    };
+    let stop = AtomicBool::new(false);
+    let steps = std::sync::atomic::AtomicU32::new(0);
+    std::thread::scope(|s| {
+        let feeder = s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(200));
+            let mut fast = localizer.connect_out::<Text>("/pose").unwrap();
+            let mut slow = localizer.connect_out::<Text>("/pose").unwrap();
+            let mut n = 0usize;
+            while !stop.load(Ordering::SeqCst) {
+                n += 1;
+                // Longer and longer: the slots are made again, larger.
+                fast.set(&text(&"x".repeat(n % 3000))).unwrap();
+                if n % 10 == 0 {
+                    slow.set(&text(&"y".repeat(n % 5000))).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let mut sequence = Sequence::new();
+        sequence
+            .add(&reader, &mut input, |ctx, input| {
+                assert!(input.get()?.is_some());
+                if steps.fetch_add(1, Ordering::SeqCst) >= 200 {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap();
+        let report = sequence.run(every(5).realtime(Realtime::IfPermitted).max_cycles(1200)).unwrap();
+        stop.store(true, Ordering::SeqCst);
+        feeder.join().unwrap();
+        assert!(steps.load(Ordering::SeqCst) > 200, "held: {report:?}");
+    });
+}

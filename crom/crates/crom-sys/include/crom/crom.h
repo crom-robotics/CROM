@@ -1112,7 +1112,8 @@ void crom_shared_writer_destroy(crom_shared_writer_t * writer);
 void crom_shared_reader_destroy(crom_shared_reader_t * reader);
 
 /* Notices between activities: any sends, the one that holds the receiver takes them in
- * order, each once; sending never waits (`*sent` false when full). */
+ * order, each once; sending never waits (`*sent` false when full). One sender may be used
+ * from several threads at once. */
 crom_status_t crom_mailbox_create(const char * name, size_t capacity, size_t size, crom_mailbox_t ** mailbox);
 crom_status_t crom_mailbox_sender(crom_mailbox_t * mailbox, crom_mailbox_sender_t ** sender);
 crom_status_t crom_mailbox_receiver(crom_mailbox_t * mailbox, crom_mailbox_receiver_t ** receiver);

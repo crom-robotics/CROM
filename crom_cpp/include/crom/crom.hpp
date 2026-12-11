@@ -3193,12 +3193,14 @@ template<typename T>
 class MailboxSender
 {
 public:
-  /// Sends `message`: false if the mailbox is full (nothing was sent). Never waits.
+  /// Sends `message`: false if the mailbox is full (nothing was sent). Never waits. A
+  /// sender may be used from several threads at once: each encodes in a buffer of its own.
   bool send(const T & message)
   {
-    detail::encode_into(message, buffer_);
+    thread_local std::vector<std::uint8_t> buffer;
+    detail::encode_into(message, buffer);
     bool sent = false;
-    detail::check(crom_mailbox_send(handle_.get(), buffer_.data(), buffer_.size(), &sent));
+    detail::check(crom_mailbox_send(handle_.get(), buffer.data(), buffer.size(), &sent));
     return sent;
   }
 
@@ -3209,7 +3211,6 @@ private:
   : handle_(handle) {}
   crom_port_t port_() const {return crom_port_t{CROM_PORT_MAILBOX_SENDER, handle_.get()};}
   std::unique_ptr<crom_mailbox_sender_t, detail::MailboxSenderDeleter> handle_;
-  std::vector<std::uint8_t> buffer_;
 };
 
 /// The receiver of a Mailbox.
