@@ -164,7 +164,11 @@ fn a_cycle_deactivated_by_its_misses_says_why_and_works_again_when_activated() {
         std::mem::forget(t);
         report
     });
-    wait_for("deactivated", || t.status("/worker").is_some_and(|i| i.status.lifecycle == State::Inactive as u64));
+    // Inactive after having worked: not the inactive of its start, between configure and
+    // activate, which has no cause.
+    wait_for("deactivated", || {
+        t.status("/worker").is_some_and(|i| i.status.lifecycle == State::Inactive as u64 && i.status.steps > 0)
+    });
     let info = t.status("/worker").unwrap();
     assert_eq!(info.cause, "deactivated: deadline: 2 of the last 2 cycles over 2ms");
     // Inactive: no step runs.

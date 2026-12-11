@@ -93,13 +93,13 @@ pub use action::{
 pub use activity::{drive, driver, run, run_all, run_managed, Activity, Loop, Owner, Reports};
 pub use clock::{Clock, ClockDriver, ClockSource, ClockState, Lockstep, DEFAULT_LOCKSTEP_PATIENCE};
 pub use component::{Component, ComponentBuilder, Options, Transitions};
-pub use group::fail_transition;
 pub use crom_core::domain::Domain;
 pub use crom_idl::cdr::{self, Value};
 pub use crom_shm::monotonic_now_ns;
 pub use crom_shm::rt;
 pub use crom_shm::shutdown;
 pub use error::{Error, MessageError};
+pub use group::fail_transition;
 pub use io::{BytesIn, BytesOut, DynIn, DynOut, In, Message, Out, SampleInfo, Viewable};
 pub use log::{console_line, Level, Logger, MAX_LOG_TEXT};
 pub use mailbox::{Mailbox, MailboxBytes, MailboxBytesReceiver, MailboxBytesSender, MailboxReceiver, MailboxSender};
