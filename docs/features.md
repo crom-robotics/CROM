@@ -286,7 +286,7 @@ every component reads. Usually it is the clock of the system. When a simulator o
 recording is the source of time, it is so for every component at once, with nothing to
 set in each of them (no `use_sim_time` per node, no subscription to `/clock`, no thread):
 
-- what is published is stamped with that time, and "now" (`cycle.now_ns`) is that time;
+- what is published is stamped with that time, and "now" (`cycle.now`) is that time;
 - **cycles are instants of that time**: a component at 100 Hz runs a hundred times per
   second of simulation, slower if the simulation is slow, and not at all while it is
   paused;

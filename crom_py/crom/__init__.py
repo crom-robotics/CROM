@@ -106,8 +106,8 @@ class SampleInfo:
 
     #: Sequence number given by its writer, starting at 1. Each writer counts on its own.
     seq: int
-    #: Source timestamp, nanoseconds since the Unix epoch.
-    stamp_ns: int
+    #: Source timestamp, on the clock of the domain: a :class:`Time`.
+    stamp: 'Time'
     #: Which writer of the topic it comes from, among those this input has seen.
     writer: int
 
@@ -209,7 +209,7 @@ class In(_Handle):
         # Decoded straight from shared memory, which stays untouched until the next call.
         view = (ctypes.c_ubyte * size.value).from_address(data.value) if size.value else b''
         value = _decode(self._cls, view)
-        self._value, self._info = value, SampleInfo(info.seq, info.stamp_ns, info.writer)
+        self._value, self._info = value, SampleInfo(info.seq, Time(info.stamp_ns), info.writer)
         return True
 
     def get(self):
@@ -272,7 +272,7 @@ class In(_Handle):
             try:
                 view = (ctypes.c_ubyte * size).from_address(data) if size else b''
                 value = _decode(self._cls, view)
-                sample = SampleInfo(info.contents.seq, info.contents.stamp_ns, info.contents.writer)
+                sample = SampleInfo(info.contents.seq, Time(info.contents.stamp_ns), info.contents.writer)
                 if receive is not None:
                     receive(value, sample)
                 taken.append((value, sample))
@@ -1045,9 +1045,9 @@ class StampedTransform:
 
     #: What takes data in the source frame to the target frame.
     transform: Transform
-    #: The instant it holds at, nanoseconds since the Unix epoch; 0 between frames that
-    #: never move with respect to each other.
-    stamp_ns: int
+    #: The instant it holds at (a :class:`Time`); zero between frames that never move with
+    #: respect to each other.
+    stamp: 'Time'
     #: Whether it is a guess ahead of the latest transform known, made by going on at the
     #: speed the frames had.
     extrapolated: bool
@@ -1201,11 +1201,9 @@ def _to_msg(ns, cls):
 
 
 def _instant(value, what):
-    if isinstance(value, Time):
-        return value.nanoseconds
-    if isinstance(value, bool) or not isinstance(value, int) or not -2**63 <= value < 2**63:
-        raise Error(Status.ARGUMENT, f'{what} must be an instant in nanoseconds (cycle.now_ns)')
-    return value
+    if not isinstance(value, Time):
+        raise Error(Status.ARGUMENT, f'{what} must be a crom.Time (cycle.now)')
+    return value.nanoseconds
 
 
 class Tf(_Handle):
@@ -1216,7 +1214,7 @@ class Tf(_Handle):
         tf = component.tf()
 
         def step(cycle):
-            found = tf.at('map', 'laser', cycle.now_ns)
+            found = tf.at('map', 'laser', cycle.now)
             if found is None:
                 ...  # tf.why says what is missing; ask again in the next cycle
             else:
@@ -1244,18 +1242,18 @@ class Tf(_Handle):
         _lib.check(status)
         self.why = ''
         return StampedTransform(
-            Transform._from_c(found.transform), found.stamp_ns, bool(found.extrapolated))
+            Transform._from_c(found.transform), Time(found.stamp_ns), bool(found.extrapolated))
 
-    def at(self, target, source, when_ns):
+    def at(self, target, source, when):
         """Return what takes data in ``source`` to ``target`` at an instant, or None.
 
-        The instant is in nanoseconds since the Unix epoch, as ``cycle.now_ns``. When the
+        The instant is a :class:`Time`, as ``cycle.now``. When the
         transform is not known, :attr:`why` says what is missing.
         """
         found = _lib.CStampedTransform()
         return self._looked_up(_lib.lib.crom_tf_at(
             self._get(), _lib.text(target, 'the target frame'),
-            _lib.text(source, 'the source frame'), _instant(when_ns, 'when_ns'),
+            _lib.text(source, 'the source frame'), _instant(when, 'when'),
             ctypes.byref(found)), found)
 
     def latest(self, target, source):
@@ -1265,7 +1263,7 @@ class Tf(_Handle):
             self._get(), _lib.text(target, 'the target frame'),
             _lib.text(source, 'the source frame'), ctypes.byref(found)), found)
 
-    def at_through(self, target, target_ns, source, source_ns, fixed):
+    def at_through(self, target, target_at, source, source_at, fixed):
         """Return ``source`` at one instant to ``target`` at another, or None.
 
         It goes through ``fixed``, a frame that does not move meanwhile: where something
@@ -1273,8 +1271,8 @@ class Tf(_Handle):
         """
         found = _lib.CStampedTransform()
         return self._looked_up(_lib.lib.crom_tf_at_through(
-            self._get(), _lib.text(target, 'the target frame'), _instant(target_ns, 'target_ns'),
-            _lib.text(source, 'the source frame'), _instant(source_ns, 'source_ns'),
+            self._get(), _lib.text(target, 'the target frame'), _instant(target_at, 'target_at'),
+            _lib.text(source, 'the source frame'), _instant(source_at, 'source_at'),
             _lib.text(fixed, 'the fixed frame'), ctypes.byref(found)), found)
 
     def update(self):
@@ -1316,13 +1314,13 @@ class Tf(_Handle):
             stamp_ns, ctypes.byref(transform._to_c()), fixed, ctypes.byref(taken)))
         return taken.value
 
-    def set(self, parent, child, stamp_ns, transform):  # noqa: A003 - the name of the operation
+    def set(self, parent, child, stamp, transform):  # noqa: A003 - the name of the operation
         """Tell this buffer, and nobody else, where ``child`` is at an instant.
 
         What a component knows before it comes back on ``/tf``. Returns whether it was
         kept: a transform that makes no sense, or older than what is kept, is not.
         """
-        return self._told(parent, child, _instant(stamp_ns, 'stamp_ns'), transform, False)
+        return self._told(parent, child, _instant(stamp, 'stamp'), transform, False)
 
     def set_static(self, parent, child, transform):
         """Like :meth:`set`, for a transform that holds at every instant."""
@@ -1338,7 +1336,7 @@ class TfBroadcaster(_Handle):
         tf.send_static('base_link', 'laser', crom.Transform.from_translation(0.2, 0.0, 0.3))
 
         def step(cycle):
-            tf.send('odom', 'base_link', cycle.now_ns, crom.Transform.from_xy_yaw(x, y, yaw))
+            tf.send('odom', 'base_link', cycle.now, crom.Transform.from_xy_yaw(x, y, yaw))
     """
 
     _destroy = _lib.lib.crom_tf_broadcaster_destroy
@@ -1349,11 +1347,11 @@ class TfBroadcaster(_Handle):
             raise Error(Status.ARGUMENT, 'a crom.Transform says where a frame is')
         return ctypes.byref(transform._to_c())
 
-    def send(self, parent, child, stamp_ns, transform):
+    def send(self, parent, child, stamp, transform):
         """Tell where ``child`` is with respect to ``parent`` at an instant."""
         _lib.check(_lib.lib.crom_tf_send(
             self._get(), _lib.text(parent, 'the parent frame'), _lib.text(child, 'the child frame'),
-            _instant(stamp_ns, 'stamp_ns'), self._transform(transform)))
+            _instant(stamp, 'stamp'), self._transform(transform)))
 
     def send_static(self, parent, child, transform):
         """Tell where ``child`` is with respect to ``parent``, for good.
@@ -1801,20 +1799,16 @@ class Component(_Handle):
             ctypes.byref(pointer)))
         return Param(pointer, name, kind)
 
-    def now_ns(self):
-        """Return what time it is, in nanoseconds since the Unix epoch.
+    def now(self):
+        """Return what time it is, as a :class:`Time`.
 
         By the clock of the domain: the clock of the system, or what a simulator or a
-        recording that is played back say. Inside a step, ``cycle.now_ns`` is the one to
+        recording that is played back say. Inside a step, ``cycle.now`` is the one to
         use: it is the same for the whole step.
         """
         now = ctypes.c_int64()
         _lib.check(_lib.lib.crom_now_ns(self._get(), ctypes.byref(now)))
-        return now.value
-
-    def now(self):
-        """Return what time it is, as a :class:`Time` (see :meth:`now_ns`)."""
-        return Time(self.now_ns())
+        return Time(now.value)
 
     def tf(self, cycle=None):
         """Return the transforms between frames, to ask where things are: a :class:`Tf`.
@@ -2101,9 +2095,7 @@ class Cycle:
         self._pointer = pointer
         #: Number of this cycle, starting at 1. Cycles that were held count.
         self.number = tick.cycle
-        #: The time of this cycle, nanoseconds since the Unix epoch.
-        self.now_ns = tick.now_ns
-        #: The same, as a :class:`Time`: the same for the whole step.
+        #: The time of this cycle, a :class:`Time`: the same for the whole step.
         self.now = Time(tick.now_ns)
         #: How long after its scheduled time this cycle started, in seconds.
         self.late = tick.late_ns / 1e9

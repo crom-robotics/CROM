@@ -488,7 +488,7 @@ TEST(SmartPtr, parameters_transforms_and_timing_through_pointers)
   auto tf = crom::Tf::make_unique(asker->tf());
   told->send_static("base", "laser", crom::Transform::from_translation(0.5, 0.0, 0.0));
   tf->update();
-  const auto found = tf->at("base", "laser", 0);
+  const auto found = tf->at("base", "laser", crom::Time());
   ASSERT_TRUE(found) << tf->why();
   EXPECT_NEAR(found->transform.translation[0], 0.5, 1e-9);
 

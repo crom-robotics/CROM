@@ -232,7 +232,6 @@ package body Crom is
 
    function Number (C : Cycle) return Interfaces.Unsigned_64 is (C.Number);
 
-   function Now_Ns (C : Cycle) return Interfaces.Integer_64 is (C.Now_Ns);
 
    function Late (C : Cycle) return Duration is (C.Late);
 

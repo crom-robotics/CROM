@@ -91,12 +91,20 @@ package Crom is
 
    Default_Options : constant Options := (others => <>);
 
+   --  An instant of the clock of the domain (D-92): nanoseconds since the Unix epoch, on the
+   --  clock of the system, of a simulator or of a recording. What Now says. A span between
+   --  two is a Time_Span, with a sign, as in Ada.Real_Time. Their arithmetic saturates
+   --  instead of overflowing; the rules are the library's (crom_ns_*), the same in every
+   --  language.
+   type Time is private;
+   type Time_Span is private;
+
    --  Where a value comes from.
    type Sample_Info is record
       --  Sequence number given by its writer, starting at 1. Each writer counts on its own.
       Seq : Interfaces.Unsigned_64 := 0;
-      --  Source timestamp, nanoseconds since the Unix epoch.
-      Stamp_Ns : Interfaces.Integer_64 := 0;
+      --  Source timestamp, on the clock of the domain.
+      Stamp : Time;
       --  Which writer of the topic it comes from, among those the input has seen.
       Writer : Interfaces.Unsigned_64 := 0;
    end record;
@@ -257,13 +265,7 @@ package Crom is
    -- Time --
    ----------
 
-   --  An instant of the clock of the domain (D-92): nanoseconds since the Unix epoch, on the
-   --  clock of the system, of a simulator or of a recording. What Now says. A span between
-   --  two is a Time_Span, with a sign, as in Ada.Real_Time. Their arithmetic saturates
-   --  instead of overflowing; the rules are the library's (crom_ns_*), the same in every
-   --  language.
-   type Time is private;
-   type Time_Span is private;
+   --  Time and Time_Span: declared with Sample_Info, above.
 
    function To_Time (Nanoseconds : Interfaces.Integer_64) return Time;
    function Nanoseconds (T : Time) return Interfaces.Integer_64;
@@ -308,9 +310,6 @@ package Crom is
 
    --  Number of the cycle, starting at 1. Cycles that were held count.
    function Number (C : Cycle) return Interfaces.Unsigned_64;
-
-   --  The time of the cycle, nanoseconds since the Unix epoch: the same for the whole step.
-   function Now_Ns (C : Cycle) return Interfaces.Integer_64;
 
    --  How long after its scheduled time the cycle started.
    function Late (C : Cycle) return Duration;

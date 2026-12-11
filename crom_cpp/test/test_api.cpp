@@ -627,14 +627,14 @@ TEST(Run, the_step_runs_at_the_rate_on_a_picture_of_its_inputs)
       numbers.push_back(cycle.number());
       const bool fresh = input.updated();
       const std::string before = input.get()->data;
-      const std::int64_t now = cycle.now_ns();
+      const crom::Time now = cycle.now();
       // What is published during the step is for the next cycle.
       out.set(text("from " + std::to_string(cycle.number())));
       EXPECT_EQ(input.get()->data, before);
       EXPECT_EQ(other.get(), nullptr);
       EXPECT_FALSE(other.updated());
       EXPECT_TRUE(fresh);
-      EXPECT_EQ(cycle.now_ns(), now);
+      EXPECT_EQ(cycle.now(), now);
       EXPECT_GE(cycle.late(), 0ns);
       seen.push_back(before);
     });
@@ -910,7 +910,7 @@ TEST(Run, a_component_has_cycles_with_a_name_besides_its_main_ones)
   auto told = domain.component("teller").tf_broadcaster();
   auto main_tf = component.tf();
   auto fast_tf = component.tf("fast");
-  told.send("odom", "base", 1'000'000'000, crom::Transform::from_translation(1.0, 0.0, 0.0));
+  told.send("odom", "base", crom::Time::from_nanoseconds(1'000'000'000), crom::Transform::from_translation(1.0, 0.0, 0.0));
   component.run_as("fast", every(1ms).max_cycles(1), crom::Inputs(), [&](crom::Cycle &) {
       EXPECT_TRUE(fast_tf.latest("odom", "base"));
       EXPECT_FALSE(main_tf.latest("odom", "base"));
@@ -1776,7 +1776,7 @@ TEST(Tf, what_one_component_tells_another_finds)
   auto asker = domain.component("asker");
   auto told = teller.tf_broadcaster();
   auto tf = asker.tf();
-  const std::int64_t t0 = 1'000'000'000'000, ms = 1'000'000;
+  const crom::Time t0 = crom::Time::from_nanoseconds(1'000'000'000'000);
 
   // Nothing is known: a lookup gives nothing and says why, at once.
   EXPECT_FALSE(tf.at("odom", "base", t0));
@@ -1784,34 +1784,34 @@ TEST(Tf, what_one_component_tells_another_finds)
 
   told.send_static("base", "laser", crom::Transform::from_translation(0.5, 0.0, 0.0));
   for (int i = 0; i <= 10; ++i) {
-    told.send("odom", "base", t0 + i * 10 * ms, crom::Transform::from_xy_yaw(0.1 * i, 0.0, 0.0));
+    told.send("odom", "base", t0 + crom::Duration(i * 10ms), crom::Transform::from_xy_yaw(0.1 * i, 0.0, 0.0));
   }
   tf.update();
 
   // Between two transforms, through the fixed one.
-  auto found = tf.at("odom", "laser", t0 + 55 * ms);
+  auto found = tf.at("odom", "laser", t0 + crom::Duration(55ms));
   ASSERT_TRUE(found) << tf.why();
   EXPECT_TRUE(tf.why().empty());
   EXPECT_NEAR(found->transform.translation[0], 1.05, 1e-9);
   EXPECT_FALSE(found->extrapolated);
-  EXPECT_EQ(found->stamp_ns, t0 + 55 * ms);
+  EXPECT_EQ(found->stamp, t0 + crom::Duration(55ms));
 
   // A little ahead: a guess, and it says so. Too far ahead: nothing.
-  found = tf.at("odom", "base", t0 + 120 * ms);
+  found = tf.at("odom", "base", t0 + crom::Duration(120ms));
   ASSERT_TRUE(found) << tf.why();
   EXPECT_NEAR(found->transform.translation[0], 1.2, 1e-9);
   EXPECT_TRUE(found->extrapolated);
-  EXPECT_FALSE(tf.at("odom", "base", t0 + 200 * ms));
+  EXPECT_FALSE(tf.at("odom", "base", t0 + crom::Duration(200ms)));
   EXPECT_NE(tf.why().find("the future"), std::string::npos) << tf.why();
-  EXPECT_FALSE(tf.at("odom", "base", t0 - ms));
+  EXPECT_FALSE(tf.at("odom", "base", t0 - crom::Duration(1ms)));
   EXPECT_NE(tf.why().find("the past"), std::string::npos) << tf.why();
 
   // Without guessing it is tf2.
   tf.set_future_extrapolation(0ms);
-  EXPECT_FALSE(tf.at("odom", "base", t0 + 101 * ms));
+  EXPECT_FALSE(tf.at("odom", "base", t0 + crom::Duration(101ms)));
   tf.set_future_extrapolation(1s);
   tf.set_extrapolation_window(20ms);
-  found = tf.at("odom", "base", t0 + 1000 * ms);
+  found = tf.at("odom", "base", t0 + crom::Duration(1000ms));
   ASSERT_TRUE(found) << tf.why();
   EXPECT_NEAR(found->transform.translation[0], 10.0, 1e-6);
 
@@ -1819,8 +1819,8 @@ TEST(Tf, what_one_component_tells_another_finds)
   found = tf.latest("laser", "odom");
   ASSERT_TRUE(found) << tf.why();
   EXPECT_NEAR(found->transform.translation[0], -1.5, 1e-9);
-  EXPECT_EQ(found->stamp_ns, t0 + 100 * ms);
-  found = tf.at_through("laser", t0 + 100 * ms, "laser", t0, "odom");
+  EXPECT_EQ(found->stamp, t0 + crom::Duration(100ms));
+  found = tf.at_through("laser", t0 + crom::Duration(100ms), "laser", t0, "odom");
   ASSERT_TRUE(found) << tf.why();
   EXPECT_NEAR(found->transform.translation[0], -1.0, 1e-9);
   EXPECT_FALSE(tf.latest("odom", "nowhere"));
@@ -1854,7 +1854,7 @@ TEST(Tf, a_buffer_takes_what_its_component_knows)
   auto told = teller.tf_broadcaster();
   auto tf = asker.tf();
   auto other = bystander.tf();
-  const std::int64_t t0 = 1'000'000'000'000;
+  const crom::Time t0 = crom::Time::from_nanoseconds(1'000'000'000'000);
   const auto here = crom::Transform::from_translation(1.0, 2.0, 0.0);
 
   EXPECT_TRUE(tf.set("map", "odom", t0, here));
@@ -1876,7 +1876,7 @@ TEST(Tf, a_buffer_takes_what_its_component_knows)
   none.rotation = {0.0, 0.0, 0.0, 0.0};
   EXPECT_FALSE(tf.set("map", "odom", t0, none));
   EXPECT_FALSE(tf.set("map", "map", t0, here));
-  EXPECT_FALSE(tf.set("map", "odom", t0 - 60'000'000'000, here));
+  EXPECT_FALSE(tf.set("map", "odom", t0 - crom::Duration(60s), here));
 }
 
 TEST(Tf, the_cycles_take_the_transforms_in_and_hold_them_still)
@@ -1886,7 +1886,7 @@ TEST(Tf, the_cycles_take_the_transforms_in_and_hold_them_still)
   auto asker = domain.component("asker");
   auto told = teller.tf_broadcaster();
   auto tf = asker.tf();
-  const std::int64_t t0 = 1'000'000'000'000;
+  const crom::Time t0 = crom::Time::from_nanoseconds(1'000'000'000'000);
   std::vector<double> seen;
   told.send("odom", "base", t0, crom::Transform::from_translation(1.0, 0.0, 0.0));
   const auto report = asker.run(
@@ -1894,7 +1894,7 @@ TEST(Tf, the_cycles_take_the_transforms_in_and_hold_them_still)
       // What is told during the step is for the next cycle.
       const double next = static_cast<double>(cycle.number()) + 1.0;
       told.send(
-        "odom", "base", t0 + static_cast<std::int64_t>(cycle.number()),
+        "odom", "base", t0 + crom::Duration::from_nanoseconds(static_cast<std::int64_t>(cycle.number())),
         crom::Transform::from_translation(next, 0.0, 0.0));
       const auto found = tf.latest("odom", "base");
       ASSERT_TRUE(found) << tf.why();
@@ -1910,13 +1910,13 @@ TEST(Clock, the_time_is_the_one_of_the_domain)
   auto node = domain.component("node");
   const auto wall = std::chrono::duration_cast<std::chrono::nanoseconds>(
     std::chrono::system_clock::now().time_since_epoch()).count();
-  EXPECT_LT(std::abs(node.now_ns() - wall), 1'000'000'000);
+  EXPECT_LT(std::abs(node.now().nanoseconds() - wall), 1'000'000'000);
   // Nobody drives the clock: the instant of a cycle is the time of the system too.
-  std::int64_t seen = 0;
+  crom::Time seen;
   node.run(
     crom::Schedule::every(1ms).max_cycles(1), crom::Inputs(),
-    [&](crom::Cycle & cycle) {seen = cycle.now_ns();});
-  EXPECT_LT(std::abs(seen - wall), 5'000'000'000);
+    [&](crom::Cycle & cycle) {seen = cycle.now();});
+  EXPECT_LT(std::abs(seen.nanoseconds() - wall), 5'000'000'000);
 }
 
 TEST(Tf, transforms_compose_undo_and_move_points)
@@ -2514,7 +2514,6 @@ TEST(Time, a_cycle_says_its_time_as_a_crom_time)
   std::vector<crom::Time> seen;
   component.run(
     every(1ms).max_cycles(3), crom::Inputs(), [&](crom::Cycle & cycle) {
-      EXPECT_EQ(cycle.now().nanoseconds(), cycle.now_ns());
       seen.push_back(cycle.now());
     });
   ASSERT_EQ(seen.size(), 3u);

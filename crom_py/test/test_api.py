@@ -435,7 +435,7 @@ def test_the_step_runs_at_the_rate_on_a_picture_of_its_inputs(domain):
         # What is published during the step is for the next cycle.
         out.set(String(data=f'from {cycle.number}'))
         assert reader.get().data == before and other.get() is None and not other.updated()
-        assert cycle.late >= 0 and cycle.now_ns > 0
+        assert cycle.late >= 0 and cycle.now.nanoseconds > 0
         seen.append((cycle.number, before, fresh))
 
     start = time.monotonic()
@@ -1404,7 +1404,7 @@ def test_a_step_reads_a_parameter_like_an_input(domain):
     assert seen == [1.0, 1.0, 3.0, 3.0, 3.0]
 
 
-T0, MS = 1_000_000_000_000, 1_000_000
+T0, MS = crom.Time(1_000_000_000_000), crom.Duration(0.001)
 
 
 def test_what_one_component_tells_another_finds(domain):
@@ -1423,7 +1423,7 @@ def test_what_one_component_tells_another_finds(domain):
     found = tf.at('odom', 'laser', T0 + 55 * MS)
     assert tf.why == ''
     assert found.transform.translation == pytest.approx((1.05, 0.0, 0.0))
-    assert (found.stamp_ns, found.extrapolated) == (T0 + 55 * MS, False)
+    assert (found.stamp, found.extrapolated) == (T0 + 55 * MS, False)
 
     # A little ahead: a guess, and it says so. Too far ahead, or too old: nothing.
     found = tf.at('odom', 'base', T0 + 120 * MS)
@@ -1440,7 +1440,7 @@ def test_what_one_component_tells_another_finds(domain):
 
     # The latest, the other way round, and through a frame that stands still.
     found = tf.latest('laser', 'odom')
-    assert found.transform.translation[0] == pytest.approx(-1.5) and found.stamp_ns == T0 + 100 * MS
+    assert found.transform.translation[0] == pytest.approx(-1.5) and found.stamp == T0 + 100 * MS
     found = tf.at_through('laser', T0 + 100 * MS, 'laser', T0, 'odom')
     assert found.transform.translation[0] == pytest.approx(-1.0)
     assert tf.latest('odom', 'nowhere') is None and "'nowhere' does not exist" in tf.why
@@ -1509,7 +1509,7 @@ def test_a_buffer_takes_what_its_component_knows(domain):
     # Not kept: no rotation, its own parent, older than the cache.
     assert not tf.set('map', 'odom', T0, crom.Transform((0, 0, 0), (0, 0, 0, 0)))
     assert not tf.set('map', 'map', T0, here)
-    assert not tf.set('map', 'odom', T0 - 60_000_000_000, here)
+    assert not tf.set('map', 'odom', T0 - crom.Duration(60), here)
     assert status_of(tf.set, 'map', 'odom', 1.5, here) == crom.Status.ARGUMENT
     assert status_of(tf.set, 'map', 'odom', T0, None) == crom.Status.ARGUMENT
     assert status_of(tf.set_static, 7, 'odom', here) == crom.Status.ARGUMENT
@@ -1557,7 +1557,7 @@ def test_the_cycles_take_the_transforms_in_and_hold_them_still(domain):
     def step(cycle):
         # What is told during the step is for the next cycle.
         told.send(
-            'odom', 'base', T0 + cycle.number, crom.Transform.from_translation(cycle.number + 1, 0, 0))
+            'odom', 'base', T0 + crom.Duration(nanoseconds=cycle.number), crom.Transform.from_translation(cycle.number + 1, 0, 0))
         seen.append(tf.latest('odom', 'base').transform.translation[0])
 
     report = asker.run(step, period=0.001, max_cycles=3, handle_signals=False)
@@ -1567,13 +1567,13 @@ def test_the_cycles_take_the_transforms_in_and_hold_them_still(domain):
 
 def test_the_time_is_the_one_of_the_domain(domain):
     node = domain.component('node')
-    assert abs(node.now_ns() - time.time_ns()) < 1_000_000_000
+    assert abs(node.now().nanoseconds - time.time_ns()) < 1_000_000_000
     seen = []
-    node.run(lambda cycle: seen.append(cycle.now_ns), period=0.001, max_cycles=1,
+    node.run(lambda cycle: seen.append(cycle.now.nanoseconds), period=0.001, max_cycles=1,
              handle_signals=False)
     assert abs(seen[0] - time.time_ns()) < 5_000_000_000
     node.close()
-    assert status_of(node.now_ns) == crom.Status.ARGUMENT
+    assert status_of(node.now) == crom.Status.ARGUMENT
 
 
 def test_transforms_compose_undo_and_move_points():
@@ -2055,7 +2055,7 @@ def test_time_and_duration_follow_the_rules_of_the_core(domain):
     # A cycle says its time; a transform takes it as an instant.
     component = domain.component('clock')
     seen = []
-    component.run(lambda cycle: seen.append((cycle.now, cycle.now_ns)), hz=1000, max_cycles=3,
+    component.run(lambda cycle: seen.append((cycle.now, cycle.now.nanoseconds)), hz=1000, max_cycles=3,
                   handle_signals=False)
     assert all(now.nanoseconds == ns for now, ns in seen) and seen[0][0] < seen[2][0]
     assert component.now() - seen[2][0] < crom.Duration(5.0)

@@ -68,7 +68,7 @@ package body Crom.Topics is
    end To_Ns;
 
    function To_Info (Info : Crom.C.Sample_Info) return Sample_Info is
-     (Seq => Info.Seq, Stamp_Ns => Info.Stamp_Ns, Writer => Info.Writer);
+     (Seq => Info.Seq, Stamp => To_Time (Info.Stamp_Ns), Writer => Info.Writer);
 
    ------------
    -- Output --

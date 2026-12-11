@@ -126,7 +126,7 @@ scan.set_max_age(Some(Duration::from_millis(150)));
 let schedule = Schedule::hz(100.0).expect("a valid rate");
 let report = component.run(schedule, (&mut scan, &mut cmd), |ctx, (scan, cmd)| {
     let reading = scan.get()?.expect("the contract says there is one");
-    cmd.set(&compute(reading, ctx.now_ns()))?;
+    cmd.set(&compute(reading, ctx.now()))?;
     Ok(())
 })?;
 ```
@@ -134,7 +134,7 @@ let report = component.run(schedule, (&mut scan, &mut cmd), |ctx, (scan, cmd)| {
 `ctx.now()` is a `crom::Time`, an instant of the clock of the domain; what is between two is a
 `crom::Duration`, with a sign (`std::time::Duration` has none). Their arithmetic saturates
 instead of overflowing, and `to_msg()` / `from_msg()` give the seconds and nanoseconds of
-`builtin_interfaces`. `ctx.now_ns()` is the same as nanoseconds.
+`builtin_interfaces`.
 
 - **A picture of the inputs.** What each input held when the cycle began is what `get`,
   `view`, `updated` and `info` give during the whole step, whatever is published
@@ -464,9 +464,9 @@ complete programs.
 ## Time
 
 ```rust
-let now = component.now_ns();          // outside a step
+let now = component.now();          // outside a step
 component.run(schedule, (), |ctx, _| {
-    let now = ctx.now_ns();            // the instant of the cycle: the same for the whole step
+    let now = ctx.now();            // the instant of the cycle: the same for the whole step
     Ok(())
 })?;
 ```
@@ -474,19 +474,19 @@ component.run(schedule, (), |ctx, _| {
 The time is that of the clock of the domain (`component.clock()`): the clock of the
 system, or what a simulator or a recording that is played back say, for every component
 at once. Outputs stamp what they publish with it, cycles are its instants, and freshness
-(`set_max_age`, `get_fresh`, `clock.age_of(info.stamp_ns)`) is judged by it. How long a
+(`set_max_age`, `get_fresh`, `clock.age_of(info.stamp)`) is judged by it. How long a
 step takes is measured with the monotonic clock. `crom::ClockDriver` is for whoever is a
-source of time (a bridge to a simulator): `claim`, then `set(now_ns, pace)`.
+source of time (a bridge to a simulator): `claim`, then `set(now, pace)`.
 
 `crom::Lockstep` is a source of time that waits for the components:
 
 ```rust
-let mut time = crom::Lockstep::claim(&domain, crom::ClockSource::Simulation, start_ns)?
+let mut time = crom::Lockstep::claim(&domain, crom::ClockSource::Simulation, start)?
     .expect("nobody else drives the clock");
 loop {
     // ... publish what belongs to this instant ...
     let next = time.run_due(&|| false)?;      // the cycles due now, one at a time, in order
-    time.advance(next.unwrap_or(time.now_ns() + step_ns));
+    time.advance(next.unwrap_or(time.now() + step));
 }
 ```
 
@@ -502,13 +502,13 @@ use crom::Transform;
 // Telling where frames are.
 let mut tf = component.tf_broadcaster()?;
 tf.send_static("base_link", "laser", Transform::from_translation(0.2, 0.0, 0.3))?;   // once
-tf.send("odom", "base_link", ctx.now_ns(), Transform::from_xy_yaw(x, y, yaw))?;       // in the step
+tf.send("odom", "base_link", ctx.now(), Transform::from_xy_yaw(x, y, yaw))?;       // in the step
 
 // Asking.
 let mut tf = component.tf()?;
 component.run(schedule, &mut tf, |ctx, tf| {
-    match tf.at("map", "laser", ctx.now_ns()) {
-        Ok(found) => { /* found.transform, found.stamp_ns, found.extrapolated */ }
+    match tf.at("map", "laser", ctx.now()) {
+        Ok(found) => { /* found.transform, found.stamp, found.extrapolated */ }
         Err(why) => { /* TfError::UnknownFrame, NotConnected or Extrapolation: ask again later */ }
     }
     Ok(())

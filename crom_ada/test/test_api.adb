@@ -798,7 +798,7 @@ procedure Test_Api is
          M, Again : Std_Msgs.String_Msg.Message;
          Fresh    : Boolean;
          New_One  : constant Boolean := Strings.Updated (In_1);
-         Now      : constant Interfaces.Integer_64 := C.Now_Ns;
+         Now      : constant Crom.Time := C.Now;
       begin
          Strings.Get (In_1, M, Fresh);
          --  What is published during the step is for the next cycle.
@@ -808,7 +808,7 @@ procedure Test_Api is
          Check (New_One, "the cycle began without news");
          Strings.Get (Other, Again, Fresh);
          Check (not Fresh and then not Strings.Updated (Other), "an input nobody writes");
-         Check (C.Number = Last + 1 and then C.Now_Ns = Now and then C.Late >= 0.0, "what the cycle knows");
+         Check (C.Number = Last + 1 and then Crom."=" (C.Now, Now) and then C.Late >= 0.0, "what the cycle knows");
          Last := C.Number;
          if C.Number <= 2 then
             Append (Log, M.data);

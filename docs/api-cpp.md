@@ -170,7 +170,7 @@ scan.set_max_age(150ms);
 const auto report = component.run(
   crom::Schedule::hz(100.0), crom::Inputs(scan), [&](crom::Cycle & cycle) {
     const auto * reading = scan.get();      // never null here: the contract says so
-    cmd.set(compute(*reading, cycle.now_ns()));
+    cmd.set(compute(*reading, cycle.now()));
   });
 ```
 
@@ -225,8 +225,6 @@ const crom::Time now = cycle.now();
 if (now - last_seen > crom::Duration(500ms)) {/* stale */}
 msg.header.stamp = now.to_msg<builtin_interfaces::msg::Time>();
 ```
-
-`cycle.now_ns()` is the same as nanoseconds.
 
 ### A life cycle
 
@@ -434,7 +432,7 @@ bytes): `component.serve_action_goals<A>(name)` gives a `GoalsServer<A>` with
 
 ## Time
 
-`component.now_ns()` and, inside a step, `cycle.now_ns()` (the same for the whole step)
+`component.now()` and, inside a step, `cycle.now()` (the same for the whole step)
 are the time of the domain: the clock of the system, or what a simulator or a recording
 that is played back say, for every component at once. What is published is stamped with
 it, cycles are its instants and freshness is judged by it; nothing has to be set in the
@@ -446,20 +444,20 @@ component.
 // Telling where frames are.
 auto told = component.tf_broadcaster();
 told.send_static("base_link", "laser", crom::Transform::from_translation(0.2, 0.0, 0.3));  // once
-told.send("odom", "base_link", cycle.now_ns(), crom::Transform::from_xy_yaw(x, y, yaw));    // in the step
+told.send("odom", "base_link", cycle.now(), crom::Transform::from_xy_yaw(x, y, yaw));    // in the step
 
 // Asking.
 auto tf = component.tf();
 component.run(schedule, crom::Inputs(), [&](crom::Cycle & cycle) {
-    if (const auto found = tf.at("map", "laser", cycle.now_ns())) {
-      // found->transform, found->stamp_ns, found->extrapolated
+    if (const auto found = tf.at("map", "laser", cycle.now())) {
+      // found->transform, found->stamp, found->extrapolated
     } else {
       // tf.why() says what is missing: ask again in the next cycle
     }
   });
 ```
 
-`tf.at(target, source, when_ns)` is what takes data in `source` to `target` at an instant,
+`tf.at(target, source, when)` is what takes data in `source` to `target` at an instant,
 interpolated between the two transforms that surround it, as `tf2` does; `tf.latest(target,
 source)` is the latest there is; `tf.at_through(...)` goes through a frame that does not
 move, for "where is now what I saw then". They return a `std::optional`: a transform that
@@ -475,7 +473,7 @@ between the transforms of the slowest frame on the way if that is further (75 ms
 frame told at 20 Hz). `tf.set_future_extrapolation(..)` changes the 50 ms, and zero turns
 it off; `set_extrapolation_window` is the stretch of the past the speed
 is measured over, and `set_cache` how long transforms are kept (ten seconds).
-`tf.set(parent, child, stamp_ns, transform)` and `tf.set_static(..)` tell this buffer, and
+`tf.set(parent, child, stamp, transform)` and `tf.set_static(..)` tell this buffer, and
 nobody else, what its component already knows, before it comes back on `/tf`.
 `tf_broadcaster.cpp` and `tf_listener.cpp` in `crom_examples` are complete programs.
 

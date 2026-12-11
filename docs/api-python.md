@@ -124,7 +124,7 @@ scan.max_age = 0.15
 
 def step(cycle):
     reading = scan.get()          # never None here: the contract says so
-    cmd.set(compute(reading, cycle.now_ns))
+    cmd.set(compute(reading, cycle.now))
 
 report = component.run(step, hz=20.0, inputs=[scan])
 ```
@@ -160,7 +160,6 @@ report = component.run(step, hz=20.0, inputs=[scan])
 `crom.Time`, an instant of the clock of the domain; what is between two is a `crom.Duration`
 (`crom.Duration(0.5)` is half a second), with a sign. Their arithmetic saturates instead of
 overflowing, and `to_msg()` / `from_msg()` convert to and from `builtin_interfaces`.
-`cycle.now_ns` is the same as nanoseconds.
 `crom.request_shutdown()` ends every run of the process. Python is never real time, and
 real-time scheduling is not offered in it: expect a jitter of the order of a millisecond
 (`metronome_py` in `crom_examples` measures it).
@@ -344,7 +343,7 @@ A server that pursues **several goals at once** has them by name (16 bytes):
 
 ## Time
 
-`component.now_ns()` and, inside a step, `cycle.now_ns` (the same for the whole step) are
+`component.now()` and, inside a step, `cycle.now` (the same for the whole step) are
 the time of the domain: the clock of the system, or what a simulator or a recording that
 is played back say, for every component at once. What is published is stamped with it,
 cycles are its instants and freshness is judged by it; nothing has to be set in the
@@ -361,15 +360,15 @@ told.send_static('base_link', 'laser', crom.Transform.from_translation(0.2, 0.0,
 tf = component.tf()
 
 def step(cycle):
-    told.send('odom', 'base_link', cycle.now_ns, crom.Transform.from_xy_yaw(x, y, yaw))
-    found = tf.at('map', 'laser', cycle.now_ns)
+    told.send('odom', 'base_link', cycle.now, crom.Transform.from_xy_yaw(x, y, yaw))
+    found = tf.at('map', 'laser', cycle.now)
     if found is None:
         ...  # tf.why says what is missing: ask again in the next cycle
     else:
-        ...  # found.transform, found.stamp_ns, found.extrapolated
+        ...  # found.transform, found.stamp, found.extrapolated
 ```
 
-`tf.at(target, source, when_ns)` is what takes data in `source` to `target` at an instant,
+`tf.at(target, source, when)` is what takes data in `source` to `target` at an instant,
 interpolated between the two transforms that surround it, as `tf2` does; `tf.latest(target,
 source)` is the latest there is; `tf.at_through(...)` goes through a frame that does not
 move, for "where is now what I saw then". They return `None` when the transform is not
@@ -385,7 +384,7 @@ between the transforms of the slowest frame on the way if that is further (75 ms
 frame told at 20 Hz). `tf.set_future_extrapolation(seconds)` changes the 50 ms, and zero
 turns it off; `set_extrapolation_window` is the stretch of the past the speed
 is measured over, and `set_cache` how long transforms are kept (ten seconds).
-`tf.set(parent, child, stamp_ns, transform)` and `tf.set_static(..)` tell this buffer, and
+`tf.set(parent, child, stamp, transform)` and `tf.set_static(..)` tell this buffer, and
 nobody else, what its component already knows, before it comes back on `/tf`.
 `tf_broadcaster.py` and `tf_listener.py` in `crom_examples` are complete programs.
 
