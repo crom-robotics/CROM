@@ -134,6 +134,7 @@ impl<'a> Activity<'a> {
         if let Some(e) = failure {
             return Err(e);
         }
+        crate::describe::owns(self.cycle.described(), &mut ports);
         self.steps = Some(Box::new(move |cycle: &mut Cycle| cycle.run_steps(&mut ports, &mut step)));
         Ok(self)
     }
@@ -196,7 +197,8 @@ impl<'a> Loop<'a> {
     pub fn run_alone(self) -> Result<SequenceReport, Error> {
         let Loop { owner, schedule, stages } = self;
         let _running = Running::enter(&owner);
-        Sequence::from_loop(stages).run_until(schedule, None)
+        // Alone, a loop is a sequence: it belongs to no run.
+        Sequence::from_loop(stages).run_until(schedule, None, None)
     }
 
     /// Adds a component at the end of the loop, as [`Sequence::add`] does.
@@ -351,6 +353,7 @@ pub fn drive(
     }
     let together = Arc::new(AtomicBool::new(false));
     driver.end_with(&together);
+    driver.set_role("drives the life cycle");
     std::thread::scope(|threads| {
         let activity_threads: Vec<_> = activities
             .into_iter()
@@ -378,7 +381,11 @@ pub fn drive(
                     let result = {
                         let _running = Running::enter(&owner);
                         // The signals are for the thread that drives the run.
-                        Sequence::from_loop(stages).run_until(schedule.handle_signals(false), Some(&together))
+                        Sequence::from_loop(stages).run_until(
+                            schedule.handle_signals(false),
+                            Some(&together),
+                            Some(&owner.name),
+                        )
                     };
                     together.store(true, Ordering::SeqCst);
                     result

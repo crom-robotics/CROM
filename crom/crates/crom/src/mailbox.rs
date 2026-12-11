@@ -283,6 +283,10 @@ impl<T: Message> MailboxReceiver<T> {
 }
 
 impl<T: Message> Port for MailboxReceiver<T> {
+    fn port_kind(&self) -> &'static str {
+        "mailbox receiver"
+    }
+
     fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
         Ok(PortState::Ready)
     }
@@ -299,6 +303,10 @@ impl<T: Message> Port for MailboxReceiver<T> {
 }
 
 impl Port for MailboxBytesReceiver {
+    fn port_kind(&self) -> &'static str {
+        "mailbox receiver"
+    }
+
     fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
         Ok(PortState::Ready)
     }
@@ -316,6 +324,10 @@ impl Port for MailboxBytesReceiver {
 
 // A sender goes with any step: it belongs to nobody.
 impl<T: Message> Port for MailboxSender<T> {
+    fn port_kind(&self) -> &'static str {
+        "mailbox sender"
+    }
+
     fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
         Ok(PortState::Ready)
     }
@@ -328,6 +340,10 @@ impl<T: Message> Port for MailboxSender<T> {
 }
 
 impl Port for MailboxBytesSender {
+    fn port_kind(&self) -> &'static str {
+        "mailbox sender"
+    }
+
     fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
         Ok(PortState::Ready)
     }

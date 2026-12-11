@@ -82,6 +82,10 @@ pub struct Cycle {
     pub deadline: Duration,
     /// It runs under real-time scheduling, with the priority its deadline gives.
     pub realtime: bool,
+    /// The loop it is a stage of (D-87).
+    pub in_loop: Option<String>,
+    /// The ports given to it as its own (an activity, a stage of a loop): `output /cmd`.
+    pub owns: Vec<String>,
 }
 
 /// What a component declares.
@@ -146,9 +150,18 @@ fn map<'a>(node: &'a Yaml, at: &str, errors: &mut Vec<String>) -> &'a [(String, 
 
 fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) -> Option<Cycle> {
     let (mut period, mut deadline, mut realtime) = (None, None, false);
+    let (mut in_loop, mut owns) = (None, Vec::new());
     for (key, value) in map(node, at, errors) {
+        if key == "owns" {
+            match value {
+                Yaml::List(items) => owns = items.iter().map(|i| unquoted(i).into_owned()).collect(),
+                _ => errors.push(format!("{at}.owns: expected a list, as [output /cmd]")),
+            }
+            continue;
+        }
         let text = scalar(value);
         match (key.as_str(), text) {
+            ("loop", Some(t)) => in_loop = Some(t),
             ("rate", Some(t)) => match t.parse::<f64>() {
                 Ok(hz) if hz.is_finite() && hz > 0.0 && hz <= 1e9 => period = Some(Duration::from_secs_f64(1.0 / hz)),
                 _ => errors.push(format!("{at}.rate: '{t}' is not a rate in hertz")),
@@ -166,7 +179,7 @@ fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) 
         errors.push(format!("{at}: 'rate' is missing"));
         return None;
     };
-    Some(Cycle { name, period, deadline: deadline.unwrap_or(period), realtime })
+    Some(Cycle { name, period, deadline: deadline.unwrap_or(period), realtime, in_loop, owns })
 }
 
 fn port(node: &Yaml, at: &str, kind: &str, errors: &mut Vec<String>) -> Port {
@@ -447,8 +460,14 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
                 for reader in &users {
                     let Some(age) = reader.ports[use_][name].max_age else { continue };
                     for writer in &owners {
-                        let Some(fastest) = writer.cycles.iter().map(|c| c.period).min() else { continue };
-                        let worst = writer.worst().unwrap_or(fastest);
+                        // The cycle that owns the output (an activity, a stage of a loop) is the
+                        // one that writes it; otherwise, any of the component's.
+                        let output = format!("output {name}");
+                        let owning: Vec<&Cycle> = writer.cycles.iter().filter(|c| c.owns.contains(&output)).collect();
+                        let writing: Vec<&Cycle> =
+                            if owning.is_empty() { writer.cycles.iter().collect() } else { owning };
+                        let Some(fastest) = writing.iter().map(|c| c.period).min() else { continue };
+                        let worst = writing.iter().map(|c| c.period + c.deadline).max().unwrap_or(fastest);
                         if age < fastest {
                             out.push(error(format!(
                                 "{} reads {name} with max_age {}: {} writes it every {}, so it is often older",

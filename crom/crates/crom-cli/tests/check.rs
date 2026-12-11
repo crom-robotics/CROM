@@ -59,7 +59,14 @@ fn comp(fqn: &str) -> Component {
 }
 
 fn cycle(mut c: Component, period_ms: u64, deadline_ms: u64) -> Component {
-    c.cycles.push(Cycle { name: None, period: MS(period_ms), deadline: MS(deadline_ms), realtime: false });
+    c.cycles.push(Cycle {
+        name: None,
+        period: MS(period_ms),
+        deadline: MS(deadline_ms),
+        realtime: false,
+        in_loop: None,
+        owns: Vec::new(),
+    });
     c
 }
 
@@ -142,6 +149,8 @@ crom__describe:
       slow:
         rate: 0.5
         start: inactive
+        loop: background
+        owns: [output /status, shared writer plan]
     inputs:
       /scan:
         type: sensor_msgs/msg/LaserScan
@@ -187,9 +196,16 @@ fn a_description_is_read_whole() {
     assert_eq!(
         c.cycles,
         [
-            Cycle { name: None, period: MS(10), deadline: MS(5), realtime: true },
+            Cycle { name: None, period: MS(10), deadline: MS(5), realtime: true, in_loop: None, owns: vec![] },
             // Without a deadline, its period.
-            Cycle { name: Some("slow".into()), period: MS(2000), deadline: MS(2000), realtime: false },
+            Cycle {
+                name: Some("slow".into()),
+                period: MS(2000),
+                deadline: MS(2000),
+                realtime: false,
+                in_loop: Some("background".into()),
+                owns: vec!["output /status".into(), "shared writer plan".into()],
+            },
         ]
     );
     let scan = &c.ports["inputs"]["/scan"];
@@ -462,6 +478,23 @@ fn freshness_is_checked_against_the_rate_and_the_deadline_of_the_writer() {
     let e = errors(&s);
     assert_eq!(e.len(), 1, "{e:#?}");
     assert!(e[0].contains("/b writes it every 1s"));
+}
+
+#[test]
+fn freshness_is_judged_by_the_activity_that_writes_the_output() {
+    // A component with a fast activity and a slow one; the slow one owns /plan (D-87). A
+    // reader of /plan that wants it at most 50 ms old is wrong, whatever the fast one does.
+    let mut writer = cycle(cycle(output(comp("/robot"), "/plan"), 10, 10), 500, 100);
+    writer.cycles[1].name = Some("plan".into());
+    writer.cycles[1].owns = vec!["output /plan".into()];
+    let reader = aged(input(comp("/ctrl"), "/plan"), "/plan", 50);
+    let e = errors(&setup(vec![writer.clone(), reader.clone()]));
+    assert_eq!(e.len(), 1, "{e:#?}");
+    assert!(e[0].contains("/robot writes it every 500ms, so it is often older"), "{e:?}");
+    // Owned by the fast one instead: fresh enough.
+    writer.cycles[1].owns.clear();
+    writer.cycles[0].owns = vec!["output /plan".into()];
+    assert!(check(&setup(vec![writer, reader])).is_empty());
 }
 
 #[test]

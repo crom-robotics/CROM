@@ -1241,6 +1241,10 @@ impl<T: Viewable> In<T> {
 }
 
 impl<T: Message> Port for In<T> {
+    fn port_kind(&self) -> &'static str {
+        "input"
+    }
+
     fn prepare_realtime(&mut self) -> Result<(), Error> {
         self.raw.prepare_realtime();
         Ok(())
@@ -1465,6 +1469,10 @@ impl DynIn {
 }
 
 impl Port for DynIn {
+    fn port_kind(&self) -> &'static str {
+        "input"
+    }
+
     fn prepare_realtime(&mut self) -> Result<(), Error> {
         self.raw.prepare_realtime();
         Ok(())
@@ -1681,6 +1689,10 @@ impl BytesIn {
 }
 
 impl Port for BytesIn {
+    fn port_kind(&self) -> &'static str {
+        "input"
+    }
+
     fn prepare_realtime(&mut self) -> Result<(), Error> {
         self.raw.prepare_realtime();
         Ok(())
@@ -1714,6 +1726,10 @@ impl Port for BytesIn {
 
 // Outputs take part in a cycle so that they can be handed to it with the inputs.
 impl<T: Message> Port for Out<T> {
+    fn port_kind(&self) -> &'static str {
+        "output"
+    }
+
     fn prepare_realtime(&mut self) -> Result<(), Error> {
         self.raw.prepare_realtime()
     }
@@ -1737,6 +1753,10 @@ impl<T: Message> Port for Out<T> {
 }
 
 impl Port for DynOut {
+    fn port_kind(&self) -> &'static str {
+        "output"
+    }
+
     fn prepare_realtime(&mut self) -> Result<(), Error> {
         self.raw.prepare_realtime()
     }
@@ -1760,6 +1780,10 @@ impl Port for DynOut {
 }
 
 impl Port for BytesOut {
+    fn port_kind(&self) -> &'static str {
+        "output"
+    }
+
     fn prepare_realtime(&mut self) -> Result<(), Error> {
         self.raw.prepare_realtime()
     }

@@ -111,6 +111,12 @@ pub trait Port {
     /// Fully qualified topic name.
     fn port_topic(&self) -> &str;
 
+    /// What it is, for the description of the program (`--crom-describe`): `input`,
+    /// `output`, `shared writer`... Empty for what is not told (a buffer of transforms).
+    fn port_kind(&self) -> &'static str {
+        ""
+    }
+
     /// Bookkeeping that may make system calls, done while the cycle waits for the next
     /// one and only if there is time: never inside a step (D-47). Nothing by default.
     fn between_cycles(&mut self) {}
@@ -154,6 +160,10 @@ impl<P: Port + ?Sized> Port for &mut P {
 
     fn port_topic(&self) -> &str {
         (**self).port_topic()
+    }
+
+    fn port_kind(&self) -> &'static str {
+        (**self).port_kind()
     }
 
     fn between_cycles(&mut self) {
@@ -1520,6 +1530,19 @@ impl Cycle {
         }
     }
 
+    // Its number in the description of the program, when it is asked for.
+    pub(crate) fn described(&self) -> Option<usize> {
+        self.described
+    }
+
+    /// Says what these cycles are in their process, for `crom ps`: `loop rt`, `drives the
+    /// life cycle`.
+    pub(crate) fn set_role(&self, role: &str) {
+        if let Some(status) = &self.status {
+            status.set_role(role);
+        }
+    }
+
     // Keeps the first failure of code for a transition: the next `begin` gives it.
     fn fail(&mut self, reason: String) {
         if self.failed.is_none() {
@@ -1950,6 +1973,10 @@ impl Port for OutsideTheStep<'_> {
         self.0.port_topic()
     }
 
+    fn port_kind(&self) -> &'static str {
+        self.0.port_kind()
+    }
+
     fn between_cycles(&mut self) {
         self.0.between_cycles();
     }
@@ -2254,7 +2281,7 @@ impl<'a> Sequence<'a> {
     /// The state `schedule` starts in is the one its components start in; the sequence
     /// itself always runs.
     pub fn run(self, schedule: Schedule) -> Result<SequenceReport, Error> {
-        self.run_until(schedule, None)
+        self.run_until(schedule, None, None)
     }
 
     // Runs it, also until `together` is set: the other activities and loops of a run.
@@ -2262,6 +2289,7 @@ impl<'a> Sequence<'a> {
         self,
         schedule: Schedule,
         together: Option<&Arc<std::sync::atomic::AtomicBool>>,
+        looped: Option<&str>,
     ) -> Result<SequenceReport, Error> {
         let mut stages = Vec::with_capacity(self.stages.len());
         for (name, setup, make) in self.stages {
@@ -2276,8 +2304,16 @@ impl<'a> Sequence<'a> {
             whole.end_with(together);
         }
         // The time of the sequence is the time of its components.
-        for (_, stage) in &stages {
+        for (_, stage) in &mut stages {
             whole.lead(stage.cycle());
+            // A loop of a run (D-87): what `crom ps` and the description say of each stage.
+            if let Some(name) = looped {
+                stage.cycle().set_role(&format!("loop {name}"));
+                crate::describe::in_loop(stage.cycle().described, name);
+                let mut owned = Vec::new();
+                stage.each_port(&mut |port| owned.push(crate::describe::port_line(port)));
+                crate::describe::owned(stage.cycle().described, owned);
+            }
         }
         loop {
             match whole.begin(&mut StagePorts(&mut stages))? {

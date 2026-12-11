@@ -254,6 +254,9 @@ pub struct CycleRow {
     pub stalled: bool,
     /// Why a reaction took it out of work (deadlines missed, an input stale); empty if none.
     pub cause: String,
+    /// What the cycles are in their process (`loop rt`, `drives the life cycle`); empty if
+    /// nothing particular.
+    pub role: String,
 }
 
 impl CycleRow {
@@ -263,11 +266,21 @@ impl CycleRow {
         let quiet = now_mono_ns.saturating_sub(status.updated_mono_ns);
         // Only a component that is working can be stuck in a step.
         let working = matches!(crom::State::from_code(status.lifecycle), Some(crom::State::Active) | None);
-        CycleRow { status, stalled: working && status.state != CYCLE_STOPPED && quiet > patience, cause: String::new() }
+        CycleRow {
+            status,
+            stalled: working && status.state != CYCLE_STOPPED && quiet > patience,
+            cause: String::new(),
+            role: String::new(),
+        }
     }
 
     pub(crate) fn with_cause(mut self, cause: &str) -> Self {
         self.cause = cause.to_string();
+        self
+    }
+
+    pub(crate) fn with_role(mut self, role: &str) -> Self {
+        self.role = role.to_string();
         self
     }
 
@@ -308,7 +321,7 @@ impl CycleRow {
             s.skipped,
             human_short(s.last_step_ns),
             human_short(s.max_step_ns)
-        )
+        ) + &if self.role.is_empty() { String::new() } else { format!(" [{}]", self.role) }
     }
 }
 
@@ -357,7 +370,7 @@ pub fn nodes(view: &View) -> Vec<NodeRow> {
             services: 0,
             cycle: None,
         });
-        row.cycle = Some(CycleRow::new(info.status, view.mono_ns).with_cause(&info.cause));
+        row.cycle = Some(CycleRow::new(info.status, view.mono_ns).with_cause(&info.cause).with_role(&info.role));
     }
     let mut outside: BTreeMap<(String, String, String), NodeRow> = BTreeMap::new();
     for e in view.outside_entries() {
@@ -432,7 +445,7 @@ fn cycle_json(c: &CycleRow) -> String {
     let seconds = |ns: u64| ns as f64 / 1e9;
     format!(
         "{{\"state\":{},\"lifecycle\":{},\"rt_priority\":{},\"period\":{},\"deadline\":{},\"cycle\":{},\"steps\":{},\"held\":{},\"deadline_misses\":{},\
-         \"skipped\":{},\"last_step\":{},\"max_step\":{},\"last_late\":{},\"max_late\":{},\"cause\":{}}}",
+         \"skipped\":{},\"last_step\":{},\"max_step\":{},\"last_late\":{},\"max_late\":{},\"cause\":{},\"role\":{}}}",
         json_string(c.state()),
         c.lifecycle().map_or("null".into(), |l| json_string(l.name())),
         if s.rt_priority > 0 { s.rt_priority.to_string() } else { "null".into() },
@@ -447,7 +460,8 @@ fn cycle_json(c: &CycleRow) -> String {
         seconds(s.max_step_ns),
         seconds(s.last_late_ns),
         seconds(s.max_late_ns),
-        if c.cause.is_empty() { "null".into() } else { json_string(&c.cause) }
+        if c.cause.is_empty() { "null".into() } else { json_string(&c.cause) },
+        if c.role.is_empty() { "null".into() } else { json_string(&c.role) }
     )
 }
 

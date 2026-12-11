@@ -169,6 +169,20 @@ fn run_program(which: &str) {
             sequence.add(&controller, &mut reading, never).unwrap().cycle("fast").hz(50.0);
             sequence.run(hz(100.0)).unwrap();
         }
+        "activities" => {
+            // An activity that owns an output and a shared reader; a loop whose stage owns
+            // an output (D-87).
+            let mut base = component("base");
+            let cmd = text_out(&mut base, "/cmd");
+            let speed = crom::SharedBytes::new("speed", 64);
+            let mut control = base.activity("control", hz(500.0)).unwrap();
+            control.step((cmd, speed.reader().unwrap()), never).unwrap();
+            let mut sensor = component("sensor");
+            let scan = text_out(&mut sensor, "/scan");
+            let mut rt = crom::Loop::new("rt", hz(200.0));
+            rt.add(&sensor, scan, never).unwrap().cycle("rt");
+            crom::run_all(&base, State::Active, |_| Ok(()), vec![control], vec![rt]).unwrap();
+        }
         "slow_start" => {
             let mut c = component("slow");
             let mut out = text_out(&mut c, "/slow");
@@ -350,6 +364,24 @@ fn every_component_of_the_process_is_there_also_one_made_after_the_first_started
     assert_eq!(scalar(&y, &["/second", "crom", "cycles", "fast", "start"]), "inactive");
     assert_eq!(keys(&y, &["/second", "crom", "inputs"]), ["/fast", "/first"]);
     assert!(get(&y, &["/second", "ros__parameters"]).is_none());
+    nothing_left(&d.real);
+}
+
+#[test]
+fn activities_and_loops_say_what_is_their_own() {
+    let d = describe("activities", &[("CROM_DESCRIBE", "1")], &[]);
+    assert!(d.output.status.success(), "{}", String::from_utf8_lossy(&d.output.stderr));
+    let text = d.stdout();
+    let y = description(&text);
+    assert_eq!(keys(&y, &["/base", "crom", "cycles"]), ["control"], "{text}");
+    assert_eq!(scalar(&y, &["/base", "crom", "cycles", "control", "rate"]), "500.0");
+    let owns = |path: &[&str]| match get(&y, path) {
+        Some(Yaml::List(items)) => items.iter().map(|i| crom::yaml::unquoted(i).into_owned()).collect::<Vec<_>>(),
+        other => panic!("{path:?}: {other:?} in {text}"),
+    };
+    assert_eq!(owns(&["/base", "crom", "cycles", "control", "owns"]), ["output /cmd", "shared reader speed"]);
+    assert_eq!(crom::yaml::unquoted(scalar(&y, &["/sensor", "crom", "cycles", "rt", "loop"])), "rt");
+    assert_eq!(owns(&["/sensor", "crom", "cycles", "rt", "owns"]), ["output /scan"]);
     nothing_left(&d.real);
 }
 

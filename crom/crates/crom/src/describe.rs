@@ -92,6 +92,10 @@ struct CycleEntry {
     // It started; or it starts when another cycle does (a stage of a sequence).
     started: bool,
     led: bool,
+    // The ports given to it as its own (an activity, a stage of a loop): "output /cmd".
+    owns: Vec<String>,
+    // The loop it is a stage of.
+    in_loop: Option<String>,
 }
 
 #[derive(Default)]
@@ -180,7 +184,15 @@ pub(crate) fn declared() {
 /// A cycle was made; its number, to say later what it is and that it started.
 pub(crate) fn cycle(schedule: Schedule) -> usize {
     let mut r = registry();
-    r.cycles.push(CycleEntry { component: None, name: None, schedule, started: false, led: false });
+    r.cycles.push(CycleEntry {
+        component: None,
+        name: None,
+        schedule,
+        started: false,
+        led: false,
+        owns: Vec::new(),
+        in_loop: None,
+    });
     touch(&mut r);
     r.cycles.len() - 1
 }
@@ -191,6 +203,45 @@ pub(crate) fn cycle_of(index: usize, component: &str, name: Option<&str>) {
     if let Some(c) = r.cycles.get_mut(index) {
         c.component = Some(component.to_string());
         c.name = name.map(str::to_string);
+    }
+}
+
+/// How a port is said in the description: `output /cmd`; empty for what is not told.
+pub(crate) fn port_line(port: &dyn crate::run::Port) -> String {
+    let kind = port.port_kind();
+    if kind.is_empty() {
+        String::new()
+    } else {
+        format!("{kind} {}", port.port_topic())
+    }
+}
+
+/// The ports given to the cycle `index` as its own: an activity, a stage of a loop of a run.
+pub(crate) fn owns<P: crate::run::Ports + ?Sized>(index: Option<usize>, ports: &mut P) {
+    if index.is_none() {
+        return;
+    }
+    let mut said = Vec::new();
+    ports.each(&mut |port| said.push(port_line(port)));
+    owned(index, said);
+}
+
+/// The same, already said.
+pub(crate) fn owned(index: Option<usize>, said: Vec<String>) {
+    let Some(index) = index else { return };
+    let mut r = registry();
+    if let Some(c) = r.cycles.get_mut(index) {
+        c.owns.extend(said.into_iter().filter(|line| !line.is_empty()));
+    }
+    touch(&mut r);
+}
+
+/// The cycle `index` is a stage of the loop `name`.
+pub(crate) fn in_loop(index: Option<usize>, name: &str) {
+    let Some(index) = index else { return };
+    let mut r = registry();
+    if let Some(c) = r.cycles.get_mut(index) {
+        c.in_loop = Some(name.to_string());
     }
 }
 
@@ -407,6 +458,13 @@ fn text(r: &Registry) -> String {
             }
             if s.start_state() != State::Active {
                 let _ = writeln!(out, "{indent}start: {}", s.start_state().name().to_lowercase());
+            }
+            if let Some(name) = &c.in_loop {
+                let _ = writeln!(out, "{indent}loop: {}", crate::param_file::quoted(name));
+            }
+            if !c.owns.is_empty() {
+                let owned: Vec<String> = c.owns.iter().map(|o| crate::param_file::quoted(o)).collect();
+                let _ = writeln!(out, "{indent}owns: [{}]", owned.join(", "));
             }
         };
         if let Some(main) = cycles.iter().find(|c| c.name.is_none()) {

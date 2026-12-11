@@ -98,6 +98,26 @@ fn what_is_written_is_what_is_read() {
 }
 
 #[test]
+fn the_role_and_the_cause_are_texts_of_their_own() {
+    // What the cycles are in their process (crom ps shows it), next to why they stopped.
+    let dir = TestDir::new("status-role");
+    let writer = StatusWriter::create(dir.path(), "/robot/controller:rt").unwrap();
+    let read = || read_status(writer.path()).unwrap().unwrap();
+    assert_eq!((read().role.as_str(), read().cause.as_str()), ("", ""), "none until said");
+    writer.set_role("loop rt");
+    writer.set_cause("stale /scan");
+    assert_eq!((read().role.as_str(), read().cause.as_str()), ("loop rt", "stale /scan"));
+    writer.write(&all(3));
+    assert_eq!(read().role, "loop rt", "the counters do not touch it");
+    // Too long: cut, never past a character.
+    writer.set_role(&"ñ".repeat(100));
+    let role = read().role;
+    assert!(role.len() <= crom_shm::MAX_ROLE && role.chars().all(|c| c == 'ñ'), "{role}");
+    writer.set_role("");
+    assert_eq!(read().role, "");
+}
+
+#[test]
 fn a_page_made_with_what_it_says_is_never_found_saying_nothing() {
     let dir = TestDir::new("status-initial");
     let sub = dir.path().join("status");

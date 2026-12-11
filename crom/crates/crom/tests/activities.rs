@@ -555,3 +555,35 @@ fn what_a_loop_is_given_is_its_own() {
     assert!(matches!(crom::run_all(&c, State::Active, |_| Ok(()), vec![], vec![empty]), Err(Error::Cycle { .. })));
     assert!(matches!(crom::run_all(&c, State::Active, |_| Ok(()), vec![], vec![]), Err(Error::Argument(_))));
 }
+
+#[test]
+fn crom_ps_tells_the_loop_of_each_stage_and_who_drives_the_life_cycle() {
+    // What `crom ps` shows of a run: `[loop rt]` next to each stage, `[drives the life
+    // cycle]` next to the cycles that do; read while it runs, from the status pages.
+    let t = TestDomain::new();
+    let (system, sensor) = (t.component("system"), t.component("sensor"));
+    let seen: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    let mut rt = Loop::new("rt", every(1));
+    rt.add(&sensor, (), |_, ()| Ok(())).unwrap().cycle("rt");
+    let mut idle = system.activity("idle", every(5)).unwrap();
+    idle.step((), |ctx, ()| {
+        let found = crom_shm::scan_status(&t.domain().status_dir()).unwrap();
+        let mut roles: Vec<(String, String)> = found.into_iter().map(|(_, i)| (i.name, i.role)).collect();
+        roles.sort();
+        if roles.len() >= 3 {
+            *seen.lock().unwrap() = roles;
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap();
+    crom::run_all(&system, State::Active, |_| Ok(()), vec![idle], vec![rt]).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            ("/sensor:rt".to_string(), "loop rt".to_string()),
+            ("/system".to_string(), "drives the life cycle".to_string()),
+            ("/system:idle".to_string(), String::new()),
+        ]
+    );
+}

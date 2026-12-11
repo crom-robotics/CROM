@@ -562,6 +562,11 @@ crom__describe:
 
 (`program:` under `crom__describe` names the executable, `python3.12` for Python.)
 
+An activity, or a stage of a loop (D-87), says under its cycle what is its own and where it
+runs: `owns: ["output /wheels/command", "shared reader speed"]` and `loop: "rt"`. `crom
+check` judges the freshness of an input by the cycle that owns the output it reads, not by
+the fastest of its component.
+
 The program runs as far as its cycles, in a domain of its own: nothing of the real domain is
 touched and no daemon starts. No step runs. Once every cycle it made has started and nothing
 was declared for half a second, it writes and ends at once (its exit code does not run). A

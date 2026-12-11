@@ -60,6 +60,13 @@ const OFF_CAUSE_LEN: usize = 584;
 const OFF_CAUSE: usize = 592;
 /// Longest cause a status keeps.
 pub const MAX_CAUSE: usize = 512;
+// What the cycles are in their process (a stage of a loop, what drives the life cycle):
+// in room the earlier versions left at zero, so an old page reads as no role.
+const OFF_ROLE_SEQ: usize = 1104;
+const OFF_ROLE_LEN: usize = 1112;
+const OFF_ROLE: usize = 1120;
+/// Longest role of a status page, in bytes.
+pub const MAX_ROLE: usize = 128;
 
 /// How a reader tries to get a copy that no update touched, before giving up.
 const READ_ATTEMPTS: usize = 64;
@@ -235,15 +242,30 @@ impl StatusWriter {
 
     /// Says why a reaction took the component out of work; empty when it works again.
     pub fn set_cause(&self, cause: &str) {
-        let bytes = &cause.as_bytes()[..cause.len().min(MAX_CAUSE)];
-        let seq = self.word64(OFF_CAUSE_SEQ);
+        self.set_text(TextField::CAUSE, cause);
+    }
+
+    /// Says what these cycles are in their process: `loop <name>` for a stage of a loop,
+    /// `drives the life cycle` for the cycles of a run of activities that do. Empty: none.
+    pub fn set_role(&self, role: &str) {
+        self.set_text(TextField::ROLE, role);
+    }
+
+    // A text written a word at a time under its own number, cut at a character boundary.
+    fn set_text(&self, field: TextField, text: &str) {
+        let mut len = text.len().min(field.max);
+        while !text.is_char_boundary(len) {
+            len -= 1;
+        }
+        let bytes = &text.as_bytes()[..len];
+        let seq = self.word64(field.seq);
         seq.fetch_add(1, SeqCst);
         for (i, chunk) in bytes.chunks(8).enumerate() {
             let mut word = [0u8; 8];
             word[..chunk.len()].copy_from_slice(chunk);
-            self.word64(OFF_CAUSE + i * 8).store(u64::from_le_bytes(word), SeqCst);
+            self.word64(field.text + i * 8).store(u64::from_le_bytes(word), SeqCst);
         }
-        self.word64(OFF_CAUSE_LEN).store(bytes.len() as u64, SeqCst);
+        self.word64(field.len).store(bytes.len() as u64, SeqCst);
         seq.fetch_add(1, SeqCst);
     }
 
@@ -456,23 +478,40 @@ pub struct StatusInfo {
     pub status: CycleStatus,
     /// Why a reaction took it out of work (a deadline missed, an input stale); empty if none.
     pub cause: String,
+    /// What the cycles are in their process (`loop <name>`, `drives the life cycle`);
+    /// empty if nothing particular.
+    pub role: String,
 }
 
-// The cause in the page, read whole (it is written a word at a time, under its own number).
-fn read_cause(word64: &dyn Fn(usize) -> u64) -> String {
+// Where a text of the page is: its number, its length and its words.
+#[derive(Clone, Copy)]
+struct TextField {
+    seq: usize,
+    len: usize,
+    text: usize,
+    max: usize,
+}
+
+impl TextField {
+    const CAUSE: TextField = TextField { seq: OFF_CAUSE_SEQ, len: OFF_CAUSE_LEN, text: OFF_CAUSE, max: MAX_CAUSE };
+    const ROLE: TextField = TextField { seq: OFF_ROLE_SEQ, len: OFF_ROLE_LEN, text: OFF_ROLE, max: MAX_ROLE };
+}
+
+// A text of the page, read whole (it is written a word at a time, under its own number).
+fn read_text(word64: &dyn Fn(usize) -> u64, field: TextField) -> String {
     for _ in 0..READ_ATTEMPTS {
-        let before = word64(OFF_CAUSE_SEQ);
+        let before = word64(field.seq);
         if before % 2 == 1 {
             std::hint::spin_loop();
             continue;
         }
-        let len = usize::try_from(word64(OFF_CAUSE_LEN)).unwrap_or(0).min(MAX_CAUSE);
+        let len = usize::try_from(word64(field.len)).unwrap_or(0).min(field.max);
         let mut bytes = Vec::with_capacity(len);
         for i in 0..len.div_ceil(8) {
-            bytes.extend_from_slice(&word64(OFF_CAUSE + i * 8).to_le_bytes());
+            bytes.extend_from_slice(&word64(field.text + i * 8).to_le_bytes());
         }
         bytes.truncate(len);
-        if word64(OFF_CAUSE_SEQ) == before {
+        if word64(field.seq) == before {
             return String::from_utf8_lossy(&bytes).into_owned();
         }
     }
@@ -516,8 +555,9 @@ pub fn read_status(path: &Path) -> Result<Option<StatusInfo>> {
         }
         if word32(OFF_SEQ) == before {
             let alive = proc::is_alive(pid, word64(OFF_START));
-            let cause = read_cause(&word64);
-            return Ok(Some(StatusInfo { name, pid, alive, status: CycleStatus::from_words(words), cause }));
+            let cause = read_text(&word64, TextField::CAUSE);
+            let role = read_text(&word64, TextField::ROLE);
+            return Ok(Some(StatusInfo { name, pid, alive, status: CycleStatus::from_words(words), cause, role }));
         }
     }
     Ok(None)

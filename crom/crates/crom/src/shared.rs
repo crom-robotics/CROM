@@ -372,6 +372,10 @@ impl<T: Message> SharedReader<T> {
 // Shared states take part in the cycles of an activity, like inputs and outputs: a reader
 // takes its copy as the cycle begins.
 impl<T: Message> Port for SharedReader<T> {
+    fn port_kind(&self) -> &'static str {
+        "shared reader"
+    }
+
     fn begin_cycle(&mut self, now_ns: i64) -> Result<PortState, Error> {
         self.raw.begin_cycle(now_ns)
     }
@@ -386,6 +390,10 @@ impl<T: Message> Port for SharedReader<T> {
 }
 
 impl Port for SharedBytesReader {
+    fn port_kind(&self) -> &'static str {
+        "shared reader"
+    }
+
     fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
         self.frozen = false;
         self.refresh();
@@ -403,6 +411,10 @@ impl Port for SharedBytesReader {
 }
 
 impl<T: Message> Port for SharedWriter<T> {
+    fn port_kind(&self) -> &'static str {
+        "shared writer"
+    }
+
     fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
         Ok(PortState::Ready)
     }
@@ -419,6 +431,10 @@ impl<T: Message> Port for SharedWriter<T> {
 }
 
 impl Port for SharedBytesWriter {
+    fn port_kind(&self) -> &'static str {
+        "shared writer"
+    }
+
     fn begin_cycle(&mut self, _now_ns: i64) -> Result<PortState, Error> {
         Ok(PortState::Ready)
     }
