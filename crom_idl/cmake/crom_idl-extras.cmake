@@ -36,7 +36,10 @@
 #   find_package(crom_sensor_msgs REQUIRED)
 #   target_link_libraries(my_node crom::sensor_msgs)
 #
-#   #include "sensor_msgs/msg/laser_scan.hpp"     // sensor_msgs::msg::LaserScan
+#   #include "crom/sensor_msgs/msg/laser_scan.hpp"     // crom::sensor_msgs::msg::LaserScan
+#
+# With rclcpp in the same program, "crom/ros/sensor_msgs/msg/laser_scan.hpp" adds
+# crom::to_ros() and crom::from_ros() to go to and from the type of ROS 2 (D-93).
 function(crom_interface_package package)
   cmake_parse_arguments(ARG "" "" "DEPENDS" ${ARGN})
   if(ARG_UNPARSED_ARGUMENTS)

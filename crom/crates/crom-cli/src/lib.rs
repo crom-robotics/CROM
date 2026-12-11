@@ -1151,9 +1151,12 @@ pub fn generate_cpp_package<S: Source>(
             }
         };
         for (relative, text) in headers {
-            if !relative.starts_with(&prefix) {
+            // `crom/<package>/...`, or `crom/ros/<package>/...` for the conversions (D-93).
+            let rest =
+                relative.strip_prefix("crom/ros/").or_else(|| relative.strip_prefix("crom/")).unwrap_or(&relative);
+            if !rest.starts_with(&prefix) {
                 // A type of another package: its own bindings have it.
-                depends.extend(relative.split('/').next().map(str::to_string));
+                depends.extend(rest.split('/').next().map(str::to_string));
                 continue;
             }
             let path = out.join(&relative);

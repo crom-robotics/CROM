@@ -742,14 +742,14 @@ ament_package()
 #include <string>
 
 #include "crom/crom.hpp"
-#include "std_msgs/msg/string.hpp"
+#include "crom/std_msgs/msg/string.hpp"
 
 int main()
 {
   crom::Component component("talker");
-  auto chatter = component.connect_out<std_msgs::msg::String>("/chatter");
+  auto chatter = component.connect_out<crom::std_msgs::msg::String>("/chatter");
   crom::Rate rate(2.0);
-  std_msgs::msg::String message;
+  crom::std_msgs::msg::String message;
   for (int count = 1;; ++count) {
     message.data = "Hello from C++: " + std::to_string(count);
     std::cout << "Publishing: " << message.data << std::endl;
@@ -765,16 +765,16 @@ int main()
 #include <iostream>
 
 #include "crom/crom.hpp"
-#include "std_msgs/msg/string.hpp"
+#include "crom/std_msgs/msg/string.hpp"
 
 int main()
 {
   crom::Component component("listener");
-  auto chatter = component.connect<std_msgs::msg::String>("/chatter");
+  auto chatter = component.connect<crom::std_msgs::msg::String>("/chatter");
   crom::Rate rate(100.0);
   while (true) {
     chatter.drain(
-      [](const std_msgs::msg::String & message, const crom::SampleInfo &) {
+      [](const crom::std_msgs::msg::String & message, const crom::SampleInfo &) {
         std::cout << "I heard: " << message.data << std::endl;
       });
     rate.sleep();
@@ -838,6 +838,37 @@ python3 listener.py
 Every listener hears every talker, in either language, and `ros2 topic echo /chatter`
 hears them too once a Zenoh router runs (section 2). This section is built and run as it
 is written here by the tests of CROM.
+
+## 17. Inside a ROS 2 program
+
+A ROS 2 node does not have to become a component to use CROM. `ros2_with_crom` is an
+`rclcpp` node, with its subscription to `/cmd_vel`, its publisher on `/motor/velocity` and
+its parameter `max_accel`; in the same program, a CROM activity drives a simulated motor at
+500 Hz in real time (where the system allows it), with a deadline, and brakes by itself
+when the last order is older than 0.2 s. The executor of `rclcpp` is spun by another
+activity, and the two sides meet in a `crom::Shared`: no lock, no thread of your own.
+
+The types of CROM are in `crom::` (`crom::geometry_msgs::msg::TwistStamped`, in
+`crom/geometry_msgs/msg/twist_stamped.hpp`), so they live next to those of ROS 2, and
+`crom::from_ros` / `crom::to_ros` (in `crom/ros/geometry_msgs/msg/twist_stamped.hpp`)
+convert at the border.
+
+With a Zenoh router running and `RMW_IMPLEMENTATION=rmw_zenoh_cpp` (section 2):
+
+```bash
+ros2 run crom_examples ros2_with_crom
+```
+```bash
+ros2 topic pub -r 20 /cmd_vel geometry_msgs/msg/TwistStamped "{twist: {linear: {x: 0.5}}}"
+```
+```bash
+ros2 topic echo /motor/velocity --field twist.linear.x
+```
+
+The motor ramps to 0.5 m/s at most at `max_accel`, and brakes to 0 when the publisher
+stops. `crom ps` shows `motor` with its three activities, the rate of each and how late
+the control loop ever started; Ctrl-C stops them in order and says how many control steps
+missed their deadline.
 
 ## Notes
 

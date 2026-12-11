@@ -107,8 +107,8 @@ int main(int argc, char ** argv)
     const crom::Options options = crom::Options::with_capacity(workload.capacity());
     const auto started = std::chrono::steady_clock::now();
     Collected c = workload.cloud ?
-      collect(component.connect<sensor_msgs::msg::PointCloud2>(topic, options), warmup, idle, timeout) :
-      collect(component.connect<sensor_msgs::msg::Image>(topic, options), warmup, idle, timeout);
+      collect(component.connect<crom::sensor_msgs::msg::PointCloud2>(topic, options), warmup, idle, timeout) :
+      collect(component.connect<crom::sensor_msgs::msg::Image>(topic, options), warmup, idle, timeout);
     const bench::Summary s = bench::summarize(c.latencies);
     const std::uint64_t expected = c.first_seq ? c.last_seq - *c.first_seq + 1 : 0;
     double cpu = 0;

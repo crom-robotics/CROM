@@ -457,13 +457,13 @@ fn generating_cpp_headers() {
     // By name: the types asked for, with the ones they contain.
     let done = generate_cpp(interfaces(), &[], &dir, &["t/msg/Scan".to_string()], false, none).unwrap();
     assert_eq!(done, "t/msg/Scan\n");
-    let mut files: Vec<String> = std::fs::read_dir(dir.join("t/msg"))
+    let mut files: Vec<String> = std::fs::read_dir(dir.join("crom/t/msg"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     files.sort();
     assert_eq!(files, ["point.hpp", "scan.hpp", "stamp.hpp"]);
-    assert!(std::fs::read_to_string(dir.join("t/msg/scan.hpp")).unwrap().contains("struct Scan"));
+    assert!(std::fs::read_to_string(dir.join("crom/t/msg/scan.hpp")).unwrap().contains("struct Scan"));
     // By name, a type that cannot be generated is an error.
     let err = generate_cpp(interfaces(), &[], &dir, &["t/msg/Missing".to_string()], false, none).unwrap_err();
     assert!(err.contains("t/msg/Missing"), "{err}");
@@ -477,7 +477,7 @@ fn generating_cpp_headers() {
     assert_eq!(done, "t/msg/Text\nt/msg/Point\n");
     assert_eq!(skipped.len(), 1);
     assert!(skipped[0].starts_with("t/msg/Wide: ") && skipped[0].contains("wstring"), "{skipped:?}");
-    assert!(dir.join("t/msg/text.hpp").exists() && !dir.join("t/msg/wide.hpp").exists());
+    assert!(dir.join("crom/t/msg/text.hpp").exists() && !dir.join("crom/t/msg/wide.hpp").exists());
 
     // A whole package, and only it: what it contains of other packages is told, not written.
     let mut two = MemorySource::new();
@@ -495,19 +495,28 @@ fn generating_cpp_headers() {
     let package_dir = dir.join("package");
     let depends = crom_cli::generate_cpp_package(two.clone(), &in_two, &package_dir, "robot", none).unwrap();
     assert_eq!(depends, ["base", "service_msgs"]);
-    assert!(package_dir.join("robot/msg/pose.hpp").exists() && package_dir.join("robot/msg/path.hpp").exists());
-    assert!(package_dir.join("robot/srv/go.hpp").exists() && package_dir.join("robot/srv/go__request.hpp").exists());
-    assert!(!package_dir.join("base").exists(), "the types of another package are its own business");
-    assert!(std::fs::read_to_string(package_dir.join("robot/msg/pose.hpp"))
+    assert!(
+        package_dir.join("crom/robot/msg/pose.hpp").exists() && package_dir.join("crom/robot/msg/path.hpp").exists()
+    );
+    assert!(
+        package_dir.join("crom/robot/srv/go.hpp").exists()
+            && package_dir.join("crom/robot/srv/go__request.hpp").exists()
+    );
+    assert!(!package_dir.join("crom/base").exists(), "the types of another package are its own business");
+    // With the conversions to and from the types of ROS 2 (D-93).
+    assert!(package_dir.join("crom/ros/robot/msg/pose.hpp").exists() && !package_dir.join("crom/ros/base").exists());
+    assert!(std::fs::read_to_string(package_dir.join("crom/robot/msg/pose.hpp"))
         .unwrap()
-        .contains("#include \"base/msg/stamp.hpp\""));
+        .contains("#include \"crom/base/msg/stamp.hpp\""));
     // One that needs nobody; what cannot be generated is said and the rest is done.
     let mut skipped = Vec::new();
     let depends =
         crom_cli::generate_cpp_package(two.clone(), &in_two, &package_dir, "base", |why| skipped.push(why.to_string()));
     assert_eq!(depends.unwrap(), Vec::<String>::new());
     assert!(skipped.len() == 1 && skipped[0].starts_with("base/msg/Wide: "), "{skipped:?}");
-    assert!(package_dir.join("base/msg/stamp.hpp").exists() && !package_dir.join("base/msg/wide.hpp").exists());
+    assert!(
+        package_dir.join("crom/base/msg/stamp.hpp").exists() && !package_dir.join("crom/base/msg/wide.hpp").exists()
+    );
     // A package that is not there, or of which nothing can be made, is an error.
     let err = crom_cli::generate_cpp_package(two.clone(), &in_two, &package_dir, "nowhere", none).unwrap_err();
     assert!(err.contains("no interfaces of 'nowhere' are installed"), "{err}");

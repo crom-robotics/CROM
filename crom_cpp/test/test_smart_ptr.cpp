@@ -33,14 +33,14 @@
 
 #include "crom/crom.hpp"
 #include "crom/macros.hpp"
-#include "example_interfaces/action/fibonacci.hpp"
-#include "example_interfaces/srv/add_two_ints.hpp"
-#include "std_msgs/msg/string.hpp"
+#include "crom/example_interfaces/action/fibonacci.hpp"
+#include "crom/example_interfaces/srv/add_two_ints.hpp"
+#include "crom/std_msgs/msg/string.hpp"
 
 using namespace std::chrono_literals;
-using example_interfaces::action::Fibonacci;
-using example_interfaces::srv::AddTwoInts;
-using std_msgs::msg::String;
+using crom::example_interfaces::action::Fibonacci;
+using crom::example_interfaces::srv::AddTwoInts;
+using crom::std_msgs::msg::String;
 
 namespace
 {

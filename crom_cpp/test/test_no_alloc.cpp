@@ -28,9 +28,9 @@
 #include "gtest/gtest.h"
 
 #include "crom/crom.hpp"
-#include "rcl_interfaces/msg/list_parameters_result.hpp"
-#include "sensor_msgs/msg/image.hpp"
-#include "std_msgs/msg/string.hpp"
+#include "crom/rcl_interfaces/msg/list_parameters_result.hpp"
+#include "crom/sensor_msgs/msg/image.hpp"
+#include "crom/std_msgs/msg/string.hpp"
 
 namespace
 {
@@ -60,19 +60,19 @@ TEST(NoAlloc, reading_messages_with_strings_and_sequences)
   std::filesystem::remove_all(dir);
   {
     crom::Component c("node", "/", 6, dir);
-    auto text_out = c.connect_out<std_msgs::msg::String>("/text");
-    auto text_in = c.connect<std_msgs::msg::String>("/text");
-    auto image_out = c.connect_out<sensor_msgs::msg::Image>("/image");
-    auto image_in = c.connect<sensor_msgs::msg::Image>("/image");
-    auto list_out = c.connect_out<rcl_interfaces::msg::ListParametersResult>("/list");
-    auto list_in = c.connect<rcl_interfaces::msg::ListParametersResult>("/list");
+    auto text_out = c.connect_out<crom::std_msgs::msg::String>("/text");
+    auto text_in = c.connect<crom::std_msgs::msg::String>("/text");
+    auto image_out = c.connect_out<crom::sensor_msgs::msg::Image>("/image");
+    auto image_in = c.connect<crom::sensor_msgs::msg::Image>("/image");
+    auto list_out = c.connect_out<crom::rcl_interfaces::msg::ListParametersResult>("/list");
+    auto list_in = c.connect<crom::rcl_interfaces::msg::ListParametersResult>("/list");
 
     // Two of each, of different sizes, written in turns.
-    std::vector<std_msgs::msg::String> texts(2);
+    std::vector<crom::std_msgs::msg::String> texts(2);
     texts[0].data = "short";
     texts[1].data = "a somewhat longer text, longer than what fits in place";
-    std::vector<sensor_msgs::msg::Image> images(2);
-    std::vector<rcl_interfaces::msg::ListParametersResult> lists(2);
+    std::vector<crom::sensor_msgs::msg::Image> images(2);
+    std::vector<crom::rcl_interfaces::msg::ListParametersResult> lists(2);
     for (unsigned n = 0; n < 2; ++n) {
       images[n].header.frame_id = "camera_with_a_long_name_" + std::to_string(n);
       images[n].height = 2 + n;

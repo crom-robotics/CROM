@@ -36,17 +36,17 @@
 #include "gtest/gtest.h"
 
 #include "crom/crom.hpp"
-#include "example_interfaces/srv/add_two_ints.hpp"
-#include "example_interfaces/action/fibonacci.hpp"
-#include "geometry_msgs/msg/pose_with_covariance.hpp"
-#include "rcl_interfaces/msg/parameter_descriptor.hpp"
-#include "sensor_msgs/msg/image.hpp"
-#include "sensor_msgs/msg/nav_sat_status.hpp"
-#include "std_msgs/msg/empty.hpp"
-#include "std_msgs/msg/string.hpp"
+#include "crom/example_interfaces/srv/add_two_ints.hpp"
+#include "crom/example_interfaces/action/fibonacci.hpp"
+#include "crom/geometry_msgs/msg/pose_with_covariance.hpp"
+#include "crom/rcl_interfaces/msg/parameter_descriptor.hpp"
+#include "crom/sensor_msgs/msg/image.hpp"
+#include "crom/sensor_msgs/msg/nav_sat_status.hpp"
+#include "crom/std_msgs/msg/empty.hpp"
+#include "crom/std_msgs/msg/string.hpp"
 
 using namespace std::chrono_literals;
-using std_msgs::msg::String;
+using crom::std_msgs::msg::String;
 
 namespace
 {
@@ -373,7 +373,7 @@ TEST(Api, failures_are_exceptions_with_their_kind)
 
   // A topic that exists with another type.
   auto out = component.connect_out<String>("/typed");
-  EXPECT_EQ(status_of([&] {component.connect<std_msgs::msg::Empty>("/typed");}), crom::Status::TypeMismatch);
+  EXPECT_EQ(status_of([&] {component.connect<crom::std_msgs::msg::Empty>("/typed");}), crom::Status::TypeMismatch);
 
   // A message larger than a fixed topic: refused with both sizes, nothing published.
   auto small = component.connect_out<String>("/small", crom::Options::with_capacity(16).as_fixed());
@@ -454,24 +454,24 @@ TEST(Api, a_message_that_cannot_be_decoded_is_reported_once)
 TEST(Api, generated_messages)
 {
   // Defaults written in the definitions.
-  geometry_msgs::msg::PoseWithCovariance pose;
+  crom::geometry_msgs::msg::PoseWithCovariance pose;
   EXPECT_EQ(pose.pose.orientation.w, 1.0);
   EXPECT_EQ(pose.pose.orientation.x, 0.0);
   EXPECT_EQ(pose.covariance.size(), 36u);
   EXPECT_EQ(pose.covariance[35], 0.0);
   // Constants, names and identity.
-  EXPECT_EQ(sensor_msgs::msg::NavSatStatus::STATUS_NO_FIX, -1);
-  EXPECT_STREQ(sensor_msgs::msg::Image::TYPE, "sensor_msgs/msg/Image");
-  EXPECT_EQ(std::string(sensor_msgs::msg::Image::TYPE_HASH).rfind("RIHS01_", 0), 0u);
+  EXPECT_EQ(crom::sensor_msgs::msg::NavSatStatus::STATUS_NO_FIX, -1);
+  EXPECT_STREQ(crom::sensor_msgs::msg::Image::TYPE, "sensor_msgs/msg/Image");
+  EXPECT_EQ(std::string(crom::sensor_msgs::msg::Image::TYPE_HASH).rfind("RIHS01_", 0), 0u);
   // Comparison.
-  geometry_msgs::msg::PoseWithCovariance same = pose;
+  crom::geometry_msgs::msg::PoseWithCovariance same = pose;
   EXPECT_TRUE(pose == same);
   same.covariance[7] = 0.5;
   EXPECT_TRUE(pose != same);
-  EXPECT_TRUE(std_msgs::msg::Empty() == std_msgs::msg::Empty());
+  EXPECT_TRUE(crom::std_msgs::msg::Empty() == crom::std_msgs::msg::Empty());
 
   // Bounds are enforced when writing and when reading.
-  rcl_interfaces::msg::ParameterDescriptor descriptor;
+  crom::rcl_interfaces::msg::ParameterDescriptor descriptor;
   descriptor.floating_point_range.resize(2);
   try {
     crom::cdr::encode(descriptor);
@@ -482,7 +482,7 @@ TEST(Api, generated_messages)
   }
   descriptor.floating_point_range.resize(1);
   const auto bytes = crom::cdr::encode(descriptor);
-  EXPECT_TRUE(crom::cdr::decode<rcl_interfaces::msg::ParameterDescriptor>(bytes.data(), bytes.size()) == descriptor);
+  EXPECT_TRUE(crom::cdr::decode<crom::rcl_interfaces::msg::ParameterDescriptor>(bytes.data(), bytes.size()) == descriptor);
 }
 
 TEST(Api, images_travel_whole)
@@ -490,9 +490,9 @@ TEST(Api, images_travel_whole)
   Domain domain;
   auto component = domain.component("camera");
   const auto options = crom::Options::with_capacity(4 * 1024 * 1024);
-  auto out = component.connect_out<sensor_msgs::msg::Image>("/image", options);
-  auto input = component.connect<sensor_msgs::msg::Image>("/image", options);
-  sensor_msgs::msg::Image image;
+  auto out = component.connect_out<crom::sensor_msgs::msg::Image>("/image", options);
+  auto input = component.connect<crom::sensor_msgs::msg::Image>("/image", options);
+  crom::sensor_msgs::msg::Image image;
   image.header.frame_id = "camera";
   image.header.stamp.sec = 12;
   image.height = 720;
@@ -506,12 +506,12 @@ TEST(Api, images_travel_whole)
   for (int round = 0; round < 5; ++round) {
     image.header.stamp.nanosec = static_cast<std::uint32_t>(round);
     EXPECT_EQ(out.set(image), static_cast<std::uint64_t>(round + 1));
-    const sensor_msgs::msg::Image * got = input.get();
+    const crom::sensor_msgs::msg::Image * got = input.get();
     ASSERT_NE(got, nullptr);
     EXPECT_TRUE(*got == image);
   }
   // One byte more than the topic takes is refused.
-  auto exact = component.connect_out<sensor_msgs::msg::Image>(
+  auto exact = component.connect_out<crom::sensor_msgs::msg::Image>(
     "/exact", crom::Options::with_capacity(crom::cdr::encode(image).size() - 1).as_fixed());
   EXPECT_EQ(status_of([&] {exact.set(image);}), crom::Status::TooLarge);
 }
@@ -729,7 +729,7 @@ TEST(Run, stopping_deadlines_and_exceptions)
   EXPECT_EQ(input.get()->data, "two");
 
   // A message that cannot be decoded is an error of the cycle that reads it.
-  auto bad = component.connect_out<std_msgs::msg::Empty>("/bad");
+  auto bad = component.connect_out<crom::std_msgs::msg::Empty>("/bad");
   auto reader = component.connect<String>("/other");
   (void)bad;
   report = component.run(every(1ms).max_cycles(2), crom::Inputs(reader), [&](crom::Cycle &) {reader.get();});
@@ -1500,7 +1500,7 @@ TEST(Run, a_request_to_shut_down_ends_the_run)
   EXPECT_FALSE(crom::shutdown_requested());
 }
 
-using example_interfaces::srv::AddTwoInts;
+using crom::example_interfaces::srv::AddTwoInts;
 
 namespace
 {
@@ -1525,7 +1525,7 @@ struct NotAService
 struct Short
 {
   static constexpr const char * TYPE = "example_interfaces/srv/AddTwoInts";
-  using Request = std_msgs::msg::Empty;
+  using Request = crom::std_msgs::msg::Empty;
   using Response = AddTwoInts::Response;
 };
 
@@ -1753,7 +1753,7 @@ TEST(Service, what_is_wrong_is_reported_and_harms_nobody)
 
   // A request that is not one is reported, and the next one is served.
   auto broken = node.client<Short>("/add");
-  broken.call(std_msgs::msg::Empty{});
+  broken.call(crom::std_msgs::msg::Empty{});
   client.call(numbers(5, 5));
   EXPECT_EQ(status_of([&] {server.serve(add);}), crom::Status::Message);
   answer = client.take();
@@ -2087,7 +2087,7 @@ TEST(Param, a_step_reads_one_value_from_start_to_end)
   EXPECT_EQ(seen, (std::vector<double>{1.0, 1.0, 3.0, 3.0, 3.0}));
 }
 
-using example_interfaces::action::Fibonacci;
+using crom::example_interfaces::action::Fibonacci;
 
 namespace
 {

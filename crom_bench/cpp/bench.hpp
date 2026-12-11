@@ -34,8 +34,8 @@
 #include <string>
 #include <vector>
 
-#include "sensor_msgs/msg/image.hpp"
-#include "sensor_msgs/msg/point_cloud2.hpp"
+#include "crom/sensor_msgs/msg/image.hpp"
+#include "crom/sensor_msgs/msg/point_cloud2.hpp"
 
 namespace bench
 {
@@ -80,9 +80,9 @@ struct Workload
     return data;
   }
 
-  sensor_msgs::msg::Image image() const
+  crom::sensor_msgs::msg::Image image() const
   {
-    sensor_msgs::msg::Image m;
+    crom::sensor_msgs::msg::Image m;
     m.header.frame_id = "camera_optical_frame";
     m.height = height;
     m.width = width;
@@ -92,14 +92,14 @@ struct Workload
     return m;
   }
 
-  sensor_msgs::msg::PointCloud2 cloud_message() const
+  crom::sensor_msgs::msg::PointCloud2 cloud_message() const
   {
-    sensor_msgs::msg::PointCloud2 m;
+    crom::sensor_msgs::msg::PointCloud2 m;
     m.header.frame_id = "sensor_frame";
     m.height = height;
     m.width = width;
     const auto field = [](const char * name, std::uint32_t offset, std::uint8_t datatype) {
-        sensor_msgs::msg::PointField f;
+        crom::sensor_msgs::msg::PointField f;
         f.name = name;
         f.offset = offset;
         f.datatype = datatype;
@@ -107,11 +107,11 @@ struct Workload
         return f;
       };
     m.fields = {
-      field("x", 0, sensor_msgs::msg::PointField::FLOAT32), field("y", 4, sensor_msgs::msg::PointField::FLOAT32),
-      field("z", 8, sensor_msgs::msg::PointField::FLOAT32)};
+      field("x", 0, crom::sensor_msgs::msg::PointField::FLOAT32), field("y", 4, crom::sensor_msgs::msg::PointField::FLOAT32),
+      field("z", 8, crom::sensor_msgs::msg::PointField::FLOAT32)};
     m.fields.push_back(
-      step >= 32 ? field("rgb", 16, sensor_msgs::msg::PointField::UINT32) :
-      field("intensity", 12, sensor_msgs::msg::PointField::FLOAT32));
+      step >= 32 ? field("rgb", 16, crom::sensor_msgs::msg::PointField::UINT32) :
+      field("intensity", 12, crom::sensor_msgs::msg::PointField::FLOAT32));
     m.point_step = step;
     m.row_step = width * step;
     m.data = pattern(data_len());
