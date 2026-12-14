@@ -24,9 +24,11 @@
 //! works exactly as it does without one.
 
 use crom_core::domain::Domain;
+use crom_core::graph::GraphSnapshot;
 use crom_shm::FileLock;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// Environment variable that turns autostart off (`0`).
 pub const AUTOSTART: &str = "CROM_AUTOSTART";
@@ -107,5 +109,99 @@ pub fn start(domain: &Domain) -> Result<PathBuf, String> {
         Ok(s) if s.success() => Ok(program),
         Ok(s) => Err(format!("cannot start {}: {s}", program.display())),
         Err(e) => Err(format!("cannot start {}: {e}", program.display())),
+    }
+}
+
+/// The daemon that serves a domain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Running {
+    /// Its process.
+    pub pid: u32,
+    /// Started on demand (by a component or a tool): it leaves once nobody has used it for a while.
+    pub autostarted: bool,
+    /// The systemd unit that runs it, which starts it again if it ends (`crom deploy`).
+    pub unit: Option<String>,
+}
+
+/// The systemd service a process belongs to, from the text of `/proc/<pid>/cgroup`.
+pub fn service_of(cgroup: &str) -> Option<String> {
+    cgroup
+        .lines()
+        .filter_map(|l| l.rsplit('/').next())
+        .find(|last| last.ends_with(".service") && !last.starts_with("user@"))
+        .map(str::to_string)
+}
+
+/// The daemon that serves `domain`, if any. One that has just started may take a moment to
+/// say who it is; `wait` is how long to give it.
+pub fn running(domain: &Domain, wait: Duration) -> Result<Option<Running>, String> {
+    let deadline = Instant::now() + wait;
+    loop {
+        if !held(domain) {
+            return Ok(None);
+        }
+        let pid = GraphSnapshot::read(domain.shm_dir()).ok().flatten().map(|g| g.daemon_pid).filter(|p| alive(*p));
+        if let Some(pid) = pid {
+            let proc_file = |name: &str| std::fs::read_to_string(format!("/proc/{pid}/{name}")).unwrap_or_default();
+            let autostarted = proc_file("cmdline").split('\0').any(|a| a == "--autostarted");
+            let unit = service_of(&proc_file("cgroup")).filter(|u| u.starts_with("crom-"));
+            return Ok(Some(Running { pid, autostarted, unit }));
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "a cromd holds domain {} but has not said which process it is (it writes it when it starts): \
+                 try again in a moment",
+                domain.id()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Whether a daemon holds `domain` on this machine.
+pub fn held(domain: &Domain) -> bool {
+    FileLock::is_held(&domain.daemon_lock()).unwrap_or(false)
+}
+
+fn alive(pid: u32) -> bool {
+    Path::new("/proc").join(pid.to_string()).exists()
+}
+
+fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        if done() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+// Whether `pid` is a process that still runs: one that ended and was not collected yet
+// (a zombie) does not.
+fn running_process(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| stat.rsplit_once(") ").map(|(_, rest)| !rest.starts_with('Z')))
+        .unwrap_or(false)
+}
+
+/// Asks the daemon to leave and waits; kills it if it does not. What happened, in words.
+pub fn stop(d: &Running, timeout: Duration) -> Result<String, String> {
+    crom_shm::shutdown::ask(d.pid, false).map_err(|e| format!("cannot ask cromd (pid {}) to stop: {e}", d.pid))?;
+    // Gone is gone: a daemon that let go of its lock may still be ending, and "stopped"
+    // is only said once its process is not there.
+    let gone = |d: &Running| !running_process(d.pid);
+    if wait_until(timeout, || gone(d)) {
+        return Ok(format!("cromd (pid {}) stopped", d.pid));
+    }
+    crom_shm::shutdown::ask(d.pid, true).map_err(|e| format!("cannot kill cromd (pid {}): {e}", d.pid))?;
+    if wait_until(Duration::from_secs(5), || gone(d)) {
+        Ok(format!("cromd (pid {}) did not stop in {:.0} s: killed", d.pid, timeout.as_secs_f64()))
+    } else {
+        Err(format!("cromd (pid {}) is still there after being killed", d.pid))
     }
 }

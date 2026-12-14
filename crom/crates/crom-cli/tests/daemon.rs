@@ -192,3 +192,63 @@ fn the_tools_start_the_daemon_and_keep_it_while_they_are_used() {
     }
     assert!(!alive(pid), "it is still there when nobody uses it");
 }
+
+impl Test {
+    // A cromd started on purpose (a service), with the environment of the test.
+    fn on_purpose(&self) -> std::process::Child {
+        Command::new(&self.cromd)
+            .env("ROS_DOMAIN_ID", self.id.to_string())
+            .env("CROM_SHM_DIR", &self.dir)
+            .env("CROM_ZENOH_ROUTER", "tcp/127.0.0.1:9")
+            .env("CROM_SECURITY_DIR", self.dir.join("no-security"))
+            .env_remove("ZENOH_SESSION_CONFIG_URI")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+}
+
+#[test]
+fn a_cromd_started_on_purpose_takes_the_domain_from_one_started_on_demand() {
+    let Some(t) = Test::new(97) else { return };
+    // A component, or a tool, came first: one started on demand serves the domain.
+    let (ok, started) = t.crom(&["restart"]);
+    assert!(ok && started.contains("started on demand"), "{started}");
+    let on_demand = Test::pid(&started);
+    let domain = Domain::with_dir(97, &t.dir).unwrap();
+    let mut talker = Component::builder("talker").domain(domain.clone()).autostart(false).build().unwrap();
+    let mut listener = Component::builder("listener").domain(domain).autostart(false).build().unwrap();
+    let mut out = talker.connect_out::<crom::msg::ExampleString>("/chatter").unwrap();
+    let mut input = listener.connect::<crom::msg::ExampleString>("/chatter").unwrap();
+
+    // The service starts: the other leaves, it stays and serves.
+    let mut service = t.on_purpose();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut status = String::new();
+    while Instant::now() < deadline {
+        status = t.crom(&[]).1;
+        if status.contains(&format!("pid {}, started by hand", service.id())) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(status.contains(&format!("pid {}, started by hand", service.id())), "{status}");
+    assert!(!alive(on_demand), "the one started on demand left");
+    assert!(service.try_wait().unwrap().is_none(), "the service runs");
+    // The components never noticed.
+    out.set(&crom::msg::ExampleString::new("through")).unwrap();
+    assert_eq!(input.get().unwrap().map(|m| m.data.clone()), Some("through".to_string()));
+
+    // A second one started on purpose does not take it: two services are a mistake, said.
+    let second = t.on_purpose().wait_with_output().unwrap();
+    assert!(!second.status.success());
+    let said = String::from_utf8_lossy(&second.stderr);
+    assert!(said.contains(&format!("another cromd (pid {}), started on purpose", service.id())), "{said}");
+    assert!(service.try_wait().unwrap().is_none(), "the first is untouched");
+    // And one started on demand gives way to it, quietly.
+    let (ok, again) = t.crom(&[]);
+    assert!(ok && again.contains(&format!("pid {}, started by hand", service.id())), "{again}");
+    let _ = Command::new("kill").arg(service.id().to_string()).status();
+    let _ = service.wait();
+}

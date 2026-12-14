@@ -14,7 +14,8 @@
 
 //! `cromd`: runs the gateway of a domain.
 //!
-//! Started by hand or by a service manager, it runs until killed. Started by a
+//! Started by hand or by a service manager, it runs until killed, and takes the domain
+//! from a daemon started on demand that came first (it asks it to leave). Started by a
 //! component that found none (`--autostarted`), it waits for the router if it is not
 //! there yet, and leaves by itself once the domain has had no component, and the tools of
 //! `crom` have not looked through it, for a while.
@@ -33,6 +34,8 @@ use cromd::{in_use, ClockPolicy, Gateway, GatewayConfig, GatewayError};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(250);
+/// How long a daemon started on purpose keeps taking the domain from those started on demand.
+const TAKE_OVER: Duration = Duration::from_secs(20);
 
 fn seconds(variable: &str) -> Option<f64> {
     std::env::var(variable).ok().and_then(|v| v.parse::<f64>().ok()).filter(|p| p.is_finite() && *p > 0.0)
@@ -197,6 +200,9 @@ fn main() {
     // Started on demand, the router may not be there yet: keep trying while the domain
     // has components. Started by hand, a failure is reported at once.
     let mut idle_since = Instant::now();
+    // Started on purpose, it takes the domain from one started on demand (a component or a
+    // tool that came first): within a limit, as more may come while it takes it.
+    let take_until = Instant::now() + TAKE_OVER;
     let gateway = loop {
         if crom_shm::shutdown::requested() {
             return;
@@ -204,6 +210,24 @@ fn main() {
         match Gateway::start(config.clone()) {
             Ok(g) => break g,
             Err(GatewayError::AlreadyRunning) if autostarted => return,
+            Err(GatewayError::AlreadyRunning) if Instant::now() < take_until => {
+                match crom::daemon::running(&domain, Duration::from_secs(3)) {
+                    Ok(Some(other)) if other.autostarted => {
+                        let how = crom::daemon::stop(&other, Duration::from_secs(5)).unwrap_or_else(|e| e);
+                        eprintln!("cromd: one started on demand served the domain: {how}; taking it");
+                    }
+                    // Let go meanwhile: try again.
+                    Ok(None) => {}
+                    Ok(Some(other)) => {
+                        eprintln!("cromd: another cromd (pid {}), started on purpose, serves this domain", other.pid);
+                        std::process::exit(1);
+                    }
+                    Err(e) => {
+                        eprintln!("cromd: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
             Err(e) if autostarted => {
                 if in_use(&domain, idle_limit) {
                     idle_since = Instant::now();
