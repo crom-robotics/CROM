@@ -476,6 +476,20 @@ fn a_long_step_runs_apart_from_its_session_and_leaves_how_it_ended() {
     let pid = until_pid(&root.join("jobs/slow/pid"));
     bash(&format!("pkill -KILL -P {pid}; kill -KILL {pid}"));
     assert_eq!(until_state(&root, "slow", |s| *s == remote::JobState::Lost), remote::JobState::Lost);
+    // Killed and never collected (a container without init): a zombie is not running.
+    let mut zombie = std::process::Command::new("true").spawn().unwrap();
+    std::fs::create_dir_all(root.join("jobs/zombie")).unwrap();
+    std::fs::write(root.join("jobs/zombie/pid"), zombie.id().to_string()).unwrap();
+    let ended = std::time::Instant::now() + Duration::from_secs(5);
+    while std::fs::read_to_string(format!("/proc/{}/stat", zombie.id())).is_ok_and(|s| !s.contains(") Z "))
+        && std::time::Instant::now() < ended
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(look(&root, "zombie"), remote::JobState::Lost);
+    let said = String::from_utf8_lossy(&bash(&prepare).stdout).to_string();
+    assert!(!said.contains("step=zombie"), "a zombie does not hold the robot: {said}");
+    zombie.wait().unwrap();
     // Nothing that reads, nothing believed.
     assert_eq!(remote::parse_job(""), None);
     assert_eq!(remote::parse_job("exit=x\n"), None);

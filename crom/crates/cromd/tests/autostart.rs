@@ -288,7 +288,10 @@ fn a_second_daemon_is_refused_and_a_killed_one_is_replaced() {
     let output = second.output().unwrap();
     assert!(!output.status.success());
     let said = String::from_utf8_lossy(&output.stderr);
-    assert!(said.contains(&format!("another cromd (pid {}), started on purpose, serves this domain", manual.id())), "{said}");
+    assert!(
+        said.contains(&format!("another cromd (pid {}), started on purpose, serves this domain", manual.id())),
+        "{said}"
+    );
     // Started on demand, it just leaves: there is nothing to report.
     let mut third = Command::new(CROMD);
     world.environment(&mut third);

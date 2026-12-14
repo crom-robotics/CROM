@@ -196,6 +196,11 @@ echo started=yes
     )
 }
 
+/// A shell test that a process lives: a zombie (killed, and nobody collected it, as in a
+/// container without init) does not.
+pub const JOB_ALIVE: &str =
+    "sh -c 's=$(sed -n \"s/.*) \\(.\\).*/\\1/p\" /proc/$0/stat 2>/dev/null); [ -n \"$s\" ] && [ \"$s\" != Z ]'";
+
 /// The script that says how job `name` goes: `exit=<code>` and its output once it ended,
 /// `running`, or `lost` (gone without saying: the machine started again).
 pub fn job_look_script(root: &str, name: &str) -> String {
@@ -203,7 +208,7 @@ pub fn job_look_script(root: &str, name: &str) -> String {
         r#"root={root}
 job="$root/jobs/{name}"
 if [ -e "$job/exit" ]; then echo "exit=$(cat "$job/exit")"; cat "$job/out" 2>/dev/null
-elif [ -e "$job/pid" ] && kill -0 "$(cat "$job/pid")" 2>/dev/null; then echo running
+elif [ -e "$job/pid" ] && {JOB_ALIVE} "$(cat "$job/pid")"; then echo running
 elif [ -e "$job/pid" ]; then echo lost
 else echo starting
 fi

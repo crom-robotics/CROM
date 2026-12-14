@@ -134,7 +134,7 @@ root={root}
 mkdir -p "$root/envs" "$root/releases" "$root/work/src" "$root/packs" "$root/tmp" "$root/tools"
 # A long step of an earlier deploy that still runs (its link dropped): nothing is touched.
 for job in "$root"/jobs/*; do
-  [ -e "$job/pid" ] && [ ! -e "$job/exit" ] && kill -0 "$(cat "$job/pid")" 2>/dev/null || continue
+  [ -e "$job/pid" ] && [ ! -e "$job/exit" ] && {alive} "$(cat "$job/pid")" || continue
   echo "busy=yes"; echo "step=$(basename "$job")"; exit 0
 done
 # One deploy at a time, said by who holds it; a lock older than two hours is from a deploy
@@ -179,7 +179,8 @@ if [ -n "$current" ] && [ -e "$root/releases/$current/.good" ]; then echo curren
 if [ -e "$root/envs/{environment}/.complete" ]; then echo env=yes; else echo env=no; fi
 if [ -x "$root/tools/pixi-unpack" ]; then echo unpacker=yes; else echo unpacker=no; fi
 "#,
-        root = shell_root(machine)
+        root = shell_root(machine),
+        alive = super::remote::JOB_ALIVE,
     )
 }
 
