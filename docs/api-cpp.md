@@ -114,6 +114,18 @@ what ROS 2 does not give: an activity in real time, with its deadline, its life 
 driven at 500 Hz by CROM, its state told on `/motor/velocity` by `rclcpp`, and the executor
 of `rclcpp` spun by a CROM activity.
 
+Ports by the name of their type carry CDR bytes as they travel, header included (what
+`rclcpp::SerializedMessage` holds), for programs that move messages without looking inside:
+
+```cpp
+crom::GenericOut out = component.connect_out_generic("/odom", "nav_msgs/msg/Odometry");
+out.set(bytes, size);                                   // not CDR little endian: Status::Argument
+crom::GenericIn in = component.connect_generic("/cmd_vel", "geometry_msgs/msg/Twist");
+in.drain([](const std::uint8_t * data, std::size_t size, const crom::SampleInfo & info) {...});
+```
+
+`crom_dds_bridge` is made of them.
+
 For an interface package of your own, or one that has no companion yet, one call does it
 (`crom_idl`):
 

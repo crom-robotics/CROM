@@ -721,6 +721,112 @@ private:
   std::unique_ptr<crom_out_t, detail::OutDeleter> handle_;
 };
 
+/// A topic open for reading whose type is known only by its name (`"nav_msgs/msg/Odometry"`):
+/// its messages are handed out as they travel, CDR bytes with their 4-byte header. For
+/// programs that move messages without looking inside: bridges, recorders, relays.
+class GenericIn
+{
+public:
+  CROM_SMART_PTR_DEFINITIONS(GenericIn)
+
+  GenericIn(GenericIn &&) noexcept = default;
+  GenericIn & operator=(GenericIn &&) noexcept = default;
+
+  /// Fully qualified topic name.
+  std::string topic() const {return crom_in_topic(handle_.get());}
+
+  /// The type, as it was given.
+  const std::string & type() const {return type_;}
+
+  /// Calls `receive(data, size, info)` with the new message of every writer of the topic,
+  /// oldest first, and returns how many there were. `data` is valid during the call only.
+  /// What `receive` throws stops the drain and leaves it.
+  template<typename F>
+  std::size_t drain(F && receive)
+  {
+    struct Context
+    {
+      F * receive;
+      std::exception_ptr failure;
+    };
+    Context context{&receive, nullptr};
+    const crom_sample_fn callback =
+      [](const std::uint8_t * data, std::size_t size, const crom_sample_info_t * info, void * user) {
+        Context * c = static_cast<Context *>(user);
+        // Nothing may be thrown through the C interface.
+        if (c->failure) {
+          return;
+        }
+        try {
+          (*c->receive)(data, size, SampleInfo{info->seq, Time::from_nanoseconds(info->stamp_ns), info->writer});
+        } catch (...) {
+          c->failure = std::current_exception();
+        }
+      };
+    std::size_t count = 0;
+    detail::check(crom_in_drain(handle_.get(), callback, &context, &count));
+    if (context.failure) {
+      std::rethrow_exception(context.failure);
+    }
+    return count;
+  }
+
+  /// Whether the topic currently has a live writer, and how many, as of the last read.
+  bool has_writer() const {return crom_in_has_writer(handle_.get());}
+  std::size_t writers() const {return crom_in_writers(handle_.get());}
+
+private:
+  friend class Inputs;
+  friend class Component;
+  GenericIn(crom_in_t * handle, std::string type)
+  : handle_(handle), type_(std::move(type)) {}
+
+  std::unique_ptr<crom_in_t, detail::InDeleter> handle_;
+  std::string type_;
+};
+
+/// A topic open for writing whose type is known only by its name: it publishes CDR bytes as
+/// they are, with their 4-byte header (what rclcpp::SerializedMessage holds).
+class GenericOut
+{
+public:
+  CROM_SMART_PTR_DEFINITIONS(GenericOut)
+
+  GenericOut(GenericOut &&) noexcept = default;
+  GenericOut & operator=(GenericOut &&) noexcept = default;
+
+  /// Fully qualified topic name.
+  std::string topic() const {return crom_out_topic(handle_.get());}
+
+  /// The type, as it was given.
+  const std::string & type() const {return type_;}
+
+  /// How many inputs read this output right now (see Out::readers()).
+  std::size_t readers() const {return crom_out_readers(handle_.get());}
+
+  /// Publishes a copy of `size` bytes and returns its sequence number. They must be a CDR
+  /// message of the type, header included: a message shorter than the header, or whose
+  /// header is not little-endian CDR, is refused (Status::Argument) and nothing is published.
+  std::uint64_t set(const std::uint8_t * data, std::size_t size)
+  {
+    if (data == nullptr || size < cdr::HEADER_SIZE || data[0] != 0x00 || data[1] != 0x01) {
+      throw Error(Status::Argument, "not a little-endian CDR message: " + topic());
+    }
+    std::uint64_t seq = 0;
+    detail::check(crom_out_set(handle_.get(), data, size, &seq));
+    return seq;
+  }
+
+private:
+  friend class Inputs;
+  friend class Component;
+  GenericOut(crom_out_t * handle, std::string type)
+  : handle_(handle), type_(std::move(type)) {}
+
+  std::unique_ptr<crom_out_t, detail::OutDeleter> handle_;
+  std::string type_;
+};
+
 /// What a parameter admits, said when it is declared.
 struct ParamOptions
 {
@@ -1750,6 +1856,12 @@ private:
   }
   template<typename T>
   void add(Out<T> & output) {ports_.push_back(crom_port_t{CROM_PORT_OUT, output.handle_.get()});}
+  void add(GenericIn & input)
+  {
+    handles_.push_back(input.handle_.get());
+    ports_.push_back(crom_port_t{CROM_PORT_IN, input.handle_.get()});
+  }
+  void add(GenericOut & output) {ports_.push_back(crom_port_t{CROM_PORT_OUT, output.handle_.get()});}
   template<typename P>
   auto add(P & end) -> decltype(end.port_(), void())
   {
@@ -2355,6 +2467,27 @@ public:
     crom_in_t * handle = nullptr;
     detail::check(crom_connect_in(handle_.get(), topic.c_str(), T::TYPE, &c, &handle));
     return In<T>(handle);
+  }
+
+  /// Connects to a topic for reading by the name of its type (`"nav_msgs/msg/Odometry"`):
+  /// its messages come as CDR bytes. The type must be installed (its definition is read).
+  GenericIn connect_generic(const std::string & topic, const std::string & type, const Options & options = Options())
+  {
+    const crom_options_t c = detail::to_c(options);
+    crom_in_t * handle = nullptr;
+    detail::check(crom_connect_in(handle_.get(), topic.c_str(), type.c_str(), &c, &handle));
+    return GenericIn(handle, type);
+  }
+
+  /// Connects to a topic for writing by the name of its type: what it publishes are CDR
+  /// bytes. A topic admits several writers, of this component too.
+  GenericOut connect_out_generic(
+    const std::string & topic, const std::string & type, const Options & options = Options())
+  {
+    const crom_options_t c = detail::to_c(options);
+    crom_out_t * handle = nullptr;
+    detail::check(crom_connect_out(handle_.get(), topic.c_str(), type.c_str(), &c, &handle));
+    return GenericOut(handle, type);
   }
 
   /// Connects to a topic for writing. A topic admits several writers.

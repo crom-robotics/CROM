@@ -2521,3 +2521,116 @@ TEST(Time, a_cycle_says_its_time_as_a_crom_time)
   EXPECT_GE((seen[2] - seen[0]).to_chrono(), 1ms);
   EXPECT_LE(component.now() - seen[2], crom::Duration(std::chrono::seconds(5)));
 }
+
+TEST(Generic, ports_by_the_name_of_their_type_carry_the_bytes_as_they_are)
+{
+  Domain domain;
+  auto component = domain.component("relay");
+  // Typed out, generic in: the bytes are those of the encoded message, header included.
+  auto typed_out = component.connect_out<String>("/chatter");
+  auto generic_in = component.connect_generic("/chatter", "std_msgs/msg/String");
+  EXPECT_EQ(generic_in.type(), "std_msgs/msg/String");
+  EXPECT_EQ(generic_in.topic(), "/chatter");
+  typed_out.set(text("hello"));
+  std::vector<std::vector<std::uint8_t>> seen;
+  EXPECT_EQ(generic_in.drain([&](const std::uint8_t * data, std::size_t size, const crom::SampleInfo & info) {
+      seen.emplace_back(data, data + size);
+      EXPECT_EQ(info.seq, 1u);
+    }), 1u);
+  ASSERT_EQ(seen.size(), 1u);
+  EXPECT_EQ(seen[0], crom::cdr::encode(text("hello")));
+  // Nothing new: nothing drained.
+  EXPECT_EQ(generic_in.drain([](const std::uint8_t *, std::size_t, const crom::SampleInfo &) {FAIL();}), 0u);
+
+  // Generic out, typed in: what a bridge publishes is read as the message it is.
+  auto generic_out = component.connect_out_generic("/relayed", "std_msgs/msg/String");
+  auto typed_in = component.connect<String>("/relayed");
+  const auto bytes = crom::cdr::encode(text("through"));
+  EXPECT_EQ(generic_out.set(bytes.data(), bytes.size()), 1u);
+  const String * read = typed_in.get();
+  ASSERT_NE(read, nullptr);
+  EXPECT_EQ(read->data, "through");
+  EXPECT_TRUE(generic_out.readers() >= 1u);
+
+  // Several generic writers of one component: each its own, all drained.
+  auto second = component.connect_out_generic("/relayed", "std_msgs/msg/String");
+  const auto other = crom::cdr::encode(text("other"));
+  second.set(other.data(), other.size());
+  generic_out.set(bytes.data(), bytes.size());
+  auto all = component.connect_generic("/relayed", "std_msgs/msg/String");
+  std::set<std::uint64_t> writers;
+  all.drain([&](const std::uint8_t *, std::size_t, const crom::SampleInfo & info) {writers.insert(info.writer);});
+  EXPECT_EQ(writers.size(), 2u);
+  EXPECT_EQ(all.writers(), 2u);
+}
+
+TEST(Generic, what_is_not_a_message_of_an_installed_type_is_refused)
+{
+  Domain domain;
+  auto component = domain.component("relay");
+  EXPECT_EQ(status_of([&] {component.connect_generic("/x", "no_such_msgs/msg/Nothing");}), crom::Status::Type);
+  EXPECT_EQ(status_of([&] {component.connect_out_generic("/x", "not a type");}), crom::Status::Type);
+  // The topic exists with another type.
+  auto typed = component.connect_out<String>("/typed");
+  EXPECT_EQ(status_of([&] {component.connect_generic("/typed", "std_msgs/msg/Empty");}), crom::Status::TypeMismatch);
+  // A writer of another type is let in (D-38): its readers are told, as with typed ports.
+  auto typed_writer = component.connect_out<String>("/clash");
+  auto other = component.connect_out_generic("/clash", "std_msgs/msg/Empty");
+  EXPECT_EQ(other.type(), "std_msgs/msg/Empty");
+  typed_writer.set(text("a"));
+  EXPECT_EQ(
+    status_of([&] {
+      auto reader = component.connect<String>("/clash");
+      reader.get();
+    }), crom::Status::TypeMismatch);
+
+  auto out = component.connect_out_generic("/bytes", "std_msgs/msg/String");
+  auto in = component.connect_generic("/bytes", "std_msgs/msg/String");
+  const std::uint8_t short_one[] = {0x00, 0x01, 0x00};
+  const std::uint8_t big_endian[] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00};
+  EXPECT_EQ(status_of([&] {out.set(nullptr, 8);}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {out.set(short_one, sizeof(short_one));}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {out.set(big_endian, sizeof(big_endian));}), crom::Status::Argument);
+  // Nothing was published by the refused ones.
+  EXPECT_EQ(in.drain([](const std::uint8_t *, std::size_t, const crom::SampleInfo &) {}), 0u);
+  // What the receiver throws leaves drain, once.
+  const auto bytes = crom::cdr::encode(text("a"));
+  out.set(bytes.data(), bytes.size());
+  EXPECT_THROW(
+    in.drain([](const std::uint8_t *, std::size_t, const crom::SampleInfo &) {throw std::runtime_error("no");}),
+    std::runtime_error);
+}
+
+TEST(Generic, they_are_ports_of_an_activity)
+{
+  Domain domain;
+  auto component = domain.component("relay");
+  auto out = component.connect_out_generic("/owned", "std_msgs/msg/String");
+  auto in = component.connect_generic("/owned", "std_msgs/msg/String");
+  std::size_t got = 0;
+  auto owner = component.activity("owner", crom::Schedule::every(1ms));
+  owner.step(
+    crom::Ports(out, in), [&](crom::Cycle & cycle) {
+      const auto bytes = crom::cdr::encode(text(std::to_string(cycle.number())));
+      out.set(bytes.data(), bytes.size());
+      got += in.drain([](const std::uint8_t *, std::size_t, const crom::SampleInfo &) {});
+      if (cycle.number() >= 20) {
+        cycle.stop();
+      }
+    });
+  std::vector<crom::Status> refused;
+  auto other = component.activity("other", crom::Schedule::every(2ms));
+  other.step(
+    crom::Ports(), [&](crom::Cycle &) {
+      const auto bytes = crom::cdr::encode(text("not mine"));
+      try {
+        out.set(bytes.data(), bytes.size());
+      } catch (const crom::Error & e) {
+        refused.push_back(e.status());
+      }
+    });
+  crom::run(component, {&owner, &other});
+  EXPECT_GE(got, 19u);
+  ASSERT_FALSE(refused.empty());
+  EXPECT_EQ(refused[0], crom::Status::Activity);
+}
