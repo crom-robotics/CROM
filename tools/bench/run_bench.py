@@ -34,8 +34,8 @@ import time
 from pathlib import Path
 
 WS = Path(__file__).resolve().parents[2]
-RUST_BIN = WS / 'src' / 'crom' / 'target' / 'release'
-BENCH_BIN = WS / 'src' / 'crom_bench' / 'target' / 'release'
+RUST_BIN = WS / 'crom' / 'target' / 'release'
+BENCH_BIN = WS / 'crom_bench' / 'target' / 'release'
 
 # (publisher, subscriber, ROS middleware, label)
 COMBOS = [
@@ -71,6 +71,13 @@ LANGUAGE_COMBOS.append(('crom', 'crom_view', None, 'Rust -> Rust (in place)'))
 LANGUAGE_SIZES = [('blob:1024', [1000]), ('image_vga', [30]), ('cloud_rgbd', [30])]
 
 
+def lan_address():
+    """An address of this machine that is not loopback (no packet is sent)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect(('192.0.2.1', 9))
+        return s.getsockname()[0]
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
@@ -89,7 +96,7 @@ def cpu_seconds(pid):
 class Session:
     """Router, daemon and environments shared by every run."""
 
-    def __init__(self, out, crom_read='view'):
+    def __init__(self, out, crom_read='view', cromd_mode='peer'):
         self.out = out
         self.crom_read = crom_read
         self.prefix = Path(os.environ['CONDA_PREFIX'])
@@ -111,20 +118,33 @@ class Session:
         self.env_zenoh = dict(base, RMW_IMPLEMENTATION='rmw_zenoh_cpp', ZENOH_CONFIG_OVERRIDE=(
             f'connect/endpoints=["{endpoint}"];scouting/multicast/enabled=false'))
         self.env_fastdds = dict(base, RMW_IMPLEMENTATION='rmw_fastrtps_cpp', ROS_DOMAIN_ID='97')
+        # client: the router also listens on a LAN address, and cromd, given that one, is a
+        # client of it (all its data through the router) instead of a peer of every node.
+        listen = [endpoint]
+        cromd_env = self.env_zenoh
+        if cromd_mode == 'client':
+            far = f'tcp/{lan_address()}:{self.port}'
+            listen.append(far)
+            cromd_env = dict(self.env_zenoh, CROM_ZENOH_ROUTER=far)
         router_env = dict(base, RMW_IMPLEMENTATION='rmw_zenoh_cpp', ZENOH_CONFIG_OVERRIDE=(
-            f'listen/endpoints=["{endpoint}"];scouting/multicast/enabled=false'))
-        self.router = self.spawn([self.prefix / 'lib/rmw_zenoh_cpp/rmw_zenohd'], router_env, 'router.log')
-        deadline = time.time() + 15
-        while True:
-            try:
-                socket.create_connection(('127.0.0.1', self.port), timeout=0.2).close()
-                break
-            except OSError:
-                if time.time() > deadline:
-                    raise RuntimeError('the Zenoh router did not start')
-                time.sleep(0.1)
-        self.cromd = self.spawn([RUST_BIN / 'cromd'], self.env_zenoh, 'cromd.log')
-        time.sleep(0.5)
+            f'listen/endpoints={json.dumps(listen)};scouting/multicast/enabled=false'))
+        # A failure halfway would leave the router running: whatever was spawned goes down.
+        try:
+            self.router = self.spawn([self.prefix / 'lib/rmw_zenoh_cpp/rmw_zenohd'], router_env, 'router.log')
+            deadline = time.time() + 15
+            while True:
+                try:
+                    socket.create_connection(('127.0.0.1', self.port), timeout=0.2).close()
+                    break
+                except OSError:
+                    if time.time() > deadline:
+                        raise RuntimeError('the Zenoh router did not start')
+                    time.sleep(0.1)
+            self.cromd = self.spawn([RUST_BIN / 'cromd'], cromd_env, 'cromd.log')
+            time.sleep(0.5)
+        except BaseException:
+            self.close()
+            raise
 
     def spawn(self, cmd, env, log=None, capture=False):
         stdout = subprocess.PIPE if capture else open(self.out / log, 'ab')
@@ -278,6 +298,10 @@ def main():
     parser.add_argument('--crom-read', choices=['view', 'copy'], default='view',
                         help='how CROM subscribers read: in place (view) or decoding a copy')
     parser.add_argument('--only', default=None, help='comma-separated workloads to keep from the plan')
+    parser.add_argument('--combos', default=None,
+                        help='comma-separated combo indexes to keep (0 CROM->CROM, 1 CROM->ROS 2, ...)')
+    parser.add_argument('--cromd', choices=['peer', 'client'], default='peer',
+                        help='how cromd reaches the router: as a peer of every node or as a client')
     args = parser.parse_args()
     duration = args.duration or (3.0 if args.plan == 'quick' else 10.0)
     warmup = 1.0
@@ -292,6 +316,9 @@ def main():
     if args.only:
         keep = set(args.only.split(','))
         runs = [r for r in runs if r[1] in keep]
+    if args.combos:
+        keep = {COMBOS[int(i)] for i in args.combos.split(',')}
+        runs = [r for r in runs if r[0] in keep]
 
     args.out.mkdir(parents=True, exist_ok=True)
     info = machine_info()
@@ -300,7 +327,8 @@ def main():
     print(f'{len(runs)} runs, about {estimate / 60:.0f} min', flush=True)
 
     info['crom_read'] = args.crom_read
-    session = Session(args.out, args.crom_read)
+    info['cromd'] = args.cromd
+    session = Session(args.out, args.crom_read, args.cromd)
     start = time.time()
     try:
         with open(args.out / 'results.jsonl', 'w') as results:
