@@ -89,10 +89,47 @@ fn ask_all(session: &Session, key: &str, payload: &[u8], timeout: Duration) -> R
     Ok(found)
 }
 
+/// How long a machine whose daemon left is still told as silent: one switched off on
+/// purpose does not stay for ever.
+pub(crate) const FORGET: Duration = Duration::from_secs(600);
+
+/// The other daemons of the domain (D-95): those that are there, by their liveliness, and
+/// the machines whose daemon left, with when.
+#[derive(Debug, Default)]
+pub(crate) struct Daemons {
+    /// Machine of each daemon there, by session.
+    pub(crate) live: BTreeMap<String, String>,
+    gone: BTreeMap<String, Instant>,
+}
+
+impl Daemons {
+    /// A daemon came: its machine is back, whatever its session.
+    pub(crate) fn arrived(&mut self, session: &str, host: &str) {
+        self.live.insert(session.to_string(), host.to_string());
+        self.gone.remove(host);
+    }
+
+    /// A daemon left: its machine is told as silent for a while, unless another of its
+    /// daemons is still there.
+    pub(crate) fn left(&mut self, session: &str, now: Instant) {
+        if let Some(host) = self.live.remove(session) {
+            if !self.live.values().any(|h| *h == host) {
+                self.gone.insert(host, now);
+            }
+        }
+    }
+
+    /// The machines whose daemon left less than [`FORGET`] ago, and how long ago.
+    pub(crate) fn gone(&mut self, now: Instant) -> Vec<(String, Duration)> {
+        self.gone.retain(|_, since| now.saturating_duration_since(*since) < FORGET);
+        self.gone.iter().map(|(h, since)| (h.clone(), now.saturating_duration_since(*since))).collect()
+    }
+}
+
 struct Shared {
     session: Session,
-    // The other daemons of the domain, by session: their machine.
-    hosts: Arc<Mutex<BTreeMap<String, String>>>,
+    // The other daemons of the domain.
+    hosts: Arc<Mutex<Daemons>>,
     domain: Domain,
     session_id: String,
     host: String,
@@ -103,7 +140,7 @@ impl Shared {
     fn others(&self) -> Vec<(String, String, Vec<ComponentPorts>)> {
         // Each by its own key: a query of a pattern does not reach the queryables of other
         // peers, one of a key does.
-        let sessions: Vec<String> = self.hosts.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
+        let sessions: Vec<String> = self.hosts.lock().unwrap_or_else(|e| e.into_inner()).live.keys().cloned().collect();
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
         let mut asked = 0;
         for session in sessions.iter().filter(|s| **s != self.session_id) {
@@ -135,34 +172,49 @@ impl Shared {
         found
     }
 
-    // What the other machines have, each from its daemon (D-95): asked only now.
+    // What the other machines have, each from its daemon (D-95): asked only now. First a
+    // `silent` line for each machine that did not answer in time or whose daemon left.
     fn other_pictures(&self) -> String {
-        let sessions: Vec<String> = self.hosts.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        let mut asked = 0;
-        for session in sessions.iter().filter(|s| **s != self.session_id) {
+        let (asking, gone) = {
+            let mut daemons = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+            let asking: Vec<(String, String)> = daemons
+                .live
+                .iter()
+                .filter(|(s, _)| **s != self.session_id)
+                .map(|(s, h)| (s.clone(), h.clone()))
+                .collect();
+            (asking, daemons.gone(Instant::now()))
+        };
+        let (tx, rx) = mpsc::channel::<(usize, Vec<u8>)>();
+        let mut unanswered: BTreeMap<usize, String> = BTreeMap::new();
+        for (index, (session, host)) in asking.iter().enumerate() {
+            // One that cannot even be asked is silent too.
             let tx = tx.clone();
-            let sent = self.session.get(
+            let _ = self.session.get(
                 &picture_key(self.domain.id(), session),
                 &[],
                 None,
                 Some(remote::GATHER),
                 move |reply| {
                     if reply.ok {
-                        let _ = tx.send(reply.payload.to_vec());
+                        let _ = tx.send((index, reply.payload.to_vec()));
                     }
                 },
             );
-            asked += usize::from(sent.is_ok());
+            unanswered.insert(index, host.clone());
         }
         drop(tx);
         let deadline = Instant::now() + remote::GATHER + Duration::from_millis(500);
-        let mut out = String::new();
-        if asked > 0 {
-            while let Ok(answer) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                out.push_str(&String::from_utf8_lossy(&answer));
-            }
+        let mut pictures = String::new();
+        while let Ok((index, answer)) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            unanswered.remove(&index);
+            pictures.push_str(&String::from_utf8_lossy(&answer));
         }
+        let mut silent: Vec<remote::Silent> =
+            unanswered.into_values().map(|host| remote::Silent { host, gone_for: None }).collect();
+        silent.extend(gone.into_iter().map(|(host, ago)| remote::Silent { host, gone_for: Some(ago) }));
+        let mut out = remote::silent_text(&silent);
+        out.push_str(&pictures);
         out
     }
 
@@ -174,7 +226,7 @@ impl Shared {
             let (recs, lost) = crom::traces::collect(&self.domain, follow)?;
             crom::traces::to_text(&recs, lost)
         } else {
-            let hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner()).live.clone();
             let Some(session) = hosts.iter().find(|(_, h)| h.as_str() == machine).map(|(s, _)| s.clone()) else {
                 let mut names: Vec<String> = hosts.into_values().collect();
                 names.push(self.host.clone());
@@ -305,7 +357,7 @@ impl Rewire {
         domain: &Domain,
         session_id: &str,
         host: &str,
-        hosts: Arc<Mutex<BTreeMap<String, String>>>,
+        hosts: Arc<Mutex<Daemons>>,
     ) -> Result<Rewire, String> {
         let shared = Arc::new(Shared {
             session: session.clone(),
@@ -432,6 +484,37 @@ fn rand_tag() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_daemon_that_leaves_makes_its_machine_silent_until_it_comes_back_or_is_forgotten() {
+        let t0 = Instant::now();
+        let mut d = Daemons::default();
+        d.arrived("s1", "robot-b");
+        d.arrived("s2", "robot-c");
+        assert!(d.gone(t0).is_empty());
+        d.left("s1", t0);
+        assert_eq!(d.live.len(), 1);
+        assert_eq!(d.gone(t0 + Duration::from_secs(5)), vec![("robot-b".to_string(), Duration::from_secs(5))]);
+        // Unknown sessions leaving change nothing; a second leave does not reset the time.
+        d.left("nobody", t0);
+        d.left("s1", t0 + Duration::from_secs(9));
+        assert_eq!(d.gone(t0 + Duration::from_secs(10))[0].1, Duration::from_secs(10));
+        // Back with another session: not silent.
+        d.arrived("s3", "robot-b");
+        assert!(d.gone(t0 + Duration::from_secs(11)).is_empty());
+        // Forgotten after FORGET.
+        d.left("s2", t0);
+        assert_eq!(d.gone(t0 + FORGET - Duration::from_millis(1)).len(), 1);
+        assert!(d.gone(t0 + FORGET).is_empty());
+        assert!(d.gone(t0).is_empty(), "forgotten for good");
+        // Two daemons of one machine: silent only when the last goes.
+        d.arrived("a1", "twin");
+        d.arrived("a2", "twin");
+        d.left("a1", t0);
+        assert!(d.gone(t0).is_empty());
+        d.left("a2", t0);
+        assert_eq!(d.gone(t0).len(), 1);
+    }
 
     #[test]
     fn what_a_daemon_says_of_its_machine_is_read_back() {

@@ -20,6 +20,7 @@ use crom_cli::monitor::{self, View};
 use crom_idl::MemorySource;
 use crom_shm::{CycleStatus, StatusInfo};
 use std::path::PathBuf;
+use std::time::Duration;
 
 struct Dir(PathBuf);
 
@@ -187,4 +188,84 @@ fn in_the_live_map_a_component_dead_on_its_machine_is_dead_though_its_pid_lives_
     let listener = map.boxes.iter().find(|b| b.id == "/listener [crom@robot-b]").unwrap_or_else(|| panic!("{map:?}"));
     assert_eq!(listener.health, Health::Bad, "{listener:?}");
     assert!(listener.lines[1].starts_with("dead"), "{listener:?}");
+}
+
+fn silent(host: &str, gone_for: Option<Duration>) -> crom::remote::Silent {
+    crom::remote::Silent { host: host.into(), gone_for }
+}
+
+#[test]
+fn a_machine_that_tells_nothing_is_said_in_every_command_with_why() {
+    let here = dir("silent");
+    let mut view = View::take(&Domain::with_dir(13, &here.0).unwrap()).unwrap();
+    view.machines.push(View::of_picture(robot()));
+    view.silent = vec![silent("robot-c", None), silent("robot-d", Some(Duration::from_secs(150)))];
+    let c = "crom@robot-c: no answer (it did not answer within 1 s)";
+    let d = "crom@robot-d: no answer (its daemon left the network 2 min ago)";
+    for (what, text) in [
+        ("ps", monitor::ps(&view)),
+        ("top", monitor::top(None, &view)),
+        ("graph", monitor::graph(&view, false)),
+        ("why", monitor::why(&view, "/chatter")),
+    ] {
+        assert!(text.contains(c) && text.contains(d), "{what}: {text}");
+    }
+    // The ones that answered are shown as before.
+    assert!(monitor::ps(&view).lines().any(|l| l.starts_with("/talker") && l.contains("crom@robot-b")));
+    // Graphviz has no room for words: only the graph.
+    assert!(!monitor::graph(&view, true).contains("no answer"));
+    // JSON: a field, with how long ago it left in seconds.
+    let ps = monitor::ps_json(&view);
+    assert!(ps.contains(r#""silent":[{"host":"robot-c","gone_for":null"#), "{ps}");
+    assert!(ps.contains(r#"{"host":"robot-d","gone_for":150,"#), "{ps}");
+    assert!(monitor::top_json(None, &view).contains(r#""host":"robot-c""#));
+    // Nothing silent, nothing said.
+    view.silent.clear();
+    assert!(!monitor::ps(&view).contains("no answer"));
+    assert!(monitor::ps_json(&view).contains(r#""silent":[]"#));
+}
+
+#[test]
+fn the_live_map_keeps_what_a_silent_machine_said_last_grey_and_forgets_it_when_it_answers() {
+    use crom_cli::livegraph::model::{model, Health};
+    use crom_cli::livegraph::Machines;
+    let mut known = Machines::default();
+    // Silent before it ever answered: nothing to draw, only said.
+    known.update(crom::remote::Machines { pictures: Vec::new(), silent: vec![silent("robot-b", None)] });
+    assert!(known.views.is_empty());
+    assert_eq!(known.silent.len(), 1);
+    // It answers: its view, unmarked.
+    known.update(crom::remote::Machines { pictures: vec![robot()], silent: Vec::new() });
+    assert_eq!(known.views.len(), 1);
+    assert!(known.views[0].no_answer.is_none());
+    assert!(known.silent.is_empty());
+    // It stops: the last view stays, marked with why.
+    known.update(crom::remote::Machines {
+        pictures: Vec::new(),
+        silent: vec![silent("robot-b", Some(Duration::from_secs(3)))],
+    });
+    assert_eq!(known.views.len(), 1);
+    assert_eq!(known.views[0].no_answer.as_deref(), Some("its daemon left the network 3 s ago"));
+
+    let here = dir("live-silent");
+    let mut view = View::take(&Domain::with_dir(13, &here.0).unwrap()).unwrap();
+    seen_from_here(&mut view);
+    view.machines = known.views.clone();
+    view.silent = known.silent.clone();
+    let map = model(None, &view, false);
+    for name in ["/talker [crom@robot-b]", "/listener [crom@robot-b]"] {
+        let b = map.boxes.iter().find(|b| b.id == name).unwrap_or_else(|| panic!("{name}: {map:?}"));
+        assert_eq!(b.health, Health::Outside, "{b:?}");
+        assert_eq!(b.lines[1], "no answer @robot-b", "{b:?}");
+        assert!(b.detail.iter().any(|l| l.contains("what it said last")), "{b:?}");
+    }
+    let inside = map.links.iter().find(|l| l.from == "/talker [crom@robot-b]").unwrap_or_else(|| panic!("{map:?}"));
+    assert_eq!(inside.health, Health::Outside);
+    assert_eq!(map.silent.len(), 1);
+    // A silent machine never seen before does not get boxes, and the mark goes when it
+    // answers again.
+    known.update(crom::remote::Machines { pictures: vec![robot()], silent: vec![silent("robot-z", None)] });
+    assert_eq!(known.views.len(), 1);
+    assert!(known.views[0].no_answer.is_none());
+    assert_eq!(known.silent[0].host, "robot-z");
 }

@@ -120,7 +120,7 @@ fn a_machine_sees_what_another_has_with_its_figures() {
     let deadline = Instant::now() + WAIT;
     let mut seen = Vec::new();
     while Instant::now() < deadline {
-        seen = remote::pictures(&a.domain);
+        seen = remote::pictures(&a.domain).pictures;
         if seen.iter().any(|p| p.host == "robot-b" && p.slots.iter().any(|s| s.topic == "/chatter")) {
             break;
         }
@@ -136,8 +136,49 @@ fn a_machine_sees_what_another_has_with_its_figures() {
     // Without a daemon nothing comes, and nothing waits.
     let lonely = Domain::with_dir(DOMAIN, dir("lonely")).unwrap();
     let started = Instant::now();
-    assert!(remote::pictures(&lonely).is_empty());
+    let told = remote::pictures(&lonely);
+    assert!(told.pictures.is_empty() && told.silent.is_empty());
     assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+// What robot-a's daemon tells of the others, once `ok` says it is what was waited for.
+fn told_until(a: &Machine, ok: impl Fn(&remote::Machines) -> bool) -> remote::Machines {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let told = remote::pictures(&a.domain);
+        if ok(&told) || Instant::now() >= deadline {
+            return told;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_machine_that_leaves_is_told_silent_and_not_when_it_comes_back() {
+    let (a, b, endpoint) = machines_and_endpoint();
+    let told = told_until(&a, |t| t.pictures.iter().any(|p| p.host == "robot-b"));
+    assert!(told.pictures.iter().any(|p| p.host == "robot-b"), "robot-b answers first");
+    assert!(told.silent.is_empty(), "{:?}", told.silent);
+    // Its daemon goes: robot-b does not vanish, it is silent, with how long ago it left.
+    drop(b);
+    let told = told_until(&a, |t| !t.silent.is_empty());
+    assert!(told.pictures.iter().all(|p| p.host != "robot-b"));
+    assert_eq!(told.silent.len(), 1, "{:?}", told.silent);
+    let silent = &told.silent[0];
+    assert_eq!(silent.host, "robot-b");
+    let ago = silent.gone_for.expect("it left, it did not just fail to answer");
+    assert!(ago < WAIT + Duration::from_secs(1), "{ago:?}");
+    assert!(silent.why().starts_with("its daemon left the network"), "{}", silent.why());
+    // It comes back, with another daemon: answering again, not silent.
+    let dir_b = dir("b2");
+    let mut config = GatewayConfig::new(Domain::with_dir(DOMAIN, &dir_b).unwrap(), Config::connecting_peer(&endpoint));
+    config.scan_period = Duration::from_millis(10);
+    config.host = Some("robot-b".into());
+    let gateway = Gateway::start(config).expect("gateway b again");
+    let _b = Machine { domain: Domain::with_dir(DOMAIN, &dir_b).unwrap(), dir: dir_b, _gateway: gateway };
+    let told = told_until(&a, |t| t.silent.is_empty() && t.pictures.iter().any(|p| p.host == "robot-b"));
+    assert!(told.silent.is_empty(), "{:?}", told.silent);
+    assert!(told.pictures.iter().any(|p| p.host == "robot-b"));
 }
 
 #[test]

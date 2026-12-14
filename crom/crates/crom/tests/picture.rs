@@ -132,3 +132,39 @@ fn what_is_not_a_picture_is_said_with_its_line() {
         assert!(e.contains(says), "{bad:?}: {e}");
     }
 }
+
+#[test]
+fn the_machines_that_told_nothing_come_before_the_pictures_and_old_readers_skip_them() {
+    use crom::remote::{silent_text, Machines, Silent};
+    use std::time::Duration;
+    let mut lab = Picture::decode("picture\tlab\t5\nalive\t1\n").unwrap();
+    lab.alive.insert(7);
+    let silent = vec![
+        Silent { host: "robot-c".into(), gone_for: None },
+        Silent { host: "robot-d".into(), gone_for: Some(Duration::from_millis(1500)) },
+        // Answered after all: not silent.
+        Silent { host: "lab".into(), gone_for: None },
+    ];
+    let answer = format!("{}{}", silent_text(&silent), lab.encode());
+    let told = Machines::parse(&answer);
+    assert_eq!(told.pictures, vec![lab.clone()]);
+    assert_eq!(told.silent, silent[..2].to_vec());
+    // A reader of before this: the pictures, nothing lost.
+    assert_eq!(Picture::decode_all(&answer), vec![lab.clone()]);
+    // What does not read is left out; a host with a tab cannot break the lines.
+    let odd = "silent\t\t-\nsilent\tx\tsoon\nsilent\nnoise\nsilent\tok\t-\n";
+    assert_eq!(Machines::parse(odd).silent, vec![Silent { host: "ok".into(), gone_for: None }]);
+    let tabbed = silent_text(&[Silent { host: "a\tb".into(), gone_for: None }]);
+    assert_eq!(Machines::parse(&tabbed).silent[0].host, "a b");
+    // `silent` lines after a picture belong to no one: they do not break it either.
+    assert!(Machines::parse(&format!("{}silent\tlate\t-\n", lab.encode())).silent.is_empty());
+    // Twice the same machine: once.
+    let twice = silent_text(&[silent[0].clone(), silent[0].clone()]);
+    assert_eq!(Machines::parse(&twice).silent.len(), 1);
+    // Words, in seconds and then minutes.
+    assert_eq!(silent[1].why(), "its daemon left the network 1 s ago");
+    let long = Silent { host: "x".into(), gone_for: Some(Duration::from_secs(600)) };
+    assert_eq!(long.why(), "its daemon left the network 10 min ago");
+    assert_eq!(silent[0].why(), "it did not answer within 1 s");
+    assert!(Machines::parse("").pictures.is_empty());
+}

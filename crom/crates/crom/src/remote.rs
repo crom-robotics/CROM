@@ -112,12 +112,85 @@ pub fn ports(domain: &Domain) -> Vec<ComponentPorts> {
     }
 }
 
+/// A machine of the domain that told nothing (D-95).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Silent {
+    /// The machine.
+    pub host: String,
+    /// How long ago its daemon left the network; `None` if it is there but did not answer.
+    pub gone_for: Option<Duration>,
+}
+
+impl Silent {
+    /// Why it told nothing, in words.
+    pub fn why(&self) -> String {
+        match self.gone_for {
+            None => format!("it did not answer within {} s", GATHER.as_secs()),
+            Some(ago) => format!("its daemon left the network {} ago", ago_words(ago)),
+        }
+    }
+}
+
+fn ago_words(ago: Duration) -> String {
+    match ago.as_secs() {
+        s if s < 120 => format!("{s} s"),
+        s => format!("{} min", s / 60),
+    }
+}
+
+/// The `silent` lines that come before the pictures in the answer of a daemon.
+pub fn silent_text(silent: &[Silent]) -> String {
+    silent
+        .iter()
+        .map(|s| {
+            let ago = s.gone_for.map_or("-".to_string(), |d| d.as_millis().to_string());
+            format!("silent\t{}\t{ago}\n", s.host.replace(['\t', '\n'], " "))
+        })
+        .collect()
+}
+
+// The `silent` lines of an answer; the others are left to the pictures.
+fn parse_silent(text: &str) -> Vec<Silent> {
+    text.lines()
+        .take_while(|l| !l.starts_with("picture\t"))
+        .filter_map(|l| match l.split('\t').collect::<Vec<_>>().as_slice() {
+            ["silent", host, "-"] if !host.is_empty() => Some(Silent { host: host.to_string(), gone_for: None }),
+            ["silent", host, ms] if !host.is_empty() => {
+                ms.parse().ok().map(|ms| Silent { host: host.to_string(), gone_for: Some(Duration::from_millis(ms)) })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the other machines of the domain told: their pictures, and those that told nothing.
+#[derive(Debug, Clone, Default)]
+pub struct Machines {
+    /// What each machine that answered has.
+    pub pictures: Vec<crate::picture::Picture>,
+    /// The machines that did not answer or left, by name.
+    pub silent: Vec<Silent>,
+}
+
+impl Machines {
+    /// Reads the answer of a daemon to `pictures`.
+    pub fn parse(text: &str) -> Machines {
+        let pictures = crate::picture::Picture::decode_all(text);
+        let mut silent = parse_silent(text);
+        // One that answered after all is not silent.
+        silent.retain(|s| !pictures.iter().any(|p| p.host == s.host));
+        silent.sort_by(|a, b| a.host.cmp(&b.host));
+        silent.dedup_by(|a, b| a.host == b.host);
+        Machines { pictures, silent }
+    }
+}
+
 /// What the other machines of the domain have, as their daemons tell (D-95): nothing
 /// without a daemon here. Only asked when a command looks.
-pub fn pictures(domain: &Domain) -> Vec<crate::picture::Picture> {
+pub fn pictures(domain: &Domain) -> Machines {
     match crom_shm::mailbox::ask(&domain.daemon_mailbox(), &wire::Request::Pictures.text(), GATHER * 3) {
-        Ok(Ok(text)) => crate::picture::Picture::decode_all(&text),
-        _ => Vec::new(),
+        Ok(Ok(text)) => Machines::parse(&text),
+        _ => Machines::default(),
     }
 }
 

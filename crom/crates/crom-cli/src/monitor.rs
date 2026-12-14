@@ -71,6 +71,11 @@ pub struct View {
     pub alive_pids: Option<BTreeSet<u32>>,
     /// The other machines of the domain, as their daemons tell: only with [`View::take_all`].
     pub machines: Vec<View>,
+    /// The machines of the domain that told nothing: did not answer or left.
+    pub silent: Vec<crom::remote::Silent>,
+    /// When it is another machine that stopped answering: why (what it shows is what it
+    /// said last).
+    pub no_answer: Option<String>,
 }
 
 pub(crate) fn alive(pid: u32) -> bool {
@@ -122,6 +127,8 @@ impl View {
             host: None,
             alive_pids: None,
             machines: Vec::new(),
+            silent: Vec::new(),
+            no_answer: None,
         })
     }
 
@@ -130,10 +137,37 @@ impl View {
     pub fn take_all(domain: &Domain) -> Result<Self, String> {
         let mut view = View::take(domain)?;
         if view.outside.is_some() {
-            view.machines = crom::remote::pictures(domain).into_iter().map(View::of_picture).collect();
-            view.machines.sort_by(|a, b| a.host.cmp(&b.host));
+            view.set_machines(crom::remote::pictures(domain));
         }
         Ok(view)
+    }
+
+    /// Puts in what the other machines told.
+    pub fn set_machines(&mut self, told: crom::remote::Machines) {
+        self.machines = told.pictures.into_iter().map(View::of_picture).collect();
+        self.machines.sort_by(|a, b| a.host.cmp(&b.host));
+        self.silent = told.silent;
+    }
+
+    /// One line per machine that told nothing, and why.
+    pub(crate) fn silent_lines(&self) -> String {
+        self.silent.iter().map(|s| format!("crom@{}: no answer ({})\n", s.host, s.why())).collect()
+    }
+
+    pub(crate) fn silent_json(&self) -> String {
+        let items: Vec<String> = self
+            .silent
+            .iter()
+            .map(|s| {
+                format!(
+                    "{{\"host\":{},\"gone_for\":{},\"why\":{}}}",
+                    json_string(&s.host),
+                    s.gone_for.map_or("null".into(), |d| format!("{}", d.as_secs_f64())),
+                    json_string(&s.why())
+                )
+            })
+            .collect();
+        format!("[{}]", items.join(","))
     }
 
     /// Another machine, from what its daemon told.
@@ -152,6 +186,8 @@ impl View {
             host: Some(p.host),
             alive_pids: Some(p.alive),
             machines: Vec::new(),
+            silent: Vec::new(),
+            no_answer: None,
         }
     }
 
@@ -459,6 +495,7 @@ pub fn ps(view: &View) -> String {
         ]);
     }
     let mut out = table(&rows);
+    out.push_str(&view.silent_lines());
     if view.outside.is_none() {
         out.push_str("(cromd is not running: only this machine is shown, and ROS 2 does not see it)\n");
     }
@@ -483,7 +520,12 @@ pub fn ps_json(view: &View) -> String {
             )
         })
         .collect();
-    format!("{{\"daemon\":{},\"nodes\":[{}]}}\n", view.outside.is_some(), items.join(","))
+    format!(
+        "{{\"daemon\":{},\"nodes\":[{}],\"silent\":{}}}\n",
+        view.outside.is_some(),
+        items.join(","),
+        view.silent_json()
+    )
 }
 
 fn cycle_json(c: &CycleRow) -> String {
@@ -634,6 +676,10 @@ pub fn top(before: Option<&View>, now: &View) -> String {
         out.push_str(&format!("\non {}:\n", machine.place()));
         out.push_str(&top_here(was, machine));
     }
+    if !now.silent.is_empty() {
+        out.push('\n');
+        out.push_str(&now.silent_lines());
+    }
     out
 }
 
@@ -690,7 +736,12 @@ pub fn top_json(before: Option<&View>, now: &View) -> String {
             )
         })
         .collect();
-    format!("{{\"daemon\":{},\"topics\":[{}]}}\n", now.outside.is_some(), items.join(","))
+    format!(
+        "{{\"daemon\":{},\"topics\":[{}],\"silent\":{}}}\n",
+        now.outside.is_some(),
+        items.join(","),
+        now.silent_json()
+    )
 }
 
 /// A connection: data that really flows from one node to another.
@@ -817,6 +868,7 @@ pub fn graph(view: &View, dot: bool) -> String {
         rows.push(vec![e.from, e.topic, e.to, e.via.to_string()]);
     }
     out.push_str(&table(&rows));
+    out.push_str(&view.silent_lines());
     if view.outside.is_none() {
         out.push_str("(cromd is not running: connections with ROS 2 and other machines are not possible)\n");
     }
@@ -834,6 +886,7 @@ pub fn why(view: &View, topic: &str) -> String {
             out.push_str(&format!("on {}:\n  {}\n", machine.place(), there.trim_end().replace('\n', "\n  ")));
         }
     }
+    out.push_str(&view.silent_lines());
     out
 }
 

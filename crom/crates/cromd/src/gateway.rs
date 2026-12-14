@@ -283,7 +283,7 @@ impl Gateway {
 
         // Which machine each of the other gateways is, by its session.
         let host = host_label(config.host.as_deref());
-        let hosts: Arc<Mutex<BTreeMap<String, String>>> = Arc::new(Mutex::new(BTreeMap::new()));
+        let hosts: Arc<Mutex<crate::rewire::Daemons>> = Arc::default();
         let daemons_key = format!("{DAEMON_PREFIX}/{}", config.domain.id());
         let (known, own_zid) = (hosts.clone(), zid.clone());
         let daemons = session
@@ -295,12 +295,8 @@ impl Gateway {
                 }
                 let mut map = known.lock().unwrap_or_else(|e| e.into_inner());
                 match s.kind {
-                    SampleKind::Put => {
-                        map.insert(session.to_string(), host.to_string());
-                    }
-                    SampleKind::Delete => {
-                        map.remove(session);
-                    }
+                    SampleKind::Put => map.arrived(session, host),
+                    SampleKind::Delete => map.left(session, std::time::Instant::now()),
                 }
             })
             .map_err(GatewayError::Session)?;
@@ -496,8 +492,8 @@ struct State {
     counters: Arc<Counters>,
     external: Arc<Mutex<BTreeMap<String, Entity>>>,
     _liveliness: Subscriber,
-    // Machine of each other gateway, by session.
-    hosts: Arc<Mutex<BTreeMap<String, String>>>,
+    // The other gateways: machine of each, by session, and the machines that left.
+    hosts: Arc<Mutex<crate::rewire::Daemons>>,
     host: String,
     _daemons: Subscriber,
     _presence: Token,
@@ -824,7 +820,7 @@ impl State {
 
     // Keeps on disk what exists outside this machine, for the tools.
     fn write_graph(&mut self) {
-        let hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner()).live.clone();
         let mut entries: Vec<GraphEntry> = {
             let external = self.external.lock().unwrap_or_else(|e| e.into_inner());
             external

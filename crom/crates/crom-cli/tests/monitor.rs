@@ -156,8 +156,8 @@ fn an_empty_domain() {
     assert_eq!(monitor::graph(&view, true), "digraph crom {\n  rankdir=LR;\n  node [shape=box];\n}\n");
     let why = monitor::why(&view, "/nothing");
     assert!(why.starts_with("/nothing: nobody declares this topic") && why.contains(NO_DAEMON), "{why}");
-    assert_eq!(monitor::ps_json(&view), "{\"daemon\":false,\"nodes\":[]}\n");
-    assert_eq!(monitor::top_json(None, &view), "{\"daemon\":false,\"topics\":[]}\n");
+    assert_eq!(monitor::ps_json(&view), "{\"daemon\":false,\"nodes\":[],\"silent\":[]}\n");
+    assert_eq!(monitor::top_json(None, &view), "{\"daemon\":false,\"topics\":[],\"silent\":[]}\n");
     assert_eq!((monitor::service_list(&view, true), monitor::action_list(&view, true)), (String::new(), String::new()));
     // A domain directory that does not exist yet is an empty domain, not an error.
     let missing = Domain::with_dir(5, t.dir.join("missing")).unwrap();

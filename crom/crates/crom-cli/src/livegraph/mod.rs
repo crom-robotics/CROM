@@ -111,6 +111,9 @@ fn legend(model: &Model, colors: bool) -> String {
     } else if let Some(why) = &model.unreached {
         out.push_str(&paint(Health::Warn, &format!("   ({why})")));
     }
+    for s in &model.silent {
+        out.push_str(&paint(Health::Warn, &format!("   (crom@{}: no answer, {})", s.host, s.why())));
+    }
     out
 }
 
@@ -249,21 +252,47 @@ fn detail(model: &Model, selected: Option<Selected>) -> Vec<String> {
     }
 }
 
+/// What the live map knows of the other machines: the last view of each, the ones that
+/// stopped answering marked, and those that told nothing.
+#[derive(Default)]
+pub struct Machines {
+    /// One view per machine, by name.
+    pub views: Vec<View>,
+    /// The machines that told nothing this time.
+    pub silent: Vec<crom::remote::Silent>,
+}
+
+impl Machines {
+    /// Takes what the machines told now: a silent one keeps its last view, marked with why;
+    /// one whose daemon left long ago, or that answers again, loses the mark.
+    pub fn update(&mut self, told: crom::remote::Machines) {
+        let mut views: Vec<View> = told.pictures.into_iter().map(View::of_picture).collect();
+        for s in &told.silent {
+            let last = self.views.iter().find(|v| v.host.as_deref() == Some(s.host.as_str()));
+            if let Some(last) = last {
+                views.push(View { no_answer: Some(s.why()), ..last.clone() });
+            }
+        }
+        views.sort_by(|a, b| a.host.cmp(&b.host));
+        self.views = views;
+        self.silent = told.silent;
+    }
+}
+
 /// `crom graph`: the live map, until `q` or Ctrl-C.
 pub fn run(domain: &Domain, all: bool) -> Result<(), String> {
     crom::shutdown::install().map_err(|e| e.to_string())?;
     let terminal = Terminal::enter()?;
     let start = Instant::now();
     // The other machines are asked by a thread of their own: one that does not answer
-    // makes the map wait for nothing, it only keeps what it said last.
-    let machines = Arc::new(Mutex::new(Vec::<View>::new()));
+    // makes the map wait for nothing. What a silent machine said last stays, marked.
+    let machines = Arc::new(Mutex::new(Machines::default()));
     let (_stop, stopped) = mpsc::channel::<()>();
     {
         let (machines, domain) = (machines.clone(), domain.clone());
         std::thread::spawn(move || loop {
-            let mut got: Vec<View> = crom::remote::pictures(&domain).into_iter().map(View::of_picture).collect();
-            got.sort_by(|a, b| a.host.cmp(&b.host));
-            *machines.lock().unwrap_or_else(|e| e.into_inner()) = got;
+            let told = crom::remote::pictures(&domain);
+            machines.lock().unwrap_or_else(|e| e.into_inner()).update(told);
             // Until the next look, or until the map is closed (the sender goes).
             if !matches!(stopped.recv_timeout(LOOK_EVERY), Err(mpsc::RecvTimeoutError::Timeout)) {
                 break;
@@ -273,7 +302,9 @@ pub fn run(domain: &Domain, all: bool) -> Result<(), String> {
     let take = || -> Result<View, String> {
         let mut view = View::take(domain)?;
         if view.outside.is_some() {
-            view.machines = machines.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let known = machines.lock().unwrap_or_else(|e| e.into_inner());
+            view.machines = known.views.clone();
+            view.silent = known.silent.clone();
         }
         Ok(view)
     };

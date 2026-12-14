@@ -106,6 +106,8 @@ pub struct Model {
     pub daemon: bool,
     /// What hides the outside although cromd runs: it does not reach the router.
     pub unreached: Option<String>,
+    /// The other machines that told nothing.
+    pub silent: Vec<crom::remote::Silent>,
 }
 
 /// Topics every component has that say nothing of the system: hidden unless asked for.
@@ -510,23 +512,30 @@ pub fn model(before: Option<&View>, now: &View, all: bool) -> Model {
         let was = before.and_then(|b| b.machines.iter().find(|m| m.host == machine.host));
         let theirs = model(was, machine, all);
         let named = |id: &str| format!("{id} [crom@{host}]");
+        // A machine that stopped answering: what it said last, grey, saying so.
+        let silent = machine.no_answer.as_deref();
         for b in theirs.boxes.into_iter().filter(|b| b.kind == BoxKind::Component) {
             let id = named(&b.id);
             let mut lines = b.lines;
             if let Some(summary) = lines.get_mut(1) {
-                *summary = format!("{summary} @{host}");
+                *summary = if silent.is_some() { format!("no answer @{host}") } else { format!("{summary} @{host}") };
             }
             let mut detail = b.detail;
             if let Some(first) = detail.first_mut() {
                 *first = format!("{first} (on {host})");
             }
+            if let Some(why) = silent {
+                detail.insert(1, format!("no answer: {why}; this is what it said last"));
+            }
+            let health = if silent.is_some() { Health::Outside } else { b.health };
             told.insert(id.clone());
-            boxes.insert(id.clone(), NodeBox { id, kind: BoxKind::OtherCrom, lines, health: b.health, detail });
+            boxes.insert(id.clone(), NodeBox { id, kind: BoxKind::OtherCrom, lines, health, detail });
         }
         for l in theirs.links {
             let (from, to) = (named(&l.from), named(&l.to));
             if told.contains(&from) && told.contains(&to) {
-                links.push(Link { from, to, ..l });
+                let health = if silent.is_some() { Health::Outside } else { l.health };
+                links.push(Link { from, to, health, ..l });
             }
         }
     }
@@ -543,7 +552,7 @@ pub fn model(before: Option<&View>, now: &View, all: bool) -> Model {
         let more = if n.security.starts_with("off") { "" } else { ", security on: crom security says how" };
         format!("cromd does not reach the router ({}): nothing outside this machine is seen{more}", n.at)
     });
-    Model { boxes, links, daemon: now.outside.is_some(), unreached }
+    Model { boxes, links, daemon: now.outside.is_some(), unreached, silent: now.silent.clone() }
 }
 
 // Links of one kind between the same two boxes are one line: its label is the first name
