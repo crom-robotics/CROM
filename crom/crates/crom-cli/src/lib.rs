@@ -40,6 +40,7 @@ pub mod observe;
 pub mod param;
 pub mod seal;
 pub mod security;
+pub mod shell;
 pub mod trace;
 pub use monitor::View;
 pub use param::ParamAction;
@@ -124,6 +125,12 @@ usage: crom <command>
   deploy remove [--yes]             stop it and take away all deploy put on the machine
   deploy logs [<process>] [-f] [-n N]
                                     what the processes said, from the journal of the machine
+  shell [<machine>]                 a shell that sees a robot deployed to from here (its
+                                    domain, its router, its security): rviz2, ros2 ... just
+                                    work there; without a machine, the router of this computer
+                                    if one listens, else the last robot deployed to
+  run [<machine>] -- <command>      one command that sees it (crom run icreate3 -- rviz2)
+  env [<machine>]                   the same variables, for eval \"$(crom env icreate3)\"
   daemon [stop | restart]           which cromd serves the domain; stop it in order, or stop
                                     it and start another (it takes a change of security)
   completion bash|zsh|fish          the completion script of a shell (the setup of the
@@ -677,6 +684,12 @@ pub enum Command {
         /// The recording.
         file: String,
     },
+    /// `shell [machine]`: a shell that sees a robot (D-97).
+    Shell(Option<String>),
+    /// `env [machine]`: the variables of `shell`, as lines of the shell.
+    Env(Option<String>),
+    /// `run [machine] -- <command>`: one command that sees a robot.
+    Run(Option<String>, Vec<String>),
     /// `clock`
     Clock,
     /// `clock pin system|sim` (`Some`) or `clock unpin` (`None`)
@@ -1005,6 +1018,16 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         ["security", rest @ ..] => Ok(Command::Security(security::parse(rest)?)),
         ["deploy", rest @ ..] => Ok(Command::Deploy(deploy::parse(rest)?)),
         ["doctor", rest @ ..] => Ok(Command::Deploy(deploy::parse(&[&["doctor"], rest].concat())?)),
+        ["shell"] => Ok(Command::Shell(None)),
+        ["shell", m] if !m.starts_with('-') => Ok(Command::Shell(Some((*m).to_string()))),
+        ["shell", ..] => Err("shell: usage: crom shell [machine]".to_string()),
+        ["env"] => Ok(Command::Env(None)),
+        ["env", m] if !m.starts_with('-') => Ok(Command::Env(Some((*m).to_string()))),
+        ["env", ..] => Err("env: usage: crom env [machine]".to_string()),
+        ["run", rest @ ..] => {
+            let (machine, args) = shell::parse_run(rest)?;
+            Ok(Command::Run(machine, args))
+        }
         ["clock"] => Ok(Command::Clock),
         ["clock", "pin", which @ ("system" | "sim")] => Ok(Command::ClockPin(Some((*which).to_string()))),
         ["clock", "pin", ..] => Err("clock pin takes system or sim".to_string()),

@@ -179,6 +179,11 @@ authority: `crom security enable` on your computer makes one. Each machine is kn
 others by the name in its certificate: the name of the machine in `crom.system.yaml` for
 those deploy installs, the host name for your computer (`crom security` says it).
 
+Then `crom shell <machine>` opens a shell where ROS 2 programs (`rviz2`, `ros2 topic list`)
+see the robot, with its domain, its router and the certificate set for you (see `crom
+shell` in the CLI reference); without security it works the same. On the robot itself,
+`~/crom/current/bin/run <command>` runs a command in the environment of the running release.
+
 ### Who may do what: `access:`
 
 With security on, the machines named in `access:` may only do what is listed for them; any

@@ -159,7 +159,7 @@ fn main() {
     // computer it was deployed from without saying where it is.
     let mut written_down = None;
     let given_router = given_router.or_else(|| {
-        if local_router_listens() {
+        if crom_core::routers::local_listens() {
             return None;
         }
         let known = crom_core::routers::known(domain.id()).into_iter().next()?;
@@ -278,10 +278,4 @@ fn main() {
             }
         }
     }
-}
-
-// Whether a router listens on this machine, where ROS 2 nodes look for it.
-fn local_router_listens() -> bool {
-    let at = std::net::SocketAddr::from(([127, 0, 0, 1], 7447));
-    std::net::TcpStream::connect_timeout(&at, Duration::from_millis(300)).is_ok()
 }

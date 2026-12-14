@@ -400,6 +400,36 @@ and whether it started before a change (`crom daemon restart` makes it take it).
 turns it off and keeps the certificates. `cromd` takes `ZENOH_SESSION_CONFIG_URI` first,
 when it is set, as ROS 2 nodes do; `CROM_SECURITY_DIR` moves the files somewhere else.
 
+## `crom shell`, `crom run`, `crom env`
+
+```
+$ crom shell icreate3
+crom shell: icreate3 (domain 0, router tls/192.168.1.56:7447, security on); exit to leave
+(crom@icreate3) $ ros2 node list
+/controller_node
+/dds_bridge
+...
+(crom@icreate3) $ rviz2
+```
+
+A shell of this computer that sees a robot deployed to from here: `rviz2`, `ros2 topic
+list` and every ROS 2 program just work in it, with nothing to type. It sets the domain of
+that machine (`ROS_DOMAIN_ID`), `RMW_IMPLEMENTATION=rmw_zenoh_cpp`, its router as a Zenoh
+client (`ZENOH_CONFIG_OVERRIDE`, `tls/` when the network is secured), and, with security,
+the certificate of this computer (`ZENOH_SESSION_CONFIG_URI`) and the `RUST_LOG` of `crom
+security`. The prompt says where it points; `exit` gives the terminal back as it was. In
+bash the prompt is changed; other shells get the variables only.
+
+The machines are those `crom deploy` wrote down (`~/.config/crom/routers`), and the
+completion of the shell knows them. Without a machine it reaches the router of this
+computer if one listens, else the last robot deployed to in the domain of the terminal: the
+same rule as `cromd`. A machine unknown here is said with the ones there are; a secured one
+without a certificate here, with what to do (`crom security enable`).
+
+`crom run icreate3 -- rviz2 -d nav.rviz` runs one command that way and ends with its exit
+code. `eval "$(crom env icreate3)"` sets the same variables in the terminal itself (for
+scripts). A `crom shell` inside another is refused: exit the first.
+
 ## `crom generate cpp`, `crom generate ada`
 
 ```bash

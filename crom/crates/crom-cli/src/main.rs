@@ -54,6 +54,17 @@ fn run() -> Result<(), String> {
         print!("{text}");
         return if errors == 0 { Ok(()) } else { Err("check: the system does not fit together".to_string()) };
     }
+    // A terminal that sees a robot: of this computer, no domain of its own (D-97).
+    match &command {
+        Command::Shell(machine) => std::process::exit(crom_cli::shell::shell(machine.as_deref())?),
+        Command::Run(machine, args) => std::process::exit(crom_cli::shell::run(machine.as_deref(), args)?),
+        Command::Env(machine) => {
+            let vars = crom_cli::shell::variables(&crom_cli::shell::reach(machine.as_deref())?)?;
+            print!("{}", crom_cli::shell::env_text(&vars));
+            return Ok(());
+        }
+        _ => {}
+    }
     // Security is of the user, not of a domain; its status says what the domain's cromd does.
     if let Command::Security(request) = &command {
         let domain = Domain::from_env().ok();
@@ -78,7 +89,13 @@ fn run() -> Result<(), String> {
             .map_err(|e| e.to_string())
     };
     match command {
-        Command::Help | Command::Deploy(_) | Command::Security(_) | Command::Check(_) => {}
+        Command::Help
+        | Command::Deploy(_)
+        | Command::Security(_)
+        | Command::Check(_)
+        | Command::Shell(_)
+        | Command::Env(_)
+        | Command::Run(..) => {}
         Command::Daemon(request) => print!("{}", crom_cli::daemon::run(&request, &domain)?),
         Command::Seal(request) => print!("{}", crom_cli::seal::run(&request, &domain)?),
         Command::Ps { json } => {

@@ -65,6 +65,8 @@ pub trait Live {
     fn packages(&self) -> Vec<String>;
     /// Machines of a system description, and the processes of each.
     fn machines(&self, file: &Path) -> Vec<(String, Vec<String>)>;
+    /// The machines deployed to from this computer (`crom shell`).
+    fn deployed(&self) -> Vec<String>;
     /// Components of this machine whose ports can be pointed elsewhere.
     fn remappable(&self) -> Vec<String>;
     /// The ports of one of them, by the name each was declared with.
@@ -86,6 +88,8 @@ enum Kind {
     Type,
     Package,
     Machine,
+    // A machine deployed to from here.
+    Deployed,
     Process,
     Fixed(&'static [&'static str]),
     Files(Option<&'static str>),
@@ -289,6 +293,9 @@ static ROOT: Cmd = group(
         group("daemon", &[leaf("status", &[], &[]), leaf("stop", &[], &[TIMEOUT]), leaf("restart", &[], &[TIMEOUT])]),
         group("security", &[leaf("enable", &[], &[]), leaf("disable", &[], &[]), leaf("status", &[], &[])]),
         group("completion", &[leaf("bash", &[], &[]), leaf("zsh", &[], &[]), leaf("fish", &[], &[])]),
+        leaf("shell", &[Kind::Deployed], &[]),
+        leaf("env", &[Kind::Deployed], &[]),
+        leaf("run", &[Kind::Deployed], &[]),
         leaf("help", &[], &[]),
     ],
 );
@@ -444,6 +451,7 @@ fn kinds(kind: Kind, current: &str, c: &Context<'_>) -> Reply {
         Kind::Type => c.live.types(),
         Kind::Package => c.live.packages(),
         Kind::Machine => c.live.machines(&file()).into_iter().map(|(m, _)| m).collect(),
+        Kind::Deployed => c.live.deployed(),
         Kind::Process => {
             let target = (c.value_of)(&["--target"]);
             let machines = c.live.machines(&file());
@@ -546,6 +554,13 @@ impl Live for System {
         out
     }
 
+    fn deployed(&self) -> Vec<String> {
+        let mut names: Vec<String> = crom_core::routers::all().into_iter().map(|r| r.machine).collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
     fn machines(&self, file: &Path) -> Vec<(String, Vec<String>)> {
         let Ok(text) = std::fs::read_to_string(file) else { return Vec::new() };
         let Ok(system) = crate::deploy::system::System::parse(&text) else { return Vec::new() };
@@ -616,6 +631,10 @@ mod tests {
         fn packages(&self) -> Vec<String> {
             s(&["geometry_msgs", "sensor_msgs", "std_msgs"])
         }
+        fn deployed(&self) -> Vec<String> {
+            s(&["icreate3", "kobuki"])
+        }
+
         fn machines(&self, file: &Path) -> Vec<(String, Vec<String>)> {
             if file == Path::new("other.yaml") {
                 return vec![("lab".into(), s(&["camera"]))];
@@ -653,6 +672,11 @@ mod tests {
         assert_eq!(w("topic "), s(&["echo", "hz", "info", "list"]));
         assert_eq!(w("topic e"), s(&["echo"]));
         assert_eq!(w("daemon "), s(&["restart", "status", "stop"]));
+        // A terminal that sees a robot: the machines deployed to from here.
+        assert_eq!(w("shell "), s(&["icreate3", "kobuki"]));
+        assert_eq!(w("shell i"), s(&["icreate3"]));
+        assert_eq!(w("env k"), s(&["kobuki"]));
+        assert_eq!(w("run "), s(&["icreate3", "kobuki"]));
         assert_eq!(w("security "), s(&["disable", "enable", "status"]));
         assert_eq!(w("clock "), s(&["pin", "unpin"]));
         assert_eq!(w("clock pin "), s(&["sim", "system"]));
