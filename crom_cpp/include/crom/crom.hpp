@@ -771,6 +771,15 @@ public:
     return count;
   }
 
+  /// Sleeps until a writer publishes something not drained yet, for at most `timeout`;
+  /// returns whether there is. No cycle needed: what a bridge or a recorder waits on.
+  bool wait(std::chrono::nanoseconds timeout)
+  {
+    bool updated = false;
+    detail::check(crom_in_wait(handle_.get(), timeout.count(), &updated));
+    return updated;
+  }
+
   /// Whether the topic currently has a live writer, and how many, as of the last read.
   bool has_writer() const {return crom_in_has_writer(handle_.get());}
   std::size_t writers() const {return crom_in_writers(handle_.get());}

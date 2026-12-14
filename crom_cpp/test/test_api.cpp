@@ -2634,3 +2634,27 @@ TEST(Generic, they_are_ports_of_an_activity)
   ASSERT_FALSE(refused.empty());
   EXPECT_EQ(refused[0], crom::Status::Activity);
 }
+
+TEST(Generic, waiting_sleeps_until_a_writer_publishes_and_again_once_drained)
+{
+  Domain domain;
+  auto component = domain.component("relay");
+  auto out = component.connect_out_generic("/wake", "std_msgs/msg/String");
+  auto in = component.connect_generic("/wake", "std_msgs/msg/String");
+  // Nothing yet: it sleeps the whole time.
+  const auto before = std::chrono::steady_clock::now();
+  EXPECT_FALSE(in.wait(50ms));
+  EXPECT_GE(std::chrono::steady_clock::now() - before, 45ms);
+  const auto bytes = crom::cdr::encode(text("wake up"));
+  out.set(bytes.data(), bytes.size());
+  EXPECT_TRUE(in.wait(1s));
+  EXPECT_EQ(in.drain([](const std::uint8_t *, std::size_t, const crom::SampleInfo &) {}), 1u);
+  // Drained: it sleeps again (no busy loop), until the next one.
+  EXPECT_FALSE(in.wait(50ms));
+  std::thread later([&] {
+      std::this_thread::sleep_for(30ms);
+      out.set(bytes.data(), bytes.size());
+    });
+  EXPECT_TRUE(in.wait(2s));
+  later.join();
+}

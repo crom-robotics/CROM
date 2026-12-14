@@ -305,7 +305,9 @@ RMW_IMPLEMENTATION=rmw_fastrtps_cpp crom_dds_bridge --to-crom /odom /tf /tf_stat
 ```
 
 One process, a node of `rclcpp` over DDS on one side (`crom_dds_bridge`) and a component of
-CROM on the other (`dds_bridge`, a cycle at 200 Hz, `--rate` to change it). The messages
+CROM on the other (`dds_bridge`). Nothing runs while nothing comes: a message of DDS is
+written to CROM in its callback, and one of CROM wakes the thread that sends it to DDS (at
+rest it takes about 0.1 % of a core of a laptop, starting included). The messages
 pass as they travel, CDR bytes, with one copy: no code per type, the types come from the
 DDS graph. Each DDS publisher becomes a writer of the CROM topic of its own, with its
 history and durability: `/tf` of several publishers loses none, and `/tf_static` keeps what

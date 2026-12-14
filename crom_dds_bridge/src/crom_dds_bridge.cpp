@@ -17,7 +17,8 @@
 //     RMW_IMPLEMENTATION=rmw_fastrtps_cpp crom_dds_bridge --to-crom /odom /tf --to-dds /cmd_vel
 //
 // Its DDS side is a node of rclcpp (crom_dds_bridge), its CROM side a component
-// (dds_bridge); it runs as a cycle of CROM (`crom ps`), 200 times per second by default.
+// (dds_bridge). Nothing runs while nothing comes: a message from DDS is written to CROM in
+// its callback, and one from CROM wakes the thread that sends it to DDS.
 
 #include <cstdlib>
 #include <iostream>
@@ -31,17 +32,15 @@ namespace
 {
 
 const char * const USAGE =
-  "usage: crom_dds_bridge [--name N] [--rate HZ] --to-crom TOPIC... [--to-dds TOPIC...] [--ros-args ...]\n"
+  "usage: crom_dds_bridge [--name N] --to-crom TOPIC... [--to-dds TOPIC...] [--ros-args ...]\n"
   "  --to-crom   topics that DDS publishers write, to CROM\n"
   "  --to-dds    topics that CROM writers write, to DDS subscribers\n"
   "  --name      the name of its CROM component (dds_bridge)\n"
-  "  --rate      how many times per second it passes messages (200)\n"
   "Its DDS side is the RMW of the process (RMW_IMPLEMENTATION), never rmw_zenoh.\n";
 
 struct Arguments
 {
   std::string name{"dds_bridge"};
-  double rate{200.0};
   std::vector<crom_dds_bridge::Route> routes;
 };
 
@@ -63,20 +62,11 @@ Arguments parse(int argc, char ** argv)
       way = &to_crom;
     } else if (word == "--to-dds") {
       way = &to_dds;
-    } else if (word == "--name" || word == "--rate") {
+    } else if (word == "--name") {
       if (i + 1 >= argc) {
         throw crom::Error(crom::Status::Argument, word + " needs a value");
       }
-      const std::string value = argv[++i];
-      if (word == "--name") {
-        args.name = value;
-      } else {
-        char * end = nullptr;
-        args.rate = std::strtod(value.c_str(), &end);
-        if (end == value.c_str() || *end != '\0' || !(args.rate > 0.0)) {
-          throw crom::Error(crom::Status::Argument, "--rate needs a positive number, not " + value);
-        }
-      }
+      args.name = argv[++i];
       way = nullptr;
     } else if (!word.empty() && word[0] == '-') {
       throw crom::Error(crom::Status::Argument, "unknown option " + word);
@@ -107,8 +97,8 @@ int main(int argc, char ** argv)
       ": CROM already meets those nodes; run it with a DDS RMW (RMW_IMPLEMENTATION=rmw_fastrtps_cpp)\n";
     return 2;
   }
-  // CROM takes Ctrl-C: it ends the cycle in order.
-  rclcpp::init(argc, argv, rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
+  // Ctrl-C ends the spin of rclcpp: everything stops in order.
+  rclcpp::init(argc, argv);
   int status = 0;
   try {
     auto node = std::make_shared<rclcpp::Node>("crom_dds_bridge");
@@ -119,9 +109,11 @@ int main(int argc, char ** argv)
     component.info(
       std::string("bridging ") + std::to_string(args.routes.size()) + " topic(s) with DDS (" +
       rmw_get_implementation_identifier() + ")");
-    component.run(crom::Schedule::hz(args.rate), crom::Inputs(), [&](crom::Cycle &) {
-        bridge.step(executor);
-                                                                                                           });
+    // Nothing runs while nothing comes: messages wake it, and the graph is looked at once
+    // a second (§18.0b).
+    bridge.discover();
+    auto look = node->create_wall_timer(std::chrono::seconds(1), [&bridge] {bridge.discover();});
+    executor.spin();
     for (const auto & c : bridge.counts()) {
       std::cout << c.topic << (c.direction ==
       crom_dds_bridge::Direction::ToCrom ? " to CROM: " : " to DDS: ") <<

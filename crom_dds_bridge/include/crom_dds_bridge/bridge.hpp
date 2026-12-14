@@ -27,11 +27,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -92,24 +95,44 @@ public:
     }
   }
 
-  /// Takes what the DDS side brought (its callbacks run here) and what CROM writers wrote,
-  /// and looks at the DDS graph for topics that appeared or changed.
+  Bridge(const Bridge &) = delete;
+  Bridge & operator=(const Bridge &) = delete;
+
+  /// The threads that send to DDS stop, and are waited for.
+  ~Bridge()
+  {
+    stop_ = true;
+    for (auto & [name, link] : to_dds_) {
+      if (link.forwarder.joinable()) {
+        link.forwarder.join();
+      }
+    }
+  }
+
+  /// What the DDS side brought (its callbacks run in `executor`), after looking at the
+  /// graph: for a program that spins by itself (the tests). The bridge spins with a timer.
   void step(rclcpp::Executor & executor)
   {
     discover();
     executor.spin_some(std::chrono::nanoseconds(0));
+  }
+
+  /// Looks at the DDS graph for topics that appeared or changed, once a second at most:
+  /// a timer of the node calls it. What comes from DDS is written to CROM in its callback,
+  /// and what CROM writers write is sent by a thread that sleeps until there is something:
+  /// nothing runs while nothing comes (§18.0b).
+  void discover()
+  {
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next_discovery_) {
+      return;
+    }
+    next_discovery_ = now + std::chrono::seconds(1);
+    for (auto & [name, link] : to_crom_) {
+      discover_publishers(link);
+    }
     for (auto & [name, link] : to_dds_) {
-      if (!link.in) {
-        continue;
-      }
-      link.in->drain([&](const std::uint8_t * data, std::size_t size, const crom::SampleInfo &) {
-          rclcpp::SerializedMessage message(size);
-          auto & raw = message.get_rcl_serialized_message();
-          std::copy(data, data + size, raw.buffer);
-          raw.buffer_length = size;
-          link.publisher->publish(message);
-          ++link.messages;
-        });
+      discover_subscribers(link);
     }
   }
 
@@ -122,7 +145,7 @@ public:
           link.writers.size()});
     }
     for (const auto & [name, link] : to_dds_) {
-      out.push_back(Counts{name, Direction::ToDds, link.type, link.messages, 0,
+      out.push_back(Counts{name, Direction::ToDds, link.type, link.messages.load(), 0,
           link.publisher ? 1u : 0u});
     }
     return out;
@@ -155,24 +178,10 @@ private:
     std::string type;
     std::unique_ptr<crom::GenericIn> in;
     rclcpp::GenericPublisher::SharedPtr publisher;
-    std::uint64_t messages{0};
+    std::atomic<std::uint64_t> messages{0};
+    // Sleeps on `in` and sends what comes; its own once both ends exist.
+    std::thread forwarder;
   };
-
-  // What the DDS graph says, once a second (the graph is not free to ask).
-  void discover()
-  {
-    const auto now = std::chrono::steady_clock::now();
-    if (now < next_discovery_) {
-      return;
-    }
-    next_discovery_ = now + std::chrono::seconds(1);
-    for (auto & [name, link] : to_crom_) {
-      discover_publishers(link);
-    }
-    for (auto & [name, link] : to_dds_) {
-      discover_subscribers(link);
-    }
-  }
 
   // Publishers of DDS (not this bridge) and their QoS; the subscription that hears them all.
   void discover_publishers(ToCrom & link)
@@ -316,11 +325,39 @@ private:
     transient ? qos.transient_local() : qos.durability_volatile();
     link.in = std::make_unique<crom::GenericIn>(component_.connect_generic(link.topic, type));
     link.publisher = node_->create_generic_publisher(link.topic, type, qos);
+    ToDds * forwarded = &link;
+    link.forwarder = std::thread([this, forwarded] {forward(*forwarded);});
     component_.info(link.topic + " (" + type + "): CROM to DDS");
+  }
+
+  // Sends to DDS what CROM writers write, as it comes: it sleeps on the topic (a futex)
+  // and wakes when a writer publishes, or now and then to see whether to stop.
+  void forward(ToDds & link)
+  {
+    while (!stop_) {
+      try {
+        if (!link.in->wait(std::chrono::milliseconds(500))) {
+          continue;
+        }
+        link.in->drain([&](const std::uint8_t * data, std::size_t size, const crom::SampleInfo &) {
+            rclcpp::SerializedMessage message(size);
+            auto & raw = message.get_rcl_serialized_message();
+            std::copy(data, data + size, raw.buffer);
+            raw.buffer_length = size;
+            link.publisher->publish(message);
+            ++link.messages;
+          });
+      } catch (const std::exception & error) {
+        warn_once(link.topic + ": " + error.what());
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      }
+    }
   }
 
   void warn_once(const std::string & text)
   {
+    // The thread of DDS and those that send to it warn too.
+    std::lock_guard<std::mutex> lock(warn_mutex_);
     if (warned_.insert(text).second) {
       component_.warn(text);
     }
@@ -331,7 +368,9 @@ private:
   std::map<std::string, ToCrom> to_crom_;
   std::map<std::string, ToDds> to_dds_;
   std::set<std::string> warned_;
+  std::mutex warn_mutex_;
   std::chrono::steady_clock::time_point next_discovery_{};
+  std::atomic<bool> stop_{false};
 };
 
 /// Whether this process speaks DDS: with rmw_zenoh there is nothing to bridge, CROM already
