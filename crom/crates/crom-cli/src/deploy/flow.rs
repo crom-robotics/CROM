@@ -124,12 +124,25 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
         packed
     };
 
-    let before: Before = release::parse_before(&on_machine(
-        &target,
-        &release::prepare_script(machine, &id),
-        Duration::from_secs(60),
-        "preparing",
-    )?)?;
+    let me = release::deployer();
+    let prepare =
+        || on_machine(&target, &release::prepare_script(machine, &id, &me), Duration::from_secs(60), "preparing");
+    let mut said = prepare()?;
+    // A deploy of this computer that died (killed) left its lock: taken, and said.
+    if let Some(owner) = release::busy_owner(&said) {
+        let host = me.split_whitespace().next().unwrap_or_default().to_string();
+        if release::stale_lock(&owner, &host, crate::monitor::alive) {
+            steps.line(&format!("the lock of a deploy from here that is gone ({owner}) is taken"));
+            on_machine(
+                &target,
+                &format!("rm -rf {}/deploying\n", shell_root(machine)),
+                Duration::from_secs(30),
+                "taking the lock",
+            )?;
+            said = prepare()?;
+        }
+    }
+    let before: Before = release::parse_before(&said)?;
     let _unlock = Unlock { target: &target, machine };
     let n = before.release;
 
@@ -244,6 +257,18 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
         };
         steps.end(&how);
         on_machine(&target, &start::good_script(machine, n, KEEP), Duration::from_secs(300), "keeping the release")?;
+        // Where its router is, written down: this computer sees it from now on (D-95).
+        let router = crom_core::routers::KnownRouter {
+            domain: system.domain,
+            endpoint: remote::router_endpoint(&remote::host_of(&target), system.security),
+            machine: machine.name.clone(),
+        };
+        if let Err(e) = crom_core::routers::remember(&router) {
+            steps.line(&format!(
+                "its router could not be written down ({e}): CROM_ZENOH_ROUTER={} to see it",
+                router.endpoint
+            ));
+        }
         return Ok(n);
     }
     steps.end("FAILED");
@@ -300,6 +325,63 @@ pub fn status(system: &System, machine: &Machine) -> Result<String, String> {
     Ok(format!("{} on {} ({}):\n{out}", system.name, machine.name, machine.ssh))
 }
 
+/// `deploy stop|start|enable|disable`: the system now (stop, start) or at boot (enable,
+/// disable). `start` waits for it to come up, as a deploy does.
+pub fn control(system: &System, machine: &Machine, verb: &str) -> Result<String, String> {
+    let target = Target::parse(&machine.ssh)?;
+    let said = on_machine(&target, &start::control_script(system, machine, verb), Duration::from_secs(120), verb)?;
+    let get = |k: &str| said.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(str::trim).unwrap_or("");
+    if get("deployed") == "no" {
+        return Err(format!("nothing is deployed on {}", machine.name));
+    }
+    if get("failed") == "yes" {
+        return Err(format!("{verb} failed on {}:\n  {}", machine.name, said.trim_end().replace('\n', "\n  ")));
+    }
+    if verb == "start" {
+        let waited = on_machine(
+            &target,
+            &start::wait_script(system, machine),
+            Duration::from_secs(u64::from(system.start_timeout) + 60),
+            "waiting for the system",
+        )?;
+        match start::parse_wait(&waited) {
+            Came::Up => {}
+            Came::Failed(unit) | Came::Stopped(unit) => {
+                return Err(format!("{} started, but {unit} does not run: crom deploy logs", system.name))
+            }
+            Came::Late(state) => {
+                return Err(format!("{} started, but its leader is {state}: crom deploy logs", system.name))
+            }
+            Came::Incomplete(seal) => return Err(format!("{} started, but {seal}: crom deploy logs", system.name)),
+        }
+    }
+    let at_boot = match get("boot") {
+        "enabled" => "starts at boot",
+        "disabled" => "does not start at boot",
+        other => other,
+    };
+    Ok(format!("{} on {}: {}, {at_boot}\n", system.name, machine.name, get("active")))
+}
+
+/// `deploy remove`: the system stops, its units go and so does everything deploy put in
+/// its root there. Refused when the root holds what is not of the system.
+pub fn remove(system: &System, machine: &Machine) -> Result<String, String> {
+    let target = Target::parse(&machine.ssh)?;
+    let said = on_machine(&target, &start::remove_script(system, machine), Duration::from_secs(600), "removing")?;
+    let get = |k: &str| said.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(str::trim);
+    if let Some(why) = get("refused") {
+        return Err(format!("nothing removed from {}: {why}", machine.name));
+    }
+    match get("removed") {
+        Some("nothing") => Ok(format!("nothing of {} is on {} ({})\n", system.name, machine.name, machine.root)),
+        Some(space) => Ok(format!(
+            "{} removed from {}: stopped, no longer started at boot, its units and {} ({space}) gone\n",
+            system.name, machine.name, machine.root
+        )),
+        None => Err(format!("{} did not say what it removed:\n  {}", machine.name, said.trim_end())),
+    }
+}
+
 /// `deploy rollback`: the last good release before the current one runs again.
 pub fn rollback(system: &System, machine: &Machine, out: &mut dyn Write) -> Result<u32, String> {
     let target = Target::parse(&machine.ssh)?;
@@ -343,7 +425,7 @@ pub fn logs(system: &System, machine: &Machine, process: Option<&str>, follow: b
     let status = std::process::Command::new("ssh")
         .args(target.ssh_options())
         .arg(&target.destination)
-        .arg(start::logs_command(system, process, follow, lines))
+        .arg(format!("{}{}", remote::USER_SYSTEMD, start::logs_command(system, process, follow, lines)))
         .status()
         .map_err(|e| format!("cannot run ssh: {e}"))?;
     if status.success() || follow {

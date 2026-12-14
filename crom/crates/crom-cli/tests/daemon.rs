@@ -86,10 +86,10 @@ fn status_restart_and_stop() {
     let (ok, started) = t.crom(&["restart"]);
     assert!(ok, "{started}");
     assert!(started.starts_with("cromd of domain 94 started: pid "), "{started}");
-    assert!(started.contains("started by a component"), "{started}");
+    assert!(started.contains("started on demand"), "{started}");
     let first = Test::pid(&started);
     let (ok, status) = t.crom(&[]);
-    assert!(ok && status.contains(&format!("pid {first}, started by a component")), "{status}");
+    assert!(ok && status.contains(&format!("pid {first}, started on demand")), "{status}");
     assert!(status.contains("does not reach the router (tcp/127.0.0.1:9), security off"), "{status}");
 
     // Again: the one before stops, another starts, and the components keep their data.
@@ -143,4 +143,47 @@ fn bad_arguments_are_refused() {
     assert!(!ok && text.contains("expected stop, restart or status, not 'halt'"), "{text}");
     let (ok, text) = t.crom(&["stop", "--timeout", "x"]);
     assert!(!ok && text.contains("--timeout needs seconds"), "{text}");
+}
+
+#[test]
+fn the_tools_start_the_daemon_and_keep_it_while_they_are_used() {
+    // D-95: watching from a computer with no component of its own needs nothing but the
+    // commands. Its daemon leaves 2 s after it was last used.
+    let Some(t) = Test::new(93) else { return };
+    let ps = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_crom"))
+            .arg("ps")
+            .env("ROS_DOMAIN_ID", t.id.to_string())
+            .env("CROM_SHM_DIR", &t.dir)
+            .env("CROM_CROMD", &t.cromd)
+            .env("CROM_ZENOH_ROUTER", "tcp/127.0.0.1:9")
+            .env("CROM_SECURITY_DIR", t.dir.join("no-security"))
+            .env("CROM_IDLE_EXIT", "2")
+            .env_remove("ZENOH_SESSION_CONFIG_URI")
+            .env_remove("CROM_AUTOSTART")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    let (_, none) = t.crom(&[]);
+    assert!(none.starts_with("no cromd serves domain 93"), "{none}");
+    ps();
+    let (ok, status) = t.crom(&[]);
+    assert!(ok && status.contains("started on demand"), "the command started it: {status}");
+    let pid = Test::pid(&status);
+    // Used more often than it would wait: it stays, for longer than it would wait.
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        ps();
+        assert!(alive(pid), "it left while it was used");
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    let (_, again) = t.crom(&[]);
+    assert_eq!(Test::pid(&again), pid, "the same one, not another");
+    // Not used any more: it leaves by itself.
+    let left = Instant::now() + Duration::from_secs(10);
+    while alive(pid) && Instant::now() < left {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!alive(pid), "it is still there when nobody uses it");
 }

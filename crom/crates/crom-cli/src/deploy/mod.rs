@@ -65,6 +65,25 @@ pub enum Request {
         /// The machine.
         target: Option<String>,
     },
+    /// `deploy stop|start|enable|disable [--target M] [--file F]`: the system now (stop,
+    /// start) or at boot (enable, disable).
+    Control {
+        /// The description.
+        file: PathBuf,
+        /// The machine.
+        target: Option<String>,
+        /// stop, start, enable or disable.
+        verb: String,
+    },
+    /// `deploy remove [--yes] [--target M] [--file F]`: everything deploy put there goes.
+    Remove {
+        /// The description.
+        file: PathBuf,
+        /// The machine.
+        target: Option<String>,
+        /// Without asking.
+        yes: bool,
+    },
     /// `deploy logs [<process>] [-f] [-n N] [--target M] [--file F]`.
     Logs {
         /// The description.
@@ -137,11 +156,14 @@ pub fn parse(args: &[&str]) -> Result<Request, String> {
         return parse_init(&args[1..]);
     }
     let (verb, rest) = match args.first() {
-        Some(&w @ ("check" | "doctor" | "status" | "rollback" | "logs")) => (w, &args[1..]),
+        Some(
+            &w @ ("check" | "doctor" | "status" | "rollback" | "logs" | "stop" | "start" | "enable" | "disable"
+            | "remove"),
+        ) => (w, &args[1..]),
         _ => ("deploy", args),
     };
     let (mut file, mut target, mut dry_run, mut check) = (PathBuf::from(FILE), None, false, true);
-    let (mut process, mut follow, mut lines) = (None, false, 100u32);
+    let (mut process, mut follow, mut lines, mut yes) = (None, false, 100u32, false);
     let mut it = rest.iter();
     while let Some(word) = it.next() {
         match *word {
@@ -152,6 +174,7 @@ pub fn parse(args: &[&str]) -> Result<Request, String> {
             "--dry-run" if verb == "deploy" => dry_run = true,
             "--no-check" if matches!(verb, "deploy" | "check") => check = false,
             "-f" | "--follow" if verb == "logs" => follow = true,
+            "--yes" | "-y" if verb == "remove" => yes = true,
             "-n" if verb == "logs" => {
                 lines = it
                     .next()
@@ -169,6 +192,8 @@ pub fn parse(args: &[&str]) -> Result<Request, String> {
         "status" => Request::Status { file, target },
         "rollback" => Request::Rollback { file, target },
         "logs" => Request::Logs { file, target, process, follow, lines },
+        "stop" | "start" | "enable" | "disable" => Request::Control { file, target, verb: verb.to_string() },
+        "remove" => Request::Remove { file, target, yes },
         _ => Request::Deploy { file, target, dry_run, check },
     })
 }
@@ -354,6 +379,26 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
             say(out, &format!("release {n} of {} runs again on {}\n", system.name, machine.name));
             Ok(())
         }
+        Request::Control { file, target, verb } => {
+            let system = load(file)?;
+            let machine = system.machine(target.as_deref())?;
+            say(out, &flow::control(&system, machine, verb)?);
+            Ok(())
+        }
+        Request::Remove { file, target, yes } => {
+            let system = load(file)?;
+            let machine = system.machine(target.as_deref())?;
+            if !yes
+                && !confirmed(&format!(
+                    "remove {} from {} ({}): stop it and delete {} there? [y/N] ",
+                    system.name, machine.name, machine.ssh, machine.root
+                ))
+            {
+                return Err("nothing removed (--yes to remove without asking)".to_string());
+            }
+            say(out, &flow::remove(&system, machine)?);
+            Ok(())
+        }
         Request::Logs { file, target, process, follow, lines } => {
             let system = load(file)?;
             let machine = system.machine(target.as_deref())?;
@@ -432,4 +477,15 @@ pub fn run(request: &Request, out: &mut dyn Write) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+// Asks on the terminal; anything but yes (or no terminal) is no.
+fn confirmed(question: &str) -> bool {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        return false;
+    }
+    eprint!("{question}");
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).is_ok() && matches!(answer.trim(), "y" | "Y" | "yes" | "s" | "si" | "sí")
 }

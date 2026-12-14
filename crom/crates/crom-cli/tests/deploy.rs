@@ -299,6 +299,30 @@ fn check_and_dry_run_from_the_command_line() {
         deploy::parse(&["--no-check"]).unwrap(),
         Request::Deploy { file: PathBuf::from("crom.system.yaml"), target: None, dry_run: false, check: false }
     );
+    // The system now, at boot, and gone.
+    for verb in ["stop", "start", "enable", "disable"] {
+        assert_eq!(
+            deploy::parse(&[verb, "--target", "kobuki"]).unwrap(),
+            Request::Control {
+                file: PathBuf::from("crom.system.yaml"),
+                target: Some("kobuki".into()),
+                verb: verb.to_string()
+            }
+        );
+        assert!(deploy::parse(&[verb, "--yes"]).is_err(), "{verb} --yes");
+    }
+    assert_eq!(
+        deploy::parse(&["remove", "--yes"]).unwrap(),
+        Request::Remove { file: PathBuf::from("crom.system.yaml"), target: None, yes: true }
+    );
+    assert_eq!(
+        deploy::parse(&["remove"]).unwrap(),
+        Request::Remove { file: PathBuf::from("crom.system.yaml"), target: None, yes: false }
+    );
+    assert!(deploy::parse(&["remove", "--dry-run"]).is_err());
+    // Without a terminal to ask on, remove does not remove without --yes.
+    let refused = run_to_string(&Request::Remove { file: file.clone(), target: None, yes: false }).unwrap_err();
+    assert!(refused.contains("nothing removed (--yes"), "{refused}");
     assert!(deploy::parse(&["status", "--no-check"]).is_err());
     assert!(deploy::parse(&["check", "--dry-run"]).is_err());
     assert!(deploy::parse(&["--target"]).is_err());
@@ -654,7 +678,7 @@ fn the_scripts_for_the_machine_are_valid_shell() {
     let id = release::environment_id(b"x", "robot", "linux-aarch64");
     for (name, script) in [
         ("probe", doctor::probe(m)),
-        ("prepare", release::prepare_script(m, &id)),
+        ("prepare", release::prepare_script(m, &id, "laptop 42")),
         ("unpack", release::unpack_script(m, &id)),
         ("build", release::build_script(&s, m, 7, &id)),
     ] {
@@ -690,15 +714,17 @@ fn preparing_a_release_on_a_machine_and_its_lock() {
     let prepare = |m: &crom_cli::deploy::system::Machine| {
         let mut bash = std::process::Command::new("bash");
         bash.arg("-s");
-        let out = remote::run(bash, &release::prepare_script(m, "e1"), Duration::from_secs(10)).unwrap();
+        let out = remote::run(bash, &release::prepare_script(m, "e1", "laptop 4242"), Duration::from_secs(10)).unwrap();
         assert!(out.ok(), "{}", out.stderr);
         release::parse_before(&out.stdout)
     };
     let first = prepare(&m).unwrap();
     assert_eq!((first.release, first.current, first.has_environment), (1, None, false));
-    // Another deploy while the lock is held.
-    assert!(prepare(&m).unwrap_err().contains("another deploy"));
-    std::fs::remove_dir(dir.join("deploying")).unwrap();
+    // Another deploy while the lock is held: who holds it is said.
+    let busy = prepare(&m).unwrap_err();
+    assert!(busy.contains("another deploy") && busy.contains("by laptop (pid 4242)"), "{busy}");
+    assert_eq!(std::fs::read_to_string(dir.join("deploying/owner")).unwrap().trim(), "laptop 4242");
+    std::fs::remove_dir_all(dir.join("deploying")).unwrap();
     for n in ["1", "2", "9", "10", "3-failed-17"] {
         std::fs::create_dir_all(dir.join("releases").join(n)).unwrap();
     }
@@ -866,13 +892,26 @@ fn every_profile_is_a_description_that_reads() {
     let names: Vec<&str> = init::PROFILES.iter().map(|p| p.name).collect();
     assert_eq!(names, ["kobuki", "icreate3", "turtlebot4", "custom"]);
     let create3 = init::description(&init::PROFILES[1], "x", "a@b", None, 0);
-    assert!(create3.contains("zenoh-bridge-ros2dds") && create3.contains("sllidar_s2_launch.py"), "{create3}");
+    assert!(
+        create3.contains("crom_dds_bridge --to-crom /odom") && create3.contains("sllidar_s2_launch.py"),
+        "{create3}"
+    );
+    // The base speaks DDS: its bridge runs on a DDS RMW and is built with the rest.
+    let parsed = System::parse(&create3).unwrap();
+    let base = parsed.machines[0].processes.iter().find(|p| p.name == "base").unwrap();
+    assert!(base.env.iter().any(|(k, v)| k == "RMW_IMPLEMENTATION" && v == "rmw_fastrtps_cpp"), "{create3}");
+    assert!(parsed.build.iter().any(|b| b == "crom_dds_bridge"), "{create3}");
+    assert!(!create3.contains("zenoh-bridge-ros2dds"), "its format is not the one of rmw_zenoh:\n{create3}");
     let tb4 = init::description(&init::PROFILES[2], "x", "a@b", None, 0);
-    assert!(tb4.contains("zenoh-bridge-ros2dds") && tb4.contains("rplidar.launch.py"), "{tb4}");
+    assert!(tb4.contains("crom_dds_bridge") && tb4.contains("rplidar.launch.py"), "{tb4}");
     let kobuki = System::parse(&init::description(&init::PROFILES[0], "x", "a@b", None, 0)).unwrap();
     let easynav = kobuki.machines[0].processes.iter().find(|p| p.name == "easynav").unwrap();
     assert_eq!(easynav.after, ["base", "lidar"]);
     assert_eq!(kobuki.leader.as_deref(), Some("/system_node"));
+    // The messages of the Create 3 base are in the environment of its profiles only.
+    assert!(init::pixi_manifest("n", "kilted", "icreate3").contains("ros-kilted-irobot-create-msgs = \"*\""));
+    assert!(init::pixi_manifest("n", "jazzy", "turtlebot4").contains("ros-jazzy-irobot-create-msgs"));
+    assert!(!init::pixi_manifest("n", "kilted", "kobuki").contains("irobot"));
 }
 
 #[test]
@@ -1084,4 +1123,201 @@ fn access_says_what_each_named_machine_may_do_and_needs_security() {
     assert!(has(&bad, "is not the name of a machine"), "{bad:?}");
     let bad = errors(&KOBUKI.replace("machines:\n", "security: on\naccess: everybody\nmachines:\n"));
     assert!(has(&bad, "access: expected machines by name"), "{bad:?}");
+}
+
+#[test]
+fn every_remote_command_finds_the_systemd_of_its_user() {
+    use crom_cli::deploy::remote::USER_SYSTEMD;
+    let uid = String::from_utf8(std::process::Command::new("id").arg("-u").output().unwrap().stdout).unwrap();
+    let said = |xdg: Option<&str>, dbus: Option<&str>| {
+        let mut c = std::process::Command::new("bash");
+        c.env_clear().env("PATH", "/usr/bin:/bin");
+        if let Some(x) = xdg {
+            c.env("XDG_RUNTIME_DIR", x);
+        }
+        if let Some(d) = dbus {
+            c.env("DBUS_SESSION_BUS_ADDRESS", d);
+        }
+        let out = c
+            .arg("-c")
+            .arg(format!("{USER_SYSTEMD}echo \"$XDG_RUNTIME_DIR|$DBUS_SESSION_BUS_ADDRESS\""))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    // ssh without a login session: neither is given, both are found.
+    let dir = format!("/run/user/{}", uid.trim());
+    assert_eq!(said(None, None), format!("{dir}|unix:path={dir}/bus"));
+    // Given by the session: kept as they are.
+    assert_eq!(said(Some("/elsewhere"), Some("unix:path=/x")), "/elsewhere|unix:path=/x");
+    assert_eq!(said(Some("/elsewhere"), None), "/elsewhere|unix:path=/elsewhere/bus");
+}
+
+#[test]
+fn a_lock_left_by_a_deploy_of_this_computer_that_died_is_taken() {
+    let alive = |pid: u32| pid == 7;
+    // Of this computer, and its process is gone: stale.
+    assert!(release::stale_lock("laptop 99", "laptop", alive));
+    // Its process runs, or it is of another computer (its processes are not seen from here):
+    // not ours to take.
+    assert!(!release::stale_lock("laptop 7", "laptop", alive));
+    assert!(!release::stale_lock("desktop 99", "laptop", alive));
+    for bad in ["", "laptop", "laptop x", "laptop 99 extra"] {
+        assert!(!release::stale_lock(bad, "laptop", alive), "{bad:?}");
+    }
+    // Who holds it, from what the machine said.
+    assert_eq!(release::busy_owner("busy=yes\nowner=laptop 99\n").as_deref(), Some("laptop 99"));
+    assert_eq!(release::busy_owner("busy=yes\nowner=\n"), None, "a lock of before (no owner)");
+    assert_eq!(release::busy_owner("release=3\n"), None);
+    // This process, as it writes itself in the lock.
+    let me = release::deployer();
+    assert!(me.ends_with(&format!(" {}", std::process::id())), "{me}");
+    // What goes in the script is only letters, digits and a few signs.
+    let m = System::parse(KOBUKI).unwrap().machines[0].clone();
+    assert!(release::prepare_script(&m, "e1", "a'b; rm -rf / 1").contains("echo 'a_b_ rm -rf _ 1' >"));
+}
+
+// A home of its own, with a systemctl that writes down what it is asked and answers as the
+// systemd of a user would, to run the scripts of the machine here.
+struct FakeMachine {
+    home: PathBuf,
+}
+
+impl FakeMachine {
+    fn new(name: &str) -> Self {
+        let home = std::env::temp_dir().join(format!("crom-fake-machine-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::create_dir_all(home.join(".config/systemd/user")).unwrap();
+        let systemctl = home.join("bin/systemctl");
+        std::fs::write(
+            &systemctl,
+            "#!/bin/bash\necho \"$*\" >> \"$HOME/systemctl.log\"\n\
+             case \"$2\" in is-active) echo inactive;; is-enabled) echo disabled;; esac\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        FakeMachine { home }
+    }
+
+    fn run(&self, script: &str) -> String {
+        let mut bash = std::process::Command::new("bash");
+        bash.arg("-s")
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("PATH", format!("{}:/usr/bin:/bin", self.home.join("bin").display()));
+        let out = remote::run(bash, script, Duration::from_secs(20)).unwrap();
+        assert!(out.ok(), "{}", out.stderr);
+        out.stdout
+    }
+
+    fn asked(&self) -> String {
+        std::fs::read_to_string(self.home.join("systemctl.log")).unwrap_or_default()
+    }
+
+    // A deployed system: releases of `system`, its environment, current, and its units.
+    fn deployed(&self, system: &str) {
+        let root = self.home.join("crom");
+        for n in ["1", "2"] {
+            std::fs::create_dir_all(root.join("releases").join(n)).unwrap();
+            std::fs::write(
+                root.join("releases").join(n).join("release.txt"),
+                format!("release={n}\nsystem={system}\n"),
+            )
+            .unwrap();
+        }
+        std::fs::create_dir_all(root.join("envs/e1/bin")).unwrap();
+        std::fs::write(root.join("envs/e1/bin/python"), vec![0u8; 4096]).unwrap();
+        std::fs::create_dir_all(root.join("work/src")).unwrap();
+        std::os::unix::fs::symlink("releases/2", root.join("current")).unwrap();
+        for unit in [format!("crom-{system}.target"), format!("crom-{system}-easynav.service")] {
+            std::fs::write(self.home.join(".config/systemd/user").join(unit), "").unwrap();
+        }
+    }
+}
+
+impl Drop for FakeMachine {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+#[test]
+fn a_deployed_system_is_stopped_started_and_kept_from_boot_by_name() {
+    let s = System::parse(KOBUKI).unwrap();
+    let m = &s.machines[0];
+    let machine = FakeMachine::new("control");
+    // Nothing deployed: said, and systemd is not asked.
+    assert_eq!(machine.run(&start::control_script(&s, m, "stop")).trim(), "deployed=no");
+    assert_eq!(machine.asked(), "");
+    machine.deployed("kobuki_nav");
+    for verb in ["stop", "start", "enable", "disable"] {
+        let said = machine.run(&start::control_script(&s, m, verb));
+        assert!(said.contains("active=inactive") && said.contains("boot=disabled"), "{verb}: {said}");
+        assert!(machine.asked().contains(&format!("--user {verb} crom-kobuki_nav.target")), "{}", machine.asked());
+    }
+    // Only these four: anything else only asks how it is.
+    let _ = machine.run(&start::control_script(&s, m, "kill"));
+    assert!(machine.asked().contains("--user status crom-kobuki_nav.target"), "{}", machine.asked());
+}
+
+#[test]
+fn removing_a_system_takes_away_all_deploy_put_there_and_only_that() {
+    let s = System::parse(KOBUKI).unwrap();
+    let m = &s.machines[0];
+    // Nothing there: nothing to do.
+    let empty = FakeMachine::new("remove-empty");
+    assert_eq!(empty.run(&start::remove_script(&s, m)).trim(), "removed=nothing");
+
+    let machine = FakeMachine::new("remove");
+    machine.deployed("kobuki_nav");
+    let other_unit = machine.home.join(".config/systemd/user/other.service");
+    std::fs::write(&other_unit, "").unwrap();
+    let said = machine.run(&start::remove_script(&s, m));
+    assert!(said.lines().any(|l| l.starts_with("removed=") && l != "removed=nothing"), "{said}");
+    assert!(!machine.home.join("crom").exists(), "the root is gone");
+    assert!(!machine.home.join(".config/systemd/user/crom-kobuki_nav.target").exists());
+    assert!(!machine.home.join(".config/systemd/user/crom-kobuki_nav-easynav.service").exists());
+    assert!(other_unit.exists(), "the units of others stay");
+    let asked = machine.asked();
+    for call in ["--user stop crom-kobuki_nav.target", "--user disable crom-kobuki_nav.target", "--user daemon-reload"]
+    {
+        assert!(asked.contains(call), "{call}: {asked}");
+    }
+
+    // Refused, and nothing touched: a file deploy did not make, a release of another system.
+    let foreign = FakeMachine::new("remove-foreign");
+    foreign.deployed("kobuki_nav");
+    std::fs::write(foreign.home.join("crom/notes.txt"), "mine").unwrap();
+    let said = foreign.run(&start::remove_script(&s, m));
+    assert!(said.contains("refused=") && said.contains("notes.txt is not of crom deploy"), "{said}");
+    assert!(foreign.home.join("crom/releases/2").exists() && foreign.asked().is_empty());
+
+    let shared = FakeMachine::new("remove-shared");
+    shared.deployed("kobuki_nav");
+    std::fs::write(shared.home.join("crom/releases/1/release.txt"), "release=1\nsystem=another\n").unwrap();
+    let said = shared.run(&start::remove_script(&s, m));
+    assert!(said.contains("is of system another"), "{said}");
+    assert!(shared.home.join("crom/releases/2").exists() && shared.asked().is_empty());
+
+    // A root that is the home itself is never removed.
+    let mut at_home = m.clone();
+    at_home.root = "~/".to_string();
+    let home = FakeMachine::new("remove-home");
+    let said = home.run(&start::remove_script(&s, &at_home));
+    assert!(said.contains("refused=the root is"), "{said}");
+    assert!(home.home.join("bin/systemctl").exists());
+}
+
+#[test]
+fn the_router_of_a_machine_deployed_to_is_where_ssh_reaches_it() {
+    assert_eq!(remote::router_endpoint("192.168.1.56", false), "tcp/192.168.1.56:7447");
+    assert_eq!(remote::router_endpoint("robot.local", true), "tls/robot.local:7447");
+    assert_eq!(remote::router_endpoint("fd9c::1", false), "tcp/[fd9c::1]:7447");
+    assert_eq!(remote::router_endpoint("[fd9c::1]", true), "tls/[fd9c::1]:7447");
+    // ssh says the host of a destination (here, of a plain one: itself).
+    let t = Target::parse("ir@192.168.1.56").unwrap();
+    assert_eq!(remote::host_of(&t), "192.168.1.56");
 }

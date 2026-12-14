@@ -115,6 +115,7 @@ fn ws(packages: &[(&str, &[&str])]) -> Vec<Package> {
             dir: PathBuf::from(format!("/src/{name}")),
             depends: deps.iter().map(|d| d.to_string()).collect(),
             cargo: false,
+            test_depends: BTreeSet::new(),
         })
         .collect()
 }
@@ -142,7 +143,7 @@ fn what_to_build_and_in_which_order() {
 fn the_manifest_each_package_is_built_with() {
     let mut app = ws(&[("my_app", &["crom_cpp", "my_msgs", "rclcpp"])]).remove(0);
     let siblings: BTreeSet<String> = ["crom", "crom_cpp", "my_msgs", "my_app"].iter().map(|s| s.to_string()).collect();
-    let m = manifest(&app, "jazzy", &siblings);
+    let m = manifest(&app, "jazzy", &siblings, None);
     assert!(m.contains("publish = true"));
     assert!(m.contains("source = { path = \"/src/my_app\" }"));
     assert!(m.contains("name = \"pixi-build-ros\""));
@@ -155,7 +156,7 @@ fn the_manifest_each_package_is_built_with() {
     assert!(!m.contains("rust"));
     // With Rust: cargo here, and the standard library of the robot.
     app.cargo = true;
-    let m = manifest(&app, "jazzy", &siblings);
+    let m = manifest(&app, "jazzy", &siblings, None);
     assert!(
         m.contains("rust = \"*\"")
             && m.contains("[package.target.linux-aarch64.build-dependencies]\nrust-std-aarch64-unknown-linux-gnu"),
@@ -163,9 +164,23 @@ fn the_manifest_each_package_is_built_with() {
     );
     // CROM itself does not need itself; without crom in the workspace it comes from the channels.
     let crom = ws(&[("crom", &["cargo"])]).remove(0);
-    assert!(!manifest(&crom, "jazzy", &siblings).contains("ros-jazzy-crom ="));
+    assert!(!manifest(&crom, "jazzy", &siblings, None).contains("ros-jazzy-crom ="));
     let none = BTreeSet::new();
-    assert!(manifest(&app, "jazzy", &none).contains("ros-jazzy-crom = \"*\""));
+    assert!(manifest(&app, "jazzy", &none, None).contains("ros-jazzy-crom = \"*\""));
+    assert!(!m.contains("numpy"), "only interfaces need NumPy: {m}");
+    // Interfaces generate Python too: NumPy to build them, here and for the robot.
+    let msgs = ws(&[("my_msgs", &["rosidl_default_generators", "std_msgs"])]).remove(0);
+    let m = manifest(&msgs, "jazzy", &siblings, None);
+    assert!(m.contains("[package.host-dependencies]\nnumpy = \"*\""), "{m}");
+    assert!(m.contains("[package.build-dependencies]\nnumpy = \"*\""), "{m}");
+    assert!(!m.contains("[package.run-dependencies]"), "{m}");
+    assert!(!m.contains("cross-python"), "built for this platform: {m}");
+    // For a robot of another platform, the Python here answers as its own.
+    let m = manifest(&msgs, "jazzy", &siblings, Some("linux-aarch64"));
+    assert!(m.contains("python = \"*\"\ncross-python_linux-aarch64 = \"*\""), "{m}");
+    assert!(m.contains("EXTRA_CMAKE_ARGS = \"-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH\""), "{m}");
+    assert!(!manifest(&msgs, "jazzy", &siblings, None).contains("EXTRA_CMAKE_ARGS"));
+    assert!(!manifest(&app, "jazzy", &siblings, Some("linux-aarch64")).contains("cross-python"));
     assert!(
         workspace_manifest("kilted").contains("robostack-kilted")
             && workspace_manifest("kilted").contains("pixi-build")
@@ -247,4 +262,32 @@ fn where_it_is_built_is_in_the_description() {
         unpack.contains("\"$root/tools/pixi-unpack\" -o \"$root/envs/e1\"") && unpack.contains("packs/environment.tar"),
         "{unpack}"
     );
+}
+
+#[test]
+fn what_the_tests_of_a_package_need_comes_from_the_workspace_too() {
+    // pixi-build-ros builds in an environment with the test dependencies of package.xml:
+    // one of the workspace must be its own sources, not a published version of it.
+    let p = parse_manifest(
+        "<package><name>mpc</name><depend>core</depend><test_depend>controller</test_depend>\
+         <test_depend>core</test_depend><test_depend>ament_lint_auto</test_depend></package>",
+    )
+    .unwrap();
+    assert_eq!(p.test_depends.iter().collect::<Vec<_>>(), ["ament_lint_auto", "controller"]);
+    let mut all = ws(&[("core", &[]), ("controller", &["core"]), ("mpc", &["core"])]);
+    all[2].test_depends = ["controller".to_string(), "ament_lint_auto".to_string()].into_iter().collect();
+    // Built before it, though only its tests need it.
+    let order: Vec<String> = closure(&all, &["mpc".to_string()]).unwrap().iter().map(|p| p.name.clone()).collect();
+    assert_eq!(order, ["core", "controller", "mpc"]);
+    let siblings: BTreeSet<String> = ["core", "controller", "mpc"].iter().map(|s| s.to_string()).collect();
+    let m = manifest(&all[2], "rolling", &siblings, None);
+    let host = &m[m.find("[package.host-dependencies]").unwrap()..m.find("[package.run-dependencies]").unwrap()];
+    assert!(host.contains("ros-rolling-controller = { path = \"../controller\" }"), "{m}");
+    let run = &m[m.find("[package.run-dependencies]").unwrap()..];
+    assert!(!run.contains("controller"), "tests do not run on the robot: {m}");
+    assert!(!m.contains("ament-lint-auto"), "what is not of the workspace comes from the channels: {m}");
+    // A circle through tests is said as any other.
+    let mut circle = ws(&[("a", &[]), ("b", &["a"])]);
+    circle[0].test_depends = ["b".to_string()].into_iter().collect();
+    assert!(closure(&circle, &["a".to_string()]).unwrap_err().contains("a -> b -> a"));
 }

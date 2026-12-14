@@ -72,37 +72,37 @@ machines:
       easynav:
         run: system_main --ros-args --params-file config/easynav.params.yaml
         after: [base, lidar]
-        nice: -5
 ";
 
 const CREATE3: &str = "\
 # {ABOUT}
 # The Create 3 base speaks ROS 2 over DDS (Fast DDS by default), and CROM meets ROS 2
-# over Zenoh: zenoh-bridge-ros2dds joins both. Check the lines marked CHECK.
-# Then: pixi lock, crom doctor, crom deploy.
+# over Zenoh: crom_dds_bridge (a package of CROM, in src/) passes its topics both ways.
+# Check the lines marked CHECK. Then: pixi lock, crom doctor, crom deploy.
 system: {SYSTEM}
 domain: {DOMAIN}            # CHECK: the domain of the base (its web panel says it)
 leader: /system_node
 start_timeout: 90
 environment: robot
-build: [easynav_system]
+build: [easynav_system, crom_dds_bridge]
 machines:
   robot:
     ssh: {SSH}
     platform: {PLATFORM}
     clock: system           # CHECK: the computer needs NTP, or scans meet stale TF
     processes:
-{ROUTER}      # The topics of the base (odom, tf, cmd_vel...) into Zenoh, and back.
-      # CHECK: zenoh-bridge-ros2dds must be in the environment or on the robot.
-      dds_bridge:
-        run: zenoh-bridge-ros2dds -e tcp/localhost:7447
-        describe: no        # not CROM: crom check does not run it
+{ROUTER}      # The topics of the base, between its DDS and CROM: what it tells, to CROM;
+      # what moves it, to the base. CHECK: the RMW of the base (its web panel says it).
+      base:
+        run: ros2 run crom_dds_bridge crom_dds_bridge --to-crom /odom /tf /tf_static /imu /battery_state /hazard_detection --to-dds /cmd_vel
+        describe: no        # its topics come and go with the base: crom check does not run it
         after: router
+        env:
+          RMW_IMPLEMENTATION: rmw_fastrtps_cpp
 {LIDAR}      # CHECK: start from the parameters of the iCreate playground of EasyNav.
       easynav:
         run: system_main --ros-args --params-file config/easynav.params.yaml
-        after: [dds_bridge, lidar]
-        nice: -5
+        after: [base, lidar]
 ";
 
 // Raw: the spaces that start its first line are part of it.
@@ -209,7 +209,12 @@ pub fn description(profile: &Profile, system: &str, ssh: &str, platform: Option<
 }
 
 /// A pixi manifest with what a robot needs to run ROS 2 nodes and build the workspace.
-pub fn pixi_manifest(name: &str, distro: &str) -> String {
+pub fn pixi_manifest(name: &str, distro: &str, robot: &str) -> String {
+    // The messages of the Create 3 base, which its bridge passes.
+    let extra = match robot {
+        "icreate3" | "turtlebot4" => format!("ros-{distro}-irobot-create-msgs = \"*\"\n"),
+        _ => String::new(),
+    };
     format!(
         r#"# The environment the robot runs in, packed by `crom deploy` from pixi.lock.
 [workspace]
@@ -221,7 +226,7 @@ platforms = ["linux-64", "linux-aarch64"]
 ros-{distro}-ros-base = "*"
 ros-{distro}-rmw-zenoh-cpp = "*"
 # The drivers and tools your processes run, when RoboStack has them; the others go in src/.
-
+{extra}
 # What the robot needs to build the workspace.
 [feature.build.dependencies]
 rust = "*"
@@ -276,7 +281,7 @@ pub fn init(
             manifest.display()
         ));
     } else {
-        std::fs::write(&manifest, pixi_manifest(&name, distro))
+        std::fs::write(&manifest, pixi_manifest(&name, distro, robot))
             .map_err(|e| format!("cannot write {}: {e}", manifest.display()))?;
         said.push_str(&format!("wrote {} (ROS 2 {distro} from RoboStack)\n", manifest.display()));
     }

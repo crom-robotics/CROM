@@ -61,6 +61,12 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let domain = Domain::from_env().map_err(|e| e.to_string())?;
+    // What looks outside goes through cromd: started if missing and kept while it is used
+    // (D-95), so that watching a robot needs nothing but the command.
+    let _using = crom_cli::observe::looks_outside(&command).then(|| {
+        crom_cli::observe::observe(&domain, std::time::Duration::from_secs(5));
+        crom_cli::observe::Using::new(&domain)
+    });
     // Subcommands that read data join the domain under a name of their own.
     let component = || {
         Component::builder(&format!("crom_cli_{}", std::process::id()))

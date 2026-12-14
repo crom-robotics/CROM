@@ -209,6 +209,28 @@ impl Config {
             .set("scouting/multicast/enabled", "false")
     }
 
+    /// How a daemon reaches the router at `router`: as a ROS 2 node does ([`Config::ros_peer`])
+    /// when the router is on this machine, and as a client of it when it is on another. A
+    /// peer listens on this machine only, so the peers of the other machine could never
+    /// reach it, and it would hear nothing of them: not their tokens, not their data.
+    pub fn reaching(router: &str) -> Self {
+        if is_local_endpoint(router) {
+            Self::ros_peer(router)
+        } else {
+            Self::client(router)
+        }
+    }
+
+    /// This configuration, made a client of `router` when the router is on another machine
+    /// (see [`Config::reaching`]); as it is otherwise.
+    pub fn reaching_from(self, router: &str) -> Self {
+        if is_local_endpoint(router) {
+            self.connecting_to(router)
+        } else {
+            self.connecting_to(router).set("mode", "\"client\"").set("listen/endpoints", "[]")
+        }
+    }
+
     /// A peer that listens on `endpoint` and finds nobody by itself.
     pub fn listening_peer(endpoint: &str) -> Self {
         Self::new()
@@ -859,6 +881,19 @@ impl Drop for Token {
     }
 }
 
+/// Whether a Zenoh endpoint (`tcp/localhost:7447`, `tls/[::1]:7447`) is on this machine by
+/// its address: `localhost`, `127.*` or `::1`.
+pub fn is_local_endpoint(endpoint: &str) -> bool {
+    let address = endpoint.split_once('/').map_or(endpoint, |(_, a)| a);
+    // The host, without the port and without the brackets of IPv6.
+    let host = match address.strip_prefix('[') {
+        Some(rest) => rest.split_once(']').map_or(rest, |(h, _)| h),
+        None => address.rsplit_once(':').map_or(address, |(h, _)| h),
+    };
+    let host = host.split('#').next().unwrap_or(host).to_ascii_lowercase();
+    host == "localhost" || host == "::1" || host.starts_with("127.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -883,6 +918,35 @@ mod tests {
         assert_eq!(get("connect/endpoints"), Some("[\"tcp/localhost:7447\"]"));
         assert_eq!(get("listen/endpoints"), Some("[\"tcp/localhost:0\"]"));
         assert_eq!(get("scouting/multicast/enabled"), Some("false"));
+    }
+
+    #[test]
+    fn a_router_of_another_machine_is_reached_as_a_client() {
+        for local in
+            ["tcp/localhost:7447", "tcp/127.0.0.1:7447", "tcp/[::1]:7447", "tls/LOCALHOST:7447", "localhost:7447"]
+        {
+            assert!(is_local_endpoint(local), "{local}");
+            let c = Config::reaching(local);
+            let get = |k: &str| c.entries().iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
+            assert_eq!(get("mode").as_deref(), Some("\"peer\""), "{local}");
+        }
+        for remote in ["tcp/192.168.1.56:7447", "tls/robot.local:7447", "tcp/[fd9c::1]:7447", "tcp/10.0.0.127:7447"] {
+            assert!(!is_local_endpoint(remote), "{remote}");
+            let c = Config::reaching(remote);
+            let get = |k: &str| c.entries().iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
+            assert_eq!(get("mode").as_deref(), Some("\"client\""), "{remote}");
+            assert_eq!(get("listen/endpoints"), None, "{remote}");
+        }
+        // Over the configuration of a secured network, likewise.
+        let secured = Config::new().set("mode", "\"peer\"").set("listen/endpoints", "[\"tls/localhost:0\"]");
+        let far = secured.clone().reaching_from("tls/192.168.1.56:7447");
+        let get = |c: &Config, k: &str| c.entries().iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
+        assert_eq!(get(&far, "mode").as_deref(), Some("\"client\""));
+        assert_eq!(get(&far, "listen/endpoints").as_deref(), Some("[]"));
+        assert_eq!(get(&far, "connect/endpoints").as_deref(), Some("[\"tls/192.168.1.56:7447\"]"));
+        let near = secured.reaching_from("tls/localhost:7447");
+        assert_eq!(get(&near, "mode").as_deref(), Some("\"peer\""));
+        assert_eq!(get(&near, "listen/endpoints").as_deref(), Some("[\"tls/localhost:0\"]"));
     }
 
     #[test]

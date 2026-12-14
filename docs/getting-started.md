@@ -879,6 +879,9 @@ missed their deadline.
 - Everything uses domain 0 unless `ROS_DOMAIN_ID` says otherwise; set it the same in every
   terminal.
 - `cromd` looks for the router at `tcp/localhost:7447`; `CROM_ZENOH_ROUTER` changes it.
+  A router of another machine (`CROM_ZENOH_ROUTER=tcp/192.168.1.56:7447`, to watch a
+  robot from a laptop) is reached as a client: its peers listen only on their machine,
+  and could not be reached from this one.
 - The clock of a domain follows `/clock` while a ROS 2 node publishes it (a simulator), and
   is the system's otherwise: nothing to set. `crom clock pin system|sim` fixes it while the
   daemon lives; `crom clock` shows the source.

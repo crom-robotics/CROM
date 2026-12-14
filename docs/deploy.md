@@ -133,6 +133,12 @@ For a slow robot (a Raspberry Pi), and for a release you hand over:
   colcon are not (the environment of the CROM examples is 314 MiB this way, 1.4 GiB with
   what it takes to build);
 - a package is built again when its sources change, and what depends on it with it;
+- what the tests of a package need (`test_depend`) of the workspace is built from its
+  sources too (the backend puts it in the environment it builds in, and would otherwise
+  take the published package: another version of the same code);
+- interfaces cross compiled for the robot get NumPy and `cross-python`, as RoboStack
+  builds them, and nothing installed for the user of this computer (`~/.local`, or
+  `PYTHONPATH`) gets into a build;
 - the environment goes to the robot as a plain archive, always the same file there: rsync
   sends what changed.
 
@@ -287,7 +293,25 @@ The lines marked `CHECK` are what depends on your robot: drivers, ports, paramet
 driver that RoboStack does not have goes in `src/` and is built on the robot.
 
 The Create 3 base (iCreate 3, TurtleBot 4) speaks ROS 2 over DDS, and CROM meets ROS 2
-over Zenoh: their profiles run `zenoh-bridge-ros2dds` between both.
+over Zenoh: their profiles run `crom_dds_bridge`, a package of CROM, which passes the topics
+of the base to CROM (`/odom`, `/tf`, `/tf_static`, `/imu`...) and `/cmd_vel` back, on the
+robot itself. `zenoh-bridge-ros2dds` does not do: what it puts in Zenoh is not named as
+`rmw_zenoh` names it, so neither `cromd` nor the nodes of `rmw_zenoh` would see it.
+
+### Hardware that speaks only DDS: `crom_dds_bridge`
+
+```
+RMW_IMPLEMENTATION=rmw_fastrtps_cpp crom_dds_bridge --to-crom /odom /tf /tf_static --to-dds /cmd_vel
+```
+
+One process, a node of `rclcpp` over DDS on one side (`crom_dds_bridge`) and a component of
+CROM on the other (`dds_bridge`, a cycle at 200 Hz, `--rate` to change it). The messages
+pass as they travel, CDR bytes, with one copy: no code per type, the types come from the
+DDS graph. Each DDS publisher becomes a writer of the CROM topic of its own, with its
+history and durability: `/tf` of several publishers loses none, and `/tf_static` keeps what
+each said. To DDS, one publisher per topic sends what CROM writers write, as soon as a DDS
+subscriber says the type. A topic goes one way only; with `rmw_zenoh` it refuses to start
+(there is nothing to bridge). Topics only: services and actions of the base do not pass.
 
 ## Trying it without a robot
 
@@ -309,7 +333,7 @@ emulated with qemu: slow, but what runs there is what an arm64 robot runs.
 the same network: its daemon reaches the Zenoh router and the ROS 2 nodes here (a
 simulator), and its sshd listens on the port given; its shared memory (4 GiB) is its own,
 as another machine's. EasyNav has a workspace that does it all with a simulated Kobuki
-(`deploy/kobuki_simulation` of EasyNavigation, branch `crom`): the robot, Gazebo, the
+(`robots/kobuki_simulation` of `crom_examples`): the robot, Gazebo, the
 deploy, a goal sent, and the Kobuki arriving.
 
 How much shared memory a robot needs is how much its topics take: a navigation stack takes
@@ -326,8 +350,23 @@ crom doctor [--target M] [--file F]
 crom deploy [--target M] [--dry-run] [--no-check] [--file F]
 crom deploy status [--target M] [--file F]
 crom deploy rollback [--target M] [--file F]
+crom deploy stop|start [--target M] [--file F]
+crom deploy enable|disable [--target M] [--file F]
+crom deploy remove [--yes] [--target M] [--file F]
 crom deploy logs [<process>|cromd] [-f] [-n N] [--target M] [--file F]
 ```
+
+`stop` and `start` act now (`start` waits for the system to come up, as a deploy does);
+`enable` and `disable` say whether it starts when the machine does; `status` says both.
+`remove` stops the system, keeps it from starting at boot, takes its units away and
+deletes everything deploy put in its root there (releases, environments, the build),
+saying how much it frees. It asks first (`--yes` does not), and refuses, touching
+nothing, when the root holds anything deploy did not put there or a release of another
+system, or is the home itself. What was set up with sudo (lingering, limits) stays.
+
+One deploy at a time goes to a machine: the lock says who holds it (computer and
+process). A deploy of this computer that died without letting it go (killed) leaves it
+behind; the next one from here sees that process is gone and takes it.
 
 `--target` names the machine when the description has several. `CROM_SSH_OPTIONS` adds
 options to every ssh and rsync (a key, a known hosts file).

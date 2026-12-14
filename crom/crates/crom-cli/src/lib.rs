@@ -36,6 +36,7 @@ pub mod daemon;
 pub mod deploy;
 pub mod livegraph;
 pub mod monitor;
+pub mod observe;
 pub mod param;
 pub mod seal;
 pub mod security;
@@ -118,6 +119,9 @@ usage: crom <command>
                                     crom check; --dry-run writes what would be installed, and
                                     sends nothing
   deploy status | rollback          what runs there, releases kept; back to the previous good one
+  deploy stop | start               the system now (start waits for it to come up)
+  deploy enable | disable           whether it starts when the machine does
+  deploy remove [--yes]             stop it and take away all deploy put on the machine
   deploy logs [<process>] [-f] [-n N]
                                     what the processes said, from the journal of the machine
   daemon [stop | restart]           which cromd serves the domain; stop it in order, or stop

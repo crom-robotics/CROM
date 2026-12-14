@@ -1228,6 +1228,21 @@ pub fn live_endpoints(domain: &Domain) -> usize {
         .unwrap_or(0)
 }
 
+/// Whether a daemon started on demand is still wanted: the domain has a component, or the
+/// tools of `crom` looked outside through it less than `within` ago (D-95).
+pub fn in_use(domain: &Domain, within: Duration) -> bool {
+    live_endpoints(domain) > 0 || observed_within(domain, within)
+}
+
+// When the tools last looked outside (the time of the mark they touch).
+fn observed_within(domain: &Domain, within: Duration) -> bool {
+    std::fs::metadata(domain.observed_mark())
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|at| at.elapsed().ok())
+        .is_some_and(|ago| ago < within)
+}
+
 // Linux: a process is alive while it has a /proc entry. Elsewhere, assume it is.
 fn process_alive(pid: u32) -> bool {
     if cfg!(target_os = "linux") {

@@ -170,9 +170,41 @@ pub fn run(mut command: Command, input: &str, limit: Duration) -> Result<Output,
     Ok(Output { code: if timed_out { None } else { status.and_then(|s| s.code()) }, stdout, stderr, timed_out })
 }
 
+/// What every command on the machine starts with: where the systemd of its user is. A
+/// command run by ssh is not always given it (Ubuntu on a Raspberry Pi is not), and without
+/// it `systemctl --user` sees no manager even when one runs.
+pub const USER_SYSTEMD: &str = "export XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"; \
+[ -n \"${DBUS_SESSION_BUS_ADDRESS:-}\" ] || export DBUS_SESSION_BUS_ADDRESS=\"unix:path=$XDG_RUNTIME_DIR/bus\"\n";
+
+/// The host a target reaches, as ssh resolves it (an alias of `~/.ssh/config` gives its
+/// `HostName`); the part after `user@` if ssh cannot say.
+pub fn host_of(target: &Target) -> String {
+    let given = target.destination.rsplit('@').next().unwrap_or(&target.destination).to_string();
+    let mut ssh = Command::new("ssh");
+    ssh.args(["-G", &target.destination]);
+    run(ssh, "", Duration::from_secs(10))
+        .ok()
+        .filter(Output::ok)
+        .and_then(|o| o.stdout.lines().find_map(|l| l.strip_prefix("hostname ").map(|h| h.trim().to_string())))
+        .filter(|h| !h.is_empty())
+        .unwrap_or(given)
+}
+
+/// The Zenoh endpoint of the router of a machine at `host` (rmw_zenohd listens on 7447),
+/// over TLS when the system is secured.
+pub fn router_endpoint(host: &str, secured: bool) -> String {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let proto = if secured { "tls" } else { "tcp" };
+    if host.contains(':') {
+        format!("{proto}/[{host}]:7447")
+    } else {
+        format!("{proto}/{host}:7447")
+    }
+}
+
 /// Runs a bash script on the machine.
 pub fn script(target: &Target, script: &str, limit: Duration) -> Result<Output, String> {
     let mut command = Command::new("ssh");
     command.args(target.ssh_options()).arg(&target.destination).arg("bash -s");
-    run(command, script, limit)
+    run(command, &format!("{USER_SYSTEMD}{script}"), limit)
 }

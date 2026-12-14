@@ -38,6 +38,11 @@ pub fn service_name(system: &System, process: &str) -> String {
     format!("{}-{process}.service", prefix(system))
 }
 
+/// A name in single quotes for the shell.
+pub fn quoted_name(text: &str) -> String {
+    quoted(text)
+}
+
 // A value in single quotes for the shell.
 fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))

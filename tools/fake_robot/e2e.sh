@@ -30,6 +30,8 @@ rm -f "$WORK/known_hosts"
 export CROM_SSH_OPTIONS="-i $WORK/key -o UserKnownHostsFile=$WORK/known_hosts"
 # The authority of the test, not the one of the user.
 export CROM_SECURITY_DIR="$WORK/security"
+# Where the routers of the machines deployed to are written down: its own, not the user's.
+export CROM_ROUTERS_FILE="$WORK/routers"
 on_robot() { deadline 60 ssh -p "$PORT" $CROM_SSH_OPTIONS -o BatchMode=yes crom@localhost "$@"; }
 
 cd "$WORK/ws"

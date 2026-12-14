@@ -7,7 +7,7 @@ crom graph [--once|--table|--dot] [--all]  the live map: who is connected to who
 crom why <topic>                       what is going on with a topic
 crom check [--live] [<description>...]  whether the components of crom.system.yaml fit together
 crom remap [<component> <port>:=<topic>...]  point ports elsewhere while they run
-crom deploy init|check|status|rollback|logs   install a system on a robot (see deploy.md)
+crom deploy init|check|status|rollback|stop|start|enable|disable|remove|logs   install a system on a robot (see deploy.md)
 crom doctor                            can the robot take it, and what to change
 crom trace stats|gantt|hist|record     what the components executed, and when
 crom lifecycle list|get|set            the life cycle of the components

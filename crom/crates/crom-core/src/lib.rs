@@ -26,4 +26,5 @@ pub mod endpoint;
 pub mod graph;
 pub mod names;
 pub mod policy;
+pub mod routers;
 pub mod security;

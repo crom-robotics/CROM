@@ -32,6 +32,9 @@ pub struct Package {
     pub depends: BTreeSet<String>,
     /// It builds Rust with cargo.
     pub cargo: bool,
+    /// What its tests need (`test_depend`): pixi-build-ros puts them in the environment it
+    /// builds in, so those of the workspace must come from their sources too.
+    pub test_depends: BTreeSet<String>,
 }
 
 // What is not looked into for packages: what tools make, and what says to be left alone.
@@ -131,7 +134,11 @@ pub fn parse_manifest(text: &str) -> Result<Package, String> {
         }
     }
     depends.remove(&name);
-    Ok(Package { name, dir: PathBuf::new(), depends, cargo })
+    let mut test_depends: BTreeSet<String> =
+        elements(&clean, "test_depend").into_iter().filter(|d| !d.is_empty()).map(str::to_string).collect();
+    test_depends.remove(&name);
+    test_depends.retain(|d| !depends.contains(d));
+    Ok(Package { name, dir: PathBuf::new(), depends, cargo, test_depends })
 }
 
 /// The packages to build for `wanted` (all of them when it is empty), with the packages of
@@ -173,7 +180,8 @@ pub fn closure<'a>(packages: &'a [Package], wanted: &[String]) -> Result<Vec<&'a
         let Some(package) = by_name.get(name) else { return Ok(()) };
         state.insert(name, false);
         path.push(name);
-        for dep in &package.depends {
+        // What its tests need is in its build environment too: built before it.
+        for dep in package.depends.iter().chain(&package.test_depends) {
             if let Some((key, _)) = by_name.get_key_value(dep.as_str()) {
                 visit(key, by_name, state, order, path)?;
             }
@@ -201,9 +209,18 @@ pub fn distro_of(manifest: &str) -> Option<String> {
     (!distro.is_empty()).then_some(distro)
 }
 
+/// The platform of this computer, as conda names it.
+pub fn here_platform() -> &'static str {
+    match std::env::consts::ARCH {
+        "aarch64" => "linux-aarch64",
+        _ => "linux-64",
+    }
+}
+
 /// The pixi manifest a package is built with: its sources where they are, and the packages
-/// of the workspace it depends on built from theirs.
-pub fn manifest(package: &Package, distro: &str, siblings: &BTreeSet<String>) -> String {
+/// of the workspace it depends on built from theirs. `cross_to` is the platform of the robot
+/// when it is not the one of this computer.
+pub fn manifest(package: &Package, distro: &str, siblings: &BTreeSet<String>, cross_to: Option<&str>) -> String {
     let source = package.dir.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
     let mut out = format!(
         "# Written by crom deploy: {name}, built here for the robot.\n\
@@ -218,13 +235,32 @@ pub fn manifest(package: &Package, distro: &str, siblings: &BTreeSet<String>) ->
          version = \"*\"\n",
         name = package.name
     );
+    // Interfaces generate their Python code too, which needs NumPy where it is built (to
+    // find it) and for the platform it is built for (its headers), as RoboStack does.
+    let interfaces = package.depends.iter().any(|d| d == "rosidl_default_generators" || d == "rosidl_generator_py");
+    if interfaces && cross_to.is_some() {
+        // Cross compiling, CMake only looks for headers inside the prefix of the robot, and
+        // the Python here gives the NumPy of the build: let it look there too.
+        out.push_str(
+            "\n[package.build.config]\nenv = { EXTRA_CMAKE_ARGS = \"-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH\" }\n",
+        );
+    }
     let local: Vec<&String> = package.depends.iter().filter(|d| siblings.contains(*d)).collect();
-    if !local.is_empty() {
-        for section in ["host-dependencies", "run-dependencies"] {
-            out.push_str(&format!("\n[package.{section}]\n"));
-            for dep in &local {
-                out.push_str(&format!("{} = {{ path = \"../{dep}\" }}\n", conda_name(distro, dep)));
-            }
+    // What its tests need, of the workspace: to build with, never to run with (the backend
+    // would take the published package otherwise, another version of the same code).
+    let tests: Vec<&String> = package.test_depends.iter().filter(|d| siblings.contains(*d)).collect();
+    for section in ["host-dependencies", "run-dependencies"] {
+        let host = section == "host-dependencies";
+        let mut lines: Vec<String> = local
+            .iter()
+            .chain(tests.iter().filter(|_| host))
+            .map(|dep| format!("{} = {{ path = \"../{dep}\" }}", conda_name(distro, dep)))
+            .collect();
+        if interfaces && host {
+            lines.push("numpy = \"*\"".to_string());
+        }
+        if !lines.is_empty() {
+            out.push_str(&format!("\n[package.{section}]\n{}\n", lines.join("\n")));
         }
     }
     // The CROM macros run the crom command while building: the one of this machine.
@@ -240,6 +276,15 @@ pub fn manifest(package: &Package, distro: &str, siblings: &BTreeSet<String>) ->
     }
     if package.cargo {
         build.push("rust = \"*\"".to_string());
+    }
+    if interfaces {
+        build.push("numpy = \"*\"".to_string());
+        // Built for another platform: the Python here answers as the one of the robot (and
+        // finds NumPy), as RoboStack builds its interfaces.
+        if let Some(platform) = cross_to {
+            build.push("python = \"*\"".to_string());
+            build.push(format!("cross-python_{platform} = \"*\""));
+        }
     }
     if !build.is_empty() {
         out.push_str(&format!("\n[package.build-dependencies]\n{}\n", build.join("\n")));
@@ -378,7 +423,8 @@ pub fn build_here(
     for p in &order {
         let dir = stage.join("manifests").join(&p.name);
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        let text = manifest(p, &distro, &names);
+        let cross_to = (platform != here_platform()).then_some(platform);
+        let text = manifest(p, &distro, &names, cross_to);
         write(&dir.join("pixi.toml"), &text)?;
         // The sources, and how they are built (pixi keeps files of its own next to it).
         let how =
@@ -417,7 +463,12 @@ pub fn build_here(
             .arg("--target-platform")
             .arg(platform)
             .arg("--output-dir")
-            .arg(&out);
+            .arg(&out)
+            // What is installed for the user of this computer (~/.local) or put in the path
+            // of Python stays out of a build for the robot: its NumPy hid the one of the
+            // build when cross compiling interfaces.
+            .env("PYTHONNOUSERSITE", "1")
+            .env_remove("PYTHONPATH");
         let log = logs.join(format!("{}-{platform}.log", p.name));
         tool(&mut command, &log, std::time::Duration::from_secs(4 * 3600), &format!("building {}", p.name))?;
         let _ = std::fs::write(hashes.join(&p.name), &now[&p.name]);

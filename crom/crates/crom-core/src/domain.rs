@@ -143,6 +143,12 @@ impl Domain {
         self.shm_dir.join(".cromd.clock")
     }
 
+    /// Touched by the tools of `crom` each time they look outside this machine: a daemon
+    /// they started stays while they are used, as it stays while there are components.
+    pub fn observed_mark(&self) -> PathBuf {
+        self.shm_dir.join(".cromd.observed")
+    }
+
     /// Where the daemon of the domain says whether it reaches the router, and with which
     /// security.
     pub fn daemon_network(&self) -> PathBuf {

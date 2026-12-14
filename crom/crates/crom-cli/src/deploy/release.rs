@@ -81,17 +81,37 @@ pub struct Before {
     pub has_unpacker: bool,
 }
 
-/// The script that takes the deploy lock and says what is there.
-pub fn prepare_script(machine: &Machine, environment: &str) -> String {
+/// Who deploys: this computer and this process (`<host> <pid>`), written in the lock.
+pub fn deployer() -> String {
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let host = host.trim();
+    format!("{} {}", if host.is_empty() { "unknown" } else { host }, std::process::id())
+}
+
+/// Whether a lock held by `owner` (`<host> <pid>`, as [`deployer`] says) is from a deploy
+/// of this computer (`host`) that is no longer running: it died, killed, and left it.
+pub fn stale_lock(owner: &str, host: &str, alive: impl Fn(u32) -> bool) -> bool {
+    let mut words = owner.split_whitespace();
+    match (words.next(), words.next().and_then(|p| p.parse::<u32>().ok()), words.next()) {
+        (Some(h), Some(pid), None) => h == host && !alive(pid),
+        _ => false,
+    }
+}
+
+/// The script that takes the deploy lock (for `me`, see [`deployer`]) and says what is there.
+pub fn prepare_script(machine: &Machine, environment: &str, me: &str) -> String {
+    let me = me.replace(|c: char| !(c.is_ascii_alphanumeric() || " .-_".contains(c)), "_");
     format!(
         r#"set -e
 root={root}
 mkdir -p "$root/envs" "$root/releases" "$root/work/src" "$root/packs" "$root/tmp" "$root/tools"
-# One deploy at a time; a lock older than two hours is from a deploy that died.
+# One deploy at a time, said by who holds it; a lock older than two hours is from a deploy
+# that died.
 if ! mkdir "$root/deploying" 2>/dev/null; then
   if [ -n "$(find "$root/deploying" -maxdepth 0 -mmin +120)" ]; then rm -rf "$root/deploying"; mkdir "$root/deploying"
-  else echo "busy=yes"; exit 0; fi
+  else echo "busy=yes"; echo "owner=$(cat "$root/deploying/owner" 2>/dev/null)"; exit 0; fi
 fi
+echo '{me}' > "$root/deploying/owner"
 last=$(ls "$root/releases" | grep -E '^[0-9]+$' | sort -n | tail -1)
 echo "release=$(( ${{last:-0}} + 1 ))"
 current=$(readlink "$root/current" 2>/dev/null | sed -n 's|^releases/\([0-9]*\)$|\1|p')
@@ -108,8 +128,16 @@ if [ -x "$root/tools/pixi-unpack" ]; then echo unpacker=yes; else echo unpacker=
 pub fn parse_before(answer: &str) -> Result<Before, String> {
     let get = |k: &str| answer.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(str::trim);
     if get("busy") == Some("yes") {
-        return Err("another deploy is going on there (or one died less than two hours ago: remove <root>/deploying)"
-            .to_string());
+        let by = match get("owner") {
+            Some(o) if !o.is_empty() => {
+                let mut w = o.split_whitespace();
+                format!(", by {} (pid {})", w.next().unwrap_or("?"), w.next().unwrap_or("?"))
+            }
+            _ => String::new(),
+        };
+        return Err(format!(
+            "another deploy is going on there{by} (or one died less than two hours ago: remove <root>/deploying)"
+        ));
     }
     let release = get("release").and_then(|r| r.parse().ok()).ok_or("the machine did not say the next release")?;
     let current = get("current").and_then(|c| c.parse().ok());
@@ -406,4 +434,15 @@ echo built=yes
 "#,
         root = shell_root(machine)
     )
+}
+
+/// Who holds the lock, when the prepare script found it taken.
+pub fn busy_owner(answer: &str) -> Option<String> {
+    let busy = answer.lines().any(|l| l.trim() == "busy=yes");
+    let owner = answer.lines().find_map(|l| l.strip_prefix("owner=")).map(str::trim).filter(|o| !o.is_empty());
+    if busy {
+        owner.map(str::to_string)
+    } else {
+        None
+    }
 }

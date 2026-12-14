@@ -252,3 +252,64 @@ pub fn logs_command(system: &System, process: Option<&str>, follow: bool, lines:
 pub fn stop_script(system: &System) -> String {
     format!("systemctl --user stop {t}; systemctl --user disable {t} 2>/dev/null; true\n", t = target_name(system))
 }
+
+/// What `deploy stop|start|enable|disable` does on the machine: now (stop, start) or at
+/// boot (enable, disable), never both. Says `deployed=no` when nothing is deployed, and
+/// after it `active=` and `boot=` as systemd has them.
+pub fn control_script(system: &System, machine: &Machine, verb: &str) -> String {
+    let action = match verb {
+        "stop" | "start" | "enable" | "disable" => verb,
+        _ => "status",
+    };
+    format!(
+        r#"root={root}
+if [ ! -e "$root/current" ]; then echo deployed=no; exit 0; fi
+systemctl --user {action} {target} 2>&1 || echo failed=yes
+echo "active=$(systemctl --user is-active {target} 2>/dev/null)"
+echo "boot=$(systemctl --user is-enabled {target} 2>/dev/null)"
+"#,
+        root = shell_root(machine),
+        target = target_name(system),
+    )
+}
+
+/// What `deploy remove` does on the machine: the system stops, it no longer starts at boot,
+/// its units go and so does everything `crom deploy` put in the root. It refuses, saying
+/// why, when the root holds something that is not of the system (`refused=`): a release
+/// of another system, a file it did not make, or the root is the home itself.
+pub fn remove_script(system: &System, machine: &Machine) -> String {
+    format!(
+        r#"root={root}
+units_dir="${{XDG_CONFIG_HOME:-$HOME/.config}}/systemd/user"
+if [ ! -d "$root" ]; then echo removed=nothing; exit 0; fi
+real=$(cd "$root" && pwd -P)
+if [ "$real" = "/" ] || [ "$real" = "$(cd "$HOME" && pwd -P)" ]; then echo "refused=the root is $real"; exit 0; fi
+for entry in "$root"/* "$root"/.[!.]*; do
+  [ -e "$entry" ] || [ -L "$entry" ] || continue
+  case "$(basename "$entry")" in
+    envs|packs|releases|tmp|tools|work|current|current.new|deploying|.crom) ;;
+    *) echo "refused=$entry is not of crom deploy"; exit 0 ;;
+  esac
+done
+for note in "$root"/releases/*/release.txt; do
+  [ -e "$note" ] || continue
+  of=$(sed -n 's/^system=//p' "$note")
+  if [ "$of" != {name} ]; then echo "refused=$(dirname "$note") is of system $of"; exit 0; fi
+done
+systemctl --user stop {target} 2>/dev/null || true
+systemctl --user disable {target} 2>/dev/null || true
+for unit in "$units_dir"/{prefix}.target "$units_dir"/{prefix}-*.service; do
+  [ -e "$unit" ] && rm -f "$unit"
+done
+systemctl --user daemon-reload 2>/dev/null || true
+systemctl --user reset-failed 2>/dev/null || true
+space=$(du -sh "$root" 2>/dev/null | cut -f1)
+rm -rf "$root"
+echo "removed=$space"
+"#,
+        root = shell_root(machine),
+        target = target_name(system),
+        prefix = super::units::prefix(system),
+        name = super::units::quoted_name(&system.name),
+    )
+}

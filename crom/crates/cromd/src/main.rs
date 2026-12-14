@@ -16,7 +16,8 @@
 //!
 //! Started by hand or by a service manager, it runs until killed. Started by a
 //! component that found none (`--autostarted`), it waits for the router if it is not
-//! there yet, and leaves by itself once the domain has had no component for a while.
+//! there yet, and leaves by itself once the domain has had no component, and the tools of
+//! `crom` have not looked through it, for a while.
 //!
 //! Environment: `ROS_DOMAIN_ID` (default 0), `CROM_SHM_DIR` (default
 //! `/dev/shm/crom-<uid>-<domain>`), `CROM_ZENOH_ROUTER` (default `tcp/localhost:7447`,
@@ -28,7 +29,7 @@
 
 use crom_core::domain::Domain;
 use crom_zenoh::session::Config;
-use cromd::{live_endpoints, ClockPolicy, Gateway, GatewayConfig, GatewayError};
+use cromd::{in_use, ClockPolicy, Gateway, GatewayConfig, GatewayError};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(250);
@@ -150,15 +151,31 @@ fn main() {
     // The configuration file of the secured network, if any, with the router given here over it.
     let security = crom_core::security::session_source();
     let given_router = std::env::var("CROM_ZENOH_ROUTER").ok().filter(|r| !r.is_empty());
+    // Not given: the router of this machine if one listens, else the one of the machine
+    // this user deployed the domain to last (D-95), so that a robot is seen from the
+    // computer it was deployed from without saying where it is.
+    let mut written_down = None;
+    let given_router = given_router.or_else(|| {
+        if local_router_listens() {
+            return None;
+        }
+        let known = crom_core::routers::known(domain.id()).into_iter().next()?;
+        written_down = Some(known.machine.clone());
+        Some(known.endpoint)
+    });
+    if let (Some(machine), Some(router)) = (&written_down, &given_router) {
+        eprintln!("cromd: no router here: reaching the one of {machine} ({router}), where the domain was deployed");
+    }
     let (zenoh, router) = match security.file() {
         None => {
             let router = given_router.unwrap_or_else(|| "tcp/localhost:7447".to_string());
-            (Config::ros_peer(&router), router)
+            // A router of another machine (a laptop that watches a robot) is reached as a client.
+            (Config::reaching(&router), router)
         }
         Some(file) => {
             let config = Config::new().with_file(&file.to_string_lossy());
             match given_router {
-                Some(router) => (config.connecting_to(&router), router),
+                Some(router) => (config.reaching_from(&router), router),
                 None => (config, format!("as {} says", file.display())),
             }
         }
@@ -188,7 +205,7 @@ fn main() {
             Ok(g) => break g,
             Err(GatewayError::AlreadyRunning) if autostarted => return,
             Err(e) if autostarted => {
-                if live_endpoints(&domain) > 0 {
+                if in_use(&domain, idle_limit) {
                     idle_since = Instant::now();
                 } else if idle_since.elapsed() >= idle_limit {
                     return;
@@ -227,7 +244,7 @@ fn main() {
             last_stats = Instant::now();
         }
         if autostarted {
-            if live_endpoints(&domain) > 0 {
+            if in_use(&domain, idle_limit) {
                 idle_since = Instant::now();
             } else if idle_since.elapsed() >= idle_limit {
                 eprintln!("cromd: no components for {idle_limit:?}: leaving");
@@ -237,4 +254,10 @@ fn main() {
             }
         }
     }
+}
+
+// Whether a router listens on this machine, where ROS 2 nodes look for it.
+fn local_router_listens() -> bool {
+    let at = std::net::SocketAddr::from(([127, 0, 0, 1], 7447));
+    std::net::TcpStream::connect_timeout(&at, Duration::from_millis(300)).is_ok()
 }

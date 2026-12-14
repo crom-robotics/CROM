@@ -72,7 +72,7 @@ pub fn parse(args: &[&str]) -> Result<Request, String> {
 pub struct Running {
     /// Its process.
     pub pid: u32,
-    /// Started by a component: it leaves once the domain has had no component for a while.
+    /// Started on demand (by a component or a tool): it leaves once nobody has used it for a while.
     pub autostarted: bool,
     /// The systemd unit that runs it, which starts it again if it ends (`crom deploy`).
     pub unit: Option<String>,
@@ -167,7 +167,11 @@ fn stop(d: &Running, timeout: Duration) -> Result<String, String> {
 fn describe(d: &Running) -> String {
     match (&d.unit, d.autostarted) {
         (Some(unit), _) => format!("run by systemd ({unit}), which starts it again if it ends"),
-        (None, true) => "started by a component: it leaves once the domain has had no component for a while".into(),
+        (None, true) => {
+            "started on demand: it leaves once the domain has had no component, and the crom tools have not \
+             looked through it, for a while"
+                .into()
+        }
         (None, false) => "started by hand: it runs until it is stopped".into(),
     }
 }
