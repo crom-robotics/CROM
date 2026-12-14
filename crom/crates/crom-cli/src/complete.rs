@@ -136,6 +136,8 @@ const SECONDS: Flag = valued(&["--seconds"], N);
 const TRACE_FILE: Flag = valued(&["--file"], Kind::Files(None));
 const SYSTEM_FILE: Flag = valued(&["--file"], Kind::Files(Some(".yaml")));
 const TARGET: Flag = valued(&["--target"], Kind::Machine);
+// Another machine of the domain, as crom ps names it (D-95).
+const TRACE_MACHINE: Flag = valued(&["--machine"], N);
 const TRANSITIONS: &[&str] = &["configure", "activate", "deactivate", "cleanup", "shutdown"];
 const MCAP: Kind = Kind::Files(Some(".mcap"));
 
@@ -187,9 +189,9 @@ static ROOT: Cmd = group(
         group(
             "trace",
             &[
-                leaf("stats", &[], &[SECONDS, TRACE_FILE, flag(&["--json"])]),
-                leaf("gantt", &[], &[SECONDS, TRACE_FILE, valued(&["--width"], N)]),
-                leaf("hist", &[N], &[flag(&["--elapsed"]), SECONDS, TRACE_FILE]),
+                leaf("stats", &[], &[SECONDS, TRACE_FILE, TRACE_MACHINE, flag(&["--json"])]),
+                leaf("gantt", &[], &[SECONDS, TRACE_FILE, TRACE_MACHINE, valued(&["--width"], N)]),
+                leaf("hist", &[N], &[flag(&["--elapsed"]), SECONDS, TRACE_FILE, TRACE_MACHINE]),
                 leaf(
                     "record",
                     &[],
@@ -197,6 +199,7 @@ static ROOT: Cmd = group(
                         valued(&["--out"], Kind::Files(None)),
                         SECONDS,
                         valued(&["--format"], Kind::Fixed(&["yaets", "perfetto"])),
+                        TRACE_MACHINE,
                     ],
                 ),
             ],

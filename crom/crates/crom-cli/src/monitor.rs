@@ -21,7 +21,7 @@
 //! the daemon keeps there, with less detail: names and types, not figures.
 
 use crom::Domain;
-use crom_core::endpoint::{scan, Direction, EndpointRecord};
+use crom_core::endpoint::{Direction, EndpointRecord};
 use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
 use crom_core::names::node_fqn;
 use crom_shm::{CycleStatus, SlotInfo, StatusInfo, CYCLE_HELD, CYCLE_STOPPED};
@@ -65,6 +65,12 @@ pub struct View {
     /// Who may do what on the secured network, in words (`<machine> publish /a, /b`), when
     /// this machine has access rules.
     pub access: Vec<String>,
+    /// The machine, when it is another one (from its picture, D-95).
+    pub host: Option<String>,
+    /// The processes alive there, when it is another machine (its `/proc` is not here).
+    pub alive_pids: Option<BTreeSet<u32>>,
+    /// The other machines of the domain, as their daemons tell: only with [`View::take_all`].
+    pub machines: Vec<View>,
 }
 
 pub(crate) fn alive(pid: u32) -> bool {
@@ -87,38 +93,14 @@ pub(crate) fn origin(e: &GraphEntry) -> String {
 impl View {
     /// Reads the state of the domain.
     pub fn take(domain: &Domain) -> Result<Self, String> {
-        let dir = domain.endpoints_dir();
-        let found = scan(&dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-        // The hidden topics a service is made of are not shown as topics.
-        let (internal, found): (Vec<EndpointRecord>, Vec<EndpointRecord>) =
-            found.into_iter().filter_map(|(_, r)| r.ok()).partition(|r| crom_core::endpoint::is_internal(&r.topic));
-        let (records, services): (Vec<EndpointRecord>, Vec<EndpointRecord>) =
-            found.into_iter().partition(|r| matches!(r.direction, Direction::Publisher | Direction::Subscription));
+        let p = crom::picture::Picture::take(domain, "local")?;
         let base = domain.shm_dir();
-        let slots_of = |topics: BTreeSet<&str>| {
-            let mut slots = Vec::new();
-            for topic in topics {
-                for writer in crom_shm::writers(base, topic).unwrap_or_default() {
-                    let Ok(name) = crom_shm::slot_name(topic, &writer) else { continue };
-                    // A slot may go away while we look: it is simply not there any more.
-                    if let Ok(info) = crom_shm::inspect(base, &name) {
-                        slots.push(LocalSlot { topic: topic.to_string(), writer, info });
-                    }
-                }
-            }
-            slots
-        };
-        let slots = slots_of(records.iter().map(|r| r.topic.as_str()).collect());
-        let service_slots = slots_of(internal.iter().map(|r| r.topic.as_str()).collect());
         // A snapshot whose daemon is gone describes the past.
         let outside = GraphSnapshot::read(base).ok().flatten().filter(|g| alive(g.daemon_pid));
-        // Of processes that are gone only the endpoints are shown, as dead; their cycles are not.
-        let cycles = crom_shm::scan_status(&domain.status_dir())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(_, info)| info)
-            .filter(|info| info.alive)
-            .collect();
+        let slot = |s: crom::picture::PictureSlot| LocalSlot { topic: s.topic, writer: s.writer, info: s.info };
+        let (records, services, cycles) = (p.records, p.services, p.cycles);
+        let slots: Vec<LocalSlot> = p.slots.into_iter().map(slot).collect();
+        let service_slots: Vec<LocalSlot> = p.service_slots.into_iter().map(slot).collect();
         let network = outside.as_ref().and_then(|_| crate::security::DaemonNetwork::read(domain));
         let access = match crom_core::security::session_source() {
             crom_core::security::SessionSource::Plain => Vec::new(),
@@ -128,7 +110,7 @@ impl View {
                 .unwrap_or_default(),
         };
         Ok(View {
-            mono_ns: crom_shm::monotonic_now_ns(),
+            mono_ns: p.mono_ns,
             records,
             services,
             slots,
@@ -137,7 +119,53 @@ impl View {
             cycles,
             network,
             access,
+            host: None,
+            alive_pids: None,
+            machines: Vec::new(),
         })
+    }
+
+    /// This machine and, if a daemon serves the domain, every other machine of it as its
+    /// daemon tells (D-95): asked now, only for the commands that show them.
+    pub fn take_all(domain: &Domain) -> Result<Self, String> {
+        let mut view = View::take(domain)?;
+        if view.outside.is_some() {
+            view.machines = crom::remote::pictures(domain).into_iter().map(View::of_picture).collect();
+            view.machines.sort_by(|a, b| a.host.cmp(&b.host));
+        }
+        Ok(view)
+    }
+
+    /// Another machine, from what its daemon told.
+    pub fn of_picture(p: crom::picture::Picture) -> View {
+        let slot = |s: crom::picture::PictureSlot| LocalSlot { topic: s.topic, writer: s.writer, info: s.info };
+        View {
+            mono_ns: p.mono_ns,
+            records: p.records,
+            services: p.services,
+            slots: p.slots.into_iter().map(slot).collect(),
+            service_slots: p.service_slots.into_iter().map(slot).collect(),
+            outside: None,
+            cycles: p.cycles,
+            network: None,
+            access: Vec::new(),
+            host: Some(p.host),
+            alive_pids: Some(p.alive),
+            machines: Vec::new(),
+        }
+    }
+
+    /// Whether a process named in it is alive on its machine.
+    pub fn is_alive(&self, pid: u32) -> bool {
+        match &self.alive_pids {
+            Some(alive) => alive.contains(&pid),
+            None => alive(pid),
+        }
+    }
+
+    /// How it names its machine in a table: `local`, or `crom@<host>`.
+    pub fn place(&self) -> String {
+        self.host.as_ref().map_or("local".to_string(), |h| format!("crom@{h}"))
     }
 
     pub(crate) fn outside_entries(&self) -> &[GraphEntry] {
@@ -337,15 +365,28 @@ fn human_short(ns: u64) -> String {
     }
 }
 
-/// `crom ps`: every component and node, local first.
+/// `crom ps`: every component and node, local first, then those of the other machines
+/// that told what they have (with their figures), then what is only seen on the network.
 pub fn nodes(view: &View) -> Vec<NodeRow> {
+    let mut rows = rows_of(view);
+    let told: BTreeSet<String> = view.machines.iter().map(View::place).collect();
+    for machine in &view.machines {
+        rows.extend(rows_of(machine));
+    }
+    rows.extend(outside_rows(view).into_iter().filter(|r| !told.contains(&r.place)));
+    rows
+}
+
+// The components of the machine of a view, with their cycles.
+fn rows_of(view: &View) -> Vec<NodeRow> {
+    let place = view.place();
     let mut local: BTreeMap<(String, u32), NodeRow> = BTreeMap::new();
     for r in view.records.iter().chain(&view.services) {
         let row = local.entry((fqn(r), r.pid)).or_insert_with(|| NodeRow {
             node: fqn(r),
-            place: "local".into(),
+            place: place.clone(),
             pid: Some(r.pid),
-            alive: alive(r.pid),
+            alive: view.is_alive(r.pid),
             inputs: 0,
             outputs: 0,
             services: 0,
@@ -362,7 +403,7 @@ pub fn nodes(view: &View) -> Vec<NodeRow> {
     for info in &view.cycles {
         let row = local.entry((info.name.clone(), info.pid)).or_insert_with(|| NodeRow {
             node: info.name.clone(),
-            place: "local".into(),
+            place: place.clone(),
             pid: Some(info.pid),
             alive: true,
             inputs: 0,
@@ -372,6 +413,11 @@ pub fn nodes(view: &View) -> Vec<NodeRow> {
         });
         row.cycle = Some(CycleRow::new(info.status, view.mono_ns).with_cause(&info.cause).with_role(&info.role));
     }
+    local.into_values().collect()
+}
+
+// What the daemon sees on the network: ROS 2 nodes, and components of other machines.
+fn outside_rows(view: &View) -> Vec<NodeRow> {
     let mut outside: BTreeMap<(String, String, String), NodeRow> = BTreeMap::new();
     for e in view.outside_entries() {
         let row = outside.entry((origin(e), e.node.clone(), e.session.clone())).or_insert_with(|| NodeRow {
@@ -391,7 +437,7 @@ pub fn nodes(view: &View) -> Vec<NodeRow> {
             GraphKind::Node | GraphKind::ServiceClient => {}
         }
     }
-    local.into_values().chain(outside.into_values()).collect()
+    outside.into_values().collect()
 }
 
 /// `crom ps`, as text.
@@ -581,6 +627,18 @@ fn local_plus_outside(local: usize, outside: usize) -> String {
 
 /// `crom top`, as text.
 pub fn top(before: Option<&View>, now: &View) -> String {
+    let mut out = top_here(before, now);
+    // The other machines that told what they have: each with its own figures.
+    for machine in &now.machines {
+        let was = before.and_then(|b| b.machines.iter().find(|m| m.host == machine.host));
+        out.push_str(&format!("\non {}:\n", machine.place()));
+        out.push_str(&top_here(was, machine));
+    }
+    out
+}
+
+// The topics of the machine of a view.
+fn top_here(before: Option<&View>, now: &View) -> String {
     let dash = || "-".to_string();
     let mut rows = vec![vec!["TOPIC", "TYPE", "WR", "RD", "HZ", "AGE", "SIZE", "MEM", "LAG"]
         .into_iter()
@@ -600,6 +658,9 @@ pub fn top(before: Option<&View>, now: &View) -> String {
         ]);
     }
     let mut out = table(&rows);
+    if now.host.is_some() {
+        return out;
+    }
     out.push_str("WR, RD: writers and readers, on this machine + outside it. Figures are of this machine.\n");
     if now.outside.is_none() {
         out.push_str("(cromd is not running: only this machine is shown, and ROS 2 does not see it)\n");
@@ -701,7 +762,7 @@ pub fn edges(view: &View) -> Vec<Edge> {
     // nothing, so that it is seen (`via` "kept").
     let policy = view.network.as_ref().map(|n| n.policy.clone()).unwrap_or_default();
     for r in &view.records {
-        if policy.kept(r).is_none() || !alive(r.pid) {
+        if policy.kept(r).is_none() || !view.is_alive(r.pid) {
             continue;
         }
         let (kind, writer) = match r.direction {
@@ -722,9 +783,15 @@ pub fn edges(view: &View) -> Vec<Edge> {
     out.into_iter().collect()
 }
 
-/// `crom graph`, as text or as Graphviz.
+/// `crom graph`, as text or as Graphviz: this machine and those that told what they have,
+/// their components named `<machine>:/<node>`.
 pub fn graph(view: &View, dot: bool) -> String {
-    let all = edges(view);
+    let mut all = edges(view);
+    for machine in &view.machines {
+        let host = machine.host.clone().unwrap_or_default();
+        let named = |n: &str| if n == NOBODY { n.to_string() } else { format!("{host}:{n}") };
+        all.extend(edges(machine).into_iter().map(|e| Edge { from: named(&e.from), to: named(&e.to), ..e }));
+    }
     let mut out = String::new();
     if dot {
         out.push_str("digraph crom {\n  rankdir=LR;\n  node [shape=box];\n");
@@ -758,6 +825,20 @@ pub fn graph(view: &View, dot: bool) -> String {
 
 /// `crom why <topic>`: what is going on with a topic, in plain sentences.
 pub fn why(view: &View, topic: &str) -> String {
+    let mut out = why_here(view, topic);
+    // What the other machines that told what they have say of it, from their own side.
+    for machine in &view.machines {
+        let uses = machine.records.iter().any(|r| r.topic == topic);
+        if uses {
+            let there = why_here(machine, topic);
+            out.push_str(&format!("on {}:\n  {}\n", machine.place(), there.trim_end().replace('\n', "\n  ")));
+        }
+    }
+    out
+}
+
+// What is going on with a topic, as the machine of a view sees it.
+fn why_here(view: &View, topic: &str) -> String {
     let records: Vec<&EndpointRecord> = view.records.iter().filter(|r| r.topic == topic).collect();
     let slots: Vec<&LocalSlot> = view.slots.iter().filter(|s| s.topic == topic).collect();
     let outside_pubs = view.outside_of(GraphKind::Publisher, topic);
@@ -964,7 +1045,7 @@ pub(crate) fn hidden(name: &str) -> bool {
 /// nodes and by other machines.
 pub fn service_list(view: &View, with_types: bool) -> String {
     let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let local = view.services.iter().filter(|r| r.direction == Direction::ServiceServer && alive(r.pid));
+    let local = view.services.iter().filter(|r| r.direction == Direction::ServiceServer && view.is_alive(r.pid));
     for r in local.filter(|r| !hidden(&r.topic)) {
         found.entry(r.topic.clone()).or_default().insert(r.ros_type.clone());
     }
@@ -979,7 +1060,7 @@ pub fn service_list(view: &View, with_types: bool) -> String {
 pub fn action_list(view: &View, with_types: bool) -> String {
     let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     // An action server serves `<action>/_action/send_goal` with type `<pkg>/action/<Name>_SendGoal`.
-    let local = view.services.iter().filter(|r| r.direction == Direction::ServiceServer && alive(r.pid));
+    let local = view.services.iter().filter(|r| r.direction == Direction::ServiceServer && view.is_alive(r.pid));
     let outside = view.outside_entries().iter().filter(|e| e.kind == GraphKind::ServiceServer);
     let servers = local.map(|r| (&r.topic, &r.ros_type)).chain(outside.map(|e| (&e.name, &e.ros_type)));
     for (name, ros_type) in servers {

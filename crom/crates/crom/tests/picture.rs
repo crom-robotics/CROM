@@ -1,0 +1,134 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! What one machine has, as another reads it (D-95).
+
+use crom::picture::Picture;
+use crom::{Component, Domain, Options};
+use crom_idl::MemorySource;
+use crom_shm::{CycleStatus, StatusInfo};
+use std::path::PathBuf;
+
+struct TestDomain {
+    dir: PathBuf,
+}
+
+impl TestDomain {
+    fn new(name: &str) -> Self {
+        let dir = PathBuf::from(format!("/dev/shm/crom-picture-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        TestDomain { dir }
+    }
+
+    fn domain(&self) -> Domain {
+        Domain::with_dir(9, &self.dir).unwrap()
+    }
+}
+
+impl Drop for TestDomain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn interfaces() -> MemorySource {
+    let mut s = MemorySource::new();
+    s.insert("test_msgs/msg/Text", "string data");
+    s
+}
+
+fn text(data: &str) -> Vec<u8> {
+    let mut out = crom::cdr::HEADER_LE.to_vec();
+    out.extend_from_slice(&(data.len() as u32 + 1).to_le_bytes());
+    out.extend_from_slice(data.as_bytes());
+    out.push(0);
+    out
+}
+
+#[test]
+fn a_machine_read_back_is_the_machine() {
+    let t = TestDomain::new("machine");
+    let mut a = Component::builder("talker").domain(t.domain()).interfaces(interfaces()).build().unwrap();
+    let mut b = Component::builder("listener").domain(t.domain()).interfaces(interfaces()).build().unwrap();
+    let mut out = a.connect_out_bytes("/chatter", "test_msgs/msg/Text", Options::default()).unwrap();
+    let mut input = b.connect_bytes("/chatter", "test_msgs/msg/Text", Options::default()).unwrap();
+    out.set(&text("hello")).unwrap();
+    assert!(input.updated().unwrap(), "the listener sees it");
+
+    let p = Picture::take(&t.domain(), "robot\tone").unwrap();
+    assert_eq!(p.host, "robot\tone");
+    assert_eq!(p.records.len(), 2, "{:?}", p.records);
+    assert_eq!(p.slots.len(), 1);
+    assert_eq!(p.slots[0].topic, "/chatter");
+    assert_eq!(p.slots[0].info.seq, 1);
+    assert_eq!(p.slots[0].info.readers.len(), 1, "the listener reads it");
+    let me = std::process::id();
+    assert!(p.is_alive(me) && !p.is_alive(u32::MAX - 1));
+
+    // What travels is all there is: the same picture comes back.
+    let back = Picture::decode(&p.encode()).unwrap();
+    assert_eq!(back, p);
+}
+
+#[test]
+fn what_is_in_a_name_and_in_a_cycle_comes_back_whole() {
+    let t = TestDomain::new("names");
+    let mut p = Picture::take(&t.domain(), "lab").unwrap();
+    assert!(p.records.is_empty() && p.slots.is_empty() && p.cycles.is_empty());
+    p.cycles.push(StatusInfo {
+        name: "/odd\tname\nwith\\slashes".into(),
+        pid: 42,
+        alive: true,
+        status: CycleStatus {
+            period_ns: 10_000_000,
+            deadline_ns: 5_000_000,
+            cycle: 7,
+            steps: 6,
+            held: 1,
+            deadline_misses: 2,
+            skipped: 3,
+            last_step_ns: 100,
+            max_step_ns: 900,
+            last_late_ns: 4,
+            max_late_ns: u64::MAX,
+            updated_mono_ns: 123,
+            state: 3,
+            rt_priority: 80,
+            lifecycle: 1,
+        },
+        cause: "deadline\tmissed".into(),
+        role: "loop rt".into(),
+    });
+    p.alive.insert(42);
+    let back = Picture::decode(&p.encode()).unwrap();
+    assert_eq!(back, p);
+    assert_eq!(back.cycles[0].name, "/odd\tname\nwith\\slashes");
+}
+
+#[test]
+fn what_is_not_a_picture_is_said_with_its_line() {
+    assert!(Picture::decode("").unwrap_err().contains("empty"));
+    assert!(Picture::decode("hello\n").unwrap_err().contains("not a picture"));
+    let head = "picture\tlab\t5\n";
+    for (bad, says) in [
+        ("alive\t1,x\n", "line 2"),
+        ("slot\t/a\tw\tzz\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t\n", "type hash"),
+        ("cycle\t/a\t1\t1\t\t\t1 2 3\n", "3 numbers of a cycle"),
+        ("record\tnot a record\n", "line 2"),
+        ("mystery\t1\n", "what is 'mystery'"),
+    ] {
+        let e = Picture::decode(&format!("{head}{bad}")).unwrap_err();
+        assert!(e.contains(says), "{bad:?}: {e}");
+    }
+}

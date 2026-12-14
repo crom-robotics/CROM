@@ -15,59 +15,10 @@
 //! `crom trace`: what the components executed and when, from the traces they leave in
 //! shared memory or from a file recorded before.
 
-use crom::Domain;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::time::{Duration, Instant};
 
-/// One span of the trace of a system.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Rec {
-    /// What it is: the component for its steps, `<component>:<name>` for the rest.
-    pub row: String,
-    /// When it started, nanoseconds.
-    pub start: u64,
-    /// When it ended.
-    pub end: u64,
-    /// For a step, when its cycle had to start.
-    pub scheduled: Option<u64>,
-    /// Process it comes from; zero when read from a file.
-    pub pid: u32,
-}
-
-/// Reads the traces of the components of `domain`: what their rings hold now and,
-/// with `follow`, what they add during that time. Returns the spans, oldest first, and
-/// how many were overwritten before they could be read.
-pub fn collect(domain: &Domain, follow: Duration) -> Result<(Vec<Rec>, u64), String> {
-    let dir = domain.trace_dir();
-    let mut readers: BTreeMap<std::path::PathBuf, crom_shm::TraceReader> = BTreeMap::new();
-    let (mut recs, mut lost) = (Vec::new(), 0);
-    let deadline = Instant::now() + follow;
-    loop {
-        // Components may start while we follow.
-        let found = crom_shm::scan_traces(&dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-        for (path, reader) in found {
-            readers.entry(path).or_insert(reader);
-        }
-        for reader in readers.values_mut() {
-            let (owner, pid) = (reader.owner().to_string(), reader.pid());
-            lost += reader.read(|span| {
-                let (row, scheduled) = match span.name_id {
-                    crom_shm::SPAN_STEP => (owner.clone(), Some(span.extra).filter(|s| *s > 0)),
-                    _ => (format!("{owner}:{}", span.name), None),
-                };
-                recs.push(Rec { row, start: span.start_ns, end: span.end_ns.max(span.start_ns), scheduled, pid });
-            });
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
-        }
-        std::thread::sleep(left.min(Duration::from_millis(50)));
-    }
-    recs.sort_by(|a, b| (a.start, &a.row).cmp(&(b.start, &b.row)));
-    Ok((recs, lost))
-}
+pub use crom::traces::{collect, Rec};
 
 /// Keeps what ended in the last `seconds` of the trace.
 pub fn keep_last(recs: &mut Vec<Rec>, seconds: f64) {

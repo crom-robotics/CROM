@@ -82,7 +82,7 @@ fn run() -> Result<(), String> {
         Command::Daemon(request) => print!("{}", crom_cli::daemon::run(&request, &domain)?),
         Command::Seal(request) => print!("{}", crom_cli::seal::run(&request, &domain)?),
         Command::Ps { json } => {
-            let view = View::take(&domain)?;
+            let view = View::take_all(&domain)?;
             if !json {
                 // A sealed domain says so first: what runs is what was verified, or not all.
                 if let Some(line) = crom_cli::seal::ps_line(&domain) {
@@ -92,10 +92,10 @@ fn run() -> Result<(), String> {
             print!("{}", if json { monitor::ps_json(&view) } else { monitor::ps(&view) });
         }
         Command::Top { once, period, json } => {
-            let mut before = View::take(&domain)?;
+            let mut before = View::take_all(&domain)?;
             loop {
                 std::thread::sleep(period);
-                let now = View::take(&domain)?;
+                let now = View::take_all(&domain)?;
                 let text =
                     if json { monitor::top_json(Some(&before), &now) } else { monitor::top(Some(&before), &now) };
                 if once || json {
@@ -116,8 +116,8 @@ fn run() -> Result<(), String> {
             let terminal = std::io::stdout().is_terminal();
             match mode {
                 GraphMode::Live if terminal => crom_cli::livegraph::run(&domain, all)?,
-                GraphMode::Live | GraphMode::Table => print!("{}", monitor::graph(&View::take(&domain)?, false)),
-                GraphMode::Dot => print!("{}", monitor::graph(&View::take(&domain)?, true)),
+                GraphMode::Live | GraphMode::Table => print!("{}", monitor::graph(&View::take_all(&domain)?, false)),
+                GraphMode::Dot => print!("{}", monitor::graph(&View::take_all(&domain)?, true)),
                 GraphMode::Once => {
                     // Rates need two looks.
                     let before = View::take(&domain)?;
@@ -138,7 +138,7 @@ fn run() -> Result<(), String> {
         }
         Command::Why { topic } => {
             let topic = crom_core::names::resolve("/", "crom", &topic).map_err(|e| e.to_string())?;
-            print!("{}", monitor::why(&View::take(&domain)?, &topic));
+            print!("{}", monitor::why(&View::take_all(&domain)?, &topic));
         }
         Command::ServiceList { with_types } => print!("{}", monitor::service_list(&View::take(&domain)?, with_types)),
         Command::ActionList { with_types } => print!("{}", monitor::action_list(&View::take(&domain)?, with_types)),
@@ -169,7 +169,7 @@ fn run() -> Result<(), String> {
             })?;
             print!("{done}");
         }
-        Command::Trace { action, seconds, file } => {
+        Command::Trace { action, seconds, file, machine } => {
             use crom_cli::trace;
             let recording = matches!(action, TraceAction::Record { .. });
             let (mut recs, lost) = match &file {
@@ -177,10 +177,15 @@ fn run() -> Result<(), String> {
                     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
                     (trace::from_yaets(&text)?, 0)
                 }
-                // Recording follows the system; the rest look at what it kept.
+                // Recording follows the system; the rest look at what it kept. Another machine
+                // is read there by its daemon (D-95).
                 None => {
-                    let follow = if recording { seconds.unwrap_or(5.0) } else { 0.0 };
-                    trace::collect(&domain, Duration::from_secs_f64(follow.min(86_400.0)))?
+                    let follow =
+                        Duration::from_secs_f64(if recording { seconds.unwrap_or(5.0) } else { 0.0 }.min(86_400.0));
+                    match &machine {
+                        Some(m) => crom::remote::trace(&domain, m, follow)?,
+                        None => trace::collect(&domain, follow)?,
+                    }
                 }
             };
             if let (Some(seconds), false) = (seconds, recording) {

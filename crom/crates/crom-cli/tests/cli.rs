@@ -565,23 +565,44 @@ fn the_trace_commands() {
     assert!(words("clock pin").is_err() && words("clock pin replay").is_err());
     assert_eq!(
         words("trace stats"),
-        Ok(Command::Trace { action: TraceAction::Stats { json: false }, seconds: None, file: None })
+        Ok(Command::Trace { action: TraceAction::Stats { json: false }, seconds: None, file: None, machine: None })
+    );
+    assert_eq!(
+        words("trace record --out t.json --format perfetto --seconds 3 --machine robot"),
+        Ok(Command::Trace {
+            action: TraceAction::Record { out: "t.json".into(), perfetto: true },
+            seconds: Some(3.0),
+            file: None,
+            machine: Some("robot".into())
+        })
+    );
+    assert!(words("trace stats --machine").is_err());
+    assert!(words("trace stats --machine robot --file t.txt").is_err());
+    assert_eq!(
+        words("trace stats"),
+        Ok(Command::Trace { action: TraceAction::Stats { json: false }, seconds: None, file: None, machine: None })
     );
     assert_eq!(
         words("trace stats --json --seconds 2"),
-        Ok(Command::Trace { action: TraceAction::Stats { json: true }, seconds: Some(2.0), file: None })
+        Ok(Command::Trace { action: TraceAction::Stats { json: true }, seconds: Some(2.0), file: None, machine: None })
     );
     assert!(words("trace gantt --json").is_err(), "only stats speaks JSON");
     assert_eq!(
         words("trace gantt --seconds 2.5 --width 60 --file t.txt"),
-        Ok(Command::Trace { action: TraceAction::Gantt { width: 60 }, seconds: Some(2.5), file: Some("t.txt".into()) })
+        Ok(Command::Trace {
+            action: TraceAction::Gantt { width: 60 },
+            seconds: Some(2.5),
+            file: Some("t.txt".into()),
+            machine: None
+        })
     );
     assert_eq!(
         words("trace hist /relay:work --elapsed"),
         Ok(Command::Trace {
             action: TraceAction::Hist { name: "/relay:work".into(), elapsed: true },
             seconds: None,
-            file: None
+            file: None,
+            machine: None
         })
     );
     assert_eq!(
@@ -589,7 +610,8 @@ fn the_trace_commands() {
         Ok(Command::Trace {
             action: TraceAction::Record { out: "t.json".into(), perfetto: true },
             seconds: Some(3.0),
-            file: None
+            file: None,
+            machine: None
         })
     );
     for bad in [

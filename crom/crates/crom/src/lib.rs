@@ -84,8 +84,10 @@ mod words;
 
 pub mod daemon;
 pub mod describe;
+pub mod picture;
 pub mod remote;
 pub mod sealed;
+pub mod traces;
 
 pub use action::{
     Action, ActionClient, ActionEvent, ActionServer, BytesActionClient, BytesActionEvent, BytesActionServer,

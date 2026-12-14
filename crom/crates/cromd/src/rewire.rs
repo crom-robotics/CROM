@@ -41,6 +41,14 @@ fn ports_key(domain: u32, session: &str) -> String {
     format!("{DAEMON_PREFIX}/{domain}/ports/{session}")
 }
 
+fn picture_key(domain: u32, session: &str) -> String {
+    format!("{DAEMON_PREFIX}/{domain}/picture/{session}")
+}
+
+fn trace_key(domain: u32, session: &str) -> String {
+    format!("{DAEMON_PREFIX}/{domain}/trace/{session}")
+}
+
 fn rewire_key(domain: u32, session: &str, node: &str) -> String {
     format!("{REWIRE_PREFIX}/{domain}/{session}{node}")
 }
@@ -127,6 +135,64 @@ impl Shared {
         found
     }
 
+    // What the other machines have, each from its daemon (D-95): asked only now.
+    fn other_pictures(&self) -> String {
+        let sessions: Vec<String> = self.hosts.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let mut asked = 0;
+        for session in sessions.iter().filter(|s| **s != self.session_id) {
+            let tx = tx.clone();
+            let sent = self.session.get(
+                &picture_key(self.domain.id(), session),
+                &[],
+                None,
+                Some(remote::GATHER),
+                move |reply| {
+                    if reply.ok {
+                        let _ = tx.send(reply.payload.to_vec());
+                    }
+                },
+            );
+            asked += usize::from(sent.is_ok());
+        }
+        drop(tx);
+        let deadline = Instant::now() + remote::GATHER + Duration::from_millis(500);
+        let mut out = String::new();
+        if asked > 0 {
+            while let Ok(answer) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                out.push_str(&String::from_utf8_lossy(&answer));
+            }
+        }
+        out
+    }
+
+    // The trace of a machine (this one too), written to a file of the domain: it can be
+    // larger than what the mailbox carries. Answers `file:<path>`.
+    fn trace_of(&self, machine: &str, follow: Duration) -> Result<String, String> {
+        let follow = follow.min(remote::TRACE_LIMIT);
+        let text = if machine == self.host {
+            let (recs, lost) = crom::traces::collect(&self.domain, follow)?;
+            crom::traces::to_text(&recs, lost)
+        } else {
+            let hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let Some(session) = hosts.iter().find(|(_, h)| h.as_str() == machine).map(|(s, _)| s.clone()) else {
+                let mut names: Vec<String> = hosts.into_values().collect();
+                names.push(self.host.clone());
+                names.sort();
+                return Err(format!("no machine called {machine} in the domain (there are: {})", names.join(", ")));
+            };
+            let payload = u64::try_from(follow.as_nanos()).unwrap_or(u64::MAX).to_string();
+            let answers =
+                ask_all(&self.session, &trace_key(self.domain.id(), &session), payload.as_bytes(), follow + MARGIN)
+                    .map_err(|e| format!("cannot ask {machine}: {e}"))?;
+            let answer = answers.into_iter().next().ok_or_else(|| format!("{machine} did not answer in time"))?;
+            String::from_utf8_lossy(&answer).into_owned()
+        };
+        let path = self.domain.shm_dir().join(format!(".cromd.trace.{}", std::process::id() ^ rand_tag()));
+        std::fs::write(&path, text).map_err(|e| format!("cannot write the trace: {e}"))?;
+        Ok(format!("file:{}", path.display()))
+    }
+
     // What a program of this machine asks.
     fn handle(&self, request: &str) -> Result<String, String> {
         let request = Request::parse(request).ok_or_else(|| format!("not a request: {request:?}"))?;
@@ -138,6 +204,8 @@ impl Shared {
                 }
                 Ok(wire::ports_text(&all))
             }
+            Request::Pictures => Ok(self.other_pictures()),
+            Request::Trace { machine, follow } => self.trace_of(machine, *follow),
             Request::Remap { machine, node, .. } | Request::Reset { machine, node, .. } => {
                 let here = remote::ports_here(&self.domain, &self.host).iter().any(|c| &c.node == node);
                 let mut places: Vec<(Option<String>, String)> = Vec::new();
@@ -188,7 +256,9 @@ impl Shared {
                 remote::remap_here(&self.domain, node, &rules, *when_ready, *timeout)
             }
             Request::Reset { node, timeout, .. } => remote::reset_here(&self.domain, node, *timeout),
-            Request::Ports => return Err("not a request for a component".into()),
+            Request::Ports | Request::Pictures | Request::Trace { .. } => {
+                return Err("not a request for a component".into())
+            }
         };
         done.map(|d| wire::remapped_text(&d)).map_err(|e| reason(&e))
     }
@@ -197,7 +267,9 @@ impl Shared {
     fn there(&self, request: &Request, session: &str, host: &str) -> Result<String, String> {
         let (node, timeout) = match request {
             Request::Remap { node, timeout, .. } | Request::Reset { node, timeout, .. } => (node, *timeout),
-            Request::Ports => return Err("not a request for a component".into()),
+            Request::Ports | Request::Pictures | Request::Trace { .. } => {
+                return Err("not a request for a component".into())
+            }
         };
         let key = rewire_key(self.domain.id(), session, node);
         let answers = ask_all(&self.session, &key, request.text().as_bytes(), timeout + MARGIN)
@@ -221,6 +293,8 @@ pub(crate) struct Rewire {
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
     _ports: Queryable,
+    _picture: Queryable,
+    _trace: Queryable,
     _rewire: Queryable,
 }
 
@@ -255,6 +329,33 @@ impl Rewire {
             })
             .map_err(|e| e.to_string())?;
 
+        // What this machine has, in detail, for the tools of another: taken only when asked.
+        let (s, key) = (shared.clone(), picture_key(domain.id(), session_id));
+        let picture_reply = key.clone();
+        let picture = session
+            .declare_queryable(&key, move |query| {
+                if let Some(pending) = query.keep() {
+                    let taken = crom::picture::Picture::take(&s.domain, &s.host).map(|p| p.encode());
+                    if let Ok(text) = taken {
+                        let _ = pending.reply(&picture_reply, text.as_bytes(), None);
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+
+        // Its trace, for the tools of another machine: read during the time asked, by a
+        // thread of its own (never on Zenoh's), one at a time.
+        let (trace_tx, trace_rx) = mpsc::channel::<(Duration, PendingQuery)>();
+        let trace_reply = trace_key(domain.id(), session_id);
+        let trace = session
+            .declare_queryable(&trace_reply.clone(), move |query| {
+                let follow = String::from_utf8_lossy(query.payload).parse::<u64>().map(Duration::from_nanos);
+                if let (Ok(follow), Some(pending)) = (follow, query.keep()) {
+                    let _ = trace_tx.send((follow.min(remote::TRACE_LIMIT), pending));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+
         // Requests for its components: done by a thread of their own, never on Zenoh's.
         let (tx, rx) = mpsc::channel::<(String, PendingQuery)>();
         let rewire = session
@@ -284,6 +385,18 @@ impl Rewire {
             }
         }));
 
+        let (s, st) = (shared.clone(), stop.clone());
+        threads.push(std::thread::spawn(move || {
+            while !st.load(Ordering::SeqCst) {
+                let Ok((follow, pending)) = trace_rx.recv_timeout(Duration::from_millis(100)) else { continue };
+                let text = match crom::traces::collect(&s.domain, follow) {
+                    Ok((recs, lost)) => crom::traces::to_text(&recs, lost),
+                    Err(why) => format!("lost\t0\n# {why}\n"),
+                };
+                let _ = pending.reply(&trace_reply, text.as_bytes(), None);
+            }
+        }));
+
         // What the programs of this machine ask.
         let (s, st) = (shared, stop.clone());
         threads.push(std::thread::spawn(move || {
@@ -297,7 +410,7 @@ impl Rewire {
                 }
             }
         }));
-        Ok(Rewire { stop, threads, _ports: ports, _rewire: rewire })
+        Ok(Rewire { stop, threads, _ports: ports, _picture: picture, _trace: trace, _rewire: rewire })
     }
 }
 
@@ -308,6 +421,12 @@ impl Drop for Rewire {
             let _ = t.join();
         }
     }
+}
+
+// A tag that makes the name of a file of an answer not clash with another of now.
+fn rand_tag() -> u32 {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    t.subsec_nanos()
 }
 
 #[cfg(test)]

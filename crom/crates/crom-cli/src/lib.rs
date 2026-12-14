@@ -633,6 +633,8 @@ pub enum Command {
         seconds: Option<f64>,
         /// A trace recorded before, instead of the running system.
         file: Option<String>,
+        /// Another machine of the domain, whose daemon reads its trace (D-95).
+        machine: Option<String>,
     },
     /// `param list|get|set|describe ... [--timeout S]`
     Param {
@@ -867,11 +869,12 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         }
         ["trace", verb @ ("stats" | "gantt" | "hist" | "record"), rest @ ..] => {
             let (mut seconds, mut file, mut out, mut width, mut elapsed) = (None, None, None, 100usize, false);
-            let (mut perfetto, mut name, mut json) = (false, None, false);
+            let (mut perfetto, mut name, mut json, mut machine) = (false, None, false, None);
             let mut it = rest.iter();
             while let Some(word) = it.next() {
                 match *word {
                     "--seconds" => seconds = Some(number("--seconds", it.next())?),
+                    "--machine" => machine = Some(it.next().ok_or("--machine needs a machine")?.to_string()),
                     "--file" if *verb != "record" => {
                         file = Some(it.next().ok_or("--file needs a file")?.to_string());
                     }
@@ -904,7 +907,10 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 "hist" => TraceAction::Hist { name: name.ok_or("trace hist needs the name of a span")?, elapsed },
                 _ => TraceAction::Record { out: out.ok_or("trace record needs --out <file>")?, perfetto },
             };
-            Ok(Command::Trace { action, seconds, file })
+            if machine.is_some() && file.is_some() {
+                return Err("trace: --machine or --file, not both".to_string());
+            }
+            Ok(Command::Trace { action, seconds, file, machine })
         }
         ["generate", "cpp", "--out", out, "--package", package, rest @ ..]
             if !out.starts_with('-') && !package.starts_with('-') && matches!(rest, [] | ["--quiet"]) =>

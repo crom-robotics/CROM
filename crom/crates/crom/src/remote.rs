@@ -112,6 +112,35 @@ pub fn ports(domain: &Domain) -> Vec<ComponentPorts> {
     }
 }
 
+/// What the other machines of the domain have, as their daemons tell (D-95): nothing
+/// without a daemon here. Only asked when a command looks.
+pub fn pictures(domain: &Domain) -> Vec<crate::picture::Picture> {
+    match crom_shm::mailbox::ask(&domain.daemon_mailbox(), &wire::Request::Pictures.text(), GATHER * 3) {
+        Ok(Ok(text)) => crate::picture::Picture::decode_all(&text),
+        _ => Vec::new(),
+    }
+}
+
+/// The longest a trace of another machine follows its rings.
+pub const TRACE_LIMIT: Duration = Duration::from_secs(120);
+
+/// What the components of another machine execute during `follow` (D-95), as its daemon
+/// reads it there: the spans and how many were overwritten before they could be read.
+pub fn trace(domain: &Domain, machine: &str, follow: Duration) -> Result<(Vec<crate::traces::Rec>, u64), String> {
+    let follow = follow.min(TRACE_LIMIT);
+    let request = wire::Request::Trace { machine: machine.to_string(), follow }.text();
+    let answer = match crom_shm::mailbox::ask(&domain.daemon_mailbox(), &request, follow + GATHER * 6) {
+        Ok(Ok(text)) => text,
+        Ok(Err(why)) => return Err(why),
+        Err(_) => return Err("no cromd serves this domain here: the other machines are not reached".into()),
+    };
+    // Large: written to a file of the domain by the daemon, which says where.
+    let path = answer.strip_prefix("file:").ok_or_else(|| format!("cromd said: {answer}"))?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read the trace cromd brought ({path}): {e}"));
+    let _ = std::fs::remove_file(path);
+    crate::traces::from_text(&text?)
+}
+
 /// The components of this machine (named `machine`) only.
 #[doc(hidden)]
 pub fn ports_here(domain: &Domain, machine: &str) -> Vec<ComponentPorts> {
@@ -374,6 +403,15 @@ pub mod wire {
     pub enum Request {
         /// The components of every machine.
         Ports,
+        /// What every other machine has (D-95): their pictures.
+        Pictures,
+        /// What the components of a machine execute during `follow` (D-95): its trace.
+        Trace {
+            /// The machine, as `crom ps` names it.
+            machine: String,
+            /// How long to follow its rings.
+            follow: Duration,
+        },
         /// Rules for a component, of a machine if named.
         Remap {
             /// The machine, if named.
@@ -407,6 +445,8 @@ pub mod wire {
         pub fn text(&self) -> String {
             match self {
                 Request::Ports => "ports".to_string(),
+                Request::Pictures => "pictures".to_string(),
+                Request::Trace { machine, follow } => format!("trace\t{machine}\t{}", ns(*follow)),
                 Request::Remap { machine, node, rules, when_ready, timeout } => {
                     let rules: Vec<String> = rules.iter().map(|(a, b)| format!("{a}:={b}")).collect();
                     format!(
@@ -430,6 +470,10 @@ pub mod wire {
             let duration = |n: &str| n.parse::<u64>().ok().map(Duration::from_nanos);
             match f.as_slice() {
                 ["ports"] => Some(Request::Ports),
+                ["pictures"] => Some(Request::Pictures),
+                ["trace", machine, follow] if !machine.is_empty() => {
+                    Some(Request::Trace { machine: machine.to_string(), follow: duration(follow)? })
+                }
                 ["remap", m, node, wait, timeout, rules] => {
                     let mut pairs = Vec::new();
                     for rule in rules.split_whitespace() {

@@ -9,7 +9,7 @@ crom check [--live] [<description>...]  whether the components of crom.system.ya
 crom remap [<component> <port>:=<topic>...]  point ports elsewhere while they run
 crom deploy init|check|status|rollback|stop|start|enable|disable|remove|logs   install a system on a robot (see deploy.md)
 crom doctor                            can the robot take it, and what to change
-crom trace stats|gantt|hist|record     what the components executed, and when
+crom trace stats|gantt|hist|record [--machine M]   what the components executed, and when
 crom lifecycle list|get|set            the life cycle of the components
 crom param list|get|set|describe       the parameters of the components
 crom node list
@@ -41,6 +41,12 @@ never waits.
 **This machine, in detail.** `ps`, `top`, `graph` and `why` read the shared memory and the
 records of the domain. They do not subscribe, do not take a reader place and do not copy
 data: looking at a topic does not change it, and the answer is immediate.
+
+**Other machines, in detail, when asked.** `ps`, `top`, `why` and `graph` (table and
+`--dot`) also ask the daemon of each other machine of the domain what it has, at that
+moment: its components with their cycles, its topics with their rates and readers, and who
+reads whom there. They are shown as this machine's are, marked with their machine
+(`crom@robot`; `robot:/node` in the graph). Nothing travels unless a command asks.
 
 **Outside the machine, with less detail.** While `cromd` runs, it keeps track of the ROS 2
 nodes and of the CROM components of other machines, with their topics and services. They
@@ -416,6 +422,11 @@ crom trace gantt [--seconds S] [--file F] [--width N]
 crom trace hist <span> [--elapsed] [--seconds S] [--file F]
 crom trace record --out F [--seconds S] [--format yaets|perfetto]
 ```
+
+Each of them takes `--machine M`: the trace of another machine of the domain (its name as
+`crom ps` shows it), read there by its daemon during the seconds asked and brought here, so
+that EasyNav on a robot is traced, and opened in Perfetto, from the laptop. Only while it is
+asked: nothing travels otherwise.
 
 What the components executed and when. A component that hands its loop to CROM leaves a
 trace of every step in a ring of shared memory, without system calls, and of the stretches
