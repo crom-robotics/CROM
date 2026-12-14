@@ -69,6 +69,23 @@ fn on_machine(target: &Target, script: &str, limit: Duration, what: &str) -> Res
     Ok(out.stdout)
 }
 
+// A long step, apart from the ssh session (see `remote::long_script`); its output, or why not.
+fn long_on_machine(
+    target: &Target,
+    machine: &Machine,
+    name: &str,
+    script: &str,
+    limit: Duration,
+) -> Result<String, String> {
+    let out = remote::long_script(target, &shell_root(machine), name, script, limit)?;
+    if !out.ok() {
+        let mut tail: Vec<&str> = out.stdout.lines().rev().take(20).collect();
+        tail.reverse();
+        return Err(format!("{name} failed on the machine:\n  {}", tail.join("\n  ")));
+    }
+    Ok(out.stdout)
+}
+
 /// Lets the machine take another deploy, whatever happened to this one.
 struct Unlock<'a> {
     target: &'a Target,
@@ -110,7 +127,11 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
         steps.begin(&format!("building the packages here for {}", machine.platform));
         let stage = workspace.join("build/crom_deploy/packages");
         let (packages, changed) = super::packages::build_here(&system.build, workspace, &machine.platform, &stage)?;
-        steps.end(&format!("{} conda packages, {changed} built again", packages.len()));
+        if packages.is_empty() {
+            steps.end("nothing to build in src/");
+        } else {
+            steps.end(&format!("{} conda packages, {changed} built again", packages.len()));
+        }
         steps.begin(&format!("packing environment '{}' with them", system.environment));
         let packed = release::pack_with(system, machine, workspace, &stage, &packages, changed > 0)?;
         let size = std::fs::metadata(&packed.1).map(|m| m.len()).unwrap_or(0);
@@ -125,8 +146,9 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
     };
 
     let me = release::deployer();
+    let need = std::fs::metadata(&pack).map(|m| m.len()).unwrap_or(0).saturating_mul(release::UNPACK_ROOM);
     let prepare =
-        || on_machine(&target, &release::prepare_script(machine, &id, &me), Duration::from_secs(60), "preparing");
+        || on_machine(&target, &release::prepare_script(machine, &id, &me, need), Duration::from_secs(60), "preparing");
     let mut said = prepare()?;
     // A deploy of this computer that died (killed) left its lock: taken, and said.
     if let Some(owner) = release::busy_owner(&said) {
@@ -143,10 +165,19 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
         }
     }
     let before: Before = release::parse_before(&said)?;
+    if let Some(r) = before.dropped {
+        steps.line(&format!(
+            "the environment of release {r} went to make room: going back by hand reaches only the current release"
+        ));
+    }
     let _unlock = Unlock { target: &target, machine };
     let n = before.release;
 
     steps.begin("sending the environment");
+    if !before.has_environment {
+        let size = std::fs::metadata(&pack).map(|m| m.len()).unwrap_or(0);
+        release::room_for(size, before.free, &machine.name)?;
+    }
     if before.has_environment {
         steps.end("already there");
     } else if here {
@@ -165,7 +196,13 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
         let file = pack.to_string_lossy().to_string();
         let to = format!("{root}/packs/environment.tar");
         release::rsync(&target, &[file], &to, &["-z".to_string(), "--partial".to_string()], Duration::from_secs(7200))?;
-        on_machine(&target, &release::unpack_tar_script(machine, &id), Duration::from_secs(1800), "unpacking")?;
+        long_on_machine(
+            &target,
+            machine,
+            "unpack",
+            &release::unpack_tar_script(machine, &id),
+            Duration::from_secs(3600),
+        )?;
         steps.end("sent and unpacked");
         let _ = made;
     } else {
@@ -173,7 +210,14 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
         let file = pack.to_string_lossy().to_string();
         let to = format!("{root}/packs/{id}.sh");
         release::rsync(&target, &[file], &to, &["-z".to_string(), "--partial".to_string()], Duration::from_secs(7200))?;
-        let answer = remote::script(&target, &release::unpack_script(machine, &id), Duration::from_secs(1800))?;
+        let root = shell_root(machine);
+        let answer = remote::long_script(
+            &target,
+            &root,
+            "unpack",
+            &release::unpack_script(machine, &id),
+            Duration::from_secs(3600),
+        )?;
         if let Some(tool) = answer.stdout.lines().find_map(|l| l.strip_prefix("missing=")) {
             return Err(format!(
                 "environment '{}' has no {tool}: the robot builds the workspace with colcon and cmake; add \
@@ -182,7 +226,7 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
             ));
         }
         if !answer.ok() {
-            return Err(format!("unpacking the environment failed:\n  {}", answer.stderr.trim()));
+            return Err(format!("unpacking the environment failed:\n  {}", answer.stdout.trim()));
         }
         steps.end("sent and unpacked");
     }
@@ -205,7 +249,7 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
         (format!("building release {n} on the machine"), release::build_script(system, machine, n, &id))
     };
     steps.begin(&what);
-    let built = on_machine(&target, &script, Duration::from_secs(4 * 3600), "building")?;
+    let built = long_on_machine(&target, machine, "build", &script, Duration::from_secs(4 * 3600))?;
     if !built.lines().any(|l| l == "built=yes") {
         steps.end("FAILED");
         let failed = format!("r={}/releases; mv \"$r/{n}\" \"$r/{n}-failed-$(date +%s)\"\n", shell_root(machine));

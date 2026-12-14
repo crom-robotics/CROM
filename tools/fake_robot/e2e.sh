@@ -70,6 +70,7 @@ domain: 77
 leader: /metronome
 start_timeout: 30
 environment: robot
+build_on: robot              # the colcon path on the robot (here, the default, is what real robots use)
 build: [crom_examples]
 machines:
   fakebot:

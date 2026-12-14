@@ -209,6 +209,30 @@ pub fn distro_of(manifest: &str) -> Option<String> {
     (!distro.is_empty()).then_some(distro)
 }
 
+/// The versions the workspace fixes in its `build` feature (`[feature.build.dependencies]`
+/// of `pixi.toml`, those that are not `"*"`): every package built here is built with them
+/// too. For what conda-forge breaks until it mends it (a `fast_float` that VTK does not find).
+pub fn build_pins(manifest: &str) -> Vec<(String, String)> {
+    let mut pins = Vec::new();
+    let mut inside = false;
+    for line in manifest.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            inside = line == "[feature.build.dependencies]";
+            continue;
+        }
+        let Some((name, spec)) = line.split_once('=').filter(|_| inside) else { continue };
+        let (name, spec) = (name.trim(), spec.trim());
+        let quoted = spec.len() >= 2 && spec.starts_with('"') && spec.ends_with('"');
+        let spec = if quoted { &spec[1..spec.len() - 1] } else { continue };
+        let valid = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+        if spec != "*" && !spec.is_empty() && !name.is_empty() && name.chars().all(valid) && !spec.contains('"') {
+            pins.push((name.to_string(), spec.to_string()));
+        }
+    }
+    pins
+}
+
 /// The platform of this computer, as conda names it.
 pub fn here_platform() -> &'static str {
     match std::env::consts::ARCH {
@@ -220,7 +244,14 @@ pub fn here_platform() -> &'static str {
 /// The pixi manifest a package is built with: its sources where they are, and the packages
 /// of the workspace it depends on built from theirs. `cross_to` is the platform of the robot
 /// when it is not the one of this computer.
-pub fn manifest(package: &Package, distro: &str, siblings: &BTreeSet<String>, cross_to: Option<&str>) -> String {
+/// `pins` are versions the workspace fixes for every build (see [`build_pins`]).
+pub fn manifest(
+    package: &Package,
+    distro: &str,
+    siblings: &BTreeSet<String>,
+    cross_to: Option<&str>,
+    pins: &[(String, String)],
+) -> String {
     let source = package.dir.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
     let mut out = format!(
         "# Written by crom deploy: {name}, built here for the robot.\n\
@@ -258,6 +289,9 @@ pub fn manifest(package: &Package, distro: &str, siblings: &BTreeSet<String>, cr
             .collect();
         if interfaces && host {
             lines.push("numpy = \"*\"".to_string());
+        }
+        if host {
+            lines.extend(pins.iter().map(|(name, spec)| format!("{name} = \"{spec}\"")));
         }
         if !lines.is_empty() {
             out.push_str(&format!("\n[package.{section}]\n{}\n", lines.join("\n")));
@@ -396,14 +430,16 @@ pub fn build_here(
         .map_err(|_| format!("no pixi.toml in {}", workspace.display()))?;
     let distro = distro_of(&user_manifest)
         .ok_or("pixi.toml: no RoboStack channel (robostack-<distro>) to build ROS packages with")?;
+    let pins = build_pins(&user_manifest);
     let src = workspace.join("src");
+    // Nothing to build: the environment goes as it is.
     if !src.is_dir() {
-        return Err(format!("no src/ in {}: build_on: here builds the packages there", workspace.display()));
+        return Ok((Vec::new(), 0));
     }
     let all = discover(&src)?;
     let order = closure(&all, system_build)?;
     if order.is_empty() {
-        return Err("there is no package to build in src/".to_string());
+        return Ok((Vec::new(), 0));
     }
     let names: BTreeSet<String> = order.iter().map(|p| p.name.clone()).collect();
     std::fs::create_dir_all(stage.join("manifests")).map_err(|e| format!("cannot create {}: {e}", stage.display()))?;
@@ -424,7 +460,7 @@ pub fn build_here(
         let dir = stage.join("manifests").join(&p.name);
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         let cross_to = (platform != here_platform()).then_some(platform);
-        let text = manifest(p, &distro, &names, cross_to);
+        let text = manifest(p, &distro, &names, cross_to, &pins);
         write(&dir.join("pixi.toml"), &text)?;
         // The sources, and how they are built (pixi keeps files of its own next to it).
         let how =
@@ -577,15 +613,16 @@ pub fn pack_manifest(
     explicit: &[(String, String)],
     ours: &[String],
 ) -> String {
+    // The channel of the packages built here, only when there are some.
+    let local = if ours.is_empty() { String::new() } else { format!("\"file://{}\", ", channel.display()) };
     let mut out = format!(
         "# Written by crom deploy: the environment of the robot, with the packages built here.\n\
          [workspace]\n\
          name = \"crom-deploy-robot\"\n\
-         channels = [\"file://{}\", \"https://prefix.dev/robostack-{distro}\", \"conda-forge\"]\n\
+         channels = [{local}\"https://prefix.dev/robostack-{distro}\", \"conda-forge\"]\n\
          platforms = [\"{platform}\"]\n\
          \n\
-         [dependencies]\n",
-        channel.display()
+         [dependencies]\n"
     );
     for (name, version) in explicit {
         if !ours.contains(name) {

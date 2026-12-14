@@ -176,6 +176,111 @@ pub fn run(mut command: Command, input: &str, limit: Duration) -> Result<Output,
 pub const USER_SYSTEMD: &str = "export XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"; \
 [ -n \"${DBUS_SESSION_BUS_ADDRESS:-}\" ] || export DBUS_SESSION_BUS_ADDRESS=\"unix:path=$XDG_RUNTIME_DIR/bus\"\n";
 
+/// How often a long step of the machine is asked how it goes.
+pub const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The script that starts `script` as job `name` under `root` on the machine, apart from
+/// the session that starts it: it goes on if the link drops, and leaves its exit code.
+pub fn job_start_script(root: &str, name: &str, script: &str) -> String {
+    format!(
+        r#"root={root}
+job="$root/jobs/{name}"
+rm -rf "$job" && mkdir -p "$job"
+cat > "$job/run.sh" <<'CROM_JOB_END'
+{USER_SYSTEMD}{script}
+CROM_JOB_END
+setsid nohup bash -c 'echo $$ > "$1/pid"; bash "$1/run.sh" > "$1/out" 2>&1; echo $? > "$1/exit.new"; mv "$1/exit.new" "$1/exit"' \
+  _ "$job" < /dev/null > /dev/null 2>&1 &
+echo started=yes
+"#
+    )
+}
+
+/// The script that says how job `name` goes: `exit=<code>` and its output once it ended,
+/// `running`, or `lost` (gone without saying: the machine started again).
+pub fn job_look_script(root: &str, name: &str) -> String {
+    format!(
+        r#"root={root}
+job="$root/jobs/{name}"
+if [ -e "$job/exit" ]; then echo "exit=$(cat "$job/exit")"; cat "$job/out" 2>/dev/null
+elif [ -e "$job/pid" ] && kill -0 "$(cat "$job/pid")" 2>/dev/null; then echo running
+elif [ -e "$job/pid" ]; then echo lost
+else echo starting
+fi
+"#
+    )
+}
+
+/// What a look at a job said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobState {
+    /// It goes on.
+    Running,
+    /// It ended: its exit code and what it wrote.
+    Ended(i32, String),
+    /// Gone without an exit code: the machine started again, or it was killed.
+    Lost,
+}
+
+/// Reads what [`job_look_script`] said; `None` if it said nothing that reads.
+pub fn parse_job(said: &str) -> Option<JobState> {
+    let first = said.lines().next()?.trim();
+    match first {
+        "running" | "starting" => Some(JobState::Running),
+        "lost" => Some(JobState::Lost),
+        _ => {
+            let code = first.strip_prefix("exit=")?.trim().parse().ok()?;
+            let rest = said.split_once('\n').map_or("", |(_, r)| r);
+            Some(JobState::Ended(code, rest.to_string()))
+        }
+    }
+}
+
+/// Runs a long `script` on the machine (unpacking, building) apart from the ssh session:
+/// a link that drops, or a machine too busy to answer for a while, does not end it; it is
+/// asked how it goes every [`LOOK_EVERY`] until it ends or `limit` passes. Its output comes
+/// back as the standard output.
+pub fn long_script(target: &Target, root: &str, name: &str, text: &str, limit: Duration) -> Result<Output, String> {
+    let started = script_once(target, &job_start_script(root, name, text))?;
+    if !started.ok() || !started.stdout.contains("started=yes") {
+        return Err(format!("cannot start {name} on the machine: {}", started.stderr.trim()));
+    }
+    let deadline = std::time::Instant::now() + limit;
+    let mut unanswered = 0u32;
+    loop {
+        std::thread::sleep(LOOK_EVERY);
+        let said = script(target, &job_look_script(root, name), Duration::from_secs(30));
+        match said.ok().filter(Output::ok).and_then(|o| parse_job(&o.stdout)) {
+            Some(JobState::Ended(code, out)) => {
+                return Ok(Output { code: Some(code), stdout: out, stderr: String::new(), timed_out: false })
+            }
+            Some(JobState::Lost) => {
+                return Err(format!("{name} ended on the machine without saying how: did it start again?"))
+            }
+            Some(JobState::Running) => unanswered = 0,
+            None => unanswered += 1,
+        }
+        if std::time::Instant::now() >= deadline {
+            let why = if unanswered > 0 { ", and the machine does not answer" } else { "" };
+            return Err(format!("{name}: not done after {} s{why}", limit.as_secs()));
+        }
+    }
+}
+
+// A script that must not be lost: tried again if the link fails before it ran.
+fn script_once(target: &Target, text: &str) -> Result<Output, String> {
+    let mut last = String::new();
+    for _ in 0..3 {
+        match script(target, text, Duration::from_secs(60)) {
+            Ok(out) if out.code != Some(255) => return Ok(out),
+            Ok(out) => last = out.stderr,
+            Err(e) => last = e,
+        }
+        std::thread::sleep(LOOK_EVERY);
+    }
+    Err(format!("the machine does not answer: {}", last.trim()))
+}
+
 /// The host a target reaches, as ssh resolves it (an alias of `~/.ssh/config` gives its
 /// `HostName`); the part after `user@` if ssh cannot say.
 pub fn host_of(target: &Target) -> String {

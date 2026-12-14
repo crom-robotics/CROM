@@ -16,8 +16,8 @@
 //! for the robot.
 
 use crom_cli::deploy::packages::{
-    closure, conda_name, conda_names, discover, distro_of, manifest, pack_manifest, parse_manifest, source_hash,
-    unpacker_name, workspace_manifest, Package,
+    build_pins, closure, conda_name, conda_names, discover, distro_of, manifest, pack_manifest, parse_manifest,
+    source_hash, unpacker_name, workspace_manifest, Package,
 };
 use crom_cli::deploy::release;
 use crom_cli::deploy::remote;
@@ -143,7 +143,7 @@ fn what_to_build_and_in_which_order() {
 fn the_manifest_each_package_is_built_with() {
     let mut app = ws(&[("my_app", &["crom_cpp", "my_msgs", "rclcpp"])]).remove(0);
     let siblings: BTreeSet<String> = ["crom", "crom_cpp", "my_msgs", "my_app"].iter().map(|s| s.to_string()).collect();
-    let m = manifest(&app, "jazzy", &siblings, None);
+    let m = manifest(&app, "jazzy", &siblings, None, &[]);
     assert!(m.contains("publish = true"));
     assert!(m.contains("source = { path = \"/src/my_app\" }"));
     assert!(m.contains("name = \"pixi-build-ros\""));
@@ -156,7 +156,7 @@ fn the_manifest_each_package_is_built_with() {
     assert!(!m.contains("rust"));
     // With Rust: cargo here, and the standard library of the robot.
     app.cargo = true;
-    let m = manifest(&app, "jazzy", &siblings, None);
+    let m = manifest(&app, "jazzy", &siblings, None, &[]);
     assert!(
         m.contains("rust = \"*\"")
             && m.contains("[package.target.linux-aarch64.build-dependencies]\nrust-std-aarch64-unknown-linux-gnu"),
@@ -164,23 +164,23 @@ fn the_manifest_each_package_is_built_with() {
     );
     // CROM itself does not need itself; without crom in the workspace it comes from the channels.
     let crom = ws(&[("crom", &["cargo"])]).remove(0);
-    assert!(!manifest(&crom, "jazzy", &siblings, None).contains("ros-jazzy-crom ="));
+    assert!(!manifest(&crom, "jazzy", &siblings, None, &[]).contains("ros-jazzy-crom ="));
     let none = BTreeSet::new();
-    assert!(manifest(&app, "jazzy", &none, None).contains("ros-jazzy-crom = \"*\""));
+    assert!(manifest(&app, "jazzy", &none, None, &[]).contains("ros-jazzy-crom = \"*\""));
     assert!(!m.contains("numpy"), "only interfaces need NumPy: {m}");
     // Interfaces generate Python too: NumPy to build them, here and for the robot.
     let msgs = ws(&[("my_msgs", &["rosidl_default_generators", "std_msgs"])]).remove(0);
-    let m = manifest(&msgs, "jazzy", &siblings, None);
+    let m = manifest(&msgs, "jazzy", &siblings, None, &[]);
     assert!(m.contains("[package.host-dependencies]\nnumpy = \"*\""), "{m}");
     assert!(m.contains("[package.build-dependencies]\nnumpy = \"*\""), "{m}");
     assert!(!m.contains("[package.run-dependencies]"), "{m}");
     assert!(!m.contains("cross-python"), "built for this platform: {m}");
     // For a robot of another platform, the Python here answers as its own.
-    let m = manifest(&msgs, "jazzy", &siblings, Some("linux-aarch64"));
+    let m = manifest(&msgs, "jazzy", &siblings, Some("linux-aarch64"), &[]);
     assert!(m.contains("python = \"*\"\ncross-python_linux-aarch64 = \"*\""), "{m}");
     assert!(m.contains("EXTRA_CMAKE_ARGS = \"-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH\""), "{m}");
-    assert!(!manifest(&msgs, "jazzy", &siblings, None).contains("EXTRA_CMAKE_ARGS"));
-    assert!(!manifest(&app, "jazzy", &siblings, Some("linux-aarch64")).contains("cross-python"));
+    assert!(!manifest(&msgs, "jazzy", &siblings, None, &[]).contains("EXTRA_CMAKE_ARGS"));
+    assert!(!manifest(&app, "jazzy", &siblings, Some("linux-aarch64"), &[]).contains("cross-python"));
     assert!(
         workspace_manifest("kilted").contains("robostack-kilted")
             && workspace_manifest("kilted").contains("pixi-build")
@@ -211,6 +211,10 @@ fn names_distros_and_lists() {
         "{m}"
     );
     assert!(m.contains("platforms = [\"linux-aarch64\"]"));
+    // Nothing built here: no channel of ours, which would be empty.
+    let plain = pack_manifest("jazzy", "linux-aarch64", Path::new("/ws/build/channel"), &explicit, &[]);
+    assert!(plain.contains("channels = [\"https://prefix.dev/robostack-jazzy\", \"conda-forge\"]"), "{plain}");
+    assert!(plain.contains("ros-jazzy-crom = \"==0.0.1\""), "{plain}");
     assert!(m.contains("ros-jazzy-ros-base = \"==0.11.0\""), "what the user asked for, as locked: {m}");
     assert!(m.contains("ros-jazzy-crom = \"*\"") && !m.contains("ros-jazzy-crom = \"==0.0.1\""), "ours, as built: {m}");
 }
@@ -238,7 +242,9 @@ fn a_new_name_for_what_changed() {
 #[test]
 fn where_it_is_built_is_in_the_description() {
     let base = "system: a\nmachines:\n  m:\n    ssh: h\n    processes:\n      p:\n        run: x\n";
-    assert_eq!(System::parse(base).unwrap().build_on, "robot");
+    // Here by default: the robot only unpacks.
+    assert_eq!(System::parse(base).unwrap().build_on, "here");
+    assert_eq!(System::parse(&format!("build_on: robot\n{base}")).unwrap().build_on, "robot");
     assert_eq!(System::parse(&format!("build_on: here\n{base}")).unwrap().build_on, "here");
     let e = System::parse(&format!("build_on: cloud\n{base}")).unwrap_err();
     assert!(e.iter().any(|x| x.contains("build_on: 'cloud' is not robot or here")), "{e:?}");
@@ -259,7 +265,9 @@ fn where_it_is_built_is_in_the_description() {
     );
     let unpack = release::unpack_tar_script(&s.machines[0], "e1");
     assert!(
-        unpack.contains("\"$root/tools/pixi-unpack\" -o \"$root/envs/e1\"") && unpack.contains("packs/environment.tar"),
+        unpack.contains("$gentle \"$root/tools/pixi-unpack\" -o \"$root/envs/e1\"")
+            && unpack.contains("gentle=\"nice -n 19\"")
+            && unpack.contains("packs/environment.tar"),
         "{unpack}"
     );
 }
@@ -280,7 +288,7 @@ fn what_the_tests_of_a_package_need_comes_from_the_workspace_too() {
     let order: Vec<String> = closure(&all, &["mpc".to_string()]).unwrap().iter().map(|p| p.name.clone()).collect();
     assert_eq!(order, ["core", "controller", "mpc"]);
     let siblings: BTreeSet<String> = ["core", "controller", "mpc"].iter().map(|s| s.to_string()).collect();
-    let m = manifest(&all[2], "rolling", &siblings, None);
+    let m = manifest(&all[2], "rolling", &siblings, None, &[]);
     let host = &m[m.find("[package.host-dependencies]").unwrap()..m.find("[package.run-dependencies]").unwrap()];
     assert!(host.contains("ros-rolling-controller = { path = \"../controller\" }"), "{m}");
     let run = &m[m.find("[package.run-dependencies]").unwrap()..];
@@ -290,4 +298,198 @@ fn what_the_tests_of_a_package_need_comes_from_the_workspace_too() {
     let mut circle = ws(&[("a", &[]), ("b", &["a"])]);
     circle[0].test_depends = ["b".to_string()].into_iter().collect();
     assert!(closure(&circle, &["a".to_string()]).unwrap_err().contains("a -> b -> a"));
+}
+
+#[test]
+fn a_robot_without_room_is_told_before_sending_and_failed_deploys_leave_nothing() {
+    let gib = 1u64 << 30;
+    // The iCreate3 of 2026-12-14: 1.9 GiB free for a pack of 0.66 GiB.
+    let e = release::room_for(gib * 2 / 3, Some(gib * 19 / 10), "icreate3").unwrap_err();
+    assert!(e.contains("icreate3 has 1.9 GiB free") && e.contains("about 6.0 GiB"), "{e}");
+    assert!(e.contains("the current release and of the good one before it"), "{e}");
+    assert!(release::room_for(gib * 2 / 3, Some(gib * 7), "icreate3").is_ok());
+    // Exactly enough is enough; nothing said of the room, nothing checked.
+    assert!(release::room_for(gib, Some(gib * release::UNPACK_ROOM), "m").is_ok());
+    assert!(release::room_for(gib, Some(gib * release::UNPACK_ROOM - 1), "m").is_err());
+    assert!(release::room_for(u64::MAX, None, "m").is_ok());
+    assert!(release::room_for(0, Some(0), "m").is_ok());
+    // The machine says its free space; a garbled one is not believed.
+    let said = "release=2\ncurrent=1\nenv=no\nunpacker=yes\nfree=2040109465\n";
+    assert_eq!(release::parse_before(said).unwrap().free, Some(2_040_109_465));
+    assert_eq!(release::parse_before("release=2\nfree=lots\n").unwrap().free, None);
+    assert_eq!(release::parse_before("release=2\n").unwrap().free, None);
+}
+
+// Runs a script of the deploy against a root of its own, with `pixi-unpack` and the
+// environment pack replaced by `unpack` (a shell body).
+fn run_in_root(script: &str, root: &std::path::Path) -> std::process::Output {
+    let script = script.replacen(&script.lines().nth(1).unwrap().to_string(), &format!("root={}", root.display()), 1);
+    std::process::Command::new("bash").arg("-c").arg(script).output().unwrap()
+}
+
+#[test]
+fn the_scripts_of_the_robot_clean_what_failed_and_keep_what_is_good() {
+    let s =
+        System::parse("system: a\nmachines:\n  m:\n    ssh: h\n    processes:\n      p:\n        run: x\n").unwrap();
+    let m = &s.machines[0];
+    let root = std::env::temp_dir().join(format!("crom-deploy-clean-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for d in
+        ["envs/good", "envs/half", "envs/old", "envs/older", "envs/failed", "envs/now", "tmp/.tmpABC", "tools", "packs"]
+    {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    for e in ["good", "old", "older", "failed", "now"] {
+        std::fs::write(root.join(format!("envs/{e}/.complete")), "").unwrap();
+    }
+    // Release 1 good (on "older"), 2 good (on "old"), 4 current (on "good"), 5 failed.
+    for (r, e, good) in [(1, "older", true), (2, "old", true), (4, "good", false), (5, "failed", false)] {
+        let dir = root.join(format!("releases/{r}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(format!("../../envs/{e}"), dir.join("env")).unwrap();
+        if good {
+            std::fs::write(dir.join(".good"), "").unwrap();
+        }
+    }
+    std::os::unix::fs::symlink("releases/4", root.join("current")).unwrap();
+    std::fs::write(root.join("tmp/.tmpABC/big"), "x").unwrap();
+    // Prepare: the lock, the leftovers gone, the good one kept, the room said.
+    let out = run_in_root(&release::prepare_script(m, "now", "here 1", 0), &root);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(root.join("envs/good/.complete").exists(), "the current one stays");
+    assert!(root.join("envs/old/.complete").exists(), "the one of the good release before stays");
+    assert!(!root.join("envs/older").exists(), "older ones go: gigabytes a small robot lacks");
+    assert!(root.join("releases/1").is_dir(), "its release stays, for its log");
+    assert!(root.join("envs/now/.complete").exists(), "the one this deploy brings stays");
+    assert!(!root.join("envs/failed").exists(), "one only a failed release used is gone");
+    assert!(root.join("releases/5").is_dir(), "the failed release stays, for its log");
+    assert!(!root.join("envs/half").exists(), "a half environment is gone");
+    assert!(root.join("tmp").is_dir() && std::fs::read_dir(root.join("tmp")).unwrap().next().is_none());
+    let before = release::parse_before(&said).unwrap();
+    assert!(before.has_environment && before.free.is_some_and(|f| f > 0), "{said}");
+    assert_eq!(before.dropped, None, "room enough: nothing more goes");
+    // Without room for a new environment, the one of the release before goes; the current stays.
+    std::fs::remove_dir_all(root.join("deploying")).unwrap();
+    let out = run_in_root(&release::prepare_script(m, "brand-new", "here 1", u64::MAX / 2), &root);
+    let tight = release::parse_before(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    assert_eq!(tight.dropped, Some(2), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(!root.join("envs/old").exists() && root.join("envs/good/.complete").exists());
+    // With nothing more to drop, nothing more goes, and it says nothing.
+    std::fs::remove_dir_all(root.join("deploying")).unwrap();
+    let out = run_in_root(&release::prepare_script(m, "brand-new", "here 1", u64::MAX / 2), &root);
+    assert_eq!(release::parse_before(&String::from_utf8_lossy(&out.stdout)).unwrap().dropped, None);
+    assert!(root.join("envs/good/.complete").exists(), "the current one never goes");
+    // An unpacker that fails half way: neither its environment nor its cache stay.
+    let unpacker = root.join("tools/pixi-unpack");
+    std::fs::write(&unpacker, "#!/bin/bash\nmkdir -p \"$2\" \"$TMPDIR/.tmpX\"; echo x > \"$2/f\"; exit 1\n").unwrap();
+    std::fs::set_permissions(&unpacker, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let out = run_in_root(&release::unpack_tar_script(m, "new"), &root);
+    assert!(!out.status.success());
+    assert!(!root.join("envs/new").exists(), "the half environment is gone");
+    assert!(std::fs::read_dir(root.join("tmp")).unwrap().next().is_none(), "the cache is gone");
+    assert!(root.join("envs/good/.complete").exists(), "the good one stays");
+    // One that works: complete, and its cache gone too.
+    std::fs::write(&unpacker, "#!/bin/bash\nmkdir -p \"$2\" \"$TMPDIR/.tmpY\"; echo x > \"$2/f\"\n").unwrap();
+    let out = run_in_root(&release::unpack_tar_script(m, "new"), &root);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(root.join("envs/new/.complete").exists());
+    assert!(std::fs::read_dir(root.join("tmp")).unwrap().next().is_none());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_versions_the_workspace_fixes_for_building_go_into_every_build() {
+    let user = "[dependencies]\nfast_float = \"<9\"\n\n[feature.build.dependencies]\nrust = \"*\"\n\
+                fast_float = \"<9\"   # VTK 9.7 does not find fast_float 9\ncmake = \">=3.20,<4\"\n\
+                bad name = \"1\"\nquote = \"a\\\"b\"\nbare = 3\n\n[environments]\nrobot = [\"build\"]\n";
+    let pins = build_pins(user);
+    assert_eq!(
+        pins,
+        vec![("fast_float".to_string(), "<9".to_string()), ("cmake".to_string(), ">=3.20,<4".to_string())]
+    );
+    assert!(build_pins("").is_empty());
+    assert!(build_pins("[dependencies]\nfast_float = \"<9\"\n").is_empty(), "only the build feature");
+    let app = parse_manifest("<package><name>app</name><depend>pcl</depend></package>").unwrap();
+    let m = manifest(&app, "rolling", &BTreeSet::new(), None, &pins);
+    let host = &m[m.find("[package.host-dependencies]").expect("a host section for them")..];
+    assert!(host.contains("fast_float = \"<9\"\ncmake = \">=3.20,<4\""), "{m}");
+    assert!(!m[m.find("[package.run-dependencies]").unwrap_or(m.len())..].contains("fast_float"), "{m}");
+}
+
+fn bash(script: &str) -> std::process::Output {
+    std::process::Command::new("bash").arg("-c").arg(script).output().unwrap()
+}
+
+fn look(root: &std::path::Path, name: &str) -> remote::JobState {
+    let out = bash(&remote::job_look_script(&root.display().to_string(), name));
+    remote::parse_job(&String::from_utf8_lossy(&out.stdout)).expect("a look that reads")
+}
+
+fn until_state(root: &std::path::Path, name: &str, want: fn(&remote::JobState) -> bool) -> remote::JobState {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let s = look(root, name);
+        if want(&s) || std::time::Instant::now() > deadline {
+            return s;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_long_step_runs_apart_from_its_session_and_leaves_how_it_ended() {
+    let root = std::env::temp_dir().join(format!("crom-deploy-jobs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let r = root.display().to_string();
+    // It goes on after the session that started it ended.
+    let started = bash(&remote::job_start_script(&r, "unpack", "sleep 1\necho unpacked\n"));
+    assert!(String::from_utf8_lossy(&started.stdout).contains("started=yes"));
+    assert_eq!(look(&root, "unpack"), remote::JobState::Running);
+    until_pid(&root.join("jobs/unpack/pid"));
+    // While it runs, a deploy is told so and touches nothing.
+    std::fs::create_dir_all(root.join("tmp/.tmpKEEP")).unwrap();
+    let s =
+        System::parse("system: a\nmachines:\n  m:\n    ssh: h\n    processes:\n      p:\n        run: x\n").unwrap();
+    let prepare = release::prepare_script(&s.machines[0], "e", "here 1", 0).replacen(
+        &release::prepare_script(&s.machines[0], "e", "here 1", 0).lines().nth(1).unwrap().to_string(),
+        &format!("root={r}"),
+        1,
+    );
+    let said = String::from_utf8_lossy(&bash(&prepare).stdout).to_string();
+    let e = release::parse_before(&said).unwrap_err();
+    assert!(e.contains("a step of an earlier deploy still runs there (unpack)"), "{e}");
+    assert!(root.join("tmp/.tmpKEEP").exists() && !root.join("deploying").exists());
+    // It ends: its code and what it wrote.
+    let ended = until_state(&root, "unpack", |s| matches!(s, remote::JobState::Ended(..)));
+    assert_eq!(ended, remote::JobState::Ended(0, "unpacked\n".into()));
+    // Then a deploy goes on.
+    assert!(release::parse_before(&String::from_utf8_lossy(&bash(&prepare).stdout)).is_ok());
+    // One that fails says its code.
+    bash(&remote::job_start_script(&r, "build", "echo broken >&2\nexit 3\n"));
+    let failed = until_state(&root, "build", |s| matches!(s, remote::JobState::Ended(..)));
+    assert_eq!(failed, remote::JobState::Ended(3, "broken\n".into()));
+    // One killed half way (the machine went down) is lost, not running for ever.
+    bash(&remote::job_start_script(&r, "slow", "sleep 30\n"));
+    until_state(&root, "slow", |s| *s == remote::JobState::Running);
+    let pid = until_pid(&root.join("jobs/slow/pid"));
+    bash(&format!("pkill -KILL -P {pid}; kill -KILL {pid}"));
+    assert_eq!(until_state(&root, "slow", |s| *s == remote::JobState::Lost), remote::JobState::Lost);
+    // Nothing that reads, nothing believed.
+    assert_eq!(remote::parse_job(""), None);
+    assert_eq!(remote::parse_job("exit=x\n"), None);
+    assert_eq!(remote::parse_job("hello\n"), None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn until_pid(file: &std::path::Path) -> u32 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(pid) = std::fs::read_to_string(file).ok().and_then(|t| t.trim().parse().ok()) {
+            return pid;
+        }
+        assert!(std::time::Instant::now() < deadline, "no pid in {}", file.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

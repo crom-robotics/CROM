@@ -46,7 +46,7 @@ domain: {DOMAIN}
 leader: /system_node        # EasyNav is up when its system node is Active
 start_timeout: 90
 environment: robot
-build: [easynav_system]     # what is built on the robot, with what it needs
+build: [easynav_system]     # what is built here for the robot, with what it needs
 machines:
   robot:
     ssh: {SSH}
@@ -54,7 +54,7 @@ machines:
     clock: system
     processes:
 {ROUTER}      # CHECK: the driver of the base. Put its sources in src/ if it is not in the
-      # environment (RoboStack); it is built on the robot.
+      # environment (RoboStack); it is built here for the robot.
       base:
         run: ros2 launch kobuki_node kobuki_node-launch.py
         describe: no        # not CROM: crom check does not run it
@@ -227,7 +227,8 @@ ros-{distro}-ros-base = "*"
 ros-{distro}-rmw-zenoh-cpp = "*"
 # The drivers and tools your processes run, when RoboStack has them; the others go in src/.
 {extra}
-# What the robot needs to build the workspace.
+# What it takes to build the workspace on the robot: only needed with build_on: robot;
+# with here (the default) it can leave `robot` below, and the robot gets lighter.
 [feature.build.dependencies]
 rust = "*"
 colcon-common-extensions = "*"
@@ -277,7 +278,8 @@ pub fn init(
     let manifest = dir.join("pixi.toml");
     if manifest.exists() {
         said.push_str(&format!(
-            "{} is there: its environment 'robot' needs ROS 2, rmw_zenoh_cpp, colcon, cmake and the compilers\n",
+            "{} is there: its environment 'robot' needs ROS 2 and rmw_zenoh_cpp (and colcon, cmake and the \
+             compilers with build_on: robot)\n",
             manifest.display()
         ));
     } else {

@@ -46,7 +46,7 @@ leader: /system_node        # the release is good when it is Active...
 start_timeout: 90           # ...within this many seconds (60 by default)
 environment: robot          # the pixi environment packed for the robot (default: default)
 build: [easynav_system]     # built with what they need; everything by default
-build_on: robot             # robot (the default) or here: see below
+build_on: here              # here (the default) or robot: see below
 security: off               # on: mutual TLS for the router, ROS 2 nodes and cromd (below)
 machines:
   kobuki:
@@ -113,16 +113,17 @@ theirs); a process that is not a CROM program is only a warning.
 `crom deploy --dry-run` writes the scripts and units of a release in
 `build/crom_deploy/<machine>`, to read them.
 
-## Built on the robot, or here: `build_on`
+## Built here, or on the robot: `build_on`
 
-With `build_on: robot` (the default) the sources are built on the robot, with colcon, in
-the environment that is sent there: what changed builds again in seconds, which is what
-you want while you develop. The environment of the robot then needs colcon, cmake and the
-compilers.
+With `build_on: robot` the sources are built on the robot, with colcon, in the environment
+that is sent there: what changed builds again in seconds, which suits a robot as fast as
+this computer while you develop. The environment of the robot then needs colcon, cmake and
+the compilers.
 
-With `build_on: here` the packages of `src/` are built on this computer, as conda packages
-for the platform of the robot, and the robot only unpacks them: nothing is compiled there.
-For a slow robot (a Raspberry Pi), and for a release you hand over:
+With `build_on: here` (the default) the packages of `src/` are built on this computer, as
+conda packages for the platform of the robot, and the robot only unpacks them: nothing is
+compiled there. Right for a slow robot (a Raspberry Pi), and for a release you hand over.
+Without packages in `src/` there is nothing to build: the environment goes as it is.
 
 - each package (and the packages of the workspace it needs) is built with `pixi build`
   for the platform of the robot, with a manifest crom writes in `build/crom_deploy` (nothing
@@ -288,9 +289,9 @@ $ crom deploy init --robot icreate3 --ssh ir@192.168.1.56 --distro kilted
 ```
 
 It writes `crom.system.yaml` for the robot and, if there is none, a `pixi.toml` with ROS 2
-of the distribution given (RoboStack), `rmw_zenoh_cpp` and what the robot needs to build.
+of the distribution given (RoboStack), `rmw_zenoh_cpp` and what it takes to build.
 The lines marked `CHECK` are what depends on your robot: drivers, ports, parameters. A
-driver that RoboStack does not have goes in `src/` and is built on the robot.
+driver that RoboStack does not have goes in `src/` and is built here for the robot.
 
 The Create 3 base (iCreate 3, TurtleBot 4) speaks ROS 2 over DDS, and CROM meets ROS 2
 over Zenoh: their profiles run `crom_dds_bridge`, a package of CROM, which passes the topics

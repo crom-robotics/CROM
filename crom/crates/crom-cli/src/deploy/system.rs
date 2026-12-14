@@ -37,11 +37,10 @@ pub struct System {
     pub start_timeout: u32,
     /// The pixi environment packed for the robot.
     pub environment: String,
-    /// The packages built on the robot, with what they need (`colcon --packages-up-to`);
-    /// none means the whole workspace.
+    /// The packages built, with what they need of the workspace; none means all of it.
     pub build: Vec<String>,
-    /// Where they are built: `robot` (there, with colcon: what changed builds fast) or
-    /// `here` (as conda packages for the platform of the robot, which only unpacks them).
+    /// Where they are built: `here` (the default: as conda packages for the platform of the
+    /// robot, which only unpacks them) or `robot` (there, with colcon: what changed builds fast).
     pub build_on: String,
     /// Mutual TLS between the router, the ROS 2 nodes and cromd of every machine (`crom
     /// security`): deploy brings each machine its certificate, and every process its variables.
@@ -290,7 +289,7 @@ impl System {
         let start_timeout = f.number("start_timeout", (1u32, 3600u32), &mut errors).unwrap_or(60);
         let environment = f.scalar("environment", &mut errors).unwrap_or_else(|| "default".to_string());
         let build = f.list("build", &mut errors);
-        let build_on = f.scalar("build_on", &mut errors).unwrap_or_else(|| "robot".to_string());
+        let build_on = f.scalar("build_on", &mut errors).unwrap_or_else(|| "here".to_string());
         if !["robot", "here"].contains(&build_on.as_str()) {
             errors.push(format!("build_on: '{build_on}' is not robot or here"));
         }

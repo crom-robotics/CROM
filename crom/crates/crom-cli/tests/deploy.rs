@@ -678,7 +678,7 @@ fn the_scripts_for_the_machine_are_valid_shell() {
     let id = release::environment_id(b"x", "robot", "linux-aarch64");
     for (name, script) in [
         ("probe", doctor::probe(m)),
-        ("prepare", release::prepare_script(m, &id, "laptop 42")),
+        ("prepare", release::prepare_script(m, &id, "laptop 42", 0)),
         ("unpack", release::unpack_script(m, &id)),
         ("build", release::build_script(&s, m, 7, &id)),
     ] {
@@ -714,7 +714,8 @@ fn preparing_a_release_on_a_machine_and_its_lock() {
     let prepare = |m: &crom_cli::deploy::system::Machine| {
         let mut bash = std::process::Command::new("bash");
         bash.arg("-s");
-        let out = remote::run(bash, &release::prepare_script(m, "e1", "laptop 4242"), Duration::from_secs(10)).unwrap();
+        let out =
+            remote::run(bash, &release::prepare_script(m, "e1", "laptop 4242", 0), Duration::from_secs(10)).unwrap();
         assert!(out.ok(), "{}", out.stderr);
         release::parse_before(&out.stdout)
     };
@@ -759,6 +760,7 @@ fn a_good_release_is_kept_with_the_last_good_ones_and_the_rest_goes() {
     };
     for e in ["old", "mid", "new", "unused"] {
         std::fs::create_dir_all(dir.join("envs").join(e)).unwrap();
+        std::fs::write(dir.join("envs").join(e).join(".complete"), "").unwrap();
     }
     // Good ones 1..=7 (old and mid environments), a bad one, a failed build, and the new one.
     for n in 1..=7 {
@@ -791,6 +793,12 @@ fn a_good_release_is_kept_with_the_last_good_ones_and_the_rest_goes() {
     std::os::unix::fs::symlink("releases/4", dir.join("current")).unwrap();
     let said = bash_in(&start::previous_script(&m)).stdout;
     assert!(said.contains("current=4") && !said.contains("previous="), "nothing before the oldest: {said}");
+    // A good release whose environment is gone is not gone back to.
+    std::fs::remove_file(dir.join("current")).unwrap();
+    std::os::unix::fs::symlink("releases/10", dir.join("current")).unwrap();
+    std::fs::remove_file(dir.join("envs/mid/.complete")).unwrap();
+    let said = bash_in(&start::previous_script(&m)).stdout;
+    assert!(!said.contains("previous="), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1175,7 +1183,7 @@ fn a_lock_left_by_a_deploy_of_this_computer_that_died_is_taken() {
     assert!(me.ends_with(&format!(" {}", std::process::id())), "{me}");
     // What goes in the script is only letters, digits and a few signs.
     let m = System::parse(KOBUKI).unwrap().machines[0].clone();
-    assert!(release::prepare_script(&m, "e1", "a'b; rm -rf / 1").contains("echo 'a_b_ rm -rf _ 1' >"));
+    assert!(release::prepare_script(&m, "e1", "a'b; rm -rf / 1", 0).contains("echo 'a_b_ rm -rf _ 1' >"));
 }
 
 // A home of its own, with a systemctl that writes down what it is asked and answers as the

@@ -79,6 +79,30 @@ pub struct Before {
     pub has_environment: bool,
     /// Whether pixi-unpack is there (for environments packed with packages built here).
     pub has_unpacker: bool,
+    /// Free space where the system lives, in bytes, once what failed deploys left is gone.
+    pub free: Option<u64>,
+    /// The good release before the current one whose environment went to make room.
+    pub dropped: Option<u32>,
+}
+
+/// How much room unpacking an environment takes, for each byte of its pack: measured on a
+/// Raspberry Pi (a pack of 0.7 GB: 2.5 GB of cache and 3.4 GB of environment at once).
+pub const UNPACK_ROOM: u64 = 9;
+
+/// Whether an environment packed in `pack` bytes fits in `free` bytes there; if not, why.
+pub fn room_for(pack: u64, free: Option<u64>, machine: &str) -> Result<(), String> {
+    let Some(free) = free else { return Ok(()) };
+    let need = pack.saturating_mul(UNPACK_ROOM);
+    if free >= need {
+        return Ok(());
+    }
+    let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
+    Err(format!(
+        "{machine} has {:.1} GiB free and the environment needs about {:.1} GiB to unpack: free space there \
+         (crom keeps the environments of the current release and of the good one before it)",
+        gib(free),
+        gib(need)
+    ))
 }
 
 /// Who deploys: this computer and this process (`<host> <pid>`), written in the lock.
@@ -99,12 +123,20 @@ pub fn stale_lock(owner: &str, host: &str, alive: impl Fn(u32) -> bool) -> bool 
 }
 
 /// The script that takes the deploy lock (for `me`, see [`deployer`]) and says what is there.
-pub fn prepare_script(machine: &Machine, environment: &str, me: &str) -> String {
+/// `need` is the room the environment takes to unpack, if it is not there yet: to make it,
+/// the environment of the good release before the current one goes (going back by hand
+/// then reaches only the current one; a failed release still goes back to it).
+pub fn prepare_script(machine: &Machine, environment: &str, me: &str, need: u64) -> String {
     let me = me.replace(|c: char| !(c.is_ascii_alphanumeric() || " .-_".contains(c)), "_");
     format!(
         r#"set -e
 root={root}
 mkdir -p "$root/envs" "$root/releases" "$root/work/src" "$root/packs" "$root/tmp" "$root/tools"
+# A long step of an earlier deploy that still runs (its link dropped): nothing is touched.
+for job in "$root"/jobs/*; do
+  [ -e "$job/pid" ] && [ ! -e "$job/exit" ] && kill -0 "$(cat "$job/pid")" 2>/dev/null || continue
+  echo "busy=yes"; echo "step=$(basename "$job")"; exit 0
+done
 # One deploy at a time, said by who holds it; a lock older than two hours is from a deploy
 # that died.
 if ! mkdir "$root/deploying" 2>/dev/null; then
@@ -112,6 +144,33 @@ if ! mkdir "$root/deploying" 2>/dev/null; then
   else echo "busy=yes"; echo "owner=$(cat "$root/deploying/owner" 2>/dev/null)"; exit 0; fi
 fi
 echo '{me}' > "$root/deploying/owner"
+# What failed deploys left, with the lock in hand: nobody else uses it.
+rm -rf "$root/tmp" && mkdir -p "$root/tmp"
+for e in "$root"/envs/*; do [ -d "$e" ] && [ ! -e "$e/.complete" ] && rm -rf "$e"; done
+# Environments take gigabytes, and a small robot has few: kept, those of the current
+# release, of the good one before it (what a failed release goes back to) and of this deploy.
+current=$(readlink "$root/current" 2>/dev/null | sed -n 's|^releases/\([0-9]*\)$|\1|p')
+previous=""
+for r in $(ls "$root/releases" | grep -E '^[0-9]+$' | sort -rn); do
+  if [ -n "$current" ] && [ "$r" -lt "$current" ] && [ -e "$root/releases/$r/.good" ]; then previous=$r; break; fi
+done
+for e in "$root"/envs/*; do
+  [ -d "$e" ] || continue
+  name=$(basename "$e"); used=no
+  [ "$name" = '{environment}' ] && used=yes
+  for r in $current $previous; do
+    [ "$(readlink "$root/releases/$r/env")" = "../../envs/$name" ] && used=yes
+  done
+  [ $used = no ] && rm -rf "$e"
+done
+free() {{ df -Pk "$root" | awk 'NR==2 {{print $4 * 1024}}'; }}
+if [ -n "$previous" ] && [ ! -e "$root/envs/{environment}/.complete" ] && [ "$(free)" -lt {need} ]; then
+  e=$(readlink "$root/releases/$previous/env" | sed 's|^\.\./\.\./envs/||')
+  if [ -n "$e" ] && [ -d "$root/envs/$e" ] && [ "$e" != '{environment}' ] && [ "$(readlink "$root/releases/$current/env")" != "../../envs/$e" ]; then
+    rm -rf "$root/envs/$e"; echo "dropped=$previous"
+  fi
+fi
+echo "free=$(free)"
 last=$(ls "$root/releases" | grep -E '^[0-9]+$' | sort -n | tail -1)
 echo "release=$(( ${{last:-0}} + 1 ))"
 current=$(readlink "$root/current" 2>/dev/null | sed -n 's|^releases/\([0-9]*\)$|\1|p')
@@ -127,6 +186,11 @@ if [ -x "$root/tools/pixi-unpack" ]; then echo unpacker=yes; else echo unpacker=
 /// What the prepare script said; `Err` when another deploy holds the machine.
 pub fn parse_before(answer: &str) -> Result<Before, String> {
     let get = |k: &str| answer.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(str::trim);
+    if let (Some("yes"), Some(step)) = (get("busy"), get("step")) {
+        return Err(format!(
+            "a step of an earlier deploy still runs there ({step}): this one waits for it to end; try again in a while"
+        ));
+    }
     if get("busy") == Some("yes") {
         let by = match get("owner") {
             Some(o) if !o.is_empty() => {
@@ -147,6 +211,8 @@ pub fn parse_before(answer: &str) -> Result<Before, String> {
         current_good: get("current_good") == Some("yes"),
         has_environment: get("env") == Some("yes"),
         has_unpacker: get("unpacker") == Some("yes"),
+        free: get("free").and_then(|f| f.parse().ok()),
+        dropped: get("dropped").and_then(|d| d.parse().ok()),
     })
 }
 
@@ -157,8 +223,13 @@ pub fn unpack_script(machine: &Machine, id: &str) -> String {
         r#"set -e
 root={root}
 rm -rf "$root/envs/{id}"
-TMPDIR="$root/tmp" bash "$root/packs/{id}.sh" -o "$root/envs/{id}" -q
+# Failed half way: nothing of it stays to fill the disk.
+trap 'rm -rf "$root/envs/{id}" "$root/tmp"; mkdir -p "$root/tmp"' ERR
+# Gently: the robot, and the release that runs on it, keep answering meanwhile.
+gentle="nice -n 19"; command -v ionice >/dev/null && gentle="$gentle ionice -c3"
+TMPDIR="$root/tmp" $gentle bash "$root/packs/{id}.sh" -o "$root/envs/{id}" -q
 rm -f "$root/packs/{id}.sh"
+rm -rf "$root/tmp" && mkdir -p "$root/tmp"
 source "$root/envs/{id}/activate.sh"
 for tool in colcon cmake; do
   command -v $tool >/dev/null || {{ echo "missing=$tool"; exit 3; }}
@@ -413,8 +484,13 @@ pub fn unpack_tar_script(machine: &Machine, id: &str) -> String {
         r#"set -e
 root={root}
 rm -rf "$root/envs/{id}"
-TMPDIR="$root/tmp" "$root/tools/pixi-unpack" -o "$root/envs/{id}" -q "$root/packs/environment.tar"
+# Failed half way: nothing of it stays to fill the disk.
+trap 'rm -rf "$root/envs/{id}" "$root/tmp"; mkdir -p "$root/tmp"' ERR
+# Gently: the robot, and the release that runs on it, keep answering meanwhile.
+gentle="nice -n 19"; command -v ionice >/dev/null && gentle="$gentle ionice -c3"
+TMPDIR="$root/tmp" $gentle "$root/tools/pixi-unpack" -o "$root/envs/{id}" -q "$root/packs/environment.tar"
 touch "$root/envs/{id}/.complete"
+rm -rf "$root/tmp" && mkdir -p "$root/tmp"
 "#,
         root = shell_root(machine)
     )

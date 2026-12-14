@@ -196,7 +196,9 @@ pub fn previous_script(machine: &Machine) -> String {
 current=$(readlink "$root/current" 2>/dev/null | sed -n 's|^releases/\([0-9]*\)$|\1|p')
 echo "current=$current"
 for r in $(ls "$root/releases" 2>/dev/null | grep -E '^[0-9]+$' | sort -rn); do
-  if [ -n "$current" ] && [ "$r" -lt "$current" ] && [ -e "$root/releases/$r/.good" ]; then echo "previous=$r"; break; fi
+  # Only one whose environment is still there (deploy keeps the one before the current).
+  if [ -n "$current" ] && [ "$r" -lt "$current" ] && [ -e "$root/releases/$r/.good" ] \
+     && [ -e "$root/releases/$r/env/.complete" ]; then echo "previous=$r"; break; fi
 done
 "#,
         root = shell_root(machine)
