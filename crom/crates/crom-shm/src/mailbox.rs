@@ -15,8 +15,11 @@
 //! A mailbox of text in shared memory: a program leaves a request, its owner (the daemon of
 //! the domain) answers it. One request at a time; a requester that dies in the middle does
 //! not block the others. Texts are read and written through atomics, a word at a time.
+//! Nobody polls: a request rings one futex word, an answer another, and each side sleeps
+//! on its own (a daemon at rest does not wake for nothing, diseño §18.0b).
 
 use crate::error::{Error, Result};
+use crate::futex;
 use crate::map::Map;
 use crate::proc;
 use std::fs::OpenOptions;
@@ -40,6 +43,12 @@ const OFF_ASKED: usize = 32;
 const OFF_ANSWERED: usize = 40;
 const OFF_OK: usize = 48;
 const OFF_NEXT: usize = 56;
+// Futex words rung when a request is left and when it is answered. Zero in a mailbox of
+// an older daemon, which does not ring them: both sides then look again after a while.
+const OFF_ASK_BELL: usize = 64;
+const OFF_ANSWER_BELL: usize = 68;
+// How often a requester looks again while it waits: the owner may die or not ring.
+const ANSWER_LOOK: Duration = Duration::from_millis(50);
 // The number of the request while its text is being written: nobody reads half of it.
 const WRITING: u64 = u64::MAX;
 const OFF_REQUEST: usize = 4096;
@@ -135,12 +144,39 @@ impl Mailbox {
         Some((asked, text))
     }
 
+    /// A request not taken yet, waited for `timeout` at most, asleep until one is left.
+    pub fn wait(&self, timeout: Duration) -> Option<(u64, String)> {
+        let deadline = Instant::now() + timeout;
+        let bell = self.page.w32(OFF_ASK_BELL);
+        loop {
+            // The bell is read before looking: a request left after the look changes it.
+            let rung = bell.load(SeqCst);
+            if let Some(found) = self.take() {
+                return Some(found);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            if futex::wait(bell, rung, left).is_err() {
+                // The futex refused (never on Linux): do not spin.
+                std::thread::sleep(left.min(Duration::from_millis(10)));
+            }
+        }
+    }
+
     /// Answers request `seq`: done, or failed with the reason in `text`.
     pub fn answer(&self, seq: u64, ok: bool, text: &str) {
         self.page.put(OFF_ANSWER, text);
         self.page.w64(OFF_OK).store(u64::from(ok), SeqCst);
         self.page.w64(OFF_ANSWERED).store(seq, SeqCst);
+        ring(self.page.w32(OFF_ANSWER_BELL));
     }
+}
+
+fn ring(bell: &AtomicU32) {
+    bell.fetch_add(1, SeqCst);
+    futex::wake_all(bell);
 }
 
 impl Drop for Mailbox {
@@ -233,7 +269,10 @@ pub fn ask(
     page.w64(OFF_ASKED).store(WRITING, SeqCst);
     page.put(OFF_REQUEST, request);
     page.w64(OFF_ASKED).store(seq, SeqCst);
+    ring(page.w32(OFF_ASK_BELL));
+    let bell = page.w32(OFF_ANSWER_BELL);
     let outcome = loop {
+        let rung = bell.load(SeqCst);
         if page.w64(OFF_ANSWERED).load(SeqCst) == seq {
             let text = page.get(OFF_ANSWER);
             break Ok(if page.w64(OFF_OK).load(SeqCst) == 1 { Ok(text) } else { Err(text) });
@@ -241,10 +280,13 @@ pub fn ask(
         if !alive() {
             break Err(MailboxError::Dead);
         }
-        if Instant::now() >= deadline {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
             break Err(MailboxError::Timeout);
         }
-        std::thread::sleep(pause);
+        if futex::wait(bell, rung, left.min(ANSWER_LOOK)).is_err() {
+            std::thread::sleep(pause);
+        }
     };
     let _ = claim.compare_exchange(token, 0, SeqCst, SeqCst);
     outcome
@@ -337,6 +379,61 @@ mod tests {
         assert_eq!((seq, text.as_str()), (5, "whole"));
         mb.answer(seq, true, "ok");
         assert_eq!(asker.join().unwrap(), Ok("ok".into()));
+        drop(mb);
+    }
+
+    #[test]
+    fn the_owner_sleeps_until_a_request_rings_and_each_side_rings_its_bell() {
+        let p = path("bell");
+        let mb = Arc::new(Mailbox::create(&p).unwrap());
+        // Nothing asked: the whole wait, then nothing.
+        let started = Instant::now();
+        assert_eq!(mb.wait(Duration::from_millis(100)), None);
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        assert_eq!(mb.wait(Duration::ZERO), None);
+        // Asleep for a minute at most, woken by the request: answered long before.
+        let owner = mb.clone();
+        let worker = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (seq, text) = owner.wait(Duration::from_secs(60)).expect("woken by a request");
+                owner.answer(seq, true, &text.to_uppercase());
+            }
+        });
+        let started = Instant::now();
+        for word in ["a", "b", "c"] {
+            assert_eq!(ask(&p, word, Duration::from_secs(30)).unwrap(), Ok(word.to_uppercase()));
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "the bell woke the owner");
+        worker.join().unwrap();
+        assert_eq!(mb.page.w32(OFF_ASK_BELL).load(SeqCst), 3);
+        assert_eq!(mb.page.w32(OFF_ANSWER_BELL).load(SeqCst), 3);
+        drop(mb);
+    }
+
+    #[test]
+    fn a_requester_or_an_owner_that_does_not_ring_is_still_heard() {
+        let p = path("silent");
+        let mb = Arc::new(Mailbox::create(&p).unwrap());
+        // An older requester: the request is there, no bell. Seen by the end of the wait.
+        mb.page.w64(OFF_NEXT).store(1, SeqCst);
+        mb.page.put(OFF_REQUEST, "old");
+        mb.page.w64(OFF_ASKED).store(1, SeqCst);
+        assert_eq!(mb.wait(Duration::from_millis(200)), Some((1, "old".to_string())));
+        assert_eq!(mb.page.w32(OFF_ASK_BELL).load(SeqCst), 0);
+        // An older owner: it answers without ringing; the requester looks again by itself.
+        let owner = mb.clone();
+        let worker = std::thread::spawn(move || loop {
+            if let Some((seq, text)) = owner.take() {
+                owner.page.put(OFF_ANSWER, &format!("re {text}"));
+                owner.page.w64(OFF_OK).store(1, SeqCst);
+                owner.page.w64(OFF_ANSWERED).store(seq, SeqCst);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        });
+        assert_eq!(ask(&p, "new", Duration::from_secs(10)).unwrap(), Ok("re new".into()));
+        worker.join().unwrap();
+        assert_eq!(mb.page.w32(OFF_ANSWER_BELL).load(SeqCst), 0);
         drop(mb);
     }
 

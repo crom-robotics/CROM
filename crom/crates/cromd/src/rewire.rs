@@ -400,13 +400,13 @@ impl Rewire {
         // What the programs of this machine ask.
         let (s, st) = (shared, stop.clone());
         threads.push(std::thread::spawn(move || {
+            // Asleep until a request rings; awake every 100 ms only to see whether to stop.
             while !st.load(Ordering::SeqCst) {
-                match mailbox.take() {
-                    Some((seq, text)) => match s.handle(&text) {
+                if let Some((seq, text)) = mailbox.wait(Duration::from_millis(100)) {
+                    match s.handle(&text) {
                         Ok(done) => mailbox.answer(seq, true, &done),
                         Err(why) => mailbox.answer(seq, false, &why),
-                    },
-                    None => std::thread::sleep(Duration::from_millis(2)),
+                    }
                 }
             }
         }));
