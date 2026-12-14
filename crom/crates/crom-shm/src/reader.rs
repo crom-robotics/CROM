@@ -317,6 +317,17 @@ impl Reader {
     /// Sleeps in the kernel on every slot at once (Linux 5.16 or newer);
     /// otherwise it polls every millisecond.
     pub fn wait_any(readers: &[&Reader], epoch: Option<(&Epoch, u32)>, timeout: Duration) -> Result<bool> {
+        Self::wait_any_or(readers, epoch, None, timeout)
+    }
+
+    /// [`Reader::wait_any`] that `stop` also ends (it returns `Ok(false)`): a thread that
+    /// waits for data without end is stopped at once (D-96).
+    pub fn wait_any_or(
+        readers: &[&Reader],
+        epoch: Option<(&Epoch, u32)>,
+        stop: Option<&crate::topic::Stop>,
+        timeout: Duration,
+    ) -> Result<bool> {
         let start = Instant::now();
         let updated = || readers.iter().any(|r| r.updated());
         let open: Vec<&Reader> = readers.iter().copied().filter(|r| r.header().closed.load(SeqCst) == 0).collect();
@@ -324,7 +335,7 @@ impl Reader {
             if updated() {
                 return Ok(true);
             }
-            let moved = epoch.is_some_and(|(e, seen)| e.value() != seen);
+            let moved = epoch.is_some_and(|(e, seen)| e.value() != seen) || stop.is_some_and(|s| s.stopped());
             let closed = open.iter().any(|r| r.header().closed.load(SeqCst) != 0);
             let remaining = timeout.saturating_sub(start.elapsed());
             if moved || closed || remaining.is_zero() {
@@ -342,6 +353,9 @@ impl Reader {
             }
             if let Some((e, seen)) = epoch {
                 words.push((e.futex_word(), seen));
+            }
+            if let Some(stop) = stop {
+                words.push((stop.futex_word(), 0));
             }
             let slept = if updated() || open.iter().any(|r| r.header().closed.load(SeqCst) != 0) {
                 Ok(true)

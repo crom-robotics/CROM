@@ -176,7 +176,16 @@ impl Mailbox {
                 // The futex refused (never on Linux): do not spin.
                 std::thread::sleep(left.min(Duration::from_millis(10)));
             }
+            // Rung with nothing to take: woken on purpose (`wake`), the owner looks.
+            if bell.load(SeqCst) != rung {
+                return self.take();
+            }
         }
+    }
+
+    /// Wakes the owner from [`Mailbox::wait`] with nothing to take: to stop its thread.
+    pub fn wake(&self) {
+        ring(self.page.w32(OFF_ASK_BELL));
     }
 
     /// Answers request `seq`: done, or failed with the reason in `text`, whatever its length.

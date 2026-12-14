@@ -149,6 +149,11 @@ impl Fixture {
 
     // A gateway that lets cross what `policy` says.
     fn with_policy(sim: bool, share: PathBuf, policy: cromd::policy::Policy) -> Self {
+        Self::build(sim, share, policy, Duration::from_millis(10))
+    }
+
+    // A gateway that looks only every `scan`, unless told (D-96).
+    fn build(sim: bool, share: PathBuf, policy: cromd::policy::Policy, scan: Duration) -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         let dir =
             PathBuf::from(format!("/dev/shm/cromd-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
@@ -161,7 +166,7 @@ impl Fixture {
                 let endpoint = format!("tcp/127.0.0.1:{port}");
                 let domain = Domain::with_dir(DOMAIN, &dir).unwrap();
                 let mut config = GatewayConfig::new(domain, Config::listening_peer(&endpoint));
-                config.scan_period = Duration::from_millis(10);
+                config.scan_period = scan;
                 config.host = Some("machine a".into());
                 config.clock = if sim { ClockPolicy::Sim } else { ClockPolicy::Auto };
                 config.interfaces = crom_idl::ShareDirs::new([share.clone()]);
@@ -266,6 +271,38 @@ fn find<'a>(entities: &'a [Entity], kind: EntityKind, name: &str) -> Option<&'a 
                 None => e.node_fqn() == name,
             }
     })
+}
+
+#[test]
+fn the_daemon_is_told_and_does_not_wait_for_its_next_look() {
+    // It looks only every 30 s: what it sees sooner, it was told (D-96).
+    let f = Fixture::build(false, share_dir(), cromd::policy::Policy::default(), Duration::from_secs(30));
+    // Past its first look.
+    std::thread::sleep(Duration::from_millis(300));
+    let started = Instant::now();
+    let mut c = f.component("/", "told");
+    let _out = c.connect_out::<Text>("/news").unwrap();
+    eventually("the component on the graph", || {
+        find(&f.gateway_entities(), EntityKind::Publisher, "/news").is_some().then_some(())
+    });
+    assert!(started.elapsed() < Duration::from_secs(5), "told, not seen at a look: {:?}", started.elapsed());
+    // And it goes as soon as the component does.
+    let started = Instant::now();
+    drop(_out);
+    drop(c);
+    eventually("the component off the graph", || {
+        find(&f.gateway_entities(), EntityKind::Publisher, "/news").is_none().then_some(())
+    });
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    // A forwarder waiting for data with no end stops at once with the gateway.
+    let mut c = f.component("/", "talker");
+    let _talker = c.connect_out::<Text>("/quiet").unwrap();
+    let (_token, _sub, _rx) = f.external_subscriber("/quiet", TEXT);
+    f.wait_stats("the forwarder to start", |s| s.outbound == 1);
+    let mut f = f;
+    let started = Instant::now();
+    drop(f.gateway.take());
+    assert!(started.elapsed() < Duration::from_secs(2), "stopped at once: {:?}", started.elapsed());
 }
 
 #[test]

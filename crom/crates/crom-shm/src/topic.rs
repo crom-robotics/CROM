@@ -184,4 +184,77 @@ impl Epoch {
     pub(crate) fn futex_word(&self) -> &AtomicU32 {
         self.word()
     }
+
+    // The bell of the daemon (D-96): the second word of the file, apart from the counter of
+    // the slots (ringing that would wake every reader).
+    fn bell(&self) -> &AtomicU32 {
+        self.map.word32(4)
+    }
+
+    /// What the bell of the daemon says now: to compare after a [`Epoch::wait_daemon`].
+    #[must_use]
+    pub fn daemon_bell(&self) -> u32 {
+        self.bell().load(SeqCst)
+    }
+
+    /// Tells the daemon of the domain that something it looks at changed (a record came or
+    /// went, a process died, a pin was set), waking it.
+    pub fn ring_daemon(&self) {
+        self.bell().fetch_add(1, SeqCst);
+        futex::wake_all(self.bell());
+    }
+
+    /// Blocks while the bell of the daemon says `seen` and `stop` is not given, for at most
+    /// `timeout`. Returns whether it rang.
+    pub fn wait_daemon(&self, seen: u32, stop: Option<&Stop>, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if self.daemon_bell() != seen || stop.is_some_and(Stop::stopped) {
+                return self.daemon_bell() != seen;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            let slept = match stop {
+                Some(stop) => futex::wait_many(&[(self.bell(), seen), (&stop.word, 0)], left).unwrap_or(false),
+                None => futex::wait(self.bell(), seen, left).is_ok(),
+            };
+            if !slept {
+                // No futex for both (an old kernel): look again often, never spin.
+                std::thread::sleep(left.min(Duration::from_millis(10)));
+            }
+        }
+    }
+}
+
+/// A flag that wakes the threads that wait on it in the waits of CROM (the bell of the
+/// daemon, slots, a mailbox): a thread is stopped at once, not at its next look.
+#[derive(Debug, Default)]
+pub struct Stop {
+    word: AtomicU32,
+}
+
+impl Stop {
+    /// Not stopped.
+    #[must_use]
+    pub fn new() -> Stop {
+        Stop::default()
+    }
+
+    /// Stops, waking every thread that waits on it.
+    pub fn stop(&self) {
+        self.word.store(1, SeqCst);
+        futex::wake_all(&self.word);
+    }
+
+    /// Whether it was stopped.
+    #[must_use]
+    pub fn stopped(&self) -> bool {
+        self.word.load(SeqCst) != 0
+    }
+
+    pub(crate) fn futex_word(&self) -> &AtomicU32 {
+        &self.word
+    }
 }

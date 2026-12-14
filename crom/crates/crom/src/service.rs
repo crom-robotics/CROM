@@ -27,7 +27,7 @@ use crate::error::{Error, MessageError};
 use crate::io::{Message, RawIn, RawOut, SampleInfo};
 use crate::run::{Port, PortState};
 use crom_core::domain::Domain;
-use crom_core::endpoint::{EndpointFile, EndpointRecord, REPLY_SUFFIX, REQUEST_SUFFIX};
+use crom_core::endpoint::{EndpointRecord, REPLY_SUFFIX, REQUEST_SUFFIX};
 use crom_shm::control::PortKind;
 use std::collections::VecDeque;
 use std::marker::PhantomData;
@@ -144,7 +144,7 @@ pub(crate) struct Movable {
     endpoints: PathBuf,
     base: PathBuf,
     // The service as the graph sees it; an action is seen by its parts.
-    file: Option<EndpointFile>,
+    file: Option<crate::record::Announced>,
     control: Option<ControlPort>,
     // A cycle is on: what is asked waits for the next one.
     cycling: bool,
@@ -156,7 +156,7 @@ impl Movable {
     pub(crate) fn new(
         domain: &Domain,
         record: EndpointRecord,
-        file: Option<EndpointFile>,
+        file: Option<crate::record::Announced>,
         kind: Option<PortKind>,
     ) -> Self {
         let control = kind.and_then(|kind| ControlPort::attach(&domain.control_dir(), &record, kind));
@@ -202,7 +202,7 @@ impl Movable {
         let record = EndpointRecord { topic: topic.to_string(), ..self.record.clone() };
         if self.file.is_some() {
             // The new record appears before the old one goes.
-            self.file = Some(EndpointFile::publish(&self.endpoints, &record)?);
+            self.file = Some(crate::record::Announced::publish(&self.endpoints, &record)?);
         }
         self.record = record;
         if let Some(control) = &self.control {

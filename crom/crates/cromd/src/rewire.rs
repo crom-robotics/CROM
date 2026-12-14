@@ -340,10 +340,20 @@ impl Shared {
     }
 }
 
+// What a thread of rewiring is given: something to do, or to stop.
+enum Job<T> {
+    Do(T, PendingQuery),
+    Stop,
+}
+
 /// Rewiring from and for other machines, while the daemon lives.
 pub(crate) struct Rewire {
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
+    // What wakes each thread to stop it (D-96): a word in its channel, the bell of the mailbox.
+    stop_rewire: mpsc::Sender<Job<String>>,
+    stop_trace: mpsc::Sender<Job<Duration>>,
+    mailbox: Arc<Mailbox>,
     _ports: Queryable,
     _picture: Queryable,
     _trace: Queryable,
@@ -367,8 +377,9 @@ impl Rewire {
             host: host.to_string(),
         });
         let stop = Arc::new(AtomicBool::new(false));
-        let mailbox =
-            Mailbox::create(&domain.daemon_mailbox()).map_err(|e| format!("cannot make the mailbox of cromd: {e}"))?;
+        let mailbox = Arc::new(
+            Mailbox::create(&domain.daemon_mailbox()).map_err(|e| format!("cannot make the mailbox of cromd: {e}"))?,
+        );
 
         // What this machine has: answered at once.
         let (s, key) = (shared.clone(), ports_key(domain.id(), session_id));
@@ -397,32 +408,35 @@ impl Rewire {
 
         // Its trace, for the tools of another machine: read during the time asked, by a
         // thread of its own (never on Zenoh's), one at a time.
-        let (trace_tx, trace_rx) = mpsc::channel::<(Duration, PendingQuery)>();
+        let (trace_tx, trace_rx) = mpsc::channel::<Job<Duration>>();
+        let stop_trace = trace_tx.clone();
         let trace_reply = trace_key(domain.id(), session_id);
         let trace = session
             .declare_queryable(&trace_reply.clone(), move |query| {
                 let follow = String::from_utf8_lossy(query.payload).parse::<u64>().map(Duration::from_nanos);
                 if let (Ok(follow), Some(pending)) = (follow, query.keep()) {
-                    let _ = trace_tx.send((follow.min(remote::TRACE_LIMIT), pending));
+                    let _ = trace_tx.send(Job::Do(follow.min(remote::TRACE_LIMIT), pending));
                 }
             })
             .map_err(|e| e.to_string())?;
 
         // Requests for its components: done by a thread of their own, never on Zenoh's.
-        let (tx, rx) = mpsc::channel::<(String, PendingQuery)>();
+        let (tx, rx) = mpsc::channel::<Job<String>>();
+        let stop_rewire = tx.clone();
         let rewire = session
             .declare_queryable(&format!("{REWIRE_PREFIX}/{}/{session_id}/**", domain.id()), move |query| {
                 let text = String::from_utf8_lossy(query.payload).into_owned();
                 if let Some(pending) = query.keep() {
-                    let _ = tx.send((text, pending));
+                    let _ = tx.send(Job::Do(text, pending));
                 }
             })
             .map_err(|e| e.to_string())?;
         let mut threads = Vec::new();
         let (s, st) = (shared.clone(), stop.clone());
         threads.push(std::thread::spawn(move || {
+            // Asleep until a request or the word to stop comes.
             while !st.load(Ordering::SeqCst) {
-                let Ok((text, pending)) = rx.recv_timeout(Duration::from_millis(100)) else { continue };
+                let Ok(Job::Do(text, pending)) = rx.recv() else { break };
                 let request = Request::parse(&text);
                 let node = match &request {
                     Some(Request::Remap { node, .. } | Request::Reset { node, .. }) => node.clone(),
@@ -440,7 +454,7 @@ impl Rewire {
         let (s, st) = (shared.clone(), stop.clone());
         threads.push(std::thread::spawn(move || {
             while !st.load(Ordering::SeqCst) {
-                let Ok((follow, pending)) = trace_rx.recv_timeout(Duration::from_millis(100)) else { continue };
+                let Ok(Job::Do(follow, pending)) = trace_rx.recv() else { break };
                 let text = match crom::traces::collect(&s.domain, follow) {
                     Ok((recs, lost)) => crom::traces::to_text(&recs, lost),
                     Err(why) => format!("lost\t0\n# {why}\n"),
@@ -450,25 +464,40 @@ impl Rewire {
         }));
 
         // What the programs of this machine ask.
-        let (s, st) = (shared, stop.clone());
+        let (s, st, mb) = (shared, stop.clone(), mailbox.clone());
         threads.push(std::thread::spawn(move || {
-            // Asleep until a request rings; awake every 100 ms only to see whether to stop.
+            // Asleep until a request rings, or the bell rung to stop it; a program that
+            // leaves a request without ringing (an old one) is heard within a second.
             while !st.load(Ordering::SeqCst) {
-                if let Some((seq, text)) = mailbox.wait(Duration::from_millis(100)) {
+                if let Some((seq, text)) = mb.wait(Duration::from_secs(1)) {
                     match s.handle(&text) {
-                        Ok(done) => mailbox.answer(seq, true, &done),
-                        Err(why) => mailbox.answer(seq, false, &why),
+                        Ok(done) => mb.answer(seq, true, &done),
+                        Err(why) => mb.answer(seq, false, &why),
                     }
                 }
             }
         }));
-        Ok(Rewire { stop, threads, _ports: ports, _picture: picture, _trace: trace, _rewire: rewire })
+        Ok(Rewire {
+            stop,
+            threads,
+            stop_rewire,
+            stop_trace,
+            mailbox,
+            _ports: ports,
+            _picture: picture,
+            _trace: trace,
+            _rewire: rewire,
+        })
     }
 }
 
 impl Drop for Rewire {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // Each woken at once, not at a next look.
+        let _ = self.stop_rewire.send(Job::Stop);
+        let _ = self.stop_trace.send(Job::Stop);
+        self.mailbox.wake();
         for t in self.threads.drain(..) {
             let _ = t.join();
         }

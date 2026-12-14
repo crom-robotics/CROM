@@ -33,7 +33,8 @@ use crom_zenoh::session::Config;
 use cromd::{in_use, ClockPolicy, Gateway, GatewayConfig, GatewayError};
 use std::time::{Duration, Instant};
 
-const TICK: Duration = Duration::from_millis(250);
+/// The longest the main thread sleeps between looks at whether it is still used.
+const LOOK_AT_MOST: Duration = Duration::from_secs(5);
 /// How long a daemon started on purpose keeps taking the domain from those started on demand.
 const TAKE_OVER: Duration = Duration::from_secs(20);
 
@@ -256,8 +257,13 @@ fn main() {
     let mut last_stats = Instant::now();
     let mut idle_since = Instant::now();
     // Zenoh withdraws our liveliness tokens when the process ends; nothing to clean up.
+    // Asleep until asked to stop (D-96); awake only to see whether it is still used (when it
+    // started on demand) and for the counters when asked.
+    let look_every =
+        if autostarted { (idle_limit / 4).clamp(Duration::from_millis(50), LOOK_AT_MOST) } else { LOOK_AT_MOST };
+    let look_every = stats_period.map_or(look_every, |p| look_every.min(p));
     loop {
-        std::thread::sleep(TICK);
+        crom_shm::shutdown::wait(look_every);
         if crom_shm::shutdown::requested() {
             eprintln!("cromd: asked to stop: leaving");
             drop(gateway);

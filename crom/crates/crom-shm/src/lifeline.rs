@@ -47,8 +47,9 @@ const OFF_GENERATION: usize = 16;
 
 /// How long a beat of the daemon is believed: it beats every [`BEAT_EVERY`].
 pub const WATCH_FRESH_NS: u64 = 1_000_000_000;
-/// How often the daemon beats.
-pub const BEAT_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+/// How often the daemon beats: [`WATCH_FRESH_NS`] holds two and a half beats. A death is
+/// marked at once (pidfd), not at the beat.
+pub const BEAT_EVERY: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// Where the lifeline of process (`pid`, `start`) is.
 #[must_use]
@@ -348,6 +349,8 @@ struct Watched {
 }
 
 fn watch_loop(base: &Path, watch: &Watch, stop: &std::sync::atomic::AtomicBool) {
+    // A death is news for the daemon of the domain: its records and slots are cleaned.
+    let bell = crate::topic::Epoch::open(base).ok();
     let mut watched: std::collections::HashMap<(u32, u64), Watched> = std::collections::HashMap::new();
     while !stop.load(SeqCst) {
         watch.beat();
@@ -393,6 +396,9 @@ fn watch_loop(base: &Path, watch: &Watch, stop: &std::sync::atomic::AtomicBool) 
                     if poll.revents != 0 {
                         if let Some(w) = watched.remove(key) {
                             w.line.mark_dead();
+                            if let Some(bell) = &bell {
+                                bell.ring_daemon();
+                            }
                         }
                     }
                 }

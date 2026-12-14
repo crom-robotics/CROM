@@ -31,8 +31,8 @@ use crom_zenoh::session::{Config, Publisher, SampleKind, Session, SessionError, 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -40,7 +40,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// long enough for the changes that come together to be seen together.
 const REACT_AFTER: Duration = Duration::from_millis(2);
 /// How long a forwarder sleeps at most before checking whether it must stop.
-const FORWARD_WAIT: Duration = Duration::from_millis(100);
+const FORWARD_WAIT: Duration = Duration::from_secs(60);
 /// Pause between attempts to attach to a topic whose writer is not there.
 const RETRY: Duration = Duration::from_millis(20);
 /// How the writer ids of the gateway start in the topics it brings in: external
@@ -56,7 +56,8 @@ pub struct GatewayConfig {
     pub domain: Domain,
     /// Zenoh session configuration.
     pub zenoh: Config,
-    /// How often the endpoint records are read.
+    /// The longest the endpoint records go without a look (they are read at once when a
+    /// program rings, D-96).
     pub scan_period: Duration,
     /// Print what happens to stderr.
     pub verbose: bool,
@@ -110,12 +111,13 @@ impl ClockPolicy {
 const CLOCK_GRACE: Duration = Duration::from_secs(2);
 
 impl GatewayConfig {
-    /// Default settings: records read every 100 ms, quiet.
+    /// Default settings: told when records change (D-96) and looked at every second anyway,
+    /// quiet.
     pub fn new(domain: Domain, zenoh: Config) -> Self {
         GatewayConfig {
             domain,
             zenoh,
-            scan_period: Duration::from_millis(100),
+            scan_period: Duration::from_secs(1),
             verbose: false,
             host: None,
             clock: ClockPolicy::Auto,
@@ -212,7 +214,7 @@ pub struct Stats {
 /// A running gateway. Stops when dropped.
 #[derive(Debug)]
 pub struct Gateway {
-    stop: Arc<AtomicBool>,
+    stop: Arc<crom_shm::Stop>,
     counters: Arc<Counters>,
     thread: Option<JoinHandle<()>>,
     zid: String,
@@ -251,11 +253,15 @@ impl Gateway {
             .ok_or(GatewayError::AlreadyRunning)?;
         let session = Session::open(&config.zenoh).map_err(GatewayError::Session)?;
         let zid = session.zid();
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(crom_shm::Stop::new());
         let counters = Arc::new(Counters::default());
 
-        // What wakes the control thread before its time: something changed outside.
-        let news: Arc<(Mutex<bool>, Condvar)> = Arc::new((Mutex::new(false), Condvar::new()));
+        // What wakes the control thread (D-96): the bell of the domain, rung by whatever
+        // changes (records, deaths, pins, and here what changes outside).
+        let news = Arc::new(
+            crom_shm::Epoch::open(config.domain.shm_dir())
+                .map_err(|e| GatewayError::Io(std::io::Error::other(e.to_string())))?,
+        );
         // Every graph entity that is not ours, by its token.
         let external: Arc<Mutex<BTreeMap<String, Entity>>> = Arc::new(Mutex::new(BTreeMap::new()));
         let (ext, own_zid, changed) = (external.clone(), zid.clone(), news.clone());
@@ -276,8 +282,7 @@ impl Gateway {
                 }
                 drop(map);
                 // A subscriber that just arrived gets its data now, not a scan later.
-                *changed.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
-                changed.1.notify_one();
+                changed.ring_daemon();
             })
             .map_err(GatewayError::Session)?;
 
@@ -361,16 +366,16 @@ impl Gateway {
         let thread = std::thread::Builder::new()
             .name("cromd-control".into())
             .spawn(move || {
-                while !stop_flag.load(Ordering::SeqCst) {
+                while !stop_flag.stopped() {
+                    // Read before looking: what rings while it looks is not missed.
+                    let seen = news.daemon_bell();
                     state.tick();
-                    // Until the next scan, or until something changes outside. Never
-                    // back to back: a burst of changes is one look, a moment later.
-                    std::thread::sleep(state.config.scan_period.min(REACT_AFTER));
-                    let left = state.config.scan_period.saturating_sub(REACT_AFTER);
-                    let woken = news.0.lock().unwrap_or_else(|e| e.into_inner());
-                    let (mut woken, _) =
-                        news.1.wait_timeout_while(woken, left, |changed| !*changed).unwrap_or_else(|e| e.into_inner());
-                    *woken = false;
+                    // Until something changes (the bell), at most a scan period (what has its
+                    // time: the network, the common clock; and programs that do not ring).
+                    // Never back to back: a burst of changes is one look, a moment later.
+                    if news.wait_daemon(seen, Some(&stop_flag), state.config.scan_period) {
+                        std::thread::sleep(REACT_AFTER);
+                    }
                 }
                 // A pin lasts as long as the daemon; what it said of the clock too.
                 let _ = std::fs::remove_file(state.config.domain.daemon_clock_pin());
@@ -414,7 +419,8 @@ impl Gateway {
 
 impl Drop for Gateway {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        // Woken at once wherever it sleeps (D-96).
+        self.stop.stop();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -435,13 +441,13 @@ struct Local {
 }
 
 struct Outbound {
-    stop: Arc<AtomicBool>,
+    stop: Arc<crom_shm::Stop>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for Outbound {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.stop();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -1034,7 +1040,7 @@ impl State {
                 self.problem(format!("publisher {}", path.display()), &format!("cannot publish {topic} on Zenoh"));
                 continue;
             };
-            let stop = Arc::new(AtomicBool::new(false));
+            let stop = Arc::new(crom_shm::Stop::new());
             let job = Forwarder {
                 base: self.config.domain.shm_dir().to_path_buf(),
                 record,
@@ -1278,7 +1284,7 @@ struct Forwarder {
     record: EndpointRecord,
     publisher: Publisher,
     gid: [u8; 16],
-    stop: Arc<AtomicBool>,
+    stop: Arc<crom_shm::Stop>,
     counters: Arc<Counters>,
 }
 
@@ -1287,16 +1293,17 @@ impl Forwarder {
         let mut reader: Option<SlotReader> = None;
         let mut sequence = 0i64;
         let Ok(slot) = crom_shm::slot_name(&self.record.topic, &self.record.slot) else { return };
-        while !self.stop.load(Ordering::SeqCst) {
+        while !self.stop.stopped() {
             let Some(r) = reader.as_mut() else {
                 // A volatile topic starts from now; a latched one sends what it holds.
                 match SlotReader::connect(&self.base, &slot, &self.record.type_hash.0, self.record.transient_local) {
                     Some(r) => reader = Some(r),
-                    None => std::thread::sleep(RETRY),
+                    None => crate::services::until_slots_change(&self.base, &self.stop),
                 }
                 continue;
             };
-            r.wait(FORWARD_WAIT);
+            // Until data comes, its writer closes, or the forwarder is stopped (D-96).
+            let _ = crom_shm::Reader::wait_any_or(&[r.reader()], None, Some(&self.stop), FORWARD_WAIT);
             // Every message, not only the one that is there when we look, if the writer
             // keeps the ones before.
             let read = r.read(|message, stamp| {

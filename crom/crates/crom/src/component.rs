@@ -22,7 +22,7 @@ use crate::service::{BytesClient, BytesServer, Client, Movable, Server, Service}
 use crate::shape::{Capacity, Class, Shape};
 use crate::Error;
 use crom_core::domain::Domain;
-use crom_core::endpoint::{Direction, EndpointFile, EndpointRecord};
+use crom_core::endpoint::{Direction, EndpointRecord};
 use crom_core::names;
 use crom_idl::cdr::Codec;
 use crom_idl::{Registry, ShareDirs, Source, TypeHash};
@@ -713,7 +713,7 @@ impl<S: Source> Component<S> {
         // Only then the replies, which is what tells a client that the server is there:
         // nothing asked once the server can be seen is thrown away.
         let replies = RawOut::create(&self.domain, reply, shape)?;
-        let file = EndpointFile::publish(&self.domain.endpoints_dir(), &service)?;
+        let file = crate::record::Announced::publish(&self.domain.endpoints_dir(), &service)?;
         Ok(BytesServer::new(requests, replies, Movable::new(&self.domain, service, Some(file), kind)))
     }
 
@@ -724,7 +724,7 @@ impl<S: Source> Component<S> {
         let shape = Shape::new(Class::Requests, capacity, &options, &request.topic)?;
         let replies = RawIn::open(&self.domain, reply).map_err(|e| crate::service::crowded(&service.topic, e))?;
         let requests = RawOut::create(&self.domain, request, shape)?;
-        let file = EndpointFile::publish(&self.domain.endpoints_dir(), &service)?;
+        let file = crate::record::Announced::publish(&self.domain.endpoints_dir(), &service)?;
         Ok(BytesClient::new(requests, replies, Movable::new(&self.domain, service, Some(file), Some(PortKind::Client))))
     }
 

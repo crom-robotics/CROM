@@ -14,13 +14,37 @@
 
 //! Orderly shutdown: SIGINT and SIGTERM become a flag that loops look at.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Duration;
 
 static REQUESTED: AtomicBool = AtomicBool::new(false);
+// Rung with every request, for [`wait`].
+static BELL: AtomicU32 = AtomicU32::new(0);
 
 extern "C" fn on_signal(_signal: libc::c_int) {
-    // Only an atomic store: nothing else is safe inside a signal handler.
+    // An atomic store and a futex wake (one system call, safe in a handler): nothing else.
     REQUESTED.store(true, Ordering::SeqCst);
+    BELL.fetch_add(1, Ordering::SeqCst);
+    crate::futex::wake_all(&BELL);
+}
+
+/// Blocks until a shutdown is requested or `timeout` passes; whether one was requested.
+/// What a main thread sleeps in when it has nothing else to do (D-96).
+pub fn wait(timeout: Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let seen = BELL.load(Ordering::SeqCst);
+        if requested() {
+            return true;
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        if crate::futex::wait(&BELL, seen, left).is_err() {
+            std::thread::sleep(left.min(Duration::from_millis(10)));
+        }
+    }
 }
 
 /// Makes SIGINT and SIGTERM request a shutdown instead of killing the process.
@@ -44,6 +68,8 @@ pub fn requested() -> bool {
 /// Requests a shutdown from the program itself.
 pub fn request() {
     REQUESTED.store(true, Ordering::SeqCst);
+    BELL.fetch_add(1, Ordering::SeqCst);
+    crate::futex::wake_all(&BELL);
 }
 
 /// Forgets a request, for a program that handled it and goes on.

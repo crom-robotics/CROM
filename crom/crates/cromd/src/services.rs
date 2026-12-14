@@ -29,12 +29,13 @@ use crate::gateway::{now_ns, Counters};
 use crate::slot::GatewaySlot;
 use crom::shape::Class;
 use crom_core::endpoint::{Direction, EndpointRecord, REPLY_SUFFIX, REQUEST_SUFFIX};
+use crom_shm::{Epoch, Stop};
 use crom_shm::{HistoryReader, Reader};
 use crom_zenoh::protocol::{topic_key, Attachment, Entity, EntityKind};
 use crom_zenoh::session::{PendingQuery, Queryable, Session};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -51,7 +52,7 @@ const PARK_LIMIT: Duration = Duration::from_secs(10);
 /// announced a moment ago and asks now still finds someone who listens.
 const LINGER: Duration = Duration::from_secs(2);
 /// How long a worker sleeps at most before checking whether it must stop.
-const WAIT: Duration = Duration::from_millis(100);
+const WAIT: Duration = Duration::from_secs(1);
 /// Pause before looking again for a slot that is not there.
 const RETRY: Duration = Duration::from_millis(20);
 /// End of the name of the service that hands out the result of an action.
@@ -93,10 +94,6 @@ impl SlotReader {
 
     pub(crate) fn reader(&self) -> &Reader {
         &self.reader
-    }
-
-    pub(crate) fn wait(&mut self, timeout: Duration) -> bool {
-        self.reader.wait(timeout).unwrap_or(false)
     }
 
     pub(crate) fn writer_alive(&self) -> bool {
@@ -157,15 +154,27 @@ impl Channel {
     }
 }
 
+// Until a slot of the domain comes or goes (its writers move the epoch), the thread is
+// stopped, or a while passes: no looking every few milliseconds for a slot that is not there.
+pub(crate) fn until_slots_change(base: &Path, stop: &Stop) {
+    match Epoch::open(base) {
+        Ok(epoch) => {
+            let seen = epoch.value();
+            let _ = Reader::wait_any_or(&[], Some((&epoch, seen)), Some(stop), WAIT);
+        }
+        Err(_) => std::thread::sleep(RETRY),
+    }
+}
+
 // A thread of the gateway, stopped and joined when dropped.
 struct Worker {
-    stop: Arc<AtomicBool>,
+    stop: Arc<Stop>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Worker {
-    fn start(name: &str, run: impl FnOnce(Arc<AtomicBool>) + Send + 'static) -> std::io::Result<Self> {
-        let stop = Arc::new(AtomicBool::new(false));
+    fn start(name: &str, run: impl FnOnce(Arc<Stop>) + Send + 'static) -> std::io::Result<Self> {
+        let stop = Arc::new(Stop::new());
         let flag = stop.clone();
         let thread = std::thread::Builder::new().name(name.into()).spawn(move || run(flag))?;
         Ok(Worker { stop, thread: Some(thread) })
@@ -174,7 +183,8 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        // Woken at once wherever it waits (D-96).
+        self.stop.stop();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -407,9 +417,9 @@ impl Drop for Served {
 }
 
 // Reads the replies of the local servers of a service.
-fn read_replies(base: PathBuf, wanted: Vec<Slot>, shared: Arc<ServedShared>, stop: Arc<AtomicBool>) {
+fn read_replies(base: PathBuf, wanted: Vec<Slot>, shared: Arc<ServedShared>, stop: Arc<Stop>) {
     let mut readers: Vec<Option<SlotReader>> = wanted.iter().map(|_| None).collect();
-    while !stop.load(Ordering::SeqCst) {
+    while !stop.stopped() {
         for (slot, reader) in wanted.iter().zip(readers.iter_mut()) {
             if reader.is_none() {
                 // From the oldest: a reply written before we got here answers a query too.
@@ -418,10 +428,10 @@ fn read_replies(base: PathBuf, wanted: Vec<Slot>, shared: Arc<ServedShared>, sto
         }
         let connected: Vec<&Reader> = readers.iter().flatten().map(SlotReader::reader).collect();
         if connected.is_empty() {
-            std::thread::sleep(RETRY);
+            until_slots_change(&base, &stop);
             continue;
         }
-        let waited = Reader::wait_any(&connected, None, WAIT);
+        let waited = Reader::wait_any_or(&connected, None, Some(&stop), WAIT);
         drop(connected);
         let mut missing = false;
         for reader in readers.iter_mut() {
@@ -472,13 +482,13 @@ fn read_requests(
     shared: Arc<CalledShared>,
     timeout: Option<Duration>,
     mut readers: BTreeMap<Slot, SlotReader>,
-    stop: Arc<AtomicBool>,
+    stop: Arc<Stop>,
 ) {
     // What a client asked before the service could be seen was asked to nobody: the readers
     // of the clients there were then come connected from there (see `call`).
     let before: BTreeSet<Slot> = locked(&wanted).clone();
     let mut sequence = 0i64;
-    while !stop.load(Ordering::SeqCst) {
+    while !stop.stopped() {
         let now = locked(&wanted).clone();
         readers.retain(|slot, reader| now.contains(slot) && reader.writer_alive());
         for slot in &now {
@@ -490,11 +500,11 @@ fn read_requests(
             }
         }
         if readers.is_empty() {
-            std::thread::sleep(RETRY);
+            until_slots_change(&base, &stop);
             continue;
         }
         let connected: Vec<&Reader> = readers.values().map(SlotReader::reader).collect();
-        let waited = Reader::wait_any(&connected, None, WAIT);
+        let waited = Reader::wait_any_or(&connected, None, Some(&stop), WAIT);
         drop(connected);
         let mut failed = Vec::new();
         for (slot, reader) in readers.iter_mut() {

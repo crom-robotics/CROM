@@ -1002,3 +1002,89 @@ fn the_writers_of_many_topics_come_from_one_reading_and_match_those_of_each() {
         std::fs::remove_file(dir.path().join(name)).unwrap();
     }
 }
+
+#[test]
+fn the_bell_of_the_daemon_and_a_stop_wake_at_once_and_only_then() {
+    use std::time::{Duration, Instant};
+    let dir = TestDir::new("bell");
+    let bell = std::sync::Arc::new(crate::Epoch::open(dir.path()).unwrap());
+    let stop = std::sync::Arc::new(crate::Stop::new());
+    // Nothing rings: it sleeps its time, and says it did not ring.
+    let seen = bell.daemon_bell();
+    let started = Instant::now();
+    assert!(!bell.wait_daemon(seen, Some(&stop), Duration::from_millis(80)));
+    assert!(started.elapsed() >= Duration::from_millis(80));
+    // A ring from another thread wakes it long before its time.
+    let (b, s) = (bell.clone(), stop.clone());
+    let waiter = std::thread::spawn(move || {
+        let seen = b.daemon_bell();
+        let started = Instant::now();
+        let rang = b.wait_daemon(seen, Some(&s), Duration::from_secs(30));
+        (rang, started.elapsed())
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    bell.ring_daemon();
+    let (rang, took) = waiter.join().unwrap();
+    assert!(rang && took < Duration::from_secs(5), "{took:?}");
+    // The counter of the slots is another word: ringing the daemon does not move it.
+    let before = bell.value();
+    bell.ring_daemon();
+    assert_eq!(bell.value(), before, "the readers are not woken by the daemon's bell");
+    // A stop wakes it too, and it says no ring.
+    let (b, s) = (bell.clone(), stop.clone());
+    let waiter = std::thread::spawn(move || b.wait_daemon(b.daemon_bell(), Some(&s), Duration::from_secs(30)));
+    std::thread::sleep(Duration::from_millis(50));
+    let started = Instant::now();
+    stop.stop();
+    assert!(!waiter.join().unwrap());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(stop.stopped());
+    // Once stopped, it does not sleep at all.
+    let started = Instant::now();
+    assert!(!bell.wait_daemon(bell.daemon_bell(), Some(&stop), Duration::from_secs(30)));
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn a_stop_ends_a_wait_for_data_that_never_comes() {
+    use std::time::{Duration, Instant};
+    let dir = TestDir::new("stop-wait");
+    let writer = slot(&dir, 4);
+    let reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    let stop = std::sync::Arc::new(crate::Stop::new());
+    let s = stop.clone();
+    let path = dir.path().to_path_buf();
+    let waiter = std::thread::spawn(move || {
+        let reader = Reader::connect(&path, "/s", &HASH).unwrap();
+        let started = Instant::now();
+        let got = Reader::wait_any_or(&[&reader], None, Some(&s), Duration::from_secs(60)).unwrap();
+        (got, started.elapsed())
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    stop.stop();
+    let (got, took) = waiter.join().unwrap();
+    assert!(!got, "nothing new: stopped");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    // Stopped already: no wait at all; data is still said when there is some.
+    assert!(!Reader::wait_any_or(&[&reader], None, Some(&stop), Duration::from_secs(60)).unwrap());
+    drop(reader);
+    drop(writer);
+}
+
+#[test]
+fn a_shutdown_request_wakes_whoever_waits_for_it() {
+    use std::time::{Duration, Instant};
+    crate::shutdown::clear();
+    let started = Instant::now();
+    assert!(!crate::shutdown::wait(Duration::from_millis(60)));
+    assert!(started.elapsed() >= Duration::from_millis(60));
+    let waiter = std::thread::spawn(|| {
+        let started = Instant::now();
+        (crate::shutdown::wait(Duration::from_secs(30)), started.elapsed())
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    crate::shutdown::request();
+    let (asked, took) = waiter.join().unwrap();
+    assert!(asked && took < Duration::from_secs(5), "{took:?}");
+    crate::shutdown::clear();
+}

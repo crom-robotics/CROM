@@ -1111,7 +1111,13 @@ pub fn clock_pin(domain: &Domain, pin: Option<&str>) -> Result<String, String> {
         ));
     }
     let path = domain.daemon_clock_pin();
-    match pin {
+    // The daemon sleeps until something changes (D-96): told now, not at its next look.
+    let tell = || {
+        if let Ok(bell) = crom_shm::Epoch::open(domain.shm_dir()) {
+            bell.ring_daemon();
+        }
+    };
+    let said = match pin {
         Some(which) => {
             std::fs::write(&path, format!("{which}\n")).map_err(|e| format!("cannot pin the clock: {e}"))?;
             Ok(format!("the clock of domain {} is pinned to {which} while its cromd lives\n", domain.id()))
@@ -1124,7 +1130,9 @@ pub fn clock_pin(domain: &Domain, pin: Option<&str>) -> Result<String, String> {
             }
             Ok(format!("the clock of domain {} follows /clock while a node publishes it\n", domain.id()))
         }
-    }
+    };
+    tell();
+    said
 }
 
 /// `crom generate cpp`: writes the C++ headers of `types` (or, with `all`, of every installed

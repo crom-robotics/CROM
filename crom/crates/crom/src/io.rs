@@ -21,7 +21,7 @@ use crate::run::{Port, PortState};
 use crate::shape::Shape;
 use crate::time::Time;
 use crom_core::domain::Domain;
-use crom_core::endpoint::{EndpointFile, EndpointRecord};
+use crom_core::endpoint::EndpointRecord;
 use crom_idl::cdr::{Codec, Value};
 use crom_idl::TypeHash;
 use crom_shm::{Epoch, HistoryReader, HistoryWriter, Reader, Writer};
@@ -528,7 +528,7 @@ pub(crate) struct RawIn {
     sources: Sources,
     // The clock of the domain: how old a value is, is told by it.
     clock: Clock,
-    _file: EndpointFile,
+    _file: crate::record::Announced,
     // Its place in the control page of its component, where it is asked from outside to
     // point elsewhere; and a switch asked to wait for data on its target, while it waits.
     control: Option<ControlPort>,
@@ -554,7 +554,7 @@ impl RawIn {
             record.transient_local,
             record.local,
         )?;
-        let file = EndpointFile::publish(&domain.endpoints_dir(), &record)?;
+        let file = crate::record::Announced::publish(&domain.endpoints_dir(), &record)?;
         let control = ControlPort::attach(&domain.control_dir(), &record, crom_shm::control::PortKind::Input);
         Ok(RawIn {
             topic: record.topic.as_str().into(),
@@ -626,7 +626,7 @@ impl RawIn {
         candidate.deferred = self.sources.deferred;
         let record = EndpointRecord { topic, ..self.record.clone() };
         // The new record appears before the old one goes: the daemon never sees neither.
-        let file = EndpointFile::publish(&self.endpoints, &record)?;
+        let file = crate::record::Announced::publish(&self.endpoints, &record)?;
         self.topic = record.topic.as_str().into();
         self.record = record;
         self.sources = candidate;
@@ -782,7 +782,7 @@ pub(crate) struct RawOut {
     shape: Shape,
     record: EndpointRecord,
     // Dropped before the writer: the record is gone when closing the slot announces it.
-    _file: EndpointFile,
+    _file: crate::record::Announced,
     writer: Writer,
     // The messages before the latest one, if the options ask for them.
     history: Option<HistoryWriter>,
@@ -841,7 +841,7 @@ impl RawOut {
         domain: &Domain,
         record: EndpointRecord,
         shape: &Shape,
-    ) -> Result<(EndpointRecord, Writer, Option<HistoryWriter>, EndpointFile), Error> {
+    ) -> Result<(EndpointRecord, Writer, Option<HistoryWriter>, crate::record::Announced), Error> {
         let record =
             EndpointRecord { slot: writer_id(), capacity: shape.capacity as u64, fixed: shape.fixed, ..record };
         let base = domain.shm_dir();
@@ -856,7 +856,7 @@ impl RawOut {
         let (writer, history) = shape.create(base, &slot, &record.type_hash.0).map_err(wrap)?;
         // Announced only once the slot really exists, and the change told again: who looked
         // when the slot appeared did not find the record yet.
-        let file = EndpointFile::publish(&domain.endpoints_dir(), &record)?;
+        let file = crate::record::Announced::publish(&domain.endpoints_dir(), &record)?;
         writer.announce();
         Ok((record, writer, history, file))
     }
