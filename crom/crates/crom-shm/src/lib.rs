@@ -177,7 +177,7 @@ pub use status::{
     CYCLE_RUNNING, CYCLE_STOPPED, MAX_ROLE, MAX_STATUS_NAME,
 };
 #[cfg(not(loom))]
-pub use topic::{slot_name, valid_writer_id, writers, Epoch, MAX_WRITER_ID_LEN, WRITER_SEPARATOR};
+pub use topic::{slot_name, valid_writer_id, writers, writers_of, Epoch, MAX_WRITER_ID_LEN, WRITER_SEPARATOR};
 #[cfg(not(loom))]
 pub use trace::{
     scan_traces, Span, TraceReader, TraceWriter, DEFAULT_TRACE_CAPACITY, MAX_SPAN_NAME, MAX_SPAN_NAMES,

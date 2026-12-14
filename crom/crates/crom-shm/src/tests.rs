@@ -973,3 +973,32 @@ fn a_process_reads_its_own_start_as_the_others_do() {
     assert_eq!(crate::proc::start_time(own), theirs);
     assert!(theirs.is_some());
 }
+
+#[test]
+fn the_writers_of_many_topics_come_from_one_reading_and_match_those_of_each() {
+    let dir = TestDir::new("writers-of");
+    // Slot files as writers leave them: odd names, two writers, a temporary, a stranger.
+    let topics = ["/a", "/a/b", "/odd name%#x", "/ñ", "/none"];
+    let made = [("/a", "w1"), ("/a", "w2"), ("/a/b", "w1"), ("/ñ", "z9")];
+    for (topic, writer) in made {
+        std::fs::write(dir.data(&crate::slot_name(topic, writer).unwrap()), b"").unwrap();
+    }
+    std::fs::write(dir.path().join("stranger.data"), b"").unwrap();
+    std::fs::write(dir.path().join(format!("{}.0000000000000001.tmp", encode_name("/a#w3").unwrap())), b"").unwrap();
+    let valid: Vec<&str> = topics.iter().copied().filter(|t| !t.contains('#')).collect();
+    let all = crate::writers_of(dir.path(), valid.iter().copied()).unwrap();
+    for topic in &valid {
+        let one = crate::writers(dir.path(), topic).unwrap();
+        assert_eq!(all.get(*topic).cloned().unwrap_or_default(), one, "{topic}");
+    }
+    assert_eq!(all["/a"], ["w1", "w2"]);
+    assert!(!all.contains_key("/none"), "a topic without slots is absent");
+    assert!(!all.contains_key("/a/b") || all["/a/b"] == ["w1"], "a topic that begins as another is its own");
+    // A topic with the separator is refused, as by `writers`; no topics, nothing; no directory, nothing.
+    assert!(crate::writers_of(dir.path(), ["/odd name%#x"]).is_err());
+    assert!(crate::writers_of(dir.path(), std::iter::empty()).unwrap().is_empty());
+    assert!(crate::writers_of(&dir.path().join("missing"), ["/a"]).unwrap().is_empty());
+    for name in dir.files() {
+        std::fs::remove_file(dir.path().join(name)).unwrap();
+    }
+}

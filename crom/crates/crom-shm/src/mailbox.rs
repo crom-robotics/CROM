@@ -31,8 +31,14 @@ use std::time::{Duration, Instant};
 const MAGIC: u32 = 0x424d_5243; // "CRMB"
 const VERSION: u32 = 1;
 
-/// Longest request, and longest answer, in bytes.
+/// Longest request, and longest answer carried in the mailbox itself, in bytes. A longer
+/// answer goes in a file next to it, which the requester reads and removes: whole, never cut.
 pub const MAX_MAILBOX_TEXT: usize = 64 * 1024;
+
+// What `OFF_OK` says: done or failed, with the text in the mailbox or in a file it names.
+const DONE: u64 = 1;
+const DONE_IN_FILE: u64 = 2;
+const FAILED_IN_FILE: u64 = 3;
 
 const OFF_MAGIC: usize = 0;
 const OFF_VERSION: usize = 4;
@@ -94,6 +100,9 @@ pub struct Mailbox {
     page: Page,
     path: PathBuf,
     taken: AtomicU64,
+    // The file of the last long answer: gone at the next answer (read by then, or never
+    // to be: its requester gave up) and with the mailbox.
+    long: std::sync::Mutex<Option<PathBuf>>,
 }
 
 impl std::fmt::Debug for Mailbox {
@@ -120,7 +129,12 @@ impl Mailbox {
                 return Err(e);
             }
         };
-        let mailbox = Mailbox { page: Page { map }, path: path.to_path_buf(), taken: AtomicU64::new(0) };
+        let mailbox = Mailbox {
+            page: Page { map },
+            path: path.to_path_buf(),
+            taken: AtomicU64::new(0),
+            long: std::sync::Mutex::new(None),
+        };
         let pid = proc::own_pid();
         mailbox.page.w64(OFF_PID).store(u64::from(pid), SeqCst);
         mailbox.page.w64(OFF_START).store(proc::start_time(pid).unwrap_or(0), SeqCst);
@@ -165,13 +179,43 @@ impl Mailbox {
         }
     }
 
-    /// Answers request `seq`: done, or failed with the reason in `text`.
+    /// Answers request `seq`: done, or failed with the reason in `text`, whatever its length.
     pub fn answer(&self, seq: u64, ok: bool, text: &str) {
-        self.page.put(OFF_ANSWER, text);
-        self.page.w64(OFF_OK).store(u64::from(ok), SeqCst);
+        let mut long = self.long.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(left) = long.take() {
+            let _ = std::fs::remove_file(left);
+        }
+        let (code, text) = if text.len() <= MAX_MAILBOX_TEXT {
+            (u64::from(ok), text.to_string())
+        } else {
+            let file = answer_file(&self.path, seq);
+            match write_private(&file, text) {
+                Ok(()) => {
+                    *long = Some(file.clone());
+                    (if ok { DONE_IN_FILE } else { FAILED_IN_FILE }, file.to_string_lossy().into_owned())
+                }
+                Err(e) => (0, format!("the answer ({} bytes) does not fit and cannot be written: {e}", text.len())),
+            }
+        };
+        self.page.put(OFF_ANSWER, &text);
+        self.page.w64(OFF_OK).store(code, SeqCst);
         self.page.w64(OFF_ANSWERED).store(seq, SeqCst);
         ring(self.page.w32(OFF_ANSWER_BELL));
     }
+}
+
+// Where a long answer to request `seq` of the mailbox at `path` goes.
+fn answer_file(path: &Path, seq: u64) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".answer.{seq}"));
+    path.with_file_name(name)
+}
+
+fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let _ = std::fs::remove_file(file);
+    let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?;
+    f.write_all(text.as_bytes())
 }
 
 fn ring(bell: &AtomicU32) {
@@ -181,6 +225,9 @@ fn ring(bell: &AtomicU32) {
 
 impl Drop for Mailbox {
     fn drop(&mut self) {
+        if let Some(left) = self.long.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = std::fs::remove_file(left);
+        }
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -275,7 +322,25 @@ pub fn ask(
         let rung = bell.load(SeqCst);
         if page.w64(OFF_ANSWERED).load(SeqCst) == seq {
             let text = page.get(OFF_ANSWER);
-            break Ok(if page.w64(OFF_OK).load(SeqCst) == 1 { Ok(text) } else { Err(text) });
+            break Ok(match page.w64(OFF_OK).load(SeqCst) {
+                DONE => Ok(text),
+                code @ (DONE_IN_FILE | FAILED_IN_FILE) => {
+                    // Only the file of this answer, next to the mailbox: nothing else is read.
+                    let file = answer_file(path, seq);
+                    let read = if Path::new(&text) == file {
+                        std::fs::read_to_string(&file).map_err(|e| format!("cannot read the answer: {e}"))
+                    } else {
+                        Err("the answer names a file that is not its own".to_string())
+                    };
+                    let _ = std::fs::remove_file(&file);
+                    match read {
+                        Ok(whole) if code == DONE_IN_FILE => Ok(whole),
+                        Ok(whole) => Err(whole),
+                        Err(e) => Err(e),
+                    }
+                }
+                _ => Err(text),
+            });
         }
         if !alive() {
             break Err(MailboxError::Dead);
@@ -299,6 +364,54 @@ mod tests {
 
     fn path(what: &str) -> PathBuf {
         std::env::temp_dir().join(format!("crom-mailbox-{what}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn an_answer_longer_than_the_mailbox_comes_whole_and_leaves_nothing_behind() {
+        let p = path("long");
+        let mb = Arc::new(Mailbox::create(&p).unwrap());
+        let owner = mb.clone();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let s = stop.clone();
+        // The picture of a robot: hundreds of kilobytes.
+        let big = |n: usize| (0..n).map(|i| char::from(b'a' + (i % 26) as u8)).collect::<String>();
+        let worker = std::thread::spawn(move || {
+            while !s.load(SeqCst) {
+                if let Some((seq, text)) = owner.wait(Duration::from_millis(20)) {
+                    let (ok, n) = match text.strip_prefix("fail ") {
+                        Some(n) => (false, n.parse().unwrap()),
+                        None => (true, text.parse().unwrap()),
+                    };
+                    owner.answer(seq, ok, &big(n));
+                }
+            }
+        });
+        for n in [MAX_MAILBOX_TEXT, MAX_MAILBOX_TEXT + 1, 3 * MAX_MAILBOX_TEXT + 5, 1 << 20] {
+            assert_eq!(ask(&p, &n.to_string(), Duration::from_secs(5)).unwrap(), Ok(big(n)), "{n}");
+        }
+        let n = MAX_MAILBOX_TEXT * 2;
+        assert_eq!(ask(&p, &format!("fail {n}"), Duration::from_secs(5)).unwrap(), Err(big(n)));
+        let leftovers = || {
+            std::fs::read_dir(p.parent().unwrap())
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with(&format!("{}.answer.", p.file_name().unwrap().to_string_lossy()))
+                })
+                .count()
+        };
+        assert_eq!(leftovers(), 0, "the requester removes what it read");
+        stop.store(true, SeqCst);
+        worker.join().unwrap();
+        // A requester that gave up: its long answer is gone at the next one, or with the mailbox.
+        assert!(matches!(ask(&p, "x", Duration::from_millis(50)), Err(MailboxError::Timeout)));
+        let (seq, _) = mb.take().unwrap();
+        mb.answer(seq, true, &big(MAX_MAILBOX_TEXT + 10));
+        assert_eq!(leftovers(), 1);
+        drop(mb);
+        assert_eq!(leftovers(), 0, "nothing stays after the owner");
     }
 
     #[test]

@@ -68,10 +68,12 @@ impl Picture {
         let (records, services): (Vec<EndpointRecord>, Vec<EndpointRecord>) =
             found.into_iter().partition(|r| matches!(r.direction, Direction::Publisher | Direction::Subscription));
         let base = domain.shm_dir();
+        // The directory is read once for all the topics (a Pi has hundreds of slots).
         let slots_of = |topics: BTreeSet<&str>| {
             let mut slots = Vec::new();
-            for topic in topics {
-                for writer in crom_shm::writers(base, topic).unwrap_or_default() {
+            for (topic, writers) in crom_shm::writers_of(base, topics).unwrap_or_default() {
+                let topic = topic.as_str();
+                for writer in writers {
                     let Ok(name) = crom_shm::slot_name(topic, &writer) else { continue };
                     // A slot may go away while we look: it is simply not there any more.
                     if let Ok(info) = crom_shm::inspect(base, &name) {

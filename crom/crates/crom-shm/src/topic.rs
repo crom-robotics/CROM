@@ -87,6 +87,42 @@ pub fn writers(base: &Path, topic: &str) -> Result<Vec<String>> {
     Ok(ids)
 }
 
+/// The writers of each of `topics` (as [`writers`] gives them), reading the directory once:
+/// what tools use to look at every topic of a domain, which on a small computer with
+/// hundreds of slots costs a reading per topic otherwise. A topic without slots is absent.
+pub fn writers_of<'a>(
+    base: &Path,
+    topics: impl IntoIterator<Item = &'a str>,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+    let mut prefixes = std::collections::BTreeMap::new();
+    for topic in topics {
+        if topic.contains(WRITER_SEPARATOR) {
+            return Err(Error::InvalidName);
+        }
+        prefixes.insert(format!("{}%{:02X}", encode_name(topic)?, WRITER_SEPARATOR as u8), topic.to_string());
+    }
+    let entries = match std::fs::read_dir(base) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(err) => return Err(Error::Io(err)),
+    };
+    let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for entry in entries {
+        let name = entry.map_err(Error::Io)?.file_name();
+        let Some(name) = name.to_str().and_then(|n| n.strip_suffix(".data")) else { continue };
+        // The separator is encoded, so the prefix of a topic is all of the name before it.
+        let Some(at) = name.find(&format!("%{:02X}", WRITER_SEPARATOR as u8)) else { continue };
+        let (prefix, id) = (&name[..at + 3], &name[at + 3..]);
+        if let Some(topic) = prefixes.get(prefix).filter(|_| valid_writer_id(id)) {
+            out.entry(topic.clone()).or_default().push(id.to_string());
+        }
+    }
+    for ids in out.values_mut() {
+        ids.sort();
+    }
+    Ok(out)
+}
+
 /// The change counter of a base directory, shared by every process using it.
 pub struct Epoch {
     map: Map,
