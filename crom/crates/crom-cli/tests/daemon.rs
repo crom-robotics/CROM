@@ -62,6 +62,11 @@ impl Test {
 
 impl Drop for Test {
     fn drop(&mut self) {
+        // A failure tells what the daemon said before its directory goes.
+        if std::thread::panicking() {
+            let log = std::fs::read_to_string(self.dir.join(".cromd.log")).unwrap_or_else(|e| format!("({e})"));
+            eprintln!("--- .cromd.log of domain {} ---\n{log}--- end ---", self.id);
+        }
         // Whatever happened, no daemon of the test is left behind.
         let (_, text) = self.crom(&["stop", "--timeout", "2"]);
         let _ = text;

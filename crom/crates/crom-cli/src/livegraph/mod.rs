@@ -30,6 +30,7 @@ use layout::Layout;
 use model::{Health, LinkKind, Model};
 use render::{Motion, Selected};
 use std::io::Write;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How often the system is looked at, and how far back the rates are measured.
@@ -253,7 +254,30 @@ pub fn run(domain: &Domain, all: bool) -> Result<(), String> {
     crom::shutdown::install().map_err(|e| e.to_string())?;
     let terminal = Terminal::enter()?;
     let start = Instant::now();
-    let mut views: Vec<View> = vec![View::take(domain)?];
+    // The other machines are asked by a thread of their own: one that does not answer
+    // makes the map wait for nothing, it only keeps what it said last.
+    let machines = Arc::new(Mutex::new(Vec::<View>::new()));
+    let (_stop, stopped) = mpsc::channel::<()>();
+    {
+        let (machines, domain) = (machines.clone(), domain.clone());
+        std::thread::spawn(move || loop {
+            let mut got: Vec<View> = crom::remote::pictures(&domain).into_iter().map(View::of_picture).collect();
+            got.sort_by(|a, b| a.host.cmp(&b.host));
+            *machines.lock().unwrap_or_else(|e| e.into_inner()) = got;
+            // Until the next look, or until the map is closed (the sender goes).
+            if !matches!(stopped.recv_timeout(LOOK_EVERY), Err(mpsc::RecvTimeoutError::Timeout)) {
+                break;
+            }
+        });
+    }
+    let take = || -> Result<View, String> {
+        let mut view = View::take(domain)?;
+        if view.outside.is_some() {
+            view.machines = machines.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        }
+        Ok(view)
+    };
+    let mut views: Vec<View> = vec![take()?];
     let mut looked = Instant::now();
     let mut state = State { selected: None, scroll: (0, 0), paused: false, all, filter: String::new(), typing: None };
     loop {
@@ -261,7 +285,7 @@ pub fn run(domain: &Domain, all: bool) -> Result<(), String> {
             break;
         }
         if looked.elapsed() >= LOOK_EVERY {
-            views.push(View::take(domain)?);
+            views.push(take()?);
             looked = Instant::now();
             // Keep what the rates are measured against, and no more.
             let newest = views.last().map_or(0, |v| v.mono_ns);

@@ -189,7 +189,7 @@ pub fn model(before: Option<&View>, now: &View, all: bool) -> Model {
         ));
     }
     for (name, pids) in &pids {
-        let alive = pids.iter().any(|pid| monitor::alive(*pid));
+        let alive = pids.iter().any(|pid| now.is_alive(*pid));
         let mine = cycles.get(name).map(Vec::as_slice).unwrap_or(&[]);
         let mut health = if alive { Health::Ok } else { Health::Bad };
         let mut detail = vec![format!(
@@ -413,7 +413,7 @@ pub fn model(before: Option<&View>, now: &View, all: bool) -> Model {
     let mut servers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut clients: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for r in &now.services {
-        if !monitor::alive(r.pid) {
+        if !now.is_alive(r.pid) {
             continue;
         }
         let side = if r.direction == Direction::ServiceServer { &mut servers } else { &mut clients };
@@ -501,12 +501,44 @@ pub fn model(before: Option<&View>, now: &View, all: bool) -> Model {
         }
     }
 
+    // The other machines, as their daemons tell (D-95): their components with their own
+    // health, in place of the grey boxes cromd sees, and the links among them there. What
+    // they have with the outside is drawn from here already, so it is not taken again.
+    let mut told: BTreeSet<String> = BTreeSet::new();
+    for machine in &now.machines {
+        let Some(host) = machine.host.as_deref() else { continue };
+        let was = before.and_then(|b| b.machines.iter().find(|m| m.host == machine.host));
+        let theirs = model(was, machine, all);
+        let named = |id: &str| format!("{id} [crom@{host}]");
+        for b in theirs.boxes.into_iter().filter(|b| b.kind == BoxKind::Component) {
+            let id = named(&b.id);
+            let mut lines = b.lines;
+            if let Some(summary) = lines.get_mut(1) {
+                *summary = format!("{summary} @{host}");
+            }
+            let mut detail = b.detail;
+            if let Some(first) = detail.first_mut() {
+                *first = format!("{first} (on {host})");
+            }
+            told.insert(id.clone());
+            boxes.insert(id.clone(), NodeBox { id, kind: BoxKind::OtherCrom, lines, health: b.health, detail });
+        }
+        for l in theirs.links {
+            let (from, to) = (named(&l.from), named(&l.to));
+            if told.contains(&from) && told.contains(&to) {
+                links.push(Link { from, to, ..l });
+            }
+        }
+    }
+
     let links = merge(links);
 
     // A box with nothing to say and nothing to connect is left out (a node of the tools).
     let linked: BTreeSet<&str> = links.iter().flat_map(|l| [l.from.as_str(), l.to.as_str()]).collect();
-    let boxes =
-        boxes.into_values().filter(|b| b.kind == BoxKind::Component || linked.contains(b.id.as_str())).collect();
+    let boxes = boxes
+        .into_values()
+        .filter(|b| b.kind == BoxKind::Component || told.contains(&b.id) || linked.contains(b.id.as_str()))
+        .collect();
     let unreached = now.network.as_ref().filter(|n| !n.reached).map(|n| {
         let more = if n.security.starts_with("off") { "" } else { ", security on: crom security says how" };
         format!("cromd does not reach the router ({}): nothing outside this machine is seen{more}", n.at)

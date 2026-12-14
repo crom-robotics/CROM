@@ -120,10 +120,10 @@ fn run() -> Result<(), String> {
                 GraphMode::Dot => print!("{}", monitor::graph(&View::take_all(&domain)?, true)),
                 GraphMode::Once => {
                     // Rates need two looks.
-                    let before = View::take(&domain)?;
+                    let before = View::take_all(&domain)?;
                     std::thread::sleep(Duration::from_millis(500));
                     let colors = terminal && std::env::var_os("NO_COLOR").is_none();
-                    print!("{}", crom_cli::livegraph::picture(Some(&before), &View::take(&domain)?, all, colors));
+                    print!("{}", crom_cli::livegraph::picture(Some(&before), &View::take_all(&domain)?, all, colors));
                 }
             }
         }

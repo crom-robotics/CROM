@@ -120,3 +120,71 @@ fn the_topics_of_another_machine_have_their_own_table() {
     let chatter = theirs.lines().find(|l| l.starts_with("/chatter")).unwrap_or_else(|| panic!("{top}"));
     assert!(chatter.contains("test_msgs/msg/Text"), "{chatter}");
 }
+
+// What the daemon here sees of the robot on the network: its two components, grey boxes.
+fn seen_from_here(view: &mut View) {
+    use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
+    let entry = |node: &str, kind: GraphKind| GraphEntry {
+        kind,
+        host: "robot-b".into(),
+        session: "robot-session".into(),
+        node: node.into(),
+        name: "/chatter".into(),
+        ros_type: "test_msgs/msg/Text".into(),
+    };
+    view.outside = Some(GraphSnapshot {
+        daemon_pid: std::process::id(),
+        host: "here".into(),
+        entries: vec![entry("/talker", GraphKind::Publisher), entry("/listener", GraphKind::Subscription)],
+    });
+}
+
+#[test]
+fn the_live_map_shows_the_components_of_another_machine_with_their_health_and_links() {
+    use crom_cli::livegraph::model::{model, BoxKind, Health};
+    let here = dir("live");
+    let mut view = View::take(&Domain::with_dir(13, &here.0).unwrap()).unwrap();
+    seen_from_here(&mut view);
+    // Without what the robot told: nothing of it, since nothing here is joined to it.
+    let unseen = model(None, &view, false);
+    assert!(unseen.boxes.iter().all(|b| !b.id.contains("robot-b")), "{unseen:?}");
+
+    view.machines.push(View::of_picture(robot()));
+    let map = model(None, &view, false);
+    // One box per component, the same the daemon names, now with its own figures.
+    for name in ["/talker", "/listener"] {
+        let boxes: Vec<_> = map.boxes.iter().filter(|b| b.id.starts_with(name)).collect();
+        assert_eq!(boxes.len(), 1, "{name}: {boxes:?}");
+        let b = boxes[0];
+        assert_eq!(b.id, format!("{name} [crom@robot-b]"));
+        assert_eq!(b.kind, BoxKind::OtherCrom);
+        assert_ne!(b.health, Health::Outside, "{b:?}");
+        assert!(b.lines[1].ends_with("@robot-b"), "{b:?}");
+        assert!(b.detail[0].contains("(on robot-b)"), "{b:?}");
+    }
+    // The connection the robot has inside, by its shared memory.
+    assert!(
+        map.links
+            .iter()
+            .any(|l| l.name == "/chatter" && l.from == "/talker [crom@robot-b]" && l.to == "/listener [crom@robot-b]"),
+        "{:?}",
+        map.links
+    );
+    // Nothing of the robot is said twice, and no "nobody" comes from its side.
+    assert!(map.boxes.iter().all(|b| b.kind != BoxKind::Nobody), "{:?}", map.boxes);
+}
+
+#[test]
+fn in_the_live_map_a_component_dead_on_its_machine_is_dead_though_its_pid_lives_here() {
+    use crom_cli::livegraph::model::{model, Health};
+    let here = dir("live-dead");
+    let mut view = View::take(&Domain::with_dir(13, &here.0).unwrap()).unwrap();
+    seen_from_here(&mut view);
+    let mut p = robot();
+    p.alive.remove(&std::process::id());
+    view.machines.push(View::of_picture(p));
+    let map = model(None, &view, false);
+    let listener = map.boxes.iter().find(|b| b.id == "/listener [crom@robot-b]").unwrap_or_else(|| panic!("{map:?}"));
+    assert_eq!(listener.health, Health::Bad, "{listener:?}");
+    assert!(listener.lines[1].starts_with("dead"), "{listener:?}");
+}
