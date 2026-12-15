@@ -144,6 +144,38 @@ impl Shape {
         })
     }
 
+    /// Bytes it takes in the store: its slot and its history, with the formulas of the
+    /// store itself (D-102).
+    pub fn bytes(&self) -> u64 {
+        let slot = crom_shm::slot_bytes(self.capacity, self.buffers).unwrap_or(usize::MAX);
+        let history = match self.history {
+            0 => 0,
+            n => crom_shm::history_bytes(self.capacity.max(1), n as usize).unwrap_or(usize::MAX),
+        };
+        (slot as u64).saturating_add(history as u64)
+    }
+
+    /// The most it can come to take: as it is if fixed; growing, at its largest message
+    /// with a buffer for every reader. `None` when nothing bounds its messages.
+    pub fn most_bytes(&self) -> Option<u64> {
+        if self.fixed {
+            return Some(self.bytes());
+        }
+        let largest = self.limit?.max(self.capacity).min(crom_shm::MAX_CAPACITY);
+        // The history keeps its bytes, not its count (see `for_message`).
+        let history = match self.history {
+            0 => 0,
+            n => (u128::from(n) * self.capacity as u128 / largest.max(1) as u128).max(1) as u32,
+        };
+        Some(Shape { capacity: largest, buffers: self.readers + 2, history, ..*self }.bytes())
+    }
+
+    /// What it takes once a real-time cycle fixes it (D-85); `None` when it cannot be
+    /// fixed (its type has no largest size and no capacity was declared).
+    pub fn realtime_bytes(&self) -> Option<u64> {
+        self.fixed_for_realtime("").ok().map(|s| s.bytes())
+    }
+
     /// The shape after a message of `len` bytes did not fit; `None` if fixed, or larger
     /// than any message can be.
     pub fn for_message(self, len: usize) -> Option<Shape> {

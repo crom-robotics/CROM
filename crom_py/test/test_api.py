@@ -1538,6 +1538,11 @@ def test_a_component_takes_its_parameters_from_the_arguments_it_is_given(domain,
     assert fast.param('max_speed', 1.0).get() == 2.5
     assert slow.param('max_speed', 1.0).get() == 0.25
     assert bare.param('max_speed', 1.0).get() == 1.0
+    # A required one: given, its value; not given, the component cannot have it.
+    assert fast.param('max_speed', 0.0, required=True).get() == 2.5
+    with pytest.raises(crom.Error) as caught:
+        bare.param('radius', 0.0, required=True)
+    assert '-p radius:=<value>' in str(caught.value)
     for wrong in ('prog -p a:=1', b'prog', [7], ['pr\0og']):
         with pytest.raises(crom.Error) as caught:
             crom.Component('wrong', arguments=wrong)

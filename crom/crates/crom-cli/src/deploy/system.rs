@@ -118,6 +118,8 @@ pub struct Machine {
     pub cromd: Scheduling,
     /// How many processors it has, when said (D-99: what crom check plans on).
     pub cores: Option<u32>,
+    /// The size of its `/dev/shm`, as `2G` (D-102: what its slots fit in).
+    pub shm: Option<u64>,
 }
 
 /// How the daemon of a machine is scheduled and limited.
@@ -543,6 +545,20 @@ impl ScheduleDecl {
     }
 }
 
+/// Bytes of a size as systemd writes it (`512M`, `2G`, `4096`); `None` if it is not one.
+pub fn size_bytes(text: &str) -> Option<u64> {
+    let digits = text.trim_end_matches(['K', 'M', 'G', 'T']);
+    let unit = match &text[digits.len()..] {
+        "" => 1u64,
+        "K" => 1 << 10,
+        "M" => 1 << 20,
+        "G" => 1 << 30,
+        "T" => 1 << 40,
+        _ => return None,
+    };
+    digits.parse::<u64>().ok().filter(|n| *n > 0).and_then(|n| n.checked_mul(unit))
+}
+
 // `budgets: { /controller_node:rt: 2ms }`: activities and how long their step takes at most.
 fn budgets(node: &Yaml, errors: &mut Vec<String>) -> std::collections::BTreeMap<String, std::time::Duration> {
     let mut out = std::collections::BTreeMap::new();
@@ -622,7 +638,7 @@ impl Machine {
         let f = Fields::new(
             &at,
             node,
-            &["ssh", "platform", "root", "clock", "time_reference", "network", "processes", "cromd", "cores"],
+            &["ssh", "platform", "root", "clock", "time_reference", "network", "processes", "cromd", "cores", "shm"],
             errors,
         )?;
         let ssh = f.required("ssh", errors).unwrap_or_default();
@@ -685,6 +701,13 @@ impl Machine {
         }
         let processes = in_order(&at, processes, errors);
         let cores = f.number("cores", (1u32, 4096u32), errors);
+        let shm = f.scalar("shm", errors).and_then(|text| {
+            let bytes = size_bytes(&text);
+            if bytes.is_none() {
+                errors.push(format!("{at}.shm: '{text}' is not as 512M or 2G"));
+            }
+            bytes
+        });
         let at_cromd = format!("{at}.cromd");
         let cromd = match f.map.get("cromd") {
             None => Scheduling::default(),
@@ -705,6 +728,7 @@ impl Machine {
             processes,
             cromd,
             cores,
+            shm,
         })
     }
 }

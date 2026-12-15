@@ -80,6 +80,20 @@ impl std::fmt::Debug for HistoryWriter {
     }
 }
 
+/// Bytes the history of a slot takes with room for about `depth` messages of `max_payload`
+/// bytes: what it adds in the store (D-102). `None` when it cannot be made.
+#[must_use]
+pub fn history_bytes(max_payload: usize, depth: usize) -> Option<usize> {
+    if max_payload == 0 || max_payload > MAX_HISTORY_PAYLOAD || depth == 0 || depth > MAX_HISTORY_DEPTH {
+        return None;
+    }
+    let record = RECORD_HEADER + padded(max_payload as u64);
+    // Never less than four of the largest: a reader needs the writer to stay away from what
+    // it is copying for two of them.
+    let ring = record * (depth as u64 + 1).max(4);
+    usize::try_from(OFF_DATA as u64 + ring).ok()
+}
+
 impl HistoryWriter {
     /// Creates the history at `path`, with room for about `depth` messages of
     /// `max_payload` bytes (and for more of them when they are smaller).
@@ -87,11 +101,8 @@ impl HistoryWriter {
         if max_payload == 0 || max_payload > MAX_HISTORY_PAYLOAD || depth == 0 || depth > MAX_HISTORY_DEPTH {
             return Err(Error::InvalidName);
         }
-        let record = RECORD_HEADER + padded(max_payload as u64);
-        // Never less than four of the largest: a reader needs the writer to stay away
-        // from what it is copying for two of them.
-        let ring = record * (depth as u64 + 1).max(4);
-        let size = usize::try_from(OFF_DATA as u64 + ring).map_err(|_| Error::InvalidName)?;
+        let size = history_bytes(max_payload, depth).ok_or(Error::InvalidName)?;
+        let ring = size as u64 - OFF_DATA as u64;
         let _ = std::fs::remove_file(path);
         let file =
             OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(path).map_err(Error::Io)?;

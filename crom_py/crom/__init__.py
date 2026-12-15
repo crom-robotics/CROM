@@ -1764,7 +1764,7 @@ class Component(_Handle):
         return self._connect(_lib.lib.crom_connect_out, Out, message_type, topic, options)
 
     def param(self, name, default, *, description='', read_only=False, range=None,  # noqa: A002
-              type=None):  # noqa: A002 - the words a person would use
+              type=None, required=False):  # noqa: A002 - the words a person would use
         """Declare a parameter; return its :class:`Param`.
 
         Its value is ``default`` unless one is given from outside (on the command line:
@@ -1772,8 +1772,10 @@ class Component(_Handle):
         float, a str, bytes, or a list of bools, ints, floats or strs. ``type`` says it
         for a default that cannot (an empty list): ``'double_array'``, for example.
         ``range=(min, max)`` are the limits of a number, and ``read_only`` a parameter
-        that nobody changes afterwards. A value that breaks what was declared is refused,
-        at the start or later.
+        that nobody changes afterwards. ``required`` is a parameter with no value of its
+        own: one must be given from outside, or the component is not made (the default only
+        says its type). A value that breaks what was declared is refused, at the start or
+        later.
         """
         text = _lib.text(name, 'the name of the parameter')
         if type is not None and type not in _PARAM_TYPES:
@@ -1786,7 +1788,8 @@ class Component(_Handle):
                 f'parameter {name!r}: {default!r} does not say its type (see the type argument)')
         c_value, _keep = _param_to_c(default, kind, f'parameter {name!r}')
         c_options = _lib.CParamOptions(
-            description=_lib.text(description, 'the description'), read_only=bool(read_only))
+            description=_lib.text(description, 'the description'), read_only=bool(read_only),
+            required=bool(required))
         if range is not None:
             try:
                 low, high = (float(limit) for limit in range)

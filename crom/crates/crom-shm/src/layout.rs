@@ -139,6 +139,13 @@ const _: () = assert!(core::mem::size_of::<RegEntry>() == REG_ENTRY_SIZE);
 const _: () = assert!(core::mem::size_of::<HazHeader>() <= HAZ_SIZE);
 const _: () = assert!(HEADER_SIZE % PAYLOAD_ALIGN == 0 && BUF_HEADER_SIZE % PAYLOAD_ALIGN == 0);
 
+/// Bytes the data segment of a slot takes with room for `n_buffers` messages of `capacity`
+/// bytes: what a slot writes in the store (D-102). `None` when it cannot be made.
+#[must_use]
+pub fn slot_bytes(capacity: usize, n_buffers: u32) -> Option<usize> {
+    Geometry::new(capacity, n_buffers).ok().map(|g| g.total)
+}
+
 /// Sizes and offsets of a data segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Geometry {

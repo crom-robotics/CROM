@@ -19,7 +19,7 @@ import enum
 import math
 import os
 
-ABI_VERSION = 13
+ABI_VERSION = 14
 
 
 class Status(enum.IntEnum):
@@ -163,6 +163,7 @@ class CParamOptions(ctypes.Structure):
         ('description', ctypes.c_char_p),
         ('read_only', ctypes.c_uint8),
         ('has_range', ctypes.c_uint8),
+        ('required', ctypes.c_uint8),
         ('min', ctypes.c_double),
         ('max', ctypes.c_double),
     ]

@@ -98,6 +98,9 @@ struct CycleEntry {
     in_loop: Option<String>,
 }
 
+// What an output takes in the store: now, at most, once fixed for real time.
+type Bytes = (u64, Option<u64>, Option<u64>);
+
 #[derive(Default)]
 struct Registry {
     domain: Option<Domain>,
@@ -105,6 +108,9 @@ struct Registry {
     cycles: Vec<CycleEntry>,
     // The freshness contracts of the inputs, by component and topic.
     max_ages: BTreeMap<(String, String), Duration>,
+    // What each output takes in the store, by component and topic: now, at most, and once
+    // a real-time cycle fixes it (D-102).
+    memory: BTreeMap<(String, String), Bytes>,
     changed: Option<Instant>,
     // A cycle started; the thread that writes the description is there.
     started: bool,
@@ -253,6 +259,14 @@ pub(crate) fn max_age(node: &str, topic: &str, max_age: Option<Duration>) {
         Some(age) => r.max_ages.insert(key, age),
         None => r.max_ages.remove(&key),
     };
+    touch(&mut r);
+}
+
+/// What an output takes in the store (D-102), for the description.
+pub(crate) fn memory(record: &EndpointRecord, shape: &crate::shape::Shape) {
+    let Ok(node) = crom_core::names::node_fqn(&record.namespace, &record.node) else { return };
+    let mut r = registry();
+    r.memory.insert((node, record.topic.clone()), (shape.bytes(), shape.most_bytes(), shape.realtime_bytes()));
     touch(&mut r);
 }
 
@@ -515,6 +529,30 @@ fn text(r: &Registry) -> String {
                 if p.fixed {
                     out.push_str("        fixed: true\n");
                 }
+                // What it takes in the store (D-102): now, at most, once fixed for real time.
+                if let (true, Some((now, most, realtime))) =
+                    (kind == "outputs", r.memory.get(&(fqn.to_string(), name.clone())))
+                {
+                    let _ = writeln!(out, "        bytes: {now}");
+                    if let Some(most) = most {
+                        let _ = writeln!(out, "        bytes_most: {most}");
+                    }
+                    if let Some(realtime) = realtime {
+                        let _ = writeln!(out, "        bytes_realtime: {realtime}");
+                    }
+                }
+            }
+        }
+        // Everything its slots take, those of its services and logs too (D-102). Unbounded
+        // when one of them grows with nothing that bounds it.
+        let all: Vec<&Bytes> =
+            r.memory.iter().filter(|((node, _), _)| node == fqn).map(|(_, m)| m).collect();
+        if !all.is_empty() {
+            let now: u64 = all.iter().map(|m| m.0).sum();
+            let most: Option<u64> = all.iter().map(|m| m.1).sum();
+            let _ = writeln!(out, "    memory:\n      bytes: {now}");
+            if let Some(most) = most {
+                let _ = writeln!(out, "      bytes_most: {most}");
             }
         }
         // Its parameters: their limits under `crom`, their values as a parameter file has them.
@@ -525,7 +563,7 @@ fn text(r: &Registry) -> String {
             .filter_map(|c| c.params.upgrade())
             .flat_map(|p| p.declared())
             .collect();
-        let limited: Vec<_> = params.iter().filter(|p| p.range.is_some() || p.read_only).collect();
+        let limited: Vec<_> = params.iter().filter(|p| p.range.is_some() || p.read_only || p.required).collect();
         if !limited.is_empty() {
             out.push_str("    parameters:\n");
             for p in limited {
@@ -535,6 +573,9 @@ fn text(r: &Registry) -> String {
                 }
                 if p.read_only {
                     out.push_str("        read_only: true\n");
+                }
+                if p.required {
+                    out.push_str("        required: true\n");
                 }
             }
         }

@@ -41,7 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 13;
+pub const ABI_VERSION: u32 = 14;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -2289,6 +2289,8 @@ pub struct crom_param_options_t {
     pub read_only: u8,
     /// 1 if `min` and `max` are its limits.
     pub has_range: u8,
+    /// 1 if it has no value of its own: one must be given from outside.
+    pub required: u8,
     /// The smallest value.
     pub min: f64,
     /// The largest value.
@@ -2382,7 +2384,7 @@ pub unsafe extern "C" fn crom_param_declare(
         };
         let mut options = ParamOptions::new();
         if let Some(given) = given {
-            if given.read_only > 1 || given.has_range > 1 {
+            if given.read_only > 1 || given.has_range > 1 || given.required > 1 {
                 return Err(argument("options: a flag is neither true nor false"));
             }
             if let Some(description) = description.transpose()?.flatten() {
@@ -2393,6 +2395,9 @@ pub unsafe extern "C" fn crom_param_declare(
             }
             if given.has_range == 1 {
                 options = options.range(given.min, given.max);
+            }
+            if given.required == 1 {
+                options = options.required();
             }
         }
         let inner = component?.locked().param_with(name, default, options)?;

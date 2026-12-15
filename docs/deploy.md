@@ -59,6 +59,7 @@ machines:
       export: [/odom, /scan, /tf, /map*]
       import: [/goal_pose, /initialpose]
     cores: 4                # its processors, for crom check (optional)
+    shm: 2G                 # its /dev/shm, for crom check (optional; crom doctor measures it)
     cromd:                  # its daemon: realtime, nice, cpus, memory, as a process (none by default)
       nice: -10
     processes:

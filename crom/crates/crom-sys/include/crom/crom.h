@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 13u
+#define CROM_ABI_VERSION 14u
 
 typedef enum crom_status_t
 {
@@ -970,6 +970,7 @@ typedef struct crom_param_options_t
   const char * description;  /* what it is for; may be null */
   uint8_t read_only;         /* 1: nobody changes it after it is declared */
   uint8_t has_range;         /* 1: `min` and `max` are the limits of a number */
+  uint8_t required;          /* 1: no value of its own: one must be given from outside */
   double min;
   double max;
 } crom_param_options_t;

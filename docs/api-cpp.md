@@ -528,7 +528,9 @@ The default fixes the type: `bool`, `std::int64_t` (an `int` works), `double`,
 `std::string`, or a `std::vector` of one of them (of `std::uint8_t` for bytes). The value
 is the default unless one is given on the command line (`--ros-args -p max_speed:=0.5`, or `--ros-args --params-file robot.yaml` with a parameter file of ROS 2). A
 value that breaks what was declared (another type, out of `range`, a change to a
-`read_only` parameter) is refused: at the declaration and in `set()` it is a `crom::Error`,
+`read_only` parameter) is refused (`required` in the options: no value of its own, one must
+be given from outside, as a parameter declared without a default in rclcpp; `crom check`
+says what is missing or wrong before anything runs): at the declaration and in `set()` it is a `crom::Error`,
 from outside the one who asked is told why. Changes from outside are applied between
 cycles by `run()`; a component with a loop of its own calls `component.serve_parameters()`
 there. Declaring a parameter again the same way gives another handle of it, with the value

@@ -2031,6 +2031,11 @@ TEST(Param, a_component_takes_them_from_the_arguments_it_is_given)
   EXPECT_DOUBLE_EQ(fast.param("max_speed", 1.0).get(), 2.5);
   EXPECT_DOUBLE_EQ(slow.param("max_speed", 1.0).get(), 0.25);
   EXPECT_DOUBLE_EQ(bare.param("max_speed", 1.0).get(), 1.0);
+  // A required one: given, its value; not given, the component cannot have it.
+  crom::ParamOptions required;
+  required.required = true;
+  EXPECT_DOUBLE_EQ(fast.param("max_speed", 0.0, required).get(), 2.5);
+  EXPECT_THROW(bare.param("radius", 0.0, required), crom::Error);
   EXPECT_THROW(
     crom::Component("broken", "/", {"prog", "--ros-args", "--params-file", "/nonexistent/params.yaml"}),
     crom::Error);

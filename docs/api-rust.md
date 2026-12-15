@@ -562,7 +562,11 @@ change to a read-only parameter) is refused: at the declaration it is an
 `Error::Parameter`, from outside the one who asked is told why. A whole number is taken
 where a number is expected, and `[]` for a list of any type. Declaring a parameter again the
 same way gives another handle of it, with the value it has now. `component.param_given(name)`
-tells whether a value was given from outside.
+tells whether a value was given from outside. A parameter with no value of its own, which
+must be given from outside, is declared without a default, as in rclcpp:
+`component.param_required::<f64>("robot_radius")?` (or `ParamOptions::new().required()`);
+without a value given the component is not made, and `crom check` says it before anything
+runs, with values out of range and names nobody declares ([CLI](cli.md#crom-check)).
 
 `get` gives the value, at the cost of one atomic load when nothing changed; `updated`
 tells whether it changed since the last `get`; `set` changes it from inside, checked the

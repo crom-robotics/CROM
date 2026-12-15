@@ -845,6 +845,10 @@ struct ParamOptions
   bool read_only = false;
   /// The smallest and the largest value a number admits, both included.
   std::optional<std::pair<double, double>> range;
+  /// No value of its own: one must be given from outside (`-p` or a parameter file), or
+  /// the component is not made, as a parameter declared without a default in rclcpp. The
+  /// default only says its type.
+  bool required = false;
 };
 
 /// A parameter of a component: a value with a name, a type and limits, that can be read
@@ -2543,6 +2547,7 @@ public:
     c.description = options.description.c_str();
     c.read_only = options.read_only ? 1 : 0;
     c.has_range = options.range ? 1 : 0;
+    c.required = options.required ? 1 : 0;
     c.min = options.range ? options.range->first : 0.0;
     c.max = options.range ? options.range->second : 0.0;
     crom_param_t * handle = nullptr;

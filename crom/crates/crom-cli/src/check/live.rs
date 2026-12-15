@@ -80,7 +80,7 @@ pub fn components(view: &View) -> Vec<Component> {
                 .ports
                 .entry(kind.to_string())
                 .or_default()
-                .insert(port, Port { ros_type, hash, max_age: None, fixed: r.fixed });
+                .insert(port, Port { ros_type, hash, max_age: None, fixed: r.fixed, ..Port::default() });
         }
     }
     for info in &view.cycles {

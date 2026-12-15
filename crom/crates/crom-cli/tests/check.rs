@@ -986,6 +986,8 @@ fn a_system_of_crom_programs_is_checked_from_what_they_declare() {
     assert_eq!(
         text,
         "crom check: 3 components in 3 processes\n\
+         \x20   memory of robot: 33 KiB+ in the store (its /dev/shm is not known: shm: in the file); largest: \
+         /cmd_vel 17 KiB and grows, /scan 17 KiB and grows\n\
          \x20   chain scan_to_cmd (/scan → /controller → /cmd_vel): at most 15ms (limit 15ms)\n\
          fine: 0 errors, 0 warnings\n"
     );

@@ -801,6 +801,7 @@ impl RawOut {
         let (record, writer, history, file) = Self::open(domain, record, &shape)?;
         let clock = Clock::of(domain)?;
         let control = ControlPort::attach(&domain.control_dir(), &record, crom_shm::control::PortKind::Output);
+        crate::describe::memory(&record, &shape);
         Ok(RawOut {
             domain: domain.clone(),
             shape,
@@ -901,6 +902,7 @@ impl RawOut {
         let record = EndpointRecord { grown: self.record.grown.saturating_add(1), ..self.record.clone() };
         let (record, mut writer, history, file) = Self::open(&self.domain, record, &shape)?;
         writer.continue_from(self.writer.seq());
+        crate::describe::memory(&record, &shape);
         self.record = record;
         self.shape = shape;
         // The old record goes before the old slot, whose closing announces it.

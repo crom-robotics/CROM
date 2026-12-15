@@ -268,6 +268,7 @@ pub struct ParamOptions {
     description: String,
     read_only: bool,
     range: Option<(f64, f64)>,
+    required: bool,
 }
 
 impl ParamOptions {
@@ -294,6 +295,15 @@ impl ParamOptions {
         self.range = Some((min, max));
         self
     }
+
+    /// The parameter has no value of its own: one must be given from outside (`-p` or a
+    /// parameter file), or the component is not made, as a parameter declared without a
+    /// default in rclcpp. The default given only says its type. `crom check` says it
+    /// before anything runs (D-102).
+    pub fn required(mut self) -> Self {
+        self.required = true;
+        self
+    }
 }
 
 #[derive(Debug)]
@@ -315,27 +325,57 @@ impl Entry {
     }
 
     fn fits(&self, name: &str, value: ParamValue) -> Result<ParamValue, String> {
-        let given = value.type_name();
-        let value = value
-            .coerced_to(&self.value)
-            .ok_or_else(|| format!("parameter '{name}' is of type {}, not {given}", self.value.type_name()))?;
-        let number = match &value {
-            ParamValue::Integer(v) => Some(*v as f64),
-            ParamValue::Double(v) => Some(*v),
-            _ => None,
-        };
-        if let Some(number) = number {
-            if number.is_nan() {
-                return Err(format!("parameter '{name}' cannot be set to something that is not a number"));
-            }
-            if let Some((min, max)) = self.options.range {
-                if number < min || number > max {
-                    return Err(format!("parameter '{name}' must be between {min} and {max}: {number} is not"));
-                }
+        fits(name, &self.value, self.options.range, value)
+    }
+}
+
+// Whether `value` can be the value of parameter `name`, which is now `current` and admits
+// `range`: the value, made of the type of the parameter, or why not.
+fn fits(name: &str, current: &ParamValue, range: Option<(f64, f64)>, value: ParamValue) -> Result<ParamValue, String> {
+    let given = value.type_name();
+    let value = value
+        .coerced_to(current)
+        .ok_or_else(|| format!("parameter '{name}' is of type {}, not {given}", current.type_name()))?;
+    let number = match &value {
+        ParamValue::Integer(v) => Some(*v as f64),
+        ParamValue::Double(v) => Some(*v),
+        _ => None,
+    };
+    if let Some(number) = number {
+        if number.is_nan() {
+            return Err(format!("parameter '{name}' cannot be set to something that is not a number"));
+        }
+        if let Some((min, max)) = range {
+            if number < min || number > max {
+                return Err(format!("parameter '{name}' must be between {min} and {max}: {number} is not"));
             }
         }
-        Ok(value)
     }
+    Ok(value)
+}
+
+/// Why the value written as `text` (as on the command line or in a parameter file) would
+/// be refused for parameter `name`, declared with `declared` (its type) and `range`; `None`
+/// if it would be taken. What `crom check` asks before anything runs (D-102).
+pub fn refusal(name: &str, declared: &ParamValue, range: Option<(f64, f64)>, text: &str) -> Option<String> {
+    fits(name, declared, range, ParamValue::from_text(text)).err()
+}
+
+/// The parameters the parameter file `text` gives to the node `node_fqn`, as name and value
+/// as written, in its order (as a component takes them).
+pub fn file_parameters(text: &str, node_fqn: &str) -> Result<Vec<(String, String)>, String> {
+    crate::param_file::parameters_for(text, node_fqn)
+}
+
+/// The nodes the parameter file `text` gives parameters to, as written (`/controller`,
+/// `/**`).
+pub fn file_nodes(text: &str) -> Result<Vec<String>, String> {
+    crate::param_file::node_patterns(text)
+}
+
+/// Whether a node of a parameter file (`/**`, `/robot/*`) is the node `node_fqn`.
+pub fn file_node_names(pattern: &str, node_fqn: &str) -> bool {
+    crate::param_file::pattern_names(pattern, node_fqn)
 }
 
 // The parameter services of a node, and where its changes are told.
@@ -368,6 +408,7 @@ pub(crate) struct Declared {
     pub(crate) value: ParamValue,
     pub(crate) range: Option<(f64, f64)>,
     pub(crate) read_only: bool,
+    pub(crate) required: bool,
 }
 
 /// The parameters of one component, shared by the component, the handles of its
@@ -409,6 +450,7 @@ impl ParamShared {
             value: e.value.clone(),
             range: e.options.range,
             read_only: e.options.read_only,
+            required: e.options.required,
         };
         state.entries.iter().map(each).collect()
     }
@@ -553,6 +595,13 @@ impl<S: Source> Component<S> {
         self.param_with(name, default, ParamOptions::new())
     }
 
+    /// Declares a parameter that has no value of its own: one must be given from outside
+    /// (`--ros-args -p name:=value` or a parameter file), or the component is not made. As
+    /// `declare_parameter<T>(name)` without a default in rclcpp.
+    pub fn param_required<T: ParamType + Default>(&mut self, name: &str) -> Result<Param<T>, Error> {
+        self.param_with(name, T::default(), ParamOptions::new().required())
+    }
+
     /// Like [`Component::param`], saying what the parameter admits.
     pub fn param_with<T: ParamType>(
         &mut self,
@@ -594,10 +643,26 @@ impl<S: Source> Component<S> {
         let mut entry = Entry { value: default.clone(), options: ParamOptions::default(), version: 1 };
         entry.options.range = options.range;
         let given = state.overrides.iter().rev().find(|(n, _)| n == name).map(|(_, text)| text.clone());
+        // Describing itself, a program goes on with what it can, so that everything it
+        // declares is said: crom check judges what is given (D-102).
+        let describing = crate::describe::requested();
         let first = match given {
-            Some(text) => entry
-                .fits(name, ParamValue::from_text(&text))
-                .map_err(|reason| parameter_error(name, format!("the value given for it is refused: {reason}")))?,
+            Some(text) => match entry.fits(name, ParamValue::from_text(&text)) {
+                Ok(value) => value,
+                Err(_) if describing => entry.fits(name, default).map_err(|reason| parameter_error(name, reason))?,
+                Err(reason) => {
+                    return Err(parameter_error(name, format!("the value given for it is refused: {reason}")))
+                }
+            },
+            None if options.required && !describing => {
+                return Err(parameter_error(
+                    name,
+                    format!(
+                        "it has no value of its own and none was given: --ros-args -p {name}:=<value>, or in a \
+                         parameter file"
+                    ),
+                ))
+            }
             None => entry.fits(name, default).map_err(|reason| parameter_error(name, reason))?,
         };
         entry.value = first.clone();

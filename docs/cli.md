@@ -264,6 +264,30 @@ It also says:
 Chains count the response time instead of the deadline where it is known, and
 `network:` where they go from one machine to another.
 
+**Parameters and memory.** The parameters are those of a ROS 2 node. What the command line
+of each process gives them (`-p`, `--params-file`) is checked against what its components
+declare:
+- a value of another type or out of range is an error, with where it was given;
+- a parameter declared without a value of its own (required) that nobody gives is an
+  error;
+- a name nobody declares, which a ROS 2 node ignores, is a warning with the name meant;
+- so is a node of a parameter file that is not in the process.
+
+The memory is that of the store, in `/dev/shm`, which counts in the memory of the process
+that writes each slot. Each output says what it takes now and at most (an elastic one, at
+its largest message), and `crom check` adds it up:
+- per process, against its `memory:`, since systemd would end it;
+- per machine, against its `/dev/shm` (`shm:` in the file, or this computer's): over 80 %
+  is a warning, over 100 % an error;
+- an output of a real-time activity whose type has no largest size and no capacity
+  declared is an error before it starts.
+
+```
+    memory of robot: 412 MiB of 1.9 GiB of /dev/shm (21%); largest: /points 256 MiB, /map 48 MiB
+  ! /controller needs parameter robot_radius: give it with -p robot_radius:=<value> or in its parameter file
+  ~ max_sped is given to /controller (in params/nav.yaml), which does not declare it (max_speed?)
+```
+
 ## `crom schedule`
 
 ```

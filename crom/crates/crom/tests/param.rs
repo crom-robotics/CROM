@@ -809,3 +809,44 @@ fn long_answers_of_the_parameters_grow_their_room_and_small_ones_take_little() {
     assert_eq!(text.get(), &other);
     params.clear();
 }
+
+#[test]
+fn a_required_parameter_must_be_given_from_outside() {
+    let t = TestDomain::new();
+    // Nothing given: the component cannot have it, and says how to give it.
+    let mut alone = t.component("alone");
+    let refused = alone.param_required::<f64>("max_speed").err().map(reason).unwrap_or_default();
+    assert!(refused.contains("max_speed") && refused.contains("-p max_speed:=<value>"), "{refused}");
+    // Given on the command line: its value, of the type asked.
+    let mut given = t.component_with("given", &["--ros-args", "-p", "max_speed:=2.5"]);
+    let mut speed = given.param_required::<f64>("max_speed").unwrap();
+    assert_eq!(*speed.get(), 2.5);
+    // Given but of another type: refused as any value that does not fit.
+    let mut wrong = t.component_with("wrong", &["--ros-args", "-p", "max_speed:=fast"]);
+    assert!(wrong.param_required::<f64>("max_speed").is_err());
+    // With options, through param_with: the limits hold for what is given too.
+    let mut limited = t.component_with("limited", &["--ros-args", "-p", "gain:=20.0"]);
+    let options = crom::ParamOptions::new().range(0.0, 10.0).required();
+    assert!(limited.param_with("gain", 0.0, options).is_err());
+}
+
+#[test]
+fn what_crom_check_asks_of_a_value_and_a_file() {
+    use crom::param::{file_node_names, file_nodes, file_parameters, refusal};
+    let number = ParamValue::Double(1.0);
+    assert_eq!(refusal("max_speed", &number, Some((0.0, 5.0)), "2.0"), None);
+    assert!(refusal("max_speed", &number, Some((0.0, 5.0)), "7.0").unwrap().contains("between 0 and 5"));
+    assert!(refusal("max_speed", &number, None, "fast").unwrap().contains("of type double"));
+    // A whole number fits a double; a double does not fit a whole number.
+    assert_eq!(refusal("max_speed", &number, None, "3"), None);
+    assert!(refusal("count", &ParamValue::Integer(1), None, "2.5").is_some());
+    let file =
+        "/controller:\n  ros__parameters:\n    max_speed: 2.0\n/**:\n  ros__parameters:\n    use_sim_time: true\n";
+    assert_eq!(file_nodes(file).unwrap(), ["/controller", "/**"]);
+    assert!(file_node_names("/**", "/anything") && file_node_names("/controller", "/controller"));
+    assert!(!file_node_names("/controler", "/controller"));
+    assert_eq!(
+        file_parameters(file, "/controller").unwrap(),
+        [("max_speed".to_string(), "2.0".to_string()), ("use_sim_time".to_string(), "true".to_string())]
+    );
+}

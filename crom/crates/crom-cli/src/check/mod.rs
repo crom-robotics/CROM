@@ -21,6 +21,7 @@
 
 pub mod collect;
 pub mod live;
+pub mod resources;
 pub mod schedule;
 pub mod timing;
 
@@ -71,6 +72,26 @@ pub struct Port {
     pub max_age: Option<Duration>,
     /// Its memory is reserved whole and never grows (outputs, D-85).
     pub fixed: bool,
+    /// Bytes it takes in the store now, at most, and once a real-time cycle fixes it
+    /// (outputs, D-102); `None` when not said or unbounded.
+    pub bytes: Option<u64>,
+    /// See `bytes`.
+    pub bytes_most: Option<u64>,
+    /// See `bytes`.
+    pub bytes_realtime: Option<u64>,
+}
+
+/// A parameter as a component declares it (D-102).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Declared {
+    /// Its value now, which says its type (`None` when the description does not say it).
+    pub value: Option<crom::ParamValue>,
+    /// The limits of a number.
+    pub range: Option<(f64, f64)>,
+    /// Nobody changes it after it is declared.
+    pub read_only: bool,
+    /// It has no value of its own: one must be given from outside.
+    pub required: bool,
 }
 
 /// A cycle of a component.
@@ -97,7 +118,7 @@ pub struct Cycle {
 }
 
 /// What a component declares.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Component {
     /// Its full name.
     pub fqn: String,
@@ -113,6 +134,10 @@ pub struct Component {
     pub cycles: Vec<Cycle>,
     /// Its ports by kind (one of [`KINDS`]) and name.
     pub ports: BTreeMap<String, BTreeMap<String, Port>>,
+    /// Its parameters, by name (D-102).
+    pub params: BTreeMap<String, Declared>,
+    /// What all its slots take in the store: now, and at most (`None`: unbounded).
+    pub memory: Option<(u64, Option<u64>)>,
 }
 
 impl Component {
@@ -215,6 +240,9 @@ fn port(node: &Yaml, at: &str, kind: &str, errors: &mut Vec<String>) -> Port {
             },
             ("local", Some(_)) => {}
             ("fixed", Some(f)) if kind == "outputs" => port.fixed = f == "true",
+            ("bytes", Some(b)) if kind == "outputs" => port.bytes = b.parse().ok(),
+            ("bytes_most", Some(b)) if kind == "outputs" => port.bytes_most = b.parse().ok(),
+            ("bytes_realtime", Some(b)) if kind == "outputs" => port.bytes_realtime = b.parse().ok(),
             (key, _) => errors.push(format!("{at}: unexpected '{key}'")),
         }
     }
@@ -257,6 +285,24 @@ pub fn read(text: &str, from: &str) -> Result<Vec<Component>, String> {
             continue;
         };
         let mut c = Component { fqn, from: from.to_string(), ..Component::default() };
+        // Its parameters: their values, which say their types, and their limits below.
+        if let Some((_, values)) = map(node, &at, &mut errors).iter().find(|(k, _)| k == "ros__parameters") {
+            for (name, value) in map(values, &format!("{at}.ros__parameters"), &mut errors) {
+                let text = match value {
+                    Yaml::List(items) => {
+                        format!("[{}]", items.iter().map(|i| unquoted(i).into_owned()).collect::<Vec<_>>().join(", "))
+                    }
+                    other => scalar(other).unwrap_or_default(),
+                };
+                let declared = Declared {
+                    value: Some(crom::ParamValue::from_text(&text)),
+                    range: None,
+                    read_only: false,
+                    required: false,
+                };
+                c.params.insert(name.clone(), declared);
+            }
+        }
         for (k, v) in map(crom, &format!("{at}.crom"), &mut errors) {
             let at = format!("{at}.crom.{k}");
             match k.as_str() {
@@ -275,7 +321,43 @@ pub fn read(text: &str, from: &str) -> Result<Vec<Component>, String> {
                         ports.insert(name.clone(), port(node, &format!("{at}.{name}"), kind, &mut errors));
                     }
                 }
-                "parameters" => {}
+                "parameters" => {
+                    for (name, limits) in map(v, &at, &mut errors) {
+                        let at = format!("{at}.{name}");
+                        let mut declared = c.params.remove(name).unwrap_or(Declared {
+                            value: None,
+                            range: None,
+                            read_only: false,
+                            required: false,
+                        });
+                        for (what, value) in map(limits, &at, &mut errors) {
+                            match (what.as_str(), value) {
+                                ("range", Yaml::List(items)) if items.len() == 2 => {
+                                    match (unquoted(&items[0]).parse::<f64>(), unquoted(&items[1]).parse::<f64>()) {
+                                        (Ok(low), Ok(high)) => declared.range = Some((low, high)),
+                                        _ => errors.push(format!("{at}.range: expected [min, max]")),
+                                    }
+                                }
+                                ("read_only", v) => declared.read_only = scalar(v).as_deref() == Some("true"),
+                                ("required", v) => declared.required = scalar(v).as_deref() == Some("true"),
+                                (other, _) => errors.push(format!("{at}: unexpected '{other}'")),
+                            }
+                        }
+                        c.params.insert(name.clone(), declared);
+                    }
+                }
+                "memory" => {
+                    let mut now = None;
+                    let mut most = None;
+                    for (what, value) in map(v, &at, &mut errors) {
+                        match (what.as_str(), scalar(value).and_then(|t| t.parse::<u64>().ok())) {
+                            ("bytes", n) => now = n,
+                            ("bytes_most", n) => most = n,
+                            (other, _) => errors.push(format!("{at}: unexpected '{other}'")),
+                        }
+                    }
+                    c.memory = now.map(|n| (n, most));
+                }
                 other => errors.push(format!("{at}: unexpected '{other}'")),
             }
         }
@@ -340,6 +422,8 @@ pub struct Setup {
     pub cromd_realtime: Vec<(String, u32)>,
     /// What the timing analysis needs of the machines (D-99).
     pub machines: timing::Machines,
+    /// What the check of parameters and memory needs (D-102).
+    pub resources: resources::Resources,
 }
 
 fn matches_any(patterns: &[String], name: &str) -> bool {
@@ -540,6 +624,8 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
     out.extend(scheduled);
     let on: BTreeMap<String, String> = setup.schedule.activation.iter().cloned().collect();
     out.extend(timing::check(cs, &setup.machines, &on));
+    out.extend(resources::parameters(cs, &setup.resources));
+    out.extend(resources::memory(cs, &setup.resources));
     let responses = timing::responses(cs, &setup.machines, &on);
     for chain in &setup.chains {
         out.extend(chain_finding(chain, cs, &tables, &responses));
@@ -923,10 +1009,21 @@ fn setup_of(system: Option<&crate::deploy::system::System>) -> Setup {
             }
             for p in &m.processes {
                 setup.machines.processes.insert((m.name.clone(), p.name.clone()), (p.cpus.clone(), p.realtime));
+                let memory = p.memory.as_deref().and_then(crate::deploy::system::size_bytes);
+                setup
+                    .resources
+                    .processes
+                    .insert((m.name.clone(), p.name.clone()), resources::ProcessFacts { run: p.run.clone(), memory });
+            }
+            if let Some(shm) = m.shm {
+                setup.resources.shm.insert(m.name.clone(), shm);
             }
         }
     }
     // This computer, for what is checked here without a machine.
+    if let Some(shm) = resources::local_shm() {
+        setup.resources.shm.entry(String::new()).or_insert(shm);
+    }
     if let Ok(n) = std::thread::available_parallelism() {
         setup.machines.cores.entry(String::new()).or_insert(u32::try_from(n.get()).unwrap_or(u32::MAX));
     }
@@ -990,6 +1087,7 @@ pub fn checked(
     let mut said = Vec::new();
     if let Some(system) = system {
         let workspace = file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+        setup.resources.root = workspace.to_path_buf();
         let collected = collect::collect(system, workspace, timeout)?;
         said.push(format!("{} process{}", collected.processes, if collected.processes == 1 { "" } else { "es" }));
         setup.components = collected.components;

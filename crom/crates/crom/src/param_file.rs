@@ -402,6 +402,37 @@ fn collect(path: &mut Vec<String>, node: &Node, fqn: &[&str], into: &mut Vec<(St
     }
 }
 
+// The nodes a file gives parameters to, as written above each `ros__parameters`.
+fn patterns(path: &mut Vec<String>, node: &Node, into: &mut Vec<String>) {
+    let Node::Map(entries) = node else { return };
+    for (key, value) in entries {
+        if key == "ros__parameters" {
+            into.push(format!(
+                "/{}",
+                path.iter().flat_map(|p| p.split('/')).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/")
+            ));
+        } else {
+            path.push(key.clone());
+            patterns(path, value, into);
+            path.pop();
+        }
+    }
+}
+
+/// The nodes a file gives parameters to (`/controller_node`, `/**`), in its order.
+pub(crate) fn node_patterns(text: &str) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    patterns(&mut Vec::new(), &parse(text)?, &mut found);
+    Ok(found)
+}
+
+/// Whether the node pattern of a file (`/**`, `/robot/*`) names the node `node_fqn`.
+pub(crate) fn pattern_names(pattern: &str, node_fqn: &str) -> bool {
+    let pattern: Vec<&str> = pattern.split('/').filter(|p| !p.is_empty()).collect();
+    let fqn: Vec<&str> = node_fqn.split('/').filter(|p| !p.is_empty()).collect();
+    names(&pattern, &fqn)
+}
+
 /// The parameters a file gives to the node whose full name is `node_fqn`
 /// (`/namespace/name`), as pairs of name and value as written, in the order of the file.
 pub(crate) fn parameters_for(text: &str, node_fqn: &str) -> Result<Vec<(String, String)>, String> {
