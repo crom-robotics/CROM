@@ -149,6 +149,10 @@ report = component.run(step, hz=20.0, inputs=[scan])
 - **A budget.** `budget=0.005` says the step takes at most that: `crom check` counts on it,
   and a step that takes longer is counted (`report.budget_overruns`) and said. Python is
   never real time, so here it is a note for the check, not a guarantee.
+- **A step that does not end.** A step that is still running after ten times its deadline
+  (at least one second) is said, and `crom ps` shows it stuck; when it ends after all, that
+  is said too. `on_stuck=(2.0, 'exit')` sets the time and ends the process with code 70
+  instead, for whoever supervises it to start it again (`crom deploy` units restart it).
 - **An orderly end.** The run ends when the step calls `cycle.stop()`, after
   `max_cycles=`, on SIGINT or SIGTERM, or when the step raises: the exception leaves
   `run()`. On a signal the cycle in progress finishes and `run()` returns with

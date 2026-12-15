@@ -954,7 +954,10 @@ procedure Test_Api is
       Strings.Connect (In_1, Node, "/t");
       Crom.Watch (Inputs, In_1);
       Run_Slow
-        (Node, (Period => 0.02, Deadline => 0.005, Budget => 0.002, Handle_Signals => False, others => <>), Report);
+        (Node,
+         (Period      => 0.02, Deadline => 0.005, Budget => 0.002, Handle_Signals => False,
+          Stuck_After => 5.0, On_Stuck => Crom.Stuck_Warn, others => <>),
+         Report);
       Check
         (Report.Reason = Crom.By_Step and then Report.Steps = 3 and then Report.Skipped = 1
          and then Report.Deadline_Misses = 2 and then Report.Max_Step >= 0.05 and then Report.Max_Late >= 0.005,

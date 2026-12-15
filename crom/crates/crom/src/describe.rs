@@ -545,8 +545,7 @@ fn text(r: &Registry) -> String {
         }
         // Everything its slots take, those of its services and logs too (D-102). Unbounded
         // when one of them grows with nothing that bounds it.
-        let all: Vec<&Bytes> =
-            r.memory.iter().filter(|((node, _), _)| node == fqn).map(|(_, m)| m).collect();
+        let all: Vec<&Bytes> = r.memory.iter().filter(|((node, _), _)| node == fqn).map(|(_, m)| m).collect();
         if !all.is_empty() {
             let now: u64 = all.iter().map(|m| m.0).sum();
             let most: Option<u64> = all.iter().map(|m| m.1).sum();

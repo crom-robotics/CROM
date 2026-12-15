@@ -505,6 +505,10 @@ def test_stopping_deadlines_and_exceptions(domain):
     for budget in (0, 0.006):
         with pytest.raises(crom.Error):
             component.run(step, period=0.02, deadline=0.005, budget=budget, handle_signals=False)
+    # A step that goes on too long: (seconds, 'warn' or 'exit').
+    for wrong in (0.5, (0.5, 'stop'), (0, 'exit'), ('soon', 'warn')):
+        with pytest.raises(crom.Error):
+            component.run(step, period=0.02, on_stuck=wrong, handle_signals=False)
 
     # An exception of the step leaves run(), and the input is not left with the picture.
     out.set(String(data='one'))

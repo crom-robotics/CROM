@@ -19,7 +19,7 @@ import enum
 import math
 import os
 
-ABI_VERSION = 14
+ABI_VERSION = 15
 
 
 class Status(enum.IntEnum):
@@ -93,6 +93,8 @@ class CSchedule(ctypes.Structure):
         ('on_stale', ctypes.c_int32),
         ('stale_after', ctypes.c_uint32),
         ('budget_ns', ctypes.c_int64),
+        ('stuck_after_ns', ctypes.c_int64),
+        ('on_stuck', ctypes.c_int32),
     ]
 
 

@@ -245,6 +245,11 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
 - **A budget.** `Budget => 0.005` says the step takes at most that (at most the deadline):
   `crom check` uses it to prove the real-time cycles of a machine fit in its processors,
   and a step that takes longer is counted (`Report.Budget_Overruns`) and said.
+- **A step that does not end.** A step that is still running after ten times its deadline
+  (at least one second) is said, and `crom ps` shows it stuck; when it ends after all, that
+  is said too. `Stuck_After => 2.0, On_Stuck => Crom.Stuck_Exit` sets the time and ends
+  the process with code 70 instead, for whoever supervises it to start it again
+  (`crom deploy` units restart it).
 - **An orderly end.** The run ends when the step calls `Cycle.Stop`, after `Max_Cycles`,
   on SIGINT or SIGTERM (the cycle in progress finishes first), or when the step raises:
   the exception leaves `Run`.

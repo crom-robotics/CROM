@@ -206,6 +206,8 @@ private package Crom.C is
       On_Stale       : Integer_32;
       Stale_After    : Unsigned_32;
       Budget_Ns      : Integer_64;
+      Stuck_After_Ns : Integer_64;
+      On_Stuck       : Integer_32;
    end record
      with Convention => C;
 

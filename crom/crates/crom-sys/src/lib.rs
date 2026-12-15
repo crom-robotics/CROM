@@ -41,7 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 14;
+pub const ABI_VERSION: u32 = 15;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -1308,7 +1308,17 @@ pub struct crom_schedule_t {
     pub stale_after: u32,
     /// How long the step takes at most, in nanoseconds (D-99); zero: not said.
     pub budget_ns: i64,
+    /// How long a step may go on before it is said stuck, in nanoseconds (D-104); zero: ten
+    /// times the deadline, at least a second.
+    pub stuck_after_ns: i64,
+    /// What a stuck step does: `CROM_STUCK_WARN` (zero) or `CROM_STUCK_EXIT`.
+    pub on_stuck: i32,
 }
+
+/// A stuck step is said, once (D-104).
+pub const CROM_STUCK_WARN: i32 = 0;
+/// A stuck step ends the process (`crom::STUCK_EXIT`).
+pub const CROM_STUCK_EXIT: i32 = 1;
 
 /// Say it, at most every ten seconds, and go on.
 pub const CROM_MISS_WARN: i32 = 0;
@@ -1565,6 +1575,8 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
         on_stale,
         stale_after,
         budget_ns,
+        stuck_after_ns,
+        on_stuck,
     ) = unsafe {
         (
             std::ptr::addr_of!((*schedule).start_state).read(),
@@ -1582,6 +1594,8 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
             std::ptr::addr_of!((*schedule).on_stale).read(),
             std::ptr::addr_of!((*schedule).stale_after).read(),
             std::ptr::addr_of!((*schedule).budget_ns).read(),
+            std::ptr::addr_of!((*schedule).stuck_after_ns).read(),
+            std::ptr::addr_of!((*schedule).on_stuck).read(),
         )
     };
     if managed > 1 {
@@ -1624,6 +1638,17 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
         0 => {}
         b if b > 0 => built = built.budget(Duration::from_nanos(b.unsigned_abs())),
         _ => return Err(argument("schedule: the budget is negative")),
+    }
+    let stuck = match on_stuck {
+        CROM_STUCK_WARN => crom::Stuck::Warn,
+        CROM_STUCK_EXIT => crom::Stuck::Exit,
+        other => return Err(argument(&format!("schedule: {other} is not what a stuck step does"))),
+    };
+    match stuck_after_ns {
+        0 if stuck == crom::Stuck::Warn => {}
+        0 => return Err(argument("schedule: on_stuck exit needs stuck_after_ns")),
+        a if a > 0 => built = built.on_stuck(Duration::from_nanos(a.unsigned_abs()), stuck),
+        _ => return Err(argument("schedule: stuck_after_ns is negative")),
     }
     built = built.realtime(realtime).start_in(start).managed(managed == 1);
     if pin == 1 {
@@ -3705,6 +3730,8 @@ fn schedule_with(period: Duration) -> crom_schedule_t {
         on_stale: CROM_MISS_WARN,
         stale_after: 0,
         budget_ns: 0,
+        stuck_after_ns: 0,
+        on_stuck: CROM_STUCK_WARN,
     }
 }
 

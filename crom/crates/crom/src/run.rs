@@ -366,6 +366,9 @@ pub struct Schedule {
     cpu: Option<usize>,
     // How long the step takes at most, as its programmer says (D-99).
     budget: Option<Duration>,
+    // How long a step may go on before it is said stuck, and what then (D-104).
+    stuck_after: Option<Duration>,
+    stuck: crate::Stuck,
     start: State,
     managed: bool,
     lifecycle_services: Option<bool>,
@@ -419,6 +422,9 @@ impl Schedule {
         if self.max_cycles == Some(0) {
             return Err(wrong("max_cycles: zero cycles makes no sense: at least 1".into()));
         }
+        if self.stuck_after.is_some_and(|after| after.is_zero()) {
+            return Err(wrong("on_stuck: after zero makes no sense: more than zero".into()));
+        }
         if let Some(budget) = self.budget {
             let deadline = self.deadline_or_period();
             if budget.is_zero() || budget > deadline {
@@ -445,6 +451,8 @@ impl Schedule {
             realtime: Realtime::Off,
             cpu: None,
             budget: None,
+            stuck_after: None,
+            stuck: crate::Stuck::Warn,
             start: State::Active,
             managed: false,
             lifecycle_services: None,
@@ -483,6 +491,18 @@ impl Schedule {
     /// said, as a missed deadline is. More than zero, and at most the deadline.
     pub fn budget(mut self, budget: Duration) -> Self {
         self.budget = Some(budget);
+        self
+    }
+
+    /// What to do when a step goes on for longer than `after` (D-104): a step that does
+    /// not end is otherwise said by nobody, since its deadline is looked at when it ends.
+    /// [`crate::Stuck::Warn`] says it once, with the cause in `crom ps`;
+    /// [`crate::Stuck::Exit`] ends the process ([`crate::STUCK_EXIT`]), the only thing that
+    /// brings a stuck thread back (deployed, systemd starts it again). Without it, a step is
+    /// said stuck after ten times its deadline (at least a second).
+    pub fn on_stuck(mut self, after: Duration, stuck: crate::Stuck) -> Self {
+        self.stuck_after = Some(after);
+        self.stuck = stuck;
         self
     }
 
@@ -910,6 +930,8 @@ pub struct Cycle {
     over_budget: (Option<Instant>, u64, Duration),
     // The epoch of the time of the domain at the last step (D-101).
     step_epoch: Option<u32>,
+    // What the thread that looks for stuck steps sees of these (D-104).
+    watched: Option<std::sync::Arc<crate::watch::Watched>>,
     reaction: Option<Transition>,
 }
 
@@ -1059,6 +1081,7 @@ impl Cycle {
             warned: (None, 0, Duration::ZERO),
             over_budget: (None, 0, Duration::ZERO),
             step_epoch: None,
+            watched: None,
             reaction: None,
         })
     }
@@ -1350,6 +1373,12 @@ impl Cycle {
         if let Some(clock) = self.clock.as_ref().filter(|_| !self.driven) {
             announce_time_source(clock.state().source, &self.label);
         }
+        // Watched from its first cycle on, with its name and its page of status (D-104).
+        if self.watched.is_none() && !self.driven {
+            let after = crate::watch::threshold(self.schedule.stuck_after, self.deadline);
+            self.watched =
+                Some(crate::watch::watch(&self.label, after, self.deadline, self.schedule.stuck, self.status.clone()));
+        }
         if self.number == 0 && !self.driven {
             // Real time belongs to the thread that runs the cycles: this one.
             if self.rt.is_none() && self.schedule.realtime != Realtime::Off {
@@ -1587,6 +1616,9 @@ impl Cycle {
         if state == PortState::Ready {
             self.stale_run = 0;
             self.step = Some(Instant::now());
+            if let Some(watched) = &self.watched {
+                watched.enter();
+            }
             STEPS.with(|steps| steps.set(steps.get() + 1));
             return Ok(Begin::Step(tick));
         }
@@ -1961,6 +1993,9 @@ impl Cycle {
     pub fn end<P: Ports + ?Sized>(&mut self, ports: &mut P) {
         ports.each(&mut |port| port.end_cycle());
         let Some(started) = self.step.take() else { return };
+        if let Some(watched) = &self.watched {
+            watched.leave();
+        }
         STEPS.with(|steps| steps.set(steps.get().saturating_sub(1)));
         self.leave_step();
         self.last_step = started.elapsed();

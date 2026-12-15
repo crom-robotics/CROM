@@ -23,7 +23,7 @@ package body Crom is
    use type System.Address;
    use type Interfaces.Integer_64;
 
-   ABI_Version : constant := 14;
+   ABI_Version : constant := 15;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -355,7 +355,9 @@ package body Crom is
          Miss_Within    => Interfaces.Unsigned_32 (S.Miss_Within),
          On_Stale       => Miss'Pos (S.On_Stale),
          Stale_After    => Interfaces.Unsigned_32 (S.Stale_After),
-         Budget_Ns      => To_Ns (S.Budget));
+         Budget_Ns      => To_Ns (S.Budget),
+         Stuck_After_Ns => To_Ns (S.Stuck_After),
+         On_Stuck       => Stuck_Mode'Pos (S.On_Stuck));
       Check (Integer (Crom.C.Schedule_Check (Settings'Access)));
       for Index in 1 .. Inputs.Count loop
          Handles (Index) := Open_Handle (Inputs.Items (Index).all);

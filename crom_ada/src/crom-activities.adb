@@ -50,7 +50,9 @@ package body Crom.Activities is
       Miss_Within    => Interfaces.Unsigned_32 (S.Miss_Within),
       On_Stale       => Miss'Pos (S.On_Stale),
       Stale_After    => Interfaces.Unsigned_32 (S.Stale_After),
-      Budget_Ns      => To_Ns (S.Budget));
+      Budget_Ns      => To_Ns (S.Budget),
+      Stuck_After_Ns => To_Ns (S.Stuck_After),
+      On_Stuck       => Stuck_Mode'Pos (S.On_Stuck));
 
    function To_Report (R : Crom.C.Run_Report) return Run_Report is
      (Reason            => Stop_Reason'Val (Integer (R.Stop)),

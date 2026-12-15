@@ -1640,6 +1640,16 @@ enum class Miss
   Stop = CROM_MISS_STOP,
 };
 
+/// What a step that does not end makes the process do (Schedule::on_stuck()).
+enum class Stuck
+{
+  /// Say it, once, with the cause in `crom ps`.
+  Warn = CROM_STUCK_WARN,
+  /// Say it and end the process with code 70: the only thing that brings a stuck thread
+  /// back (deployed, systemd starts it again).
+  Exit = CROM_STUCK_EXIT,
+};
+
 namespace detail
 {
 
@@ -1787,6 +1797,20 @@ public:
     }
     auto next = c_;
     next.budget_ns = budget.count();
+    return checked(next);
+  }
+
+  /// What to do when a step goes on for longer than `after`: its deadline is looked at when
+  /// it ends, and one that never does would say nothing. Without it, a step is said stuck
+  /// after ten times its deadline (at least a second).
+  Schedule & on_stuck(std::chrono::nanoseconds after, Stuck stuck)
+  {
+    if (after.count() <= 0) {
+      throw Error(Status::Argument, "a step is said stuck after more than zero");
+    }
+    auto next = c_;
+    next.stuck_after_ns = after.count();
+    next.on_stuck = static_cast<std::int32_t>(stuck);
     return checked(next);
   }
 

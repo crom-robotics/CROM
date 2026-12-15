@@ -20,7 +20,8 @@ mod common;
 
 use common::TestDir;
 use crom_shm::{
-    read_status, request, scan_status, CycleStatus, RequestError, StatusWriter, CYCLE_HELD, MAX_STATUS_NAME,
+    read_status, request, scan_status, CycleStatus, RequestError, StatusWatch, StatusWriter, CYCLE_HELD,
+    MAX_STATUS_NAME,
 };
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -138,6 +139,25 @@ fn a_page_made_with_what_it_says_is_never_found_saying_nothing() {
         stop.store(true, Ordering::SeqCst);
     });
     std::fs::remove_dir(&sub).unwrap();
+}
+
+#[test]
+fn a_page_whose_writer_is_halfway_through_an_update_is_still_watched() {
+    let dir = TestDir::new("status-halfway");
+    let writer = StatusWriter::create_with(dir.path(), "/robot/busy", Some(&all(5))).unwrap();
+    // As a writer that lost the processor in the middle of an update: an odd sequence.
+    let file = std::fs::OpenOptions::new().write(true).open(writer.path()).unwrap();
+    std::os::unix::fs::FileExt::write_at(&file, &1u32.to_ne_bytes(), 8).unwrap();
+    // No copy of its figures can be taken now...
+    assert!(read_status(writer.path()).unwrap().is_none());
+    // ...but whoever watches the cycles (a source of time in lockstep) still finds them.
+    let watch = StatusWatch::open(writer.path()).unwrap().expect("a complete page, busy or not");
+    assert_eq!(watch.name(), "/robot/busy");
+    assert_eq!(watch.id(), writer.id());
+    assert!(watch.alive() && !watch.stopped());
+    // Not complete yet (no magic number): not watched.
+    std::os::unix::fs::FileExt::write_at(&file, &0u32.to_ne_bytes(), 0).unwrap();
+    assert!(StatusWatch::open(writer.path()).unwrap().is_none());
 }
 
 #[test]

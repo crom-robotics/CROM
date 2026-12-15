@@ -158,6 +158,14 @@ instead of overflowing, and `to_msg()` / `from_msg()` give the seconds and nanos
   deadline): `crom check` uses it to prove, before anything runs, that the real-time
   cycles of a machine fit in its processors ([CLI](cli.md#crom-check)). A step that takes
   longer is counted (`RunReport::budget_overruns`) and said.
+- **A step that does not end.** A step that is still running after ten times its deadline
+  (at least one second) is said, and `crom ps` shows it stuck; when it ends after all, that
+  is said too. `Schedule::on_stuck(Duration::from_secs(2), Stuck::Exit)` sets the time and
+  ends the process with code 70 (`STUCK_EXIT`) instead, for whoever supervises it to start
+  it again (`crom deploy` units restart it). A thread of the process watches the steps: it
+  is born with the first component, in ordinary scheduling and on every processor, and with
+  no cycles it does not wake. Make components outside threads under a seccomp filter: the
+  thread would inherit it.
 - **An orderly end.** The run ends when the step calls `ctx.stop()`, after
   `Schedule::max_cycles(n)`, with the first error, or on SIGINT or SIGTERM: the cycle in
   progress finishes, `run` returns, and the component releases what it holds. A second

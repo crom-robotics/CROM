@@ -230,6 +230,11 @@ package Crom is
       Fault,       --  the error processing of ROS 2 (Transition Error)
       Stop);       --  end the run (By_Deadline_Missed, By_Stale)
 
+   --  What a step that does not end makes the process do.
+   type Stuck_Mode is
+     (Stuck_Warn,  --  say it, once, with the cause in `crom ps`
+      Stuck_Exit); --  say it and end the process with code 70 (systemd starts it again)
+
    --  When the step of a component runs.
    type Schedule is record
       --  Time between two cycles: more than zero, at most a day.
@@ -260,6 +265,11 @@ package Crom is
       --  whether the cycles of a machine fit in it; a step that takes longer is counted
       --  and said. Zero: not said. At most the deadline.
       Budget : Duration := 0.0;
+      --  How long a step may go on before it is said stuck (its deadline is looked at when it
+      --  ends: one that never does would say nothing), and what then. Zero: ten times the
+      --  deadline, at least a second.
+      Stuck_After : Duration := 0.0;
+      On_Stuck    : Stuck_Mode := Stuck_Warn;
    end record;
 
    --  A schedule of Rate cycles per second: a positive number.

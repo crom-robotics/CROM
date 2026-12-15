@@ -206,6 +206,8 @@ impl<S: Source> ComponentBuilder<S> {
             crate::describe::component(&node, &params);
         }
         let control = crate::control::page(&domain.control_dir(), &node);
+        // The watch of steps that do not end (D-104), made here and not by a cycle's thread.
+        crate::watch::start();
         Ok(Component {
             name: self.name,
             namespace: self.namespace,

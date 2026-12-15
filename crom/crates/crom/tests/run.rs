@@ -1213,3 +1213,161 @@ fn a_real_time_input_keeps_up_with_two_writers_whose_memory_grows() {
         assert!(steps.load(Ordering::SeqCst) > 200, "held: {report:?}");
     });
 }
+
+// The cause the page of status of the cycles of `component` says now.
+fn causes(t: &TestDomain) -> Vec<String> {
+    let status = Domain::with_dir(7, &t.dir).unwrap().status_dir();
+    crom_shm::scan_status(&status).unwrap().into_iter().map(|(_, i)| i.cause).collect()
+}
+
+#[test]
+fn a_step_that_does_not_end_is_said_and_its_cause_is_seen() {
+    let t = TestDomain::new();
+    let mut c = t.component("slow");
+    let ms = Duration::from_millis;
+    // Zero makes no sense.
+    let refused = c.run(every(10).on_stuck(Duration::ZERO, crom::Stuck::Warn).max_cycles(1), (), |_, _| Ok(()));
+    assert!(matches!(&refused, Err(Error::Cycle { reason, .. }) if reason.contains("on_stuck")), "{refused:?}");
+    let seen: std::sync::Mutex<Vec<String>> = std::sync::Mutex::default();
+    std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            // While the second step goes on, the cause appears; once it ended, it goes.
+            let until = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < until {
+                let now = causes(&t);
+                if now.iter().any(|c| c.starts_with("stuck in its step for")) {
+                    seen.lock().unwrap().push("stuck".into());
+                }
+                std::thread::sleep(ms(20));
+            }
+        });
+        let report = c
+            .run(every(20).on_stuck(ms(300), crom::Stuck::Warn).max_cycles(3), (), |ctx, _| {
+                if ctx.cycle() == 2 {
+                    std::thread::sleep(ms(900));
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(report.steps, 3);
+        watcher.join().unwrap();
+    });
+    assert!(!seen.lock().unwrap().is_empty(), "the cause was never seen");
+}
+
+#[test]
+fn a_long_step_within_what_it_may_take_says_nothing() {
+    let t = TestDomain::new();
+    let mut c = t.component("patient");
+    let ms = Duration::from_millis;
+    let mut stuck = false;
+    c.run(every(20).on_stuck(ms(800), crom::Stuck::Warn).max_cycles(3), (), |_, _| {
+        std::thread::sleep(ms(150));
+        stuck |= causes(&t).iter().any(|c| c.starts_with("stuck"));
+        Ok(())
+    })
+    .unwrap();
+    assert!(!stuck);
+}
+
+// The process a stuck step ends: the test binary run again for this test, which does
+// nothing unless told to.
+#[test]
+fn child_stuck_for_ever() {
+    let Ok(dir) = std::env::var("CROM_TEST_STUCK_DIR") else { return };
+    let domain = Domain::with_dir(5, std::path::Path::new(&dir)).unwrap();
+    let mut c = Component::builder("frozen").domain(domain).interfaces(MemorySource::new()).build().unwrap();
+    let _ = c.run(every(10).on_stuck(Duration::from_millis(200), crom::Stuck::Exit), (), |_, _| {
+        std::thread::sleep(Duration::from_secs(30));
+        Ok(())
+    });
+    unreachable!("the step never ends");
+}
+
+#[test]
+fn a_stuck_step_that_says_exit_ends_its_process() {
+    let t = TestDomain::new();
+    std::fs::create_dir_all(&t.dir).unwrap();
+    let started = Instant::now();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "child_stuck_for_ever", "--test-threads=1", "--nocapture"])
+        .env("CROM_TEST_STUCK_DIR", &t.dir)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(crom::STUCK_EXIT), "{said}");
+    assert!(said.contains("[/frozen]: stuck in its step for") && said.contains("the process ends (70)"), "{said}");
+    // Soon after it was stuck, not when its step would have ended.
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+}
+
+// The thread of /proc/self/task named `name`: its status and the fields of its stat after
+// the name.
+fn task(name: &str) -> Option<(String, Vec<String>)> {
+    for entry in std::fs::read_dir("/proc/self/task").ok()?.flatten() {
+        let dir = entry.path();
+        if std::fs::read_to_string(dir.join("comm")).ok()?.trim() == name {
+            let status = std::fs::read_to_string(dir.join("status")).ok()?;
+            let stat = std::fs::read_to_string(dir.join("stat")).ok()?;
+            let fields = stat[stat.rfind(')')? + 1..].split_whitespace().map(String::from).collect();
+            return Some((status, fields));
+        }
+    }
+    None
+}
+
+fn status_field(status: &str, key: &str) -> String {
+    status.lines().find_map(|l| l.strip_prefix(key)).map(|v| v.trim().to_string()).unwrap_or_default()
+}
+
+// Only as a child of the test below: a component made on a thread tied to processor 0 (in
+// real time too, where the system allows it), and no cycles.
+#[test]
+fn child_component_made_on_a_pinned_thread() {
+    let Ok(dir) = std::env::var("CROM_TEST_WATCH_DIR") else { return };
+    let mine = status_field(&std::fs::read_to_string("/proc/self/status").unwrap(), "Cpus_allowed_list:");
+    std::thread::spawn(move || {
+        let rt = crom_shm::rt::RealTime::enter(10, Some(0));
+        let _pinned = if rt.is_err() { Some(crom_shm::rt::Pinned::enter(0).unwrap()) } else { None };
+        let domain = Domain::with_dir(6, std::path::Path::new(&dir)).unwrap();
+        let _c = Component::builder("maker").domain(domain).interfaces(MemorySource::new()).build().unwrap();
+        // Time to free itself and to start waiting.
+        std::thread::sleep(Duration::from_millis(300));
+        let (status, stat) = task("crom-watch").expect("the watch is born with the component");
+        let switches = |s: &str| status_field(s, "voluntary_ctxt_switches:").parse::<u64>().unwrap();
+        let before = switches(&status);
+        std::thread::sleep(Duration::from_secs(1));
+        let after = switches(&task("crom-watch").unwrap().0);
+        // Field 41 of stat, the policy: 38 after the name.
+        println!(
+            "WATCH rt={} cpus={} mine={} policy={} wakes={}",
+            rt.is_ok(),
+            status_field(&status, "Cpus_allowed_list:"),
+            mine,
+            stat[38],
+            after - before
+        );
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn the_watch_keeps_nothing_of_the_thread_that_made_it_and_sleeps_without_cycles() {
+    let t = TestDomain::new();
+    std::fs::create_dir_all(&t.dir).unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "child_component_made_on_a_pinned_thread", "--test-threads=1", "--nocapture"])
+        .env("CROM_TEST_WATCH_DIR", &t.dir)
+        .output()
+        .unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{said}");
+    let line = said.lines().find_map(|l| l.find("WATCH ").map(|at| &l[at..])).unwrap_or_else(|| panic!("{said}"));
+    let field = |k: &str| line.split_whitespace().find_map(|w| w.strip_prefix(k)).unwrap().to_string();
+    // On every processor of the process, not on processor 0 alone; ordinary scheduling (0).
+    assert_eq!(field("cpus="), field("mine="), "{line}");
+    assert_eq!(field("policy="), "0", "{line}");
+    // Nothing to look at: it does not wake.
+    assert_eq!(field("wakes="), "0", "{line}");
+}

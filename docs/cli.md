@@ -82,6 +82,7 @@ what happened so far.
 | `(deactivated: ...)` | after the state: a reaction of its schedule took it out of work, and why |
 | `held` | the last cycle did not: an input has no data recent enough for its contract |
 | `stalled` | no cycle finished for much longer than the period: a step that does not return |
+| `(stuck in its step for 3s)` | after the state: a step has been running for longer than it may take (D-104: ten times the deadline, at least one second, or `on_stuck`); it goes away when the step ends |
 | `steps`, `held` | cycles that ran their step, and cycles that were held |
 | `late` | cycles that finished after their deadline |
 | `skipped` | scheduled cycles that never started because the previous ones took too long |

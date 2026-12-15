@@ -718,6 +718,9 @@ TEST(Run, stopping_deadlines_and_exceptions)
   // A budget of zero, or over the deadline, makes no sense.
   EXPECT_THROW(every(20ms).budget(0ms), crom::Error);
   EXPECT_THROW(every(20ms).deadline(5ms).budget(6ms), crom::Error);
+  // A step that goes on too long: after when, more than zero.
+  EXPECT_THROW(every(20ms).on_stuck(0ms, crom::Stuck::Exit), crom::Error);
+  EXPECT_NO_THROW(every(20ms).on_stuck(2s, crom::Stuck::Exit));
 
   // An exception of the step leaves run(), and the input is not left with the picture.
   out.set(text("one"));

@@ -1921,7 +1921,7 @@ class Component(_Handle):
 
     def run(self, step, *, hz=None, period=None, inputs=(), deadline=None, max_cycles=None,
             handle_signals=True, on_transition=None, start='active', cycle=None,
-            on_miss=None, on_stale=None, budget=None):
+            on_miss=None, on_stale=None, budget=None, on_stuck=None):
         """Run ``step(cycle)`` at a fixed rate until it is told to stop; return a RunReport.
 
         The rate is ``hz`` cycles per second or one cycle every ``period`` seconds. Each
@@ -1935,7 +1935,9 @@ class Component(_Handle):
         take before it counts as late. ``budget`` (seconds) is how long the step takes at
         most: ``crom check`` counts on it, and a step that takes longer is counted
         (``report.budget_overruns``) and said. Python is never real time: a budget here is
-        a note for the check, not a guarantee.
+        a note for the check, not a guarantee. ``on_stuck=(seconds, 'exit')`` ends the
+        process when a step goes on that long (``'warn'``: says it once); without it a step
+        is said stuck after ten times its deadline, at least a second.
 
         ``on_miss`` says what to do when the deadline is missed: ``'warn'`` (the default:
         say it, at most every ten seconds), ``'deactivate'`` (inactive until something
@@ -1971,10 +1973,10 @@ class Component(_Handle):
                 'ones that take start and on_transition')
         return _run(
             self._get(), step, hz, period, inputs, deadline, max_cycles, handle_signals,
-            on_transition, start, cycle, on_miss, on_stale, budget)
+            on_transition, start, cycle, on_miss, on_stale, budget, on_stuck)
 
     def activity(self, name, step, *, hz=None, period=None, inputs=(), deadline=None,
-                 max_cycles=None, on_miss=None, on_stale=None, budget=None):
+                 max_cycles=None, on_miss=None, on_stale=None, budget=None, on_stuck=None):
         """An activity of this component (D-87): one way it runs, in a thread CROM makes.
 
         ``name`` (letters, digits and ``_``) is its line in ``crom ps``
@@ -1987,7 +1989,7 @@ class Component(_Handle):
         """
         _lib.text(name, 'the name of the activity')
         ports, count = _ports(step, inputs)
-        schedule = _schedule(hz, period, deadline, max_cycles, budget)
+        schedule = _schedule(hz, period, deadline, max_cycles, budget, on_stuck)
         if on_miss is not None:
             schedule.on_miss, schedule.miss_after, schedule.miss_within = _reaction(on_miss, 'on_miss', 2)
         if on_stale is not None:
@@ -2178,7 +2180,7 @@ def _positive_ns(seconds, what, limit=86400.0):
 _ns = _lib.ns
 
 
-def _schedule(hz, period, deadline, max_cycles, budget=None):
+def _schedule(hz, period, deadline, max_cycles, budget=None, on_stuck=None):
     # Built and checked by the library (crom_schedule_hz, crom_schedule_every,
     # crom_schedule_check): this only says it in Python.
     if (hz is None) == (period is None):
@@ -2205,6 +2207,18 @@ def _schedule(hz, period, deadline, max_cycles, budget=None):
         schedule.budget_ns = _ns(budget, 'the budget')
         if schedule.budget_ns <= 0:
             raise Error(Status.ARGUMENT, 'the budget must be more than zero')
+    if on_stuck is not None:
+        # (seconds, 'warn' or 'exit'): what a step that goes on that long makes it do.
+        try:
+            after, what = on_stuck
+        except (TypeError, ValueError):
+            raise Error(Status.ARGUMENT, "on_stuck is (seconds, 'warn' or 'exit')") from None
+        if what not in ('warn', 'exit'):
+            raise Error(Status.ARGUMENT, "on_stuck is (seconds, 'warn' or 'exit')")
+        schedule.stuck_after_ns = _ns(after, 'the time a step may go on')
+        if schedule.stuck_after_ns <= 0:
+            raise Error(Status.ARGUMENT, 'a step is said stuck after more than zero')
+        schedule.on_stuck = 1 if what == 'exit' else 0
     _lib.check(_lib.lib.crom_schedule_check(ctypes.byref(schedule)))
     return schedule
 
@@ -2317,9 +2331,10 @@ def _create_cycle(component, cycle, schedule, pointer):
 
 
 def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signals,
-         on_transition=None, start='active', cycle=None, on_miss=None, on_stale=None, budget=None):
+         on_transition=None, start='active', cycle=None, on_miss=None, on_stale=None, budget=None,
+         on_stuck=None):
     handles, count = _handles(step, inputs)
-    schedule = _schedule(hz, period, deadline, max_cycles, budget)
+    schedule = _schedule(hz, period, deadline, max_cycles, budget, on_stuck)
     if on_miss is not None:
         schedule.on_miss, schedule.miss_after, schedule.miss_within = _reaction(on_miss, 'on_miss', 2)
     if on_stale is not None:

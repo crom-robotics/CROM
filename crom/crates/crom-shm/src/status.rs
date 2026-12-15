@@ -421,13 +421,13 @@ impl std::fmt::Debug for StatusWatch {
 }
 
 impl StatusWatch {
-    /// Opens the status file at `path`. `None` if it is not (yet) a complete one.
+    /// Opens the status file at `path`. `None` if it is not (yet) a complete one. Only
+    /// its header is read, written once: a writer busy with its figures never hides it.
     pub fn open(path: &Path) -> Result<Option<Self>> {
-        let Some(info) = read_status(path)? else { return Ok(None) };
-        let file = OpenOptions::new().read(true).open(path).map_err(Error::Io)?;
-        let map = Map::new(&file, SIZE, false)?;
+        let Some(map) = map_status(path)? else { return Ok(None) };
+        let Some((name, pid)) = header(&map) else { return Ok(None) };
         let start = map.word64(OFF_START).load(SeqCst);
-        Ok(Some(StatusWatch { map, name: info.name, pid: info.pid, start }))
+        Ok(Some(StatusWatch { map, name, pid, start }))
     }
 
     fn word64(&self, offset: usize) -> u64 {
@@ -518,9 +518,8 @@ fn read_text(word64: &dyn Fn(usize) -> u64, field: TextField) -> String {
     String::new()
 }
 
-/// Reads one status file. `None` if it is not a complete status file, or if no
-/// consistent copy could be taken (its writer kept updating it).
-pub fn read_status(path: &Path) -> Result<Option<StatusInfo>> {
+// The status file at `path`, mapped to read. `None` if it is too short to be one.
+fn map_status(path: &Path) -> Result<Option<Map>> {
     let file = match OpenOptions::new().read(true).open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Error::NotFound),
@@ -530,19 +529,31 @@ pub fn read_status(path: &Path) -> Result<Option<StatusInfo>> {
     if file.metadata().map_err(Error::Io)?.len() < SIZE as u64 {
         return Ok(None);
     }
-    let map = Map::new(&file, SIZE, false)?;
-    let word32 = |offset: usize| map.word32(offset).load(SeqCst);
-    let word64 = |offset: usize| map.word64(offset).load(SeqCst);
-    if word32(OFF_MAGIC) != MAGIC || word32(OFF_VERSION) != VERSION {
-        return Ok(None);
+    Ok(Some(Map::new(&file, SIZE, false)?))
+}
+
+// The name and the process of a complete status file: written once, before its magic.
+fn header(map: &Map) -> Option<(String, u32)> {
+    if map.word32(OFF_MAGIC).load(SeqCst) != MAGIC || map.word32(OFF_VERSION).load(SeqCst) != VERSION {
+        return None;
     }
-    let name_len = usize::try_from(word64(OFF_NAME_LEN)).unwrap_or(usize::MAX);
-    let (Ok(pid), true) = (u32::try_from(word64(OFF_PID)), (1..=MAX_STATUS_NAME).contains(&name_len)) else {
-        return Ok(None);
-    };
+    let name_len = usize::try_from(map.word64(OFF_NAME_LEN).load(SeqCst)).unwrap_or(usize::MAX);
+    let pid = u32::try_from(map.word64(OFF_PID).load(SeqCst)).ok()?;
+    if !(1..=MAX_STATUS_NAME).contains(&name_len) {
+        return None;
+    }
     let mut name = vec![0u8; name_len];
     map.get_text(OFF_NAME, &mut name);
-    let Ok(name) = String::from_utf8(name) else { return Ok(None) };
+    Some((String::from_utf8(name).ok()?, pid))
+}
+
+/// Reads one status file. `None` if it is not a complete status file, or if no
+/// consistent copy could be taken (its writer kept updating it).
+pub fn read_status(path: &Path) -> Result<Option<StatusInfo>> {
+    let Some(map) = map_status(path)? else { return Ok(None) };
+    let Some((name, pid)) = header(&map) else { return Ok(None) };
+    let word32 = |offset: usize| map.word32(offset).load(SeqCst);
+    let word64 = |offset: usize| map.word64(offset).load(SeqCst);
     for _ in 0..READ_ATTEMPTS {
         let before = word32(OFF_SEQ);
         if before % 2 == 1 {

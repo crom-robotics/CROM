@@ -103,6 +103,8 @@ fn schedule(period_ms: i64, max_cycles: u64) -> crom_schedule_t {
         on_stale: CROM_MISS_WARN,
         stale_after: 0,
         budget_ns: 0,
+        stuck_after_ns: 0,
+        on_stuck: 0,
     }
 }
 
@@ -304,6 +306,8 @@ fn stopping_deadlines_and_reports() {
             on_stale: CROM_MISS_WARN,
             stale_after: 0,
             budget_ns: 2 * MS,
+            stuck_after_ns: 0,
+            on_stuck: 0,
         },
     );
     for number in 1..=3u64 {
@@ -349,6 +353,8 @@ fn a_request_to_shut_down_ends_the_cycles() {
         on_stale: CROM_MISS_WARN,
         stale_after: 0,
         budget_ns: 0,
+        stuck_after_ns: 0,
+        on_stuck: 0,
     };
     let cycle = create(t.component, slow);
     assert!(!crom_shutdown_requested());
@@ -395,6 +401,9 @@ fn misuse_is_an_error_and_changes_nothing() {
         ("negative deadline", crom_schedule_t { deadline_ns: -1, ..good }),
         ("negative budget", crom_schedule_t { budget_ns: -1, ..good }),
         ("budget over the deadline", crom_schedule_t { budget_ns: good.period_ns + 1, ..good }),
+        ("what a stuck step does, unknown", crom_schedule_t { on_stuck: 7, ..good }),
+        ("ending the process, but after when", crom_schedule_t { on_stuck: CROM_STUCK_EXIT, ..good }),
+        ("stuck after a negative time", crom_schedule_t { stuck_after_ns: -1, ..good }),
     ] {
         assert_eq!(unsafe { crom_cycle_create(t.component, &bad, &mut cycle) }, CROM_ERR_ARGUMENT, "{what}");
         assert!(cycle.is_null() && !last_error().is_empty(), "{what}");

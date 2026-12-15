@@ -1,0 +1,201 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A step that does not end (D-104). Its deadline is looked at when it ends: one that never
+//! does would say nothing, ever. One thread per process looks at the steps in progress, a
+//! few times a second, and says the one that takes far longer than it may; declared so, it
+//! ends the process, the only thing that brings a stuck thread back (systemd starts it
+//! again). A thread that is stuck cannot be undone from outside, and no transition of the
+//! life cycle can be made while a step is in progress: deactivating is not possible.
+//!
+//! The thread is born with the first component of the process, not with its first cycle: a
+//! thread inherits the real time, the processor and the filters of whoever makes it, and a
+//! cycle may run on a real-time thread. It frees itself of the first two at once, and with
+//! nothing to look at it waits without waking.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::time::Duration;
+
+/// What a step that does not end makes the process do ([`crate::Schedule::on_stuck`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stuck {
+    /// Say it, once, and leave the cause in its page of status (`crom ps`).
+    Warn,
+    /// Say it and end the process with [`STUCK_EXIT`]: under `crom deploy`, systemd starts it
+    /// again.
+    Exit,
+}
+
+/// The code a process ends with when a step of it was stuck and said `Stuck::Exit`.
+pub const STUCK_EXIT: i32 = 70;
+
+// The fewest milliseconds between two looks of the thread.
+const LEAST_LOOK: Duration = Duration::from_millis(50);
+
+/// One set of cycles the thread looks at: when its step started (monotonic ns, 0 outside a
+/// step), how long it may take, and what to do.
+#[derive(Debug)]
+pub(crate) struct Watched {
+    started: AtomicU64,
+    after: Duration,
+    deadline: Duration,
+    stuck: Stuck,
+    label: String,
+    status: Option<Arc<crom_shm::StatusWriter>>,
+    // Said for the step in progress.
+    said: AtomicBool,
+}
+
+impl Watched {
+    /// A step starts: one store, no system call.
+    pub(crate) fn enter(&self) {
+        self.started.store(crom_shm::monotonic_now_ns().max(1), Ordering::Release);
+    }
+
+    /// The step ended; if it was said stuck, that is said too, with how long it took.
+    pub(crate) fn leave(&self) {
+        let started = self.started.swap(0, Ordering::AcqRel);
+        if self.said.swap(false, Ordering::AcqRel) {
+            let took = Duration::from_nanos(crom_shm::monotonic_now_ns().saturating_sub(started));
+            say(crate::log::Level::Warn, &self.label, &format!("its step ended after all, after {}", text(took)));
+            if let Some(status) = &self.status {
+                status.set_cause("");
+            }
+        }
+    }
+
+    // Whether its step has been in progress for longer than it may, at `now`.
+    fn overdue(&self, now: u64) -> Option<Duration> {
+        let started = self.started.load(Ordering::Acquire);
+        let took = Duration::from_nanos(now.saturating_sub(started));
+        (started != 0 && took > self.after).then_some(took)
+    }
+}
+
+fn text(d: Duration) -> String {
+    crate::describe::duration_text(Duration::from_millis(u64::try_from(d.as_millis()).unwrap_or(u64::MAX)))
+}
+
+fn say(level: crate::log::Level, label: &str, what: &str) {
+    let line = crate::log::console_line(level, crate::io::now_ns(), label, what);
+    eprintln!("{line}");
+}
+
+#[derive(Default)]
+struct Registry {
+    watched: Vec<Weak<Watched>>,
+    // The thread that looks, once it was started.
+    looking: bool,
+}
+
+// The registry, and what wakes the thread when there is something new to look at.
+fn shared() -> &'static (Mutex<Registry>, Condvar) {
+    static SHARED: OnceLock<(Mutex<Registry>, Condvar)> = OnceLock::new();
+    SHARED.get_or_init(Default::default)
+}
+
+fn registry() -> std::sync::MutexGuard<'static, Registry> {
+    shared().0.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Starts the thread that looks, once per process: from the making of a component, before
+/// its cycles, so that it is not made by a thread that runs them.
+pub(crate) fn start() {
+    let mut r = registry();
+    if !r.looking {
+        let started = std::thread::Builder::new().name("crom-watch".into()).spawn(look);
+        r.looking = started.is_ok();
+    }
+}
+
+/// How long a step may take before it is said stuck: what was declared, or ten times its
+/// deadline and at least a second.
+pub(crate) fn threshold(declared: Option<Duration>, deadline: Duration) -> Duration {
+    declared.unwrap_or_else(|| deadline.saturating_mul(10).max(Duration::from_secs(1)))
+}
+
+/// Watches the steps of the cycles called `label`.
+pub(crate) fn watch(
+    label: &str,
+    after: Duration,
+    deadline: Duration,
+    stuck: Stuck,
+    status: Option<Arc<crom_shm::StatusWriter>>,
+) -> Arc<Watched> {
+    let watched = Arc::new(Watched {
+        started: AtomicU64::new(0),
+        after,
+        deadline,
+        stuck,
+        label: label.to_string(),
+        status,
+        said: AtomicBool::new(false),
+    });
+    // Started with the component; here only if it could not be then.
+    start();
+    let mut r = registry();
+    r.watched.retain(|w| w.strong_count() > 0);
+    r.watched.push(Arc::downgrade(&watched));
+    shared().1.notify_one();
+    watched
+}
+
+// The thread that looks: a quarter of the shortest time a step may take between two looks
+// (never less than LEAST_LOOK), and nothing else; with no cycles, it waits until one comes.
+fn look() {
+    // Not with the real time or on the processor of the thread that made it.
+    if let Err(e) = crom_shm::rt::ordinary() {
+        say(crate::log::Level::Warn, "crom-watch", &format!("runs as the thread that made it: {e}"));
+    }
+    loop {
+        let alive: Vec<Arc<Watched>> = {
+            let mut r = registry();
+            loop {
+                r.watched.retain(|w| w.strong_count() > 0);
+                if !r.watched.is_empty() {
+                    break;
+                }
+                r = shared().1.wait(r).unwrap_or_else(|e| e.into_inner());
+            }
+            r.watched.iter().filter_map(Weak::upgrade).collect()
+        };
+        let shortest = alive.iter().map(|w| w.after).min().unwrap_or(Duration::from_secs(1));
+        let now = crom_shm::monotonic_now_ns();
+        for w in &alive {
+            let Some(took) = w.overdue(now) else { continue };
+            if w.said.swap(true, Ordering::AcqRel) {
+                continue;
+            }
+            let what = format!(
+                "stuck in its step for {} (deadline {}, said after {})",
+                text(took),
+                text(w.deadline),
+                text(w.after)
+            );
+            if let Some(status) = &w.status {
+                status.set_cause(&format!("stuck in its step for {}", text(took)));
+            }
+            match w.stuck {
+                Stuck::Warn => say(crate::log::Level::Error, &w.label, &what),
+                Stuck::Exit => {
+                    say(crate::log::Level::Fatal, &w.label, &format!("{what}: the process ends ({STUCK_EXIT})"));
+                    std::process::exit(STUCK_EXIT);
+                }
+            }
+        }
+        drop(alive);
+        std::thread::sleep((shortest / 4).max(LEAST_LOOK));
+    }
+}

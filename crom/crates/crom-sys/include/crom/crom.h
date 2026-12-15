@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 14u
+#define CROM_ABI_VERSION 15u
 
 typedef enum crom_status_t
 {
@@ -449,7 +449,23 @@ typedef struct crom_schedule_t
    * whether the cycles of a machine fit in it; a step that takes longer is counted and
    * said. Zero: not said. More than zero, at most the deadline. */
   int64_t budget_ns;
+  /* How long a step may go on before it is said stuck: its deadline is looked at when it
+   * ends, and one that never does would say nothing. Zero: ten times the deadline, at least
+   * a second. */
+  int64_t stuck_after_ns;
+  /* What a stuck step does: a crom_stuck_t (zero: say it, once). */
+  int32_t on_stuck;
 } crom_schedule_t;
+
+/* What a step that does not end makes the process do. */
+typedef enum crom_stuck_t
+{
+  /* Say it, once, with the cause in its page of status (crom ps). */
+  CROM_STUCK_WARN = 0,
+  /* Say it and end the process with code 70: the only thing that brings a stuck thread
+   * back (deployed, systemd starts it again). */
+  CROM_STUCK_EXIT = 1
+} crom_stuck_t;
 
 /* What the cycles do when they keep missing their deadline, or an input keeps being stale. */
 typedef enum crom_miss_t

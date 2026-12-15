@@ -80,6 +80,22 @@ impl Drop for Pinned {
     }
 }
 
+/// Puts the calling thread under ordinary scheduling, on every processor it is allowed:
+/// for a thread of CROM's own, which must not keep the real time or the processor of the
+/// thread that made it. Ordinary scheduling is left as it is (nice, batch, idle).
+pub fn ordinary() -> io::Result<()> {
+    let all: Vec<usize> = (0..libc::CPU_SETSIZE as usize).collect();
+    // The system keeps only the processors that exist and are allowed (cgroups).
+    crate::sys::set_affinity(&crate::sys::cpu_set(&all)).map_err(|e| with("cannot free this thread", e))?;
+    let (policy, _) = crate::sys::scheduler().map_err(|e| with("cannot read the scheduling of this thread", e))?;
+    if policy == libc::SCHED_FIFO || policy == libc::SCHED_RR {
+        let param = libc::sched_param { sched_priority: 0 };
+        crate::sys::set_scheduler(libc::SCHED_OTHER, &param)
+            .map_err(|e| with("cannot leave real-time scheduling", e))?;
+    }
+    Ok(())
+}
+
 fn with(what: &str, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{what}: {e}"))
 }
