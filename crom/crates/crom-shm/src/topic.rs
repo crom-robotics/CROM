@@ -258,3 +258,62 @@ impl Stop {
         &self.word
     }
 }
+
+/// The last period a stage of an order finished, for the next stage of the same process
+/// to start at once (D-49 (2), relay): one write and one wake per period.
+#[derive(Debug, Default)]
+pub struct Relay {
+    // The low bits of the period plus one; 0 before the first.
+    word: AtomicU32,
+}
+
+impl Relay {
+    /// Nothing passed yet.
+    #[must_use]
+    pub fn new() -> Relay {
+        Relay::default()
+    }
+
+    // The word that says `period`, never 0.
+    fn mark(period: u64) -> u32 {
+        #[allow(clippy::cast_possible_truncation)]
+        let low = period as u32;
+        match low.wrapping_add(1) {
+            0 => 1,
+            word => word,
+        }
+    }
+
+    /// Says that `period` is finished, waking who waits for it.
+    pub fn pass(&self, period: u64) {
+        self.word.store(Relay::mark(period), SeqCst);
+        futex::wake_all(&self.word);
+    }
+
+    /// Whether `period`, or a later one, was passed.
+    #[must_use]
+    pub fn passed(&self, period: u64) -> bool {
+        let word = self.word.load(SeqCst);
+        // A later period is less than half the range of the word ahead.
+        word != 0 && word.wrapping_sub(Relay::mark(period)) < u32::MAX / 2
+    }
+
+    /// Waits at most `timeout` for `period` to be passed; tells whether it was.
+    pub fn wait(&self, period: u64, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let word = self.word.load(SeqCst);
+            if self.passed(period) {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            if futex::wait(&self.word, word, left).is_err() {
+                // No futex: look again often, never spin.
+                std::thread::sleep(left.min(Duration::from_millis(1)));
+            }
+        }
+    }
+}

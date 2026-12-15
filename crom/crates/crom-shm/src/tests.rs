@@ -1088,3 +1088,39 @@ fn a_shutdown_request_wakes_whoever_waits_for_it() {
     assert!(asked && took < Duration::from_secs(5), "{took:?}");
     crate::shutdown::clear();
 }
+
+#[test]
+fn a_relay_says_the_period_passed_and_later_ones_too() {
+    let relay = crate::Relay::new();
+    assert!(!relay.passed(0));
+    assert!(!relay.wait(5, std::time::Duration::from_millis(5)));
+    relay.pass(5);
+    assert!(relay.passed(5));
+    assert!(relay.passed(4));
+    assert!(!relay.passed(6));
+    // Around the wrap of the word, and the period that maps to 0.
+    relay.pass(u64::from(u32::MAX));
+    assert!(relay.passed(u64::from(u32::MAX)));
+    assert!(relay.passed(u64::from(u32::MAX) - 3));
+    relay.pass(u64::from(u32::MAX) + 2);
+    assert!(relay.passed(u64::from(u32::MAX)));
+    assert!(!relay.passed(u64::from(u32::MAX) + 3));
+}
+
+#[test]
+fn a_relay_wakes_who_waits_at_once() {
+    let relay = std::sync::Arc::new(crate::Relay::new());
+    let other = relay.clone();
+    let waiter = std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        (other.wait(7, std::time::Duration::from_secs(5)), started.elapsed())
+    });
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    // An earlier period does not wake it for good.
+    relay.pass(6);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    relay.pass(7);
+    let (got, took) = waiter.join().unwrap();
+    assert!(got);
+    assert!(took >= std::time::Duration::from_millis(35) && took < std::time::Duration::from_secs(1), "{took:?}");
+}

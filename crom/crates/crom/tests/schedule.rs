@@ -65,82 +65,242 @@ fn now() -> u64 {
     crom_shm::monotonic_now_ns()
 }
 
-// What the second of an order saw: when it started, the first's count, its own count.
-type Seen = (u64, Option<String>, u64);
+// Two places of an order "c" at 20 ms: the first at 0, the second at +6 ms.
+fn order_of_two(t: &TestDomain, first: &str, second: &str) -> Duration {
+    let period = ms(20);
+    Table {
+        entries: vec![
+            Entry::Order { name: "c".into(), place: 0, activity: first.into(), period, offset: ms(0) },
+            Entry::Order { name: "c".into(), place: 1, activity: second.into(), period, offset: ms(6) },
+        ],
+    }
+    .write(&t.domain())
+    .unwrap();
+    period
+}
+
+// How far past `offset` in its period of `period` an instant is.
+fn past(at: u64, period: Duration, offset: Duration) -> u64 {
+    let p = period.as_nanos() as u64;
+    (at + p - offset.as_nanos() as u64 % p) % p
+}
+
+// The first of the order, in a process of its own: the test binary run again for this test,
+// which does nothing unless it is told where.
+#[test]
+fn child_first_of_an_order() {
+    let (Ok(dir), Ok(out)) = (std::env::var("CROM_TEST_ORDER_DIR"), std::env::var("CROM_TEST_ORDER_OUT")) else {
+        return;
+    };
+    let domain = Domain::with_dir(7, std::path::Path::new(&dir)).unwrap();
+    let mut types = MemorySource::new();
+    types.insert("example_interfaces/msg/String", "string data");
+    let mut first = Component::builder("first").domain(domain).interfaces(types).build().unwrap();
+    let out_port = first.connect_out::<ExampleString>("/count").unwrap();
+    let starts: Mutex<Vec<u64>> = Mutex::default();
+    // Its code says 50 ms: the order says 20.
+    let report = first
+        .run(every(50).max_cycles(25), out_port, |ctx, out_port| {
+            starts.lock().unwrap().push(now());
+            out_port.set(&ExampleString::new(ctx.cycle().to_string())).map(|_| ())
+        })
+        .unwrap();
+    assert_eq!(report.steps, 25);
+    let text: Vec<String> = starts.lock().unwrap().iter().map(u64::to_string).collect();
+    std::fs::write(out, text.join("\n")).unwrap();
+}
 
 #[test]
-fn an_order_runs_on_the_clock_of_the_machine_one_after_the_other() {
+fn an_order_between_processes_runs_on_the_clock_of_the_machine_one_after_the_other() {
     let t = TestDomain::new();
-    let period = ms(20);
-    let table = Table {
-        entries: vec![
-            Entry::Order { name: "c".into(), place: 0, activity: "/first".into(), period, offset: ms(0) },
-            Entry::Order { name: "c".into(), place: 1, activity: "/second".into(), period, offset: ms(6) },
-        ],
-    };
-    table.write(&t.domain()).unwrap();
-    let cycles = 25;
-    // (start on the monotonic clock, what it saw of the first's count, its own count).
-    let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
-    let starts: Arc<Mutex<Vec<u64>>> = Arc::default();
+    let period = order_of_two(&t, "/first", "/second");
+    std::fs::create_dir_all(&t.0).unwrap();
+    let out = t.0.join("first-starts");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "child_first_of_an_order", "--test-threads=1", "-q"])
+        .env("CROM_TEST_ORDER_DIR", &t.0)
+        .env("CROM_TEST_ORDER_OUT", &out)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // (start on the monotonic clock, what it saw of the first's count).
+    let mut seen: Vec<(u64, Option<String>)> = Vec::new();
+    let mut second = t.component("second");
+    let input = second.connect::<ExampleString>("/count").unwrap();
     let started = std::time::Instant::now();
+    second
+        .run(every(50).max_cycles(45), input, |_, input| {
+            seen.push((now(), input.get()?.map(|m| m.data.clone())));
+            Ok(())
+        })
+        .unwrap();
+    // At the period of the order, not the 50 ms of the code.
+    assert!(started.elapsed() < ms(1500), "{:?}", started.elapsed());
+    assert!(child.wait().unwrap().success());
+    let starts: Vec<u64> = std::fs::read_to_string(&out).unwrap().lines().map(|l| l.parse().unwrap()).collect();
+    assert_eq!(starts.len(), 25);
+    // Each at its place in the period of the machine, give or take the latency of waking.
+    let on_time = |v: &[u64], offset| v.iter().filter(|s| past(**s, period, offset) < ms(3).as_nanos() as u64).count();
+    assert!(on_time(&starts, ms(0)) * 10 >= starts.len() * 9, "first: {starts:?}");
+    let second_starts: Vec<u64> = seen.iter().map(|(s, _)| *s).collect();
+    assert!(
+        on_time(&second_starts, ms(6)) * 10 >= second_starts.len() * 9,
+        "second: {:?}",
+        second_starts.iter().map(|s| past(*s, period, ms(6))).collect::<Vec<_>>()
+    );
+    // While both ran, the second sees what the first wrote in the same period.
+    let p = period.as_nanos() as u64;
+    let (from, to) = (starts[0] + p, starts[starts.len() - 1] + p / 2);
+    let during: Vec<_> = seen.iter().filter(|(at, _)| *at > from && *at < to).collect();
+    let fresh = during
+        .iter()
+        .filter(|(at, got)| {
+            let just_before = starts.iter().filter(|s| *s < at && at - *s < p).count();
+            got.is_some() && just_before == 1
+        })
+        .count();
+    assert!(during.len() >= 15, "{} cycles together", during.len());
+    assert!(fresh * 10 >= during.len() * 8, "{fresh} of {}", during.len());
+}
+
+// One step: start, end, what it saw.
+type Step = (u64, u64, Option<String>);
+// What each place of a relayed order did.
+type Steps = Arc<Mutex<Vec<Step>>>;
+// The period, the steps of each place, and the roles in crom ps.
+type Relayed = (Duration, Vec<Step>, Vec<Step>, Vec<String>);
+
+// Runs an order of two components of this process; `work` is how long the first's step takes.
+fn relayed_components(work: Duration) -> Relayed {
+    let t = TestDomain::new();
+    let period = order_of_two(&t, "/first", "/second");
+    let (firsts, seconds): (Steps, Steps) = Default::default();
+    let roles: Arc<Mutex<Vec<String>>> = Arc::default();
     std::thread::scope(|scope| {
-        let (td, st) = (&t, starts.clone());
+        let (td, f) = (&t, firsts.clone());
         scope.spawn(move || {
             let mut first = td.component("first");
             let out = first.connect_out::<ExampleString>("/count").unwrap();
-            // Its code says 50 ms: the order says 20.
-            let report = first
-                .run(every(50).max_cycles(cycles), out, |ctx, out| {
-                    st.lock().unwrap().push(now());
-                    out.set(&ExampleString::new(ctx.cycle().to_string())).map(|_| ())
+            first
+                .run(every(50).max_cycles(30), out, |ctx, out| {
+                    let start = now();
+                    std::thread::sleep(work);
+                    out.set(&ExampleString::new(ctx.cycle().to_string()))?;
+                    f.lock().unwrap().push((start, now(), None));
+                    Ok(())
                 })
                 .unwrap();
-            assert_eq!(report.steps, cycles);
         });
-        let (td, sn) = (&t, seen.clone());
+        let (td, sc, r) = (&t, seconds.clone(), roles.clone());
         scope.spawn(move || {
             let mut second = td.component("second");
             let input = second.connect::<ExampleString>("/count").unwrap();
             second
-                .run(every(50).max_cycles(cycles), input, |ctx, input| {
+                .run(every(50).max_cycles(30), input, |ctx, input| {
+                    let start = now();
                     let got = input.get()?.map(|m| m.data.clone());
-                    sn.lock().unwrap().push((now(), got, ctx.cycle()));
+                    sc.lock().unwrap().push((start, now(), got));
+                    if ctx.cycle() == 20 {
+                        let all = crom_shm::scan_status(&td.domain().status_dir()).unwrap();
+                        *r.lock().unwrap() = all.into_iter().map(|(_, i)| i.role).collect();
+                    }
                     Ok(())
                 })
                 .unwrap();
         });
     });
-    // At the period of the order, not the 50 ms of the code: 25 cycles in about half a second.
-    assert!(started.elapsed() < ms(900), "{:?}", started.elapsed());
+    let (f, s, r) = (firsts.lock().unwrap().clone(), seconds.lock().unwrap().clone(), roles.lock().unwrap().clone());
+    (period, f, s, r)
+}
+
+// For each start of the second, how long after the end of the first in its period.
+fn after_first(
+    firsts: &[(u64, u64, Option<String>)],
+    seconds: &[(u64, u64, Option<String>)],
+    period: Duration,
+) -> Vec<u64> {
     let p = period.as_nanos() as u64;
-    // Each at its place in the period of the machine, give or take the latency of waking.
-    let late = |at: u64, offset: u64| (at + p - offset) % p;
-    let starts = starts.lock().unwrap();
-    let seen = seen.lock().unwrap();
-    let on_time = |v: &[u64], offset: u64| v.iter().filter(|s| late(**s, offset) < ms(3).as_nanos() as u64).count();
-    assert!(
-        on_time(&starts, 0) * 10 >= starts.len() * 9,
-        "first: {:?}",
-        starts.iter().map(|s| late(*s, 0)).collect::<Vec<_>>()
-    );
-    let second: Vec<u64> = seen.iter().map(|(s, _, _)| *s).collect();
-    let six = ms(6).as_nanos() as u64;
-    assert!(
-        on_time(&second, six) * 10 >= second.len() * 9,
-        "second: {:?}",
-        second.iter().map(|s| late(*s, six)).collect::<Vec<_>>()
-    );
-    // The second sees what the first wrote in the same period: the first's start in that
-    // period is the one just before the second's.
-    let fresh = seen
+    seconds
         .iter()
-        .filter(|(at, got, _)| {
-            let first_now = starts.iter().filter(|s| *s < at && at - *s < p).count();
-            got.is_some() && first_now == 1
+        .filter_map(|(start, _, _)| {
+            firsts.iter().filter(|(s, e, _)| s < start && start - s < p && e <= start).map(|(_, e, _)| start - e).next()
+        })
+        .collect()
+}
+
+#[test]
+fn in_one_process_the_next_of_an_order_starts_when_the_one_before_ends() {
+    let (period, firsts, seconds, roles) = relayed_components(ms(2));
+    // The first stays on the grid of the machine.
+    let on_grid = firsts.iter().filter(|(s, _, _)| past(*s, period, ms(0)) < ms(3).as_nanos() as u64).count();
+    assert!(on_grid * 10 >= firsts.len() * 9, "first: {firsts:?}");
+    // The second does not wait for its offset of 6 ms: it starts as the first ends, about
+    // 2 ms into the period.
+    let mut gaps = after_first(&firsts, &seconds, period);
+    gaps.sort_unstable();
+    assert!(gaps.len() >= 25, "{gaps:?}");
+    let median = gaps[gaps.len() / 2];
+    assert!(median < ms(1).as_nanos() as u64, "median gap {median} ns: {gaps:?}");
+    let early = seconds.iter().filter(|(s, _, _)| past(*s, period, ms(0)) < ms(5).as_nanos() as u64).count();
+    assert!(early * 10 >= seconds.len() * 8, "{early} of {} before the offset", seconds.len());
+    // It sees what the first wrote in the same period.
+    let p = period.as_nanos() as u64;
+    let fresh = seconds
+        .iter()
+        .filter(|(start, _, got)| {
+            let theirs = firsts.iter().position(|(s, e, _)| s < start && start - s < p && e <= start);
+            matches!((theirs, got), (Some(i), Some(g)) if g == &(i + 1).to_string())
         })
         .count();
-    assert!(fresh * 10 >= seen.len() * 8, "{fresh} of {}", seen.len());
+    assert!(fresh * 10 >= seconds.len() * 8, "{fresh} of {}", seconds.len());
+    assert!(roles.iter().any(|r| r == "order c #2, +6 ms, relayed"), "{roles:?}");
+    assert!(roles.iter().any(|r| r == "order c #1, +0 ms"), "{roles:?}");
+}
+
+#[test]
+fn a_slow_one_before_does_not_hold_the_next_past_its_offset() {
+    // The first takes 12 ms; the second's offset is 6: it starts at 6, as in the table.
+    let (period, firsts, seconds, _) = relayed_components(ms(12));
+    let at_offset = seconds.iter().filter(|(s, _, _)| past(*s, period, ms(6)) < ms(3).as_nanos() as u64).count();
+    assert!(
+        at_offset * 10 >= seconds.len() * 8,
+        "{:?}",
+        seconds.iter().map(|(s, _, _)| past(*s, period, ms(6))).collect::<Vec<_>>()
+    );
+    // And the next period is on the grid again.
+    let on_grid = firsts.iter().filter(|(s, _, _)| past(*s, period, ms(0)) < ms(3).as_nanos() as u64).count();
+    assert!(on_grid * 10 >= firsts.len() * 8, "first: {firsts:?}");
+}
+
+#[test]
+fn two_activities_of_one_component_relay_too() {
+    let t = TestDomain::new();
+    let period = order_of_two(&t, "/base:a", "/base:b");
+    let (firsts, seconds): (Steps, Steps) = Default::default();
+    let base = t.component("base");
+    let mut a = base.activity("a", every(50).max_cycles(30)).unwrap();
+    let f = firsts.clone();
+    a.step((), move |_, _| {
+        let start = now();
+        std::thread::sleep(ms(2));
+        f.lock().unwrap().push((start, now(), None));
+        Ok(())
+    })
+    .unwrap();
+    let mut b = base.activity("b", every(50)).unwrap();
+    let s = seconds.clone();
+    b.step((), move |_, _| {
+        s.lock().unwrap().push((now(), now(), None));
+        Ok(())
+    })
+    .unwrap();
+    crom::run(&base, vec![a, b]).unwrap();
+    let (firsts, seconds) = (firsts.lock().unwrap().clone(), seconds.lock().unwrap().clone());
+    let mut gaps = after_first(&firsts, &seconds, period);
+    gaps.sort_unstable();
+    assert!(gaps.len() >= 20, "{gaps:?}");
+    let median = gaps[gaps.len() / 2];
+    assert!(median < ms(1).as_nanos() as u64, "median gap {median} ns: {gaps:?}");
 }
 
 #[test]

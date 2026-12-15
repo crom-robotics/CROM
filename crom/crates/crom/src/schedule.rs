@@ -22,7 +22,10 @@
 //! of the machine; `on <activity> <topic>`: when its input `topic` has new data.
 
 use crom_core::domain::Domain;
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// The variable that names the table of a process, when it has its own (a release).
@@ -173,6 +176,69 @@ pub fn first_start(now: u64, period: Duration, offset: Duration) -> u64 {
     } else {
         base + period - now
     }
+}
+
+/// One place of an order in this process (D-49 (2), relay): who runs it here, and the
+/// last period it finished.
+#[derive(Debug, Default)]
+pub(crate) struct Place {
+    pub(crate) relay: crom_shm::Relay,
+    present: AtomicUsize,
+}
+
+impl Place {
+    /// Whether some cycle of this process runs it.
+    pub(crate) fn present(&self) -> bool {
+        self.present.load(Ordering::Acquire) > 0
+    }
+}
+
+// By domain (its status directory), order and place.
+type Places = Mutex<HashMap<(PathBuf, String, usize), Arc<Place>>>;
+
+fn place_of(domain: &Domain, order: &str, place: usize) -> Arc<Place> {
+    static PLACES: OnceLock<Places> = OnceLock::new();
+    let places = PLACES.get_or_init(Places::default);
+    let mut places = places.lock().unwrap_or_else(|e| e.into_inner());
+    places.entry((domain.status_dir(), order.to_string(), place)).or_default().clone()
+}
+
+/// A cycle's own place in an order and the place before it, in this process: it passes
+/// its own when a step ends; it starts as soon as the one before passes, if it runs here.
+#[derive(Debug)]
+pub(crate) struct Relays {
+    pub(crate) own: Arc<Place>,
+    pub(crate) before: Option<Arc<Place>>,
+}
+
+impl Relays {
+    /// The relays of place `place` of `order` in `domain`, which this process now runs.
+    pub(crate) fn join(domain: &Domain, order: &str, place: usize) -> Self {
+        let own = place_of(domain, order, place);
+        own.present.fetch_add(1, Ordering::AcqRel);
+        let before = place.checked_sub(1).map(|before| place_of(domain, order, before));
+        Relays { own, before }
+    }
+
+    /// The place before, when this process runs it.
+    pub(crate) fn before_here(&self) -> Option<&Place> {
+        self.before.as_deref().filter(|before| before.present())
+    }
+}
+
+impl Drop for Relays {
+    fn drop(&mut self) {
+        self.own.present.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// The number of the period whose start, plus `offset`, is `at` (monotonic ns), on the grid
+/// of `period`: the same for every place of an order.
+pub(crate) fn period_number(at: u64, period: Duration, offset: Duration) -> u64 {
+    let period = u64::try_from(period.as_nanos()).unwrap_or(u64::MAX).max(1);
+    let offset = u64::try_from(offset.as_nanos()).unwrap_or(0) % period;
+    // Rounded: an instant a little off the grid is still its period.
+    at.saturating_sub(offset).saturating_add(period / 2) / period
 }
 
 #[cfg(test)]

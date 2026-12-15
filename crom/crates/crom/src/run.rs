@@ -844,6 +844,10 @@ pub struct Cycle {
     // What the schedule of the system says of them (D-49 (2)): their place in an order, or
     // the topic whose data starts each cycle.
     planned: Option<crate::schedule::Entry>,
+    // In an order, its place and the one before in this process (relay), and whether the
+    // role says it is relayed.
+    relays: Option<crate::schedule::Relays>,
+    relayed: bool,
     // Its number among the cycles of a program that only describes itself.
     described: Option<usize>,
     // The last cycles, a bit each, 1 for a deadline missed; held cycles in a row; what was
@@ -992,6 +996,8 @@ impl Cycle {
             within: None,
             label: String::new(),
             planned: None,
+            relays: None,
+            relayed: false,
             described: crate::describe::requested().then(|| crate::describe::cycle(schedule)),
             misses: 0,
             stale_run: 0,
@@ -1053,6 +1059,9 @@ impl Cycle {
             schedule.period = *period;
         }
         let mut cycle = Self::new(schedule)?;
+        if let Some(crate::schedule::Entry::Order { name, place, .. }) = &planned {
+            cycle.relays = Some(crate::schedule::Relays::join(component.domain(), name, *place));
+        }
         cycle.planned = planned;
         // From here on the name is given back when the cycle goes away, also on error.
         cycle.held_name = Some((component.cycles().clone(), key));
@@ -1222,6 +1231,34 @@ impl Cycle {
             }
             _ => Instant::now(),
         }
+    }
+
+    // The number of the period of the cycle in progress or next, in an order.
+    fn period_number(&self) -> Option<u64> {
+        match &self.planned {
+            Some(crate::schedule::Entry::Order { period, offset, .. }) if !self.driven => {
+                Some(crate::schedule::period_number(self.mono_ns(self.scheduled), *period, *offset))
+            }
+            _ => None,
+        }
+    }
+
+    // Waits at most `left` (one slice) for the place before in the order, when this process
+    // runs it, to finish this period: then this cycle starts at once (relay, D-49 (2)).
+    // `None` when there is no such place: no wait was made.
+    fn relay_arrived(&mut self, left: Duration) -> Option<bool> {
+        let period = self.period_number()?;
+        let before = self.relays.as_ref().and_then(crate::schedule::Relays::before_here).is_some();
+        if before != self.relayed {
+            // Said when it changes, before the step: the one before came or went.
+            self.relayed = before;
+            if let Some(planned) = &self.planned {
+                let role = planned.describe();
+                self.set_role(&if before { format!("{role}, relayed") } else { role });
+            }
+        }
+        let before = self.relays.as_ref().and_then(crate::schedule::Relays::before_here)?;
+        Some(before.relay.wait(period, left.min(SLEEP_SLICE)))
     }
 
     /// What the schedule of the system says of these cycles, if anything (D-49 (2)).
@@ -1423,14 +1460,18 @@ impl Cycle {
                 }
             }
             let left = self.scheduled.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            let relay = if left.is_zero() { None } else { self.relay_arrived(left) };
+            if left.is_zero() || relay == Some(true) {
                 match self.enter_step() {
                     Entry::Entered => break,
                     Entry::Barrier => return Ok(self.held_out()),
                     Entry::Inactive => continue,
                 }
             }
-            std::thread::sleep(left.min(SLEEP_SLICE));
+            // The wait for the relay was the sleep.
+            if relay.is_none() {
+                std::thread::sleep(left.min(SLEEP_SLICE));
+            }
         }
         self.idled = false;
         self.number += 1;
@@ -1858,6 +1899,10 @@ impl Cycle {
         }
         self.report.max_step = self.report.max_step.max(self.last_step);
         self.report.steps += 1;
+        // In an order, the next place of this process may start now.
+        if let (Some(relays), Some(period)) = (&self.relays, self.period_number()) {
+            relays.own.relay.pass(period);
+        }
         self.advance(CYCLE_RUNNING);
     }
 
