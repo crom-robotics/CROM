@@ -38,6 +38,8 @@ jobs:
         name: ROS dependencies
         shell: bash
         run: |
+          # The image lags behind the repository: what rosdep adds must match what it has.
+          apt-get update && apt-get upgrade -y --no-install-recommends
           rosdep update --rosdistro rolling
           rosdep install --from-paths . --ignore-src -y --rosdistro rolling
       - &user
