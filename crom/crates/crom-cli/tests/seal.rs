@@ -15,6 +15,9 @@
 //! A sealed system from the command line: `crom check --seal`, `crom seal`, what `crom ps`
 //! says, `cromd --sealed`, and `closed: true` in `crom deploy`.
 
+#[path = "support/cromd.rs"]
+mod support;
+
 use crom::sealed::{self, Sealed, ANY_MACHINE};
 use crom::{Component as CromComponent, Domain, Options};
 use crom_cli::check::{self, Component, Port, Setup};
@@ -214,7 +217,7 @@ fn crom_seal_seals_says_how_it_is_and_lifts_it() {
 #[test]
 fn cromd_seals_the_domain_before_anything_or_does_not_run() {
     let d = Dir::new("cromd");
-    let cromd = PathBuf::from(env!("CARGO_BIN_EXE_crom")).with_file_name("cromd");
+    let Some(cromd) = support::cromd() else { return };
     let file = sealed_file(&d, &[("/talker", "robot")]);
     let shm = d.0.join("shm");
     let mut child = std::process::Command::new(&cromd)

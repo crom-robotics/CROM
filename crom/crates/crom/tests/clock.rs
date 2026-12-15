@@ -215,15 +215,19 @@ fn a_clock_with_a_pace_brings_the_cycles_by_itself() {
     let component = t.component("node");
     let (tx, rx) = mpsc::channel();
     std::thread::scope(|scope| {
+        let asked = component.now().nanos();
         let running = scope.spawn(|| stepping(&component, 10, tx));
         let begun = Instant::now();
         let steps = steps_within(&rx, Duration::from_millis(300));
         let took = begun.elapsed();
+        let reached = component.now().nanos();
         // 100 Hz of a time that goes ten times faster: about a thousand per second.
         let expected = took.as_millis() as usize;
         assert!(steps.len() >= expected * 6 / 10 && steps.len() <= expected + 20, "{} steps in {took:?}", steps.len());
-        // Each at its instant of that time, never more often than the schedule says.
-        assert_eq!(steps[0] / (100 * MS), T0 / (100 * MS));
+        // Each at its instant of that time, never more often than the schedule says. The
+        // first, once its thread starts: not before it was asked, not beyond where the time
+        // got (how soon after depends on how busy the machine is).
+        assert!(steps[0] >= asked && steps[0] <= reached, "{} not in {asked}..{reached}", steps[0]);
         assert!(steps.windows(2).all(|w| w[1] > w[0]), "{steps:?}");
         let lasted = (steps[steps.len() - 1] - steps[0]) / MS;
         assert!(lasted >= 10 * (steps.len() as i64 - 2), "{} steps in {lasted} ms of that time", steps.len());

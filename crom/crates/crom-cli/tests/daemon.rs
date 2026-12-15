@@ -15,6 +15,9 @@
 //! `crom daemon`: status, stop and restart of the cromd of a domain of the test, with the
 //! cromd built next to `crom` (the tests say so and pass when it is not there).
 
+#[path = "support/cromd.rs"]
+mod support;
+
 use crom::{Component, Domain};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -28,11 +31,7 @@ struct Test {
 
 impl Test {
     fn new(id: u32) -> Option<Self> {
-        let cromd = Path::new(env!("CARGO_BIN_EXE_crom")).with_file_name("cromd");
-        if !cromd.is_file() {
-            eprintln!("no cromd next to crom ({}): build it (cargo build -p cromd); not tried", cromd.display());
-            return None;
-        }
+        let cromd = support::cromd()?;
         let dir = PathBuf::from(format!("/dev/shm/crom-cli-daemon-{}-{id}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         Some(Test { dir, cromd, id })
