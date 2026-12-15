@@ -1,0 +1,297 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! What `schedule:` declares, checked against what the processes declare, and made into
+//! the table of each machine (D-49 (2)).
+
+use super::{duration_text, error, warning, Component, Cycle, Finding, Level};
+use crate::deploy::system::ScheduleDecl;
+use crom::schedule::{Entry, Table};
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+// The component and the cycle an activity names: `/c` its main one, `/c:a` the one named a.
+fn find<'a>(cs: &'a [Component], activity: &str) -> Result<(&'a Component, &'a Cycle), String> {
+    let (fqn, name) = match activity.split_once(':') {
+        Some((fqn, name)) => (fqn, Some(name)),
+        None => (activity, None),
+    };
+    let c = cs.iter().find(|c| c.fqn == fqn).ok_or_else(|| format!("{fqn} is not a component here"))?;
+    let cycle = match name {
+        Some(name) => c.cycles.iter().find(|y| y.name.as_deref() == Some(name)),
+        None => c.cycles.iter().find(|y| y.name.is_none()).or_else(|| c.cycles.first().filter(|_| c.cycles.len() == 1)),
+    };
+    cycle.map(|y| (c, y)).ok_or_else(|| {
+        let mut names: Vec<String> = c
+            .cycles
+            .iter()
+            .map(|y| y.name.as_ref().map_or_else(|| fqn.to_string(), |n| format!("{fqn}:{n}")))
+            .collect();
+        names.sort();
+        if names.is_empty() {
+            format!("{fqn} runs no cycles")
+        } else {
+            format!("{activity} is not an activity of {fqn} (it has: {})", names.join(", "))
+        }
+    })
+}
+
+fn note(text: String) -> Finding {
+    Finding { level: Level::Note, text }
+}
+
+/// The findings of `decl` and the table of each machine (`""` for components of no machine).
+pub fn check(decl: &ScheduleDecl, cs: &[Component]) -> (Vec<Finding>, BTreeMap<String, Table>) {
+    let mut out = Vec::new();
+    let mut tables: BTreeMap<String, Table> = BTreeMap::new();
+    for order in &decl.orders {
+        let at = format!("order {}", order.name);
+        let mut found = Vec::new();
+        for a in &order.activities {
+            match find(cs, a) {
+                Ok(pair) => found.push((a, pair)),
+                Err(why) => out.push(error(format!("{at}: {why}"))),
+            }
+        }
+        if found.len() != order.activities.len() || found.is_empty() {
+            continue;
+        }
+        // One machine: an order between machines is not one (each has its clock).
+        let machines: Vec<&str> = found.iter().map(|(_, (c, _))| c.machine.as_deref().unwrap_or("")).collect();
+        if machines.iter().any(|m| *m != machines[0]) {
+            let said: Vec<String> =
+                found.iter().map(|(a, (c, _))| format!("{a} on {}", c.machine.as_deref().unwrap_or("?"))).collect();
+            out.push(error(format!(
+                "{at}: an order is of one machine (between machines: activation by data): {}",
+                said.join(", ")
+            )));
+            continue;
+        }
+        // The period: the one the file says, imposed; otherwise the one they all declare.
+        let period = match order.period {
+            Some(p) => {
+                for (a, (_, y)) in &found {
+                    if y.period != p {
+                        out.push(note(format!(
+                            "{at}: {a} declares {}, runs every {} in the order",
+                            duration_text(y.period),
+                            duration_text(p)
+                        )));
+                    }
+                }
+                p
+            }
+            None => {
+                let first = found[0].1 .1.period;
+                if let Some((a, (_, y))) = found.iter().find(|(_, (_, y))| y.period != first) {
+                    out.push(error(format!(
+                        "{at}: {} runs every {} and {a} every {}: one period for all (or say period:)",
+                        found[0].0,
+                        duration_text(first),
+                        duration_text(y.period)
+                    )));
+                    continue;
+                }
+                first
+            }
+        };
+        // Each starts when the one before must have ended: the deadlines must fit.
+        let total: Duration = found.iter().map(|(_, (_, y))| y.deadline).sum();
+        let parts: Vec<String> = found.iter().map(|(a, (_, y))| format!("{a} {}", duration_text(y.deadline))).collect();
+        if total > period {
+            out.push(error(format!(
+                "{at}: the deadlines add up to {} and the period is {}: they do not fit ({})",
+                duration_text(total),
+                duration_text(period),
+                parts.join(" + ")
+            )));
+            continue;
+        }
+        // One that reads what a later one writes sees it a period late.
+        for (i, (a, (c, _))) in found.iter().enumerate() {
+            for (b, (d, _)) in &found[i + 1..] {
+                let late: Vec<&String> = c
+                    .ports
+                    .get("inputs")
+                    .into_iter()
+                    .flat_map(|p| p.keys())
+                    .filter(|t| d.has("outputs", t) && c.fqn != d.fqn)
+                    .collect();
+                if let Some(topic) = late.first() {
+                    out.push(warning(format!(
+                        "{at}: {a} reads {topic}, written by {b} after it: it sees the value of the period before"
+                    )));
+                }
+            }
+        }
+        let machine = machines[0].to_string();
+        let table = tables.entry(machine).or_default();
+        let mut offset = Duration::ZERO;
+        for (place, (a, (_, y))) in found.iter().enumerate() {
+            table.entries.push(Entry::Order {
+                name: order.name.clone(),
+                place,
+                activity: (*a).clone(),
+                period,
+                offset,
+            });
+            offset += y.deadline;
+        }
+        out.push(note(format!("{at}: every {}, {}", duration_text(period), parts.join(" → "))));
+    }
+    for (activity, topic) in &decl.activation {
+        let at = format!("activation of {activity}");
+        let (c, _) = match find(cs, activity) {
+            Ok(pair) => pair,
+            Err(why) => {
+                out.push(error(format!("{at}: {why}")));
+                continue;
+            }
+        };
+        if !c.has("inputs", topic) {
+            out.push(error(format!("{at}: {} does not read {topic}: it would never run", c.fqn)));
+            continue;
+        }
+        if !cs.iter().any(|w| w.has("outputs", topic)) {
+            out.push(warning(format!("{at}: nobody here writes {topic} (outside?): it runs when it comes")));
+        }
+        let machine = c.machine.clone().unwrap_or_default();
+        tables.entry(machine).or_default().entries.push(Entry::On { activity: activity.clone(), topic: topic.clone() });
+    }
+    (out, tables)
+}
+
+/// What one stage of a chain adds to its latency, given the tables: its deadline alone when
+/// it runs on the data of the stage before (activation by that topic, or the place after it
+/// in the same order), its period and deadline otherwise.
+pub fn stage_cost(
+    tables: &BTreeMap<String, Table>,
+    before: Option<&str>,
+    input: &str,
+    activity: &str,
+    y: &Cycle,
+) -> Duration {
+    let of = |a: &str| tables.values().find_map(|t| t.of(a));
+    let chained = match (of(activity), before.and_then(of)) {
+        (Some(Entry::On { topic, .. }), _) => topic == input,
+        (Some(Entry::Order { name, place, .. }), Some(Entry::Order { name: before_name, place: before_place, .. })) => {
+            name == before_name && *place == before_place + 1
+        }
+        _ => false,
+    };
+    if chained {
+        y.deadline
+    } else {
+        y.period + y.deadline
+    }
+}
+
+/// What `crom schedule` was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    /// The table of the domain, in words.
+    Show,
+    /// Check the system and write the table of one machine into the domain.
+    Set {
+        /// The description (`crom.system.yaml` by default).
+        file: Option<std::path::PathBuf>,
+        /// Which machine of it, when it has several.
+        machine: Option<String>,
+        /// How long each process may take to describe itself.
+        timeout: Duration,
+    },
+    /// Take the table away.
+    Clear,
+}
+
+/// Reads the arguments after `schedule`.
+pub fn parse(args: &[&str]) -> Result<Request, String> {
+    match args {
+        [] => Ok(Request::Show),
+        ["clear"] => Ok(Request::Clear),
+        ["set", rest @ ..] => {
+            let (mut file, mut machine, mut timeout) = (None, None, Duration::from_secs(10));
+            let mut it = rest.iter();
+            while let Some(word) = it.next() {
+                let mut value = || it.next().copied().ok_or(format!("schedule set: {word} needs a value"));
+                match *word {
+                    "--machine" => machine = Some(value()?.to_string()),
+                    "--timeout" => {
+                        let v = value()?;
+                        timeout = v
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|s| s.is_finite() && *s > 0.0 && *s <= 600.0)
+                            .map(Duration::from_secs_f64)
+                            .ok_or(format!("schedule set: --timeout '{v}' is not seconds, up to 600"))?;
+                    }
+                    w if !w.starts_with('-') && file.is_none() => file = Some(std::path::PathBuf::from(w)),
+                    w => return Err(format!("schedule set: unexpected argument '{w}'")),
+                }
+            }
+            Ok(Request::Set { file, machine, timeout })
+        }
+        [w, ..] => Err(format!("schedule: expected set or clear, not '{w}'")),
+    }
+}
+
+/// The table of `domain` in words.
+pub fn show(table: &Table) -> String {
+    if table.entries.is_empty() {
+        return "no schedule: each activity runs as its code says (crom schedule set)\n".to_string();
+    }
+    table.entries.iter().map(|e| format!("{}  {}\n", e.activity(), e.describe())).collect()
+}
+
+/// Which table of `tables` goes to a machine: the one asked for, or the only one there is.
+pub fn pick(tables: &BTreeMap<String, Table>, machine: Option<&str>) -> Result<Table, String> {
+    let named: Vec<&str> = tables.keys().filter(|m| !m.is_empty()).map(String::as_str).collect();
+    match machine {
+        Some(m) => tables.get(m).cloned().ok_or_else(|| {
+            if named.is_empty() {
+                format!("nothing is scheduled on {m}")
+            } else {
+                format!("nothing is scheduled on {m} (scheduled on: {})", named.join(", "))
+            }
+        }),
+        None if tables.len() <= 1 => Ok(tables.values().next().cloned().unwrap_or_default()),
+        None => Err(format!(
+            "activities are scheduled on several machines ({}): say which with --machine",
+            named.join(", ")
+        )),
+    }
+}
+
+/// `crom schedule`, of `domain`.
+pub fn run(request: &Request, domain: &crom::Domain) -> Result<String, String> {
+    match request {
+        Request::Show => Ok(show(&Table::read(domain))),
+        Request::Clear => {
+            Table::remove(domain).map_err(|e| format!("cannot take the schedule away: {e}"))?;
+            Ok("no schedule: each activity runs as its code says (from its next start)\n".to_string())
+        }
+        Request::Set { file, machine, timeout } => {
+            let file = file.clone().unwrap_or_else(|| std::path::PathBuf::from(crate::deploy::system::FILE));
+            let system = crate::deploy::load(&file)?;
+            let (report, errors, setup) = super::checked(Some(&system), &file, &[], *timeout)?;
+            if errors > 0 {
+                return Err(format!("{report}not scheduled: the system does not fit together"));
+            }
+            let (_, tables) = check(&setup.schedule, &setup.components);
+            let table = pick(&tables, machine.as_deref())?;
+            table.write(domain).map_err(|e| format!("cannot write the schedule: {e}"))?;
+            Ok(format!("{}{}(each process takes it when it starts)\n", report, show(&table)))
+        }
+    }
+}

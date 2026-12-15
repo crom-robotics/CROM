@@ -125,6 +125,12 @@ usage: crom <command>
   deploy remove [--yes]             stop it and take away all deploy put on the machine
   deploy logs [<process>] [-f] [-n N]
                                     what the processes said, from the journal of the machine
+  schedule                          the order and activation of the activities of this machine
+  schedule set [<file>] [--machine M] [--timeout S]
+                                    check the system (crom check) and make the schedule: of
+                                    its file (schedule:) into the domain, for each process to
+                                    take when it starts
+  schedule clear                    no schedule: each activity runs as its code says
   shell [<machine>]                 a shell that sees a robot deployed to from here (its
                                     domain, its router, its security): rviz2, ros2 ... just
                                     work there; without a machine, the router of this computer
@@ -684,6 +690,8 @@ pub enum Command {
         /// The recording.
         file: String,
     },
+    /// `schedule [set [file] [--machine M] | clear]`: the order and activation (D-49 (2)).
+    Schedule(check::schedule::Request),
     /// `shell [machine]`: a shell that sees a robot (D-97).
     Shell(Option<String>),
     /// `env [machine]`: the variables of `shell`, as lines of the shell.
@@ -1018,6 +1026,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         ["security", rest @ ..] => Ok(Command::Security(security::parse(rest)?)),
         ["deploy", rest @ ..] => Ok(Command::Deploy(deploy::parse(rest)?)),
         ["doctor", rest @ ..] => Ok(Command::Deploy(deploy::parse(&[&["doctor"], rest].concat())?)),
+        ["schedule", rest @ ..] => Ok(Command::Schedule(check::schedule::parse(rest)?)),
         ["shell"] => Ok(Command::Shell(None)),
         ["shell", m] if !m.starts_with('-') => Ok(Command::Shell(Some((*m).to_string()))),
         ["shell", ..] => Err("shell: usage: crom shell [machine]".to_string()),

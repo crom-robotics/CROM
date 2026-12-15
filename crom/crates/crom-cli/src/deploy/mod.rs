@@ -286,6 +286,9 @@ pub fn write_release_files(system: &System, machine: &str, dir: &Path) -> Result
     if let Some(seal) = &system.seal {
         files.push(("crom.sealed.yaml".to_string(), seal.text(), false));
     }
+    if let Some(table) = system.tables.get(&machine.name).filter(|t| !t.entries.is_empty()) {
+        files.push(("crom.schedule".to_string(), table.encode(), false));
+    }
     for (path, contents, executable) in files {
         let path = dir.join(path);
         if let Some(parent) = path.parent() {
@@ -332,6 +335,8 @@ fn checked(system: &mut System, file: &Path, out: &mut dyn Write) -> Result<(), 
             file.display()
         ));
     }
+    // The schedule it declares goes with the release, for its processes to take (D-49 (2)).
+    system.tables = crate::check::schedule::check(&setup.schedule, &setup.components).1;
     if system.closed {
         let seal = crate::check::seal_of(&setup);
         say(out, &format!("closed: sealed (fingerprint {})\n", crom::sealed::short(&seal.fingerprint())));

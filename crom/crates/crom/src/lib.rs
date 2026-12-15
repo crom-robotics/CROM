@@ -75,6 +75,7 @@ mod rate;
 mod record;
 mod remap;
 mod run;
+pub mod schedule;
 mod service;
 pub mod shape;
 mod shared;

@@ -21,6 +21,7 @@
 
 pub mod collect;
 pub mod live;
+pub mod schedule;
 
 use crate::deploy::system::Chain;
 use crom::yaml::{parse, unquoted, Yaml};
@@ -115,12 +116,6 @@ impl Component {
     /// Whether Python runs it.
     pub fn is_python(&self) -> bool {
         self.program.as_deref().is_some_and(|p| p.starts_with("python"))
-    }
-
-    // The longest a value can wait for it and be worked on: a period to be seen, a
-    // deadline to be written. `None` without cycles.
-    fn worst(&self) -> Option<Duration> {
-        self.cycles.iter().map(|c| c.period + c.deadline).max()
     }
 }
 
@@ -309,6 +304,8 @@ pub struct Setup {
     pub multi: Vec<String>,
     /// Paths that must be quick.
     pub chains: Vec<Chain>,
+    /// The order and activation of activities (D-49 (2)).
+    pub schedule: crate::deploy::system::ScheduleDecl,
     /// Processes whose ports are unknown: they may write what nobody else does.
     pub unknown: Vec<String>,
     /// The ages of what is read are known (not in a running system).
@@ -511,8 +508,10 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
 
     out.extend(loops(cs));
     out.extend(daemon_priorities(setup));
+    let (scheduled, tables) = schedule::check(&setup.schedule, cs);
+    out.extend(scheduled);
     for chain in &setup.chains {
-        out.push(chain_finding(chain, cs));
+        out.push(chain_finding(chain, cs, &tables));
     }
     out.sort_by_key(|f| f.level);
     out
@@ -640,11 +639,12 @@ fn strongly_connected(next: &[BTreeSet<usize>]) -> Vec<Vec<usize>> {
 }
 
 // A chain: whether it is there, and how long it may take at most.
-fn chain_finding(chain: &Chain, cs: &[Component]) -> Finding {
+fn chain_finding(chain: &Chain, cs: &[Component], tables: &BTreeMap<String, crom::schedule::Table>) -> Finding {
     let at = format!("chain {} ({})", chain.name, chain.path.join(" → "));
     let mut problems = Vec::new();
     let mut total = Duration::ZERO;
     let mut parts = Vec::new();
+    let mut previous: Option<String> = None;
     for (i, name) in chain.path.iter().enumerate().filter(|(i, _)| i % 2 == 1) {
         let (before, after) = (&chain.path[i - 1], &chain.path[i + 1]);
         let Some(c) = cs.iter().find(|c| &c.fqn == name) else {
@@ -663,15 +663,24 @@ fn chain_finding(chain: &Chain, cs: &[Component]) -> Finding {
                 c.program.as_deref().unwrap_or_default()
             ));
         }
-        match c.worst() {
-            Some(worst) => {
-                total += worst;
-                let main = c.cycles.iter().max_by_key(|c| c.period + c.deadline).expect("it has cycles");
-                parts.push(format!(
-                    "{name} {} period + {} deadline",
-                    duration_text(main.period),
-                    duration_text(main.deadline)
-                ));
+        // The cycle that writes the next topic, or the slowest; what it adds depends on how
+        // it is run: on the data of the stage before, only its deadline (D-49 (2)).
+        let cycle = c
+            .cycles
+            .iter()
+            .find(|y| y.owns.iter().any(|o| o == after))
+            .or_else(|| c.cycles.iter().max_by_key(|y| y.period + y.deadline));
+        match cycle {
+            Some(y) => {
+                let activity = y.name.as_ref().map_or_else(|| name.clone(), |n| format!("{name}:{n}"));
+                let cost = schedule::stage_cost(tables, previous.as_deref(), before, &activity, y);
+                total += cost;
+                parts.push(if cost == y.deadline {
+                    format!("{name} {} deadline (scheduled after the stage before)", duration_text(y.deadline))
+                } else {
+                    format!("{name} {} period + {} deadline", duration_text(y.period), duration_text(y.deadline))
+                });
+                previous = Some(activity);
             }
             None => problems.push(format!("{name} has no cycle: its time cannot be bounded")),
         }
@@ -765,6 +774,7 @@ fn setup_of(system: Option<&crate::deploy::system::System>) -> Setup {
         setup.external.clone_from(&s.external);
         setup.multi.clone_from(&s.multi);
         setup.chains.clone_from(&s.chains);
+        setup.schedule.clone_from(&s.schedule);
     }
     setup
 }

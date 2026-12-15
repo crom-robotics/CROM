@@ -293,6 +293,13 @@ static ROOT: Cmd = group(
         group("daemon", &[leaf("status", &[], &[]), leaf("stop", &[], &[TIMEOUT]), leaf("restart", &[], &[TIMEOUT])]),
         group("security", &[leaf("enable", &[], &[]), leaf("disable", &[], &[]), leaf("status", &[], &[])]),
         group("completion", &[leaf("bash", &[], &[]), leaf("zsh", &[], &[]), leaf("fish", &[], &[])]),
+        group(
+            "schedule",
+            &[
+                leaf("set", &[Kind::Files(Some(".yaml"))], &[valued(&["--machine"], N), TIMEOUT]),
+                leaf("clear", &[], &[]),
+            ],
+        ),
         leaf("shell", &[Kind::Deployed], &[]),
         leaf("env", &[Kind::Deployed], &[]),
         leaf("run", &[Kind::Deployed], &[]),
@@ -677,6 +684,7 @@ mod tests {
         assert_eq!(w("shell i"), s(&["icreate3"]));
         assert_eq!(w("env k"), s(&["kobuki"]));
         assert_eq!(w("run "), s(&["icreate3", "kobuki"]));
+        assert_eq!(w("schedule "), s(&["clear", "set"]));
         assert_eq!(w("security "), s(&["disable", "enable", "status"]));
         assert_eq!(w("clock "), s(&["pin", "unpin"]));
         assert_eq!(w("clock pin "), s(&["sim", "system"]));

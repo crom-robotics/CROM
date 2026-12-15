@@ -122,6 +122,13 @@ pub trait Port {
     /// one and only if there is time: never inside a step (D-47). Nothing by default.
     fn between_cycles(&mut self) {}
 
+    /// Waits, at most `timeout`, until the port has new data, without taking it: what a
+    /// cycle run on the data of an input waits on (D-49 (2)). `None` for a port that has
+    /// no data to wait for (the default); `Some(true)` when there is new data.
+    fn wait_data(&mut self, _timeout: Duration) -> Option<bool> {
+        None
+    }
+
     /// Readies the port for cycles that run in real time, before the first one (D-85):
     /// what it writes gets all its memory now and never grows again, and what it reads
     /// looks for new writers only between cycles. Fails, saying what to declare, when
@@ -169,6 +176,10 @@ impl<P: Port + ?Sized> Port for &mut P {
 
     fn between_cycles(&mut self) {
         (**self).between_cycles();
+    }
+
+    fn wait_data(&mut self, timeout: Duration) -> Option<bool> {
+        (**self).wait_data(timeout)
     }
 
     fn prepare_realtime(&mut self) -> Result<(), Error> {
@@ -830,6 +841,9 @@ pub struct Cycle {
     within: Option<(i64, u64)>,
     // What these cycles are called in what is said about them.
     label: String,
+    // What the schedule of the system says of them (D-49 (2)): their place in an order, or
+    // the topic whose data starts each cycle.
+    planned: Option<crate::schedule::Entry>,
     // Its number among the cycles of a program that only describes itself.
     described: Option<usize>,
     // The last cycles, a bit each, 1 for a deadline missed; held cycles in a row; what was
@@ -977,6 +991,7 @@ impl Cycle {
             pace: None,
             within: None,
             label: String::new(),
+            planned: None,
             described: crate::describe::requested().then(|| crate::describe::cycle(schedule)),
             misses: 0,
             stale_run: 0,
@@ -1029,7 +1044,16 @@ impl Cycle {
                 None => "it already has a main cycle; give the others a name".to_string(),
             }));
         }
+        // What the schedule of the system says of it (D-49 (2)): in an order, the period of
+        // the order; whoever integrates decides, without touching this code.
+        let full = cycle_name.map_or_else(|| name.clone(), |c| format!("{name}:{c}"));
+        let planned = crate::schedule::Table::read(component.domain()).of(&full).cloned();
+        let mut schedule = schedule;
+        if let Some(crate::schedule::Entry::Order { period, .. }) = &planned {
+            schedule.period = *period;
+        }
         let mut cycle = Self::new(schedule)?;
+        cycle.planned = planned;
         // From here on the name is given back when the cycle goes away, also on error.
         cycle.held_name = Some((component.cycles().clone(), key));
         if let Some(index) = cycle.described {
@@ -1072,6 +1096,10 @@ impl Cycle {
         let writer =
             StatusWriter::create_with(&component.domain().status_dir(), &name, Some(&initial)).map_err(Error::Shm)?;
         cycle.status = Some(Arc::new(writer));
+        // What the schedule of the system makes of it, said where crom ps shows the role.
+        if let Some(planned) = &cycle.planned {
+            cycle.set_role(&planned.describe());
+        }
         Ok(cycle)
     }
 
@@ -1184,6 +1212,23 @@ impl Cycle {
         true
     }
 
+    // When a schedule starts afresh: now, or in an order at its place in the next period
+    // of the machine (its monotonic clock, shared by its processes: D-49 (2)).
+    fn fresh_start(&self) -> Instant {
+        match &self.planned {
+            Some(crate::schedule::Entry::Order { period, offset, .. }) => {
+                let wait = crate::schedule::first_start(crom_shm::monotonic_now_ns(), *period, *offset);
+                Instant::now() + Duration::from_nanos(wait)
+            }
+            _ => Instant::now(),
+        }
+    }
+
+    /// What the schedule of the system says of these cycles, if anything (D-49 (2)).
+    pub fn planned(&self) -> Option<&crate::schedule::Entry> {
+        self.planned.as_ref()
+    }
+
     /// Waits until the next cycle has to start and takes the picture of the inputs.
     ///
     /// On [`Begin::Step`] the ports show that picture until [`Cycle::end`]. On an error
@@ -1233,8 +1278,9 @@ impl Cycle {
                     Err(_) => {}
                 }
             }
-            // The first cycle starts when it is asked for, not when the object was made.
-            self.scheduled = Instant::now();
+            // The first cycle starts when it is asked for, not when the object was made; in
+            // an order, at its place in the period of the machine.
+            self.scheduled = self.fresh_start();
         }
         // A transition that was handed out and never answered counts as refused.
         if self.awaiting.is_some() {
@@ -1257,7 +1303,7 @@ impl Cycle {
                 if let Some(now) = now.filter(|now| *now != self.state) {
                     self.state = now;
                     // Starting to work: the schedule starts now, with nothing owed.
-                    self.scheduled = if self.driven { self.scheduled } else { Instant::now() };
+                    self.scheduled = if self.driven { self.scheduled } else { self.fresh_start() };
                     self.publish(CYCLE_RUNNING);
                 }
                 // Whoever asks these cycles for a transition is told at once that it is
@@ -1292,7 +1338,7 @@ impl Cycle {
                     }
                     None => std::thread::sleep(self.schedule.period.min(SLEEP_SLICE)),
                 }
-                self.scheduled = Instant::now();
+                self.scheduled = self.fresh_start();
                 self.logical = None;
                 continue;
             }
@@ -1353,12 +1399,30 @@ impl Cycle {
             }
             if self.logical.take().is_some() {
                 // The clock is the system's again: the schedule starts afresh.
-                self.scheduled = Instant::now();
+                self.scheduled = self.fresh_start();
             }
             let left = self.scheduled.saturating_duration_since(Instant::now());
             if self.between_cycles(ports, left) {
                 continue;
             }
+            // Run on the data of an input (D-49 (2)): as soon as it has some; with none in a
+            // period, at the period anyway, and the input is stale as always.
+            if let Some(crate::schedule::Entry::On { topic, .. }) = &self.planned {
+                let mut came = None;
+                let wait = left.min(SLEEP_SLICE);
+                ports.each(&mut |port| {
+                    if came.is_none() && port.port_topic() == topic {
+                        came = port.wait_data(wait);
+                    }
+                });
+                match came {
+                    Some(true) => self.scheduled = Instant::now(),
+                    Some(false) if !left.is_zero() => continue,
+                    // Not a port of these cycles: by the clock, as without it.
+                    _ => {}
+                }
+            }
+            let left = self.scheduled.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 match self.enter_step() {
                     Entry::Entered => break,
@@ -1633,7 +1697,7 @@ impl Cycle {
                 }
             }
             // Starting to work: the schedule starts now, with nothing owed.
-            self.scheduled = Instant::now();
+            self.scheduled = self.fresh_start();
             self.pace = None;
         } else {
             // What was left to reach the starting state makes no sense any more.

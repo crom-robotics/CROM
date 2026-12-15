@@ -1273,6 +1273,10 @@ impl<T: Message> Port for In<T> {
     fn between_cycles(&mut self) {
         self.raw.between_cycles();
     }
+
+    fn wait_data(&mut self, timeout: Duration) -> Option<bool> {
+        Some(self.raw.wait(timeout).unwrap_or(false))
+    }
 }
 
 /// A topic open for writing.
@@ -1726,6 +1730,10 @@ impl Port for BytesIn {
 
     fn between_cycles(&mut self) {
         self.raw.between_cycles();
+    }
+
+    fn wait_data(&mut self, timeout: Duration) -> Option<bool> {
+        Some(self.raw.wait(timeout).unwrap_or(false))
     }
 }
 

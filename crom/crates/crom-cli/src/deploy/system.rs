@@ -56,6 +56,11 @@ pub struct System {
     pub multi: Vec<String>,
     /// Paths from a topic to a topic through components, each with the longest time it may take.
     pub chains: Vec<Chain>,
+    /// The order and the activation of activities (D-49 (2)): nothing declared, each as
+    /// its code says.
+    pub schedule: ScheduleDecl,
+    /// The table of each machine, made by `crom check` when deploying (D-49 (2)).
+    pub tables: std::collections::BTreeMap<String, crom::schedule::Table>,
     /// Only what was checked runs (D-48): deploy checks, seals, and every cromd keeps to it.
     pub closed: bool,
     /// The seal of a closed system, made by `crom deploy` from `crom check` (not in the file).
@@ -273,6 +278,7 @@ impl System {
             "multi",
             "chains",
             "closed",
+            "schedule",
         ];
         let Some(f) = Fields::new("the file", &root, &top, &mut errors) else { return Err(errors) };
         let name = f.required("system", &mut errors).unwrap_or_default();
@@ -375,6 +381,10 @@ impl System {
             }
             Some(_) => errors.push("chains: expected chains by name, each with path and max_latency".into()),
         }
+        let schedule = match f.map.get("schedule") {
+            None => ScheduleDecl::default(),
+            Some(node) => ScheduleDecl::parse(node, &mut errors),
+        };
         let system = System {
             name,
             domain,
@@ -390,6 +400,8 @@ impl System {
             multi,
             chains,
             closed,
+            schedule,
+            tables: std::collections::BTreeMap::new(),
             seal: None,
         };
         if errors.is_empty() {
@@ -411,6 +423,111 @@ impl System {
             None if self.machines.len() == 1 => Ok(&self.machines[0]),
             None => Err(format!("{FILE} has several machines ({}): say which with --target", names())),
         }
+    }
+}
+
+/// What `schedule:` declares (D-49 (2)).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScheduleDecl {
+    /// The orders, by name.
+    pub orders: Vec<Order>,
+    /// Activities run when their input has new data: activity and topic.
+    pub activation: Vec<(String, String)>,
+}
+
+/// Activities run one after another in every period.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Order {
+    /// Its name in the file.
+    pub name: String,
+    /// The activities, in their order: `/component` or `/component:activity`.
+    pub activities: Vec<String>,
+    /// The period of all, if the file says it; otherwise the one they declare.
+    pub period: Option<std::time::Duration>,
+}
+
+/// Whether `name` names an activity: the full name of a component, and `:activity` if not
+/// its main one.
+pub fn is_activity(name: &str) -> bool {
+    let (component, activity) = name.split_once(':').unwrap_or((name, ""));
+    let named = crom_core::names::resolve("/", "crom", component).ok().as_deref() == Some(component);
+    let activity_ok =
+        name.contains(':') == !activity.is_empty() && activity.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    named && activity_ok
+}
+
+impl ScheduleDecl {
+    fn parse(node: &Yaml, errors: &mut Vec<String>) -> ScheduleDecl {
+        let mut decl = ScheduleDecl::default();
+        let Yaml::Map(entries) = node else {
+            errors.push("schedule: expected orders by name (each with order: [...]) and activation".into());
+            return decl;
+        };
+        let mut seen: Vec<String> = Vec::new();
+        let mut once = |activity: &str, at: &str, errors: &mut Vec<String>| {
+            if seen.iter().any(|s| s == activity) {
+                errors.push(format!("{at}: {activity} is scheduled twice: one order or one activation each"));
+            }
+            seen.push(activity.to_string());
+        };
+        for (name, node) in entries {
+            if name == "activation" {
+                let Yaml::Map(items) = node else {
+                    errors.push("schedule.activation: expected <activity>: on <topic>".into());
+                    continue;
+                };
+                for (activity, how) in items {
+                    let at = format!("schedule.activation.{activity}");
+                    let topic = match how {
+                        Yaml::Scalar(text) => text.strip_prefix("on ").map(str::trim).map(str::to_string),
+                        _ => None,
+                    };
+                    let Some(topic) = topic else {
+                        errors.push(format!("{at}: expected on <topic>, as on /goals"));
+                        continue;
+                    };
+                    if !is_activity(activity) {
+                        errors.push(format!("{at}: '{activity}' is not an activity (as /planner or /controller:rt)"));
+                    }
+                    if crom_core::names::resolve("/", "crom", &topic).ok().as_deref() != Some(topic.as_str()) {
+                        errors.push(format!("{at}: '{topic}' is not the full name of a topic (as /goals)"));
+                    }
+                    once(activity, &at, errors);
+                    decl.activation.push((activity.clone(), topic));
+                }
+                continue;
+            }
+            let at = format!("schedule.{name}");
+            if !is_name(name) {
+                errors.push(format!("{at}: the name of an order may only have letters, digits, '_' and '-'"));
+            }
+            let Some(f) = Fields::new(&at, node, &["order", "period"], errors) else { continue };
+            let activities = match f.map.get("order") {
+                Some(Yaml::List(_)) => f.list("order", errors),
+                _ => {
+                    errors.push(format!("{at}: expected order: [activity, activity, ...]"));
+                    Vec::new()
+                }
+            };
+            if activities.len() == 1 {
+                errors.push(format!("{at}.order: one activity is no order: at least two"));
+            }
+            for a in &activities {
+                if !is_activity(a) {
+                    errors.push(format!("{at}.order: '{a}' is not an activity (as /localizer or /controller:rt)"));
+                }
+                once(a, &at, errors);
+            }
+            let period = f.scalar("period", errors).and_then(|text| match crate::check::duration(&text) {
+                Ok(d) if !d.is_zero() => Some(d),
+                _ => {
+                    errors.push(format!("{at}.period: '{text}' is not a duration, as 10ms"));
+                    None
+                }
+            });
+            decl.orders.push(Order { name: name.clone(), activities, period });
+        }
+        decl
     }
 }
 

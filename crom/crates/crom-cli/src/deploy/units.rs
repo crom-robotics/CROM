@@ -66,7 +66,8 @@ fn preamble(system: &System, what: &str) -> String {
          source \"$release/env/activate.sh\"\n\
          set +u\n\
          if [ -f \"$release/install/setup.bash\" ]; then source \"$release/install/setup.bash\"; fi\n\
-         export ROS_DOMAIN_ID={domain}\n{security}",
+         export ROS_DOMAIN_ID={domain}\n{security}\
+         if [ -f \"$release/crom.schedule\" ]; then export CROM_SCHEDULE=\"$release/crom.schedule\"; fi\n",
         name = system.name,
         domain = system.domain,
         security = if system.security { security() } else { String::new() },
