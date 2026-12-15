@@ -214,13 +214,45 @@ fn a_chain_in_an_order_or_on_data_is_bounded_much_tighter() {
         "{:#?}",
         errs(ScheduleDecl::default())
     );
-    // In order: the controller runs right after the localizer: 13 + 4 = 17 ms.
+    // In order: the localizer at the end of the window of the sensor, which wrote /scan in
+    // it (2 + 3), and the controller right after the localizer (4): 9 ms.
     let ordered = ScheduleDecl {
         orders: vec![order("c", &["/sensor", "/localizer:rt", "/controller:rt"], None)],
         activation: vec![],
     };
-    assert!(notes(ordered.clone()).contains("at most 17ms (limit 20ms)"), "{}", notes(ordered.clone()));
+    assert!(notes(ordered.clone()).contains("at most 9ms (limit 20ms)"), "{}", notes(ordered.clone()));
     assert!(errs(ordered).is_empty());
+    // A writer whose cycle owns nothing (a plain run): its component writes /scan, enough.
+    let mut plain = with(
+        ScheduleDecl {
+            orders: vec![order("c", &["/sensor", "/localizer:rt", "/controller:rt"], None)],
+            activation: vec![],
+        },
+        vec![chain.clone()],
+    );
+    plain.components[0].cycles[0].owns.clear();
+    assert!(texts(&check(&plain), Level::Note).join("\n").contains("at most 9ms (limit 20ms)"), "{:#?}", check(&plain));
+    // Without the sensor in the order the localizer waits for its own period: 13 + 4.
+    let without_writer =
+        ScheduleDecl { orders: vec![order("c", &["/localizer:rt", "/controller:rt"], None)], activation: vec![] };
+    assert!(notes(without_writer).contains("at most 17ms (limit 20ms)"));
+    // What the error says of each stage.
+    let tight = Chain { max_latency: ms(5), ..chain.clone() };
+    let said = texts(
+        &check(&with(
+            ScheduleDecl {
+                orders: vec![order("c", &["/sensor", "/localizer:rt", "/controller:rt"], None)],
+                activation: vec![],
+            },
+            vec![tight],
+        )),
+        Level::Error,
+    );
+    assert!(
+        said.iter().any(|t| t.contains("/localizer 3ms deadline after the writer of /scan (2ms deadline)")
+            && t.contains("/controller 4ms deadline (scheduled after the stage before)")),
+        "{said:#?}"
+    );
     // On the data of the localizer: the same.
     let on = ScheduleDecl { orders: vec![], activation: vec![("/controller:rt".into(), "/pose".into())] };
     assert!(notes(on).contains("at most 17ms"));

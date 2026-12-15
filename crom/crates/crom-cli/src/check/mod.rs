@@ -638,6 +638,22 @@ fn strongly_connected(next: &[BTreeSet<usize>]) -> Vec<Vec<usize>> {
     s.groups
 }
 
+// The activity that writes `topic`, and its deadline: the cycle that owns it, or, in a
+// component that writes it with cycles that own nothing (a plain run), the slowest one, as
+// for the stages of a chain.
+fn writer_of(cs: &[Component], topic: &str) -> Option<(String, Duration)> {
+    let named = |c: &Component, y: &Cycle| {
+        (y.name.as_ref().map_or_else(|| c.fqn.clone(), |n| format!("{}:{n}", c.fqn)), y.deadline)
+    };
+    let owner =
+        cs.iter().find_map(|c| c.cycles.iter().find(|y| y.owns.iter().any(|o| o == topic)).map(|y| named(c, y)));
+    owner.or_else(|| {
+        cs.iter()
+            .filter(|c| c.has("outputs", topic))
+            .find_map(|c| c.cycles.iter().max_by_key(|y| y.period + y.deadline).map(|y| named(c, y)))
+    })
+}
+
 // A chain: whether it is there, and how long it may take at most.
 fn chain_finding(chain: &Chain, cs: &[Component], tables: &BTreeMap<String, crom::schedule::Table>) -> Finding {
     let at = format!("chain {} ({})", chain.name, chain.path.join(" → "));
@@ -673,12 +689,23 @@ fn chain_finding(chain: &Chain, cs: &[Component], tables: &BTreeMap<String, crom
         match cycle {
             Some(y) => {
                 let activity = y.name.as_ref().map_or_else(|| name.clone(), |n| format!("{name}:{n}"));
-                let cost = schedule::stage_cost(tables, previous.as_deref(), before, &activity, y);
+                // The first stage follows whoever writes its input; the others, the stage before.
+                let (before_activity, lead) = match &previous {
+                    Some(p) => (Some(p.clone()), Duration::ZERO),
+                    None => writer_of(cs, before).map_or((None, Duration::ZERO), |(a, d)| (Some(a), d)),
+                };
+                let cost = schedule::stage_cost(tables, before_activity.as_deref(), lead, before, &activity, y);
                 total += cost;
-                parts.push(if cost == y.deadline {
+                parts.push(if cost == y.period + y.deadline {
+                    format!("{name} {} period + {} deadline", duration_text(y.period), duration_text(y.deadline))
+                } else if cost == y.deadline {
                     format!("{name} {} deadline (scheduled after the stage before)", duration_text(y.deadline))
                 } else {
-                    format!("{name} {} period + {} deadline", duration_text(y.period), duration_text(y.deadline))
+                    format!(
+                        "{name} {} deadline after the writer of {before} ({} deadline)",
+                        duration_text(y.deadline),
+                        duration_text(cost.saturating_sub(y.deadline))
+                    )
                 });
                 previous = Some(activity);
             }

@@ -174,26 +174,29 @@ pub fn check(decl: &ScheduleDecl, cs: &[Component]) -> (Vec<Finding>, BTreeMap<S
 
 /// What one stage of a chain adds to its latency, given the tables: its deadline alone when
 /// it runs on the data of the stage before (activation by that topic, or the place after it
-/// in the same order), its period and deadline otherwise.
+/// in the same order), its period and deadline otherwise. `lead` is what the stage before may
+/// take after it wrote and that the chain has not counted yet: for its first stage, the
+/// deadline of the writer of its input (in an order the next one starts at the end of that
+/// window, whenever in it the data was written); nothing for the others, whose stage before
+/// was counted to its end.
 pub fn stage_cost(
     tables: &BTreeMap<String, Table>,
     before: Option<&str>,
+    lead: Duration,
     input: &str,
     activity: &str,
     y: &Cycle,
 ) -> Duration {
     let of = |a: &str| tables.values().find_map(|t| t.of(a));
-    let chained = match (of(activity), before.and_then(of)) {
-        (Some(Entry::On { topic, .. }), _) => topic == input,
-        (Some(Entry::Order { name, place, .. }), Some(Entry::Order { name: before_name, place: before_place, .. })) => {
-            name == before_name && *place == before_place + 1
+    match (of(activity), before.and_then(of)) {
+        // Woken by the data itself: no window to wait for.
+        (Some(Entry::On { topic, .. }), _) if topic == input => y.deadline,
+        (Some(Entry::Order { name, place, .. }), Some(Entry::Order { name: before_name, place: before_place, .. }))
+            if name == before_name && *place == before_place + 1 =>
+        {
+            lead + y.deadline
         }
-        _ => false,
-    };
-    if chained {
-        y.deadline
-    } else {
-        y.period + y.deadline
+        _ => y.period + y.deadline,
     }
 }
 

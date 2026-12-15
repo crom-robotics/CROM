@@ -265,8 +265,11 @@ saturates, and `Split` / `To_Time` convert to and from `builtin_interfaces`. `Cr
 ends every run of the program.
 
 An Ada component has the same life cycle as the others, and `crom lifecycle` drives it from
-outside; code of its own for the transitions, and sequences of several components in one
-process (`Sequence` in the other languages), are not offered in Ada yet.
+outside. Its code for the transitions goes to `Crom.Activities.Run` (`On_Transition`), to a
+component of a sequence (`Add ... On_Transition`) or to the followers of a group
+(`Follow_With`); several components in a fixed order in one process are a
+`Crom.Activities.Sequence`, run alone with `Sequence.Run` (`pipeline_ada`) or next to
+activities (`two_rates_ada`), below.
 
 ## Activities and sequences: tasks CROM makes
 

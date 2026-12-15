@@ -80,6 +80,12 @@ chains:                     # paths that must be quick enough (crom check)
   scan_to_cmd:
     path: [/scan, /system_node, /cmd_vel]
     max_latency: 100ms
+schedule:                   # the order and activation of activities (below)
+  control:
+    order: [/sensors_node:rt, /localizer_node:rt, /controller_node:rt]
+    period: 10ms
+  activation:
+    /planner_node: on /goals
 ```
 
 Each process is a command line, run by bash from the root of the workspace (so
@@ -112,6 +118,29 @@ the robot, a driver, gets `describe: no` (the profiles of `crom deploy init` put
 theirs); a process that is not a CROM program is only a warning.
 `crom deploy --dry-run` writes the scripts and units of a release in
 `build/crom_deploy/<machine>`, to read them.
+
+## The order of a machine: `schedule:`
+
+Who integrates a system decides when its activities run, without touching their code:
+
+- **`order`**: activities of one machine (`/component`, or `/component:activity` for one
+  that is not the main one) that run one after the other in every period, each seeing what
+  those before it wrote in that same period. Between processes each starts at its offset
+  in the period of the machine, taken from the deadlines (the second at the deadline of the
+  first, and so on); in one process the next starts as soon as the one before ends, with
+  its offset as the latest. `period` is that of all of them; without it, the one they
+  declare, which must be the same.
+- **`activation: <activity>: on <topic>`**: the activity runs when its input has new data
+  instead of by the clock; with none in a period it runs at its period anyway, and the
+  input counts as stale.
+
+`crom check` says whether it fits (every activity there, one machine, one period, the
+deadlines within it, an order against the flow of data, a topic nobody writes) and bounds
+the chains with it: in an order a stage adds its deadline, not its period. `crom deploy`
+carries the table of each machine in its release (`crom.schedule`); on this computer
+`crom schedule set` puts it in the domain (see the [CLI reference](cli.md#crom-schedule)).
+Each process takes it when it starts. `ordered.system.yaml` of `crom_examples` orders three
+processes in three languages.
 
 ## Built here, or on the robot: `build_on`
 

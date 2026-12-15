@@ -232,6 +232,28 @@ crom check: 4 components in 5 processes (not described: camera)
 `--timeout S` gives each process more time (15 s by default); `--live` checks the running
 domain instead; `--seal F` writes what fits together into F, for `crom seal`. What it checks: [features](features.md#checked-before-it-runs).
 
+## `crom schedule`
+
+```
+$ crom schedule set ordered.system.yaml
+crom check: 3 components in 3 processes
+    order sense_to_drive: every 100ms, /camera 20ms → /smoother 20ms → /pilot 20ms
+    chain raw_to_smooth (/raw → /smoother → /smooth): at most 40ms (limit 50ms)
+fine: 0 errors, 0 warnings
+/camera  order sense_to_drive #1, +0 ms
+/smoother  order sense_to_drive #2, +20 ms
+/pilot  order sense_to_drive #3, +40 ms
+(each process takes it when it starts)
+```
+
+The `schedule:` of a system file ([deploy](deploy.md#the-order-of-a-machine-schedule)) put
+into the domain of this computer: `crom check` first, and nothing is written unless it
+fits. `crom schedule` shows the table, `crom schedule clear` takes it away. Each process
+reads it when it starts (one that runs keeps what it read). `--machine M` picks the
+machine of a file with several; `--timeout S` gives each process more time to describe
+itself. `crom ps` shows each activity's place in its role (`[order sense_to_drive #2,
++20 ms]`, `[on /goals]`, and `relayed` when the one before runs in the same process).
+
 ## `crom topic echo` and `crom topic hz`
 
 They read the messages, so unlike the commands above they join the topic as a reader.
