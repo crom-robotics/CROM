@@ -226,7 +226,7 @@ const auto report = component.run(
 - **Real time.** `.realtime(crom::Realtime::Required)` (or `IfPermitted`) runs the cycles
   under real-time scheduling, with the memory of the process kept in RAM. The priority
   follows from the deadline, the shorter the higher (1 ms is 80, 10 ms is 70).
-  `.cpu(n)` ties the cycles to one processor, and `report.realtime` is the priority they
+  `.cpu(n)` ties the cycles to one processor (also without real time), and `report.realtime` is the priority they
   ran with. The system has to allow it (`ulimit -r`, `ulimit -l unlimited`); with
   `Required`, `run()` throws an error that says what is missing. A real-time step must not
   block or run without end.

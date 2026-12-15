@@ -245,7 +245,7 @@ package Crom is
       --  the memory of the program stays in RAM. The priority follows from the deadline,
       --  the shorter the higher. The system has to allow it (`ulimit -r`, `ulimit -l`).
       Realtime : Realtime_Mode := Off;
-      --  The processor the cycles are tied to; negative for any. Only with real time.
+      --  The processor the cycles are tied to, with or without real time; negative for any.
       Cpu : Integer := -1;
       --  What to do when the deadline is missed Miss_After times in the last Miss_Within
       --  cycles (at most 64). Only on the clock of the system.

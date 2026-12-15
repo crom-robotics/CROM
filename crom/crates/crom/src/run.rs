@@ -490,7 +490,10 @@ impl Schedule {
         self
     }
 
-    /// Ties the cycles to one processor, by its number. Only with [`Schedule::realtime`].
+    /// Ties the cycles to one processor, by its number, with or without
+    /// [`Schedule::realtime`]: they do not move to other processors (no migrations, a warm
+    /// cache, a processor kept apart for them). A processor that cannot be had ends the
+    /// run with an error before its first cycle.
     pub fn cpu(mut self, cpu: usize) -> Self {
         self.cpu = Some(cpu);
         self
@@ -798,6 +801,8 @@ pub struct Cycle {
     last_late: Duration,
     // Real-time scheduling of the thread that runs the cycles, once it was asked for.
     rt: Option<RealTime>,
+    // Tied to a processor without real time.
+    pinned: Option<rt::Pinned>,
     // The execution trace of the component, and the clock of its spans seen from `Instant`.
     trace: Option<TraceWriter>,
     origin: (Instant, u64),
@@ -967,6 +972,7 @@ impl Cycle {
             last_step: Duration::ZERO,
             last_late: Duration::ZERO,
             rt: None,
+            pinned: None,
             trace: None,
             origin: (Instant::now(), crom_shm::monotonic_now_ns()),
             driven: false,
@@ -1314,6 +1320,11 @@ impl Cycle {
                     // Allowed to go on without it: the report says so.
                     Err(_) => {}
                 }
+            }
+            // A processor asked for is kept with or without real time; one that cannot be
+            // had is an error, as anything else asked for that cannot be done.
+            if let (None, None, Some(cpu)) = (&self.rt, &self.pinned, self.schedule.cpu) {
+                self.pinned = Some(rt::Pinned::enter(cpu).map_err(Error::Io)?);
             }
             // The first cycle starts when it is asked for, not when the object was made; in
             // an order, at its place in the period of the machine.

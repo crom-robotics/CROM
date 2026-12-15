@@ -41,7 +41,43 @@ pub struct RealTime {
     priority: i32,
     previous_policy: libc::c_int,
     previous: libc::sched_param,
-    affinity: Option<libc::cpu_set_t>,
+    // Dropped after the scheduling is given back (fields drop in order).
+    pinned: Option<Pinned>,
+}
+
+/// The calling thread tied to one processor; it goes back to the processors it had when
+/// this is dropped (in the same thread). What [`RealTime::enter`] does with a processor,
+/// on its own: no real time is needed to keep a thread on one processor.
+#[derive(Debug)]
+pub struct Pinned {
+    cpu: usize,
+    before: libc::cpu_set_t,
+}
+
+impl Pinned {
+    /// Ties the calling thread to processor `cpu`. On failure the thread is as it was.
+    pub fn enter(cpu: usize) -> io::Result<Self> {
+        // What makes no sense is refused before the system is asked anything.
+        if cpu >= libc::CPU_SETSIZE as usize {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("there is no processor {cpu}")));
+        }
+        let before = crate::sys::affinity().map_err(|e| with("cannot read the processors of this thread", e))?;
+        crate::sys::set_affinity(&crate::sys::cpu_set(&[cpu]))
+            .map_err(|e| with(&format!("cannot tie this thread to processor {cpu}"), e))?;
+        Ok(Pinned { cpu, before })
+    }
+
+    /// The processor it is tied to.
+    #[must_use]
+    pub fn cpu(&self) -> usize {
+        self.cpu
+    }
+}
+
+impl Drop for Pinned {
+    fn drop(&mut self) {
+        let _ = crate::sys::set_affinity(&self.before);
+    }
 }
 
 fn with(what: &str, e: io::Error) -> io::Error {
@@ -60,8 +96,8 @@ impl RealTime {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("priority {priority} is not 1 to 90")));
         }
         // What makes no sense is refused before the system is asked anything.
-        if cpu.is_some_and(|cpu| cpu >= libc::CPU_SETSIZE as usize) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "there is no such processor"));
+        if let Some(cpu) = cpu.filter(|cpu| *cpu >= libc::CPU_SETSIZE as usize) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("there is no processor {cpu}")));
         }
         let (previous_policy, previous) =
             crate::sys::scheduler().map_err(|e| with("cannot read the scheduling of this thread", e))?;
@@ -80,13 +116,8 @@ impl RealTime {
         // Memory first: a page fault inside a real-time step is a missed deadline.
         crate::sys::lock_all_memory()
             .map_err(|e| with("cannot keep the memory of the process in RAM (see `ulimit -l`)", e))?;
-        let mut affinity = None;
-        if let Some(cpu) = cpu {
-            let before = crate::sys::affinity().map_err(|e| with("cannot read the processors of this thread", e))?;
-            crate::sys::set_affinity(&crate::sys::cpu_set(&[cpu]))
-                .map_err(|e| with(&format!("cannot tie this thread to processor {cpu}"), e))?;
-            affinity = Some(before);
-        }
+        // Undone on failure below, when it drops.
+        let pinned = cpu.map(Pinned::enter).transpose()?;
         let param = libc::sched_param { sched_priority: priority };
         if let Err(e) = crate::sys::set_scheduler(libc::SCHED_FIFO, &param) {
             let error = with(
@@ -94,18 +125,21 @@ impl RealTime {
                  or give the program CAP_SYS_NICE)",
                 e,
             );
-            if let Some(before) = affinity {
-                let _ = crate::sys::set_affinity(&before);
-            }
             return Err(error);
         }
-        Ok(RealTime { priority, previous_policy, previous, affinity })
+        Ok(RealTime { priority, previous_policy, previous, pinned })
     }
 
     /// The priority it runs with.
     #[must_use]
     pub fn priority(&self) -> i32 {
         self.priority
+    }
+
+    /// The processor it is tied to, if any.
+    #[must_use]
+    pub fn cpu(&self) -> Option<usize> {
+        self.pinned.as_ref().map(Pinned::cpu)
     }
 }
 
@@ -114,9 +148,7 @@ impl Drop for RealTime {
         // Failures cannot be reported from here, and leave the thread with more priority
         // than it had, never with less safety.
         let _ = crate::sys::set_scheduler(self.previous_policy, &self.previous);
-        if let Some(before) = self.affinity {
-            let _ = crate::sys::set_affinity(&before);
-        }
+        // `pinned` drops after this, giving the processors back.
     }
 }
 

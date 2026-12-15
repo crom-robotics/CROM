@@ -417,7 +417,7 @@ typedef struct crom_schedule_t
   /* Whether SIGINT and SIGTERM end the cycles in order instead of killing the process
    * (a second signal still does). */
   bool handle_signals;
-  /* Whether the cycles are tied to processor `cpu`. Only with real time. */
+  /* Whether the cycles are tied to processor `cpu`, with or without real time. */
   bool pin_cpu;
   /* A crom_realtime_t. In real time the thread that calls crom_cycle_begin() runs with a
    * priority that follows from the deadline (the shorter, the higher) and the memory of

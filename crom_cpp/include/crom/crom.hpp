@@ -1809,7 +1809,7 @@ public:
     return *this;
   }
 
-  /// Ties the cycles to one processor, by its number. Only with realtime().
+  /// Ties the cycles to one processor, by its number, with or without realtime().
   Schedule & cpu(unsigned cpu)
   {
     c_.pin_cpu = true;

@@ -526,12 +526,9 @@ fn cycles_run_in_real_time_when_asked_and_the_thread_goes_back() {
             // A processor that is not there: nothing runs, and nothing is left changed.
             let result = c.run(every(1).realtime(Realtime::Required).cpu(1023), (), |_, _| Ok(()));
             assert!(matches!(result, Err(Error::Io(_))), "{result:?}");
-            assert_eq!(
-                c.run(every(1).realtime(Realtime::IfPermitted).cpu(1023).max_cycles(1), (), |_, _| Ok(()))
-                    .unwrap()
-                    .realtime,
-                None
-            );
+            // Real time may be done without; a processor asked for and not there may not.
+            let result = c.run(every(1).realtime(Realtime::IfPermitted).cpu(1023).max_cycles(1), (), |_, _| Ok(()));
+            assert!(matches!(result, Err(Error::Io(_))), "{result:?}");
         }
         assert_eq!(crom_shm::rt::current_priority(), None);
         // An error in the step also gives the thread back.
@@ -540,6 +537,55 @@ fn cycles_run_in_real_time_when_asked_and_the_thread_goes_back() {
         });
         assert!(result.is_err());
         assert_eq!(crom_shm::rt::current_priority(), None);
+    })
+    .join()
+    .unwrap();
+}
+
+// The processors the calling thread may run on, as the kernel says them.
+fn allowed_cpus() -> String {
+    let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+    status.lines().find_map(|l| l.strip_prefix("Cpus_allowed_list:")).unwrap().trim().to_string()
+}
+
+#[test]
+fn a_cycle_is_tied_to_its_processor_without_real_time_too() {
+    std::thread::spawn(|| {
+        let t = TestDomain::new();
+        let mut c = t.component("pinned");
+        let before = allowed_cpus();
+        let here = crom_shm::rt::current_cpu().unwrap();
+        let mut seen = Vec::new();
+        let report = c
+            .run(every(1).max_cycles(5).cpu(here), (), |_, _| {
+                seen.push((allowed_cpus(), crom_shm::rt::current_cpu()));
+                Ok(())
+            })
+            .unwrap();
+        // No real time was asked, and none was taken: only the processor.
+        assert_eq!(report.realtime, None);
+        assert_eq!(crom_shm::rt::current_priority(), None);
+        assert_eq!(seen, vec![(here.to_string(), Some(here)); 5]);
+        // The thread has its processors back when the run ends, also when the step fails.
+        assert_eq!(allowed_cpus(), before);
+        let result = c.run(every(1).cpu(here), (), |_, _| Err(Error::Io(std::io::Error::other("the step failed"))));
+        assert!(result.is_err());
+        assert_eq!(allowed_cpus(), before);
+        // A processor that is not there: nothing runs, and the error says which.
+        let mut ran = 0;
+        let result = c.run(every(1).cpu(1023), (), |_, _| {
+            ran += 1;
+            Ok(())
+        });
+        match result {
+            Err(Error::Io(e)) => assert!(e.to_string().contains("processor 1023"), "{e}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(ran, 0);
+        assert_eq!(allowed_cpus(), before);
+        // Beyond what any machine can have, refused before asking the system.
+        let result = c.run(every(1).cpu(100_000), (), |_, _| Ok(()));
+        assert!(matches!(&result, Err(Error::Io(e)) if e.to_string().contains("no processor 100000")), "{result:?}");
     })
     .join()
     .unwrap();

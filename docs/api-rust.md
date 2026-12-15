@@ -163,7 +163,7 @@ instead of overflowing, and `to_msg()` / `from_msg()` give the seconds and nanos
 - **Real time.** `Schedule::realtime(Realtime::Required)` (or `IfPermitted`) runs the
   cycles under real-time scheduling, with the memory of the process kept in RAM. The
   priority follows from the deadline, the shorter the higher: 100 µs or less is 90, 1 ms is
-  80, 10 ms is 70, 100 ms is 60. `Schedule::cpu(n)` ties the cycles to one processor.
+  80, 10 ms is 70, 100 ms is 60. `Schedule::cpu(n)` ties the cycles to one processor, also without real time.
   `RunReport::realtime` is the priority they ran with. The system has to allow it
   (`ulimit -r`, `ulimit -l unlimited`); with `Required`, `run` returns an error that says
   what is missing. A real-time step must not block or run without end.

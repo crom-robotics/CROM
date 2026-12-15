@@ -1283,7 +1283,7 @@ pub struct crom_schedule_t {
     pub max_cycles: u64,
     /// Whether SIGINT and SIGTERM end the cycles in order.
     pub handle_signals: bool,
-    /// Whether the cycles are tied to processor `cpu`. Only with real time.
+    /// Whether the cycles are tied to processor `cpu`, with or without real time.
     pub pin_cpu: bool,
     /// One of the `CROM_REALTIME_` values.
     pub realtime: i32,
