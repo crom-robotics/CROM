@@ -205,6 +205,7 @@ private package Crom.C is
       Miss_Within    : Unsigned_32;
       On_Stale       : Integer_32;
       Stale_After    : Unsigned_32;
+      Budget_Ns      : Integer_64;
    end record
      with Convention => C;
 
@@ -217,6 +218,7 @@ private package Crom.C is
       Cycle   : Unsigned_64;
       Now_Ns  : Integer_64;
       Late_Ns : Integer_64;
+      Time_Reset : Integer_32;
    end record
      with Convention => C;
 
@@ -229,6 +231,7 @@ private package Crom.C is
       Max_Step_Ns     : Integer_64;
       Max_Late_Ns     : Integer_64;
       Realtime        : Integer_32;
+      Budget_Overruns : Unsigned_64;
    end record
      with Convention => C;
 

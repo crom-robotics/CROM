@@ -19,7 +19,7 @@ import enum
 import math
 import os
 
-ABI_VERSION = 12
+ABI_VERSION = 13
 
 
 class Status(enum.IntEnum):
@@ -92,6 +92,7 @@ class CSchedule(ctypes.Structure):
         ('miss_within', ctypes.c_uint32),
         ('on_stale', ctypes.c_int32),
         ('stale_after', ctypes.c_uint32),
+        ('budget_ns', ctypes.c_int64),
     ]
 
 
@@ -102,6 +103,7 @@ class CTick(ctypes.Structure):
         ('cycle', ctypes.c_uint64),
         ('now_ns', ctypes.c_int64),
         ('late_ns', ctypes.c_int64),
+        ('time_reset', ctypes.c_int32),
     ]
 
 
@@ -115,6 +117,7 @@ class CRunReport(ctypes.Structure):
         ('max_step_ns', ctypes.c_int64),
         ('max_late_ns', ctypes.c_int64),
         ('realtime_priority', ctypes.c_int32),
+        ('budget_overruns', ctypes.c_uint64),
     ]
 
 

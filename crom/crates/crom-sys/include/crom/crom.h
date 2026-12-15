@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 12u
+#define CROM_ABI_VERSION 13u
 
 typedef enum crom_status_t
 {
@@ -445,6 +445,10 @@ typedef struct crom_schedule_t
   int32_t on_stale;
   /* See on_stale: at least 1; zero with CROM_MISS_WARN is nothing declared. */
   uint32_t stale_after;
+  /* How long the step takes at most, in nanoseconds: what crom check counts on to say
+   * whether the cycles of a machine fit in it; a step that takes longer is counted and
+   * said. Zero: not said. More than zero, at most the deadline. */
+  int64_t budget_ns;
 } crom_schedule_t;
 
 /* What the cycles do when they keep missing their deadline, or an input keeps being stale. */
@@ -538,6 +542,11 @@ typedef struct crom_tick_t
   int64_t now_ns;
   /* How long after its scheduled time the cycle started, in nanoseconds. */
   int64_t late_ns;
+  /* 1 if the time of the domain started again since the step before: another source (the
+   * simulator's after the system's) or a jump back (a simulator that starts again, a
+   * recording played from its start). What the step keeps with stamps of the time before
+   * is of another time: forget it then. 0 otherwise. */
+  int32_t time_reset;
 } crom_tick_t;
 
 /* What happened during the cycles so far. */
@@ -559,6 +568,8 @@ typedef struct crom_run_report_t
   int64_t max_late_ns;
   /* Real-time priority the cycles ran with; zero under ordinary scheduling. */
   int32_t realtime_priority;
+  /* Steps that took longer than the budget. */
+  uint64_t budget_overruns;
 } crom_run_report_t;
 
 /* The cycles of a component. */

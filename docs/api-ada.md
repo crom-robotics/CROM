@@ -242,6 +242,9 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
   and `Crom.Fault` runs the error processing of ROS 2 (the transition `Error`).
   `On_Stale` and `Stale_After` do the same after that many cycles in a row held by a stale
   input. A run stopped this way ends with `By_Deadline_Missed` or `By_Stale`.
+- **A budget.** `Budget => 0.005` says the step takes at most that (at most the deadline):
+  `crom check` uses it to prove the real-time cycles of a machine fit in its processors,
+  and a step that takes longer is counted (`Report.Budget_Overruns`) and said.
 - **An orderly end.** The run ends when the step calls `Cycle.Stop`, after `Max_Cycles`,
   on SIGINT or SIGTERM (the cycle in progress finishes first), or when the step raises:
   the exception leaves `Run`.

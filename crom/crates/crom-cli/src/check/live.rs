@@ -97,6 +97,9 @@ pub fn components(view: &View) -> Vec<Component> {
                 // descriptions.
                 in_loop: info.role.strip_prefix("loop ").map(str::to_string),
                 owns: Vec::new(),
+                // What it has taken at most so far: a measure, not a guarantee (D-99).
+                measured: Some(Duration::from_nanos(info.status.max_step_ns)).filter(|d| !d.is_zero()),
+                ..Cycle::default()
             });
         }
     }

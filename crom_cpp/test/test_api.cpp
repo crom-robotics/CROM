@@ -697,7 +697,9 @@ TEST(Run, stopping_deadlines_and_exceptions)
   auto out = component.connect_out<String>("/t");
   auto input = component.connect<String>("/t");
   auto report = component.run(
-    every(20ms).deadline(5ms), crom::Inputs(), [&](crom::Cycle & cycle) {
+    every(20ms).deadline(5ms).budget(2ms), crom::Inputs(), [&](crom::Cycle & cycle) {
+      // The time of the system never starts again by itself.
+      EXPECT_FALSE(cycle.time_reset());
       if (cycle.number() == 2) {
         std::this_thread::sleep_for(50ms);
       }
@@ -709,8 +711,13 @@ TEST(Run, stopping_deadlines_and_exceptions)
   EXPECT_EQ(report.steps, 3u);
   EXPECT_EQ(report.skipped, 1u);
   EXPECT_EQ(report.deadline_misses, 2u);
+  // Over its budget of 2 ms: the long step only.
+  EXPECT_EQ(report.budget_overruns, 1u);
   EXPECT_GE(report.max_step, 50ms);
   EXPECT_GE(report.max_late, 5ms);
+  // A budget of zero, or over the deadline, makes no sense.
+  EXPECT_THROW(every(20ms).budget(0ms), crom::Error);
+  EXPECT_THROW(every(20ms).deadline(5ms).budget(6ms), crom::Error);
 
   // An exception of the step leaves run(), and the input is not left with the picture.
   out.set(text("one"));

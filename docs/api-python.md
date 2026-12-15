@@ -146,6 +146,9 @@ report = component.run(step, hz=20.0, inputs=[scan])
   of ROS 2 (`on_transition` gets `'error'`: accepted, unconfigured; refused, finalized).
   `on_stale=('stop', n)` does the same after `n` cycles in a row held by a stale input. A
   run stopped this way ends with `Stop.DEADLINE_MISSED` or `Stop.STALE`.
+- **A budget.** `budget=0.005` says the step takes at most that: `crom check` counts on it,
+  and a step that takes longer is counted (`report.budget_overruns`) and said. Python is
+  never real time, so here it is a note for the check, not a guarantee.
 - **An orderly end.** The run ends when the step calls `cycle.stop()`, after
   `max_cycles=`, on SIGINT or SIGTERM, or when the step raises: the exception leaves
   `run()`. On a signal the cycle in progress finishes and `run()` returns with

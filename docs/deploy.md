@@ -58,6 +58,7 @@ machines:
     network:                # the only names that leave it, and that enter (all by default)
       export: [/odom, /scan, /tf, /map*]
       import: [/goal_pose, /initialpose]
+    cores: 4                # its processors, for crom check (optional)
     cromd:                  # its daemon: realtime, nice, cpus, memory, as a process (none by default)
       nice: -10
     processes:
@@ -80,6 +81,9 @@ chains:                     # paths that must be quick enough (crom check)
   scan_to_cmd:
     path: [/scan, /system_node, /cmd_vel]
     max_latency: 100ms
+    network: 2ms            # what the network adds where it goes from machine to machine
+budgets:                    # how long each step takes at most, measured on the robot (crom check)
+  /controller_node:rt: 2ms
 schedule:                   # the order and activation of activities (below)
   control:
     order: [/sensors_node:rt, /localizer_node:rt, /controller_node:rt]

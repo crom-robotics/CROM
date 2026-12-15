@@ -485,15 +485,26 @@ def test_stopping_deadlines_and_exceptions(domain):
     out = component.connect_out(String, '/t')
     reader = component.connect(String, '/t')
 
+    resets = []
+
     def step(cycle):
+        resets.append(cycle.time_reset)
         if cycle.number == 2:
             time.sleep(0.05)
         if cycle.number == 3:
             cycle.stop()
 
-    report = component.run(step, period=0.02, deadline=0.005, handle_signals=False)
+    report = component.run(step, period=0.02, deadline=0.005, budget=0.002, handle_signals=False)
+    # The time of the system never starts again by itself.
+    assert resets == [False, False, False]
     assert (report.stop, report.steps, report.skipped) == (crom.Stop.STEP, 3, 1)
     assert report.deadline_misses == 2 and report.max_step >= 0.05 and report.max_late >= 0.005
+    # Over its budget of 2 ms: the long step only.
+    assert report.budget_overruns == 1
+    # A budget of zero, or over the deadline, makes no sense.
+    for budget in (0, 0.006):
+        with pytest.raises(crom.Error):
+            component.run(step, period=0.02, deadline=0.005, budget=budget, handle_signals=False)
 
     # An exception of the step leaves run(), and the input is not left with the picture.
     out.set(String(data='one'))

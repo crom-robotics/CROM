@@ -167,6 +167,7 @@ impl Code {
             cycle: ctx.cycle(),
             now_ns: ctx.now().nanos(),
             late_ns: i64::try_from(ctx.late().as_nanos()).unwrap_or(i64::MAX),
+            time_reset: i32::from(ctx.time_reset()),
         };
         let mut step = crom_step_t { ctx: (ctx as *const Ctx<'_>).cast() };
         // SAFETY: the caller's code, given what it asked for; `step` lives for the call.
@@ -513,6 +514,7 @@ pub(crate) fn report_c(r: &RunReport) -> crom_run_report_t {
         max_step_ns: ns(r.max_step),
         max_late_ns: ns(r.max_late),
         realtime_priority: r.realtime.unwrap_or(0),
+        budget_overruns: r.budget_overruns,
     }
 }
 

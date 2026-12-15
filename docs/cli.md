@@ -232,6 +232,38 @@ crom check: 4 components in 5 processes (not described: camera)
 `--timeout S` gives each process more time (15 s by default); `--live` checks the running
 domain instead; `--seal F` writes what fits together into F, for `crom seal`. What it checks: [features](features.md#checked-before-it-runs).
 
+**Whether it fits in time.** For the real-time activities of each machine it says whether
+each one always ends before its deadline. It does that one processor at a time, with the
+priorities CROM gives from the deadlines, and the cost of each step:
+
+- `budgets:` in the system file, measured on the robot (`file`);
+- `Schedule::budget` in its code (`budget`);
+- with `--live`, the longest step seen so far (`measured`: not a guarantee).
+
+```
+    processor 0 of this_computer: 2 real-time activities, utilization 0.10
+      /camera  C 5ms (budget), T 100ms, D 20ms: R 10ms
+      /smoother  C 5ms (budget), T 100ms, D 20ms: R 10ms
+  ! processor 3 of robot: utilization 1.20 (more than 1): /a 6ms/10ms, /b 3ms/5ms
+  ~ 2 real-time activities of robot without a budget, not guaranteed: /x, /y (...)
+```
+
+`R` is the response time: the step and everything of more or equal priority that can run
+before it on that processor. It fits if `R` is at most the deadline `D`; if not, it is an
+error with the numbers.
+
+Activities not tied to a processor (`cpu()`) get the utilization and a warning: Linux
+places them, and only tied ones can be proved. A loop counts as one task with all its
+stages. An activity woken by data comes as often as its data is written.
+
+It also says:
+- a processor the machine does not have (`cores:` in the file, or this computer's);
+- equal priorities on one processor;
+- a process whose `realtime:` is above its activities.
+
+Chains count the response time instead of the deadline where it is known, and
+`network:` where they go from one machine to another.
+
 ## `crom schedule`
 
 ```

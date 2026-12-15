@@ -1918,7 +1918,7 @@ class Component(_Handle):
 
     def run(self, step, *, hz=None, period=None, inputs=(), deadline=None, max_cycles=None,
             handle_signals=True, on_transition=None, start='active', cycle=None,
-            on_miss=None, on_stale=None):
+            on_miss=None, on_stale=None, budget=None):
         """Run ``step(cycle)`` at a fixed rate until it is told to stop; return a RunReport.
 
         The rate is ``hz`` cycles per second or one cycle every ``period`` seconds. Each
@@ -1929,7 +1929,10 @@ class Component(_Handle):
         An input with a freshness contract (``input.max_age``) must have a value that is
         recent enough, or the step does not run in that cycle: the cycle is held, and
         counted. ``deadline`` (seconds, by default the period) says how long a cycle may
-        take before it counts as late.
+        take before it counts as late. ``budget`` (seconds) is how long the step takes at
+        most: ``crom check`` counts on it, and a step that takes longer is counted
+        (``report.budget_overruns``) and said. Python is never real time: a budget here is
+        a note for the check, not a guarantee.
 
         ``on_miss`` says what to do when the deadline is missed: ``'warn'`` (the default:
         say it, at most every ten seconds), ``'deactivate'`` (inactive until something
@@ -1965,10 +1968,10 @@ class Component(_Handle):
                 'ones that take start and on_transition')
         return _run(
             self._get(), step, hz, period, inputs, deadline, max_cycles, handle_signals,
-            on_transition, start, cycle, on_miss, on_stale)
+            on_transition, start, cycle, on_miss, on_stale, budget)
 
     def activity(self, name, step, *, hz=None, period=None, inputs=(), deadline=None,
-                 max_cycles=None, on_miss=None, on_stale=None):
+                 max_cycles=None, on_miss=None, on_stale=None, budget=None):
         """An activity of this component (D-87): one way it runs, in a thread CROM makes.
 
         ``name`` (letters, digits and ``_``) is its line in ``crom ps``
@@ -1981,7 +1984,7 @@ class Component(_Handle):
         """
         _lib.text(name, 'the name of the activity')
         ports, count = _ports(step, inputs)
-        schedule = _schedule(hz, period, deadline, max_cycles)
+        schedule = _schedule(hz, period, deadline, max_cycles, budget)
         if on_miss is not None:
             schedule.on_miss, schedule.miss_after, schedule.miss_within = _reaction(on_miss, 'on_miss', 2)
         if on_stale is not None:
@@ -2086,6 +2089,8 @@ class RunReport:
     max_step: float
     #: Longest delay between the scheduled start of a cycle and its real start.
     max_late: float
+    #: Steps that took longer than the budget (``budget=``).
+    budget_overruns: int = 0
 
 
 class Cycle:
@@ -2099,6 +2104,10 @@ class Cycle:
         self.now = Time(tick.now_ns)
         #: How long after its scheduled time this cycle started, in seconds.
         self.late = tick.late_ns / 1e9
+        #: Whether the time of the domain started again since the step before (another
+        #: source, or a jump back): what the step keeps with stamps of the time before is
+        #: forgotten here.
+        self.time_reset = bool(tick.time_reset)
 
     # How it is stopped and traced: a cycle of its own, or a step the core calls (D-87).
     _stop_fn = staticmethod(lambda pointer: _lib.lib.crom_cycle_stop(pointer))
@@ -2166,7 +2175,7 @@ def _positive_ns(seconds, what, limit=86400.0):
 _ns = _lib.ns
 
 
-def _schedule(hz, period, deadline, max_cycles):
+def _schedule(hz, period, deadline, max_cycles, budget=None):
     # Built and checked by the library (crom_schedule_hz, crom_schedule_every,
     # crom_schedule_check): this only says it in Python.
     if (hz is None) == (period is None):
@@ -2188,6 +2197,11 @@ def _schedule(hz, period, deadline, max_cycles):
         if isinstance(max_cycles, bool) or not isinstance(max_cycles, int) or not 0 < max_cycles < 2**64:
             raise Error(Status.ARGUMENT, 'max_cycles must be a positive whole number (None: no limit)')
         schedule.max_cycles = max_cycles
+    if budget is not None:
+        # Zero is what the library reads as "not said": not a budget anybody gives.
+        schedule.budget_ns = _ns(budget, 'the budget')
+        if schedule.budget_ns <= 0:
+            raise Error(Status.ARGUMENT, 'the budget must be more than zero')
     _lib.check(_lib.lib.crom_schedule_check(ctypes.byref(schedule)))
     return schedule
 
@@ -2287,7 +2301,7 @@ def _report(pointer):
     _lib.check(_lib.lib.crom_cycle_report(pointer, ctypes.byref(report)))
     return RunReport(
         Stop(report.stop), report.steps, report.held, report.deadline_misses,
-        report.skipped, report.max_step_ns / 1e9, report.max_late_ns / 1e9)
+        report.skipped, report.max_step_ns / 1e9, report.max_late_ns / 1e9, report.budget_overruns)
 
 
 def _create_cycle(component, cycle, schedule, pointer):
@@ -2300,9 +2314,9 @@ def _create_cycle(component, cycle, schedule, pointer):
 
 
 def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signals,
-         on_transition=None, start='active', cycle=None, on_miss=None, on_stale=None):
+         on_transition=None, start='active', cycle=None, on_miss=None, on_stale=None, budget=None):
     handles, count = _handles(step, inputs)
-    schedule = _schedule(hz, period, deadline, max_cycles)
+    schedule = _schedule(hz, period, deadline, max_cycles, budget)
     if on_miss is not None:
         schedule.on_miss, schedule.miss_after, schedule.miss_within = _reaction(on_miss, 'on_miss', 2)
     if on_stale is not None:
@@ -2519,7 +2533,7 @@ class _Runner:
 def _report_from(c):
     return RunReport(
         Stop(c.stop), c.steps, c.held, c.deadline_misses, c.skipped,
-        c.max_step_ns / 1e9, c.max_late_ns / 1e9)
+        c.max_step_ns / 1e9, c.max_late_ns / 1e9, c.budget_overruns)
 
 
 class Loop:

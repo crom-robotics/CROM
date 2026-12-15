@@ -41,7 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 12;
+pub const ABI_VERSION: u32 = 13;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -1306,6 +1306,8 @@ pub struct crom_schedule_t {
     pub on_stale: i32,
     /// See `on_stale`: at least 1; zero with `CROM_MISS_WARN` is nothing declared.
     pub stale_after: u32,
+    /// How long the step takes at most, in nanoseconds (D-99); zero: not said.
+    pub budget_ns: i64,
 }
 
 /// Say it, at most every ten seconds, and go on.
@@ -1398,6 +1400,8 @@ pub struct crom_tick_t {
     pub now_ns: i64,
     /// How long after its scheduled time the cycle started, in nanoseconds.
     pub late_ns: i64,
+    /// 1 if the time of the domain started again since the step before (D-101), else 0.
+    pub time_reset: i32,
 }
 
 /// What happened during the cycles so far.
@@ -1420,6 +1424,8 @@ pub struct crom_run_report_t {
     pub max_late_ns: i64,
     /// Real-time priority the cycles ran with; zero under ordinary scheduling.
     pub realtime_priority: i32,
+    /// Steps that took longer than the budget.
+    pub budget_overruns: u64,
 }
 
 /// The cycles of a component.
@@ -1558,6 +1564,7 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
         within,
         on_stale,
         stale_after,
+        budget_ns,
     ) = unsafe {
         (
             std::ptr::addr_of!((*schedule).start_state).read(),
@@ -1574,6 +1581,7 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
             std::ptr::addr_of!((*schedule).miss_within).read(),
             std::ptr::addr_of!((*schedule).on_stale).read(),
             std::ptr::addr_of!((*schedule).stale_after).read(),
+            std::ptr::addr_of!((*schedule).budget_ns).read(),
         )
     };
     if managed > 1 {
@@ -1611,6 +1619,11 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
     }
     if max_cycles > 0 {
         built = built.max_cycles(max_cycles);
+    }
+    match budget_ns {
+        0 => {}
+        b if b > 0 => built = built.budget(Duration::from_nanos(b.unsigned_abs())),
+        _ => return Err(argument("schedule: the budget is negative")),
     }
     built = built.realtime(realtime).start_in(start).managed(managed == 1);
     if pin == 1 {
@@ -1658,14 +1671,14 @@ pub unsafe extern "C" fn crom_cycle_destroy(cycle: *mut crom_cycle_t) {
 
 // What a cycle began with, as C sees it.
 fn tick_of(found: Begin) -> crom_tick_t {
-    let (kind, stop, cycle, now_ns, late_ns) = match found {
-        Begin::Step(t) => (CROM_TICK_STEP, CROM_STOP_STEP, t.cycle, t.now.nanos(), nanos(t.late)),
-        Begin::Held(t) => (CROM_TICK_HELD, CROM_STOP_STEP, t.cycle, t.now.nanos(), nanos(t.late)),
-        Begin::Stop(stop) => (CROM_TICK_STOP, stop_code(stop), 0, 0, 0),
-        Begin::Transition(t) => (CROM_TICK_TRANSITION, t as i32, 0, 0, 0),
-        Begin::Rest => (CROM_TICK_REST, CROM_STOP_STEP, 0, 0, 0),
+    let (kind, stop, cycle, now_ns, late_ns, reset) = match found {
+        Begin::Step(t) => (CROM_TICK_STEP, CROM_STOP_STEP, t.cycle, t.now.nanos(), nanos(t.late), t.time_reset),
+        Begin::Held(t) => (CROM_TICK_HELD, CROM_STOP_STEP, t.cycle, t.now.nanos(), nanos(t.late), false),
+        Begin::Stop(stop) => (CROM_TICK_STOP, stop_code(stop), 0, 0, 0, false),
+        Begin::Transition(t) => (CROM_TICK_TRANSITION, t as i32, 0, 0, 0, false),
+        Begin::Rest => (CROM_TICK_REST, CROM_STOP_STEP, 0, 0, 0, false),
     };
-    crom_tick_t { kind, stop, cycle, now_ns, late_ns }
+    crom_tick_t { kind, stop, cycle, now_ns, late_ns, time_reset: i32::from(reset) }
 }
 
 /// Waits for the next cycle and takes the picture of the inputs.
@@ -1808,6 +1821,7 @@ pub unsafe extern "C" fn crom_cycle_report(cycle: *mut crom_cycle_t, report: *mu
             max_step_ns: nanos(r.max_step),
             max_late_ns: nanos(r.max_late),
             realtime_priority: r.realtime.unwrap_or(0),
+            budget_overruns: r.budget_overruns,
         });
         Ok(())
     })
@@ -3685,6 +3699,7 @@ fn schedule_with(period: Duration) -> crom_schedule_t {
         miss_within: 0,
         on_stale: CROM_MISS_WARN,
         stale_after: 0,
+        budget_ns: 0,
     }
 }
 

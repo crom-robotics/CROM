@@ -352,6 +352,31 @@ fn late_cycles_are_counted_and_not_replayed() {
 }
 
 #[test]
+fn a_budget_is_checked_and_a_step_over_it_is_counted() {
+    let t = TestDomain::new();
+    let mut c = t.component("budgeted");
+    let ms = Duration::from_millis;
+    // What makes no sense: zero, or more than the deadline (by default the period).
+    for wrong in [every(10).budget(Duration::ZERO), every(10).budget(ms(11)), every(10).deadline(ms(5)).budget(ms(6))] {
+        let refused = c.run(wrong.max_cycles(1), (), |_, _| Ok(()));
+        assert!(matches!(&refused, Err(Error::Cycle { reason, .. }) if reason.contains("budget")), "{refused:?}");
+    }
+    // At the deadline itself, fine.
+    assert_eq!(c.run(every(10).budget(ms(10)).max_cycles(2), (), |_, _| Ok(())).unwrap().budget_overruns, 0);
+    // Steps of 3 ms on a budget of 1 ms: each counted; on 50 ms, none.
+    let slow = |_: &crom::Ctx<'_>, _: &mut ()| {
+        std::thread::sleep(ms(3));
+        Ok(())
+    };
+    let over = c.run(every(20).budget(ms(1)).max_cycles(4), (), slow).unwrap();
+    assert_eq!((over.steps, over.budget_overruns, over.deadline_misses), (4, 4, 0));
+    let within = c.run(every(20).budget(ms(50).min(ms(20))).max_cycles(4), (), slow).unwrap();
+    assert_eq!(within.budget_overruns, 0);
+    // Without one, nothing is counted however long the step takes.
+    assert_eq!(c.run(every(20).max_cycles(2), (), slow).unwrap().budget_overruns, 0);
+}
+
+#[test]
 fn the_step_can_stop_the_run_and_knows_its_cycle() {
     let t = TestDomain::new();
     let mut c = t.component("node");

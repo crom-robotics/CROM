@@ -456,6 +456,9 @@ fn text(r: &Registry) -> String {
             if let Some(cpu) = s.cpu_asked() {
                 let _ = writeln!(out, "{indent}cpu: {cpu}");
             }
+            if let Some(budget) = s.budget_asked() {
+                let _ = writeln!(out, "{indent}budget: {}", duration_text(budget));
+            }
             if s.start_state() != State::Active {
                 let _ = writeln!(out, "{indent}start: {}", s.start_state().name().to_lowercase());
             }

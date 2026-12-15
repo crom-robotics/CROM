@@ -364,6 +364,8 @@ pub struct Schedule {
     signals: bool,
     realtime: Realtime,
     cpu: Option<usize>,
+    // How long the step takes at most, as its programmer says (D-99).
+    budget: Option<Duration>,
     start: State,
     managed: bool,
     lifecycle_services: Option<bool>,
@@ -417,6 +419,16 @@ impl Schedule {
         if self.max_cycles == Some(0) {
             return Err(wrong("max_cycles: zero cycles makes no sense: at least 1".into()));
         }
+        if let Some(budget) = self.budget {
+            let deadline = self.deadline_or_period();
+            if budget.is_zero() || budget > deadline {
+                return Err(wrong(format!(
+                    "budget: {} makes no sense: more than zero, and at most the deadline ({})",
+                    DurationText(budget),
+                    DurationText(deadline)
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -432,6 +444,7 @@ impl Schedule {
             signals: true,
             realtime: Realtime::Off,
             cpu: None,
+            budget: None,
             start: State::Active,
             managed: false,
             lifecycle_services: None,
@@ -461,6 +474,15 @@ impl Schedule {
     /// says it, at most every ten seconds.
     pub fn on_stale(mut self, miss: Miss, after: u32) -> Self {
         self.stale = Some((miss, after));
+        self
+    }
+
+    /// How long the step takes at most (its budget, D-99): what `crom check` uses to say,
+    /// before anything runs, whether the cycles of a machine fit in its processors. While
+    /// it runs, a step that takes longer is counted ([`RunReport::budget_overruns`]) and
+    /// said, as a missed deadline is. More than zero, and at most the deadline.
+    pub fn budget(mut self, budget: Duration) -> Self {
+        self.budget = Some(budget);
         self
     }
 
@@ -542,6 +564,10 @@ impl Schedule {
 
     pub(crate) fn cpu_asked(&self) -> Option<usize> {
         self.cpu
+    }
+
+    pub(crate) fn budget_asked(&self) -> Option<Duration> {
+        self.budget
     }
 
     pub(crate) fn start_state(&self) -> State {
@@ -666,6 +692,13 @@ impl Ctx<'_> {
         self.tick.late
     }
 
+    /// Whether the time of the domain started again since the step before (D-101): see
+    /// [`Tick::time_reset`]. What the step keeps with stamps of the time before is
+    /// forgotten here.
+    pub fn time_reset(&self) -> bool {
+        self.tick.time_reset
+    }
+
     /// Makes this cycle the last one.
     pub fn stop(&self) {
         self.stop.set(true);
@@ -727,6 +760,8 @@ pub struct RunReport {
     pub max_late: Duration,
     /// The real-time priority the cycles ran with; `None` under ordinary scheduling.
     pub realtime: Option<i32>,
+    /// Steps that took longer than the budget of the schedule ([`Schedule::budget`]).
+    pub budget_overruns: u64,
 }
 
 /// One cycle that is about to run.
@@ -738,6 +773,11 @@ pub struct Tick {
     pub now: Time,
     /// How long after its scheduled time it started.
     pub late: Duration,
+    /// The time of the domain started again since the step before (D-101): another source
+    /// (the simulator's after the system's), or a jump back (a simulator that starts again,
+    /// a recording played from its start). What the step keeps with stamps of the time
+    /// before (the last stamp, a filter, a history) is of another time: forget it here.
+    pub time_reset: bool,
 }
 
 /// What [`Cycle::begin`] found.
@@ -866,6 +906,10 @@ pub struct Cycle {
     idle_cost: Duration,
     idle_done: Instant,
     warned: (Option<Instant>, u64, Duration),
+    // The same for steps over their budget.
+    over_budget: (Option<Instant>, u64, Duration),
+    // The epoch of the time of the domain at the last step (D-101).
+    step_epoch: Option<u32>,
     reaction: Option<Transition>,
 }
 
@@ -963,6 +1007,7 @@ impl Cycle {
                 max_step: Duration::ZERO,
                 max_late: Duration::ZERO,
                 realtime: None,
+                budget_overruns: 0,
             },
             number: 0,
             scheduled: Instant::now(),
@@ -1012,6 +1057,8 @@ impl Cycle {
             idle_cost: IDLE_COST,
             idle_done: Instant::now(),
             warned: (None, 0, Duration::ZERO),
+            over_budget: (None, 0, Duration::ZERO),
+            step_epoch: None,
             reaction: None,
         })
     }
@@ -1064,7 +1111,14 @@ impl Cycle {
         if let Some(crate::schedule::Entry::Order { period, .. }) = &planned {
             schedule.period = *period;
         }
-        let mut cycle = Self::new(schedule)?;
+        // A schedule that cannot run gives the name back: the component may try again.
+        let mut cycle = match Self::new(schedule) {
+            Ok(cycle) => cycle,
+            Err(e) => {
+                component.cycles().lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+                return Err(e);
+            }
+        };
         if let Some(crate::schedule::Entry::Order { name, place, .. }) = &planned {
             cycle.relays = Some(crate::schedule::Relays::join(component.domain(), name, *place));
         }
@@ -1490,10 +1544,15 @@ impl Cycle {
         let late = started.saturating_duration_since(self.scheduled);
         self.last_late = late;
         self.report.max_late = self.report.max_late.max(late);
+        // Whether the time started again since the last step: its epoch moved (D-101).
+        let epoch = self.clock.as_ref().map(|c| c.state().epoch);
+        let time_reset = self.step_epoch.is_some_and(|before| Some(before) != epoch);
+        self.step_epoch = epoch;
         let tick = Tick {
             cycle: self.number,
             now: self.clock.as_ref().map_or_else(|| Time::from_nanos(now_ns()), Clock::now),
             late,
+            time_reset,
         };
 
         // The picture of the inputs, and whether their contracts hold.
@@ -1781,10 +1840,12 @@ impl Cycle {
         let started = Instant::now();
         let late = started.saturating_duration_since(self.scheduled);
         self.last_late = late;
+        // Held: no step runs, so the next one is told of a reset meanwhile.
         let tick = Tick {
             cycle: self.number,
             now: self.clock.as_ref().map_or_else(|| Time::from_nanos(now_ns()), Clock::now),
             late,
+            time_reset: false,
         };
         self.report.held += 1;
         if let Some(trace) = &self.trace {
@@ -1910,6 +1971,9 @@ impl Cycle {
         }
         self.report.max_step = self.report.max_step.max(self.last_step);
         self.report.steps += 1;
+        if let Some(budget) = self.schedule.budget.filter(|b| self.last_step > *b) {
+            self.over_budget(budget);
+        }
         // In an order, the next place of this process may start now.
         if let (Some(relays), Some(period)) = (&self.relays, self.period_number()) {
             relays.own.relay.pass(period);
@@ -1972,6 +2036,28 @@ impl Cycle {
                 DurationText(self.deadline)
             ));
             self.react(miss, cause.as_str(), Stop::DeadlineMissed);
+        }
+    }
+
+    // Counts a step over its budget and says it (at most every WARN_EVERY, with what came
+    // meanwhile), without allocating: the step is already late.
+    fn over_budget(&mut self, budget: Duration) {
+        self.report.budget_overruns += 1;
+        self.over_budget.1 += 1;
+        self.over_budget.2 = self.over_budget.2.max(self.last_step);
+        let now = Instant::now();
+        let due = self.over_budget.0.map_or(true, |last| now.saturating_duration_since(last) >= WARN_EVERY);
+        if due {
+            let (n, worst) = (self.over_budget.1, self.over_budget.2);
+            let text = line(format_args!(
+                "{n} step(s) over their budget of {} (the longest took {}; said at most every {} s): crom check \
+                 counts on it",
+                DurationText(budget),
+                DurationText(Duration::from_micros(u64::try_from(worst.as_micros()).unwrap_or(0))),
+                WARN_EVERY.as_secs()
+            ));
+            self.say(crate::log::Level::Warn, text.as_str());
+            self.over_budget = (Some(now), 0, Duration::ZERO);
         }
     }
 

@@ -154,6 +154,10 @@ instead of overflowing, and `to_msg()` / `from_msg()` give the seconds and nanos
   processing of ROS 2 (`Transition::Error`: accepted, unconfigured; refused, finalized).
   `Schedule::on_stale(miss, n)` does the same after `n` cycles in a row held by a stale
   input. A run stopped this way ends with `Stop::DeadlineMissed` or `Stop::Stale`.
+- **A budget.** `Schedule::budget(d)` says the step takes at most `d` (at most the
+  deadline): `crom check` uses it to prove, before anything runs, that the real-time
+  cycles of a machine fit in its processors ([CLI](cli.md#crom-check)). A step that takes
+  longer is counted (`RunReport::budget_overruns`) and said.
 - **An orderly end.** The run ends when the step calls `ctx.stop()`, after
   `Schedule::max_cycles(n)`, with the first error, or on SIGINT or SIGTERM: the cycle in
   progress finishes, `run` returns, and the component releases what it holds. A second

@@ -66,6 +66,7 @@ fn cycle(mut c: Component, period_ms: u64, deadline_ms: u64) -> Component {
         realtime: false,
         in_loop: None,
         owns: Vec::new(),
+        ..Cycle::default()
     });
     c
 }
@@ -97,7 +98,7 @@ fn setup(components: Vec<Component>) -> Setup {
 }
 
 fn chain(name: &str, path: &[&str], ms: u64) -> Chain {
-    Chain { name: name.into(), path: path.iter().map(|s| s.to_string()).collect(), max_latency: MS(ms) }
+    Chain { name: name.into(), path: path.iter().map(|s| s.to_string()).collect(), max_latency: MS(ms), network: None }
 }
 
 fn texts(findings: &[Finding], level: Level) -> Vec<String> {
@@ -145,6 +146,7 @@ crom__describe:
       deadline: 5ms
       realtime: true
       cpu: 2
+      budget: 1500us
     cycles:
       slow:
         rate: 0.5
@@ -196,7 +198,17 @@ fn a_description_is_read_whole() {
     assert_eq!(
         c.cycles,
         [
-            Cycle { name: None, period: MS(10), deadline: MS(5), realtime: true, in_loop: None, owns: vec![] },
+            Cycle {
+                name: None,
+                period: MS(10),
+                deadline: MS(5),
+                realtime: true,
+                in_loop: None,
+                owns: vec![],
+                cpu: Some(2),
+                budget: Some(Duration::from_micros(1500)),
+                measured: None,
+            },
             // Without a deadline, its period.
             Cycle {
                 name: Some("slow".into()),
@@ -205,6 +217,7 @@ fn a_description_is_read_whole() {
                 realtime: false,
                 in_loop: Some("background".into()),
                 owns: vec!["output /status".into(), "shared writer plan".into()],
+                ..Cycle::default()
             },
         ]
     );
@@ -633,6 +646,8 @@ fn a_daemon_in_real_time_above_the_network_or_a_component_is_said() {
         Component { machine: Some("robot".into()), ..cycle(comp("/plain"), 100, 100) },
     ];
     let with = |machine: &str, p: u32| Setup { cromd_realtime: vec![(machine.into(), p)], ..setup(cs.clone()) };
+    // What is said of the daemon (that of the budgets is tested in timing.rs).
+    let warnings = |s: &Setup| -> Vec<String> { warnings(s).into_iter().filter(|w| w.starts_with("cromd")).collect() };
     let w = warnings(&with("robot", 70));
     assert_eq!(w.len(), 2, "{w:#?}");
     one(

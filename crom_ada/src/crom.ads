@@ -256,6 +256,10 @@ package Crom is
       --  than holding the cycles.
       On_Stale    : Miss := Warn;
       Stale_After : Natural := 0;
+      --  How long the step takes at most (its budget): what crom check counts on to say
+      --  whether the cycles of a machine fit in it; a step that takes longer is counted
+      --  and said. Zero: not said. At most the deadline.
+      Budget : Duration := 0.0;
    end record;
 
    --  A schedule of Rate cycles per second: a positive number.
@@ -317,6 +321,11 @@ package Crom is
    --  The time of the cycle, on the clock of the domain: the same for the whole step.
    function Now (C : Cycle) return Time;
 
+   --  Whether the time of the domain started again since the step before (another
+   --  source, or a jump back): what the step keeps with stamps of the time before is
+   --  forgotten here.
+   function Time_Reset (C : Cycle) return Boolean;
+
    --  Makes this cycle the last one.
    procedure Stop (C : in out Cycle);
 
@@ -363,6 +372,8 @@ package Crom is
       Max_Late : Duration := 0.0;
       --  The real-time priority the cycles ran with; zero under ordinary scheduling.
       Realtime_Priority : Natural := 0;
+      --  Steps that took longer than the budget.
+      Budget_Overruns : Interfaces.Unsigned_64 := 0;
    end record;
 
    --  Runs Step, the step of component Node, at the rate of the schedule until it is told
@@ -490,6 +501,7 @@ private
       Number : Interfaces.Unsigned_64 := 0;
       Now_Ns : Interfaces.Integer_64 := 0;
       Late   : Duration := 0.0;
+      Reset  : Boolean := False;
    end record;
 
    --  For the children of this package: the handle of a component, and the exception

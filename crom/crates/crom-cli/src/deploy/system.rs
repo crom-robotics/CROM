@@ -59,6 +59,8 @@ pub struct System {
     /// The order and the activation of activities (D-49 (2)): nothing declared, each as
     /// its code says.
     pub schedule: ScheduleDecl,
+    /// How long the step of each activity takes at most, measured where it runs (D-99).
+    pub budgets: std::collections::BTreeMap<String, std::time::Duration>,
     /// The table of each machine, made by `crom check` when deploying (D-49 (2)).
     pub tables: std::collections::BTreeMap<String, crom::schedule::Table>,
     /// Only what was checked runs (D-48): deploy checks, seals, and every cromd keeps to it.
@@ -76,6 +78,8 @@ pub struct Chain {
     pub path: Vec<String>,
     /// The longest a value may take from the first topic to the last.
     pub max_latency: std::time::Duration,
+    /// What the network adds where the chain goes from one machine to another (D-99).
+    pub network: Option<std::time::Duration>,
 }
 
 /// How `crom check` learns what a process declares.
@@ -112,6 +116,8 @@ pub struct Machine {
     pub processes: Vec<Process>,
     /// How its daemon is scheduled: as any process by default.
     pub cromd: Scheduling,
+    /// How many processors it has, when said (D-99: what crom check plans on).
+    pub cores: Option<u32>,
 }
 
 /// How the daemon of a machine is scheduled and limited.
@@ -279,6 +285,7 @@ impl System {
             "chains",
             "closed",
             "schedule",
+            "budgets",
         ];
         let Some(f) = Fields::new("the file", &root, &top, &mut errors) else { return Err(errors) };
         let name = f.required("system", &mut errors).unwrap_or_default();
@@ -385,6 +392,10 @@ impl System {
             None => ScheduleDecl::default(),
             Some(node) => ScheduleDecl::parse(node, &mut errors),
         };
+        let budgets = match f.map.get("budgets") {
+            None => std::collections::BTreeMap::new(),
+            Some(node) => budgets(node, &mut errors),
+        };
         let system = System {
             name,
             domain,
@@ -401,6 +412,7 @@ impl System {
             chains,
             closed,
             schedule,
+            budgets,
             tables: std::collections::BTreeMap::new(),
             seal: None,
         };
@@ -531,10 +543,35 @@ impl ScheduleDecl {
     }
 }
 
+// `budgets: { /controller_node:rt: 2ms }`: activities and how long their step takes at most.
+fn budgets(node: &Yaml, errors: &mut Vec<String>) -> std::collections::BTreeMap<String, std::time::Duration> {
+    let mut out = std::collections::BTreeMap::new();
+    let Yaml::Map(entries) = node else {
+        errors.push("budgets: expected activities and durations, as /controller_node:rt: 2ms".into());
+        return out;
+    };
+    for (activity, value) in entries {
+        if !is_activity(activity) {
+            errors.push(format!("budgets: '{activity}' is not an activity (/component or /component:activity)"));
+            continue;
+        }
+        match value {
+            Yaml::Scalar(text) => match crate::check::duration(&unquoted(text)) {
+                Ok(d) if !d.is_zero() => {
+                    out.insert(activity.clone(), d);
+                }
+                _ => errors.push(format!("budgets.{activity}: '{text}' is not a duration, as 2ms")),
+            },
+            _ => errors.push(format!("budgets.{activity}: expected a duration, as 2ms")),
+        }
+    }
+    out
+}
+
 impl Chain {
     fn parse(name: &str, node: &Yaml, errors: &mut Vec<String>) -> Option<Chain> {
         let at = format!("chains.{name}");
-        let f = Fields::new(&at, node, &["path", "max_latency"], errors)?;
+        let f = Fields::new(&at, node, &["path", "max_latency", "network"], errors)?;
         let path = match f.map.get("path") {
             Some(Yaml::List(_)) => f.list("path", errors),
             None => {
@@ -565,7 +602,14 @@ impl Chain {
             },
             None => std::time::Duration::ZERO,
         };
-        Some(Chain { name: name.to_string(), path, max_latency })
+        let network = f.scalar("network", errors).and_then(|text| match crate::check::duration(&text) {
+            Ok(d) => Some(d),
+            Err(_) => {
+                errors.push(format!("{at}.network: '{text}' is not a duration, as 2ms"));
+                None
+            }
+        });
+        Some(Chain { name: name.to_string(), path, max_latency, network })
     }
 }
 
@@ -578,7 +622,7 @@ impl Machine {
         let f = Fields::new(
             &at,
             node,
-            &["ssh", "platform", "root", "clock", "time_reference", "network", "processes", "cromd"],
+            &["ssh", "platform", "root", "clock", "time_reference", "network", "processes", "cromd", "cores"],
             errors,
         )?;
         let ssh = f.required("ssh", errors).unwrap_or_default();
@@ -640,6 +684,7 @@ impl Machine {
             Some(_) => errors.push(format!("{at}.processes: expected one process or more, by name")),
         }
         let processes = in_order(&at, processes, errors);
+        let cores = f.number("cores", (1u32, 4096u32), errors);
         let at_cromd = format!("{at}.cromd");
         let cromd = match f.map.get("cromd") {
             None => Scheduling::default(),
@@ -659,6 +704,7 @@ impl Machine {
             import,
             processes,
             cromd,
+            cores,
         })
     }
 }

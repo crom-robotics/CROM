@@ -312,6 +312,47 @@ fn transforms_start_afresh_when_time_is_reset() {
 }
 
 #[test]
+fn a_step_is_told_once_when_the_time_starts_again() {
+    let t = TestDomain::new();
+    let component = t.component("node");
+    let mut cycle = Cycle::for_component(&component, schedule(10)).unwrap();
+    // One step: whether it was told the time started again.
+    let mut step = || loop {
+        match cycle.begin(&mut ()).unwrap() {
+            Begin::Step(tick) => {
+                cycle.end(&mut ());
+                return tick.time_reset;
+            }
+            Begin::Held(_) | Begin::Rest | Begin::Transition(_) => {}
+            Begin::Stop(stop) => panic!("{stop:?}"),
+        }
+    };
+    // On the clock of the system: never, however many steps.
+    assert_eq!([step(), step(), step()], [false; 3]);
+    // A simulator takes over (ten times faster, so that cycles come): told once.
+    let simulator =
+        ClockDriver::claim(&t.domain(), ClockSource::Simulation, Time::from_nanos(T0), 10.0).unwrap().unwrap();
+    assert_eq!([step(), step(), step()], [true, false, false]);
+    // Paused (a little ahead: an instant before the one the clock says would be a jump
+    // back) and then going on, faster: time only passed, nothing to forget.
+    let ahead = component.now() + crom::Duration::from_millis(50);
+    simulator.set(ahead, 0.0);
+    simulator.set(ahead, 20.0);
+    assert_eq!([step(), step()], [false, false]);
+    // Going on from a later instant (the simulator skipped ahead): time passed.
+    simulator.set(component.now() + crom::Duration::from_millis(500), 10.0);
+    assert!(!step());
+    let epoch = component.time_epoch();
+    // It starts again, an hour before: told once, and the epoch says it outside a step too.
+    simulator.set(Time::from_nanos(T0 - 3_600_000 * MS), 10.0);
+    assert_eq!([step(), step()], [true, false]);
+    assert_ne!(component.time_epoch(), epoch);
+    // Nobody drives it any more: the system's again, told once.
+    drop(simulator);
+    assert_eq!([step(), step()], [true, false]);
+}
+
+#[test]
 fn a_source_of_time_that_was_killed_is_not_obeyed_for_ever() {
     let t = TestDomain::new();
     // A page as a killed simulator leaves it: claimed, and nobody holding it.

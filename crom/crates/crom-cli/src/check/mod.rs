@@ -22,6 +22,7 @@
 pub mod collect;
 pub mod live;
 pub mod schedule;
+pub mod timing;
 
 use crate::deploy::system::Chain;
 use crom::yaml::{parse, unquoted, Yaml};
@@ -73,7 +74,7 @@ pub struct Port {
 }
 
 /// A cycle of a component.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Cycle {
     /// Its name; `None` for the main one.
     pub name: Option<String>,
@@ -87,6 +88,12 @@ pub struct Cycle {
     pub in_loop: Option<String>,
     /// The ports given to it as its own (an activity, a stage of a loop): `output /cmd`.
     pub owns: Vec<String>,
+    /// The processor it is tied to.
+    pub cpu: Option<usize>,
+    /// How long its step takes at most, as its code says (`Schedule::budget`, D-99).
+    pub budget: Option<Duration>,
+    /// The longest step seen while it runs (`crom check --live`).
+    pub measured: Option<Duration>,
 }
 
 /// What a component declares.
@@ -145,6 +152,7 @@ fn map<'a>(node: &'a Yaml, at: &str, errors: &mut Vec<String>) -> &'a [(String, 
 
 fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) -> Option<Cycle> {
     let (mut period, mut deadline, mut realtime) = (None, None, false);
+    let (mut cpu, mut budget) = (None, None);
     let (mut in_loop, mut owns) = (None, Vec::new());
     for (key, value) in map(node, at, errors) {
         if key == "owns" {
@@ -166,7 +174,15 @@ fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) 
                 _ => errors.push(format!("{at}.deadline: '{t}' is not a duration, as 5ms")),
             },
             ("realtime", Some(t)) => realtime = t == "true",
-            ("cpu" | "start", Some(_)) => {}
+            ("cpu", Some(t)) => match t.parse::<usize>() {
+                Ok(n) => cpu = Some(n),
+                Err(_) => errors.push(format!("{at}.cpu: '{t}' is not the number of a processor")),
+            },
+            ("budget", Some(t)) => match duration(&t) {
+                Ok(d) if !d.is_zero() => budget = Some(d),
+                _ => errors.push(format!("{at}.budget: '{t}' is not a duration, as 2ms")),
+            },
+            ("start", Some(_)) => {}
             (key, _) => errors.push(format!("{at}: unexpected '{key}'")),
         }
     }
@@ -174,7 +190,17 @@ fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) 
         errors.push(format!("{at}: 'rate' is missing"));
         return None;
     };
-    Some(Cycle { name, period, deadline: deadline.unwrap_or(period), realtime, in_loop, owns })
+    Some(Cycle {
+        name,
+        period,
+        deadline: deadline.unwrap_or(period),
+        realtime,
+        in_loop,
+        owns,
+        cpu,
+        budget,
+        measured: None,
+    })
 }
 
 fn port(node: &Yaml, at: &str, kind: &str, errors: &mut Vec<String>) -> Port {
@@ -312,6 +338,8 @@ pub struct Setup {
     pub ages_known: bool,
     /// The machines whose daemon runs under real-time scheduling, with its priority.
     pub cromd_realtime: Vec<(String, u32)>,
+    /// What the timing analysis needs of the machines (D-99).
+    pub machines: timing::Machines,
 }
 
 fn matches_any(patterns: &[String], name: &str) -> bool {
@@ -510,8 +538,11 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
     out.extend(daemon_priorities(setup));
     let (scheduled, tables) = schedule::check(&setup.schedule, cs);
     out.extend(scheduled);
+    let on: BTreeMap<String, String> = setup.schedule.activation.iter().cloned().collect();
+    out.extend(timing::check(cs, &setup.machines, &on));
+    let responses = timing::responses(cs, &setup.machines, &on);
     for chain in &setup.chains {
-        out.push(chain_finding(chain, cs, &tables));
+        out.extend(chain_finding(chain, cs, &tables, &responses));
     }
     out.sort_by_key(|f| f.level);
     out
@@ -641,9 +672,9 @@ fn strongly_connected(next: &[BTreeSet<usize>]) -> Vec<Vec<usize>> {
 // The activity that writes `topic`, and its deadline: the cycle that owns it, or, in a
 // component that writes it with cycles that own nothing (a plain run), the slowest one, as
 // for the stages of a chain.
-fn writer_of(cs: &[Component], topic: &str) -> Option<(String, Duration)> {
+fn writer_of(cs: &[Component], topic: &str) -> Option<(String, Duration, Option<String>)> {
     let named = |c: &Component, y: &Cycle| {
-        (y.name.as_ref().map_or_else(|| c.fqn.clone(), |n| format!("{}:{n}", c.fqn)), y.deadline)
+        (y.name.as_ref().map_or_else(|| c.fqn.clone(), |n| format!("{}:{n}", c.fqn)), y.deadline, c.machine.clone())
     };
     let owner =
         cs.iter().find_map(|c| c.cycles.iter().find(|y| y.owns.iter().any(|o| o == topic)).map(|y| named(c, y)));
@@ -654,13 +685,42 @@ fn writer_of(cs: &[Component], topic: &str) -> Option<(String, Duration)> {
     })
 }
 
-// A chain: whether it is there, and how long it may take at most.
-fn chain_finding(chain: &Chain, cs: &[Component], tables: &BTreeMap<String, crom::schedule::Table>) -> Finding {
+// A stage of a chain, as the bound of the chain needs it.
+struct Stage {
+    name: String,
+    period: Duration,
+    deadline: Duration,
+    response: Option<Duration>,
+    link: schedule::Link,
+}
+
+// A chain: whether it is there, and how long it may take at most, from when its first topic
+// is written to when its last is. Each stage waits for its turn and then takes its bound:
+// - not ordered, a period (the data just missed its picture);
+// - in a time table, until its offset (for the first, the deadline of the writer: it may
+//   have written at the start of its window); the stages before were counted to their
+//   deadline, which is where its offset is;
+// - relayed in one process, until the one before ends (for the first, the response of the
+//   writer);
+// - woken by the data, nothing.
+// Its bound is its response time where it is known (D-99), its deadline otherwise; but its
+// deadline if the next one goes by the time table (that one starts at its offset whatever).
+// From one machine to another, the network of the chain is added (said if not given).
+fn chain_finding(
+    chain: &Chain,
+    cs: &[Component],
+    tables: &BTreeMap<String, crom::schedule::Table>,
+    responses: &BTreeMap<String, Duration>,
+) -> Vec<Finding> {
     let at = format!("chain {} ({})", chain.name, chain.path.join(" → "));
     let mut problems = Vec::new();
-    let mut total = Duration::ZERO;
-    let mut parts = Vec::new();
-    let mut previous: Option<String> = None;
+    let mut stages: Vec<Stage> = Vec::new();
+    // The one before: its activity, its process and its machine.
+    let mut before_stage: Option<(String, String, Option<String>)> = None;
+    let mut first_wait = Duration::ZERO;
+    let mut network = Duration::ZERO;
+    let mut parts_network = Vec::new();
+    let mut crossings = Vec::new();
     for (i, name) in chain.path.iter().enumerate().filter(|(i, _)| i % 2 == 1) {
         let (before, after) = (&chain.path[i - 1], &chain.path[i + 1]);
         let Some(c) = cs.iter().find(|c| &c.fqn == name) else {
@@ -679,48 +739,102 @@ fn chain_finding(chain: &Chain, cs: &[Component], tables: &BTreeMap<String, crom
                 c.program.as_deref().unwrap_or_default()
             ));
         }
-        // The cycle that writes the next topic, or the slowest; what it adds depends on how
-        // it is run: on the data of the stage before, only its deadline (D-49 (2)).
+        // The cycle that writes the next topic, or the slowest.
         let cycle = c
             .cycles
             .iter()
             .find(|y| y.owns.iter().any(|o| o == after))
             .or_else(|| c.cycles.iter().max_by_key(|y| y.period + y.deadline));
-        match cycle {
-            Some(y) => {
-                let activity = y.name.as_ref().map_or_else(|| name.clone(), |n| format!("{name}:{n}"));
-                // The first stage follows whoever writes its input; the others, the stage before.
-                let (before_activity, lead) = match &previous {
-                    Some(p) => (Some(p.clone()), Duration::ZERO),
-                    None => writer_of(cs, before).map_or((None, Duration::ZERO), |(a, d)| (Some(a), d)),
-                };
-                let cost = schedule::stage_cost(tables, before_activity.as_deref(), lead, before, &activity, y);
-                total += cost;
-                parts.push(if cost == y.period + y.deadline {
-                    format!("{name} {} period + {} deadline", duration_text(y.period), duration_text(y.deadline))
-                } else if cost == y.deadline {
-                    format!("{name} {} deadline (scheduled after the stage before)", duration_text(y.deadline))
-                } else {
-                    format!(
-                        "{name} {} deadline after the writer of {before} ({} deadline)",
-                        duration_text(y.deadline),
-                        duration_text(cost.saturating_sub(y.deadline))
-                    )
-                });
-                previous = Some(activity);
-            }
-            None => problems.push(format!("{name} has no cycle: its time cannot be bounded")),
+        let Some(y) = cycle else {
+            problems.push(format!("{name} has no cycle: its time cannot be bounded"));
+            continue;
+        };
+        let activity = y.name.as_ref().map_or_else(|| name.clone(), |n| format!("{name}:{n}"));
+        // The first stage follows whoever writes its input.
+        let first = before_stage.is_none();
+        if first {
+            before_stage = cs.iter().find_map(|w| {
+                let (a, _, _) = writer_of(std::slice::from_ref(w), before)?;
+                Some((a, w.from.clone(), w.machine.clone()))
+            });
         }
+        let link = match &before_stage {
+            Some((a, from, m)) => {
+                schedule::link(tables, Some(a), *from == c.from && *m == c.machine, before, &activity)
+            }
+            None => schedule::Link::Unchained,
+        };
+        if first {
+            if let (Some((a, _, _)), Some((_, d, _))) = (&before_stage, writer_of(cs, before)) {
+                first_wait = match link {
+                    schedule::Link::TimeTable => d,
+                    schedule::Link::Relay => responses.get(a).copied().unwrap_or(d),
+                    _ => Duration::ZERO,
+                };
+            }
+        }
+        // From one machine to another: what the network adds.
+        if let Some((_, _, Some(from))) = &before_stage {
+            if let Some(to) = c.machine.as_ref().filter(|to| *to != from) {
+                match chain.network {
+                    Some(n) => {
+                        network += n;
+                        parts_network.push(format!("network {} ({from} → {to})", duration_text(n)));
+                    }
+                    None => crossings.push(format!("{from} → {to}")),
+                }
+            }
+        }
+        stages.push(Stage {
+            name: name.clone(),
+            period: y.period,
+            deadline: y.deadline,
+            response: responses.get(&activity).copied(),
+            link,
+        });
+        before_stage = Some((activity, c.from.clone(), c.machine.clone()));
     }
     if !problems.is_empty() {
-        return error(format!("{at}: {}", problems.join("; ")));
+        return vec![error(format!("{at}: {}", problems.join("; ")))];
+    }
+    let mut total = network;
+    let mut parts = parts_network;
+    for (k, s) in stages.iter().enumerate() {
+        let next_by_table = stages.get(k + 1).is_some_and(|n| n.link == schedule::Link::TimeTable);
+        let (bound, word) = match s.response.filter(|_| !next_by_table) {
+            Some(r) => (r, "response"),
+            None => (s.deadline, "deadline"),
+        };
+        let wait = match s.link {
+            schedule::Link::Unchained => s.period,
+            _ if k == 0 => first_wait,
+            _ => Duration::ZERO,
+        };
+        total += wait + bound;
+        let b = duration_text(bound);
+        parts.push(match s.link {
+            schedule::Link::Unchained => format!("{} {} period + {b} {word}", s.name, duration_text(s.period)),
+            _ if !wait.is_zero() => {
+                format!("{} {b} {word} after the writer of its input ({})", s.name, duration_text(wait))
+            }
+            schedule::Link::OnData => format!("{} {b} {word} (woken by its data)", s.name),
+            _ => format!("{} {b} {word} (scheduled after the stage before)", s.name),
+        });
+    }
+    let mut out = Vec::new();
+    if !crossings.is_empty() {
+        out.push(warning(format!(
+            "{at} goes {} and what the network adds is not counted: network: in the chain",
+            crossings.join(", ")
+        )));
     }
     let bound = format!("at most {} (limit {})", duration_text(total), duration_text(chain.max_latency));
-    if total > chain.max_latency {
+    out.push(if total > chain.max_latency {
         error(format!("{at}: {bound}: {}", parts.join(", ")))
     } else {
         Finding { level: Level::Note, text: format!("{at}: {bound}") }
-    }
+    });
+    out
 }
 
 /// The findings as `crom check` prints them, after `header`, and how many errors there are.
@@ -802,6 +916,19 @@ fn setup_of(system: Option<&crate::deploy::system::System>) -> Setup {
         setup.multi.clone_from(&s.multi);
         setup.chains.clone_from(&s.chains);
         setup.schedule.clone_from(&s.schedule);
+        setup.machines.budgets.clone_from(&s.budgets);
+        for m in &s.machines {
+            if let Some(n) = m.cores {
+                setup.machines.cores.insert(m.name.clone(), n);
+            }
+            for p in &m.processes {
+                setup.machines.processes.insert((m.name.clone(), p.name.clone()), (p.cpus.clone(), p.realtime));
+            }
+        }
+    }
+    // This computer, for what is checked here without a machine.
+    if let Ok(n) = std::thread::available_parallelism() {
+        setup.machines.cores.entry(String::new()).or_insert(u32::try_from(n.get()).unwrap_or(u32::MAX));
     }
     setup
 }

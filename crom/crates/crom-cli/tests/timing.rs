@@ -1,0 +1,371 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Whether the real-time activities of a machine fit in its processors (D-99).
+
+use crom_cli::check::timing::{response, Source, Task};
+use crom_cli::check::{check, Component, Cycle, Finding, Level, Port, Setup};
+use crom_cli::deploy::system::System;
+use std::time::Duration;
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+// A real-time activity: (activity, period, deadline, budget, processor).
+struct A<'a>(&'a str, u64, u64, Option<u64>, Option<usize>);
+
+// One component per activity name before ':' (the main cycle without one), on `machine`,
+// in process `p`.
+fn components(activities: &[A<'_>], machine: &str) -> Vec<Component> {
+    let mut out: Vec<Component> = Vec::new();
+    for A(name, period, deadline, budget, cpu) in activities {
+        let (fqn, cycle) = name.split_once(':').map_or((*name, None), |(f, c)| (f, Some(c.to_string())));
+        let i = match out.iter().position(|c| c.fqn == fqn) {
+            Some(i) => i,
+            None => {
+                out.push(Component {
+                    fqn: fqn.into(),
+                    from: "process p".into(),
+                    machine: Some(machine.into()),
+                    ..Component::default()
+                });
+                out.len() - 1
+            }
+        };
+        out[i].cycles.push(Cycle {
+            name: cycle,
+            period: ms(*period),
+            deadline: ms(*deadline),
+            realtime: true,
+            budget: budget.map(ms),
+            cpu: *cpu,
+            ..Cycle::default()
+        });
+    }
+    out
+}
+
+fn setup(activities: &[A<'_>], cores: Option<u32>) -> Setup {
+    let mut s = Setup { components: components(activities, "robot"), ages_known: true, ..Setup::default() };
+    if let Some(n) = cores {
+        s.machines.cores.insert("robot".into(), n);
+    }
+    s
+}
+
+fn texts(f: &[Finding], level: Level) -> Vec<String> {
+    f.iter().filter(|f| f.level == level).map(|f| f.text.clone()).collect()
+}
+
+fn notes(s: &Setup) -> String {
+    texts(&check(s), Level::Note).join("\n")
+}
+
+#[test]
+fn the_classic_set_fits_with_the_response_times_of_the_books() {
+    // C, T (= D): (3, 7), (3, 12), (5, 20): R = 3, 6, 20 (rate monotonic: the priorities
+    // CROM derives from the deadlines order them the same way).
+    let s = setup(
+        &[A("/a", 7, 7, Some(3), Some(1)), A("/b", 12, 12, Some(3), Some(1)), A("/c", 20, 20, Some(5), Some(1))],
+        Some(4),
+    );
+    let f = check(&s);
+    assert!(texts(&f, Level::Error).is_empty() && texts(&f, Level::Warning).is_empty(), "{f:#?}");
+    let n = notes(&s);
+    assert!(n.contains("processor 1 of robot: 3 real-time activities, utilization 0.93"), "{n}");
+    assert!(n.contains("/a  C 3ms (budget), T 7ms, D 7ms: R 3ms"), "{n}");
+    assert!(n.contains("/b  C 3ms (budget), T 12ms, D 12ms: R 6ms"), "{n}");
+    assert!(n.contains("/c  C 5ms (budget), T 20ms, D 20ms: R 20ms"), "{n}");
+    // The same set with a step of the last 1 ms longer: still under 1 of utilization, but
+    // it can miss its deadline.
+    let s = setup(
+        &[A("/a", 7, 7, Some(3), Some(1)), A("/b", 12, 12, Some(3), Some(1)), A("/c", 20, 20, Some(6), Some(1))],
+        Some(4),
+    );
+    let e = texts(&check(&s), Level::Error);
+    assert!(e.iter().any(|t| t.starts_with("/c on processor 1 of robot can miss its deadline of 20ms")), "{e:#?}");
+}
+
+#[test]
+fn the_response_time_iterates_until_it_settles_or_passes_the_deadline() {
+    let t = |name: &str, c: u64, p: u64, prio: i32| Task {
+        name: name.into(),
+        machine: String::new(),
+        period: ms(p),
+        deadline: ms(p),
+        priority: prio,
+        cpu: Some(0),
+        cost: Some((ms(c), Source::Budget)),
+    };
+    let (a, b) = (t("a", 1, 4, 80), t("b", 2, 6, 70));
+    assert_eq!(response(&a, &[&a, &b]), Some(ms(1)));
+    assert_eq!(response(&b, &[&a, &b]), Some(ms(3)));
+    // Equal priorities count each other (FIFO does not preempt, but the one first ends first).
+    let c = t("c", 2, 6, 80);
+    assert_eq!(response(&a, &[&a, &c]), Some(ms(3)));
+    // A cost unknown above it: nothing can be said.
+    let unknown = Task { cost: None, ..t("u", 1, 5, 90) };
+    assert_eq!(response(&b, &[&b, &unknown]), None);
+    // Too much: past the deadline.
+    let heavy = t("h", 5, 6, 60);
+    assert_eq!(response(&heavy, &[&a, &b, &heavy]), None);
+}
+
+#[test]
+fn more_than_a_processor_can_do_is_said_with_the_numbers() {
+    let s = setup(&[A("/a", 10, 10, Some(6), Some(2)), A("/b", 5, 5, Some(3), Some(2))], Some(4));
+    let e = texts(&check(&s), Level::Error);
+    assert!(
+        e.iter().any(|t| t == "processor 2 of robot: utilization 1.20 (more than 1): /a 6ms/10ms, /b 3ms/5ms"),
+        "{e:#?}"
+    );
+}
+
+#[test]
+fn a_processor_the_machine_does_not_have_is_an_error() {
+    let s = setup(&[A("/a", 10, 10, Some(1), Some(4))], Some(4));
+    let e = texts(&check(&s), Level::Error);
+    assert!(e.iter().any(|t| t == "/a is tied to processor 4 of robot, which has 4 (0 to 3)"), "{e:#?}");
+    // Not knowing how many it has, nothing is said of it.
+    assert!(texts(&check(&setup(&[A("/a", 10, 10, Some(1), Some(4))], None)), Level::Error).is_empty());
+}
+
+#[test]
+fn without_budgets_or_processors_it_says_what_is_not_guaranteed() {
+    let w = texts(
+        &check(&setup(&[A("/a", 10, 10, None, Some(0)), A("/b", 20, 20, None, Some(0))], Some(4))),
+        Level::Warning,
+    );
+    assert!(
+        w.iter().any(|t| t.starts_with("2 real-time activities of robot without a budget, not guaranteed: /a, /b")),
+        "{w:#?}"
+    );
+    // Costs known, nothing tied: the utilization, and why it is not a proof.
+    let w = texts(&check(&setup(&[A("/a", 10, 10, Some(2), None)], Some(4))), Level::Warning);
+    assert!(
+        w.iter().any(|t| t.starts_with("robot: real-time utilization 0.20, but /a not tied to processors")),
+        "{w:#?}"
+    );
+    // Some tied, some not.
+    let w = texts(
+        &check(&setup(&[A("/a", 10, 10, Some(2), Some(0)), A("/b", 10, 10, Some(2), None)], Some(4))),
+        Level::Warning,
+    );
+    assert!(w.iter().any(|t| t.starts_with("/b of robot not tied to a processor while others are")), "{w:#?}");
+    // Not tied and more than the machine has.
+    let e =
+        texts(&check(&setup(&[A("/a", 10, 10, Some(9), None), A("/b", 10, 10, Some(9), None)], Some(1))), Level::Error);
+    assert!(e.iter().any(|t| t == "robot: real-time utilization 1.80 with 1 processors: it does not fit"), "{e:#?}");
+    // Nothing of real time, nothing said.
+    let mut s = setup(&[A("/a", 10, 10, None, None)], Some(4));
+    s.components[0].cycles[0].realtime = false;
+    assert!(check(&s).is_empty(), "{:#?}", check(&s));
+}
+
+#[test]
+fn equal_priorities_on_a_processor_are_noted() {
+    let n = notes(&setup(&[A("/a", 10, 10, Some(1), Some(0)), A("/b", 10, 10, Some(1), Some(0))], Some(2)));
+    assert!(n.contains("processor 0 of robot: /a, /b share priority 70"), "{n}");
+}
+
+#[test]
+fn the_cost_comes_from_the_file_then_the_code_then_what_was_measured() {
+    let mut s = setup(&[A("/a", 10, 10, Some(2), Some(0))], Some(2));
+    s.components[0].cycles[0].measured = Some(ms(1));
+    assert!(notes(&s).contains("/a  C 2ms (budget)"), "{}", notes(&s));
+    s.machines.budgets.insert("/a".into(), ms(3));
+    assert!(notes(&s).contains("/a  C 3ms (file)"), "{}", notes(&s));
+    s.machines.budgets.clear();
+    s.components[0].cycles[0].budget = None;
+    assert!(notes(&s).contains("/a  C 1ms (measured)"), "{}", notes(&s));
+}
+
+#[test]
+fn a_loop_is_one_task_with_the_cost_of_all_its_stages() {
+    let mut s = setup(&[A("/sensor", 10, 10, Some(1), Some(3)), A("/ctrl:rt", 20, 10, Some(2), Some(3))], Some(4));
+    for c in &mut s.components {
+        c.cycles[0].in_loop = Some("rt".into());
+    }
+    let n = notes(&s);
+    assert!(n.contains("processor 3 of robot: 1 real-time activity, utilization 0.30"), "{n}");
+    assert!(n.contains("loop rt of p  C 3ms (budget), T 10ms, D 10ms: R 3ms"), "{n}");
+}
+
+#[test]
+fn an_activity_woken_by_data_comes_as_often_as_its_data_is_written() {
+    let mut s = setup(&[A("/fast", 5, 5, Some(1), Some(0)), A("/planner", 1000, 50, Some(2), Some(0))], Some(2));
+    s.components[0].ports.entry("outputs".into()).or_default().insert("/goal".into(), Port::default());
+    s.schedule.activation.push(("/planner".into(), "/goal".into()));
+    // Every 5 ms, not 1 s: 0.2 + 0.4.
+    assert!(notes(&s).contains("utilization 0.60"), "{}", notes(&s));
+}
+
+#[test]
+fn a_process_above_its_activities_is_said() {
+    let mut s = setup(&[A("/a", 10, 10, Some(1), Some(0))], Some(2));
+    s.machines.processes.insert(("robot".into(), "p".into()), (vec![], Some(95)));
+    let w = texts(&check(&s), Level::Warning);
+    assert!(
+        w.iter().any(|t| t.starts_with("process p of robot runs at realtime 95, above what its activities get")),
+        "{w:#?}"
+    );
+    // The only processor its process may use is its own.
+    let mut s = setup(&[A("/a", 10, 10, Some(1), None)], Some(2));
+    s.machines.processes.insert(("robot".into(), "p".into()), (vec![1], None));
+    assert!(notes(&s).contains("processor 1 of robot"), "{}", notes(&s));
+}
+
+#[test]
+fn the_file_says_budgets_cores_and_the_network_of_a_chain() {
+    let base = "system: a\nmachines:\n  robot:\n    ssh: h\n    cores: 4\n    processes:\n      p:\n        run: x\n";
+    let ok = format!(
+        "{base}budgets:\n  /controller_node:rt: 2ms\n  /sensors: 500us\nchains:\n  c:\n    path: [/a, /b, /c]\n    \
+         max_latency: 30ms\n    network: 2ms\n"
+    );
+    let s = System::parse(&ok).unwrap();
+    assert_eq!(s.machines[0].cores, Some(4));
+    assert_eq!(s.budgets.get("/controller_node:rt"), Some(&ms(2)));
+    assert_eq!(s.budgets.get("/sensors"), Some(&Duration::from_micros(500)));
+    assert_eq!(s.chains[0].network, Some(ms(2)));
+    for (bad, says) in [
+        ("budgets:\n  controller: 2ms\n", "'controller' is not an activity"),
+        ("budgets:\n  /a: soon\n", "'soon' is not a duration"),
+        ("budgets:\n  /a: 0ms\n", "'0ms' is not a duration"),
+        ("budgets: 2ms\n", "expected activities and durations"),
+    ] {
+        let e = System::parse(&format!("{base}{bad}")).unwrap_err();
+        assert!(e.iter().any(|t| t.contains(says)), "{bad}: {e:?}");
+    }
+    let e = System::parse(&base.replace("cores: 4", "cores: 0")).unwrap_err();
+    assert!(e.iter().any(|t| t.contains("cores")), "{e:?}");
+}
+
+// /sensor writes /scan, /localizer reads it and writes /pose: on `machines` (one each).
+fn chain_setup(machines: [&str; 2], network: Option<u64>) -> Setup {
+    let mut cs = components(&[A("/sensor", 10, 2, Some(1), Some(0))], machines[0]);
+    cs.extend(components(&[A("/localizer", 10, 8, Some(3), Some(1))], machines[1]));
+    let port = || Port { ros_type: "t/msg/T".into(), ..Port::default() };
+    cs[0].ports.entry("outputs".into()).or_default().insert("/scan".into(), port());
+    cs[1].ports.entry("inputs".into()).or_default().insert("/scan".into(), port());
+    cs[1].ports.entry("outputs".into()).or_default().insert("/pose".into(), port());
+    let chain = crom_cli::deploy::system::Chain {
+        name: "nav".into(),
+        path: ["/scan", "/localizer", "/pose"].iter().map(|s| s.to_string()).collect(),
+        max_latency: ms(50),
+        network: network.map(ms),
+    };
+    let mut s = Setup { components: cs, ages_known: true, chains: vec![chain], ..Setup::default() };
+    for m in machines {
+        s.machines.cores.insert(m.into(), 4);
+    }
+    s
+}
+
+#[test]
+fn a_chain_counts_the_response_time_where_it_is_known() {
+    // The localizer alone on its processor: R = its 3 ms, not its 8 ms deadline: 10 + 3.
+    let n = notes(&chain_setup(["robot", "robot"], None));
+    assert!(n.contains("chain nav (/scan → /localizer → /pose): at most 13ms (limit 50ms)"), "{n}");
+    // Without a budget, its deadline: 10 + 8.
+    let mut s = chain_setup(["robot", "robot"], None);
+    s.components[1].cycles[0].budget = None;
+    assert!(notes(&s).contains("at most 18ms (limit 50ms)"), "{}", notes(&s));
+}
+
+#[test]
+fn a_chain_from_one_machine_to_another_adds_its_network_or_says_it_is_missing() {
+    let s = chain_setup(["robot", "laptop"], Some(4));
+    assert!(notes(&s).contains("at most 17ms (limit 50ms)"), "{}", notes(&s));
+    let w = texts(&check(&chain_setup(["robot", "laptop"], None)), Level::Warning);
+    assert!(
+        w.iter()
+            .any(|t| t.contains("goes robot → laptop and what the network adds is not counted: network: in the chain")),
+        "{w:#?}"
+    );
+    // Too slow a network: the error says each part.
+    let mut s = chain_setup(["robot", "laptop"], Some(45));
+    s.chains[0].max_latency = ms(50);
+    let e = texts(&check(&s), Level::Error);
+    assert!(
+        e.iter().any(|t| t.contains(
+            "at most 58ms (limit 50ms): network 45ms (robot → laptop), /localizer 10ms period + 3ms response"
+        )),
+        "{e:#?}"
+    );
+}
+
+// /sensor → /scan → /localizer → /pose → /controller → /cmd, all at 20 ms on robot (their deadlines, 15 ms, fit), in an
+// order; in processes of their own or all in one.
+fn ordered_chain(one_process: bool) -> Setup {
+    let mut cs = components(
+        &[
+            A("/sensor", 20, 2, Some(1), Some(0)),
+            A("/localizer", 20, 8, Some(3), Some(1)),
+            A("/controller", 20, 5, Some(2), Some(2)),
+        ],
+        "robot",
+    );
+    let port = || Port { ros_type: "t/msg/T".into(), ..Port::default() };
+    for (i, (reads, writes)) in
+        [(None, "/scan"), (Some("/scan"), "/pose"), (Some("/pose"), "/cmd")].into_iter().enumerate()
+    {
+        if let Some(r) = reads {
+            cs[i].ports.entry("inputs".into()).or_default().insert(r.into(), port());
+        }
+        cs[i].ports.entry("outputs".into()).or_default().insert(writes.into(), port());
+        if !one_process {
+            cs[i].from = format!("process p{i}");
+        }
+    }
+    let chain = crom_cli::deploy::system::Chain {
+        name: "nav".into(),
+        path: ["/scan", "/localizer", "/pose", "/controller", "/cmd"].iter().map(|s| s.to_string()).collect(),
+        max_latency: ms(50),
+        network: None,
+    };
+    let order = crom_cli::deploy::system::Order {
+        name: "c".into(),
+        activities: ["/sensor", "/localizer", "/controller"].iter().map(|s| s.to_string()).collect(),
+        period: None,
+    };
+    let mut s = Setup { components: cs, ages_known: true, chains: vec![chain], ..Setup::default() };
+    s.schedule.orders.push(order);
+    s.machines.cores.insert("robot".into(), 4);
+    s
+}
+
+#[test]
+fn in_a_time_table_only_the_last_stage_counts_its_response_in_one_process_all_do() {
+    // Processes apart: the localizer starts at its offset (the sensor's 2 ms deadline after
+    // the sensor) and the controller at the localizer's 8 ms deadline, whatever they take;
+    // only the controller's 2 ms response shortens it: 2 + 8 + 2.
+    let s = ordered_chain(false);
+    assert!(
+        notes(&s).contains("chain nav (/scan → /localizer → /pose → /controller → /cmd): at most 12ms"),
+        "{}",
+        notes(&s)
+    );
+    // One process: each starts as the one before ends: 1 + 3 + 2.
+    let s = ordered_chain(true);
+    assert!(
+        notes(&s).contains("chain nav (/scan → /localizer → /pose → /controller → /cmd): at most 6ms"),
+        "{}",
+        notes(&s)
+    );
+    // Not ordered: a period and a response each: (20 + 3) + (20 + 2).
+    let mut s = ordered_chain(false);
+    s.schedule.orders.clear();
+    assert!(notes(&s).contains("at most 45ms"), "{}", notes(&s));
+}

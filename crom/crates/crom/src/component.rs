@@ -336,6 +336,13 @@ impl<S: Source> Component<S> {
         self.clock.now()
     }
 
+    /// A number that changes every time the time of the domain starts again (another
+    /// source, or a jump back: D-101): two instants are of the same time only if this was
+    /// the same when each was taken. In a cycle, [`crate::Ctx::time_reset`] says it.
+    pub fn time_epoch(&self) -> u32 {
+        self.clock.state().epoch
+    }
+
     /// Resolves a topic, service or action name against this component's namespace and
     /// name, and remaps it as its command line says (`--ros-args -r from:=to`).
     pub fn resolve(&self, name: &str) -> Result<String, Error> {

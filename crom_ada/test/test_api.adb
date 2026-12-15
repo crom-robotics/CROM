@@ -925,6 +925,8 @@ procedure Test_Api is
 
       procedure Slow_Then_Stop (C : in out Crom.Cycle) is
       begin
+         --  The time of the system never starts again by itself.
+         Check (not Crom.Time_Reset (C), "no reset of time on the clock of the system");
          if C.Number = 2 then
             delay 0.05;
          elsif C.Number = 3 then
@@ -951,11 +953,13 @@ procedure Test_Api is
       Strings.Connect (Out_1, Node, "/t");
       Strings.Connect (In_1, Node, "/t");
       Crom.Watch (Inputs, In_1);
-      Run_Slow (Node, (Period => 0.02, Deadline => 0.005, Handle_Signals => False, others => <>), Report);
+      Run_Slow
+        (Node, (Period => 0.02, Deadline => 0.005, Budget => 0.002, Handle_Signals => False, others => <>), Report);
       Check
         (Report.Reason = Crom.By_Step and then Report.Steps = 3 and then Report.Skipped = 1
          and then Report.Deadline_Misses = 2 and then Report.Max_Step >= 0.05 and then Report.Max_Late >= 0.005,
          "the report of a slow run");
+      Check (Report.Budget_Overruns = 1, "the long step was over its budget");
       --  An exception of the step leaves the run, and the input is not left with the picture.
       Strings.Set (Out_1, Text ("one"));
       begin

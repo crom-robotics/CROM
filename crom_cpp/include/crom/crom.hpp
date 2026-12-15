@@ -1771,6 +1771,21 @@ public:
     return checked(next);
   }
 
+  /// How long the step takes at most (its budget): what `crom check` counts on to say,
+  /// before anything runs, whether the cycles of a machine fit in its processors. A step
+  /// that takes longer is counted (RunReport::budget_overruns) and said. More than zero, at
+  /// most the deadline.
+  Schedule & budget(std::chrono::nanoseconds budget)
+  {
+    // Zero is what the library reads as "not said": not a budget anybody gives.
+    if (budget.count() <= 0) {
+      throw Error(Status::Argument, "the budget of a schedule must be more than zero");
+    }
+    auto next = c_;
+    next.budget_ns = budget.count();
+    return checked(next);
+  }
+
   /// Stops after this many cycles, counting the ones that were held.
   Schedule & max_cycles(std::uint64_t cycles)
   {
@@ -1990,6 +2005,11 @@ public:
 
   /// The time of this cycle, on the clock of the domain: the same for the whole step.
   Time now() const {return Time::from_nanoseconds(tick_.now_ns);}
+  /// Whether the time of the domain started again since the step before: another source
+  /// (the simulator's after the system's), or a jump back (a simulator that starts again,
+  /// a recording played from its start). What the step keeps with stamps of the time before
+  /// is of another time: forget it here.
+  bool time_reset() const {return tick_.time_reset != 0;}
 
   /// How long after its scheduled time this cycle started.
   std::chrono::nanoseconds late() const {return std::chrono::nanoseconds(tick_.late_ns);}
@@ -2055,6 +2075,8 @@ struct RunReport
   std::chrono::nanoseconds max_late{0};
   /// The real-time priority the cycles ran with; nothing under ordinary scheduling.
   std::optional<int> realtime;
+  /// Steps that took longer than the budget (Schedule::budget()).
+  std::uint64_t budget_overruns{0};
 };
 
 /// Whether the process was asked to shut down: by SIGINT or SIGTERM while a run handles
@@ -2808,6 +2830,7 @@ private:
     if (c.realtime_priority > 0) {
       report.realtime = c.realtime_priority;
     }
+    report.budget_overruns = c.budget_overruns;
     return report;
   }
 

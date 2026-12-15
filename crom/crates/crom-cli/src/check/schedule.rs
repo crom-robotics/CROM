@@ -172,31 +172,42 @@ pub fn check(decl: &ScheduleDecl, cs: &[Component]) -> (Vec<Finding>, BTreeMap<S
     (out, tables)
 }
 
-/// What one stage of a chain adds to its latency, given the tables: its deadline alone when
-/// it runs on the data of the stage before (activation by that topic, or the place after it
-/// in the same order), its period and deadline otherwise. `lead` is what the stage before may
-/// take after it wrote and that the chain has not counted yet: for its first stage, the
-/// deadline of the writer of its input (in an order the next one starts at the end of that
-/// window, whenever in it the data was written); nothing for the others, whose stage before
-/// was counted to its end.
-pub fn stage_cost(
+/// How a stage of a chain follows the one before it (its writer, for the first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    /// Not at all: the data may just miss its picture, and wait a period.
+    Unchained,
+    /// The place after it in an order of other processes: it starts at its offset, at the
+    /// deadline of the one before (the time table).
+    TimeTable,
+    /// The place after it in an order of the same process: it starts as the one before ends.
+    Relay,
+    /// Woken by that data.
+    OnData,
+}
+
+/// How the stage `activity`, which reads `input`, follows `before` (in the same process or
+/// not), given the tables.
+pub fn link(
     tables: &BTreeMap<String, Table>,
     before: Option<&str>,
-    lead: Duration,
+    same_process: bool,
     input: &str,
     activity: &str,
-    y: &Cycle,
-) -> Duration {
+) -> Link {
     let of = |a: &str| tables.values().find_map(|t| t.of(a));
     match (of(activity), before.and_then(of)) {
-        // Woken by the data itself: no window to wait for.
-        (Some(Entry::On { topic, .. }), _) if topic == input => y.deadline,
+        (Some(Entry::On { topic, .. }), _) if topic == input => Link::OnData,
         (Some(Entry::Order { name, place, .. }), Some(Entry::Order { name: before_name, place: before_place, .. }))
             if name == before_name && *place == before_place + 1 =>
         {
-            lead + y.deadline
+            if same_process {
+                Link::Relay
+            } else {
+                Link::TimeTable
+            }
         }
-        _ => y.period + y.deadline,
+        _ => Link::Unchained,
     }
 }
 

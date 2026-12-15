@@ -23,7 +23,7 @@ package body Crom is
    use type System.Address;
    use type Interfaces.Integer_64;
 
-   ABI_Version : constant := 12;
+   ABI_Version : constant := 13;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -237,6 +237,8 @@ package body Crom is
 
    function Now (C : Cycle) return Time is ((Ns => C.Now_Ns));
 
+   function Time_Reset (C : Cycle) return Boolean is (C.Reset);
+
    ----------
    -- Time --
    ----------
@@ -334,8 +336,8 @@ package body Crom is
       Count    : constant Interfaces.C.size_t := Interfaces.C.size_t (Inputs.Count);
       Settings : aliased Crom.C.Schedule;
       Handle   : aliased System.Address := System.Null_Address;
-      Tick     : aliased Crom.C.Tick := (0, 0, 0, 0, 0);
-      Result   : aliased Crom.C.Run_Report := (0, 0, 0, 0, 0, 0, 0, 0);
+      Tick     : aliased Crom.C.Tick := (0, 0, 0, 0, 0, 0);
+      Result   : aliased Crom.C.Run_Report := (0, 0, 0, 0, 0, 0, 0, 0, 0);
    begin
       --  Whether it makes sense is the library's to say (crom_schedule_check, below).
       Settings :=
@@ -352,7 +354,8 @@ package body Crom is
          Miss_After     => Interfaces.Unsigned_32 (S.Miss_After),
          Miss_Within    => Interfaces.Unsigned_32 (S.Miss_Within),
          On_Stale       => Miss'Pos (S.On_Stale),
-         Stale_After    => Interfaces.Unsigned_32 (S.Stale_After));
+         Stale_After    => Interfaces.Unsigned_32 (S.Stale_After),
+         Budget_Ns      => To_Ns (S.Budget));
       Check (Integer (Crom.C.Schedule_Check (Settings'Access)));
       for Index in 1 .. Inputs.Count loop
          Handles (Index) := Open_Handle (Inputs.Items (Index).all);
@@ -373,7 +376,8 @@ package body Crom is
                      In_Step => False,
                      Number  => Tick.Cycle,
                      Now_Ns  => Tick.Now_Ns,
-                     Late    => To_Duration (Tick.Late_Ns));
+                     Late    => To_Duration (Tick.Late_Ns),
+                     Reset   => Tick.Time_Reset /= 0);
                   Ignored : Interfaces.C.int;
                begin
                   Step (Context);
@@ -401,7 +405,8 @@ package body Crom is
          Skipped           => Result.Skipped,
          Max_Step          => To_Duration (Result.Max_Step_Ns),
          Max_Late          => To_Duration (Result.Max_Late_Ns),
-         Realtime_Priority => Natural (Integer'Max (Integer (Result.Realtime), 0)));
+         Realtime_Priority => Natural (Integer'Max (Integer (Result.Realtime), 0)),
+         Budget_Overruns   => Result.Budget_Overruns);
    end Run;
 
    procedure Run_Alone (Node : in out Component'Class; S : Schedule; Report : out Run_Report) is

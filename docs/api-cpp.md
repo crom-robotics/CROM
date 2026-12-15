@@ -218,6 +218,10 @@ const auto report = component.run(
   processing of ROS 2 (`Transition::Error`: accepted, unconfigured; refused, finalized).
   `.on_stale(miss, n)` does the same after `n` cycles in a row held by a stale input. A run
   stopped this way ends with `Stop::DeadlineMissed` or `Stop::Stale`.
+- **A budget.** `.budget(5ms)` says the step takes at most that (at most the deadline):
+  `crom check` uses it to prove, before anything runs, that the real-time cycles of a
+  machine fit in its processors ([CLI](cli.md#crom-check)). A step that takes longer is
+  counted (`report.budget_overruns`) and said.
 - **An orderly end.** The run ends when the step calls `cycle.stop()`, after
   `.max_cycles(n)`, on SIGINT or SIGTERM (the cycle in progress finishes first; a second
   signal terminates the process; `.handle_signals(false)` leaves them alone), or when the

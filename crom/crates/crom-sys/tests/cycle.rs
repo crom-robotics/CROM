@@ -102,6 +102,7 @@ fn schedule(period_ms: i64, max_cycles: u64) -> crom_schedule_t {
         miss_within: 0,
         on_stale: CROM_MISS_WARN,
         stale_after: 0,
+        budget_ns: 0,
     }
 }
 
@@ -121,7 +122,7 @@ fn create_named(component: *mut crom_component_t, name: &str, schedule: crom_sch
 }
 
 fn begin(cycle: *mut crom_cycle_t, inputs: &[*mut crom_in_t]) -> crom_tick_t {
-    let mut tick = crom_tick_t { kind: -1, stop: -1, cycle: 99, now_ns: -1, late_ns: -1 };
+    let mut tick = crom_tick_t { kind: -1, stop: -1, cycle: 99, now_ns: -1, late_ns: -1, time_reset: -1 };
     let status = unsafe { crom_cycle_begin(cycle, inputs.as_ptr(), inputs.len(), &mut tick) };
     assert_eq!(status, CROM_OK, "{}", last_error());
     tick
@@ -141,6 +142,7 @@ fn report(cycle: *mut crom_cycle_t) -> crom_run_report_t {
         max_step_ns: 0,
         max_late_ns: 0,
         realtime_priority: -1,
+        budget_overruns: u64::MAX,
     };
     assert_eq!(unsafe { crom_cycle_report(cycle, &mut r) }, CROM_OK, "{}", last_error());
     r
@@ -179,6 +181,8 @@ fn cycles_at_a_fixed_rate_until_the_schedule_is_done() {
         }
         assert_eq!(tick.kind, CROM_TICK_STEP);
         assert!(tick.now_ns > last_time && tick.late_ns >= 0 && tick.late_ns < 4 * MS, "{tick:?}");
+        // The time of the system never starts again by itself.
+        assert_eq!(tick.time_reset, 0, "{tick:?}");
         last_time = tick.now_ns;
         numbers.push(tick.cycle);
         end(cycle, &[]);
@@ -299,6 +303,7 @@ fn stopping_deadlines_and_reports() {
             miss_within: 0,
             on_stale: CROM_MISS_WARN,
             stale_after: 0,
+            budget_ns: 2 * MS,
         },
     );
     for number in 1..=3u64 {
@@ -319,6 +324,8 @@ fn stopping_deadlines_and_reports() {
     // Cycle 2 ran 50 ms: its own deadline, the tick at 40 ms skipped, and cycle 3 late.
     assert_eq!((r.stop, r.steps, r.held, r.skipped), (CROM_STOP_STEP, 3, 0, 1), "{r:?}");
     assert_eq!(r.deadline_misses, 2, "{r:?}");
+    // Over its budget of 2 ms: cycle 2 only (cycle 3 started late but its step was short).
+    assert_eq!(r.budget_overruns, 1, "{r:?}");
     assert!(r.max_step_ns >= 50 * MS && r.max_late_ns >= 5 * MS && r.max_late_ns < 20 * MS, "{r:?}");
     unsafe { crom_cycle_destroy(cycle) };
 }
@@ -341,6 +348,7 @@ fn a_request_to_shut_down_ends_the_cycles() {
         miss_within: 0,
         on_stale: CROM_MISS_WARN,
         stale_after: 0,
+        budget_ns: 0,
     };
     let cycle = create(t.component, slow);
     assert!(!crom_shutdown_requested());
@@ -376,7 +384,7 @@ fn misuse_is_an_error_and_changes_nothing() {
     let input = t.input("/t");
     let good = schedule(1, 0);
     let mut cycle: *mut crom_cycle_t = null_mut();
-    let untouched = crom_tick_t { kind: 7, stop: 7, cycle: 7, now_ns: 7, late_ns: 7 };
+    let untouched = crom_tick_t { kind: 7, stop: 7, cycle: 7, now_ns: 7, late_ns: 7, time_reset: 7 };
     let mut tick = untouched;
 
     // Schedules that make no sense.
@@ -385,6 +393,8 @@ fn misuse_is_an_error_and_changes_nothing() {
         ("negative period", crom_schedule_t { period_ns: -5, ..good }),
         ("more than a day", crom_schedule_t { period_ns: 86_401 * 1000 * MS, ..good }),
         ("negative deadline", crom_schedule_t { deadline_ns: -1, ..good }),
+        ("negative budget", crom_schedule_t { budget_ns: -1, ..good }),
+        ("budget over the deadline", crom_schedule_t { budget_ns: good.period_ns + 1, ..good }),
     ] {
         assert_eq!(unsafe { crom_cycle_create(t.component, &bad, &mut cycle) }, CROM_ERR_ARGUMENT, "{what}");
         assert!(cycle.is_null() && !last_error().is_empty(), "{what}");
@@ -475,7 +485,7 @@ fn real_time_when_asked_for() {
         let impossible =
             crom_schedule_t { realtime: CROM_REALTIME_REQUIRED, pin_cpu: true, cpu: 1023, ..schedule(5, 0) };
         let cycle = create(component, impossible);
-        let mut tick = crom_tick_t { kind: 7, stop: 7, cycle: 7, now_ns: 7, late_ns: 7 };
+        let mut tick = crom_tick_t { kind: 7, stop: 7, cycle: 7, now_ns: 7, late_ns: 7, time_reset: 7 };
         assert_eq!(unsafe { crom_cycle_begin(cycle, null(), 0, &mut tick) }, CROM_ERR_IO, "{}", last_error());
         assert!(tick.kind == 7 && !last_error().is_empty());
         unsafe { crom_cycle_destroy(cycle) };
@@ -534,7 +544,7 @@ fn stages_of_one_cycle_run_in_order_on_fresh_pictures() {
         if tick.kind == CROM_TICK_STOP {
             break;
         }
-        let mut stage = crom_tick_t { kind: -1, stop: -1, cycle: 0, now_ns: 0, late_ns: 0 };
+        let mut stage = crom_tick_t { kind: -1, stop: -1, cycle: 0, now_ns: 0, late_ns: 0, time_reset: 0 };
         // First stage: publishes the number of the cycle.
         assert_eq!(
             unsafe { crom_cycle_begin_within(first, whole, null(), 0, &mut stage) },
@@ -555,7 +565,7 @@ fn stages_of_one_cycle_run_in_order_on_fresh_pictures() {
     assert_eq!(seen, ["1", "2", "3"]);
     assert_eq!((report(whole).steps, report(first).steps, report(second).steps), (3, 3, 3));
     // Misuse.
-    let mut tick = crom_tick_t { kind: 7, stop: 7, cycle: 7, now_ns: 7, late_ns: 7 };
+    let mut tick = crom_tick_t { kind: 7, stop: 7, cycle: 7, now_ns: 7, late_ns: 7, time_reset: 7 };
     let calls = unsafe {
         [
             ("no stage", crom_cycle_begin_within(null_mut(), whole, null(), 0, &mut tick)),
@@ -579,7 +589,7 @@ fn stages_of_one_cycle_run_in_order_on_fresh_pictures() {
 }
 
 fn begin_within(cycle: *mut crom_cycle_t, whole: *mut crom_cycle_t) -> crom_tick_t {
-    let mut tick = crom_tick_t { kind: -1, stop: -1, cycle: 99, now_ns: -1, late_ns: -1 };
+    let mut tick = crom_tick_t { kind: -1, stop: -1, cycle: 99, now_ns: -1, late_ns: -1, time_reset: -1 };
     let status = unsafe { crom_cycle_begin_within(cycle, whole, null(), 0, &mut tick) };
     assert_eq!(status, CROM_OK, "{}", last_error());
     tick
@@ -591,7 +601,7 @@ fn a_component_has_cycles_with_a_name_besides_its_main_ones() {
     let main = create(t.component, schedule(5, 0));
     let fast = create_named(t.component, "fast", schedule(1, 0));
     // The fast ones follow: nothing runs until the main cycles made the component active.
-    let mut tick = crom_tick_t { kind: -1, stop: -1, cycle: 0, now_ns: 0, late_ns: 0 };
+    let mut tick = crom_tick_t { kind: -1, stop: -1, cycle: 0, now_ns: 0, late_ns: 0, time_reset: 0 };
     let whole = create(null_mut(), schedule(1, 0));
     assert_eq!(begin(whole, &[]).kind, CROM_TICK_STEP);
     assert_eq!(begin_within(fast, whole).kind, CROM_TICK_REST);
@@ -712,7 +722,7 @@ fn a_stage_with_a_longer_period_goes_at_its_own_rate() {
             end(third, &[]);
         }
         // More often than its sequence: an error that says so, every time.
-        let mut none = crom_tick_t { kind: 7, stop: 7, cycle: 7, now_ns: 7, late_ns: 7 };
+        let mut none = crom_tick_t { kind: 7, stop: 7, cycle: 7, now_ns: 7, late_ns: 7, time_reset: 7 };
         let status = unsafe { crom_cycle_begin_within(hurried, whole, null(), 0, &mut none) };
         assert_eq!(status, CROM_ERR_ARGUMENT);
         assert!(last_error().contains("more often than its sequence"), "{}", last_error());

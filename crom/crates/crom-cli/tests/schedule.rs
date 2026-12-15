@@ -37,6 +37,7 @@ fn comp(fqn: &str, machine: &str, activities: &[(Option<&str>, u64, u64, &[&str]
             realtime: false,
             in_loop: None,
             owns: owns.iter().map(|s| s.to_string()).collect(),
+            ..Cycle::default()
         });
         for t in *owns {
             c.ports
@@ -205,6 +206,7 @@ fn a_chain_in_an_order_or_on_data_is_bounded_much_tighter() {
         name: "nav".into(),
         path: ["/scan", "/localizer", "/pose", "/controller", "/cmd_vel"].iter().map(|s| s.to_string()).collect(),
         max_latency: ms(20),
+        network: None,
     };
     let notes = |decl: ScheduleDecl| texts(&check(&with(decl, vec![chain.clone()])), Level::Note).join("\n");
     let errs = |decl: ScheduleDecl| texts(&check(&with(decl, vec![chain.clone()])), Level::Error);
@@ -249,7 +251,7 @@ fn a_chain_in_an_order_or_on_data_is_bounded_much_tighter() {
         Level::Error,
     );
     assert!(
-        said.iter().any(|t| t.contains("/localizer 3ms deadline after the writer of /scan (2ms deadline)")
+        said.iter().any(|t| t.contains("/localizer 3ms deadline after the writer of its input (2ms)")
             && t.contains("/controller 4ms deadline (scheduled after the stage before)")),
         "{said:#?}"
     );

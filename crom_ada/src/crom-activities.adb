@@ -49,7 +49,8 @@ package body Crom.Activities is
       Miss_After     => Interfaces.Unsigned_32 (S.Miss_After),
       Miss_Within    => Interfaces.Unsigned_32 (S.Miss_Within),
       On_Stale       => Miss'Pos (S.On_Stale),
-      Stale_After    => Interfaces.Unsigned_32 (S.Stale_After));
+      Stale_After    => Interfaces.Unsigned_32 (S.Stale_After),
+      Budget_Ns      => To_Ns (S.Budget));
 
    function To_Report (R : Crom.C.Run_Report) return Run_Report is
      (Reason            => Stop_Reason'Val (Integer (R.Stop)),
@@ -59,7 +60,8 @@ package body Crom.Activities is
       Skipped           => R.Skipped,
       Max_Step          => To_Duration (R.Max_Step_Ns),
       Max_Late          => To_Duration (R.Max_Late_Ns),
-      Realtime_Priority => Natural (Integer'Max (Integer (R.Realtime), 0)));
+      Realtime_Priority => Natural (Integer'Max (Integer (R.Realtime), 0)),
+      Budget_Overruns   => R.Budget_Overruns);
 
    function To_C (Text : String; What : String) return Interfaces.C.char_array is
    begin
@@ -105,7 +107,8 @@ package body Crom.Activities is
             In_Step => True,
             Number  => T.Cycle,
             Now_Ns  => T.Now_Ns,
-            Late    => To_Duration (T.Late_Ns));
+            Late    => To_Duration (T.Late_Ns),
+            Reset   => T.Time_Reset /= 0);
       begin
          K.Step.On_Step (Context);
       end;
@@ -260,9 +263,9 @@ package body Crom.Activities is
    function Length (Q : Sequence) return Natural is (Q.Count);
 
    procedure Run (Q : in out Sequence; Whole : out Run_Report; Stages : out Report_List) is
-      Total  : aliased Crom.C.Run_Report := (0, 0, 0, 0, 0, 0, 0, 0);
+      Total  : aliased Crom.C.Run_Report := (0, 0, 0, 0, 0, 0, 0, 0, 0);
       Each   : array (1 .. Natural'Max (Q.Count, 1)) of aliased Crom.C.Run_Report :=
-        (others => (0, 0, 0, 0, 0, 0, 0, 0));
+        (others => (0, 0, 0, 0, 0, 0, 0, 0, 0));
       Status : Interfaces.C.int;
    begin
       if Q.Handle = System.Null_Address then
@@ -318,7 +321,7 @@ package body Crom.Activities is
         (others => System.Null_Address);
       Count            : constant Natural := Report_Count (Activities, Loops);
       Each             : array (1 .. Natural'Max (Count, 1)) of aliased Crom.C.Run_Report :=
-        (others => (0, 0, 0, 0, 0, 0, 0, 0));
+        (others => (0, 0, 0, 0, 0, 0, 0, 0, 0));
       Driver           : aliased Code;
       Status           : Interfaces.C.int;
    begin
