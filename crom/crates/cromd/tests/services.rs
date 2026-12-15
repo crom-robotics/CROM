@@ -771,3 +771,71 @@ fn stopping_the_gateway_takes_its_bridges_with_it() {
     assert_eq!(call_wait(&mut local, 5, 6), Some(AddResponse { sum: 11 }));
     serving.stop();
 }
+
+// Answers whatever comes, until told to stop: a server outside that is always there.
+fn always_answering(asked: Receiver<Asked>, stop: Arc<AtomicBool>) -> std::thread::JoinHandle<usize> {
+    std::thread::spawn(move || {
+        let mut answered = 0;
+        while !stop.load(Ordering::SeqCst) {
+            if let Ok(got) = asked.recv_timeout(Duration::from_millis(20)) {
+                answer_sum(&got);
+                answered += 1;
+            }
+        }
+        answered
+    })
+}
+
+#[test]
+fn a_service_asked_outside_stays_a_moment_after_its_last_client() {
+    let f = Fixture::new();
+    let (token, queryable, asked) = f.external_server("/add", ADD);
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = always_answering(asked, stop.clone());
+    // One client after another, each gone before the next comes, a hundred times: the
+    // server outside never left, and nobody is left without an answer (D-100).
+    for n in 0..100 {
+        let mut component = f.component(&format!("asker{n}"));
+        let mut client = component.client::<Add>("/add").unwrap();
+        eventually("the server to be seen", || client.server_ready().then_some(()));
+        assert_eq!(call_wait(&mut client, n, 1), Some(AddResponse { sum: n + 1 }), "client {n}");
+    }
+    // The last one gone, the bridge is still there for a moment: a client that comes now
+    // finds the service at once.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(crom_shm::writers(&f.dir, "/add/_crom_reply").unwrap().len(), 1, "it stays a moment");
+    // Then it goes.
+    eventually("the bridge to go", || crom_shm::writers(&f.dir, "/add/_crom_reply").unwrap().is_empty().then_some(()));
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(server.join().unwrap(), 100);
+    drop((token, queryable));
+}
+
+#[test]
+fn what_a_client_asked_as_the_bridge_went_is_answered_and_what_nobody_served_is_not() {
+    let f = Fixture::new();
+    let (token, queryable, asked) = f.external_server("/add", ADD);
+    {
+        let mut component = f.component("first");
+        let mut client = component.client::<Add>("/add").unwrap();
+        eventually("the server to be seen", || client.server_ready().then_some(()));
+        let number = client.call(&AddRequest { a: 1, b: 1 }).unwrap();
+        answer_sum(&asked.recv_timeout(TIMEOUT).expect("the request outside"));
+        eventually("the answer", || client.take().unwrap())
+            .eq(&(number, AddResponse { sum: 2 }))
+            .then_some(())
+            .unwrap();
+    }
+    // Its last client gone, the bridge goes after a while.
+    eventually("the bridge to go", || crom_shm::writers(&f.dir, "/add/_crom_reply").unwrap().is_empty().then_some(()));
+    // A client that asks right then (it saw the service a moment ago): the bridge made
+    // again reads what it asked.
+    let mut component = f.component("second");
+    let mut client = component.client::<Add>("/add").unwrap();
+    let number = client.call(&AddRequest { a: 20, b: 22 }).unwrap();
+    let got = asked.recv_timeout(TIMEOUT).expect("the request outside");
+    assert_eq!(got.numbers, [20, 22]);
+    answer_sum(&got);
+    eventually("the answer", || client.take().unwrap()).eq(&(number, AddResponse { sum: 42 })).then_some(()).unwrap();
+    drop((token, queryable));
+}

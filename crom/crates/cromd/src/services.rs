@@ -464,6 +464,8 @@ struct Called {
     shared: Arc<CalledShared>,
     // The slots of the requests of the local clients, for the worker.
     wanted: Arc<Mutex<BTreeSet<Slot>>>,
+    // Since when it has no client: it stays LINGER (D-100).
+    unwanted: Option<Instant>,
     _requests: Worker,
 }
 
@@ -558,13 +560,18 @@ pub(crate) enum Step {
 pub(crate) struct Services {
     served: BTreeMap<String, Served>,
     called: BTreeMap<String, Called>,
+    // When the bridge of each service asked outside last went (D-100).
+    called_ended: BTreeMap<String, Instant>,
 }
 
 impl Services {
     /// How many services are bridged: (served here and offered outside, asked here and
     /// served outside).
     pub(crate) fn counts(&self) -> (usize, usize) {
-        (self.served.values().filter(|bridge| bridge.unwanted.is_none()).count(), self.called.len())
+        (
+            self.served.values().filter(|bridge| bridge.unwanted.is_none()).count(),
+            self.called.values().filter(|bridge| bridge.unwanted.is_none()).count(),
+        )
     }
 
     /// Brings the bridges in line with the records of this machine and with what exists
@@ -639,7 +646,40 @@ impl Services {
             self.served.retain(|_, bridge| {
                 bridge.unwanted.map_or(true, |since| since.elapsed() < LINGER || bridge.shared.holds_queries())
             });
-            self.called.retain(|name, _| called.contains_key(name));
+            // The same for a service asked outside: a client that saw it a moment ago may be
+            // asking right now (D-100). Its slot is read while it stays.
+            // Only while someone outside still serves it: with its server gone there is
+            // nobody to ask, and the clients must see that at once.
+            let served_outside = |name: &str, ros_type: &str| {
+                external.values().any(|e| {
+                    e.kind == EntityKind::ServiceServer
+                        && e.endpoint.as_ref().is_some_and(|ep| ep.name == name && ep.ros_type == ros_type)
+                })
+            };
+            let mut gone = Vec::new();
+            for (name, bridge) in &mut self.called {
+                match (called.contains_key(name), bridge.unwanted) {
+                    (true, _) => bridge.unwanted = None,
+                    (false, _) if !served_outside(name, &bridge.shape.ros_type) => gone.push(name.clone()),
+                    (false, None) => {
+                        bridge.unwanted = Some(Instant::now());
+                        locked(&bridge.wanted).clear();
+                    }
+                    (false, Some(_)) => {}
+                }
+            }
+            for name in gone {
+                self.called.remove(&name);
+            }
+            let ended = &mut self.called_ended;
+            self.called.retain(|name, bridge| {
+                let stays = bridge.unwanted.map_or(true, |since| since.elapsed() < LINGER);
+                if !stays {
+                    ended.insert(name.clone(), Instant::now());
+                }
+                stays
+            });
+            self.called_ended.retain(|_, at| at.elapsed() < LINGER);
             return problems;
         }
         // A service that changed (another type, another size) is bridged anew.
@@ -671,11 +711,24 @@ impl Services {
 
         self.called.retain(|name, bridge| called.get(name).map_or(true, |(shape, _)| *shape == bridge.shape));
         for (name, (shape, request_slots)) in called {
-            if let Some(bridge) = self.called.get(&name) {
-                *locked(&bridge.wanted) = request_slots;
+            if let Some(bridge) = self.called.get_mut(&name) {
+                bridge.unwanted = None;
+                let mut wanted = locked(&bridge.wanted);
+                if *wanted != request_slots {
+                    *wanted = request_slots;
+                    drop(wanted);
+                    // Its worker woke when the slot came, before this saw it: it looks again
+                    // now, not at its next look (a client's first request waited up to 1 s).
+                    if let Ok(epoch) = Epoch::open(context.base) {
+                        epoch.bump();
+                    }
+                }
                 continue;
             }
-            match call(context, &name, shape, request_slots) {
+            // One that went a moment ago: a client may have asked it, believing it there
+            // (its server was seen alive up to then); what is in the slots is read (D-100).
+            let recent = self.called_ended.remove(&name).is_some_and(|at| at.elapsed() < LINGER);
+            match call(context, &name, shape, request_slots, recent) {
                 Ok(bridge) => {
                     self.called.insert(name, bridge);
                 }
@@ -736,6 +789,7 @@ fn call(
     name: &str,
     shape: Shape,
     request_slots: BTreeSet<Slot>,
+    recent: bool,
 ) -> Result<Called, (String, String)> {
     let problem = |text: &str| (format!("service {name}"), format!("cannot ask service {name} outside: {text}"));
     let wanted = Arc::new(Mutex::new(request_slots));
@@ -751,10 +805,12 @@ fn call(
         (context.base.to_path_buf(), context.session.clone(), wanted.clone(), shared.clone());
     // The requests of the clients there are now are read from now on, connected here, before
     // the clients can see that someone serves: what they ask after seeing it is never lost,
-    // and what they asked before is not taken for a request to this server.
+    // and what they asked before is not taken for a request to this server. Unless the
+    // bridge before went a moment ago (`recent`): they may have asked it, and they did see
+    // someone serve.
     let readers: BTreeMap<Slot, SlotReader> = locked(&wanted)
         .iter()
-        .filter_map(|slot| Some((slot.clone(), SlotReader::connect(&base, &slot.name, &slot.type_hash, false)?)))
+        .filter_map(|slot| Some((slot.clone(), SlotReader::connect(&base, &slot.name, &slot.type_hash, recent)?)))
         .collect();
     let requests = Worker::start("cromd-requests", move |stop| {
         read_requests(base, session, slots, answered, timeout, readers, stop)
@@ -764,7 +820,7 @@ fn call(
     let replies =
         Channel::create(context, &topic, &shape, Class::Replies).ok_or_else(|| problem("no slot for its replies"))?;
     *locked(&shared.replies) = Some(replies);
-    Ok(Called { shape, shared, wanted, _requests: requests })
+    Ok(Called { shape, shared, wanted, unwanted: None, _requests: requests })
 }
 
 #[cfg(test)]
