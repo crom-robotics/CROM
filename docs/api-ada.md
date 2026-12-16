@@ -361,6 +361,14 @@ does: `Crom.Remote.Ports` (each component and its ports, with their `Kind`: `in`
 Port, Topic, When_Ready, Timeout)` (or several rules: `(To_Rule (Port, Topic), ...)`) and `Crom.Remote.Reset (Node)`. A component of another machine is reached through the daemons, named `machine:/node` if it is not on this one only. All or nothing; a
 failure raises `Name_Error` or `Argument_Error` with the reason. Example: `switchboard_ada`.
 
+## Modes of the system: `Crom.Modes`
+
+`Crom.Modes.Create (Modes, Component)` before the component runs (`Machine => "robot"` for
+another machine). `Names`, `Current`, `Get_Status` and `History` ask the daemon: outside a
+step. `Modes.Set ("degraded", Request)` never waits, inside a step too; `Request.Get_Outcome`
+says `Ended`, then `Reached`, or `Now` and `Why`. Failures raise `Crom.Mode_Error`. Example:
+`mode_manager_ada`.
+
 ## Exceptions
 
 `Argument_Error`, `Name_Error`, `Domain_Error`, `Type_Error`, `Type_Mismatch_Error`,

@@ -96,6 +96,8 @@ pub enum Error {
         /// Why, with the fingerprint of the seal.
         reason: String,
     },
+    /// The modes of the system (D-105): not there, no such mode, nobody to take a change.
+    Mode(String),
     /// A value given to the library that is not one it can take (a rate of no hertz, a
     /// period of zero): says what and why.
     Argument(String),
@@ -131,6 +133,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Name(e) => write!(f, "{e}"),
+            Error::Mode(why) => write!(f, "modes: {why}"),
             Error::Domain(e) => write!(f, "{e}"),
             Error::Type(e) => write!(f, "message type: {e}"),
             Error::TypeMismatch { topic, requested } => {

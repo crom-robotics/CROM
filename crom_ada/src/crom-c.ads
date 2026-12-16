@@ -494,4 +494,61 @@ private package Crom.C is
    procedure Remote_Free (Answer : System.Address)
      with Import, Convention => C, External_Name => "crom_remote_free";
 
+   --  The modes of the system (D-105): answers of structures that belong to the answer.
+   type Mode_Status is record
+      Number        : Unsigned_64;
+      Asked         : Strings.chars_ptr;
+      Reached       : Strings.chars_ptr;
+      Phase         : Integer_32;
+      Cause         : Strings.chars_ptr;
+      Missing       : System.Address;
+      Missing_Count : size_t;
+      Names         : System.Address;
+      Name_Count    : size_t;
+   end record with Convention => C;
+
+   type Mode_Event is record
+      Wall_Ns, Domain_Ns : Integer_64;
+      From, To, Cause    : Strings.chars_ptr;
+      Phase              : Integer_32;
+      Took_Ns            : Integer_64;
+      Detail             : System.Address;
+      Detail_Count       : size_t;
+   end record with Convention => C;
+
+   function Modes_Create
+     (Component : System.Address; Machine : Strings.chars_ptr; Modes : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_modes_create";
+
+   procedure Modes_Destroy (Modes : System.Address)
+     with Import, Convention => C, External_Name => "crom_modes_destroy";
+
+   function Modes_Status
+     (Modes : System.Address; Answer : access System.Address; Status : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_modes_status";
+
+   function Modes_History
+     (Modes  : System.Address;
+      Last   : size_t;
+      Answer : access System.Address;
+      Events : access System.Address;
+      Count  : access size_t) return int
+     with Import, Convention => C, External_Name => "crom_modes_history";
+
+   procedure Modes_Answer_Free (Answer : System.Address)
+     with Import, Convention => C, External_Name => "crom_modes_answer_free";
+
+   function Modes_Set (Modes : System.Address; Mode : char_array; Request : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_modes_set";
+
+   function Mode_Request_Outcome
+     (Request : System.Address;
+      Phase   : access Integer_32;
+      Now     : access Strings.chars_ptr;
+      Why     : access Strings.chars_ptr) return int
+     with Import, Convention => C, External_Name => "crom_mode_request_outcome";
+
+   procedure Mode_Request_Destroy (Request : System.Address)
+     with Import, Convention => C, External_Name => "crom_mode_request_destroy";
+
 end Crom.C;

@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 15u
+#define CROM_ABI_VERSION 16u
 
 typedef enum crom_status_t
 {
@@ -77,7 +77,10 @@ typedef enum crom_status_t
   CROM_ERR_CLOSED = 14,
   /* A port used outside the activity it belongs to: written from another thread while
    * its activity runs, or given to a second activity. Nothing was written. */
-  CROM_ERR_ACTIVITY = 15
+  CROM_ERR_ACTIVITY = 15,
+  /* The modes of the system: there are none, there is no such mode, or nobody takes a
+   * change (no daemon). */
+  CROM_ERR_MODE = 16
 } crom_status_t;
 
 /* A component: it appears on the ROS graph as a node. */
@@ -302,6 +305,81 @@ crom_status_t crom_remote_reset(
 
 /* Frees an answer and everything it handed out. NULL does nothing. */
 void crom_remote_free(crom_remote_t * answer);
+
+/* The modes of the system (D-105): see them, follow them, change them, from a program;
+ * of this machine or of another, through the daemons. The calls that ask (status,
+ * history) are for outside a step that must not wait; crom_modes_set() and
+ * crom_mode_request_outcome() never wait, also inside a step: a thread of the handle,
+ * made with it (before the component runs), sends the request and brings how it went. */
+typedef struct crom_modes_t crom_modes_t;
+typedef struct crom_mode_request_t crom_mode_request_t;
+/* What an answer about the modes hands out belongs to it until crom_modes_answer_free(). */
+typedef struct crom_modes_answer_t crom_modes_answer_t;
+
+/* Where a change stands, or how it ended. */
+#define CROM_MODE_CHANGING 0
+#define CROM_MODE_REACHED 1
+#define CROM_MODE_FAILED 2
+
+/* What the daemon says of the modes. `reached` is NULL when no mode was reached; `names`
+ * are the modes, from the most capable to the safest. */
+typedef struct crom_mode_status_t
+{
+  uint64_t number;
+  const char * asked;
+  const char * reached;
+  int32_t phase;
+  const char * cause;
+  const char * const * missing;
+  size_t missing_count;
+  const char * const * names;
+  size_t name_count;
+} crom_mode_status_t;
+
+/* A change in the history: when (on the wall and on the clock of the domain), from (NULL
+ * for no mode) and to, why, how it ended, how long it took, and what failed. */
+typedef struct crom_mode_event_t
+{
+  int64_t wall_ns;
+  int64_t domain_ns;
+  const char * from;
+  const char * to;
+  const char * cause;
+  int32_t phase;
+  int64_t took_ns;
+  const char * const * detail;
+  size_t detail_count;
+} crom_mode_event_t;
+
+/* The modes for `component`: of `machine` if not NULL, otherwise of this machine, or of the
+ * only one that has them. */
+crom_status_t crom_modes_create(crom_component_t * component, const char * machine, crom_modes_t ** modes);
+void crom_modes_destroy(crom_modes_t * modes);
+
+/* The modes and what the daemon says of them (`status`: `number` 0 and `asked` empty while
+ * it has said nothing). */
+crom_status_t crom_modes_status(
+  crom_modes_t * modes, crom_modes_answer_t ** answer, const crom_mode_status_t ** status);
+
+/* The last `last` changes, oldest first. */
+crom_status_t crom_modes_history(
+  crom_modes_t * modes, size_t last, crom_modes_answer_t ** answer, const crom_mode_event_t ** events,
+  size_t * count);
+
+/* Frees an answer and everything it handed out. NULL does nothing. */
+void crom_modes_answer_free(crom_modes_answer_t * answer);
+
+/* Asks for `mode`, never waiting: the request, to follow. */
+crom_status_t crom_modes_set(crom_modes_t * modes, const char * mode, crom_mode_request_t ** request);
+
+/* How it ended, never waiting: `phase` CROM_MODE_CHANGING while it is made; REACHED; or
+ * FAILED with `now` (the mode it is in, NULL for none) and `why`, to free with
+ * crom_string_free(). CROM_ERR_MODE if it could not even be asked (no modes, no such
+ * mode, no daemon), and crom_last_error() says why. */
+crom_status_t crom_mode_request_outcome(crom_mode_request_t * request, int32_t * phase, char ** now, char ** why);
+
+/* Destroys the request (the change goes on). NULL does nothing. */
+void crom_mode_request_destroy(crom_mode_request_t * request);
 
 /* Connects to a topic for reading. `options` may be null for the defaults.
  * The topic does not need to exist yet. */

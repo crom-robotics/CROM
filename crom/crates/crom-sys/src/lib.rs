@@ -31,6 +31,7 @@ use crom::{
     WhenBusy,
 };
 mod activities;
+mod modes;
 pub use activities::*;
 
 use std::cell::RefCell;
@@ -41,7 +42,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 15;
+pub const ABI_VERSION: u32 = 16;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -77,6 +78,8 @@ pub const CROM_ERR_TRANSFORM: crom_status_t = 13;
 pub const CROM_ERR_CLOSED: crom_status_t = 14;
 /// A port used outside the activity it belongs to.
 pub const CROM_ERR_ACTIVITY: crom_status_t = 15;
+/// The modes of the system: none, no such mode, nobody to take a change (D-105).
+pub const CROM_ERR_MODE: crom_status_t = 16;
 
 // The transform buffers of a component: its cycles take in what arrived when they begin.
 type TfList = Arc<Mutex<Vec<Weak<Mutex<TfBuffer>>>>>;
@@ -193,6 +196,7 @@ impl From<Error> for Fail {
             }
             Error::Shm(_) => CROM_ERR_SHM,
             Error::Io(_) => CROM_ERR_IO,
+            Error::Mode(_) => CROM_ERR_MODE,
         };
         Fail(status, e.to_string())
     }

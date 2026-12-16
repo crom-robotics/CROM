@@ -555,6 +555,306 @@ impl Look {
     }
 }
 
+/// How a change asked by a program ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// The mode asked for is the one there is.
+    Reached,
+    /// It is not: the mode it is in (if any) and why.
+    NotReached {
+        /// Where it is now (the safe mode, after a failure), if anywhere.
+        now: Option<String>,
+        /// Why: what failed, or that another change was asked meanwhile.
+        why: String,
+    },
+}
+
+/// How a change asked as `number` for `mode` ended, by what the daemon says; `None`
+/// while it is being made.
+pub fn outcome(status: Option<&Status>, mode: &str, number: u64) -> Option<Outcome> {
+    let status = status.filter(|s| s.number >= number)?;
+    if status.number > number {
+        return Some(Outcome::NotReached {
+            now: status.reached.clone(),
+            why: format!("another change was asked meanwhile (to {})", status.asked),
+        });
+    }
+    match status.phase {
+        Phase::Reached if status.asked == mode => Some(Outcome::Reached),
+        // It failed, and the safe mode was reached instead.
+        Phase::Reached => Some(Outcome::NotReached { now: Some(status.asked.clone()), why: status.cause.clone() }),
+        Phase::Failed => {
+            let mut why = status.cause.clone();
+            for line in &status.missing {
+                why.push_str("; ");
+                why.push_str(line);
+            }
+            Some(Outcome::NotReached { now: status.reached.clone(), why })
+        }
+        Phase::Changing => None,
+    }
+}
+
+/// The modes of the system, for a program that manages them (D-105): see them, follow
+/// them, change them; of this machine, or of another through the daemons. Made with
+/// [`crate::Component::modes`], before the component runs.
+///
+/// Inside a step nothing waits: [`Modes::set`] leaves the request to a thread of its own,
+/// born with this handle (out of any step, with ordinary scheduling), which sends it and
+/// brings back how it went; [`ModeRequest::outcome`] reads what it brought. Outside a step,
+/// [`ModeRequest::wait`] waits for it. The other calls ask the daemon or read the domain:
+/// outside a step, or in one that may wait.
+pub struct Modes {
+    shared: Holder,
+    machine: Option<String>,
+}
+
+// What keeps the thread: it leaves with the last handle or request that holds it.
+struct Holder(std::sync::Arc<Shared>);
+
+impl Holder {
+    fn new(shared: &std::sync::Arc<Shared>) -> Holder {
+        shared.holders.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Holder(shared.clone())
+    }
+}
+
+impl std::ops::Deref for Holder {
+    type Target = Shared;
+    fn deref(&self) -> &Shared {
+        &self.0
+    }
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        if self.0.holders.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            self.0.work.lock().unwrap_or_else(|e| e.into_inner()).stop = true;
+            self.0.woken.notify_all();
+        }
+    }
+}
+
+struct Shared {
+    domain: Domain,
+    by: String,
+    holders: std::sync::atomic::AtomicUsize,
+    work: std::sync::Mutex<Work>,
+    woken: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct Work {
+    // Requests to send: their key, machine and mode.
+    to_send: Vec<(u64, Option<String>, String)>,
+    // What each request is: sent (its machine and number), and how it ended.
+    sent: std::collections::BTreeMap<u64, Sent>,
+    next: u64,
+    stop: bool,
+}
+
+#[derive(Clone, Default)]
+struct Sent {
+    at: Option<(String, u64)>,
+    mode: String,
+    outcome: Option<Outcome>,
+    failed: Option<String>,
+}
+
+impl Modes {
+    pub(crate) fn new(domain: Domain, by: String) -> Result<Modes, crate::Error> {
+        let shared = std::sync::Arc::new(Shared {
+            domain,
+            by,
+            holders: std::sync::atomic::AtomicUsize::new(0),
+            work: std::sync::Mutex::new(Work::default()),
+            woken: std::sync::Condvar::new(),
+        });
+        let worker = shared.clone();
+        std::thread::Builder::new().name("crom-modes".into()).spawn(move || worker.run()).map_err(crate::Error::Io)?;
+        Ok(Modes { shared: Holder::new(&shared), machine: None })
+    }
+
+    /// The same, for the modes of `machine`.
+    pub fn on(&self, machine: &str) -> Modes {
+        Modes { shared: Holder::new(&self.shared.0), machine: Some(machine.to_string()) }
+    }
+
+    fn look(&self, log: bool) -> Result<Look, crate::Error> {
+        look(&self.shared.domain, self.machine.as_deref(), log)
+    }
+
+    /// The modes, from the most capable to the safest.
+    pub fn names(&self) -> Result<Vec<String>, crate::Error> {
+        Ok(self.look(false)?.table.modes.into_iter().map(|m| m.name).collect())
+    }
+
+    /// The mode reached last, if any.
+    pub fn current(&self) -> Result<Option<String>, crate::Error> {
+        Ok(self.look(false)?.status.and_then(|s| s.reached))
+    }
+
+    /// What the daemon says: the mode asked for, the one reached, where the change stands,
+    /// why, and what is missing.
+    pub fn status(&self) -> Result<Option<Status>, crate::Error> {
+        Ok(self.look(false)?.status)
+    }
+
+    /// The last `n` changes, oldest first.
+    pub fn history(&self, n: usize) -> Result<Vec<Event>, crate::Error> {
+        let log = self.look(true)?.log;
+        Ok(log[log.len().saturating_sub(n)..].to_vec())
+    }
+
+    /// Asks for `mode`, without waiting (also inside a step): the request, to follow.
+    pub fn set(&self, mode: &str) -> ModeRequest {
+        let mut work = self.shared.work.lock().unwrap_or_else(|e| e.into_inner());
+        work.next += 1;
+        let key = work.next;
+        work.to_send.push((key, self.machine.clone(), mode.to_string()));
+        work.sent.insert(key, Sent { mode: mode.to_string(), ..Sent::default() });
+        drop(work);
+        self.shared.woken.notify_all();
+        ModeRequest { shared: Holder::new(&self.shared.0), key }
+    }
+}
+
+// The modes of `machine`, or of this machine if it has them, or of the only one that has.
+fn look(domain: &Domain, machine: Option<&str>, log: bool) -> Result<Look, crate::Error> {
+    let fail = |why: String| crate::Error::Mode(why);
+    if machine.is_none() {
+        let host = crate::remote::machine_label(None);
+        if let Some(here) = Look::here(domain, &host, log) {
+            return Ok(here);
+        }
+    }
+    let mut found = crate::remote::modes(domain, machine, log).map_err(fail)?;
+    match found.len() {
+        0 => Err(fail(match machine {
+            Some(m) => format!("{m} has no modes"),
+            None => "no machine of the domain has modes".into(),
+        })),
+        1 => Ok(found.remove(0)),
+        _ => {
+            let hosts: Vec<&str> = found.iter().map(|l| l.host.as_str()).collect();
+            Err(fail(format!("several machines have modes ({}): say which with on()", hosts.join(", "))))
+        }
+    }
+}
+
+impl Shared {
+    // Sends what is asked and follows it until it ends; asleep when there is nothing.
+    fn run(&self) {
+        // Out of any real-time priority or tied processor of whoever made it.
+        let _ = crom_shm::rt::ordinary();
+        let mut work = self.work.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if work.stop {
+                return;
+            }
+            let following = work.sent.values().any(|s| s.at.is_some() && s.outcome.is_none() && s.failed.is_none());
+            if work.to_send.is_empty() && !following {
+                work = self.woken.wait(work).unwrap_or_else(|e| e.into_inner());
+                continue;
+            }
+            let to_send = std::mem::take(&mut work.to_send);
+            let pending: Vec<(u64, String, u64, String)> = work
+                .sent
+                .iter()
+                .filter(|(_, s)| s.outcome.is_none() && s.failed.is_none())
+                .filter_map(|(k, s)| s.at.clone().map(|(h, n)| (*k, h, n, s.mode.clone())))
+                .collect();
+            drop(work);
+            let mut sent = Vec::new();
+            for (key, machine, mode) in to_send {
+                sent.push((key, self.send(machine.as_deref(), &mode)));
+            }
+            let mut ended = Vec::new();
+            for (key, host, number, mode) in pending {
+                let status = self.status_of(&host);
+                ended.push((key, outcome(status.as_ref(), &mode, number)));
+            }
+            work = self.work.lock().unwrap_or_else(|e| e.into_inner());
+            for (key, result) in sent {
+                if let Some(s) = work.sent.get_mut(&key) {
+                    match result {
+                        Ok(at) => s.at = Some(at),
+                        Err(why) => s.failed = Some(why),
+                    }
+                }
+            }
+            for (key, done) in ended {
+                if let (Some(s), Some(done)) = (work.sent.get_mut(&key), done) {
+                    s.outcome = Some(done);
+                }
+            }
+            // Followed every 50 ms until it ends: a change takes what its mode says.
+            let following = work.sent.values().any(|s| s.at.is_some() && s.outcome.is_none() && s.failed.is_none());
+            if following && work.to_send.is_empty() {
+                work = self.woken.wait_timeout(work, Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner()).0;
+            }
+        }
+    }
+
+    // Asked here if this machine has the modes and none other is named; else through the daemons.
+    fn send(&self, machine: Option<&str>, mode: &str) -> Result<(String, u64), String> {
+        let host = crate::remote::machine_label(None);
+        let here = Table::read(&self.domain).ok().flatten();
+        match (machine, here) {
+            (None, Some(table)) | (Some(_), Some(table)) if machine.map_or(true, |m| m == host) => {
+                if table.mode(mode).is_none() {
+                    let names: Vec<&str> = table.modes.iter().map(|m| m.name.as_str()).collect();
+                    return Err(format!("no mode '{mode}' (there are: {})", names.join(", ")));
+                }
+                ask(&self.domain, mode, &self.by).map(|n| (host, n))
+            }
+            _ => crate::remote::mode_set(&self.domain, machine, mode, &self.by),
+        }
+    }
+
+    fn status_of(&self, host: &str) -> Option<Status> {
+        if host == crate::remote::machine_label(None) {
+            if let Some(s) = Status::read(&self.domain) {
+                return Some(s);
+            }
+        }
+        crate::remote::modes(&self.domain, Some(host), false).ok()?.into_iter().next()?.status
+    }
+}
+
+/// A change of mode asked by a program, to follow.
+pub struct ModeRequest {
+    shared: Holder,
+    key: u64,
+}
+
+impl ModeRequest {
+    /// How it ended, if it did; never waits (also inside a step). An error if it could
+    /// not even be asked (no modes, no such mode, no daemon to take it).
+    pub fn outcome(&self) -> Result<Option<Outcome>, crate::Error> {
+        let work = self.shared.work.lock().unwrap_or_else(|e| e.into_inner());
+        let s = work.sent.get(&self.key).cloned().unwrap_or_default();
+        match s.failed {
+            Some(why) => Err(crate::Error::Mode(why)),
+            None => Ok(s.outcome),
+        }
+    }
+
+    /// Waits at most `timeout` for how it ended: outside a step.
+    pub fn wait(&self, timeout: Duration) -> Result<Outcome, crate::Error> {
+        let until = std::time::Instant::now() + timeout;
+        loop {
+            if let Some(done) = self.outcome()? {
+                return Ok(done);
+            }
+            if std::time::Instant::now() >= until {
+                return Err(crate::Error::Mode(format!("no answer in {} ms", timeout.as_millis())));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 /// How many changes the history keeps.
 pub const LOG_KEPT: usize = 1000;
 

@@ -2231,6 +2231,182 @@ struct TfBroadcasterDeleter
 /// interpolated, as tf2 does; a little ahead of the latest one (50 ms, or 1.5 times the
 /// usual interval between the transforms of the slowest frame on the way if that is
 /// further) it is where the frames would be by going on at the speed they had, and it
+
+/// What the daemon says of the modes (D-105).
+struct ModeStatus
+{
+  std::uint64_t number = 0;
+  std::string asked;
+  std::optional<std::string> reached;
+  /// CROM_MODE_CHANGING, CROM_MODE_REACHED or CROM_MODE_FAILED.
+  int phase = CROM_MODE_CHANGING;
+  std::string cause;
+  std::vector<std::string> missing;
+};
+
+/// A change in the history of the modes.
+struct ModeEvent
+{
+  std::int64_t wall_ns = 0;
+  std::int64_t domain_ns = 0;
+  std::optional<std::string> from;
+  std::string to;
+  std::string cause;
+  int phase = CROM_MODE_CHANGING;
+  std::chrono::nanoseconds took{0};
+  std::vector<std::string> detail;
+};
+
+/// How a change asked by a program ended: reached, or not, with the mode it is in (if
+/// any) and why.
+struct ModeOutcome
+{
+  bool reached = false;
+  std::optional<std::string> now;
+  std::string why;
+};
+
+/// A change of mode asked, to follow: outcome() never waits, also inside a step.
+class ModeRequest
+{
+public:
+  ModeRequest(ModeRequest &&) noexcept = default;
+  ModeRequest & operator=(ModeRequest &&) noexcept = default;
+
+  /// How it ended, or nothing while it changes.
+  std::optional<ModeOutcome> outcome()
+  {
+    std::int32_t phase = CROM_MODE_CHANGING;
+    char * now = nullptr;
+    char * why = nullptr;
+    detail::check(crom_mode_request_outcome(handle_.get(), &phase, &now, &why));
+    const auto take = [](char * text) {
+        std::optional<std::string> out;
+        if (text) {
+          out = std::string(text);
+          crom_string_free(text);
+        }
+        return out;
+      };
+    auto now_text = take(now);
+    auto why_text = take(why);
+    if (phase == CROM_MODE_CHANGING) {
+      return std::nullopt;
+    }
+    return ModeOutcome{phase == CROM_MODE_REACHED, now_text, why_text.value_or("")};
+  }
+
+  /// Waits at most `timeout` for how it ended: outside a step.
+  ModeOutcome wait(std::chrono::nanoseconds timeout)
+  {
+    const auto until = std::chrono::steady_clock::now() + timeout;
+    while (true) {
+      if (auto done = outcome()) {
+        return *done;
+      }
+      if (std::chrono::steady_clock::now() >= until) {
+        throw Error(Status::Mode, "no answer in " + std::to_string(timeout.count() / 1000000) + " ms");
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+
+private:
+  friend class Modes;
+  explicit ModeRequest(crom_mode_request_t * handle)
+  : handle_(handle, &crom_mode_request_destroy) {}
+
+  std::unique_ptr<crom_mode_request_t, decltype(&crom_mode_request_destroy)> handle_;
+};
+
+/// The modes of the system, for a program that manages them (D-105): made by
+/// Component::modes() before the component runs. set() never waits, also inside a step;
+/// names(), current(), status() and history() ask the daemon: outside a step.
+class Modes
+{
+public:
+  Modes(Modes &&) noexcept = default;
+  Modes & operator=(Modes &&) noexcept = default;
+
+  /// The modes, from the most capable to the safest.
+  std::vector<std::string> names() {return looked().first;}
+
+  /// The mode reached last, if any.
+  std::optional<std::string> current()
+  {
+    const auto s = looked().second;
+    return s ? s->reached : std::nullopt;
+  }
+
+  /// What the daemon says, or nothing while it said nothing.
+  std::optional<ModeStatus> status() {return looked().second;}
+
+  /// The last `last` changes, oldest first.
+  std::vector<ModeEvent> history(std::size_t last = 20)
+  {
+    crom_modes_answer_t * answer = nullptr;
+    const crom_mode_event_t * events = nullptr;
+    std::size_t count = 0;
+    detail::check(crom_modes_history(handle_.get(), last, &answer, &events, &count));
+    const std::unique_ptr<crom_modes_answer_t, decltype(&crom_modes_answer_free)> owned(answer, &crom_modes_answer_free);
+    std::vector<ModeEvent> out;
+    for (std::size_t i = 0; i < count; ++i) {
+      const auto & e = events[i];
+      ModeEvent made;
+      made.wall_ns = e.wall_ns;
+      made.domain_ns = e.domain_ns;
+      if (e.from) {
+        made.from = std::string(e.from);
+      }
+      made.to = e.to;
+      made.cause = e.cause;
+      made.phase = e.phase;
+      made.took = std::chrono::nanoseconds(e.took_ns);
+      made.detail.assign(e.detail, e.detail + e.detail_count);
+      out.push_back(std::move(made));
+    }
+    return out;
+  }
+
+  /// Asks for `mode`, never waiting: the request, to follow.
+  ModeRequest set(const std::string & mode)
+  {
+    crom_mode_request_t * request = nullptr;
+    detail::check(crom_modes_set(handle_.get(), mode.c_str(), &request));
+    return ModeRequest(request);
+  }
+
+private:
+  friend class Component;
+  explicit Modes(crom_modes_t * handle)
+  : handle_(handle, &crom_modes_destroy) {}
+
+  std::pair<std::vector<std::string>, std::optional<ModeStatus>> looked()
+  {
+    crom_modes_answer_t * answer = nullptr;
+    const crom_mode_status_t * s = nullptr;
+    detail::check(crom_modes_status(handle_.get(), &answer, &s));
+    const std::unique_ptr<crom_modes_answer_t, decltype(&crom_modes_answer_free)> owned(answer, &crom_modes_answer_free);
+    std::vector<std::string> names(s->names, s->names + s->name_count);
+    std::optional<ModeStatus> said;
+    if (s->number != 0 || s->asked[0] != '\0') {
+      ModeStatus made;
+      made.number = s->number;
+      made.asked = s->asked;
+      if (s->reached) {
+        made.reached = std::string(s->reached);
+      }
+      made.phase = s->phase;
+      made.cause = s->cause;
+      made.missing.assign(s->missing, s->missing + s->missing_count);
+      said = std::move(made);
+    }
+    return {std::move(names), std::move(said)};
+  }
+
+  std::unique_ptr<crom_modes_t, decltype(&crom_modes_destroy)> handle_;
+};
+
 /// says so.
 class Tf
 {
@@ -2615,6 +2791,16 @@ public:
   }
 
   /// The transforms between frames, to ask where things are. See Tf.
+  /// The modes of the system, to see, follow and change them (D-105): of `machine` if
+  /// given, otherwise of this machine or of the only one that has them. Made before the
+  /// component runs: it has a thread of its own, which sends what is asked inside a step.
+  Modes modes(const std::optional<std::string> & machine = std::nullopt)
+  {
+    crom_modes_t * handle = nullptr;
+    detail::check(crom_modes_create(handle_.get(), machine ? machine->c_str() : nullptr, &handle));
+    return Modes(handle);
+  }
+
   Tf tf()
   {
     crom_tf_t * handle = nullptr;

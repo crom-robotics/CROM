@@ -23,7 +23,7 @@ package body Crom is
    use type System.Address;
    use type Interfaces.Integer_64;
 
-   ABI_Version : constant := 15;
+   ABI_Version : constant := 16;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -41,6 +41,7 @@ package body Crom is
          when 9 => raise IO_Error with Text;
          when 14 => raise Closed_Error with Text;
          when 15 => raise Activity_Error with Text;
+         when 16 => raise Mode_Error with Text;
          when others => raise Internal_Error with Text;
       end case;
    end Check;

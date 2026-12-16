@@ -500,7 +500,7 @@ goes to the safe mode, saying why. `crom check` proves before anything runs that
 mode has what its components need; `crom mode set` asks for a change, `crom mode log`
 says every change with its cause, and `/crom/mode` tells the components and ROS 2. The
 components need nothing: they are taken through their life cycle and given parameters as
-the mode says ([deploy](deploy.md#modes-of-the-system-modes)).
+the mode says ([deploy](deploy.md#modes-of-the-system-modes)). A program can manage them too, in any language: see the modes, ask for one from inside its step without waiting, and follow how it went (`component.modes()`).
 
 ## More than one component in a process
 

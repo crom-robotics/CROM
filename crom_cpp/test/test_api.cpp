@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <mutex>
@@ -2672,4 +2673,39 @@ TEST(Generic, waiting_sleeps_until_a_writer_publishes_and_again_once_drained)
     });
   EXPECT_TRUE(in.wait(2s));
   later.join();
+}
+
+TEST(Api, the_modes_of_the_system_from_a_program)
+{
+  // Without a daemon: what the domain has is read; what is asked waits for one.
+  Domain domain;
+  setenv("CROM_AUTOSTART", "0", 1);
+  auto component = domain.component("manager");
+  auto modes = component.modes();
+  EXPECT_EQ(status_of([&] {modes.names();}), crom::Status::Mode);
+  std::filesystem::create_directories(domain.dir());
+  {
+    std::ofstream table(domain.dir() + "/.modes");
+    table << "mode\tnominal\nactive\tnominal\t/pilot\nmode\tsafe_stop\n";
+  }
+  EXPECT_EQ(modes.names(), (std::vector<std::string>{"nominal", "safe_stop"}));
+  EXPECT_FALSE(modes.status().has_value());
+  EXPECT_FALSE(modes.current().has_value());
+  // Asked: nobody takes it, so it stays a change being made; never waiting.
+  auto request = modes.set("safe_stop");
+  std::this_thread::sleep_for(300ms);
+  EXPECT_FALSE(request.outcome().has_value());
+  EXPECT_EQ(status_of([&] {request.wait(200ms);}), crom::Status::Mode);
+  // A mode there is not: said by its request.
+  auto wrong = modes.set("flying");
+  try {
+    wrong.wait(5s);
+    ADD_FAILURE() << "no exception";
+  } catch (const crom::Error & e) {
+    EXPECT_EQ(e.status(), crom::Status::Mode);
+    EXPECT_NE(std::string(e.what()).find("no mode 'flying'"), std::string::npos) << e.what();
+  }
+  EXPECT_TRUE(modes.history().empty());
+  EXPECT_EQ(status_of([&] {modes.set("");}), crom::Status::Argument);
+  unsetenv("CROM_AUTOSTART");
 }

@@ -625,6 +625,17 @@ timeout)` and `remote::reset(&domain, node, timeout)`. A component of another ma
 `Output`, `Server`, `Client`, `ActionServer`, `ActionClient`): a service or an action
 moves as one, with all its parts. Example: `switchboard`.
 
+## Modes of the system: `component.modes()`
+
+For a program that manages the modes of the system (D-105, [deploy](deploy.md#modes-of-the-system-modes)):
+`let modes = component.modes()?` before the component runs (`modes.on("robot")` for those
+of another machine). `names()`, `current()`, `status()` and `history(n)` ask the daemon:
+outside a step. `modes.set("degraded")` never waits, inside a step too: it gives a
+`ModeRequest`, whose `outcome()` is `None` while the change is made and then
+`Outcome::Reached` or `Outcome::NotReached { now, why }` (the safe mode, after a failure);
+`wait(timeout)` waits for it outside a step. A program may go up or down; the rules of the
+system only go down. Example: `mode_manager`, which brings the rover back to `nominal`.
+
 ## Timing
 
 `Rate::new(hz)` keeps a period without drift (`sleep()` waits until the next tick, not

@@ -2198,6 +2198,47 @@ fn the_daemon_keeps_the_modes_of_the_system() {
     assert!(failed.detail.iter().any(|d| d == "/camera: not running"), "{:?}", failed.detail);
     assert!(failed.detail.iter().any(|d| d == "/stopper: inactive"), "{:?}", failed.detail);
 
+    // A program that manages the modes: asks from inside its step, never waiting, and
+    // follows how it went; then asks from outside and waits.
+    let manager = Component::builder("mode_manager").domain(domain.clone()).build().unwrap();
+    let modes = manager.modes().unwrap();
+    assert_eq!(modes.names().unwrap(), ["nominal", "degraded", "safe_stop"]);
+    assert_eq!(modes.current().unwrap().as_deref(), Some("safe_stop"));
+    let asked: Arc<Mutex<Option<crom::modes::ModeRequest>>> = Arc::default();
+    let ended: Arc<Mutex<Option<crom::modes::Outcome>>> = Arc::default();
+    {
+        let (asked, ended) = (asked.clone(), ended.clone());
+        let mut manager = manager;
+        let modes = modes.on(&crom::remote::machine_label(None));
+        let mut longest = Duration::ZERO;
+        let _ = manager.run(crom::Schedule::hz(100.0).unwrap(), (), |ctx, _| {
+            let began = Instant::now();
+            let mut asked = asked.lock().unwrap();
+            if asked.is_none() {
+                *asked = Some(modes.set("degraded"));
+            } else if let Some(done) = asked.as_ref().unwrap().outcome()? {
+                *ended.lock().unwrap() = Some(done);
+                ctx.stop();
+            }
+            longest = longest.max(began.elapsed());
+            Ok(())
+        });
+        // Inside the step, nothing waited.
+        assert!(longest < Duration::from_millis(5), "a step waited {longest:?}");
+    }
+    // degraded needs the lidar and the pilot, both there: reached, asked by the manager.
+    assert_eq!(ended.lock().unwrap().clone(), Some(crom::modes::Outcome::Reached));
+    assert_eq!(life(&domain, "/pilot"), Some(Active));
+    assert_eq!(modes.current().unwrap().as_deref(), Some("degraded"));
+    assert_eq!(modes.history(1).unwrap()[0].cause, "/mode_manager");
+    // From outside a step, waiting: back to the safe mode.
+    assert_eq!(modes.set("safe_stop").wait(Duration::from_secs(5)).unwrap(), crom::modes::Outcome::Reached);
+    assert_eq!(life(&domain, "/stopper"), Some(Active));
+    // A mode there is not: said by the request, at once.
+    let e = modes.set("flying").wait(Duration::from_secs(5)).unwrap_err().to_string();
+    assert!(e.contains("no mode 'flying'"), "{e}");
+    drop(modes);
+
     // The table taken away: the modes are kept no more, and the components left as they are.
     crom::modes::Table::remove(&domain).unwrap();
     crom_shm::Epoch::open(domain.shm_dir()).unwrap().ring_daemon();

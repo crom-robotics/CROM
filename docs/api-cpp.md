@@ -635,6 +635,15 @@ or an action moves as one),
 `crom::remote::reset(node)`. A component of another machine is reached through the daemons, named `machine:/node` if it is not on this one only. All or nothing; a failure is a `crom::Error` that says why.
 Example: `switchboard_cpp`.
 
+## Modes of the system: `component.modes()`
+
+`auto modes = component.modes();` before the component runs (`component.modes("robot")` for
+another machine). `names()`, `current()`, `status()` and `history()` ask the daemon: outside a
+step. `modes.set("degraded")` never waits, inside a step too: a `crom::ModeRequest`, whose
+`outcome()` is empty while the change is made and then a `crom::ModeOutcome` (`reached`, or
+`now` and `why`); `wait(timeout)` outside a step. Failures are `crom::Status::Mode`. Example:
+`mode_manager_cpp`.
+
 ## Threads and lifetime
 
 An input, an output or a parameter is used by one thread at a time; different objects (even

@@ -1828,6 +1828,19 @@ class Component(_Handle):
                 self._get(), _lib.text(cycle, 'the name of the cycle'), ctypes.byref(pointer)))
         return Tf(pointer)
 
+    def modes(self, machine=None):
+        """Return the modes of the system, to see, follow and change them: a :class:`crom.modes.Modes`.
+
+        Of ``machine`` if given; otherwise of this machine, or of the only one that has
+        them. Made before the component runs: it has a thread of its own, which sends
+        what is asked inside a step (D-105).
+        """
+        from . import modes as _modes
+        pointer = ctypes.c_void_p()
+        name = None if machine is None else _lib.text(machine, 'machine')
+        _lib.check(_lib.lib.crom_modes_create(self._get(), name, ctypes.byref(pointer)))
+        return _modes.Modes(pointer)
+
     def tf_broadcaster(self):
         """Return what tells where frames are: a :class:`TfBroadcaster`."""
         pointer = ctypes.c_void_p()

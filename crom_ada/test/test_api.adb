@@ -28,6 +28,7 @@ with Ada.Text_IO;
 with Ada.Unchecked_Conversion;
 with Crom.Activities;
 with Crom.Bytes;
+with Crom.Modes;
 with Crom.Remote;
 with Crom.CDR;
 with Crom.Topics;
@@ -1778,6 +1779,63 @@ procedure Test_Api is
    procedure T24 is new Test (Outputs_Belong_To_Their_Activity_And_Exceptions_Leave_Run);
    procedure T25 is new Test (Shared_Values_And_Mailboxes_Say_What_Does_Not_Fit);
 
+   --  The modes of the system from a program, without a daemon: what the domain has is
+   --  read; what is asked waits for one; a mode there is not is said by its request.
+   procedure The_Modes_From_A_Program is
+      Dir   : constant String := New_Domain;
+      C     : Crom.Component;
+      M     : Crom.Modes.Modes;
+      R     : Crom.Modes.Request;
+      Wrong : Crom.Modes.Request;
+      Table : Ada.Text_IO.File_Type;
+      Said  : Crom.Modes.Status;
+      Has   : Boolean;
+   begin
+      Ada.Environment_Variables.Set ("CROM_AUTOSTART", "0");
+      Create (C, Dir, "manager");
+      Crom.Modes.Create (M, C);
+      begin
+         declare
+            N : constant Crom.Modes.Text_Vectors.Vector := M.Names;
+         begin
+            Check (False, "names without modes:" & Natural'Image (Natural (N.Length)));
+         end;
+      exception
+         when Crom.Mode_Error => null;
+      end;
+      Ada.Directories.Create_Path (Dir);
+      Ada.Text_IO.Create (Table, Ada.Text_IO.Out_File, Dir & "/.modes");
+      Ada.Text_IO.Put (Table, "mode" & ASCII.HT & "nominal" & ASCII.LF & "mode" & ASCII.HT & "safe_stop" & ASCII.LF);
+      Ada.Text_IO.Close (Table);
+      declare
+         N : constant Crom.Modes.Text_Vectors.Vector := M.Names;
+      begin
+         Check (Natural (N.Length) = 2 and then N (1) = "nominal" and then N (2) = "safe_stop", "the names");
+      end;
+      M.Get_Status (Said, Has);
+      Check (not Has and then M.Current = "", "nothing said yet");
+      M.Set ("safe_stop", R);
+      delay 0.3;
+      Check (not R.Get_Outcome.Ended, "nobody takes it: still changing");
+      M.Set ("flying", Wrong);
+      begin
+         --  Asking how it went raises once the core knows it could not be asked.
+         for I in 1 .. 500 loop
+            exit when Wrong.Get_Outcome.Ended;
+            delay 0.01;
+         end loop;
+         Check (False, "a mode there is not is said");
+      exception
+         when Error : Crom.Mode_Error =>
+            Check (Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (Error), "no mode 'flying'") > 0,
+                   "why: " & Ada.Exceptions.Exception_Message (Error));
+      end;
+      Check (Natural (M.History.Length) = 0, "no history");
+      Ada.Environment_Variables.Clear ("CROM_AUTOSTART");
+   end The_Modes_From_A_Program;
+
+   procedure T27 is new Test (The_Modes_From_A_Program);
+
 begin
    --  Our own directory in shared memory, removed at the end.
    Root :=
@@ -1810,6 +1868,7 @@ begin
    T24 ("outputs belong to their activity and exceptions leave run");
    T25 ("shared values and mailboxes say what does not fit");
    T26 ("time follows the rules of the core");
+   T27 ("the modes of the system from a program");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

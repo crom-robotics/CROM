@@ -56,6 +56,8 @@ package Crom is
    Closed_Error : exception;
    --  A port used outside the activity it belongs to.
    Activity_Error : exception;
+   --  The modes of the system: none, no such mode, nobody to take a change (D-105).
+   Mode_Error : exception;
    --  File system failure.
    IO_Error : exception;
    --  A defect inside CROM was contained.

@@ -19,7 +19,7 @@ import enum
 import math
 import os
 
-ABI_VERSION = 15
+ABI_VERSION = 16
 
 
 class Status(enum.IntEnum):
@@ -40,6 +40,7 @@ class Status(enum.IntEnum):
     TRANSFORM = 13
     CLOSED = 14
     ACTIVITY = 15
+    MODE = 16
 
 
 class Error(Exception):
@@ -249,6 +250,14 @@ def _declare(lib):
         'crom_remote_remap': (c.c_int, [char_p, void_p, c.c_size_t, c.c_int64, c.c_int64, void_p, void_p, void_p]),
         'crom_remote_reset': (c.c_int, [char_p, c.c_int64, void_p, void_p, void_p]),
         'crom_remote_free': (None, [void_p]),
+        'crom_modes_create': (c.c_int, [void_p, char_p, out_ptr]),
+        'crom_modes_destroy': (None, [void_p]),
+        'crom_modes_status': (c.c_int, [void_p, void_p, void_p]),
+        'crom_modes_history': (c.c_int, [void_p, c.c_size_t, void_p, void_p, void_p]),
+        'crom_modes_answer_free': (None, [void_p]),
+        'crom_modes_set': (c.c_int, [void_p, char_p, out_ptr]),
+        'crom_mode_request_outcome': (c.c_int, [void_p, c.POINTER(c.c_int32), void_p, void_p]),
+        'crom_mode_request_destroy': (None, [void_p]),
         'crom_connect_in': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
         'crom_connect_out': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
         'crom_in_destroy': (None, [void_p]),

@@ -38,7 +38,8 @@ enum class Status : int
   WouldBlock = 12,   ///< A call that waits was made inside a step, which must not wait.
   Transform = 13,    ///< A transform between two frames is not known, or not at that instant.
   Closed = 14,       ///< The system is sealed and this is not in the seal (`crom seal`).
-  Activity = 15      ///< A port used outside the activity it belongs to.
+  Activity = 15,     ///< A port used outside the activity it belongs to.
+  Mode = 16          ///< The modes of the system: none, no such mode, nobody to take a change.
 };
 
 /// Every failure of the CROM API.

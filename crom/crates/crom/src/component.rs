@@ -326,6 +326,14 @@ impl<S: Source> Component<S> {
         &self.domain
     }
 
+    /// The modes of the system, to see, follow and change them (D-105). Made before the
+    /// component runs: it has a thread of its own, which sends what is asked inside a step.
+    pub fn modes(&self) -> Result<crate::modes::Modes, Error> {
+        let fqn =
+            if self.namespace == "/" { format!("/{}", self.name) } else { format!("{}/{}", self.namespace, self.name) };
+        crate::modes::Modes::new(self.domain.clone(), fqn)
+    }
+
     /// The clock of the domain: the time of the application, which a simulator or a
     /// recording that is played back may drive. See [`Clock`].
     pub fn clock(&self) -> &Clock {

@@ -496,6 +496,15 @@ a service or an action moves as one),
 `crom.remote.reset(node)`. A component of another machine is reached through the daemons, named `machine:/node` if it is not on this one only. All or nothing; a failure is a `crom.Error` that says why.
 Example: `switchboard_py`.
 
+## Modes of the system: `component.modes()`
+
+`modes = component.modes()` before the component runs (`machine='robot'` for another
+machine): a `crom.modes.Modes`. `names()`, `current()`, `status()` and `history()` ask the
+daemon: outside a step. `modes.set('degraded')` never waits, inside a step too: a
+`ModeRequest`, whose `outcome()` is `None` while the change is made and then an `Outcome`
+(`reached`, or `now` and `why`); `wait(seconds)` outside a step. Failures are `crom.Error`
+with `crom.Status.MODE`. Example: `mode_manager_py`.
+
 ## Lifetime and threads
 
 Components, inputs and outputs are released when they are no longer referenced, with

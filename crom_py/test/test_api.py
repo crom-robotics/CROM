@@ -2079,3 +2079,34 @@ def test_time_and_duration_follow_the_rules_of_the_core(domain):
                   handle_signals=False)
     assert all(now.nanoseconds == ns for now, ns in seen) and seen[0][0] < seen[2][0]
     assert component.now() - seen[2][0] < crom.Duration(5.0)
+
+
+def test_the_modes_of_the_system_from_a_program(domain, monkeypatch):
+    # Without a daemon: what the domain has is read; what is asked waits for one.
+    monkeypatch.setenv('CROM_AUTOSTART', '0')
+    component = domain.component('manager')
+    modes = component.modes()
+    with pytest.raises(crom.Error) as caught:
+        modes.names()
+    assert caught.value.status == crom.Status.MODE
+    os.makedirs(domain.dir, exist_ok=True)
+    with open(os.path.join(domain.dir, '.modes'), 'w') as table:
+        table.write('mode\tnominal\nactive\tnominal\t/pilot\nmode\tsafe_stop\n')
+    assert modes.names() == ['nominal', 'safe_stop']
+    assert modes.status() is None and modes.current() is None
+    # Asked: nobody takes it, so it stays a change being made; never waiting.
+    request = modes.set('safe_stop')
+    time.sleep(0.3)
+    assert request.outcome() is None
+    with pytest.raises(crom.Error) as caught:
+        request.wait(0.2)
+    assert caught.value.status == crom.Status.MODE
+    # A mode there is not: said by its request.
+    wrong = modes.set('flying')
+    with pytest.raises(crom.Error) as caught:
+        wrong.wait(5.0)
+    assert caught.value.status == crom.Status.MODE and "no mode 'flying'" in str(caught.value)
+    assert modes.history() == []
+    status_of(modes.set, '')
+    modes.close()
+    assert status_of(modes.names) == crom.Status.ARGUMENT
