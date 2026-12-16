@@ -613,7 +613,7 @@ fn civil(ns: u64) -> (i64, i64, i64, u64, u64, u64) {
     (year, month, day, rest / 3600, rest % 3600 / 60, rest % 60)
 }
 
-fn date_text(ns: u64) -> String {
+pub(crate) fn date_text(ns: u64) -> String {
     let (y, mo, d, h, mi, s) = civil(ns);
     format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02} UTC")
 }

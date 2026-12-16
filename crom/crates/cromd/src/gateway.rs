@@ -349,6 +349,8 @@ impl Gateway {
             clock_missing: None,
             conductor: None,
             conduct_failed: None,
+            modes: None,
+            modes_unread: None,
             given_back: None,
             outflow: Arc::default(),
             arrivals: Arc::default(),
@@ -399,6 +401,9 @@ impl Gateway {
                         std::thread::sleep(REACT_AFTER);
                     }
                 }
+                // The modes are kept no more; what it said of them goes with it.
+                state.modes = None;
+                let _ = std::fs::remove_file(state.config.domain.daemon_mode());
                 // A pin lasts as long as the daemon; what it said of the clock too.
                 let _ = std::fs::remove_file(state.config.domain.daemon_clock_pin());
                 let _ = std::fs::remove_file(state.config.domain.daemon_clock());
@@ -502,6 +507,10 @@ struct State {
     // Driving a world of Gazebo (D-62 (2)); when it last failed, and why, said once.
     conductor: Option<crate::conduct::Conductor>,
     conduct_failed: Option<(Instant, String)>,
+    // The modes of the machine (D-105), kept while the domain has a table of them.
+    modes: Option<crate::modes::Manager>,
+    // A table of modes that could not be read, said once.
+    modes_unread: Option<String>,
     // The clock the conductor gave back when the pin changed, for whoever follows `/clock`.
     given_back: Option<crom::ClockDriver>,
     // What the forwarders sent and what came in, for the conductor.
@@ -586,6 +595,7 @@ impl State {
         self.sync_inbound();
         self.write_graph();
         self.sync_clock();
+        self.sync_modes();
         self.write_network();
         // The common time, while no simulator or recording drives the clock.
         let source = self.clock.state().source;
@@ -727,6 +737,44 @@ impl State {
             }
             self.clock_status = status;
             self.sources_written = Some(Instant::now());
+        }
+    }
+
+    // The modes: kept while the domain has a table of them, started again when it changes;
+    // told there is news at each look (a process gone, a page changed, a request).
+    fn sync_modes(&mut self) {
+        let table = match crom::modes::Table::read(&self.config.domain) {
+            Ok(table) => {
+                self.modes_unread = None;
+                table
+            }
+            Err(e) => {
+                if self.modes_unread.as_deref() != Some(e.as_str()) {
+                    eprintln!("cromd: modes: {e}: left as they were");
+                    self.modes_unread = Some(e);
+                }
+                return;
+            }
+        };
+        match table {
+            None => {
+                if self.modes.take().is_some() {
+                    eprintln!("cromd: modes: no table any more: the components are left as they are");
+                    let _ = std::fs::remove_file(self.config.domain.daemon_mode());
+                }
+            }
+            Some(table) if self.modes.as_ref().map_or(true, |m| m.table != table) => {
+                self.modes = None;
+                match crate::modes::Manager::start(self.config.domain.clone(), table, &self.host) {
+                    Ok(manager) => self.modes = Some(manager),
+                    Err(e) => self.problem("modes".into(), &format!("cannot keep the modes: {e}")),
+                }
+            }
+            Some(_) => {
+                if let Some(m) = &self.modes {
+                    m.poke();
+                }
+            }
         }
     }
 

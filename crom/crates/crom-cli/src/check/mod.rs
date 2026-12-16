@@ -21,6 +21,7 @@
 
 pub mod collect;
 pub mod live;
+pub mod modes;
 pub mod resources;
 pub mod schedule;
 pub mod timing;
@@ -424,6 +425,8 @@ pub struct Setup {
     pub machines: timing::Machines,
     /// What the check of parameters and memory needs (D-102).
     pub resources: resources::Resources,
+    /// The modes of the system (D-105).
+    pub modes: Option<crom::modes::Table>,
 }
 
 fn matches_any(patterns: &[String], name: &str) -> bool {
@@ -626,6 +629,9 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
     out.extend(timing::check(cs, &setup.machines, &on));
     out.extend(resources::parameters(cs, &setup.resources));
     out.extend(resources::memory(cs, &setup.resources));
+    if let Some(table) = &setup.modes {
+        out.extend(modes::check(table, setup));
+    }
     let responses = timing::responses(cs, &setup.machines, &on);
     for chain in &setup.chains {
         out.extend(chain_finding(chain, cs, &tables, &responses));
@@ -1003,6 +1009,7 @@ fn setup_of(system: Option<&crate::deploy::system::System>) -> Setup {
         setup.chains.clone_from(&s.chains);
         setup.schedule.clone_from(&s.schedule);
         setup.machines.budgets.clone_from(&s.budgets);
+        setup.modes.clone_from(&s.modes);
         for m in &s.machines {
             if let Some(n) = m.cores {
                 setup.machines.cores.insert(m.name.clone(), n);

@@ -91,6 +91,11 @@ schedule:                   # the order and activation of activities (below)
     period: 10ms
   activation:
     /planner_node: on /goals
+modes:                      # which components run, and how, in each mode (below)
+  nominal:
+    active: [/sensors_node, /controller_node]
+  safe_stop:
+    active: [/stopper]
 ```
 
 Each process is a command line, run by bash from the root of the workspace (so
@@ -118,7 +123,7 @@ Then `crom check` asks every process what it declares (`CROM_DESCRIBE`, see
 [features](features.md#checked-before-it-runs)) and says whether they fit together: who
 writes what is read, types, freshness, chains. `crom deploy check` and `crom deploy` run it.
 What it finds is advice, and the deploy goes on, unless the system declares rigor:
-`closed: true` or `chains:`, which make it stop a deploy (`--no-check` skips the check). A process that only runs on
+`closed: true`, `chains:` or `modes:`, which make it stop a deploy (`--no-check` skips the check). A process that only runs on
 the robot, a driver, gets `describe: no` (the profiles of `crom deploy init` put it on
 theirs); a process that is not a CROM program is only a warning.
 `crom deploy --dry-run` writes the scripts and units of a release in
@@ -146,6 +151,55 @@ carries the table of each machine in its release (`crom.schedule`); on this comp
 `crom schedule set` puts it in the domain (see the [CLI reference](cli.md#crom-schedule)).
 Each process takes it when it starts. `ordered.system.yaml` of `crom_examples` orders three
 processes in three languages.
+
+## Modes of the system: `modes:`
+
+What the whole system does when a part fails is declared, not programmed in each component
+(D-105). A mode says which of the components it names are active, and which parameters
+they take; components no mode names are left as they are. The modes go from the most
+capable to the safest:
+
+```yaml
+modes:
+  nominal:
+    active: [/lidar, /camera, /pilot]
+    parameters:
+      /pilot:
+        max_speed: 1.0
+  degraded:
+    active: [/lidar, /pilot]
+    parameters:
+      /pilot:
+        max_speed: 0.3
+  safe_stop:
+    active: [/stopper]
+  initial: nominal          # the first one if not said
+  safe: safe_stop           # the last one if not said: where any failure goes
+  within: 500ms             # what a change may take
+  when:                     # by themselves, only towards safer modes
+    lost /camera: degraded
+    stale /scan 300ms: safe_stop
+```
+
+The daemon of the machine keeps them. A change deactivates first what leaves (in reverse
+order), then sets the parameters (judged by the component, as any other way), then
+activates what enters, whoever writes before whoever reads; all within `within`. If any
+step fails (a transition refused, a parameter refused, the time), it goes to the safe mode
+and says why; nothing is left half done without saying so. A rule goes down by itself when
+a component of the current mode is **lost** (its process gone, not active any more, or
+stuck in its step) or a topic is **stale** (nothing new for so long); it never goes up:
+back up is asked (`crom mode set`). The safe mode should need nothing that can be lost: a
+stopper, not the sensors.
+
+`crom check` checks the modes before anything runs: every component named exists, every
+parameter is declared and its value fits, every input with a freshness contract or in a
+chain of a component active in a mode has a writer active in that mode, and the rules name
+what exists and only go down. `crom deploy` carries the modes in the release
+(`crom.modes`) and the daemon keeps them from the start; on this computer `crom mode load`
+gives them to the domain (see the [CLI reference](cli.md#crom-mode)). The mode is published
+on `/crom/mode` (`std_msgs/msg/String`, latched) for components and ROS 2 nodes, and every
+change goes to `crom mode log`, the log of the daemon and `crom trace`. `modes.system.yaml`
+of `crom_examples` is a robot with three modes, in three languages.
 
 ## Built here, or on the robot: `build_on`
 

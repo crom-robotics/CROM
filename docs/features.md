@@ -488,6 +488,20 @@ start active) is also a managed node for ROS 2: it offers the services and the t
 `lifecycle_msgs`, so `ros2 lifecycle nodes|get|list|set` and the lifecycle managers of
 ROS 2 work on it. They are answered between cycles, never inside a step.
 
+## Modes: what the whole system does when a part fails
+
+A robot without its camera can go on slowly with its lidar; without its lidar, it must
+stop. With CROM that is declared in the system file, not programmed in each component: a
+few modes (`nominal`, `degraded`, `safe_stop`), each saying which components are active
+and which parameters they take, and rules that go to a safer mode when a component is lost
+or a topic goes stale. The daemon makes each change whole and in order (what leaves stops
+first, what enters starts writer before reader) within a time limit; a change that fails
+goes to the safe mode, saying why. `crom check` proves before anything runs that every
+mode has what its components need; `crom mode set` asks for a change, `crom mode log`
+says every change with its cause, and `/crom/mode` tells the components and ROS 2. The
+components need nothing: they are taken through their life cycle and given parameters as
+the mode says ([deploy](deploy.md#modes-of-the-system-modes)).
+
 ## More than one component in a process
 
 Several components can share a process and run one after the other, in an order the

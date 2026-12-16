@@ -194,6 +194,31 @@ pub fn pictures(domain: &Domain) -> Machines {
     }
 }
 
+/// The modes of the machines of the domain that have them (D-105), or of `machine`, as their
+/// daemons say them; with their history if `log`. Through the daemon of this machine.
+pub fn modes(domain: &Domain, machine: Option<&str>, log: bool) -> Result<Vec<crate::modes::Look>, String> {
+    let request = wire::Request::Modes { machine: machine.map(str::to_string), log }.text();
+    match crom_shm::mailbox::ask(&domain.daemon_mailbox(), &request, GATHER * 3) {
+        Ok(Ok(text)) => Ok(crate::modes::Look::decode_all(&text)),
+        Ok(Err(why)) => Err(why),
+        Err(_) => Err("no cromd serves this domain here: the other machines are not reached".into()),
+    }
+}
+
+/// Asks for mode `mode` on `machine` (the only machine with modes if `None`), on behalf of
+/// `by`: the machine and the number of the request, to follow with [`modes`].
+pub fn mode_set(domain: &Domain, machine: Option<&str>, mode: &str, by: &str) -> Result<(String, u64), String> {
+    let request =
+        wire::Request::ModeSet { machine: machine.map(str::to_string), mode: mode.to_string(), by: by.to_string() };
+    let answer = match crom_shm::mailbox::ask(&domain.daemon_mailbox(), &request.text(), GATHER * 3) {
+        Ok(Ok(text)) => text,
+        Ok(Err(why)) => return Err(why),
+        Err(_) => return Err("no cromd serves this domain here: the other machines are not reached".into()),
+    };
+    let (host, number) = answer.split_once('\t').ok_or_else(|| format!("cromd said: {answer}"))?;
+    Ok((host.to_string(), number.parse().map_err(|_| format!("cromd said: {answer}"))?))
+}
+
 /// The longest a trace of another machine follows its rings.
 pub const TRACE_LIMIT: Duration = Duration::from_secs(120);
 
@@ -498,6 +523,23 @@ pub mod wire {
             /// How long it may take.
             timeout: Duration,
         },
+        /// The modes of the machines that have them (D-105), or of one; with their history.
+        Modes {
+            /// The machine, if named.
+            machine: Option<String>,
+            /// With the history of each.
+            log: bool,
+        },
+        /// A change of mode asked of the daemon of a machine (the only one with modes if
+        /// none is named).
+        ModeSet {
+            /// The machine, if named.
+            machine: Option<String>,
+            /// The mode.
+            mode: String,
+            /// Who asks.
+            by: String,
+        },
         /// Every port of a component back where it was declared.
         Reset {
             /// The machine, if named.
@@ -533,6 +575,12 @@ pub mod wire {
                 Request::Reset { machine, node, timeout } => {
                     format!("reset\t{}\t{node}\t{}", machine.as_deref().unwrap_or(""), ns(*timeout))
                 }
+                Request::Modes { machine, log } => {
+                    format!("modes\t{}\t{}", machine.as_deref().unwrap_or(""), u8::from(*log))
+                }
+                Request::ModeSet { machine, mode, by } => {
+                    format!("mode\t{}\t{mode}\t{}", machine.as_deref().unwrap_or(""), by.replace(['\t', '\n'], " "))
+                }
             }
         }
 
@@ -561,6 +609,10 @@ pub mod wire {
                         when_ready: (!wait.is_zero()).then_some(wait),
                         timeout: duration(timeout)?,
                     })
+                }
+                ["modes", m, log] => Some(Request::Modes { machine: machine(m), log: *log == "1" }),
+                ["mode", m, mode, by] if !mode.is_empty() => {
+                    Some(Request::ModeSet { machine: machine(m), mode: mode.to_string(), by: by.to_string() })
                 }
                 ["reset", m, node, timeout] => {
                     Some(Request::Reset { machine: machine(m), node: node.to_string(), timeout: duration(timeout)? })

@@ -286,6 +286,9 @@ pub fn write_release_files(system: &System, machine: &str, dir: &Path) -> Result
     if let Some(seal) = &system.seal {
         files.push(("crom.sealed.yaml".to_string(), seal.text(), false));
     }
+    if let Some(table) = system.modes.as_ref().filter(|_| system.modes_machine.as_deref() == Some(&machine.name)) {
+        files.push(("crom.modes".to_string(), table.encode(), false));
+    }
     if let Some(table) = system.tables.get(&machine.name).filter(|t| !t.entries.is_empty()) {
         files.push(("crom.schedule".to_string(), table.encode(), false));
     }
@@ -337,6 +340,12 @@ fn checked(system: &mut System, file: &Path, out: &mut dyn Write) -> Result<(), 
     }
     // The schedule it declares goes with the release, for its processes to take (D-49 (2)).
     system.tables = crate::check::schedule::check(&setup.schedule, &setup.components).1;
+    // Its modes too, each activating whoever writes before whoever reads (D-105).
+    if let Some(table) = system.modes.take() {
+        // Kept by the daemon of the machine whose components they name (one, for now).
+        system.modes_machine = crate::check::modes::machine_of(&table, &setup.components);
+        system.modes = Some(crate::check::modes::ordered(&table, &setup.components));
+    }
     if system.closed {
         let seal = crate::check::seal_of(&setup);
         say(out, &format!("closed: sealed (fingerprint {})\n", crom::sealed::short(&seal.fingerprint())));
@@ -345,16 +354,22 @@ fn checked(system: &mut System, file: &Path, out: &mut dyn Write) -> Result<(), 
     Ok(())
 }
 
-/// Whether `system` asks to be held to what `crom check` finds: closed, or with chains that
-/// must be quick enough. Simple by default, strict when declared.
+/// Whether `system` asks to be held to what `crom check` finds: closed, with chains that
+/// must be quick enough, or with modes (a mode that does not fit is no safe mode). Simple by
+/// default, strict when declared.
 pub fn declares_rigor(system: &System) -> bool {
-    system.closed || !system.chains.is_empty()
+    system.closed || !system.chains.is_empty() || system.modes.is_some()
 }
 
 // A closed system is sealed from its check: it cannot go without it.
 fn closed_needs_check(system: &System, check: bool) -> Result<(), String> {
     if system.closed && !check {
         return Err("closed: true is sealed from crom check: --no-check cannot go with it".into());
+    }
+    if system.modes.is_some() && !check {
+        return Err("modes: crom check says which machine keeps them and in which order: --no-check cannot go \
+                    with them"
+            .into());
     }
     Ok(())
 }

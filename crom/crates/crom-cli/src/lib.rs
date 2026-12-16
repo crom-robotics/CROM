@@ -35,6 +35,7 @@ pub mod complete;
 pub mod daemon;
 pub mod deploy;
 pub mod livegraph;
+pub mod mode;
 pub mod monitor;
 pub mod observe;
 pub mod param;
@@ -131,6 +132,14 @@ usage: crom <command>
                                     its file (schedule:) into the domain, for each process to
                                     take when it starts
   schedule clear                    no schedule: each activity runs as its code says
+  mode                              the modes of the system and the one it is in
+  mode load [<file>] [--timeout S]  check the system (crom check) and give its modes
+                                    (modes:) to the domain: cromd goes to the initial one
+  mode set <mode> [--timeout S]     change to a mode, and wait to say how it went (a
+                                    failure goes to the safe mode, and says why)
+  mode log [--all] [-f]             the changes of mode: when, from and to, why, how they
+                                    ended (the last 20; -f follows)
+  mode clear                        no modes: the components are left as they are
   shell [<machine>]                 a shell that sees a robot deployed to from here (its
                                     domain, its router, its security): rviz2, ros2 ... just
                                     work there; without a machine, the router of this computer
@@ -705,6 +714,8 @@ pub enum Command {
     Clock,
     /// `clock pin system|sim` (`Some`) or `clock unpin` (`None`)
     ClockPin(Option<String>),
+    /// `crom mode ...` (D-105).
+    Mode(mode::Request),
     /// `help`, `--help` or no arguments.
     Help,
 }
@@ -1030,6 +1041,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         ["deploy", rest @ ..] => Ok(Command::Deploy(deploy::parse(rest)?)),
         ["doctor", rest @ ..] => Ok(Command::Deploy(deploy::parse(&[&["doctor"], rest].concat())?)),
         ["schedule", rest @ ..] => Ok(Command::Schedule(check::schedule::parse(rest)?)),
+        ["mode", rest @ ..] => Ok(Command::Mode(mode::parse(rest)?)),
         ["shell"] => Ok(Command::Shell(None)),
         ["shell", m] if !m.starts_with('-') => Ok(Command::Shell(Some((*m).to_string()))),
         ["shell", ..] => Err("shell: usage: crom shell [machine]".to_string()),
@@ -1309,28 +1321,9 @@ pub fn lifecycle_set(
     timeout: Duration,
 ) -> Result<String, String> {
     let node = crom_core::names::resolve("/", "crom", node).map_err(|e| e.to_string())?;
-    let found = crom_shm::scan_status(&domain.status_dir()).map_err(|e| e.to_string())?;
-    let found: Vec<_> = found.into_iter().filter(|(_, info)| info.alive && info.name == node).collect();
-    let (path, info) = match found.as_slice() {
-        [] => return Err(format!("no local component called '{node}' is running cycles")),
-        [one] => one,
-        many => return Err(format!("{} processes have a component called '{node}'", many.len())),
-    };
-    let state = crom::State::from_code(info.status.lifecycle);
-    let before = state.map_or("unknown", crom::State::name);
-    let name = transition.name();
-    match crom_shm::request(path, transition as u64, timeout) {
-        Ok(crom::TRANSITION_OK) => {
-            // Where an accepted transition leads is known; the component may already be
-            // gone (after a shutdown) when we look.
-            let after = state.and_then(|s| transition.from(s)).map_or("unknown", crom::State::name);
-            Ok(format!("{node}: {before} -> {after}\n"))
-        }
-        Ok(crom::TRANSITION_INVALID) => Err(format!("{node} is {before}: it cannot {name} from there")),
-        Ok(crom::TRANSITION_FAILED) => Err(format!("{node} refused to {name}: it stays {before}")),
-        Ok(other) => Err(format!("{node} did not understand the request (answer {other})")),
-        Err(e) => Err(format!("{node}: {e}")),
-    }
+    let (before, after) = crom::manage::transition(domain, &node, transition, timeout).map_err(|e| e.to_string())?;
+    let name = |s: Option<crom::State>| s.map_or("unknown", crom::State::name);
+    Ok(format!("{node}: {} -> {}\n", name(before), name(after)))
 }
 
 fn port_line(out: &mut String, kind: crom::remote::PortKind, declared: &str, now: &str, ros_type: &str) {

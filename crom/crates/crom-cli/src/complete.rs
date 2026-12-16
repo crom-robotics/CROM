@@ -67,6 +67,10 @@ pub trait Live {
     fn machines(&self, file: &Path) -> Vec<(String, Vec<String>)>;
     /// The machines deployed to from this computer (`crom shell`).
     fn deployed(&self) -> Vec<String>;
+    /// The modes of the domain (D-105).
+    fn modes(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Components of this machine whose ports can be pointed elsewhere.
     fn remappable(&self) -> Vec<String>;
     /// The ports of one of them, by the name each was declared with.
@@ -91,6 +95,7 @@ enum Kind {
     // A machine deployed to from here.
     Deployed,
     Process,
+    Mode,
     Fixed(&'static [&'static str]),
     Files(Option<&'static str>),
     Dirs,
@@ -289,7 +294,16 @@ static ROOT: Cmd = group(
             &[SYSTEM_FILE, flag(&["--live"]), TIMEOUT, valued(&["--seal"], Kind::Files(Some(".yaml")))],
         ),
         leaf("seal", &[Kind::Files(Some(".yaml"))], &[valued(&["--machine"], N), flag(&["--off"])]),
-        group("clock", &[leaf("pin", &[Kind::Fixed(&["system", "sim"])], &[]), leaf("unpin", &[], &[])]),
+        group("clock", &[leaf("pin", &[Kind::Fixed(&["system", "sim", "gazebo"])], &[]), leaf("unpin", &[], &[])]),
+        group(
+            "mode",
+            &[
+                leaf("load", &[Kind::Files(Some(".yaml"))], &[TIMEOUT]),
+                leaf("set", &[Kind::Mode], &[TIMEOUT, valued(&["--machine"], N)]),
+                leaf("log", &[], &[flag(&["--all"]), flag(&["-f", "--follow"]), valued(&["--machine"], N)]),
+                leaf("clear", &[], &[]),
+            ],
+        ),
         group("daemon", &[leaf("status", &[], &[]), leaf("stop", &[], &[TIMEOUT]), leaf("restart", &[], &[TIMEOUT])]),
         group("security", &[leaf("enable", &[], &[]), leaf("disable", &[], &[]), leaf("status", &[], &[])]),
         group("completion", &[leaf("bash", &[], &[]), leaf("zsh", &[], &[]), leaf("fish", &[], &[])]),
@@ -459,6 +473,7 @@ fn kinds(kind: Kind, current: &str, c: &Context<'_>) -> Reply {
         Kind::Package => c.live.packages(),
         Kind::Machine => c.live.machines(&file()).into_iter().map(|(m, _)| m).collect(),
         Kind::Deployed => c.live.deployed(),
+        Kind::Mode => c.live.modes(),
         Kind::Process => {
             let target = (c.value_of)(&["--target"]);
             let machines = c.live.machines(&file());
@@ -561,6 +576,14 @@ impl Live for System {
         out
     }
 
+    fn modes(&self) -> Vec<String> {
+        let Some(domain) = &self.domain else { return Vec::new() };
+        crom::modes::Table::read(domain)
+            .ok()
+            .flatten()
+            .map_or_else(Vec::new, |t| t.modes.into_iter().map(|m| m.name).collect())
+    }
+
     fn deployed(&self) -> Vec<String> {
         let mut names: Vec<String> = crom_core::routers::all().into_iter().map(|r| r.machine).collect();
         names.sort();
@@ -641,6 +664,9 @@ mod tests {
         fn deployed(&self) -> Vec<String> {
             s(&["icreate3", "kobuki"])
         }
+        fn modes(&self) -> Vec<String> {
+            s(&["nominal", "degraded", "safe_stop"])
+        }
 
         fn machines(&self, file: &Path) -> Vec<(String, Vec<String>)> {
             if file == Path::new("other.yaml") {
@@ -687,7 +713,11 @@ mod tests {
         assert_eq!(w("schedule "), s(&["clear", "set"]));
         assert_eq!(w("security "), s(&["disable", "enable", "status"]));
         assert_eq!(w("clock "), s(&["pin", "unpin"]));
-        assert_eq!(w("clock pin "), s(&["sim", "system"]));
+        assert_eq!(w("clock pin "), s(&["gazebo", "sim", "system"]));
+        assert_eq!(w("mode "), s(&["clear", "load", "log", "set"]));
+        // The modes of the domain.
+        assert_eq!(w("mode set "), s(&["degraded", "nominal", "safe_stop"]));
+        assert_eq!(w("mode set d"), s(&["degraded"]));
         assert_eq!(w("completion "), s(&["bash", "fish", "zsh"]));
         // Nothing after a subcommand that is not one.
         assert!(w("topic nonsense ").is_empty());

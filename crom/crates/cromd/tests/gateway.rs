@@ -2057,3 +2057,242 @@ fn driving_gazebo_what_the_world_publishes_at_an_instant_is_there_for_the_cycles
     }
     drop(world);
 }
+
+// A component of the test run at 50 Hz until it is shut down; what its parameter
+// `max_speed` was at its last step.
+fn runner(f: &Fixture, name: &str, speed: Arc<Mutex<f64>>) -> std::thread::JoinHandle<()> {
+    // The installed interfaces: its parameters are served with those of rcl_interfaces.
+    let mut c = Component::builder(name).domain(Domain::with_dir(DOMAIN, &f.dir).unwrap()).build().unwrap();
+    std::thread::spawn(move || {
+        let limits = crom::ParamOptions::new().range(0.0, 2.0);
+        let mut max_speed = c.param_with("max_speed", 1.0, limits).unwrap();
+        let _ = c.run(crom::Schedule::hz(50.0).unwrap(), (), |_, _| {
+            *speed.lock().unwrap() = *max_speed.get();
+            Ok(())
+        });
+    })
+}
+
+fn life(domain: &Domain, node: &str) -> Option<crom::State> {
+    crom::manage::state(domain, node).ok().and_then(|(s, _)| s)
+}
+
+fn ask_mode(domain: &Domain, number: u64, mode: &str) {
+    let request = crom::modes::Request { number, mode: mode.into(), by: "test".into() };
+    std::fs::write(domain.daemon_mode_request(), request.encode()).unwrap();
+    crom_shm::Epoch::open(domain.shm_dir()).unwrap().ring_daemon();
+}
+
+fn mode_is(domain: &Domain, number: u64, mode: &str) -> crom::modes::Status {
+    eventually(&format!("mode {mode} (request {number})"), || {
+        crom::modes::Status::read(domain)
+            .filter(|s| s.number >= number && s.asked == mode && s.phase == crom::modes::Phase::Reached)
+    })
+}
+
+#[test]
+fn the_daemon_keeps_the_modes_of_the_system() {
+    use crom::State::{Active, Inactive};
+    let f = Fixture::new();
+    let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+    let speed = Arc::new(Mutex::new(0.0));
+    let names = ["camera", "lidar", "pilot", "stopper"];
+    // Only the pilot's speed is looked at.
+    let threads: Vec<_> = names
+        .iter()
+        .map(|n| runner(&f, n, if *n == "pilot" { speed.clone() } else { Arc::new(Mutex::new(0.0)) }))
+        .collect();
+    for n in names {
+        eventually(&format!("/{n} to run"), || life(&domain, &format!("/{n}")).filter(|s| *s == Active));
+    }
+    let table = crom::modes::Table::decode(
+        "mode\tnominal\nactive\tnominal\t/lidar\nactive\tnominal\t/camera\nactive\tnominal\t/pilot\n\
+         param\tnominal\t/pilot\tmax_speed\t1.5\n\
+         mode\tdegraded\nactive\tdegraded\t/lidar\nactive\tdegraded\t/pilot\nparam\tdegraded\t/pilot\tmax_speed\t0.3\n\
+         mode\tsafe_stop\nactive\tsafe_stop\t/lidar\nactive\tsafe_stop\t/stopper\n\
+         within\t3000000000\nlost\t/camera\tdegraded\n",
+    )
+    .unwrap();
+    table.write(&domain).unwrap();
+    crom_shm::Epoch::open(domain.shm_dir()).unwrap().ring_daemon();
+
+    // It starts in the initial mode: what it does not have active is not, its parameters given.
+    let s = mode_is(&domain, 0, "nominal");
+    assert_eq!(s.cause, "start");
+    assert_eq!(life(&domain, "/stopper"), Some(Inactive));
+    for n in ["/lidar", "/camera", "/pilot"] {
+        assert_eq!(life(&domain, n), Some(Active), "{n}");
+    }
+    eventually("max_speed 1.5", || (*speed.lock().unwrap() == 1.5).then_some(()));
+    // It says it on its topic, latched: whoever comes later reads it.
+    let mut c = Component::builder("watcher").domain(domain.clone()).build().unwrap();
+    let mut said = c.connect::<crom::msg::StdString>("/crom/mode").unwrap();
+    eventually("/crom/mode to say nominal", || said.get().unwrap().filter(|m| m.data == "nominal").map(|_| ()));
+
+    // Asked for degraded: the camera stops, the pilot slows down.
+    ask_mode(&domain, 1, "degraded");
+    let s = mode_is(&domain, 1, "degraded");
+    assert_eq!(s.cause, "test");
+    assert_eq!(life(&domain, "/camera"), Some(Inactive));
+    assert_eq!(life(&domain, "/pilot"), Some(Active));
+    eventually("max_speed 0.3", || (*speed.lock().unwrap() == 0.3).then_some(()));
+    eventually("/crom/mode to say degraded", || said.get().unwrap().filter(|m| m.data == "degraded").map(|_| ()));
+
+    // Back up, by request only; then the camera is lost: down by its rule, by itself.
+    ask_mode(&domain, 2, "nominal");
+    mode_is(&domain, 2, "nominal");
+    assert_eq!(life(&domain, "/camera"), Some(Active));
+    crom::manage::transition(&domain, "/camera", crom::Transition::Deactivate, Duration::from_secs(2)).unwrap();
+    let s = mode_is(&domain, 2, "degraded");
+    assert!(s.cause.starts_with("rule lost /camera: it is inactive"), "{}", s.cause);
+    // A rule never goes up: lost again in degraded, nothing changes.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(crom::modes::Status::read(&domain).unwrap().asked, "degraded");
+
+    // The camera finalized, nominal cannot be reached: to the safe mode, saying why.
+    crom::manage::transition(&domain, "/camera", crom::Transition::Shutdown, Duration::from_secs(2)).unwrap();
+    ask_mode(&domain, 3, "nominal");
+    let s = mode_is(&domain, 3, "safe_stop");
+    assert!(s.cause.starts_with("failed going to nominal: /camera"), "{}", s.cause);
+    assert_eq!(life(&domain, "/stopper"), Some(Active));
+    assert_eq!(life(&domain, "/pilot"), Some(Inactive));
+    // A mode there is not: said, and nothing changes.
+    ask_mode(&domain, 4, "flying");
+    let s = eventually("request 4 refused", || crom::modes::Status::read(&domain).filter(|s| s.number == 4));
+    assert_eq!(s.phase, crom::modes::Phase::Failed);
+    assert_eq!(life(&domain, "/stopper"), Some(Active));
+
+    // Its history, each change with its cause and how it ended.
+    let h: Vec<(Option<String>, String, crom::modes::Phase)> =
+        crom::modes::history(&domain).into_iter().map(|e| (e.from, e.to, e.phase)).collect();
+    use crom::modes::Phase::{Failed, Reached};
+    let m = |s: &str| Some(s.to_string());
+    assert_eq!(
+        h,
+        [
+            (None, "nominal".into(), Reached),
+            (m("nominal"), "degraded".into(), Reached),
+            (m("degraded"), "nominal".into(), Reached),
+            (m("nominal"), "degraded".into(), Reached),
+            (m("degraded"), "nominal".into(), Failed),
+            (None, "safe_stop".into(), Reached),
+        ]
+    );
+    // Each change in the trace too, beside the cycles: what was reached, what failed.
+    let (spans, _) = crom::traces::collect(&domain, Duration::ZERO).unwrap();
+    let rows: Vec<&str> = spans.iter().filter(|r| r.row.starts_with("/crom/modes:")).map(|r| r.row.as_str()).collect();
+    assert_eq!(
+        rows,
+        [
+            "/crom/modes:nominal reached",
+            "/crom/modes:degraded reached",
+            "/crom/modes:nominal reached",
+            "/crom/modes:degraded reached",
+            "/crom/modes:nominal failed",
+            "/crom/modes:safe_stop reached",
+        ]
+    );
+    let failed = &crom::modes::history(&domain)[4];
+    // Its process ended with the shutdown.
+    assert_eq!(failed.detail[0], "/camera is not running");
+    assert!(failed.detail.iter().any(|d| d == "/camera: not running"), "{:?}", failed.detail);
+    assert!(failed.detail.iter().any(|d| d == "/stopper: inactive"), "{:?}", failed.detail);
+
+    // The table taken away: the modes are kept no more, and the components left as they are.
+    crom::modes::Table::remove(&domain).unwrap();
+    crom_shm::Epoch::open(domain.shm_dir()).unwrap().ring_daemon();
+    eventually("what it said of the mode to go", || (!domain.daemon_mode().exists()).then_some(()));
+    assert_eq!(life(&domain, "/stopper"), Some(Active));
+
+    for n in names {
+        let _ = crom::manage::transition(&domain, &format!("/{n}"), crom::Transition::Shutdown, Duration::from_secs(2));
+    }
+    for t in threads {
+        t.join().unwrap();
+    }
+}
+
+#[test]
+fn a_mode_goes_safe_when_a_topic_turns_stale_or_a_change_is_refused() {
+    use crom::modes::Phase;
+    use std::sync::atomic::AtomicBool;
+    let f = Fixture::new();
+    let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+    let installed = |name: &str| Component::builder(name).domain(domain.clone()).build().unwrap();
+    // A lidar that publishes /scan at 50 Hz while it is told to.
+    let publishing = Arc::new(AtomicBool::new(true));
+    let mut lidar = installed("lidar");
+    let on = publishing.clone();
+    let lidar = std::thread::spawn(move || {
+        let mut scan = lidar.connect_out::<crom::msg::StdString>("/scan").unwrap();
+        let _ = lidar.run(crom::Schedule::hz(50.0).unwrap(), &mut scan, |_, scan| {
+            if on.load(Ordering::SeqCst) {
+                scan.set(&crom::msg::StdString::new("scan"))?;
+            }
+            Ok(())
+        });
+    });
+    // One that refuses to be activated.
+    let mut picky = installed("picky");
+    let picky = std::thread::spawn(move || {
+        let schedule = crom::Schedule::hz(50.0).unwrap().start_in(crom::State::Inactive).managed(true);
+        let _ = picky.run_managed(schedule, (), |event, _| match event {
+            crom::Event::Transition(crom::Transition::Activate) => {
+                Err(crom::Error::Io(std::io::Error::other("not today")))
+            }
+            _ => Ok(()),
+        });
+    });
+    let stopper = runner(&f, "stopper", Arc::new(Mutex::new(0.0)));
+    for n in ["/lidar", "/stopper"] {
+        eventually(&format!("{n} to run"), || life(&domain, n).filter(|s| *s == crom::State::Active));
+    }
+    eventually("/picky to wait", || life(&domain, "/picky").filter(|s| *s == crom::State::Inactive));
+    crom::modes::Table::decode(
+        "mode\tnormal\nactive\tnormal\t/lidar\n\
+         mode\tpicky\nactive\tpicky\t/lidar\nactive\tpicky\t/picky\n\
+         mode\tsafe_stop\nactive\tsafe_stop\t/lidar\nactive\tsafe_stop\t/stopper\n\
+         within\t2000000000\nstale\t/scan\t200000000\tsafe_stop\n",
+    )
+    .unwrap()
+    .write(&domain)
+    .unwrap();
+    crom_shm::Epoch::open(domain.shm_dir()).unwrap().ring_daemon();
+    mode_is(&domain, 0, "normal");
+    assert_eq!(life(&domain, "/stopper"), Some(crom::State::Inactive));
+
+    // /scan stops: 200 ms later, safe, by its rule.
+    publishing.store(false, Ordering::SeqCst);
+    let stopped = Instant::now();
+    let s = mode_is(&domain, 0, "safe_stop");
+    let took = stopped.elapsed();
+    assert!(s.cause.starts_with("rule stale /scan 200ms: nothing new for "), "{}", s.cause);
+    assert!(took >= Duration::from_millis(200) && took < Duration::from_millis(1500), "{took:?}");
+    assert_eq!(life(&domain, "/stopper"), Some(crom::State::Active));
+
+    // Back, by request, with /scan coming again: it stays.
+    publishing.store(true, Ordering::SeqCst);
+    ask_mode(&domain, 1, "normal");
+    mode_is(&domain, 1, "normal");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(crom::modes::Status::read(&domain).unwrap().asked, "normal");
+
+    // A change that takes longer than `within` goes safe too: tested with D-108 (a request
+    // that times out is withdrawn or known to be under way).
+
+    // The picky one refuses: safe, with its refusal.
+    ask_mode(&domain, 3, "picky");
+    let s = mode_is(&domain, 3, "safe_stop");
+    assert!(s.cause.starts_with("failed going to picky: /picky refused to activate"), "{}", s.cause);
+    let failed: Vec<_> = crom::modes::history(&domain).into_iter().filter(|e| e.phase == Phase::Failed).collect();
+    assert_eq!(failed.len(), 1);
+    assert!(failed[0].detail.iter().any(|d| d == "/picky: inactive"), "{:?}", failed[1].detail);
+
+    crom::modes::Table::remove(&domain).unwrap();
+    for n in ["/lidar", "/picky", "/stopper"] {
+        let _ = crom::manage::transition(&domain, n, crom::Transition::Shutdown, Duration::from_secs(3));
+    }
+    for t in [lidar, picky, stopper] {
+        t.join().unwrap();
+    }
+}

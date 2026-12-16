@@ -49,6 +49,37 @@ fn trace_key(domain: u32, session: &str) -> String {
     format!("{DAEMON_PREFIX}/{domain}/trace/{session}")
 }
 
+/// Where the modes of a machine are seen and changed (D-105): its daemon answers.
+pub const MODES_PREFIX: &str = "@crom_modes";
+
+fn modes_key(domain: u32, session: &str, host: &str, what: &str) -> String {
+    format!("{MODES_PREFIX}/{domain}/{session}/{host}/{what}")
+}
+
+// What a request for the modes of this machine does: `look` says them (`1`: with their
+// history); `set` asks for a mode (`<mode>\t<who>`) and says its number.
+fn modes_answer(domain: &Domain, host: &str, what: &str, payload: &str) -> String {
+    match what {
+        "look" => crom::modes::Look::here(domain, host, payload == "1").map(|l| l.encode()).unwrap_or_default(),
+        _ => {
+            let (mode, by) = payload.split_once('\t').unwrap_or((payload, "?"));
+            let asked = match crom::modes::Table::read(domain) {
+                Ok(Some(t)) if t.mode(mode).is_some() => crom::modes::ask(domain, mode, by),
+                Ok(Some(t)) => {
+                    let names: Vec<&str> = t.modes.iter().map(|m| m.name.as_str()).collect();
+                    Err(format!("no mode '{mode}' on {host} (there are: {})", names.join(", ")))
+                }
+                Ok(None) => Err(format!("{host} has no modes")),
+                Err(e) => Err(e),
+            };
+            match asked {
+                Ok(n) => format!("ok\t{n}"),
+                Err(why) => format!("err\t{why}"),
+            }
+        }
+    }
+}
+
 fn rewire_key(domain: u32, session: &str, node: &str) -> String {
     format!("{REWIRE_PREFIX}/{domain}/{session}{node}")
 }
@@ -257,6 +288,8 @@ impl Shared {
                 Ok(wire::ports_text(&all))
             }
             Request::Pictures => Ok(self.other_pictures()),
+            Request::Modes { machine, log } => self.modes(machine.as_deref(), *log),
+            Request::ModeSet { machine, mode, by } => self.mode_set(machine.as_deref(), mode, by),
             Request::Trace { machine, follow } => self.trace_of(machine, *follow),
             Request::Remap { machine, node, .. } | Request::Reset { machine, node, .. } => {
                 let here = remote::ports_here(&self.domain, &self.host).iter().any(|c| &c.node == node);
@@ -300,6 +333,92 @@ impl Shared {
         }
     }
 
+    // The other daemons of the domain: session and machine.
+    fn other_daemons(&self) -> Vec<(String, String)> {
+        let daemons = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+        daemons.live.iter().filter(|(s, _)| **s != self.session_id).map(|(s, h)| (s.clone(), h.clone())).collect()
+    }
+
+    // The modes of every machine that has them, or of `machine`.
+    fn looks(&self, machine: Option<&str>, log: bool) -> Result<Vec<crom::modes::Look>, String> {
+        let others = self.other_daemons();
+        if let Some(m) = machine {
+            if m != self.host && !others.iter().any(|(_, h)| h == m) {
+                let mut names: Vec<&str> = others.iter().map(|(_, h)| h.as_str()).collect();
+                names.push(&self.host);
+                names.sort_unstable();
+                return Err(format!("no machine called {m} in the domain (there are: {})", names.join(", ")));
+            }
+        }
+        let mut found: Vec<crom::modes::Look> = Vec::new();
+        if machine.map_or(true, |m| m == self.host) {
+            found.extend(crom::modes::Look::here(&self.domain, &self.host, log));
+        }
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        for (session, host) in others.iter().filter(|(_, h)| machine.map_or(true, |m| m == h)) {
+            let tx = tx.clone();
+            let key = modes_key(self.domain.id(), session, host, "look");
+            let _ = self.session.get(&key, if log { b"1" } else { b"0" }, None, Some(remote::GATHER), move |reply| {
+                if reply.ok {
+                    let _ = tx.send(reply.payload.to_vec());
+                }
+            });
+        }
+        drop(tx);
+        let deadline = Instant::now() + remote::GATHER + Duration::from_millis(500);
+        while let Ok(answer) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            found.extend(crom::modes::Look::decode_all(&String::from_utf8_lossy(&answer)));
+        }
+        found.sort_by(|a, b| a.host.cmp(&b.host));
+        Ok(found)
+    }
+
+    fn modes(&self, machine: Option<&str>, log: bool) -> Result<String, String> {
+        Ok(self.looks(machine, log)?.iter().map(crom::modes::Look::encode).collect())
+    }
+
+    // A change of mode: here, or by the daemon of the machine that has the modes.
+    fn mode_set(&self, machine: Option<&str>, mode: &str, by: &str) -> Result<String, String> {
+        let host = match machine {
+            Some(m) => m.to_string(),
+            None => {
+                let with: Vec<String> = self.looks(None, false)?.into_iter().map(|l| l.host).collect();
+                match with.as_slice() {
+                    [] => return Err("no machine of the domain has modes (crom mode load)".into()),
+                    [one] => one.clone(),
+                    many => {
+                        return Err(format!(
+                            "several machines have modes ({}): say which with --machine",
+                            many.join(", ")
+                        ))
+                    }
+                }
+            }
+        };
+        let answer = if host == self.host {
+            modes_answer(&self.domain, &self.host, "set", &format!("{mode}\t{by}"))
+        } else {
+            let others = self.other_daemons();
+            let Some((session, _)) = others.iter().find(|(_, h)| *h == host) else {
+                return Err(format!("no machine called {host} in the domain"));
+            };
+            let key = modes_key(self.domain.id(), session, &host, "set");
+            let answers = ask_all(&self.session, &key, format!("{mode}\t{by}").as_bytes(), remote::GATHER)
+                .map_err(|e| format!("cannot ask {host}: {e}"))?;
+            let Some(answer) = answers.into_iter().next() else {
+                return Err(format!(
+                    "{host} did not answer: this machine may not change its modes (access), or {host} is gone"
+                ));
+            };
+            String::from_utf8_lossy(&answer).into_owned()
+        };
+        match answer.split_once('\t') {
+            Some(("ok", number)) => Ok(format!("{host}\t{number}")),
+            Some(("err", why)) => Err(why.to_string()),
+            _ => Err(format!("{host} answered something that is not an answer")),
+        }
+    }
+
     // Done on this machine.
     fn here(&self, request: &Request) -> Result<String, String> {
         let done = match request {
@@ -308,9 +427,11 @@ impl Shared {
                 remote::remap_here(&self.domain, node, &rules, *when_ready, *timeout)
             }
             Request::Reset { node, timeout, .. } => remote::reset_here(&self.domain, node, *timeout),
-            Request::Ports | Request::Pictures | Request::Trace { .. } => {
-                return Err("not a request for a component".into())
-            }
+            Request::Ports
+            | Request::Pictures
+            | Request::Trace { .. }
+            | Request::Modes { .. }
+            | Request::ModeSet { .. } => return Err("not a request for a component".into()),
         };
         done.map(|d| wire::remapped_text(&d)).map_err(|e| reason(&e))
     }
@@ -319,9 +440,11 @@ impl Shared {
     fn there(&self, request: &Request, session: &str, host: &str) -> Result<String, String> {
         let (node, timeout) = match request {
             Request::Remap { node, timeout, .. } | Request::Reset { node, timeout, .. } => (node, *timeout),
-            Request::Ports | Request::Pictures | Request::Trace { .. } => {
-                return Err("not a request for a component".into())
-            }
+            Request::Ports
+            | Request::Pictures
+            | Request::Trace { .. }
+            | Request::Modes { .. }
+            | Request::ModeSet { .. } => return Err("not a request for a component".into()),
         };
         let key = rewire_key(self.domain.id(), session, node);
         let answers = ask_all(&self.session, &key, request.text().as_bytes(), timeout + MARGIN)
@@ -358,6 +481,7 @@ pub(crate) struct Rewire {
     _picture: Queryable,
     _trace: Queryable,
     _rewire: Queryable,
+    _modes: Vec<Queryable>,
 }
 
 impl Rewire {
@@ -419,6 +543,23 @@ impl Rewire {
                 }
             })
             .map_err(|e| e.to_string())?;
+
+        // Its modes, seen and changed from other machines: files read and written, at once.
+        let mut modes = Vec::new();
+        for what in ["look", "set"] {
+            let key = modes_key(domain.id(), session_id, host, what);
+            let (s, reply_key) = (shared.clone(), key.clone());
+            let q = session
+                .declare_queryable(&key, move |query| {
+                    let payload = String::from_utf8_lossy(query.payload).into_owned();
+                    if let Some(pending) = query.keep() {
+                        let answer = modes_answer(&s.domain, &s.host, what, &payload);
+                        let _ = pending.reply(&reply_key, answer.as_bytes(), None);
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            modes.push(q);
+        }
 
         // Requests for its components: done by a thread of their own, never on Zenoh's.
         let (tx, rx) = mpsc::channel::<Job<String>>();
@@ -487,6 +628,7 @@ impl Rewire {
             _picture: picture,
             _trace: trace,
             _rewire: rewire,
+            _modes: modes,
         })
     }
 }

@@ -98,12 +98,17 @@ fn run() -> Result<(), String> {
         | Command::Run(..) => {}
         Command::Daemon(request) => print!("{}", crom_cli::daemon::run(&request, &domain)?),
         Command::Schedule(request) => print!("{}", crom_cli::check::schedule::run(&request, &domain)?),
+        Command::Mode(request) => print!("{}", crom_cli::mode::run(&request, &domain)?),
         Command::Seal(request) => print!("{}", crom_cli::seal::run(&request, &domain)?),
         Command::Ps { json } => {
             let view = View::take_all(&domain)?;
             if !json {
                 // A sealed domain says so first: what runs is what was verified, or not all.
                 if let Some(line) = crom_cli::seal::ps_line(&domain) {
+                    print!("{line}");
+                }
+                // And the mode it is in, when it has modes (D-105).
+                if let Some(line) = crom_cli::mode::ps_line(&domain) {
                     print!("{line}");
                 }
             }

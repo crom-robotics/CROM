@@ -44,6 +44,7 @@ pub fn looks_outside(command: &Command) -> bool {
             | Command::BagPlay(_)
             | Command::Clock
             | Command::Trace { machine: Some(_), .. }
+            | Command::Mode(_)
     )
 }
 

@@ -317,4 +317,12 @@ fn what_check_finds_stops_a_deploy_only_in_a_system_that_declares_rigor() {
     assert!(r.unwrap_err().contains("which declares rigor"));
     let (r, _) = deploy_check("chains:\n  c:\n    path: [/a, /lonely, /b]\n    max_latency: 10ms\n");
     assert!(r.unwrap_err().contains("which declares rigor"));
+    // And no deploy of modes without the check.
+    let file = d.0.join("crom.system.yaml");
+    std::fs::write(&file, format!("{base}modes:\n  a:\n    active: [/lonely]\n")).unwrap();
+    let e = deploy::run(&Request::Check { file, check: false }, &mut Vec::new()).unwrap_err();
+    assert!(e.contains("--no-check cannot go with them"), "{e}");
+    // Modes too: a mode that does not fit is no safe mode.
+    let (r, _) = deploy_check("modes:\n  a:\n    active: [/lonely]\n");
+    assert!(r.unwrap_err().contains("which declares rigor"));
 }

@@ -336,7 +336,12 @@ const MUST_NOT: Duration = Duration::from_secs(3);
 // Whether `asker` gets an answer within `patience` from a daemon of `server` asked to
 // rewire `node` (the keys of `cromd::rewire`).
 fn rewired(asker: &Session, server: &Session, server_id: &str, node: &str, patience: Duration) -> bool {
-    let key = format!("@crom_rewire/0/{server_id}{node}");
+    answered(asker, server, &format!("@crom_rewire/0/{server_id}{node}"), patience)
+}
+
+// Whether `asker` gets an answer within `patience` from `server` asked on `key`.
+fn answered(asker: &Session, server: &Session, key: &str, patience: Duration) -> bool {
+    let key = key.to_string();
     let reply_key = key.clone();
     let _queryable = server
         .declare_queryable(&key, move |q| {
@@ -384,6 +389,7 @@ fn a_restricted_machine_may_do_only_what_it_is_given_and_the_others_everything()
             publish: vec!["/goal_pose".into()],
             subscribe: vec!["/odom".into(), "/map*".into()],
             rewire: vec!["/nav/*".into()],
+            modes: vec!["lab".into()],
             ..Default::default()
         },
     );
@@ -417,6 +423,13 @@ fn a_restricted_machine_may_do_only_what_it_is_given_and_the_others_everything()
     assert!(!rewired(&laptop, &robot, "robotzid", "/arm", MUST_NOT), "the laptop may not rewire /arm");
     assert!(rewired(&lab, &robot, "robotzid", "/arm", MAY_PASS), "the lab machine may rewire anything");
     assert!(rewired(&robot, &laptop, "laptopzid", "/viewer", MAY_PASS), "the laptop's daemon answers for its own");
+    // Modes: everybody sees them; the laptop changes those of the lab only, the lab anyone's.
+    let modes = |machine: &str, what: &str| format!("@crom_modes/0/{machine}zid/{machine}/{what}");
+    assert!(answered(&laptop, &robot, &modes("robot", "look"), MAY_PASS), "the laptop sees the robot's modes");
+    assert!(answered(&laptop, &lab, &modes("lab", "set"), MAY_PASS), "the laptop may change the lab's mode");
+    assert!(!answered(&laptop, &robot, &modes("robot", "set"), MUST_NOT), "the laptop may not change the robot's");
+    assert!(answered(&lab, &robot, &modes("robot", "set"), MAY_PASS), "the lab may change the robot's mode");
+    assert!(answered(&robot, &laptop, &modes("laptop", "look"), MAY_PASS), "the laptop's daemon answers for its own");
     // What exists passes for everybody: the laptop's node is seen by the robot.
     let (tx, rx) = channel();
     let tx = std::sync::Mutex::new(tx);

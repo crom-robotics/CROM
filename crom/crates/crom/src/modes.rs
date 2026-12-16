@@ -1,0 +1,765 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The modes of a system (D-105): for each, which of the components it names are active and
+//! which parameters they take. A table in the domain that `crom mode load` writes from the
+//! file of the system and that the daemon reads; the daemon changes from one mode to
+//! another, by request or by a rule.
+//!
+//! One line per fact, fields apart by tabs, the modes from the most capable to the safest:
+//! `mode <name>`; `active <mode> <component>` (in the order they are activated: whoever
+//! writes before whoever reads); `param <mode> <component> <name> <value>`; `initial
+//! <mode>`; `safe <mode>`; `within <ns>`; `lost <component> <mode>`; `stale <topic> <ns>
+//! <mode>`.
+
+use crom_core::domain::Domain;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// What a change of mode may take when the system does not say.
+pub const WITHIN: Duration = Duration::from_millis(500);
+
+/// One mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Mode {
+    /// Its name.
+    pub name: String,
+    /// The components active in it, in the order they are activated.
+    pub active: Vec<String>,
+    /// The parameters it gives: component, name and value (as in a parameter file).
+    pub parameters: Vec<(String, String, String)>,
+}
+
+/// What makes the daemon go to a safer mode by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Condition {
+    /// The component is lost: its process died, it is in fault or finalized, a reaction
+    /// deactivated it, or its step is stuck.
+    Lost(String),
+    /// The topic had no new data for this long.
+    Stale(String, Duration),
+}
+
+/// A rule: when `when`, go to mode `go` (only ever a safer one).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rule {
+    /// The condition.
+    pub when: Condition,
+    /// The mode it goes to.
+    pub go: String,
+}
+
+impl Rule {
+    /// As the log and `crom mode` say it: `lost /camera`, `stale /scan 300ms`.
+    pub fn describe(&self) -> String {
+        match &self.when {
+            Condition::Lost(component) => format!("lost {component}"),
+            Condition::Stale(topic, after) => format!("stale {topic} {}ms", after.as_millis()),
+        }
+    }
+}
+
+/// The modes of a system.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Table {
+    /// The modes, from the most capable to the safest.
+    pub modes: Vec<Mode>,
+    /// The one the system starts in.
+    pub initial: String,
+    /// Where any failure goes.
+    pub safe: String,
+    /// How long a change may take.
+    pub within: Duration,
+    /// The rules, in their order.
+    pub rules: Vec<Rule>,
+}
+
+impl Table {
+    /// Where the table of `domain` is.
+    pub fn path(domain: &Domain) -> PathBuf {
+        domain.shm_dir().join(".modes")
+    }
+
+    /// The table of `domain`: `None` if there is none; an error if it does not read.
+    pub fn read(domain: &Domain) -> Result<Option<Table>, String> {
+        match std::fs::read_to_string(Self::path(domain)) {
+            Ok(text) => Table::decode(&text).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read {}: {e}", Self::path(domain).display())),
+        }
+    }
+
+    /// Writes it for `domain`, whole or not at all.
+    pub fn write(&self, domain: &Domain) -> std::io::Result<()> {
+        let path = Self::path(domain);
+        std::fs::create_dir_all(domain.shm_dir())?;
+        let tmp = path.with_extension("partial");
+        std::fs::write(&tmp, self.encode())?;
+        std::fs::rename(&tmp, &path)
+    }
+
+    /// Takes the table of `domain` away; nothing if there is none.
+    pub fn remove(domain: &Domain) -> std::io::Result<()> {
+        match std::fs::remove_file(Self::path(domain)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// The mode called `name`.
+    pub fn mode(&self, name: &str) -> Option<&Mode> {
+        self.modes.iter().find(|m| m.name == name)
+    }
+
+    /// Its place from the most capable (0): higher is safer.
+    pub fn rank(&self, name: &str) -> Option<usize> {
+        self.modes.iter().position(|m| m.name == name)
+    }
+
+    /// Every component some mode names, in the order they first appear.
+    pub fn components(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for mode in &self.modes {
+            let named = mode.active.iter().chain(mode.parameters.iter().map(|(c, _, _)| c));
+            for component in named {
+                if !out.contains(component) {
+                    out.push(component.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// As text, one line per fact.
+    pub fn encode(&self) -> String {
+        let mut out = String::new();
+        for mode in &self.modes {
+            out.push_str(&format!("mode\t{}\n", mode.name));
+            for component in &mode.active {
+                out.push_str(&format!("active\t{}\t{component}\n", mode.name));
+            }
+            for (component, name, value) in &mode.parameters {
+                out.push_str(&format!("param\t{}\t{component}\t{name}\t{value}\n", mode.name));
+            }
+        }
+        out.push_str(&format!("initial\t{}\nsafe\t{}\nwithin\t{}\n", self.initial, self.safe, self.within.as_nanos()));
+        for rule in &self.rules {
+            match &rule.when {
+                Condition::Lost(component) => out.push_str(&format!("lost\t{component}\t{}\n", rule.go)),
+                Condition::Stale(topic, after) => {
+                    out.push_str(&format!("stale\t{topic}\t{}\t{}\n", after.as_nanos(), rule.go))
+                }
+            }
+        }
+        out
+    }
+
+    /// Reads what [`Table::encode`] wrote, and checks it holds together: a line that does
+    /// not read, or a table that does not, is an error that says why.
+    pub fn decode(text: &str) -> Result<Table, String> {
+        let mut modes: Vec<Mode> = Vec::new();
+        let (mut initial, mut safe, mut within, mut rules) = (None, None, WITHIN, Vec::new());
+        for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+            let bad = || format!("line {}: '{line}' is not a fact of a table of modes", n + 1);
+            let nanos = |s: &str| s.parse::<u64>().ok().map(Duration::from_nanos).ok_or_else(bad);
+            let f: Vec<&str> = line.split('\t').collect();
+            match f.as_slice() {
+                ["mode", name] => {
+                    if modes.iter().any(|m| m.name == *name) {
+                        return Err(format!("line {}: mode '{name}' twice", n + 1));
+                    }
+                    modes.push(Mode { name: name.to_string(), ..Mode::default() });
+                }
+                ["active", mode, component] => {
+                    named(&mut modes, mode).ok_or_else(bad)?.active.push(component.to_string())
+                }
+                ["param", mode, component, name, value] => named(&mut modes, mode).ok_or_else(bad)?.parameters.push((
+                    component.to_string(),
+                    name.to_string(),
+                    value.to_string(),
+                )),
+                ["initial", mode] => initial = Some(mode.to_string()),
+                ["safe", mode] => safe = Some(mode.to_string()),
+                ["within", ns] => within = nanos(ns)?,
+                ["lost", component, go] => {
+                    rules.push(Rule { when: Condition::Lost(component.to_string()), go: go.to_string() })
+                }
+                ["stale", topic, ns, go] => {
+                    rules.push(Rule { when: Condition::Stale(topic.to_string(), nanos(ns)?), go: go.to_string() })
+                }
+                _ => return Err(bad()),
+            }
+        }
+        let first = modes.first().map(|m| m.name.clone());
+        let last = modes.last().map(|m| m.name.clone());
+        let table = Table {
+            initial: initial.or(first).ok_or("a table of modes with no mode")?,
+            safe: safe.or(last).unwrap_or_default(),
+            within,
+            rules,
+            modes,
+        };
+        table.holds()?;
+        Ok(table)
+    }
+
+    /// Whether it holds together: modes that exist, rules only towards safer modes, a
+    /// safe mode that is the safest, nothing named twice in a mode.
+    pub fn holds(&self) -> Result<(), String> {
+        let rank = |name: &str, what: &str| self.rank(name).ok_or_else(|| format!("{what}: no mode '{name}'"));
+        rank(&self.initial, "initial")?;
+        let safe = rank(&self.safe, "safe")?;
+        if safe + 1 != self.modes.len() {
+            return Err(format!(
+                "safe: '{}' must be the last mode: the modes go from the most capable to the safest",
+                self.safe
+            ));
+        }
+        if self.within.is_zero() {
+            return Err("within: a change of mode needs some time".into());
+        }
+        for mode in &self.modes {
+            if let Some(twice) = mode.active.iter().enumerate().find(|(i, c)| mode.active[..*i].contains(c)) {
+                return Err(format!("mode '{}': {} is active twice", mode.name, twice.1));
+            }
+            for (i, (component, name, _)) in mode.parameters.iter().enumerate() {
+                if mode.parameters[..i].iter().any(|(c, p, _)| c == component && p == name) {
+                    return Err(format!("mode '{}': {component} gets {name} twice", mode.name));
+                }
+            }
+        }
+        for rule in &self.rules {
+            let go = rank(&rule.go, &format!("rule {}", rule.describe()))?;
+            if go == 0 {
+                return Err(format!(
+                    "rule {}: goes to '{}', the most capable mode: a rule only goes to a safer one",
+                    rule.describe(),
+                    rule.go
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// What going from `from` to `to` takes: the components that stop being active
+    /// (deactivated first, in the reverse of their order), the parameters `to` gives, and
+    /// the components that become active (in their order). `None` if a mode does not exist.
+    pub fn change(&self, from: Option<&str>, to: &str) -> Option<Change> {
+        let to = self.mode(to)?;
+        let before: &[String] = match from {
+            Some(from) => &self.mode(from)?.active,
+            None => &[],
+        };
+        let named = self.components();
+        // From no mode (the start): whatever is named and not active in `to` goes too.
+        let leaving: Vec<String> = match from {
+            Some(_) => before.iter().rev().filter(|c| !to.active.contains(c)).cloned().collect(),
+            None => named.iter().rev().filter(|c| !to.active.contains(c)).cloned().collect(),
+        };
+        let entering = to.active.iter().filter(|c| from.is_none() || !before.contains(c)).cloned().collect();
+        Some(Change { leaving, parameters: to.parameters.clone(), entering })
+    }
+}
+
+// The mode called `name`, to add to it.
+fn named<'a>(modes: &'a mut [Mode], name: &str) -> Option<&'a mut Mode> {
+    modes.iter_mut().find(|m| m.name == name)
+}
+
+/// The steps of a change of mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Change {
+    /// Deactivated first, in this order.
+    pub leaving: Vec<String>,
+    /// Then set: component, name, value.
+    pub parameters: Vec<(String, String, String)>,
+    /// Then activated, in this order.
+    pub entering: Vec<String>,
+}
+
+/// A change of mode asked of the daemon: its number (only grows), the mode, who asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    /// Its number: the daemon answers each once, and the highest wins.
+    pub number: u64,
+    /// The mode asked for.
+    pub mode: String,
+    /// Who asks: `crom mode set (user@host)`.
+    pub by: String,
+}
+
+impl Request {
+    /// As the file holds it.
+    pub fn encode(&self) -> String {
+        format!("{}\t{}\t{}\n", self.number, self.mode, clean(&self.by))
+    }
+
+    /// Reads what [`Request::encode`] wrote.
+    pub fn decode(text: &str) -> Option<Request> {
+        let mut f = text.trim_end_matches('\n').splitn(3, '\t');
+        let number = f.next()?.parse().ok()?;
+        let mode = f.next().filter(|m| !m.is_empty())?.to_string();
+        Some(Request { number, mode, by: f.next().unwrap_or_default().to_string() })
+    }
+}
+
+/// Where a change stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Being made.
+    Changing,
+    /// Done: the mode asked for is the one there is.
+    Reached,
+    /// It failed: said why; the safe mode was asked for after it.
+    Failed,
+}
+
+impl Phase {
+    /// Its word.
+    pub fn word(self) -> &'static str {
+        match self {
+            Phase::Changing => "changing",
+            Phase::Reached => "reached",
+            Phase::Failed => "failed",
+        }
+    }
+
+    fn from_word(word: &str) -> Option<Phase> {
+        [Phase::Changing, Phase::Reached, Phase::Failed].into_iter().find(|p| p.word() == word)
+    }
+}
+
+/// What the daemon says of the modes (`.cromd.mode`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    /// The number of the last request it took (0: none, the start).
+    pub number: u64,
+    /// The mode asked for.
+    pub asked: String,
+    /// The last mode reached whole, if any.
+    pub reached: Option<String>,
+    /// Where the change to `asked` stands.
+    pub phase: Phase,
+    /// Why it changed: `crom mode set (who)`, `rule lost /camera`, `start`.
+    pub cause: String,
+    /// What failed, or what is missing to be in `asked`: one line each.
+    pub missing: Vec<String>,
+}
+
+impl Status {
+    /// As the file holds it.
+    pub fn encode(&self) -> String {
+        let mut out = format!(
+            "number\t{}\nasked\t{}\nreached\t{}\nphase\t{}\ncause\t{}\n",
+            self.number,
+            self.asked,
+            self.reached.as_deref().unwrap_or_default(),
+            self.phase.word(),
+            clean(&self.cause)
+        );
+        for line in &self.missing {
+            out.push_str(&format!("missing\t{}\n", clean(line)));
+        }
+        out
+    }
+
+    /// Reads what [`Status::encode`] wrote.
+    pub fn decode(text: &str) -> Option<Status> {
+        let mut status = Status {
+            number: 0,
+            asked: String::new(),
+            reached: None,
+            phase: Phase::Changing,
+            cause: String::new(),
+            missing: Vec::new(),
+        };
+        for line in text.lines() {
+            let (key, value) = line.split_once('\t')?;
+            match key {
+                "number" => status.number = value.parse().ok()?,
+                "asked" => status.asked = value.to_string(),
+                "reached" => status.reached = Some(value.to_string()).filter(|v| !v.is_empty()),
+                "phase" => status.phase = Phase::from_word(value)?,
+                "cause" => status.cause = value.to_string(),
+                "missing" => status.missing.push(value.to_string()),
+                _ => return None,
+            }
+        }
+        (!status.asked.is_empty()).then_some(status)
+    }
+
+    /// What the daemon of `domain` says, if it says anything.
+    pub fn read(domain: &Domain) -> Option<Status> {
+        Status::decode(&std::fs::read_to_string(domain.daemon_mode()).ok()?)
+    }
+}
+
+/// A change of mode in the history (`crom mode log`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    /// When, on the wall: nanoseconds since 1970.
+    pub wall_ns: i64,
+    /// When, on the clock of the domain.
+    pub domain_ns: i64,
+    /// From which mode (none at the start).
+    pub from: Option<String>,
+    /// To which.
+    pub to: String,
+    /// Why.
+    pub cause: String,
+    /// How it ended.
+    pub phase: Phase,
+    /// How long it took.
+    pub took: Duration,
+    /// What failed, and where each component stayed, if it failed.
+    pub detail: Vec<String>,
+}
+
+impl Event {
+    /// One line: fields apart by tabs, what failed apart by `; `.
+    pub fn encode(&self) -> String {
+        format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            self.wall_ns,
+            self.domain_ns,
+            self.from.as_deref().unwrap_or("-"),
+            self.to,
+            clean(&self.cause),
+            self.phase.word(),
+            self.took.as_nanos(),
+            self.detail.iter().map(|d| clean(d).replace("; ", ", ")).collect::<Vec<_>>().join("; ")
+        )
+    }
+
+    /// Reads one line [`Event::encode`] wrote.
+    pub fn decode(line: &str) -> Option<Event> {
+        let f: Vec<&str> = line.trim_end_matches('\n').split('\t').collect();
+        let [wall, domain, from, to, cause, phase, took, detail] = f.as_slice() else { return None };
+        Some(Event {
+            wall_ns: wall.parse().ok()?,
+            domain_ns: domain.parse().ok()?,
+            from: Some(from.to_string()).filter(|f| f != "-"),
+            to: to.to_string(),
+            cause: cause.to_string(),
+            phase: Phase::from_word(phase)?,
+            took: Duration::from_nanos(took.parse().ok()?),
+            detail: detail.split("; ").filter(|d| !d.is_empty()).map(str::to_string).collect(),
+        })
+    }
+}
+
+/// Asks the daemon of `domain` for mode `mode`, on behalf of `by`: the number of the
+/// request, above every one asked and answered before (the highest wins). The daemon is
+/// woken; how it went is in [`Status::read`] once its number reaches this one.
+pub fn ask(domain: &Domain, mode: &str, by: &str) -> Result<u64, String> {
+    let before = std::fs::read_to_string(domain.daemon_mode_request()).ok().and_then(|t| Request::decode(&t));
+    let answered = Status::read(domain).map_or(0, |s| s.number);
+    let number = before.map_or(0, |r| r.number).max(answered) + 1;
+    let path = domain.daemon_mode_request();
+    let tmp = path.with_extension("partial");
+    std::fs::write(&tmp, Request { number, mode: mode.to_string(), by: by.to_string() }.encode())
+        .and_then(|()| std::fs::rename(&tmp, &path))
+        .map_err(|e| format!("cannot ask for the mode: {e}"))?;
+    // The daemon sleeps until something changes (D-96): told now.
+    if let Ok(bell) = crom_shm::Epoch::open(domain.shm_dir()) {
+        bell.ring_daemon();
+    }
+    Ok(number)
+}
+
+/// The modes of one machine as another sees them: its table, what its daemon says, and its
+/// history if asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    /// The machine.
+    pub host: String,
+    /// Its modes.
+    pub table: Table,
+    /// What its daemon says of them.
+    pub status: Option<Status>,
+    /// Its changes, oldest first (only when asked for).
+    pub log: Vec<Event>,
+}
+
+impl Look {
+    /// What `domain`, the domain of machine `host`, has; `None` without modes.
+    pub fn here(domain: &Domain, host: &str, log: bool) -> Option<Look> {
+        let table = Table::read(domain).ok().flatten()?;
+        let log = if log { history(domain) } else { Vec::new() };
+        Some(Look { host: host.to_string(), table, status: Status::read(domain), log })
+    }
+
+    /// As it travels: `machine\t<host>`, then each line of the table after `T\t`, of the
+    /// status after `S\t`, of the history after `L\t`.
+    pub fn encode(&self) -> String {
+        let mut out = format!("machine\t{}\n", self.host);
+        let mut add = |tag: &str, text: &str| {
+            for line in text.lines() {
+                out.push_str(&format!("{tag}\t{line}\n"));
+            }
+        };
+        add("T", &self.table.encode());
+        if let Some(s) = &self.status {
+            add("S", &s.encode());
+        }
+        for e in &self.log {
+            add("L", &e.encode());
+        }
+        out
+    }
+
+    /// What [`Look::encode`] wrote, one or several after each other; those that do not read
+    /// are left out.
+    pub fn decode_all(text: &str) -> Vec<Look> {
+        let mut out = Vec::new();
+        let mut block: Option<(String, String, String, Vec<Event>)> = None;
+        let finish = |block: Option<(String, String, String, Vec<Event>)>, out: &mut Vec<Look>| {
+            if let Some((host, table, status, log)) = block {
+                if let Ok(table) = Table::decode(&table) {
+                    out.push(Look { host, table, status: Status::decode(&status), log });
+                }
+            }
+        };
+        for line in text.lines() {
+            let Some((tag, rest)) = line.split_once('\t') else { continue };
+            match (tag, block.as_mut()) {
+                ("machine", _) => {
+                    finish(block.take(), &mut out);
+                    block = Some((rest.to_string(), String::new(), String::new(), Vec::new()));
+                }
+                ("T", Some(b)) => {
+                    b.1.push_str(rest);
+                    b.1.push('\n');
+                }
+                ("S", Some(b)) => {
+                    b.2.push_str(rest);
+                    b.2.push('\n');
+                }
+                ("L", Some(b)) => b.3.extend(Event::decode(rest)),
+                _ => {}
+            }
+        }
+        finish(block, &mut out);
+        out
+    }
+}
+
+/// How many changes the history keeps.
+pub const LOG_KEPT: usize = 1000;
+
+/// Adds `event` to the history of `domain`, which keeps the last [`LOG_KEPT`].
+pub fn log(domain: &Domain, event: &Event) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = domain.modes_log();
+    std::fs::create_dir_all(domain.shm_dir())?;
+    let lines = std::fs::read_to_string(&path).map(|t| t.lines().count()).unwrap_or(0);
+    if lines >= LOG_KEPT + LOG_KEPT / 10 {
+        // Cut back to the last ones now and then, not at each change.
+        let text = std::fs::read_to_string(&path)?;
+        let all: Vec<&str> = text.lines().collect();
+        let mut kept = all[all.len() - (LOG_KEPT - 1)..].join("\n");
+        kept.push('\n');
+        kept.push_str(&event.encode());
+        let tmp = path.with_extension("partial");
+        std::fs::write(&tmp, kept)?;
+        return std::fs::rename(&tmp, &path);
+    }
+    std::fs::OpenOptions::new().create(true).append(true).open(&path)?.write_all(event.encode().as_bytes())
+}
+
+/// The history of `domain`, oldest first (lines that do not read are left out).
+pub fn history(domain: &Domain) -> Vec<Event> {
+    let text = std::fs::read_to_string(domain.modes_log()).unwrap_or_default();
+    text.lines().filter_map(Event::decode).collect()
+}
+
+// A text without tabs or new lines, to go in one field.
+fn clean(text: &str) -> String {
+    text.replace(['\t', '\n'], " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table() -> Table {
+        Table {
+            modes: vec![
+                Mode {
+                    name: "nominal".into(),
+                    active: vec!["/camera".into(), "/lidar".into(), "/pilot".into()],
+                    parameters: vec![("/pilot".into(), "max_speed".into(), "1.0".into())],
+                },
+                Mode {
+                    name: "degraded".into(),
+                    active: vec!["/lidar".into(), "/pilot".into()],
+                    parameters: vec![("/pilot".into(), "max_speed".into(), "0.3".into())],
+                },
+                Mode { name: "safe_stop".into(), active: vec!["/lidar".into(), "/stopper".into()], parameters: vec![] },
+            ],
+            initial: "nominal".into(),
+            safe: "safe_stop".into(),
+            within: Duration::from_millis(500),
+            rules: vec![
+                Rule { when: Condition::Lost("/camera".into()), go: "degraded".into() },
+                Rule { when: Condition::Stale("/scan".into(), Duration::from_millis(300)), go: "safe_stop".into() },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_table_reads_back_what_it_wrote() {
+        let t = table();
+        assert_eq!(Table::decode(&t.encode()).unwrap(), t);
+        assert_eq!(t.rules[1].describe(), "stale /scan 300ms");
+        assert_eq!(t.components(), ["/camera", "/lidar", "/pilot", "/stopper"]);
+    }
+
+    #[test]
+    fn initial_and_safe_are_the_first_and_the_last_unless_said() {
+        let t = Table::decode("mode\ta\nmode\tb\nactive\tb\t/x\n").unwrap();
+        assert_eq!((t.initial.as_str(), t.safe.as_str(), t.within), ("a", "b", WITHIN));
+    }
+
+    #[test]
+    fn a_table_that_does_not_hold_together_says_why() {
+        let bad = |text: &str, says: &str| {
+            let e = Table::decode(text).unwrap_err();
+            assert!(e.contains(says), "{text:?}: {e}");
+        };
+        bad("", "no mode");
+        bad("mode\ta\nmode\ta\n", "twice");
+        bad("mode\ta\nactive\tb\t/x\n", "not a fact");
+        bad("mode\ta\nmode\tb\nsafe\ta\n", "must be the last mode");
+        bad("mode\ta\nmode\tb\ninitial\tc\n", "initial: no mode 'c'");
+        bad("mode\ta\nmode\tb\nlost\t/x\ta\n", "only goes to a safer one");
+        bad("mode\ta\nmode\tb\nlost\t/x\tz\n", "no mode 'z'");
+        bad("mode\ta\nactive\ta\t/x\nactive\ta\t/x\n", "/x is active twice");
+        bad("mode\ta\nparam\ta\t/x\tp\t1\nparam\ta\t/x\tp\t2\n", "gets p twice");
+        bad("mode\ta\nwithin\t0\n", "needs some time");
+        bad("mode\ta\nwithin\tsoon\n", "not a fact");
+        bad("mode\ta\nwhat\n", "not a fact");
+    }
+
+    #[test]
+    fn a_change_deactivates_first_in_reverse_and_activates_in_order() {
+        let t = table();
+        let c = t.change(Some("nominal"), "safe_stop").unwrap();
+        assert_eq!(c.leaving, ["/pilot", "/camera"]);
+        assert_eq!(c.entering, ["/stopper"]);
+        assert!(c.parameters.is_empty());
+        let c = t.change(Some("nominal"), "degraded").unwrap();
+        assert_eq!((c.leaving.as_slice(), c.entering.len()), (&["/camera".to_string()][..], 0));
+        assert_eq!(c.parameters, [("/pilot".to_string(), "max_speed".to_string(), "0.3".to_string())]);
+        // At the start everything the modes name is set as the mode says.
+        let c = t.change(None, "degraded").unwrap();
+        assert_eq!(c.leaving, ["/stopper", "/camera"]);
+        assert_eq!(c.entering, ["/lidar", "/pilot"]);
+        // To the same mode: only its parameters again.
+        let c = t.change(Some("degraded"), "degraded").unwrap();
+        assert!(c.leaving.is_empty() && c.entering.is_empty() && c.parameters.len() == 1);
+        assert!(t.change(Some("nominal"), "flying").is_none());
+        assert!(t.change(Some("flying"), "nominal").is_none());
+    }
+
+    #[test]
+    fn a_request_a_status_and_an_event_read_back() {
+        let r = Request { number: 7, mode: "degraded".into(), by: "crom mode set (ana@pc)".into() };
+        assert_eq!(Request::decode(&r.encode()), Some(r));
+        assert_eq!(Request::decode("x\tm\n"), None);
+        assert_eq!(Request::decode("3\t\n"), None);
+        let s = Status {
+            number: 3,
+            asked: "nominal".into(),
+            reached: Some("degraded".into()),
+            phase: Phase::Failed,
+            cause: "crom mode set\t(x)".into(),
+            missing: vec!["/camera: activate refused".into(), "/pilot: inactive".into()],
+        };
+        let back = Status::decode(&s.encode()).unwrap();
+        assert_eq!(back.cause, "crom mode set (x)");
+        assert_eq!(Status { cause: s.cause.replace('\t', " "), ..s.clone() }, back);
+        assert_eq!(Status::decode("asked\tm\nphase\tlost\n"), None);
+        assert_eq!(Status::decode("number\t1\n"), None);
+        let e = Event {
+            wall_ns: 1,
+            domain_ns: 2,
+            from: None,
+            to: "nominal".into(),
+            cause: "start".into(),
+            phase: Phase::Reached,
+            took: Duration::from_millis(12),
+            detail: vec![],
+        };
+        assert_eq!(Event::decode(&e.encode()), Some(e.clone()));
+        let e = Event { from: Some("a".into()), phase: Phase::Failed, detail: vec!["x; y".into(), "z".into()], ..e };
+        let back = Event::decode(&e.encode()).unwrap();
+        assert_eq!(back.detail, ["x, y", "z"]);
+        assert_eq!(Event::decode("1\t2\n"), None);
+    }
+
+    #[test]
+    fn the_history_keeps_the_last_changes() {
+        let dir = std::env::temp_dir().join(format!("crom-modes-log-{}", std::process::id()));
+        let domain = Domain::with_dir(9, &dir).unwrap();
+        let event = |n: i64| Event {
+            wall_ns: n,
+            domain_ns: n,
+            from: None,
+            to: "m".into(),
+            cause: "c".into(),
+            phase: Phase::Reached,
+            took: Duration::ZERO,
+            detail: vec![],
+        };
+        for n in 0..(LOG_KEPT as i64 + LOG_KEPT as i64 / 10 + 5) {
+            log(&domain, &event(n)).unwrap();
+        }
+        let h = history(&domain);
+        assert!(h.len() <= LOG_KEPT + LOG_KEPT / 10 && h.len() >= LOG_KEPT, "{}", h.len());
+        assert_eq!(h.last().unwrap().wall_ns, LOG_KEPT as i64 + LOG_KEPT as i64 / 10 + 4);
+        // Oldest first, in order, none lost in between.
+        assert!(h.windows(2).all(|w| w[1].wall_ns == w[0].wall_ns + 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_a_machine_has_travels_whole() {
+        let t = table();
+        let status = Status {
+            number: 2,
+            asked: "degraded".into(),
+            reached: Some("degraded".into()),
+            phase: Phase::Reached,
+            cause: "rule lost /camera: its process is gone".into(),
+            missing: vec![],
+        };
+        let event = Event {
+            wall_ns: 5,
+            domain_ns: 6,
+            from: Some("nominal".into()),
+            to: "degraded".into(),
+            cause: "c".into(),
+            phase: Phase::Reached,
+            took: Duration::from_millis(3),
+            detail: vec![],
+        };
+        let robot = Look { host: "robot".into(), table: t.clone(), status: Some(status), log: vec![event] };
+        let laptop = Look { host: "laptop".into(), table: t, status: None, log: vec![] };
+        let text = format!("{}{}", robot.encode(), laptop.encode());
+        assert_eq!(Look::decode_all(&text), [robot, laptop]);
+        assert!(Look::decode_all("").is_empty());
+        assert!(Look::decode_all("machine\tx\nT\tbroken\n").is_empty());
+    }
+}

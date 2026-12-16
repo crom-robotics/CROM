@@ -161,6 +161,22 @@ impl Domain {
         self.shm_dir.join(".cromd.clock_pin")
     }
 
+    /// Where a change of mode is asked of the daemon (D-105): a number that only grows,
+    /// the mode, and who asks.
+    pub fn daemon_mode_request(&self) -> PathBuf {
+        self.shm_dir.join(".cromd.mode_request")
+    }
+
+    /// Where the daemon says the mode asked for, the one reached, and what is missing.
+    pub fn daemon_mode(&self) -> PathBuf {
+        self.shm_dir.join(".cromd.mode")
+    }
+
+    /// The history of the changes of mode, one per line, the last ones only.
+    pub fn modes_log(&self) -> PathBuf {
+        self.shm_dir.join(".modes.log")
+    }
+
     /// Creates the directories of the domain if missing and makes sure they are private
     /// to this user: nobody else can read the topics, and nobody else can have prepared
     /// the directory to receive them.

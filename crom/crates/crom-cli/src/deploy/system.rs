@@ -67,6 +67,11 @@ pub struct System {
     pub closed: bool,
     /// The seal of a closed system, made by `crom deploy` from `crom check` (not in the file).
     pub seal: Option<crom::sealed::Sealed>,
+    /// Its modes (D-105), active components in the order of the file.
+    pub modes: Option<crom::modes::Table>,
+    /// The machine whose daemon keeps the modes, found by `crom check` when deploying (not
+    /// in the file).
+    pub modes_machine: Option<String>,
 }
 
 /// A path of data that must be quick enough: topic, component, topic, component, topic...
@@ -288,6 +293,7 @@ impl System {
             "closed",
             "schedule",
             "budgets",
+            "modes",
         ];
         let Some(f) = Fields::new("the file", &root, &top, &mut errors) else { return Err(errors) };
         let name = f.required("system", &mut errors).unwrap_or_default();
@@ -329,7 +335,17 @@ impl System {
                         errors.push(format!("{at}: '{machine}' is not the name of a machine"));
                     }
                     let keys = ["publish", "subscribe", "call", "serve", "rewire"];
-                    let Some(r) = Fields::new(&at, node, &keys, &mut errors) else { continue };
+                    let mut allowed = keys.to_vec();
+                    allowed.push("modes");
+                    let Some(r) = Fields::new(&at, node, &allowed, &mut errors) else { continue };
+                    // Machines whose mode it may change: their names, or `*`.
+                    let modes = r.list("modes", &mut errors);
+                    for m in &modes {
+                        let plain = m.replace('*', "x");
+                        if m != "*" && crate::security::valid_member(&plain).is_err() {
+                            errors.push(format!("{at}.modes: '{m}' is not the name of a machine (or *)"));
+                        }
+                    }
                     let mut lists: Vec<Vec<String>> = Vec::new();
                     for key in keys {
                         let names = r.list(key, &mut errors);
@@ -342,8 +358,10 @@ impl System {
                     }
                     let [publish, subscribe, call, serve, rewire]: [Vec<String>; 5] =
                         lists.try_into().unwrap_or_default();
-                    access
-                        .insert(machine.to_string(), crate::access::Rights { publish, subscribe, call, serve, rewire });
+                    access.insert(
+                        machine.to_string(),
+                        crate::access::Rights { publish, subscribe, call, serve, rewire, modes },
+                    );
                 }
             }
             Some(_) => errors.push("access: expected machines by name, each with what it may do".into()),
@@ -398,6 +416,7 @@ impl System {
             None => std::collections::BTreeMap::new(),
             Some(node) => budgets(node, &mut errors),
         };
+        let modes = f.map.get("modes").and_then(|node| modes(node, &mut errors));
         let system = System {
             name,
             domain,
@@ -417,6 +436,8 @@ impl System {
             budgets,
             tables: std::collections::BTreeMap::new(),
             seal: None,
+            modes,
+            modes_machine: None,
         };
         if errors.is_empty() {
             Ok(system)
@@ -582,6 +603,146 @@ fn budgets(node: &Yaml, errors: &mut Vec<String>) -> std::collections::BTreeMap<
         }
     }
     out
+}
+
+// `modes:` (D-105): modes by name, from the most capable to the safest, each with what is
+// active and the parameters it gives; and `initial`, `safe`, `within` and the rules in
+// `when` (`lost /camera: degraded`, `stale /scan 300ms: safe_stop`).
+fn modes(node: &Yaml, errors: &mut Vec<String>) -> Option<crom::modes::Table> {
+    use crom::modes::{Condition, Mode, Rule, Table};
+    const SETTINGS: [&str; 4] = ["initial", "safe", "within", "when"];
+    let Yaml::Map(entries) = node else {
+        errors.push("modes: expected modes by name, each with active and parameters".into());
+        return None;
+    };
+    let before = errors.len();
+    let full = |name: &str| crom_core::names::resolve("/", "crom", name).ok().as_deref() == Some(name);
+    let mut table = Table {
+        modes: Vec::new(),
+        initial: String::new(),
+        safe: String::new(),
+        within: crom::modes::WITHIN,
+        rules: Vec::new(),
+    };
+    let scalar = |key: &str, value: &Yaml, errors: &mut Vec<String>| match value {
+        Yaml::Scalar(text) if !unquoted(text).is_empty() => Some(unquoted(text).to_string()),
+        _ => {
+            errors.push(format!("modes.{key}: expected a single value"));
+            None
+        }
+    };
+    let mut when = None;
+    for (name, value) in entries {
+        match name.as_str() {
+            "initial" => table.initial = scalar(name, value, errors).unwrap_or_default(),
+            "safe" => table.safe = scalar(name, value, errors).unwrap_or_default(),
+            "within" => match scalar(name, value, errors).map(|t| crate::check::duration(&t)) {
+                Some(Ok(d)) if !d.is_zero() => table.within = d,
+                Some(_) => errors.push("modes.within: not a duration, as 500ms".into()),
+                None => {}
+            },
+            "when" => when = Some(value),
+            _ => {
+                let at = format!("modes.{name}");
+                if !is_name(name) {
+                    errors.push(format!("{at}: a mode name may only have letters, digits, '_' and '-'"));
+                }
+                let Some(f) = Fields::new(&at, value, &["active", "parameters"], errors) else { continue };
+                let active = f.list("active", errors);
+                for c in &active {
+                    if !full(c) {
+                        errors.push(format!("{at}.active: '{c}' is not the full name of a component (as /pilot)"));
+                    }
+                }
+                let mut parameters = Vec::new();
+                match f.map.get("parameters") {
+                    None => {}
+                    Some(Yaml::Map(components)) => {
+                        for (component, params) in components {
+                            if !full(component) {
+                                errors.push(format!(
+                                    "{at}.parameters: '{component}' is not the full name of a component"
+                                ));
+                            }
+                            let Yaml::Map(values) = params else {
+                                errors.push(format!("{at}.parameters.{component}: expected parameters and values"));
+                                continue;
+                            };
+                            for (param, v) in values {
+                                let text = match v {
+                                    Yaml::Scalar(t) => t.clone(),
+                                    Yaml::List(items) => format!("[{}]", items.join(", ")),
+                                    Yaml::Map(_) => {
+                                        errors.push(format!("{at}.parameters.{component}.{param}: expected a value"));
+                                        continue;
+                                    }
+                                };
+                                if text.contains(['\t', '\n']) || param.contains(['\t', '\n']) {
+                                    errors.push(format!("{at}.parameters.{component}.{param}: a tab or a new line"));
+                                    continue;
+                                }
+                                parameters.push((component.clone(), param.clone(), text));
+                            }
+                        }
+                    }
+                    Some(_) => errors.push(format!("{at}.parameters: expected components, each with its parameters")),
+                }
+                table.modes.push(Mode { name: name.clone(), active, parameters });
+            }
+        }
+    }
+    if table.modes.is_empty() {
+        errors.push(format!("modes: no mode (besides {})", SETTINGS.join(", ")));
+        return None;
+    }
+    if table.initial.is_empty() {
+        table.initial = table.modes[0].name.clone();
+    }
+    if table.safe.is_empty() {
+        table.safe = table.modes[table.modes.len() - 1].name.clone();
+    }
+    match when {
+        None => {}
+        Some(Yaml::Map(rules)) => {
+            for (condition, go) in rules {
+                let at = format!("modes.when.{condition}");
+                let go = match go {
+                    Yaml::Scalar(t) if !unquoted(t).is_empty() => unquoted(t).to_string(),
+                    _ => {
+                        errors.push(format!("{at}: expected the mode it goes to"));
+                        continue;
+                    }
+                };
+                let words: Vec<&str> = condition.split_whitespace().collect();
+                let when = match words.as_slice() {
+                    ["lost", component] if full(component) => Condition::Lost(component.to_string()),
+                    ["stale", topic, after] if full(topic) => match crate::check::duration(after) {
+                        Ok(d) if !d.is_zero() => Condition::Stale(topic.to_string(), d),
+                        _ => {
+                            errors.push(format!("{at}: '{after}' is not a duration, as 300ms"));
+                            continue;
+                        }
+                    },
+                    _ => {
+                        errors.push(format!("{at}: expected 'lost /component' or 'stale /topic 300ms'"));
+                        continue;
+                    }
+                };
+                table.rules.push(Rule { when, go });
+            }
+        }
+        Some(_) => errors.push("modes.when: expected conditions and modes, as lost /camera: degraded".into()),
+    }
+    if errors.len() > before {
+        return None;
+    }
+    match table.holds() {
+        Ok(()) => Some(table),
+        Err(e) => {
+            errors.push(format!("modes: {e}"));
+            None
+        }
+    }
 }
 
 impl Chain {

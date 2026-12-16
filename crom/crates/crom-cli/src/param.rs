@@ -18,13 +18,13 @@
 use crate::monitor::View;
 use crom::msg::cdr::{Reader, Writer};
 use crom::param::wire;
-use crom::{Component, MessageError, Options, ParamValue};
+use crom::{Component, MessageError, ParamValue};
 use crom_core::endpoint::Direction;
 use crom_core::graph::GraphKind;
 use crom_idl::Source;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// What `crom param` is asked to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,29 +91,7 @@ fn call<S: Source>(
     request: &[u8],
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
-    let service = format!("rcl_interfaces/srv/{service}");
-    let mut client =
-        component.client_bytes(&format!("{node}/{name}"), &service, Options::default()).map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + timeout;
-    while !client.server_ready() {
-        if Instant::now() >= deadline {
-            return Err(format!("{node} has no parameters: nobody serves {node}/{name}"));
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let number = client.call(request).map_err(|e| e.to_string())?;
-    loop {
-        while let Some((answered, bytes)) = client.take().map_err(|e| e.to_string())? {
-            if answered == number {
-                return Ok(bytes.to_vec());
-            }
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(format!("{node} did not answer in {} s", timeout.as_secs_f64()));
-        }
-        client.wait(left.min(Duration::from_millis(50))).map_err(|e| e.to_string())?;
-    }
+    crom::manage::parameter_service(component, node, name, service, request, timeout)
 }
 
 fn names_request(names: &[String]) -> Result<Vec<u8>, String> {
@@ -201,15 +179,9 @@ pub fn run<S: Source>(
         ParamAction::Set { node, name, value } => {
             let node = resolve(node)?;
             let value = ParamValue::from_text(value);
-            let mut request = Vec::new();
-            wire::put_parameters(&mut Writer::new(&mut request), &[(name.as_str(), &value)]).map_err(bad_answer)?;
-            let answer = call(component, &node, "set_parameters", "SetParameters", &request, timeout)?;
-            let mut r = Reader::new(&answer).map_err(bad_answer)?;
-            if r.count(1).map_err(bad_answer)? == 0 {
-                return Err(format!("{node} did not say whether it changed '{name}'"));
-            }
-            wire::read_result(&mut r).map_err(bad_answer)?.map_err(|reason| format!("{node}: {reason}"))?;
-            let _ = writeln!(out, "{node}: {name} = {}", value.to_text());
+            let text = value.to_text();
+            crom::manage::set_parameters(component, &node, &[(name.as_str(), value)], timeout)?;
+            let _ = writeln!(out, "{node}: {name} = {text}");
         }
         ParamAction::Describe { node, names } => {
             let node = resolve(node)?;

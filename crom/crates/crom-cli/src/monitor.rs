@@ -410,6 +410,8 @@ pub fn nodes(view: &View) -> Vec<NodeRow> {
         rows.extend(rows_of(machine));
     }
     rows.extend(outside_rows(view).into_iter().filter(|r| !told.contains(&r.place)));
+    // Hidden ones (a name part starting with '_', as in ROS 2): the daemon's own, for one.
+    rows.retain(|r| !hidden(&r.node));
     rows
 }
 

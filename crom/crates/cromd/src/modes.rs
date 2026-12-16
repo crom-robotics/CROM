@@ -1,0 +1,437 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The modes of the system (D-105): the daemon takes the components of its machine from one
+//! mode to another, when asked (`crom mode set`) or when a rule says so, and says where it
+//! is. In a thread of its own: a change may take its time, and the loop of the daemon goes
+//! on meanwhile. It sleeps until asked, until the daemon has news (a process died, a page
+//! changed), or until a watched topic would turn stale.
+
+use crom::modes::{Condition, Event, Phase, Request, Status, Table};
+use crom::{Domain, State, Transition};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// The topic the mode is said on, latched: a component or a node of ROS 2 reads it.
+pub(crate) const TOPIC: &str = "/crom/mode";
+
+// What wakes the thread.
+#[derive(Default)]
+struct Wake {
+    poked: Mutex<bool>,
+    moved: Condvar,
+    stop: AtomicBool,
+}
+
+impl Wake {
+    fn poke(&self) {
+        *self.poked.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.moved.notify_all();
+    }
+
+    // Until poked or stopped, or for at most `limit` if any.
+    fn wait(&self, limit: Option<Duration>) {
+        let mut poked = self.poked.lock().unwrap_or_else(|e| e.into_inner());
+        if !*poked && !self.stop.load(Ordering::SeqCst) {
+            poked = match limit {
+                Some(limit) => self.moved.wait_timeout(poked, limit).unwrap_or_else(|e| e.into_inner()).0,
+                None => self.moved.wait(poked).unwrap_or_else(|e| e.into_inner()),
+            };
+        }
+        *poked = false;
+    }
+}
+
+/// The modes of the machine, kept by a thread of the daemon.
+pub(crate) struct Manager {
+    /// The table it keeps.
+    pub(crate) table: Table,
+    wake: Arc<Wake>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Manager {
+    /// Starts keeping `table` for `domain`: it goes to its initial mode now.
+    pub(crate) fn start(domain: Domain, table: Table, host: &str) -> Result<Self, String> {
+        let wake = Arc::new(Wake::default());
+        let name = format!(
+            "_crom_{}",
+            host.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>()
+        );
+        let (kept, woken) = (table.clone(), wake.clone());
+        let thread = std::thread::Builder::new()
+            .name("cromd-modes".into())
+            .spawn(move || match Keeper::new(domain, kept, &name, woken) {
+                Ok(mut keeper) => keeper.run(),
+                Err(e) => eprintln!("cromd: modes: cannot keep them: {e}"),
+            })
+            .map_err(|e| format!("cannot start the thread of the modes: {e}"))?;
+        Ok(Manager { table, wake, thread: Some(thread) })
+    }
+
+    /// There is news (a request, a process gone, a page changed): it looks.
+    pub(crate) fn poke(&self) {
+        self.wake.poke();
+    }
+}
+
+impl Drop for Manager {
+    fn drop(&mut self) {
+        self.wake.stop.store(true, Ordering::SeqCst);
+        self.wake.poke();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+// A topic a rule watches: what reads it, once its type is known, and since when.
+struct Watched {
+    reader: Option<crom::BytesIn>,
+    armed: Instant,
+}
+
+struct Keeper {
+    domain: Domain,
+    table: Table,
+    wake: Arc<Wake>,
+    component: crom::Component,
+    said: crom::Out<crom::msg::StdString>,
+    // Each change as a span of `crom trace` (row `/crom/modes:<to> <how>`), beside the cycles.
+    trace: Option<crom_shm::TraceWriter>,
+    current: Option<String>,
+    status: Status,
+    watched: BTreeMap<String, Watched>,
+}
+
+impl Keeper {
+    fn new(domain: Domain, table: Table, name: &str, wake: Arc<Wake>) -> Result<Self, String> {
+        let mut component = crom::Component::builder(name)
+            .domain(domain.clone())
+            .autostart(false)
+            .build()
+            .map_err(|e| e.to_string())?;
+        let latched = crom::Options { transient_local: true, ..crom::Options::default() };
+        let said = component.connect_out_with::<crom::msg::StdString>(TOPIC, latched).map_err(|e| e.to_string())?;
+        // Where an earlier daemon left the requests: only newer ones count.
+        let number = std::fs::read_to_string(domain.daemon_mode_request())
+            .ok()
+            .and_then(|t| Request::decode(&t))
+            .map_or(0, |r| r.number);
+        let status = Status {
+            number,
+            asked: table.initial.clone(),
+            reached: None,
+            phase: Phase::Changing,
+            cause: "start".into(),
+            missing: Vec::new(),
+        };
+        let trace = crom_shm::TraceWriter::create(&domain.trace_dir(), "/crom/modes", 256)
+            .map_err(|e| eprintln!("cromd: modes: no trace of the changes: {e}"))
+            .ok();
+        Ok(Keeper { domain, table, wake, component, said, trace, current: None, status, watched: BTreeMap::new() })
+    }
+
+    fn stopped(&self) -> bool {
+        self.wake.stop.load(Ordering::SeqCst)
+    }
+
+    fn run(&mut self) {
+        let initial = self.table.initial.clone();
+        self.go(&initial, "start".into());
+        while !self.stopped() {
+            if let Some(request) = self.asked() {
+                self.status.number = request.number;
+                self.go(&request.mode, request.by);
+                continue;
+            }
+            if let Some((go, why)) = self.rule() {
+                self.go(&go, why);
+                continue;
+            }
+            let limit = self.next_stale();
+            self.wake.wait(limit);
+        }
+    }
+
+    // A request not taken yet, of a mode there is.
+    fn asked(&mut self) -> Option<Request> {
+        let request = Request::decode(&std::fs::read_to_string(self.domain.daemon_mode_request()).ok()?)?;
+        if request.number <= self.status.number {
+            return None;
+        }
+        if self.table.mode(&request.mode).is_none() {
+            self.status.number = request.number;
+            self.status.phase = Phase::Failed;
+            self.status.asked = request.mode.clone();
+            self.status.missing = vec![format!("no mode '{}'", request.mode)];
+            self.write_status();
+            return None;
+        }
+        Some(request)
+    }
+
+    // The first rule whose condition holds and that goes to a safer mode than this one.
+    fn rule(&mut self) -> Option<(String, String)> {
+        let rank = self.current.as_deref().and_then(|c| self.table.rank(c))?;
+        let rules = self.table.rules.clone();
+        for rule in rules {
+            if self.table.rank(&rule.go).map_or(true, |go| go <= rank) {
+                continue;
+            }
+            let holds = match &rule.when {
+                Condition::Lost(component) => self.lost(component),
+                Condition::Stale(topic, after) => self.stale(topic, *after),
+            };
+            if let Some(how) = holds {
+                return Some((rule.go.clone(), format!("rule {}: {how}", rule.describe())));
+            }
+        }
+        None
+    }
+
+    // Whether a component this mode has active is lost, and how.
+    fn lost(&self, component: &str) -> Option<String> {
+        let mode = self.table.mode(self.current.as_deref()?)?;
+        if !mode.active.iter().any(|c| c == component) {
+            return None;
+        }
+        match crom::manage::state(&self.domain, component) {
+            Err(crom::manage::Refused::NotRunning(_)) => Some("its process is gone".into()),
+            Err(_) => None,
+            Ok((Some(State::Active), cause)) if cause.starts_with("stuck") => Some(cause),
+            Ok((Some(State::Active) | None, _)) => None,
+            Ok((Some(state), cause)) if cause.is_empty() => Some(format!("it is {}", state.name())),
+            Ok((Some(state), cause)) => Some(format!("it is {} ({cause})", state.name())),
+        }
+    }
+
+    // Whether `topic` had nothing new for `after`, and for how long.
+    fn stale(&mut self, topic: &str, after: Duration) -> Option<String> {
+        let age = self.age(topic)?;
+        (age >= after).then(|| format!("nothing new for {} ms", age.as_millis()))
+    }
+
+    // How long `topic` had nothing new: the age of its last value, or since it is watched.
+    fn age(&mut self, topic: &str) -> Option<Duration> {
+        if !self.watched.contains_key(topic) {
+            self.watched.insert(topic.to_string(), Watched { reader: None, armed: Instant::now() });
+        }
+        if self.watched[topic].reader.is_none() {
+            // Its type, from whoever has it in this domain.
+            let ros_type = crom_core::endpoint::scan(&self.domain.endpoints_dir())
+                .ok()?
+                .into_iter()
+                .filter_map(|(_, r)| r.ok())
+                .find(|r| r.topic == topic)
+                .map(|r| r.ros_type);
+            if let Some(ros_type) = ros_type {
+                let reader = self.component.connect_bytes(topic, &ros_type, crom::Options::default()).ok();
+                if let Some(w) = self.watched.get_mut(topic) {
+                    w.reader = reader;
+                }
+            }
+        }
+        let watched = self.watched.get_mut(topic)?;
+        let since = watched.armed.elapsed();
+        match watched.reader.as_mut() {
+            Some(reader) => match reader.latest() {
+                Ok(Some(_)) => Some(reader.age().unwrap_or(since).min(since)),
+                _ => Some(since),
+            },
+            None => Some(since),
+        }
+    }
+
+    // When the first watched topic would turn stale, if any is watched.
+    fn next_stale(&mut self) -> Option<Duration> {
+        let rules = self.table.rules.clone();
+        let mut next: Option<Duration> = None;
+        for rule in &rules {
+            if let Condition::Stale(topic, after) = &rule.when {
+                let left = after.saturating_sub(self.age(topic).unwrap_or_default()) + Duration::from_millis(1);
+                next = Some(next.map_or(left, |n| n.min(left)));
+            }
+        }
+        next
+    }
+
+    // Goes to mode `to`; failing, to the safe mode; failing that, says so loudly.
+    fn go(&mut self, to: &str, cause: String) {
+        let from = self.current.clone();
+        let started = Instant::now();
+        let started_ns = crom_shm::monotonic_now_ns();
+        self.status = Status {
+            number: self.status.number,
+            asked: to.to_string(),
+            reached: self.current.clone(),
+            phase: Phase::Changing,
+            cause: cause.clone(),
+            missing: Vec::new(),
+        };
+        self.write_status();
+        let result = self.change(to, started + self.table.within);
+        let took = started.elapsed();
+        if let Some(trace) = &self.trace {
+            let how = if result.is_ok() { "reached" } else { "failed" };
+            trace.record(trace.name_id(&format!("{to} {how}")), started_ns, crom_shm::monotonic_now_ns(), 0);
+        }
+        match result {
+            Ok(()) => {
+                self.current = Some(to.to_string());
+                self.status.reached = Some(to.to_string());
+                self.status.phase = Phase::Reached;
+                self.write_status();
+                self.say(from.as_deref(), to, &cause, Phase::Reached, took, &[]);
+                // A topic watched again is watched from now.
+                self.watched.values_mut().for_each(|w| w.armed = Instant::now());
+            }
+            Err(why) => {
+                let mut detail = vec![why.clone()];
+                detail.extend(self.where_each_is());
+                // Whatever it was in, it is not any more.
+                self.current = None;
+                self.status.reached = None;
+                self.status.phase = Phase::Failed;
+                self.status.missing.clone_from(&detail);
+                self.write_status();
+                self.say(from.as_deref(), to, &cause, Phase::Failed, took, &detail);
+                if to != self.table.safe {
+                    let safe = self.table.safe.clone();
+                    self.go(&safe, format!("failed going to {to}: {why}"));
+                } else {
+                    eprintln!("cromd: modes: cannot reach the safe mode {to}: {why}");
+                }
+            }
+        }
+    }
+
+    // The steps of the change, each with what is left of `deadline`.
+    fn change(&mut self, to: &str, deadline: Instant) -> Result<(), String> {
+        let plan = self.table.change(self.current.as_deref(), to).ok_or(format!("no mode '{to}'"))?;
+        let left = || {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                Err(format!("it took longer than {} ms (within)", self.table.within.as_millis()))
+            } else {
+                Ok(left)
+            }
+        };
+        for component in &plan.leaving {
+            let time = left()?;
+            match crom::manage::state(&self.domain, component) {
+                Ok((Some(State::Active), _)) => {
+                    crom::manage::transition(&self.domain, component, Transition::Deactivate, time)
+                        .map_err(|e| e.to_string())?;
+                }
+                // Not active, or not there: nothing to stop.
+                Ok(_) | Err(crom::manage::Refused::NotRunning(_)) => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        // The parameters of each component in one request, in the order of the file.
+        let mut grouped: Vec<(String, Vec<(String, String)>)> = Vec::new();
+        for (component, name, value) in &plan.parameters {
+            match grouped.iter_mut().find(|(c, _)| c == component) {
+                Some((_, values)) => values.push((name.clone(), value.clone())),
+                None => grouped.push((component.clone(), vec![(name.clone(), value.clone())])),
+            }
+        }
+        for (component, values) in &grouped {
+            let time = left()?;
+            let values: Vec<(&str, crom::ParamValue)> =
+                values.iter().map(|(n, v)| (n.as_str(), crom::ParamValue::from_text(v))).collect();
+            crom::manage::set_parameters(&mut self.component, component, &values, time)?;
+        }
+        let active = self.table.mode(to).map(|m| m.active.clone()).unwrap_or_default();
+        for component in &active {
+            loop {
+                let time = left()?;
+                let (state, _) = crom::manage::state(&self.domain, component).map_err(|e| match e {
+                    crom::manage::Refused::NotRunning(_) => format!("{component} is not running"),
+                    e => e.to_string(),
+                })?;
+                let step = match state {
+                    Some(State::Active) => break,
+                    Some(State::Inactive) => Transition::Activate,
+                    Some(State::Unconfigured) => Transition::Configure,
+                    Some(State::Finalized) => return Err(format!("{component} is finalized")),
+                    None => return Err(format!("{component} does not say where it is in its life cycle")),
+                };
+                crom::manage::transition(&self.domain, component, step, time).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    // Where each component the modes name stayed.
+    fn where_each_is(&self) -> Vec<String> {
+        self.table
+            .components()
+            .iter()
+            .map(|c| match crom::manage::state(&self.domain, c) {
+                Ok((state, _)) => format!("{c}: {}", state.map_or("unknown", State::name)),
+                Err(crom::manage::Refused::NotRunning(_)) => format!("{c}: not running"),
+                Err(e) => format!("{c}: {e}"),
+            })
+            .collect()
+    }
+
+    fn write_status(&self) {
+        let path = self.domain.daemon_mode();
+        let tmp = path.with_extension("partial");
+        if let Err(e) = std::fs::write(&tmp, self.status.encode()).and_then(|()| std::fs::rename(&tmp, &path)) {
+            eprintln!("cromd: modes: cannot say the mode: {e}");
+        }
+    }
+
+    // Into the history, the log of the daemon, and the topic.
+    fn say(&mut self, from: Option<&str>, to: &str, cause: &str, phase: Phase, took: Duration, detail: &[String]) {
+        let wall_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX));
+        let domain_ns = crom_shm::ClockReader::open(self.domain.shm_dir()).map_or(wall_ns, |c| c.now_ns());
+        let event = Event {
+            wall_ns,
+            domain_ns,
+            from: from.map(str::to_string),
+            to: to.to_string(),
+            cause: cause.to_string(),
+            phase,
+            took,
+            detail: detail.to_vec(),
+        };
+        if let Err(e) = crom::modes::log(&self.domain, &event) {
+            eprintln!("cromd: modes: cannot keep the history: {e}");
+        }
+        let mut line = format!(
+            "cromd: mode: {} -> {to} ({cause}): {} in {} ms",
+            from.unwrap_or("(none)"),
+            phase.word(),
+            took.as_millis()
+        );
+        for d in detail {
+            line.push_str(&format!("; {d}"));
+        }
+        eprintln!("{line}");
+        if let Some(mode) = &self.current {
+            if let Err(e) = self.said.set(&crom::msg::StdString::new(mode.clone())) {
+                eprintln!("cromd: modes: cannot say the mode on {TOPIC}: {e}");
+            }
+        }
+    }
+}

@@ -274,3 +274,57 @@ fn without_a_daemon_only_this_machine_is_seen_and_it_is_said() {
     drop(c);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn the_modes_of_another_machine_are_seen_and_changed_through_the_daemons() {
+    use crom::modes::{Phase, Table};
+    let (a, b) = two_machines();
+    let table = Table::decode("mode\ton\nmode\toff\n").unwrap();
+    table.write(&b.domain).unwrap();
+    crom_shm::Epoch::open(b.domain.shm_dir()).unwrap().ring_daemon();
+    // Seen from A: B's modes, the one it is in, and nothing of A (it has none).
+    let look = eventually("A to see B's modes", || {
+        remote::modes(&a.domain, None, false)
+            .ok()
+            .and_then(|l| l.into_iter().next())
+            .filter(|l| l.status.as_ref().is_some_and(|s| s.phase == Phase::Reached))
+    });
+    assert_eq!((look.host.as_str(), &look.table), ("robot-b", &table));
+    assert_eq!(look.status.unwrap().asked, "on");
+    assert!(look.log.is_empty(), "not asked for");
+
+    // Changed from A, without naming B: the only machine with modes.
+    let (host, number) = remote::mode_set(&a.domain, None, "off", "test on robot-a").unwrap();
+    assert_eq!(host, "robot-b");
+    let status = eventually("B to reach off", || {
+        remote::modes(&a.domain, Some("robot-b"), false)
+            .ok()
+            .and_then(|l| l.into_iter().next())
+            .and_then(|l| l.status)
+            .filter(|s| s.number >= number && s.phase == Phase::Reached)
+    });
+    assert_eq!((status.asked.as_str(), status.cause.as_str()), ("off", "test on robot-a"));
+    // Its history, from A.
+    let log = remote::modes(&a.domain, Some("robot-b"), true).unwrap().remove(0).log;
+    let changes: Vec<(Option<String>, String)> = log.into_iter().map(|e| (e.from, e.to)).collect();
+    assert_eq!(changes, [(None, "on".to_string()), (Some("on".to_string()), "off".to_string())]);
+
+    // What cannot be: a mode B does not have, a machine that is not there.
+    let e = remote::mode_set(&a.domain, None, "flying", "test").unwrap_err();
+    assert_eq!(e, "no mode 'flying' on robot-b (there are: on, off)");
+    let e = remote::modes(&a.domain, Some("ghost"), false).unwrap_err();
+    assert!(e.starts_with("no machine called ghost in the domain (there are: robot-a, robot-b)"), "{e}");
+    // With modes on both, which one must be said; named, each its own.
+    table.write(&a.domain).unwrap();
+    crom_shm::Epoch::open(a.domain.shm_dir()).unwrap().ring_daemon();
+    eventually("A to keep its own modes", || {
+        crom::modes::Status::read(&a.domain).filter(|s| s.phase == Phase::Reached)
+    });
+    let e = remote::mode_set(&b.domain, None, "off", "test").unwrap_err();
+    assert_eq!(e, "several machines have modes (robot-a, robot-b): say which with --machine");
+    let (host, _) = remote::mode_set(&b.domain, Some("robot-a"), "off", "test on robot-b").unwrap();
+    assert_eq!(host, "robot-a");
+    eventually("A to reach off", || {
+        crom::modes::Status::read(&a.domain).filter(|s| s.asked == "off" && s.phase == Phase::Reached)
+    });
+}

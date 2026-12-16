@@ -71,6 +71,8 @@ mod param_file;
 pub mod yaml {
     pub use crate::param_file::{parse, quoted, unquoted, Node as Yaml};
 }
+pub mod manage;
+pub mod modes;
 mod rate;
 mod record;
 mod remap;

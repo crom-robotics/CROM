@@ -311,6 +311,40 @@ machine of a file with several; `--timeout S` gives each process more time to de
 itself. `crom ps` shows each activity's place in its role (`[order sense_to_drive #2,
 +20 ms]`, `[on /goals]`, and `relayed` when the one before runs in the same process).
 
+## `crom mode`
+
+```
+$ crom mode load modes.system.yaml
+crom check: 4 components in 4 processes
+fine: 0 errors, 0 warnings
+  1. nominal (initial): /lidar, /camera, /pilot
+      /pilot max_speed=1.0
+  2. degraded: /lidar, /pilot
+      /pilot max_speed=0.3
+  3. safe_stop (safe): /stopper
+  when lost /camera -> degraded
+  when stale /scan 300ms -> safe_stop
+cromd takes them now and goes to nominal
+$ crom mode set degraded
+degraded: reached
+$ crom mode log
+2026-12-16 06:21:55 UTC  (none) -> nominal  start  reached in 48 ms
+2026-12-16 06:21:59 UTC  nominal -> degraded  crom mode set (ana@laptop)  reached in 19 ms
+2026-12-16 06:22:00 UTC  degraded -> safe_stop  rule stale /scan 300ms: nothing new for 301 ms  reached in 46 ms
+```
+
+The `modes:` of a system file ([deploy](deploy.md#modes-of-the-system-modes)), kept by the
+daemon of this computer. `crom mode load [<file>]` runs `crom check` first and gives them
+to the domain only if they fit; the daemon goes to the initial mode at once. `crom mode`
+says the mode it is in, why, and every mode; `crom ps` says it in its first line. `crom
+mode set <mode>` asks for a change and waits to say how it went: reached, or not reached
+and why (a failure goes to the safe mode, and says which component did not follow and
+where each one stayed); it exits with an error when the mode asked for is not the one
+reached. Up is only by request; rules only go down. `crom mode log` shows the last 20
+changes (`--all`, `-f` to follow): when, from and to, why, how it ended and how long it
+took. `crom mode clear` takes the modes away; the components are left as they are. The
+mode is on `/crom/mode` too: `ros2 topic echo /crom/mode`.
+
 ## `crom topic echo` and `crom topic hz`
 
 They read the messages, so unlike the commands above they join the topic as a reader.

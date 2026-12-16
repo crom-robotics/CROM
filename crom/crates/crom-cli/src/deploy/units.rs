@@ -123,6 +123,10 @@ pub fn cromd_script(system: &System, machine: &Machine) -> String {
             if system.closed {
                 flags.push_str(&format!(" --sealed \"$release/crom.sealed.yaml\" --machine {}", quoted(&machine.name)));
             }
+            // Its modes, kept by the daemon from the start (D-105).
+            if system.modes.is_some() && system.modes_machine.as_deref() == Some(machine.name.as_str()) {
+                flags.push_str(" --modes \"$release/crom.modes\"");
+            }
             for (flag, list) in [("--export", &machine.export), ("--import", &machine.import)] {
                 if let Some(names) = list {
                     flags.push_str(&format!(" {flag} '{}'", names.join(",")));

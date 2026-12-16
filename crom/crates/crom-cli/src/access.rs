@@ -41,6 +41,9 @@ pub struct Rights {
     pub serve: Vec<String>,
     /// Components (of any machine) whose ports it may point elsewhere (`crom remap`).
     pub rewire: Vec<String>,
+    /// Machines whose mode it may change (`crom mode set --machine`, D-105). Seeing the
+    /// modes of any is for every member.
+    pub modes: Vec<String>,
 }
 
 /// The rights of the restricted machines, by name.
@@ -90,6 +93,13 @@ pub fn rewire_keys(pattern: &str) -> String {
     format!("@crom_rewire/*/*/{}{deeper}", chunks.join("/"))
 }
 
+/// The key expressions of changing the mode of the machines of a pattern (see
+/// `cromd::rewire`): `@crom_modes/<domain>/<session>/<machine>/set`.
+pub fn modes_keys(pattern: &str) -> String {
+    let machine = if pattern == "*" { "*".to_string() } else { pattern.replace('*', "$*") };
+    format!("@crom_modes/*/*/{machine}/set")
+}
+
 /// The `access_control` entry of a Zenoh configuration: `restricted` may do what it lists,
 /// `others` (the names of the other members) everything.
 pub fn control(restricted: &Access, others: &[String]) -> String {
@@ -104,19 +114,33 @@ pub fn control(restricted: &Access, others: &[String]) -> String {
     rule(&mut rules, "rewire_answer", "\"declare_queryable\", \"reply\"", "\"ingress\"", &["@crom_rewire/**".into()]);
     rule(&mut rules, "rewire_asked", "\"query\"", "\"egress\"", &["@crom_rewire/**".into()]);
     rule(&mut rules, "rewire_all", ALL_MESSAGES, "\"ingress\", \"egress\"", &["@crom_rewire/**".into()]);
+    // Modes: every daemon answers for its own; every member may see them; who may change
+    // them is by machine.
+    rule(&mut rules, "modes_answer", "\"declare_queryable\", \"reply\"", "\"ingress\"", &["@crom_modes/**".into()]);
+    rule(&mut rules, "modes_asked", "\"query\"", "\"egress\"", &["@crom_modes/**".into()]);
+    rule(&mut rules, "modes_look", "\"query\"", "\"ingress\"", &["@crom_modes/*/*/*/look".into()]);
+    rule(
+        &mut rules,
+        "modes_seen",
+        "\"reply\", \"declare_queryable\"",
+        "\"egress\"",
+        &["@crom_modes/*/*/*/look".into()],
+    );
+    rule(&mut rules, "modes_all", ALL_MESSAGES, "\"ingress\", \"egress\"", &["@crom_modes/**".into()]);
     // Every member by name: Zenoh does not match names any more beside a subject for anybody.
     let everybody: Vec<String> = others.iter().chain(restricted.keys()).map(|n| format!("\"{n}\"")).collect();
     let _ = writeln!(subjects, "      {{ id: \"members\", cert_common_names: [{}] }},", everybody.join(", "));
     let _ = writeln!(
         policies,
-        "      {{ id: \"graph\", rules: [\"graph\", \"rewire_answer\", \"rewire_asked\"], subjects: [\"members\"] }},"
+        "      {{ id: \"graph\", rules: [\"graph\", \"rewire_answer\", \"rewire_asked\", \"modes_answer\", \"modes_asked\", \
+         \"modes_look\", \"modes_seen\"], subjects: [\"members\"] }},"
     );
     if !others.is_empty() {
         let names: Vec<String> = others.iter().map(|n| format!("\"{n}\"")).collect();
         let _ = writeln!(subjects, "      {{ id: \"unrestricted\", cert_common_names: [{}] }},", names.join(", "));
         let _ = writeln!(
             policies,
-            "      {{ id: \"unrestricted\", rules: [\"everything\", \"rewire_all\"], subjects: [\"unrestricted\"] }},"
+            "      {{ id: \"unrestricted\", rules: [\"everything\", \"rewire_all\", \"modes_all\"], subjects: [\"unrestricted\"] }},"
         );
     }
     for (i, (machine, r)) in restricted.iter().enumerate() {
@@ -145,6 +169,11 @@ pub fn control(restricted: &Access, others: &[String]) -> String {
         let rewire: Vec<String> = r.rewire.iter().map(|n| rewire_keys(n)).collect();
         add(&mut rules, "rewire_in", "\"query\"", "\"ingress\"", rewire.clone());
         add(&mut rules, "rewire_out", "\"reply\", \"declare_queryable\"", "\"egress\"", rewire);
+        // Changing the mode of the machines it is allowed, and their answers.
+        let modes: Vec<String> = r.modes.iter().map(|m| modes_keys(m)).collect();
+        add(&mut rules, "modes_in", "\"query\"", "\"ingress\"", modes.clone());
+        // The daemons that answer are announced to it, as for rewiring.
+        add(&mut rules, "modes_out", "\"reply\", \"declare_queryable\"", "\"egress\"", modes);
         let _ = writeln!(subjects, "      {{ id: \"m{i}\", cert_common_names: [\"{machine}\"] }},");
         if !ids.is_empty() {
             let _ = writeln!(policies, "      {{ id: \"m{i}\", rules: [{}], subjects: [\"m{i}\"] }},", ids.join(", "));
@@ -174,6 +203,7 @@ pub fn describe(restricted: &Access) -> String {
             ("call", &r.call),
             ("serve", &r.serve),
             ("rewire", &r.rewire),
+            ("modes", &r.modes),
         ] {
             let list = if names.is_empty() { "nothing".to_string() } else { names.join(", ") };
             let _ = writeln!(out, "{machine} {what} {list}");
@@ -196,6 +226,13 @@ mod tests {
     }
 
     #[test]
+    fn machines_become_the_keys_of_changing_their_mode() {
+        assert_eq!(modes_keys("robot"), "@crom_modes/*/*/robot/set");
+        assert_eq!(modes_keys("*"), "@crom_modes/*/*/*/set");
+        assert_eq!(modes_keys("robot*"), "@crom_modes/*/*/robot$*/set");
+    }
+
+    #[test]
     fn names_become_the_keys_of_their_data() {
         assert_eq!(keys("/odom"), "*/odom/$*dds_$*/*/**");
         assert_eq!(keys("/robot/cmd_vel"), "*/robot/cmd_vel/$*dds_$*/*/**");
@@ -215,6 +252,7 @@ mod tests {
                 call: vec!["/navigate".into()],
                 serve: vec![],
                 rewire: vec!["/nav/*".into(), "/listener".into()],
+                modes: vec!["robot".into()],
             },
         );
         let text = control(&access, &["robot".into(), "base".into()]);
@@ -229,10 +267,20 @@ mod tests {
         assert!(text.contains("id: \"m0_rewire_in\", permission: \"allow\", messages: [\"query\"], flows: [\"ingress\"], key_exprs: [\"@crom_rewire/*/*/nav/*/**\", \"@crom_rewire/*/*/listener\"]"), "{text}");
         assert!(text.contains("id: \"m0_rewire_out\""), "{text}");
         assert!(
-            text.contains("rules: [\"graph\", \"rewire_answer\", \"rewire_asked\"], subjects: [\"members\"]"),
+            text.contains(
+                "rules: [\"graph\", \"rewire_answer\", \"rewire_asked\", \"modes_answer\", \"modes_asked\", \
+                 \"modes_look\", \"modes_seen\"], subjects: [\"members\"]"
+            ),
             "{text}"
         );
-        assert!(text.contains("rules: [\"everything\", \"rewire_all\"], subjects: [\"unrestricted\"]"), "{text}");
+        assert!(
+            text.contains("rules: [\"everything\", \"rewire_all\", \"modes_all\"], subjects: [\"unrestricted\"]"),
+            "{text}"
+        );
+        // Modes: everybody sees them; changing them is for the machines named.
+        assert!(text.contains("id: \"modes_look\", permission: \"allow\", messages: [\"query\"], flows: [\"ingress\"], key_exprs: [\"@crom_modes/*/*/*/look\"]"), "{text}");
+        assert!(text.contains("id: \"m0_modes_in\", permission: \"allow\", messages: [\"query\"], flows: [\"ingress\"], key_exprs: [\"@crom_modes/*/*/robot/set\"]"), "{text}");
+        assert!(text.contains("id: \"m0_modes_out\""), "{text}");
 
         assert!(text.contains("{ id: \"members\", cert_common_names: [\"robot\", \"base\", \"laptop\"] }"), "{text}");
         // Nobody else: nothing but the graph for the restricted, and no unrestricted subject.
@@ -264,7 +312,7 @@ mod tests {
         );
         assert_eq!(
             describe(&access),
-            "laptop publish /a, /b\nlaptop subscribe nothing\nlaptop call nothing\nlaptop serve nothing\nlaptop rewire /nav/*\n"
+            "laptop publish /a, /b\nlaptop subscribe nothing\nlaptop call nothing\nlaptop serve nothing\nlaptop rewire /nav/*\nlaptop modes nothing\n"
         );
     }
 }
