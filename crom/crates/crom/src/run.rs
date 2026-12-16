@@ -1439,7 +1439,7 @@ impl Cycle {
                 }
                 // Whoever asks these cycles for a transition is told at once that it is
                 // not theirs to make: the life cycle is asked of the component.
-                if let Some((seq, _)) = self.status.as_ref().and_then(|status| status.pending()) {
+                if let Some((seq, _)) = self.status.as_ref().and_then(|status| status.take()) {
                     self.answer(Asker::Mailbox(seq), TRANSITION_INVALID);
                 }
             } else if let Some(transition) = self.next_transition() {
@@ -1670,7 +1670,7 @@ impl Cycle {
                 (Asker::Startup, first)
             } else if let Some(reaction) = self.reaction.take() {
                 (Asker::Reaction, reaction)
-            } else if let Some((seq, code)) = self.status.as_ref().and_then(|status| status.pending()) {
+            } else if let Some((seq, code)) = self.status.as_ref().and_then(|status| status.take()) {
                 let Some(transition) = Transition::from_code(code) else {
                     self.answer(Asker::Mailbox(seq), TRANSITION_UNKNOWN);
                     continue;

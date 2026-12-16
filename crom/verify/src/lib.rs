@@ -19,6 +19,8 @@
 //!   `RUSTFLAGS="--cfg loom"`.
 //! - `tests/loom_ring.rs`: every interleaving of the mailbox ring (loom), the same way.
 //! - `tests/ring_model.rs`: random sends and takes of the ring against a queue (proptest).
+//! - `tests/loom_request.rs`: every interleaving of a request to a component and its
+//!   withdrawal (loom, D-108).
 //!
 //! The protocol source is compiled here a second time so that, under `cfg(loom)`,
 //! its atomics are loom's. `crom-shm` itself never depends on loom.
@@ -30,3 +32,7 @@ pub mod protocol;
 #[allow(missing_docs, dead_code)]
 #[path = "../../crates/crom-shm/src/ring.rs"]
 pub mod ring;
+
+#[allow(missing_docs, dead_code)]
+#[path = "../../crates/crom-shm/src/request.rs"]
+pub mod request;

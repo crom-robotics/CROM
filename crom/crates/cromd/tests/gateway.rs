@@ -2337,3 +2337,54 @@ fn a_mode_goes_safe_when_a_topic_turns_stale_or_a_change_is_refused() {
         t.join().unwrap();
     }
 }
+
+#[test]
+fn a_change_that_takes_longer_than_it_may_goes_safe_and_safe_stays_as_it_is() {
+    use crom::State::{Active, Inactive};
+    let f = Fixture::new();
+    let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+    // A component whose step takes 1 s: a transition asked of it waits for the step to end.
+    let mut slow = Component::builder("slow").domain(domain.clone()).build().unwrap();
+    let slow = std::thread::spawn(move || {
+        let _ = slow.run(crom::Schedule::hz(1.0).unwrap(), (), |_, _| {
+            std::thread::sleep(Duration::from_millis(1000));
+            Ok(())
+        });
+    });
+    let stopper = runner(&f, "stopper", Arc::new(Mutex::new(0.0)));
+    for n in ["/slow", "/stopper"] {
+        eventually(&format!("{n} to run"), || life(&domain, n).filter(|s| *s == Active));
+    }
+    // fast has /slow off; safe has it on again, with the stopper. 300 ms for a change.
+    crom::modes::Table::decode(
+        "mode\tnormal\nactive\tnormal\t/slow\n\
+         mode\tfast\n\
+         mode\tsafe_stop\nactive\tsafe_stop\t/slow\nactive\tsafe_stop\t/stopper\n\
+         within\t300000000\n",
+    )
+    .unwrap()
+    .write(&domain)
+    .unwrap();
+    crom_shm::Epoch::open(domain.shm_dir()).unwrap().ring_daemon();
+    mode_is(&domain, 0, "normal");
+    assert_eq!(life(&domain, "/stopper"), Some(Inactive));
+
+    // Deactivating /slow takes until its step ends: longer than 300 ms. The request is
+    // withdrawn (D-108), the change goes safe, and nothing comes late.
+    ask_mode(&domain, 1, "fast");
+    let s = mode_is(&domain, 1, "safe_stop");
+    assert!(s.cause.starts_with("failed going to fast: /slow"), "{}", s.cause);
+    assert!(s.cause.contains("withdrawn, it will not be done"), "{}", s.cause);
+    assert_eq!(life(&domain, "/stopper"), Some(Active));
+    // Past its step: the withdrawn deactivation never happens; safe stays as it is.
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(life(&domain, "/slow"), Some(Active), "a withdrawn transition was made late");
+    assert_eq!(crom::modes::Status::read(&domain).unwrap().asked, "safe_stop");
+
+    crom::modes::Table::remove(&domain).unwrap();
+    for n in ["/slow", "/stopper"] {
+        let _ = crom::manage::transition(&domain, n, crom::Transition::Shutdown, Duration::from_secs(3));
+    }
+    slow.join().unwrap();
+    stopper.join().unwrap();
+}

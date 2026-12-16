@@ -312,13 +312,11 @@ fn requests_reach_the_component_and_come_back_answered() {
     let dir = TestDir::new("status-request");
     let writer = StatusWriter::create(dir.path(), "/node").unwrap();
     let path = writer.path().to_path_buf();
-    assert_eq!(writer.pending(), None);
-    // Nobody answers: the requester gives up, and its request stays for the component.
+    assert_eq!(writer.take(), None);
+    // Nobody takes it: the requester gives up and withdraws it; it is never done (D-108).
     let error = request(&path, 7, Duration::from_millis(30)).unwrap_err();
     assert!(matches!(error, RequestError::Timeout), "{error}");
-    assert_eq!(writer.pending(), Some((1, 7)));
-    writer.complete(1, 0);
-    assert_eq!(writer.pending(), None);
+    assert_eq!(writer.take(), None, "a withdrawn request reached the component");
 
     // Several requesters at once: each one gets the answer to its own request.
     let done = AtomicBool::new(false);
@@ -337,7 +335,7 @@ fn requests_reach_the_component_and_come_back_answered() {
         let mut last = 1;
         while served < 200 {
             // The component, between two cycles: twice the code is the answer.
-            if let Some((seq, code)) = writer.pending() {
+            if let Some((seq, code)) = writer.take() {
                 assert!(seq > last, "a request was seen twice or went back: {seq} after {last}");
                 last = seq;
                 writer.complete(seq, code * 2);
@@ -352,7 +350,7 @@ fn requests_reach_the_component_and_come_back_answered() {
             }
         }
     });
-    assert_eq!(writer.pending(), None);
+    assert_eq!(writer.take(), None);
     assert!(done.load(Ordering::Relaxed));
 
     // A requester that died holding the mailbox does not block the next one.
@@ -381,4 +379,89 @@ fn requests_reach_the_component_and_come_back_answered() {
     assert!(matches!(request(&stuck, 3, Duration::from_millis(30)), Err(RequestError::NotAStatus)));
     std::fs::remove_file(&stuck).unwrap();
     assert!(matches!(request(&stuck, 3, Duration::from_millis(30)), Err(RequestError::Io(_))));
+}
+
+#[test]
+fn a_request_out_of_time_is_withdrawn_or_known_to_be_under_way() {
+    use crom_shm::request_within;
+    let dir = TestDir::new("status-withdraw");
+    let writer = StatusWriter::create(dir.path(), "/node").unwrap();
+    let path = writer.path().to_path_buf();
+    std::thread::scope(|scope| {
+        // Taken and not finished in time: under way; the requester does not withdraw it.
+        let asker = scope.spawn(|| request(&path, 5, Duration::from_millis(200)));
+        let (seq, code) = loop {
+            if let Some(taken) = writer.take() {
+                break taken;
+            }
+            std::thread::yield_now();
+        };
+        assert_eq!(code, 5);
+        assert!(matches!(asker.join().unwrap(), Err(RequestError::InProgress)));
+        // A new request is not posted over it: it waits, and in time it is busy.
+        let error = request(&path, 6, Duration::from_millis(50)).unwrap_err();
+        assert!(matches!(error, RequestError::Busy), "{error}");
+        assert_eq!(writer.take(), None, "nothing was posted over the one under way");
+        writer.complete(seq, 50);
+        // Taken, and finished within the grace: its answer.
+        let asker = scope.spawn(|| request_within(&path, 8, Duration::from_millis(50), Duration::from_secs(10)));
+        let (seq, _) = loop {
+            if let Some(taken) = writer.take() {
+                break taken;
+            }
+            std::thread::yield_now();
+        };
+        std::thread::sleep(Duration::from_millis(150));
+        writer.complete(seq, 80);
+        assert_eq!(asker.join().unwrap().unwrap(), 80);
+    });
+    // In a race: a withdrawn request is never taken, and what is taken is exactly what was
+    // answered or said to be under way (a busy one was never posted).
+    use std::collections::BTreeSet;
+    let (mut withdrawn, mut under_way, mut answered) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let stop = AtomicBool::new(false);
+    let taken = std::thread::scope(|scope| {
+        let component = scope.spawn(|| {
+            let mut taken = BTreeSet::new();
+            let mut turn = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                // Between two cycles, now and then: some requests time out before.
+                turn += 1;
+                std::thread::sleep(Duration::from_micros(turn % 5 * 80));
+                if let Some((seq, code)) = writer.take() {
+                    taken.insert(code);
+                    writer.complete(seq, code);
+                }
+                std::thread::yield_now();
+            }
+            taken
+        });
+        for code in 0..300u64 {
+            match request(&path, code, Duration::from_micros(code % 7 * 50)) {
+                Ok(result) => {
+                    assert_eq!(result, code);
+                    answered.insert(code);
+                }
+                Err(RequestError::Timeout) => {
+                    withdrawn.insert(code);
+                }
+                Err(RequestError::InProgress) => {
+                    under_way.insert(code);
+                }
+                Err(RequestError::Busy) => {}
+                Err(e) => panic!("{e}"),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        stop.store(true, Ordering::Relaxed);
+        component.join().unwrap()
+    });
+    assert!(
+        taken.is_disjoint(&withdrawn),
+        "withdrawn and done: {:?}",
+        taken.intersection(&withdrawn).collect::<Vec<_>>()
+    );
+    let said: BTreeSet<u64> = answered.union(&under_way).copied().collect();
+    assert_eq!(taken, said);
+    // Every interleaving of the two is checked by verify/tests/loom_request.rs.
 }

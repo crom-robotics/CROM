@@ -640,4 +640,8 @@ written to be driven: see the tutorial.)
 two cycles (at least twenty times per second), and waits for the answer for `--timeout`
 seconds (5 by default). It prints the change (`/heater: inactive -> active`), or fails with
 the reason: the transition does not start from the state the component is in, the component
-refused it, or it did not answer. The step of a component only runs while it is active.
+refused it, or it did not answer. Out of time, it is never left behind: if the component
+had not taken the request it is withdrawn ("withdrawn, it will not be done"), and if it
+had, `set` says the component is still doing it (its end shows in `crom lifecycle get`). A
+request is never put over one still being done. The step of a component only runs while it
+is active.

@@ -28,7 +28,7 @@ coverage-lcov = "tools/cargo.sh llvm-cov --workspace --lcov --output-path lcov.i
 fmt-check = "tools/cargo.sh fmt --all --check && CROM_PKG=crom_bench tools/cargo.sh fmt --check"
 # Heavy verification of the store, in a crate outside the released workspace
 verify-model = "tools/cargo.sh test --manifest-path verify/Cargo.toml --test model"
-verify-loom = { cmd = "tools/cargo.sh test --manifest-path verify/Cargo.toml --release --test loom", env = { RUSTFLAGS = "--cfg loom", LOOM_MAX_PREEMPTIONS = "3", CARGO_TARGET_DIR = "verify/target-loom" } }
+verify-loom = { cmd = "tools/cargo.sh test --manifest-path verify/Cargo.toml --release --test loom --test loom_ring --test loom_request", env = { RUSTFLAGS = "--cfg loom", LOOM_MAX_PREEMPTIONS = "3", CARGO_TARGET_DIR = "verify/target-loom" } }
 # Generated message code: compiled for every installed interface and checked against ROS
 verify-gen = "tools/cargo.sh test --manifest-path gentest/Cargo.toml"
 # Tests against real ROS 2 nodes (own router on a private port)

@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
 const MAGIC: u32 = 0x5453_5243; // "CRST"
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const SIZE: usize = 4096;
 const EXTENSION: &str = "status";
 /// Longest component name a status file holds.
@@ -43,11 +43,11 @@ const OFF_NAME_LEN: usize = 32;
 const OFF_NAME: usize = 40;
 const OFF_WORDS: usize = 304;
 const WORDS: usize = 15;
-// The mailbox for requests to the component: who holds it, the request, and the answer.
+// The mailbox for requests to the component: who holds it, the state of the request
+// (`crate::request`: number and phase), its code, and the answer. 536 is not used.
 const OFF_CLAIM: usize = 512;
-const OFF_REQUEST_SEQ: usize = 520;
+const OFF_REQUEST_STATE: usize = 520;
 const OFF_REQUEST_CODE: usize = 528;
-const OFF_DONE_SEQ: usize = 536;
 const OFF_RESULT: usize = 544;
 // Lockstep: the number that names these cycles, the instant their next cycle is due, and
 // what the clock said (its sequence) when that was written.
@@ -269,18 +269,16 @@ impl StatusWriter {
         seq.fetch_add(1, SeqCst);
     }
 
-    /// A request somebody left for the component and that was not answered yet: its
-    /// number and its code. No system call.
-    pub fn pending(&self) -> Option<(u64, u64)> {
-        let seq = self.word64(OFF_REQUEST_SEQ).load(SeqCst);
-        (seq != self.word64(OFF_DONE_SEQ).load(SeqCst)).then(|| (seq, self.word64(OFF_REQUEST_CODE).load(SeqCst)))
+    /// Takes the request somebody left for the component, if any: its number and its
+    /// code. Taken, it is the component's to do and answer; its requester can no longer
+    /// withdraw it (D-108). No system call.
+    pub fn take(&self) -> Option<(u64, u64)> {
+        crate::request::take(self.word64(OFF_REQUEST_STATE), self.word64(OFF_REQUEST_CODE))
     }
 
-    /// Answers request `seq` with `result`.
+    /// Answers request `seq`, which it took, with `result`.
     pub fn complete(&self, seq: u64, result: u64) {
-        self.word64(OFF_RESULT).store(result, SeqCst);
-        // Last: whoever asked takes the answer as there from here on.
-        self.word64(OFF_DONE_SEQ).store(seq, SeqCst);
+        crate::request::complete(self.word64(OFF_REQUEST_STATE), self.word64(OFF_RESULT), seq, result);
     }
 
     /// Where the file is.
@@ -313,8 +311,11 @@ pub enum RequestError {
     Dead,
     /// Somebody else is asking it something and did not finish in time.
     Busy,
-    /// The component did not answer in time.
+    /// The component did not take it in time, and it was withdrawn: it will never be done.
     Timeout,
+    /// The component took it and did not finish in time: it is being done, and its end
+    /// is seen in the state of the component.
+    InProgress,
     /// The file could not be opened or mapped.
     Io(std::io::Error),
 }
@@ -325,7 +326,8 @@ impl std::fmt::Display for RequestError {
             Self::NotAStatus => write!(f, "not the status of a component"),
             Self::Dead => write!(f, "the component is gone"),
             Self::Busy => write!(f, "somebody else is asking the component something"),
-            Self::Timeout => write!(f, "the component did not answer in time"),
+            Self::Timeout => write!(f, "the component did not take it in time: withdrawn, it will not be done"),
+            Self::InProgress => write!(f, "the component is still doing it"),
             Self::Io(e) => write!(f, "{e}"),
         }
     }
@@ -334,11 +336,24 @@ impl std::fmt::Display for RequestError {
 impl std::error::Error for RequestError {}
 
 /// Asks the component whose status is at `path` to do `code`, and waits for its answer
-/// for at most `timeout`. The component looks at its requests between two cycles.
+/// for at most `timeout`. The component looks at its requests between two cycles. Not
+/// taken in time, the request is withdrawn ([`RequestError::Timeout`]: it will never be
+/// done); taken and not finished, it is [`RequestError::InProgress`] (D-108).
 ///
 /// Requests from several processes are served one at a time; a requester that dies
 /// in the middle does not block the others.
 pub fn request(path: &Path, code: u64, timeout: std::time::Duration) -> std::result::Result<u64, RequestError> {
+    request_within(path, code, timeout, std::time::Duration::ZERO)
+}
+
+/// Like [`request`], and once the component took the request, waits up to `grace` more
+/// for it to finish before saying it is in progress.
+pub fn request_within(
+    path: &Path,
+    code: u64,
+    timeout: std::time::Duration,
+    grace: std::time::Duration,
+) -> std::result::Result<u64, RequestError> {
     let file = OpenOptions::new().read(true).write(true).open(path).map_err(RequestError::Io)?;
     if file.metadata().map_err(RequestError::Io)?.len() < SIZE as u64 {
         return Err(RequestError::NotAStatus);
@@ -378,22 +393,56 @@ pub fn request(path: &Path, code: u64, timeout: std::time::Duration) -> std::res
         }
         std::thread::sleep(pause);
     }
-    // What a requester that died left unanswered is not ours: the next number is.
-    let seq = word64(OFF_REQUEST_SEQ).load(SeqCst).max(word64(OFF_DONE_SEQ).load(SeqCst)) + 1;
-    word64(OFF_REQUEST_CODE).store(code, SeqCst);
-    word64(OFF_REQUEST_SEQ).store(seq, SeqCst);
-    let outcome = loop {
-        if word64(OFF_DONE_SEQ).load(SeqCst) == seq {
-            break Ok(word64(OFF_RESULT).load(SeqCst));
+    let (state, result) = (word64(OFF_REQUEST_STATE), word64(OFF_RESULT));
+    let outcome = (|| {
+        // Never over a request being done (or left posted by a requester that died, which
+        // the component will do): it is waited for, within the time of this one.
+        let seq = loop {
+            if let Some(seq) = crate::request::next(state) {
+                break seq;
+            }
+            if !alive() {
+                return Err(RequestError::Dead);
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(RequestError::Busy);
+            }
+            std::thread::sleep(pause);
+        };
+        crate::request::post(state, word64(OFF_REQUEST_CODE), seq, code);
+        loop {
+            if let Some(answered) = crate::request::answer(state, result, seq) {
+                return Ok(answered);
+            }
+            if !alive() {
+                return Err(RequestError::Dead);
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(pause);
         }
-        if !alive() {
-            break Err(RequestError::Dead);
+        // Out of time: taken back, unless the component is doing it.
+        match crate::request::withdraw(state, result, seq) {
+            crate::request::Withdrawn::Yes => Err(RequestError::Timeout),
+            crate::request::Withdrawn::Answered(answered) => Ok(answered),
+            crate::request::Withdrawn::Taken => {
+                let until = std::time::Instant::now() + grace;
+                loop {
+                    if let Some(answered) = crate::request::answer(state, result, seq) {
+                        return Ok(answered);
+                    }
+                    if !alive() {
+                        return Err(RequestError::Dead);
+                    }
+                    if std::time::Instant::now() >= until {
+                        return Err(RequestError::InProgress);
+                    }
+                    std::thread::sleep(pause);
+                }
+            }
         }
-        if std::time::Instant::now() >= deadline {
-            break Err(RequestError::Timeout);
-        }
-        std::thread::sleep(pause);
-    };
+    })();
     // Released only if it is still ours.
     let _ = claim.compare_exchange(token, 0, SeqCst, SeqCst);
     outcome
