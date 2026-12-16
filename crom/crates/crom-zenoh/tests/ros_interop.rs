@@ -123,19 +123,34 @@ impl Ros {
         )
     }
 
-    // Runs a `ros2` CLI command to completion, with a hard time limit. Returns its stdout.
+    // Runs a `ros2` CLI command to completion, with a hard time limit. Returns its stdout; if the
+    // command fails, the test fails with its status and stderr, so a broken ROS install says why.
     fn cli(&self, args: &[&str]) -> String {
         let ros2 = prefixes().into_iter().map(|p| p.join("bin").join("ros2")).find(|p| p.is_file()).expect("ros2 CLI");
         let mut child =
-            Proc(self.command(ros2).args(args).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("ros2"));
-        let stdout = child.0.stdout.take().unwrap();
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = std::io::Read::read_to_string(&mut BufReader::new(stdout), &mut text);
-            let _ = tx.send(text);
-        });
-        rx.recv_timeout(TIMEOUT).unwrap_or_else(|_| panic!("ros2 {args:?} did not finish"))
+            Proc(self.command(ros2).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("ros2"));
+        let read_all = |stream: Box<dyn std::io::Read + Send>| {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = std::io::Read::read_to_string(&mut BufReader::new(stream), &mut text);
+                let _ = tx.send(text);
+            });
+            rx
+        };
+        let stdout = read_all(Box::new(child.0.stdout.take().unwrap()));
+        let stderr = read_all(Box::new(child.0.stderr.take().unwrap()));
+        let deadline = Instant::now() + TIMEOUT;
+        let status = loop {
+            if let Some(status) = child.0.try_wait().expect("ros2 status") {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "ros2 {args:?} did not finish");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let stderr = stderr.recv_timeout(TIMEOUT).unwrap_or_default();
+        assert!(status.success(), "ros2 {args:?} failed ({status}):\n{stderr}");
+        stdout.recv_timeout(TIMEOUT).unwrap_or_else(|_| panic!("ros2 {args:?} kept its output open"))
     }
 
     fn session(&self) -> Session {

@@ -42,6 +42,16 @@ jobs:
           apt-get update && apt-get upgrade -y --no-install-recommends
           rosdep update --rosdistro rolling
           rosdep install --from-paths . --ignore-src -y --rosdistro rolling
+          # Rolling's rclpy needs a module of rosidl_generator_py 0.29 that the packages lack yet:
+          # add that one file, pinned. Does nothing once the packages agree.
+          source /opt/ros/rolling/setup.bash
+          if ! python3 -c 'import rosidl_generator_py.interface_base_classes' 2>/dev/null; then
+            d=$(python3 -c 'import os, rosidl_generator_py as m; print(os.path.dirname(m.__file__))')
+            curl -sSfL -o "$d/interface_base_classes.py" \
+              https://raw.githubusercontent.com/ros2/rosidl_python/0.29.0/rosidl_generator_py/rosidl_generator_py/interface_base_classes.py
+            echo "0c0bd3614c48e6be648d12cdfeffce817135c6229155f34b4e3c29352c859dd2  $d/interface_base_classes.py" | sha256sum -c
+            ros2 --help > /dev/null
+          fi
       - &user
         name: Unprivileged user, with Rust if the job asks for it
         shell: bash
