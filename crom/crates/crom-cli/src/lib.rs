@@ -44,6 +44,7 @@ pub mod monitor;
 pub mod observe;
 pub mod param;
 pub mod restart;
+pub mod sbom;
 pub mod seal;
 pub mod security;
 pub mod shell;
@@ -151,6 +152,9 @@ usage: crom <command>
   restart load [<file>] [--timeout S]  check the system (crom check) and give its restarts
                                     (restart:) to the domain
   restart clear                     nothing restarted: what falls stays down
+  sbom [<system file>] [--machine M] [-o FILE]
+                                    what CROM (and the environment of a machine of a system)
+                                    is made of, as an SPDX 2.3 document
   fault <topic> drop <n>%|every <n> | stop <time> | corrupt | stamp <+-time> | delay <time>
   fault <component> slow <time> | stall | refuse <transition> | kill
                                     a fault on purpose, for the components that accept
@@ -765,6 +769,8 @@ pub enum Command {
     Mode(mode::Request),
     /// `crom restart ...` (D-112).
     Restart(restart::Request),
+    /// `crom sbom ...` (D-114).
+    Sbom(sbom::Request),
     /// `crom fault ...` (D-106).
     Fault(fault::Request),
     /// `crom blackbox ...` (D-109).
@@ -1096,6 +1102,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         ["schedule", rest @ ..] => Ok(Command::Schedule(check::schedule::parse(rest)?)),
         ["mode", rest @ ..] => Ok(Command::Mode(mode::parse(rest)?)),
         ["restart", rest @ ..] => Ok(Command::Restart(restart::parse(rest)?)),
+        ["sbom", rest @ ..] => Ok(Command::Sbom(sbom::parse(rest)?)),
         ["fault", rest @ ..] => Ok(Command::Fault(fault::parse(rest)?)),
         ["blackbox", rest @ ..] => Ok(Command::Blackbox(blackbox::parse(rest)?)),
         ["shell"] => Ok(Command::Shell(None)),

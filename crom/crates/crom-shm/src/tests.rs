@@ -1264,3 +1264,30 @@ fn a_dead_sealed_writer_leaves_a_link_that_is_cleaned_and_replaced() {
     drop(r);
     drop(w);
 }
+
+// ---------- formats (D-114) ----------
+
+#[test]
+fn the_format_of_the_store_follows_the_formats_of_its_segments() {
+    // A segment whose format changes changes this list: raise STORE_FORMAT, and say what
+    // changed in docs/formats.md (a domain is of one format; another does not join it).
+    let now = crate::formats();
+    let at_format_1 = [
+        ("slot", 4),
+        ("history", 2),
+        ("status", 5),
+        ("control", 1),
+        ("mailbox", 1),
+        ("trace", 1),
+        ("blackbox", 1),
+        ("clock", 1),
+        ("lifeline", 1),
+        ("faults", 1),
+        ("boxring", 1),
+    ];
+    assert_eq!(
+        (crate::STORE_FORMAT, now),
+        (1, at_format_1),
+        "a format of the store changed: raise STORE_FORMAT and write it in docs/formats.md"
+    );
+}

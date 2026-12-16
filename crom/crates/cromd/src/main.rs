@@ -166,6 +166,11 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // A domain of another format of the store, in use: not joined, said (D-114).
+    if let Err(e) = domain.ensure_private().and_then(|()| crom::formats::join(&domain)) {
+        eprintln!("cromd: {e}");
+        std::process::exit(2);
+    }
     // Sealed before anything runs; a seal that cannot be put is no reason to run open.
     if let Some(file) = &sealed {
         let put = std::fs::read_to_string(file)

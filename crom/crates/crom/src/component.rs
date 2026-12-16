@@ -205,6 +205,8 @@ impl<S: Source> ComponentBuilder<S> {
             autostart = false;
         }
         domain.ensure_private()?;
+        // One format of the store per domain (D-114): another does not join, and says why.
+        crate::formats::join(&domain)?;
         // A source of time that was killed left the clock claimed: it is the system's again.
         let _ = crom_shm::release_abandoned_clock(domain.shm_dir());
         if autostart {

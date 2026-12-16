@@ -174,6 +174,12 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
     let n = before.release;
 
     steps.begin("sending the environment");
+    // What is sent, checked on the machine before it is unpacked (D-114).
+    let sent = if before.has_environment {
+        String::new()
+    } else {
+        crom::release::hash_file(&pack).map_err(|e| format!("cannot read {}: {e}", pack.display()))?
+    };
     if !before.has_environment {
         let size = std::fs::metadata(&pack).map(|m| m.len()).unwrap_or(0);
         release::room_for(size, before.free, &machine.name)?;
@@ -200,7 +206,7 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
             &target,
             machine,
             "unpack",
-            &release::unpack_tar_script(machine, &id),
+            &release::unpack_tar_script(machine, &id, Some(&sent)),
             Duration::from_secs(3600),
         )?;
         steps.end("sent and unpacked");
@@ -215,7 +221,7 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
             &target,
             &root,
             "unpack",
-            &release::unpack_script(machine, &id),
+            &release::unpack_script(machine, &id, Some(&sent)),
             Duration::from_secs(3600),
         )?;
         if let Some(tool) = answer.stdout.lines().find_map(|l| l.strip_prefix("missing=")) {
@@ -260,6 +266,7 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
     steps.end(if here { "together" } else { "built" });
 
     steps.begin("writing the release");
+    let mut notes_before: Vec<String> = Vec::new();
     let local = workspace.join("build/crom_deploy").join(&machine.name).join(n.to_string());
     let _ = std::fs::remove_dir_all(&local);
     super::write_release_files(system, &machine.name, &local)?;
@@ -271,8 +278,41 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
             crate::security::stage_access(system, &local.join("security"))?;
         }
     }
+    // What it is made of, and the signed manifest of what it is (D-114).
+    let sbom = crate::sbom::of(Some((system, &machine.name, &workspace.join(super::system::FILE))))?;
+    std::fs::write(local.join("sbom.spdx.json"), sbom.line()).map_err(|e| format!("cannot write the SBOM: {e}"))?;
+    super::sign_release(&local)?;
     let from = format!("{}/", local.display());
     release::rsync(&target, &[from], &format!("{root}/releases/{n}/"), &[], Duration::from_secs(300))?;
+    // The authority the machine trusts: given the first time, kept out of the releases.
+    let trusted = trust(&target, machine)?;
+    if let Some(problem) = trusted {
+        if system.closed {
+            return Err(problem);
+        }
+        notes_before.push(problem);
+    }
+    let check = format!(
+        "{}\n",
+        crate::security::verify_script(
+            &format!("{}/trust/ca.pem", shell_root(machine)),
+            &format!("{}/releases/{n}", shell_root(machine))
+        )
+        .trim_end()
+    );
+    let checked = remote::script(&target, &check, Duration::from_secs(120))
+        .map_err(|e| format!("cannot check the release on {}: {e}", machine.name))?;
+    if !checked.ok() {
+        let why = format!(
+            "release {n} on {} is not what was signed: {}",
+            machine.name,
+            checked.stderr.trim().replace('\n', "; ")
+        );
+        if system.closed {
+            return Err(why);
+        }
+        notes_before.push(why);
+    }
     // The configurations are made there, from the rmw_zenoh it has.
     let mut notes = Vec::new();
     if system.security {
@@ -280,8 +320,8 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
             on_machine(&target, &release::security_script(machine, n), Duration::from_secs(60), "setting up security")?;
         notes.extend(said.lines().filter_map(|l| l.trim().strip_prefix("! ")).map(str::to_string));
     }
-    steps.end(&format!("release {n} is ready"));
-    for note in notes {
+    steps.end(&format!("release {n} is ready, signed"));
+    for note in notes_before.into_iter().chain(notes) {
         steps.line(&format!("        warn {note}"));
     }
 
@@ -477,4 +517,26 @@ pub fn logs(system: &System, machine: &Machine, process: Option<&str>, follow: b
     } else {
         Err(format!("the journal of {} could not be read", machine.name))
     }
+}
+
+// Gives `machine` the certificate of the authority of the user, the first time, where the
+// releases do not reach (`<root>/trust/ca.pem`). A problem to say if it trusts another one.
+fn trust(target: &Target, machine: &Machine) -> Result<Option<String>, String> {
+    let files = crate::security::Files::of_user()?;
+    let ours = std::fs::read_to_string(files.authority())
+        .map_err(|e| format!("cannot read the certificate of the authority: {e}"))?;
+    let anchor = format!("{}/trust/ca.pem", shell_root(machine));
+    let script = format!(
+        "mkdir -p \"$(dirname {anchor})\"\nif [ -f {anchor} ]; then cat {anchor}; else cat > {anchor} <<'CROM_AUTHORITY'\n{ours}CROM_AUTHORITY\nchmod 600 {anchor}; cat {anchor}; fi\n"
+    );
+    let answer = remote::script(target, &script, Duration::from_secs(60))
+        .map_err(|e| format!("cannot give {} the authority: {e}", machine.name))?;
+    if answer.stdout.trim() == ours.trim() {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "{} trusts another authority ({}/trust/ca.pem): its releases are checked against that one; remove the \
+         file there to trust this one",
+        machine.name, machine.root
+    )))
 }

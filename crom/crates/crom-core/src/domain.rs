@@ -32,6 +32,13 @@ pub enum DomainError {
     InvalidDir(String),
     /// The domain directory cannot be made private to this user.
     Insecure(String),
+    /// The domain is used by processes of another format of the store (D-114).
+    OtherFormat {
+        /// The format of the domain.
+        found: u32,
+        /// The format of this program.
+        ours: u32,
+    },
 }
 
 impl fmt::Display for DomainError {
@@ -40,6 +47,11 @@ impl fmt::Display for DomainError {
             DomainError::InvalidId(v) => write!(f, "invalid ROS_DOMAIN_ID '{v}' (expected 0..={MAX_DOMAIN_ID})"),
             DomainError::InvalidDir(v) => write!(f, "invalid CROM_SHM_DIR '{v}' (expected an absolute path)"),
             DomainError::Insecure(why) => write!(f, "the domain directory is not private to this user: {why}"),
+            DomainError::OtherFormat { found, ours } => write!(
+                f,
+                "this domain is used by processes of format {found} of the CROM store, and this program is of format \
+                 {ours}: a domain runs one version of CROM; stop its processes (and cromd) and start them again"
+            ),
         }
     }
 }

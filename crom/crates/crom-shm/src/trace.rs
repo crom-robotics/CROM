@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
 const MAGIC: u32 = 0x5254_5243; // "CRTR"
-const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 1;
 const EXTENSION: &str = "trace";
 
 const OFF_MAGIC: usize = 0;

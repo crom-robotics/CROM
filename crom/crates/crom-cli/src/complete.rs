@@ -322,6 +322,11 @@ static ROOT: Cmd = group(
                 leaf("clear", &[], &[]),
             ],
         ),
+        leaf(
+            "sbom",
+            &[Kind::Files(Some(".yaml"))],
+            &[valued(&["--machine"], N), valued(&["-o", "--output"], Kind::Files(None))],
+        ),
         group("restart", &[leaf("load", &[Kind::Files(Some(".yaml"))], &[TIMEOUT]), leaf("clear", &[], &[])]),
         group("daemon", &[leaf("status", &[], &[]), leaf("stop", &[], &[TIMEOUT]), leaf("restart", &[], &[TIMEOUT])]),
         group("security", &[leaf("enable", &[], &[]), leaf("disable", &[], &[]), leaf("status", &[], &[])]),

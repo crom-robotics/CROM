@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 
 const MAGIC: u32 = 0x4948_5243; // "CRHI"
-const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 2;
 const OFF_MAGIC: usize = 0;
 const OFF_VERSION: usize = 4;
 const OFF_PID: usize = 16;

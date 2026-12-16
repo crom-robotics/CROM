@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
 const MAGIC: u32 = 0x5453_5243; // "CRST"
-const VERSION: u32 = 5;
+pub(crate) const VERSION: u32 = 5;
 const SIZE: usize = 4096;
 const EXTENSION: &str = "status";
 /// Longest component name a status file holds.

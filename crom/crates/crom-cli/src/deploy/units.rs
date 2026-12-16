@@ -108,6 +108,18 @@ pub fn run_script(system: &System) -> String {
 /// The script of the daemon of a machine, with the clock it keeps.
 pub fn cromd_script(system: &System, machine: &Machine) -> String {
     let mut out = preamble(system, "The daemon");
+    // Before anything: the release is what was signed (D-114). Required with rigor.
+    let check = crate::security::verify_script("\"$anchor\"", "\"$release\"");
+    let refuse = if system.closed { "exit 1" } else { "true" };
+    out.push_str(&format!(
+        "anchor=\"$(cd \"$release/../..\" && pwd -P)/trust/ca.pem\"\n\
+         if [ ! -f \"$anchor\" ]; then\n  \
+           echo \"cromd: no authority to check the release against ($anchor)\" >&2; {refuse}\n\
+         elif ! {check}then\n  \
+           echo \"cromd: the release is not what was signed\" >&2; {refuse}\n\
+         fi\n",
+        check = check.trim_end().to_string() + "\n"
+    ));
     // From the workspace or from the environment, wherever crom is installed.
     out.push_str(&format!(
         "for prefix in ${{AMENT_PREFIX_PATH//:/ }}; do\n  \

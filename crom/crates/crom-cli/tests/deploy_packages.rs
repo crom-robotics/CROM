@@ -250,7 +250,7 @@ fn where_it_is_built_is_in_the_description() {
     assert!(e.iter().any(|x| x.contains("build_on: 'cloud' is not robot or here")), "{e:?}");
     let s = System::parse(base).unwrap();
     for (name, script) in [
-        ("unpack", release::unpack_tar_script(&s.machines[0], "e1")),
+        ("unpack", release::unpack_tar_script(&s.machines[0], "e1", None)),
         ("prebuilt", release::prebuilt_script(&s.machines[0], 3, "e1")),
     ] {
         let mut bash = std::process::Command::new("bash");
@@ -263,7 +263,7 @@ fn where_it_is_built_is_in_the_description() {
         prebuilt.contains("ln -sfn \"../../envs/e1\" \"$release/env\"") && !prebuilt.contains("colcon"),
         "{prebuilt}"
     );
-    let unpack = release::unpack_tar_script(&s.machines[0], "e1");
+    let unpack = release::unpack_tar_script(&s.machines[0], "e1", None);
     assert!(
         unpack.contains("$gentle \"$root/tools/pixi-unpack\" -o \"$root/envs/e1\"")
             && unpack.contains("gentle=\"nice -n 19\"")
@@ -384,17 +384,30 @@ fn the_scripts_of_the_robot_clean_what_failed_and_keep_what_is_good() {
     let unpacker = root.join("tools/pixi-unpack");
     std::fs::write(&unpacker, "#!/bin/bash\nmkdir -p \"$2\" \"$TMPDIR/.tmpX\"; echo x > \"$2/f\"; exit 1\n").unwrap();
     std::fs::set_permissions(&unpacker, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let out = run_in_root(&release::unpack_tar_script(m, "new"), &root);
+    let out = run_in_root(&release::unpack_tar_script(m, "new", None), &root);
     assert!(!out.status.success());
     assert!(!root.join("envs/new").exists(), "the half environment is gone");
     assert!(std::fs::read_dir(root.join("tmp")).unwrap().next().is_none(), "the cache is gone");
     assert!(root.join("envs/good/.complete").exists(), "the good one stays");
     // One that works: complete, and its cache gone too.
     std::fs::write(&unpacker, "#!/bin/bash\nmkdir -p \"$2\" \"$TMPDIR/.tmpY\"; echo x > \"$2/f\"\n").unwrap();
-    let out = run_in_root(&release::unpack_tar_script(m, "new"), &root);
+    let out = run_in_root(&release::unpack_tar_script(m, "new", None), &root);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(root.join("envs/new/.complete").exists());
     assert!(std::fs::read_dir(root.join("tmp")).unwrap().next().is_none());
+    // The environment that came is the one that was sent (D-114): checked before unpacking.
+    std::fs::create_dir_all(root.join("packs")).unwrap();
+    std::fs::write(root.join("packs/environment.tar"), b"the environment").unwrap();
+    let sent = crom::release::hash_file(&root.join("packs/environment.tar")).unwrap();
+    std::fs::write(root.join("packs/environment.tar"), b"the environmenT").unwrap();
+    let out = run_in_root(&release::unpack_tar_script(m, "checked", Some(&sent)), &root);
+    assert_eq!(out.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not the one that was sent"));
+    assert!(!root.join("envs/checked").exists(), "nothing unpacked");
+    std::fs::write(root.join("packs/environment.tar"), b"the environment").unwrap();
+    let out = run_in_root(&release::unpack_tar_script(m, "checked", Some(&sent)), &root);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(root.join("envs/checked/.complete").exists());
     let _ = std::fs::remove_dir_all(&root);
 }
 

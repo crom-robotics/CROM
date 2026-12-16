@@ -162,6 +162,33 @@ mod trace;
 mod writer;
 
 #[cfg(not(loom))]
+/// The format of the store as a whole (D-114): a domain is of one format, and a process of
+/// another does not join it (`crom` says so, once, instead of failing segment by segment). It
+/// goes up with the format of any of its segments ([`formats`]); a test keeps the two in step,
+/// and `docs/formats.md` says what changed.
+pub const STORE_FORMAT: u32 = 1;
+
+/// Each kind of segment of the store and the version of its format. Those without a version
+/// of their own in the segment (the clock, the lifelines, the faults, the ring of the black
+/// box) are 1 here: a change of their layout raises it, and [`STORE_FORMAT`].
+#[cfg(not(loom))]
+#[must_use]
+pub fn formats() -> [(&'static str, u32); 11] {
+    [
+        ("slot", layout::VERSION),
+        ("history", history::VERSION),
+        ("status", status::VERSION),
+        ("control", control::VERSION),
+        ("mailbox", mailbox::VERSION),
+        ("trace", trace::VERSION),
+        ("blackbox", blackbox::VERSION as u32),
+        ("clock", 1),
+        ("lifeline", 1),
+        ("faults", 1),
+        ("boxring", 1),
+    ]
+}
+
 pub use clock::{
     release_abandoned_clock, system_clock_synchronized, system_now_ns, ClockReader, ClockSource, ClockState,
     ClockWriter,

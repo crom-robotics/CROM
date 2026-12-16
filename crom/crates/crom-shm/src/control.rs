@@ -30,7 +30,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const MAGIC: u32 = 0x5443_5243; // "CRCT"
-const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 1;
 const EXTENSION: &str = "control";
 
 /// Longest name of a node, a topic or a type the page keeps.

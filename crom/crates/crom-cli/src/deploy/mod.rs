@@ -544,3 +544,13 @@ pub fn restart_units(
     }
     out
 }
+
+/// Writes the manifest of the release in `dir` and signs it with the authority of the user
+/// (D-114). What it lists is what the robot checks before it runs it.
+pub fn sign_release(dir: &Path) -> Result<(), String> {
+    let manifest = crom::release::make(dir).map_err(|e| format!("cannot make the manifest of the release: {e}"))?;
+    let path = dir.join(crom::release::MANIFEST);
+    std::fs::write(&path, manifest).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    let files = crate::security::Files::of_user()?;
+    crate::security::sign(&files, &path, &dir.join(crom::release::SIGNATURE))
+}

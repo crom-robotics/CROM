@@ -76,7 +76,7 @@ manager=$(pgrep -u "$(id -u)" -x systemd | head -1)
 if [ -n "$manager" ]; then echo "rtprio=$(awk '/Max realtime priority/ {{print $5}}' /proc/$manager/limits)"; echo "nice=$(awk '/Max nice priority/ {{print $5}}' /proc/$manager/limits)"; fi
 echo "cpus=$(nproc --all)"
 echo "controllers=$(cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers 2>/dev/null)"
-for t in rsync tar bash; do if command -v $t >/dev/null; then echo "has_$t=yes"; else echo "has_$t=no"; fi; done
+for t in rsync tar bash openssl sha256sum; do if command -v $t >/dev/null; then echo "has_$t=yes"; else echo "has_$t=no"; fi; done
 echo done=yes
 "#,
         root = shell_root(machine)
@@ -279,6 +279,13 @@ pub fn evaluate(system: &System, machine: &Machine, answers: &str) -> Vec<Check>
     for tool in ["rsync", "tar", "bash"] {
         if get(&format!("has_{tool}")) != "yes" {
             say(Level::Fail, format!("{tool} is not installed: sudo apt install {tool}"));
+        }
+    }
+    // What checks that a release is what was signed (D-114): required with rigor.
+    for (tool, package) in [("openssl", "openssl"), ("sha256sum", "coreutils")] {
+        if get(&format!("has_{tool}")) != "yes" {
+            let level = if system.closed { Level::Fail } else { Level::Warn };
+            say(level, format!("{tool} is not installed: its releases cannot be checked (sudo apt install {package})"));
         }
     }
     let _ = system;

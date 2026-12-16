@@ -165,6 +165,43 @@ pub(crate) fn valid_member(name: &str) -> Result<(), String> {
     }
 }
 
+/// Signs `file` with the key of the authority of `files` (D-114), into `signature`; the
+/// authority is made if there is none.
+pub fn sign(files: &Files, file: &Path, signature: &Path) -> Result<(), String> {
+    // Its directory, only for this user, if this is the first thing it makes.
+    if !files.dir.is_dir() {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&files.dir)
+            .map_err(|e| format!("cannot make {}: {e}", files.dir.display()))?;
+    }
+    ensure_authority(files)?;
+    let (key, file, sig) = (files.authority_key(), file.to_string_lossy(), signature.to_string_lossy());
+    openssl(&files.dir, &["dgst", "-sha256", "-sign", &key.to_string_lossy(), "-out", &sig, &file])
+}
+
+/// The lines of shell that check the release in `release` against the authority `anchor`
+/// (D-114): the signature of its manifest, then each file it lists. With the tools of the
+/// system (openssl, sha256sum), not with code of the release it checks. It ends with an error
+/// that says what does not match.
+pub fn verify_script(anchor: &str, release: &str) -> String {
+    let (manifest, signature) = (crom::release::MANIFEST, crom::release::SIGNATURE);
+    format!(
+        "( set -e
+         d={release}
+         tmp=$(mktemp -d)
+         trap 'rm -rf \"$tmp\"' EXIT
+         openssl x509 -in {anchor} -noout -pubkey > \"$tmp/authority.pem\"
+         if ! openssl dgst -sha256 -verify \"$tmp/authority.pem\" -signature \"$d/{signature}\" \"$d/{manifest}\" >/dev/null 2>&1; then
+             echo \"the release is not signed by the authority this machine trusts\" >&2; exit 1
+         fi
+         cd \"$d\" && sha256sum -c --quiet --strict {manifest} >&2 )
+"
+    )
+}
+
 /// Makes the authority if there is none. True if it was made now.
 pub fn ensure_authority(files: &Files) -> Result<bool, String> {
     let (cert, key) = (files.authority(), files.authority_key());

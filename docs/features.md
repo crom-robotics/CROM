@@ -731,6 +731,16 @@ system (fingerprint 3f2a91c4)
   longer matches), refuses everything new: closed, never open by mistake.
 - A deployed closed system is good only once everything sealed for the machine runs.
 
+## Built the same everywhere, and signed
+
+The same sources give the same binaries wherever they are built: the CI builds CROM twice,
+in two places, and compares them. What a system is made of is said as an SPDX document (`crom
+sbom`, and in every release). A release is signed by the authority of the user and checked by
+the robot before it runs, and each time its daemon starts. And versions do not mix by
+accident: a domain runs one format of the store, what is kept on disk is read by every later
+version, and what crosses the network only adds ([formats](formats.md),
+[deploy](deploy.md#what-runs-is-what-was-built-signed-releases)).
+
 ## Languages and platforms
 
 - **Rust**, **C++**, **Python** and **Ada** APIs, with the same model in all of them, and a **C**

@@ -456,7 +456,7 @@ fn the_probe_answers_on_this_machine() {
     assert_eq!(doctor::shell_root(&s.machines[0]), "\"$HOME\"/'crom'");
 }
 
-const GOOD: &str = "user=crom\nuid=1001\nmachine=aarch64\nkernel=6.8.0-1012-raspi\nptrace_scope=1\nsystemd=running\nlinger=yes\nfree_kb=90000000\nwritable=yes\nntp=yes\nshm_kb=2000000\nrtprio=99\nnice=40\ncpus=4\ncontrollers=cpuset cpu io memory pids\nhas_rsync=yes\nhas_tar=yes\nhas_bash=yes\ndone=yes\n";
+const GOOD: &str = "user=crom\nuid=1001\nmachine=aarch64\nkernel=6.8.0-1012-raspi\nptrace_scope=1\nsystemd=running\nlinger=yes\nfree_kb=90000000\nwritable=yes\nntp=yes\nshm_kb=2000000\nrtprio=99\nnice=40\ncpus=4\ncontrollers=cpuset cpu io memory pids\nhas_rsync=yes\nhas_tar=yes\nhas_bash=yes\nhas_openssl=yes\nhas_sha256sum=yes\ndone=yes\n";
 
 fn checks(answers: &str) -> Vec<doctor::Check> {
     let s = System::parse(KOBUKI).unwrap();
@@ -500,6 +500,10 @@ fn the_doctor_says_whether_the_memory_of_the_components_is_sealed() {
     closed.closed = true;
     let c = doctor::evaluate(&closed, &closed.machines[0], &with("kernel", "4.19.0"));
     assert_eq!(level_of(&c, "a closed system needs it"), Level::Fail);
+    // What checks the releases (D-114): a warning, a failure with rigor.
+    assert_eq!(level_of(&checks(&with("has_openssl", "no")), "openssl is not installed"), Level::Warn);
+    let c = doctor::evaluate(&closed, &closed.machines[0], &with("has_sha256sum", "no"));
+    assert_eq!(level_of(&c, "sha256sum is not installed"), Level::Fail);
     // Who may debug a process, and so write its memory.
     assert_eq!(level_of(&checks(GOOD), "ptrace_scope 1"), Level::Ok);
     assert_eq!(level_of(&checks(&with("ptrace_scope", "0")), "ptrace_scope is 0"), Level::Warn);
@@ -699,7 +703,7 @@ fn the_scripts_for_the_machine_are_valid_shell() {
     for (name, script) in [
         ("probe", doctor::probe(m)),
         ("prepare", release::prepare_script(m, &id, "laptop 42", 0)),
-        ("unpack", release::unpack_script(m, &id)),
+        ("unpack", release::unpack_script(m, &id, None)),
         ("build", release::build_script(&s, m, 7, &id)),
     ] {
         let mut bash = std::process::Command::new("bash");

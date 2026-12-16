@@ -1,0 +1,14 @@
+# A sealed CROM system (crom check --seal): only this may run.
+crom__sealed:
+  version: 1
+  fingerprint: 089f8e7e034b3da620dd45c1ee3038e1c6ac135a69f8d494c2e54afcc272e670
+crom__system:
+  external: [/scan]
+  multi: [/cmd_vel]
+  faults: allowed
+  blackbox: on
+  integrity: [/cmd_vel]
+/pilot:
+  machine: robot
+  inputs:
+    /scan: sensor_msgs/msg/LaserScan RIHS01_aa

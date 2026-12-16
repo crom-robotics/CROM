@@ -230,6 +230,24 @@ apart. `crom deploy` carries it to every machine (`crom.blackbox`) and `cromd` t
 before anything starts; a sealed system keeps it on. `crom blackbox` reads it ([CLI
 reference](cli.md#crom-blackbox)).
 
+## What runs is what was built: signed releases
+
+Each release carries the SHA-256 of every file it has (`release.sha256`: its configuration,
+its units, its scripts, its SBOM) and a signature of that list by the authority of the user
+(the one of `crom security`, made by the first deploy if there is none). The machine is given
+the certificate of the authority the first time (`<root>/trust/ca.pem`, out of the releases)
+and checks with the tools of its system, openssl and sha256sum:
+
+- the environment, before it is unpacked: its SHA-256, computed where it was packed;
+- the release, before it starts: its signature, and every file it lists;
+- the release, each time `cromd` starts: a file changed by hand on the machine stops it.
+
+A system that declares rigor (`closed: true`) requires all of it; otherwise a mismatch is
+said and the release runs. `crom deploy status` says whether the release that runs is still
+the one that was signed. Each release also has `sbom.spdx.json`: what it is made of (SPDX 2.3;
+`crom sbom` makes the same here). What the signature does not cover: a binary changed by hand
+inside an environment already unpacked (that needs the kernel: dm-verity, IMA).
+
 ## What falls is put back: `restart:`
 
 ```yaml

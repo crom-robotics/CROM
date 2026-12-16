@@ -1,0 +1,26 @@
+# What this program declares (crom --crom-describe).
+crom__describe:
+  version: 1
+  crom: 0.0.1
+  program: "pilot"
+/pilot:
+  crom:
+    cycle:
+      rate: 50.0
+      deadline: 10ms
+      realtime: true
+      budget: 2ms
+    inputs:
+      /scan:
+        type: sensor_msgs/msg/LaserScan
+        hash: RIHS01_aa00000000000000000000000000000000000000000000000000000000000000
+        max_age: 100ms
+        integrity: true
+    outputs:
+      /cmd_vel:
+        type: geometry_msgs/msg/Twist
+        fixed: true
+        integrity: true
+        bytes: 1024
+    memory:
+      bytes: 1024

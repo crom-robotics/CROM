@@ -1761,3 +1761,26 @@ fn whoever_looks_when_the_domain_changes_finds_an_output_as_it_comes_and_goes() 
         assert!(seen.contains(&to) && !seen.contains(&from), "{from} -> {to}: {seen:?}");
     }
 }
+
+#[test]
+fn a_domain_used_by_another_format_of_the_store_is_not_joined() {
+    // D-114: one format per domain. A component of this format in use keeps the domain; a
+    // program of another one (here: the format written by hand) is refused, with why.
+    let t = TestDomain::new();
+    let mut first = t.component("first");
+    let _out = first.connect_out::<Text>("/x").unwrap();
+    let file = t.dir.join(crom::formats::FILE);
+    assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), crom_shm::STORE_FORMAT.to_string());
+    std::fs::write(&file, "999\n").unwrap();
+    let refused = Component::builder("second").domain(t.domain()).interfaces(interfaces()).build().unwrap_err();
+    assert!(
+        matches!(refused, Error::Domain(crom_core::domain::DomainError::OtherFormat { found: 999, .. })),
+        "{refused}"
+    );
+    assert!(refused.to_string().contains("a domain runs one version of CROM"), "{refused}");
+    // Once nobody alive uses it, the next one takes it over.
+    drop((_out, first));
+    std::fs::write(&file, "999\n").unwrap();
+    let _again = t.component("again");
+    assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), crom_shm::STORE_FORMAT.to_string());
+}

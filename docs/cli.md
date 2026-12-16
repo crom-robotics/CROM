@@ -367,6 +367,21 @@ changes (`--all`, `-f` to follow): when, from and to, why, how it ended and how 
 took. `crom mode clear` takes the modes away; the components are left as they are. The
 mode is on `/crom/mode` too: `ros2 topic echo /crom/mode`.
 
+## `crom sbom`
+
+```
+$ crom sbom                                  # CROM itself: its crates
+$ crom sbom crom.system.yaml --machine robot -o robot.spdx.json
+robot.spdx.json: 579 packages (SPDX 2.3)
+```
+
+What CROM is made of (its crates, from its `Cargo.lock`) and, of a system, what the
+environment of one of its machines is made of (every package of `pixi.lock` for its
+platform): name, version, where it comes from, the SHA-256 of what is downloaded and its
+license, as an SPDX 2.3 document in JSON, which the tools that look for vulnerabilities read.
+`crom deploy` leaves one in each release. With `SOURCE_DATE_EPOCH`, the same document every
+time.
+
 ## `crom restart`
 
 ```

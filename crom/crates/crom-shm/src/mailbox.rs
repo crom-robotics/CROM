@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 const MAGIC: u32 = 0x424d_5243; // "CRMB"
-const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 1;
 
 /// Longest request, and longest answer carried in the mailbox itself, in bytes. A longer
 /// answer goes in a file next to it, which the requester reads and removes: whole, never cut.

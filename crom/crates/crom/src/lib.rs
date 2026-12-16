@@ -73,6 +73,7 @@ pub mod yaml {
 }
 pub mod blackbox;
 pub mod faults;
+pub mod formats;
 pub mod integrity;
 pub mod manage;
 pub mod modes;
@@ -95,6 +96,7 @@ mod words;
 pub mod daemon;
 pub mod describe;
 pub mod picture;
+pub mod release;
 pub mod remote;
 pub mod sealed;
 pub mod traces;

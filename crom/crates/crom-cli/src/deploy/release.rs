@@ -219,11 +219,12 @@ pub fn parse_before(answer: &str) -> Result<Before, String> {
 
 /// The script that unpacks an environment sent to `packs/<id>.sh`, in its final place
 /// (its paths are written into it), and marks it complete at the end.
-pub fn unpack_script(machine: &Machine, id: &str) -> String {
+pub fn unpack_script(machine: &Machine, id: &str, sha256: Option<&str>) -> String {
     format!(
         r#"set -e
 root={root}
 rm -rf "$root/envs/{id}"
+{check}
 # Failed half way: nothing of it stays to fill the disk.
 trap 'rm -rf "$root/envs/{id}" "$root/tmp"; mkdir -p "$root/tmp"' ERR
 # Gently: the robot, and the release that runs on it, keep answering meanwhile.
@@ -237,8 +238,21 @@ for tool in colcon cmake; do
 done
 touch "$root/envs/{id}/.complete"
 "#,
-        root = shell_root(machine)
+        root = shell_root(machine),
+        check = pack_check(sha256, &format!("$root/packs/{id}.sh")),
     )
+}
+
+// The environment is the one that was sent (D-114): its SHA-256, computed where it was packed,
+// checked before it is unpacked, with the tool of the system.
+fn pack_check(sha256: Option<&str>, pack: &str) -> String {
+    match sha256 {
+        None => String::new(),
+        Some(hash) => format!(
+            "if command -v sha256sum >/dev/null && ! echo \"{hash}  {pack}\" | sha256sum -c --quiet --strict >/dev/null 2>&1; then\n  \
+             echo \"the environment that came is not the one that was sent: not unpacked\" >&2; exit 4\nfi\n"
+        ),
+    }
 }
 
 // How work/ is built; a new way starts the build anew.
@@ -480,11 +494,12 @@ pub fn pack_with(
 }
 
 /// The script that unpacks a plain pack (`packs/environment.tar`) with pixi-unpack.
-pub fn unpack_tar_script(machine: &Machine, id: &str) -> String {
+pub fn unpack_tar_script(machine: &Machine, id: &str, sha256: Option<&str>) -> String {
     format!(
         r#"set -e
 root={root}
 rm -rf "$root/envs/{id}"
+{check}
 # Failed half way: nothing of it stays to fill the disk.
 trap 'rm -rf "$root/envs/{id}" "$root/tmp"; mkdir -p "$root/tmp"' ERR
 # Gently: the robot, and the release that runs on it, keep answering meanwhile.
@@ -493,7 +508,8 @@ TMPDIR="$root/tmp" $gentle "$root/tools/pixi-unpack" -o "$root/envs/{id}" -q "$r
 touch "$root/envs/{id}/.complete"
 rm -rf "$root/tmp" && mkdir -p "$root/tmp"
 "#,
-        root = shell_root(machine)
+        root = shell_root(machine),
+        check = pack_check(sha256, "$root/packs/environment.tar"),
     )
 }
 

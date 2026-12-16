@@ -122,6 +122,30 @@ jobs:
         working-directory: crom
         run: cargo test --no-fail-fast -p crom-zenoh -p cromd --test ros_interop -- --ignored
 
+  reproducible:
+    name: Reproducible build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: *container
+    env:
+      RUST_TOOLCHAIN: stable
+    steps:
+      - *apt
+      - *checkout
+      - *rosdep
+      - *user
+      # D-114: the same sources give the same binaries, wherever they are built.
+      - name: Build twice, in two places, and compare
+        run: tools/reproducible.sh crom
+      # What CROM is made of, for whoever looks for vulnerabilities in it.
+      - name: SBOM of CROM
+        run: /tmp/crom-reproducible/a/target/release/crom sbom -o crom.spdx.json
+      - name: Keep the SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: crom-sbom
+          path: crom.spdx.json
+
   msrv:
     name: Rust 1.75, offline
     runs-on: ubuntu-latest

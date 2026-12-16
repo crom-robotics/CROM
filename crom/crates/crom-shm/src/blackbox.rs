@@ -28,7 +28,7 @@ use std::time::Duration;
 
 const FILE: &str = "blackbox";
 const MAGIC: u64 = 0x5842_4d4f_5243; // "CROMBX"
-const VERSION: u64 = 1;
+pub(crate) const VERSION: u64 = 1;
 // The header: magic, version, capacity (words), cursor, important, archived up to.
 const OFF_MAGIC: usize = 0;
 const OFF_VERSION: usize = 8;

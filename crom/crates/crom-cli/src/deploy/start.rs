@@ -214,6 +214,9 @@ if [ -z "$current" ]; then echo "nothing deployed in $root"; exit 0; fi
 note="$root/releases/$current/release.txt"
 echo "release $current, from $(sed -n 's/^from=//p' "$note"), workspace $(sed -n 's/^workspace_version=//p' "$note")"
 echo "made $(date -d @$(sed -n 's/^made_at=//p' "$note") '+%F %T' 2>/dev/null), environment $(sed -n 's/^environment=//p' "$note")"
+if [ ! -f "$root/releases/$current/release.sha256" ]; then echo "signature: none (a release made before releases were signed)"
+elif {check}then echo "signature: valid, by the authority it trusts ($(sha256sum "$root/releases/$current/release.sha256" | cut -c1-16))"
+else echo "signature: NOT VALID: release $current is not what was signed"; fi
 echo "{target}: $(systemctl --user is-active {target}), $(systemctl --user is-enabled {target} 2>/dev/null) at boot"
 for unit in {units}; do
   since=$(systemctl --user show -p ActiveEnterTimestamp --value $unit)
@@ -231,6 +234,11 @@ echo "space: $(du -sh "$root" 2>/dev/null | cut -f1) in $root"
         root = shell_root(machine),
         target = target_name(system),
         units = unit_list(system, machine),
+        // Whether the release that runs is still what was signed (D-114).
+        check = crate::security::verify_script("\"$root/trust/ca.pem\"", "\"$root/releases/$current\"")
+            .trim_end()
+            .to_string()
+            + " 2>/dev/null\n",
     )
 }
 

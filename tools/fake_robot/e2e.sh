@@ -98,6 +98,14 @@ check "the listener hears the talker" grep -q "I heard" logs.txt
 deadline 60 "$CROM" deploy status > status1.txt 2>&1
 check "status says release 1 runs" grep -q "^release 1," status1.txt
 check "every process is active" test "$(grep -c ' active ' status1.txt)" -eq 4
+# The release is what was signed (D-114); touched on the robot, it is not.
+check "the release is signed" grep -q "^signature: valid" status1.txt
+on_robot 'echo "# touched" >> ~/crom/releases/1/bin/run'
+deadline 60 "$CROM" deploy status > touched.txt 2>&1
+check "a touched release is said" grep -q "^signature: NOT VALID" touched.txt
+on_robot 'sed -i "\$d" ~/crom/releases/1/bin/run'
+deadline 60 "$CROM" deploy status > untouched.txt 2>&1
+check "and valid again as it was" grep -q "^signature: valid" untouched.txt
 
 # A release with a process that dies: the one before runs again by itself.
 { good; printf '      broken:\n        run: bash -c "echo cannot open /dev/ttyUSB0 >&2; exit 3"\n'; } > crom.system.yaml
