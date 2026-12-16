@@ -502,6 +502,18 @@ says every change with its cause, and `/crom/mode` tells the components and ROS 
 components need nothing: they are taken through their life cycle and given parameters as
 the mode says ([deploy](deploy.md#modes-of-the-system-modes)). A program can manage them too, in any language: see the modes, ask for one from inside its step without waiting, and follow how it went (`component.modes()`).
 
+## What falls is put back to work
+
+A component that falls (a reaction took it out of work, or its process died) can be put
+back, a bounded number of times: `restart:` in the system file gives each component how
+many restarts it may have in a window, and how long its process has to come back. The
+daemon takes what fell through its life cycle again; systemd starts a dead process again,
+limited by the same numbers (`crom deploy` writes them in its unit). Past its restarts, or
+when its process does not come back, the component is lost: said as an incident, and the
+rules of the modes take over. What somebody took out of work on purpose is left alone. `crom
+restart` and `crom ps` say how many restarts each had in its window, and which are lost
+([deploy](deploy.md#what-falls-is-put-back-restart)).
+
 ## Faults on purpose
 
 The reactions above are only proven if the faults happen. `crom fault` makes them happen,

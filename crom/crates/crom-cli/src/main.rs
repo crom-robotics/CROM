@@ -140,6 +140,7 @@ fn run() -> Result<(), String> {
         Command::Fault(request) => print!("{}", crom_cli::fault::run(&request, &domain)?),
         Command::Blackbox(request) => print!("{}", crom_cli::blackbox::run(&request, &domain)?),
         Command::Seal(request) => print!("{}", crom_cli::seal::run(&request, &domain)?),
+        Command::Restart(request) => print!("{}", crom_cli::restart::run(&request, &domain)?),
         Command::Ps { json } => {
             let view = View::take_all(&domain)?;
             if !json {
@@ -149,6 +150,10 @@ fn run() -> Result<(), String> {
                 }
                 // And the mode it is in, when it has modes (D-105).
                 if let Some(line) = crom_cli::mode::ps_line(&domain) {
+                    print!("{line}");
+                }
+                // And the restarts, when the daemon looks after some (D-112).
+                if let Some(line) = crom_cli::restart::ps_line(&domain) {
                     print!("{line}");
                 }
             }

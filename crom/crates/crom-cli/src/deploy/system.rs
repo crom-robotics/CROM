@@ -78,6 +78,11 @@ pub struct System {
     pub blackbox: Option<crom::blackbox::Settings>,
     /// Topics whose messages are signed and checked, on every machine (D-110).
     pub integrity: Vec<String>,
+    /// The components put back to work when they fall, and how often (D-112).
+    pub restart: crom::supervise::Table,
+    /// How often systemd may start each process again, by machine and process: found by
+    /// `crom check` when deploying, from the components it runs (not in the file).
+    pub restart_units: BTreeMap<(String, String), crom::supervise::Policy>,
 }
 
 /// A path of data that must be quick enough: topic, component, topic, component, topic...
@@ -303,6 +308,7 @@ impl System {
             "faults",
             "blackbox",
             "integrity",
+            "restart",
         ];
         let Some(f) = Fields::new("the file", &root, &top, &mut errors) else { return Err(errors) };
         let name = f.required("system", &mut errors).unwrap_or_default();
@@ -442,6 +448,7 @@ impl System {
                 errors.push(format!("integrity: '{topic}' is not the full name of a topic: {e}"));
             }
         }
+        let restart = f.map.get("restart").map(|node| restart(node, &mut errors)).unwrap_or_default();
         let system = System {
             name,
             domain,
@@ -466,6 +473,8 @@ impl System {
             faults,
             blackbox,
             integrity,
+            restart,
+            restart_units: BTreeMap::new(),
         };
         if errors.is_empty() {
             Ok(system)
@@ -662,6 +671,51 @@ fn budgets(node: &Yaml, errors: &mut Vec<String>) -> std::collections::BTreeMap<
         }
     }
     out
+}
+
+// `restart:` (D-112): components by full name, each with `max` restarts in `within`, and
+// the `grace` its process has to come back (5 s if not said).
+fn restart(node: &Yaml, errors: &mut Vec<String>) -> crom::supervise::Table {
+    let mut table = crom::supervise::Table::default();
+    let Yaml::Map(entries) = node else {
+        errors.push("restart: expected components by name, each with max and within".into());
+        return table;
+    };
+    for (component, value) in entries {
+        let at = format!("restart.{component}");
+        if let Err(e) = crom_core::names::validate_fqn(component) {
+            errors.push(format!("{at}: not the full name of a component: {e}"));
+            continue;
+        }
+        let Some(f) = Fields::new(&at, value, &["max", "within", "grace"], errors) else { continue };
+        let duration = |key: &str, errors: &mut Vec<String>| match f.scalar(key, errors) {
+            None => None,
+            Some(text) => match crate::check::duration(&text) {
+                Ok(d) => Some(d),
+                Err(_) => {
+                    errors.push(format!("{at}.{key}: '{text}' is not a duration, as 60s"));
+                    None
+                }
+            },
+        };
+        let (max, within, grace) = (f.scalar("max", errors), duration("within", errors), duration("grace", errors));
+        let (Some(max), Some(within)) = (max, within) else {
+            errors.push(format!("{at}: it needs max and within (as max: 3, within: 60s)"));
+            continue;
+        };
+        let Ok(max) = max.parse::<u32>() else {
+            errors.push(format!("{at}.max: '{max}' is not a number"));
+            continue;
+        };
+        let policy = crom::supervise::Policy { max, within, grace: grace.unwrap_or(crom::supervise::GRACE) };
+        match policy.check() {
+            Ok(()) => {
+                table.components.insert(component.clone(), policy);
+            }
+            Err(e) => errors.push(format!("{at}: {e}")),
+        }
+    }
+    table
 }
 
 // `modes:` (D-105): modes by name, from the most capable to the safest, each with what is

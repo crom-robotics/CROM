@@ -86,6 +86,10 @@ chains:                     # paths that must be quick enough (crom check)
 faults: allowed             # its components take the faults of crom fault, sealed too (off by default)
 blackbox: on                # what happens, kept on each machine (below; off by default)
 integrity: [/cmd_vel]       # topics whose messages are signed and checked (below; none by default)
+restart:                    # what falls is put back to work, a bounded number of times (below)
+  /pilot:
+    max: 3
+    within: 60s
 budgets:                    # how long each step takes at most, measured on the robot (crom check)
   /controller_node:rt: 2ms
 schedule:                   # the order and activation of activities (below)
@@ -225,6 +229,30 @@ right before a crash is there. Something grave (`ERROR` or worse, a `FATAL` of a
 apart. `crom deploy` carries it to every machine (`crom.blackbox`) and `cromd` turns it on
 before anything starts; a sealed system keeps it on. `crom blackbox` reads it ([CLI
 reference](cli.md#crom-blackbox)).
+
+## What falls is put back: `restart:`
+
+```yaml
+restart:
+  /pilot:
+    max: 3          # restarts it may have...
+    within: 60s     # ...in this window
+    grace: 5s       # how long its process may take to come back (5 s if not said)
+```
+
+A component of this list that falls is put back to work: one that a reaction took out (a
+fault on its deadlines, a deactivation) is taken through its life cycle again by `cromd`,
+to where its mode wants it (active, if there are no modes); one whose process died is
+started again by systemd (`crom deploy` writes `StartLimitBurst` and
+`StartLimitIntervalSec` from these numbers in the unit of the process that runs it, as
+`crom check` found it), and `cromd` takes it to work when it comes back. What somebody took
+out of work on purpose (`crom lifecycle set`, a change of mode) is left as it is. Past `max`
+restarts in `within`, or when its process does not come back in `grace`, it is lost: said
+as an incident, and the rule `lost` of the modes holds (while it is being put back, it does
+not); once it is put back to work by hand it is watched again. `crom check` says when a
+component is not there, is a ROS 2 node, or its process is not known. `crom deploy` carries
+the list (`crom.restart`) and `cromd --restart` takes it from the start; on this computer,
+`crom restart load` ([CLI](cli.md#crom-restart)).
 
 ## Signed messages: `integrity:`
 

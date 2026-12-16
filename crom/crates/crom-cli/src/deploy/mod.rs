@@ -289,6 +289,9 @@ pub fn write_release_files(system: &System, machine: &str, dir: &Path) -> Result
     if let Some(table) = system.modes.as_ref().filter(|_| system.modes_machine.as_deref() == Some(&machine.name)) {
         files.push(("crom.modes".to_string(), table.encode(), false));
     }
+    if !system.restart.components.is_empty() {
+        files.push(("crom.restart".to_string(), system.restart.encode(), false));
+    }
     if !system.integrity.is_empty() {
         files.push(("crom.integrity".to_string(), crom::integrity::encode(&system.integrity), false));
     }
@@ -352,6 +355,8 @@ fn checked(system: &mut System, file: &Path, out: &mut dyn Write) -> Result<(), 
         system.modes_machine = crate::check::modes::machine_of(&table, &setup.components);
         system.modes = Some(crate::check::modes::ordered(&table, &setup.components));
     }
+    // How often systemd may start again each process that runs a supervised component (D-112).
+    system.restart_units = restart_units(&system.restart, &setup.components);
     if system.closed {
         let seal = crate::check::seal_of(&setup);
         say(out, &format!("closed: sealed (fingerprint {})\n", crom::sealed::short(&seal.fingerprint())));
@@ -514,4 +519,28 @@ fn confirmed(question: &str) -> bool {
     eprint!("{question}");
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer).is_ok() && matches!(answer.trim(), "y" | "Y" | "yes" | "s" | "si" | "sí")
+}
+
+/// For each process (by machine and name) that runs supervised components, the strictest of
+/// their policies: the fewest restarts, in the longest window (D-112). What `crom check`
+/// learnt of which process runs which component says it.
+pub fn restart_units(
+    table: &crom::supervise::Table,
+    components: &[crate::check::Component],
+) -> std::collections::BTreeMap<(String, String), crom::supervise::Policy> {
+    let mut out: std::collections::BTreeMap<(String, String), crom::supervise::Policy> = Default::default();
+    for c in components {
+        let (Some(policy), Some(machine), Some(process)) =
+            (table.components.get(&c.fqn), c.machine.as_ref(), c.from.strip_prefix("process "))
+        else {
+            continue;
+        };
+        out.entry((machine.clone(), process.to_string()))
+            .and_modify(|p| {
+                p.max = p.max.min(policy.max);
+                p.within = p.within.max(policy.within);
+            })
+            .or_insert(*policy);
+    }
+    out
 }

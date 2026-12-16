@@ -66,6 +66,8 @@ pub enum Kind {
     Mark = 14,
     /// Messages a reader refused because their check did not match (D-110).
     Integrity = 15,
+    /// A component put back to work, or lost after its restarts (D-112).
+    Restart = 16,
 }
 
 impl Kind {
@@ -87,6 +89,7 @@ impl Kind {
             Kind::Clock => "clock",
             Kind::Mark => "mark",
             Kind::Integrity => "integrity",
+            Kind::Restart => "restart",
         }
     }
 
@@ -95,7 +98,7 @@ impl Kind {
         use Kind::*;
         [
             Lifecycle, Reaction, Late, Stuck, Fault, TimeReset, Sealed, Parameter, Log, Mode, Process, Router, Clock,
-            Mark, Integrity,
+            Mark, Integrity, Restart,
         ]
         .into_iter()
         .find(|k| *k as u16 == code)

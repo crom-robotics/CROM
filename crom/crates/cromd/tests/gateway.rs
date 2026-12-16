@@ -2581,3 +2581,183 @@ fn between_two_systems_a_signed_topic_is_checked_from_end_to_end() {
     drop((input, on_b, gateway_b));
     let _ = std::fs::remove_dir_all(&dir_b);
 }
+
+// ---------- supervised restart (D-112) ----------
+
+// A component that runs at 100 Hz with a deadline of 5 ms, and falls (a fault) on a missed
+// one: each unit of `falls` makes one step take 20 ms.
+fn faller(f: &Fixture, name: &str, falls: Arc<std::sync::atomic::AtomicU32>) -> std::thread::JoinHandle<()> {
+    let mut c = Component::builder(name).domain(Domain::with_dir(DOMAIN, &f.dir).unwrap()).build().unwrap();
+    std::thread::spawn(move || {
+        let schedule = crom::Schedule::hz(100.0)
+            .unwrap()
+            .deadline(Duration::from_millis(5))
+            .on_miss(crom::Miss::Fault, 1, 1)
+            .handle_signals(false);
+        let _ = c.run(schedule, (), |_, _| {
+            if falls.load(Ordering::SeqCst) > 0 {
+                falls.fetch_sub(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(())
+        });
+    })
+}
+
+fn supervise(domain: &Domain, component: &str, max: u32, grace: Duration) {
+    let mut table = crom::supervise::Table::default();
+    let policy = crom::supervise::Policy { max, within: Duration::from_secs(60), grace };
+    table.components.insert(component.into(), policy);
+    table.write(domain).unwrap();
+    crom_shm::Epoch::open(domain.shm_dir()).unwrap().ring_daemon();
+}
+
+fn said(domain: &Domain, component: &str) -> Option<crom::supervise::Said> {
+    crom::supervise::Said::read(domain).into_iter().find(|s| s.component == component)
+}
+
+#[test]
+fn a_component_that_falls_is_put_back_to_work_until_its_restarts_run_out() {
+    use crom::State::{Active, Inactive, Unconfigured};
+    let f = Fixture::new();
+    let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+    let falls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let pilot = faller(&f, "pilot", falls.clone());
+    eventually("/pilot to run", || life(&domain, "/pilot").filter(|s| *s == Active));
+    supervise(&domain, "/pilot", 2, Duration::from_secs(5));
+    eventually("cromd to look after /pilot", || said(&domain, "/pilot").filter(|s| s.restarts == 0));
+    // It falls twice: each time put back to work, and counted.
+    for n in 1..=2 {
+        falls.store(1, Ordering::SeqCst);
+        eventually(&format!("restart {n}"), || {
+            said(&domain, "/pilot")
+                .filter(|s| s.restarts == n && s.lost.is_none() && life(&domain, "/pilot") == Some(Active))
+        });
+    }
+    // A third time in the window: lost, and left down.
+    falls.store(1, Ordering::SeqCst);
+    let s = eventually("/pilot lost", || said(&domain, "/pilot").filter(|s| s.lost.is_some()));
+    assert!(s.lost.as_deref().unwrap().contains("after 2 restart(s) in 60 s"), "{s:?}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(life(&domain, "/pilot"), Some(Unconfigured), "nothing more is tried");
+    // Put back by hand: watched again, from nothing.
+    for t in [crom::Transition::Configure, crom::Transition::Activate] {
+        crom::manage::transition(&domain, "/pilot", t, Duration::from_secs(3)).unwrap();
+    }
+    eventually("/pilot watched again", || said(&domain, "/pilot").filter(|s| s.lost.is_none() && s.restarts == 0));
+    // Taken aside on purpose: left there.
+    crom::manage::transition(&domain, "/pilot", crom::Transition::Deactivate, Duration::from_secs(3)).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(life(&domain, "/pilot"), Some(Inactive));
+    assert_eq!(said(&domain, "/pilot").unwrap().restarts, 0);
+    // Without a table, nothing is looked after.
+    crom::supervise::Table::remove(&domain).unwrap();
+    crom_shm::Epoch::open(domain.shm_dir()).unwrap().ring_daemon();
+    eventually("the restarts to stop", || said(&domain, "/pilot").is_none().then_some(()));
+    let _ = crom::manage::transition(&domain, "/pilot", crom::Transition::Shutdown, Duration::from_secs(3));
+    pilot.join().unwrap();
+}
+
+#[test]
+fn with_modes_a_fall_that_is_put_back_does_not_go_safe_and_one_that_is_lost_does() {
+    use crom::State::Active;
+    let f = Fixture::new();
+    let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+    let falls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let pilot = faller(&f, "pilot", falls.clone());
+    let stopper = runner(&f, "stopper", Arc::new(Mutex::new(0.0)));
+    for n in ["/pilot", "/stopper"] {
+        eventually(&format!("{n} to run"), || life(&domain, n).filter(|s| *s == Active));
+    }
+    supervise(&domain, "/pilot", 1, Duration::from_secs(5));
+    crom::modes::Table::decode(
+        "mode\tnominal\nactive\tnominal\t/pilot\nmode\tsafe_stop\nactive\tsafe_stop\t/stopper\n\
+         within\t2000000000\nlost\t/pilot\tsafe_stop\n",
+    )
+    .unwrap()
+    .write(&domain)
+    .unwrap();
+    crom_shm::Epoch::open(domain.shm_dir()).unwrap().ring_daemon();
+    mode_is(&domain, 0, "nominal");
+    // It falls once: put back, and the mode stays.
+    falls.store(1, Ordering::SeqCst);
+    eventually("the restart", || {
+        said(&domain, "/pilot").filter(|s| s.restarts == 1 && life(&domain, "/pilot") == Some(Active))
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let s = crom::modes::Status::read(&domain).unwrap();
+    assert_eq!((s.asked.as_str(), s.phase), ("nominal", crom::modes::Phase::Reached), "{s:?}");
+    // Once more: its restarts give up, and the rule takes the system to safe.
+    falls.store(1, Ordering::SeqCst);
+    let s = mode_is(&domain, 0, "safe_stop");
+    assert!(s.cause.starts_with("rule lost /pilot: its restarts gave up: "), "{}", s.cause);
+    assert_eq!(life(&domain, "/stopper"), Some(Active));
+    crom::modes::Table::remove(&domain).unwrap();
+    crom::supervise::Table::remove(&domain).unwrap();
+    for n in ["/pilot", "/stopper"] {
+        let _ = crom::manage::transition(&domain, n, crom::Transition::Shutdown, Duration::from_secs(3));
+    }
+    pilot.join().unwrap();
+    stopper.join().unwrap();
+}
+
+// A component in a process of its own, that starts inactive: what systemd would restart.
+#[test]
+fn restart_worker_entry() {
+    let Ok(dir) = std::env::var("CROMD_TEST_RESTART_DIR") else { return };
+    let mut c = Component::builder("worker").domain(Domain::with_dir(DOMAIN, &dir).unwrap()).build().unwrap();
+    let schedule = crom::Schedule::hz(100.0)
+        .unwrap()
+        .start_in(crom::State::Inactive)
+        .managed(true)
+        .max_cycles(60_000)
+        .handle_signals(false);
+    let _ = c.run_managed(schedule, (), |_, _| Ok(()));
+    std::process::exit(3);
+}
+
+#[test]
+fn a_process_that_dies_and_comes_back_is_put_to_work_and_one_that_does_not_is_lost() {
+    use crom::State::{Active, Inactive};
+    let f = Fixture::new();
+    let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+    // Killed when dropped, whatever happens in the test: no process outlives it.
+    struct Worker(std::process::Child);
+    impl Drop for Worker {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let worker = || {
+        Worker(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "restart_worker_entry", "--nocapture", "--test-threads=1"])
+                .env("CROMD_TEST_RESTART_DIR", &f.dir)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    };
+    supervise(&domain, "/worker", 2, Duration::from_secs(1));
+    let first = worker();
+    eventually("/worker to wait", || life(&domain, "/worker").filter(|s| *s == Inactive));
+    // Inactive from its start, on purpose: left as it is.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(life(&domain, "/worker"), Some(Inactive));
+    // Killed, and started again (as systemd would) within its grace: one restart, at work.
+    drop(first);
+    let second = worker();
+    let s = eventually("/worker back at work", || {
+        said(&domain, "/worker").filter(|s| s.restarts == 1 && life(&domain, "/worker") == Some(Active))
+    });
+    assert!(s.lost.is_none());
+    // Killed, and nobody starts it again: lost once its grace is over.
+    drop(second);
+    let killed = Instant::now();
+    let s = eventually("/worker lost", || said(&domain, "/worker").filter(|s| s.lost.is_some()));
+    assert_eq!(s.lost.as_deref(), Some("its process did not come back in 1 s"));
+    assert!(killed.elapsed() >= Duration::from_millis(900), "{:?}", killed.elapsed());
+    crom::supervise::Table::remove(&domain).unwrap();
+}

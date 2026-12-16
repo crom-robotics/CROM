@@ -29,22 +29,22 @@ use std::time::{Duration, Instant};
 /// The topic the mode is said on, latched: a component or a node of ROS 2 reads it.
 pub(crate) const TOPIC: &str = "/crom/mode";
 
-// What wakes the thread.
+// What wakes a thread of the daemon that sleeps until there is news (the modes, the restarts).
 #[derive(Default)]
-struct Wake {
+pub(crate) struct Wake {
     poked: Mutex<bool>,
     moved: Condvar,
-    stop: AtomicBool,
+    pub(crate) stop: AtomicBool,
 }
 
 impl Wake {
-    fn poke(&self) {
+    pub(crate) fn poke(&self) {
         *self.poked.lock().unwrap_or_else(|e| e.into_inner()) = true;
         self.moved.notify_all();
     }
 
     // Until poked or stopped, or for at most `limit` if any.
-    fn wait(&self, limit: Option<Duration>) {
+    pub(crate) fn wait(&self, limit: Option<Duration>) {
         let mut poked = self.poked.lock().unwrap_or_else(|e| e.into_inner());
         if !*poked && !self.stop.load(Ordering::SeqCst) {
             poked = match limit {
@@ -62,6 +62,7 @@ pub(crate) struct Manager {
     pub(crate) table: Table,
     wake: Arc<Wake>,
     thread: Option<JoinHandle<()>>,
+    supervision: Arc<crate::supervise::Shared>,
 }
 
 impl Manager {
@@ -71,21 +72,24 @@ impl Manager {
         table: Table,
         host: &str,
         voice: crate::blackbox::Voice,
+        supervision: Arc<crate::supervise::Shared>,
     ) -> Result<Self, String> {
         let wake = Arc::new(Wake::default());
+        // Told when a supervised component is lost (D-112): its rule is looked at at once.
+        supervision.tell(Some(wake.clone()));
         let name = format!(
             "_crom_{}",
             host.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>()
         );
-        let (kept, woken) = (table.clone(), wake.clone());
+        let (kept, woken, shared) = (table.clone(), wake.clone(), supervision.clone());
         let thread = std::thread::Builder::new()
             .name("cromd-modes".into())
-            .spawn(move || match Keeper::new(domain, kept, &name, woken, voice) {
+            .spawn(move || match Keeper::new(domain, kept, &name, woken, voice, shared) {
                 Ok(mut keeper) => keeper.run(),
                 Err(e) => eprintln!("cromd: modes: cannot keep them: {e}"),
             })
             .map_err(|e| format!("cannot start the thread of the modes: {e}"))?;
-        Ok(Manager { table, wake, thread: Some(thread) })
+        Ok(Manager { table, wake, thread: Some(thread), supervision })
     }
 
     /// There is news (a request, a process gone, a page changed): it looks.
@@ -101,6 +105,9 @@ impl Drop for Manager {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        // No modes any more: the restarts put back whatever falls, and tell nobody.
+        self.supervision.tell(None);
+        self.supervision.want(None);
     }
 }
 
@@ -122,6 +129,8 @@ struct Keeper {
     status: Status,
     watched: BTreeMap<String, Watched>,
     voice: crate::blackbox::Voice,
+    // What it shares with the restarts of the machine (D-112).
+    supervision: Arc<crate::supervise::Shared>,
 }
 
 impl Keeper {
@@ -131,6 +140,7 @@ impl Keeper {
         name: &str,
         wake: Arc<Wake>,
         voice: crate::blackbox::Voice,
+        supervision: Arc<crate::supervise::Shared>,
     ) -> Result<Self, String> {
         let mut component = crom::Component::builder(name)
             .domain(domain.clone())
@@ -166,6 +176,7 @@ impl Keeper {
             status,
             watched: BTreeMap::new(),
             voice,
+            supervision,
         })
     }
 
@@ -227,8 +238,20 @@ impl Keeper {
         None
     }
 
-    // Whether a component this mode has active is lost, and how.
+    // Whether a component this mode has active is lost, and how. One whose restarts are
+    // supervised (D-112) is lost once they give up; while they put it back, it is not, but
+    // stuck in a step it is at once (no transition gets it out).
     fn lost(&self, component: &str) -> Option<String> {
+        let found = self.found_lost(component);
+        match (found, self.supervision.lost(component)) {
+            (Some(_), Some(Some(why))) => Some(format!("its restarts gave up: {why}")),
+            (Some(how), Some(None)) if !how.starts_with("stuck") => None,
+            (found, _) => found,
+        }
+    }
+
+    // Whether it is out of work, and how, whatever looks after it.
+    fn found_lost(&self, component: &str) -> Option<String> {
         let mode = self.table.mode(self.current.as_deref()?)?;
         if !mode.active.iter().any(|c| c == component) {
             return None;
@@ -307,7 +330,13 @@ impl Keeper {
             missing: Vec::new(),
         };
         self.write_status();
-        let result = self.change(to, started + self.table.within);
+        // While it changes, nothing wanted at work, and the restarts wait (one at a time).
+        self.supervision.want(Some(Vec::new()));
+        let result = {
+            let supervision = self.supervision.clone();
+            let _one_at_a_time = supervision.act();
+            self.change(to, started + self.table.within)
+        };
         let took = started.elapsed();
         if let Some(trace) = &self.trace {
             let how = if result.is_ok() { "reached" } else { "failed" };
@@ -316,6 +345,7 @@ impl Keeper {
         match result {
             Ok(()) => {
                 self.current = Some(to.to_string());
+                self.supervision.want(self.table.mode(to).map(|m| m.active.clone()));
                 self.status.reached = Some(to.to_string());
                 self.status.phase = Phase::Reached;
                 self.write_status();

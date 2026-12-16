@@ -74,6 +74,12 @@ pub fn state(domain: &Domain, node: &str) -> Result<(Option<State>, String), Ref
     Ok((State::from_code(info.status.lifecycle), info.cause))
 }
 
+/// [`state`], and the process it runs in: another one means it was started again.
+pub fn state_in(domain: &Domain, node: &str) -> Result<(Option<State>, String, u32), Refused> {
+    let (_, info) = page(domain, node)?;
+    Ok((State::from_code(info.status.lifecycle), info.cause, info.pid))
+}
+
 /// Takes the live component `node` (its full name) of `domain` through `transition`,
 /// waiting at most `timeout` for it to answer: where it was and where it is now.
 pub fn transition(

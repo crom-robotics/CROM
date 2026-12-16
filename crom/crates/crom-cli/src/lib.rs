@@ -43,6 +43,7 @@ pub mod mode;
 pub mod monitor;
 pub mod observe;
 pub mod param;
+pub mod restart;
 pub mod seal;
 pub mod security;
 pub mod shell;
@@ -145,6 +146,11 @@ usage: crom <command>
   mode log [--all] [-f]             the changes of mode: when, from and to, why, how they
                                     ended (the last 20; -f follows)
   mode clear                        no modes: the components are left as they are
+  restart                           the components cromd puts back to work when they fall,
+                                    how often it did, and which are lost
+  restart load [<file>] [--timeout S]  check the system (crom check) and give its restarts
+                                    (restart:) to the domain
+  restart clear                     nothing restarted: what falls stays down
   fault <topic> drop <n>%|every <n> | stop <time> | corrupt | stamp <+-time> | delay <time>
   fault <component> slow <time> | stall | refuse <transition> | kill
                                     a fault on purpose, for the components that accept
@@ -757,6 +763,8 @@ pub enum Command {
     ClockPin(Option<String>),
     /// `crom mode ...` (D-105).
     Mode(mode::Request),
+    /// `crom restart ...` (D-112).
+    Restart(restart::Request),
     /// `crom fault ...` (D-106).
     Fault(fault::Request),
     /// `crom blackbox ...` (D-109).
@@ -1087,6 +1095,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         ["doctor", rest @ ..] => Ok(Command::Deploy(deploy::parse(&[&["doctor"], rest].concat())?)),
         ["schedule", rest @ ..] => Ok(Command::Schedule(check::schedule::parse(rest)?)),
         ["mode", rest @ ..] => Ok(Command::Mode(mode::parse(rest)?)),
+        ["restart", rest @ ..] => Ok(Command::Restart(restart::parse(rest)?)),
         ["fault", rest @ ..] => Ok(Command::Fault(fault::parse(rest)?)),
         ["blackbox", rest @ ..] => Ok(Command::Blackbox(blackbox::parse(rest)?)),
         ["shell"] => Ok(Command::Shell(None)),

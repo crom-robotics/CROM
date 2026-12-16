@@ -85,6 +85,7 @@ pub mod schedule;
 mod service;
 pub mod shape;
 mod shared;
+pub mod supervise;
 pub mod tf;
 mod throttle;
 mod time;

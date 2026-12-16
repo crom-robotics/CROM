@@ -131,6 +131,10 @@ pub fn cromd_script(system: &System, machine: &Machine) -> String {
             if system.blackbox.is_some() {
                 flags.push_str(" --blackbox \"$release/crom.blackbox\"");
             }
+            // The components it puts back to work, from the start (D-112).
+            if !system.restart.components.is_empty() {
+                flags.push_str(" --restart \"$release/crom.restart\"");
+            }
             // Its signed topics, from the start (D-110).
             if !system.integrity.is_empty() {
                 flags.push_str(" --integrity \"$release/crom.integrity\"");
@@ -211,6 +215,12 @@ pub fn process_unit(system: &System, machine: &Machine, process: &Process) -> St
         after = after.join(" "),
         root = unit_root(machine),
     );
+    // A process that runs supervised components is started again only as often as they may
+    // be (D-112): its first start and `max` more in `within`; past that, systemd leaves it.
+    if let Some(p) = system.restart_units.get(&(machine.name.clone(), process.name.clone())) {
+        let limit = format!("StartLimitBurst={}\nStartLimitIntervalSec={}\n", p.max + 1, p.within.as_secs());
+        out = out.replacen("\n\n[Service]", &format!("\n{limit}\n[Service]"), 1);
+    }
     out.push_str(&scheduling(process.realtime, process.nice, &process.cpus, process.memory.as_ref()));
     out
 }

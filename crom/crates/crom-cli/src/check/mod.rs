@@ -436,6 +436,32 @@ pub struct Setup {
     pub blackbox: bool,
     /// Topics whose messages are signed and checked (D-110): the seal carries them.
     pub integrity: Vec<String>,
+    /// The components put back to work when they fall (D-112).
+    pub restart: crom::supervise::Table,
+}
+
+// What is wrong with the restarts (D-112): a component that is not there (only a warning when
+// a process whose ports are unknown may be it); one whose process is not known, whose own
+// restarts systemd cannot limit.
+fn restarts(setup: &Setup) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for component in setup.restart.components.keys() {
+        match setup.components.iter().find(|c| &c.fqn == component) {
+            None if setup.unknown.is_empty() => {
+                out.push(error(format!("restart: {component} is named, and no process declares it")))
+            }
+            None => out.push(warning(format!("restart: {component} is named, and no process described declares it"))),
+            Some(c) if c.ros2 => out
+                .push(error(format!("restart: {component} is a ROS 2 node: CROM does not look after its life cycle"))),
+            Some(c) if !c.from.starts_with("process ") => out.push(warning(format!(
+                "restart: {component} comes from {}, not from a process of the system: its process is \
+                 not known, and how often it is started again cannot be limited",
+                c.from
+            ))),
+            Some(_) => {}
+        }
+    }
+    out
 }
 
 // What is wrong with how topic `name` is signed (D-110): a writer that cannot sign (a ROS 2
@@ -690,6 +716,7 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
     if let Some(table) = &setup.modes {
         out.extend(modes::check(table, setup));
     }
+    out.extend(restarts(setup));
     let responses = timing::responses(cs, &setup.machines, &on);
     for chain in &setup.chains {
         out.extend(chain_finding(chain, cs, &tables, &responses));
@@ -1071,6 +1098,7 @@ fn setup_of(system: Option<&crate::deploy::system::System>) -> Setup {
         setup.faults = s.faults;
         setup.blackbox = s.blackbox.is_some();
         setup.integrity.clone_from(&s.integrity);
+        setup.restart.clone_from(&s.restart);
         for m in &s.machines {
             if let Some(n) = m.cores {
                 setup.machines.cores.insert(m.name.clone(), n);

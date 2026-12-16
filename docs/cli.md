@@ -367,6 +367,27 @@ changes (`--all`, `-f` to follow): when, from and to, why, how it ended and how 
 took. `crom mode clear` takes the modes away; the components are left as they are. The
 mode is on `/crom/mode` too: `ros2 topic echo /crom/mode`.
 
+## `crom restart`
+
+```
+$ crom restart load modes.system.yaml
+crom check: 4 components in 4 processes
+fine: 0 errors, 0 warnings
+/camera: up to 1 restart(s) in 60 s, 3 s to come back: not looked after yet (no cromd)
+$ crom restart
+/camera: up to 1 restart(s) in 60 s, 3 s to come back: 1 restart(s) in the window
+$ crom ps
+restart: /camera lost (its process did not come back in 3 s)
+...
+```
+
+The `restart:` of a system file ([deploy](deploy.md#what-falls-is-put-back-restart)), looked
+after by the daemon of this computer. `crom restart load [<file>]` runs `crom check` first;
+`crom restart` says, for each component, its limits and its restarts in the window, or that
+it is lost and why; `crom ps` says it in a line of its own; `crom restart clear` takes the
+list away (what falls stays down). Each restart and each loss go to the log of the daemon
+and to the black box.
+
 ## `crom fault`
 
 ```

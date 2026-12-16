@@ -359,6 +359,9 @@ impl Gateway {
             conduct_failed: None,
             modes: None,
             modes_unread: None,
+            supervision: Arc::default(),
+            supervisor: None,
+            supervisor_unread: None,
             voice: crate::blackbox::Voice::default(),
             blackbox: None,
             given_back: None,
@@ -411,8 +414,9 @@ impl Gateway {
                         std::thread::sleep(REACT_AFTER);
                     }
                 }
-                // The modes are kept no more; what it said of them goes with it.
+                // The modes are kept no more; what it said of them goes with it. The restarts too.
                 state.modes = None;
+                state.supervisor = None;
                 let _ = std::fs::remove_file(state.config.domain.daemon_mode());
                 // A pin lasts as long as the daemon; what it said of the clock too.
                 let _ = std::fs::remove_file(state.config.domain.daemon_clock_pin());
@@ -525,6 +529,11 @@ struct State {
     modes: Option<crate::modes::Manager>,
     // A table of modes that could not be read, said once.
     modes_unread: Option<String>,
+    // The restarts of the machine (D-112), kept while the domain has a table of them; what
+    // they share with the modes; a table that could not be read, said once.
+    supervision: Arc<crate::supervise::Shared>,
+    supervisor: Option<crate::supervise::Supervisor>,
+    supervisor_unread: Option<String>,
     // How the daemon tells what happens (its log and the black box), and the archiver of the box.
     voice: crate::blackbox::Voice,
     blackbox: Option<crate::blackbox::Archiver>,
@@ -613,6 +622,7 @@ impl State {
         self.write_graph();
         self.sync_clock();
         self.sync_blackbox();
+        self.sync_supervisor();
         self.sync_modes();
         self.write_network();
         // The common time, while no simulator or recording drives the clock.
@@ -806,7 +816,9 @@ impl State {
             }
             Some(table) if self.modes.as_ref().map_or(true, |m| m.table != table) => {
                 self.modes = None;
-                match crate::modes::Manager::start(self.config.domain.clone(), table, &self.host, self.voice.clone()) {
+                let (domain, voice, shared) =
+                    (self.config.domain.clone(), self.voice.clone(), self.supervision.clone());
+                match crate::modes::Manager::start(domain, table, &self.host, voice, shared) {
                     Ok(manager) => self.modes = Some(manager),
                     Err(e) => self.problem("modes".into(), &format!("cannot keep the modes: {e}")),
                 }
@@ -814,6 +826,45 @@ impl State {
             Some(_) => {
                 if let Some(m) = &self.modes {
                     m.poke();
+                }
+            }
+        }
+    }
+
+    // The restarts (D-112): kept while the domain has a table of them, started again when it
+    // changes; told there is news at each look.
+    fn sync_supervisor(&mut self) {
+        let table = match crom::supervise::Table::read(&self.config.domain) {
+            Ok(table) => {
+                self.supervisor_unread = None;
+                table
+            }
+            Err(e) => {
+                if self.supervisor_unread.as_deref() != Some(e.as_str()) {
+                    eprintln!("cromd: restart: {e}: left as it was");
+                    self.supervisor_unread = Some(e);
+                }
+                return;
+            }
+        };
+        match table {
+            None => {
+                if self.supervisor.take().is_some() {
+                    eprintln!("cromd: restart: no table any more: what falls stays down");
+                }
+            }
+            Some(table) if self.supervisor.as_ref().map_or(true, |s| s.table != table) => {
+                self.supervisor = None;
+                let (domain, voice, shared) =
+                    (self.config.domain.clone(), self.voice.clone(), self.supervision.clone());
+                match crate::supervise::Supervisor::start(domain, table, shared, voice) {
+                    Ok(supervisor) => self.supervisor = Some(supervisor),
+                    Err(e) => self.problem("restart".into(), &format!("cannot look after the restarts: {e}")),
+                }
+            }
+            Some(_) => {
+                if let Some(s) = &self.supervisor {
+                    s.poke();
                 }
             }
         }
