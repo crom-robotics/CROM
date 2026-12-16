@@ -205,6 +205,21 @@ impl Epoch {
     }
 
     /// Blocks while the bell of the daemon says `seen` and `stop` is not given, for at most
+    // The faults epoch (D-106): `crom fault` rings it when it writes the faults.
+    fn faults_word(&self) -> &AtomicU32 {
+        self.map.word32(8)
+    }
+
+    /// How many times the faults of the domain changed: one load, no system call.
+    pub fn faults(&self) -> u32 {
+        self.faults_word().load(SeqCst)
+    }
+
+    /// Says the faults of the domain changed.
+    pub fn bump_faults(&self) {
+        self.faults_word().fetch_add(1, SeqCst);
+    }
+
     /// `timeout`. Returns whether it rang.
     pub fn wait_daemon(&self, seen: u32, stop: Option<&Stop>, timeout: Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;

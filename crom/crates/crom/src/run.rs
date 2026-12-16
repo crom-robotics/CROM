@@ -865,6 +865,8 @@ pub struct Cycle {
     pinned: Option<rt::Pinned>,
     // The execution trace of the component, and the clock of its spans seen from `Instant`.
     trace: Option<TraceWriter>,
+    // The faults of its domain, if this process accepts them (D-106).
+    faults: Option<Arc<crate::faults::DomainFaults>>,
     origin: (Instant, u64),
     // Its cycles start when another cycle says: see `begin_within`.
     driven: bool,
@@ -1068,6 +1070,7 @@ impl Cycle {
             pace: None,
             within: None,
             label: String::new(),
+            faults: None,
             planned: None,
             relays: None,
             relayed: false,
@@ -1155,6 +1158,7 @@ impl Cycle {
             name = format!("{name}:{cycle_name}");
         }
         cycle.label.clone_from(&name);
+        cycle.faults = crate::faults::of(component.domain());
         let trace = TraceWriter::create(&component.domain().trace_dir(), &name, crom_shm::DEFAULT_TRACE_CAPACITY);
         cycle.trace = Some(trace.map_err(Error::Shm)?);
         cycle.clock = Some(component.clock().clone());
@@ -1620,6 +1624,7 @@ impl Cycle {
                 watched.enter();
             }
             STEPS.with(|steps| steps.set(steps.get() + 1));
+            self.suffer_faults();
             return Ok(Begin::Step(tick));
         }
         ports.each(&mut |port| port.end_cycle());
@@ -1690,6 +1695,13 @@ impl Cycle {
                 self.answer(request, TRANSITION_INVALID);
                 continue;
             };
+            // A fault declared to refuse it, when asked from outside (D-106): refused before
+            // any code of the component runs for it.
+            let outside = matches!(request, Asker::Mailbox(_) | Asker::Service(_));
+            if outside && self.faults.as_ref().is_some_and(|f| f.refuses(self.component(), transition)) {
+                self.answer(request, TRANSITION_FAILED);
+                continue;
+            }
             self.awaiting = Some((request, transition, target));
             // A failure said before its code is asked is not this transition's.
             let _ = crate::group::take_failed();
@@ -1773,6 +1785,44 @@ impl Cycle {
         self.finish_transition(accepted);
         // Made or refused, the steps of the group go on.
         self.release();
+    }
+
+    // The component of these cycles: its full name, without the name of an activity.
+    fn component(&self) -> &str {
+        self.label.split(':').next().unwrap_or(&self.label)
+    }
+
+    // What the faults declared for the component do to the step about to run (D-106): it
+    // takes longer, it never ends, or the process dies. Inside the step, as if its code did.
+    fn suffer_faults(&mut self) {
+        let Some(faults) = self.faults.clone() else { return };
+        match faults.step(self.component()) {
+            Some(crate::faults::Kind::Slow(more)) => {
+                let start = crom_shm::monotonic_now_ns();
+                std::thread::sleep(more);
+                if let Some(trace) = &self.trace {
+                    trace.record(trace.name_id("fault:slow"), start, crom_shm::monotonic_now_ns(), 0);
+                }
+            }
+            Some(crate::faults::Kind::Stall) => {
+                if let Some(trace) = &self.trace {
+                    let now = crom_shm::monotonic_now_ns();
+                    trace.record(trace.name_id("fault:stall"), now, now, 0);
+                }
+                // Never ends: what watches the steps sees it stuck (D-104).
+                loop {
+                    std::thread::sleep(Duration::from_secs(3600));
+                }
+            }
+            Some(crate::faults::Kind::Kill) => {
+                let _ = crom_shm::shutdown::ask(std::process::id(), true);
+                // SIGKILL is not instant: nothing more of this step runs meanwhile.
+                loop {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
+            _ => {}
+        }
     }
 
     fn finish_transition(&mut self, mut accepted: bool) {

@@ -64,6 +64,9 @@ pub struct Sealed {
     pub multi: Vec<String>,
     /// In a sealed domain: the machine it is.
     pub machine: Option<String>,
+    /// Its components take the faults `crom fault` declares (D-106): only if the system
+    /// says `faults: allowed`.
+    pub faults: bool,
 }
 
 const KINDS: [&str; 6] = ["inputs", "outputs", "services", "clients", "actions", "action_clients"];
@@ -79,6 +82,10 @@ impl Sealed {
             format!("[{}]", v.join(", "))
         };
         let _ = writeln!(out, "crom__system:\n  external: {}\n  multi: {}", list(&self.external), list(&self.multi));
+        // Only when allowed: a seal without it keeps its fingerprint.
+        if self.faults {
+            let _ = writeln!(out, "  faults: allowed");
+        }
         for (node, c) in &self.components {
             let _ = writeln!(out, "{node}:\n  machine: {}", c.machine);
             for kind in KINDS {
@@ -145,6 +152,10 @@ impl Sealed {
                         match k.as_str() {
                             "external" => sealed.external = list(v),
                             "multi" => sealed.multi = list(v),
+                            "faults" if scalar(v) == "allowed" => sealed.faults = true,
+                            "faults" => {
+                                return Err(format!("crom__system: faults is allowed or absent, not '{}'", scalar(v)))
+                            }
                             other => return Err(format!("crom__system: unexpected '{other}'")),
                         }
                     }

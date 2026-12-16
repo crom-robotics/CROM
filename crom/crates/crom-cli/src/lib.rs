@@ -34,6 +34,7 @@ pub mod check;
 pub mod complete;
 pub mod daemon;
 pub mod deploy;
+pub mod fault;
 pub mod livegraph;
 pub mod mode;
 pub mod monitor;
@@ -140,6 +141,13 @@ usage: crom <command>
   mode log [--all] [-f]             the changes of mode: when, from and to, why, how they
                                     ended (the last 20; -f follows)
   mode clear                        no modes: the components are left as they are
+  fault <topic> drop <n>%|every <n> | stop <time> | corrupt | stamp <+-time> | delay <time>
+  fault <component> slow <time> | stall | refuse <transition> | kill
+                                    a fault on purpose, for the components that accept
+                                    them (CROM_FAULTS=1, or a seal with faults: allowed);
+                                    [--for <time>] how long, [--seed N] which messages
+  fault list | clear [<target>]     the faults made, and how long each has left; none any more
+  fault clock reset                 the time of the domain starts again
   shell [<machine>]                 a shell that sees a robot deployed to from here (its
                                     domain, its router, its security): rviz2, ros2 ... just
                                     work there; without a machine, the router of this computer
@@ -716,6 +724,8 @@ pub enum Command {
     ClockPin(Option<String>),
     /// `crom mode ...` (D-105).
     Mode(mode::Request),
+    /// `crom fault ...` (D-106).
+    Fault(fault::Request),
     /// `help`, `--help` or no arguments.
     Help,
 }
@@ -1042,6 +1052,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         ["doctor", rest @ ..] => Ok(Command::Deploy(deploy::parse(&[&["doctor"], rest].concat())?)),
         ["schedule", rest @ ..] => Ok(Command::Schedule(check::schedule::parse(rest)?)),
         ["mode", rest @ ..] => Ok(Command::Mode(mode::parse(rest)?)),
+        ["fault", rest @ ..] => Ok(Command::Fault(fault::parse(rest)?)),
         ["shell"] => Ok(Command::Shell(None)),
         ["shell", m] if !m.starts_with('-') => Ok(Command::Shell(Some((*m).to_string()))),
         ["shell", ..] => Err("shell: usage: crom shell [machine]".to_string()),

@@ -176,6 +176,10 @@ struct Sources {
     // Read by a real-time cycle: new writers are looked for between cycles, never inside
     // one (D-85, point 7).
     deferred: bool,
+    // The faults of its domain, if this process accepts them (D-106): a delay holds each
+    // message back until it is that old, and the one held back is remembered.
+    delay: Option<(Arc<crate::faults::DomainFaults>, Clock)>,
+    withheld: Option<usize>,
 }
 
 impl Sources {
@@ -208,6 +212,8 @@ impl Sources {
             started: false,
             local,
             deferred: false,
+            delay: None,
+            withheld: None,
         };
         // A type clash is a programming error worth reporting at connect time.
         sources.refresh()?;
@@ -329,9 +335,24 @@ impl Sources {
     /// from other writers are skipped: a topic holds its latest value.
     fn take(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
         self.collect(true)?;
-        let Some(&(_, index)) = self.fresh.last() else { return Ok(None) };
+        // Nothing newer: the one held back by a delay, if any.
+        let Some(index) = self.fresh.last().map(|&(_, index)| index).or(self.withheld) else { return Ok(None) };
+        if self.held_back(index) {
+            self.withheld = Some(index);
+            return Ok(None);
+        }
+        self.withheld = None;
         self.current = Some(index);
         Ok(self.sample(index))
+    }
+
+    // Whether a delay declared on this topic holds the sample of `index` back (D-106).
+    fn held_back(&self, index: usize) -> bool {
+        let Some((faults, clock)) = &self.delay else { return false };
+        let Some(delay) = faults.delay(&self.topic) else { return false };
+        let Some((_, info)) = self.sample(index) else { return false };
+        let age = clock.now().nanos().saturating_sub(info.stamp.nanos());
+        age < i64::try_from(delay.as_nanos()).unwrap_or(i64::MAX)
     }
 
     /// Calls `f` with what no drain handed out yet, oldest first, and returns how many
@@ -546,7 +567,7 @@ impl RawIn {
     }
 
     pub(crate) fn open(domain: &Domain, record: EndpointRecord) -> Result<Self, Error> {
-        let sources = Sources::open(
+        let mut sources = Sources::open(
             domain.shm_dir(),
             &record.topic,
             &record.ros_type,
@@ -554,6 +575,14 @@ impl RawIn {
             record.transient_local,
             record.local,
         )?;
+        // A topic of its own, in a process that accepts faults: a delay may hold it back.
+        if record.direction == crom_core::endpoint::Direction::Subscription
+            && !record.topic.split('/').any(|part| part.starts_with('_'))
+        {
+            if let Some(faults) = crate::faults::of(domain) {
+                sources.delay = Some((faults, Clock::of(domain)?));
+            }
+        }
         let file = crate::record::Announced::publish(&domain.endpoints_dir(), &record)?;
         let control = ControlPort::attach(&domain.control_dir(), &record, crom_shm::control::PortKind::Input);
         Ok(RawIn {
@@ -794,6 +823,16 @@ pub(crate) struct RawOut {
     cycling: bool,
     // The activity it belongs to, if any: only its thread writes it while it runs (D-87).
     owner: Option<Arc<crate::Owner>>,
+    // The faults of its domain, if this process accepts them and it is a topic (D-106),
+    // and how many messages it was asked to publish (what a fault counts by).
+    faults: Option<Arc<crate::faults::DomainFaults>>,
+    asked: u64,
+}
+
+// The bytes of a message changed (D-106): all but the header of its encoding, so that the
+// header still says what it is and the rest is wrong.
+fn corrupt(bytes: &[u8]) -> Vec<u8> {
+    bytes.iter().enumerate().map(|(i, b)| if i < 4 { *b } else { b ^ 0x5A }).collect()
 }
 
 impl RawOut {
@@ -802,7 +841,13 @@ impl RawOut {
         let clock = Clock::of(domain)?;
         let control = ControlPort::attach(&domain.control_dir(), &record, crom_shm::control::PortKind::Output);
         crate::describe::memory(&record, &shape);
+        // A topic of its own: not the hidden ones services and actions travel on.
+        let topic = record.direction == crom_core::endpoint::Direction::Publisher
+            && !record.topic.split('/').any(|part| part.starts_with('_'));
+        let faults = if topic { crate::faults::of(domain) } else { None };
         Ok(RawOut {
+            faults,
+            asked: 0,
             domain: domain.clone(),
             shape,
             record,
@@ -934,10 +979,31 @@ impl RawOut {
         &self.record.topic
     }
 
+    // What the faults declared do to the next message (D-106): one load while there are none.
+    fn fault(&mut self) -> crate::faults::Write {
+        self.asked += 1;
+        match &self.faults {
+            Some(f) => f.write(&self.record.topic, self.asked),
+            None => crate::faults::Write::default(),
+        }
+    }
+
     pub(crate) fn set(&mut self, bytes: &[u8]) -> Result<u64, Error> {
         self.may_write()?;
         self.outside();
-        let stamp = self.clock.now().nanos();
+        let fault = self.fault();
+        if fault.skip {
+            // Not published: the number of the last one that was.
+            return Ok(self.writer.seq());
+        }
+        let corrupted: Vec<u8>;
+        let bytes = if fault.corrupt {
+            corrupted = corrupt(bytes);
+            &corrupted
+        } else {
+            bytes
+        };
+        let stamp = self.clock.now().nanos().saturating_add(fault.stamp_ns);
         let seq = loop {
             match self.writer.set(bytes, stamp) {
                 Ok(seq) => break seq,
@@ -965,6 +1031,10 @@ impl RawOut {
     ) -> Result<u64, Error> {
         self.may_write()?;
         self.outside();
+        let fault = self.fault();
+        if fault.skip {
+            return Ok(self.writer.seq());
+        }
         let (mut loan, len, loan_seq) = loop {
             let capacity = self.writer.capacity();
             let loan_seq = self.writer.seq() + 1;
@@ -990,7 +1060,11 @@ impl RawOut {
             self.reshape(room)?;
         };
         loan.truncate(len);
-        let stamp = self.clock.now().nanos();
+        if fault.corrupt {
+            let changed = corrupt(&loan);
+            loan.copy_from_slice(&changed);
+        }
+        let stamp = self.clock.now().nanos().saturating_add(fault.stamp_ns);
         if let Some(history) = &self.history {
             // This writer is the only one of its slot: the number the commit gives is known.
             let _ = history.push(&loan, loan_seq, stamp);

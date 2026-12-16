@@ -345,6 +345,39 @@ changes (`--all`, `-f` to follow): when, from and to, why, how it ended and how 
 took. `crom mode clear` takes the modes away; the components are left as they are. The
 mode is on `/crom/mode` too: `ros2 topic echo /crom/mode`.
 
+## `crom fault`
+
+```
+$ crom fault /scan stop 2s
+fault: /scan stop, 2.0 s left: made by the components that accept faults (CROM_FAULTS=1, or a seal with faults: allowed)
+$ crom fault /pilot slow 20ms --for 10s
+$ crom fault /scan drop 30% --seed 7
+$ crom fault list
+/pilot  slow 20ms (seed 1), 9.4 s left
+/scan  drop 30% (seed 7), until cleared
+$ crom fault clear
+```
+
+Faults made on purpose (D-106), to see that the system reacts as it was declared to:
+freshness and `on_stale`, deadlines and `on_miss`, a stuck step, the modes, a lost process.
+On a topic, at its writer: `drop <n>%` or `drop every <n>` (messages lost), `stop <time>`
+(not published for that long), `corrupt` (the bytes after the header changed), `stamp
+<+-time>` (its stamps moved: a wrong clock). At its readers: `delay <time>` (each message
+seen that much later). On a component: `slow <time>` (each step takes that much more),
+`stall` (the next step never ends), `refuse <transition>` (refused when asked from
+outside), `kill` (its process dies with SIGKILL, once: a process started after it is not
+killed again). `crom fault clock reset`: the time of the domain starts again (D-101), when
+no source holds the clock. `--for` makes a fault last that long; a share chooses its
+messages by their number and the seed (`--seed`, 1 by default): the same seed, the same
+messages, and with lockstep the same run. A fault of the same kind on the same target takes
+the place of the one before.
+
+Only the components that accept faults apply them: `CROM_FAULTS=1` in their environment,
+or a sealed system that says `faults: allowed` (then whatever the environment says; a seal
+without it refuses every fault). The others never open the faults and pay nothing. Each
+fault applied is said by the component the first time and every ten seconds after, and a
+step that suffers one shows it in `crom trace` (`fault:slow`).
+
 ## `crom topic echo` and `crom topic hz`
 
 They read the messages, so unlike the commands above they join the topic as a reader.

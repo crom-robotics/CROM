@@ -83,6 +83,7 @@ chains:                     # paths that must be quick enough (crom check)
     path: [/scan, /system_node, /cmd_vel]
     max_latency: 100ms
     network: 2ms            # what the network adds where it goes from machine to machine
+faults: allowed             # its components take the faults of crom fault, sealed too (off by default)
 budgets:                    # how long each step takes at most, measured on the robot (crom check)
   /controller_node:rt: 2ms
 schedule:                   # the order and activation of activities (below)

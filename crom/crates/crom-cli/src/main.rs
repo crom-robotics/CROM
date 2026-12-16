@@ -99,6 +99,7 @@ fn run() -> Result<(), String> {
         Command::Daemon(request) => print!("{}", crom_cli::daemon::run(&request, &domain)?),
         Command::Schedule(request) => print!("{}", crom_cli::check::schedule::run(&request, &domain)?),
         Command::Mode(request) => print!("{}", crom_cli::mode::run(&request, &domain)?),
+        Command::Fault(request) => print!("{}", crom_cli::fault::run(&request, &domain)?),
         Command::Seal(request) => print!("{}", crom_cli::seal::run(&request, &domain)?),
         Command::Ps { json } => {
             let view = View::take_all(&domain)?;

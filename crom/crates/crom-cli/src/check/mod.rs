@@ -427,6 +427,8 @@ pub struct Setup {
     pub resources: resources::Resources,
     /// The modes of the system (D-105).
     pub modes: Option<crom::modes::Table>,
+    /// Its components take faults on purpose (D-106): the seal says so.
+    pub faults: bool,
 }
 
 fn matches_any(patterns: &[String], name: &str) -> bool {
@@ -1010,6 +1012,7 @@ fn setup_of(system: Option<&crate::deploy::system::System>) -> Setup {
         setup.schedule.clone_from(&s.schedule);
         setup.machines.budgets.clone_from(&s.budgets);
         setup.modes.clone_from(&s.modes);
+        setup.faults = s.faults;
         for m in &s.machines {
             if let Some(n) = m.cores {
                 setup.machines.cores.insert(m.name.clone(), n);
@@ -1066,6 +1069,7 @@ pub fn seal_of(setup: &Setup) -> crom::sealed::Sealed {
     let mut sealed = crom::sealed::Sealed {
         external: setup.external.clone(),
         multi: setup.multi.clone(),
+        faults: setup.faults,
         ..crom::sealed::Sealed::default()
     };
     for c in setup.components.iter().filter(|c| !c.ros2) {

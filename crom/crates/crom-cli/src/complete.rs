@@ -296,6 +296,10 @@ static ROOT: Cmd = group(
         leaf("seal", &[Kind::Files(Some(".yaml"))], &[valued(&["--machine"], N), flag(&["--off"])]),
         group("clock", &[leaf("pin", &[Kind::Fixed(&["system", "sim", "gazebo"])], &[]), leaf("unpin", &[], &[])]),
         group(
+            "fault",
+            &[leaf("list", &[], &[]), leaf("clear", &[Kind::Topic], &[]), group("clock", &[leaf("reset", &[], &[])])],
+        ),
+        group(
             "mode",
             &[
                 leaf("load", &[Kind::Files(Some(".yaml"))], &[TIMEOUT]),

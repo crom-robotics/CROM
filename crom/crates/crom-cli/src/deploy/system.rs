@@ -72,6 +72,8 @@ pub struct System {
     /// The machine whose daemon keeps the modes, found by `crom check` when deploying (not
     /// in the file).
     pub modes_machine: Option<String>,
+    /// Its components take the faults `crom fault` declares, sealed or not (D-106).
+    pub faults: bool,
 }
 
 /// A path of data that must be quick enough: topic, component, topic, component, topic...
@@ -294,6 +296,7 @@ impl System {
             "schedule",
             "budgets",
             "modes",
+            "faults",
         ];
         let Some(f) = Fields::new("the file", &root, &top, &mut errors) else { return Err(errors) };
         let name = f.required("system", &mut errors).unwrap_or_default();
@@ -417,6 +420,14 @@ impl System {
             Some(node) => budgets(node, &mut errors),
         };
         let modes = f.map.get("modes").and_then(|node| modes(node, &mut errors));
+        let faults = match f.scalar("faults", &mut errors).as_deref() {
+            None => false,
+            Some("allowed") => true,
+            Some(other) => {
+                errors.push(format!("faults: '{other}' is not allowed (or leave it out)"));
+                false
+            }
+        };
         let system = System {
             name,
             domain,
@@ -438,6 +449,7 @@ impl System {
             seal: None,
             modes,
             modes_machine: None,
+            faults,
         };
         if errors.is_empty() {
             Ok(system)

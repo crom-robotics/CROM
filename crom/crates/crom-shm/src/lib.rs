@@ -102,6 +102,7 @@
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+pub mod faults;
 pub mod protocol;
 pub mod request;
 pub mod ring;

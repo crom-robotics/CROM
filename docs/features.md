@@ -502,6 +502,16 @@ says every change with its cause, and `/crom/mode` tells the components and ROS 
 components need nothing: they are taken through their life cycle and given parameters as
 the mode says ([deploy](deploy.md#modes-of-the-system-modes)). A program can manage them too, in any language: see the modes, ask for one from inside its step without waiting, and follow how it went (`component.modes()`).
 
+## Faults on purpose
+
+The reactions above are only proven if the faults happen. `crom fault` makes them happen,
+when wanted and the same way each time: a topic that loses a share of its messages (chosen
+by a seed), stops, arrives late, corrupted or with a wrong stamp; a component whose steps
+take longer, one that never ends, a transition refused, a process killed; the time that
+starts again. Only the components that accept faults apply them (`CROM_FAULTS=1`, or a
+seal that says `faults: allowed`): on a robot that did not declare it, there is no way to
+inject one ([CLI](cli.md#crom-fault)).
+
 ## More than one component in a process
 
 Several components can share a process and run one after the other, in an order the
