@@ -108,6 +108,8 @@ pub struct Writer {
     epoch: Epoch,
     /// The lifeline of this process, while it has writers (D-47).
     lifeline: Option<crate::lifeline::Own>,
+    /// Its sealed memory (D-113), kept open: readers find it through this descriptor.
+    _memory: Option<File>,
 }
 
 impl std::fmt::Debug for Writer {
@@ -198,11 +200,18 @@ impl Writer {
         let reg_path = paths.registry(nonce);
         let tmp_path = paths.tmp(nonce);
         let registry = Registry::create(&reg_path, max_readers, nonce)?;
-        let built = (|| -> Result<(Map, (u64, u64))> {
-            let file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&tmp_path)?;
-            // Only this user opens it; readers map it read-only, so stray writes fault.
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            crate::map::reserve(&file, geometry.total as u64)?;
+        let sealed = crate::sealed::on();
+        let built = (|| -> Result<(Map, (u64, u64), Option<File>)> {
+            // Sealed memory where the system can (D-113); a file only this user opens otherwise.
+            let file = if sealed {
+                crate::sealed::create(name, geometry.total as u64)?
+            } else {
+                let file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&tmp_path)?;
+                // Only this user opens it; readers map it read-only, so stray writes fault.
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+                crate::map::reserve(&file, geometry.total as u64)?;
+                file
+            };
             let mut map = Map::new(&file, geometry.total, true)?;
             // Nobody else can see the file before the link below.
             let mut name_bytes = [0u8; MAX_NAME_LEN];
@@ -226,6 +235,13 @@ impl Writer {
                 notify: AtomicU32::new(0),
             };
             map.write(0, header);
+            let meta = file.metadata()?;
+            if sealed {
+                // Sealed once whole, then found: nobody writes it from here on but this mapping.
+                crate::sealed::seal(&file)?;
+                crate::sealed::publish(&file, &paths.data())?;
+                return Ok((map, (meta.dev(), meta.ino()), Some(file)));
+            }
             // Atomic and exclusive publication of the fully initialised file.
             std::fs::hard_link(&tmp_path, paths.data()).map_err(|err| {
                 if err.kind() == io::ErrorKind::AlreadyExists {
@@ -234,11 +250,10 @@ impl Writer {
                     Error::from(err)
                 }
             })?;
-            let meta = file.metadata()?;
-            Ok((map, (meta.dev(), meta.ino())))
+            Ok((map, (meta.dev(), meta.ino()), None))
         })();
         let _ = std::fs::remove_file(&tmp_path);
-        let (data, identity) = match built {
+        let (data, identity, memory) = match built {
             Ok(built) => built,
             Err(err) => {
                 let _ = std::fs::remove_file(&reg_path);
@@ -262,6 +277,7 @@ impl Writer {
             wakes: 0,
             epoch,
             lifeline: None,
+            _memory: memory,
         })
     }
 
@@ -514,13 +530,18 @@ impl std::ops::DerefMut for Loan<'_> {
 pub fn remove_stale(base: &Path, name: &str) -> Result<bool> {
     let paths = Paths::new(base, name)?;
     let file = match File::open(paths.data()) {
-        Ok(file) => file,
+        Ok(file) => Some(file),
+        // A link to the sealed memory of a process that is gone (D-113): its writer died.
+        Err(err) if err.kind() == io::ErrorKind::NotFound && crate::sealed::dangling(&paths.data()) => None,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(err) => return Err(Error::Io(err)),
     };
-    let len = file.metadata()?.len();
-    if len >= HEADER_SIZE as u64 {
-        let map = Map::new(&file, HEADER_SIZE, false)?;
+    let len = match &file {
+        Some(file) => file.metadata()?.len(),
+        None => 0,
+    };
+    if let (Some(file), true) = (&file, len >= HEADER_SIZE as u64) {
+        let map = Map::new(file, HEADER_SIZE, false)?;
         let header = map.view::<DataHeader>(0);
         let process_alive = proc::is_alive(header.writer_pid, header.writer_start);
         if header.magic == DATA_MAGIC && header.closed.load(SeqCst) == 0 && process_alive {
@@ -531,6 +552,19 @@ pub fn remove_stale(base: &Path, name: &str) -> Result<bool> {
         if header.magic == DATA_MAGIC && !process_alive {
             if let Some(line) = crate::lifeline::Lifeline::open(base, header.writer_pid, header.writer_start) {
                 line.mark_dead();
+            }
+        }
+    }
+    // Sealed memory of a process that is gone (D-113): its header went with it, the link says
+    // which process it was, and its lifeline goes too.
+    if file.is_none() {
+        if let Some(pid) = crate::sealed::linked_pid(&paths.data()) {
+            for (dead, start) in
+                crate::lifeline::listed(base).into_iter().filter(|(p, s)| *p == pid && !proc::is_alive(*p, *s))
+            {
+                if let Some(line) = crate::lifeline::Lifeline::open(base, dead, start) {
+                    line.mark_dead();
+                }
             }
         }
     }
@@ -550,6 +584,9 @@ pub fn remove_stale(base: &Path, name: &str) -> Result<bool> {
 
 #[cfg(test)]
 impl Writer {
+    pub(crate) fn memory(&self) -> Option<&File> {
+        self._memory.as_ref()
+    }
     pub(crate) fn nonce(&self) -> u64 {
         self.nonce
     }

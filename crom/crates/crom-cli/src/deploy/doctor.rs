@@ -63,6 +63,8 @@ pub fn probe(machine: &Machine) -> String {
 echo "user=$(id -un)"
 echo "uid=$(id -u)"
 echo "machine=$(uname -m)"
+echo "kernel=$(uname -r)"
+echo "ptrace_scope=$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null)"
 echo "systemd=$(systemctl --user is-system-running 2>/dev/null)"
 if [ -e "/var/lib/systemd/linger/$(id -un)" ]; then echo linger=yes; else echo "linger=$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)"; fi
 d="$root"; while [ ! -e "$d" ]; do d="$(dirname "$d")"; done
@@ -79,6 +81,14 @@ echo done=yes
 "#,
         root = shell_root(machine)
     )
+}
+
+// Whether a kernel `uname -r` can seal memory as CROM needs (Linux 5.1, F_SEAL_FUTURE_WRITE).
+fn sealing_kernel(release: &str) -> Option<bool> {
+    let mut parts = release.split(|c: char| !c.is_ascii_digit());
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = parts.next()?.parse().ok()?;
+    Some((major, minor) >= (5, 1))
 }
 
 fn platform_of(uname: &str) -> Option<&'static str> {
@@ -117,6 +127,33 @@ pub fn evaluate(system: &System, machine: &Machine, answers: &str) -> Vec<Check>
             Level::Fail,
             format!("a {} machine: only {} are supported", get("machine"), super::system::PLATFORMS.join(", ")),
         ),
+    }
+
+    // Sealed memory (D-113): what one component writes no other process of the user writes.
+    match sealing_kernel(get("kernel")) {
+        Some(true) => say(Level::Ok, format!("Linux {}: it seals the memory of its components", get("kernel"))),
+        Some(false) => say(
+            if system.closed { Level::Fail } else { Level::Warn },
+            format!(
+                "Linux {}: it cannot seal memory (5.1 or newer can): a process of the user could write what \
+                 another one writes{}",
+                get("kernel"),
+                if system.closed { "; a closed system needs it" } else { "" }
+            ),
+        ),
+        None => say(Level::Warn, format!("its kernel '{}' does not say its version", get("kernel"))),
+    }
+    match get("ptrace_scope") {
+        "" => say(Level::Warn, "no Yama: a process of the user may debug another, and write its memory".into()),
+        "0" => say(
+            Level::Warn,
+            "kernel.yama.ptrace_scope is 0: a process of the user may debug another, and write its memory \
+             (1 or more: only who started it)"
+                .into(),
+        ),
+        scope => {
+            say(Level::Ok, format!("kernel.yama.ptrace_scope {scope}: a process is debugged only by who started it"))
+        }
     }
 
     match get("systemd") {

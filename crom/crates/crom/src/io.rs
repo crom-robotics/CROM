@@ -283,8 +283,11 @@ impl Sources {
                     });
                     self.next_key += 1;
                 }
-                // Gone between the listing and now.
-                Err(crom_shm::Error::NotFound) => {}
+                // Gone between the listing and now; or the sealed memory of a writer that died
+                // (D-113), whose link is all that is left: removed, as any leftover.
+                Err(crom_shm::Error::NotFound) => {
+                    let _ = crom_shm::remove_stale(&self.base, &slot);
+                }
                 Err(crom_shm::Error::TypeMismatch) => {
                     // What a dead writer of another type left behind is not a clash.
                     if !matches!(crom_shm::remove_stale(&self.base, &slot), Ok(true)) {

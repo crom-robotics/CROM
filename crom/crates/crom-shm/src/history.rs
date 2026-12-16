@@ -66,6 +66,8 @@ fn word(map: &Map, offset: usize) -> &AtomicU64 {
 
 /// The history of one writer, written by it. The file goes away with it.
 pub struct HistoryWriter {
+    // Its sealed memory (D-113), kept open: readers find it through this descriptor.
+    _memory: Option<std::fs::File>,
     map: Map,
     path: PathBuf,
     ring: u64,
@@ -105,14 +107,25 @@ impl HistoryWriter {
         let size = history_bytes(max_payload, depth).ok_or(Error::InvalidName)?;
         let ring = size as u64 - OFF_DATA as u64;
         let _ = std::fs::remove_file(path);
-        let file =
-            OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(path).map_err(Error::Io)?;
-        let made =
-            crate::map::reserve(&file, size as u64).map_err(Error::Io).and_then(|()| Ok(Map::new(&file, size, true)?));
+        // Sealed memory where the system can (D-113), published once whole; a file otherwise.
+        let sealed = crate::sealed::on();
+        let file = if sealed {
+            let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+            crate::sealed::create(&name, size as u64)?
+        } else {
+            OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(path).map_err(Error::Io)?
+        };
+        let made = if sealed {
+            Map::new(&file, size, true).map_err(Error::from)
+        } else {
+            crate::map::reserve(&file, size as u64).map_err(Error::Io).and_then(|()| Ok(Map::new(&file, size, true)?))
+        };
         let map = match made {
             Ok(map) => map,
             Err(e) => {
-                let _ = std::fs::remove_file(path);
+                if !sealed {
+                    let _ = std::fs::remove_file(path);
+                }
                 return Err(e);
             }
         };
@@ -124,7 +137,15 @@ impl HistoryWriter {
         map.word32(OFF_VERSION).store(VERSION, SeqCst);
         // Last: a reader takes the file as complete from here on.
         map.word32(OFF_MAGIC).store(MAGIC, SeqCst);
+        let memory = if sealed {
+            crate::sealed::seal(&file)?;
+            crate::sealed::publish(&file, path)?;
+            Some(file)
+        } else {
+            None
+        };
         Ok(HistoryWriter {
+            _memory: memory,
             map,
             path: path.to_path_buf(),
             ring,
@@ -251,10 +272,12 @@ impl HistoryReader {
     /// `from_oldest` reading starts at the oldest message still there; otherwise, at
     /// the next one to be written.
     pub fn open(path: &Path, from_oldest: bool) -> Result<Option<Self>> {
-        let file = match OpenOptions::new().read(true).open(path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Error::NotFound),
-            Err(e) => return Err(Error::Io(e)),
+        // Sealed memory, where the system seals (D-113); what is not is not a history.
+        let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        let (file, sealed_by) = match crate::sealed::open(path, &name) {
+            Ok(opened) => opened,
+            Err(Error::Corrupt(_)) => return Ok(None),
+            Err(e) => return Err(e),
         };
         // Only what the file really holds is mapped: reading past its end would fault.
         let len = file.metadata().map_err(Error::Io)?.len();
@@ -274,6 +297,10 @@ impl HistoryReader {
             && ring >= 4 * record
             && OFF_DATA as u64 + ring <= len;
         let (Ok(pid), true) = (u32::try_from(word(&map, OFF_PID).load(SeqCst)), sane) else { return Ok(None) };
+        // The memory of the process the history says wrote it, not of another.
+        if sealed_by.is_some_and(|by| by != pid) {
+            return Ok(None);
+        }
         let start = word(&map, OFF_START).load(SeqCst);
         let cursor = word(&map, if from_oldest { OFF_TAIL } else { OFF_HEAD }).load(SeqCst);
         Ok(Some(HistoryReader {

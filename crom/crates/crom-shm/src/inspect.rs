@@ -54,7 +54,8 @@ pub struct ReaderInfo {
 pub struct SlotInfo {
     /// Type hash the slot was created with.
     pub type_hash: [u8; TYPE_HASH_LEN],
-    /// Largest payload in bytes.
+    /// Largest payload in bytes. Zero for a slot whose memory went with its dead writer
+    /// (sealed memory, D-113): see [`SlotInfo::gone`].
     pub capacity: usize,
     /// Buffers of the slot.
     pub n_buffers: u32,
@@ -86,9 +87,36 @@ pub fn monotonic_now_ns() -> u64 {
     proc::monotonic_ns()
 }
 
+impl SlotInfo {
+    /// Whether its memory went with its writer, which died (sealed memory, D-113): only its
+    /// process is known, and nothing of what it wrote.
+    #[must_use]
+    pub fn gone(&self) -> bool {
+        self.capacity == 0
+    }
+}
+
 /// Reads the state of slot `name` under `base` without taking part in it.
 pub fn inspect(base: &Path, name: &str) -> Result<SlotInfo> {
     let paths = Paths::new(base, name)?;
+    // The sealed memory of a writer that died: only the process it was is left to say.
+    if crate::sealed::dangling(&paths.data()) {
+        let writer_pid = crate::sealed::linked_pid(&paths.data()).ok_or(Error::NotFound)?;
+        return Ok(SlotInfo {
+            type_hash: [0; TYPE_HASH_LEN],
+            capacity: 0,
+            n_buffers: 0,
+            max_readers: 0,
+            writer_pid,
+            writer_alive: false,
+            seq: 0,
+            stamp: 0,
+            write_time: 0,
+            len: 0,
+            segment_bytes: 0,
+            readers: Vec::new(),
+        });
+    }
     let file = File::open(paths.data())?;
     let len = usize::try_from(file.metadata()?.len()).map_err(|_| Error::Truncated)?;
     if len < HEADER_SIZE {

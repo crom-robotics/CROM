@@ -195,7 +195,8 @@ fn memory_is_judged_by_process_and_by_machine() {
     // 310 of 360: over 80 %.
     assert!(
         warnings.iter().any(|t| t
-            == "memory of robot: 310 MiB+ of 360 MiB of /dev/shm (86%); largest: /image 300 MiB: little room left"),
+            == "memory of robot: 310 MiB+ of 360 MiB of /dev/shm (86%) (if it cannot seal its memory: crom doctor); \
+                largest: /image 300 MiB: little room left"),
         "{warnings:#?}"
     );
     // A small /dev/shm (a container's 64 MiB): it does not fit.
@@ -209,10 +210,22 @@ fn memory_is_judged_by_process_and_by_machine() {
     );
     // Room enough: a note with the largest.
     r.shm.insert("robot".into(), 4096 * mib);
-    let notes = texts(&memory(&[camera], &r), Level::Note);
+    let notes = texts(&memory(&[camera.clone()], &r), Level::Note);
     assert!(
-        notes.iter().any(|t| t == "memory of robot: 300 MiB of 4.0 GiB of /dev/shm (7%); largest: /image 300 MiB"),
+        notes.iter().any(|t| t
+            == "memory of robot: 300 MiB of 4.0 GiB of /dev/shm (7%) (if it cannot seal its memory: crom doctor); \
+                largest: /image 300 MiB"),
         "{notes:#?}"
+    );
+    // A machine that seals (D-113): in the memory of its processes, not in /dev/shm, even a small one.
+    r.shm.insert("robot".into(), 64 * mib);
+    r.sealed.insert("robot".into(), true);
+    let f = memory(&[camera], &r);
+    assert!(texts(&f, Level::Error).iter().all(|t| !t.contains("/dev/shm")), "{f:#?}");
+    assert!(
+        texts(&f, Level::Note).iter().any(|t| t
+            == "memory of robot: 300 MiB in the memory of its processes (sealed, not in /dev/shm); largest: /image 300 MiB"),
+        "{f:#?}"
     );
 }
 

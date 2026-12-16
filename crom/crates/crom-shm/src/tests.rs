@@ -373,6 +373,7 @@ fn sequence_counter_stops_at_its_maximum_instead_of_wrapping() {
 
 /// Creates a slot, lets `damage` alter its data file, and returns the connect error.
 fn connect_after(tag: &str, damage: impl FnOnce(&Path)) -> Error {
+    crate::sealed::files_in_this_thread();
     let dir = TestDir::new(tag);
     // Never dropped: its mapping may be truncated under it (SIGBUS on access).
     let mut writer = std::mem::ManuallyDrop::new(slot(&dir, 1));
@@ -443,6 +444,8 @@ fn inconsistent_headers_are_rejected() {
 
 #[test]
 fn name_stored_in_the_segment_must_match() {
+    // It damages the segment from outside: files, as where memory cannot be sealed (D-113).
+    crate::sealed::files_in_this_thread();
     let err = connect_after("name", |p| patch(p, off!(DataHeader, name), b"/z"));
     assert!(matches!(err, Error::NameMismatch));
     // Same prefix, different length.
@@ -466,6 +469,8 @@ fn type_hash_differing_in_any_byte_is_rejected() {
 
 #[test]
 fn corrupt_latest_word_is_reported_not_followed() {
+    // It damages the segment from outside: files, as where memory cannot be sealed (D-113).
+    crate::sealed::files_in_this_thread();
     let dir = TestDir::new("latest");
     let mut writer = slot(&dir, 1);
     writer.set(b"good", 0).unwrap();
@@ -484,6 +489,8 @@ fn corrupt_latest_word_is_reported_not_followed() {
 
 #[test]
 fn buffer_length_beyond_capacity_is_reported() {
+    // It damages the segment from outside: files, as where memory cannot be sealed (D-113).
+    crate::sealed::files_in_this_thread();
     let dir = TestDir::new("buflen");
     let mut writer = slot(&dir, 1);
     writer.set(b"good", 0).unwrap();
@@ -722,6 +729,8 @@ fn reader_dropped_after_being_reclaimed_does_not_free_its_successor() {
 
 #[test]
 fn stale_writer_is_replaced_and_its_drop_spares_the_new_slot() {
+    // It damages the segment from outside: files, as where memory cannot be sealed (D-113).
+    crate::sealed::files_in_this_thread();
     let dir = TestDir::new("stale");
     let mut old = slot(&dir, 1);
     old.set(b"old", 0).unwrap();
@@ -764,6 +773,8 @@ fn garbage_data_file_counts_as_stale() {
 
 #[test]
 fn closed_flag_alone_marks_the_writer_dead() {
+    // It damages the segment from outside: files, as where memory cannot be sealed (D-113).
+    crate::sealed::files_in_this_thread();
     let dir = TestDir::new("closed");
     let writer = slot(&dir, 1);
     let reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
@@ -872,6 +883,8 @@ fn reclaim_refuses_a_damaged_data_file() {
 
 #[test]
 fn notify_counter_moves_once_per_publication_and_on_close() {
+    // It damages the segment from outside: files, as where memory cannot be sealed (D-113).
+    crate::sealed::files_in_this_thread();
     let dir = TestDir::new("notify");
     let mut writer = slot(&dir, 1);
     let notify = |dir: &TestDir| {
@@ -1131,6 +1144,8 @@ fn a_relay_wakes_who_waits_at_once() {
 
 #[test]
 fn a_signed_sample_carries_its_check_and_a_byte_changed_in_the_file_shows() {
+    // It damages the segment from outside: files, as where memory cannot be sealed (D-113).
+    crate::sealed::files_in_this_thread();
     use crate::integrity::{topic_id, Check, Verdict};
     let dir = TestDir::new("check");
     let mut w = slot(&dir, 2);
@@ -1189,5 +1204,63 @@ fn a_history_keeps_the_check_of_each_message() {
     assert_eq!(verdicts, vec![Good, Good, Good, Unsigned, Good]);
     drop(reader);
     drop(history);
+    drop(w);
+}
+
+// ---------- sealed memory (D-113) ----------
+
+#[test]
+fn a_sealed_slot_cannot_be_written_from_outside_and_its_readers_keep_reading() {
+    if !crate::sealed::on() {
+        eprintln!("this system cannot seal memory: not tried");
+        return;
+    }
+    let dir = TestDir::new("sealed");
+    let mut w = slot(&dir, 2);
+    let mut r = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    w.set(b"good", 1).unwrap();
+    // Another process of the user, by the name: no write, no writable mapping, no truncation.
+    let path = dir.data("/s");
+    assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink(), "a link to sealed memory");
+    let mut rw = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+    assert_eq!(rw.write_all(b"bad!").unwrap_err().raw_os_error(), Some(libc::EPERM));
+    assert!(crate::map::Map::new(&rw, 4096, true).is_err(), "a writable mapping");
+    assert!(rw.set_len(1).is_err(), "truncated");
+    drop(rw);
+    assert_eq!(r.try_get().unwrap().unwrap().bytes(), b"good");
+    // A link put in its place, to a file anybody could write: refused, said as corruption.
+    let fake = dir.path().join("fake");
+    std::fs::write(&fake, std::fs::read(&path).unwrap()).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&fake, &path).unwrap();
+    assert!(matches!(Reader::connect(dir.path(), "/s", &HASH), Err(Error::Corrupt(_))));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(&fake).unwrap();
+    // Put back as it was, for the writer to remove on drop.
+    crate::sealed::publish(w.memory().unwrap(), &path).unwrap();
+    drop(r);
+    drop(w);
+}
+
+#[test]
+fn a_dead_sealed_writer_leaves_a_link_that_is_cleaned_and_replaced() {
+    if !crate::sealed::on() {
+        return;
+    }
+    let dir = TestDir::new("sealed-dead");
+    // What a writer killed leaves: a link to the descriptor of a process that is gone.
+    let path = dir.data("/s");
+    std::os::unix::fs::symlink(format!("/proc/{}/fd/3", dead_pid()), &path).unwrap();
+    assert!(crate::sealed::dangling(&path));
+    assert!(matches!(Reader::connect(dir.path(), "/s", &HASH), Err(Error::NotFound)));
+    assert!(remove_stale(dir.path(), "/s").unwrap(), "a dead writer is cleaned");
+    assert!(std::fs::symlink_metadata(&path).is_err());
+    // And a new writer takes the name, with the link there or not.
+    std::os::unix::fs::symlink(format!("/proc/{}/fd/3", dead_pid()), &path).unwrap();
+    let mut w = slot(&dir, 1);
+    w.set(b"new", 1).unwrap();
+    let mut r = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    assert_eq!(r.try_get().unwrap().unwrap().bytes(), b"new");
+    drop(r);
     drop(w);
 }

@@ -1520,11 +1520,18 @@ fn the_domain_is_private_to_the_user() {
     out.set(&Text("for my eyes only".into())).unwrap();
     assert!(input.get().unwrap().is_some());
 
-    // Nothing in the domain can be opened by another user: directories 700, files 600.
+    // Nothing in the domain can be opened by another user: directories 700, files 600. A
+    // link to sealed memory (D-113) leads to /proc, where only this user goes; its memory is
+    // 600 too.
     fn walk(dir: &std::path::Path, found: &mut Vec<(String, u32, bool)>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let entry = entry.unwrap();
-            let meta = entry.metadata().unwrap();
+            let mut meta = entry.metadata().unwrap();
+            if meta.file_type().is_symlink() {
+                let target = std::fs::read_link(entry.path()).unwrap();
+                assert!(target.starts_with("/proc/"), "{}: {}", entry.path().display(), target.display());
+                meta = std::fs::metadata(entry.path()).unwrap();
+            }
             found.push((entry.path().display().to_string(), meta.permissions().mode() & 0o777, meta.is_dir()));
             if meta.is_dir() {
                 walk(&entry.path(), found);

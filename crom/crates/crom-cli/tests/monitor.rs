@@ -458,7 +458,9 @@ fn a_dead_component_is_shown_as_dead() {
     let topic = row(&topics, "/doomed_topic", |r| &r.topic);
     assert_eq!((topic.writers, topic.readers), (0, 1));
     let why = monitor::why(&view, "/doomed_topic");
-    assert!(why.contains(&format!("  ! writer /doomed (pid {}) is gone; its last value is ", child.id())), "{why}");
+    // Of files, its last value is still there; of sealed memory (D-113), it went with it.
+    let gone = if crom_shm::sealed::on() { "what it wrote went with it" } else { "its last value is " };
+    assert!(why.contains(&format!("  ! writer /doomed (pid {}) is gone; {gone}", child.id())), "{why}");
     assert!(why.contains("  ! nobody is writing it; 1 reader(s) wait\n"), "{why}");
     // A dead writer feeds nobody.
     assert_eq!(monitor::edges(&view), [edge("(nobody)", "/doomed_topic", "/listener", "-")]);

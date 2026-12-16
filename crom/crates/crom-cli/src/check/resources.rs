@@ -37,6 +37,9 @@ pub struct Resources {
     pub processes: BTreeMap<(String, String), ProcessFacts>,
     /// The size of `/dev/shm` of each machine, bytes (empty name: this computer).
     pub shm: BTreeMap<String, u64>,
+    /// Whether each machine seals the memory of its slots (D-113): then it is in the memory
+    /// of its processes, not in `/dev/shm`. Known for this computer only (empty name).
+    pub sealed: BTreeMap<String, bool>,
     /// Where the processes run from: relative parameter files are found from there.
     pub root: PathBuf,
 }
@@ -322,11 +325,25 @@ pub fn memory(cs: &[Component], resources: &Resources) -> Vec<Finding> {
             })
             .collect();
         let plus = if grows { "+" } else { "" };
+        // Sealed memory (D-113) is the memory of the processes, not of /dev/shm.
+        if resources.sealed.get(&machine).copied().unwrap_or(false) {
+            out.push(Finding {
+                level: Level::Note,
+                text: format!(
+                    "memory of {at}: {}{plus} in the memory of its processes (sealed, not in /dev/shm); largest: {}",
+                    size_text(total),
+                    list.join(", ")
+                ),
+            });
+            continue;
+        }
+        // Not known to seal: as if it did not (crom doctor says whether it does).
+        let unless = if machine.is_empty() { "" } else { " (if it cannot seal its memory: crom doctor)" };
         match resources.shm.get(&machine) {
             Some(&shm) => {
                 let share = total as f64 / shm as f64 * 100.0;
                 let line = format!(
-                    "memory of {at}: {}{plus} of {} of /dev/shm ({share:.0}%); largest: {}",
+                    "memory of {at}: {}{plus} of {} of /dev/shm ({share:.0}%){unless}; largest: {}",
                     size_text(total),
                     size_text(shm),
                     list.join(", ")

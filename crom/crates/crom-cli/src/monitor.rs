@@ -948,7 +948,9 @@ fn why_here(view: &View, topic: &str) -> String {
             human_seconds(view.mono_ns.saturating_sub(slot.info.write_time) as f64 / 1e9)
         };
         if !slot.info.writer_alive {
-            let last = if slot.info.seq == 0 {
+            let last = if slot.info.gone() {
+                "what it wrote went with it (sealed memory)".to_string()
+            } else if slot.info.seq == 0 {
                 "it never published".to_string()
             } else {
                 format!("its last value is {age} old")

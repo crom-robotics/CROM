@@ -166,7 +166,13 @@ fn sizes_have_limits_and_bad_files_are_not_trusted() {
         }),
     ] {
         std::fs::write(&other, bytes).unwrap();
-        let mut reader = HistoryReader::open(&other, true).unwrap().unwrap_or_else(|| panic!("{what}"));
+        let opened = HistoryReader::open(&other, true).unwrap();
+        // Where memory is sealed (D-113), a file is not a history at all.
+        if crom_shm::sealed::on() {
+            assert!(opened.is_none(), "{what}: a file where sealed memory should be");
+            continue;
+        }
+        let mut reader = opened.unwrap_or_else(|| panic!("{what}"));
         let (got, _) = drain(&mut reader);
         assert!(got.len() <= 64 && got.iter().all(|m| m.0.len() <= 64), "{what}: {} messages", got.len());
     }
@@ -286,4 +292,28 @@ fn a_reader_that_finds_a_slot_finds_its_history() {
     // Gone with their writer.
     drop((writer, history));
     assert!(!history_path(&base, "/kept#1").unwrap().exists());
+}
+
+#[test]
+fn a_sealed_history_is_read_by_all_and_written_by_nobody_else() {
+    if !crom_shm::sealed::on() {
+        eprintln!("this system cannot seal memory: not tried");
+        return;
+    }
+    let dir = TestDir::new("history-sealed");
+    let path = dir.path().join("x.hist");
+    let writer = HistoryWriter::create(&path, 64, 4).unwrap();
+    for n in 1..=3 {
+        writer.push(&message(n), n, 0).unwrap();
+    }
+    assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+    let mut rw = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+    assert!(std::io::Write::write_all(&mut rw, b"lies").is_err(), "written from outside");
+    assert!(rw.set_len(16).is_err(), "truncated from outside");
+    drop(rw);
+    let mut reader = HistoryReader::open(&path, true).unwrap().unwrap();
+    let (got, lost) = drain(&mut reader);
+    assert_eq!((got.iter().map(|m| m.1).collect::<Vec<_>>(), lost), (vec![1, 2, 3], 0));
+    drop(writer);
+    assert!(matches!(HistoryReader::open(&path, true), Err(crom_shm::Error::NotFound)), "gone with its writer");
 }

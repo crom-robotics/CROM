@@ -4,11 +4,12 @@
 # raised 2026-12-11: crom_transition_fail: code for a transition that fails ends the run (D-87, propuesta 6)
 # raised 2026-12-11: crom_ns_*: time rules of D-92 in the C interface (outputs need pointers)
 # raised 2026-12-16: crom-sys 384 -> 400: D-105, the modes of the system for C, C++, Python and Ada (8 functions of the C interface, crom-sys/src/modes.rs), agreed with fmrico on 2026-12-16
+# raised 2026-12-16: D-113 sealed memory: memfd_create and F_ADD_SEALS/F_GET_SEALS in crom-shm/src/sys.rs, the only way to ask the kernel for sealed memory (approved by fmrico 2026-12-16)
 crom 0
 crom-cli 0
 crom-core 0
 cromd 0
 crom-idl 0
-crom-shm 53
+crom-shm 56
 crom-sys 400
 crom-zenoh 52

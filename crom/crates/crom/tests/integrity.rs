@@ -35,6 +35,9 @@ impl TestDomain {
         static N: AtomicU32 = AtomicU32::new(0);
         // Every component of this file accepts faults: a corrupt one is one way of breaking a message.
         std::env::set_var(crom::faults::VARIABLE, "1");
+        // And its memory is not sealed (D-113), as where the system cannot seal: some of these
+        // tests damage a slot from outside, which sealed memory makes impossible.
+        std::env::set_var(crom_shm::sealed::VARIABLE, "0");
         let dir = PathBuf::from(format!(
             "/dev/shm/crom-integrity-{}-{}",
             std::process::id(),

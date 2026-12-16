@@ -437,6 +437,8 @@ fn the_probe_answers_on_this_machine() {
         "user=",
         "uid=",
         "machine=",
+        "kernel=",
+        "ptrace_scope=",
         "systemd=",
         "linger=",
         "free_kb=",
@@ -454,7 +456,7 @@ fn the_probe_answers_on_this_machine() {
     assert_eq!(doctor::shell_root(&s.machines[0]), "\"$HOME\"/'crom'");
 }
 
-const GOOD: &str = "user=crom\nuid=1001\nmachine=aarch64\nsystemd=running\nlinger=yes\nfree_kb=90000000\nwritable=yes\nntp=yes\nshm_kb=2000000\nrtprio=99\nnice=40\ncpus=4\ncontrollers=cpuset cpu io memory pids\nhas_rsync=yes\nhas_tar=yes\nhas_bash=yes\ndone=yes\n";
+const GOOD: &str = "user=crom\nuid=1001\nmachine=aarch64\nkernel=6.8.0-1012-raspi\nptrace_scope=1\nsystemd=running\nlinger=yes\nfree_kb=90000000\nwritable=yes\nntp=yes\nshm_kb=2000000\nrtprio=99\nnice=40\ncpus=4\ncontrollers=cpuset cpu io memory pids\nhas_rsync=yes\nhas_tar=yes\nhas_bash=yes\ndone=yes\n";
 
 fn checks(answers: &str) -> Vec<doctor::Check> {
     let s = System::parse(KOBUKI).unwrap();
@@ -484,6 +486,24 @@ fn a_machine_ready_for_the_system() {
     let (text, ready) = doctor::report(&s.machines[0], &c);
     assert!(ready && text.ends_with("ready\n"), "{text}");
     assert!(text.contains("linux-aarch64, as described") && text.contains("realtime priorities up to 99"), "{text}");
+}
+
+#[test]
+fn the_doctor_says_whether_the_memory_of_the_components_is_sealed() {
+    // D-113: Linux 5.1 seals; before it, a warning (a failure for a closed system).
+    assert_eq!(level_of(&checks(GOOD), "it seals the memory of its components"), Level::Ok);
+    assert_eq!(level_of(&checks(&with("kernel", "5.1.0")), "it seals the memory"), Level::Ok);
+    assert_eq!(level_of(&checks(&with("kernel", "5.0.21")), "it cannot seal memory"), Level::Warn);
+    assert_eq!(level_of(&checks(&with("kernel", "4.19.0-rt")), "it cannot seal memory"), Level::Warn);
+    assert_eq!(level_of(&checks(&with("kernel", "")), "does not say its version"), Level::Warn);
+    let mut closed = System::parse(KOBUKI).unwrap();
+    closed.closed = true;
+    let c = doctor::evaluate(&closed, &closed.machines[0], &with("kernel", "4.19.0"));
+    assert_eq!(level_of(&c, "a closed system needs it"), Level::Fail);
+    // Who may debug a process, and so write its memory.
+    assert_eq!(level_of(&checks(GOOD), "ptrace_scope 1"), Level::Ok);
+    assert_eq!(level_of(&checks(&with("ptrace_scope", "0")), "ptrace_scope is 0"), Level::Warn);
+    assert_eq!(level_of(&checks(&with("ptrace_scope", "")), "no Yama"), Level::Warn);
 }
 
 #[test]

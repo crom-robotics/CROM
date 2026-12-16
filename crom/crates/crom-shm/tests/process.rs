@@ -394,11 +394,16 @@ fn killed_writer_is_detected_and_last_sample_stays_readable() {
     let sample = reader.get().unwrap();
     assert_eq!((sample.seq(), sample.stamp(), sample.bytes().len()), (5, 50, 1000));
     check(sample.bytes(), 5).unwrap();
-    // New readers can still attach to the orphan and read the last value.
-    let mut late = Reader::connect(dir.path(), SLOT, &HASH).unwrap();
-    assert!(!late.writer_alive());
-    assert_eq!(late.get().unwrap().seq(), 5);
-    drop(late);
+    // A new reader: of files, it attaches to the orphan and reads the last value; of sealed
+    // memory (D-113), the memory went with its process for whoever had not mapped it.
+    if crom_shm::sealed::on() {
+        assert!(matches!(Reader::connect(dir.path(), SLOT, &HASH), Err(crom_shm::Error::NotFound)));
+    } else {
+        let mut late = Reader::connect(dir.path(), SLOT, &HASH).unwrap();
+        assert!(!late.writer_alive());
+        assert_eq!(late.get().unwrap().seq(), 5);
+        drop(late);
+    }
 
     // A new writer takes over; the old reader keeps its orphaned sample.
     let mut writer = Writer::create(dir.path(), SLOT, &HASH, WriterConfig::new(CAPACITY, 2)).unwrap();

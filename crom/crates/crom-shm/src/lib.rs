@@ -19,7 +19,7 @@
 //!
 //! | File | Owner | Others |
 //! |---|---|---|
-//! | `<slot>.data` | writer, mapped read-write | readers map it `PROT_READ` |
+//! | `<slot>.data` | writer, mapped read-write; sealed memory where the system seals, this name a link to it ([`sealed`]) | readers map it `PROT_READ` |
 //! | `<slot>.<nonce>.h<id>` | one per reader, read-write | writer maps it read-only |
 //! | `<slot>.<nonce>.reg` | control registry, read-write for the participants | |
 //! | `.epoch` | one per directory: change counter, read-write for the participants | |
@@ -75,10 +75,12 @@
 //! - A reader must connect after the writer created the slot; readers of a
 //!   dead or closed writer keep its last sample and must reconnect to follow
 //!   a new one.
-//! - Read-only mapping stops stray writes. Processes of the same user could
-//!   still open the file for writing on purpose; different users or sealed
-//!   memory passed by `cromd` are needed against that.
-//! - Truncating a mapped file from outside kills its users with `SIGBUS`.
+//! - Read-only mapping stops stray writes. Where the system seals memory (Linux 5.1),
+//!   the data of a slot and its history are sealed by their writer ([`sealed`], D-113):
+//!   no other process of the user can write them or change their size. Elsewhere, or with
+//!   `CROM_SEAL=0`, they are files, which a process of the same user could open for
+//!   writing on purpose, and truncating one kills its users with `SIGBUS`. The segments
+//!   several processes write (registry, hazards) are files always.
 //! - Cleanup after `SIGKILL` is explicit: [`reclaim_dead_readers`] and
 //!   [`remove_stale`]. Two processes replacing the same stale slot at once
 //!   are not serialised (the job of `cromd`).
@@ -109,6 +111,7 @@ pub mod integrity;
 pub mod protocol;
 pub mod request;
 pub mod ring;
+pub mod sealed;
 
 #[cfg(not(loom))]
 mod clock;

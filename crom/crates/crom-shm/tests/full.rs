@@ -17,7 +17,8 @@
 //!
 //! It needs a small tmpfs of its own: the test runs itself again in a user and mount
 //! namespace (`unshare -rm`) with a tmpfs of 1 MiB. Where that is not allowed it says so and
-//! passes.
+//! passes. With files (`CROM_SEAL=0`): sealed memory (D-113) is not in the tmpfs, and what
+//! limits it is the memory of the process, not the size of `/dev/shm`.
 
 use crom_shm::{Writer, WriterConfig};
 use std::path::PathBuf;
@@ -35,7 +36,7 @@ fn a_full_shared_memory_is_an_error_not_a_crash() {
     std::fs::create_dir_all(&dir).unwrap();
     let exe = std::env::current_exe().unwrap();
     let script = format!(
-        "mount -t tmpfs -o size=1m none '{d}' && {INSIDE}='{d}' exec '{e}' --exact a_full_shared_memory_is_an_error_not_a_crash --nocapture",
+        "mount -t tmpfs -o size=1m none '{d}' && CROM_SEAL=0 {INSIDE}='{d}' exec '{e}' --exact a_full_shared_memory_is_an_error_not_a_crash --nocapture",
         d = dir.display(),
         e = exe.display()
     );

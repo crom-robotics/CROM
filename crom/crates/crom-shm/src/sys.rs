@@ -237,6 +237,34 @@ pub(crate) fn is_locked(file: &File) -> io::Result<bool> {
     Ok(i32::from(lock.l_type) != libc::F_UNLCK)
 }
 
+// ---- Sealed memory (D-113) ----
+
+/// Anonymous memory that may be sealed, closed on exec; `name` is only what `/proc` shows.
+pub(crate) fn memfd(name: &str) -> io::Result<File> {
+    let name = std::ffi::CString::new(name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: a valid C string for the call, and plain flags.
+    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a descriptor just made by the system and owned by nobody else.
+    Ok(File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+}
+
+/// `F_ADD_SEALS` (with the seals to add) or `F_GET_SEALS` (with 0) on `file`: what the
+/// system answers (for `F_GET_SEALS`, the seals it has).
+pub(crate) fn seals(file: &File, command: libc::c_int, seals: libc::c_int) -> io::Result<libc::c_int> {
+    if command != libc::F_ADD_SEALS && command != libc::F_GET_SEALS {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    // SAFETY: a descriptor this process owns, one of the two commands, and a plain integer.
+    let rc = unsafe { libc::fcntl(file.as_raw_fd(), command, seals) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(rc)
+}
+
 // ---- Files ----
 
 /// Reserves the first `len` bytes of `file` on its file system. The error number as the

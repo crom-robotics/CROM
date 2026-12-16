@@ -1120,6 +1120,7 @@ fn setup_of(system: Option<&crate::deploy::system::System>) -> Setup {
     if let Some(shm) = resources::local_shm() {
         setup.resources.shm.entry(String::new()).or_insert(shm);
     }
+    setup.resources.sealed.insert(String::new(), crom_shm::sealed::on());
     if let Ok(n) = std::thread::available_parallelism() {
         setup.machines.cores.entry(String::new()).or_insert(u32::try_from(n.get()).unwrap_or(u32::MAX));
     }

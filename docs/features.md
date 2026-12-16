@@ -71,6 +71,15 @@ can read a topic, write one, or prepare the directory in advance to receive the 
 is nothing to configure, and it costs nothing per message: access is decided once, by the
 operating system, when a component connects.
 
+Within the user, what one component writes no other process can write. The memory of a
+topic is sealed by its writer as soon as it is made (Linux 5.1 or newer): the kernel lets
+nobody else open it for writing, write it, or change its size (which, with plain shared
+files, would kill whoever reads it). A reader checks that what it opens is sealed memory, and
+of the process that says it wrote it. A process that wanted to write it anyway would have to
+debug the writer, which `kernel.yama.ptrace_scope` 1 (Ubuntu's default) allows only to whoever
+started it; `crom doctor` says both. This memory is the memory of the processes, not of
+`/dev/shm`: in a container, `--shm-size` no longer limits the topics.
+
 Components do not open network connections. Only `cromd` does, so there is a single place
 where what leaves and enters the machine is decided.
 
@@ -90,8 +99,8 @@ the only names that leave it and the only ones that enter (`network:` in
 `cromd` says in its log what it keeps, and `crom why` says it for a topic, and who outside
 is waiting for it.
 
-Not there yet: restricting what each component of the same user may read and write, and
-access control by topic between machines.
+Not there yet: restricting what each component of the same user may read (each process
+under a user of its own), and access control by topic between machines.
 
 ## The daemon takes care of itself
 

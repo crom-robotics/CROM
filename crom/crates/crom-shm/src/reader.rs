@@ -14,7 +14,7 @@
 
 //! Reader side of a slot.
 
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::Ordering::{Relaxed, SeqCst};
@@ -143,7 +143,8 @@ impl Reader {
     /// Connects to the slot `name` under `base`, checking its type.
     pub fn connect(base: &Path, name: &str, type_hash: &[u8; TYPE_HASH_LEN]) -> Result<Self> {
         let paths = Paths::new(base, name)?;
-        let file = File::open(paths.data())?;
+        // Sealed memory, where the system seals (D-113): nobody but its writer writes it.
+        let (file, sealed_by) = crate::sealed::open(&paths.data(), name)?;
         let len = usize::try_from(file.metadata()?.len()).map_err(|_| Error::Truncated)?;
         if len < HEADER_SIZE {
             return Err(Error::Truncated);
@@ -153,6 +154,10 @@ impl Reader {
         let geometry = validate(&data, name, type_hash)?;
         let header = data.view::<DataHeader>(0);
         let (nonce, writer_pid, writer_start) = (header.nonce, header.writer_pid, header.writer_start);
+        // The memory of the process the slot says wrote it, not of another.
+        if sealed_by.is_some_and(|pid| pid != writer_pid) {
+            return Err(Error::Corrupt("the slot is the memory of another process than its writer"));
+        }
         let registry = Registry::open(&paths.registry(nonce), nonce)?;
 
         let pid = proc::own_pid();
