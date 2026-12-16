@@ -46,6 +46,7 @@ pub fn topic_info(domain: &Domain, topic: &str) -> Result<Value, String> {
         return Err(format!("no component of this domain declares '{topic}'"));
     }
     let types: BTreeSet<String> = all.iter().map(|r| r.ros_type.clone()).collect();
+    let refused = crate::refused_by(domain, topic);
     let side = |direction: Direction| {
         Value::List(
             all.iter()
@@ -65,6 +66,8 @@ pub fn topic_info(domain: &Domain, topic: &str) -> Result<Value, String> {
                         ("reliable", Value::Bool(r.reliable)),
                         ("transient_local", Value::Bool(r.transient_local)),
                         ("depth", Value::Int(i64::from(r.depth))),
+                        ("integrity", Value::Bool(r.integrity)),
+                        ("refused", Value::Int(i64::try_from(*refused.get(&r.pid).unwrap_or(&0)).unwrap_or(i64::MAX))),
                     ])
                 })
                 .collect(),

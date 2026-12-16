@@ -76,7 +76,7 @@ int main(int argc, char ** argv)
 
   crom_options_t options = crom_options_default();
   CHECK(options.capacity == 0 && options.max_readers == 64 && options.depth == 10);
-  CHECK(options.wait_free_readers == 0 && !options.fixed);
+  CHECK(options.wait_free_readers == 0 && !options.fixed && !options.integrity);
   CHECK(options.reliable && !options.transient_local);
 
   crom_component_t * component = NULL;

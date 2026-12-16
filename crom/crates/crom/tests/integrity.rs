@@ -1,0 +1,367 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Integrity of what a topic carries (D-110): a reader with integrity takes what its writer
+//! signed and refuses the rest (damaged, of another topic, not signed, a number that goes
+//! back) as if it had not come, counting it. Every way of breaking a message is made here.
+
+use crom::faults::{declare, Fault, Kind};
+use crom::integrity::{topic_id, Check};
+use crom::{BytesIn, BytesOut, Component, Domain, Options};
+use crom_idl::MemorySource;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+const NUM: &str = "test_msgs/msg/Num";
+
+struct TestDomain {
+    dir: PathBuf,
+}
+
+impl TestDomain {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        // Every component of this file accepts faults: a corrupt one is one way of breaking a message.
+        std::env::set_var(crom::faults::VARIABLE, "1");
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-integrity-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TestDomain { dir }
+    }
+
+    fn domain(&self) -> Domain {
+        Domain::with_dir(9, &self.dir).unwrap()
+    }
+
+    fn component(&self, name: &str) -> Component<MemorySource> {
+        let mut s = MemorySource::new();
+        s.insert(NUM, "uint32 n");
+        Component::builder(name).domain(self.domain()).interfaces(s).build().unwrap()
+    }
+
+    fn corrupt(&self, topic: &str) {
+        let now = crom_shm::monotonic_now_ns();
+        let fault = Fault { target: topic.into(), kind: Kind::Corrupt, seed: 0, declared_ns: now, until_ns: 0 };
+        declare(&self.domain(), &[fault]).unwrap();
+    }
+
+    fn healed(&self) {
+        declare(&self.domain(), &[]).unwrap();
+    }
+}
+
+impl Drop for TestDomain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn num(n: u32) -> Vec<u8> {
+    let mut out = vec![0, 1, 0, 0];
+    out.extend_from_slice(&n.to_le_bytes());
+    out
+}
+
+fn read_num(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(bytes[4..8].try_into().unwrap())
+}
+
+fn signed() -> Options {
+    Options::default().integrity()
+}
+
+fn pair(c: &mut Component<MemorySource>, topic: &str, writer: Options, reader: Options) -> (BytesOut, BytesIn) {
+    let out = c.connect_out_bytes(topic, NUM, writer).unwrap();
+    let input = c.connect_bytes(topic, NUM, reader).unwrap();
+    (out, input)
+}
+
+fn take(input: &mut BytesIn) -> Option<u32> {
+    input.take().unwrap().map(|(bytes, _)| read_num(bytes))
+}
+
+// Changes one byte everywhere `pattern` is in the files of `dir`, as a faulty process of
+// the same user would in shared memory. Returns how many places it changed.
+fn damage(dir: &Path, pattern: &[u8]) -> usize {
+    let mut changed = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(mut bytes) = std::fs::read(&path) else { continue };
+        let mut at = 0;
+        while let Some(found) = bytes[at..].windows(pattern.len()).position(|w| w == pattern) {
+            let i = at + found + pattern.len() - 1;
+            bytes[i] ^= 0x01;
+            changed += 1;
+            at = i + 1;
+        }
+        if changed > 0 {
+            std::fs::write(&path, &bytes).unwrap();
+        }
+    }
+    changed
+}
+
+#[test]
+fn what_its_writer_signed_is_read_as_any_message() {
+    let t = TestDomain::new();
+    let mut c = t.component("both");
+    let (mut out, mut input) = pair(&mut c, "/cmd_vel", signed(), signed());
+    for n in 1..=50 {
+        out.set(&num(n)).unwrap();
+        assert_eq!(take(&mut input), Some(n));
+    }
+    // In place too.
+    out.set_with(|buf| {
+        buf[..8].copy_from_slice(&num(51));
+        Ok(8)
+    })
+    .unwrap();
+    assert_eq!(take(&mut input), Some(51));
+    assert_eq!(input.refused(), 0);
+    // A reader without integrity reads a signed topic as any other.
+    let mut plain = c.connect_bytes("/cmd_vel", NUM, Options::default()).unwrap();
+    assert_eq!(plain.latest().unwrap().map(|(b, _)| read_num(b)), Some(51));
+}
+
+#[test]
+fn a_writer_that_does_not_sign_is_not_read() {
+    let t = TestDomain::new();
+    let mut c = t.component("mixed");
+    let (mut out, mut input) = pair(&mut c, "/cmd_vel", Options::default(), signed());
+    out.set(&num(1)).unwrap();
+    assert_eq!(take(&mut input), None, "not signed: as if it had not come");
+    assert_eq!(input.refused(), 1);
+    // Read again, it is not counted again.
+    assert!(input.latest().unwrap().is_none());
+    assert!(!input.updated().unwrap());
+    assert_eq!(input.refused(), 1);
+    out.set(&num(2)).unwrap();
+    assert_eq!(take(&mut input), None);
+    assert_eq!(input.refused(), 2);
+    // A writer that signs, next to it, is read.
+    let mut good = c.connect_out_bytes("/cmd_vel", NUM, signed()).unwrap();
+    good.set(&num(3)).unwrap();
+    assert_eq!(take(&mut input), Some(3));
+    assert_eq!(input.refused(), 2);
+}
+
+#[test]
+fn a_message_corrupted_on_its_way_is_refused_never_decoded() {
+    let t = TestDomain::new();
+    let mut c = t.component("victim");
+    let (mut out, mut input) = pair(&mut c, "/scan", signed(), signed());
+    let mut plain = c.connect_bytes("/scan", NUM, Options::default()).unwrap();
+    out.set(&num(1)).unwrap();
+    assert_eq!(take(&mut input), Some(1));
+    t.corrupt("/scan");
+    out.set(&num(42)).unwrap();
+    assert_eq!(take(&mut input), None, "damaged: not handed out");
+    // What a reader without integrity takes is the damaged one: what the check is for.
+    assert_ne!(plain.latest().unwrap().map(|(b, _)| read_num(b)), Some(42));
+    // In place too.
+    out.set_with(|buf| {
+        buf[..8].copy_from_slice(&num(43));
+        Ok(8)
+    })
+    .unwrap();
+    assert_eq!(take(&mut input), None);
+    assert_eq!(input.refused(), 2);
+    // The last good value is still the one held, and it gets older.
+    let age = input.age().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(input.age().unwrap() >= age + Duration::from_millis(20), "the damaged one did not refresh it");
+    // Once healed, the topic is read again.
+    t.healed();
+    out.set(&num(44)).unwrap();
+    assert_eq!(take(&mut input), Some(44));
+    assert_eq!(input.refused(), 2);
+}
+
+#[test]
+fn a_byte_changed_in_shared_memory_is_refused() {
+    let t = TestDomain::new();
+    let mut c = t.component("victim");
+    let (mut out, mut input) = pair(&mut c, "/odom", signed(), signed());
+    // A value nothing else in the files has.
+    let n = 0x5EED_F00D;
+    out.set(&num(n)).unwrap();
+    assert!(damage(&t.dir, &n.to_le_bytes()) > 0, "the message is in shared memory");
+    assert_eq!(take(&mut input), None);
+    assert_eq!(input.refused(), 1);
+    // The count is there for the tools too, in the hazard segment of the reader.
+    let slots = crom_shm::writers(&t.dir, "/odom").unwrap();
+    let slot = crom_shm::slot_name("/odom", &slots[0]).unwrap();
+    let info = crom_shm::inspect(&t.dir, &slot).unwrap();
+    assert_eq!(info.readers.iter().map(|r| r.rejected).sum::<u64>(), 1);
+}
+
+#[test]
+fn a_message_of_another_topic_is_refused() {
+    let t = TestDomain::new();
+    let mut c = t.component("victim");
+    let mut input = c.connect_bytes("/cmd_vel", NUM, signed()).unwrap();
+    // A writer of the topic that signs as another topic of the same type: what is written
+    // where it does not belong (a remap gone wrong, a process writing the wrong slot).
+    let hash = crom_idl::Registry::new({
+        let mut s = MemorySource::new();
+        s.insert(NUM, "uint32 n");
+        s
+    })
+    .description(NUM)
+    .unwrap()
+    .hash();
+    let slot = crom_shm::slot_name("/cmd_vel", "99-0").unwrap();
+    let mut w = crom_shm::Writer::create(&t.dir, &slot, &hash.0, crom_shm::WriterConfig::new(64, 4)).unwrap();
+    let other = topic_id("/cmd_vel_safe", &hash.0);
+    let bytes = num(7);
+    w.set_checked(&bytes, 1, |seq| Check::of(other, seq, 1, &bytes)).unwrap();
+    w.announce();
+    assert_eq!(take(&mut input), None);
+    assert_eq!(input.refused(), 1);
+    // Signed as this topic, it is read.
+    let this = topic_id("/cmd_vel", &hash.0);
+    w.set_checked(&bytes, 2, |seq| Check::of(this, seq, 2, &bytes)).unwrap();
+    assert_eq!(take(&mut input), Some(7));
+}
+
+#[test]
+fn a_number_that_goes_back_is_refused() {
+    let t = TestDomain::new();
+    let mut c = t.component("victim");
+    let (mut out, mut input) = pair(&mut c, "/joint", signed(), signed());
+    for n in 1..=3 {
+        out.set(&num(n)).unwrap();
+        assert_eq!(take(&mut input), Some(n));
+    }
+    // The newest-sample word of the slot made to point at an older buffer, still intact and
+    // well signed: what was said before, said again.
+    let slots = crom_shm::writers(&t.dir, "/joint").unwrap();
+    let slot = crom_shm::slot_name("/joint", &slots[0]).unwrap();
+    let encoded = slot.trim_start_matches('/').replace('/', "%2F");
+    let file = std::fs::read_dir(&t.dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "data") && std::fs::read(p).is_ok_and(|b| b.len() > 384))
+        .unwrap_or_else(|| panic!("the data file of {encoded}"));
+    let bytes = std::fs::read(&file).unwrap();
+    // The data header (crom-shm/src/layout.rs): buffers at 384, `stride` at 64, `latest` at 104.
+    let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    let (stride, n_buffers) = (word(64) as usize, u32::from_le_bytes(bytes[52..56].try_into().unwrap()));
+    let latest = word(104);
+    assert_eq!(crom_shm::protocol::seq_of(latest), 3);
+    // Message 2 is still in its buffer, found by the number in its header.
+    let older = (0..n_buffers).find(|i| word(384 + *i as usize * stride) == 2).expect("message 2 in its buffer");
+    let mut patched = bytes.clone();
+    patched[104..112].copy_from_slice(&crom_shm::protocol::pack(2, older).to_le_bytes());
+    std::fs::write(&file, &patched).unwrap();
+    assert_eq!(take(&mut input), None, "a message of before, again");
+    assert_eq!(input.refused(), 1);
+}
+
+#[test]
+fn a_drain_skips_what_does_not_match_and_keeps_the_rest() {
+    let t = TestDomain::new();
+    let mut c = t.component("drainer");
+    let history = Options { history: 16, ..signed() };
+    let (mut out, mut input) = pair(&mut c, "/events", history, signed());
+    for n in 1..=10 {
+        // Every third message damaged on its way.
+        if n % 3 == 0 {
+            t.corrupt("/events");
+        }
+        out.set(&num(n)).unwrap();
+        if n % 3 == 0 {
+            t.healed();
+        }
+    }
+    let mut seen = Vec::new();
+    input.drain(|bytes, _| seen.push(read_num(bytes))).unwrap();
+    assert_eq!(seen, vec![1, 2, 4, 5, 7, 8, 10]);
+    assert_eq!(input.refused(), 3);
+    // Nothing more to drain, and nothing counted twice.
+    input.drain(|_, _| panic!("drained twice")).unwrap();
+    assert_eq!(input.refused(), 3);
+}
+
+#[test]
+fn a_topic_declared_in_the_domain_is_signed_without_a_word_in_the_code() {
+    let t = TestDomain::new();
+    crom::integrity::write(&t.domain(), &["/cmd_vel".to_string()]).unwrap();
+    let mut c = t.component("declared");
+    // Neither port asks for it: the domain does.
+    let (mut out, mut input) = pair(&mut c, "/cmd_vel", Options::default(), Options::default());
+    let mut unsigned = c.connect_out_bytes("/cmd_vel", NUM, Options::default()).unwrap();
+    drop(unsigned.set(&num(0)));
+    out.set(&num(1)).unwrap();
+    assert_eq!(take(&mut input), Some(1));
+    // Another topic is not.
+    let (mut o2, mut i2) = pair(&mut c, "/other", Options::default(), Options::default());
+    o2.set(&num(2)).unwrap();
+    assert_eq!(take(&mut i2), Some(2));
+    // A writer of the declared topic made without the declaration (another program, by
+    // hand on the store) is refused.
+    let hash = crom_idl::Registry::new({
+        let mut s = MemorySource::new();
+        s.insert(NUM, "uint32 n");
+        s
+    })
+    .description(NUM)
+    .unwrap()
+    .hash();
+    let slot = crom_shm::slot_name("/cmd_vel", "98-0").unwrap();
+    let mut raw = crom_shm::Writer::create(&t.dir, &slot, &hash.0, crom_shm::WriterConfig::new(64, 4)).unwrap();
+    raw.set(&num(3), 3).unwrap();
+    raw.announce();
+    assert_eq!(take(&mut input), None);
+    assert_eq!(input.refused(), 1);
+    // And the endpoint says it, for cromd and the tools.
+    let records = std::fs::read_dir(t.domain().endpoints_dir()).unwrap();
+    let texts: Vec<String> = records.map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+    let on_cmd_vel = texts.iter().filter(|t| t.contains("topic=/cmd_vel\n"));
+    assert!(on_cmd_vel.clone().count() >= 2);
+    assert!(on_cmd_vel.into_iter().all(|t| t.contains("integrity=true\n")), "{texts:?}");
+    assert!(texts.iter().filter(|t| t.contains("topic=/other\n")).all(|t| !t.contains("integrity")));
+}
+
+#[test]
+fn what_is_refused_goes_to_the_black_box() {
+    let t = TestDomain::new();
+    std::fs::write(t.dir.join(crom::blackbox::CONFIG), "ring\t262144\n").unwrap();
+    let mut c = t.component("boxed");
+    let (mut out, mut input) = pair(&mut c, "/cmd_vel", Options::default(), signed());
+    out.set(&num(1)).unwrap();
+    assert_eq!(take(&mut input), None);
+    let ring = crom_shm::blackbox::BoxRing::open(&t.dir, 0).unwrap();
+    let mut found = Vec::new();
+    let mut pos = 0;
+    while let crom_shm::boxring::Read::Good(record, next) = ring.read(pos) {
+        let e = crom::blackbox::Entry::of(&record);
+        if e.kind == Some(crom::blackbox::Kind::Integrity) {
+            found.push(e);
+        }
+        pos = next;
+    }
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].level, crom::Level::Error);
+    assert!(found[0].text.contains("refused 1 message(s) of /cmd_vel: it is not signed"), "{:?}", found[0]);
+    assert_eq!(found[0].source, "/boxed");
+}

@@ -85,7 +85,10 @@ component = crom.Component('planner', '/robot1')
 `max_readers` (64), `fixed` (memory reserved whole and never grown, for real time),
 `wait_free_readers`, and the QoS announced to ROS 2 (`depth`, `reliable`, `transient_local`). `crom.Options(local=True)` keeps a topic on
 this machine: an output is not sent outside, an input is not fed from outside, even when a
-ROS 2 node publishes the topic.
+ROS 2 node publishes the topic. `crom.Options(integrity=True)` signs what an output writes and
+makes an input refuse what does not match (damaged, of another topic, not signed) as if it
+had not come; every writer of the topic must sign
+([features](features.md#signed-messages)).
 
 ## Inputs
 

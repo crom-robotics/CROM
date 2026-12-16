@@ -76,6 +76,8 @@ pub struct System {
     pub faults: bool,
     /// Its black box, on every machine (D-109); off if not declared.
     pub blackbox: Option<crom::blackbox::Settings>,
+    /// Topics whose messages are signed and checked, on every machine (D-110).
+    pub integrity: Vec<String>,
 }
 
 /// A path of data that must be quick enough: topic, component, topic, component, topic...
@@ -300,6 +302,7 @@ impl System {
             "modes",
             "faults",
             "blackbox",
+            "integrity",
         ];
         let Some(f) = Fields::new("the file", &root, &top, &mut errors) else { return Err(errors) };
         let name = f.required("system", &mut errors).unwrap_or_default();
@@ -432,6 +435,13 @@ impl System {
             }
         };
         let blackbox = f.map.get("blackbox").and_then(|node| blackbox(node, &mut errors));
+        // Topics by their full names: what is signed is said one by one, no patterns.
+        let integrity = f.list("integrity", &mut errors);
+        for topic in &integrity {
+            if let Err(e) = crom_core::names::validate_fqn(topic) {
+                errors.push(format!("integrity: '{topic}' is not the full name of a topic: {e}"));
+            }
+        }
         let system = System {
             name,
             domain,
@@ -455,6 +465,7 @@ impl System {
             modes_machine: None,
             faults,
             blackbox,
+            integrity,
         };
         if errors.is_empty() {
             Ok(system)

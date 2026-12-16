@@ -486,7 +486,8 @@ impl World {
     // Its last word is waited for (`LAST_WORD`), stop or not.
     fn ask_within(&mut self, control: Control, patience: Duration, stoppable: bool) -> Result<(), String> {
         self.sequence += 1;
-        let attachment = Attachment { sequence: self.sequence, timestamp_ns: crate::gateway::now_ns(), gid: self.gid };
+        let attachment =
+            Attachment { sequence: self.sequence, timestamp_ns: crate::gateway::now_ns(), gid: self.gid, check: None };
         let (tx, rx) = std::sync::mpsc::sync_channel::<Option<bool>>(4);
         self.session
             .get_any(&self.key, &control_request(control), Some(&attachment.encode()), Some(patience), move |r| {

@@ -53,7 +53,8 @@ package body Crom.Topics is
          Local           => Boolean'Pos (Opt.Local),
          History         => Interfaces.Unsigned_32 (Opt.History),
          Wait_Free       => Interfaces.Unsigned_32 (Opt.Wait_Free_Readers),
-         Fixed           => Boolean'Pos (Opt.Fixed));
+         Fixed           => Boolean'Pos (Opt.Fixed),
+         Integrity       => Boolean'Pos (Opt.Integrity));
    end To_C;
 
    --  Nanoseconds of a duration for the C interface: never negative, never overflowing.

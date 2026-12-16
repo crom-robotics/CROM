@@ -147,6 +147,22 @@ TEST(Api, set_then_get)
   EXPECT_EQ(input.info()->seq, 2u);
 }
 
+// Integrity (D-110): what a writer that signs publishes is read; what one that does not
+// publishes, refused as if it had not come.
+TEST(Api, only_what_is_signed_is_read)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  auto input = component.connect<String>("/cmd", crom::Options{}.with_integrity());
+  auto plain = component.connect_out<String>("/cmd");
+  plain.set(text("not signed"));
+  EXPECT_EQ(input.get(), nullptr) << "an unsigned message is refused";
+  auto signed_out = component.connect_out<String>("/cmd", crom::Options{}.with_integrity());
+  signed_out.set(text("signed"));
+  ASSERT_NE(input.get(), nullptr);
+  EXPECT_EQ(input.get()->data, "signed");
+}
+
 TEST(Api, values_outlive_their_writer_and_freshness_tells)
 {
   Domain domain;

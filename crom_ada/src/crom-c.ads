@@ -32,6 +32,7 @@ private package Crom.C is
       History         : Unsigned_32;
       Wait_Free       : Unsigned_32;
       Fixed           : unsigned_char;
+      Integrity       : unsigned_char;
    end record
      with Convention => C;
 

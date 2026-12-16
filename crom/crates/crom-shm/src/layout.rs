@@ -34,7 +34,7 @@ pub const MAX_READERS: u32 = MAX_BUFFERS - 2;
 pub(crate) const DATA_MAGIC: u64 = u64::from_le_bytes(*b"CROMDATA");
 pub(crate) const REG_MAGIC: u64 = u64::from_le_bytes(*b"CROMREGS");
 pub(crate) const HAZ_MAGIC: u64 = u64::from_le_bytes(*b"CROMHAZD");
-pub(crate) const VERSION: u32 = 3;
+pub(crate) const VERSION: u32 = 4;
 
 /// Bytes reserved for the data header.
 pub(crate) const HEADER_SIZE: usize = 384;
@@ -81,6 +81,8 @@ pub(crate) struct BufHeader {
     pub stamp: i64,
     pub write_mono: u64,
     pub len: u64,
+    /// Its check, if its writer signs (see [`crate::integrity::Check`]; D-110).
+    pub check: u64,
 }
 
 /// Header of the registry segment.
@@ -117,6 +119,8 @@ pub(crate) struct HazHeader {
     pub hazard: AtomicU64,
     /// Sequence number of the last sample the reader took; only read by tools.
     pub read_seq: AtomicU64,
+    /// Samples the reader refused because their check did not match (D-110); only read by tools.
+    pub rejected: AtomicU64,
 }
 
 // SAFETY: (this and the next four) `#[repr(C)]`, made of integers, byte arrays and atomics, so

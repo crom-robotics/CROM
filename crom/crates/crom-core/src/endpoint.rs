@@ -96,6 +96,9 @@ pub struct EndpointRecord {
     pub fixed: bool,
     /// How many times a writer made its memory again (larger, or fixed for real time).
     pub grown: u32,
+    /// Its messages are signed and checked (D-110): a writer signs, a reader refuses what
+    /// does not match.
+    pub integrity: bool,
 }
 
 /// How the writer ids of what `cromd` brings from outside into a topic start:
@@ -155,9 +158,10 @@ impl EndpointRecord {
         let limit = if self.limit > 0 { format!("limit={}\n", self.limit) } else { String::new() };
         let fixed = if self.fixed { "fixed=true\n" } else { "" };
         let grown = if self.grown > 0 { format!("grown={}\n", self.grown) } else { String::new() };
+        let integrity = if self.integrity { "integrity=true\n" } else { "" };
         format!(
             "direction={}\npid={}\nnamespace={}\nnode={}\ntopic={}\ntype={}\nhash={}\ncapacity={}\ndepth={}\n\
-             reliable={}\ntransient_local={}\nbyte_buffer={}\nslot={}\n{local}{limit}{fixed}{grown}",
+             reliable={}\ntransient_local={}\nbyte_buffer={}\nslot={}\n{local}{limit}{fixed}{grown}{integrity}",
             match self.direction {
                 Direction::Publisher => "pub",
                 Direction::Subscription => "sub",
@@ -180,9 +184,9 @@ impl EndpointRecord {
     }
 
     /// Parses the text form. Every key must appear exactly once, but `local`, `limit`,
-    /// `fixed` and `grown`, which may be missing; unknown keys are errors.
+    /// `fixed`, `grown` and `integrity`, which may be missing; unknown keys are errors.
     pub fn parse(text: &str) -> Result<Self, RecordError> {
-        const KEYS: [&str; 17] = [
+        const KEYS: [&str; 18] = [
             "direction",
             "pid",
             "namespace",
@@ -200,8 +204,9 @@ impl EndpointRecord {
             "limit",
             "fixed",
             "grown",
+            "integrity",
         ];
-        let mut values: [Option<&str>; 17] = [None; 17];
+        let mut values: [Option<&str>; 18] = [None; 18];
         for line in text.lines() {
             let (key, value) = line.split_once('=').ok_or_else(|| RecordError(format!("line '{line}'")))?;
             let i = KEYS.iter().position(|k| *k == key).ok_or_else(|| RecordError(format!("unknown key '{key}'")))?;
@@ -260,6 +265,11 @@ impl EndpointRecord {
                 Some(v) => return Err(RecordError(format!("fixed '{v}'"))),
             },
             grown: if values[16].is_some() { narrow("grown")? } else { 0 },
+            integrity: match values[17] {
+                None | Some("false") => false,
+                Some("true") => true,
+                Some(v) => return Err(RecordError(format!("integrity '{v}'"))),
+            },
         };
         record.validate()?;
         Ok(record)
@@ -362,6 +372,7 @@ mod tests {
             byte_buffer: false,
             slot: "1234-0".into(),
             local: false,
+            integrity: false,
         }
     }
 
@@ -406,6 +417,13 @@ mod tests {
         assert!(grown.to_text().ends_with("grown=3\n"));
         assert_eq!(EndpointRecord::parse(&grown.to_text()), Ok(grown));
         assert!(EndpointRecord::parse(&format!("{}grown=4294967296\n", record().to_text())).is_err());
+        // Integrity only when it is: the records without it read the same as before it existed.
+        let signed = EndpointRecord { integrity: true, ..record() };
+        assert!(signed.to_text().ends_with("integrity=true\n"));
+        assert_eq!(EndpointRecord::parse(&signed.to_text()), Ok(signed));
+        assert!(!record().to_text().contains("integrity"));
+        assert_eq!(EndpointRecord::parse(&format!("{}integrity=false\n", record().to_text())), Ok(record()));
+        assert!(EndpointRecord::parse(&format!("{}integrity=1\n", record().to_text())).is_err());
         for bad in ["limit=-1\n", "limit=x\n", "limit=1\nlimit=1\n"] {
             assert!(EndpointRecord::parse(&format!("{}{bad}", record().to_text())).is_err(), "{bad}");
         }

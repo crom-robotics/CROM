@@ -64,6 +64,8 @@ pub enum Kind {
     Clock = 13,
     /// A mark somebody left (`crom blackbox mark`).
     Mark = 14,
+    /// Messages a reader refused because their check did not match (D-110).
+    Integrity = 15,
 }
 
 impl Kind {
@@ -84,15 +86,19 @@ impl Kind {
             Kind::Router => "router",
             Kind::Clock => "clock",
             Kind::Mark => "mark",
+            Kind::Integrity => "integrity",
         }
     }
 
     /// The kind of a number, if it is one.
     pub fn of(code: u16) -> Option<Kind> {
         use Kind::*;
-        [Lifecycle, Reaction, Late, Stuck, Fault, TimeReset, Sealed, Parameter, Log, Mode, Process, Router, Clock, Mark]
-            .into_iter()
-            .find(|k| *k as u16 == code)
+        [
+            Lifecycle, Reaction, Late, Stuck, Fault, TimeReset, Sealed, Parameter, Log, Mode, Process, Router, Clock,
+            Mark, Integrity,
+        ]
+        .into_iter()
+        .find(|k| *k as u16 == code)
     }
 }
 

@@ -131,6 +131,10 @@ pub fn cromd_script(system: &System, machine: &Machine) -> String {
             if system.blackbox.is_some() {
                 flags.push_str(" --blackbox \"$release/crom.blackbox\"");
             }
+            // Its signed topics, from the start (D-110).
+            if !system.integrity.is_empty() {
+                flags.push_str(" --integrity \"$release/crom.integrity\"");
+            }
             for (flag, list) in [("--export", &machine.export), ("--import", &machine.import)] {
                 if let Some(names) = list {
                     flags.push_str(&format!(" {flag} '{}'", names.join(",")));

@@ -73,6 +73,8 @@ pub struct Port {
     pub max_age: Option<Duration>,
     /// Its memory is reserved whole and never grows (outputs, D-85).
     pub fixed: bool,
+    /// Its code asks for its messages to be signed and checked (D-110).
+    pub integrity: bool,
     /// Bytes it takes in the store now, at most, and once a real-time cycle fixes it
     /// (outputs, D-102); `None` when not said or unbounded.
     pub bytes: Option<u64>,
@@ -241,6 +243,7 @@ fn port(node: &Yaml, at: &str, kind: &str, errors: &mut Vec<String>) -> Port {
             },
             ("local", Some(_)) => {}
             ("fixed", Some(f)) if kind == "outputs" => port.fixed = f == "true",
+            ("integrity", Some(i)) if kind == "inputs" || kind == "outputs" => port.integrity = i == "true",
             ("bytes", Some(b)) if kind == "outputs" => port.bytes = b.parse().ok(),
             ("bytes_most", Some(b)) if kind == "outputs" => port.bytes_most = b.parse().ok(),
             ("bytes_realtime", Some(b)) if kind == "outputs" => port.bytes_realtime = b.parse().ok(),
@@ -431,6 +434,48 @@ pub struct Setup {
     pub faults: bool,
     /// Its black box is declared (D-109): the seal keeps it on.
     pub blackbox: bool,
+    /// Topics whose messages are signed and checked (D-110): the seal carries them.
+    pub integrity: Vec<String>,
+}
+
+// What is wrong with how topic `name` is signed (D-110): a writer that cannot sign (a ROS 2
+// node) or does not (its code does not ask, and the system does not declare it).
+fn integrity(setup: &Setup, name: &str, owners: &[&Component], users: &[&Component]) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let declared = setup.integrity.iter().any(|t| t == name);
+    let asked = |c: &&Component, kind: &str| c.ports.get(kind).and_then(|p| p.get(name)).is_some_and(|p| p.integrity);
+    let mut readers: Vec<&str> = users.iter().filter(|c| asked(c, "inputs")).map(|c| c.fqn.as_str()).collect();
+    let signers = owners.iter().any(|c| asked(c, "outputs"));
+    if !declared && readers.is_empty() && !signers {
+        return out;
+    }
+    readers.sort_unstable();
+    let mut ros: Vec<&str> = owners.iter().filter(|c| c.ros2).map(|c| c.fqn.as_str()).collect();
+    ros.sort_unstable();
+    if !ros.is_empty() {
+        out.push(error(format!(
+            "{name} is signed (integrity), and {} writes it: a ROS 2 node cannot sign, its readers that check              refuse what it writes",
+            list(&ros)
+        )));
+    }
+    if !declared {
+        let mut unsigned: Vec<&str> =
+            owners.iter().filter(|c| !c.ros2 && !asked(c, "outputs")).map(|c| c.fqn.as_str()).collect();
+        unsigned.sort_unstable();
+        if !readers.is_empty() && !unsigned.is_empty() {
+            out.push(error(format!(
+                "{} read {name} with integrity, and {} writes it without: what it writes is refused; declare                  {name} in integrity: of the system, or ask for it in the code of every writer",
+                list(&readers),
+                list(&unsigned)
+            )));
+        }
+    }
+    if matches_any(&setup.external, name) {
+        out.push(warning(format!(
+            "{name} is signed (integrity) and comes from outside too: only what CROM writers sign is read"
+        )));
+    }
+    out
 }
 
 fn matches_any(patterns: &[String], name: &str) -> bool {
@@ -571,6 +616,10 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
                     }
                 }
             }
+            // Signed (D-110): every writer must sign, or its readers refuse what it writes.
+            if family == "topic" {
+                out.extend(integrity(setup, name, &owners, &users));
+            }
             // Fresh enough.
             if family == "topic" && setup.ages_known {
                 for reader in &users {
@@ -614,6 +663,11 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
             cs.iter().any(|c| c.ports.values().flat_map(|p| p.keys()).any(|n| crom_core::policy::matches(pattern, n)));
         if !used {
             out.push(warning(format!("external: nothing here reads or calls {pattern}")));
+        }
+    }
+    for topic in &setup.integrity {
+        if !cs.iter().any(|c| c.has("outputs", topic) || c.has("inputs", topic)) {
+            out.push(warning(format!("integrity: nothing here writes or reads {topic}")));
         }
     }
     for pattern in &setup.multi {
@@ -1016,6 +1070,7 @@ fn setup_of(system: Option<&crate::deploy::system::System>) -> Setup {
         setup.modes.clone_from(&s.modes);
         setup.faults = s.faults;
         setup.blackbox = s.blackbox.is_some();
+        setup.integrity.clone_from(&s.integrity);
         for m in &s.machines {
             if let Some(n) = m.cores {
                 setup.machines.cores.insert(m.name.clone(), n);
@@ -1074,6 +1129,7 @@ pub fn seal_of(setup: &Setup) -> crom::sealed::Sealed {
         multi: setup.multi.clone(),
         faults: setup.faults,
         blackbox: setup.blackbox,
+        integrity: setup.integrity.clone(),
         ..crom::sealed::Sealed::default()
     };
     for c in setup.components.iter().filter(|c| !c.ros2) {

@@ -24,6 +24,7 @@ use std::sync::atomic::Ordering::SeqCst;
 use crate::error::{Error, Result};
 use crate::futex;
 use crate::history::{history_path, HistoryWriter};
+use crate::integrity::Check;
 use crate::layout::{
     entry_id, entry_state, BufHeader, DataHeader, Geometry, HazHeader, DATA_MAGIC, ENTRY_ACTIVE, HAZ_MAGIC, HAZ_SIZE,
     HEADER_SIZE, MAX_READERS, TYPE_HASH_LEN, VERSION,
@@ -365,9 +366,16 @@ impl Writer {
 
     /// Publishes a copy of `bytes` with logical time `stamp`. Returns its sequence number.
     pub fn set(&mut self, bytes: &[u8], stamp: i64) -> Result<u64> {
+        self.set_checked(bytes, stamp, |_| Check::NONE)
+    }
+
+    /// [`Writer::set`] with the check `sign` makes from the sequence number the message
+    /// gets (D-110). The check is of what `sign` saw: changed afterwards, it does not match.
+    pub fn set_checked(&mut self, bytes: &[u8], stamp: i64, sign: impl FnOnce(u64) -> Check) -> Result<u64> {
         let mut loan = self.loan(bytes.len())?;
         loan.copy_from_slice(bytes);
-        Ok(loan.commit(stamp))
+        let check = sign(loan.seq());
+        Ok(loan.commit_checked(stamp, check))
     }
 
     /// Numbers the messages of this writer after `seq`, as the writer it takes over from
@@ -434,9 +442,21 @@ pub struct Loan<'a> {
 impl Loan<'_> {
     /// Publishes the buffer with logical time `stamp`. Returns its sequence number.
     pub fn commit(self, stamp: i64) -> u64 {
+        self.commit_checked(stamp, Check::NONE)
+    }
+
+    /// The sequence number the commit gives it.
+    #[must_use]
+    pub fn seq(&self) -> u64 {
+        self.writer.seq + 1
+    }
+
+    /// Publishes the buffer with logical time `stamp` and check `check` (D-110).
+    pub fn commit_checked(self, stamp: i64, check: Check) -> u64 {
         let writer = self.writer;
         let seq = writer.seq + 1;
-        let header = BufHeader { seq, stamp, write_mono: proc::monotonic_ns(), len: self.len as u64 };
+        let header =
+            BufHeader { seq, stamp, write_mono: proc::monotonic_ns(), len: self.len as u64, check: check.word() };
         // The buffer is free (not latest, not pinned): no reader reads it until the publish.
         let at = writer.geometry.buf_offset(self.idx);
         writer.data.write(at, header);

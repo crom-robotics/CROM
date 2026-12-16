@@ -22,6 +22,7 @@
 //! it was read is counted as lost, by the gap in the sequence numbers.
 
 use crate::error::{Error, Result};
+use crate::integrity::Check;
 use crate::map::Map;
 use crate::proc;
 use std::cell::Cell;
@@ -31,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 
 const MAGIC: u32 = 0x4948_5243; // "CRHI"
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const OFF_MAGIC: usize = 0;
 const OFF_VERSION: usize = 4;
 const OFF_PID: usize = 16;
@@ -42,8 +43,8 @@ const OFF_HEAD: usize = 48;
 const OFF_TAIL: usize = 56;
 const OFF_DATA: usize = 4096;
 // A record: its length (or the mark that the rest of the lap is unused), the sequence
-// number, the timestamp, and the payload padded to whole words.
-const RECORD_HEADER: u64 = 24;
+// number, the timestamp, its check (D-110), and the payload padded to whole words.
+const RECORD_HEADER: u64 = 32;
 const SKIP: u64 = u64::MAX;
 /// Largest message a history holds.
 pub const MAX_HISTORY_PAYLOAD: usize = 1 << 24;
@@ -146,6 +147,11 @@ impl HistoryWriter {
     /// No system call, no allocation, never waits. A message that is too large is
     /// refused and nothing changes.
     pub fn push(&self, bytes: &[u8], seq: u64, stamp: i64) -> Result<()> {
+        self.push_checked(bytes, seq, stamp, Check::NONE)
+    }
+
+    /// [`HistoryWriter::push`] with the check of the message (D-110).
+    pub fn push_checked(&self, bytes: &[u8], seq: u64, stamp: i64, check: Check) -> Result<()> {
         let len = bytes.len() as u64;
         if len > self.max_payload {
             return Err(Error::PayloadTooLarge { len: bytes.len(), capacity: self.max_payload as usize });
@@ -175,6 +181,7 @@ impl HistoryWriter {
         self.at(start).store(len, Relaxed);
         self.at(start + 8).store(seq, Relaxed);
         self.at(start + 16).store(stamp as u64, Relaxed);
+        self.at(start + 24).store(check.word(), Relaxed);
         let mut chunks = bytes.chunks_exact(8);
         let mut position = start + RECORD_HEADER;
         for chunk in &mut chunks {
@@ -216,6 +223,8 @@ pub struct Past<'a> {
     pub seq: u64,
     /// Its timestamp.
     pub stamp: i64,
+    /// Its check, as its writer left it (D-110).
+    pub check: Check,
 }
 
 /// A history followed from outside.
@@ -320,6 +329,12 @@ impl HistoryReader {
             }
             patience -= 1;
             let tail = word(&self.map, OFF_TAIL).load(SeqCst);
+            // A writer never holds more than its ring between tail and head (head loaded
+            // first: a writer that moves meanwhile only narrows it). More is a file that
+            // lies, which could hand out the same records for ever.
+            if head.saturating_sub(tail) > self.ring {
+                return lost;
+            }
             if self.cursor < tail {
                 // What was here is gone; how many it was shows in the next sequence number.
                 self.cursor = tail;
@@ -342,6 +357,7 @@ impl HistoryReader {
                 return lost;
             }
             let (seq, stamp) = (self.at(position + 8), self.at(position + 16) as i64);
+            let check = Check::from_word(self.at(position + 24));
             let words = (padded(length) / 8) as usize;
             for (index, chunk) in self.scratch.chunks_exact_mut(8).take(words).enumerate() {
                 chunk.copy_from_slice(&self_at(&self.map, self.ring, position + RECORD_HEADER + 8 * index as u64));
@@ -355,7 +371,7 @@ impl HistoryReader {
             }
             self.last_seq = Some(seq);
             patience = 10_000;
-            f(Past { bytes: &self.scratch[..length as usize], seq, stamp });
+            f(Past { bytes: &self.scratch[..length as usize], seq, stamp, check });
         }
     }
 }

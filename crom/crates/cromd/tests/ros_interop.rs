@@ -382,3 +382,30 @@ fn crom_and_ros_writers_share_a_topic() {
     }
     assert_eq!(world.gateway.stats().errors, 0);
 }
+
+#[test]
+#[ignore = "needs a ROS 2 environment"]
+fn a_signed_crom_topic_is_heard_by_a_ros_listener() {
+    // The check travels after the attachment of rmw_zenoh (D-110): a ROS 2 node reads its own
+    // fields and leaves the rest.
+    let world = World::start();
+    let mut talker = world.component("crom_signed_talker");
+    let mut chatter =
+        talker.connect_out_with::<ExampleString>("/chatter", crom::Options::default().integrity()).unwrap();
+    let (_listener, heard) = world.node("demo_nodes_cpp", "listener");
+    let deadline = Instant::now() + TIMEOUT;
+    let (mut count, mut seen) = (0u64, Vec::new());
+    while seen.len() < 5 {
+        assert!(Instant::now() < deadline, "the ROS listener heard only {seen:?}");
+        count += 1;
+        chatter.set(&ExampleString::new(format!("Signed by CROM: {count}"))).unwrap();
+        while let Ok(line) = heard.recv_timeout(Duration::from_millis(50)) {
+            if let Some(n) = counter_after(&line, "I heard: [Signed by CROM: ") {
+                seen.push(n);
+            }
+        }
+    }
+    assert!(seen.windows(2).all(|w| w[1] == w[0] + 1), "messages lost or reordered: {seen:?}");
+    let stats = world.gateway.stats();
+    assert!(stats.forwarded_out >= 5 && stats.refused_out == 0 && stats.errors == 0, "{stats:?}");
+}

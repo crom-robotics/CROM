@@ -82,6 +82,19 @@ def test_set_then_get(domain):
     assert reader.get().data == 'ñandú €' and reader.info.seq == 2
 
 
+def test_only_what_is_signed_is_read(domain):
+    # Integrity (D-110): what a writer that signs publishes is read; what one that does not
+    # publishes, refused as if it had not come.
+    component = domain.component('node')
+    reader = component.connect(String, '/cmd', crom.Options(integrity=True))
+    plain = component.connect_out(String, '/cmd')
+    plain.set(String(data='not signed'))
+    assert reader.get() is None, 'an unsigned message is refused'
+    signed = component.connect_out(String, '/cmd', crom.Options(integrity=True))
+    signed.set(String(data='signed'))
+    assert reader.get().data == 'signed'
+
+
 def test_values_outlive_their_writer_and_freshness_tells(domain):
     component = domain.component('node')
     reader = component.connect(String, '/t')

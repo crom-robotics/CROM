@@ -168,6 +168,9 @@ Scans.Connect (Laser, Component, "/scan", (Capacity => 1024 * 1024, others => <>
 start that grows), `Max_Readers` (64), `Fixed` (memory reserved whole and never grown, for
 real time), `Wait_Free_Readers`, and the QoS announced to ROS 2. With `Local => True` the topic stays on this machine: an output is
 not sent outside, an input is not fed from outside, even when a ROS 2 node publishes it.
+With `Integrity => True` an output signs what it writes and an input refuses what does not
+match (damaged, of another topic, not signed) as if it had not come; every writer of the
+topic must sign ([features](features.md#signed-messages)).
 
 ## Inputs
 

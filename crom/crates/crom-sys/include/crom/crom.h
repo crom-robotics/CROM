@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 16u
+#define CROM_ABI_VERSION 17u
 
 typedef enum crom_status_t
 {
@@ -117,6 +117,10 @@ typedef struct crom_options_t
   /* The memory of a written topic is reserved whole from the start and never made again:
    * what does not fit is an error. What real time needs. */
   bool fixed;
+  /* Its messages are signed and checked: an output signs each one, an input refuses what
+   * does not match (damaged, of another topic, not signed) as if it had not come. Every
+   * writer of the topic must sign. */
+  bool integrity;
 } crom_options_t;
 
 /* Where a sample comes from. */

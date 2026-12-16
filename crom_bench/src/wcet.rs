@@ -50,14 +50,21 @@ pub struct Measure {
 
 /// Times of each primitive this many times per cycle.
 pub const PER_CYCLE: usize = 10;
-const WHAT: [&str; 6] = [
+const WHAT: [&str; 10] = [
     "set, 64-byte string",
     "get, 64-byte string",
     "set, 320x240 rgb8 image",
     "get, 320x240 rgb8 image",
     "late start of a cycle",
+    "set, 64-byte string, signed",
+    "get, 64-byte string, signed",
+    "set, 320x240 rgb8 image, signed",
+    "get, 320x240 rgb8 image, signed",
     "black box event",
 ];
+/// The rows timed once per cycle, not [`PER_CYCLE`] times: the late start, and the signed
+/// ones (D-110), whose CRC of the image would not fit ten times in a cycle of 1 ms.
+const ONCE: [usize; 5] = [4, 5, 6, 7, 8];
 
 /// Runs a component at 1 kHz for `seconds`, in real time if `realtime` and the system
 /// allows it, and times its primitives in every cycle. Nothing is allocated while it
@@ -71,6 +78,13 @@ pub fn measure(seconds: f64, realtime: bool) -> Result<Measure, crom::Error> {
     let image_options = Options::with_capacity(256 * 1024);
     let mut image_out = component.connect_out_with::<Image>("/crom_bench/wcet/image", image_options)?;
     let mut image_in = component.connect_with::<Image>("/crom_bench/wcet/image", image_options)?;
+    // The same, signed and checked (D-110).
+    let signed = Options::default().integrity();
+    let mut small_signed_out = component.connect_out_with::<StdString>("/crom_bench/wcet/small_signed", signed)?;
+    let mut small_signed_in = component.connect_with::<StdString>("/crom_bench/wcet/small_signed", signed)?;
+    let image_signed = Options { integrity: true, ..image_options };
+    let mut image_signed_out = component.connect_out_with::<Image>("/crom_bench/wcet/image_signed", image_signed)?;
+    let mut image_signed_in = component.connect_with::<Image>("/crom_bench/wcet/image_signed", image_signed)?;
     let small = StdString::new("x".repeat(64));
     let image = Image {
         header: Header { frame_id: "camera".into(), ..Header::default() },
@@ -85,8 +99,10 @@ pub fn measure(seconds: f64, realtime: bool) -> Result<Measure, crom::Error> {
     // A black box event, only while it is on (CROM_BLACKBOX=1, D-109).
     let teller = crom::report::Teller::of(component.domain());
     let boxed = teller.keeps();
-    let mut times: [Vec<u64>; 6] =
-        std::array::from_fn(|i| Vec::with_capacity(if i < 5 || boxed { capacity } else { 0 }));
+    let mut times: [Vec<u64>; 10] = std::array::from_fn(|i| {
+        let many = if ONCE.contains(&i) { capacity / PER_CYCLE } else { capacity };
+        Vec::with_capacity(if i < 9 || boxed { many } else { 0 })
+    });
     let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
     let schedule = Schedule::hz(1000.0)
         .ok_or_else(|| crom::Error::Io(std::io::Error::other("1000 Hz is a valid rate")))?
@@ -94,6 +110,21 @@ pub fn measure(seconds: f64, realtime: bool) -> Result<Measure, crom::Error> {
         .realtime(if realtime { Realtime::IfPermitted } else { Realtime::Off });
     let report = component.run(schedule, (), |ctx, ()| {
         times[4].push(ns(ctx.late()));
+        let at = Instant::now();
+        small_signed_out.set(&small)?;
+        times[5].push(ns(at.elapsed()));
+        let at = Instant::now();
+        let got = small_signed_in.get()?.is_some();
+        times[6].push(ns(at.elapsed()));
+        let at = Instant::now();
+        image_signed_out.set(&image)?;
+        times[7].push(ns(at.elapsed()));
+        let at = Instant::now();
+        let got = got && image_signed_in.get()?.is_some();
+        times[8].push(ns(at.elapsed()));
+        if !got {
+            return Err(crom::Error::Io(std::io::Error::other("a signed value written was not read back")));
+        }
         for _ in 0..PER_CYCLE {
             let at = Instant::now();
             small_out.set(&small)?;
@@ -113,7 +144,7 @@ pub fn measure(seconds: f64, realtime: bool) -> Result<Measure, crom::Error> {
             if boxed {
                 let at = Instant::now();
                 teller.keep(crom::blackbox::Kind::Late, crom::Level::Info, "crom_bench_wcet", "a short event");
-                times[5].push(ns(at.elapsed()));
+                times[9].push(ns(at.elapsed()));
             }
         }
         Ok(())
@@ -148,14 +179,17 @@ mod tests {
     fn a_short_measure_has_every_primitive_in_order() {
         let m = measure(0.2, false).unwrap();
         // Without the black box, its row is not there.
-        assert_eq!(m.rows.iter().map(|r| r.what).collect::<Vec<_>>(), WHAT[..5]);
+        assert_eq!(m.rows.iter().map(|r| r.what).collect::<Vec<_>>(), WHAT[..9]);
         for row in &m.rows {
-            let expected = if row.what.starts_with("late") { 200 } else { 200 * PER_CYCLE };
+            let once = row.what.starts_with("late") || row.what.ends_with("signed");
+            let expected = if once { 200 } else { 200 * PER_CYCLE };
             assert_eq!(row.samples, expected, "{row:?}");
             assert!(row.p50 <= row.p99 && row.p99 <= row.p9999 && row.p9999 <= row.max, "{row:?}");
         }
         // Copying an image takes longer than a short string, even on a fast machine.
         assert!(m.rows[2].p50 > m.rows[0].p50, "{:?}", m.rows);
+        // Signing an image costs: its CRC is of every byte, written and read.
+        assert!(m.rows[7].p50 > m.rows[2].p50 && m.rows[8].p50 > m.rows[3].p50, "{:?}", m.rows);
         assert_eq!(micros(Duration::from_nanos(1260)), "1.3");
     }
 }

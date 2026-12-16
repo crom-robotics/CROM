@@ -453,6 +453,7 @@ struct Port {
     max_age: Option<Duration>,
     local: bool,
     fixed: bool,
+    integrity: bool,
 }
 
 fn text(r: &Registry) -> String {
@@ -523,10 +524,10 @@ fn text(r: &Registry) -> String {
                 "inputs" => r.max_ages.get(&(fqn.to_string(), rec.topic.clone())).copied(),
                 _ => None,
             };
-            kinds
-                .entry(kind)
-                .or_default()
-                .insert(name, Port { ros_type, hash, max_age: age, local: rec.local, fixed: rec.fixed });
+            kinds.entry(kind).or_default().insert(
+                name,
+                Port { ros_type, hash, max_age: age, local: rec.local, fixed: rec.fixed, integrity: rec.integrity },
+            );
         }
         for kind in ["inputs", "outputs", "services", "clients", "actions", "action_clients"] {
             let Some(ports) = kinds.get(kind) else { continue };
@@ -544,6 +545,9 @@ fn text(r: &Registry) -> String {
                 }
                 if p.fixed {
                     out.push_str("        fixed: true\n");
+                }
+                if p.integrity {
+                    out.push_str("        integrity: true\n");
                 }
                 // What it takes in the store (D-102): now, at most, once fixed for real time.
                 if let (true, Some((now, most, realtime))) =

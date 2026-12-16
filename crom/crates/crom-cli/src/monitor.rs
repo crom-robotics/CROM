@@ -983,6 +983,12 @@ fn why_here(view: &View, topic: &str) -> String {
             if behind > 1 {
                 problems.push(format!("reader {name} is {behind} samples behind writer {who}"));
             }
+            if reader.rejected > 0 {
+                problems.push(format!(
+                    "reader {name} refused {} message(s) of writer {who}: their check did not match (integrity)",
+                    reader.rejected
+                ));
+            }
         }
     }
     if live.is_empty() && outside_pubs.is_empty() {

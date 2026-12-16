@@ -108,6 +108,15 @@ impl SlotReader {
     /// Calls `f(message, timestamp)` with every message not handed out yet, oldest
     /// first. `Err` when the slot is gone: nothing more will come from it.
     pub(crate) fn read(&mut self, mut f: impl FnMut(&[u8], i64)) -> Result<(), crom_shm::Error> {
+        self.read_signed(|bytes, stamp, _, _| f(bytes, stamp))
+    }
+
+    /// [`SlotReader::read`] that also gives the number of each message and its check
+    /// (D-110), for whoever verifies it: `f(message, timestamp, seq, check)`.
+    pub(crate) fn read_signed(
+        &mut self,
+        mut f: impl FnMut(&[u8], i64, u64, crom_shm::integrity::Check),
+    ) -> Result<(), crom_shm::Error> {
         // The latest value first: once it is known, everything before it is in the
         // history already (a writer adds a message to its history before it publishes
         // the next one).
@@ -117,7 +126,7 @@ impl SlotReader {
             history.read(|past| {
                 if past.seq > *taken {
                     *taken = past.seq;
-                    f(past.bytes, past.stamp);
+                    f(past.bytes, past.stamp, past.seq, past.check);
                 }
             });
         }
@@ -125,7 +134,7 @@ impl SlotReader {
         if let Some(sample) = latest {
             if sample.seq() > *taken {
                 *taken = sample.seq();
-                f(sample.bytes(), sample.stamp());
+                f(sample.bytes(), sample.stamp(), sample.seq(), sample.check());
             }
         }
         Ok(())
@@ -149,7 +158,7 @@ impl Channel {
     }
 
     fn send(&mut self, client: u64, seq: u64, body: &[u8]) -> Result<(), crom_shm::Error> {
-        let published = self.slot.publish(HEADER + body.len(), now_ns(), |buffer| {
+        let published = self.slot.publish(HEADER + body.len(), now_ns(), None, |buffer| {
             buffer[..8].copy_from_slice(&client.to_le_bytes());
             buffer[8..HEADER].copy_from_slice(&seq.to_le_bytes());
             buffer[HEADER..].copy_from_slice(body);
@@ -390,7 +399,8 @@ impl ServedShared {
         }
         // The first reply wins; a second server answers nobody.
         let Some(waiting) = locked(&self.inner).pending.remove(&number) else { return };
-        let attachment = Attachment { sequence: waiting.sequence, timestamp_ns: now_ns(), gid: waiting.gid };
+        let attachment =
+            Attachment { sequence: waiting.sequence, timestamp_ns: now_ns(), gid: waiting.gid, check: None };
         if waiting.query.reply(&self.key, body, Some(&attachment.encode())).is_ok() {
             self.counters.replies_out.fetch_add(1, Ordering::SeqCst);
         } else {
@@ -518,7 +528,7 @@ fn read_requests(
             let read = reader.read(|message, _| {
                 let Some((client, number, body)) = split(message) else { return };
                 sequence += 1;
-                let attachment = Attachment { sequence, timestamp_ns: now_ns(), gid: shared.gid };
+                let attachment = Attachment { sequence, timestamp_ns: now_ns(), gid: shared.gid, check: None };
                 let answered = shared.clone();
                 let sent = session.get(&shared.key, body, Some(&attachment.encode()), timeout, move |reply| {
                     // An error answer (no server, a timeout) is no answer: the client keeps waiting.
@@ -852,6 +862,7 @@ mod tests {
             byte_buffer: false,
             slot: slot.into(),
             local: false,
+            integrity: false,
         }
     }
 

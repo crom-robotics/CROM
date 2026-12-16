@@ -178,13 +178,15 @@ fn header_layout_is_stable_and_small() {
     assert_eq!(off!(DataHeader, name), 112);
     assert_eq!(off!(DataHeader, notify), 368);
     assert_eq!(std::mem::size_of::<DataHeader>(), 376);
-    assert_eq!(std::mem::size_of::<BufHeader>(), 32);
+    assert_eq!(std::mem::size_of::<BufHeader>(), 40);
+    assert_eq!(off!(BufHeader, check), 32);
     assert_eq!(std::mem::size_of::<RegHeader>(), 40);
     assert_eq!(off!(RegHeader, generation), 24);
     assert_eq!(off!(HazHeader, waiting), 12);
     assert_eq!(off!(HazHeader, hazard), 24);
     assert_eq!(off!(HazHeader, read_seq), 32);
-    assert_eq!(VERSION, 3);
+    assert_eq!(off!(HazHeader, rejected), 40);
+    assert_eq!(VERSION, 4);
     // Per-slot overhead, reported in the crate docs.
     assert_eq!((HEADER_SIZE, BUF_HEADER_SIZE, REG_HEADER_SIZE, REG_ENTRY_SIZE, HAZ_SIZE), (384, 64, 64, 16, 64));
     assert_eq!(registry_size(0), 64);
@@ -1123,4 +1125,69 @@ fn a_relay_wakes_who_waits_at_once() {
     let (got, took) = waiter.join().unwrap();
     assert!(got);
     assert!(took >= std::time::Duration::from_millis(35) && took < std::time::Duration::from_secs(1), "{took:?}");
+}
+
+// ---------- integrity (D-110) ----------
+
+#[test]
+fn a_signed_sample_carries_its_check_and_a_byte_changed_in_the_file_shows() {
+    use crate::integrity::{topic_id, Check, Verdict};
+    let dir = TestDir::new("check");
+    let mut w = slot(&dir, 2);
+    let mut r = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    let topic = topic_id("/s", &HASH);
+    let bytes: Vec<u8> = (0..48).collect();
+    let seq = w.set_checked(&bytes, 77, |seq| Check::of(topic, seq, 77, &bytes)).unwrap();
+    assert_eq!(seq, 1);
+    let s = r.try_get().unwrap().unwrap();
+    assert_eq!(s.check().verify(topic, s.seq(), s.stamp(), s.bytes()), Verdict::Good);
+    // `current` gives the same check as `get`.
+    let c = r.current().unwrap();
+    assert_eq!(c.check(), Check::of(topic, 1, 77, &bytes));
+    // One byte changed in shared memory by another process of the user, as a faulty one would.
+    let at = Geometry::new(64, 4).unwrap().payload_offset(r.pinned_buffer().unwrap()) + 10;
+    patch(&dir.data("/s"), at, &[0xFF]);
+    let s = r.current().unwrap();
+    assert_eq!(s.check().verify(topic, s.seq(), s.stamp(), s.bytes()), Verdict::Wrong);
+    // What a writer that does not sign publishes is unsigned.
+    w.set(&bytes, 78).unwrap();
+    let s = r.try_get().unwrap().unwrap();
+    assert_eq!(s.check().verify(topic, s.seq(), s.stamp(), s.bytes()), Verdict::Unsigned);
+    // The loan gives the number its commit gives.
+    let loan = w.loan(3).unwrap();
+    assert_eq!(loan.seq(), 3);
+    assert_eq!(loan.commit_checked(5, Check::signed(9)), 3);
+    assert_eq!(r.try_get().unwrap().unwrap().check(), Check::signed(9));
+    // The count of refused samples is there for the tools.
+    r.note_rejected();
+    r.note_rejected();
+    let info = crate::inspect(dir.path(), "/s").unwrap();
+    assert_eq!(info.readers.iter().map(|x| x.rejected).collect::<Vec<_>>(), vec![2]);
+    drop(r);
+    drop(w);
+}
+
+#[test]
+fn a_history_keeps_the_check_of_each_message() {
+    use crate::integrity::{topic_id, Check, Verdict};
+    let dir = TestDir::new("hcheck");
+    let (mut w, history) = Writer::create_with_history(dir.path(), "/h", &HASH, WriterConfig::new(64, 2), 8).unwrap();
+    let topic = topic_id("/h", &HASH);
+    for n in 0..5u8 {
+        let bytes = vec![n; usize::from(n) + 1];
+        let stamp = i64::from(n) * 10;
+        let check = Check::of(topic, u64::from(n) + 1, stamp, &bytes);
+        let seq = w.set_checked(&bytes, stamp, |_| check).unwrap();
+        // One message unsigned, among the others.
+        let kept = if n == 3 { Check::NONE } else { check };
+        history.push_checked(&bytes, seq, stamp, kept).unwrap();
+    }
+    let mut reader = crate::HistoryReader::open(history.path(), true).unwrap().unwrap();
+    let mut verdicts = Vec::new();
+    reader.read(|p| verdicts.push(p.check.verify(topic, p.seq, p.stamp, p.bytes)));
+    use Verdict::{Good, Unsigned};
+    assert_eq!(verdicts, vec![Good, Good, Good, Unsigned, Good]);
+    drop(reader);
+    drop(history);
+    drop(w);
 }

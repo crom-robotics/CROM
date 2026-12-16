@@ -105,6 +105,7 @@
 pub mod blackbox;
 pub mod boxring;
 pub mod faults;
+pub mod integrity;
 pub mod protocol;
 pub mod request;
 pub mod ring;

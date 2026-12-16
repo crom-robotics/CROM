@@ -82,6 +82,10 @@ struct Options
   /// Never leaves this machine: an output is not sent outside, an input is not fed from
   /// outside, even when a node outside publishes the topic.
   bool local{false};
+  /// Its messages are signed and checked: an output signs each one, an input refuses what
+  /// does not match (damaged, of another topic, not signed) as if it had not come. Every
+  /// writer of the topic must sign: declare it where it is written too, or in the system.
+  bool integrity{false};
 
   /// Default options with another message capacity.
   static Options with_capacity(std::size_t capacity)
@@ -96,6 +100,14 @@ struct Options
   {
     Options options = *this;
     options.fixed = true;
+    return options;
+  }
+
+  /// These options, for a topic whose messages are signed and checked.
+  Options with_integrity() const
+  {
+    Options options = *this;
+    options.integrity = true;
     return options;
   }
 };
@@ -124,6 +136,7 @@ inline crom_options_t to_c(const Options & options)
   c.local = options.local;
   c.wait_free_readers = options.wait_free_readers;
   c.fixed = options.fixed;
+  c.integrity = options.integrity;
   return c;
 }
 

@@ -65,6 +65,12 @@ pub struct Options {
     /// outside, even when a node outside publishes the topic. For what must stay here
     /// whatever the network does, such as the speed command of a controller.
     pub local: bool,
+    /// Its messages are signed and checked (D-110): an output signs each one with a CRC of
+    /// what it is and says; an input refuses what does not match (damaged, of another
+    /// topic, not signed) as if it had not come. Every writer of the topic must sign: declare
+    /// it where it is written too, or in the system (`integrity:`). It costs a CRC of each
+    /// message, written and read: nothing in small ones, about 0.1 ms in an image of 230 KB.
+    pub integrity: bool,
 }
 
 impl Default for Options {
@@ -81,6 +87,7 @@ impl Default for Options {
             transient_local: false,
             history: 0,
             local: false,
+            integrity: false,
         }
     }
 }
@@ -100,6 +107,12 @@ impl Options {
     /// (see [`Options::fixed`]).
     pub fn fixed(self) -> Self {
         Options { fixed: true, ..self }
+    }
+
+    /// These options, for a topic whose messages are signed and checked (see
+    /// [`Options::integrity`]).
+    pub fn integrity(self) -> Self {
+        Options { integrity: true, ..self }
     }
 }
 
@@ -531,6 +544,7 @@ impl<S: Source> Component<S> {
         header: usize,
     ) -> Result<(EndpointRecord, Capacity), Error> {
         let topic = self.resolve(name)?;
+        let integrity = options.integrity || crate::integrity::declared(&self.domain).contains(&topic);
         crate::describe::declared();
         let description = self.registry().description(ros_type)?;
         let type_hash: TypeHash = description.hash();
@@ -554,6 +568,7 @@ impl<S: Source> Component<S> {
             // Given when the slot is created.
             slot: String::new(),
             local: options.local,
+            integrity,
         };
         Ok((record, capacity))
     }

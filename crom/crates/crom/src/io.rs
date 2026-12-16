@@ -17,6 +17,8 @@
 use crate::clock::Clock;
 use crate::control::{ControlPort, Taken};
 use crate::error::{Error, MessageError};
+use crate::integrity::{Check, Refusal, Verdict};
+use crate::report::Teller;
 use crate::run::{Port, PortState};
 use crate::shape::Shape;
 use crate::time::Time;
@@ -130,6 +132,11 @@ struct Source {
     // latest value (`get`, the picture of a cycle) is another reading and does not move
     // it: a drain still brings every message once.
     taken: u64,
+    // With integrity (D-110): the number of the last message of this writer that passed its
+    // check (one that goes back is refused), and the highest one refused (each counted once,
+    // whether the latest value or the history brought it).
+    good: u64,
+    refused: u64,
 }
 
 // One message of a drain: where it comes from and where its bytes are.
@@ -180,21 +187,21 @@ struct Sources {
     // message back until it is that old, and the one held back is remembered.
     delay: Option<(Arc<crate::faults::DomainFaults>, Clock)>,
     withheld: Option<usize>,
+    // With integrity (D-110): what the topic is in the checks, and what was refused.
+    check: Option<u32>,
+    refused: crate::integrity::Refused,
 }
 
 impl Sources {
-    fn open(
-        base: &Path,
-        topic: &str,
-        ros_type: &str,
-        type_hash: TypeHash,
-        backlog: bool,
-        local: bool,
-    ) -> Result<Self, Error> {
+    // The writers of `topic`, read as `record` says (its type, durability, locality and
+    // integrity); what is refused is told by `teller`.
+    fn open(base: &Path, topic: &str, record: &EndpointRecord, teller: (Teller, Option<Clock>)) -> Result<Self, Error> {
+        let type_hash = record.type_hash;
+        let who = crom_core::names::node_fqn(&record.namespace, &record.node).unwrap_or_else(|_| record.node.clone());
         let mut sources = Sources {
             base: base.to_path_buf(),
             topic: topic.to_string(),
-            ros_type: ros_type.to_string(),
+            ros_type: record.ros_type.clone(),
             type_hash,
             epoch: Epoch::open(base).map_err(Error::Shm)?,
             seen: None,
@@ -208,12 +215,14 @@ impl Sources {
             watch: std::cell::RefCell::new(crom_shm::lifeline::WatchView::open(base)),
             events: Vec::new(),
             arena: Vec::new(),
-            backlog,
+            backlog: record.transient_local,
             started: false,
-            local,
+            local: record.local,
             deferred: false,
             delay: None,
             withheld: None,
+            check: record.integrity.then(|| crate::integrity::topic_id(topic, &type_hash.0)),
+            refused: crate::integrity::Refused::new(teller.0, teller.1, who, topic),
         };
         // A type clash is a programming error worth reporting at connect time.
         sources.refresh()?;
@@ -263,7 +272,15 @@ impl Sources {
                             history.read(|_| {});
                         }
                     }
-                    self.list.push(Source { writer: writer.clone(), key: self.next_key, reader, history, taken: 0 });
+                    self.list.push(Source {
+                        writer: writer.clone(),
+                        key: self.next_key,
+                        reader,
+                        history,
+                        taken: 0,
+                        good: 0,
+                        refused: 0,
+                    });
                     self.next_key += 1;
                 }
                 // Gone between the listing and now.
@@ -312,11 +329,36 @@ impl Sources {
             if only_updated && !source.reader.updated() {
                 continue;
             }
-            match source.reader.try_get() {
-                Ok(Some(sample)) => self.fresh.push((sample.write_time(), index)),
-                Ok(None) => {}
+            let (written, seq, verdict) = match source.reader.try_get() {
+                Ok(Some(sample)) => {
+                    let verdict = self
+                        .check
+                        .map(|topic| sample.check().verify(topic, sample.seq(), sample.stamp(), sample.bytes()));
+                    (sample.write_time(), sample.seq(), verdict)
+                }
+                Ok(None) => continue,
                 Err(e) => return Err(Error::Shm(e)),
+            };
+            if let Some(verdict) = verdict {
+                let why = match verdict {
+                    Verdict::Good if seq < source.good => Some(Refusal::Back),
+                    Verdict::Good => None,
+                    Verdict::Unsigned => Some(Refusal::Unsigned),
+                    Verdict::Wrong => Some(Refusal::Wrong),
+                };
+                if let Some(why) = why {
+                    // As if it had not come: not pinned, not handed out, counted once.
+                    source.reader.release();
+                    if seq > source.refused || (why == Refusal::Back && seq != source.refused) {
+                        source.refused = source.refused.max(seq);
+                        source.reader.note_rejected();
+                        self.refused.note(why);
+                    }
+                    continue;
+                }
+                source.good = seq;
             }
+            self.fresh.push((written, index));
         }
         self.fresh.sort_unstable();
         Ok(())
@@ -364,11 +406,28 @@ impl Sources {
         let (mut events, mut arena) = (std::mem::take(&mut self.events), std::mem::take(&mut self.arena));
         events.clear();
         arena.clear();
+        let check = self.check;
+        let mut refused: Option<(u64, Refusal)> = None;
         for (index, source) in self.list.iter_mut().enumerate() {
             if let Some(history) = &mut source.history {
                 let (taken, before) = (source.taken, events.len());
+                let (mut bad, mut highest) = (0u64, source.refused);
                 history.read(|past| {
                     if past.seq <= taken {
+                        return;
+                    }
+                    // What does not match its check is not handed out (D-110).
+                    let why = match check.map(|t| past.check.verify(t, past.seq, past.stamp, past.bytes)) {
+                        None | Some(Verdict::Good) => None,
+                        Some(Verdict::Unsigned) => Some(Refusal::Unsigned),
+                        Some(Verdict::Wrong) => Some(Refusal::Wrong),
+                    };
+                    if let Some(why) = why {
+                        if past.seq > highest {
+                            highest = past.seq;
+                            bad += 1;
+                            refused = Some((refused.map_or(0, |(n, _)| n) + 1, why));
+                        }
                         return;
                     }
                     let start = arena.len();
@@ -385,6 +444,15 @@ impl Sources {
                 if let Some(last) = events[before..].last() {
                     source.taken = source.taken.max(last.seq);
                 }
+                source.refused = highest;
+                for _ in 0..bad {
+                    source.reader.note_rejected();
+                }
+            }
+        }
+        if let Some((n, why)) = refused {
+            for _ in 0..n {
+                self.refused.note(why);
             }
         }
         // The latest value of the writers that keep no history, and of the ones whose
@@ -554,6 +622,8 @@ pub(crate) struct RawIn {
     // point elsewhere; and a switch asked to wait for data on its target, while it waits.
     control: Option<ControlPort>,
     waiting: Option<(Taken, Sources, Instant)>,
+    // Who says what this input refuses (D-110).
+    teller: Teller,
 }
 
 impl RawIn {
@@ -567,14 +637,10 @@ impl RawIn {
     }
 
     pub(crate) fn open(domain: &Domain, record: EndpointRecord) -> Result<Self, Error> {
-        let mut sources = Sources::open(
-            domain.shm_dir(),
-            &record.topic,
-            &record.ros_type,
-            record.type_hash,
-            record.transient_local,
-            record.local,
-        )?;
+        let teller = Teller::of(domain);
+        let clock = Clock::of(domain)?;
+        let mut sources =
+            Sources::open(domain.shm_dir(), &record.topic, &record, (teller.clone(), Some(clock.clone())))?;
         // A topic of its own, in a process that accepts faults: a delay may hold it back.
         if record.direction == crom_core::endpoint::Direction::Subscription
             && !record.topic.split('/').any(|part| part.starts_with('_'))
@@ -591,10 +657,11 @@ impl RawIn {
             base: domain.shm_dir().to_path_buf(),
             record,
             sources,
-            clock: Clock::of(domain)?,
+            clock,
             _file: file,
             control,
             waiting: None,
+            teller,
         })
     }
 
@@ -641,14 +708,7 @@ impl RawIn {
     // The writers of `topic`, to read them instead. A topic of another type is refused
     // here, before anything is touched.
     fn candidate(&self, topic: &str) -> Result<Sources, Error> {
-        Sources::open(
-            &self.base,
-            topic,
-            &self.record.ros_type,
-            self.record.type_hash,
-            self.record.transient_local,
-            self.record.local,
-        )
+        Sources::open(&self.base, topic, &self.record, (self.teller.clone(), Some(self.clock.clone())))
     }
 
     fn switch(&mut self, topic: String, mut candidate: Sources) -> Result<(), Error> {
@@ -780,9 +840,16 @@ impl RawIn {
         self.sources.writers()
     }
 
+    /// How many messages of its topic it refused because their check did not match (D-110).
+    pub(crate) fn refused(&self) -> u64 {
+        self.sources.refused.total()
+    }
+
     /// See [`crate::run::Port::between_cycles`]: the look at /proc a step does not make,
     /// and, for a real-time cycle, the writers that came or went.
     pub(crate) fn between_cycles(&mut self) {
+        // What was refused inside a step is said now.
+        self.sources.refused.say();
         self.sources.check_writers();
         if self.sources.deferred {
             // A failure (a writer of another type) is told when the input is read.
@@ -827,6 +894,11 @@ pub(crate) struct RawOut {
     // and how many messages it was asked to publish (what a fault counts by).
     faults: Option<Arc<crate::faults::DomainFaults>>,
     asked: u64,
+}
+
+// What a topic is in the checks of its messages, if they are signed (D-110).
+fn signer(record: &EndpointRecord) -> Option<u32> {
+    record.integrity.then(|| crate::integrity::topic_id(&record.topic, &record.type_hash.0))
 }
 
 // The bytes of a message changed (D-106): all but the header of its encoding, so that the
@@ -997,6 +1069,7 @@ impl RawOut {
             return Ok(self.writer.seq());
         }
         let corrupted: Vec<u8>;
+        let good = bytes;
         let bytes = if fault.corrupt {
             corrupted = corrupt(bytes);
             &corrupted
@@ -1004,8 +1077,15 @@ impl RawOut {
             bytes
         };
         let stamp = self.clock.now().nanos().saturating_add(fault.stamp_ns);
+        // Signed as it was given: a fault that changed its bytes is a damage the check shows.
+        let (signer, given) = (signer(&self.record), good);
+        let mut check = Check::NONE;
         let seq = loop {
-            match self.writer.set(bytes, stamp) {
+            let sign = |seq| {
+                check = signer.map_or(Check::NONE, |topic| Check::of(topic, seq, stamp, given));
+                check
+            };
+            match self.writer.set_checked(bytes, stamp, sign) {
                 Ok(seq) => break seq,
                 // Not room enough: an elastic slot is made larger, and it goes there.
                 Err(e) => match self.shape.grow_for(&e) {
@@ -1016,7 +1096,7 @@ impl RawOut {
         };
         if let Some(history) = &self.history {
             // It fits: the topic just took it.
-            let _ = history.push(bytes, seq, stamp);
+            let _ = history.push_checked(bytes, seq, stamp, check);
         }
         Ok(seq)
     }
@@ -1060,16 +1140,18 @@ impl RawOut {
             self.reshape(room)?;
         };
         loan.truncate(len);
+        let stamp = self.clock.now().nanos().saturating_add(fault.stamp_ns);
+        // Signed as it was encoded, before a fault changes it (D-110).
+        let check = signer(&self.record).map_or(Check::NONE, |topic| Check::of(topic, loan_seq, stamp, &loan));
         if fault.corrupt {
             let changed = corrupt(&loan);
             loan.copy_from_slice(&changed);
         }
-        let stamp = self.clock.now().nanos().saturating_add(fault.stamp_ns);
         if let Some(history) = &self.history {
             // This writer is the only one of its slot: the number the commit gives is known.
-            let _ = history.push(&loan, loan_seq, stamp);
+            let _ = history.push_checked(&loan, loan_seq, stamp, check);
         }
-        Ok(loan.commit(stamp))
+        Ok(loan.commit_checked(stamp, check))
     }
 
     // A cycle begins: what was asked from outside is done now, and not again until it ends.
@@ -1258,6 +1340,12 @@ impl<T: Message> In<T> {
     /// How many live writers the topic has, as of the last read.
     pub fn writers(&self) -> usize {
         self.raw.writers()
+    }
+
+    /// How many messages of its topic it refused because their check did not match, with
+    /// integrity on (see [`crate::Options::integrity`]): they were as if they had not come.
+    pub fn refused(&self) -> u64 {
+        self.raw.refused()
     }
 
     /// Calls `f` with the new value of every writer of the topic, oldest first,
@@ -1525,6 +1613,12 @@ impl DynIn {
         self.raw.writers()
     }
 
+    /// How many messages of its topic it refused because their check did not match, with
+    /// integrity on (see [`crate::Options::integrity`]): they were as if they had not come.
+    pub fn refused(&self) -> u64 {
+        self.raw.refused()
+    }
+
     /// Calls `f` with the new value of every writer of the topic, oldest first. See [`In::drain`].
     pub fn drain(&mut self, mut f: impl FnMut(&Value, SampleInfo)) -> Result<usize, Error> {
         self.outside();
@@ -1760,6 +1854,12 @@ impl BytesIn {
     /// How many live writers the topic has, as of the last read.
     pub fn writers(&self) -> usize {
         self.raw.writers()
+    }
+
+    /// How many messages of its topic it refused because their check did not match, with
+    /// integrity on (see [`crate::Options::integrity`]): they were as if they had not come.
+    pub fn refused(&self) -> u64 {
+        self.raw.refused()
     }
 
     // What was asked from outside (`crom remap`), done between cycles: what the old topic

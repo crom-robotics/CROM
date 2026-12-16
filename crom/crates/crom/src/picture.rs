@@ -135,7 +135,8 @@ impl Picture {
                     .iter()
                     .map(|r| {
                         let pinned = r.pinned.map_or("-".to_string(), |p| p.to_string());
-                        format!("{}:{}:{pinned}:{}:{}", r.pid, u8::from(r.alive), u8::from(r.waiting), r.read_seq)
+                        let (alive, waiting) = (u8::from(r.alive), u8::from(r.waiting));
+                        format!("{}:{alive}:{pinned}:{waiting}:{}:{}", r.pid, r.read_seq, r.rejected)
                     })
                     .collect();
                 out.push_str(&format!(
@@ -246,8 +247,11 @@ impl Picture {
                     let mut readers = Vec::new();
                     for r in rest[10].split(',').filter(|s| !s.is_empty()) {
                         let g: Vec<&str> = r.split(':').collect();
-                        let [pid, alive, pinned, waiting, read_seq] = g.as_slice() else {
-                            return Err(bad(format!("a reader '{r}'")));
+                        // The count of refused samples came with D-110: a picture from before has none.
+                        let (pid, alive, pinned, waiting, read_seq, rejected) = match g.as_slice() {
+                            [p, a, n, w, s] => (p, a, n, w, s, &"0"),
+                            [p, a, n, w, s, x] => (p, a, n, w, s, x),
+                            _ => return Err(bad(format!("a reader '{r}'"))),
                         };
                         readers.push(ReaderInfo {
                             pid: num(pid).map_err(bad)?,
@@ -255,6 +259,7 @@ impl Picture {
                             pinned: if *pinned == "-" { None } else { Some(num(pinned).map_err(bad)?) },
                             waiting: *waiting == "1",
                             read_seq: num(read_seq).map_err(bad)?,
+                            rejected: num(rejected).map_err(bad)?,
                         });
                     }
                     let info = SlotInfo {

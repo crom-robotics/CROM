@@ -249,6 +249,7 @@ pub fn topic_info(domain: &Domain, topic: &str) -> Result<String, String> {
     let types: BTreeSet<&str> = all.iter().map(|r| r.ros_type.as_str()).collect();
     let _ = writeln!(out, "Type: {}", types.into_iter().collect::<Vec<_>>().join(", "));
     let _ = writeln!(out, "Type hash: {}", all[0].type_hash);
+    let refused = refused_by(domain, topic);
     for (title, direction) in [("Publishers", Direction::Publisher), ("Subscribers", Direction::Subscription)] {
         let side: Vec<&EndpointRecord> = all.iter().filter(|r| r.direction == direction).collect();
         let _ = writeln!(out, "{title}: {}", side.len());
@@ -268,10 +269,32 @@ pub fn topic_info(domain: &Domain, topic: &str) -> Result<String, String> {
                 (Direction::Publisher, false, n) => format!(", grows, made again {n} times"),
                 _ => String::new(),
             };
-            let _ = writeln!(out, "  {node} (pid {}, capacity {} B{memory}, {qos})", r.pid, r.capacity);
+            // Signed (D-110): and what a reader refused, counted in its process.
+            let signed = if r.integrity { ", signed" } else { "" };
+            let refusals = match refused.get(&r.pid) {
+                Some(n) if r.direction == Direction::Subscription => format!(", refused {n} in its process"),
+                _ => String::new(),
+            };
+            let _ =
+                writeln!(out, "  {node} (pid {}, capacity {} B{memory}, {qos}{signed}{refusals})", r.pid, r.capacity);
         }
     }
     Ok(out)
+}
+
+/// How many messages of `topic` each reading process refused because their check did not
+/// match (D-110), by pid: what the readers count in their places in the slots.
+pub fn refused_by(domain: &Domain, topic: &str) -> BTreeMap<u32, u64> {
+    let mut by = BTreeMap::new();
+    let base = domain.shm_dir();
+    for writer in crom_shm::writers(base, topic).unwrap_or_default() {
+        let Ok(slot) = crom_shm::slot_name(topic, &writer) else { continue };
+        let Ok(info) = crom_shm::inspect(base, &slot) else { continue };
+        for r in info.readers.iter().filter(|r| r.rejected > 0) {
+            *by.entry(r.pid).or_insert(0) += r.rejected;
+        }
+    }
+    by
 }
 
 // The type and message size of a topic, from the records of the domain.

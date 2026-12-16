@@ -151,6 +151,9 @@ fn sizes_have_limits_and_bad_files_are_not_trusted() {
     // Lies that only show while reading end the reading; they never crash or hang.
     for (what, bytes) in [
         ("a head far ahead", patch(48, &(u64::MAX - 7).to_le_bytes())),
+        // More than a ring ahead of the tail, but a whole number of rings: the records would
+        // come round again and again.
+        ("a head some rings ahead", patch(48, &(good.len() as u64 - 4096).saturating_mul(1000).to_le_bytes())),
         ("a head that is not a position", patch(48, &13u64.to_le_bytes())),
         ("a tail beyond the head", patch(56, &(1u64 << 40).to_le_bytes())),
         ("a message longer than any", patch(4096, &1_000_000u64.to_le_bytes())),

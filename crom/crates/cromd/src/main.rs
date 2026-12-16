@@ -44,12 +44,13 @@ fn seconds(variable: &str) -> Option<f64> {
 
 fn main() {
     let usage = "usage: cromd [--autostarted] [--clock auto|system|sim|gazebo[:<world>]] [--time-reference] \
-                 [--pretend-clock-offset MS] [--export NAMES] [--import NAMES] [--sealed FILE [--machine M]] [--modes FILE] [--blackbox FILE]";
+                 [--pretend-clock-offset MS] [--export NAMES] [--import NAMES] [--sealed FILE [--machine M]] [--modes FILE] [--blackbox FILE] [--integrity FILE]";
     let (mut autostarted, mut clock, mut reference, mut pretend) = (false, ClockPolicy::Auto, false, 0i64);
     let mut policy = cromd::policy::Policy::default();
     let (mut sealed, mut machine) = (None, None);
     let mut modes: Option<String> = None;
     let mut blackbox: Option<String> = None;
+    let mut integrity: Option<String> = None;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -96,6 +97,14 @@ fn main() {
                 Some(file) => blackbox = Some(file.clone()),
                 None => {
                     eprintln!("cromd: --blackbox takes the file of its settings ({usage})");
+                    std::process::exit(2);
+                }
+            },
+            // The signed topics of the system (D-110), from the start.
+            "--integrity" => match rest.next() {
+                Some(file) => integrity = Some(file.clone()),
+                None => {
+                    eprintln!("cromd: --integrity takes the file of its topics ({usage})");
                     std::process::exit(2);
                 }
             },
@@ -178,6 +187,19 @@ fn main() {
             .and_then(|s| s.write(&domain).map_err(|e| format!("cannot give it to the domain: {e}")));
         if let Err(e) = put {
             eprintln!("cromd: --blackbox: {e}");
+            std::process::exit(2);
+        }
+    }
+    // The signed topics into the domain before anything runs: every process signs and checks them.
+    if let Some(file) = &integrity {
+        let put = std::fs::read_to_string(file)
+            .map_err(|e| format!("cannot read {file}: {e}"))
+            .and_then(|text| crom::integrity::decode(&text).map_err(|e| format!("{file}: {e}")))
+            .and_then(|t| {
+                crom::integrity::write(&domain, &t).map_err(|e| format!("cannot give them to the domain: {e}"))
+            });
+        if let Err(e) = put {
+            eprintln!("cromd: --integrity: {e}");
             std::process::exit(2);
         }
     }

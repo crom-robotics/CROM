@@ -25,6 +25,7 @@ use crom_core::endpoint::{scan, Direction, EndpointRecord};
 use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
 use crom_core::names::node_fqn;
 use crom_idl::sha256;
+use crom_shm::integrity::{Check, Verdict};
 use crom_zenoh::protocol::{
     topic_key, Attachment, Durability, Endpoint, Entity, EntityKind, Qos, Reliability, CPU_BACKEND, LIVELINESS_PREFIX,
 };
@@ -190,6 +191,8 @@ pub(crate) struct Counters {
     pub(crate) replies_in: AtomicU64,
     pub(crate) services_served: AtomicU64,
     pub(crate) services_called: AtomicU64,
+    pub(crate) refused_in: AtomicU64,
+    pub(crate) refused_out: AtomicU64,
 }
 
 /// A snapshot of what the gateway has done and currently holds.
@@ -227,6 +230,10 @@ pub struct Stats {
     pub services_served: u64,
     /// Services served outside that local clients can ask right now.
     pub services_called: u64,
+    /// Samples of signed topics refused as they came, their check not matching (D-110).
+    pub refused_in: u64,
+    /// Samples of signed topics not sent, their check not matching here (D-110).
+    pub refused_out: u64,
 }
 
 /// A running gateway. Stops when dropped.
@@ -443,6 +450,8 @@ impl Gateway {
             replies_in: get(&c.replies_in),
             services_served: get(&c.services_served),
             services_called: get(&c.services_called),
+            refused_in: get(&c.refused_in),
+            refused_out: get(&c.refused_out),
         }
     }
 }
@@ -490,6 +499,8 @@ struct Inbound {
     depth: u32,
     // A local reader wants what was published before it arrived.
     latched: bool,
+    // A local reader wants it signed (D-110).
+    integrity: bool,
     // Where the samples travel on Zenoh, and the publishers outside already asked for
     // what they keep.
     key: String,
@@ -1224,6 +1235,8 @@ impl State {
                 continue;
             };
             let stop = Arc::new(crom_shm::Stop::new());
+            let check = record.integrity.then(|| crom_shm::integrity::topic_id(&record.topic, &record.type_hash.0));
+            let refused = Refusals::new(self.voice.clone(), &record.topic, "to send outside");
             let job = Forwarder {
                 base: self.config.domain.shm_dir().to_path_buf(),
                 record,
@@ -1232,6 +1245,8 @@ impl State {
                 stop: stop.clone(),
                 counters: self.counters.clone(),
                 outflow: self.outflow.clone(),
+                check,
+                refused,
             };
             match std::thread::Builder::new().name("cromd-forward".into()).spawn(move || job.run()) {
                 Ok(thread) => {
@@ -1259,6 +1274,8 @@ impl State {
                     first.limit = first.limit.max(r.limit);
                     first.depth = first.depth.max(r.depth);
                     first.transient_local |= r.transient_local;
+                    // One reader that wants it signed is enough for what comes to be checked.
+                    first.integrity |= r.integrity;
                 }
                 Some(_) => {}
                 None => {
@@ -1275,6 +1292,7 @@ impl State {
                         || r.capacity != i.capacity
                         || r.depth != i.depth
                         || r.transient_local != i.latched
+                        || r.integrity != i.integrity
                 })
             })
             .map(|(topic, _)| topic.clone())
@@ -1302,6 +1320,8 @@ impl State {
                 clocks: self.outside_clocks.clone(),
                 headers: Mutex::new(Headers::Unknown),
                 arrivals: self.arrivals.clone(),
+                check: record.integrity.then(|| crom_shm::integrity::topic_id(&record.topic, &record.type_hash.0)),
+                refused: Refusals::new(self.voice.clone(), &record.topic, "from outside"),
             });
             let live = sink.clone();
             match self.session.declare_subscriber_raw(&key, move |s| {
@@ -1318,6 +1338,7 @@ impl State {
                             capacity: record.capacity,
                             depth: record.depth,
                             latched: record.transient_local,
+                            integrity: record.integrity,
                             key,
                             asked: BTreeSet::new(),
                             sink,
@@ -1463,6 +1484,51 @@ pub(crate) fn now_ns() -> i64 {
     i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)
 }
 
+/// How often the gateway says that it keeps refusing messages of a topic, at most.
+const REFUSALS_SAID_EVERY: Duration = Duration::from_secs(10);
+
+// Messages of a signed topic the gateway refused because their check did not match (D-110):
+// counted, said at most every `REFUSALS_SAID_EVERY` (the first at once), kept in the box.
+struct Refusals {
+    voice: crate::blackbox::Voice,
+    // The topic, and which way: "from outside", "to send outside".
+    topic: String,
+    way: &'static str,
+    // When it was said last, and how many came since.
+    state: Mutex<(Option<Instant>, u64)>,
+}
+
+impl Refusals {
+    fn new(voice: crate::blackbox::Voice, topic: &str, way: &'static str) -> Self {
+        Refusals { voice, topic: topic.to_string(), way, state: Mutex::new((None, 0)) }
+    }
+
+    fn note(&self, verdict: crom_shm::integrity::Verdict) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.1 += 1;
+        let now = Instant::now();
+        if state.0.is_some_and(|at| now.saturating_duration_since(at) < REFUSALS_SAID_EVERY) {
+            return;
+        }
+        let why = match verdict {
+            crom_shm::integrity::Verdict::Unsigned => {
+                "it is not signed: integrity must be declared where it is written too"
+            }
+            _ => "its check does not match: damaged, or of another topic",
+        };
+        let text = format!(
+            "refused {} message(s) of {} {}: {why} (said at most every {} s)",
+            state.1,
+            self.topic,
+            self.way,
+            REFUSALS_SAID_EVERY.as_secs()
+        );
+        *state = (Some(now), 0);
+        drop(state);
+        self.voice.say(Kind::Integrity, crom::Level::Error, &text);
+    }
+}
+
 // Reads the slot of one local writer and publishes each new sample on Zenoh.
 struct Forwarder {
     base: PathBuf,
@@ -1473,6 +1539,9 @@ struct Forwarder {
     counters: Arc<Counters>,
     // How far it went, for whoever drives a simulator (D-62 (2)).
     outflow: Arc<crate::conduct::Outflow>,
+    // For a signed topic (D-110): what it is in the checks, and what was refused.
+    check: Option<u32>,
+    refused: Refusals,
 }
 
 impl Forwarder {
@@ -1498,9 +1567,23 @@ impl Forwarder {
             let _ = crom_shm::Reader::wait_any_or(&[r.reader()], None, Some(&self.stop), FORWARD_WAIT);
             // Every message, not only the one that is there when we look, if the writer
             // keeps the ones before.
-            let read = r.read(|message, stamp| {
+            let read = r.read_signed(|message, stamp, seq, check| {
+                // What does not match its check here is not sent: it would be refused there.
+                let signed = match self.check {
+                    None => None,
+                    Some(topic) => match check.verify(topic, seq, stamp, message) {
+                        Verdict::Good => Some(topic),
+                        verdict => {
+                            self.counters.refused_out.fetch_add(1, Ordering::SeqCst);
+                            self.refused.note(verdict);
+                            return;
+                        }
+                    },
+                };
                 sequence += 1;
-                let attachment = Attachment { sequence, timestamp_ns: stamp, gid: self.gid };
+                // Signed again for the way, with the number it travels with (u64: never negative).
+                let crc = signed.and_then(|t| Check::of(t, sequence as u64, stamp, message).value());
+                let attachment = Attachment { sequence, timestamp_ns: stamp, gid: self.gid, check: crc };
                 if self.publisher.put(message, Some(&attachment.encode())).is_ok() {
                     self.counters.forwarded_out.fetch_add(1, Ordering::SeqCst);
                 } else {
@@ -1553,6 +1636,9 @@ struct InboundSink {
     told: std::sync::atomic::AtomicBool,
     // The stamps of what came, while a simulator is driven (D-62 (2)).
     arrivals: Arc<crate::conduct::Arrivals>,
+    // For a signed topic (D-110): what it is in the checks, and what was refused.
+    check: Option<u32>,
+    refused: Refusals,
 }
 
 /// The type of `/clock` as it appears in the key its samples travel on.
@@ -1717,9 +1803,22 @@ impl InboundSink {
         };
         // A message larger than the slot makes it larger: nothing is dropped for its size.
         let mut first = None;
-        let published = slot.publish(len, stamp, |buffer| {
+        let mut refused = None;
+        let published = slot.publish(len, stamp, self.check, |buffer| {
             if !fill(buffer) {
                 return false;
+            }
+            // A signed topic: what its writer signed, as it came, before anything here changes
+            // it (D-110). Published, it is signed again for the readers of this machine.
+            if let Some(topic) = self.check {
+                let verdict = match &attachment {
+                    Some(a) => Check::from_crc(a.check).verify(topic, a.sequence as u64, a.timestamp_ns, buffer),
+                    None => Verdict::Unsigned,
+                };
+                if verdict != Verdict::Good {
+                    refused = Some(verdict);
+                    return false;
+                }
             }
             if let (Some(a), Some(_)) = (&attachment, offset) {
                 self.move_stamps(buffer, a, live);
@@ -1729,6 +1828,12 @@ impl InboundSink {
             }
             true
         });
+        if let Some(verdict) = refused {
+            drop(guard);
+            self.counters.refused_in.fetch_add(1, Ordering::SeqCst);
+            self.refused.note(verdict);
+            return;
+        }
         if let (Ok(Some(_)), Some(first)) = (&published, first) {
             self.arrivals.note(&self.record.topic, first);
         }
@@ -1888,6 +1993,7 @@ mod tests {
             byte_buffer: false,
             slot: "1-0".into(),
             local: false,
+            integrity: false,
         };
         assert_eq!(State::qos(&record(true, false, 10)), Qos::default());
         let q = State::qos(&record(false, true, 3));
@@ -1915,6 +2021,7 @@ mod tests {
             byte_buffer,
             slot: "1-0".into(),
             local: false,
+            integrity: false,
         };
         let plain = State::data_key(7, &record(false)).unwrap();
         assert!(plain.starts_with("7/camera/image/sensor_msgs::msg::dds_::Image_/RIHS01_abab"), "{plain}");

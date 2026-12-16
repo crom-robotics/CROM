@@ -85,6 +85,10 @@ class Options:
     #: The memory of a written topic is reserved whole from the start and never made
     #: again: what does not fit is an error. What real time needs.
     fixed: bool = False
+    #: Its messages are signed and checked: an output signs each one, an input refuses what
+    #: does not match (damaged, of another topic, not signed) as if it had not come. Every
+    #: writer of the topic must sign: declare it where it is written too, or in the system.
+    integrity: bool = False
 
     def _to_c(self):
         for name, limit in (
@@ -97,7 +101,8 @@ class Options:
             capacity=self.capacity, max_readers=self.max_readers, depth=self.depth,
             reliable=bool(self.reliable), transient_local=bool(self.transient_local),
             local=bool(self.local), history=self.history,
-            wait_free_readers=self.wait_free_readers, fixed=bool(self.fixed))
+            wait_free_readers=self.wait_free_readers, fixed=bool(self.fixed),
+            integrity=bool(self.integrity))
 
 
 @dataclasses.dataclass(frozen=True)

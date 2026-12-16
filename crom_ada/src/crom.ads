@@ -89,6 +89,10 @@ package Crom is
       --  The memory of a written topic is reserved whole from the start and never made
       --  again: what does not fit is an error. What real time needs.
       Fixed : Boolean := False;
+      --  Its messages are signed and checked: an output signs each one, an input refuses
+      --  what does not match (damaged, of another topic, not signed) as if it had not
+      --  come. Every writer of the topic must sign: declare it where it is written too.
+      Integrity : Boolean := False;
    end record;
 
    Default_Options : constant Options := (others => <>);

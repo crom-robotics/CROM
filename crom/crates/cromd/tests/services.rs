@@ -254,7 +254,7 @@ impl Fixture {
 
     // Asks for a sum as client `who` with request number `sequence`.
     fn ask_sum(&self, a: i64, b: i64, sequence: i64, who: u8) -> Receiver<Answer> {
-        let attachment = Attachment { sequence, timestamp_ns: 1, gid: gid(who) }.encode();
+        let attachment = Attachment { sequence, timestamp_ns: 1, gid: gid(who), check: None }.encode();
         self.ask("/add", ADD, &encode(&[a, b]), Some(&attachment))
     }
 
@@ -310,7 +310,7 @@ fn external_server(session: &Session, name: &str, ros_type: &str) -> (Token, Que
 // Answers a request as a ROS 2 server does: the sum, with the number of the request and who asked.
 fn answer_sum(asked: &Asked) {
     let from = asked.attachment.expect("a request says who asks");
-    let attachment = Attachment { sequence: from.sequence, timestamp_ns: 2, gid: from.gid };
+    let attachment = Attachment { sequence: from.sequence, timestamp_ns: 2, gid: from.gid, check: None };
     let sum: i64 = asked.numbers.iter().sum();
     asked.query.reply(&key_of("/add", ADD), &encode(&[sum]), Some(&attachment.encode())).unwrap();
 }
@@ -428,7 +428,7 @@ fn a_service_served_here_is_announced_and_answers_whoever_asks_outside() {
     let bad_attachment = f.ask("/add", ADD, &encode(&[1, 1]), Some(b"who?"));
     assert_eq!(sum_of(&bad_attachment), None);
     // Too large for the service: dropped, and the query ends.
-    let attachment = Attachment { sequence: 1, timestamp_ns: 1, gid: gid(3) }.encode();
+    let attachment = Attachment { sequence: 1, timestamp_ns: 1, gid: gid(3), check: None }.encode();
     let huge = f.ask("/add", ADD, &vec![0u8; 200_000], Some(&attachment));
     assert_eq!(sum_of(&huge), None);
     let after = f.wait_stats("the refused queries to be counted", |s| s.errors == 2 && s.dropped_in == 1);

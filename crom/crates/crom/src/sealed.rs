@@ -69,6 +69,8 @@ pub struct Sealed {
     pub faults: bool,
     /// Its black box is on, and cannot be turned off (D-109).
     pub blackbox: bool,
+    /// Topics whose messages are signed and checked (D-110).
+    pub integrity: Vec<String>,
 }
 
 const KINDS: [&str; 6] = ["inputs", "outputs", "services", "clients", "actions", "action_clients"];
@@ -90,6 +92,10 @@ impl Sealed {
         }
         if self.blackbox {
             let _ = writeln!(out, "  blackbox: on");
+        }
+        // Only when there are some: a seal without them keeps its fingerprint.
+        if !self.integrity.is_empty() {
+            let _ = writeln!(out, "  integrity: {}", list(&self.integrity));
         }
         for (node, c) in &self.components {
             let _ = writeln!(out, "{node}:\n  machine: {}", c.machine);
@@ -157,6 +163,7 @@ impl Sealed {
                         match k.as_str() {
                             "external" => sealed.external = list(v),
                             "multi" => sealed.multi = list(v),
+                            "integrity" => sealed.integrity = list(v),
                             "faults" if scalar(v) == "allowed" => sealed.faults = true,
                             "blackbox" if scalar(v) == "on" => sealed.blackbox = true,
                             "faults" => {
@@ -413,6 +420,17 @@ mod tests {
         let mut other = s.clone();
         other.external = vec!["/scan".into(), "/scan".into()];
         assert_eq!(other.fingerprint(), s.fingerprint());
+        // Topics signed are part of it; none, a seal as before they existed.
+        let mut signed = s.clone();
+        signed.integrity = vec!["/scan".into(), "/cmd_vel".into()];
+        assert_ne!(signed.fingerprint(), s.fingerprint());
+        assert!(signed.body().contains("  integrity: [/cmd_vel, /scan]\n"));
+        assert!(!s.body().contains("integrity"));
+        let back = Sealed::parse(&signed.text()).unwrap();
+        let mut sorted = back.integrity.clone();
+        sorted.sort();
+        assert_eq!(sorted, vec!["/cmd_vel".to_string(), "/scan".to_string()]);
+        assert_eq!(back.fingerprint(), signed.fingerprint());
         // Anything else does.
         let mut other = s.clone();
         other.components.get_mut("/controller").unwrap().machine = "laptop".into();

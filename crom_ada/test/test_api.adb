@@ -1245,6 +1245,29 @@ procedure Test_Api is
       end;
    end A_Group_Runs_The_Code_Of_Each_Member_In_Order;
 
+   --  Integrity (D-110): what a writer that signs publishes is read; what one that does not
+   --  publishes, refused as if it had not come.
+   procedure Only_What_Is_Signed_Is_Read is
+      Node   : Crom.Component;
+      Signed : Strings.Output;
+      Plain  : Strings.Output;
+      In_1   : Strings.Input;
+      M      : Std_Msgs.String_Msg.Message := Text ("untouched");
+      Fresh  : Boolean;
+      Seq    : Interfaces.Unsigned_64;
+   begin
+      Create (Node, New_Domain, "node");
+      Strings.Connect (In_1, Node, "/cmd", (Integrity => True, others => <>));
+      Strings.Connect (Plain, Node, "/cmd");
+      Strings.Set (Plain, Text ("not signed"), Seq);
+      Strings.Get (In_1, M, Fresh);
+      Check (not Fresh and then M = Text ("untouched"), "an unsigned message is refused");
+      Strings.Connect (Signed, Node, "/cmd", (Integrity => True, others => <>));
+      Strings.Set (Signed, Text ("signed"), Seq);
+      Strings.Get (In_1, M, Fresh);
+      Check (Fresh and then M = Text ("signed"), "a signed message is read");
+   end Only_What_Is_Signed_Is_Read;
+
    procedure T1 is new Test (Set_Then_Get);
    procedure T2 is new Test (Values_Outlive_Their_Writer);
    procedure T3 is new Test (Several_Writers_And_Drain);
@@ -1835,6 +1858,7 @@ procedure Test_Api is
    end The_Modes_From_A_Program;
 
    procedure T27 is new Test (The_Modes_From_A_Program);
+   procedure T28 is new Test (Only_What_Is_Signed_Is_Read);
 
 begin
    --  Our own directory in shared memory, removed at the end.
@@ -1869,6 +1893,7 @@ begin
    T25 ("shared values and mailboxes say what does not fit");
    T26 ("time follows the rules of the core");
    T27 ("the modes of the system from a program");
+   T28 ("only what is signed is read");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

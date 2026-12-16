@@ -322,7 +322,8 @@ fn crom_publisher_is_a_ros_node_and_is_heard() {
         sequence += 1;
         let payload =
             codec.encode(&Value::Struct(vec![Value::String(format!("Hello from CROM: {sequence}"))])).unwrap();
-        let attachment = Attachment { sequence, timestamp_ns: 1_800_000_000_000_000_000 + sequence, gid: [0xc0; 16] };
+        let attachment =
+            Attachment { sequence, timestamp_ns: 1_800_000_000_000_000_000 + sequence, gid: [0xc0; 16], check: None };
         publisher.put(&payload, Some(&attachment.encode())).unwrap();
         while let Ok(line) = heard.recv_timeout(Duration::from_millis(100)) {
             if let Some(p) = line.find("I heard: [Hello from CROM: ") {

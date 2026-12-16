@@ -861,6 +861,7 @@ fn endpoints_are_recorded_for_the_daemon() {
         local: false,
         wait_free_readers: 0,
         fixed: false,
+        integrity: false,
     };
     let out = c.connect_out_with::<Text>("status", options).unwrap();
     let input = c.connect::<Counter>("/count").unwrap();

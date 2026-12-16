@@ -45,6 +45,8 @@ pub struct ReaderInfo {
     pub waiting: bool,
     /// Sequence number of the last sample it took (0 if none yet).
     pub read_seq: u64,
+    /// Samples it refused because their check did not match (D-110).
+    pub rejected: u64,
 }
 
 /// The state of a slot at one instant.
@@ -110,11 +112,11 @@ pub fn inspect(base: &Path, name: &str) -> Result<SlotInfo> {
     // trusted if `latest` did not move while it was read. With a writer so fast that this
     // never happens in a few tries, the sequence number is still exact and the figures of
     // the sample are reported as unknown (zero) rather than mixed from two samples.
-    let mut newest = BufHeader { seq: 0, stamp: 0, write_mono: 0, len: 0 };
+    let mut newest = BufHeader { seq: 0, stamp: 0, write_mono: 0, len: 0, check: 0 };
     for _attempt in 0..64 {
         let word = header.latest.load(SeqCst);
         let (seq, idx) = (seq_of(word), idx_of(word));
-        newest = BufHeader { seq, stamp: 0, write_mono: 0, len: 0 };
+        newest = BufHeader { seq, stamp: 0, write_mono: 0, len: 0, check: 0 };
         if seq == 0 || idx >= geometry.n_buffers {
             break;
         }
@@ -151,6 +153,7 @@ pub fn inspect(base: &Path, name: &str) -> Result<SlotInfo> {
                 },
                 waiting: hazard.waiting.load(SeqCst) != 0,
                 read_seq: hazard.read_seq.load(Relaxed),
+                rejected: hazard.rejected.load(Relaxed),
             });
         }
     }

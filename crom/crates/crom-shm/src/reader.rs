@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
 use crate::futex;
+use crate::integrity::Check;
 use crate::layout::{
     entry_id, entry_pid, entry_word, BufHeader, DataHeader, Geometry, HazHeader, DATA_MAGIC, ENTRY_ACTIVE, HAZ_MAGIC,
     HAZ_SIZE, HEADER_SIZE, MAX_NAME_LEN, TYPE_HASH_LEN, VERSION,
@@ -42,6 +43,7 @@ pub struct Sample<'a> {
     seq: u64,
     stamp: i64,
     write_time: u64,
+    check: Check,
 }
 
 impl<'a> Sample<'a> {
@@ -67,6 +69,12 @@ impl<'a> Sample<'a> {
     #[must_use]
     pub fn write_time(&self) -> u64 {
         self.write_time
+    }
+
+    /// Its check, as its writer left it (D-110).
+    #[must_use]
+    pub fn check(&self) -> Check {
+        self.check
     }
 }
 
@@ -195,6 +203,7 @@ impl Reader {
                 id,
                 hazard: AtomicU64::new(NO_HAZARD),
                 read_seq: AtomicU64::new(0),
+                rejected: AtomicU64::new(0),
             };
             map.write(0, header);
             Ok(map)
@@ -241,7 +250,8 @@ impl Reader {
         self.last_seq = seq;
         // For the tools that show how far behind each reader is; nothing depends on it.
         self.hazard.view::<HazHeader>(0).read_seq.store(seq, Relaxed);
-        Ok(Some(Sample { bytes, seq, stamp: header.stamp, write_time: header.write_mono }))
+        let check = Check::from_word(header.check);
+        Ok(Some(Sample { bytes, seq, stamp: header.stamp, write_time: header.write_mono, check }))
     }
 
     /// Pins and returns the latest sample; `None` if there is none (or the segment is corrupt).
@@ -303,7 +313,8 @@ impl Reader {
         let header = self.data.read::<BufHeader>(self.geometry.buf_offset(idx));
         let len = usize::try_from(header.len).ok().filter(|len| *len <= self.geometry.capacity)?;
         let bytes = self.data.bytes(self.geometry.payload_offset(idx), len);
-        Some(Sample { bytes, seq: header.seq, stamp: header.stamp, write_time: header.write_mono })
+        let check = Check::from_word(header.check);
+        Some(Sample { bytes, seq: header.seq, stamp: header.stamp, write_time: header.write_mono, check })
     }
 
     /// Blocks until any of `readers` is [`Reader::updated`], for at most `timeout`.
@@ -385,6 +396,11 @@ impl Reader {
     #[must_use]
     pub fn latest_seq(&self) -> u64 {
         seq_of(self.header().latest.load(SeqCst))
+    }
+
+    /// Counts a sample refused because its check did not match (D-110), for the tools.
+    pub fn note_rejected(&self) {
+        self.hazard.view::<HazHeader>(0).rejected.fetch_add(1, Relaxed);
     }
 
     /// Releases the pinned buffer without reading a new one.

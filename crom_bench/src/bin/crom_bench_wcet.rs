@@ -42,10 +42,10 @@ fn main() {
         None if realtime => println!("Real time is not allowed here (see `ulimit -r` and `ulimit -l`)"),
         None => println!("Ordinary scheduling"),
     }
-    println!("{:<26} {:>9} {:>9} {:>9} {:>9} {:>9}", "us", "samples", "p50", "p99", "p99.99", "max");
+    println!("{:<32} {:>9} {:>9} {:>9} {:>9} {:>9}", "us", "samples", "p50", "p99", "p99.99", "max");
     for row in &m.rows {
         println!(
-            "{:<26} {:>9} {:>9} {:>9} {:>9} {:>9}",
+            "{:<32} {:>9} {:>9} {:>9} {:>9} {:>9}",
             row.what,
             row.samples,
             micros(row.p50),

@@ -20,6 +20,7 @@
 use crate::gateway::GATEWAY_WRITER;
 use crom::shape::{Capacity, Class, Shape};
 use crom::Options;
+use crom_shm::integrity::Check;
 use crom_shm::{HistoryWriter, Writer};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -92,11 +93,13 @@ impl GatewaySlot {
     }
 
     /// Publishes what `fill` writes into a buffer of `len` bytes, if it says it did.
-    /// `Ok(None)` when it did not: nothing is published.
+    /// `Ok(None)` when it did not: nothing is published. With `sign` (what the topic is
+    /// in the checks), the message is signed as it is published (D-110).
     pub(crate) fn publish(
         &mut self,
         len: usize,
         stamp: i64,
+        sign: Option<u32>,
         fill: impl FnOnce(&mut [u8]) -> bool,
     ) -> Result<Option<u64>, crom_shm::Error> {
         let mut fill = Some(fill);
@@ -108,11 +111,12 @@ impl GatewaySlot {
                     if !fill(&mut loan) {
                         return Ok(None);
                     }
+                    let check = sign.map_or(Check::NONE, |topic| Check::of(topic, number, stamp, &loan));
                     if let Some(history) = &self.history {
                         // It fits: the topic is about to take it.
-                        let _ = history.push(&loan, number, stamp);
+                        let _ = history.push_checked(&loan, number, stamp, check);
                     }
-                    return Ok(Some(loan.commit(stamp)));
+                    return Ok(Some(loan.commit_checked(stamp, check)));
                 }
                 Err(e) => self.shape.grow_for(&e).ok_or(e)?,
             };
@@ -122,7 +126,7 @@ impl GatewaySlot {
 
     #[cfg(test)]
     fn set(&mut self, bytes: &[u8], stamp: i64) -> Result<u64, crom_shm::Error> {
-        let published = self.publish(bytes.len(), stamp, |buffer| {
+        let published = self.publish(bytes.len(), stamp, None, |buffer| {
             buffer.copy_from_slice(bytes);
             true
         })?;
@@ -223,7 +227,7 @@ mod tests {
     fn a_fill_that_fails_publishes_nothing() {
         let base = dir("fail");
         let mut slot = GatewaySlot::create(&base, "/t", &HASH, Class::Topic, 16, 1000, 0, 1 << 20).unwrap();
-        assert_eq!(slot.publish(4, 1, |_| false).unwrap(), None);
+        assert_eq!(slot.publish(4, 1, None, |_| false).unwrap(), None);
         assert_eq!(slot.set(b"ok", 2).unwrap(), 1, "no gap");
         std::fs::remove_dir_all(&base).unwrap();
     }

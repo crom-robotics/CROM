@@ -525,7 +525,7 @@ fn external_data_reaches_local_readers() {
 
     let publisher =
         f.ext.declare_publisher(&topic_key(DOMAIN, "/chatter", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
-    let stamped = Attachment { sequence: 41, timestamp_ns: 1_234_567_890_123, gid: [7; 16] };
+    let stamped = Attachment { sequence: 41, timestamp_ns: 1_234_567_890_123, gid: [7; 16], check: None };
     // The first samples may leave before the peers are connected: repeat until one lands.
     let first = eventually("an external sample", || {
         publisher.put(&encode_text("from outside"), Some(&stamped.encode())).unwrap();
@@ -1259,7 +1259,7 @@ fn latched_publisher(
 #[test]
 fn a_reader_that_wants_the_past_gets_what_was_published_outside_before_it_arrived() {
     let f = Fixture::new();
-    let stamp = |sequence| Attachment { sequence, timestamp_ns: 1_000 + sequence, gid: [9; 16] };
+    let stamp = |sequence| Attachment { sequence, timestamp_ns: 1_000 + sequence, gid: [9; 16], check: None };
     let kept = vec![("first".to_string(), stamp(1)), ("second".to_string(), stamp(2))];
     let (_token, _queryable, asked) = latched_publisher(&f, "/latched", kept);
     // The publisher was there, with its messages, long before anybody read here.
@@ -1365,7 +1365,7 @@ fn pinned_to_sim_the_clock_of_the_domain_is_what_clock_says() {
     f.wait_stats("the inbound bridge", |s| s.inbound == 1);
     let publisher =
         f.ext.declare_publisher(&topic_key(DOMAIN, "/chatter", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
-    let stamped = Attachment { sequence: 1, timestamp_ns: 1_796_000_000_000_000_000, gid: [7; 16] };
+    let stamped = Attachment { sequence: 1, timestamp_ns: 1_796_000_000_000_000_000, gid: [7; 16], check: None };
     eventually("an external sample", || {
         publisher.put(&encode_text("from outside"), Some(&stamped.encode())).unwrap();
         std::thread::sleep(Duration::from_millis(20));
@@ -1581,7 +1581,7 @@ fn what_comes_from_a_clock_that_is_off_is_moved_to_the_clock_of_this_machine() {
                 Stamped { sec: (h / 1_000_000_000) as i32, nanosec: (h % 1_000_000_000) as u32, data: format!("{k}") };
             let mut bytes = Vec::new();
             msg.encode(&mut bytes).unwrap();
-            let attachment = Attachment { sequence: k + 1, timestamp_ns: s, gid: [i as u8 + 1; 16] };
+            let attachment = Attachment { sequence: k + 1, timestamp_ns: s, gid: [i as u8 + 1; 16], check: None };
             publisher.put(&bytes, Some(&attachment.encode())).unwrap();
         }
         std::thread::sleep(Duration::from_millis(40));
@@ -1610,7 +1610,7 @@ fn what_comes_from_a_clock_that_is_off_is_moved_to_the_clock_of_this_machine() {
     let zero = Stamped { sec: 0, nanosec: 0, data: "zero".into() };
     let mut bytes = Vec::new();
     zero.encode(&mut bytes).unwrap();
-    let attachment = Attachment { sequence: 100, timestamp_ns: wall() - BEHIND, gid: [1; 16] };
+    let attachment = Attachment { sequence: 100, timestamp_ns: wall() - BEHIND, gid: [1; 16], check: None };
     publishers[0].put(&bytes, Some(&attachment.encode())).unwrap();
     let got = eventually("the zero", || inputs[0].get().unwrap().filter(|m| m.data == "zero").cloned());
     assert_eq!((got.sec, got.nanosec), (0, 0));
@@ -1663,7 +1663,7 @@ fn a_definition_that_could_not_be_read_is_read_again_later() {
             };
             let mut bytes = Vec::new();
             msg.encode(&mut bytes).unwrap();
-            let attachment = Attachment { sequence: k, timestamp_ns: sent, gid: [9; 16] };
+            let attachment = Attachment { sequence: k, timestamp_ns: sent, gid: [9; 16], check: None };
             publisher.put(&bytes, Some(&attachment.encode())).unwrap();
             std::thread::sleep(Duration::from_millis(40));
         }
@@ -2440,4 +2440,144 @@ fn the_daemon_keeps_the_black_box_on_disk() {
     assert!(!said("after it was off"));
     drop((log, c, f));
     let _ = std::fs::remove_dir_all(&kept);
+}
+
+// ---------- integrity (D-110) ----------
+
+// The check a CROM writer outside puts in the attachment of `payload`.
+fn signed_attachment(topic: &str, sequence: i64, timestamp_ns: i64, payload: &[u8]) -> Attachment {
+    let id = crom::integrity::topic_id(topic, &hash_of(TEXT).0);
+    let check = crom::integrity::Check::of(id, sequence as u64, timestamp_ns, payload).value();
+    Attachment { sequence, timestamp_ns, gid: [7; 16], check }
+}
+
+#[test]
+fn a_signed_topic_from_outside_is_checked_before_it_is_read() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "driver");
+    let mut input = c.connect_with::<Text>("/cmd", Options::with_capacity(64).integrity()).unwrap();
+    // Another reader of the topic, without integrity: the bridge is one, and checks for both.
+    let mut plain = c.connect_with::<Text>("/cmd", Options::with_capacity(64)).unwrap();
+    f.wait_stats("the inbound bridge", |s| s.inbound == 1);
+    let publisher = f.ext.declare_publisher(&topic_key(DOMAIN, "/cmd", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
+    let mut sequence = 0;
+    let mut send = |text: &str, attachment: &dyn Fn(i64, &[u8]) -> Option<Attachment>| {
+        sequence += 1;
+        let payload = encode_text(text);
+        let a = attachment(sequence, &payload).map(|a| a.encode());
+        publisher.put(&payload, a.as_deref()).unwrap();
+    };
+    // What its writer signed arrives, signed again here for the readers of this machine.
+    let good = |n: i64, p: &[u8]| Some(signed_attachment("/cmd", n, 1_000 + n, p));
+    let first = eventually("a signed sample", || {
+        send("go", &good);
+        std::thread::sleep(Duration::from_millis(20));
+        input.get().unwrap().cloned()
+    });
+    assert_eq!(first.0, "go");
+    assert_eq!(input.refused(), 0, "signed again here: it matches");
+    let refused_before = f.stats().refused_in;
+    // Damaged on its way: the check is of other bytes.
+    send("stop", &|n, _| Some(signed_attachment("/cmd", n, 1_000 + n, &encode_text("st0p"))));
+    // Of another topic of the same type.
+    send("left", &|n, p| Some(signed_attachment("/cmd_other", n, 1_000 + n, p)));
+    // Another number or time than what was signed.
+    send("right", &|n, p| Some(Attachment { sequence: n + 1, ..signed_attachment("/cmd", n, 1_000 + n, p) }));
+    // Not signed: a ROS 2 node, or a CROM writer without integrity.
+    send("back", &|n, _| Some(Attachment { sequence: n, timestamp_ns: 1, gid: [7; 16], check: None }));
+    send("up", &|_, _| None);
+    let refused = f.wait_stats("five refused", |s| s.refused_in >= refused_before + 5).refused_in;
+    assert_eq!(refused, refused_before + 5);
+    // A good one after them: what was refused was never in shared memory.
+    send("last", &good);
+    let last = eventually("the last one", || input.get().unwrap().filter(|t| t.0 == "last").cloned());
+    assert_eq!(last.0, "last");
+    let mut seen = Vec::new();
+    plain.drain(|t, _| seen.push(t.0.clone())).unwrap();
+    assert!(seen.iter().all(|t| t == "go" || t == "last"), "{seen:?}");
+    assert_eq!(input.refused(), 0);
+    assert_eq!(f.stats().errors, 0);
+}
+
+#[test]
+fn a_signed_topic_goes_out_signed_and_what_does_not_match_stays_here() {
+    std::env::set_var(crom::faults::VARIABLE, "1");
+    let f = Fixture::new();
+    let mut c = f.component("/", "controller");
+    let mut out = c.connect_out_with::<Text>("/cmd", Options::default().integrity()).unwrap();
+    let mut unsigned = c.connect_out::<Text>("/plain").unwrap();
+    let (_t, _s, rx) = f.external_subscriber("/cmd", TEXT);
+    let (_t2, _s2, plain_rx) = f.external_subscriber("/plain", TEXT);
+    f.wait_stats("both forwarded", |s| s.outbound == 2);
+    f.settle();
+    out.set(&Text("go".into())).unwrap();
+    let (payload, attachment) = rx.recv_timeout(TIMEOUT).expect("the signed sample");
+    let a = Attachment::decode(&attachment.unwrap()).unwrap();
+    // Signed for the way: its number and stamp as it travels, its topic, its bytes.
+    let id = crom::integrity::topic_id("/cmd", &hash_of(TEXT).0);
+    let check = crom::integrity::Check::from_crc(a.check);
+    assert_eq!(check.verify(id, a.sequence as u64, a.timestamp_ns, &payload), crom::integrity::Verdict::Good);
+    // What is not signed travels as rmw_zenoh sends it.
+    unsigned.set(&Text("plain".into())).unwrap();
+    let (_, attachment) = plain_rx.recv_timeout(TIMEOUT).expect("the plain sample");
+    let attachment = attachment.unwrap();
+    assert_eq!(attachment.len(), crom_zenoh::protocol::ATTACHMENT_LEN);
+    assert_eq!(Attachment::decode(&attachment).unwrap().check, None);
+    // Damaged here, it is not sent: it would be refused there.
+    let now = crom_shm::monotonic_now_ns();
+    let fault = crom::faults::Fault {
+        target: "/cmd".into(),
+        kind: crom::faults::Kind::Corrupt,
+        seed: 0,
+        declared_ns: now,
+        until_ns: 0,
+    };
+    crom::faults::declare(&Domain::with_dir(DOMAIN, &f.dir).unwrap(), &[fault]).unwrap();
+    out.set(&Text("damaged".into())).unwrap();
+    f.wait_stats("one refused before it went out", |s| s.refused_out == 1);
+    assert_eq!(rx.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout), "nothing damaged went out");
+    crom::faults::declare(&Domain::with_dir(DOMAIN, &f.dir).unwrap(), &[]).unwrap();
+    out.set(&Text("healed".into())).unwrap();
+    let (payload, _) = rx.recv_timeout(TIMEOUT).expect("the next one");
+    assert_eq!(payload, encode_text("healed"));
+    assert_eq!(f.stats().refused_out, 1);
+}
+
+#[test]
+fn between_two_systems_a_signed_topic_is_checked_from_end_to_end() {
+    let a = Fixture::new();
+    let dir_b = PathBuf::from(format!("{}-b", a.dir.display()));
+    let _ = std::fs::remove_dir_all(&dir_b);
+    let domain_b = Domain::with_dir(DOMAIN, &dir_b).unwrap();
+    let mut config = GatewayConfig::new(domain_b.clone(), Config::connecting_peer(&a.endpoint));
+    config.scan_period = Duration::from_millis(10);
+    config.host = Some("robot-b".into());
+    let gateway_b = Gateway::start(config).unwrap();
+
+    let mut on_a = a.component("/", "planner");
+    let mut signed = on_a.connect_out_with::<Text>("/cmd", Options::default().integrity()).unwrap();
+    let mut on_b = Component::builder("driver").domain(domain_b).interfaces(interfaces()).build().unwrap();
+    let mut input = on_b.connect_with::<Text>("/cmd", Options::default().integrity()).unwrap();
+    let got = eventually("signed data from the other machine", || {
+        signed.set(&Text("go".into())).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        input.get().unwrap().cloned()
+    });
+    assert_eq!(got.0, "go");
+    assert_eq!((input.refused(), gateway_b.stats().refused_in, a.stats().refused_out), (0, 0, 0));
+    // A writer of the topic on A that does not sign: B refuses what it sends.
+    let mut unsigned = on_a.connect_out::<Text>("/cmd").unwrap();
+    eventually("B to refuse the unsigned writer", || {
+        unsigned.set(&Text("rogue".into())).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        (gateway_b.stats().refused_in > 0).then_some(())
+    });
+    signed.set(&Text("still signed".into())).unwrap();
+    let got = eventually("the signed one", || input.get().unwrap().filter(|t| t.0 == "still signed").cloned());
+    assert_eq!(got.0, "still signed");
+    let mut all = Vec::new();
+    input.drain(|t, _| all.push(t.0.clone())).unwrap();
+    assert!(!all.iter().any(|t| t == "rogue"), "{all:?}");
+    drop((input, on_b, gateway_b));
+    let _ = std::fs::remove_dir_all(&dir_b);
 }

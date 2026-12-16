@@ -27,6 +27,13 @@ pub const LIVELINESS_PREFIX: &str = "@ros2_lv";
 /// Size of the attachment `rmw_zenoh` adds to every sample.
 pub const ATTACHMENT_LEN: usize = 33;
 
+/// What a CROM writer of a signed topic adds after it (D-110): a mark and the CRC of the
+/// message. `rmw_zenoh` reads its own fields and leaves what follows.
+pub const CHECK_LEN: usize = 5;
+
+/// The mark of the check that follows an attachment.
+const CHECK_MARK: u8 = 0xC5;
+
 /// Errors of this module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -521,22 +528,57 @@ pub struct Attachment {
     pub timestamp_ns: i64,
     /// GID of the publisher.
     pub gid: [u8; 16],
+    /// The CRC of the message, for a topic whose messages are signed (D-110); only
+    /// between CROM machines.
+    pub check: Option<u32>,
+}
+
+/// An attachment as it travels: its bytes, without allocating.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachmentBytes {
+    bytes: [u8; ATTACHMENT_LEN + CHECK_LEN],
+    len: usize,
+}
+
+impl std::ops::Deref for AttachmentBytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
 }
 
 impl Attachment {
-    /// Wire form: two little-endian `int64`, then the GID prefixed by its length.
-    pub fn encode(&self) -> [u8; ATTACHMENT_LEN] {
-        let mut out = [0u8; ATTACHMENT_LEN];
-        out[..8].copy_from_slice(&self.sequence.to_le_bytes());
-        out[8..16].copy_from_slice(&self.timestamp_ns.to_le_bytes());
-        out[16] = 16;
-        out[17..].copy_from_slice(&self.gid);
-        out
+    /// Wire form: two little-endian `int64`, then the GID prefixed by its length; then,
+    /// for a signed message, its mark and its CRC (little-endian `uint32`).
+    pub fn encode(&self) -> AttachmentBytes {
+        let mut bytes = [0u8; ATTACHMENT_LEN + CHECK_LEN];
+        bytes[..8].copy_from_slice(&self.sequence.to_le_bytes());
+        bytes[8..16].copy_from_slice(&self.timestamp_ns.to_le_bytes());
+        bytes[16] = 16;
+        bytes[17..ATTACHMENT_LEN].copy_from_slice(&self.gid);
+        let len = match self.check {
+            Some(crc) => {
+                bytes[ATTACHMENT_LEN] = CHECK_MARK;
+                bytes[ATTACHMENT_LEN + 1..].copy_from_slice(&crc.to_le_bytes());
+                ATTACHMENT_LEN + CHECK_LEN
+            }
+            None => ATTACHMENT_LEN,
+        };
+        AttachmentBytes { bytes, len }
     }
 
     /// Parses the wire form.
     pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
-        if bytes.len() != ATTACHMENT_LEN || bytes[16] != 16 {
+        let check = match bytes.len() {
+            ATTACHMENT_LEN => None,
+            n if n == ATTACHMENT_LEN + CHECK_LEN && bytes[ATTACHMENT_LEN] == CHECK_MARK => {
+                let mut crc = [0u8; 4];
+                crc.copy_from_slice(&bytes[ATTACHMENT_LEN + 1..]);
+                Some(u32::from_le_bytes(crc))
+            }
+            _ => return Err(ProtocolError::InvalidAttachment),
+        };
+        if bytes[16] != 16 {
             return Err(ProtocolError::InvalidAttachment);
         }
         let i64_at = |o: usize| {
@@ -545,8 +587,8 @@ impl Attachment {
             i64::from_le_bytes(a)
         };
         let mut gid = [0u8; 16];
-        gid.copy_from_slice(&bytes[17..]);
-        Ok(Attachment { sequence: i64_at(0), timestamp_ns: i64_at(8), gid })
+        gid.copy_from_slice(&bytes[17..ATTACHMENT_LEN]);
+        Ok(Attachment { sequence: i64_at(0), timestamp_ns: i64_at(8), gid, check })
     }
 }
 
@@ -889,16 +931,35 @@ mod tests {
         assert_eq!(a.timestamp_ns, i64::from_le_bytes([0xc8, 0x36, 0x76, 0xe6, 0x07, 0xc5, 0xee, 0x18]));
         assert_eq!(a.gid[0], 0x49);
         assert_eq!(a.gid[15], 0x02);
-        assert_eq!(a.encode(), wire);
+        assert_eq!(&*a.encode(), &wire[..]);
     }
 
     #[test]
     fn attachment_limits_and_errors() {
         for (seq, ts) in [(0, 0), (1, 1), (i64::MAX, i64::MAX), (i64::MIN, i64::MIN), (-1, -1)] {
-            let a = Attachment { sequence: seq, timestamp_ns: ts, gid: [0xff; 16] };
+            let a = Attachment { sequence: seq, timestamp_ns: ts, gid: [0xff; 16], check: None };
             assert_eq!(Attachment::decode(&a.encode()), Ok(a));
+            // Signed: the same, and its CRC after, whatever it is.
+            for crc in [0, 1, 0xDEAD_BEEF, u32::MAX] {
+                let a = Attachment { check: Some(crc), ..a };
+                assert_eq!(a.encode().len(), ATTACHMENT_LEN + CHECK_LEN);
+                assert_eq!(
+                    &a.encode()[..ATTACHMENT_LEN],
+                    &*Attachment { check: None, ..a }.encode(),
+                    "rmw_zenoh's part"
+                );
+                assert_eq!(Attachment::decode(&a.encode()), Ok(a));
+            }
         }
-        let good = Attachment { sequence: 1, timestamp_ns: 2, gid: [7; 16] }.encode();
+        let good: [u8; ATTACHMENT_LEN] =
+            (*Attachment { sequence: 1, timestamp_ns: 2, gid: [7; 16], check: None }.encode()).try_into().unwrap();
+        // What follows without the mark is not a check.
+        let mut unmarked = good.to_vec();
+        unmarked.extend_from_slice(&[0, 1, 2, 3, 4]);
+        assert_eq!(Attachment::decode(&unmarked), Err(ProtocolError::InvalidAttachment));
+        let mut short = good.to_vec();
+        short.extend_from_slice(&[CHECK_MARK, 1, 2, 3]);
+        assert_eq!(Attachment::decode(&short), Err(ProtocolError::InvalidAttachment));
         assert_eq!(Attachment::decode(&[]), Err(ProtocolError::InvalidAttachment));
         assert_eq!(Attachment::decode(&good[..32]), Err(ProtocolError::InvalidAttachment));
         let mut long = good.to_vec();

@@ -151,6 +151,7 @@ mod tests {
             byte_buffer: false,
             slot: if direction == Direction::Publisher { "1-0".into() } else { String::new() },
             local,
+            integrity: false,
         }
     }
 

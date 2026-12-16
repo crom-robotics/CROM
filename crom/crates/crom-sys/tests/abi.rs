@@ -106,7 +106,7 @@ fn versions_and_defaults() {
     assert!(header.contains(&format!("#define CROM_ABI_VERSION {ABI_VERSION}u")), "header and library disagree");
     let o = crom_options_default();
     assert_eq!((o.capacity, o.max_readers, o.depth, o.reliable, o.transient_local), (0, 64, 10, true, false));
-    assert_eq!((o.wait_free_readers, o.fixed, o.history, o.local), (0, false, 0, false));
+    assert_eq!((o.wait_free_readers, o.fixed, o.history, o.local, o.integrity), (0, false, 0, false, false));
 }
 
 #[test]
@@ -514,17 +514,18 @@ fn bad_text_and_bad_values_are_refused() {
                 unsafe { crom_connect_out(component, good.as_ptr(), ty.as_ptr(), holder.as_ptr(), &mut out_out) };
             assert_eq!(status, CROM_ERR_ARGUMENT, "flag {which} = {garbage}");
         }
-        // And `fixed`, at the end.
-        let fixed_offset = {
-            let probe = crom_options_default();
-            std::ptr::addr_of!(probe.fixed) as usize - std::ptr::addr_of!(probe) as usize
-        };
-        let mut bytes = raw;
-        bytes[fixed_offset] = garbage;
-        let mut holder = std::mem::MaybeUninit::<crom_options_t>::uninit();
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), holder.as_mut_ptr().cast::<u8>(), bytes.len()) };
-        let status = unsafe { crom_connect_out(component, good.as_ptr(), ty.as_ptr(), holder.as_ptr(), &mut out_out) };
-        assert_eq!(status, CROM_ERR_ARGUMENT, "fixed = {garbage}");
+        // And `fixed` and `integrity`, at the end.
+        let probe = crom_options_default();
+        let at = |field: *const bool| field as usize - std::ptr::addr_of!(probe) as usize;
+        for (name, offset) in [("fixed", at(&probe.fixed)), ("integrity", at(&probe.integrity))] {
+            let mut bytes = raw;
+            bytes[offset] = garbage;
+            let mut holder = std::mem::MaybeUninit::<crom_options_t>::uninit();
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), holder.as_mut_ptr().cast::<u8>(), bytes.len()) };
+            let status =
+                unsafe { crom_connect_out(component, good.as_ptr(), ty.as_ptr(), holder.as_ptr(), &mut out_out) };
+            assert_eq!(status, CROM_ERR_ARGUMENT, "{name} = {garbage}");
+        }
     }
     // Options out of range for the store are its error, not a crash.
     let huge = crom_options_t { capacity: usize::MAX, ..options };

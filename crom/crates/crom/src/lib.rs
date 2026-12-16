@@ -73,6 +73,7 @@ pub mod yaml {
 }
 pub mod blackbox;
 pub mod faults;
+pub mod integrity;
 pub mod manage;
 pub mod modes;
 mod rate;

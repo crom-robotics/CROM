@@ -19,7 +19,7 @@ import enum
 import math
 import os
 
-ABI_VERSION = 16
+ABI_VERSION = 17
 
 
 class Status(enum.IntEnum):
@@ -62,6 +62,7 @@ class COptions(ctypes.Structure):
         ('history', ctypes.c_uint32),
         ('wait_free_readers', ctypes.c_uint32),
         ('fixed', ctypes.c_bool),
+        ('integrity', ctypes.c_bool),
     ]
 
 

@@ -85,6 +85,7 @@ chains:                     # paths that must be quick enough (crom check)
     network: 2ms            # what the network adds where it goes from machine to machine
 faults: allowed             # its components take the faults of crom fault, sealed too (off by default)
 blackbox: on                # what happens, kept on each machine (below; off by default)
+integrity: [/cmd_vel]       # topics whose messages are signed and checked (below; none by default)
 budgets:                    # how long each step takes at most, measured on the robot (crom check)
   /controller_node:rt: 2ms
 schedule:                   # the order and activation of activities (below)
@@ -224,6 +225,21 @@ right before a crash is there. Something grave (`ERROR` or worse, a `FATAL` of a
 apart. `crom deploy` carries it to every machine (`crom.blackbox`) and `cromd` turns it on
 before anything starts; a sealed system keeps it on. `crom blackbox` reads it ([CLI
 reference](cli.md#crom-blackbox)).
+
+## Signed messages: `integrity:`
+
+```yaml
+integrity: [/cmd_vel, /scan]
+```
+
+The messages of these topics are signed by every writer and checked by every reader, on
+every machine, whatever their code says: what does not match (damaged, of another topic, not
+signed, a number that goes back) is refused as if it had not come, and the freshness
+contract and the modes react if it goes on. `crom check` says it is an error when a writer
+cannot sign (a ROS 2 node) and when, without the declaration, a reader asks for it in its
+code and a writer does not. `crom deploy` carries the list to every machine
+(`crom.integrity`) and `cromd` gives it to the domain before anything starts; a sealed
+system keeps it. In code, the same per port: `Options::integrity()`.
 
 ## Built here, or on the robot: `build_on`
 
