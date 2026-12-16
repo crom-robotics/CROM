@@ -314,7 +314,7 @@ fn cromd_shows_zenohs_warnings_but_not_the_expected_notice_about_tls_names() {
     // Secured and well: it reaches the router and says nothing about names.
     let d = Daemon::start(&net.dir.0, &[]);
     d.wait_for("router reached");
-    let quiet = d.wait_output("cromd: reached the router");
+    let quiet = d.wait_output("cromd: router: reached the router");
     assert!(!quiet.contains(NAME_NOTICE), "{quiet}");
     assert!(!quiet.contains("cannot set up Zenoh's log"), "{quiet}");
 

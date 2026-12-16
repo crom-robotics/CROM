@@ -429,6 +429,8 @@ pub struct Setup {
     pub modes: Option<crom::modes::Table>,
     /// Its components take faults on purpose (D-106): the seal says so.
     pub faults: bool,
+    /// Its black box is declared (D-109): the seal keeps it on.
+    pub blackbox: bool,
 }
 
 fn matches_any(patterns: &[String], name: &str) -> bool {
@@ -1013,6 +1015,7 @@ fn setup_of(system: Option<&crate::deploy::system::System>) -> Setup {
         setup.machines.budgets.clone_from(&s.budgets);
         setup.modes.clone_from(&s.modes);
         setup.faults = s.faults;
+        setup.blackbox = s.blackbox.is_some();
         for m in &s.machines {
             if let Some(n) = m.cores {
                 setup.machines.cores.insert(m.name.clone(), n);
@@ -1070,6 +1073,7 @@ pub fn seal_of(setup: &Setup) -> crom::sealed::Sealed {
         external: setup.external.clone(),
         multi: setup.multi.clone(),
         faults: setup.faults,
+        blackbox: setup.blackbox,
         ..crom::sealed::Sealed::default()
     };
     for c in setup.components.iter().filter(|c| !c.ros2) {

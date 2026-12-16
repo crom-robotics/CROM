@@ -304,6 +304,16 @@ static ROOT: Cmd = group(
             &[leaf("list", &[], &[]), leaf("clear", &[Kind::Topic], &[]), group("clock", &[leaf("reset", &[], &[])])],
         ),
         group(
+            "blackbox",
+            &[
+                leaf("on", &[], &[valued(&["--size"], N), valued(&["--dir"], Kind::Files(None))]),
+                leaf("off", &[], &[]),
+                leaf("incidents", &[], &[]),
+                leaf("show", &[], &[]),
+                leaf("mark", &[], &[]),
+            ],
+        ),
+        group(
             "mode",
             &[
                 leaf("load", &[Kind::Files(Some(".yaml"))], &[TIMEOUT]),

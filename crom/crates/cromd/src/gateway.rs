@@ -18,6 +18,7 @@ use crate::common::Common;
 use crate::services::{Context, Services, SlotReader, Step};
 use crate::slot::GatewaySlot;
 use crate::timeline::{self, Change, Clocks};
+use crom::blackbox::Kind;
 use crom::shape::Class;
 use crom_core::domain::Domain;
 use crom_core::endpoint::{scan, Direction, EndpointRecord};
@@ -351,6 +352,8 @@ impl Gateway {
             conduct_failed: None,
             modes: None,
             modes_unread: None,
+            voice: crate::blackbox::Voice::default(),
+            blackbox: None,
             given_back: None,
             outflow: Arc::default(),
             arrivals: Arc::default(),
@@ -511,6 +514,9 @@ struct State {
     modes: Option<crate::modes::Manager>,
     // A table of modes that could not be read, said once.
     modes_unread: Option<String>,
+    // How the daemon tells what happens (its log and the black box), and the archiver of the box.
+    voice: crate::blackbox::Voice,
+    blackbox: Option<crate::blackbox::Archiver>,
     // The clock the conductor gave back when the pin changed, for whoever follows `/clock`.
     given_back: Option<crom::ClockDriver>,
     // What the forwarders sent and what came in, for the conductor.
@@ -595,6 +601,7 @@ impl State {
         self.sync_inbound();
         self.write_graph();
         self.sync_clock();
+        self.sync_blackbox();
         self.sync_modes();
         self.write_network();
         // The common time, while no simulator or recording drives the clock.
@@ -624,12 +631,14 @@ impl State {
         let reached = self.session.routers() > 0;
         if self.router_reached != Some(reached) {
             let first = self.router_reached.is_none();
+            let verbose = self.config.verbose;
             if reached {
-                self.log("reached the router");
+                self.voice.log(verbose, Kind::Router, crom::Level::Info, "reached the router");
             } else if !first {
-                self.log("lost the router: ROS 2 nodes and other machines are out of reach");
+                let text = "lost the router: ROS 2 nodes and other machines are out of reach";
+                self.voice.log(verbose, Kind::Router, crom::Level::Warn, text);
             } else {
-                self.log("the router is not reached yet");
+                self.voice.log(verbose, Kind::Router, crom::Level::Info, "the router is not reached yet");
             }
             self.router_reached = Some(reached);
         }
@@ -723,7 +732,7 @@ impl State {
         let due = self.sources_written.map_or(true, |at| at.elapsed() >= Duration::from_secs(1));
         if status != self.clock_status || due {
             if status != self.clock_status {
-                eprintln!("cromd: clock: {status}");
+                self.voice.say(Kind::Clock, crom::Level::Info, &status);
             }
             let mut text = format!("{}\n", detail.as_deref().unwrap_or(&status));
             if !self.common.status().is_empty() {
@@ -737,6 +746,27 @@ impl State {
             }
             self.clock_status = status;
             self.sources_written = Some(Instant::now());
+        }
+    }
+
+    // The black box: archived while it is on (declared, or a ring a process opened).
+    fn sync_blackbox(&mut self) {
+        let domain = self.config.domain.clone();
+        let wanted = crate::blackbox::Archiver::wanted(&domain);
+        if wanted && self.blackbox.is_none() {
+            match crate::blackbox::Archiver::start(&domain, &self.voice) {
+                Ok(a) => {
+                    self.blackbox = Some(a);
+                    self.reported.remove("blackbox");
+                    eprintln!("cromd: blackbox: on, kept in {}", crom::blackbox::disk::dir(&domain).display());
+                }
+                Err(e) => self.problem("blackbox".into(), &format!("cannot keep the black box: {e}")),
+            }
+        } else if !wanted {
+            if let Some(a) = self.blackbox.take() {
+                a.stop(&domain, &self.voice);
+                eprintln!("cromd: blackbox: off");
+            }
         }
     }
 
@@ -765,7 +795,7 @@ impl State {
             }
             Some(table) if self.modes.as_ref().map_or(true, |m| m.table != table) => {
                 self.modes = None;
-                match crate::modes::Manager::start(self.config.domain.clone(), table, &self.host) {
+                match crate::modes::Manager::start(self.config.domain.clone(), table, &self.host, self.voice.clone()) {
                     Ok(manager) => self.modes = Some(manager),
                     Err(e) => self.problem("modes".into(), &format!("cannot keep the modes: {e}")),
                 }
@@ -829,7 +859,8 @@ impl State {
     // Said once for each reason: tried again every few seconds, it would fill the log.
     fn failed_to_drive(&mut self, world: &str, why: String) {
         if self.conduct_failed.as_ref().map_or(true, |(_, before)| *before != why) {
-            eprintln!("cromd: clock: cannot drive gazebo world '{world}': {why}; tries again every {CONDUCT_RETRY:?}");
+            let text = format!("cannot drive gazebo world '{world}': {why}; tries again every {CONDUCT_RETRY:?}");
+            self.voice.say(Kind::Clock, crom::Level::Warn, &text);
         }
         self.conduct_failed = Some((Instant::now(), why));
     }
@@ -868,6 +899,17 @@ impl State {
 
     // Frees what a process that died without cleaning up still holds in shared memory.
     fn clean_after(&mut self, dead: &[EndpointRecord]) {
+        // A process gone without closing its endpoints died: said once for each.
+        let mut gone: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
+        for r in dead {
+            let ns = r.namespace.trim_end_matches('/');
+            gone.entry(r.pid).or_default().insert(format!("{ns}/{}", r.node));
+        }
+        for (pid, nodes) in gone {
+            let nodes: Vec<String> = nodes.into_iter().collect();
+            let text = format!("{pid} ({}) died without closing: its endpoints are cleaned", nodes.join(", "));
+            self.voice.say(Kind::Process, crom::Level::Error, &text);
+        }
         let base = self.config.domain.shm_dir().to_path_buf();
         for record in dead {
             match record.direction {

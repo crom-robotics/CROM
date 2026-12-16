@@ -74,6 +74,8 @@ pub struct System {
     pub modes_machine: Option<String>,
     /// Its components take the faults `crom fault` declares, sealed or not (D-106).
     pub faults: bool,
+    /// Its black box, on every machine (D-109); off if not declared.
+    pub blackbox: Option<crom::blackbox::Settings>,
 }
 
 /// A path of data that must be quick enough: topic, component, topic, component, topic...
@@ -297,6 +299,7 @@ impl System {
             "budgets",
             "modes",
             "faults",
+            "blackbox",
         ];
         let Some(f) = Fields::new("the file", &root, &top, &mut errors) else { return Err(errors) };
         let name = f.required("system", &mut errors).unwrap_or_default();
@@ -428,6 +431,7 @@ impl System {
                 false
             }
         };
+        let blackbox = f.map.get("blackbox").and_then(|node| blackbox(node, &mut errors));
         let system = System {
             name,
             domain,
@@ -450,6 +454,7 @@ impl System {
             modes,
             modes_machine: None,
             faults,
+            blackbox,
         };
         if errors.is_empty() {
             Ok(system)
@@ -590,6 +595,37 @@ pub fn size_bytes(text: &str) -> Option<u64> {
         _ => return None,
     };
     digits.parse::<u64>().ok().filter(|n| *n > 0).and_then(|n| n.checked_mul(unit))
+}
+
+// `blackbox: on`, or with what it keeps: `{ size: 64M, incidents: 50, dir: /var/lib/box }`.
+fn blackbox(node: &Yaml, errors: &mut Vec<String>) -> Option<crom::blackbox::Settings> {
+    if let Yaml::Scalar(text) = node {
+        return match &*unquoted(text) {
+            "on" | "true" => Some(crom::blackbox::Settings::default()),
+            "off" | "false" => None,
+            other => {
+                errors.push(format!("blackbox: '{other}' is not on or off (or its size, incidents and dir)"));
+                None
+            }
+        };
+    }
+    let f = Fields::new("blackbox", node, &["size", "incidents", "dir"], errors)?;
+    let mut settings = crom::blackbox::Settings::default();
+    if let Some(text) = f.scalar("size", errors) {
+        match size_bytes(&text).filter(|n| (1 << 20..=64 << 30).contains(n)) {
+            Some(n) => settings.size = Some(n),
+            None => errors.push(format!("blackbox.size: '{text}' is not a size from 1M to 64G")),
+        }
+    }
+    settings.incidents = f.number("incidents", (1usize, 10_000), errors);
+    if let Some(dir) = f.scalar("dir", errors) {
+        if dir.starts_with('/') {
+            settings.dir = Some(std::path::PathBuf::from(dir));
+        } else {
+            errors.push(format!("blackbox.dir: '{dir}' is not an absolute path (it is on the machine)"));
+        }
+    }
+    Some(settings)
 }
 
 // `budgets: { /controller_node:rt: 2ms }`: activities and how long their step takes at most.

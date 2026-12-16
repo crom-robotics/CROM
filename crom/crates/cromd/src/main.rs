@@ -44,11 +44,12 @@ fn seconds(variable: &str) -> Option<f64> {
 
 fn main() {
     let usage = "usage: cromd [--autostarted] [--clock auto|system|sim|gazebo[:<world>]] [--time-reference] \
-                 [--pretend-clock-offset MS] [--export NAMES] [--import NAMES] [--sealed FILE [--machine M]] [--modes FILE]";
+                 [--pretend-clock-offset MS] [--export NAMES] [--import NAMES] [--sealed FILE [--machine M]] [--modes FILE] [--blackbox FILE]";
     let (mut autostarted, mut clock, mut reference, mut pretend) = (false, ClockPolicy::Auto, false, 0i64);
     let mut policy = cromd::policy::Policy::default();
     let (mut sealed, mut machine) = (None, None);
     let mut modes: Option<String> = None;
+    let mut blackbox: Option<String> = None;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -87,6 +88,14 @@ fn main() {
                 Some(file) => sealed = Some(file.clone()),
                 None => {
                     eprintln!("cromd: --sealed takes the file of the seal ({usage})");
+                    std::process::exit(2);
+                }
+            },
+            // The black box of the system (D-109), on from the start.
+            "--blackbox" => match rest.next() {
+                Some(file) => blackbox = Some(file.clone()),
+                None => {
+                    eprintln!("cromd: --blackbox takes the file of its settings ({usage})");
                     std::process::exit(2);
                 }
             },
@@ -160,6 +169,17 @@ fn main() {
     } else if machine.is_some() {
         eprintln!("cromd: --machine goes with --sealed ({usage})");
         std::process::exit(2);
+    }
+    // The black box into the domain before anything runs: on for every process it starts.
+    if let Some(file) = &blackbox {
+        let put = std::fs::read_to_string(file)
+            .map_err(|e| format!("cannot read {file}: {e}"))
+            .and_then(|text| crom::blackbox::Settings::decode(&text).map_err(|e| format!("{file}: {e}")))
+            .and_then(|s| s.write(&domain).map_err(|e| format!("cannot give it to the domain: {e}")));
+        if let Err(e) = put {
+            eprintln!("cromd: --blackbox: {e}");
+            std::process::exit(2);
+        }
     }
     // The modes into the domain before anything runs: kept from the first look.
     if let Some(file) = &modes {

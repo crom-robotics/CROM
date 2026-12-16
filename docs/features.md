@@ -512,6 +512,17 @@ starts again. Only the components that accept faults apply them (`CROM_FAULTS=1`
 seal that says `faults: allowed`): on a robot that did not declare it, there is no way to
 inject one ([CLI](cli.md#crom-fault)).
 
+## A black box
+
+When a robot did something it should not have, the question is what happened in the
+seconds before. With `blackbox:` in the system file (or `crom blackbox on`), CROM keeps it:
+what its components and its daemon said about themselves (transitions, reactions, late
+cycles, stuck steps, faults, modes, deaths of processes, warnings of loggers), with the
+instant on the machine, the wall and the clock of the domain. Components only write to
+shared memory, without system calls or waiting, at the cost of publishing a short string;
+the daemon puts it on disk, at once when it is grave, and keeps a copy around each incident.
+It is off unless declared ([deploy](deploy.md#a-black-box-blackbox), [CLI](cli.md#crom-blackbox)).
+
 ## More than one component in a process
 
 Several components can share a process and run one after the other, in an order the

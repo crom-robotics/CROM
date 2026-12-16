@@ -84,6 +84,7 @@ chains:                     # paths that must be quick enough (crom check)
     max_latency: 100ms
     network: 2ms            # what the network adds where it goes from machine to machine
 faults: allowed             # its components take the faults of crom fault, sealed too (off by default)
+blackbox: on                # what happens, kept on each machine (below; off by default)
 budgets:                    # how long each step takes at most, measured on the robot (crom check)
   /controller_node:rt: 2ms
 schedule:                   # the order and activation of activities (below)
@@ -201,6 +202,28 @@ gives them to the domain (see the [CLI reference](cli.md#crom-mode)). The mode i
 on `/crom/mode` (`std_msgs/msg/String`, latched) for components and ROS 2 nodes, and every
 change goes to `crom mode log`, the log of the daemon and `crom trace`. `modes.system.yaml`
 of `crom_examples` is a robot with three modes, in three languages.
+
+## A black box: `blackbox:`
+
+```yaml
+blackbox: on                # or, with what it keeps:
+blackbox:
+  size: 64M                 # on disk, in 4 pieces, the oldest goes (16M if not said)
+  incidents: 50             # copies kept around grave events (20)
+  dir: /var/lib/crom/box    # where (~/.local/state/crom/blackbox/<domain>)
+```
+
+Off unless declared. With it, every machine keeps what happened, to know afterwards why
+the robot did what it did: transitions of the life cycle, reactions and late cycles, stuck
+steps, faults, changes of mode, processes that died, the router lost, the clock changing
+hands, and what the loggers say from `WARN` up. A component writes into a ring in shared
+memory and nothing else (no system call, no file in the step); only `cromd` writes to disk:
+what is new every second, and a warning or worse at once, synced, so that what happened
+right before a crash is there. Something grave (`ERROR` or worse, a `FATAL` of a logger, or
+`crom blackbox mark`) makes an *incident*: five seconds later, a copy of the ring is kept
+apart. `crom deploy` carries it to every machine (`crom.blackbox`) and `cromd` turns it on
+before anything starts; a sealed system keeps it on. `crom blackbox` reads it ([CLI
+reference](cli.md#crom-blackbox)).
 
 ## Built here, or on the robot: `build_on`
 

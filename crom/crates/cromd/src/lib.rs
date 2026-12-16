@@ -30,6 +30,7 @@
 
 #![forbid(unsafe_code)]
 
+mod blackbox;
 mod common;
 pub mod common_time;
 mod conduct;

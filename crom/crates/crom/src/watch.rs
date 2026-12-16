@@ -24,6 +24,7 @@
 //! cycle may run on a real-time thread. It frees itself of the first two at once, and with
 //! nothing to look at it waits without waking.
 
+use crate::log::Level;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::Duration;
@@ -54,6 +55,7 @@ pub(crate) struct Watched {
     stuck: Stuck,
     label: String,
     status: Option<Arc<crom_shm::StatusWriter>>,
+    teller: crate::report::Teller,
     // Said for the step in progress.
     said: AtomicBool,
 }
@@ -69,7 +71,7 @@ impl Watched {
         let started = self.started.swap(0, Ordering::AcqRel);
         if self.said.swap(false, Ordering::AcqRel) {
             let took = Duration::from_nanos(crom_shm::monotonic_now_ns().saturating_sub(started));
-            say(crate::log::Level::Warn, &self.label, &format!("its step ended after all, after {}", text(took)));
+            say(&self.teller, Level::Warn, &self.label, &format!("its step ended after all, after {}", text(took)));
             if let Some(status) = &self.status {
                 status.set_cause("");
             }
@@ -88,9 +90,8 @@ fn text(d: Duration) -> String {
     crate::describe::duration_text(Duration::from_millis(u64::try_from(d.as_millis()).unwrap_or(u64::MAX)))
 }
 
-fn say(level: crate::log::Level, label: &str, what: &str) {
-    let line = crate::log::console_line(level, crate::io::now_ns(), label, what);
-    eprintln!("{line}");
+fn say(teller: &crate::report::Teller, level: Level, label: &str, what: &str) {
+    teller.tell(crate::blackbox::Kind::Stuck, level, label, crate::io::now_ns(), what);
 }
 
 #[derive(Default)]
@@ -133,6 +134,7 @@ pub(crate) fn watch(
     deadline: Duration,
     stuck: Stuck,
     status: Option<Arc<crom_shm::StatusWriter>>,
+    teller: crate::report::Teller,
 ) -> Arc<Watched> {
     let watched = Arc::new(Watched {
         started: AtomicU64::new(0),
@@ -141,6 +143,7 @@ pub(crate) fn watch(
         stuck,
         label: label.to_string(),
         status,
+        teller,
         said: AtomicBool::new(false),
     });
     // Started with the component; here only if it could not be then.
@@ -157,7 +160,12 @@ pub(crate) fn watch(
 fn look() {
     // Not with the real time or on the processor of the thread that made it.
     if let Err(e) = crom_shm::rt::ordinary() {
-        say(crate::log::Level::Warn, "crom-watch", &format!("runs as the thread that made it: {e}"));
+        say(
+            &crate::report::Teller::default(),
+            Level::Warn,
+            "crom-watch",
+            &format!("runs as the thread that made it: {e}"),
+        );
     }
     loop {
         let alive: Vec<Arc<Watched>> = {
@@ -188,9 +196,9 @@ fn look() {
                 status.set_cause(&format!("stuck in its step for {}", text(took)));
             }
             match w.stuck {
-                Stuck::Warn => say(crate::log::Level::Error, &w.label, &what),
+                Stuck::Warn => say(&w.teller, Level::Error, &w.label, &what),
                 Stuck::Exit => {
-                    say(crate::log::Level::Fatal, &w.label, &format!("{what}: the process ends ({STUCK_EXIT})"));
+                    say(&w.teller, Level::Fatal, &w.label, &format!("{what}: the process ends ({STUCK_EXIT})"));
                     std::process::exit(STUCK_EXIT);
                 }
             }

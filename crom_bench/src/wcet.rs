@@ -50,12 +50,13 @@ pub struct Measure {
 
 /// Times of each primitive this many times per cycle.
 pub const PER_CYCLE: usize = 10;
-const WHAT: [&str; 5] = [
+const WHAT: [&str; 6] = [
     "set, 64-byte string",
     "get, 64-byte string",
     "set, 320x240 rgb8 image",
     "get, 320x240 rgb8 image",
     "late start of a cycle",
+    "black box event",
 ];
 
 /// Runs a component at 1 kHz for `seconds`, in real time if `realtime` and the system
@@ -81,7 +82,11 @@ pub fn measure(seconds: f64, realtime: bool) -> Result<Measure, crom::Error> {
         data: vec![7; 960 * 240],
     };
     let capacity = usize::try_from(cycles).unwrap_or(usize::MAX).saturating_mul(PER_CYCLE);
-    let mut times: [Vec<u64>; 5] = std::array::from_fn(|_| Vec::with_capacity(capacity));
+    // A black box event, only while it is on (CROM_BLACKBOX=1, D-109).
+    let teller = crom::report::Teller::of(component.domain());
+    let boxed = teller.keeps();
+    let mut times: [Vec<u64>; 6] =
+        std::array::from_fn(|i| Vec::with_capacity(if i < 5 || boxed { capacity } else { 0 }));
     let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
     let schedule = Schedule::hz(1000.0)
         .ok_or_else(|| crom::Error::Io(std::io::Error::other("1000 Hz is a valid rate")))?
@@ -105,12 +110,18 @@ pub fn measure(seconds: f64, realtime: bool) -> Result<Measure, crom::Error> {
             if !got {
                 return Err(crom::Error::Io(std::io::Error::other("a value written was not read back")));
             }
+            if boxed {
+                let at = Instant::now();
+                teller.keep(crom::blackbox::Kind::Late, crom::Level::Info, "crom_bench_wcet", "a short event");
+                times[5].push(ns(at.elapsed()));
+            }
         }
         Ok(())
     })?;
     let rows = times
         .iter_mut()
         .zip(WHAT)
+        .filter(|(samples, _)| !samples.is_empty())
         .map(|(samples, what)| {
             samples.sort_unstable();
             let at = |q: f64| {
@@ -136,7 +147,8 @@ mod tests {
     #[test]
     fn a_short_measure_has_every_primitive_in_order() {
         let m = measure(0.2, false).unwrap();
-        assert_eq!(m.rows.iter().map(|r| r.what).collect::<Vec<_>>(), WHAT);
+        // Without the black box, its row is not there.
+        assert_eq!(m.rows.iter().map(|r| r.what).collect::<Vec<_>>(), WHAT[..5]);
         for row in &m.rows {
             let expected = if row.what.starts_with("late") { 200 } else { 200 * PER_CYCLE };
             assert_eq!(row.samples, expected, "{row:?}");

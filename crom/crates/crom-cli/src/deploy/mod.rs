@@ -289,6 +289,9 @@ pub fn write_release_files(system: &System, machine: &str, dir: &Path) -> Result
     if let Some(table) = system.modes.as_ref().filter(|_| system.modes_machine.as_deref() == Some(&machine.name)) {
         files.push(("crom.modes".to_string(), table.encode(), false));
     }
+    if let Some(settings) = &system.blackbox {
+        files.push(("crom.blackbox".to_string(), settings.encode(), false));
+    }
     if let Some(table) = system.tables.get(&machine.name).filter(|t| !t.entries.is_empty()) {
         files.push(("crom.schedule".to_string(), table.encode(), false));
     }

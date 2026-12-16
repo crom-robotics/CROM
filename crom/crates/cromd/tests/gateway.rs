@@ -2392,3 +2392,52 @@ fn a_change_that_takes_longer_than_it_may_goes_safe_and_safe_stays_as_it_is() {
     slow.join().unwrap();
     stopper.join().unwrap();
 }
+
+// The black box (D-109): on when declared, an important event on disk at once, one incident
+// frozen a while after, and nothing kept once it is turned off.
+#[test]
+fn the_daemon_keeps_the_black_box_on_disk() {
+    use crom::blackbox::disk;
+    let f = Fixture::new();
+    let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+    let kept = std::env::temp_dir().join(format!("crom-box-disk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&kept);
+    std::fs::write(
+        f.dir.join(crom::blackbox::CONFIG),
+        format!("ring\t262144\ndir\t{}\nincidents\t3\n", kept.display()),
+    )
+    .unwrap();
+    eventually("the archiver", || kept.join("incidents").is_dir().then_some(()));
+    let mut c = Component::builder("talker").domain(domain.clone()).build().unwrap();
+    let mut log = c.logger();
+    log.set_console(false);
+    let said = |text: &str| disk::read_all(&kept).iter().any(|r| crom::blackbox::Entry::of(r).text == text);
+    // A warning: on disk without waiting for the second of the routine.
+    let start = Instant::now();
+    log.warn("the map is old");
+    eventually("the warning on disk", || said("the map is old").then_some(()));
+    let took = start.elapsed();
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    // Two fatal ones close together: one incident, frozen after them, holding both.
+    log.fatal("first fall");
+    log.fatal("second fall");
+    std::thread::sleep(disk::INCIDENT_AFTER - Duration::from_millis(500));
+    assert!(disk::incidents(&kept).is_empty(), "frozen before its time");
+    let incident = eventually("the incident", || disk::incidents(&kept).pop());
+    let name = incident.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.ends_with("-log.crombox"), "{name}");
+    let texts: Vec<String> =
+        disk::decode(&std::fs::read(&incident).unwrap()).iter().map(|r| crom::blackbox::Entry::of(r).text).collect();
+    assert!(texts.iter().any(|t| t == "first fall") && texts.iter().any(|t| t == "second fall"), "{texts:?}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(disk::incidents(&kept).len(), 1);
+    // Off: the configuration and the ring gone, nothing more is kept.
+    std::fs::remove_file(f.dir.join(crom::blackbox::CONFIG)).unwrap();
+    crom_shm::blackbox::BoxRing::remove(&f.dir).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    log.warn("after it was off");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!said("after it was off"));
+    drop((log, c, f));
+    let _ = std::fs::remove_dir_all(&kept);
+}

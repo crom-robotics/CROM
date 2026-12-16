@@ -226,6 +226,7 @@ pub(crate) struct DomainFaults {
     said: Mutex<HashMap<(String, &'static str), u64>>,
     // When this process began to take faults: a kill declared before it is for it.
     born_ns: u64,
+    teller: crate::report::Teller,
 }
 
 const SAY_EVERY_NS: u64 = 10_000_000_000;
@@ -242,6 +243,7 @@ impl DomainFaults {
             faults: RwLock::new(Vec::new()),
             said: Mutex::new(HashMap::new()),
             born_ns: crom_shm::monotonic_now_ns(),
+            teller: crate::report::Teller::of(domain),
         };
         faults.look();
         Some(faults)
@@ -279,13 +281,13 @@ impl DomainFaults {
         }
         said.insert(key, now);
         drop(said);
-        let line = crate::log::console_line(
+        self.teller.tell(
+            crate::blackbox::Kind::Fault,
             crate::log::Level::Warn,
-            crom_shm::system_now_ns(),
             target,
+            crom_shm::system_now_ns(),
             &format!("fault injected ({}): {what}", kind.describe()),
         );
-        eprintln!("{line}");
     }
 
     /// What the writer of `topic` does with its message number `n`.

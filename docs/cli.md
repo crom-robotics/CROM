@@ -395,6 +395,29 @@ without it refuses every fault). The others never open the faults and pay nothin
 fault applied is said by the component the first time and every ten seconds after, and a
 step that suffers one shows it in `crom trace` (`fault:slow`).
 
+
+## `crom blackbox`
+
+```
+$ crom blackbox on
+the black box is on for the processes that start from now on; kept in /home/me/.local/state/crom/blackbox/0
+$ crom blackbox --since 1m
+2026-12-16 10:31:02.114  [WARN] [/pilot] late: 3 cycle(s) over their deadline of 10ms (the worst took 14ms; said at most every 10 s)
+2026-12-16 10:31:02.120  [ERROR] [/pilot] reaction: deadline: 3 of the last 10 cycles over 10ms: deactivated
+2026-12-16 10:31:02.131  [ERROR] [cromd] mode: nominal -> safe_stop (rule lost /pilot): reached in 4 ms
+$ crom blackbox incidents
+20261216-103102.120-reaction.crombox  412 events  [ERROR] /pilot: deadline: 3 of the last 10 cycles over 10ms: deactivated
+$ crom blackbox show 20261216-1031
+$ crom blackbox mark "it hit the door"
+```
+
+What the black box of the domain kept (D-109): the events of the last 30 s (`--since`, in
+s, m or h; `-f` follows what comes), the incidents and what one holds (by its name, the
+start of it, or its file), and a mark that keeps an incident around it. `crom blackbox on`
+turns it on for the processes that start from then on (`--size`, `--dir`); `off` turns it
+off (not for a system sealed with it). `--json` gives the events and the incidents to
+programs. On a robot it is declared in the system file ([deploy](deploy.md#a-black-box-blackbox)).
+
 ## `crom topic echo` and `crom topic hz`
 
 They read the messages, so unlike the commands above they join the topic as a reader.

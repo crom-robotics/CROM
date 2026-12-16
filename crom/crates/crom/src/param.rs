@@ -388,6 +388,8 @@ struct Services {
     set: BytesServer,
     set_atomically: BytesServer,
     events: Option<BytesOut>,
+    // How a change is told to the black box (D-109).
+    teller: crate::report::Teller,
 }
 
 #[derive(Debug)]
@@ -788,6 +790,7 @@ impl Services {
                     crate::shape::Class::Events,
                 )
                 .ok(),
+            teller: crate::report::Teller::of(component.domain()),
         })
     }
 }
@@ -893,6 +896,10 @@ impl State {
             }
             wire::put_result(&mut Writer::new(out), &refused.map_or(Ok(()), Err))
         });
+        for (name, value) in &changed {
+            let text = crate::report::line(format_args!("{name} = {}", value.to_text()));
+            services.teller.keep(crate::blackbox::Kind::Parameter, crate::log::Level::Info, &self.node, text.as_str());
+        }
         self.buffer = buffer;
         self.services = Some(services);
         if !changed.is_empty() {

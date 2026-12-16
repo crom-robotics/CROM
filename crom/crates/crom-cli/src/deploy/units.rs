@@ -127,6 +127,10 @@ pub fn cromd_script(system: &System, machine: &Machine) -> String {
             if system.modes.is_some() && system.modes_machine.as_deref() == Some(machine.name.as_str()) {
                 flags.push_str(" --modes \"$release/crom.modes\"");
             }
+            // Its black box, on from the start (D-109).
+            if system.blackbox.is_some() {
+                flags.push_str(" --blackbox \"$release/crom.blackbox\"");
+            }
             for (flag, list) in [("--export", &machine.export), ("--import", &machine.import)] {
                 if let Some(names) = list {
                     flags.push_str(&format!(" {flag} '{}'", names.join(",")));

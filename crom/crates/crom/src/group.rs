@@ -49,6 +49,7 @@ pub(crate) struct Life {
     // group ends with it (`take_failure`).
     failure: Mutex<Option<String>>,
     next_id: AtomicU64,
+    teller: crate::report::Teller,
 }
 
 impl std::fmt::Debug for Life {
@@ -157,8 +158,9 @@ fn outcome(code: impl FnOnce() -> bool) -> Result<bool, String> {
 }
 
 impl Life {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(teller: crate::report::Teller) -> Self {
         Life {
+            teller,
             state: AtomicU64::new(State::Unconfigured as u64),
             steps: AtomicU64::new(0),
             barrier: AtomicU64::new(0),
@@ -168,6 +170,11 @@ impl Life {
             failure: Mutex::new(None),
             next_id: AtomicU64::new(1),
         }
+    }
+
+    // Told as the core tells it (crate::report): the group cannot wait for a logger.
+    fn report(&self, who: &str, text: &str) {
+        self.teller.tell(crate::blackbox::Kind::Lifecycle, crate::Level::Error, who, crate::io::now_ns(), text);
     }
 
     // Runs a follower's code: a refusal is `false`; a failure is a refusal that is kept.
@@ -184,7 +191,7 @@ impl Life {
     // Keeps the first failure of code for a transition, and says it.
     pub(crate) fn fail(&self, who: &str, transition: Transition, reason: &str) {
         let text = format!("its code for {} failed: {reason}", transition.name());
-        report(who, &text);
+        self.report(who, &text);
         let mut failure = self.failure.lock().unwrap_or_else(|e| e.into_inner());
         failure.get_or_insert_with(|| format!("{who}: {text}"));
     }
@@ -291,7 +298,7 @@ impl Life {
         while self.steps.load(Ordering::SeqCst) > 0 {
             if !said && started.elapsed() > Duration::from_secs(1) {
                 said = true;
-                report(who, "a step of the group has run for more than 1 s; its transition waits for it");
+                self.report(who, "a step of the group has run for more than 1 s; its transition waits for it");
             }
             std::thread::sleep(Duration::from_micros(50));
         }
@@ -328,7 +335,7 @@ impl Life {
             if let Some(back) = undo(transition) {
                 for member in members[..i].iter_mut().rev() {
                     if !self.is_gone(member.id) && !self.call(member, back) {
-                        report(&member.name, &format!("refused to {} while undoing", back.name()));
+                        self.report(&member.name, &format!("refused to {} while undoing", back.name()));
                     }
                 }
             }
@@ -346,20 +353,13 @@ impl Life {
         let mut refused = Vec::new();
         for member in members.iter_mut().rev() {
             if !self.is_gone(member.id) && !self.call(member, transition) {
-                report(&member.name, &format!("refused to {}; the group made it all the same", transition.name()));
+                self.report(&member.name, &format!("refused to {}; the group made it all the same", transition.name()));
                 refused.push(member.name.clone());
             }
         }
         self.sweep(&mut members);
         refused
     }
-}
-
-// Said on the console: the group cannot wait for a logger.
-pub(crate) fn report(who: &str, text: &str) {
-    use std::io::Write;
-    let line = crate::console_line(crate::Level::Error, crate::io::now_ns(), who, text);
-    let _ = writeln!(std::io::stderr().lock(), "{line}");
 }
 
 /// A transition of a group made by hand, with no cycle of it running: the leader's code
@@ -381,7 +381,7 @@ pub(crate) fn transition(
     if goes_down(transition) {
         life.down(transition, name);
         if !lead(transition) {
-            report(name, &format!("refused to {}; the group made it all the same", transition.name()));
+            life.report(name, &format!("refused to {}; the group made it all the same", transition.name()));
         }
         life.store(target);
         return true;
@@ -390,7 +390,7 @@ pub(crate) fn transition(
         return false;
     }
     if let Err(refused) = life.up(transition) {
-        report(name, &format!("{refused} refused to {}: nobody made it", transition.name()));
+        life.report(name, &format!("{refused} refused to {}: nobody made it", transition.name()));
         if let Some(back) = undo(transition) {
             lead(back);
         }

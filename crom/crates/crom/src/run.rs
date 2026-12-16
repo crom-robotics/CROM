@@ -14,6 +14,7 @@
 
 //! The cycle of a component: a step that runs at a fixed rate on a picture of its inputs.
 
+use crate::blackbox::Kind;
 use crate::clock::{Clock, ClockSource};
 use crate::component::Component;
 use crate::describe::DurationText;
@@ -22,6 +23,7 @@ use crate::group::Entry;
 use crate::io::now_ns;
 use crate::lifecycle::LifecycleServices;
 use crate::param::ParamShared;
+use crate::report::{line, Line, Teller};
 use crate::service::Ticket;
 use crate::time::Time;
 use crom_idl::Source;
@@ -867,6 +869,8 @@ pub struct Cycle {
     trace: Option<TraceWriter>,
     // The faults of its domain, if this process accepts them (D-106).
     faults: Option<Arc<crate::faults::DomainFaults>>,
+    // How it tells what happens to it: the console, and the black box if it is on (D-109).
+    teller: Teller,
     origin: (Instant, u64),
     // Its cycles start when another cycle says: see `begin_within`.
     driven: bool,
@@ -943,6 +947,9 @@ impl Drop for Cycle {
         if self.step.take().is_some() {
             STEPS.with(|steps| steps.set(steps.get().saturating_sub(1)));
         }
+        if !in_step() {
+            self.teller.after_step();
+        }
         self.leave_step();
         self.release();
         if let Some(life) = &self.life {
@@ -956,7 +963,7 @@ impl Drop for Cycle {
 
 // Says, once per process, when the time of the domain changes hands: a simulator that
 // starts publishing /clock, or stops, or a recording played with its clock.
-fn announce_time_source(source: ClockSource, who: &str) {
+fn announce_time_source(source: ClockSource, who: &str, teller: &Teller) {
     static LAST: AtomicU64 = AtomicU64::new(u64::MAX);
     let code = match source {
         ClockSource::System => 0,
@@ -975,10 +982,8 @@ fn announce_time_source(source: ClockSource, who: &str) {
         ClockSource::Replay => "time is now the one of a recording played with its clock: crom clock",
         ClockSource::Common => "time is now the one common to the machines of the domain: crom clock",
     };
-    use std::io::Write;
     let who = if who.is_empty() { "crom" } else { who };
-    let line = crate::console_line(crate::Level::Info, crate::io::now_ns(), who, text);
-    let _ = writeln!(std::io::stderr().lock(), "{line}");
+    teller.tell(Kind::Clock, crate::Level::Info, who, crate::io::now_ns(), text);
 }
 
 // The transitions from `now` to `start`, the state the cycles start in.
@@ -1071,6 +1076,7 @@ impl Cycle {
             within: None,
             label: String::new(),
             faults: None,
+            teller: Teller::default(),
             planned: None,
             relays: None,
             relayed: false,
@@ -1159,6 +1165,7 @@ impl Cycle {
         }
         cycle.label.clone_from(&name);
         cycle.faults = crate::faults::of(component.domain());
+        cycle.teller = Teller::of(component.domain());
         let trace = TraceWriter::create(&component.domain().trace_dir(), &name, crom_shm::DEFAULT_TRACE_CAPACITY);
         cycle.trace = Some(trace.map_err(Error::Shm)?);
         cycle.clock = Some(component.clock().clone());
@@ -1375,13 +1382,19 @@ impl Cycle {
             return Ok(Begin::Stop(stop));
         }
         if let Some(clock) = self.clock.as_ref().filter(|_| !self.driven) {
-            announce_time_source(clock.state().source, &self.label);
+            announce_time_source(clock.state().source, &self.label, &self.teller);
         }
         // Watched from its first cycle on, with its name and its page of status (D-104).
         if self.watched.is_none() && !self.driven {
             let after = crate::watch::threshold(self.schedule.stuck_after, self.deadline);
-            self.watched =
-                Some(crate::watch::watch(&self.label, after, self.deadline, self.schedule.stuck, self.status.clone()));
+            self.watched = Some(crate::watch::watch(
+                &self.label,
+                after,
+                self.deadline,
+                self.schedule.stuck,
+                self.status.clone(),
+                self.teller.clone(),
+            ));
         }
         if self.number == 0 && !self.driven {
             // Real time belongs to the thread that runs the cycles: this one.
@@ -1581,6 +1594,14 @@ impl Cycle {
         let epoch = self.clock.as_ref().map(|c| c.state().epoch);
         let time_reset = self.step_epoch.is_some_and(|before| Some(before) != epoch);
         self.step_epoch = epoch;
+        if time_reset {
+            self.teller.keep(
+                Kind::TimeReset,
+                crate::log::Level::Warn,
+                &self.label,
+                "the time of the domain started again",
+            );
+        }
         let tick = Tick {
             cycle: self.number,
             now: self.clock.as_ref().map_or_else(|| Time::from_nanos(now_ns()), Clock::now),
@@ -1643,7 +1664,7 @@ impl Cycle {
                         "stale {what}: {after} cycle(s) in a row without fresh data (said at most every {} s)",
                         WARN_EVERY.as_secs()
                     ));
-                    self.say(crate::log::Level::Warn, text.as_str());
+                    self.say(Kind::Late, crate::log::Level::Warn, text.as_str());
                 }
             } else if self.stale_run >= after && self.state == State::Active && self.reaction.is_none() {
                 let cause = line(format_args!("stale {what}: {} cycle(s) in a row without fresh data", self.stale_run));
@@ -1831,7 +1852,7 @@ impl Cycle {
         if let Some(reason) = crate::group::take_failed() {
             accepted = false;
             let reason = format!("its code for {} failed: {reason}", transition.name());
-            crate::group::report(&self.label, &reason);
+            self.say(Kind::Lifecycle, crate::log::Level::Error, &reason);
             self.fail(reason);
         }
         // The error processing of ROS 2: recovered, unconfigured; not, finalized.
@@ -1847,16 +1868,18 @@ impl Cycle {
             if crate::group::goes_down(transition) {
                 // The followers already went down: the group does not stay half way.
                 if !accepted {
-                    crate::group::report(
-                        &self.label,
+                    self.say(
+                        Kind::Lifecycle,
+                        crate::log::Level::Error,
                         &format!("refused to {}; the group made it all the same", transition.name()),
                     );
                 }
                 accepted = true;
             } else if accepted {
                 if let Err(refused) = life.up(transition) {
-                    crate::group::report(
-                        &self.label,
+                    self.say(
+                        Kind::Lifecycle,
+                        crate::log::Level::Error,
                         &format!("{refused} refused to {}: nobody made it", transition.name()),
                     );
                     accepted = false;
@@ -1877,6 +1900,8 @@ impl Cycle {
                     self.clock.as_ref().map_or_else(now_ns, |c| c.now().nanos()),
                 );
             }
+            let made = line(format_args!("{}: {} -> {}", transition.name(), self.state.name(), target.name()));
+            self.teller.keep(Kind::Lifecycle, crate::log::Level::Info, &self.label, made.as_str());
             self.state = target;
             if let Some(life) = self.life.as_ref().filter(|_| !self.follows) {
                 life.store(target);
@@ -1893,6 +1918,8 @@ impl Cycle {
             self.scheduled = self.fresh_start();
             self.pace = None;
         } else {
+            let refused = line(format_args!("{} refused: stays {}", transition.name(), self.state.name()));
+            self.teller.keep(Kind::Lifecycle, crate::log::Level::Warn, &self.label, refused.as_str());
             // What was left to reach the starting state makes no sense any more.
             self.startup = [None, None];
         }
@@ -2048,6 +2075,9 @@ impl Cycle {
         }
         STEPS.with(|steps| steps.set(steps.get().saturating_sub(1)));
         self.leave_step();
+        if !in_step() {
+            self.teller.after_step();
+        }
         self.last_step = started.elapsed();
         if let Some(trace) = &self.trace {
             let start = self.mono_ns(started);
@@ -2111,7 +2141,7 @@ impl Cycle {
                 DurationText(Duration::from_micros(u64::try_from(worst.as_micros()).unwrap_or(0))),
                 WARN_EVERY.as_secs()
             ));
-            self.say(crate::log::Level::Warn, text.as_str());
+            self.say(Kind::Late, crate::log::Level::Warn, text.as_str());
             self.warned = (Some(now), 0, Duration::ZERO);
         }
         if missed && miss != Miss::Warn && self.misses.count_ones() >= after && self.state == State::Active {
@@ -2141,7 +2171,7 @@ impl Cycle {
                 DurationText(Duration::from_micros(u64::try_from(worst.as_micros()).unwrap_or(0))),
                 WARN_EVERY.as_secs()
             ));
-            self.say(crate::log::Level::Warn, text.as_str());
+            self.say(Kind::Late, crate::log::Level::Warn, text.as_str());
             self.over_budget = (Some(now), 0, Duration::ZERO);
         }
     }
@@ -2168,17 +2198,14 @@ impl Cycle {
         if let Some(status) = &self.status {
             status.set_cause(line(format_args!("{done}: {cause}")).as_str());
         }
-        self.say(crate::log::Level::Error, line(format_args!("{cause}: {done}")).as_str());
+        self.say(Kind::Reaction, crate::log::Level::Error, line(format_args!("{cause}: {done}")).as_str());
     }
 
-    // A line of what happens to these cycles, on the console as the log of ROS 2 writes it:
-    // written whole, at once, and without allocating.
-    fn say(&self, level: crate::log::Level, text: &str) {
+    // What happens to these cycles, told as the core tells it (crate::report): written whole,
+    // at once, and without allocating.
+    fn say(&self, kind: Kind, level: crate::log::Level, text: &str) {
         let stamp = self.clock.as_ref().map_or_else(now_ns, |c| c.now().nanos());
-        let mut out = Line::new();
-        let _ = crate::log::write_console_line(&mut out, level, stamp, &self.label, text);
-        out.end_line();
-        let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), out.as_str().as_bytes());
+        self.teller.tell(kind, level, &self.label, stamp, text);
     }
 
     // Accounts for the cycle that just finished and schedules the next one.
@@ -2801,61 +2828,4 @@ impl Cycle {
     pub(crate) fn label(&self) -> &str {
         &self.label
     }
-}
-
-// Room for what a cycle says: a line of the console, or a part of one.
-const LINE: usize = 1024;
-
-// Text in a buffer of its own, for what the cycles say without allocating. What does not
-// fit is cut where a character ends.
-struct Line {
-    buf: [u8; LINE],
-    len: usize,
-}
-
-impl Line {
-    fn new() -> Self {
-        Line { buf: [0; LINE], len: 0 }
-    }
-
-    fn as_str(&self) -> &str {
-        // Only whole characters are ever copied in.
-        std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
-    }
-
-    // Ends it with a newline, cutting what it has to make room.
-    fn end_line(&mut self) {
-        if self.len == LINE {
-            let mut end = LINE - 1;
-            while !self.as_str_upto(end) {
-                end -= 1;
-            }
-            self.len = end;
-        }
-        self.buf[self.len] = b'\n';
-        self.len += 1;
-    }
-
-    fn as_str_upto(&self, end: usize) -> bool {
-        std::str::from_utf8(&self.buf[..end]).is_ok()
-    }
-}
-
-impl std::fmt::Write for Line {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        let mut n = s.len().min(LINE - self.len);
-        while !s.is_char_boundary(n) {
-            n -= 1;
-        }
-        self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
-        self.len += n;
-        Ok(())
-    }
-}
-
-// `args` written into a Line.
-fn line(args: std::fmt::Arguments<'_>) -> Line {
-    let mut out = Line::new();
-    let _ = std::fmt::Write::write_fmt(&mut out, args);
-    out
 }

@@ -208,6 +208,7 @@ impl<S: Source> ComponentBuilder<S> {
         let control = crate::control::page(&domain.control_dir(), &node);
         // The watch of steps that do not end (D-104), made here and not by a cycle's thread.
         crate::watch::start();
+        let teller = crate::report::Teller::of(&domain);
         Ok(Component {
             name: self.name,
             namespace: self.namespace,
@@ -217,7 +218,7 @@ impl<S: Source> ComponentBuilder<S> {
             params,
             remaps,
             _control: control,
-            life: Arc::new(Life::new()),
+            life: Arc::new(Life::new(teller)),
             cycles: Arc::new(Mutex::new(BTreeSet::new())),
             follows: false,
             member: None,

@@ -67,6 +67,8 @@ pub struct Sealed {
     /// Its components take the faults `crom fault` declares (D-106): only if the system
     /// says `faults: allowed`.
     pub faults: bool,
+    /// Its black box is on, and cannot be turned off (D-109).
+    pub blackbox: bool,
 }
 
 const KINDS: [&str; 6] = ["inputs", "outputs", "services", "clients", "actions", "action_clients"];
@@ -85,6 +87,9 @@ impl Sealed {
         // Only when allowed: a seal without it keeps its fingerprint.
         if self.faults {
             let _ = writeln!(out, "  faults: allowed");
+        }
+        if self.blackbox {
+            let _ = writeln!(out, "  blackbox: on");
         }
         for (node, c) in &self.components {
             let _ = writeln!(out, "{node}:\n  machine: {}", c.machine);
@@ -153,6 +158,7 @@ impl Sealed {
                             "external" => sealed.external = list(v),
                             "multi" => sealed.multi = list(v),
                             "faults" if scalar(v) == "allowed" => sealed.faults = true,
+                            "blackbox" if scalar(v) == "on" => sealed.blackbox = true,
                             "faults" => {
                                 return Err(format!("crom__system: faults is allowed or absent, not '{}'", scalar(v)))
                             }
@@ -320,6 +326,7 @@ pub(crate) fn check(domain: &Domain, node: &str, record: Option<&EndpointRecord>
     };
     verdict.map_err(|reason| {
         refused(domain.shm_dir(), node, &reason);
+        crate::report::Teller::of(domain).keep(crate::blackbox::Kind::Sealed, crate::log::Level::Error, node, &reason);
         crate::Error::Closed { reason }
     })
 }

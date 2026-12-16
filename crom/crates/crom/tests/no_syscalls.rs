@@ -434,3 +434,71 @@ fn the_watch_sees_every_call_and_only_while_asked() {
     });
     assert_eq!(calls, vec![libc::SYS_getppid, libc::SYS_sched_yield]);
 }
+
+// With the black box on (D-109), what a step says goes to memory only: the daemon is woken
+// after the step, between cycles.
+#[test]
+fn with_the_black_box_on_a_step_that_warns_makes_no_system_calls() {
+    let dir = format!("/dev/shm/crom-nosyscall-{}-box", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(format!("{dir}/{}", crom::blackbox::CONFIG), "ring\t262144\n").unwrap();
+    let watcher = crom_shm::lifeline::Watcher::start(std::path::Path::new(&dir)).unwrap();
+    let mut c = component(&dir, "node");
+    let mut log = c.logger();
+    log.set_console(false);
+    let mut input = c.connect::<Reading>("/nobody").unwrap();
+    let schedule = Schedule::every(Duration::from_millis(1)).unwrap().handle_signals(false);
+    // Nobody writes here: /rosout is not installed in this test, so the warnings go only to the box.
+    assert!(!log.publishes());
+    let ring = crom_shm::blackbox::BoxRing::open(std::path::Path::new(&dir), 0).unwrap();
+    // Like the daemon: woken by an important event, or only after 10 s.
+    let seen = ring.important();
+    let woken = std::thread::spawn({
+        let ring = crom_shm::blackbox::BoxRing::open(std::path::Path::new(&dir), 0).unwrap();
+        move || {
+            let start = std::time::Instant::now();
+            ring.wait_important(seen, Duration::from_secs(10));
+            start.elapsed()
+        }
+    });
+    let (counted, calls) = watch::calls(|gate| {
+        let mut cycle = Cycle::for_component(&c, schedule).unwrap();
+        let mut counted = 0;
+        for n in 1..=200u64 {
+            let mut ports = (&mut input,);
+            match cycle.begin(&mut ports).unwrap() {
+                Begin::Step(_) => {
+                    // Past the first steps, which make the transitions and warm the logger.
+                    if n > 20 {
+                        gate.on();
+                        counted += 1;
+                    }
+                    log.warn("odd but alive");
+                    gate.off();
+                    cycle.end(&mut ports);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        drop(cycle);
+        counted
+    });
+    assert_eq!(counted, 180);
+    assert_eq!(unexpected(&calls, |_| false), Vec::<String>::new(), "a step that warns made system calls");
+    assert!(woken.join().unwrap() < Duration::from_secs(5), "the daemon was never woken after a step");
+    let mut pos = 0;
+    let mut warnings = 0;
+    while let crom_shm::boxring::Read::Good(record, next) = ring.read(pos) {
+        let e = crom::blackbox::Entry::of(&record);
+        if e.kind == Some(crom::blackbox::Kind::Log) {
+            assert_eq!((e.level, e.source.as_str(), e.text.as_str()), (crom::Level::Warn, "node", "odd but alive"));
+            warnings += 1;
+        }
+        pos = next;
+    }
+    assert_eq!(warnings, 200, "every warning is in the box");
+    assert!(ring.important() >= 200);
+    drop((log, input, c, watcher, ring));
+    let _ = std::fs::remove_dir_all(&dir);
+}

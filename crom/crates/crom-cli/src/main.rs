@@ -120,6 +120,7 @@ fn run() -> Result<(), String> {
             Command::Mode(crom_cli::mode::Request::Log { machine, .. }) => {
                 crom_cli::views::modes(&domain, machine.as_deref(), true)?
             }
+            Command::Blackbox(request) => crom_cli::blackbox::json(request, &domain)?,
             _ => return Err("--json is not offered by this command".into()),
         };
         print!("{}", answer.line());
@@ -137,6 +138,7 @@ fn run() -> Result<(), String> {
         Command::Schedule(request) => print!("{}", crom_cli::check::schedule::run(&request, &domain)?),
         Command::Mode(request) => print!("{}", crom_cli::mode::run(&request, &domain)?),
         Command::Fault(request) => print!("{}", crom_cli::fault::run(&request, &domain)?),
+        Command::Blackbox(request) => print!("{}", crom_cli::blackbox::run(&request, &domain)?),
         Command::Seal(request) => print!("{}", crom_cli::seal::run(&request, &domain)?),
         Command::Ps { json } => {
             let view = View::take_all(&domain)?;
@@ -339,9 +341,10 @@ fn takes_json(args: &[String]) -> Result<bool, String> {
         ["topic", "list", ..] | ["topic", "info", ..] | ["graph", ..] | ["clock"] | ["check", ..] => Ok(true),
         ["lifecycle", "list"] | ["lifecycle", "get", ..] | ["param", "list", ..] | ["param", "get", ..] => Ok(true),
         ["mode"] | ["mode", "--machine", _] | ["mode", "log", ..] | ["mode", "--machine", _, "log", ..] => Ok(true),
+        ["blackbox"] | ["blackbox", "--since", ..] | ["blackbox", "incidents"] | ["blackbox", "show", _] => Ok(true),
         _ => Err(format!(
             "--json is offered by the commands that look at the system (ps, top, topic list|info, graph, clock, \
-             mode, mode log, lifecycle list|get, param list|get, check), not by '{}'",
+             mode, mode log, blackbox, blackbox incidents|show, lifecycle list|get, param list|get, check), not by '{}'",
             words.join(" ")
         )),
     }

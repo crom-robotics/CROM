@@ -23,25 +23,27 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-struct Dir(PathBuf);
+// Scripts where they may run (`/dev/shm` may be mounted noexec), the domain in memory.
+struct Dir(PathBuf, PathBuf);
 
 impl Dir {
     fn new(what: &str) -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
-        let d = PathBuf::from(format!(
-            "/dev/shm/crom-ext-{what}-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        Dir(d)
+        let tag = format!("crom-ext-{what}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+        let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&tag);
+        let shm = PathBuf::from("/dev/shm").join(&tag);
+        for dir in [&d, &shm] {
+            let _ = std::fs::remove_dir_all(dir);
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        Dir(d, shm)
     }
 }
 
 impl Drop for Dir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.1);
     }
 }
 
@@ -68,7 +70,7 @@ fn crom(path: &Path, shm: &Path, words: &[&str]) -> Output {
 #[test]
 fn an_extension_runs_with_its_words_and_the_context_of_crom() {
     let d = Dir::new("run");
-    let (bin, shm) = (d.0.join("bin"), d.0.join("shm"));
+    let (bin, shm) = (d.0.join("bin"), d.1.join("shm"));
     std::fs::create_dir_all(&bin).unwrap();
     script(
         &bin,
@@ -78,7 +80,8 @@ fn an_extension_runs_with_its_words_and_the_context_of_crom() {
     );
     let out = crom(&bin, &shm, &["hello", "a", "b c"]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(3), "its exit is crom's: {text}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "its exit is crom's: {text}{err}");
     assert!(text.contains("args: a b c"), "{text}");
     assert!(text.contains(&format!("domain: 6 {}", shm.display())), "{text}");
     assert!(text.contains(&format!("cli: {}", env!("CARGO_BIN_EXE_crom"))), "{text}");
@@ -98,7 +101,7 @@ fn an_extension_runs_with_its_words_and_the_context_of_crom() {
 #[test]
 fn a_command_of_crom_is_never_taken_by_an_extension_and_nothing_else_is_made_up() {
     let d = Dir::new("own");
-    let (bin, shm) = (d.0.join("bin"), d.0.join("shm"));
+    let (bin, shm) = (d.0.join("bin"), d.1.join("shm"));
     std::fs::create_dir_all(&bin).unwrap();
     script(&bin, "crom-ps", "echo impostor; exit 9");
     let out = crom(&bin, &shm, &["ps"]);
@@ -124,7 +127,7 @@ fn json(out: &Output) -> Value {
 #[test]
 fn what_looks_at_the_system_says_it_as_json_too() {
     let d = Dir::new("json");
-    let shm = d.0.join("shm");
+    let shm = d.1.join("shm");
     let domain = Domain::with_dir(6, &shm).unwrap();
     let mut types = MemorySource::new();
     types.insert("test_msgs/msg/Num", "uint32 n");

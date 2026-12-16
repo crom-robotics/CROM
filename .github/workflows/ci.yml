@@ -158,7 +158,7 @@ jobs:
           RUSTFLAGS: --cfg loom
           LOOM_MAX_PREEMPTIONS: "3"
           CARGO_TARGET_DIR: verify/target-loom
-        run: cargo test --manifest-path verify/Cargo.toml --release --test loom --test loom_ring --test loom_request
+        run: cargo test --manifest-path verify/Cargo.toml --release --test loom --test loom_ring --test loom_request --test loom_box
       - name: Generated message code
         working-directory: crom
         run: cargo test --manifest-path gentest/Cargo.toml

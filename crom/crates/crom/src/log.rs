@@ -19,7 +19,6 @@ use crate::component::{Component, Options};
 use crate::io::{now_ns, Out};
 use crate::msg::Log;
 use crom_idl::Source;
-use std::io::Write;
 
 /// How serious a message is, with the numbers of `rcl_interfaces/msg/Log`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -95,6 +94,8 @@ pub struct Logger {
     console: bool,
     // The clock of the domain, where it could be opened.
     clock: Option<crate::Clock>,
+    // How it tells the console, and the black box if it is on (crate::report).
+    teller: crate::report::Teller,
 }
 
 /// The line the console gets for a message: `[INFO] [1700000000.123456789] [name]: text`.
@@ -152,7 +153,8 @@ impl<S: Source> Component<S> {
         let out = self.connect_out_as::<Log>("/rosout", options, crate::shape::Class::Log).ok();
         let level = std::env::var("CROM_LOG_LEVEL").ok().and_then(|l| Level::from_name(&l)).unwrap_or(Level::Info);
         let clock = Some(self.clock().clone());
-        Logger { name: logger_name(self.namespace(), self.name()), out, level, console: true, clock }
+        let teller = crate::report::Teller::of(self.domain());
+        Logger { name: logger_name(self.namespace(), self.name()), out, level, console: true, clock, teller }
     }
 }
 
@@ -196,8 +198,9 @@ impl Logger {
         let stamp_ns = self.clock.as_ref().map_or_else(now_ns, |c| c.now().nanos());
         let text = &*shown(text);
         if self.console {
-            // A console that is gone is no reason to fail.
-            let _ = writeln!(std::io::stderr().lock(), "{}", console_line(level, stamp_ns, &self.name, text));
+            self.teller.tell(crate::blackbox::Kind::Log, level, &self.name, stamp_ns, text);
+        } else {
+            self.teller.keep(crate::blackbox::Kind::Log, level, &self.name, text);
         }
         if let Some(out) = &mut self.out {
             let message = Log {

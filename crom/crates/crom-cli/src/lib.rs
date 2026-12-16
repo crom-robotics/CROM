@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 
 pub mod access;
 pub mod bag;
+pub mod blackbox;
 pub mod check;
 pub mod complete;
 pub mod daemon;
@@ -151,6 +152,12 @@ usage: crom <command>
                                     [--for <time>] how long, [--seed N] which messages
   fault list | clear [<target>]     the faults made, and how long each has left; none any more
   fault clock reset                 the time of the domain starts again
+  blackbox [--since 30s] [-f]       what the black box kept: lifecycle, reactions, late
+                                    cycles, faults, modes, processes, warnings of loggers
+  blackbox on [--size 16M] [--dir D] | off
+                                    turn it on (the processes that start from now on) or off
+  blackbox incidents | show <name>  the incidents kept (a copy around each grave event)
+  blackbox mark <why>               leave a mark: an incident is kept around it
   shell [<machine>]                 a shell that sees a robot deployed to from here (its
                                     domain, its router, its security): rviz2, ros2 ... just
                                     work there; without a machine, the router of this computer
@@ -729,6 +736,8 @@ pub enum Command {
     Mode(mode::Request),
     /// `crom fault ...` (D-106).
     Fault(fault::Request),
+    /// `crom blackbox ...` (D-109).
+    Blackbox(blackbox::Request),
     /// `help`, `--help` or no arguments.
     Help,
 }
@@ -1056,6 +1065,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         ["schedule", rest @ ..] => Ok(Command::Schedule(check::schedule::parse(rest)?)),
         ["mode", rest @ ..] => Ok(Command::Mode(mode::parse(rest)?)),
         ["fault", rest @ ..] => Ok(Command::Fault(fault::parse(rest)?)),
+        ["blackbox", rest @ ..] => Ok(Command::Blackbox(blackbox::parse(rest)?)),
         ["shell"] => Ok(Command::Shell(None)),
         ["shell", m] if !m.starts_with('-') => Ok(Command::Shell(Some((*m).to_string()))),
         ["shell", ..] => Err("shell: usage: crom shell [machine]".to_string()),

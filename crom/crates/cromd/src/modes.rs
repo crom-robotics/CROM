@@ -66,7 +66,12 @@ pub(crate) struct Manager {
 
 impl Manager {
     /// Starts keeping `table` for `domain`: it goes to its initial mode now.
-    pub(crate) fn start(domain: Domain, table: Table, host: &str) -> Result<Self, String> {
+    pub(crate) fn start(
+        domain: Domain,
+        table: Table,
+        host: &str,
+        voice: crate::blackbox::Voice,
+    ) -> Result<Self, String> {
         let wake = Arc::new(Wake::default());
         let name = format!(
             "_crom_{}",
@@ -75,7 +80,7 @@ impl Manager {
         let (kept, woken) = (table.clone(), wake.clone());
         let thread = std::thread::Builder::new()
             .name("cromd-modes".into())
-            .spawn(move || match Keeper::new(domain, kept, &name, woken) {
+            .spawn(move || match Keeper::new(domain, kept, &name, woken, voice) {
                 Ok(mut keeper) => keeper.run(),
                 Err(e) => eprintln!("cromd: modes: cannot keep them: {e}"),
             })
@@ -116,10 +121,17 @@ struct Keeper {
     current: Option<String>,
     status: Status,
     watched: BTreeMap<String, Watched>,
+    voice: crate::blackbox::Voice,
 }
 
 impl Keeper {
-    fn new(domain: Domain, table: Table, name: &str, wake: Arc<Wake>) -> Result<Self, String> {
+    fn new(
+        domain: Domain,
+        table: Table,
+        name: &str,
+        wake: Arc<Wake>,
+        voice: crate::blackbox::Voice,
+    ) -> Result<Self, String> {
         let mut component = crom::Component::builder(name)
             .domain(domain.clone())
             .autostart(false)
@@ -143,7 +155,18 @@ impl Keeper {
         let trace = crom_shm::TraceWriter::create(&domain.trace_dir(), "/crom/modes", 256)
             .map_err(|e| eprintln!("cromd: modes: no trace of the changes: {e}"))
             .ok();
-        Ok(Keeper { domain, table, wake, component, said, trace, current: None, status, watched: BTreeMap::new() })
+        Ok(Keeper {
+            domain,
+            table,
+            wake,
+            component,
+            said,
+            trace,
+            current: None,
+            status,
+            watched: BTreeMap::new(),
+            voice,
+        })
     }
 
     fn stopped(&self) -> bool {
@@ -314,7 +337,8 @@ impl Keeper {
                     let safe = self.table.safe.clone();
                     self.go(&safe, format!("failed going to {to}: {why}"));
                 } else {
-                    eprintln!("cromd: modes: cannot reach the safe mode {to}: {why}");
+                    let text = format!("cannot reach the safe mode {to}: {why}");
+                    self.voice.say(crom::blackbox::Kind::Mode, crom::Level::Fatal, &text);
                 }
             }
         }
@@ -418,16 +442,15 @@ impl Keeper {
         if let Err(e) = crom::modes::log(&self.domain, &event) {
             eprintln!("cromd: modes: cannot keep the history: {e}");
         }
-        let mut line = format!(
-            "cromd: mode: {} -> {to} ({cause}): {} in {} ms",
-            from.unwrap_or("(none)"),
-            phase.word(),
-            took.as_millis()
-        );
+        let mut line =
+            format!("{} -> {to} ({cause}): {} in {} ms", from.unwrap_or("(none)"), phase.word(), took.as_millis());
         for d in detail {
             line.push_str(&format!("; {d}"));
         }
-        eprintln!("{line}");
+        // Failing, or going to the safe mode once started, is grave: an incident.
+        let grave = phase == Phase::Failed || (to == self.table.safe && from.is_some());
+        let level = if grave { crom::Level::Error } else { crom::Level::Info };
+        self.voice.say(crom::blackbox::Kind::Mode, level, &line);
         if let Some(mode) = &self.current {
             if let Err(e) = self.said.set(&crom::msg::StdString::new(mode.clone())) {
                 eprintln!("cromd: modes: cannot say the mode on {TOPIC}: {e}");
