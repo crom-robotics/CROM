@@ -32,7 +32,12 @@ fn library_dir() -> PathBuf {
     let target = profile.parent().unwrap().join("c_program");
     let out = target.join(profile.file_name().unwrap());
     let mut build = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()));
-    build.args(["build", "--offline", "-p", "crom-sys", "--lib", "--target-dir"]).arg(&target);
+    // From the crates vendored in the repository: with no network and no cache (CI, the
+    // buildfarm) as well; its own directory keeps them apart from the running build.
+    let vendor = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor");
+    build.args(["build", "--offline", "--locked", "-p", "crom-sys", "--lib", "--target-dir"]).arg(&target);
+    build.args(["--config", "source.crates-io.replace-with=\"crom-vendor\"", "--config"]);
+    build.arg(format!("source.crom-vendor.directory=\"{}\"", vendor.display()));
     if profile.ends_with("release") {
         build.arg("--release");
     }
