@@ -69,6 +69,15 @@ extern "C" {
     fn crom_z_routers(s: *const RawSession) -> c_int;
     fn crom_z_declare_publisher(s: *mut RawSession, key: *const c_char) -> *mut RawPublisher;
     fn crom_z_put(p: *mut RawPublisher, payload: *const u8, len: usize, att: *const u8, att_len: usize) -> c_int;
+    fn crom_z_put_lent(
+        p: *mut RawPublisher,
+        payload: *const u8,
+        len: usize,
+        att: *const u8,
+        att_len: usize,
+        released: extern "C" fn(*mut c_void, *mut c_void),
+        context: *mut c_void,
+    ) -> c_int;
     fn crom_z_undeclare_publisher(p: *mut RawPublisher);
     fn crom_z_declare_subscriber(
         s: *mut RawSession,
@@ -852,6 +861,44 @@ impl Publisher {
             Err(SessionError::PutFailed)
         }
     }
+}
+
+impl Publisher {
+    /// Puts what `value` holds without copying it (D-115): Zenoh reads it from where it is,
+    /// and drops `value` once it is done with it, also when the put fails. For memory that is
+    /// not Zenoh's (a sample of the store, kept by `value`).
+    pub fn put_owned<T: AsRef<[u8]> + Send + 'static>(
+        &self,
+        value: T,
+        attachment: Option<&[u8]>,
+    ) -> Result<(), SessionError> {
+        let (att, att_len) = match attachment {
+            Some(a) => (a.as_ptr(), a.len()),
+            None => (std::ptr::null(), 0),
+        };
+        let owned: Box<dyn AsRef<[u8]> + Send> = Box::new(value);
+        let (ptr, len) = {
+            let bytes = (*owned).as_ref();
+            (bytes.as_ptr(), bytes.len())
+        };
+        // The box is the context: dropped by `drop_owned`, exactly once, when Zenoh lets go.
+        let context = Box::into_raw(Box::new(owned)) as *mut c_void;
+        // SAFETY: the publisher is alive; the attachment is copied by the shim; `ptr` and `len`
+        // are the bytes of the value in `context`, which lives until the shim calls
+        // `drop_owned` (exactly once, also on failure), and a box does not move what it holds.
+        let r = unsafe { crom_z_put_lent(self.raw, ptr, len, att, att_len, drop_owned, context) };
+        if r == 0 {
+            Ok(())
+        } else {
+            Err(SessionError::PutFailed)
+        }
+    }
+}
+
+// Called by Zenoh (through the shim) once it lets go of owned bytes, exactly once.
+extern "C" fn drop_owned(_data: *mut c_void, context: *mut c_void) {
+    // SAFETY: `context` is the box made by `put_owned`, taken back here exactly once.
+    drop(unsafe { Box::from_raw(context as *mut Box<dyn AsRef<[u8]> + Send>) });
 }
 
 impl Drop for Publisher {

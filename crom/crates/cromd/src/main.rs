@@ -171,6 +171,8 @@ fn main() {
         eprintln!("cromd: {e}");
         std::process::exit(2);
     }
+    // What a process that died halfway through writing left behind (D-116).
+    crom_shm::files::sweep_partials(domain.shm_dir());
     // Sealed before anything runs; a seal that cannot be put is no reason to run open.
     if let Some(file) = &sealed {
         let put = std::fs::read_to_string(file)

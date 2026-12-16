@@ -18,30 +18,29 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-// Directory where cargo put libcrom_c.so: the profile directory, some levels above this test
-// executable. `cargo test` alone does not produce the shared library, and one left by an
-// earlier `cargo build` may be stale: it is always brought up to date here, into the same
-// target directory and profile, with what is already compiled. No network is used.
+// Directory of an up-to-date libcrom_c.so: `cargo test` alone does not produce the shared
+// library, and one left by an earlier `cargo build` may be stale. It is built here into a
+// target directory of its own next to the one of the tests: never into the one the running
+// `cargo test` uses, which a build with other settings would rewrite under it (the doctests
+// after it then fail to load their crates). No network is used.
 fn library_dir() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
-    let find = || exe.ancestors().find(|dir| dir.join("libcrom_c.so").exists()).map(Path::to_path_buf);
     let profile = exe
         .ancestors()
         .find(|dir| matches!(dir.file_name().and_then(|n| n.to_str()), Some("debug" | "release")))
         .unwrap_or_else(|| panic!("cannot tell the profile directory of {}", exe.display()));
+    let target = profile.parent().unwrap().join("c_program");
+    let out = target.join(profile.file_name().unwrap());
     let mut build = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()));
-    build.args(["build", "--offline", "-p", "crom-sys", "--lib", "--target-dir"]).arg(profile.parent().unwrap());
+    build.args(["build", "--offline", "-p", "crom-sys", "--lib", "--target-dir"]).arg(&target);
     if profile.ends_with("release") {
         build.arg("--release");
     }
     let built = build.current_dir(env!("CARGO_MANIFEST_DIR")).output().expect("cargo runs");
-    find().unwrap_or_else(|| {
-        panic!(
-            "libcrom_c.so not found above {} and building it failed:\n{}",
-            exe.display(),
-            String::from_utf8_lossy(&built.stderr)
-        )
-    })
+    if !built.status.success() || !out.join("libcrom_c.so").exists() {
+        panic!("building libcrom_c.so into {} failed:\n{}", target.display(), String::from_utf8_lossy(&built.stderr));
+    }
+    out
 }
 
 fn build_and_run(compiler: &str, extra: &[&str], tag: &str) {

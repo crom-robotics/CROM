@@ -232,8 +232,9 @@ impl Keeper {
             }
         }
         let path = Said::path(&self.domain);
-        let tmp = path.with_extension("partial");
-        if let Err(e) = std::fs::write(&tmp, Said::encode(&said)).and_then(|()| std::fs::rename(&tmp, &path)) {
+        if let Err(e) =
+            crom_shm::files::write_atomic(&path, Said::encode(&said).as_bytes(), crom_shm::files::Durable::No)
+        {
             eprintln!("cromd: restart: cannot say how the components are: {e}");
         }
     }

@@ -68,6 +68,17 @@ fn split(bytes: &[u8]) -> Option<(u64, u64, &[u8])> {
     Some((client, seq, &bytes[HEADER..]))
 }
 
+/// One message read from a slot.
+pub(crate) struct Message<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) stamp: i64,
+    pub(crate) seq: u64,
+    pub(crate) check: crom_shm::integrity::Check,
+    // The reader whose pinned sample this is, which can lend it (D-115); `None` for a message
+    // of the history, which the reader already copied.
+    pub(crate) slot: Option<&'a Reader>,
+}
+
 /// One slot of a topic, read whole: every message its writer publishes, in order,
 /// whether the writer keeps a history or not.
 pub(crate) struct SlotReader {
@@ -108,33 +119,35 @@ impl SlotReader {
     /// Calls `f(message, timestamp)` with every message not handed out yet, oldest
     /// first. `Err` when the slot is gone: nothing more will come from it.
     pub(crate) fn read(&mut self, mut f: impl FnMut(&[u8], i64)) -> Result<(), crom_shm::Error> {
-        self.read_signed(|bytes, stamp, _, _| f(bytes, stamp))
+        self.read_each(|m| f(m.bytes, m.stamp))
     }
 
-    /// [`SlotReader::read`] that also gives the number of each message and its check
-    /// (D-110), for whoever verifies it: `f(message, timestamp, seq, check)`.
-    pub(crate) fn read_signed(
-        &mut self,
-        mut f: impl FnMut(&[u8], i64, u64, crom_shm::integrity::Check),
-    ) -> Result<(), crom_shm::Error> {
+    /// [`SlotReader::read`] that also gives the number of each message, its check (D-110),
+    /// and whether it is the sample of the slot itself, which can be lent (D-115).
+    pub(crate) fn read_each(&mut self, mut f: impl FnMut(Message<'_>)) -> Result<(), crom_shm::Error> {
         // The latest value first: once it is known, everything before it is in the
         // history already (a writer adds a message to its history before it publishes
         // the next one).
-        let latest = self.reader.try_get()?;
+        let latest = match self.reader.try_get() {
+            // A sample it lent is still out: nothing new until it is back.
+            Err(crom_shm::Error::Held) => return Ok(()),
+            got => got?.map(|s| s.seq()),
+        };
         let taken = &mut self.taken;
         if let Some(history) = &mut self.history {
             history.read(|past| {
                 if past.seq > *taken {
                     *taken = past.seq;
-                    f(past.bytes, past.stamp, past.seq, past.check);
+                    f(Message { bytes: past.bytes, stamp: past.stamp, seq: past.seq, check: past.check, slot: None });
                 }
             });
         }
-        // Not in the history yet, or a writer without one.
-        if let Some(sample) = latest {
-            if sample.seq() > *taken {
-                *taken = sample.seq();
-                f(sample.bytes(), sample.stamp(), sample.seq(), sample.check());
+        // Not in the history yet, or a writer without one: the sample pinned in the slot.
+        if let (Some(seq), Some(sample)) = (latest, self.reader.current()) {
+            if seq > *taken {
+                *taken = seq;
+                let (bytes, stamp, check) = (sample.bytes(), sample.stamp(), sample.check());
+                f(Message { bytes, stamp, seq, check, slot: Some(&self.reader) });
             }
         }
         Ok(())

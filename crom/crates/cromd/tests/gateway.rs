@@ -450,6 +450,58 @@ fn every_message_of_a_writer_that_keeps_them_goes_out() {
     assert_eq!(f.stats().errors, 0);
 }
 
+// Large messages go out lent from the store, uncopied (D-115): the same bytes, signed, each
+// once, in order with a history and never out of order without one.
+#[test]
+fn large_messages_go_out_lent_each_once_and_signed() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "camera");
+    let big = Options::with_capacity(80_000).integrity();
+    let mut kept_out = c.connect_out_with::<Text>("/frames", Options { history: 16, ..big }).unwrap();
+    let mut latest_out = c.connect_out_with::<Text>("/image", big).unwrap();
+    let (_t1, _s1, kept) = f.external_subscriber("/frames", TEXT);
+    let (_t2, _s2, latest) = f.external_subscriber("/image", TEXT);
+    f.wait_stats("both to be forwarded", |s| s.outbound == 2);
+    f.settle();
+    // Around the size from which it lends: below, at, and well above it.
+    let text = |n: usize| -> String {
+        let len = [100, 16 * 1024, 16 * 1024 + 1, 70_000][n % 4];
+        let head = format!("frame {n} ");
+        head.clone() + &"x".repeat(len - head.len())
+    };
+    for burst in 0..4 {
+        for n in burst * 8..burst * 8 + 8 {
+            kept_out.set(&Text(text(n))).unwrap();
+            latest_out.set(&Text(text(n))).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let verify = |topic: &str, payload: &[u8], attachment: Option<Vec<u8>>| {
+        let a = Attachment::decode(&attachment.expect("attachment")).unwrap();
+        let id = crom::integrity::topic_id(topic, &hash_of(TEXT).0);
+        let check = crom::integrity::Check::from_crc(a.check);
+        assert_eq!(check.verify(id, a.sequence as u64, a.timestamp_ns, payload), crom::integrity::Verdict::Good);
+    };
+    for n in 0..32 {
+        let (payload, attachment) = kept.recv_timeout(TIMEOUT).unwrap_or_else(|_| panic!("frame {n} never arrived"));
+        assert!(payload == encode_text(&text(n)), "frame {n} differs");
+        verify("/frames", &payload, attachment);
+    }
+    assert!(kept.recv_timeout(QUIET).is_err(), "something arrived twice");
+    let mut seen = Vec::new();
+    while let Ok((payload, attachment)) = latest.recv_timeout(QUIET) {
+        verify("/image", &payload, attachment);
+        let n = (0..32).find(|n| payload == encode_text(&text(*n))).expect("a frame that was written");
+        seen.push(n);
+    }
+    assert_eq!(seen.last(), Some(&31));
+    assert!(seen.windows(2).all(|w| w[0] < w[1]), "out of order or twice: {seen:?}");
+    let s = f.stats();
+    // Lent: the large ones of the slot itself; copied: the small ones and the history.
+    assert!(s.lent_out > 0 && s.lent_out < s.forwarded_out, "{s:?}");
+    assert_eq!(s.errors, 0);
+}
+
 #[test]
 fn forwarding_starts_and_stops_with_external_subscribers() {
     let f = Fixture::new();

@@ -66,6 +66,11 @@ int crom_z_routers(const crom_z_session *s);
 crom_z_publisher *crom_z_declare_publisher(crom_z_session *s, const char *key);
 int crom_z_put(crom_z_publisher *p, const uint8_t *payload, size_t payload_len,
                const uint8_t *att, size_t att_len);
+/* Puts `payload` without copying it (D-115): Zenoh calls `released(payload, context)` once it
+ * is done with it, exactly once, also when the put fails. Until then the bytes must stay. */
+int crom_z_put_lent(crom_z_publisher *p, const uint8_t *payload, size_t payload_len,
+                    const uint8_t *att, size_t att_len,
+                    void (*released)(void *data, void *context), void *context);
 void crom_z_undeclare_publisher(crom_z_publisher *p);
 
 // drop(ctx) is called exactly once, when the subscriber is gone and no call is running.

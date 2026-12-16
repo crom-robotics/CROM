@@ -145,6 +145,94 @@ fn payload_and_attachment_arrive_intact() {
     assert_silent(&rx);
 }
 
+// A lent value: counts its drops, so a double or missing free shows.
+struct Lent {
+    bytes: Vec<u8>,
+    drops: Arc<AtomicUsize>,
+}
+
+impl AsRef<[u8]> for Lent {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn dropped_once(drops: &AtomicUsize) {
+    let deadline = Instant::now() + TIMEOUT;
+    while drops.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "the lent value was never given back");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::thread::sleep(QUIET);
+    assert_eq!(drops.load(Ordering::SeqCst), 1, "given back more than once");
+}
+
+// A lent payload arrives as if copied, and is given back exactly once: to a remote peer,
+// to a subscriber of the same session, and with nobody listening.
+#[test]
+fn a_lent_payload_arrives_intact_and_is_given_back_once() {
+    let (a, b) = pair();
+    let (_sub, rx) = collect(&b, "crom/test/lent");
+    let (_local, local_rx) = collect(&a, "crom/test/lent");
+    let publisher = a.declare_publisher("crom/test/lent").unwrap();
+    wait_connected(&publisher, &rx);
+    while local_rx.recv_timeout(QUIET).is_ok() {}
+    for len in [0usize, 1, 16 * 1024, 1_048_576, 9_830_400] {
+        let bytes: Vec<u8> = (0..len).map(|i| (i % 253) as u8).collect();
+        let drops = Arc::new(AtomicUsize::new(0));
+        publisher.put_owned(Lent { bytes: bytes.clone(), drops: drops.clone() }, Some(b"att")).unwrap();
+        for got in [rx.recv_timeout(TIMEOUT).expect("remote"), local_rx.recv_timeout(TIMEOUT).expect("local")] {
+            assert!(got.payload == bytes, "payload of {len} bytes differs");
+            assert_eq!(got.attachment.as_deref(), Some(&b"att"[..]));
+        }
+        dropped_once(&drops);
+    }
+    let nobody = a.declare_publisher("crom/test/nobody").unwrap();
+    let drops = Arc::new(AtomicUsize::new(0));
+    nobody.put_owned(Lent { bytes: vec![7; 100_000], drops: drops.clone() }, None).unwrap();
+    dropped_once(&drops);
+    assert_silent(&rx);
+}
+
+// Many lent puts from several threads: every one is given back, none twice.
+#[test]
+fn lent_payloads_from_many_threads_are_all_given_back() {
+    let (a, b) = pair();
+    let (_sub, rx) = collect(&b, "crom/test/lent_many");
+    let publisher = a.declare_publisher("crom/test/lent_many").unwrap();
+    wait_connected(&publisher, &rx);
+    let drops = Arc::new(AtomicUsize::new(0));
+    std::thread::scope(|s| {
+        for t in 0..4u8 {
+            let (publisher, drops) = (&publisher, drops.clone());
+            s.spawn(move || {
+                for _ in 0..250 {
+                    publisher.put_owned(Lent { bytes: vec![t; 32 * 1024], drops: drops.clone() }, None).unwrap();
+                }
+            });
+        }
+    });
+    let deadline = Instant::now() + TIMEOUT;
+    while drops.load(Ordering::SeqCst) < 1000 {
+        assert!(Instant::now() < deadline, "given back {} of 1000", drops.load(Ordering::SeqCst));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(QUIET);
+    assert_eq!(drops.load(Ordering::SeqCst), 1000);
+    let mut got = 0;
+    while let Ok(g) = rx.recv_timeout(QUIET) {
+        assert!(g.payload.len() == 32 * 1024 && g.payload.iter().all(|b| *b == g.payload[0]));
+        got += 1;
+    }
+    assert!(got > 0);
+}
+
 // The raw subscriber hands over the payload uncopied; reading it gives the same bytes.
 #[test]
 fn raw_subscriber_reads_the_payload_itself() {

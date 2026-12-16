@@ -43,6 +43,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const REACT_AFTER: Duration = Duration::from_millis(2);
 /// How long a forwarder sleeps at most before checking whether it must stop.
 const FORWARD_WAIT: Duration = Duration::from_secs(60);
+// How long a forwarder waits at a time for a sample it lent to come back (D-115).
+const GIVEN_BACK_SLICE: Duration = Duration::from_millis(50);
 /// Pause between attempts to attach to a topic whose writer is not there.
 const RETRY: Duration = Duration::from_millis(20);
 /// How the writer ids of the gateway start in the topics it brings in: external
@@ -177,6 +179,7 @@ impl std::error::Error for GatewayError {}
 pub(crate) struct Counters {
     pub(crate) scans: AtomicU64,
     pub(crate) forwarded_out: AtomicU64,
+    pub(crate) lent_out: AtomicU64,
     pub(crate) forwarded_in: AtomicU64,
     pub(crate) dropped_in: AtomicU64,
     pub(crate) bad_records: AtomicU64,
@@ -202,6 +205,8 @@ pub struct Stats {
     pub scans: u64,
     /// Samples sent from shared memory to Zenoh.
     pub forwarded_out: u64,
+    /// Of those, the ones lent to Zenoh from the store, uncopied (D-115).
+    pub lent_out: u64,
     /// Samples written from Zenoh into shared memory.
     pub forwarded_in: u64,
     /// External samples discarded (too large for the readers' capacity).
@@ -410,7 +415,11 @@ impl Gateway {
                     // Until something changes (the bell), at most a scan period (what has its
                     // time: the network, the common clock; and programs that do not ring).
                     // Never back to back: a burst of changes is one look, a moment later.
-                    if news.wait_daemon(seen, Some(&stop_flag), state.config.scan_period) {
+                    let wait = state
+                        .common
+                        .wake_within()
+                        .map_or(state.config.scan_period, |w| w.min(state.config.scan_period));
+                    if news.wait_daemon(seen, Some(&stop_flag), wait) {
                         std::thread::sleep(REACT_AFTER);
                     }
                 }
@@ -440,6 +449,7 @@ impl Gateway {
         Stats {
             scans: get(&c.scans),
             forwarded_out: get(&c.forwarded_out),
+            lent_out: get(&c.lent_out),
             forwarded_in: get(&c.forwarded_in),
             dropped_in: get(&c.dropped_in),
             bad_records: get(&c.bad_records),
@@ -1535,6 +1545,10 @@ pub(crate) fn now_ns() -> i64 {
     i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)
 }
 
+/// From what size a sample goes out without a copy (D-115): below, copying it costs less than
+/// lending it.
+const LEND_FROM: usize = 16 * 1024;
+
 /// How often the gateway says that it keeps refusing messages of a topic, at most.
 const REFUSALS_SAID_EVERY: Duration = Duration::from_secs(10);
 
@@ -1614,11 +1628,17 @@ impl Forwarder {
                 }
                 continue;
             };
+            // What was lent to Zenoh comes back before this slot is read again (D-115).
+            // In slices: the stop is looked at between them, never 60 s blind.
+            if r.reader().is_holding() && !r.reader().wait_given_back(GIVEN_BACK_SLICE) {
+                continue;
+            }
             // Until data comes, its writer closes, or the forwarder is stopped (D-96).
             let _ = crom_shm::Reader::wait_any_or(&[r.reader()], None, Some(&self.stop), FORWARD_WAIT);
             // Every message, not only the one that is there when we look, if the writer
             // keeps the ones before.
-            let read = r.read_signed(|message, stamp, seq, check| {
+            let read = r.read_each(|m| {
+                let (message, stamp, seq, check) = (m.bytes, m.stamp, m.seq, m.check);
                 // What does not match its check here is not sent: it would be refused there.
                 let signed = match self.check {
                     None => None,
@@ -1635,7 +1655,18 @@ impl Forwarder {
                 // Signed again for the way, with the number it travels with (u64: never negative).
                 let crc = signed.and_then(|t| Check::of(t, sequence as u64, stamp, message).value());
                 let attachment = Attachment { sequence, timestamp_ns: stamp, gid: self.gid, check: crc };
-                if self.publisher.put(message, Some(&attachment.encode())).is_ok() {
+                // A large sample of the slot itself goes without a copy: lent to Zenoh, which
+                // gives it back when it is done (D-115). A small one, or one of the history, is
+                // copied: cheaper than lending it.
+                let lent = m.slot.filter(|_| message.len() >= LEND_FROM).and_then(crom_shm::Reader::hold);
+                let put = match lent {
+                    Some(held) => {
+                        self.counters.lent_out.fetch_add(1, Ordering::SeqCst);
+                        self.publisher.put_owned(held, Some(&attachment.encode()))
+                    }
+                    None => self.publisher.put(message, Some(&attachment.encode())),
+                };
+                if put.is_ok() {
                     self.counters.forwarded_out.fetch_add(1, Ordering::SeqCst);
                 } else {
                     self.counters.errors.fetch_add(1, Ordering::SeqCst);

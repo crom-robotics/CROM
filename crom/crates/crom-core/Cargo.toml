@@ -12,3 +12,4 @@ workspace = true
 
 [dependencies]
 crom-idl = { path = "../crom-idl" }
+crom-shm = { path = "../crom-shm" }

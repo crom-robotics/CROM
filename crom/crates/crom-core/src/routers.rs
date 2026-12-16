@@ -78,9 +78,7 @@ pub fn remember(router: &KnownRouter) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     // Written whole and moved into place: a reader never sees half of it.
-    let partial = path.with_extension("partial");
-    std::fs::write(&partial, lines.join("\n") + "\n")?;
-    std::fs::rename(&partial, &path)
+    crom_shm::files::write_atomic(&path, (lines.join("\n") + "\n").as_bytes(), crom_shm::files::Durable::No)
 }
 
 /// Whether a router listens on this machine, where ROS 2 nodes look for it.
@@ -213,7 +211,8 @@ mod tests {
         remember(&r(0, "tls/10.0.0.9:7447", "icreate3")).unwrap();
         assert_eq!(known(0), [r(0, "tls/10.0.0.9:7447", "icreate3"), r(0, "tcp/10.0.0.2:7447", "kobuki")]);
         assert_eq!(known(5), [r(5, "tcp/10.0.0.3:7447", "drone")]);
-        assert!(!path.with_extension("partial").exists());
+        let partials = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten();
+        assert!(!partials.into_iter().any(|e| e.file_name().to_string_lossy().ends_with(".partial")));
         std::env::remove_var("CROM_ROUTERS_FILE");
         let _ = std::fs::remove_dir_all(&dir);
     }

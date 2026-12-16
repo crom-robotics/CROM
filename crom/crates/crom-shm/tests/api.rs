@@ -481,3 +481,81 @@ fn a_loan_can_be_shortened_before_publishing() {
     loan.commit(3);
     assert_eq!(reader.get().unwrap().bytes().len(), 5);
 }
+
+// A lent sample keeps its bytes while the writer goes on: the buffer stays pinned (D-115).
+#[test]
+fn a_held_sample_stays_as_it_is_while_the_writer_goes_on() {
+    let dir = TestDir::new("held");
+    let capacity = 4096;
+    let mut writer = Writer::create(dir.path(), "/a", &HASH, WriterConfig::new(capacity, 2)).unwrap();
+    let mut reader = Reader::connect(dir.path(), "/a", &HASH).unwrap();
+    assert!(reader.hold().is_none(), "nothing pinned, nothing to lend");
+    let mut buf = vec![0; capacity];
+    fill(&mut buf, 1);
+    writer.set(&buf, 1).unwrap();
+    assert!(reader.get().is_some());
+    let held = reader.hold().unwrap();
+    assert!(reader.is_holding());
+    // Far more writes than buffers: none lands on the lent one.
+    for seq in 2..200 {
+        fill(&mut buf, seq);
+        writer.set(&buf, 0).unwrap();
+    }
+    check(held.as_ref(), 1).unwrap();
+    assert_eq!(held.as_ref().len(), capacity);
+    // While lent, the reader takes nothing else and keeps its pin.
+    assert!(matches!(reader.try_get(), Err(Error::Held)));
+    assert!(reader.get().is_none());
+    reader.release();
+    check(held.as_ref(), 1).unwrap();
+    assert!(!reader.wait_given_back(std::time::Duration::from_millis(20)));
+    drop(held);
+    assert!(!reader.is_holding());
+    assert!(reader.wait_given_back(std::time::Duration::ZERO));
+    let sample = reader.get().unwrap();
+    assert_eq!(sample.seq(), 199);
+    check(sample.bytes(), 199).unwrap();
+}
+
+// Several lent at once, given back from other threads: the reader waits for the last one.
+#[test]
+fn lent_samples_given_back_from_other_threads_wake_the_reader() {
+    let dir = TestDir::new("held_threads");
+    let mut writer = Writer::create(dir.path(), "/a", &HASH, WriterConfig::new(64, 1)).unwrap();
+    let mut reader = Reader::connect(dir.path(), "/a", &HASH).unwrap();
+    writer.set(b"lent", 0).unwrap();
+    assert!(reader.get().is_some());
+    let lent: Vec<_> = (0..3).map(|_| reader.hold().unwrap()).collect();
+    let start = std::time::Instant::now();
+    std::thread::scope(|s| {
+        for (i, h) in lent.into_iter().enumerate() {
+            s.spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(30 * (i as u64 + 1)));
+                assert_eq!(h.as_ref(), b"lent");
+            });
+        }
+        assert!(reader.wait_given_back(std::time::Duration::from_secs(5)));
+    });
+    assert!(start.elapsed() >= std::time::Duration::from_millis(90));
+    assert!(!reader.is_holding());
+    writer.set(b"next", 0).unwrap();
+    assert_eq!(reader.get().unwrap().bytes(), b"next");
+}
+
+// A lent sample outlives its reader and its writer: the mapping goes with the last of them.
+#[test]
+fn a_held_sample_outlives_its_reader_and_writer() {
+    let dir = TestDir::new("held_outlives");
+    let mut writer = Writer::create(dir.path(), "/a", &HASH, WriterConfig::new(64, 1)).unwrap();
+    let mut reader = Reader::connect(dir.path(), "/a", &HASH).unwrap();
+    writer.set(b"kept", 0).unwrap();
+    assert!(reader.get().is_some());
+    let held = reader.hold().unwrap();
+    let start = std::time::Instant::now();
+    // Not given back: the reader waits a while for it, then goes.
+    drop(reader);
+    assert!(start.elapsed() >= std::time::Duration::from_millis(900));
+    drop(writer);
+    assert_eq!(held.as_ref(), b"kept");
+    drop(held);
+}

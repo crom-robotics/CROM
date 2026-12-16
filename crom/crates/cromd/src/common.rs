@@ -16,7 +16,7 @@
 //! says who it is, answers what time it is, and, when another one is the reference, asks
 //! it and makes the clock of its machine follow.
 
-use crate::common_time::{self, decode_answer, encode_answer, steer, Estimator, Exchange, Peer, Steer};
+use crate::common_time::{self, decode_answer, encode_answer, steer, Estimator, Exchange, Peer, Steer, STEP_NS};
 use crate::gateway::{GatewayConfig, DAEMON_PREFIX};
 use crom_shm::{ClockReader, ClockSource, ClockWriter};
 use crom_zenoh::session::{Queryable, SampleKind, Session, SessionError, Subscriber, Token};
@@ -27,6 +27,8 @@ use std::time::{Duration, Instant};
 
 /// How often the reference is asked.
 const ASK_EVERY: Duration = Duration::from_secs(1);
+/// How often while the first answers are not in yet (D-117).
+const ASK_FIRST: Duration = Duration::from_millis(50);
 /// Closer than this to the clock of the system, a clock that follows nobody is let go.
 const LET_GO_NS: i64 = 500_000;
 
@@ -134,6 +136,21 @@ impl Common {
         self.estimator.clear();
     }
 
+    // Quickly until the first answers are in, then now and then.
+    fn ask_every(&self) -> Duration {
+        if self.estimator.knows_enough() {
+            ASK_EVERY
+        } else {
+            ASK_FIRST
+        }
+    }
+
+    /// How soon it wants its next turn, if sooner than usual: while it asks for its first
+    /// answers.
+    pub(crate) fn wake_within(&self) -> Option<Duration> {
+        (self.following.is_some() && !self.estimator.knows_enough()).then_some(ASK_FIRST)
+    }
+
     /// What it says of the common time: one line, for `crom clock`.
     pub(crate) fn status(&self) -> &str {
         &self.status
@@ -170,7 +187,7 @@ impl Common {
             self.following = Some(reference.clone());
             self.status = format!("follows {}: asking it", reference.host);
         }
-        if self.asked.map_or(true, |at| at.elapsed() >= ASK_EVERY) {
+        if self.asked.map_or(true, |at| at.elapsed() >= self.ask_every()) {
             self.ask(session, &reference);
         }
         let answers: Vec<(String, Exchange)> =
@@ -206,6 +223,10 @@ impl Common {
         let showing = self.clock.state().at(mono);
         let ms = |ns: i64| ns as f64 / 1e6;
         let how = steer(showing, target, estimate.drift);
+        // Once it follows, a jump is made only if the last answers all say so (D-117).
+        if matches!(how, Steer::Reset(_)) && self.writer.is_some() && !self.estimator.confirms(mono, showing, STEP_NS) {
+            return;
+        }
         // How far it is once steered: a clock set at once is where it should be.
         let apart = if matches!(how, Steer::Reset(_)) { 0 } else { target - showing };
         match (how, &self.writer) {

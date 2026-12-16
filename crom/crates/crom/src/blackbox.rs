@@ -210,9 +210,7 @@ impl Settings {
     pub fn write(&self, domain: &Domain) -> std::io::Result<()> {
         std::fs::create_dir_all(domain.shm_dir())?;
         let path = domain.shm_dir().join(CONFIG);
-        let partial = path.with_extension("partial");
-        std::fs::write(&partial, self.encode())?;
-        std::fs::rename(&partial, &path)
+        crom_shm::files::write_atomic(&path, self.encode().as_bytes(), crom_shm::files::Durable::No)
     }
 }
 

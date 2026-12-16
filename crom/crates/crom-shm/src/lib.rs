@@ -107,6 +107,7 @@
 pub mod blackbox;
 pub mod boxring;
 pub mod faults;
+pub mod files;
 pub mod integrity;
 pub mod protocol;
 pub mod request;
@@ -205,7 +206,7 @@ pub use layout::{slot_bytes, MAX_BUFFERS, MAX_CAPACITY, MAX_NAME_LEN, MAX_READER
 #[cfg(not(loom))]
 pub use lock::FileLock;
 #[cfg(not(loom))]
-pub use reader::{Reader, Sample};
+pub use reader::{Held, Reader, Sample};
 #[cfg(not(loom))]
 pub use registry::reclaim_dead_readers;
 #[cfg(not(loom))]

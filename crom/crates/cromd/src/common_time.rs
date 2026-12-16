@@ -33,6 +33,8 @@ use std::collections::VecDeque;
 pub const KEPT: usize = 64;
 /// The best of the last this many answers is the one believed now.
 pub const RECENT: usize = 8;
+/// Nothing is believed before this many answers (D-117): one alone may have waited long.
+pub const FIRST: usize = 4;
 /// The drift is measured between answers at least this far apart.
 pub const DRIFT_SPAN_NS: u64 = 20_000_000_000;
 /// No clock drifts more than this (parts per one): more is a measurement gone wrong.
@@ -126,8 +128,28 @@ impl Estimator {
         self.answers.clear();
     }
 
-    /// What the answers say, once there is one.
+    /// Whether there are answers enough to believe them ([`FIRST`]).
+    pub fn knows_enough(&self) -> bool {
+        self.answers.len() >= FIRST
+    }
+
+    /// Whether each of the last [`FIRST`] answers says the reference is at least `apart`
+    /// from a clock `showing` at monotonic `mono`, all on the same side (D-117): a jump is
+    /// made for what they all say, not for one answer gone wrong.
+    pub fn confirms(&self, mono: u64, showing: i64, apart: i64) -> bool {
+        if !self.knows_enough() {
+            return false;
+        }
+        let errors: Vec<i64> =
+            self.answers.iter().rev().take(FIRST).map(|e| e.offset().saturating_add(mono as i64) - showing).collect();
+        errors.iter().all(|e| *e >= apart) || errors.iter().all(|e| *e <= -apart)
+    }
+
+    /// What the answers say, once there are enough ([`FIRST`]).
     pub fn estimate(&self) -> Option<Estimate> {
+        if !self.knows_enough() {
+            return None;
+        }
         let best = |it: &mut dyn Iterator<Item = &Exchange>| it.min_by_key(|e| e.delay()).copied();
         let recent = best(&mut self.answers.iter().rev().take(RECENT))?;
         // The best answer old enough to measure the drift against.

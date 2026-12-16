@@ -104,9 +104,7 @@ impl Table {
     pub fn write(&self, domain: &Domain) -> std::io::Result<()> {
         let path = Self::path(domain);
         std::fs::create_dir_all(domain.shm_dir())?;
-        let tmp = path.with_extension("partial");
-        std::fs::write(&tmp, self.encode())?;
-        std::fs::rename(&tmp, &path)
+        crom_shm::files::write_atomic(&path, self.encode().as_bytes(), crom_shm::files::Durable::No)
     }
 
     /// Takes the table of `domain` away; nothing if there is none.
@@ -467,9 +465,8 @@ pub fn ask(domain: &Domain, mode: &str, by: &str) -> Result<u64, String> {
     let answered = Status::read(domain).map_or(0, |s| s.number);
     let number = before.map_or(0, |r| r.number).max(answered) + 1;
     let path = domain.daemon_mode_request();
-    let tmp = path.with_extension("partial");
-    std::fs::write(&tmp, Request { number, mode: mode.to_string(), by: by.to_string() }.encode())
-        .and_then(|()| std::fs::rename(&tmp, &path))
+    let request = Request { number, mode: mode.to_string(), by: by.to_string() }.encode();
+    crom_shm::files::write_atomic(&path, request.as_bytes(), crom_shm::files::Durable::No)
         .map_err(|e| format!("cannot ask for the mode: {e}"))?;
     // The daemon sleeps until something changes (D-96): told now.
     if let Ok(bell) = crom_shm::Epoch::open(domain.shm_dir()) {
@@ -871,9 +868,7 @@ pub fn log(domain: &Domain, event: &Event) -> std::io::Result<()> {
         let mut kept = all[all.len() - (LOG_KEPT - 1)..].join("\n");
         kept.push('\n');
         kept.push_str(&event.encode());
-        let tmp = path.with_extension("partial");
-        std::fs::write(&tmp, kept)?;
-        return std::fs::rename(&tmp, &path);
+        return crom_shm::files::write_atomic(&path, kept.as_bytes(), crom_shm::files::Durable::No);
     }
     std::fs::OpenOptions::new().create(true).append(true).open(&path)?.write_all(event.encode().as_bytes())
 }

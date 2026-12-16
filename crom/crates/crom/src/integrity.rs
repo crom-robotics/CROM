@@ -61,9 +61,7 @@ pub fn decode(text: &str) -> Result<Vec<String>, String> {
 pub fn write(domain: &Domain, topics: &[String]) -> std::io::Result<()> {
     std::fs::create_dir_all(domain.shm_dir())?;
     let path = domain.shm_dir().join(CONFIG);
-    let partial = path.with_extension("partial");
-    std::fs::write(&partial, encode(topics))?;
-    std::fs::rename(&partial, &path)
+    crom_shm::files::write_atomic(&path, encode(topics).as_bytes(), crom_shm::files::Durable::No)
 }
 
 // What `domain` declares now: its file and its seal. A file that cannot be read signs

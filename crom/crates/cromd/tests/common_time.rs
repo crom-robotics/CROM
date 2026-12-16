@@ -16,7 +16,7 @@
 //! how the clock is brought to it, and who the reference is.
 
 use cromd::common_time::{
-    decode_answer, encode_answer, follows, reference, steer, Estimator, Exchange, Peer, Steer, DRIFT_SPAN_NS,
+    decode_answer, encode_answer, follows, reference, steer, Estimator, Exchange, Peer, Steer, DRIFT_SPAN_NS, FIRST,
     MAX_DELAY_NS, MAX_DRIFT, MAX_SLEW, STEP_NS,
 };
 
@@ -78,6 +78,52 @@ fn how_fast_the_clocks_drift() {
     assert_eq!(wild.estimate().unwrap().drift, MAX_DRIFT);
 }
 
+// One answer alone may have waited long (a loaded machine): nothing is believed before
+// FIRST, and then the shortest of them, even when the long one came first (D-117).
+#[test]
+fn nothing_is_believed_before_the_first_answers() {
+    let mut e = Estimator::default();
+    assert!(e.add(exchange(S, 0.0, 35 * MS, 2 * MS)));
+    for i in 1..FIRST as i64 {
+        assert!(e.estimate().is_none() && !e.knows_enough(), "{i} answers");
+        assert!(e.add(exchange(S + i * 50 * MS, 0.0, 500_000, 500_000)));
+    }
+    assert!(e.knows_enough());
+    let est = e.estimate().unwrap();
+    let at = 2 * S as u64;
+    let truth = OFFSET + 2 * S;
+    assert!((est.at(at) - truth).abs() <= MS, "{} ns off", est.at(at) - truth);
+    assert!(est.uncertainty_ns <= MS, "±{}", est.uncertainty_ns);
+    e.clear();
+    assert!(!e.knows_enough() && e.estimate().is_none());
+}
+
+// A clock is set at once only for what the last answers all say, not for one gone wrong.
+#[test]
+fn a_jump_is_made_only_when_the_last_answers_agree() {
+    let showing = |mono: i64| OFFSET + mono;
+    let mut e = Estimator::default();
+    for i in 0..FIRST as i64 - 1 {
+        e.add(exchange(i * S, 0.0, MS, MS));
+    }
+    let mono = 10 * S;
+    assert!(!e.confirms(mono as u64, showing(mono) - 3 * S, STEP_NS), "not enough answers");
+    e.add(exchange(3 * S, 0.0, MS, MS));
+    // All say the clock is 3 s behind, or 3 s ahead.
+    assert!(e.confirms(mono as u64, showing(mono) - 3 * S, STEP_NS));
+    assert!(e.confirms(mono as u64, showing(mono) + 3 * S, STEP_NS));
+    // Close: no jump.
+    assert!(!e.confirms(mono as u64, showing(mono) - 30 * MS, STEP_NS));
+    // One recent answer of a reference 3 s away, three that agree with the clock: no jump.
+    let mut odd = Estimator::default();
+    for i in 0..FIRST as i64 - 1 {
+        odd.add(exchange(i * S, 0.0, MS, MS));
+    }
+    let far = exchange(3 * S, 0.0, MS, MS);
+    odd.add(Exchange { received: far.received + 3 * S, answered: far.answered + 3 * S, ..far });
+    assert!(!odd.confirms(mono as u64, showing(mono), STEP_NS));
+}
+
 #[test]
 fn answers_that_make_no_sense_are_let_go() {
     let mut e = Estimator::default();
@@ -133,7 +179,11 @@ fn a_clock_followed_this_way_agrees_with_the_reference() {
         let shown = showing_base + ((now - base_mono) as f64 * pace) as i64;
         assert!(shown > last_shown, "it never goes back");
         last_shown = shown;
-        let est = e.estimate().unwrap();
+        // Nothing believed until the first answers are in (D-117).
+        let Some(est) = e.estimate() else {
+            assert!(t < FIRST as i64);
+            continue;
+        };
         match steer(shown, est.at(now as u64), est.drift) {
             Steer::Pace { base, pace: p } => {
                 showing_base = base;

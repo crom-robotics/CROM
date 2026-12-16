@@ -220,22 +220,13 @@ impl Work {
         }
         let dir = self.dir.join("incidents");
         let path = dir.join(disk::incident_name(wall_ns, cause));
-        write_synced(&path, &bytes)?;
+        crom_shm::files::write_atomic(&path, &bytes, crom_shm::files::Durable::Yes)?;
         let all = disk::incidents(&self.dir);
         for old in all.iter().take(all.len().saturating_sub(self.kept)) {
             let _ = std::fs::remove_file(old);
         }
         sync_dir(&dir)
     }
-}
-
-// Written to a file of its own, synced, then put in place: never seen half written.
-fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let partial = path.with_extension("partial");
-    let mut f = File::create(&partial)?;
-    f.write_all(bytes)?;
-    f.sync_data()?;
-    std::fs::rename(&partial, path)
 }
 
 fn sync_dir(dir: &Path) -> std::io::Result<()> {

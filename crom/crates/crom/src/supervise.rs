@@ -88,9 +88,7 @@ impl Table {
     pub fn write(&self, domain: &Domain) -> std::io::Result<()> {
         let path = Self::path(domain);
         std::fs::create_dir_all(domain.shm_dir())?;
-        let tmp = path.with_extension("partial");
-        std::fs::write(&tmp, self.encode())?;
-        std::fs::rename(&tmp, &path)
+        crom_shm::files::write_atomic(&path, self.encode().as_bytes(), crom_shm::files::Durable::No)
     }
 
     /// Takes the table of `domain` away; nothing if there is none.

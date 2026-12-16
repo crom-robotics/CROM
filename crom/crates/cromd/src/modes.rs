@@ -447,8 +447,9 @@ impl Keeper {
 
     fn write_status(&self) {
         let path = self.domain.daemon_mode();
-        let tmp = path.with_extension("partial");
-        if let Err(e) = std::fs::write(&tmp, self.status.encode()).and_then(|()| std::fs::rename(&tmp, &path)) {
+        if let Err(e) =
+            crom_shm::files::write_atomic(&path, self.status.encode().as_bytes(), crom_shm::files::Durable::No)
+        {
             eprintln!("cromd: modes: cannot say the mode: {e}");
         }
     }

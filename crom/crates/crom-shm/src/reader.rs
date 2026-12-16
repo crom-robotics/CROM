@@ -18,6 +18,7 @@ use std::fs::OpenOptions;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
@@ -81,7 +82,7 @@ impl<'a> Sample<'a> {
 /// A reader of a slot. Maps the data segment read-only.
 pub struct Reader {
     paths: Paths,
-    data: Map,
+    data: Arc<Map>,
     geometry: Geometry,
     registry: Registry,
     nonce: u64,
@@ -94,6 +95,46 @@ pub struct Reader {
     // Where the death of the writer is said without a system call; `None` if it made none.
     lifeline: Option<crate::lifeline::Lifeline>,
     last_seq: u64,
+    // How many samples of this reader are lent out and not given back yet (D-115).
+    held: Arc<Lending>,
+}
+
+// The samples a reader lent, and the bell that rings when one comes back.
+#[derive(Default)]
+struct Lending {
+    out: std::sync::Mutex<u32>,
+    back: std::sync::Condvar,
+}
+
+/// A sample lent by a reader, kept as it is until dropped (D-115): its memory stays mapped,
+/// and the reader takes no other sample (its writer cannot write over this one) meanwhile. For
+/// whoever reads it in another thread later (what sends it out, without copying it).
+pub struct Held {
+    data: Arc<Map>,
+    offset: usize,
+    len: usize,
+    lending: Arc<Lending>,
+}
+
+impl AsRef<[u8]> for Held {
+    fn as_ref(&self) -> &[u8] {
+        // Pinned by the reader that lent it, which takes no other while this lives.
+        self.data.bytes(self.offset, self.len)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let mut out = self.lending.out.lock().unwrap_or_else(|e| e.into_inner());
+        *out = out.saturating_sub(1);
+        self.lending.back.notify_all();
+    }
+}
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Held").field("len", &self.len).finish()
+    }
 }
 
 impl std::fmt::Debug for Reader {
@@ -150,7 +191,7 @@ impl Reader {
             return Err(Error::Truncated);
         }
         // Read-only descriptor and mapping: this process cannot write the data.
-        let data = Map::new(&file, len, false)?;
+        let data = Arc::new(Map::new(&file, len, false)?);
         let geometry = validate(&data, name, type_hash)?;
         let header = data.view::<DataHeader>(0);
         let (nonce, writer_pid, writer_start) = (header.nonce, header.writer_pid, header.writer_start);
@@ -190,6 +231,7 @@ impl Reader {
             writer_start,
             lifeline,
             last_seq: 0,
+            held: Arc::default(),
         })
     }
 
@@ -235,6 +277,10 @@ impl Reader {
     ///
     /// Reports a corrupt segment as an error instead of hiding it.
     pub fn try_get(&mut self) -> Result<Option<Sample<'_>>> {
+        // A sample lent out stays pinned until it comes back (D-115).
+        if self.is_holding() {
+            return Err(Error::Held);
+        }
         let Some(word) = protocol::pin(&self.header().latest, self.hazard()) else {
             return Ok(None);
         };
@@ -408,9 +454,43 @@ impl Reader {
         self.hazard.view::<HazHeader>(0).rejected.fetch_add(1, Relaxed);
     }
 
-    /// Releases the pinned buffer without reading a new one.
+    /// Releases the pinned buffer without reading a new one. Nothing while a sample is lent.
     pub fn release(&mut self) {
-        protocol::unpin(self.hazard());
+        if !self.is_holding() {
+            protocol::unpin(self.hazard());
+        }
+    }
+
+    /// Lends the sample pinned by the last `get` (D-115): it stays as it is, and this reader
+    /// takes no other, until the [`Held`] is dropped. `None` when nothing is pinned.
+    pub fn hold(&self) -> Option<Held> {
+        let idx = match self.hazard().load(SeqCst) {
+            NO_HAZARD => return None,
+            idx => u32::try_from(idx).ok().filter(|idx| *idx < self.geometry.n_buffers)?,
+        };
+        // Validated when it was pinned, and unmodified since.
+        let header = self.data.read::<BufHeader>(self.geometry.buf_offset(idx));
+        let len = usize::try_from(header.len).ok().filter(|len| *len <= self.geometry.capacity)?;
+        *self.held.out.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        Some(Held {
+            data: self.data.clone(),
+            offset: self.geometry.payload_offset(idx),
+            len,
+            lending: self.held.clone(),
+        })
+    }
+
+    /// Whether a sample it lent is still out.
+    #[must_use]
+    pub fn is_holding(&self) -> bool {
+        *self.held.out.lock().unwrap_or_else(|e| e.into_inner()) > 0
+    }
+
+    /// Waits until every sample it lent is back, at most `timeout`: whether they are.
+    pub fn wait_given_back(&self, timeout: Duration) -> bool {
+        let out = self.held.out.lock().unwrap_or_else(|e| e.into_inner());
+        let (out, _) = self.held.back.wait_timeout_while(out, timeout, |n| *n > 0).unwrap_or_else(|e| e.into_inner());
+        *out == 0
     }
 
     /// Index of the pinned buffer, if any.
@@ -461,6 +541,9 @@ impl Reader {
 
 impl Drop for Reader {
     fn drop(&mut self) {
+        // What it lent is read from its buffer: kept pinned a while for it to come back (the
+        // memory stays mapped anyway; this keeps its writer off it).
+        let _ = self.wait_given_back(Duration::from_secs(1));
         protocol::unpin(self.hazard());
         // Fails only if the entry was reclaimed; nothing else to undo then.
         self.registry.free(self.index, self.word);

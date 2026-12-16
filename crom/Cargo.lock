@@ -28,6 +28,7 @@ name = "crom-core"
 version = "0.0.1"
 dependencies = [
  "crom-idl",
+ "crom-shm",
 ]
 
 [[package]]

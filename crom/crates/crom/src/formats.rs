@@ -53,15 +53,7 @@ fn read(path: &Path) -> Option<u32> {
 
 // Writes it whole, in place of what was there; only for this user, as all of the domain.
 fn write(path: &Path, format: u32) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let tmp = path.with_extension(format!("{}.partial", std::process::id()));
-    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-    file.write_all(format!("{format}\n").as_bytes())?;
-    drop(file);
-    let done = std::fs::rename(&tmp, path);
-    let _ = std::fs::remove_file(&tmp);
-    done
+    crom_shm::files::write_atomic(path, format!("{format}\n").as_bytes(), crom_shm::files::Durable::No)
 }
 
 // Whether a process alive uses the domain: its daemon, a component with ports, or one with

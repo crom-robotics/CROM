@@ -40,6 +40,9 @@ pub enum Error {
     },
     /// The file is shorter than its header claims.
     Truncated,
+    /// A sample of this reader is still held by somebody it was lent to (D-115): no other is
+    /// taken until it is given back.
+    Held,
     /// The segment contents are inconsistent.
     Corrupt(&'static str),
     /// The segment belongs to a slot with another name.
@@ -73,6 +76,7 @@ impl fmt::Display for Error {
             Self::BadMagic => write!(f, "not a CROM segment"),
             Self::BadVersion { found } => write!(f, "unsupported segment version {found}"),
             Self::Truncated => write!(f, "segment file is truncated"),
+            Self::Held => write!(f, "a sample of this reader is still held: it is given back first"),
             Self::Corrupt(why) => write!(f, "corrupt segment: {why}"),
             Self::NameMismatch => write!(f, "segment belongs to another slot"),
             Self::TypeMismatch => write!(f, "slot holds another type"),

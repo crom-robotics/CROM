@@ -196,6 +196,28 @@ int crom_z_put(crom_z_publisher *p, const uint8_t *payload, size_t payload_len,
   return z_publisher_put(z_loan(p->publisher), z_move(body), &options) < 0 ? -1 : 0;
 }
 
+int crom_z_put_lent(crom_z_publisher *p, const uint8_t *payload, size_t payload_len,
+                    const uint8_t *att, size_t att_len,
+                    void (*released)(void *data, void *context), void *context) {
+  z_owned_bytes_t body;
+  if (z_bytes_from_buf(&body, (uint8_t *)payload, payload_len, released, context) < 0) {
+    /* Zenoh did not take it: said here, so that it is said exactly once. */
+    released((void *)payload, context);
+    return -1;
+  }
+  z_publisher_put_options_t options;
+  z_publisher_put_options_default(&options);
+  z_owned_bytes_t attachment;
+  if (att != NULL) {
+    if (z_bytes_copy_from_buf(&attachment, att, att_len) < 0) {
+      z_drop(z_move(body));
+      return -1;
+    }
+    options.attachment = z_move(attachment);
+  }
+  return z_publisher_put(z_loan(p->publisher), z_move(body), &options) < 0 ? -1 : 0;
+}
+
 void crom_z_undeclare_publisher(crom_z_publisher *p) {
   if (p == NULL) {
     return;
