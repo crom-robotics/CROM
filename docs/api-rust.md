@@ -506,6 +506,11 @@ The cycles of an instant run one at a time, in the order of the names of their
 components, and `run_due` returns when all have ended, with the instant the next one is
 due at. The same inputs give the same run, bit by bit.
 
+A source that follows another time and drives it when it can (the daemon with a world of
+Gazebo, `crom clock pin gazebo`) goes from one to the other without letting the clock go:
+`Lockstep::take_over(driver, &domain, now)` takes a `ClockDriver` into lockstep, and
+`into_driver()` gives it back, the cycles free again.
+
 ## Transforms: TF
 
 ```rust

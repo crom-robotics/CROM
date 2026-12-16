@@ -497,6 +497,22 @@ impl Session {
         self.query(key, None, payload, attachment, timeout, false, callback)
     }
 
+    /// Like [`Session::get`], to every queryable whose key meets `key`, complete or not: a
+    /// service of ROS 2 whose type is known and its hash is not (`.../<type>/*`).
+    pub fn get_any<F>(
+        &self,
+        key: &str,
+        payload: &[u8],
+        attachment: Option<&[u8]>,
+        timeout: Option<std::time::Duration>,
+        callback: F,
+    ) -> Result<(), SessionError>
+    where
+        F: Fn(Reply<'_>) + Send + Sync + 'static,
+    {
+        self.query(key, None, payload, attachment, timeout, true, callback)
+    }
+
     /// Asks every queryable of `key`, complete or not, for what it keeps, with the
     /// `parameters` of a selector (the text after its `?`), and takes answers on any
     /// key: what a subscriber does to get what was published before it arrived.

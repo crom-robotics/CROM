@@ -563,6 +563,12 @@ fn the_trace_commands() {
     assert_eq!(words("clock pin system"), Ok(Command::ClockPin(Some("system".into()))));
     assert_eq!(words("clock unpin"), Ok(Command::ClockPin(None)));
     assert!(words("clock pin").is_err() && words("clock pin replay").is_err());
+    // A world of Gazebo, driven in lockstep: 'default' unless named, with a name of ROS 2.
+    assert_eq!(words("clock pin gazebo"), Ok(Command::ClockPin(Some("gazebo".into()))));
+    assert_eq!(words("clock pin gazebo small_house"), Ok(Command::ClockPin(Some("gazebo small_house".into()))));
+    let wrong = words("clock pin gazebo 2house").unwrap_err();
+    assert!(wrong.contains("not the name of a world"), "{wrong}");
+    assert!(words("clock pin gazebo a/b").is_err() && words("clock pin gazebo a b").is_err());
     assert_eq!(
         words("trace stats"),
         Ok(Command::Trace { action: TraceAction::Stats { json: false }, seconds: None, file: None, machine: None })
@@ -792,6 +798,10 @@ fn a_pin_needs_a_daemon_that_keeps_it() {
     );
     std::fs::write(domain.daemon_clock(), "auto: the system's\n").unwrap();
     assert!(!crom_cli::clock_report(&domain).unwrap().contains("Clocks outside"));
+    let said = crom_cli::clock_pin(&domain, Some("gazebo small_house")).unwrap();
+    assert!(said.contains("pinned to gazebo world 'small_house', driven in lockstep"), "{said}");
+    assert_eq!(std::fs::read_to_string(domain.daemon_clock_pin()).unwrap(), "gazebo small_house\n");
+    assert!(crom_cli::clock_pin(&domain, Some("gazebo")).unwrap().contains("gazebo world 'default'"));
     assert!(crom_cli::clock_pin(&domain, None).unwrap().contains("follows /clock"));
     assert!(!domain.daemon_clock_pin().exists());
     assert!(crom_cli::clock_pin(&domain, None).is_ok(), "unpinned twice is no error");

@@ -81,10 +81,13 @@ pub struct GatewayConfig {
     pub security: Option<crom_core::security::SessionSource>,
     /// What may leave and enter the machine; by default everything (D-77).
     pub policy: crate::policy::Policy,
+    /// How long a world of Gazebo driven in lockstep may take to answer or to reach an
+    /// instant, and the cycles to run theirs (D-62 (2)).
+    pub conduct_patience: Duration,
 }
 
 /// Which clock the domain keeps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClockPolicy {
     /// The one of `/clock` while a node publishes it, as a node of ROS 2 with
     /// `use_sim_time` does; the one of the system otherwise.
@@ -93,15 +96,24 @@ pub enum ClockPolicy {
     System,
     /// The one of `/clock`: it stands still at zero until somebody says what time it is.
     Sim,
+    /// The one of a world of Gazebo, driven by the daemon in lockstep with the cycles
+    /// (D-62 (2)): the world runs to the next instant a cycle is due, and waits for it.
+    Gazebo(String),
 }
 
 impl ClockPolicy {
-    /// The policy a pin names: `system` or `sim`.
+    /// The policy a pin names: `system`, `sim`, or `gazebo` with the name of its world
+    /// (`gazebo:<world>` or `gazebo <world>`; `default` if none).
     pub fn from_pin(text: &str) -> Option<Self> {
-        match text.trim() {
+        let text = text.trim();
+        match text {
             "system" => Some(ClockPolicy::System),
             "sim" => Some(ClockPolicy::Sim),
-            _ => None,
+            "gazebo" => Some(ClockPolicy::Gazebo("default".into())),
+            _ => {
+                let world = text.strip_prefix("gazebo")?.strip_prefix([':', ' '])?.trim();
+                crate::conduct::valid_world(world).then(|| ClockPolicy::Gazebo(world.into()))
+            }
         }
     }
 }
@@ -109,6 +121,10 @@ impl ClockPolicy {
 // How long `/clock` may be missing from the graph before the clock is the system's again:
 // what is announced comes and goes for a moment while the graph is discovered.
 const CLOCK_GRACE: Duration = Duration::from_secs(2);
+// How long after a world of Gazebo could not be driven it is tried again.
+const CONDUCT_RETRY: Duration = Duration::from_secs(5);
+// The number of the daemon as a client of the world it drives.
+const CONDUCT_ENTITY: u32 = u32::MAX - 1;
 
 impl GatewayConfig {
     /// Default settings: told when records change (D-96) and looked at every second anyway,
@@ -127,6 +143,7 @@ impl GatewayConfig {
             network: String::new(),
             security: None,
             policy: crate::policy::Policy::default(),
+            conduct_patience: crate::conduct::PATIENCE,
         }
     }
 }
@@ -330,6 +347,10 @@ impl Gateway {
             clock,
             sim_clock: None,
             clock_missing: None,
+            conductor: None,
+            conduct_failed: None,
+            outflow: Arc::default(),
+            arrivals: Arc::default(),
             clock_status: String::new(),
             sources_written: None,
             kept_readers: BTreeSet::new(),
@@ -474,9 +495,15 @@ struct State {
     clock: Arc<crom_shm::ClockReader>,
     // While the clock follows `/clock`; dropped, it is the one of the system again.
     // Before the session.
-    sim_clock: Option<Subscriber>,
+    sim_clock: Option<SimClock>,
     // Since when no node publishes `/clock`.
     clock_missing: Option<Instant>,
+    // Driving a world of Gazebo (D-62 (2)); when it last failed, and why, said once.
+    conductor: Option<crate::conduct::Conductor>,
+    conduct_failed: Option<(Instant, String)>,
+    // What the forwarders sent and what came in, for the conductor.
+    outflow: Arc<crate::conduct::Outflow>,
+    arrivals: Arc<crate::conduct::Arrivals>,
     // What the daemon says of the clock, as it last said it.
     clock_status: String,
     // When what the clocks outside do was last written.
@@ -632,8 +659,9 @@ impl State {
         let pinned = std::fs::read_to_string(self.config.domain.daemon_clock_pin())
             .ok()
             .and_then(|text| ClockPolicy::from_pin(&text));
-        let policy = pinned.unwrap_or(self.config.clock);
+        let policy = pinned.clone().unwrap_or_else(|| self.config.clock.clone());
         let publisher = self.clock_publisher();
+        let driving = self.sync_conductor(&policy);
         match &publisher {
             Some(_) => self.clock_missing = None,
             None => {
@@ -645,13 +673,16 @@ impl State {
             ClockPolicy::Sim => true,
             ClockPolicy::System => false,
             ClockPolicy::Auto => publisher.is_some() || (self.sim_clock.is_some() && !gone),
+            // While it cannot be driven, its time is followed.
+            // Its conductor follows `/clock` itself while it cannot drive the world.
+            ClockPolicy::Gazebo(_) => false,
         };
         let mut taken = false;
         if want && self.sim_clock.is_none() {
             // A simulator gives the time: the common one gives way.
             self.common.let_go();
             match follow_clock(&self.session, &self.config.domain, gid_prefix(&self.zid)) {
-                Ok(subscriber) => self.sim_clock = Some(subscriber),
+                Ok(following) => self.sim_clock = Some(following),
                 // A recording played with its clock drives it: it is left alone.
                 Err(None) => taken = true,
                 Err(Some(e)) => self.problem("clock".into(), &format!("cannot follow /clock: {e}")),
@@ -661,7 +692,8 @@ impl State {
         }
         let from = publisher.as_deref().map_or(String::new(), |node| format!(", from {node}"));
         let how = if pinned.is_some() { "pinned" } else { "auto" };
-        let status = match (policy, self.sim_clock.is_some(), taken) {
+        let status = match (&policy, self.sim_clock.is_some(), taken) {
+            _ if driving.is_some() => driving.unwrap_or_default(),
             (_, _, true) => format!("{how}: /clock{from} is not followed: another source drives the clock"),
             (ClockPolicy::System, _, _) if publisher.is_some() => {
                 format!("pinned to the system's: /clock{from} is ignored")
@@ -691,6 +723,58 @@ impl State {
             self.clock_status = status;
             self.sources_written = Some(Instant::now());
         }
+    }
+
+    // With a world of Gazebo to drive, the conductor: started, said when it ends, tried again
+    // a while later. What the clock does, while it drives.
+    fn sync_conductor(&mut self, policy: &ClockPolicy) -> Option<String> {
+        let ClockPolicy::Gazebo(world) = policy else {
+            self.conductor = None;
+            self.conduct_failed = None;
+            return None;
+        };
+        if let Some(end) = self.conductor.as_mut().and_then(crate::conduct::Conductor::ended) {
+            self.conductor = None;
+            self.failed_to_drive(world, end.err().unwrap_or_else(|| "it stopped".into()));
+        }
+        let due = self.conduct_failed.as_ref().map_or(true, |(at, _)| at.elapsed() >= CONDUCT_RETRY);
+        if self.conductor.is_none() && due {
+            // The conductor takes the clock from whoever follows `/clock`, without letting
+            // it go: no reader sees the clock of the system in between.
+            let held = self.sim_clock.take().and_then(SimClock::into_driver);
+            self.common.let_go();
+            let own = gid_prefix(&self.zid);
+            let prefix = format!("{}/clock/", self.config.domain.id());
+            let context = crate::conduct::Context {
+                session: self.session.clone(),
+                domain: self.config.domain.clone(),
+                world: world.clone(),
+                gid: gid(&self.zid, CONDUCT_ENTITY),
+                outflow: self.outflow.clone(),
+                arrivals: self.arrivals.clone(),
+                patience: self.config.conduct_patience,
+                clock_key: format!("{prefix}**"),
+                driver: held,
+                read_clock: Box::new(move |s| clock_time(&prefix, own, s)),
+            };
+            match crate::conduct::Conductor::start(context) {
+                Ok(conductor) => self.conductor = Some(conductor),
+                Err(e) => self.failed_to_drive(world, e),
+            }
+        }
+        match (&self.conductor, &self.conduct_failed) {
+            (Some(conductor), _) => Some(conductor.status()),
+            (None, Some((_, why))) => Some(format!("cannot drive gazebo world '{world}': {why}")),
+            (None, None) => None,
+        }
+    }
+
+    // Said once for each reason: tried again every few seconds, it would fill the log.
+    fn failed_to_drive(&mut self, world: &str, why: String) {
+        if self.conduct_failed.as_ref().map_or(true, |(_, before)| *before != why) {
+            eprintln!("cromd: clock: cannot drive gazebo world '{world}': {why}; tries again every {CONDUCT_RETRY:?}");
+        }
+        self.conduct_failed = Some((Instant::now(), why));
     }
 
     // Valid records of live processes, and the records of dead ones (already removed from disk).
@@ -1048,6 +1132,7 @@ impl State {
                 gid: gid(&self.zid, entity_id),
                 stop: stop.clone(),
                 counters: self.counters.clone(),
+                outflow: self.outflow.clone(),
             };
             match std::thread::Builder::new().name("cromd-forward".into()).spawn(move || job.run()) {
                 Ok(thread) => {
@@ -1117,6 +1202,7 @@ impl State {
                 interfaces: self.config.interfaces.clone(),
                 clocks: self.outside_clocks.clone(),
                 headers: Mutex::new(Headers::Unknown),
+                arrivals: self.arrivals.clone(),
             });
             let live = sink.clone();
             match self.session.declare_subscriber_raw(&key, move |s| {
@@ -1286,6 +1372,8 @@ struct Forwarder {
     gid: [u8; 16],
     stop: Arc<crom_shm::Stop>,
     counters: Arc<Counters>,
+    // How far it went, for whoever drives a simulator (D-62 (2)).
+    outflow: Arc<crate::conduct::Outflow>,
 }
 
 impl Forwarder {
@@ -1293,11 +1381,16 @@ impl Forwarder {
         let mut reader: Option<SlotReader> = None;
         let mut sequence = 0i64;
         let Ok(slot) = crom_shm::slot_name(&self.record.topic, &self.record.slot) else { return };
+        let flow = self.outflow.flow(self.base.clone(), slot.clone(), self.record.type_hash.0);
         while !self.stop.stopped() {
             let Some(r) = reader.as_mut() else {
                 // A volatile topic starts from now; a latched one sends what it holds.
                 match SlotReader::connect(&self.base, &slot, &self.record.type_hash.0, self.record.transient_local) {
-                    Some(r) => reader = Some(r),
+                    Some(r) => {
+                        // What was there before it came is not for it to send.
+                        self.outflow.forwarded(&flow, r.taken());
+                        reader = Some(r);
+                    }
                     None => crate::services::until_slots_change(&self.base, &self.stop),
                 }
                 continue;
@@ -1315,6 +1408,7 @@ impl Forwarder {
                     self.counters.errors.fetch_add(1, Ordering::SeqCst);
                 }
             });
+            self.outflow.forwarded(&flow, r.taken());
             // If the writer is gone, so will be its record, and this forwarder.
             if read.is_err() || !r.writer_alive() {
                 reader = None;
@@ -1358,6 +1452,8 @@ struct InboundSink {
     headers: Mutex<Headers>,
     // Whether it was said that its slot cannot be made: said once, never silent.
     told: std::sync::atomic::AtomicBool,
+    // The stamps of what came, while a simulator is driven (D-62 (2)).
+    arrivals: Arc<crate::conduct::Arrivals>,
 }
 
 /// The type of `/clock` as it appears in the key its samples travel on.
@@ -1391,6 +1487,21 @@ fn say(changes: &[Change]) {
 /// The header whose stamps are moved to the clock of this machine.
 const HEADER_TYPE: &str = "std_msgs/msg/Header";
 
+// The clock of the domain following `/clock`; dropped, it is the one of the system again.
+struct SimClock {
+    // Dropped first: no sample moves the clock once it is handed over.
+    subscriber: Option<Subscriber>,
+    driver: Arc<Mutex<Option<crom::ClockDriver>>>,
+}
+
+impl SimClock {
+    // The clock it holds, for another to drive, standing where it is.
+    fn into_driver(mut self) -> Option<crom::ClockDriver> {
+        self.subscriber = None;
+        self.driver.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
 // Makes the clock of the domain follow `/clock`: it stands still at zero until somebody
 // says what time it is, and advances when they say so, as in ROS 2. `Err(None)` if the
 // clock already has a source.
@@ -1398,44 +1509,47 @@ fn follow_clock(
     session: &Session,
     domain: &Domain,
     own: [u8; GID_SESSION_LEN],
-) -> Result<Subscriber, Option<GatewayError>> {
-    let shm = |e: crom_shm::Error| Some(GatewayError::Io(std::io::Error::other(e.to_string())));
-    let driver = crom_shm::ClockWriter::claim(domain.shm_dir(), crom_shm::ClockSource::Simulation, 0, 0.0)
-        .map_err(shm)?
+) -> Result<SimClock, Option<GatewayError>> {
+    let failed = |e: crom::Error| Some(GatewayError::Io(std::io::Error::other(e.to_string())));
+    let driver = crom::ClockDriver::claim(domain, crom::ClockSource::Simulation, crom::Time::ZERO, 0.0)
+        .map_err(failed)?
         .ok_or(None)?;
-    let driver = Mutex::new(driver);
+    let driver = Arc::new(Mutex::new(Some(driver)));
+    let held = driver.clone();
     let prefix = format!("{}/clock/", domain.id());
-    session
+    let subscriber = session
         .declare_subscriber(&format!("{prefix}**"), move |s| {
-            // Only the topic `/clock` itself, with its type, and what somebody said.
-            let is_clock = s.key.strip_prefix(prefix.as_str()).is_some_and(|rest| rest.starts_with(CLOCK_DDS_TYPE));
-            if !is_clock || s.kind != SampleKind::Put {
-                return;
+            if let Some(now) = clock_time(&prefix, own, &s) {
+                if let Some(driver) = held.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                    driver.set(crom::Time::from_nanos(now), 0.0);
+                }
             }
-            // What a component of this machine says about time it says to the clock itself.
-            let ours = s.attachment.and_then(|a| Attachment::decode(a).ok());
-            if ours.is_some_and(|a| a.gid[..GID_SESSION_LEN] == own) {
-                return;
-            }
-            // A `rosgraph_msgs/msg/Clock`: the CDR header, seconds and nanoseconds.
-            let (Some(header), Some(sec), Some(nanosec)) =
-                (s.payload.get(..4), s.payload.get(4..8), s.payload.get(8..12))
-            else {
-                return;
-            };
-            let read = |b: &[u8]| <[u8; 4]>::try_from(b).unwrap_or_default();
-            let little = header[1] & 1 == 1;
-            let (sec, nanosec) = match little {
-                true => (i32::from_le_bytes(read(sec)), u32::from_le_bytes(read(nanosec))),
-                false => (i32::from_be_bytes(read(sec)), u32::from_be_bytes(read(nanosec))),
-            };
-            if nanosec >= 1_000_000_000 {
-                return;
-            }
-            let now = i64::from(sec) * 1_000_000_000 + i64::from(nanosec);
-            driver.lock().unwrap_or_else(|e| e.into_inner()).set(now, 0.0);
         })
-        .map_err(|e| Some(GatewayError::Session(e)))
+        .map_err(|e| Some(GatewayError::Session(e)))?;
+    Ok(SimClock { subscriber: Some(subscriber), driver })
+}
+
+// The time a sample under `prefix` (`<domain>/clock/`) says, if it is one of `/clock` itself,
+// with its type, and somebody outside said it.
+fn clock_time(prefix: &str, own: [u8; GID_SESSION_LEN], s: &crom_zenoh::session::Sample<'_>) -> Option<i64> {
+    let is_clock = s.key.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(CLOCK_DDS_TYPE));
+    if !is_clock || s.kind != SampleKind::Put {
+        return None;
+    }
+    // What a component of this machine says about time it says to the clock itself.
+    let ours = s.attachment.and_then(|a| Attachment::decode(a).ok());
+    if ours.is_some_and(|a| a.gid[..GID_SESSION_LEN] == own) {
+        return None;
+    }
+    // A `rosgraph_msgs/msg/Clock`: the CDR header, seconds and nanoseconds.
+    let (header, sec, nanosec) = (s.payload.get(..4)?, s.payload.get(4..8)?, s.payload.get(8..12)?);
+    let read = |b: &[u8]| <[u8; 4]>::try_from(b).unwrap_or_default();
+    let little = header[1] & 1 == 1;
+    let (sec, nanosec) = match little {
+        true => (i32::from_le_bytes(read(sec)), u32::from_le_bytes(read(nanosec))),
+        false => (i32::from_be_bytes(read(sec)), u32::from_be_bytes(read(nanosec))),
+    };
+    (nanosec < 1_000_000_000).then(|| i64::from(sec) * 1_000_000_000 + i64::from(nanosec))
 }
 
 /// Memory the last messages of an external topic may take, at most.
@@ -1497,6 +1611,7 @@ impl InboundSink {
             return;
         };
         // A message larger than the slot makes it larger: nothing is dropped for its size.
+        let mut first = None;
         let published = slot.publish(len, stamp, |buffer| {
             if !fill(buffer) {
                 return false;
@@ -1504,8 +1619,14 @@ impl InboundSink {
             if let (Some(a), Some(_)) = (&attachment, offset) {
                 self.move_stamps(buffer, a, live);
             }
+            if self.arrivals.active() {
+                first = self.headers_in(buffer).first().and_then(|at| timeline::stamp_at(buffer, *at));
+            }
             true
         });
+        if let (Ok(Some(_)), Some(first)) = (&published, first) {
+            self.arrivals.note(&self.record.topic, first);
+        }
         let counter = match published {
             Ok(Some(_)) => &self.counters.forwarded_in,
             // Larger than any message of its type, or than what may come from outside.
@@ -1519,28 +1640,31 @@ impl InboundSink {
     // Moves the stamps of the headers of a sample to this machine's clock, when its
     // publisher's goes by another one (see `timeline`): by the offset of that clock, the
     // same for every topic that comes from it.
-    fn move_stamps(&self, bytes: &mut [u8], attachment: &Attachment, live: bool) {
-        let found = {
-            let mut headers = self.headers.lock().unwrap_or_else(|e| e.into_inner());
-            // A definition that could not be read (being installed, or written at that very
-            // moment) is read again a while later, not given up for good.
-            let retry = match &*headers {
-                Headers::Unknown => true,
-                Headers::Missing(since) => since.elapsed() >= HEADERS_RETRY,
-                Headers::Known(_) => false,
-            };
-            if retry {
-                let mut registry = crom_idl::Registry::new(self.interfaces.clone());
-                *headers = match crom_idl::cdr::Codec::new(&mut registry, &self.record.ros_type) {
-                    Ok(codec) => Headers::Known(codec),
-                    Err(_) => Headers::Missing(Instant::now()),
-                };
-            }
-            match &*headers {
-                Headers::Known(codec) => codec.find(bytes, HEADER_TYPE).unwrap_or_default(),
-                _ => return,
-            }
+    // Where the headers of a message of this topic are.
+    fn headers_in(&self, bytes: &[u8]) -> Vec<usize> {
+        let mut headers = self.headers.lock().unwrap_or_else(|e| e.into_inner());
+        // A definition that could not be read (being installed, or written at that very
+        // moment) is read again a while later, not given up for good.
+        let retry = match &*headers {
+            Headers::Unknown => true,
+            Headers::Missing(since) => since.elapsed() >= HEADERS_RETRY,
+            Headers::Known(_) => false,
         };
+        if retry {
+            let mut registry = crom_idl::Registry::new(self.interfaces.clone());
+            *headers = match crom_idl::cdr::Codec::new(&mut registry, &self.record.ros_type) {
+                Ok(codec) => Headers::Known(codec),
+                Err(_) => Headers::Missing(Instant::now()),
+            };
+        }
+        match &*headers {
+            Headers::Known(codec) => codec.find(bytes, HEADER_TYPE).unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn move_stamps(&self, bytes: &mut [u8], attachment: &Attachment, live: bool) {
+        let found = self.headers_in(bytes);
         if found.is_empty() {
             return;
         }

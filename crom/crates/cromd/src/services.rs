@@ -100,6 +100,11 @@ impl SlotReader {
         self.reader.writer_alive()
     }
 
+    /// The number of the last message handed out.
+    pub(crate) fn taken(&self) -> u64 {
+        self.taken
+    }
+
     /// Calls `f(message, timestamp)` with every message not handed out yet, oldest
     /// first. `Err` when the slot is gone: nothing more will come from it.
     pub(crate) fn read(&mut self, mut f: impl FnMut(&[u8], i64)) -> Result<(), crom_shm::Error> {

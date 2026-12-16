@@ -43,7 +43,7 @@ fn seconds(variable: &str) -> Option<f64> {
 }
 
 fn main() {
-    let usage = "usage: cromd [--autostarted] [--clock auto|system|sim] [--time-reference] \
+    let usage = "usage: cromd [--autostarted] [--clock auto|system|sim|gazebo[:<world>]] [--time-reference] \
                  [--pretend-clock-offset MS] [--export NAMES] [--import NAMES] [--sealed FILE [--machine M]]";
     let (mut autostarted, mut clock, mut reference, mut pretend) = (false, ClockPolicy::Auto, false, 0i64);
     let mut policy = cromd::policy::Policy::default();
@@ -104,7 +104,7 @@ fn main() {
                 }
                 other => {
                     let given = other.map_or("nothing".to_string(), |o| format!("'{o}'"));
-                    eprintln!("cromd: --clock takes auto, system or sim, not {given} ({usage})");
+                    eprintln!("cromd: --clock takes auto, system, sim or gazebo[:<world>], not {given} ({usage})");
                     std::process::exit(2);
                 }
             },

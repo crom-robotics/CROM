@@ -148,6 +148,9 @@ usage: crom <command>
   clock pin system|sim              keep the clock of the domain the system's, or /clock's,
                                     while its cromd lives (by default it follows /clock
                                     while a node publishes it)
+  clock pin gazebo [<world>]        drive the world of Gazebo (default: 'default') in lockstep
+                                    with the cycles: it runs to the next instant a cycle is
+                                    due and waits for them (its control service bridged)
   clock unpin                       back to following /clock while a node publishes it
   bag info <file>                   what a recording holds
   topic info <topic>                type, publishers and subscribers of a topic
@@ -1038,8 +1041,14 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             Ok(Command::Run(machine, args))
         }
         ["clock"] => Ok(Command::Clock),
-        ["clock", "pin", which @ ("system" | "sim")] => Ok(Command::ClockPin(Some((*which).to_string()))),
-        ["clock", "pin", ..] => Err("clock pin takes system or sim".to_string()),
+        ["clock", "pin", which @ ("system" | "sim" | "gazebo")] => Ok(Command::ClockPin(Some((*which).to_string()))),
+        ["clock", "pin", "gazebo", world] if world_name(world) => {
+            Ok(Command::ClockPin(Some(format!("gazebo {world}"))))
+        }
+        ["clock", "pin", "gazebo", world] => {
+            Err(format!("'{world}' is not the name of a world (letters, digits and '_', not starting with a digit)"))
+        }
+        ["clock", "pin", ..] => Err("clock pin takes system, sim or gazebo [<world>]".to_string()),
         ["clock", "unpin"] => Ok(Command::ClockPin(None)),
         ["node", "list"] => Ok(Command::NodeList),
         ["topic", "list"] => Ok(Command::TopicList { with_types: false }),
@@ -1110,8 +1119,15 @@ pub fn clock_report(domain: &Domain) -> Result<String, String> {
     Ok(out)
 }
 
-/// `crom clock pin system|sim` and `crom clock unpin`: what the daemon of `domain` keeps
-/// the clock with, for as long as it lives.
+// Whether `world` can name a world of Gazebo in a name of ROS 2.
+fn world_name(world: &str) -> bool {
+    let mut chars = world.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// `crom clock pin system|sim|gazebo [<world>]` and `crom clock unpin`: what the daemon of
+/// `domain` keeps the clock with, for as long as it lives.
 pub fn clock_pin(domain: &Domain, pin: Option<&str>) -> Result<String, String> {
     if !crom_shm::FileLock::is_held(&domain.daemon_lock()).unwrap_or(false) {
         return Err(format!(
@@ -1129,7 +1145,12 @@ pub fn clock_pin(domain: &Domain, pin: Option<&str>) -> Result<String, String> {
     let said = match pin {
         Some(which) => {
             std::fs::write(&path, format!("{which}\n")).map_err(|e| format!("cannot pin the clock: {e}"))?;
-            Ok(format!("the clock of domain {} is pinned to {which} while its cromd lives\n", domain.id()))
+            let what = match which.strip_prefix("gazebo").map(str::trim) {
+                Some("") => "gazebo world 'default', driven in lockstep".to_string(),
+                Some(world) => format!("gazebo world '{world}', driven in lockstep"),
+                None => which.to_string(),
+            };
+            Ok(format!("the clock of domain {} is pinned to {what} while its cromd lives\n", domain.id()))
         }
         None => {
             match std::fs::remove_file(&path) {

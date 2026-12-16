@@ -131,7 +131,8 @@ impl ClockDriver {
 /// of theirs). A program with a loop of its own reads and writes when it pleases.
 #[derive(Debug)]
 pub struct Lockstep {
-    driver: ClockWriter,
+    // Held from the claim until it is given back (`into_driver`).
+    driver: Option<ClockWriter>,
     status_dir: PathBuf,
     watched: BTreeMap<PathBuf, StatusWatch>,
     now_ns: i64,
@@ -160,13 +161,35 @@ impl Lockstep {
         else {
             return Ok(None);
         };
-        Ok(Some(Lockstep {
-            driver,
+        Ok(Some(Lockstep::with(driver, domain, now)))
+    }
+
+    /// Takes the clock that `driver` drives into lockstep, standing at `now`, without
+    /// letting it go: nobody else can take it in between, and no reader sees the clock of
+    /// the system for a moment. What follows a simulator does this once it can drive it.
+    pub fn take_over(driver: ClockDriver, domain: &Domain, now: Time) -> Self {
+        let ClockDriver(writer) = driver;
+        writer.set(now.nanos(), 0.0);
+        writer.set_lockstep(true);
+        Lockstep::with(writer, domain, now)
+    }
+
+    /// Lets the cycles run on their own again, and gives back the clock, standing where it
+    /// is: the way back of [`Lockstep::take_over`].
+    pub fn into_driver(mut self) -> Option<ClockDriver> {
+        let writer = self.driver.take()?;
+        writer.set_lockstep(false);
+        Some(ClockDriver(writer))
+    }
+
+    fn with(driver: ClockWriter, domain: &Domain, now: Time) -> Self {
+        Lockstep {
+            driver: Some(driver),
             status_dir: domain.status_dir(),
             watched: BTreeMap::new(),
             now_ns: now.nanos(),
             patience: DEFAULT_LOCKSTEP_PATIENCE,
-        }))
+        }
     }
 
     /// How long a cycle may take to answer or to end its step: see
@@ -184,13 +207,17 @@ impl Lockstep {
     /// be published first, and then [`Lockstep::run_due`] lets the cycles see it. An
     /// instant before the current one is a reset of time.
     pub fn advance(&mut self, now: Time) {
-        self.driver.set(now.nanos(), 0.0);
+        if let Some(driver) = &self.driver {
+            driver.set(now.nanos(), 0.0);
+        }
         self.now_ns = now.nanos();
     }
 
     /// Starts time again at `now`: cycles and buffers start afresh.
     pub fn reset(&mut self, now: Time) {
-        self.driver.reset(now.nanos(), 0.0);
+        if let Some(driver) = &self.driver {
+            driver.reset(now.nanos(), 0.0);
+        }
         self.now_ns = now.nanos();
     }
 
@@ -215,7 +242,8 @@ impl Lockstep {
         let begun = Instant::now();
         let mut spins = 0u32;
         loop {
-            let sequence = self.driver.state().sequence();
+            let Some(driver) = &self.driver else { return Ok(None) };
+            let sequence = driver.state().sequence();
             let mut found = Vec::with_capacity(self.watched.len());
             let mut missing = None;
             for watch in self.watched.values().filter(|w| w.alive() && !w.stopped()) {
@@ -272,7 +300,9 @@ impl Lockstep {
                     .map(Time::from_nanos));
             };
             // Its turn: when it has run, it tells that its next cycle is later.
-            self.driver.grant(*turn);
+            if let Some(driver) = &self.driver {
+                driver.grant(*turn);
+            }
             self.look();
         }
     }
@@ -280,6 +310,8 @@ impl Lockstep {
 
 impl Drop for Lockstep {
     fn drop(&mut self) {
-        self.driver.set_lockstep(false);
+        if let Some(driver) = &self.driver {
+            driver.set_lockstep(false);
+        }
     }
 }

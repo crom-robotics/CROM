@@ -303,7 +303,9 @@ what starts first: when the source changes, time is reset and every component sa
 The clock has one source at a time, and when its source goes it is the system's again.
 For a robot that must never take another time (or a run that must wait for `/clock`),
 `crom clock pin system|sim` fixes it for as long as the daemon lives. `crom clock` shows
-who says what time it is.
+who says what time it is. With `crom clock pin gazebo`, the daemon drives a world of Gazebo
+in lockstep with the cycles instead of following it: simulated time never gets ahead of
+them, however slow the machine ([CLI](cli.md#crom-clock)).
 
 **One time for every machine of the domain.** Machines whose clocks the system keeps
 synchronized (NTP, chrony, PTP) agree already. The others take the time of one of them, the

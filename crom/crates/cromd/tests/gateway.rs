@@ -149,11 +149,33 @@ impl Fixture {
 
     // A gateway that lets cross what `policy` says.
     fn with_policy(sim: bool, share: PathBuf, policy: cromd::policy::Policy) -> Self {
-        Self::build(sim, share, policy, Duration::from_millis(10))
+        let clock = if sim { ClockPolicy::Sim } else { ClockPolicy::Auto };
+        Self::build(clock, share, policy, Duration::from_millis(10))
+    }
+
+    // A gateway that drives world `default` of Gazebo, giving it up after `patience`.
+    fn driving_gazebo(patience: Duration) -> Self {
+        Self::configured(
+            ClockPolicy::Gazebo("default".into()),
+            share_dir(),
+            Default::default(),
+            Duration::from_millis(10),
+            patience,
+        )
     }
 
     // A gateway that looks only every `scan`, unless told (D-96).
-    fn build(sim: bool, share: PathBuf, policy: cromd::policy::Policy, scan: Duration) -> Self {
+    fn build(clock: ClockPolicy, share: PathBuf, policy: cromd::policy::Policy, scan: Duration) -> Self {
+        Self::configured(clock, share, policy, scan, Duration::from_secs(10))
+    }
+
+    fn configured(
+        clock: ClockPolicy,
+        share: PathBuf,
+        policy: cromd::policy::Policy,
+        scan: Duration,
+        patience: Duration,
+    ) -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         let dir =
             PathBuf::from(format!("/dev/shm/cromd-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
@@ -168,7 +190,8 @@ impl Fixture {
                 let mut config = GatewayConfig::new(domain, Config::listening_peer(&endpoint));
                 config.scan_period = scan;
                 config.host = Some("machine a".into());
-                config.clock = if sim { ClockPolicy::Sim } else { ClockPolicy::Auto };
+                config.clock = clock.clone();
+                config.conduct_patience = patience;
                 config.interfaces = crom_idl::ShareDirs::new([share.clone()]);
                 config.policy = policy.clone();
                 Gateway::start(config).ok().map(|g| (g, endpoint))
@@ -276,7 +299,7 @@ fn find<'a>(entities: &'a [Entity], kind: EntityKind, name: &str) -> Option<&'a 
 #[test]
 fn the_daemon_is_told_and_does_not_wait_for_its_next_look() {
     // It looks only every 30 s: what it sees sooner, it was told (D-96).
-    let f = Fixture::build(false, share_dir(), cromd::policy::Policy::default(), Duration::from_secs(30));
+    let f = Fixture::build(ClockPolicy::Auto, share_dir(), cromd::policy::Policy::default(), Duration::from_secs(30));
     // Past its first look.
     std::thread::sleep(Duration::from_millis(300));
     let started = Instant::now();
@@ -1747,4 +1770,237 @@ fn only_what_the_machine_exports_leaves_and_only_what_it_imports_enters() {
     assert_eq!(f.stats().inbound, 1, "a bridge for /goal_pose only");
     let said = std::fs::read_to_string(Domain::with_dir(DOMAIN, &f.dir).unwrap().daemon_network()).unwrap_or_default();
     assert!(said.contains("export /odom,/map*\nimport /goal_pose\n"), "{said}");
+}
+
+// A step of the physics of the worlds below.
+const PHYSICS: i64 = 5_000_000;
+
+// A world of Gazebo as the gateway sees it: the service that stops it and runs it, and its
+// `/clock`, published all the time (also when it stands still, as Gazebo does). With
+// `scan`, it publishes a `/scan` stamped at every 100 ms it goes through, 30 ms after it
+// got there (as the bridge of ROS 2 does).
+struct FakeWorld {
+    time: Arc<std::sync::atomic::AtomicI64>,
+    running: Arc<std::sync::atomic::AtomicBool>,
+    asked: Arc<Mutex<Vec<String>>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    clock: Option<std::thread::JoinHandle<()>>,
+    queryable: Option<crom_zenoh::session::Queryable>,
+    scan: bool,
+}
+
+impl FakeWorld {
+    fn start(f: &Fixture, at: i64, scan: bool) -> Self {
+        let time = Arc::new(std::sync::atomic::AtomicI64::new(at));
+        let running = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let key = format!("{DOMAIN}/clock/rosgraph_msgs::msg::dds_::Clock_/RIHS01_00");
+        let publisher = f.ext.declare_publisher(&key).unwrap();
+        let (t, r, s) = (time.clone(), running.clone(), stop.clone());
+        let clock = std::thread::spawn(move || {
+            let mut last = Instant::now();
+            while !s.load(Ordering::SeqCst) {
+                // Running by itself: a step of physics every 5 ms of the wall.
+                if r.load(Ordering::SeqCst) && last.elapsed() >= Duration::from_millis(5) {
+                    t.fetch_add(PHYSICS, Ordering::SeqCst);
+                    last = Instant::now();
+                }
+                let now = t.load(Ordering::SeqCst);
+                let _ = publisher.put(&clock_message((now / 1_000_000_000) as i32, (now % 1_000_000_000) as u32), None);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        let mut world =
+            FakeWorld { time, running, asked: Arc::default(), stop, clock: Some(clock), queryable: None, scan };
+        world.serve(f);
+        world
+    }
+
+    // Its control service, there again.
+    fn serve(&mut self, f: &Fixture) {
+        let key = format!("{DOMAIN}/world/default/control/ros_gz_interfaces::srv::dds_::ControlWorld_/RIHS01_11");
+        let scan_key = topic_key(DOMAIN, "/scan", STAMPED, &hash_of(STAMPED), None).unwrap();
+        let scan = self.scan.then(|| f.ext.declare_publisher(&scan_key).unwrap()).map(Arc::new);
+        let (time, running, asked) = (self.time.clone(), self.running.clone(), self.asked.clone());
+        let answer_key = key.clone();
+        let queryable = f
+            .ext
+            .declare_queryable(&key, move |q| {
+                let p = q.payload;
+                let word = |at: usize| u32::from_le_bytes(p[at..at + 4].try_into().unwrap());
+                let (pause, to) = (p[4] == 1, i64::from(word(20)) * 1_000_000_000 + i64::from(word(24)));
+                let before = time.load(Ordering::SeqCst);
+                let said = if to > 0 {
+                    // To the first step of physics at or after it, and stopped there.
+                    running.store(false, Ordering::SeqCst);
+                    let reached = (to + PHYSICS - 1) / PHYSICS * PHYSICS;
+                    time.store(reached.max(before), Ordering::SeqCst);
+                    if let Some(scan) = scan.clone() {
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(30));
+                            let mut at = (before / 100_000_000 + 1) * 100_000_000;
+                            while at <= reached {
+                                let msg = Stamped {
+                                    sec: (at / 1_000_000_000) as i32,
+                                    nanosec: (at % 1_000_000_000) as u32,
+                                    data: "scan".into(),
+                                };
+                                let mut bytes = Vec::new();
+                                msg.encode(&mut bytes).unwrap();
+                                scan.put(&bytes, None).unwrap();
+                                at += 100_000_000;
+                            }
+                        });
+                    }
+                    format!("to {to}")
+                } else if pause {
+                    running.store(false, Ordering::SeqCst);
+                    "pause".to_string()
+                } else {
+                    running.store(true, Ordering::SeqCst);
+                    "run".to_string()
+                };
+                asked.lock().unwrap().push(said);
+                if let Some(kept) = q.keep() {
+                    let _ = kept.reply(&answer_key, &[0, 1, 0, 0, 1], None);
+                }
+            })
+            .unwrap();
+        self.queryable = Some(queryable);
+    }
+
+    // Its control service goes; its clock stays, and it runs by itself.
+    fn unanswering(&mut self) {
+        self.queryable = None;
+        self.running.store(true, Ordering::SeqCst);
+    }
+
+    fn now(&self) -> i64 {
+        self.time.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for FakeWorld {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(clock) = self.clock.take() {
+            let _ = clock.join();
+        }
+    }
+}
+
+fn clock_said(f: &Fixture, what: &str) {
+    let path = Domain::with_dir(DOMAIN, &f.dir).unwrap().daemon_clock();
+    eventually(&format!("the daemon to say '{what}'"), || {
+        std::fs::read_to_string(&path).ok().filter(|text| text.contains(what)).map(|_| ())
+    });
+}
+
+#[test]
+fn driving_gazebo_the_cycles_run_at_their_instants_and_the_world_waits_for_them() {
+    use crom::{Begin, Cycle, Schedule};
+    use crom_shm::{ClockReader, ClockSource};
+    let mut f = Fixture::driving_gazebo(Duration::from_secs(2));
+    let mut world = FakeWorld::start(&f, 7_000_000_000, false);
+    clock_said(&f, "drives gazebo world 'default' in lockstep");
+    let clock = ClockReader::open(&f.dir).unwrap();
+    assert_eq!(clock.state().source, ClockSource::Simulation);
+    assert!(clock.state().lockstep);
+    assert_eq!(world.asked.lock().unwrap().first().map(String::as_str), Some("pause"));
+
+    // Driving is time that passes: never a reset of it.
+    let epoch = clock.state().epoch;
+    // A controller at 20 Hz; its fourth step takes 300 ms of the wall.
+    let c = f.component("/", "ctl");
+    let steps: Arc<Mutex<Vec<(i64, i64, i64)>>> = Arc::default();
+    let (seen, time) = (steps.clone(), world.time.clone());
+    let controller = std::thread::spawn(move || {
+        let mut cycle = Cycle::for_component(&c, Schedule::hz(20.0).unwrap()).unwrap();
+        loop {
+            match cycle.begin(&mut ()).unwrap() {
+                Begin::Step(tick) => {
+                    let before = time.load(Ordering::SeqCst);
+                    let n = seen.lock().unwrap().len();
+                    if n == 3 {
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
+                    seen.lock().unwrap().push((tick.now.nanos(), before, time.load(Ordering::SeqCst)));
+                    if n == 9 {
+                        cycle.stop();
+                    }
+                    cycle.end(&mut ());
+                }
+                Begin::Stop(_) => return,
+                _ => {}
+            }
+        }
+    });
+    controller.join().unwrap();
+    let steps = steps.lock().unwrap().clone();
+    assert_eq!(steps.len(), 10, "{steps:?}");
+    for (k, (tick, before, after)) in steps.iter().enumerate() {
+        // Each at its instant of the world, which does not move while it computes.
+        assert_eq!(before, tick, "step {k}: {steps:?}");
+        assert_eq!(after, tick, "step {k}: the world moved while it computed: {steps:?}");
+        if k > 0 {
+            assert_eq!(tick - steps[k - 1].0, 50_000_000, "step {k}: {steps:?}");
+        }
+    }
+    assert!(steps[0].0 >= 7_000_000_000);
+    assert_eq!(clock.state().epoch, epoch, "time was reset while the world was driven");
+    assert!(world.asked.lock().unwrap().iter().any(|a| a.starts_with("to ")));
+
+    // The world stops answering: said, and its time is followed meanwhile.
+    world.unanswering();
+    clock_said(&f, "cannot drive gazebo world 'default'");
+    clock_said(&f, "follows /clock");
+    assert!(!clock.state().lockstep);
+    let followed = clock.now_ns();
+    eventually("the clock to follow the world", || (clock.now_ns() > followed + 50_000_000).then_some(()));
+    assert!((clock.now_ns() - world.now()).abs() <= 50_000_000, "{} vs {}", clock.now_ns(), world.now());
+
+    // It answers again: driven again, from where it is.
+    world.serve(&f);
+    clock_said(&f, "drives gazebo world 'default' in lockstep");
+    assert!(clock.state().lockstep);
+
+    // The daemon leaves: the world goes on by itself, never left stopped.
+    f.gateway.take();
+    assert_eq!(world.asked.lock().unwrap().last().map(String::as_str), Some("run"));
+    assert_eq!(clock.state().source, ClockSource::System);
+}
+
+#[test]
+fn driving_gazebo_what_the_world_publishes_at_an_instant_is_there_for_the_cycles_of_that_instant() {
+    use crom::{Begin, Cycle, Schedule};
+    let f = Fixture::driving_gazebo(Duration::from_secs(2));
+    let world = FakeWorld::start(&f, 3_000_000_000, true);
+    let mut c = f.component("/", "ctl");
+    let mut scan = c.connect_with::<Stamped>("/scan", Options::with_capacity(128)).unwrap();
+    f.wait_stats("the inbound bridge", |s| s.inbound == 1);
+    clock_said(&f, "drives gazebo world 'default' in lockstep");
+    // At 20 Hz for 2 s of the world: what scan it sees at each instant.
+    let mut cycle = Cycle::for_component(&c, Schedule::hz(20.0).unwrap()).unwrap();
+    let mut seen = Vec::new();
+    while seen.len() < 60 {
+        if let Begin::Step(tick) = cycle.begin(&mut ()).unwrap() {
+            let latest = scan.get().unwrap().map(ns);
+            seen.push((tick.now.nanos(), latest));
+            cycle.end(&mut ());
+        }
+    }
+    // Once the scans came regularly (three in a row), the last one the world published by
+    // an instant is there when the cycle of that instant runs, though it comes 30 ms of the
+    // wall after the world got there.
+    // From the first instant its own scan was there (the peers of Zenoh take a while to
+    // meet, and what was published meanwhile comes late), and three scans later.
+    let floor = |tick: i64| tick / 100_000_000 * 100_000_000;
+    let flowing = seen.iter().find(|(tick, latest)| *latest == Some(floor(*tick))).map(|(tick, _)| *tick);
+    let first = flowing.unwrap_or_else(|| panic!("the scans never came in time: {seen:?}"));
+    let checked: Vec<_> = seen.iter().filter(|(tick, _)| *tick >= first + 300_000_000).collect();
+    assert!(checked.len() >= 20, "{seen:?}");
+    for (tick, latest) in &checked {
+        assert_eq!(*latest, Some(floor(*tick)), "at {tick}: {seen:?}");
+    }
+    drop(world);
 }

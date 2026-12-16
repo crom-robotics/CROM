@@ -380,6 +380,13 @@ impl Reader {
         self.last_seq
     }
 
+    /// Sequence number of the newest sample its writer published (0 if none), without
+    /// reading it: how far whoever reads it has to go.
+    #[must_use]
+    pub fn latest_seq(&self) -> u64 {
+        seq_of(self.header().latest.load(SeqCst))
+    }
+
     /// Releases the pinned buffer without reading a new one.
     pub fn release(&mut self) {
         protocol::unpin(self.hazard());
