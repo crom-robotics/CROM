@@ -432,9 +432,14 @@ nothing in the world. It needs the control service of the world bridged to ROS 2
 ros2 run ros_gz_bridge parameter_bridge /world/default/control@ros_gz_interfaces/srv/ControlWorld
 ```
 
+The playgrounds of EasyNav bridge it already (`world_name:=` names the world). The example
+`lockstep` of [crom_examples](https://github.com/crom-robotics/crom_examples) shows the
+difference with an empty world.
+
 While the world cannot be driven (it is not there, or does not answer in 10 s, or a cycle
 does not) the daemon says so, follows `/clock` meanwhile and tries again every 5 s; it
-never leaves the world stopped. `crom clock` says what it does: `Daemon: drives gazebo world
+never leaves the world stopped. Pinned or unpinned while it runs, time goes on from where
+it is: the components see no reset. `crom clock` says what it does: `Daemon: drives gazebo world
 'default' in lockstep: 1800 rounds, 0 waited in vain for what left, 0 for what came`. It is
 not bit by bit: the bridge between the two is asynchronous. A program with a loop of its own
 does not take part.

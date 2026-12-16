@@ -271,8 +271,9 @@ impl SimTime {
         self.moved.notify_all();
     }
 
-    // Waits for a time that `ok` takes, said after `after` samples, for at most `patience`.
-    fn wait(&self, after: u64, ok: impl Fn(i64) -> bool, patience: Duration) -> Option<i64> {
+    // Waits for a time that `ok` takes, said after `after` samples, for at most `patience`
+    // and never past a stop (`wake` tells it).
+    fn wait(&self, after: u64, ok: impl Fn(i64) -> bool, patience: Duration, stop: &AtomicBool) -> Option<i64> {
         let until = Instant::now() + patience;
         let mut held = locked(&self.lock);
         loop {
@@ -281,11 +282,17 @@ impl SimTime {
                 return Some(now);
             }
             let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            if left.is_zero() || stop.load(Ordering::SeqCst) {
                 return None;
             }
             held = self.moved.wait_timeout(held, left).unwrap_or_else(|e| e.into_inner()).0;
         }
+    }
+
+    // Wakes whoever waits: to see a stop.
+    fn wake(&self) {
+        let _held = locked(&self.lock);
+        self.moved.notify_all();
     }
 }
 
@@ -329,8 +336,17 @@ pub(crate) type ReadClock = dyn Fn(&crom_zenoh::session::Sample<'_>) -> Option<i
 pub(crate) struct Conductor {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<Result<(), String>>>,
-    status: Arc<Mutex<String>>,
+    status: Arc<Mutex<Status>>,
+    time: Arc<SimTime>,
     _clock: Subscriber,
+}
+
+/// What the conductor does (it changes seldom: the daemon logs it), and how its rounds went
+/// (they change all the time: only `crom clock` says them).
+#[derive(Default)]
+struct Status {
+    doing: String,
+    counts: String,
 }
 
 /// What the conductor needs from the daemon.
@@ -369,18 +385,22 @@ impl Conductor {
             })
             .map_err(|e| format!("cannot listen to /clock: {e}"))?;
         let stop = Arc::new(AtomicBool::new(false));
-        let status = Arc::new(Mutex::new(format!("tries to drive gazebo world '{}'", context.world)));
+        let status = Arc::new(Mutex::new(Status {
+            doing: format!("tries to drive gazebo world '{}'", context.world),
+            counts: String::new(),
+        }));
         let world = World {
             session: context.session,
             key: format!("{}/world/{}/control/{CONTROL_DDS_TYPE}/*", context.domain.id(), context.world),
             gid: context.gid,
             sequence: 0,
             patience: context.patience,
+            stop: stop.clone(),
         };
         let round = Round {
             world,
             domain: context.domain,
-            time,
+            time: time.clone(),
             outflow: context.outflow,
             arrivals: context.arrivals,
             stop: stop.clone(),
@@ -392,12 +412,22 @@ impl Conductor {
             .name("cromd-conduct".into())
             .spawn(move || round.run())
             .map_err(|e| format!("cannot start the thread that drives it: {e}"))?;
-        Ok(Conductor { stop, thread: Some(thread), status, _clock: clock })
+        Ok(Conductor { stop, thread: Some(thread), status, time, _clock: clock })
     }
 
     /// What it does with the clock, said as the daemon says it.
     pub(crate) fn status(&self) -> String {
-        locked(&self.status).clone()
+        locked(&self.status).doing.clone()
+    }
+
+    /// The same, with how its rounds went.
+    pub(crate) fn detail(&self) -> String {
+        let status = locked(&self.status);
+        if status.counts.is_empty() {
+            status.doing.clone()
+        } else {
+            format!("{}: {}", status.doing, status.counts)
+        }
     }
 
     /// Why it ended, once it did: `Some(Ok(()))` when it was stopped.
@@ -410,12 +440,27 @@ impl Conductor {
     }
 }
 
-impl Drop for Conductor {
-    fn drop(&mut self) {
+impl Conductor {
+    // Stops driving: the world runs by itself again.
+    fn halt(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.time.wake();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+
+    /// Stops driving, and gives the clock of the domain back as it stands (to follow
+    /// `/clock` again without a reset of time).
+    pub(crate) fn into_driver(mut self) -> Option<ClockDriver> {
+        self.halt();
+        locked(&self.time.follow).take()
+    }
+}
+
+impl Drop for Conductor {
+    fn drop(&mut self) {
+        self.halt();
     }
 }
 
@@ -426,14 +471,20 @@ struct World {
     gid: [u8; 16],
     sequence: i64,
     patience: Duration,
+    stop: Arc<AtomicBool>,
 }
 
+// How often a wait for the world looks whether it was stopped.
+const STOP_LOOK: Duration = Duration::from_millis(50);
+
 impl World {
+    // Asked while it drives: a stop ends the wait.
     fn ask(&mut self, control: Control) -> Result<(), String> {
-        self.ask_within(control, self.patience)
+        self.ask_within(control, self.patience, true)
     }
 
-    fn ask_within(&mut self, control: Control, patience: Duration) -> Result<(), String> {
+    // Its last word is waited for (`LAST_WORD`), stop or not.
+    fn ask_within(&mut self, control: Control, patience: Duration, stoppable: bool) -> Result<(), String> {
         self.sequence += 1;
         let attachment = Attachment { sequence: self.sequence, timestamp_ns: crate::gateway::now_ns(), gid: self.gid };
         let (tx, rx) = std::sync::mpsc::sync_channel::<Option<bool>>(4);
@@ -442,7 +493,17 @@ impl World {
                 let _ = tx.try_send(if r.ok { control_response(r.payload) } else { None });
             })
             .map_err(|e| format!("cannot ask the world: {e}"))?;
-        match rx.recv_timeout(patience) {
+        let until = Instant::now() + patience;
+        let answer = loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let slice = if stoppable { left.min(STOP_LOOK) } else { left };
+            match rx.recv_timeout(slice) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    if !left.is_zero() && !(stoppable && self.stop.load(Ordering::SeqCst)) => {}
+                other => break other,
+            }
+        };
+        match answer {
             Ok(Some(true)) => Ok(()),
             Ok(Some(false)) => Err(format!("the world refused {control:?}")),
             Ok(None) => Err("the world answered something that is not an answer".into()),
@@ -462,7 +523,7 @@ struct Round {
     stop: Arc<AtomicBool>,
     patience: Duration,
     name: String,
-    status: Arc<Mutex<String>>,
+    status: Arc<Mutex<Status>>,
 }
 
 impl Round {
@@ -477,24 +538,26 @@ impl Round {
                 .ok_or("another source drives the clock of the domain")?;
             *locked(&self.time.follow) = Some(driver);
         }
-        let mut said = String::new();
+        // What it does goes in its status: the daemon logs it when it changes.
         while !self.stopped() {
             let (why, stopped_it) = match self.drive() {
                 Ok(()) => break,
                 Err(failure) => failure,
             };
             self.arrivals.stop();
-            if why != said {
-                eprintln!(
-                    "cromd: clock: cannot drive gazebo world '{}': {why}; follows /clock, tries again every {RETRY:?}",
-                    self.name
-                );
-                said = why.clone();
+            if self.stopped() {
+                break;
             }
-            *locked(&self.status) = format!("cannot drive gazebo world '{}' ({why}): follows /clock", self.name);
+            *locked(&self.status) = Status {
+                doing: format!(
+                    "cannot drive gazebo world '{}' ({why}): follows /clock, tries again every {RETRY:?}",
+                    self.name
+                ),
+                counts: String::new(),
+            };
             // Stopped by us: it goes on by itself meanwhile.
             if stopped_it {
-                let _ = self.world.ask_within(Control::Run, LAST_WORD);
+                let _ = self.world.ask_within(Control::Run, LAST_WORD, false);
             }
             let until = Instant::now() + RETRY;
             while !self.stopped() && Instant::now() < until {
@@ -503,7 +566,7 @@ impl Round {
         }
         self.arrivals.stop();
         // Never left stopped.
-        let _ = self.world.ask_within(Control::Run, LAST_WORD);
+        let _ = self.world.ask_within(Control::Run, LAST_WORD, false);
         Ok(())
     }
 
@@ -513,13 +576,16 @@ impl Round {
         // Stopped first, and its time as it stands.
         self.world.ask(Control::Pause).map_err(|e| (e, false))?;
         let seen = self.time.seen.load(Ordering::SeqCst);
-        let start = self.time.wait(seen, |_| true, self.patience).ok_or(("/clock says nothing".to_string(), true))?;
+        let start = self
+            .time
+            .wait(seen, |_| true, self.patience, &self.stop)
+            .ok_or(("/clock says nothing".to_string(), true))?;
         let driver = locked(&self.time.follow).take().ok_or(("the clock is not held".to_string(), true))?;
         let mut lockstep = Lockstep::take_over(driver, &self.domain, Time::from_nanos(start));
         lockstep.set_patience(self.patience);
         self.arrivals.start();
-        *locked(&self.status) = format!("drives gazebo world '{}' in lockstep", self.name);
-        eprintln!("cromd: clock: drives gazebo world '{}' in lockstep", self.name);
+        *locked(&self.status) =
+            Status { doing: format!("drives gazebo world '{}' in lockstep", self.name), counts: String::new() };
         let result = self.rounds(&mut lockstep);
         // Back to following its time, the clock never let go.
         *locked(&self.time.follow) = lockstep.into_driver();
@@ -552,19 +618,23 @@ impl Round {
             // The world runs to the next instant a cycle is due, and stops there.
             let target = next.map_or(now + IDLE_STEP, |t| t.nanos()).min(now + IDLE_STEP).max(now + 1);
             let seen = self.time.seen.load(Ordering::SeqCst);
-            self.world.ask(Control::RunTo(target))?;
-            let reached = self
-                .time
-                .wait(seen, |t| t >= target || t < now, self.patience)
-                .ok_or_else(|| format!("/clock did not reach {target} ns in {:?}", self.patience))?;
+            let asked = self.world.ask(Control::RunTo(target));
+            let reached = asked.and_then(|()| {
+                self.time
+                    .wait(seen, |t| t >= target || t < now, self.patience, &self.stop)
+                    .ok_or_else(|| format!("/clock did not reach {target} ns in {:?}", self.patience))
+            });
+            // A stop ends any wait: not a failure.
+            if stopped() {
+                return Ok(());
+            }
+            let reached = reached?;
             // What the world published up to there comes in before the cycles see it.
             let late = self.arrivals.settle(reached, FLOW_PATIENCE);
             in_late += u64::from(!late.is_empty());
             if rounds % 100 == 0 || !late.is_empty() {
-                *locked(&self.status) = format!(
-                    "drives gazebo world '{}' in lockstep: {rounds} rounds, {out_late} waited in vain for what left, {in_late} for what came",
-                    self.name
-                );
+                locked(&self.status).counts =
+                    format!("{rounds} rounds, {out_late} waited in vain for what left, {in_late} for what came");
             }
             for topic in late {
                 if said.insert(format!("in {topic}")) {

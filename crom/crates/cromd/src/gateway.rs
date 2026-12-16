@@ -349,6 +349,7 @@ impl Gateway {
             clock_missing: None,
             conductor: None,
             conduct_failed: None,
+            given_back: None,
             outflow: Arc::default(),
             arrivals: Arc::default(),
             clock_status: String::new(),
@@ -501,6 +502,8 @@ struct State {
     // Driving a world of Gazebo (D-62 (2)); when it last failed, and why, said once.
     conductor: Option<crate::conduct::Conductor>,
     conduct_failed: Option<(Instant, String)>,
+    // The clock the conductor gave back when the pin changed, for whoever follows `/clock`.
+    given_back: Option<crom::ClockDriver>,
     // What the forwarders sent and what came in, for the conductor.
     outflow: Arc<crate::conduct::Outflow>,
     arrivals: Arc<crate::conduct::Arrivals>,
@@ -661,7 +664,9 @@ impl State {
             .and_then(|text| ClockPolicy::from_pin(&text));
         let policy = pinned.clone().unwrap_or_else(|| self.config.clock.clone());
         let publisher = self.clock_publisher();
-        let driving = self.sync_conductor(&policy);
+        // What the conductor does (logged when it changes), and with its counts (the file).
+        let (driving, detail) = self.sync_conductor(&policy).unzip();
+        let mut given_back = self.given_back.take();
         match &publisher {
             Some(_) => self.clock_missing = None,
             None => {
@@ -681,7 +686,7 @@ impl State {
         if want && self.sim_clock.is_none() {
             // A simulator gives the time: the common one gives way.
             self.common.let_go();
-            match follow_clock(&self.session, &self.config.domain, gid_prefix(&self.zid)) {
+            match follow_clock(&self.session, &self.config.domain, gid_prefix(&self.zid), given_back.take()) {
                 Ok(following) => self.sim_clock = Some(following),
                 // A recording played with its clock drives it: it is left alone.
                 Err(None) => taken = true,
@@ -710,7 +715,7 @@ impl State {
             if status != self.clock_status {
                 eprintln!("cromd: clock: {status}");
             }
-            let mut text = format!("{status}\n");
+            let mut text = format!("{}\n", detail.as_deref().unwrap_or(&status));
             if !self.common.status().is_empty() {
                 text.push_str(&format!("common {}\n", self.common.status()));
             }
@@ -727,9 +732,10 @@ impl State {
 
     // With a world of Gazebo to drive, the conductor: started, said when it ends, tried again
     // a while later. What the clock does, while it drives.
-    fn sync_conductor(&mut self, policy: &ClockPolicy) -> Option<String> {
+    fn sync_conductor(&mut self, policy: &ClockPolicy) -> Option<(String, String)> {
         let ClockPolicy::Gazebo(world) = policy else {
-            self.conductor = None;
+            // Its clock, given back to whoever follows `/clock` next: no reset of time.
+            self.given_back = self.conductor.take().and_then(crate::conduct::Conductor::into_driver);
             self.conduct_failed = None;
             return None;
         };
@@ -763,8 +769,11 @@ impl State {
             }
         }
         match (&self.conductor, &self.conduct_failed) {
-            (Some(conductor), _) => Some(conductor.status()),
-            (None, Some((_, why))) => Some(format!("cannot drive gazebo world '{world}': {why}")),
+            (Some(conductor), _) => Some((conductor.status(), conductor.detail())),
+            (None, Some((_, why))) => {
+                let said = format!("cannot drive gazebo world '{world}': {why}");
+                Some((said.clone(), said))
+            }
             (None, None) => None,
         }
     }
@@ -1505,15 +1514,21 @@ impl SimClock {
 // Makes the clock of the domain follow `/clock`: it stands still at zero until somebody
 // says what time it is, and advances when they say so, as in ROS 2. `Err(None)` if the
 // clock already has a source.
+// `held`: the clock as somebody gave it back (the conductor of a world), followed from
+// where it stands.
 fn follow_clock(
     session: &Session,
     domain: &Domain,
     own: [u8; GID_SESSION_LEN],
+    held: Option<crom::ClockDriver>,
 ) -> Result<SimClock, Option<GatewayError>> {
     let failed = |e: crom::Error| Some(GatewayError::Io(std::io::Error::other(e.to_string())));
-    let driver = crom::ClockDriver::claim(domain, crom::ClockSource::Simulation, crom::Time::ZERO, 0.0)
-        .map_err(failed)?
-        .ok_or(None)?;
+    let driver = match held {
+        Some(driver) => driver,
+        None => crom::ClockDriver::claim(domain, crom::ClockSource::Simulation, crom::Time::ZERO, 0.0)
+            .map_err(failed)?
+            .ok_or(None)?,
+    };
     let driver = Arc::new(Mutex::new(Some(driver)));
     let held = driver.clone();
     let prefix = format!("{}/clock/", domain.id());

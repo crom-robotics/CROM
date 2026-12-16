@@ -1878,6 +1878,14 @@ impl FakeWorld {
     fn now(&self) -> i64 {
         self.time.load(Ordering::SeqCst)
     }
+
+    // Its clock goes quiet; its control service stays.
+    fn silent(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(clock) = self.clock.take() {
+            let _ = clock.join();
+        }
+    }
 }
 
 impl Drop for FakeWorld {
@@ -1968,6 +1976,51 @@ fn driving_gazebo_the_cycles_run_at_their_instants_and_the_world_waits_for_them(
     f.gateway.take();
     assert_eq!(world.asked.lock().unwrap().last().map(String::as_str), Some("run"));
     assert_eq!(clock.state().source, ClockSource::System);
+}
+
+#[test]
+fn driving_gazebo_and_no_longer_the_clock_follows_the_world_without_a_reset() {
+    use crom_shm::{ClockReader, ClockSource};
+    let f = Fixture::driving_gazebo(Duration::from_secs(2));
+    let world = FakeWorld::start(&f, 4_000_000_000, false);
+    clock_said(&f, "drives gazebo world 'default' in lockstep");
+    let clock = ClockReader::open(&f.dir).unwrap();
+    let epoch = clock.state().epoch;
+    // Pinned to /clock instead: the world runs by itself, and its time goes on as it was.
+    let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+    std::fs::write(domain.daemon_clock_pin(), "sim\n").unwrap();
+    clock_said(&f, "pinned to /clock");
+    eventually("the world to run by itself", || {
+        (world.asked.lock().unwrap().last().map(String::as_str) == Some("run")).then_some(())
+    });
+    let state = clock.state();
+    assert!(!state.lockstep && state.source == ClockSource::Simulation);
+    let followed = clock.now_ns();
+    eventually("the clock to follow the world", || (clock.now_ns() > followed + 50_000_000).then_some(()));
+    assert_eq!(clock.state().epoch, epoch, "time was reset when the world was let go");
+    // And driven again: no reset either.
+    std::fs::remove_file(domain.daemon_clock_pin()).unwrap();
+    clock_said(&f, "drives gazebo world 'default' in lockstep");
+    assert!(clock.state().lockstep);
+    assert_eq!(clock.state().epoch, epoch, "time was reset when the world was driven again");
+}
+
+#[test]
+fn driving_gazebo_a_daemon_that_leaves_does_not_wait_for_the_world() {
+    // Patient: a world that is slow to answer or to move is waited for 10 s.
+    let mut f = Fixture::driving_gazebo(Duration::from_secs(10));
+    let mut world = FakeWorld::start(&f, 2_000_000_000, false);
+    clock_said(&f, "drives gazebo world 'default' in lockstep");
+    // Its /clock goes quiet: the daemon waits for the instant it asked for.
+    world.silent();
+    std::thread::sleep(Duration::from_millis(500));
+    let last = world.asked.lock().unwrap().last().cloned().unwrap_or_default();
+    assert!(last.starts_with("to "), "it does not wait for an instant: {:?}", world.asked.lock().unwrap());
+    // It leaves at once, and the world is told to go on by itself.
+    let leaving = Instant::now();
+    f.gateway.take();
+    assert!(leaving.elapsed() < Duration::from_secs(2), "it took {:?} to leave", leaving.elapsed());
+    assert_eq!(world.asked.lock().unwrap().last().map(String::as_str), Some("run"));
 }
 
 #[test]
