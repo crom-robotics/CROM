@@ -34,7 +34,9 @@ pub mod check;
 pub mod complete;
 pub mod daemon;
 pub mod deploy;
+pub mod extension;
 pub mod fault;
+pub mod json;
 pub mod livegraph;
 pub mod mode;
 pub mod monitor;
@@ -44,6 +46,7 @@ pub mod seal;
 pub mod security;
 pub mod shell;
 pub mod trace;
+pub mod views;
 pub use monitor::View;
 pub use param::ParamAction;
 

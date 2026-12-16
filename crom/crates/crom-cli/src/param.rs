@@ -135,6 +135,78 @@ fn type_name(code: u8) -> &'static str {
     }
 }
 
+// The value of parameter `name` of `node`.
+fn get<S: Source>(
+    component: &mut Component<S>,
+    node: &str,
+    name: &str,
+    timeout: Duration,
+) -> Result<ParamValue, String> {
+    let request = names_request(&[name.to_string()])?;
+    let answer = call(component, node, "get_parameters", "GetParameters", &request, timeout)?;
+    let mut r = Reader::new(&answer).map_err(bad_answer)?;
+    let value = match r.count(1).map_err(bad_answer)? {
+        0 => None,
+        _ => wire::read_value(&mut r).map_err(bad_answer)?,
+    };
+    value.ok_or_else(|| format!("{node} has no parameter called '{name}'"))
+}
+
+/// `crom param list|get ... --json` (D-107): what `run` says, for programs.
+pub fn run_json<S: Source>(
+    component: &mut Component<S>,
+    view: &View,
+    action: &ParamAction,
+    timeout: Duration,
+) -> Result<crate::json::Value, String> {
+    use crate::json::Value;
+    let resolve = |node: &str| crom_core::names::resolve("/", "crom", node).map_err(|e| e.to_string());
+    let names = |list: Vec<String>| Value::List(list.into_iter().map(Value::Str).collect());
+    match action {
+        ParamAction::List { node: Some(node) } => {
+            let node = resolve(node)?;
+            let list = list(component, &node, timeout)?;
+            Ok(Value::answer(vec![(
+                "nodes",
+                Value::List(vec![Value::obj(vec![("node", Value::Str(node)), ("parameters", names(list))])]),
+            )]))
+        }
+        ParamAction::List { node: None } => {
+            let mut nodes = Vec::new();
+            for node in nodes_with_parameters(view) {
+                let (list, error) = match list(component, &node, timeout) {
+                    Ok(list) => (names(list), Value::Null),
+                    Err(e) => (Value::List(Vec::new()), Value::Str(e)),
+                };
+                nodes.push(Value::obj(vec![("node", Value::Str(node)), ("parameters", list), ("error", error)]));
+            }
+            Ok(Value::answer(vec![("nodes", Value::List(nodes))]))
+        }
+        ParamAction::Get { node, name } => {
+            let node = resolve(node)?;
+            let value = get(component, &node, name, timeout)?;
+            let kind = match &value {
+                ParamValue::Bool(_) => "bool",
+                ParamValue::Integer(_) => "integer",
+                ParamValue::Double(_) => "double",
+                ParamValue::String(_) => "string",
+                ParamValue::Bytes(_) => "byte_array",
+                ParamValue::Bools(_) => "bool_array",
+                ParamValue::Integers(_) => "integer_array",
+                ParamValue::Doubles(_) => "double_array",
+                ParamValue::Strings(_) => "string_array",
+            };
+            Ok(Value::answer(vec![
+                ("node", Value::Str(node)),
+                ("name", Value::Str(name.clone())),
+                ("type", Value::Str(kind.into())),
+                ("value", Value::Str(value.to_text())),
+            ]))
+        }
+        _ => Err("--json is for crom param list and get".into()),
+    }
+}
+
 /// Does what `crom param` was asked to, as `component`, and returns what to print.
 pub fn run<S: Source>(
     component: &mut Component<S>,
@@ -165,15 +237,7 @@ pub fn run<S: Source>(
             }
         }
         ParamAction::Get { node, name } => {
-            let node = resolve(node)?;
-            let request = names_request(std::slice::from_ref(name))?;
-            let answer = call(component, &node, "get_parameters", "GetParameters", &request, timeout)?;
-            let mut r = Reader::new(&answer).map_err(bad_answer)?;
-            let value = match r.count(1).map_err(bad_answer)? {
-                0 => None,
-                _ => wire::read_value(&mut r).map_err(bad_answer)?,
-            };
-            let value = value.ok_or_else(|| format!("{node} has no parameter called '{name}'"))?;
+            let value = get(component, &resolve(node)?, name, timeout)?;
             let _ = writeln!(out, "{}", value.to_text());
         }
         ParamAction::Set { node, name, value } => {

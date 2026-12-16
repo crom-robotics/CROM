@@ -2308,7 +2308,10 @@ fn a_mode_goes_safe_when_a_topic_turns_stale_or_a_change_is_refused() {
     let s = mode_is(&domain, 0, "safe_stop");
     let took = stopped.elapsed();
     assert!(s.cause.starts_with("rule stale /scan 200ms: nothing new for "), "{}", s.cause);
-    assert!(took >= Duration::from_millis(200) && took < Duration::from_millis(1500), "{took:?}");
+    // The last scan may have gone out up to one period (20 ms) before it was stopped.
+    assert!(took >= Duration::from_millis(180) && took < Duration::from_millis(1500), "{took:?}");
+    let quiet: u64 = s.cause["rule stale /scan 200ms: nothing new for ".len()..].trim_end_matches(" ms").parse().unwrap();
+    assert!(quiet >= 200, "{}", s.cause);
     assert_eq!(life(&domain, "/stopper"), Some(crom::State::Active));
 
     // Back, by request, with /scan coming again: it stays.

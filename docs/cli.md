@@ -36,6 +36,23 @@ installed in `share/fish/vendor_completions.d`). It reads what is on disk and in
 memory; only the parameters of a node are asked for, with a limit of 300 ms, so the shell
 never waits.
 
+## Commands of your own, and JSON for programs
+
+`crom foo args...`, when `foo` is not a command of `crom`, runs `crom-foo args...`: a program
+of that name on the `PATH`, or installed in `lib/<package>/` by a package (colcon or pixi). A
+command of `crom` is never taken by one (`crom-ps` does not change `crom ps`); if two are
+found, the first on the `PATH` runs and `crom help` says which. The extension is given the
+context `crom` works in: `CROM_DOMAIN`, `CROM_DOMAIN_DIR` (the directory of the domain), the
+router and the security as `crom` takes them, and `CROM_CLI` (the path of `crom`, to call
+it back); its exit is the exit of `crom`. `crom help` lists the extensions, each with the
+first line of what `crom-foo --help` says, and the completion of the shell knows them.
+`crom_examples` installs `crom-hello`, a few lines of Python.
+
+The commands that look at the system say what they say as JSON with `--json`, one object per
+answer with `"version"` (the version of its format, 1) and the same content as the text:
+`ps`, `top`, `topic list`, `topic info`, `graph`, `clock`, `mode`, `mode log`, `lifecycle list`,
+`lifecycle get`, `param list`, `param get`, `check`. Any other command says it does not offer it.
+
 ## Two kinds of information
 
 **This machine, in detail.** `ps`, `top`, `graph` and `why` read the shared memory and the

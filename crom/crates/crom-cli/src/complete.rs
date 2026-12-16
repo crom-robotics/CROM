@@ -71,6 +71,10 @@ pub trait Live {
     fn modes(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The extensions installed (D-107): `foo` for `crom-foo`.
+    fn extensions(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Components of this machine whose ports can be pointed elsewhere.
     fn remappable(&self) -> Vec<String>;
     /// The ports of one of them, by the name each was declared with.
@@ -391,6 +395,10 @@ pub fn complete(words: &[String], index: usize, live: &dyn Live) -> Reply {
     }
     // A subcommand, or an argument (and the flags, when no argument is due).
     let mut words: Vec<String> = cmd.subs.iter().map(|c| c.name.to_string()).collect();
+    // The first word: the extensions too (D-107).
+    if std::ptr::eq(cmd, &ROOT) {
+        words.extend(live.extensions());
+    }
     let due = if args.len() < cmd.args.len() {
         Some(cmd.args[args.len()])
     } else if cmd.rest {
@@ -580,6 +588,10 @@ impl Live for System {
         out
     }
 
+    fn extensions(&self) -> Vec<String> {
+        crate::extension::all().into_keys().collect()
+    }
+
     fn modes(&self) -> Vec<String> {
         let Some(domain) = &self.domain else { return Vec::new() };
         crom::modes::Table::read(domain)
@@ -600,6 +612,13 @@ impl Live for System {
         let Ok(system) = crate::deploy::system::System::parse(&text) else { return Vec::new() };
         system.machines.into_iter().map(|m| (m.name, m.processes.into_iter().map(|p| p.name).collect())).collect()
     }
+}
+
+/// The commands of `crom` itself: an extension never takes the place of one (D-107).
+pub fn commands() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = ROOT.subs.iter().map(|c| c.name).collect();
+    names.extend(["help", "completion", "__complete"]);
+    names
 }
 
 /// `crom __complete <index> <words>...`: what to print.

@@ -158,6 +158,21 @@ fn the_parameters_of_running_components_are_listed_read_changed_and_described() 
         t.crom(&mut tool, ParamAction::List { node: None }, LONG).unwrap(),
         "/arm:\n  joints\n/robot:\n  controller.gains\n  label\n  max_speed\n  wheels\n"
     );
+    // The same as JSON (D-107): every node and its parameters; one value with its type.
+    let view = View::take(&t.domain()).unwrap();
+    let listed = param::run_json(&mut tool, &view, &ParamAction::List { node: None }, LONG).unwrap();
+    let listed = crom_cli::json::parse(&listed.line()).unwrap();
+    let nodes = listed.get("nodes").unwrap().as_list().unwrap();
+    assert_eq!(nodes[0].get("node").unwrap().as_str(), Some("/arm"));
+    let names: Vec<&str> =
+        nodes[1].get("parameters").unwrap().as_list().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
+    assert_eq!(names, ["controller.gains", "label", "max_speed", "wheels"]);
+    let got = param::run_json(&mut tool, &view, &get("/robot", "wheels"), LONG).unwrap();
+    assert_eq!(got.get("type").unwrap().as_str(), Some("integer"));
+    assert_eq!(got.get("value").unwrap().as_str(), Some("4"));
+    assert!(param::run_json(&mut tool, &view, &set("/robot", "label", "x"), LONG)
+        .unwrap_err()
+        .contains("list and get"));
     // A node may be named without its slash.
     assert_eq!(t.crom(&mut tool, ParamAction::List { node: Some("arm".into()) }, LONG).unwrap(), "joints\n");
     assert_eq!(t.crom(&mut tool, get("/robot", "max_speed"), LONG).unwrap(), "1.0\n");

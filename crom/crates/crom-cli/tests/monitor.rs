@@ -156,8 +156,8 @@ fn an_empty_domain() {
     assert_eq!(monitor::graph(&view, true), "digraph crom {\n  rankdir=LR;\n  node [shape=box];\n}\n");
     let why = monitor::why(&view, "/nothing");
     assert!(why.starts_with("/nothing: nobody declares this topic") && why.contains(NO_DAEMON), "{why}");
-    assert_eq!(monitor::ps_json(&view), "{\"daemon\":false,\"nodes\":[],\"silent\":[]}\n");
-    assert_eq!(monitor::top_json(None, &view), "{\"daemon\":false,\"topics\":[],\"silent\":[]}\n");
+    assert_eq!(monitor::ps_json(&view), "{\"version\":1,\"daemon\":false,\"nodes\":[],\"silent\":[]}\n");
+    assert_eq!(monitor::top_json(None, &view), "{\"version\":1,\"daemon\":false,\"topics\":[],\"silent\":[]}\n");
     assert_eq!((monitor::service_list(&view, true), monitor::action_list(&view, true)), (String::new(), String::new()));
     // A domain directory that does not exist yet is an empty domain, not an error.
     let missing = Domain::with_dir(5, t.dir.join("missing")).unwrap();
@@ -193,7 +193,9 @@ fn components_of_this_machine() {
     );
     let json = monitor::ps_json(&view);
     assert!(
-        json.starts_with("{\"daemon\":false,\"nodes\":[{\"node\":\"/robot/listener\",\"where\":\"local\""),
+        json.starts_with(
+            "{\"version\":1,\"daemon\":false,\"nodes\":[{\"node\":\"/robot/listener\",\"where\":\"local\""
+        ),
         "{json}"
     );
     assert!(
@@ -518,7 +520,7 @@ fn what_is_outside_the_machine_is_listed_with_less_detail() {
             == ["/base/driver", "crom@robot-b", "-", "alive", "1", "1", "0", "-"]),
         "{ps}"
     );
-    assert!(monitor::ps_json(&view).starts_with("{\"daemon\":true,"));
+    assert!(monitor::ps_json(&view).starts_with("{\"version\":1,\"daemon\":true,"));
 
     // Topics: all of them, with who is outside counted apart and no figures for what is not here.
     let rows = monitor::topics(None, &view);

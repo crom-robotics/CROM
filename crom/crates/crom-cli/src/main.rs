@@ -38,9 +38,16 @@ fn run() -> Result<(), String> {
         print!("{}", script.ok_or("completion: say the shell: crom completion bash, zsh or fish")?);
         return Ok(());
     }
+    // Not a command of crom: an extension, if there is one (D-107).
+    if let Some(path) = args.first().and_then(|name| crom_cli::extension::find(name)) {
+        return Err(crom_cli::extension::run(&path, &args[1..]));
+    }
+    // `--json` on the commands that look at the system (D-107; `ps` and `top` take their own).
+    let json = args.iter().any(|a| a == "--json") && takes_json(&args)?;
+    let args: Vec<String> = if json { args.into_iter().filter(|a| a != "--json").collect() } else { args };
     let command = parse(&args)?;
     if command == Command::Help {
-        print!("{USAGE}");
+        print!("{USAGE}{}", crom_cli::extension::help());
         return Ok(());
     }
     // Deploying reads files and talks to machines: no domain here.
@@ -48,6 +55,11 @@ fn run() -> Result<(), String> {
         return crom_cli::deploy::run(request, &mut std::io::stdout());
     }
     // Checking reads files and runs processes on their own; --live looks at the domain.
+    if let (true, Command::Check(request)) = (json, &command) {
+        let (answer, errors) = crom_cli::views::check(request)?;
+        print!("{}", answer.line());
+        return if errors == 0 { Ok(()) } else { Err("check: the system does not fit together".to_string()) };
+    }
     if let Command::Check(request) = &command {
         let domain = if request.live { Some(Domain::from_env().map_err(|e| e.to_string())?) } else { None };
         let (text, errors) = crom_cli::check::run(request, domain.as_ref())?;
@@ -88,6 +100,31 @@ fn run() -> Result<(), String> {
             .build()
             .map_err(|e| e.to_string())
     };
+    if json {
+        let answer = match &command {
+            Command::TopicList { .. } => crom_cli::views::topic_list(&domain)?,
+            Command::TopicInfo { topic } => crom_cli::views::topic_info(&domain, topic)?,
+            Command::Graph { .. } => crom_cli::views::graph(&View::take_all(&domain)?),
+            Command::Clock => crom_cli::views::clock(&domain)?,
+            Command::LifecycleList => crom_cli::views::lifecycle_list(&View::take(&domain)?),
+            Command::LifecycleGet { node } => {
+                let node = crom_core::names::resolve("/", "crom", node).map_err(|e| e.to_string())?;
+                crom_cli::views::lifecycle_get(&View::take(&domain)?, &node)?
+            }
+            Command::Param { action, timeout } => {
+                crom_cli::param::run_json(&mut component()?, &View::take(&domain)?, action, *timeout)?
+            }
+            Command::Mode(crom_cli::mode::Request::Show { machine }) => {
+                crom_cli::views::modes(&domain, machine.as_deref(), false)?
+            }
+            Command::Mode(crom_cli::mode::Request::Log { machine, .. }) => {
+                crom_cli::views::modes(&domain, machine.as_deref(), true)?
+            }
+            _ => return Err("--json is not offered by this command".into()),
+        };
+        print!("{}", answer.line());
+        return Ok(());
+    }
     match command {
         Command::Help
         | Command::Deploy(_)
@@ -290,5 +327,22 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("crom: {e}");
         std::process::exit(1);
+    }
+}
+
+// Whether the command of `args` says what it says as JSON with `--json` (D-107): the commands
+// that look at the system. `ps` and `top` take the flag themselves; any other is told.
+fn takes_json(args: &[String]) -> Result<bool, String> {
+    let words: Vec<&str> = args.iter().map(String::as_str).filter(|a| *a != "--json").collect();
+    match words.as_slice() {
+        ["ps", ..] | ["top", ..] => Ok(false),
+        ["topic", "list", ..] | ["topic", "info", ..] | ["graph", ..] | ["clock"] | ["check", ..] => Ok(true),
+        ["lifecycle", "list"] | ["lifecycle", "get", ..] | ["param", "list", ..] | ["param", "get", ..] => Ok(true),
+        ["mode"] | ["mode", "--machine", _] | ["mode", "log", ..] | ["mode", "--machine", _, "log", ..] => Ok(true),
+        _ => Err(format!(
+            "--json is offered by the commands that look at the system (ps, top, topic list|info, graph, clock, \
+             mode, mode log, lifecycle list|get, param list|get, check), not by '{}'",
+            words.join(" ")
+        )),
     }
 }

@@ -523,7 +523,8 @@ pub fn ps_json(view: &View) -> String {
         })
         .collect();
     format!(
-        "{{\"daemon\":{},\"nodes\":[{}],\"silent\":{}}}\n",
+        "{{\"version\":{},\"daemon\":{},\"nodes\":[{}],\"silent\":{}}}\n",
+        crate::json::VERSION,
         view.outside.is_some(),
         items.join(","),
         view.silent_json()
@@ -739,7 +740,8 @@ pub fn top_json(before: Option<&View>, now: &View) -> String {
         })
         .collect();
     format!(
-        "{{\"daemon\":{},\"topics\":[{}],\"silent\":{}}}\n",
+        "{{\"version\":{},\"daemon\":{},\"topics\":[{}],\"silent\":{}}}\n",
+        crate::json::VERSION,
         now.outside.is_some(),
         items.join(","),
         now.silent_json()
@@ -836,15 +838,26 @@ pub fn edges(view: &View) -> Vec<Edge> {
     out.into_iter().collect()
 }
 
-/// `crom graph`, as text or as Graphviz: this machine and those that told what they have,
-/// their components named `<machine>:/<node>`.
-pub fn graph(view: &View, dot: bool) -> String {
+/// The connections of the map of `view`, of this machine and of the others that told:
+/// from, topic, to, and through what.
+pub fn connections(view: &View) -> Vec<(String, String, String, String)> {
+    all_edges(view).into_iter().map(|e| (e.from, e.topic, e.to, e.via.to_string())).collect()
+}
+
+fn all_edges(view: &View) -> Vec<Edge> {
     let mut all = edges(view);
     for machine in &view.machines {
         let host = machine.host.clone().unwrap_or_default();
         let named = |n: &str| if n == NOBODY { n.to_string() } else { format!("{host}:{n}") };
         all.extend(edges(machine).into_iter().map(|e| Edge { from: named(&e.from), to: named(&e.to), ..e }));
     }
+    all
+}
+
+/// `crom graph`, as text or as Graphviz: this machine and those that told what they have,
+/// their components named `<machine>:/<node>`.
+pub fn graph(view: &View, dot: bool) -> String {
+    let all = all_edges(view);
     let mut out = String::new();
     if dot {
         out.push_str("digraph crom {\n  rankdir=LR;\n  node [shape=box];\n");
