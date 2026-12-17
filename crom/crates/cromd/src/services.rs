@@ -37,7 +37,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Who asked and which of its requests it is: 16 bytes before every message.
@@ -190,31 +189,6 @@ pub(crate) fn until_slots_change(base: &Path, stop: &Stop) {
             let _ = Reader::wait_any_or(&[], Some((&epoch, seen)), Some(stop), WAIT);
         }
         Err(_) => std::thread::sleep(RETRY),
-    }
-}
-
-// A thread of the gateway, stopped and joined when dropped.
-struct Worker {
-    stop: Arc<Stop>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Worker {
-    fn start(name: &str, run: impl FnOnce(Arc<Stop>) + Send + 'static) -> std::io::Result<Self> {
-        let stop = Arc::new(Stop::new());
-        let flag = stop.clone();
-        let thread = std::thread::Builder::new().name(name.into()).spawn(move || run(flag))?;
-        Ok(Worker { stop, thread: Some(thread) })
-    }
-}
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        // Woken at once wherever it waits (D-96).
-        self.stop.stop();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
     }
 }
 
@@ -431,7 +405,7 @@ struct Served {
     shared: Arc<ServedShared>,
     // Dropped before the rest, so that no query arrives while the bridge goes away.
     _queryable: Queryable,
-    _replies: Option<Worker>,
+    _replies: Option<crom_shm::Worker>,
 }
 
 impl Drop for Served {
@@ -445,7 +419,7 @@ impl Drop for Served {
 }
 
 // Reads the replies of the local servers of a service.
-fn read_replies(base: PathBuf, wanted: Vec<Slot>, shared: Arc<ServedShared>, stop: Arc<Stop>) {
+fn read_replies(base: PathBuf, wanted: Vec<Slot>, shared: Arc<ServedShared>, stop: &Stop) {
     let mut readers: Vec<Option<SlotReader>> = wanted.iter().map(|_| None).collect();
     while !stop.stopped() {
         for (slot, reader) in wanted.iter().zip(readers.iter_mut()) {
@@ -456,10 +430,10 @@ fn read_replies(base: PathBuf, wanted: Vec<Slot>, shared: Arc<ServedShared>, sto
         }
         let connected: Vec<&Reader> = readers.iter().flatten().map(SlotReader::reader).collect();
         if connected.is_empty() {
-            until_slots_change(&base, &stop);
+            until_slots_change(&base, stop);
             continue;
         }
-        let waited = Reader::wait_any_or(&connected, None, Some(&stop), WAIT);
+        let waited = Reader::wait_any_or(&connected, None, Some(stop), WAIT);
         drop(connected);
         let mut missing = false;
         for reader in readers.iter_mut() {
@@ -494,7 +468,7 @@ struct Called {
     wanted: Arc<Mutex<BTreeSet<Slot>>>,
     // Since when it has no client: it stays LINGER (D-100).
     unwanted: Option<Instant>,
-    _requests: Worker,
+    _requests: crom_shm::Worker,
 }
 
 impl Drop for Called {
@@ -512,7 +486,7 @@ fn read_requests(
     shared: Arc<CalledShared>,
     timeout: Option<Duration>,
     mut readers: BTreeMap<Slot, SlotReader>,
-    stop: Arc<Stop>,
+    stop: &Stop,
 ) {
     // What a client asked before the service could be seen was asked to nobody: the readers
     // of the clients there were then come connected from there (see `call`).
@@ -530,11 +504,11 @@ fn read_requests(
             }
         }
         if readers.is_empty() {
-            until_slots_change(&base, &stop);
+            until_slots_change(&base, stop);
             continue;
         }
         let connected: Vec<&Reader> = readers.values().map(SlotReader::reader).collect();
-        let waited = Reader::wait_any_or(&connected, None, Some(&stop), WAIT);
+        let waited = Reader::wait_any_or(&connected, None, Some(stop), WAIT);
         drop(connected);
         let mut failed = Vec::new();
         for (slot, reader) in readers.iter_mut() {
@@ -771,10 +745,10 @@ fn start_replies(
     base: &Path,
     reply_slots: &BTreeSet<Slot>,
     shared: &Arc<ServedShared>,
-) -> Result<Worker, (String, String)> {
+) -> Result<crom_shm::Worker, (String, String)> {
     let (base, wanted, shared) = (base.to_path_buf(), reply_slots.iter().cloned().collect(), shared.clone());
     let key = shared.key.clone();
-    Worker::start("cromd-replies", move |stop| read_replies(base, wanted, shared, stop))
+    crom_shm::Worker::spawn("cromd-replies", move |stop| read_replies(base, wanted, shared, stop))
         .map_err(|e| (format!("thread {key}"), format!("cannot start a reader of replies: {e}")))
 }
 
@@ -840,7 +814,7 @@ fn call(
         .iter()
         .filter_map(|slot| Some((slot.clone(), SlotReader::connect(&base, &slot.name, &slot.type_hash, recent)?)))
         .collect();
-    let requests = Worker::start("cromd-requests", move |stop| {
+    let requests = crom_shm::Worker::spawn("cromd-requests", move |stop| {
         read_requests(base, session, slots, answered, timeout, readers, stop)
     })
     .map_err(|e| problem(&e.to_string()))?;

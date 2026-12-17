@@ -171,7 +171,7 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
             };
             let settings = crom::blackbox::Settings { size: *size, dir, ..Default::default() };
             settings.write(domain).map_err(|e| e.to_string())?;
-            tell(domain);
+            crom::daemon::tell(domain);
             Ok(format!(
                 "the black box is on for the processes that start from now on; kept in {}\n",
                 disk::dir_to_use(domain).display()
@@ -183,7 +183,7 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
             }
             let _ = std::fs::remove_file(domain.blackbox_settings());
             BoxRing::remove(domain.shm_dir()).map_err(|e| e.to_string())?;
-            tell(domain);
+            crom::daemon::tell(domain);
             Ok(format!("the black box is off; what it kept stays in {}\n", disk::dir(domain).display()))
         }
         Request::Mark(why) => {
@@ -192,7 +192,7 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
             }
             let teller = crom::report::Teller::fresh(domain);
             teller.keep(Kind::Mark, Level::Warn, &format!("crom blackbox mark ({})", who()), why);
-            tell(domain);
+            crom::daemon::tell(domain);
             Ok(format!("marked: an incident is kept in {} s\n", disk::INCIDENT_AFTER.as_secs()))
         }
     }
@@ -311,13 +311,6 @@ fn incident_line(p: &Path, records: &[Record]) -> String {
 // Who marks: the user and the machine.
 fn who() -> String {
     crom_core::host::operator()
-}
-
-/// The daemon sleeps until something changes (D-96): told now.
-fn tell(domain: &Domain) {
-    if let Ok(bell) = crom_shm::Epoch::open(domain.shm_dir()) {
-        bell.ring_daemon();
-    }
 }
 
 // What comes into the ring, until interrupted: on the word of important events, or every

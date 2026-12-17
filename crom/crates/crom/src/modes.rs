@@ -450,10 +450,7 @@ pub fn ask(domain: &Domain, mode: &str, by: &str) -> Result<u64, String> {
         Request { number, mode: mode.to_string(), by: by.to_string() }.encode().into_bytes()
     })
     .map_err(|e| format!("cannot ask for the mode: {e}"))?;
-    // The daemon sleeps until something changes (D-96): told now.
-    if let Ok(bell) = crom_shm::Epoch::open(domain.shm_dir()) {
-        bell.ring_daemon();
-    }
+    crate::daemon::tell(domain);
     Ok(number)
 }
 

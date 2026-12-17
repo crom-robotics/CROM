@@ -836,11 +836,7 @@ pub fn clock_pin(domain: &Domain, pin: Option<&str>) -> Result<String, String> {
     }
     let path = domain.daemon_clock_pin();
     // The daemon sleeps until something changes (D-96): told now, not at its next look.
-    let tell = || {
-        if let Ok(bell) = crom_shm::Epoch::open(domain.shm_dir()) {
-            bell.ring_daemon();
-        }
-    };
+    let tell = || crom::daemon::tell(domain);
     let said = match pin {
         Some(which) => {
             crom_shm::files::write_atomic(&path, format!("{which}\n").as_bytes(), crom_shm::files::Durable::No)

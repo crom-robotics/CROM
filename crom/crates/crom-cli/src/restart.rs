@@ -53,13 +53,6 @@ pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
     })
 }
 
-// The daemon sleeps until something changes (D-96): told now.
-fn tell(domain: &Domain) {
-    if let Ok(bell) = crom_shm::Epoch::open(domain.shm_dir()) {
-        bell.ring_daemon();
-    }
-}
-
 /// `crom restart`, of `domain`: what it says, or why not.
 pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
     match request {
@@ -69,7 +62,7 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
         }
         Request::Clear => {
             Table::remove(domain).map_err(|e| format!("cannot take the restarts away: {e}"))?;
-            tell(domain);
+            crom::daemon::tell(domain);
             Ok("nothing restarted any more: what falls stays down\n".to_string())
         }
         Request::Load { file, timeout } => {
@@ -83,7 +76,7 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
                 return Err(format!("{report}not loaded: the system does not fit together"));
             }
             system.restart.write(domain).map_err(|e| format!("cannot write the restarts: {e}"))?;
-            tell(domain);
+            crom::daemon::tell(domain);
             Ok(format!("{report}{}", show(&system.restart, &[])))
         }
     }

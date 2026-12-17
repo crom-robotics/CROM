@@ -30,7 +30,7 @@ use layout::Layout;
 use model::{Health, LinkKind, Model};
 use render::{Motion, Selected};
 use std::io::Write;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How often the system is looked at, and how far back the rates are measured.
@@ -287,18 +287,19 @@ pub fn run(domain: &Domain, all: bool) -> Result<(), String> {
     // The other machines are asked by a thread of their own: one that does not answer
     // makes the map wait for nothing. What a silent machine said last stays, marked.
     let machines = Arc::new(Mutex::new(Machines::default()));
-    let (_stop, stopped) = mpsc::channel::<()>();
-    {
+    // Stopped and joined when the map is closed.
+    let _asking = {
         let (machines, domain) = (machines.clone(), domain.clone());
-        std::thread::spawn(move || loop {
+        crom_shm::Worker::spawn("crom-graph-machines", move |stop| loop {
             let told = crom::remote::pictures(&domain);
             machines.lock().unwrap_or_else(|e| e.into_inner()).update(told);
-            // Until the next look, or until the map is closed (the sender goes).
-            if !matches!(stopped.recv_timeout(LOOK_EVERY), Err(mpsc::RecvTimeoutError::Timeout)) {
+            // Until the next look, or until the map is closed.
+            if stop.sleep(LOOK_EVERY) {
                 break;
             }
-        });
-    }
+        })
+        .map_err(|e| format!("cannot ask the other machines: {e}"))?
+    };
     let take = || -> Result<View, String> {
         let mut view = View::take(domain)?;
         if view.outside.is_some() {

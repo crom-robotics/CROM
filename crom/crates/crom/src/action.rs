@@ -57,18 +57,8 @@ impl std::fmt::Display for GoalId {
 impl GoalId {
     // A name nobody else has: from the system, or from what only this process knows.
     fn new() -> Self {
-        use std::io::Read;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNT: AtomicU64 = AtomicU64::new(0);
         let mut id = [0u8; 16];
-        let random = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut id));
-        if random.is_err() {
-            let mut seed = Vec::new();
-            seed.extend_from_slice(&std::process::id().to_le_bytes());
-            seed.extend_from_slice(&now_ns().to_le_bytes());
-            seed.extend_from_slice(&COUNT.fetch_add(1, Ordering::Relaxed).to_le_bytes());
-            id.copy_from_slice(&crom_idl::sha256::digest(&seed)[..16]);
-        }
+        crom_shm::random_bytes(&mut id);
         GoalId(id)
     }
 }

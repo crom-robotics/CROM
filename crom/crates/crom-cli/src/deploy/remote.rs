@@ -135,38 +135,44 @@ pub fn run(mut command: Command, input: &str, limit: Duration) -> Result<Output,
         .spawn()
         .map_err(|e| format!("cannot run {name}: {e}"))?;
     let mut stdin = child.stdin.take();
-    let input = input.to_string();
-    let writer = std::thread::spawn(move || {
-        if let Some(s) = stdin.as_mut() {
-            let _ = s.write_all(input.as_bytes());
-        }
-    });
-    let reader = |mut pipe: Box<dyn Read + Send>| {
-        std::thread::spawn(move || {
-            let mut buffer = Vec::new();
-            let _ = pipe.read_to_end(&mut buffer);
-            String::from_utf8_lossy(&buffer).into_owned()
-        })
-    };
-    let out = child.stdout.take().map(|p| reader(Box::new(p)));
-    let err = child.stderr.take().map(|p| reader(Box::new(p)));
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let deadline = Instant::now() + limit;
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                timed_out = true;
-                break child.wait().ok();
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return Err(format!("waiting for {name}: {e}")),
+    // The pipes are fed and drained by threads of this call, joined before it returns.
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        let mut buffer = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut buffer);
         }
+        String::from_utf8_lossy(&buffer).into_owned()
     };
-    let _ = writer.join();
-    let stdout = out.map(|t| t.join().unwrap_or_default()).unwrap_or_default();
-    let stderr = err.map(|t| t.join().unwrap_or_default()).unwrap_or_default();
+    let (status, timed_out, stdout, stderr) = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            if let Some(s) = stdin.as_mut() {
+                let _ = s.write_all(input.as_bytes());
+            }
+            drop(stdin.take());
+        });
+        let out = scope.spawn(|| read(stdout.map(|p| Box::new(p) as Box<dyn Read + Send>)));
+        let err = scope.spawn(|| read(stderr.map(|p| Box::new(p) as Box<dyn Read + Send>)));
+        let mut timed_out = false;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(Some(status)),
+                Ok(None) if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    timed_out = true;
+                    break Ok(child.wait().ok());
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(e) => {
+                    let _ = child.kill();
+                    break Err(format!("waiting for {name}: {e}"));
+                }
+            }
+        };
+        (status, timed_out, out.join().unwrap_or_default(), err.join().unwrap_or_default())
+    });
+    let status = status?;
     Ok(Output { code: if timed_out { None } else { status.and_then(|s| s.code()) }, stdout, stderr, timed_out })
 }
 

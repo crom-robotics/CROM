@@ -80,13 +80,6 @@ pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
     })
 }
 
-/// The daemon sleeps until something changes (D-96): told now.
-fn tell(domain: &Domain) {
-    if let Ok(bell) = crom_shm::Epoch::open(domain.shm_dir()) {
-        bell.ring_daemon();
-    }
-}
-
 fn daemon_runs(domain: &Domain) -> bool {
     crom_shm::FileLock::is_held(&domain.daemon_lock()).unwrap_or(false)
 }
@@ -160,7 +153,7 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
         Request::Show { machine } => Ok(answer(domain, machine.as_deref(), None)?.text()),
         Request::Clear => {
             Table::remove(domain).map_err(|e| format!("cannot take the modes away: {e}"))?;
-            tell(domain);
+            crom::daemon::tell(domain);
             Ok("no modes: the components are left as they are\n".to_string())
         }
         Request::Load { file, timeout } => {
@@ -175,7 +168,7 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
             }
             let table = crate::check::modes::ordered(setup.modes.as_ref().ok_or("no modes")?, &setup.components);
             table.write(domain).map_err(|e| format!("cannot write the modes: {e}"))?;
-            tell(domain);
+            crom::daemon::tell(domain);
             let next = if daemon_runs(domain) {
                 format!("cromd takes them now and goes to {}\n", table.initial)
             } else {

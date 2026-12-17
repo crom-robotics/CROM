@@ -65,6 +65,14 @@ pub fn find_program() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_absolute() && is_program(p))
 }
 
+/// Tells the daemon of `domain` that something it looks at changed (D-96): it sleeps until
+/// told. The one way every tool and component rings it (D-118).
+pub fn tell(domain: &Domain) {
+    if let Ok(bell) = crom_shm::Epoch::open(domain.shm_dir()) {
+        bell.ring_daemon();
+    }
+}
+
 /// Starts the daemon of `domain` unless one is running. Returns whether it started one.
 pub fn ensure_running(domain: &Domain) -> bool {
     if !crom_shm::env::var_flag(AUTOSTART, true) {

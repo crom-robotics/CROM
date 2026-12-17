@@ -96,18 +96,9 @@ pub const fn words_for(len: usize) -> u64 {
     HEAD + len.div_ceil(8) as u64
 }
 
-/// CRC-32C (Castagnoli) of `data`, continuing from `crc` (0 to start).
-#[must_use]
-pub fn crc32c(crc: u32, data: &[u8]) -> u32 {
-    let mut c = !crc;
-    for &b in data {
-        c ^= u32::from(b);
-        for _ in 0..8 {
-            c = if c & 1 == 1 { (c >> 1) ^ 0x82F6_3B78 } else { c >> 1 };
-        }
-    }
-    !c
-}
+/// CRC-32C (Castagnoli) of `data`, continuing from `crc` (0 to start): the one of the
+/// integrity of messages (D-118), so that a record kept on disk is checked the same way.
+pub use crate::integrity::crc32c;
 
 fn checksum(meta: u64, pid: u32, mono: u64, wall: i64, domain: i64, bytes: &[u8]) -> u32 {
     let mut c = crc32c(0, &meta.to_le_bytes());

@@ -320,30 +320,17 @@ impl WatchView {
 /// kernel says when each process dies (a pidfd per process), and its word is marked at
 /// once; meanwhile, a beat says that it is being watched. Stops when dropped.
 pub struct Watcher {
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    _worker: crate::Worker,
 }
 
 impl Watcher {
     /// Starts watching under `base`.
     pub fn start(base: &Path) -> Result<Self> {
         let watch = Watch::create(base)?;
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (flag, base) = (stop.clone(), base.to_path_buf());
-        let thread = std::thread::Builder::new()
-            .name("crom-lifelines".into())
-            .spawn(move || watch_loop(&base, &watch, &flag))
-            .map_err(Error::Io)?;
-        Ok(Watcher { stop, thread: Some(thread) })
-    }
-}
-
-impl Drop for Watcher {
-    fn drop(&mut self) {
-        self.stop.store(true, SeqCst);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        let base = base.to_path_buf();
+        let worker =
+            crate::Worker::spawn("crom-lifelines", move |stop| watch_loop(&base, &watch, stop)).map_err(Error::Io)?;
+        Ok(Watcher { _worker: worker })
     }
 }
 
@@ -354,11 +341,11 @@ struct Watched {
     pidfd: Option<std::os::fd::OwnedFd>,
 }
 
-fn watch_loop(base: &Path, watch: &Watch, stop: &std::sync::atomic::AtomicBool) {
+fn watch_loop(base: &Path, watch: &Watch, stop: &crate::Stop) {
     // A death is news for the daemon of the domain (its records and slots are cleaned):
     // whoever marks it rings (Lifeline::mark_dead).
     let mut watched: std::collections::HashMap<(u32, u64), Watched> = std::collections::HashMap::new();
-    while !stop.load(SeqCst) {
+    while !stop.stopped() {
         watch.beat();
         // Who came: watched from now on. Who was marked by somebody else: forgotten.
         let present: HashSet<(u32, u64)> = listed(base).into_iter().collect();
@@ -394,7 +381,7 @@ fn watch_loop(base: &Path, watch: &Watch, stop: &std::sync::atomic::AtomicBool) 
             .collect();
         let timeout = i32::try_from(BEAT_EVERY.as_millis()).unwrap_or(100);
         if polls.is_empty() {
-            std::thread::sleep(BEAT_EVERY);
+            stop.sleep(BEAT_EVERY);
         } else {
             let ready = crate::sys::poll(&mut polls, timeout).unwrap_or(0);
             if ready > 0 {

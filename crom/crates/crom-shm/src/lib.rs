@@ -212,7 +212,7 @@ pub use layout::{
 };
 #[cfg(not(loom))]
 pub use lock::FileLock;
-pub use proc::{pid_runs, Identity};
+pub use proc::{pid_runs, random_bytes, Identity};
 #[cfg(not(loom))]
 pub use reader::{Held, Reader, Sample};
 #[cfg(not(loom))]

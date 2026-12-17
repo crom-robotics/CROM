@@ -657,8 +657,9 @@ impl Drop for Rewire {
 
 // A tag that makes the name of a file of an answer not clash with another of now.
 fn rand_tag() -> u32 {
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    t.subsec_nanos()
+    let mut b = [0u8; 4];
+    crom_shm::random_bytes(&mut b);
+    u32::from_le_bytes(b)
 }
 
 #[cfg(test)]

@@ -98,15 +98,26 @@ pub(crate) fn monotonic_ns() -> u64 {
     crate::ns_of(crate::sys::monotonic())
 }
 
+/// Fills `out` with bytes from the system, or, if it has none to give, with what only this
+/// process at this instant has (its pid, the monotonic clock, a count): never the same twice
+/// in a process. The one source of names nobody else has (D-118).
+pub fn random_bytes(out: &mut [u8]) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(out)).is_ok() {
+        return;
+    }
+    let mixed = monotonic_ns() ^ (u64::from(own_pid()) << 32) ^ COUNT.fetch_add(1, Ordering::Relaxed).rotate_left(17);
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = mixed.rotate_left((i as u32 % 8) * 8).to_le_bytes()[0] ^ (i as u8).wrapping_mul(0x9d);
+    }
+}
+
 /// Random value naming one incarnation of a slot.
 pub(crate) fn nonce() -> u64 {
     let mut bytes = [0u8; 8];
-    let random = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
-    if random.is_ok() {
-        u64::from_le_bytes(bytes)
-    } else {
-        monotonic_ns() ^ (u64::from(own_pid()) << 32)
-    }
+    random_bytes(&mut bytes);
+    u64::from_le_bytes(bytes)
 }
 
 /// File names of one slot inside a base directory.
@@ -199,5 +210,17 @@ mod tests {
         assert!(std::path::Path::new("/proc").join(pid.to_string()).exists(), "still there, as a zombie");
         assert_eq!(Identity::of(pid), None);
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn names_from_random_bytes_are_never_the_same_twice() {
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..1000 {
+            let mut b = [0u8; 16];
+            random_bytes(&mut b);
+            assert!(seen.insert(b), "the same name twice");
+        }
+        let mut none: [u8; 0] = [];
+        random_bytes(&mut none);
     }
 }

@@ -36,7 +36,6 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// How soon after a change outside the gateway looks again: at once for a person, and
@@ -241,9 +240,9 @@ counters! {
 /// A running gateway. Stops when dropped.
 #[derive(Debug)]
 pub struct Gateway {
-    stop: Arc<crom_shm::Stop>,
     counters: Arc<Counters>,
-    thread: Option<JoinHandle<()>>,
+    // Its thread of control: stopped (woken wherever it sleeps, D-96) and joined when dropped.
+    _control: crom_shm::Worker,
     zid: String,
 }
 
@@ -290,7 +289,6 @@ impl Gateway {
         }
         let session = Session::open(&config.zenoh).map_err(GatewayError::Session)?;
         let zid = session.zid();
-        let stop = Arc::new(crom_shm::Stop::new());
         let counters = Arc::new(Counters::default());
 
         // What wakes the control thread (D-96): the bell of the domain, rung by whatever
@@ -414,37 +412,32 @@ impl Gateway {
             reported: BTreeSet::new(),
             orphans: BTreeSet::new(),
         };
-        let stop_flag = stop.clone();
-        let thread = std::thread::Builder::new()
-            .name("cromd-control".into())
-            .spawn(move || {
-                while !stop_flag.stopped() {
-                    // Read before looking: what rings while it looks is not missed.
-                    let seen = news.daemon_bell();
-                    state.tick();
-                    // Until something changes (the bell), at most a scan period (what has its
-                    // time: the network, the common clock; and programs that do not ring).
-                    // Never back to back: a burst of changes is one look, a moment later.
-                    let wait = state
-                        .common
-                        .wake_within()
-                        .map_or(state.config.scan_period, |w| w.min(state.config.scan_period));
-                    if news.wait_daemon(seen, Some(&stop_flag), wait) {
-                        std::thread::sleep(REACT_AFTER);
-                    }
+        let control = crom_shm::Worker::spawn("cromd-control", move |stop_flag| {
+            while !stop_flag.stopped() {
+                // Read before looking: what rings while it looks is not missed.
+                let seen = news.daemon_bell();
+                state.tick();
+                // Until something changes (the bell), at most a scan period (what has its
+                // time: the network, the common clock; and programs that do not ring).
+                // Never back to back: a burst of changes is one look, a moment later.
+                let wait =
+                    state.common.wake_within().map_or(state.config.scan_period, |w| w.min(state.config.scan_period));
+                if news.wait_daemon(seen, Some(stop_flag), wait) {
+                    std::thread::sleep(REACT_AFTER);
                 }
-                // The modes are kept no more; what it said of them goes with it. The restarts too.
-                state.modes = None;
-                state.supervisor = None;
-                let _ = std::fs::remove_file(state.config.domain.daemon_mode());
-                // A pin lasts as long as the daemon; what it said of the clock too.
-                let _ = std::fs::remove_file(state.config.domain.daemon_clock_pin());
-                let _ = std::fs::remove_file(state.config.domain.daemon_clock());
-                let _ = std::fs::remove_file(state.config.domain.daemon_network());
-                // Dropping the state stops the forwarders and withdraws every token.
-            })
-            .map_err(GatewayError::Io)?;
-        Ok(Gateway { stop, counters, thread: Some(thread), zid })
+            }
+            // The modes are kept no more; what it said of them goes with it. The restarts too.
+            state.modes = None;
+            state.supervisor = None;
+            let _ = std::fs::remove_file(state.config.domain.daemon_mode());
+            // A pin lasts as long as the daemon; what it said of the clock too.
+            let _ = std::fs::remove_file(state.config.domain.daemon_clock_pin());
+            let _ = std::fs::remove_file(state.config.domain.daemon_clock());
+            let _ = std::fs::remove_file(state.config.domain.daemon_network());
+            // Dropping the state stops the forwarders and withdraws every token.
+        })
+        .map_err(GatewayError::Io)?;
+        Ok(Gateway { counters, _control: control, zid })
     }
 
     /// Zenoh session id of the gateway.
@@ -455,16 +448,6 @@ impl Gateway {
     /// What the gateway has done so far.
     pub fn stats(&self) -> Stats {
         self.counters.snapshot()
-    }
-}
-
-impl Drop for Gateway {
-    fn drop(&mut self) {
-        // Woken at once wherever it sleeps (D-96).
-        self.stop.stop();
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
     }
 }
 
@@ -481,18 +464,9 @@ struct Local {
     _token: Token,
 }
 
+// A forwarder: its thread stopped and joined when dropped.
 struct Outbound {
-    stop: Arc<crom_shm::Stop>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Drop for Outbound {
-    fn drop(&mut self) {
-        self.stop.stop();
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
+    _worker: crom_shm::Worker,
 }
 
 struct Inbound {
@@ -1301,7 +1275,6 @@ impl State {
                 self.problem(format!("publisher {}", path.display()), &format!("cannot publish {topic} on Zenoh"));
                 continue;
             };
-            let stop = Arc::new(crom_shm::Stop::new());
             let check = record.integrity.then(|| crom_shm::integrity::topic_id(&record.topic, &record.type_hash.0));
             let refused = Refusals::new(self.voice.clone(), &record.topic, "to send outside");
             let job = Forwarder {
@@ -1309,15 +1282,14 @@ impl State {
                 record,
                 publisher,
                 gid: gid(&self.zid, entity_id),
-                stop: stop.clone(),
                 counters: self.counters.clone(),
                 outflow: self.outflow.clone(),
                 check,
                 refused,
             };
-            match std::thread::Builder::new().name("cromd-forward".into()).spawn(move || job.run()) {
-                Ok(thread) => {
-                    self.outbound.insert(path, Outbound { stop, thread: Some(thread) });
+            match crom_shm::Worker::spawn("cromd-forward", move |stop| job.run(stop)) {
+                Ok(worker) => {
+                    self.outbound.insert(path, Outbound { _worker: worker });
                 }
                 Err(e) => self.problem(format!("thread {topic}"), &format!("cannot start a forwarder: {e}")),
             }
@@ -1558,7 +1530,6 @@ struct Forwarder {
     record: EndpointRecord,
     publisher: Publisher,
     gid: [u8; 16],
-    stop: Arc<crom_shm::Stop>,
     counters: Arc<Counters>,
     // How far it went, for whoever drives a simulator (D-62 (2)).
     outflow: Arc<crate::conduct::Outflow>,
@@ -1568,12 +1539,12 @@ struct Forwarder {
 }
 
 impl Forwarder {
-    fn run(self) {
+    fn run(self, stop: &crom_shm::Stop) {
         let mut reader: Option<SlotReader> = None;
         let mut sequence = 0i64;
         let Ok(slot) = crom_shm::slot_name(&self.record.topic, &self.record.slot) else { return };
         let flow = self.outflow.flow(self.base.clone(), slot.clone(), self.record.type_hash.0);
-        while !self.stop.stopped() {
+        while !stop.stopped() {
             let Some(r) = reader.as_mut() else {
                 // A volatile topic starts from now; a latched one sends what it holds.
                 match SlotReader::connect(&self.base, &slot, &self.record.type_hash.0, self.record.transient_local) {
@@ -1582,7 +1553,7 @@ impl Forwarder {
                         self.outflow.forwarded(&flow, r.taken());
                         reader = Some(r);
                     }
-                    None => crate::services::until_slots_change(&self.base, &self.stop),
+                    None => crate::services::until_slots_change(&self.base, stop),
                 }
                 continue;
             };
@@ -1592,7 +1563,7 @@ impl Forwarder {
                 continue;
             }
             // Until data comes, its writer closes, or the forwarder is stopped (D-96).
-            let _ = crom_shm::Reader::wait_any_or(&[r.reader()], None, Some(&self.stop), FORWARD_WAIT);
+            let _ = crom_shm::Reader::wait_any_or(&[r.reader()], None, Some(stop), FORWARD_WAIT);
             // Every message, not only the one that is there when we look, if the writer
             // keeps the ones before.
             let read = r.read_each(|m| {

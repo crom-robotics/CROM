@@ -340,7 +340,7 @@ fn unesc(text: &str) -> String {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    crom_idl::sha256::to_hex(bytes)
 }
 
 fn unhex(text: &str) -> Option<[u8; TYPE_HASH_LEN]> {
