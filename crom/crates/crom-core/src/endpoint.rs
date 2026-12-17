@@ -63,6 +63,9 @@ pub struct EndpointRecord {
     pub direction: Direction,
     /// Process that owns the endpoint.
     pub pid: u32,
+    /// When that process started (clock ticks since boot): with the pid, who it is (D-118).
+    /// 0 in a record of before it was written; then only the pid is known.
+    pub start: u64,
     /// Node namespace.
     pub namespace: String,
     /// Node name.
@@ -124,6 +127,17 @@ impl fmt::Display for RecordError {
 impl std::error::Error for RecordError {}
 
 impl EndpointRecord {
+    /// Whether the process that owns it still runs: by who it is when the record says it,
+    /// by its pid in one of before.
+    #[must_use]
+    pub fn alive(&self) -> bool {
+        if self.start > 0 {
+            crom_shm::Identity { pid: self.pid, start: self.start }.alive()
+        } else {
+            crom_shm::pid_runs(self.pid)
+        }
+    }
+
     /// Checks every field against the ROS naming rules.
     pub fn validate(&self) -> Result<(), RecordError> {
         let err = |what: &str, value: &str| RecordError(format!("{what} '{value}'"));
@@ -159,9 +173,10 @@ impl EndpointRecord {
         let fixed = if self.fixed { "fixed=true\n" } else { "" };
         let grown = if self.grown > 0 { format!("grown={}\n", self.grown) } else { String::new() };
         let integrity = if self.integrity { "integrity=true\n" } else { "" };
+        let start = if self.start > 0 { format!("start={}\n", self.start) } else { String::new() };
         format!(
             "direction={}\npid={}\nnamespace={}\nnode={}\ntopic={}\ntype={}\nhash={}\ncapacity={}\ndepth={}\n\
-             reliable={}\ntransient_local={}\nbyte_buffer={}\nslot={}\n{local}{limit}{fixed}{grown}{integrity}",
+             reliable={}\ntransient_local={}\nbyte_buffer={}\nslot={}\n{local}{limit}{fixed}{grown}{integrity}{start}",
             match self.direction {
                 Direction::Publisher => "pub",
                 Direction::Subscription => "sub",
@@ -184,9 +199,9 @@ impl EndpointRecord {
     }
 
     /// Parses the text form. Every key must appear exactly once, but `local`, `limit`,
-    /// `fixed`, `grown` and `integrity`, which may be missing; unknown keys are errors.
+    /// `fixed`, `grown`, `integrity` and `start`, which may be missing; unknown keys are errors.
     pub fn parse(text: &str) -> Result<Self, RecordError> {
-        const KEYS: [&str; 18] = [
+        const KEYS: [&str; 19] = [
             "direction",
             "pid",
             "namespace",
@@ -205,8 +220,9 @@ impl EndpointRecord {
             "fixed",
             "grown",
             "integrity",
+            "start",
         ];
-        let mut values: [Option<&str>; 18] = [None; 18];
+        let mut values: [Option<&str>; 19] = [None; 19];
         for line in text.lines() {
             let (key, value) = line.split_once('=').ok_or_else(|| RecordError(format!("line '{line}'")))?;
             let i = KEYS.iter().position(|k| *k == key).ok_or_else(|| RecordError(format!("unknown key '{key}'")))?;
@@ -242,6 +258,7 @@ impl EndpointRecord {
                 v => return Err(RecordError(format!("direction '{v}'"))),
             },
             pid: narrow("pid")?,
+            start: if values[18].is_some() { number("start")? } else { 0 },
             namespace: get("namespace")?.to_string(),
             node: get("node")?.to_string(),
             topic: get("topic")?.to_string(),
@@ -278,14 +295,6 @@ impl EndpointRecord {
 
 static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 
-// A file only this user can read or write, whatever the umask says.
-pub(crate) fn write_private(path: &Path, text: &str) -> io::Result<()> {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
-    file.write_all(text.as_bytes())
-}
-
 /// A record present on disk for as long as this value lives.
 #[derive(Debug)]
 pub struct EndpointFile {
@@ -299,13 +308,13 @@ impl EndpointFile {
         std::fs::create_dir_all(dir)?;
         let n = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
         let stem = format!("{}-{}", std::process::id(), n);
-        let tmp = dir.join(format!(".{stem}.tmp"));
         let path = dir.join(format!("{stem}.{EXTENSION}"));
-        write_private(&tmp, &record.to_text())?;
-        if let Err(e) = std::fs::rename(&tmp, &path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
+        // A record of this process says who it is.
+        let mut record = record.clone();
+        if record.start == 0 && record.pid == std::process::id() {
+            record.start = crom_shm::Identity::me().start;
         }
+        crom_shm::files::write_atomic(&path, record.to_text().as_bytes(), crom_shm::files::Durable::No)?;
         Ok(EndpointFile { path })
     }
 
@@ -355,6 +364,7 @@ mod tests {
 
     fn record() -> EndpointRecord {
         EndpointRecord {
+            start: 0,
             direction: Direction::Publisher,
             pid: 1234,
             namespace: "/robot1".into(),
@@ -378,6 +388,31 @@ mod tests {
 
     fn subscription() -> EndpointRecord {
         EndpointRecord { direction: Direction::Subscription, slot: String::new(), ..record() }
+    }
+
+    // A record says who owns it: published by this process it carries its start, reads
+    // back with it, and a record of a pid given to another process since is not alive.
+    #[test]
+    fn a_record_says_who_owns_it() {
+        let dir = std::env::temp_dir().join(format!("crom-ep-who-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let me = crom_shm::Identity::me();
+        let mine = EndpointRecord { pid: me.pid, slot: format!("{}-0", me.pid), ..record() };
+        let file = EndpointFile::publish(&dir, &mine).unwrap();
+        let back = EndpointRecord::parse(&std::fs::read_to_string(file.path()).unwrap()).unwrap();
+        assert_eq!((back.pid, back.start), (me.pid, me.start));
+        assert!(back.alive());
+        // Its pid with another start: another process.
+        assert!(!EndpointRecord { start: me.start + 1, ..back.clone() }.alive());
+        // A record of before the start was written: only the pid is known.
+        assert!(EndpointRecord { start: 0, ..back.clone() }.alive());
+        assert!(!EndpointRecord { pid: 4_194_305, start: 0, ..back }.alive());
+        // Without a start, the text reads as before.
+        assert!(!record().to_text().contains("start="));
+        assert_eq!(EndpointRecord::parse(&record().to_text()).unwrap(), record());
+        assert!(EndpointRecord::parse(&format!("{}start=x\n", record().to_text())).is_err());
+        drop(file);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn temp_dir(tag: &str) -> PathBuf {

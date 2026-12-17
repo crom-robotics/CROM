@@ -24,7 +24,10 @@
 pub mod domain;
 pub mod endpoint;
 pub mod graph;
+pub mod host;
+pub mod keys;
 pub mod names;
 pub mod policy;
 pub mod routers;
 pub mod security;
+pub mod table;

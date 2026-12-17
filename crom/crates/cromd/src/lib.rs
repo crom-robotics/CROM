@@ -43,6 +43,4 @@ mod slot;
 mod supervise;
 pub mod timeline;
 
-pub use gateway::{
-    in_use, live_endpoints, ClockPolicy, Gateway, GatewayConfig, GatewayError, Stats, DAEMON_PREFIX, GATEWAY_WRITER,
-};
+pub use gateway::{in_use, ClockPolicy, Gateway, GatewayConfig, GatewayError, Stats, DAEMON_PREFIX, GATEWAY_WRITER};

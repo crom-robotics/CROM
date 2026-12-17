@@ -29,8 +29,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// The variable that turns the black box on for a process: `1`.
 pub const VARIABLE: &str = "CROM_BLACKBOX";
-/// Where the domain says its black box is on, and how (`crom blackbox on`, the daemon).
-pub const CONFIG: &str = ".blackbox";
 
 /// What a record is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,17 +198,11 @@ impl Settings {
         Ok(s)
     }
 
-    /// Those of `domain`, if its black box is declared there (unreadable ones are none).
+    /// Those of `domain`, if its black box is declared there. Ones that do not read were
+    /// still asked for: the box is on, with the defaults (better kept than lost).
     pub fn of(domain: &Domain) -> Option<Settings> {
-        let text = std::fs::read_to_string(domain.shm_dir().join(CONFIG)).ok()?;
-        Some(Settings::decode(&text).unwrap_or_default())
-    }
-
-    /// Gives them to `domain`: its black box is on for the processes that start from now on.
-    pub fn write(&self, domain: &Domain) -> std::io::Result<()> {
-        std::fs::create_dir_all(domain.shm_dir())?;
-        let path = domain.shm_dir().join(CONFIG);
-        crom_shm::files::write_atomic(&path, self.encode().as_bytes(), crom_shm::files::Durable::No)
+        use crom_core::table::DomainTable as _;
+        Settings::read(domain).unwrap_or_else(|_| Some(Settings::default()))
     }
 }
 
@@ -368,13 +360,10 @@ pub mod disk {
         out
     }
 
-    /// Where the daemon says it keeps the box (in the domain), for whoever looks.
-    pub const WHERE: &str = "blackbox.where";
-
     /// Where the black box of `domain` is kept on disk: where its daemon says, if it runs it;
     /// otherwise from the environment, the configuration, or the default.
     pub fn dir(domain: &Domain) -> PathBuf {
-        if let Ok(d) = std::fs::read_to_string(domain.shm_dir().join(WHERE)) {
+        if let Ok(d) = std::fs::read_to_string(domain.blackbox_where()) {
             if !d.trim().is_empty() {
                 return PathBuf::from(d.trim());
             }
@@ -448,6 +437,19 @@ pub mod disk {
             .collect();
         found.sort();
         found
+    }
+}
+
+impl crom_core::table::DomainTable for Settings {
+    const KIND: &'static str = "blackbox";
+    fn path(domain: &Domain) -> PathBuf {
+        domain.blackbox_settings()
+    }
+    fn encode(&self) -> String {
+        Settings::encode(self)
+    }
+    fn decode(text: &str) -> Result<Self, String> {
+        Settings::decode(text)
     }
 }
 

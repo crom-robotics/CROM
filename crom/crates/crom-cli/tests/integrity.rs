@@ -133,7 +133,7 @@ fn a_release_carries_the_signed_topics_and_its_daemon_gives_them_to_the_domain_f
         .spawn()
         .unwrap();
     let domain = Domain::with_dir(4, &shm).unwrap();
-    let given = domain.shm_dir().join(crom::integrity::CONFIG);
+    let given = domain.integrity_table();
     let start = std::time::Instant::now();
     while !given.exists() {
         assert!(start.elapsed() < Duration::from_secs(10), "the daemon never gave the topics to the domain");

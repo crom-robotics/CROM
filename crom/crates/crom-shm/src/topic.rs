@@ -41,7 +41,7 @@ pub const WRITER_SEPARATOR: char = '#';
 /// Longest writer id.
 pub const MAX_WRITER_ID_LEN: usize = 64;
 
-const EPOCH_FILE: &str = ".epoch";
+const EPOCH_FILE: &str = crate::names::EPOCH;
 const EPOCH_SIZE: usize = 64;
 
 /// Whether `id` can name a writer: 1 to 64 ASCII letters, digits, `_` or `-`.

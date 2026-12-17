@@ -19,11 +19,11 @@
 //! changed), or until a watched topic would turn stale.
 
 use crom::modes::{Condition, Event, Phase, Request, Status, Table};
+use crom::supervise::Seen;
 use crom::{Domain, State, Transition};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// The topic the mode is said on, latched: a component or a node of ROS 2 reads it.
@@ -61,7 +61,7 @@ pub(crate) struct Manager {
     /// The table it keeps.
     pub(crate) table: Table,
     wake: Arc<Wake>,
-    thread: Option<JoinHandle<()>>,
+    worker: Option<crom_shm::Worker>,
     supervision: Arc<crate::supervise::Shared>,
 }
 
@@ -82,19 +82,24 @@ impl Manager {
             host.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>()
         );
         let (kept, woken, shared) = (table.clone(), wake.clone(), supervision.clone());
-        let thread = std::thread::Builder::new()
-            .name("cromd-modes".into())
-            .spawn(move || match Keeper::new(domain, kept, &name, woken, voice, shared) {
+        let worker = crom_shm::Worker::spawn("cromd-modes", move |_| {
+            match Keeper::new(domain, kept, &name, woken, voice, shared) {
                 Ok(mut keeper) => keeper.run(),
                 Err(e) => eprintln!("cromd: modes: cannot keep them: {e}"),
-            })
-            .map_err(|e| format!("cannot start the thread of the modes: {e}"))?;
-        Ok(Manager { table, wake, thread: Some(thread), supervision })
+            }
+        })
+        .map_err(|e| format!("cannot start the thread of the modes: {e}"))?;
+        Ok(Manager { table, wake, worker: Some(worker), supervision })
     }
 
     /// There is news (a request, a process gone, a page changed): it looks.
     pub(crate) fn poke(&self) {
         self.wake.poke();
+    }
+
+    /// Why its thread ended, if a panic ended it: the modes are kept no more.
+    pub(crate) fn died(&self) -> Option<String> {
+        self.worker.as_ref().and_then(crom_shm::Worker::died)
     }
 }
 
@@ -102,9 +107,7 @@ impl Drop for Manager {
     fn drop(&mut self) {
         self.wake.stop.store(true, Ordering::SeqCst);
         self.wake.poke();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        drop(self.worker.take());
         // No modes any more: the restarts put back whatever falls, and tell nobody.
         self.supervision.tell(None);
         self.supervision.want(None);
@@ -223,12 +226,14 @@ impl Keeper {
     fn rule(&mut self) -> Option<(String, String)> {
         let rank = self.current.as_deref().and_then(|c| self.table.rank(c))?;
         let rules = self.table.rules.clone();
+        // Every component as it is at one moment, read once for every rule (D-118).
+        let board = crom::manage::Board::take(&self.domain).ok();
         for rule in rules {
             if self.table.rank(&rule.go).map_or(true, |go| go <= rank) {
                 continue;
             }
             let holds = match &rule.when {
-                Condition::Lost(component) => self.lost(component),
+                Condition::Lost(component) => self.lost(board.as_ref()?, component),
                 Condition::Stale(topic, after) => self.stale(topic, *after),
             };
             if let Some(how) = holds {
@@ -241,29 +246,44 @@ impl Keeper {
     // Whether a component this mode has active is lost, and how. One whose restarts are
     // supervised (D-112) is lost once they give up; while they put it back, it is not, but
     // stuck in a step it is at once (no transition gets it out).
-    fn lost(&self, component: &str) -> Option<String> {
-        let found = self.found_lost(component);
-        match (found, self.supervision.lost(component)) {
-            (Some(_), Some(Some(why))) => Some(format!("its restarts gave up: {why}")),
-            (Some(how), Some(None)) if !how.starts_with("stuck") => None,
-            (found, _) => found,
+    fn lost(&self, board: &crom::manage::Board, component: &str) -> Option<String> {
+        let (seen, how) = self.found_lost(board, component)?;
+        match (seen, self.supervision.lost(component)) {
+            (_, Some(Some(why))) => Some(format!("its restarts gave up: {why}")),
+            // Stuck in a step: no transition gets it out, restarts or not.
+            (Seen::Stuck(_), _) => Some(how),
+            // Put aside (no fall): the restarts leave it as it is, so the modes say it.
+            (Seen::Aside, _) => Some(how),
+            // A fall or a death: the restarts put it back.
+            (_, Some(None)) => None,
+            _ => Some(how),
         }
     }
 
-    // Whether it is out of work, and how, whatever looks after it.
-    fn found_lost(&self, component: &str) -> Option<String> {
+    // Whether a component this mode has active is out of work: how its page reads (the one
+    // reading the restarts make too, D-118), and in words.
+    fn found_lost(&self, board: &crom::manage::Board, component: &str) -> Option<(Seen, String)> {
         let mode = self.table.mode(self.current.as_deref()?)?;
         if !mode.active.iter().any(|c| c == component) {
             return None;
         }
-        match crom::manage::state(&self.domain, component) {
-            Err(crom::manage::Refused::NotRunning(_)) => Some("its process is gone".into()),
-            Err(_) => None,
-            Ok((Some(State::Active), cause)) if cause.starts_with("stuck") => Some(cause),
-            Ok((Some(State::Active) | None, _)) => None,
-            Ok((Some(state), cause)) if cause.is_empty() => Some(format!("it is {}", state.name())),
-            Ok((Some(state), cause)) => Some(format!("it is {} ({cause})", state.name())),
-        }
+        let look = match board.look(component) {
+            Err(crom::manage::Refused::NotRunning(_)) => return Some((Seen::Down, "its process is gone".into())),
+            Err(_) => return None,
+            Ok(look) => look,
+        };
+        let how = match (Seen::of(Some(&look)), look.state) {
+            (Seen::Working, _) => return None,
+            (seen @ Seen::Stuck(_), _) => {
+                let Seen::Stuck(why) = &seen else { unreachable!() };
+                let why = why.clone();
+                return Some((seen, why));
+            }
+            (seen, Some(state)) if look.cause.is_empty() => (seen, format!("it is {}", state.name())),
+            (seen, Some(state)) => (seen, format!("it is {} ({})", state.name(), look.cause)),
+            (seen, None) => (seen, look.cause.clone()),
+        };
+        Some(how)
     }
 
     // Whether `topic` had nothing new for `after`, and for how long.
@@ -387,8 +407,8 @@ impl Keeper {
         };
         for component in &plan.leaving {
             let time = left()?;
-            match crom::manage::state(&self.domain, component) {
-                Ok((Some(State::Active), _)) => {
+            match crom::manage::look(&self.domain, component).map(|l| l.state) {
+                Ok(Some(State::Active)) => {
                     crom::manage::transition(&self.domain, component, Transition::Deactivate, time)
                         .map_err(|e| e.to_string())?;
                 }
@@ -413,21 +433,8 @@ impl Keeper {
         }
         let active = self.table.mode(to).map(|m| m.active.clone()).unwrap_or_default();
         for component in &active {
-            loop {
-                let time = left()?;
-                let (state, _) = crom::manage::state(&self.domain, component).map_err(|e| match e {
-                    crom::manage::Refused::NotRunning(_) => format!("{component} is not running"),
-                    e => e.to_string(),
-                })?;
-                let step = match state {
-                    Some(State::Active) => break,
-                    Some(State::Inactive) => Transition::Activate,
-                    Some(State::Unconfigured) => Transition::Configure,
-                    Some(State::Finalized) => return Err(format!("{component} is finalized")),
-                    None => return Err(format!("{component} does not say where it is in its life cycle")),
-                };
-                crom::manage::transition(&self.domain, component, step, time).map_err(|e| e.to_string())?;
-            }
+            left()?;
+            crom::manage::bring_up(&self.domain, component, deadline, crom::manage::Unmanaged::IsError)?;
         }
         Ok(())
     }
@@ -437,8 +444,8 @@ impl Keeper {
         self.table
             .components()
             .iter()
-            .map(|c| match crom::manage::state(&self.domain, c) {
-                Ok((state, _)) => format!("{c}: {}", state.map_or("unknown", State::name)),
+            .map(|c| match crom::manage::look(&self.domain, c) {
+                Ok(look) => format!("{c}: {}", look.state.map_or("unknown", State::name)),
                 Err(crom::manage::Refused::NotRunning(_)) => format!("{c}: not running"),
                 Err(e) => format!("{c}: {e}"),
             })

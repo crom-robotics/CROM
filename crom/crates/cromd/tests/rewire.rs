@@ -17,6 +17,7 @@
 //! each with its gateway, joined by Zenoh.
 
 use crom::remote::{self, Remapped};
+use crom::DomainTable as _;
 use crom::{Component, Domain, Message, MessageError};
 use crom_idl::MemorySource;
 use crom_zenoh::session::Config;

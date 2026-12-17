@@ -16,7 +16,7 @@
 //! them. The ages each one accepts are not in the domain: freshness is not checked.
 
 use super::{Component, Cycle, Port};
-use crate::monitor::{alive, fqn, View};
+use crate::monitor::{fqn, View};
 use crom_core::graph::GraphKind;
 use std::time::Duration;
 
@@ -67,7 +67,7 @@ pub fn components(view: &View) -> Vec<Component> {
             }
         }
     };
-    for r in view.records.iter().chain(&view.services).filter(|r| alive(r.pid)) {
+    for r in view.records.iter().chain(&view.services).filter(|r| r.alive()) {
         let name = fqn(r);
         if is_tool(&name) {
             continue;

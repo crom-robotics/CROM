@@ -65,6 +65,7 @@ fn robot() -> Picture {
     assert!(input.updated().unwrap());
     let mut p = Picture::take(&domain, "robot-b").unwrap();
     p.cycles.push(StatusInfo {
+        stuck: None,
         name: "/talker".into(),
         pid: std::process::id(),
         alive: true,

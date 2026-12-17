@@ -17,6 +17,7 @@
 
 use crom::modes::{Event, Phase, Status, Table};
 use crom::Domain;
+use crom::DomainTable as _;
 use std::time::{Duration, Instant};
 
 /// What `crom mode` is asked.
@@ -282,9 +283,7 @@ fn set_there(domain: &Domain, machine: Option<&str>, mode: &str, timeout: Option
 }
 
 fn who() -> String {
-    let user = std::env::var("USER").unwrap_or_default();
-    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-    format!("{user}@{}", host.trim())
+    crom_core::host::operator()
 }
 
 /// The line of `crom ps` on the modes, when the domain has them.

@@ -54,6 +54,45 @@ pub(crate) fn is_alive(pid: u32, start: u64) -> bool {
     start_time(pid) == Some(start)
 }
 
+/// A process by its pid and the time it started (D-118): another process that is given the
+/// same pid later is not it, and one that ended (a zombie included) is not running. The one
+/// way CROM tells whether a process runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Identity {
+    /// Its pid.
+    pub pid: u32,
+    /// When it started (clock ticks since boot).
+    pub start: u64,
+}
+
+impl Identity {
+    /// The process `pid` as it is now; `None` if none runs with that pid.
+    #[must_use]
+    pub fn of(pid: u32) -> Option<Identity> {
+        start_time(pid).map(|start| Identity { pid, start })
+    }
+
+    /// This process.
+    #[must_use]
+    pub fn me() -> Identity {
+        let pid = own_pid();
+        Identity { pid, start: start_time(pid).unwrap_or(0) }
+    }
+
+    /// Whether it still runs.
+    #[must_use]
+    pub fn alive(&self) -> bool {
+        is_alive(self.pid, self.start)
+    }
+}
+
+/// Whether a process with `pid` runs (a zombie does not), for what knows only its pid: a
+/// pid given to another process since looks alive. Prefer [`Identity`].
+#[must_use]
+pub fn pid_runs(pid: u32) -> bool {
+    start_time(pid).is_some()
+}
+
 /// Monotonic clock in nanoseconds.
 pub(crate) fn monotonic_ns() -> u64 {
     u64::try_from(crate::sys::monotonic().as_nanos()).unwrap_or(u64::MAX)
@@ -132,4 +171,33 @@ pub(crate) fn encode_name(name: &str) -> Result<String> {
         return Err(Error::InvalidName);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Who a process is: itself, not one that took its pid, not one that ended.
+    #[test]
+    fn a_process_is_its_pid_and_its_start() {
+        let me = Identity::me();
+        assert!(me.alive() && me.start > 0 && pid_runs(me.pid));
+        assert_eq!(Identity::of(me.pid), Some(me));
+        // Its pid with another start: another process that was given the same pid.
+        assert!(!Identity { start: me.start + 1, ..me }.alive());
+        // A pid above the kernel's limit: nobody.
+        assert_eq!(Identity::of(4_194_305), None);
+        assert!(!pid_runs(4_194_305));
+        // A child that ended and was not collected yet (a zombie) does not run.
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while pid_runs(pid) {
+            assert!(std::time::Instant::now() < deadline, "the child never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(std::path::Path::new("/proc").join(pid.to_string()).exists(), "still there, as a zombie");
+        assert_eq!(Identity::of(pid), None);
+        child.wait().unwrap();
+    }
 }

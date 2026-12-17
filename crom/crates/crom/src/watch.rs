@@ -25,7 +25,7 @@
 //! nothing to look at it waits without waking.
 
 use crate::log::Level;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -45,8 +45,11 @@ pub const STUCK_EXIT: i32 = 70;
 // The fewest milliseconds between two looks of the thread.
 const LEAST_LOOK: Duration = Duration::from_millis(50);
 
+// The bit of `started` that says the step in progress was said stuck.
+const SAID: u64 = 1 << 63;
+
 /// One set of cycles the thread looks at: when its step started (monotonic ns, 0 outside a
-/// step), how long it may take, and what to do.
+/// step; with `SAID` once it was said stuck), how long it may take, and what to do.
 #[derive(Debug)]
 pub(crate) struct Watched {
     started: AtomicU64,
@@ -56,33 +59,45 @@ pub(crate) struct Watched {
     label: String,
     status: Option<Arc<crom_shm::StatusWriter>>,
     teller: crate::report::Teller,
-    // Said for the step in progress.
-    said: AtomicBool,
 }
 
 impl Watched {
     /// A step starts: one store, no system call.
     pub(crate) fn enter(&self) {
-        self.started.store(crom_shm::monotonic_now_ns().max(1), Ordering::Release);
+        self.started.store(crom_shm::monotonic_now_ns().clamp(1, SAID - 1), Ordering::Release);
     }
 
-    /// The step ended; if it was said stuck, that is said too, with how long it took.
-    pub(crate) fn leave(&self) {
+    /// The step ended; if it was said stuck, that is said too, with how long it took, and
+    /// it answers true: its page changed (the cycle tells the daemon).
+    pub(crate) fn leave(&self) -> bool {
         let started = self.started.swap(0, Ordering::AcqRel);
-        if self.said.swap(false, Ordering::AcqRel) {
-            let took = Duration::from_nanos(crom_shm::monotonic_now_ns().saturating_sub(started));
+        if started & SAID != 0 {
+            let took = Duration::from_nanos(crom_shm::monotonic_now_ns().saturating_sub(started & !SAID));
             say(&self.teller, Level::Warn, &self.label, &format!("its step ended after all, after {}", text(took)));
             if let Some(status) = &self.status {
+                status.set_stuck(None);
                 status.set_cause("");
             }
+            return true;
         }
+        false
     }
 
-    // Whether its step has been in progress for longer than it may, at `now`.
+    // Whether its step has been in progress for longer than it may, at `now`, and was not
+    // said yet: then it is marked said, for that very step (D-118). A step that ended (or
+    // another that started) since it was looked at is not touched: the mark is set only on
+    // the value that was looked at.
     fn overdue(&self, now: u64) -> Option<Duration> {
         let started = self.started.load(Ordering::Acquire);
+        if started == 0 || started & SAID != 0 {
+            return None;
+        }
         let took = Duration::from_nanos(now.saturating_sub(started));
-        (started != 0 && took > self.after).then_some(took)
+        if took <= self.after {
+            return None;
+        }
+        self.started.compare_exchange(started, started | SAID, Ordering::AcqRel, Ordering::Acquire).ok()?;
+        Some(took)
     }
 }
 
@@ -144,7 +159,6 @@ pub(crate) fn watch(
         label: label.to_string(),
         status,
         teller,
-        said: AtomicBool::new(false),
     });
     // Started with the component; here only if it could not be then.
     start();
@@ -183,9 +197,6 @@ fn look() {
         let now = crom_shm::monotonic_now_ns();
         for w in &alive {
             let Some(took) = w.overdue(now) else { continue };
-            if w.said.swap(true, Ordering::AcqRel) {
-                continue;
-            }
             let what = format!(
                 "stuck in its step for {} (deadline {}, said after {})",
                 text(took),
@@ -193,7 +204,13 @@ fn look() {
                 text(w.after)
             );
             if let Some(status) = &w.status {
+                status.set_stuck(Some(took));
                 status.set_cause(&format!("stuck in its step for {}", text(took)));
+                // The daemon (restarts, modes) is told at once: this thread is in no step.
+                let base = status.path().parent().and_then(std::path::Path::parent);
+                if let Some(bell) = base.and_then(crate::record::bell) {
+                    bell.ring_daemon();
+                }
             }
             match w.stuck {
                 Stuck::Warn => say(&w.teller, Level::Error, &w.label, &what),
@@ -205,5 +222,52 @@ fn look() {
         }
         drop(alive);
         std::thread::sleep((shortest / 4).max(LEAST_LOOK));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn watched(status: Option<Arc<crom_shm::StatusWriter>>) -> Watched {
+        Watched {
+            started: AtomicU64::new(0),
+            after: Duration::from_millis(1),
+            deadline: Duration::from_millis(1),
+            stuck: Stuck::Warn,
+            label: "/w".into(),
+            status,
+            teller: crate::report::Teller::default(),
+        }
+    }
+
+    // A step over its time is said once; one that ended is never said, however late the
+    // look (D-118: the mark goes on the very step that was looked at).
+    #[test]
+    fn a_stuck_step_is_said_once_and_an_ended_one_never() {
+        let dir = std::env::temp_dir().join(format!("crom-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let status = Arc::new(crom_shm::StatusWriter::create(&dir, "/w").unwrap());
+        let w = watched(Some(status.clone()));
+        let later = |by: u64| crom_shm::monotonic_now_ns() + by;
+        assert_eq!(w.overdue(later(1_000_000_000)), None, "outside a step");
+        w.enter();
+        assert_eq!(w.overdue(crom_shm::monotonic_now_ns()), None, "not yet");
+        let took = w.overdue(later(10_000_000)).expect("over its time");
+        assert!(took >= Duration::from_millis(10));
+        assert_eq!(w.overdue(later(20_000_000)), None, "said once");
+        status.set_stuck(Some(took));
+        let read = |s: &crom_shm::StatusWriter| crom_shm::read_status(s.path()).unwrap().unwrap().stuck;
+        assert!(read(&status).is_some());
+        // It ends: the page says it is not stuck any more.
+        assert!(w.leave(), "it was said stuck");
+        assert_eq!(read(&status), None);
+        // A step that ended before the look is not touched.
+        w.enter();
+        assert!(!w.leave(), "nothing to say");
+        assert_eq!(w.overdue(later(1_000_000_000)), None);
+        assert_eq!(w.started.load(Ordering::Acquire), 0);
+        drop(status);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

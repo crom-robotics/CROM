@@ -17,6 +17,7 @@
 
 use crom::msg::ExampleString;
 use crom::schedule::{Entry, Table};
+use crom::DomainTable as _;
 use crom::{Component, Domain, Schedule};
 use crom_idl::MemorySource;
 use std::path::PathBuf;

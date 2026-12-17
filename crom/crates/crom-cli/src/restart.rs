@@ -17,6 +17,7 @@
 
 use crom::supervise::{Said, Table};
 use crom::Domain;
+use crom::DomainTable as _;
 use std::time::Duration;
 
 /// What `crom restart` is asked.

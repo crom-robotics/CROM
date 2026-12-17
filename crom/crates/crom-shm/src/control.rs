@@ -430,8 +430,8 @@ fn open(path: &Path) -> std::io::Result<Option<(Page, u32, u64)>> {
     Ok(Some((page, pid, start)))
 }
 
-/// The control pages of the live components in `dir`. Those of processes that are gone
-/// are removed.
+/// The control pages of the live components in `dir` (looking removes nothing: the pages
+/// of processes that are gone are for [`remove_dead_controls`]).
 pub fn controls(dir: &Path) -> Vec<ControlInfo> {
     let mut found = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else { return found };
@@ -442,7 +442,6 @@ pub fn controls(dir: &Path) -> Vec<ControlInfo> {
         }
         let Ok(Some((page, pid, start))) = open(&path) else { continue };
         if !proc::is_alive(pid, start) {
-            let _ = std::fs::remove_file(&path);
             continue;
         }
         let ports = (0..MAX_CONTROL_PORTS).filter_map(|i| page.read_port(i)).collect();
@@ -450,6 +449,23 @@ pub fn controls(dir: &Path) -> Vec<ControlInfo> {
     }
     found.sort_by(|a, b| (&a.node, a.pid).cmp(&(&b.node, b.pid)));
     found
+}
+
+/// Removes from `dir` the control pages of processes that are gone: how many.
+pub fn remove_dead_controls(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut gone = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().map_or(true, |e| e != EXTENSION) {
+            continue;
+        }
+        let Ok(Some((_, pid, start))) = open(&path) else { continue };
+        if !proc::is_alive(pid, start) && std::fs::remove_file(&path).is_ok() {
+            gone += 1;
+        }
+    }
+    gone
 }
 
 /// A rule for one port, from outside.
@@ -669,6 +685,29 @@ mod tests {
         drop(c);
         assert!(controls(&d).is_empty());
         assert!(Control::create(&d, "").is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // The page of a process that is gone is not listed, and only the sweep removes it.
+    #[test]
+    fn looking_removes_nothing_and_the_pages_of_the_dead_are_swept() {
+        use std::os::unix::fs::FileExt;
+        let d = dir("dead");
+        let alive = Control::create(&d, "/alive").unwrap();
+        let dead = Control::create(&d, "/dead").unwrap();
+        let path = dead.path().to_path_buf();
+        std::mem::forget(dead);
+        // A pid above the kernel's limit: nobody's.
+        let file = OpenOptions::new().write(true).open(&path).unwrap();
+        file.write_all_at(&4_194_305u64.to_ne_bytes(), OFF_PID as u64).unwrap();
+        let listed: Vec<String> = controls(&d).into_iter().map(|c| c.node).collect();
+        assert_eq!(listed, ["/alive"]);
+        assert!(path.exists(), "looking removed it");
+        assert_eq!(remove_dead_controls(&d), 1);
+        assert!(!path.exists() && alive.path().exists());
+        assert_eq!(remove_dead_controls(&d), 0);
+        assert_eq!(remove_dead_controls(&d.join("none")), 0);
+        drop(alive);
         let _ = std::fs::remove_dir_all(&d);
     }
 

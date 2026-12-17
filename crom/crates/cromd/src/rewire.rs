@@ -21,18 +21,18 @@
 use crate::gateway::DAEMON_PREFIX;
 use crom::remote::wire::{self, Request};
 use crom::remote::{self, ComponentPorts};
+use crom::DomainTable as _;
 use crom_core::domain::Domain;
 use crom_shm::mailbox::Mailbox;
 use crom_zenoh::session::{PendingQuery, Queryable, Session, SessionError};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// The beginning of the keys of rewiring: apart from `@crom`, so that access control can
 /// say who may.
-pub const REWIRE_PREFIX: &str = "@crom_rewire";
+pub use crom_core::keys::REWIRE_PREFIX;
 
 /// How much longer than a request may take its answer can take to come back.
 const MARGIN: Duration = Duration::from_secs(2);
@@ -50,11 +50,7 @@ fn trace_key(domain: u32, session: &str) -> String {
 }
 
 /// Where the modes of a machine are seen and changed (D-105): its daemon answers.
-pub const MODES_PREFIX: &str = "@crom_modes";
-
-fn modes_key(domain: u32, session: &str, host: &str, what: &str) -> String {
-    format!("{MODES_PREFIX}/{domain}/{session}/{host}/{what}")
-}
+use crom_core::keys::modes_key;
 
 // What a request for the modes of this machine does: `look` says them (`1`: with their
 // history); `set` asks for a mode (`<mode>\t<who>`) and says its number.
@@ -80,9 +76,7 @@ fn modes_answer(domain: &Domain, host: &str, what: &str, payload: &str) -> Strin
     }
 }
 
-fn rewire_key(domain: u32, session: &str, node: &str) -> String {
-    format!("{REWIRE_PREFIX}/{domain}/{session}{node}")
-}
+use crom_core::keys::rewire_key;
 
 // What the daemon of a machine says of it: its session and name, then its components.
 fn ports_answer(domain: &Domain, session: &str, host: &str) -> String {
@@ -251,10 +245,10 @@ impl Shared {
 
     // The trace of a machine (this one too), written to a file of the domain: it can be
     // larger than what the mailbox carries. Answers `file:<path>`.
-    fn trace_of(&self, machine: &str, follow: Duration) -> Result<String, String> {
+    fn trace_of(&self, machine: &str, follow: Duration, stop: &crom_shm::Stop) -> Result<String, String> {
         let follow = follow.min(remote::TRACE_LIMIT);
         let text = if machine == self.host {
-            let (recs, lost) = crom::traces::collect(&self.domain, follow)?;
+            let (recs, lost) = crom::traces::collect(&self.domain, follow, Some(stop))?;
             crom::traces::to_text(&recs, lost)
         } else {
             let hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner()).live.clone();
@@ -272,12 +266,13 @@ impl Shared {
             String::from_utf8_lossy(&answer).into_owned()
         };
         let path = self.domain.shm_dir().join(format!(".cromd.trace.{}", std::process::id() ^ rand_tag()));
-        std::fs::write(&path, text).map_err(|e| format!("cannot write the trace: {e}"))?;
+        crom_shm::files::write_atomic(&path, text.as_bytes(), crom_shm::files::Durable::No)
+            .map_err(|e| format!("cannot write the trace: {e}"))?;
         Ok(format!("file:{}", path.display()))
     }
 
     // What a program of this machine asks.
-    fn handle(&self, request: &str) -> Result<String, String> {
+    fn handle(&self, request: &str, stop: &crom_shm::Stop) -> Result<String, String> {
         let request = Request::parse(request).ok_or_else(|| format!("not a request: {request:?}"))?;
         match &request {
             Request::Ports => {
@@ -290,7 +285,7 @@ impl Shared {
             Request::Pictures => Ok(self.other_pictures()),
             Request::Modes { machine, log } => self.modes(machine.as_deref(), *log),
             Request::ModeSet { machine, mode, by } => self.mode_set(machine.as_deref(), mode, by),
-            Request::Trace { machine, follow } => self.trace_of(machine, *follow),
+            Request::Trace { machine, follow } => self.trace_of(machine, *follow, stop),
             Request::Remap { machine, node, .. } | Request::Reset { machine, node, .. } => {
                 let here = remote::ports_here(&self.domain, &self.host).iter().any(|c| &c.node == node);
                 let mut places: Vec<(Option<String>, String)> = Vec::new();
@@ -472,7 +467,7 @@ enum Job<T> {
 /// Rewiring from and for other machines, while the daemon lives.
 pub(crate) struct Rewire {
     stop: Arc<AtomicBool>,
-    threads: Vec<JoinHandle<()>>,
+    threads: Vec<crom_shm::Worker>,
     // What wakes each thread to stop it (D-96): a word in its channel, the bell of the mailbox.
     stop_rewire: mpsc::Sender<Job<String>>,
     stop_trace: mpsc::Sender<Job<Duration>>,
@@ -573,51 +568,63 @@ impl Rewire {
             })
             .map_err(|e| e.to_string())?;
         let mut threads = Vec::new();
-        let (s, st) = (shared.clone(), stop.clone());
-        threads.push(std::thread::spawn(move || {
-            // Asleep until a request or the word to stop comes.
-            while !st.load(Ordering::SeqCst) {
-                let Ok(Job::Do(text, pending)) = rx.recv() else { break };
-                let request = Request::parse(&text);
-                let node = match &request {
-                    Some(Request::Remap { node, .. } | Request::Reset { node, .. }) => node.clone(),
-                    _ => continue,
-                };
-                let answer = match request.as_ref().map(|r| s.here(r)) {
-                    Some(Ok(done)) => format!("ok\n{done}"),
-                    Some(Err(why)) => format!("err\n{why}"),
-                    None => continue,
-                };
-                let _ = pending.reply(&rewire_key(s.domain.id(), &s.session_id, &node), answer.as_bytes(), None);
-            }
-        }));
+        let s = shared.clone();
+        let worker = |name: &str, body: Box<dyn FnOnce(&crom_shm::Stop) + Send>| {
+            crom_shm::Worker::spawn(name, body).map_err(|e| format!("cannot start {name}: {e}"))
+        };
+        threads.push(worker(
+            "cromd-rewire",
+            Box::new(move |stop| {
+                // Asleep until a request or the word to stop comes.
+                while !stop.stopped() {
+                    let Ok(Job::Do(text, pending)) = rx.recv() else { break };
+                    let request = Request::parse(&text);
+                    let node = match &request {
+                        Some(Request::Remap { node, .. } | Request::Reset { node, .. }) => node.clone(),
+                        _ => continue,
+                    };
+                    let answer = match request.as_ref().map(|r| s.here(r)) {
+                        Some(Ok(done)) => format!("ok\n{done}"),
+                        Some(Err(why)) => format!("err\n{why}"),
+                        None => continue,
+                    };
+                    let _ = pending.reply(&rewire_key(s.domain.id(), &s.session_id, &node), answer.as_bytes(), None);
+                }
+            }),
+        )?);
 
-        let (s, st) = (shared.clone(), stop.clone());
-        threads.push(std::thread::spawn(move || {
-            while !st.load(Ordering::SeqCst) {
-                let Ok(Job::Do(follow, pending)) = trace_rx.recv() else { break };
-                let text = match crom::traces::collect(&s.domain, follow) {
-                    Ok((recs, lost)) => crom::traces::to_text(&recs, lost),
-                    Err(why) => format!("lost\t0\n# {why}\n"),
-                };
-                let _ = pending.reply(&trace_reply, text.as_bytes(), None);
-            }
-        }));
+        let s = shared.clone();
+        threads.push(worker(
+            "cromd-traces",
+            Box::new(move |stop| {
+                while !stop.stopped() {
+                    let Ok(Job::Do(follow, pending)) = trace_rx.recv() else { break };
+                    let text = match crom::traces::collect(&s.domain, follow, Some(stop)) {
+                        Ok((recs, lost)) => crom::traces::to_text(&recs, lost),
+                        Err(why) => format!("lost\t0\n# {why}\n"),
+                    };
+                    let _ = pending.reply(&trace_reply, text.as_bytes(), None);
+                }
+            }),
+        )?);
 
         // What the programs of this machine ask.
-        let (s, st, mb) = (shared, stop.clone(), mailbox.clone());
-        threads.push(std::thread::spawn(move || {
-            // Asleep until a request rings, or the bell rung to stop it; a program that
-            // leaves a request without ringing (an old one) is heard within a second.
-            while !st.load(Ordering::SeqCst) {
-                if let Some((seq, text)) = mb.wait(Duration::from_secs(1)) {
-                    match s.handle(&text) {
-                        Ok(done) => mb.answer(seq, true, &done),
-                        Err(why) => mb.answer(seq, false, &why),
+        let (s, mb) = (shared, mailbox.clone());
+        threads.push(worker(
+            "cromd-mailbox",
+            Box::new(move |stop| {
+                // Asleep until a request rings, or the bell rung to stop it; a program that
+                // leaves a request without ringing (an old one) is heard within a second.
+                while !stop.stopped() {
+                    if let Some((seq, text)) = mb.wait(Duration::from_secs(1)) {
+                        match s.handle(&text, stop) {
+                            Ok(done) => mb.answer(seq, true, &done),
+                            Err(why) => mb.answer(seq, false, &why),
+                        }
                     }
                 }
-            }
-        }));
+            }),
+        )?);
         Ok(Rewire {
             stop,
             threads,
@@ -640,9 +647,11 @@ impl Drop for Rewire {
         let _ = self.stop_rewire.send(Job::Stop);
         let _ = self.stop_trace.send(Job::Stop);
         self.mailbox.wake();
-        for t in self.threads.drain(..) {
-            let _ = t.join();
+        // Each stopped (a trace being followed ends at once) and joined.
+        for worker in &self.threads {
+            worker.stop_handle().stop();
         }
+        self.threads.clear();
     }
 }
 

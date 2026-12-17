@@ -145,11 +145,7 @@ fn private(path: &Path) -> Result<(), String> {
 
 /// The host name of this machine.
 pub fn host_name() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .ok()
-        .map(|h| h.trim().to_string())
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "localhost".to_string())
+    crom_core::host::machine_label(None)
 }
 
 // A name that is safe in a certificate subject and a file name.
@@ -528,9 +524,8 @@ pub fn configuration(router: bool, files: &Files, member: &str, template: Option
 }
 
 fn write(path: &Path, text: &str) -> Result<(), String> {
-    let tmp = path.with_extension("new");
-    std::fs::write(&tmp, text)
-        .and_then(|()| std::fs::rename(&tmp, path))
+    // Its own temporary each time: access.json5 and access.txt once shared `access.new`.
+    crom_shm::files::write_atomic(path, text.as_bytes(), crom_shm::files::Durable::No)
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 

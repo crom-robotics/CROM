@@ -21,6 +21,7 @@ mod support;
 
 use crom::supervise::{Policy, Said, Table};
 use crom::Domain;
+use crom::DomainTable as _;
 use crom_cli::check::{check, Component, Level, Setup};
 use crom_cli::deploy::system::System;
 use std::time::Duration;

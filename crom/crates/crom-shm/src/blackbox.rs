@@ -26,7 +26,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::time::Duration;
 
-const FILE: &str = "blackbox";
+const FILE: &str = crate::names::BLACKBOX;
 const MAGIC: u64 = 0x5842_4d4f_5243; // "CROMBX"
 pub(crate) const VERSION: u64 = 1;
 // The header: magic, version, capacity (words), cursor, important, archived up to.

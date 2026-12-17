@@ -19,12 +19,12 @@
 
 use crate::modes::Wake;
 use crom::blackbox::Kind;
+use crom::manage::Unmanaged;
 use crom::supervise::{Action, Said, Seen, Table, Watch};
-use crom::{Domain, State, Transition};
+use crom::Domain;
 use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread::JoinHandle;
 use std::time::Instant;
 
 /// What the restarts and the modes share: who may take components through transitions now,
@@ -76,7 +76,11 @@ pub(crate) struct Supervisor {
     /// The table it keeps.
     pub(crate) table: Table,
     wake: Arc<Wake>,
-    thread: Option<JoinHandle<()>>,
+    worker: Option<crom_shm::Worker>,
+    // Whether, when it goes, what is known of the components goes too: not when another
+    // table takes over (D-118: the modes never see a supervised component as unsupervised
+    // in between).
+    forget: Arc<AtomicBool>,
 }
 
 impl Supervisor {
@@ -88,19 +92,32 @@ impl Supervisor {
         voice: crate::blackbox::Voice,
     ) -> Result<Self, String> {
         let wake = Arc::new(Wake::default());
-        // Looked after once seen running: until then, as if nobody looked after them.
-        shared.lost.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        let (kept, woken) = (table.clone(), wake.clone());
-        let thread = std::thread::Builder::new()
-            .name("cromd-restart".into())
-            .spawn(move || Keeper { domain, shared, voice, wake: woken, watches: watches(&kept) }.run())
-            .map_err(|e| format!("cannot start the thread of the restarts: {e}"))?;
-        Ok(Supervisor { table, wake, thread: Some(thread) })
+        // What was known of those it keeps looking after stays until it says otherwise; one it
+        // does not look after any more is treated as any other. (A new one is looked after once
+        // seen running: until then, as if nobody looked after it.)
+        shared.lost.lock().unwrap_or_else(|e| e.into_inner()).retain(|c, _| table.components.contains_key(c));
+        let forget = Arc::new(AtomicBool::new(true));
+        let (kept, woken, forgets) = (table.clone(), wake.clone(), forget.clone());
+        let worker = crom_shm::Worker::spawn("cromd-restart", move |_| {
+            Keeper { domain, shared, voice, wake: woken, watches: watches(&kept), forget: forgets }.run();
+        })
+        .map_err(|e| format!("cannot start the thread of the restarts: {e}"))?;
+        Ok(Supervisor { table, wake, worker: Some(worker), forget })
     }
 
     /// There is news: it looks.
     pub(crate) fn poke(&self) {
         self.wake.poke();
+    }
+
+    /// Why its thread ended, if a panic ended it: the restarts are kept no more.
+    pub(crate) fn died(&self) -> Option<String> {
+        self.worker.as_ref().and_then(crom_shm::Worker::died)
+    }
+
+    /// Stops it for another table to take over: what is known of the components stays.
+    pub(crate) fn hand_over(self) {
+        self.forget.store(false, Ordering::SeqCst);
     }
 }
 
@@ -108,9 +125,7 @@ impl Drop for Supervisor {
     fn drop(&mut self) {
         self.wake.stop.store(true, Ordering::SeqCst);
         self.wake.poke();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        drop(self.worker.take());
     }
 }
 
@@ -124,6 +139,7 @@ struct Keeper {
     voice: crate::blackbox::Voice,
     wake: Arc<Wake>,
     watches: BTreeMap<String, Watch>,
+    forget: Arc<AtomicBool>,
 }
 
 impl Keeper {
@@ -134,17 +150,23 @@ impl Keeper {
             let limit = self.watches.values().filter_map(|w| w.next(now)).min();
             self.wake.wait(limit);
         }
-        // Nobody looks after them any more: the modes treat them as any other.
-        self.shared.lost.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        let _ = std::fs::remove_file(Said::path(&self.domain));
+        // Nobody looks after them any more: the modes treat them as any other. (Handed over
+        // to another table: it says from now on.)
+        if self.forget.load(Ordering::SeqCst) {
+            self.shared.lost.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            let _ = std::fs::remove_file(Said::path(&self.domain));
+        }
     }
 
     // One look at every component it looks after.
     fn look(&mut self) {
         let components: Vec<String> = self.watches.keys().cloned().collect();
+        // Every component as it is at one moment, read once (D-118); a page that cannot be
+        // read: not now.
+        let Ok(board) = crom::manage::Board::take(&self.domain) else { return };
         for component in components {
-            let (seen, pid) = match crom::manage::state_in(&self.domain, &component) {
-                Ok((state, cause, pid)) => (Seen::of(Some((state, cause))), Some(pid)),
+            let (seen, pid) = match board.look(&component) {
+                Ok(look) => (Seen::of(Some(&look)), Some(look.pid)),
                 Err(crom::manage::Refused::NotRunning(_)) => (Seen::of(None), None),
                 // Two processes with its name, or a page that cannot be read: not now.
                 Err(_) => continue,
@@ -175,7 +197,7 @@ impl Keeper {
                     let grace = watch.policy().grace;
                     let restored = {
                         let _one_at_a_time = self.shared.act();
-                        restore(&self.domain, &component, Instant::now() + grace)
+                        crom::manage::bring_up(&self.domain, &component, Instant::now() + grace, Unmanaged::IsUp)
                     };
                     let watch = self.watches.get_mut(&component).expect("looked at above");
                     match restored {
@@ -237,23 +259,5 @@ impl Keeper {
         {
             eprintln!("cromd: restart: cannot say how the components are: {e}");
         }
-    }
-}
-
-// Takes `component` to work, step by step, before `deadline`.
-fn restore(domain: &Domain, component: &str, deadline: Instant) -> Result<(), String> {
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err("it took longer than its grace".into());
-        }
-        let (state, _) = crom::manage::state(domain, component).map_err(|e| e.to_string())?;
-        let step = match state {
-            Some(State::Active) | None => return Ok(()),
-            Some(State::Inactive) => Transition::Activate,
-            Some(State::Unconfigured) => Transition::Configure,
-            Some(State::Finalized) => return Err("it is finalized".into()),
-        };
-        crom::manage::transition(domain, component, step, left).map_err(|e| e.to_string())?;
     }
 }

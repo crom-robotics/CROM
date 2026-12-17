@@ -308,7 +308,7 @@ fn a_drain_skips_what_does_not_match_and_keeps_the_rest() {
 #[test]
 fn a_topic_declared_in_the_domain_is_signed_without_a_word_in_the_code() {
     let t = TestDomain::new();
-    crom::integrity::write(&t.domain(), &["/cmd_vel".to_string()]).unwrap();
+    crom::DomainTable::write(&crom::integrity::Signed(vec!["/cmd_vel".to_string()]), &t.domain()).unwrap();
     let mut c = t.component("declared");
     // Neither port asks for it: the domain does.
     let (mut out, mut input) = pair(&mut c, "/cmd_vel", Options::default(), Options::default());
@@ -348,7 +348,7 @@ fn a_topic_declared_in_the_domain_is_signed_without_a_word_in_the_code() {
 #[test]
 fn what_is_refused_goes_to_the_black_box() {
     let t = TestDomain::new();
-    std::fs::write(t.dir.join(crom::blackbox::CONFIG), "ring\t262144\n").unwrap();
+    std::fs::write(crom::Domain::file_in(&t.dir, crom::Domain::blackbox_settings), "ring\t262144\n").unwrap();
     let mut c = t.component("boxed");
     let (mut out, mut input) = pair(&mut c, "/cmd_vel", Options::default(), signed());
     out.set(&num(1)).unwrap();

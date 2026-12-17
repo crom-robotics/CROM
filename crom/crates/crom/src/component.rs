@@ -552,6 +552,7 @@ impl<S: Source> Component<S> {
         let type_hash: TypeHash = description.hash();
         let capacity = self.capacity_of(ros_type, options, header);
         let record = EndpointRecord {
+            start: 0,
             direction,
             pid: std::process::id(),
             namespace: self.namespace.clone(),

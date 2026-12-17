@@ -31,8 +31,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const CLOCK_FILE: &str = ".clock";
-const CLOCK_LOCK: &str = ".clock.lock";
+const CLOCK_FILE: &str = crate::names::CLOCK;
+const CLOCK_LOCK: &str = crate::names::CLOCK_LOCK;
 const CLOCK_SIZE: usize = 64;
 
 // Layout of the page. The first word is both the sequence of a seqlock (odd while the

@@ -253,7 +253,7 @@ fn run() -> Result<(), String> {
                         Duration::from_secs_f64(if recording { seconds.unwrap_or(5.0) } else { 0.0 }.min(86_400.0));
                     match &machine {
                         Some(m) => crom::remote::trace(&domain, m, follow)?,
-                        None => trace::collect(&domain, follow)?,
+                        None => trace::collect(&domain, follow, None)?,
                     }
                 }
             };

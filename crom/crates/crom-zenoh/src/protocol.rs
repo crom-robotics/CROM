@@ -988,3 +988,25 @@ mod tests {
         let _: &dyn std::error::Error = &ProtocolError::InvalidAttachment;
     }
 }
+
+#[cfg(test)]
+mod key_patterns {
+    use super::topic_key;
+    use crom_core::keys::{action_pattern, covers, data_pattern};
+    use crom_idl::TypeHash;
+
+    // The patterns of the access rules cover the data keys rmw_zenoh uses, and only them.
+    #[test]
+    fn the_access_patterns_cover_the_data_keys() {
+        let hash = TypeHash([7; 32]);
+        let data = |t: &str| topic_key(3, t, "nav_msgs/msg/Odometry", &hash, None).unwrap();
+        assert!(covers(&data_pattern("/odom"), &data("/odom")));
+        assert!(!covers(&data_pattern("/odom"), &data("/odom/raw")));
+        assert!(covers(&data_pattern("/map*"), &data("/map_updates")));
+        assert!(covers(&data_pattern("/robot/*"), &data("/robot/a/b")));
+        assert!(!covers(&data_pattern("/robot/*"), &data("/other/a")));
+        assert!(covers(&data_pattern(&action_pattern("/nav")), &data("/nav/_action/feedback")));
+        let buffered = topic_key(3, "/img", "sensor_msgs/msg/Image", &hash, Some("cpu")).unwrap();
+        assert!(covers(&data_pattern("/img"), &buffered));
+    }
+}

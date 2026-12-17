@@ -351,6 +351,13 @@ pub fn drive(
     if let Some(empty) = loops.iter().find(|l| l.stages.is_empty()) {
         return Err(Error::Cycle { name: empty.owner.name.clone(), reason: "a loop with no stages".into() });
     }
+    // Ends the run of everybody when dropped: when an activity ends, however it ends.
+    struct Together(Arc<AtomicBool>);
+    impl Drop for Together {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
     let together = Arc::new(AtomicBool::new(false));
     driver.end_with(&together);
     driver.set_role("drives the life cycle");
@@ -363,12 +370,10 @@ pub fn drive(
                 cycle.end_with(&together);
                 let together = together.clone();
                 threads.spawn(move || {
-                    let result = {
-                        let _running = Running::enter(&owner);
-                        steps(&mut cycle)
-                    };
-                    together.store(true, Ordering::SeqCst);
-                    result
+                    // However it ends, a panic included, the others are told (D-118).
+                    let _together = Together(together);
+                    let _running = Running::enter(&owner);
+                    steps(&mut cycle)
                 })
             })
             .collect();
@@ -378,16 +383,14 @@ pub fn drive(
                 let Loop { owner, schedule, stages } = each;
                 let together = together.clone();
                 threads.spawn(move || {
-                    let result = {
-                        let _running = Running::enter(&owner);
-                        // The signals are for the thread that drives the run.
-                        Sequence::from_loop(stages).run_until(
-                            schedule.handle_signals(false),
-                            Some(&together),
-                            Some(&owner.name),
-                        )
-                    };
-                    together.store(true, Ordering::SeqCst);
+                    let _running = Running::enter(&owner);
+                    // The signals are for the thread that drives the run.
+                    let result = Sequence::from_loop(stages).run_until(
+                        schedule.handle_signals(false),
+                        Some(&together),
+                        Some(&owner.name),
+                    );
+                    drop(Together(together));
                     result
                 })
             })

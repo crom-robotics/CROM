@@ -134,6 +134,7 @@ mod tests {
 
     fn record(direction: Direction, topic: &str, local: bool) -> EndpointRecord {
         EndpointRecord {
+            start: 0,
             direction,
             pid: 1,
             namespace: "/".into(),

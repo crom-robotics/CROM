@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
 // One bell per domain in a process, shared by its records.
-fn bell(base: &Path) -> Option<Arc<Epoch>> {
+pub(crate) fn bell(base: &Path) -> Option<Arc<Epoch>> {
     static BELLS: Mutex<Option<HashMap<PathBuf, Weak<Epoch>>>> = Mutex::new(None);
     let mut bells = BELLS.lock().unwrap_or_else(|e| e.into_inner());
     let map = bells.get_or_insert_with(HashMap::new);

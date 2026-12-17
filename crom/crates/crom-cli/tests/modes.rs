@@ -19,6 +19,7 @@
 mod support;
 
 use crom::modes::{Condition, Rule};
+use crom::DomainTable as _;
 use crom_cli::deploy::system::System;
 use std::time::{Duration, Instant};
 

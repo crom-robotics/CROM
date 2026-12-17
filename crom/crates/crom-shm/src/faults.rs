@@ -25,8 +25,8 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::Ordering::SeqCst;
 
-const FAULTS_FILE: &str = ".faults";
-const FAULTS_LOCK: &str = ".faults.lock";
+const FAULTS_FILE: &str = crate::names::FAULTS;
+const FAULTS_LOCK: &str = crate::names::FAULTS_LOCK;
 const SIZE: usize = 8192;
 // Even when stable, odd while written.
 const SEQ: usize = 0;

@@ -27,7 +27,6 @@ use crom_core::names::node_fqn;
 use crom_shm::{CycleStatus, SlotInfo, StatusInfo, CYCLE_HELD, CYCLE_STOPPED};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::Path;
 
 /// Writer id of the daemon in the topics it brings in from outside.
 pub(crate) use crom_core::endpoint::is_gateway;
@@ -78,10 +77,6 @@ pub struct View {
     pub no_answer: Option<String>,
 }
 
-pub(crate) fn alive(pid: u32) -> bool {
-    Path::new("/proc").join(pid.to_string()).exists()
-}
-
 pub(crate) fn fqn(r: &EndpointRecord) -> String {
     node_fqn(&r.namespace, &r.node).unwrap_or_else(|_| r.node.clone())
 }
@@ -101,7 +96,7 @@ impl View {
         let p = crom::picture::Picture::take(domain, "local")?;
         let base = domain.shm_dir();
         // A snapshot whose daemon is gone describes the past.
-        let outside = GraphSnapshot::read(base).ok().flatten().filter(|g| alive(g.daemon_pid));
+        let outside = GraphSnapshot::read(base).ok().flatten().filter(|g| crom_shm::pid_runs(g.daemon_pid));
         let slot = |s: crom::picture::PictureSlot| LocalSlot { topic: s.topic, writer: s.writer, info: s.info };
         let (records, services, cycles) = (p.records, p.services, p.cycles);
         let slots: Vec<LocalSlot> = p.slots.into_iter().map(slot).collect();
@@ -195,7 +190,7 @@ impl View {
     pub fn is_alive(&self, pid: u32) -> bool {
         match &self.alive_pids {
             Some(alive) => alive.contains(&pid),
-            None => alive(pid),
+            None => crom_shm::pid_runs(pid),
         }
     }
 

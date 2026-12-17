@@ -19,7 +19,6 @@
 //! starts one as a component would, so that the components that live keep reaching ROS 2
 //! and the other machines; it also takes a change of `crom security`.
 
-use crate::monitor::alive;
 use crate::security::DaemonNetwork;
 pub use crom::daemon::{held, running, service_of, stop, Running};
 use crom_core::domain::Domain;
@@ -81,10 +80,7 @@ fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
 
 // Components of the domain whose process lives.
 fn live_components(domain: &Domain) -> usize {
-    let Ok(found) = crom_core::endpoint::scan(&domain.endpoints_dir()) else { return 0 };
-    let pids: std::collections::BTreeSet<u32> =
-        found.into_iter().filter_map(|(_, r)| r.ok()).map(|r| r.pid).filter(|p| alive(*p)).collect();
-    pids.len()
+    crom::users::of(domain).processes.len()
 }
 
 fn describe(d: &Running) -> String {

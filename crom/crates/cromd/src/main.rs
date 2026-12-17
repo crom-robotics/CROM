@@ -28,6 +28,7 @@
 //! configuration to start from, as ROS 2 nodes do; by default the one of `crom security
 //! enable` while security is on, CROM's own otherwise).
 
+use crom::DomainTable as _;
 use crom_core::domain::Domain;
 use crom_zenoh::session::Config;
 use cromd::{in_use, ClockPolicy, Gateway, GatewayConfig, GatewayError};
@@ -171,8 +172,6 @@ fn main() {
         eprintln!("cromd: {e}");
         std::process::exit(2);
     }
-    // What a process that died halfway through writing left behind (D-116).
-    crom_shm::files::sweep_partials(domain.shm_dir());
     // Sealed before anything runs; a seal that cannot be put is no reason to run open.
     if let Some(file) = &sealed {
         let put = std::fs::read_to_string(file)
@@ -221,10 +220,11 @@ fn main() {
     if let Some(file) = &integrity {
         let put = std::fs::read_to_string(file)
             .map_err(|e| format!("cannot read {file}: {e}"))
-            .and_then(|text| crom::integrity::decode(&text).map_err(|e| format!("{file}: {e}")))
-            .and_then(|t| {
-                crom::integrity::write(&domain, &t).map_err(|e| format!("cannot give them to the domain: {e}"))
-            });
+            .and_then(|text| {
+                <crom::integrity::Signed as crom::DomainTable>::decode(&text)
+                    .map_err(|e| format!("{file}: integrity: {e}"))
+            })
+            .and_then(|t| t.write(&domain).map_err(|e| format!("cannot give them to the domain: {e}")));
         if let Err(e) = put {
             eprintln!("cromd: --integrity: {e}");
             std::process::exit(2);

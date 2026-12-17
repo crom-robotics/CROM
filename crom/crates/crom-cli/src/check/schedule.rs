@@ -18,6 +18,7 @@
 use super::{duration_text, error, warning, Component, Cycle, Finding, Level};
 use crate::deploy::system::ScheduleDecl;
 use crom::schedule::{Entry, Table};
+use crom::DomainTable as _;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -290,7 +291,7 @@ pub fn pick(tables: &BTreeMap<String, Table>, machine: Option<&str>) -> Result<T
 /// `crom schedule`, of `domain`.
 pub fn run(request: &Request, domain: &crom::Domain) -> Result<String, String> {
     match request {
-        Request::Show => Ok(show(&Table::read(domain))),
+        Request::Show => Ok(show(&Table::effective(domain)?)),
         Request::Clear => {
             Table::remove(domain).map_err(|e| format!("cannot take the schedule away: {e}"))?;
             Ok("no schedule: each activity runs as its code says (from its next start)\n".to_string())

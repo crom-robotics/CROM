@@ -23,9 +23,6 @@ use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Name of the snapshot file inside the domain directory.
-pub const FILE: &str = ".graph";
-
 /// What an entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GraphKind {
@@ -149,17 +146,12 @@ impl GraphSnapshot {
 
     /// Where the snapshot of a domain directory is.
     pub fn path(domain_dir: &Path) -> PathBuf {
-        domain_dir.join(FILE)
+        crate::domain::Domain::file_in(domain_dir, crate::domain::Domain::graph_file)
     }
 
     /// Writes the snapshot; readers see the old one or the new one, never a part.
     pub fn write(&self, domain_dir: &Path) -> io::Result<()> {
-        let tmp = domain_dir.join(format!("{FILE}.{}.tmp", std::process::id()));
-        crate::endpoint::write_private(&tmp, &self.to_text())?;
-        std::fs::rename(&tmp, Self::path(domain_dir)).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            e
-        })
+        crom_shm::files::write_atomic(&Self::path(domain_dir), self.to_text().as_bytes(), crom_shm::files::Durable::No)
     }
 
     /// Reads the snapshot. `None` when there is none: no daemon serves the domain.

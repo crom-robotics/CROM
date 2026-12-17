@@ -198,7 +198,7 @@ impl Mailbox {
             (u64::from(ok), text.to_string())
         } else {
             let file = answer_file(&self.path, seq);
-            match write_private(&file, text) {
+            match crate::files::write_atomic(&file, text.as_bytes(), crate::files::Durable::No) {
                 Ok(()) => {
                     *long = Some(file.clone());
                     (if ok { DONE_IN_FILE } else { FAILED_IN_FILE }, file.to_string_lossy().into_owned())
@@ -218,13 +218,6 @@ fn answer_file(path: &Path, seq: u64) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".answer.{seq}"));
     path.with_file_name(name)
-}
-
-fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let _ = std::fs::remove_file(file);
-    let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?;
-    f.write_all(text.as_bytes())
 }
 
 fn ring(bell: &AtomicU32) {

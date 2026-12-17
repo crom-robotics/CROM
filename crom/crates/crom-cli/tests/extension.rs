@@ -15,6 +15,7 @@
 //! Commands of one's own (D-107): `crom foo` runs `crom-foo`, with the context of `crom`;
 //! and what the commands that look at the system say with `--json`.
 
+use crom::DomainTable as _;
 use crom::{Component, Domain, Options};
 use crom_cli::json::{parse, Value};
 use crom_idl::MemorySource;

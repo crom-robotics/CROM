@@ -84,12 +84,12 @@ pub fn ensure_running(domain: &Domain) -> bool {
 pub fn start(domain: &Domain) -> Result<PathBuf, String> {
     let program = find_program()
         .ok_or("cromd not found: neither CROM_CROMD, nor the crom package of the environment, nor the PATH have it")?;
-    let log = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(domain.daemon_log())
-        .map_or_else(|_| Stdio::null(), Stdio::from);
+    // Added to, never cut short under a daemon that runs; emptied only when none holds the
+    // domain (the last one is gone, and so is whatever it had to say).
+    if !crom_shm::FileLock::is_held(&domain.daemon_lock()).unwrap_or(true) {
+        let _ = std::fs::OpenOptions::new().write(true).open(domain.daemon_log()).and_then(|f| f.set_len(0));
+    }
+    let log = crom_shm::files::open_log(&domain.daemon_log()).map_or_else(|_| Stdio::null(), Stdio::from);
     // Through a shell that leaves at once: the daemon is then nobody's child (no zombie
     // is left in this process when it ends), and being in its own process group it does
     // not get the Ctrl-C meant for the component.
@@ -140,7 +140,11 @@ pub fn running(domain: &Domain, wait: Duration) -> Result<Option<Running>, Strin
         if !held(domain) {
             return Ok(None);
         }
-        let pid = GraphSnapshot::read(domain.shm_dir()).ok().flatten().map(|g| g.daemon_pid).filter(|p| alive(*p));
+        let pid = GraphSnapshot::read(domain.shm_dir())
+            .ok()
+            .flatten()
+            .map(|g| g.daemon_pid)
+            .filter(|p| crom_shm::pid_runs(*p));
         if let Some(pid) = pid {
             let proc_file = |name: &str| std::fs::read_to_string(format!("/proc/{pid}/{name}")).unwrap_or_default();
             let autostarted = proc_file("cmdline").split('\0').any(|a| a == "--autostarted");
@@ -163,10 +167,6 @@ pub fn held(domain: &Domain) -> bool {
     FileLock::is_held(&domain.daemon_lock()).unwrap_or(false)
 }
 
-fn alive(pid: u32) -> bool {
-    Path::new("/proc").join(pid.to_string()).exists()
-}
-
 fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + limit;
     loop {
@@ -180,21 +180,12 @@ fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
-// Whether `pid` is a process that still runs: one that ended and was not collected yet
-// (a zombie) does not.
-fn running_process(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|stat| stat.rsplit_once(") ").map(|(_, rest)| !rest.starts_with('Z')))
-        .unwrap_or(false)
-}
-
 /// Asks the daemon to leave and waits; kills it if it does not. What happened, in words.
 pub fn stop(d: &Running, timeout: Duration) -> Result<String, String> {
     crom_shm::shutdown::ask(d.pid, false).map_err(|e| format!("cannot ask cromd (pid {}) to stop: {e}", d.pid))?;
     // Gone is gone: a daemon that let go of its lock may still be ending, and "stopped"
     // is only said once its process is not there.
-    let gone = |d: &Running| !running_process(d.pid);
+    let gone = |d: &Running| !crom_shm::pid_runs(d.pid);
     if wait_until(timeout, || gone(d)) {
         return Ok(format!("cromd (pid {}) stopped", d.pid));
     }

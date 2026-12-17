@@ -858,6 +858,7 @@ mod tests {
 
     fn record(direction: Direction, topic: &str, ros_type: &str, slot: &str) -> EndpointRecord {
         EndpointRecord {
+            start: 0,
             direction,
             pid: std::process::id(),
             namespace: "/".into(),

@@ -219,6 +219,28 @@ fn the_first_error_of_an_activity_ends_the_run_and_is_returned() {
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
+// An activity whose step panics ends the run of all, whatever comes of the panic: never a
+// process that hangs with the others still running (D-118).
+#[test]
+fn an_activity_that_panics_ends_the_run_instead_of_hanging_it() {
+    let t = TestDomain::new();
+    let c = t.component("robot");
+    let mut good = c.activity("good", every(1)).unwrap();
+    good.step((), |_, _| Ok(())).unwrap();
+    let mut bad = c.activity("bad", every(2)).unwrap();
+    bad.step((), |ctx, _| {
+        if ctx.cycle() == 3 {
+            panic!("a step that breaks");
+        }
+        Ok(())
+    })
+    .unwrap();
+    let started = Instant::now();
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crom::run(&c, vec![good, bad])));
+    assert!(started.elapsed() < Duration::from_secs(5), "the run hung");
+    assert!(!matches!(ended, Ok(Ok(_))), "it ended as if all went well: {ended:?}");
+}
+
 #[test]
 fn an_output_is_written_only_by_its_activity_while_it_runs() {
     let t = TestDomain::new();

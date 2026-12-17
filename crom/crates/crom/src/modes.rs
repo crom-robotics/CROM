@@ -24,6 +24,7 @@
 //! <mode>`.
 
 use crom_core::domain::Domain;
+use crom_core::table::DomainTable;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -86,35 +87,6 @@ pub struct Table {
 }
 
 impl Table {
-    /// Where the table of `domain` is.
-    pub fn path(domain: &Domain) -> PathBuf {
-        domain.shm_dir().join(".modes")
-    }
-
-    /// The table of `domain`: `None` if there is none; an error if it does not read.
-    pub fn read(domain: &Domain) -> Result<Option<Table>, String> {
-        match std::fs::read_to_string(Self::path(domain)) {
-            Ok(text) => Table::decode(&text).map(Some),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("cannot read {}: {e}", Self::path(domain).display())),
-        }
-    }
-
-    /// Writes it for `domain`, whole or not at all.
-    pub fn write(&self, domain: &Domain) -> std::io::Result<()> {
-        let path = Self::path(domain);
-        std::fs::create_dir_all(domain.shm_dir())?;
-        crom_shm::files::write_atomic(&path, self.encode().as_bytes(), crom_shm::files::Durable::No)
-    }
-
-    /// Takes the table of `domain` away; nothing if there is none.
-    pub fn remove(domain: &Domain) -> std::io::Result<()> {
-        match std::fs::remove_file(Self::path(domain)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
-    }
-
     /// The mode called `name`.
     pub fn mode(&self, name: &str) -> Option<&Mode> {
         self.modes.iter().find(|m| m.name == name)
@@ -461,13 +433,15 @@ impl Event {
 /// request, above every one asked and answered before (the highest wins). The daemon is
 /// woken; how it went is in [`Status::read`] once its number reaches this one.
 pub fn ask(domain: &Domain, mode: &str, by: &str) -> Result<u64, String> {
-    let before = std::fs::read_to_string(domain.daemon_mode_request()).ok().and_then(|t| Request::decode(&t));
-    let answered = Status::read(domain).map_or(0, |s| s.number);
-    let number = before.map_or(0, |r| r.number).max(answered) + 1;
-    let path = domain.daemon_mode_request();
-    let request = Request { number, mode: mode.to_string(), by: by.to_string() }.encode();
-    crom_shm::files::write_atomic(&path, request.as_bytes(), crom_shm::files::Durable::No)
-        .map_err(|e| format!("cannot ask for the mode: {e}"))?;
+    // The number is taken and written under one lock: two asking at once get two numbers.
+    let mut number = 0;
+    crom_shm::files::update_atomic(&domain.daemon_mode_request(), crom_shm::files::Durable::No, |old| {
+        let before = old.and_then(|b| Request::decode(&String::from_utf8_lossy(b)));
+        let answered = Status::read(domain).map_or(0, |s| s.number);
+        number = before.map_or(0, |r| r.number).max(answered) + 1;
+        Request { number, mode: mode.to_string(), by: by.to_string() }.encode().into_bytes()
+    })
+    .map_err(|e| format!("cannot ask for the mode: {e}"))?;
     // The daemon sleeps until something changes (D-96): told now.
     if let Ok(bell) = crom_shm::Epoch::open(domain.shm_dir()) {
         bell.ring_daemon();
@@ -857,20 +831,8 @@ pub const LOG_KEPT: usize = 1000;
 
 /// Adds `event` to the history of `domain`, which keeps the last [`LOG_KEPT`].
 pub fn log(domain: &Domain, event: &Event) -> std::io::Result<()> {
-    use std::io::Write;
-    let path = domain.modes_log();
-    std::fs::create_dir_all(domain.shm_dir())?;
-    let lines = std::fs::read_to_string(&path).map(|t| t.lines().count()).unwrap_or(0);
-    if lines >= LOG_KEPT + LOG_KEPT / 10 {
-        // Cut back to the last ones now and then, not at each change.
-        let text = std::fs::read_to_string(&path)?;
-        let all: Vec<&str> = text.lines().collect();
-        let mut kept = all[all.len() - (LOG_KEPT - 1)..].join("\n");
-        kept.push('\n');
-        kept.push_str(&event.encode());
-        return crom_shm::files::write_atomic(&path, kept.as_bytes(), crom_shm::files::Durable::No);
-    }
-    std::fs::OpenOptions::new().create(true).append(true).open(&path)?.write_all(event.encode().as_bytes())
+    domain.ensure_private().map_err(std::io::Error::other)?;
+    crom_shm::files::Journal::new(domain.modes_log(), LOG_KEPT).add(event.encode().trim_end_matches('\n'))
 }
 
 /// The history of `domain`, oldest first (lines that do not read are left out).
@@ -882,6 +844,19 @@ pub fn history(domain: &Domain) -> Vec<Event> {
 // A text without tabs or new lines, to go in one field.
 fn clean(text: &str) -> String {
     text.replace(['\t', '\n'], " ")
+}
+
+impl crom_core::table::DomainTable for Table {
+    const KIND: &'static str = "modes";
+    fn path(domain: &Domain) -> PathBuf {
+        domain.modes_table()
+    }
+    fn encode(&self) -> String {
+        Table::encode(self)
+    }
+    fn decode(text: &str) -> Result<Self, String> {
+        Table::decode(text)
+    }
 }
 
 #[cfg(test)]

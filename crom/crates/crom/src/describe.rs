@@ -140,7 +140,7 @@ pub(crate) fn domain(id: u32) -> Result<Domain, Error> {
             let name = entry.file_name().to_string_lossy().into_owned();
             let pid = name.strip_prefix("crom-describe-").and_then(|rest| rest.split('-').next());
             if let Some(pid) = pid.filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) {
-                if !std::path::Path::new("/proc").join(pid).exists() {
+                if !pid.parse().is_ok_and(crom_shm::pid_runs) {
                     let _ = std::fs::remove_dir_all(entry.path());
                 }
             }
@@ -325,9 +325,7 @@ fn write_when_done() {
         Some(Target::Dir(dir)) => {
             // Whole or not at all: whoever reads the directory never sees half a file.
             let path = dir.join(format!("{}.yaml", std::process::id()));
-            let part = dir.join(format!(".{}.yaml.part", std::process::id()));
-            std::fs::write(&part, &text)
-                .and_then(|()| std::fs::rename(&part, &path))
+            crom_shm::files::write_atomic(&path, text.as_bytes(), crom_shm::files::Durable::No)
                 .map_err(|e| format!("cannot write {}: {e}", path.display()))
         }
         _ => {

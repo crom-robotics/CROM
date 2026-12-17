@@ -15,7 +15,7 @@
 //! The black box in the components (D-109): off unless declared, and what the core tells
 //! (crate::report) goes in when it is on.
 
-use crom::blackbox::{Entry, Kind, CONFIG};
+use crom::blackbox::{Entry, Kind};
 use crom::{Begin, Component, Cycle, Domain, Level, Schedule};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -31,7 +31,7 @@ impl Dir {
     }
 
     fn on(self) -> Dir {
-        std::fs::write(self.0.join(CONFIG), "ring\t262144\n").unwrap();
+        std::fs::write(crom::Domain::file_in(&self.0, crom::Domain::blackbox_settings), "ring\t262144\n").unwrap();
         self
     }
 }

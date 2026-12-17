@@ -52,7 +52,7 @@ pub fn looks_outside(command: &Command) -> bool {
 /// (`CROM_AUTOSTART=0` still says no). One just started is given `ready_within` to reach
 /// the router and hear of what is there; returns whether one was started.
 pub fn observe(domain: &Domain, ready_within: Duration) -> bool {
-    let _ = std::fs::create_dir_all(domain.shm_dir());
+    let _ = domain.ensure_private();
     touch(&domain.observed_mark());
     if !crom::daemon::ensure_running(domain) {
         return false;

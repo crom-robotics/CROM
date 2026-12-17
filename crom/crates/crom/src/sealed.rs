@@ -259,7 +259,7 @@ pub fn short(fingerprint: &str) -> &str {
 }
 
 fn path(domain: &Domain) -> std::path::PathBuf {
-    domain.shm_dir().join("sealed.yaml")
+    domain.sealed_file()
 }
 
 /// The seal of `domain`: `None` if it is not sealed; an error (which refuses everything) if
@@ -305,9 +305,7 @@ pub fn seal(domain: &Domain, sealed: &Sealed, machine: &str) -> Result<(), Strin
     here.machine = Some(machine.to_string());
     domain.ensure_private().map_err(|e| e.to_string())?;
     let target = path(domain);
-    let part = target.with_extension(format!("yaml.{}", std::process::id()));
-    std::fs::write(&part, here.text())
-        .and_then(|()| std::fs::rename(&part, &target))
+    crom_shm::files::write_atomic(&target, here.text().as_bytes(), crom_shm::files::Durable::No)
         .map_err(|e| format!("cannot seal the domain: {e}"))
 }
 
@@ -341,7 +339,7 @@ pub(crate) fn check(domain: &Domain, node: &str, record: Option<&EndpointRecord>
 /// A sealed domain (or one whose seal cannot be read) is not rewired: its connections are
 /// the ones verified.
 pub(crate) fn check_remap(domain_dir: &std::path::Path, node: &str, to: &str) -> Result<(), crate::Error> {
-    match of_path(&domain_dir.join("sealed.yaml")) {
+    match of_path(&Domain::file_in(domain_dir, Domain::sealed_file)) {
         Ok(None) => Ok(()),
         Ok(Some(s)) => {
             let reason = format!(
@@ -360,21 +358,16 @@ pub(crate) fn check_remap(domain_dir: &std::path::Path, node: &str, to: &str) ->
 
 /// Remembers what was refused, for `crom ps`: a line per refusal, a bounded file.
 pub(crate) fn refused(domain_dir: &std::path::Path, node: &str, reason: &str) {
-    use std::io::Write as _;
-    let path = domain_dir.join("sealed.refused");
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 64 * 1024) {
-        return;
-    }
-    let line =
-        format!("{}\t{}\t{node}\t{}\n", crom_shm::monotonic_now_ns(), std::process::id(), reason.replace('\n', " "));
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = f.write_all(line.as_bytes());
-    }
+    let journal = crom_shm::files::Journal::new(Domain::file_in(domain_dir, Domain::sealed_refused), REFUSALS_KEPT);
+    let _ = journal.add(&format!("{}\t{}\t{node}\t{reason}", crom_shm::monotonic_now_ns(), std::process::id()));
 }
+
+/// How many refusals a sealed domain remembers: the last ones.
+pub const REFUSALS_KEPT: usize = 500;
 
 /// What was refused in `domain` (oldest first): process, component, reason.
 pub fn refusals(domain: &Domain) -> Vec<(u32, String, String)> {
-    std::fs::read_to_string(domain.shm_dir().join("sealed.refused"))
+    std::fs::read_to_string(domain.sealed_refused())
         .unwrap_or_default()
         .lines()
         .filter_map(|l| {

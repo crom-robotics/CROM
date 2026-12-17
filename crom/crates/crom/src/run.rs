@@ -939,6 +939,12 @@ pub struct Cycle {
     // What the thread that looks for stuck steps sees of these (D-104).
     watched: Option<std::sync::Arc<crate::watch::Watched>>,
     reaction: Option<Transition>,
+    // The bell of the daemon of its domain, and whether what its page says of its health (life
+    // cycle, cause) changed in a step and is still to be told (D-118): told once the step ends.
+    daemon_bell: Option<Arc<crom_shm::Epoch>>,
+    health_untold: bool,
+    // What its cycles were doing when its page was last written (CYCLE_RUNNING...).
+    published: std::cell::Cell<u64>,
 }
 
 impl Drop for Cycle {
@@ -1092,6 +1098,9 @@ impl Cycle {
             step_epoch: None,
             watched: None,
             reaction: None,
+            daemon_bell: None,
+            health_untold: false,
+            published: std::cell::Cell::new(CYCLE_RUNNING),
         })
     }
 
@@ -1138,7 +1147,19 @@ impl Cycle {
         // What the schedule of the system says of it (D-49 (2)): in an order, the period of
         // the order; whoever integrates decides, without touching this code.
         let full = cycle_name.map_or_else(|| name.clone(), |c| format!("{name}:{c}"));
-        let planned = crate::schedule::Table::read(component.domain()).of(&full).cloned();
+        // A schedule that does not read is said; the cycle then runs as its code says.
+        let table = crate::schedule::Table::effective(component.domain()).unwrap_or_else(|e| {
+            let text = format!("{e}: this cycle runs as its code says");
+            crate::report::Teller::of(component.domain()).tell(
+                Kind::Process,
+                crate::Level::Error,
+                &full,
+                crate::io::now_ns(),
+                &text,
+            );
+            crate::schedule::Table::default()
+        });
+        let planned = table.of(&full).cloned();
         let mut schedule = schedule;
         if let Some(crate::schedule::Entry::Order { period, .. }) = &planned {
             schedule.period = *period;
@@ -1199,6 +1220,7 @@ impl Cycle {
         let writer =
             StatusWriter::create_with(&component.domain().status_dir(), &name, Some(&initial)).map_err(Error::Shm)?;
         cycle.status = Some(Arc::new(writer));
+        cycle.daemon_bell = crate::record::bell(component.domain().shm_dir());
         // What the schedule of the system makes of it, said where crom ps shows the role.
         if let Some(planned) = &cycle.planned {
             cycle.set_role(&planned.describe());
@@ -1267,8 +1289,28 @@ impl Cycle {
         self.origin.1.saturating_add(since)
     }
 
+    // What its page says of its health changed: the daemon (restarts, modes) is told now, or,
+    // in a step, once it ends (no system call in a step).
+    fn health_changed(&mut self) {
+        if in_step() {
+            self.health_untold = true;
+        } else {
+            self.tell_daemon();
+        }
+    }
+
+    fn tell_daemon(&self) {
+        // The page first, as it is (its life cycle may have just changed): the daemon reads
+        // what it is woken for.
+        self.publish(self.published.get());
+        if let Some(bell) = &self.daemon_bell {
+            bell.ring_daemon();
+        }
+    }
+
     // Tells the monitoring tools. Words in shared memory: no system call but the clock.
     fn publish(&self, state: u64) {
+        self.published.set(state);
         if let Some(status) = &self.status {
             status.write(&self.status_now(state));
         }
@@ -1906,6 +1948,7 @@ impl Cycle {
             if let Some(life) = self.life.as_ref().filter(|_| !self.follows) {
                 life.store(target);
             }
+            self.health_changed();
             // Working again: what took it out is over, and the misses before do not count.
             if target == State::Active {
                 self.misses = 0;
@@ -2071,12 +2114,16 @@ impl Cycle {
         ports.each(&mut |port| port.end_cycle());
         let Some(started) = self.step.take() else { return };
         if let Some(watched) = &self.watched {
-            watched.leave();
+            // A step said stuck that ended after all: its page changed.
+            self.health_untold |= watched.leave();
         }
         STEPS.with(|steps| steps.set(steps.get().saturating_sub(1)));
         self.leave_step();
         if !in_step() {
             self.teller.after_step();
+            if std::mem::take(&mut self.health_untold) {
+                self.tell_daemon();
+            }
         }
         self.last_step = started.elapsed();
         if let Some(trace) = &self.trace {
@@ -2198,6 +2245,7 @@ impl Cycle {
         if let Some(status) = &self.status {
             status.set_cause(line(format_args!("{done}: {cause}")).as_str());
         }
+        self.health_changed();
         self.say(Kind::Reaction, crate::log::Level::Error, line(format_args!("{cause}: {done}")).as_str());
     }
 

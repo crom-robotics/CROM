@@ -58,6 +58,64 @@ impl fmt::Display for DomainError {
 
 impl std::error::Error for DomainError {}
 
+/// Who writes a file of a domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    /// Its daemon.
+    Daemon,
+    /// The tools of `crom`, for the processes and the daemon.
+    Tools,
+    /// The components.
+    Components,
+    /// The store (`crom-shm`).
+    Store,
+}
+
+/// What a file of a domain is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// A directory of many of a kind.
+    Dir,
+    /// Given whole by its owner and read by others ([`crom_shm::files::write_atomic`]).
+    Table,
+    /// What its owner says now, written whole each time.
+    State,
+    /// Lines added one after the other.
+    Journal,
+    /// Shared memory.
+    Page,
+    /// Held while something is done.
+    Lock,
+}
+
+/// A file at the top of a domain directory: its name, who writes it, what it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DomainFile {
+    /// Its name in the directory of the domain.
+    pub name: &'static str,
+    /// Who writes it.
+    pub owner: Owner,
+    /// What it is.
+    pub class: Class,
+}
+
+// The one table of the names of a domain (D-118): each gives a method of `Domain` with its
+// path, and an entry of `FILES`. Nothing at the top of a domain is named anywhere else.
+macro_rules! domain_files {
+    ($( $(#[$doc:meta])* $method:ident : $name:expr, $owner:expr, $class:expr; )*) => {
+        $(
+            $(#[$doc])*
+            pub fn $method(&self) -> PathBuf {
+                self.shm_dir.join($name)
+            }
+        )*
+        /// Every file a domain holds at its top (D-118).
+        pub const FILES: &'static [DomainFile] = &[
+            $( DomainFile { name: $name, owner: $owner, class: $class }, )*
+        ];
+    };
+}
+
 /// Domain id and the directory holding its shared memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Domain {
@@ -114,79 +172,91 @@ impl Domain {
         &self.shm_dir
     }
 
-    /// Directory of the endpoint records (see [`crate::endpoint`]).
-    pub fn endpoints_dir(&self) -> PathBuf {
-        self.shm_dir.join("endpoints")
+    domain_files! {
+        // Directories.
+        /// Directory of the endpoint records (see [`crate::endpoint`]).
+        endpoints_dir: "endpoints", Owner::Components, Class::Dir;
+        /// Directory where the components say what their cycles are doing.
+        status_dir: "status", Owner::Components, Class::Dir;
+        /// Directory of the control pages of the components: their ports, and what is asked
+        /// of them from outside (remapping while they run).
+        control_dir: "control", Owner::Components, Class::Dir;
+        /// Directory where the components leave the traces of what they execute.
+        trace_dir: "trace", Owner::Components, Class::Dir;
+        /// Directory of the lifelines of the processes.
+        lifelines_dir: crom_shm::names::LIFELINES, Owner::Store, Class::Dir;
+
+        // What the daemon keeps and says.
+        /// The mailbox where programs ask the daemon of the domain (what is on other machines).
+        daemon_mailbox: ".cromd.mailbox", Owner::Daemon, Class::Page;
+        /// File the daemon of the domain keeps locked while it runs: there is never more than one.
+        daemon_lock: ".cromd.lock", Owner::Daemon, Class::Lock;
+        /// Where a daemon started on demand writes what it has to say.
+        daemon_log: ".cromd.log", Owner::Daemon, Class::Journal;
+        /// Where the daemon of the domain says which clock it keeps, and why.
+        daemon_clock: ".cromd.clock", Owner::Daemon, Class::State;
+        /// Touched by the tools of `crom` each time they look outside this machine: a daemon
+        /// they started stays while they are used, as it stays while there are components.
+        observed_mark: ".cromd.observed", Owner::Tools, Class::State;
+        /// Where the daemon of the domain says whether it reaches the router, and with which
+        /// security.
+        daemon_network: ".cromd.network", Owner::Daemon, Class::State;
+        /// Where the clock of the domain is pinned (`system` or `sim`) for as long as its
+        /// daemon lives; without it, the clock follows `/clock` while a node publishes it.
+        daemon_clock_pin: ".cromd.clock_pin", Owner::Tools, Class::State;
+        /// Where a change of mode is asked of the daemon (D-105): a number that only grows,
+        /// the mode, and who asks.
+        daemon_mode_request: ".cromd.mode_request", Owner::Tools, Class::State;
+        /// Where the daemon says the mode asked for, the one reached, and what is missing.
+        daemon_mode: ".cromd.mode", Owner::Daemon, Class::State;
+        /// Where the daemon says how the components it restarts are (D-112).
+        daemon_restarts: ".cromd.restart", Owner::Daemon, Class::State;
+        /// The graph of the domain as the daemon sees it.
+        graph_file: ".graph", Owner::Daemon, Class::State;
+
+        // Tables the tools give the domain, for the processes and the daemon.
+        /// The modes of the system (D-105).
+        modes_table: ".modes", Owner::Tools, Class::Table;
+        /// The history of the changes of mode, one per line, the last ones only.
+        modes_log: ".modes.log", Owner::Daemon, Class::Journal;
+        /// What is restarted, how often, and how long it is given (D-112).
+        restart_table: ".restart", Owner::Tools, Class::Table;
+        /// The schedule of the activities of the system.
+        schedule_table: ".schedule", Owner::Tools, Class::Table;
+        /// The topics the system signs (D-110).
+        integrity_table: ".integrity", Owner::Tools, Class::Table;
+        /// The settings of the black box.
+        blackbox_settings: ".blackbox", Owner::Tools, Class::Table;
+        /// Where the black box keeps what it saves.
+        blackbox_where: "blackbox.where", Owner::Daemon, Class::State;
+        /// The seal of the domain (D-102).
+        sealed_file: "sealed.yaml", Owner::Tools, Class::Table;
+        /// What the seal refused.
+        sealed_refused: "sealed.refused", Owner::Components, Class::Journal;
+        /// The format of the store of the processes of the domain (D-114).
+        format_mark: ".format", Owner::Components, Class::State;
+
+        // The store's own.
+        /// The bells of the domain.
+        epoch_file: crom_shm::names::EPOCH, Owner::Store, Class::Page;
+        /// The clock of the domain.
+        clock_file: crom_shm::names::CLOCK, Owner::Store, Class::Page;
+        /// Held by whoever drives the clock of the domain.
+        clock_lock: crom_shm::names::CLOCK_LOCK, Owner::Store, Class::Lock;
+        /// The faults injected in the domain.
+        faults_file: crom_shm::names::FAULTS, Owner::Store, Class::Page;
+        /// Held while the faults are changed.
+        faults_lock: crom_shm::names::FAULTS_LOCK, Owner::Store, Class::Lock;
+        /// The ring of the black box.
+        blackbox_ring: crom_shm::names::BLACKBOX, Owner::Store, Class::Page;
+        /// Who watches the lifelines, and since when.
+        lifelines_watch: crom_shm::names::LIFELINES_WATCH, Owner::Store, Class::State;
     }
 
-    /// Directory where the components say what their cycles are doing.
-    pub fn status_dir(&self) -> PathBuf {
-        self.shm_dir.join("status")
-    }
-
-    /// Directory of the control pages of the components: their ports, and what is asked
-    /// of them from outside (remapping while they run).
-    pub fn control_dir(&self) -> PathBuf {
-        self.shm_dir.join("control")
-    }
-
-    /// Directory where the components leave the traces of what they execute.
-    pub fn trace_dir(&self) -> PathBuf {
-        self.shm_dir.join("trace")
-    }
-
-    /// The mailbox where programs ask the daemon of the domain (what is on other machines).
-    pub fn daemon_mailbox(&self) -> PathBuf {
-        self.shm_dir.join(".cromd.mailbox")
-    }
-
-    /// File the daemon of the domain keeps locked while it runs: there is never more than one.
-    pub fn daemon_lock(&self) -> PathBuf {
-        self.shm_dir.join(".cromd.lock")
-    }
-
-    /// Where a daemon started on demand writes what it has to say.
-    pub fn daemon_log(&self) -> PathBuf {
-        self.shm_dir.join(".cromd.log")
-    }
-
-    /// Where the daemon of the domain says which clock it keeps, and why.
-    pub fn daemon_clock(&self) -> PathBuf {
-        self.shm_dir.join(".cromd.clock")
-    }
-
-    /// Touched by the tools of `crom` each time they look outside this machine: a daemon
-    /// they started stays while they are used, as it stays while there are components.
-    pub fn observed_mark(&self) -> PathBuf {
-        self.shm_dir.join(".cromd.observed")
-    }
-
-    /// Where the daemon of the domain says whether it reaches the router, and with which
-    /// security.
-    pub fn daemon_network(&self) -> PathBuf {
-        self.shm_dir.join(".cromd.network")
-    }
-
-    /// Where the clock of the domain is pinned (`system` or `sim`) for as long as its
-    /// daemon lives; without it, the clock follows `/clock` while a node publishes it.
-    pub fn daemon_clock_pin(&self) -> PathBuf {
-        self.shm_dir.join(".cromd.clock_pin")
-    }
-
-    /// Where a change of mode is asked of the daemon (D-105): a number that only grows,
-    /// the mode, and who asks.
-    pub fn daemon_mode_request(&self) -> PathBuf {
-        self.shm_dir.join(".cromd.mode_request")
-    }
-
-    /// Where the daemon says the mode asked for, the one reached, and what is missing.
-    pub fn daemon_mode(&self) -> PathBuf {
-        self.shm_dir.join(".cromd.mode")
-    }
-
-    /// The history of the changes of mode, one per line, the last ones only.
-    pub fn modes_log(&self) -> PathBuf {
-        self.shm_dir.join(".modes.log")
+    /// The file `file` of the domain whose directory is `dir`, for what is given the directory
+    /// only: `Domain::file_in(dir, Domain::graph_file)`.
+    pub fn file_in(dir: &Path, file: fn(&Domain) -> PathBuf) -> PathBuf {
+        file(&Domain { id: 0, shm_dir: dir.to_path_buf() })
     }
 
     /// Creates the directories of the domain if missing and makes sure they are private
@@ -200,6 +270,8 @@ impl Domain {
         private_dir(&self.shm_dir)?;
         private_dir(&self.endpoints_dir())?;
         private_dir(&self.status_dir())?;
+        private_dir(&self.control_dir())?;
+        private_dir(&self.lifelines_dir())?;
         private_dir(&self.trace_dir())
     }
 }
@@ -239,6 +311,23 @@ fn private_dir(dir: &Path) -> Result<(), DomainError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // One table of names, and no two the same (D-116 was two files sharing a temporary).
+    #[test]
+    fn every_file_of_a_domain_has_a_name_of_its_own_at_its_top() {
+        let names: std::collections::BTreeSet<&str> = Domain::FILES.iter().map(|f| f.name).collect();
+        assert_eq!(names.len(), Domain::FILES.len(), "a name is twice in the table");
+        for f in Domain::FILES {
+            assert!(!f.name.is_empty() && !f.name.contains('/') && f.name != "." && f.name != "..", "{f:?}");
+            // A temporary of crom_shm::files never takes the name of another file.
+            assert!(!f.name.ends_with(".partial"), "{f:?}");
+            // Nor the lock of one changed in place.
+            assert!(!f.name.ends_with(crom_shm::files::WRITING), "{f:?}");
+        }
+        let d = Domain::with_dir(3, "/x").unwrap();
+        assert_eq!(d.daemon_lock(), Path::new("/x/.cromd.lock"));
+        assert_eq!(d.epoch_file(), Path::new("/x").join(crom_shm::names::EPOCH));
+    }
 
     #[test]
     fn defaults() {

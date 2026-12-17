@@ -81,24 +81,8 @@ fn view(info: ControlInfo, machine: &str) -> ComponentPorts {
     ComponentPorts { machine: machine.to_string(), node: info.node, pid: info.pid, ports }
 }
 
-/// The name of this machine as a daemon gives it by default: its host name, with what
-/// cannot go in a key of the network made `_`.
-pub fn machine_label(given: Option<&str>) -> String {
-    let name = match given {
-        Some(name) => name.to_string(),
-        None => std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default(),
-    };
-    let label: String = name
-        .trim()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
-        .collect();
-    if label.is_empty() {
-        "unknown".to_string()
-    } else {
-        label
-    }
-}
+/// The name of a machine as CROM says it (see [`crom_core::host::machine_label`]).
+pub use crom_core::host::machine_label;
 
 /// How long a daemon gathers what the others say of their components.
 pub const GATHER: Duration = Duration::from_secs(1);

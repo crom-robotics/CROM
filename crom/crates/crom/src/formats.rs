@@ -20,13 +20,10 @@
 use crom_core::domain::{Domain, DomainError};
 use std::path::Path;
 
-/// The file of a domain with its format.
-pub const FILE: &str = ".format";
-
 /// Joins `domain`: its format is this program's, or nobody alive uses it.
 pub fn join(domain: &Domain) -> Result<(), DomainError> {
     let ours = crom_shm::STORE_FORMAT;
-    let path = domain.shm_dir().join(FILE);
+    let path = domain.format_mark();
     for _ in 0..3 {
         match read(&path) {
             Some(found) if found == ours => return Ok(()),
@@ -56,18 +53,9 @@ fn write(path: &Path, format: u32) -> std::io::Result<()> {
     crom_shm::files::write_atomic(path, format!("{format}\n").as_bytes(), crom_shm::files::Durable::No)
 }
 
-// Whether a process alive uses the domain: its daemon, a component with ports, or one with
-// cycles.
+// Whether anybody uses the domain: its daemon, or a process with a component in it.
 fn in_use(domain: &Domain) -> bool {
-    let alive = |pid: u32| Path::new("/proc").join(pid.to_string()).exists();
-    if crom_shm::FileLock::is_held(&domain.daemon_lock()).unwrap_or(false) {
-        return true;
-    }
-    let records = crom_core::endpoint::scan(&domain.endpoints_dir()).unwrap_or_default();
-    if records.into_iter().filter_map(|(_, r)| r.ok()).any(|r| alive(r.pid)) {
-        return true;
-    }
-    crom_shm::scan_status(&domain.status_dir()).unwrap_or_default().into_iter().any(|(_, s)| s.alive)
+    crate::users::of(domain).any()
 }
 
 #[cfg(test)]
@@ -85,10 +73,10 @@ mod tests {
     fn the_first_process_says_the_format_and_the_next_ones_agree() {
         let d = domain("first");
         join(&d).unwrap();
-        assert_eq!(read(&d.shm_dir().join(FILE)), Some(crom_shm::STORE_FORMAT));
+        assert_eq!(read(&d.format_mark()), Some(crom_shm::STORE_FORMAT));
         // Only for this user, as everything of the domain.
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(d.shm_dir().join(FILE)).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(d.format_mark()).unwrap().permissions().mode() & 0o777, 0o600);
         join(&d).unwrap();
         let _ = std::fs::remove_dir_all(d.shm_dir());
     }
@@ -96,11 +84,11 @@ mod tests {
     #[test]
     fn another_format_left_by_nobody_alive_is_taken_over() {
         let d = domain("gone");
-        std::fs::write(d.shm_dir().join(FILE), "999\n").unwrap();
+        std::fs::write(d.format_mark(), "999\n").unwrap();
         join(&d).unwrap();
-        assert_eq!(read(&d.shm_dir().join(FILE)), Some(crom_shm::STORE_FORMAT));
+        assert_eq!(read(&d.format_mark()), Some(crom_shm::STORE_FORMAT));
         // What does not read is no format.
-        std::fs::write(d.shm_dir().join(FILE), "nonsense").unwrap();
+        std::fs::write(d.format_mark(), "nonsense").unwrap();
         join(&d).unwrap();
         let _ = std::fs::remove_dir_all(d.shm_dir());
     }
@@ -108,7 +96,7 @@ mod tests {
     #[test]
     fn another_format_in_use_is_refused_with_why() {
         let d = domain("used");
-        std::fs::write(d.shm_dir().join(FILE), "999\n").unwrap();
+        std::fs::write(d.format_mark(), "999\n").unwrap();
         // A process alive that uses it: a component with a port, here this test's parent.
         let parent = std::os::unix::process::parent_id();
         let record = format!(
@@ -122,7 +110,7 @@ mod tests {
         assert_eq!(e, DomainError::OtherFormat { found: 999, ours: crom_shm::STORE_FORMAT });
         assert!(e.to_string().contains("format 999 of the CROM store"), "{e}");
         // Untouched: still theirs.
-        assert_eq!(read(&d.shm_dir().join(FILE)), Some(999));
+        assert_eq!(read(&d.format_mark()), Some(999));
         let _ = std::fs::remove_dir_all(d.shm_dir());
     }
 }

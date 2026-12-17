@@ -84,33 +84,21 @@ pub struct Table {
 }
 
 impl Table {
-    /// Where the table of `domain` is.
-    pub fn path(domain: &Domain) -> PathBuf {
-        domain.shm_dir().join(".schedule")
-    }
-
-    /// The table of `domain`: the file `CROM_SCHEDULE` names if it is set (what a release of
-    /// `crom deploy` gives each of its processes, there before any of them starts), else
-    /// the one in the domain (`crom schedule set`). Empty if there is none or it does not
-    /// read: then each activity runs as its code says, as without one.
-    pub fn read(domain: &Domain) -> Table {
-        let path =
-            std::env::var_os(VARIABLE).filter(|v| !v.is_empty()).map_or_else(|| Self::path(domain), PathBuf::from);
-        std::fs::read_to_string(path).ok().and_then(|t| Table::decode(&t).ok()).unwrap_or_default()
-    }
-
-    /// Writes it for `domain`, whole or not at all.
-    pub fn write(&self, domain: &Domain) -> std::io::Result<()> {
-        let path = Self::path(domain);
-        std::fs::create_dir_all(domain.shm_dir())?;
-        crom_shm::files::write_atomic(&path, self.encode().as_bytes(), crom_shm::files::Durable::No)
-    }
-
-    /// Takes the table of `domain` away; nothing if there is none.
-    pub fn remove(domain: &Domain) -> std::io::Result<()> {
-        match std::fs::remove_file(Self::path(domain)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+    /// The table that rules the activities of `domain`: the file `CROM_SCHEDULE` names if it
+    /// is set (what a release of `crom deploy` gives each of its processes, there before any
+    /// of them starts), else the one in the domain (`crom schedule set`). Empty if there is
+    /// none; one that does not read is an error, for the caller to say (each activity then
+    /// runs as its code says, as without one).
+    pub fn effective(domain: &Domain) -> Result<Table, String> {
+        use crom_core::table::DomainTable as _;
+        match std::env::var_os(VARIABLE).filter(|v| !v.is_empty()) {
+            Some(file) => match std::fs::read_to_string(&file) {
+                Ok(text) => {
+                    Table::decode(&text).map_err(|e| format!("schedule: {}: {e}", PathBuf::from(&file).display()))
+                }
+                Err(e) => Err(format!("schedule: cannot read {}: {e}", PathBuf::from(&file).display())),
+            },
+            None => Table::read(domain).map(Option::unwrap_or_default),
         }
     }
 
@@ -237,6 +225,19 @@ pub(crate) fn period_number(at: u64, period: Duration, offset: Duration) -> u64 
     let offset = u64::try_from(offset.as_nanos()).unwrap_or(0) % period;
     // Rounded: an instant a little off the grid is still its period.
     at.saturating_sub(offset).saturating_add(period / 2) / period
+}
+
+impl crom_core::table::DomainTable for Table {
+    const KIND: &'static str = "schedule";
+    fn path(domain: &Domain) -> PathBuf {
+        domain.schedule_table()
+    }
+    fn encode(&self) -> String {
+        Table::encode(self)
+    }
+    fn decode(text: &str) -> Result<Self, String> {
+        Table::decode(text)
+    }
 }
 
 #[cfg(test)]

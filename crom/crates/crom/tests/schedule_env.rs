@@ -16,7 +16,7 @@
 //! the domain. Alone in its binary: it sets a variable of the whole process.
 
 use crom::schedule::{Entry, Table, VARIABLE};
-use crom::Domain;
+use crom::{Domain, DomainTable};
 
 #[test]
 fn the_table_of_a_release_is_taken_before_the_one_of_the_domain() {
@@ -28,16 +28,21 @@ fn the_table_of_a_release_is_taken_before_the_one_of_the_domain() {
     let release = dir.join("release.schedule");
     let of_release = Table { entries: vec![Entry::On { activity: "/b".into(), topic: "/y".into() }] };
     std::fs::write(&release, of_release.encode()).unwrap();
-    assert_eq!(Table::read(&domain), in_domain);
+    assert_eq!(Table::effective(&domain), Ok(in_domain.clone()));
     std::env::set_var(VARIABLE, &release);
-    assert_eq!(Table::read(&domain), of_release);
-    // A release whose table is gone: none, not the one of the domain.
+    assert_eq!(Table::effective(&domain), Ok(of_release));
+    // A release whose table is gone: an error that says it, not the one of the domain.
     std::fs::remove_file(&release).unwrap();
-    assert_eq!(Table::read(&domain), Table::default());
+    let e = Table::effective(&domain).unwrap_err();
+    assert!(e.starts_with("schedule: cannot read ") && e.contains("release.schedule"), "{e}");
     std::env::remove_var(VARIABLE);
-    assert_eq!(Table::read(&domain), in_domain);
+    assert_eq!(Table::effective(&domain), Ok(in_domain));
+    // One of the domain that does not read: an error naming it.
+    std::fs::write(domain.schedule_table(), "nonsense\n").unwrap();
+    let e = Table::effective(&domain).unwrap_err();
+    assert!(e.starts_with("schedule: ") && e.contains(".schedule"), "{e}");
     Table::remove(&domain).unwrap();
     Table::remove(&domain).unwrap();
-    assert_eq!(Table::read(&domain), Table::default());
+    assert_eq!(Table::effective(&domain), Ok(Table::default()));
     let _ = std::fs::remove_dir_all(&dir);
 }

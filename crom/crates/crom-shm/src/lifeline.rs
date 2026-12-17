@@ -31,8 +31,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::sync::Mutex;
 
-const DIR: &str = "lifelines";
-const WATCH: &str = ".lifelines.watch";
+const DIR: &str = crate::names::LIFELINES;
+const WATCH: &str = crate::names::LIFELINES_WATCH;
 const SIZE: usize = 64;
 const MAGIC: u64 = u64::from_le_bytes(*b"CROMLIFE");
 const OFF_MAGIC: usize = 0;
@@ -199,9 +199,15 @@ impl Lifeline {
     }
 
     /// Says that the process is dead, for everybody, and takes its file away: who has it
-    /// mapped keeps seeing the word.
+    /// mapped keeps seeing the word. Whoever marks it first rings the daemon (D-118: a death
+    /// is told at once, however it was found).
     pub fn mark_dead(&self) {
-        self.page.w32(OFF_DEAD).store(1, SeqCst);
+        if self.page.w32(OFF_DEAD).swap(1, SeqCst) == 0 {
+            let base = self.path.parent().and_then(Path::parent);
+            if let Some(epoch) = base.and_then(|b| crate::Epoch::open(b).ok()) {
+                epoch.ring_daemon();
+            }
+        }
         let _ = std::fs::remove_file(&self.path);
     }
 
@@ -349,8 +355,8 @@ struct Watched {
 }
 
 fn watch_loop(base: &Path, watch: &Watch, stop: &std::sync::atomic::AtomicBool) {
-    // A death is news for the daemon of the domain: its records and slots are cleaned.
-    let bell = crate::topic::Epoch::open(base).ok();
+    // A death is news for the daemon of the domain (its records and slots are cleaned):
+    // whoever marks it rings (Lifeline::mark_dead).
     let mut watched: std::collections::HashMap<(u32, u64), Watched> = std::collections::HashMap::new();
     while !stop.load(SeqCst) {
         watch.beat();
@@ -396,9 +402,6 @@ fn watch_loop(base: &Path, watch: &Watch, stop: &std::sync::atomic::AtomicBool) 
                     if poll.revents != 0 {
                         if let Some(w) = watched.remove(key) {
                             w.line.mark_dead();
-                            if let Some(bell) = &bell {
-                                bell.ring_daemon();
-                            }
                         }
                     }
                 }

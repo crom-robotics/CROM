@@ -229,8 +229,9 @@ fn a_step_that_stalls_is_seen_stuck() {
     // What watches the steps says it stuck (D-104), in the status of the component.
     let start = Instant::now();
     loop {
-        if let Ok((_, cause)) = crom::manage::state(&domain, "/stuck") {
-            if cause.starts_with("stuck in its step") {
+        // Said in a word of its own (what the daemon reads) and in words, for people.
+        if let Ok(look) = crom::manage::look(&domain, "/stuck") {
+            if look.stuck.is_some() && look.cause.starts_with("stuck in its step") {
                 break;
             }
         }

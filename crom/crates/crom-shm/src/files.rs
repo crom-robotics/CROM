@@ -65,6 +65,99 @@ pub fn write_atomic(path: &Path, bytes: &[u8], durable: Durable) -> std::io::Res
     done
 }
 
+/// The suffix of the lock of a file changed in place by [`update_atomic`] or [`Journal`].
+pub const WRITING: &str = ".writing";
+
+/// How long a writer waits for another to finish changing the same file.
+const WAIT_FOR_WRITER: std::time::Duration = std::time::Duration::from_secs(2);
+
+// Holds `<path>.writing` until dropped: one writer at a time changes `path`. The critical
+// sections are short (read, change, write): a busy file is tried again for a while.
+fn lock_for_writing(path: &Path) -> std::io::Result<crate::FileLock> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(WRITING);
+    let lock = path.with_file_name(name);
+    let deadline = std::time::Instant::now() + WAIT_FOR_WRITER;
+    loop {
+        if let Some(held) = crate::FileLock::try_acquire(&lock)? {
+            return Ok(held);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, format!("{} is busy", path.display())));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Changes `path` with `change`, which gets what it holds (`None` if there is none) and
+/// gives what it is to hold: read, changed and written whole while no other writer of
+/// `path` runs (two at once never lose each other's change).
+pub fn update_atomic(
+    path: &Path,
+    durable: Durable,
+    change: impl FnOnce(Option<&[u8]>) -> Vec<u8>,
+) -> std::io::Result<()> {
+    let _held = lock_for_writing(path)?;
+    let old = match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    write_atomic(path, &change(old.as_deref()), durable)
+}
+
+/// Lines added one after the other to a file, of which the last `keep` are kept: the
+/// history of a domain (modes, refusals). Adding and cutting back happen under the same
+/// lock, so no line added by another writer is lost.
+#[derive(Debug, Clone)]
+pub struct Journal {
+    path: PathBuf,
+    keep: usize,
+}
+
+impl Journal {
+    /// The journal at `path`, keeping its last `keep` lines (at least one).
+    pub fn new(path: impl Into<PathBuf>, keep: usize) -> Journal {
+        Journal { path: path.into(), keep: keep.max(1) }
+    }
+
+    /// Adds `line` (a line break in it becomes a space). Now and then, when a tenth more
+    /// than `keep` are there, it is cut back to the last `keep`.
+    pub fn add(&self, line: &str) -> std::io::Result<()> {
+        let _held = lock_for_writing(&self.path)?;
+        let mut line = line.replace(['\n', '\r'], " ");
+        line.push('\n');
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e),
+        };
+        let count = text.lines().count();
+        if count + 1 > self.keep + self.keep / 10 {
+            let all: Vec<&str> = text.lines().collect();
+            let mut kept = all[count + 1 - self.keep..].join("\n");
+            if !kept.is_empty() {
+                kept.push('\n');
+            }
+            kept.push_str(&line);
+            return write_atomic(&self.path, kept.as_bytes(), Durable::No);
+        }
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(&self.path)?;
+        file.write_all(line.as_bytes())
+    }
+
+    /// Its lines, oldest first.
+    pub fn lines(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.path).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default()
+    }
+}
+
+/// Opens the log at `path` to add to it: created only for this user, never cut short (a
+/// second opener does not wipe what the first one writes).
+pub fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path)
+}
+
 /// Takes away from `dir` the temporary files of processes that died writing them: how many.
 pub fn sweep_partials(dir: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
@@ -72,7 +165,7 @@ pub fn sweep_partials(dir: &Path) -> usize {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(pid) = name.to_str().and_then(writer_of) else { continue };
-        if !Path::new("/proc").join(pid.to_string()).exists() && std::fs::remove_file(entry.path()).is_ok() {
+        if !crate::pid_runs(pid) && std::fs::remove_file(entry.path()).is_ok() {
             gone += 1;
         }
     }
@@ -184,6 +277,82 @@ mod tests {
         let (ours, odd) = (format!(".modes.{mine}.1.partial"), format!("x.{dead}.partial"));
         assert_eq!(left, [".cromd.partial", ours.as_str(), "data", odd.as_str()]);
         assert_eq!(sweep_partials(&d.join("none")), 0);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    // Many writers adding one each to a counter: none is lost (read-change-write locked).
+    #[test]
+    fn changes_in_place_from_many_threads_are_never_lost() {
+        let d = dir("update");
+        let path = d.join(".counter");
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..50 {
+                        update_atomic(&path, Durable::No, |old| {
+                            let n: u64 = old.map_or(0, |b| String::from_utf8_lossy(b).trim().parse().unwrap());
+                            format!("{}\n", n + 1).into_bytes()
+                        })
+                        .unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "400\n");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(leftovers(&d).is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    // A journal from many threads: no line lost before it is cut back, the last ones kept
+    // after, and a line never cut in two.
+    #[test]
+    fn a_journal_keeps_every_line_and_then_the_last_ones() {
+        let d = dir("journal");
+        let j = Journal::new(d.join(".modes.log"), 1000);
+        std::thread::scope(|s| {
+            for t in 0..6 {
+                let j = &j;
+                s.spawn(move || {
+                    for i in 0..100 {
+                        j.add(&format!("{t} {i}")).unwrap();
+                    }
+                });
+            }
+        });
+        let lines = j.lines();
+        assert_eq!(lines.len(), 600);
+        for t in 0..6 {
+            let mine: Vec<u32> =
+                lines.iter().filter_map(|l| l.strip_prefix(&format!("{t} "))).map(|n| n.parse().unwrap()).collect();
+            assert_eq!(mine, (0..100).collect::<Vec<_>>(), "thread {t} in order, none lost");
+        }
+        // Past a tenth over: cut back to the last ones, the newest last.
+        let small = Journal::new(d.join("small"), 10);
+        for i in 0..25 {
+            small.add(&format!("line {i}\nwith a break")).unwrap();
+        }
+        let kept = small.lines();
+        assert!(kept.len() >= 10 && kept.len() <= 11, "{kept:?}");
+        assert_eq!(kept.last().unwrap(), "line 24 with a break");
+        assert!(kept.windows(2).all(|w| w[0] < w[1] || w[0].len() < w[1].len()));
+        assert!(Journal::new(d.join("none"), 5).lines().is_empty());
+        assert!(leftovers(&d).is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    // A log opened twice is never cut short: the second opener adds after the first.
+    #[test]
+    fn a_log_is_never_cut_short_by_another_opener() {
+        let d = dir("log");
+        let path = d.join(".cromd.log");
+        let mut first = open_log(&path).unwrap();
+        first.write_all(b"first\n").unwrap();
+        let mut second = open_log(&path).unwrap();
+        second.write_all(b"second\n").unwrap();
+        first.write_all(b"first again\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first\nsecond\nfirst again\n");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

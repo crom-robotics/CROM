@@ -99,6 +99,8 @@ jobs:
           done
       - name: Unsafe code within its budget (it only goes down)
         run: tools/unsafe_budget.sh
+      - name: One way to do each thing (what is left only goes down)
+        run: tools/one_way.sh
 
   test:
     name: Rust tests

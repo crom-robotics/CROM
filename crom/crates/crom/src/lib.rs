@@ -87,9 +87,11 @@ mod service;
 pub mod shape;
 mod shared;
 pub mod supervise;
+pub mod sweep;
 pub mod tf;
 mod throttle;
 mod time;
+pub mod users;
 mod watch;
 mod words;
 
@@ -109,6 +111,7 @@ pub use activity::{drive, driver, run, run_all, run_managed, Activity, Loop, Own
 pub use clock::{Clock, ClockDriver, ClockSource, ClockState, Lockstep, DEFAULT_LOCKSTEP_PATIENCE};
 pub use component::{Component, ComponentBuilder, Options, Transitions};
 pub use crom_core::domain::Domain;
+pub use crom_core::table::DomainTable;
 pub use crom_idl::cdr::{self, Value};
 pub use crom_shm::monotonic_now_ns;
 pub use crom_shm::rt;

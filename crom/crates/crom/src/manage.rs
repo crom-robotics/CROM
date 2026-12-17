@@ -57,27 +57,97 @@ impl std::fmt::Display for Refused {
 
 // The status page of the live component `node` of `domain`.
 fn page(domain: &Domain, node: &str) -> Result<(std::path::PathBuf, crom_shm::StatusInfo), Refused> {
-    let found =
-        crom_shm::scan_status(&domain.status_dir()).map_err(|e| Refused::NoAnswer(node.to_string(), e.to_string()))?;
-    let mut found: Vec<_> = found.into_iter().filter(|(_, info)| info.alive && info.name == node).collect();
-    match found.len() {
-        0 => Err(Refused::NotRunning(node.to_string())),
-        1 => Ok(found.remove(0)),
-        n => Err(Refused::Several(node.to_string(), n)),
-    }
+    Board::take(domain).map_err(|e| Refused::NoAnswer(node.to_string(), e))?.page(node)
 }
 
 /// Where the live component `node` (its full name) of `domain` is in its life cycle, and
 /// what its page says of the last thing that happened to it (a reaction, a stuck step).
-pub fn state(domain: &Domain, node: &str) -> Result<(Option<State>, String), Refused> {
-    let (_, info) = page(domain, node)?;
-    Ok((State::from_code(info.status.lifecycle), info.cause))
+pub fn look(domain: &Domain, node: &str) -> Result<Look, Refused> {
+    page(domain, node).map(|(_, info)| Look::of(info))
 }
 
-/// [`state`], and the process it runs in: another one means it was started again.
-pub fn state_in(domain: &Domain, node: &str) -> Result<(Option<State>, String, u32), Refused> {
-    let (_, info) = page(domain, node)?;
-    Ok((State::from_code(info.status.lifecycle), info.cause, info.pid))
+/// The pages of the live components of a domain, read once (D-118): whoever looks at
+/// several components in one go (the restarts, the modes) sees them all as they were at
+/// one moment, for the price of one reading.
+#[derive(Debug, Default)]
+pub struct Board {
+    pages: Vec<(std::path::PathBuf, crom_shm::StatusInfo)>,
+}
+
+impl Board {
+    /// The pages of `domain` now.
+    pub fn take(domain: &Domain) -> Result<Board, String> {
+        let pages = crom_shm::scan_status(&domain.status_dir()).map_err(|e| e.to_string())?;
+        Ok(Board { pages: pages.into_iter().filter(|(_, info)| info.alive).collect() })
+    }
+
+    /// [`look`], on this board.
+    pub fn look(&self, node: &str) -> Result<Look, Refused> {
+        self.page(node).map(|(_, info)| Look::of(info))
+    }
+
+    fn page(&self, node: &str) -> Result<(std::path::PathBuf, crom_shm::StatusInfo), Refused> {
+        let mut found: Vec<_> = self.pages.iter().filter(|(_, info)| info.name == node).cloned().collect();
+        match found.len() {
+            0 => Err(Refused::NotRunning(node.to_string())),
+            1 => Ok(found.remove(0)),
+            n => Err(Refused::Several(node.to_string(), n)),
+        }
+    }
+}
+
+/// What a component that says nothing of its life cycle (not managed) means to
+/// [`bring_up`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unmanaged {
+    /// It works as it runs: up already.
+    IsUp,
+    /// It cannot be brought up: an error.
+    IsError,
+}
+
+/// Takes the live component `node` of `domain` to Active, a step at a time, before
+/// `deadline`: the one way the daemon puts a component to work (a restart, a mode). Why
+/// not, in words.
+pub fn bring_up(domain: &Domain, node: &str, deadline: Instant, unmanaged: Unmanaged) -> Result<(), String> {
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(format!("{node} was not at work in time"));
+        }
+        let state = look(domain, node).map_err(|e| match e {
+            Refused::NotRunning(_) => format!("{node} is not running"),
+            e => e.to_string(),
+        })?;
+        let step = match state.state {
+            Some(State::Active) => return Ok(()),
+            None if unmanaged == Unmanaged::IsUp => return Ok(()),
+            None => return Err(format!("{node} does not say where it is in its life cycle")),
+            Some(State::Inactive) => Transition::Activate,
+            Some(State::Unconfigured) => Transition::Configure,
+            Some(State::Finalized) => return Err(format!("{node} is finalized")),
+        };
+        transition(domain, node, step, left).map_err(|e| e.to_string())?;
+    }
+}
+
+impl Look {
+    fn of(info: crom_shm::StatusInfo) -> Look {
+        Look { state: State::from_code(info.status.lifecycle), cause: info.cause, stuck: info.stuck, pid: info.pid }
+    }
+}
+
+/// How a live component is, as its page says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    /// Where it is in its life cycle; `None` if it says nothing (not managed).
+    pub state: Option<State>,
+    /// Why a reaction took it out of work, or that its step is stuck: for people.
+    pub cause: String,
+    /// Its step is stuck, and had run this long when it was said (D-118).
+    pub stuck: Option<Duration>,
+    /// The process it runs in: another one means it was started again.
+    pub pid: u32,
 }
 
 /// Takes the live component `node` (its full name) of `domain` through `transition`,

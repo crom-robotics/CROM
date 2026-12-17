@@ -61,7 +61,7 @@ fn on_it_keeps_and_shows_what_happens_and_off_it_stops() {
     assert!(run(&Request::Mark("x".into()), &domain).unwrap_err().contains("off"));
     let said = run(&Request::On { size: Some(32 << 20), dir: Some(d.1.clone()) }, &domain).unwrap();
     assert!(said.contains(&d.1.display().to_string()), "{said}");
-    let config = std::fs::read_to_string(d.0.join(crom::blackbox::CONFIG)).unwrap();
+    let config = std::fs::read_to_string(crom::Domain::file_in(&d.0, crom::Domain::blackbox_settings)).unwrap();
     assert!(config.contains(&format!("size\t{}", 32 << 20)) && config.contains("dir\t"), "{config}");
     assert_eq!(disk::size(&domain), 32 << 20);
     assert_eq!(disk::dir(&domain), d.1);
@@ -83,7 +83,7 @@ fn on_it_keeps_and_shows_what_happens_and_off_it_stops() {
     assert!(j.contains("\"on\":true") && j.contains("\"kind\":\"mark\"") && j.contains("\"version\":1"), "{j}");
     // Off: its ring and configuration gone.
     assert!(run(&Request::Off, &domain).unwrap().contains("off"));
-    assert!(!d.0.join(crom::blackbox::CONFIG).exists() && !d.0.join("blackbox").exists());
+    assert!(!crom::Domain::file_in(&d.0, crom::Domain::blackbox_settings).exists() && !d.0.join("blackbox").exists());
     assert!(run(&show(), &domain).unwrap().contains("the black box is off"));
     drop((log, c));
 }

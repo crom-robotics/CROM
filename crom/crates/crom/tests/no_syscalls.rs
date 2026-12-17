@@ -442,7 +442,11 @@ fn with_the_black_box_on_a_step_that_warns_makes_no_system_calls() {
     let dir = format!("/dev/shm/crom-nosyscall-{}-box", std::process::id());
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(format!("{dir}/{}", crom::blackbox::CONFIG), "ring\t262144\n").unwrap();
+    std::fs::write(
+        crom::Domain::file_in(std::path::Path::new(&dir), crom::Domain::blackbox_settings),
+        "ring\t262144\n",
+    )
+    .unwrap();
     let watcher = crom_shm::lifeline::Watcher::start(std::path::Path::new(&dir)).unwrap();
     let mut c = component(&dir, "node");
     let mut log = c.logger();

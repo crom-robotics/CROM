@@ -20,6 +20,7 @@ use crate::slot::GatewaySlot;
 use crate::timeline::{self, Change, Clocks};
 use crom::blackbox::Kind;
 use crom::shape::Class;
+use crom::DomainTable as _;
 use crom_core::domain::Domain;
 use crom_core::endpoint::{scan, Direction, EndpointRecord};
 use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
@@ -32,7 +33,7 @@ use crom_zenoh::protocol::{
 use crom_zenoh::session::{Config, Publisher, SampleKind, Session, SessionError, Subscriber, Token};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -281,6 +282,16 @@ impl Gateway {
         let lock = crom_shm::FileLock::try_acquire(&config.domain.daemon_lock())
             .map_err(GatewayError::Io)?
             .ok_or(GatewayError::AlreadyRunning)?;
+        // What a daemon that died said is not what this one says: taken away before anyone
+        // reads it (D-118). Then what the processes that are gone left.
+        let d = &config.domain;
+        for said in [d.daemon_network(), d.daemon_clock(), d.daemon_mode(), d.daemon_restarts(), d.graph_file()] {
+            let _ = std::fs::remove_file(said);
+        }
+        let swept = crom::sweep::domain(d);
+        if swept.total() > 0 {
+            eprintln!("cromd: took away {} file(s) that processes that are gone left", swept.total());
+        }
         let session = Session::open(&config.zenoh).map_err(GatewayError::Session)?;
         let zid = session.zid();
         let stop = Arc::new(crom_shm::Stop::new());
@@ -317,7 +328,7 @@ impl Gateway {
             .map_err(GatewayError::Session)?;
 
         // Which machine each of the other gateways is, by its session.
-        let host = host_label(config.host.as_deref());
+        let host = crom_core::host::machine_label(config.host.as_deref());
         let hosts: Arc<Mutex<crate::rewire::Daemons>> = Arc::default();
         let daemons_key = format!("{DAEMON_PREFIX}/{}", config.domain.id());
         let (known, own_zid) = (hosts.clone(), zid.clone());
@@ -625,8 +636,7 @@ impl State {
         self.sync_services(Step::Close, &records);
         self.clean_after(&dead);
         self.clean_orphans();
-        self.clean_status();
-        self.clean_traces();
+        self.sweep();
         self.sync_outbound();
         self.sync_inbound();
         self.write_graph();
@@ -691,7 +701,11 @@ impl State {
         if changed {
             text.push_str(&format!("restart {}\n", now.describe()));
         }
-        if let Err(e) = std::fs::write(self.config.domain.daemon_network(), text) {
+        if let Err(e) = crom_shm::files::write_atomic(
+            &self.config.domain.daemon_network(),
+            text.as_bytes(),
+            crom_shm::files::Durable::No,
+        ) {
             self.problem("network status".into(), &format!("cannot say whether it reaches the router: {e}"));
         }
     }
@@ -772,7 +786,11 @@ impl State {
             for line in self.outside_clocks.lock().unwrap_or_else(|e| e.into_inner()).report() {
                 text.push_str(&format!("outside {line}\n"));
             }
-            if let Err(e) = std::fs::write(self.config.domain.daemon_clock(), text) {
+            if let Err(e) = crom_shm::files::write_atomic(
+                &self.config.domain.daemon_clock(),
+                text.as_bytes(),
+                crom_shm::files::Durable::No,
+            ) {
                 self.problem("clock status".into(), &format!("cannot say which clock it keeps: {e}"));
             }
             self.clock_status = status;
@@ -783,6 +801,11 @@ impl State {
     // The black box: archived while it is on (declared, or a ring a process opened).
     fn sync_blackbox(&mut self) {
         let domain = self.config.domain.clone();
+        // An archiver that died is said and started again.
+        if let Some(why) = self.blackbox.as_ref().and_then(crate::blackbox::Archiver::died) {
+            eprintln!("cromd: blackbox: its thread ended ({why}): started again");
+            self.blackbox = None;
+        }
         let wanted = crate::blackbox::Archiver::wanted(&domain);
         if wanted && self.blackbox.is_none() {
             match crate::blackbox::Archiver::start(&domain, &self.voice) {
@@ -804,6 +827,16 @@ impl State {
     // The modes: kept while the domain has a table of them, started again when it changes;
     // told there is news at each look (a process gone, a page changed, a request).
     fn sync_modes(&mut self) {
+        // A thread of the modes that died is said, in the box too, and started again: the
+        // modes are never left unkept without a word (D-118).
+        if let Some(why) = self.modes.as_ref().and_then(crate::modes::Manager::died) {
+            self.voice.say(
+                Kind::Mode,
+                crom::Level::Error,
+                &format!("the thread of the modes ended ({why}): started again"),
+            );
+            self.modes = None;
+        }
         let table = match crom::modes::Table::read(&self.config.domain) {
             Ok(table) => {
                 self.modes_unread = None;
@@ -844,6 +877,17 @@ impl State {
     // The restarts (D-112): kept while the domain has a table of them, started again when it
     // changes; told there is news at each look.
     fn sync_supervisor(&mut self) {
+        // The same for the restarts: what is known of the components stays for the new one.
+        if let Some(why) = self.supervisor.as_ref().and_then(crate::supervise::Supervisor::died) {
+            self.voice.say(
+                Kind::Restart,
+                crom::Level::Error,
+                &format!("the thread of the restarts ended ({why}): started again"),
+            );
+            if let Some(dead) = self.supervisor.take() {
+                dead.hand_over();
+            }
+        }
         let table = match crom::supervise::Table::read(&self.config.domain) {
             Ok(table) => {
                 self.supervisor_unread = None;
@@ -864,7 +908,9 @@ impl State {
                 }
             }
             Some(table) if self.supervisor.as_ref().map_or(true, |s| s.table != table) => {
-                self.supervisor = None;
+                if let Some(old) = self.supervisor.take() {
+                    old.hand_over();
+                }
                 let (domain, voice, shared) =
                     (self.config.domain.clone(), self.voice.clone(), self.supervision.clone());
                 match crate::supervise::Supervisor::start(domain, table, shared, voice) {
@@ -950,7 +996,7 @@ impl State {
         };
         for (path, record) in found {
             match record {
-                Ok(r) if process_alive(r.pid) => {
+                Ok(r) if r.alive() => {
                     out.insert(path, r);
                 }
                 Ok(r) => {
@@ -1041,23 +1087,11 @@ impl State {
         out
     }
 
-    // Removes what components that died left about their cycles.
-    fn clean_status(&mut self) {
-        let Ok(found) = crom_shm::scan_status(&self.config.domain.status_dir()) else { return };
-        for (path, info) in found {
-            if !info.alive && std::fs::remove_file(&path).is_ok() {
-                self.log(&format!("removing the cycle status of dead process {}: {}", info.pid, path.display()));
-            }
-        }
-    }
-
-    // Removes the execution traces that components that died left.
-    fn clean_traces(&mut self) {
-        let Ok(found) = crom_shm::scan_traces(&self.config.domain.trace_dir()) else { return };
-        for (path, reader) in found {
-            if !reader.alive() && std::fs::remove_file(&path).is_ok() {
-                self.log(&format!("removing the trace of dead process {}: {}", reader.pid(), path.display()));
-            }
+    // Takes away what processes that are gone left (D-118: one sweep for every kind).
+    fn sweep(&mut self) {
+        let swept = crom::sweep::domain(&self.config.domain);
+        if swept.total() > 0 {
+            self.log(&format!("took away what processes that are gone left: {swept:?}"));
         }
     }
 
@@ -1472,35 +1506,14 @@ impl Drop for State {
     }
 }
 
-// The name this machine gives the other gateways: only characters that fit in a key.
-fn host_label(given: Option<&str>) -> String {
-    let name = match given {
-        Some(name) => name.to_string(),
-        None => std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default(),
-    };
-    let label: String = name
-        .trim()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
-        .collect();
-    if label.is_empty() {
-        "unknown".to_string()
-    } else {
-        label
-    }
-}
-
 /// How many endpoints of live processes the domain has on this machine.
-pub fn live_endpoints(domain: &Domain) -> usize {
-    scan(&domain.endpoints_dir())
-        .map(|found| found.into_iter().filter(|(_, r)| r.as_ref().is_ok_and(|r| process_alive(r.pid))).count())
-        .unwrap_or(0)
-}
-
-/// Whether a daemon started on demand is still wanted: the domain has a component, or the
-/// tools of `crom` looked outside through it less than `within` ago (D-95).
+/// Whether a daemon started on demand is still wanted: a process (other than itself) has a
+/// component in the domain, with ports or with cycles only, or the tools of `crom` looked
+/// outside through it less than `within` ago (D-95).
 pub fn in_use(domain: &Domain, within: Duration) -> bool {
-    live_endpoints(domain) > 0 || observed_within(domain, within)
+    let mut users = crom::users::of(domain);
+    users.processes.remove(&std::process::id());
+    !users.processes.is_empty() || observed_within(domain, within)
 }
 
 // When the tools last looked outside (the time of the mark they touch).
@@ -1510,15 +1523,6 @@ fn observed_within(domain: &Domain, within: Duration) -> bool {
         .ok()
         .and_then(|at| at.elapsed().ok())
         .is_some_and(|ago| ago < within)
-}
-
-// Linux: a process is alive while it has a /proc entry. Elsewhere, assume it is.
-fn process_alive(pid: u32) -> bool {
-    if cfg!(target_os = "linux") {
-        Path::new("/proc").join(pid.to_string()).exists()
-    } else {
-        true
-    }
 }
 
 /// Bytes of a publisher id that name the session.
@@ -2038,26 +2042,9 @@ mod tests {
     }
 
     #[test]
-    fn host_labels_fit_in_a_key() {
-        assert_eq!(host_label(Some("robot-a.lab_1")), "robot-a.lab_1");
-        assert_eq!(host_label(Some(" my host/1*\n")), "my_host_1_");
-        assert_eq!(host_label(Some("")), "unknown");
-        assert_eq!(host_label(Some("  \n")), "unknown");
-        assert!(!host_label(None).is_empty());
-    }
-
-    #[test]
-    fn liveness_of_processes() {
-        assert!(process_alive(std::process::id()));
-        if cfg!(target_os = "linux") {
-            // Above the kernel's maximum pid.
-            assert!(!process_alive(4_194_305));
-        }
-    }
-
-    #[test]
     fn record_qos_maps_to_ros_qos() {
         let record = |reliable, transient_local, depth| EndpointRecord {
+            start: 0,
             direction: Direction::Publisher,
             pid: 1,
             namespace: "/".into(),
@@ -2086,6 +2073,7 @@ mod tests {
     #[test]
     fn data_keys_follow_the_byte_buffer_flag() {
         let record = |byte_buffer| EndpointRecord {
+            start: 0,
             direction: Direction::Publisher,
             pid: 1,
             namespace: "/".into(),

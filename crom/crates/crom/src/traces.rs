@@ -37,7 +37,7 @@ pub struct Rec {
 /// Reads the traces of the components of `domain`: what their rings hold now and,
 /// with `follow`, what they add during that time. Returns the spans, oldest first, and
 /// how many were overwritten before they could be read.
-pub fn collect(domain: &Domain, follow: Duration) -> Result<(Vec<Rec>, u64), String> {
+pub fn collect(domain: &Domain, follow: Duration, stop: Option<&crom_shm::Stop>) -> Result<(Vec<Rec>, u64), String> {
     let dir = domain.trace_dir();
     let mut readers: BTreeMap<std::path::PathBuf, crom_shm::TraceReader> = BTreeMap::new();
     let (mut recs, mut lost) = (Vec::new(), 0);
@@ -59,10 +59,20 @@ pub fn collect(domain: &Domain, follow: Duration) -> Result<(Vec<Rec>, u64), Str
             });
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if left.is_zero() || stop.is_some_and(crom_shm::Stop::stopped) {
             break;
         }
-        std::thread::sleep(left.min(Duration::from_millis(50)));
+        // Stopped (the daemon leaves): what was read so far.
+        let pause = left.min(Duration::from_millis(50));
+        if stop.map_or_else(
+            || {
+                std::thread::sleep(pause);
+                false
+            },
+            |s| s.sleep(pause),
+        ) {
+            break;
+        }
     }
     recs.sort_by(|a, b| (a.start, &a.row).cmp(&(b.start, &b.row)));
     Ok((recs, lost))

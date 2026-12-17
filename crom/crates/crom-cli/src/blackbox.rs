@@ -16,7 +16,8 @@
 //! turning it on and off.
 
 use crate::json::Value;
-use crom::blackbox::{disk, Entry, Kind, CONFIG};
+use crom::blackbox::{disk, Entry, Kind};
+use crom::DomainTable as _;
 use crom::{Domain, Level};
 use crom_shm::blackbox::BoxRing;
 use crom_shm::boxring::{Read, Record};
@@ -134,7 +135,7 @@ fn now_ns() -> i64 {
 
 // Whether the box of `domain` is on now (declared, or a ring a process opened).
 fn on(domain: &Domain) -> bool {
-    domain.shm_dir().join(CONFIG).exists() || BoxRing::exists(domain.shm_dir())
+    domain.blackbox_settings().exists() || BoxRing::exists(domain.shm_dir())
 }
 
 // Everything kept on disk, then what the ring holds that is not on disk yet.
@@ -257,7 +258,7 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
             if crom::sealed::of_domain(domain).ok().flatten().is_some_and(|s| s.blackbox) {
                 return Err("the system is sealed with its black box on: it cannot be turned off".into());
             }
-            let _ = std::fs::remove_file(domain.shm_dir().join(CONFIG));
+            let _ = std::fs::remove_file(domain.blackbox_settings());
             BoxRing::remove(domain.shm_dir()).map_err(|e| e.to_string())?;
             tell(domain);
             Ok(format!("the black box is off; what it kept stays in {}\n", disk::dir(domain).display()))
@@ -339,9 +340,7 @@ fn incident_line(p: &Path) -> String {
 
 // Who marks: the user and the machine.
 fn who() -> String {
-    let user = std::env::var("USER").unwrap_or_else(|_| "?".into());
-    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-    format!("{user}@{}", host.trim())
+    crom_core::host::operator()
 }
 
 /// The daemon sleeps until something changes (D-96): told now.

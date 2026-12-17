@@ -293,7 +293,11 @@ pub fn write_release_files(system: &System, machine: &str, dir: &Path) -> Result
         files.push(("crom.restart".to_string(), system.restart.encode(), false));
     }
     if !system.integrity.is_empty() {
-        files.push(("crom.integrity".to_string(), crom::integrity::encode(&system.integrity), false));
+        files.push((
+            "crom.integrity".to_string(),
+            crom::DomainTable::encode(&crom::integrity::Signed(system.integrity.clone())),
+            false,
+        ));
     }
     if let Some(settings) = &system.blackbox {
         files.push(("crom.blackbox".to_string(), settings.encode(), false));

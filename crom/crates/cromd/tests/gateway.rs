@@ -15,6 +15,7 @@
 //! Gateway tests against an "external" Zenoh peer in this process.
 //! No router, no ROS, no multicast: the gateway listens on a private loopback port.
 
+use crom::DomainTable as _;
 use crom::{Component, Domain, Message, MessageError, Options};
 use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
 use crom_idl::{MemorySource, Registry, TypeHash};
@@ -2126,7 +2127,7 @@ fn runner(f: &Fixture, name: &str, speed: Arc<Mutex<f64>>) -> std::thread::JoinH
 }
 
 fn life(domain: &Domain, node: &str) -> Option<crom::State> {
-    crom::manage::state(domain, node).ok().and_then(|(s, _)| s)
+    crom::manage::look(domain, node).ok().and_then(|l| l.state)
 }
 
 fn ask_mode(domain: &Domain, number: u64, mode: &str) {
@@ -2231,7 +2232,7 @@ fn the_daemon_keeps_the_modes_of_the_system() {
         ]
     );
     // Each change in the trace too, beside the cycles: what was reached, what failed.
-    let (spans, _) = crom::traces::collect(&domain, Duration::ZERO).unwrap();
+    let (spans, _) = crom::traces::collect(&domain, Duration::ZERO, None).unwrap();
     let rows: Vec<&str> = spans.iter().filter(|r| r.row.starts_with("/crom/modes:")).map(|r| r.row.as_str()).collect();
     assert_eq!(
         rows,
@@ -2455,7 +2456,7 @@ fn the_daemon_keeps_the_black_box_on_disk() {
     let kept = std::env::temp_dir().join(format!("crom-box-disk-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&kept);
     std::fs::write(
-        f.dir.join(crom::blackbox::CONFIG),
+        crom::Domain::file_in(&f.dir, crom::Domain::blackbox_settings),
         format!("ring\t262144\ndir\t{}\nincidents\t3\n", kept.display()),
     )
     .unwrap();
@@ -2484,7 +2485,7 @@ fn the_daemon_keeps_the_black_box_on_disk() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(disk::incidents(&kept).len(), 1);
     // Off: the configuration and the ring gone, nothing more is kept.
-    std::fs::remove_file(f.dir.join(crom::blackbox::CONFIG)).unwrap();
+    std::fs::remove_file(crom::Domain::file_in(&f.dir, crom::Domain::blackbox_settings)).unwrap();
     crom_shm::blackbox::BoxRing::remove(&f.dir).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     log.warn("after it was off");

@@ -109,6 +109,7 @@ pub mod boxring;
 pub mod faults;
 pub mod files;
 pub mod integrity;
+pub mod names;
 pub mod protocol;
 pub mod request;
 pub mod ring;
@@ -160,6 +161,8 @@ mod topic;
 #[cfg(not(loom))]
 mod trace;
 #[cfg(not(loom))]
+mod worker;
+#[cfg(not(loom))]
 mod writer;
 
 #[cfg(not(loom))]
@@ -205,6 +208,7 @@ pub use inspect::{inspect, monotonic_now_ns, ReaderInfo, SlotInfo};
 pub use layout::{slot_bytes, MAX_BUFFERS, MAX_CAPACITY, MAX_NAME_LEN, MAX_READERS, PAYLOAD_ALIGN, TYPE_HASH_LEN};
 #[cfg(not(loom))]
 pub use lock::FileLock;
+pub use proc::{pid_runs, Identity};
 #[cfg(not(loom))]
 pub use reader::{Held, Reader, Sample};
 #[cfg(not(loom))]
@@ -223,6 +227,8 @@ pub use trace::{
     scan_traces, Span, TraceReader, TraceWriter, DEFAULT_TRACE_CAPACITY, MAX_SPAN_NAME, MAX_SPAN_NAMES,
     MAX_TRACE_OWNER, SPAN_HELD, SPAN_OTHER, SPAN_STEP,
 };
+#[cfg(not(loom))]
+pub use worker::Worker;
 #[cfg(not(loom))]
 pub use writer::{remove_stale, Loan, Writer, WriterConfig};
 

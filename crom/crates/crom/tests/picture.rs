@@ -87,6 +87,7 @@ fn what_is_in_a_name_and_in_a_cycle_comes_back_whole() {
     let mut p = Picture::take(&t.domain(), "lab").unwrap();
     assert!(p.records.is_empty() && p.slots.is_empty() && p.cycles.is_empty());
     p.cycles.push(StatusInfo {
+        stuck: None,
         name: "/odd\tname\nwith\\slashes".into(),
         pid: 42,
         alive: true,

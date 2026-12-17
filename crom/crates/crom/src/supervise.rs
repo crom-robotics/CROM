@@ -70,35 +70,6 @@ pub struct Table {
 }
 
 impl Table {
-    /// Where the table of `domain` is.
-    pub fn path(domain: &Domain) -> PathBuf {
-        domain.shm_dir().join(".restart")
-    }
-
-    /// The table of `domain`: `None` if there is none; an error if it does not read.
-    pub fn read(domain: &Domain) -> Result<Option<Table>, String> {
-        match std::fs::read_to_string(Self::path(domain)) {
-            Ok(text) => Table::decode(&text).map(Some),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("cannot read {}: {e}", Self::path(domain).display())),
-        }
-    }
-
-    /// Writes it for `domain`, whole or not at all.
-    pub fn write(&self, domain: &Domain) -> std::io::Result<()> {
-        let path = Self::path(domain);
-        std::fs::create_dir_all(domain.shm_dir())?;
-        crom_shm::files::write_atomic(&path, self.encode().as_bytes(), crom_shm::files::Durable::No)
-    }
-
-    /// Takes the table of `domain` away; nothing if there is none.
-    pub fn remove(domain: &Domain) -> std::io::Result<()> {
-        match std::fs::remove_file(Self::path(domain)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
-    }
-
     /// As text: one component per line, its restarts, window and grace (nanoseconds).
     pub fn encode(&self) -> String {
         self.components
@@ -148,7 +119,7 @@ pub struct Said {
 impl Said {
     /// Where the daemon of `domain` says it.
     pub fn path(domain: &Domain) -> PathBuf {
-        domain.shm_dir().join(".cromd.restart")
+        domain.daemon_restarts()
     }
 
     /// All of them, as text: one per line.
@@ -226,14 +197,19 @@ pub enum Seen {
 }
 
 impl Seen {
-    /// From what its page says (`crate::manage::state`): `None` when its process is not running.
-    pub fn of(state: Option<(Option<State>, String)>) -> Seen {
-        match state {
-            None => Seen::Down,
-            Some((Some(State::Active), cause)) if cause.starts_with("stuck") => Seen::Stuck(cause),
-            Some((Some(State::Active) | None, _)) => Seen::Working,
-            Some((Some(_), cause)) if cause.is_empty() => Seen::Aside,
-            Some((Some(_), cause)) => Seen::Fell(cause),
+    /// From what its page says ([`crate::manage::look`]): `None` when its process is not
+    /// running. Stuck is what its page says it is (a word of its own), not a text.
+    pub fn of(look: Option<&crate::manage::Look>) -> Seen {
+        let Some(look) = look else { return Seen::Down };
+        match (look.state, look.stuck) {
+            (Some(State::Active), Some(took)) => Seen::Stuck(if look.cause.is_empty() {
+                format!("stuck in its step for {} ms", took.as_millis())
+            } else {
+                look.cause.clone()
+            }),
+            (Some(State::Active) | None, _) => Seen::Working,
+            (Some(_), _) if look.cause.is_empty() => Seen::Aside,
+            (Some(_), _) => Seen::Fell(look.cause.clone()),
         }
     }
 }
@@ -390,6 +366,19 @@ impl Watch {
     }
 }
 
+impl crom_core::table::DomainTable for Table {
+    const KIND: &'static str = "restart";
+    fn path(domain: &Domain) -> PathBuf {
+        domain.restart_table()
+    }
+    fn encode(&self) -> String {
+        Table::encode(self)
+    }
+    fn decode(text: &str) -> Result<Self, String> {
+        Table::decode(text)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,16 +414,24 @@ mod tests {
 
     #[test]
     fn what_is_seen_of_a_page() {
-        let active = Some((Some(State::Active), String::new()));
-        assert_eq!(Seen::of(active), Seen::Working);
+        use crate::manage::Look;
+        let look = |state, cause: &str, stuck| Look { state, cause: cause.to_string(), stuck, pid: 7 };
+        assert_eq!(Seen::of(Some(&look(Some(State::Active), "", None))), Seen::Working);
         assert_eq!(Seen::of(None), Seen::Down);
-        assert_eq!(Seen::of(Some((None, String::new()))), Seen::Working, "a component without a life cycle");
-        assert_eq!(Seen::of(Some((Some(State::Inactive), String::new()))), Seen::Aside);
-        assert_eq!(Seen::of(Some((Some(State::Unconfigured), String::new()))), Seen::Aside);
-        let fault = "fault: deadline: 3 of the last 5 cycles over 10ms".to_string();
-        assert_eq!(Seen::of(Some((Some(State::Unconfigured), fault.clone()))), Seen::Fell(fault));
+        assert_eq!(Seen::of(Some(&look(None, "", None))), Seen::Working, "a component without a life cycle");
+        assert_eq!(Seen::of(Some(&look(Some(State::Inactive), "", None))), Seen::Aside);
+        assert_eq!(Seen::of(Some(&look(Some(State::Unconfigured), "", None))), Seen::Aside);
+        let fault = "fault: deadline: 3 of the last 5 cycles over 10ms";
+        assert_eq!(Seen::of(Some(&look(Some(State::Unconfigured), fault, None))), Seen::Fell(fault.to_string()));
+        // Stuck is the word of its page, not a text: a cause that reads "stuck" is not.
         let stuck = "stuck in its step for 2s".to_string();
-        assert_eq!(Seen::of(Some((Some(State::Active), stuck.clone()))), Seen::Stuck(stuck.clone()));
+        let two = Some(Duration::from_secs(2));
+        assert_eq!(Seen::of(Some(&look(Some(State::Active), &stuck, two))), Seen::Stuck(stuck.clone()));
+        assert_eq!(Seen::of(Some(&look(Some(State::Active), &stuck, None))), Seen::Working);
+        assert_eq!(
+            Seen::of(Some(&look(Some(State::Active), "", two))),
+            Seen::Stuck("stuck in its step for 2000 ms".into())
+        );
         // Stuck: nothing a transition can do; it costs nothing and is not lost here.
         let mut w = Watch::new(policy(1));
         assert_eq!(w.look(&Seen::Stuck(stuck), Some(7), true, Instant::now()), Action::Nothing);

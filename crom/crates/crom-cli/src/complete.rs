@@ -21,6 +21,7 @@
 //! It reads what is on disk and in shared memory; only the parameters of a node are asked
 //! for, with a short limit, so a shell never waits.
 
+use crom::DomainTable as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

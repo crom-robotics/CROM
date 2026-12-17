@@ -21,7 +21,6 @@ use crom_core::domain::Domain;
 use crom_core::endpoint::{scan, Direction, EndpointRecord};
 use crom_shm::{CycleStatus, ReaderInfo, SlotInfo, StatusInfo, TYPE_HASH_LEN};
 use std::collections::BTreeSet;
-use std::path::Path;
 
 /// One shared memory slot: what one writer of a topic holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,7 +97,7 @@ impl Picture {
             pids.extend(s.info.readers.iter().map(|r| r.pid));
         }
         pids.extend(cycles.iter().map(|c| c.pid));
-        let alive = pids.into_iter().filter(|p| Path::new("/proc").join(p.to_string()).exists()).collect();
+        let alive = pids.into_iter().filter(|p| crom_shm::pid_runs(*p)).collect();
         Ok(Picture {
             host: host.to_string(),
             mono_ns: crom_shm::monotonic_now_ns(),
@@ -291,6 +290,8 @@ impl Picture {
                         return Err(bad(format!("{} numbers of a cycle, not 15", v.len())));
                     };
                     p.cycles.push(StatusInfo {
+                        // Said in its cause, for people: the word itself stays on its machine.
+                        stuck: None,
                         name: unesc(name),
                         pid: num(pid).map_err(bad)?,
                         alive: *alive == "1",

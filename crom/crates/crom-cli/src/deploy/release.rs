@@ -107,9 +107,7 @@ pub fn room_for(pack: u64, free: Option<u64>, machine: &str) -> Result<(), Strin
 
 /// Who deploys: this computer and this process (`<host> <pid>`), written in the lock.
 pub fn deployer() -> String {
-    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-    let host = host.trim();
-    format!("{} {}", if host.is_empty() { "unknown" } else { host }, std::process::id())
+    format!("{} {}", crom_core::host::machine_label(None), std::process::id())
 }
 
 /// Whether a lock held by `owner` (`<host> <pid>`, as [`deployer`] says) is from a deploy
@@ -407,15 +405,13 @@ pub fn release_note(system: &System, machine: &Machine, n: u32, id: &str, worksp
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_else(|| "-".to_string());
-    let from = std::env::var("USER").unwrap_or_default();
-    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let from = crom_core::host::operator();
     let since =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
     format!(
-        "release={n}\nsystem={}\nmachine={}\nenvironment={id}\nworkspace_version={version}\nfrom={from}@{}\nmade_at={since}\n",
+        "release={n}\nsystem={}\nmachine={}\nenvironment={id}\nworkspace_version={version}\nfrom={from}\nmade_at={since}\n",
         system.name,
         machine.name,
-        host.trim()
     )
 }
 

@@ -1769,7 +1769,7 @@ fn a_domain_used_by_another_format_of_the_store_is_not_joined() {
     let t = TestDomain::new();
     let mut first = t.component("first");
     let _out = first.connect_out::<Text>("/x").unwrap();
-    let file = t.dir.join(crom::formats::FILE);
+    let file = crom::Domain::file_in(&t.dir, crom::Domain::format_mark);
     assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), crom_shm::STORE_FORMAT.to_string());
     std::fs::write(&file, "999\n").unwrap();
     let refused = Component::builder("second").domain(t.domain()).interfaces(interfaces()).build().unwrap_err();

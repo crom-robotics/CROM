@@ -1219,7 +1219,8 @@ pub fn clock_pin(domain: &Domain, pin: Option<&str>) -> Result<String, String> {
     };
     let said = match pin {
         Some(which) => {
-            std::fs::write(&path, format!("{which}\n")).map_err(|e| format!("cannot pin the clock: {e}"))?;
+            crom_shm::files::write_atomic(&path, format!("{which}\n").as_bytes(), crom_shm::files::Durable::No)
+                .map_err(|e| format!("cannot pin the clock: {e}"))?;
             let what = match which.strip_prefix("gazebo").map(str::trim) {
                 Some("") => "gazebo world 'default', driven in lockstep".to_string(),
                 Some(world) => format!("gazebo world '{world}', driven in lockstep"),

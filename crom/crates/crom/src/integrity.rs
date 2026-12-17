@@ -33,46 +33,43 @@ use std::time::{Duration, Instant};
 
 pub use crom_shm::integrity::{topic_id, Check, Verdict};
 
-/// The file of a domain with the topics its system signs.
-pub const CONFIG: &str = ".integrity";
-
 /// How often a reader says that it keeps refusing messages, at most.
 const SAY_EVERY: Duration = Duration::from_secs(10);
 
-/// The text of a list of topics, one per line.
-pub fn encode(topics: &[String]) -> String {
-    let mut sorted = topics.to_vec();
-    sorted.sort();
-    sorted.dedup();
-    sorted.iter().map(|t| format!("{t}\n")).collect()
-}
+/// The topics a system signs (its table in the domain, D-110), one per line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Signed(pub Vec<String>);
 
-/// A list of topics from its text: full names, one per line.
-pub fn decode(text: &str) -> Result<Vec<String>, String> {
-    let mut topics = Vec::new();
-    for t in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        crom_core::names::validate_fqn(t).map_err(|e| format!("integrity: '{t}' is not a topic: {e}"))?;
-        topics.push(t.to_string());
+impl crom_core::table::DomainTable for Signed {
+    const KIND: &'static str = "integrity";
+
+    fn path(domain: &Domain) -> std::path::PathBuf {
+        domain.integrity_table()
     }
-    Ok(topics)
+
+    fn encode(&self) -> String {
+        let mut sorted = self.0.clone();
+        sorted.sort();
+        sorted.dedup();
+        sorted.iter().map(|t| format!("{t}\n")).collect()
+    }
+
+    fn decode(text: &str) -> Result<Self, String> {
+        let mut topics = Vec::new();
+        for t in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            crom_core::names::validate_fqn(t).map_err(|e| format!("'{t}' is not a topic: {e}"))?;
+            topics.push(t.to_string());
+        }
+        Ok(Signed(topics))
+    }
 }
 
-/// Gives `domain` the topics its system signs, for the processes that start from now on.
-pub fn write(domain: &Domain, topics: &[String]) -> std::io::Result<()> {
-    std::fs::create_dir_all(domain.shm_dir())?;
-    let path = domain.shm_dir().join(CONFIG);
-    crom_shm::files::write_atomic(&path, encode(topics).as_bytes(), crom_shm::files::Durable::No)
-}
-
-// What `domain` declares now: its file and its seal. A file that cannot be read signs
-// nothing more; one that is wrong was refused when it was written.
+// What `domain` declares now: its table and its seal. A table that does not read signs
+// nothing more (one that is wrong was refused when it was written; one damaged since is
+// said by `crom check`).
 fn read(domain: &Domain) -> BTreeSet<String> {
-    let mut topics: BTreeSet<String> = std::fs::read_to_string(domain.shm_dir().join(CONFIG))
-        .ok()
-        .and_then(|text| decode(&text).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
+    use crom_core::table::DomainTable as _;
+    let mut topics: BTreeSet<String> = Signed::read(domain).ok().flatten().unwrap_or_default().0.into_iter().collect();
     if let Ok(Some(seal)) = crate::sealed::of_domain(domain) {
         topics.extend(seal.integrity);
     }
@@ -174,13 +171,15 @@ mod tests {
 
     #[test]
     fn a_list_reads_back_and_a_bad_name_is_refused() {
-        let topics = vec!["/scan".to_string(), "/cmd_vel".to_string(), "/scan".to_string()];
-        assert_eq!(encode(&topics), "/cmd_vel\n/scan\n");
-        assert_eq!(decode(&encode(&topics)).unwrap(), vec!["/cmd_vel".to_string(), "/scan".to_string()]);
-        assert_eq!(decode("\n  /a/b \n\n").unwrap(), vec!["/a/b".to_string()]);
-        assert!(decode("cmd_vel\n").unwrap_err().contains("'cmd_vel' is not a topic"));
-        assert!(decode("/a b\n").is_err());
-        assert_eq!(decode("").unwrap(), Vec::<String>::new());
+        use crom_core::table::DomainTable as T;
+        let topics = Signed(vec!["/scan".to_string(), "/cmd_vel".to_string(), "/scan".to_string()]);
+        assert_eq!(T::encode(&topics), "/cmd_vel\n/scan\n");
+        let back = <Signed as T>::decode(&T::encode(&topics)).unwrap();
+        assert_eq!(back.0, vec!["/cmd_vel".to_string(), "/scan".to_string()]);
+        assert_eq!(<Signed as T>::decode("\n  /a/b \n\n").unwrap().0, vec!["/a/b".to_string()]);
+        assert!(<Signed as T>::decode("cmd_vel\n").unwrap_err().contains("'cmd_vel' is not a topic"));
+        assert!(<Signed as T>::decode("/a b\n").is_err());
+        assert_eq!(<Signed as T>::decode("").unwrap(), Signed::default());
     }
 
     #[test]

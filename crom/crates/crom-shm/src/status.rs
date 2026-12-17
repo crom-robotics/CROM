@@ -44,10 +44,13 @@ const OFF_NAME: usize = 40;
 const OFF_WORDS: usize = 304;
 const WORDS: usize = 15;
 // The mailbox for requests to the component: who holds it, the state of the request
-// (`crate::request`: number and phase), its code, and the answer. 536 is not used.
+// (`crate::request`: number and phase), its code, and the answer.
 const OFF_CLAIM: usize = 512;
 const OFF_REQUEST_STATE: usize = 520;
 const OFF_REQUEST_CODE: usize = 528;
+// How long its step had run when it was said stuck (ns); 0 when it is not (D-118). Room the
+// earlier versions left at zero: an old page reads as not stuck.
+const OFF_STUCK: usize = 536;
 const OFF_RESULT: usize = 544;
 // Lockstep: the number that names these cycles, the instant their next cycle is due, and
 // what the clock said (its sequence) when that was written.
@@ -243,6 +246,13 @@ impl StatusWriter {
     /// Says why a reaction took the component out of work; empty when it works again.
     pub fn set_cause(&self, cause: &str) {
         self.set_text(TextField::CAUSE, cause);
+    }
+
+    /// Says that its step is stuck, and how long it had run; `None` when it ended after all.
+    /// One store, no system call.
+    pub fn set_stuck(&self, took: Option<std::time::Duration>) {
+        let ns = took.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX).max(1));
+        self.word64(OFF_STUCK).store(ns, SeqCst);
     }
 
     /// Says what these cycles are in their process: `loop <name>` for a stage of a loop,
@@ -530,6 +540,8 @@ pub struct StatusInfo {
     /// What the cycles are in their process (`loop <name>`, `drives the life cycle`);
     /// empty if nothing particular.
     pub role: String,
+    /// Its step is stuck, and had run this long when it was said; `None` if it is not.
+    pub stuck: Option<std::time::Duration>,
 }
 
 // Where a text of the page is: its number, its length and its words.
@@ -617,7 +629,9 @@ pub fn read_status(path: &Path) -> Result<Option<StatusInfo>> {
             let alive = proc::is_alive(pid, word64(OFF_START));
             let cause = read_text(&word64, TextField::CAUSE);
             let role = read_text(&word64, TextField::ROLE);
-            return Ok(Some(StatusInfo { name, pid, alive, status: CycleStatus::from_words(words), cause, role }));
+            let stuck = Some(word64(OFF_STUCK)).filter(|ns| *ns > 0).map(std::time::Duration::from_nanos);
+            let status = CycleStatus::from_words(words);
+            return Ok(Some(StatusInfo { name, pid, alive, status, cause, role, stuck }));
         }
     }
     Ok(None)

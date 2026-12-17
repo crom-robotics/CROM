@@ -54,10 +54,7 @@ pub type Access = BTreeMap<String, Rights>;
 /// anchors it: allowing `/odom` does not allow `/odom/raw`. A `*` stays within one level of
 /// the name, but a trailing one also covers the levels below (`/map*`, `/robot/*`).
 pub fn keys(pattern: &str) -> String {
-    let name = pattern.trim_start_matches('/');
-    let chunks: Vec<String> = name.split('/').map(|c| c.replace('*', "$*")).collect();
-    let deeper = if pattern.ends_with('*') { "/**" } else { "" };
-    format!("*/{}{deeper}/$*dds_$*/*/**", chunks.join("/"))
+    crom_core::keys::data_pattern(pattern)
 }
 
 const ALL_MESSAGES: &str = "\"put\", \"delete\", \"declare_subscriber\", \"query\", \"reply\", \"declare_queryable\", \
@@ -74,30 +71,25 @@ fn rule(out: &mut String, id: &str, messages: &str, flows: &str, keys: &[String]
 
 // The keys of a service or action name: the service itself, and the services of the action.
 fn service_keys(names: &[String]) -> Vec<String> {
-    names.iter().flat_map(|n| [keys(n), keys(&format!("{}/_action/*", n.trim_end_matches('*')))]).collect()
+    names.iter().flat_map(|n| [keys(n), keys(&crom_core::keys::action_pattern(n))]).collect()
 }
 
 // The topics of an action (its feedback and status), which its client reads.
 fn action_topics(names: &[String]) -> Vec<String> {
-    names.iter().map(|n| keys(&format!("{}/_action/*", n.trim_end_matches('*')))).collect()
+    names.iter().map(|n| keys(&crom_core::keys::action_pattern(n))).collect()
 }
 
 /// The key expressions of rewiring the components of a pattern of names (see
 /// `cromd::rewire`): `@crom_rewire/<domain>/<session>/<node>`. A `*` stays within one
 /// level, a trailing one also covers the levels below (`/nav/*`).
 pub fn rewire_keys(pattern: &str) -> String {
-    let name = pattern.trim_start_matches('/');
-    let chunks: Vec<String> =
-        name.split('/').map(|c| if c == "*" { "*".to_string() } else { c.replace('*', "$*") }).collect();
-    let deeper = if pattern.ends_with('*') { "/**" } else { "" };
-    format!("@crom_rewire/*/*/{}{deeper}", chunks.join("/"))
+    crom_core::keys::rewire_pattern(pattern)
 }
 
 /// The key expressions of changing the mode of the machines of a pattern (see
 /// `cromd::rewire`): `@crom_modes/<domain>/<session>/<machine>/set`.
 pub fn modes_keys(pattern: &str) -> String {
-    let machine = if pattern == "*" { "*".to_string() } else { pattern.replace('*', "$*") };
-    format!("@crom_modes/*/*/{machine}/set")
+    crom_core::keys::modes_pattern(pattern, "set")
 }
 
 /// The `access_control` entry of a Zenoh configuration: `restricted` may do what it lists,
@@ -111,22 +103,58 @@ pub fn control(restricted: &Access, others: &[String]) -> String {
     rule(&mut rules, "everything", ALL_MESSAGES, "\"ingress\", \"egress\"", &["**".into()]);
     // Rewiring: every daemon answers for its own components; who may ask is by machine
     // (`**` does not cover a key that starts with `@`).
-    rule(&mut rules, "rewire_answer", "\"declare_queryable\", \"reply\"", "\"ingress\"", &["@crom_rewire/**".into()]);
-    rule(&mut rules, "rewire_asked", "\"query\"", "\"egress\"", &["@crom_rewire/**".into()]);
-    rule(&mut rules, "rewire_all", ALL_MESSAGES, "\"ingress\", \"egress\"", &["@crom_rewire/**".into()]);
+    rule(
+        &mut rules,
+        "rewire_answer",
+        "\"declare_queryable\", \"reply\"",
+        "\"ingress\"",
+        &[crom_core::keys::all_of(crom_core::keys::REWIRE_PREFIX)],
+    );
+    rule(
+        &mut rules,
+        "rewire_asked",
+        "\"query\"",
+        "\"egress\"",
+        &[crom_core::keys::all_of(crom_core::keys::REWIRE_PREFIX)],
+    );
+    rule(
+        &mut rules,
+        "rewire_all",
+        ALL_MESSAGES,
+        "\"ingress\", \"egress\"",
+        &[crom_core::keys::all_of(crom_core::keys::REWIRE_PREFIX)],
+    );
     // Modes: every daemon answers for its own; every member may see them; who may change
     // them is by machine.
-    rule(&mut rules, "modes_answer", "\"declare_queryable\", \"reply\"", "\"ingress\"", &["@crom_modes/**".into()]);
-    rule(&mut rules, "modes_asked", "\"query\"", "\"egress\"", &["@crom_modes/**".into()]);
-    rule(&mut rules, "modes_look", "\"query\"", "\"ingress\"", &["@crom_modes/*/*/*/look".into()]);
+    rule(
+        &mut rules,
+        "modes_answer",
+        "\"declare_queryable\", \"reply\"",
+        "\"ingress\"",
+        &[crom_core::keys::all_of(crom_core::keys::MODES_PREFIX)],
+    );
+    rule(
+        &mut rules,
+        "modes_asked",
+        "\"query\"",
+        "\"egress\"",
+        &[crom_core::keys::all_of(crom_core::keys::MODES_PREFIX)],
+    );
+    rule(&mut rules, "modes_look", "\"query\"", "\"ingress\"", &[crom_core::keys::modes_pattern("*", "look")]);
     rule(
         &mut rules,
         "modes_seen",
         "\"reply\", \"declare_queryable\"",
         "\"egress\"",
-        &["@crom_modes/*/*/*/look".into()],
+        &[crom_core::keys::modes_pattern("*", "look")],
     );
-    rule(&mut rules, "modes_all", ALL_MESSAGES, "\"ingress\", \"egress\"", &["@crom_modes/**".into()]);
+    rule(
+        &mut rules,
+        "modes_all",
+        ALL_MESSAGES,
+        "\"ingress\", \"egress\"",
+        &[crom_core::keys::all_of(crom_core::keys::MODES_PREFIX)],
+    );
     // Every member by name: Zenoh does not match names any more beside a subject for anybody.
     let everybody: Vec<String> = others.iter().chain(restricted.keys()).map(|n| format!("\"{n}\"")).collect();
     let _ = writeln!(subjects, "      {{ id: \"members\", cert_common_names: [{}] }},", everybody.join(", "));

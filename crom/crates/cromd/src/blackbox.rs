@@ -27,7 +27,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// How the daemon tells what happens: `cromd: <text>` on its console, and an event in the
@@ -68,13 +67,16 @@ const LOST_EVERY: Duration = Duration::from_secs(10);
 pub(crate) struct Archiver {
     stop: Arc<AtomicBool>,
     ring: Arc<BoxRing>,
-    thread: Option<JoinHandle<()>>,
+    worker: Option<crom_shm::Worker>,
+    // Its directory on disk is its own while it runs: two domains of one id (other
+    // CROM_SHM_DIR) would cut each other's pieces.
+    _dir: crom_shm::FileLock,
 }
 
 impl Archiver {
     /// Whether the black box of `domain` is on: declared, or a ring somebody opened.
     pub(crate) fn wanted(domain: &Domain) -> bool {
-        domain.shm_dir().join(crom::blackbox::CONFIG).exists() || BoxRing::exists(domain.shm_dir())
+        domain.blackbox_settings().exists() || BoxRing::exists(domain.shm_dir())
     }
 
     /// Starts archiving the box of `domain`; `voice` tells it from now on.
@@ -83,15 +85,25 @@ impl Archiver {
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         let ring = Arc::new(ring);
         let dir = disk::dir_to_use(domain);
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+        }
+        let held = crom_shm::FileLock::try_acquire(&dir.join(".lock"))?
+            .ok_or_else(|| std::io::Error::other(format!("another daemon keeps its black box in {}", dir.display())))?;
         // Said in the domain, for whoever looks (`crom blackbox`), whatever their environment.
-        std::fs::write(domain.shm_dir().join(disk::WHERE), format!("{}\n", dir.display()))?;
+        crom_shm::files::write_atomic(
+            &domain.blackbox_where(),
+            format!("{}\n", dir.display()).as_bytes(),
+            crom_shm::files::Durable::No,
+        )?;
         let pieces = Pieces::open(&dir, (disk::size(domain) / disk::PIECES).max(64 * 1024))?;
         std::fs::create_dir_all(dir.join("incidents"))?;
         let stop = Arc::new(AtomicBool::new(false));
         let work = Work { ring: ring.clone(), pieces, dir, kept: disk::incidents_kept(domain), stop: stop.clone() };
-        let thread = std::thread::Builder::new().name("crom-blackbox".into()).spawn(move || work.run())?;
+        let worker = crom_shm::Worker::spawn("crom-blackbox", move |_| work.run())?;
         voice.follow(domain);
-        Ok(Archiver { stop, ring, thread: Some(thread) })
+        Ok(Archiver { stop, ring, worker: Some(worker), _dir: held })
     }
 
     /// Stops it, with what is new on disk; `voice` no longer keeps.
@@ -104,9 +116,12 @@ impl Archiver {
         self.stop.store(true, Ordering::SeqCst);
         // It sleeps on the word of important events.
         self.ring.alarm();
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+        drop(self.worker.take());
+    }
+
+    /// Why its thread ended, if a panic ended it: the box is kept no more.
+    pub(crate) fn died(&self) -> Option<String> {
+        self.worker.as_ref().and_then(crom_shm::Worker::died)
     }
 }
 
@@ -304,6 +319,30 @@ mod tests {
 
     fn record(n: u8) -> Record {
         Record { kind: 9, level: 30, pid: 1, mono_ns: 1, wall_ns: 1, domain_ns: 1, bytes: vec![n; 100] }
+    }
+
+    // Two domains whose boxes go to one directory: the second waits its turn, it does not
+    // cut the pieces of the first.
+    #[test]
+    fn a_directory_of_a_box_is_one_daemon_s_at_a_time() {
+        use crom::DomainTable as _;
+        let base = std::path::PathBuf::from(format!("/dev/shm/crom-boxdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let shared = base.join("box");
+        let settings = crom::blackbox::Settings { dir: Some(shared.clone()), ..Default::default() };
+        let (a, b) = (Domain::with_dir(5, base.join("a")).unwrap(), Domain::with_dir(5, base.join("b")).unwrap());
+        settings.write(&a).unwrap();
+        settings.write(&b).unwrap();
+        let voice = Voice::default();
+        let first = Archiver::start(&a, &voice).unwrap();
+        let refused = Archiver::start(&b, &voice).err().expect("the second is refused");
+        assert!(refused.to_string().contains("another daemon keeps its black box in"), "{refused}");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777, 0o700);
+        first.stop(&a, &voice);
+        let second = Archiver::start(&b, &voice).unwrap();
+        second.stop(&b, &voice);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

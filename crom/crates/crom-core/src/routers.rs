@@ -67,18 +67,20 @@ pub fn known(domain: u32) -> Vec<KnownRouter> {
 /// Writes down the router of `machine` (replacing what was said of it before).
 pub fn remember(router: &KnownRouter) -> std::io::Result<()> {
     let path = file().ok_or_else(|| std::io::Error::other("no HOME to keep the routers in"))?;
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut lines: Vec<String> = parse(&text)
-        .into_iter()
-        .filter(|r| r.machine != router.machine)
-        .map(|r| format!("{} {} {}", r.domain, r.endpoint, r.machine))
-        .collect();
-    lines.push(format!("{} {} {}", router.domain, router.endpoint, router.machine));
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    // Written whole and moved into place: a reader never sees half of it.
-    crom_shm::files::write_atomic(&path, (lines.join("\n") + "\n").as_bytes(), crom_shm::files::Durable::No)
+    // Read and written under one lock: two deploys at once never lose a router.
+    crom_shm::files::update_atomic(&path, crom_shm::files::Durable::No, |old| {
+        let text = old.map(String::from_utf8_lossy).unwrap_or_default();
+        let mut lines: Vec<String> = parse(&text)
+            .into_iter()
+            .filter(|r| r.machine != router.machine)
+            .map(|r| format!("{} {} {}", r.domain, r.endpoint, r.machine))
+            .collect();
+        lines.push(format!("{} {} {}", router.domain, router.endpoint, router.machine));
+        (lines.join("\n") + "\n").into_bytes()
+    })
 }
 
 /// Whether a router listens on this machine, where ROS 2 nodes look for it.

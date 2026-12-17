@@ -153,7 +153,7 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
     // A deploy of this computer that died (killed) left its lock: taken, and said.
     if let Some(owner) = release::busy_owner(&said) {
         let host = me.split_whitespace().next().unwrap_or_default().to_string();
-        if release::stale_lock(&owner, &host, crate::monitor::alive) {
+        if release::stale_lock(&owner, &host, crom_shm::pid_runs) {
             steps.line(&format!("the lock of a deploy from here that is gone ({owner}) is taken"));
             on_machine(
                 &target,
