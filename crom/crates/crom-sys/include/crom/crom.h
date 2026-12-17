@@ -41,7 +41,13 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 17u
+#define CROM_ABI_VERSION 18u
+
+/* Every wait of this interface (`timeout_ns`, `wait_ns`) is from 0 (do not wait) to
+ * CROM_WAIT_FOREVER (no limit); a negative one is CROM_ERR_ARGUMENT, never "do not wait". */
+#define CROM_WAIT_FOREVER INT64_MAX
+/* crom_in_remap(): switch at once, without waiting for the new topic to have data. */
+#define CROM_REMAP_AT_ONCE (-1)
 
 typedef enum crom_status_t
 {
@@ -382,6 +388,11 @@ crom_status_t crom_modes_set(crom_modes_t * modes, const char * mode, crom_mode_
  * mode, no daemon), and crom_last_error() says why. */
 crom_status_t crom_mode_request_outcome(crom_mode_request_t * request, int32_t * phase, char ** now, char ** why);
 
+/* Waits at most `timeout_ns` for how it ended (outside a step), and says it as
+ * crom_mode_request_outcome() does; CROM_ERR_MODE if no answer came in time. */
+crom_status_t crom_mode_request_wait(
+  crom_mode_request_t * request, int64_t timeout_ns, int32_t * phase, char ** now, char ** why);
+
 /* Destroys the request (the change goes on). NULL does nothing. */
 void crom_mode_request_destroy(crom_mode_request_t * request);
 
@@ -406,13 +417,17 @@ const char * crom_out_topic(const crom_out_t * output);
 /* Whether a sample newer than the last one taken is available. */
 crom_status_t crom_in_updated(crom_in_t * input, bool * updated);
 
-/* Blocks until crom_in_updated() would be true, for at most `timeout_ns` (negative: no wait). */
+/* Blocks until crom_in_updated() would be true, for at most `timeout_ns`. */
 crom_status_t crom_in_wait(crom_in_t * input, int64_t timeout_ns, bool * updated);
 
 /* How old the sample handed out last (crom_in_take, crom_in_latest, crom_in_drain) is, by its
  * source timestamp and the clock of the domain (a simulator's or a recording's when they
  * drive it); 0 if it is stamped ahead. `available` is false before any sample. */
 crom_status_t crom_in_age(const crom_in_t * input, int64_t * age_ns, bool * available);
+
+/* Whether the sample handed out last is at most `max_age_ns` old, as crom_in_age() counts:
+ * false before any sample. What `get_fresh` is in every language. */
+crom_status_t crom_in_fresh(const crom_in_t * input, int64_t max_age_ns, bool * fresh);
 
 /* The newest sample, if it has not been taken yet: `*available` tells. `*data` points
  * into shared memory and stays valid and unchanged until the next call on this input. */
@@ -430,8 +445,8 @@ crom_status_t crom_in_latest(
 crom_status_t crom_in_drain(
   crom_in_t * input, crom_sample_fn receive, void * user, size_t * count);
 
-/* Points the input at another topic of the same type. With `wait_ns` >= 0 it only
- * switches once the new topic has data, within that time; `switched` (may be null) tells. */
+/* Points the input at another topic of the same type: at once with CROM_REMAP_AT_ONCE, or
+ * only once the new topic has data, within `wait_ns`; `switched` (may be null) tells. */
 crom_status_t crom_in_remap(crom_in_t * input, const char * topic, int64_t wait_ns, bool * switched);
 
 /* Whether the topic has a live writer, and how many, as of the last read. */
@@ -679,6 +694,16 @@ typedef struct crom_run_report_t
 crom_status_t crom_schedule_hz(double hz, crom_schedule_t * schedule);
 crom_status_t crom_schedule_every(int64_t period_ns, crom_schedule_t * schedule);
 crom_status_t crom_schedule_check(const crom_schedule_t * schedule);
+
+/* Gives a field of `schedule` whose zero means "not said": more than zero, and the schedule
+ * must still hold together (as crom_schedule_check() says); otherwise it is left as it was.
+ * One rule for every language: a deadline, budget or limit of zero is never given. */
+#define CROM_SCHEDULE_DEADLINE 1
+#define CROM_SCHEDULE_BUDGET 2
+#define CROM_SCHEDULE_MAX_CYCLES 3
+#define CROM_SCHEDULE_STUCK_WARN 4
+#define CROM_SCHEDULE_STUCK_EXIT 5
+crom_status_t crom_schedule_set(crom_schedule_t * schedule, int32_t what, int64_t value);
 
 typedef struct crom_cycle_t crom_cycle_t;
 

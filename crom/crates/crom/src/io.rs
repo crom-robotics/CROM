@@ -1261,10 +1261,7 @@ impl<T: Message> In<T> {
     /// it is only as good as their clock synchronization.
     pub fn get_fresh(&mut self, max_age: Duration) -> Result<Option<&T>, Error> {
         self.get()?;
-        Ok(match self.info {
-            Some(info) if self.raw.clock().age_of(info.stamp) <= max_age => self.value.as_ref(),
-            _ => None,
-        })
+        Ok(if fresh(self.age(), max_age) { self.value.as_ref() } else { None })
     }
 
     /// True when a value newer than the one last returned by [`In::get`] is available.
@@ -1729,6 +1726,12 @@ pub struct BytesIn {
     cycle: Snapshot,
 }
 
+// What fresh is, for every input and binding (D-118): there is a value, and it is at most
+// `max_age` old by its source timestamp.
+fn fresh(age: Option<Duration>, max_age: Duration) -> bool {
+    age.is_some_and(|age| age <= max_age)
+}
+
 impl BytesIn {
     pub(crate) fn new(raw: RawIn) -> Self {
         BytesIn { raw, last: None, owed: false, cycle: Snapshot::default() }
@@ -1737,6 +1740,11 @@ impl BytesIn {
     /// How old the sample handed out last is. See [`In::age`].
     pub fn age(&self) -> Option<Duration> {
         self.last.map(|info| self.raw.clock().age_of(info.stamp))
+    }
+
+    /// Whether the sample handed out last is at most `max_age` old (see [`In::get_fresh`]).
+    pub fn fresh(&self, max_age: Duration) -> bool {
+        fresh(self.age(), max_age)
     }
 
     /// Fully qualified topic name.

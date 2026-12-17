@@ -301,7 +301,13 @@ procedure Test_Api is
       Strings.Connect (In_1, Node, "/t");
       Check (not Strings.Wait (In_1, 0.06), "nothing comes");
       Check (Ada.Calendar.Clock - Start >= 0.05, "it really waited");
-      Check (not Strings.Wait (In_1, 0.0) and then not Strings.Wait (In_1, -5.0), "zero and negative timeouts");
+      Check (not Strings.Wait (In_1, 0.0), "a zero timeout");
+      --  A negative wait is a mistake (D-118), not "do not wait".
+      begin
+         Check (Strings.Wait (In_1, -5.0) and False, "a negative timeout was taken");
+      exception
+         when Crom.Argument_Error => null;
+      end;
       --  A writer that appears and publishes while we wait wakes us.
       Start := Ada.Calendar.Clock;
       Writer.Go;
@@ -1840,14 +1846,18 @@ procedure Test_Api is
       M.Set ("safe_stop", R);
       delay 0.3;
       Check (not R.Get_Outcome.Ended, "nobody takes it: still changing");
+      --  Waiting for it: no answer in time is said, by the core.
+      begin
+         Check (R.Wait (0.2).Ended and False, "an answer without a daemon");
+      exception
+         when Error : Crom.Mode_Error =>
+            Check (Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (Error), "no answer") > 0,
+                   "why: " & Ada.Exceptions.Exception_Message (Error));
+      end;
       M.Set ("flying", Wrong);
       begin
-         --  Asking how it went raises once the core knows it could not be asked.
-         for I in 1 .. 500 loop
-            exit when Wrong.Get_Outcome.Ended;
-            delay 0.01;
-         end loop;
-         Check (False, "a mode there is not is said");
+         --  Waiting raises once the core knows it could not be asked.
+         Check (Wrong.Wait (5.0).Ended and False, "a mode there is not is said");
       exception
          when Error : Crom.Mode_Error =>
             Check (Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (Error), "no mode 'flying'") > 0,
@@ -1859,6 +1869,45 @@ procedure Test_Api is
 
    procedure T27 is new Test (The_Modes_From_A_Program);
    procedure T28 is new Test (Only_What_Is_Signed_Is_Read);
+
+   --  The records given to the C library are laid out as the header says (D-118): what the
+   --  binding says of each is the layout kept under the version of the interface, line by line.
+   procedure Records_Are_Laid_Out_As_The_Header_Says is
+      use Ada.Text_IO;
+      Ours : constant String := Crom.ABI_Layout;
+      Kept : Unbounded_String;
+      File : File_Type;
+      --  Whether a line of the kept layout is of a struct this binding has.
+      function Ours_Has (Line : String) return Boolean is
+         Last : Natural := Line'First;
+      begin
+         while Last <= Line'Last and then Line (Last) /= ' ' and then Line (Last) /= '.' loop
+            Last := Last + 1;
+         end loop;
+         return Ada.Strings.Fixed.Index (Ours, Line (Line'First .. Last - 1) & " ") > 0;
+      end Ours_Has;
+   begin
+      if Ada.Command_Line.Argument_Count < 1 then
+         Check (False, "the layout kept is given as the first argument");
+         return;
+      end if;
+      Open (File, In_File, Ada.Command_Line.Argument (1));
+      Skip_Line (File);  --  abi <version>
+      while not End_Of_File (File) loop
+         declare
+            Line : constant String := Get_Line (File);
+         begin
+            if Line'Length > 0 and then Ours_Has (Line) then
+               Append (Kept, Line & ASCII.LF);
+            end if;
+         end;
+      end loop;
+      Close (File);
+      Check (To_String (Kept) = Ours, "the layout of the records is the header's:" & ASCII.LF & Ours);
+      Check (Length (Kept) > 0, "some records are checked");
+   end Records_Are_Laid_Out_As_The_Header_Says;
+
+   procedure T29 is new Test (Records_Are_Laid_Out_As_The_Header_Says);
 
 begin
    --  Our own directory in shared memory, removed at the end.
@@ -1894,6 +1943,7 @@ begin
    T26 ("time follows the rules of the core");
    T27 ("the modes of the system from a program");
    T28 ("only what is signed is read");
+   T29 ("records are laid out as the header says");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

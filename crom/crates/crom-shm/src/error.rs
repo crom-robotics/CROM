@@ -86,7 +86,8 @@ impl fmt::Display for Error {
             Self::TooManyReaders => write!(
                 f,
                 "the writer has no place for another reader: it admits as many as it was created for \
-                 (max_readers in the options of the output, 8 by default)"
+                 (max_readers in the options of the output, {} by default)",
+                crate::layout::DEFAULT_MAX_READERS
             ),
             Self::NoFreeBuffer => write!(f, "no free buffer in the slot"),
             Self::SeqExhausted => write!(f, "sequence counter exhausted"),

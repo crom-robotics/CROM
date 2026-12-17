@@ -41,6 +41,14 @@ from . import _lib
 from ._lib import Error, Status
 from ._messages import decode as _decode, encode as _encode, message, Message
 
+# crom_in_remap(): switch at once (CROM_REMAP_AT_ONCE in crom.h).
+_REMAP_AT_ONCE = -1
+# What crom_schedule_set() sets (CROM_SCHEDULE_* in crom.h).
+_SCHEDULE_DEADLINE, _SCHEDULE_BUDGET, _SCHEDULE_MAX_CYCLES = 1, 2, 3
+_SCHEDULE_STUCK_WARN, _SCHEDULE_STUCK_EXIT = 4, 5
+# The defaults of a connection are the core's, read once (D-118): never written here again.
+_DEFAULTS = _lib.lib.crom_options_default()
+
 __all__ = [
     'Action', 'ActionClient', 'ActionServer', 'Activity', 'clear_shutdown', 'Client', 'Component',
     'Duration', 'Time',
@@ -64,31 +72,31 @@ class Options:
     #: Largest message in bytes. Zero (the default): what its type says if it has a
     #: largest size, and otherwise a small start that grows when a message does not fit.
     #: Declared, it is where an elastic topic starts, and all there is in a fixed one.
-    capacity: int = 0
+    capacity: int = _DEFAULTS.capacity
     #: How many readers a written topic admits at once.
-    max_readers: int = 64
+    max_readers: int = _DEFAULTS.max_readers
     #: History depth announced on the ROS graph.
-    depth: int = 10
+    depth: int = _DEFAULTS.depth
     #: Reliable (default) or best effort, as announced on the ROS graph.
-    reliable: bool = True
+    reliable: bool = _DEFAULTS.reliable
     #: Transient local or volatile (default), as announced on the ROS graph.
-    transient_local: bool = False
+    transient_local: bool = _DEFAULTS.transient_local
     #: For an output: how many of its last messages are kept besides the latest one, so
     #: that a reader that drains the topic misses none. Zero keeps only the latest value.
-    history: int = 0
+    history: int = _DEFAULTS.history
     #: Never leaves this machine: an output is not sent outside, an input is not fed from
     #: outside, even when a node outside publishes the topic.
-    local: bool = False
+    local: bool = _DEFAULTS.local
     #: How many readers reading at once the writer never waits for. Zero (the default): a
     #: few to start with, more if they are needed; in a fixed topic, eight.
-    wait_free_readers: int = 0
+    wait_free_readers: int = _DEFAULTS.wait_free_readers
     #: The memory of a written topic is reserved whole from the start and never made
     #: again: what does not fit is an error. What real time needs.
-    fixed: bool = False
+    fixed: bool = _DEFAULTS.fixed
     #: Its messages are signed and checked: an output signs each one, an input refuses what
     #: does not match (damaged, of another topic, not signed) as if it had not come. Every
     #: writer of the topic must sign: declare it where it is written too, or in the system.
-    integrity: bool = False
+    integrity: bool = _DEFAULTS.integrity
 
     def _to_c(self):
         for name, limit in (
@@ -115,12 +123,6 @@ class SampleInfo:
     stamp: 'Time'
     #: Which writer of the topic it comes from, among those this input has seen.
     writer: int
-
-
-def _seconds_to_ns(seconds, what):
-    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or math.isnan(seconds):
-        raise Error(Status.ARGUMENT, f'{what} must be a number of seconds')
-    return int(min(max(seconds, 0.0), 1e9) * 1e9)
 
 
 def _message_class(message_type):
@@ -200,7 +202,7 @@ class In(_Handle):
         if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not (
                 math.isfinite(seconds) and seconds >= 0):
             raise Error(Status.ARGUMENT, 'max_age must be a number of seconds, zero or more')
-        _lib.check(_lib.lib.crom_in_set_max_age(self._get(), _seconds_to_ns(seconds, 'max_age')))
+        _lib.check(_lib.lib.crom_in_set_max_age(self._get(), _lib.ns(seconds, 'max_age')))
         self._max_age = float(seconds)
 
     def _sample(self, function):
@@ -229,12 +231,11 @@ class In(_Handle):
     def get_fresh(self, max_age):
         """Like :meth:`get`, but only if the value is at most ``max_age`` seconds old (see
         :meth:`age`)."""
-        limit = _seconds_to_ns(max_age, 'max_age') / 1e9
+        limit = _lib.ns(max_age, 'max_age')
         self.get()
-        age = self.age()
-        if age is not None and age <= limit:
-            return self._value
-        return None
+        fresh = ctypes.c_bool()
+        _lib.check(_lib.lib.crom_in_fresh(self._get(), limit, ctypes.byref(fresh)))
+        return self._value if fresh.value else None
 
     def age(self):
         """Seconds the value last returned by :meth:`get` is old, by its source timestamp and
@@ -253,7 +254,7 @@ class In(_Handle):
 
     def wait(self, timeout):
         """Block until updated() would be true, for at most ``timeout`` seconds."""
-        left = _seconds_to_ns(timeout, 'timeout')
+        left = _lib.ns(timeout, 'timeout')
         updated = ctypes.c_bool()
         while True:
             piece = min(left, int(_WAIT_SLICE * 1e9))
@@ -310,11 +311,11 @@ class In(_Handle):
 
     def remap(self, topic):
         """Point this input at another topic of the same type, while running."""
-        self._remap(topic, -1)
+        self._remap(topic, _REMAP_AT_ONCE)
 
     def remap_when_ready(self, topic, timeout):
         """Like remap(), but only once the new topic has data. Returns whether it switched."""
-        return self._remap(topic, _seconds_to_ns(timeout, 'timeout'))
+        return self._remap(topic, _lib.ns(timeout, 'timeout'))
 
     def _remap(self, topic, wait_ns):
         before = self.topic
@@ -797,7 +798,7 @@ class ActionClient(_Handle):
         size = ctypes.c_size_t()
         with _WaitInTheCore():
             code = _lib.lib.crom_action_client_ask(
-                self._get(), data, len(data), _seconds_to_ns(timeout, 'timeout'), callback, None,
+                self._get(), data, len(data), _lib.ns(timeout, 'timeout'), callback, None,
                 ctypes.byref(status), ctypes.byref(result), ctypes.byref(size))
         if thrown:
             raise thrown[0]
@@ -1291,7 +1292,7 @@ class Tf(_Handle):
     def _span(self, function, seconds, what):
         if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds < 0:
             raise Error(Status.ARGUMENT, f'{what} is negative')
-        _lib.check(function(self._get(), _seconds_to_ns(seconds, what)))
+        _lib.check(function(self._get(), _lib.ns(seconds, what)))
 
     def set_future_extrapolation(self, seconds):
         """Say how far ahead of the latest transform a lookup is still answered at least (0.05).
@@ -1563,7 +1564,7 @@ class Client(_Handle):
 
     def wait(self, timeout):
         """Block until an answer may have arrived, for at most ``timeout`` seconds."""
-        deadline = time.monotonic() + _seconds_to_ns(timeout, 'timeout') / 1e9
+        deadline = time.monotonic() + _lib.ns(timeout, 'timeout') / 1e9
         arrived = ctypes.c_bool()
         while True:
             # In slices, so that Ctrl-C is answered promptly.
@@ -1591,7 +1592,7 @@ class Client(_Handle):
         size = ctypes.c_size_t()
         with _WaitInTheCore():
             code = _lib.lib.crom_client_ask(
-                self._get(), data, len(data), _seconds_to_ns(timeout, 'timeout'),
+                self._get(), data, len(data), _lib.ns(timeout, 'timeout'),
                 ctypes.byref(answer), ctypes.byref(size))
         _lib.check(code)
         return _decode(self._service.Response, ctypes.string_at(answer.value or 0, size.value))
@@ -1608,7 +1609,7 @@ class Client(_Handle):
         available = ctypes.c_bool()
         with _WaitInTheCore():
             code = _lib.lib.crom_client_call_wait(
-                self._get(), data, len(data), _seconds_to_ns(timeout, 'timeout'),
+                self._get(), data, len(data), _lib.ns(timeout, 'timeout'),
                 ctypes.byref(answer), ctypes.byref(size), ctypes.byref(available))
         _lib.check(code)
         if not available.value:
@@ -2210,21 +2211,18 @@ def _schedule(hz, period, deadline, max_cycles, budget=None, on_stuck=None):
         _lib.check(_lib.lib.crom_schedule_hz(float(hz), ctypes.byref(schedule)))
     else:
         _lib.check(_lib.lib.crom_schedule_every(_ns(period, 'the period'), ctypes.byref(schedule)))
+    # A field whose zero means "not said" is set through the library, which judges it (D-118).
+    def given(what, value):
+        _lib.check(_lib.lib.crom_schedule_set(ctypes.byref(schedule), what, value))
+
     if deadline is not None:
-        # Zero is what the library reads as "the period": not a deadline anybody gives.
-        schedule.deadline_ns = _ns(deadline, 'the deadline')
-        if schedule.deadline_ns == 0:
-            raise Error(Status.ARGUMENT, 'the deadline must be more than zero')
+        given(_SCHEDULE_DEADLINE, _ns(deadline, 'the deadline'))
     if max_cycles is not None:
-        # Zero is what the library reads as "no limit": None says that here.
-        if isinstance(max_cycles, bool) or not isinstance(max_cycles, int) or not 0 < max_cycles < 2**64:
-            raise Error(Status.ARGUMENT, 'max_cycles must be a positive whole number (None: no limit)')
-        schedule.max_cycles = max_cycles
+        if isinstance(max_cycles, bool) or not isinstance(max_cycles, int):
+            raise Error(Status.ARGUMENT, 'max_cycles must be a whole number (None: no limit)')
+        given(_SCHEDULE_MAX_CYCLES, max(min(max_cycles, 2**63 - 1), -2**63))
     if budget is not None:
-        # Zero is what the library reads as "not said": not a budget anybody gives.
-        schedule.budget_ns = _ns(budget, 'the budget')
-        if schedule.budget_ns <= 0:
-            raise Error(Status.ARGUMENT, 'the budget must be more than zero')
+        given(_SCHEDULE_BUDGET, _ns(budget, 'the budget'))
     if on_stuck is not None:
         # (seconds, 'warn' or 'exit'): what a step that goes on that long makes it do.
         try:
@@ -2233,10 +2231,8 @@ def _schedule(hz, period, deadline, max_cycles, budget=None, on_stuck=None):
             raise Error(Status.ARGUMENT, "on_stuck is (seconds, 'warn' or 'exit')") from None
         if what not in ('warn', 'exit'):
             raise Error(Status.ARGUMENT, "on_stuck is (seconds, 'warn' or 'exit')")
-        schedule.stuck_after_ns = _ns(after, 'the time a step may go on')
-        if schedule.stuck_after_ns <= 0:
-            raise Error(Status.ARGUMENT, 'a step is said stuck after more than zero')
-        schedule.on_stuck = 1 if what == 'exit' else 0
+        given(_SCHEDULE_STUCK_EXIT if what == 'exit' else _SCHEDULE_STUCK_WARN,
+              _ns(after, 'the time a step may go on'))
     _lib.check(_lib.lib.crom_schedule_check(ctypes.byref(schedule)))
     return schedule
 
@@ -2916,7 +2912,7 @@ class Rate:
                 raise Error(Status.ARGUMENT, 'a rate is a positive number of hertz')
             _lib.check(_lib.lib.crom_rate_create_hz(float(hz), ctypes.byref(handle)))
         else:
-            _lib.check(_lib.lib.crom_rate_create(_seconds_to_ns(period, 'period'), ctypes.byref(handle)))
+            _lib.check(_lib.lib.crom_rate_create(_lib.ns(period, 'period'), ctypes.byref(handle)))
         self._handle = handle
 
     def __del__(self):
@@ -2951,7 +2947,7 @@ class Throttle:
 
     def __init__(self, period):
         handle = ctypes.c_void_p()
-        _lib.check(_lib.lib.crom_throttle_create(_seconds_to_ns(period, 'period'), ctypes.byref(handle)))
+        _lib.check(_lib.lib.crom_throttle_create(_lib.ns(period, 'period'), ctypes.byref(handle)))
         self._handle = handle
 
     def __del__(self):

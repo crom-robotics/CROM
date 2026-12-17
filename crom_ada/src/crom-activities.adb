@@ -25,8 +25,7 @@ package body Crom.Activities is
 
    Status_Failed : constant := 10;
 
-   function To_Ns (D : Duration) return Interfaces.Integer_64 is
-     (Interfaces.Integer_64 (Long_Float (D) * 1.0E9));
+   function To_Ns (D : Duration) return Interfaces.Integer_64 renames Crom.C.To_Ns;
 
    function To_Duration (Ns : Interfaces.Integer_64) return Duration is
    begin

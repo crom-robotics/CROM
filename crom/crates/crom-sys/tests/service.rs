@@ -180,7 +180,9 @@ fn waiting_for_an_answer_from_another_thread() {
     // Nothing was asked: the wait ends by itself.
     assert_eq!(unsafe { crom_client_wait(client, 20_000_000, &mut arrived) }, CROM_OK, "{}", last_error());
     assert!(!arrived);
-    assert_eq!(unsafe { crom_client_wait(client, -5, &mut arrived) }, CROM_OK, "{}", last_error());
+    // A negative wait is a mistake (D-118), not "do not wait".
+    assert_eq!(unsafe { crom_client_wait(client, -5, &mut arrived) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_client_wait(client, 0, &mut arrived) }, CROM_OK, "{}", last_error());
     assert!(!arrived);
 
     let server = t.server("/add") as usize;

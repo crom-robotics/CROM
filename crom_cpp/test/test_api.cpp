@@ -267,7 +267,8 @@ TEST(Api, waiting)
   EXPECT_FALSE(input.wait(60ms));
   EXPECT_GE(std::chrono::steady_clock::now() - start, 50ms);
   EXPECT_FALSE(input.wait(0ns));
-  EXPECT_FALSE(input.wait(-5s));
+  // A negative wait is a mistake (D-118), not "do not wait".
+  EXPECT_THROW(input.wait(-5s), crom::Error);
 
   // A writer that appears and publishes while we wait wakes us.
   start = std::chrono::steady_clock::now();
@@ -1635,11 +1636,11 @@ TEST(Service, waiting_for_an_answer)
   Domain domain;
   auto node = domain.component("node");
   auto client = node.client<AddTwoInts>("/add");
-  // Nobody serves: the wait ends by itself, and so does a negative one.
+  // Nobody serves: the wait ends by itself; a negative one is a mistake (D-118).
   const auto start = std::chrono::steady_clock::now();
   EXPECT_FALSE(client.call_wait(numbers(1, 1), 50ms));
   EXPECT_GE(std::chrono::steady_clock::now() - start, 50ms);
-  EXPECT_FALSE(client.call_wait(numbers(1, 1), -1s));
+  EXPECT_THROW(client.call_wait(numbers(1, 1), -1s), crom::Error);
   EXPECT_FALSE(client.wait(0ms));
 
   std::atomic<bool> stop{false};

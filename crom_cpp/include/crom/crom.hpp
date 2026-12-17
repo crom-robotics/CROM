@@ -55,37 +55,37 @@
 namespace crom
 {
 
-/// Settings of one connection.
+/// Settings of one connection; its defaults are the core's (crom_options_default, D-118).
 struct Options
 {
   /// Largest message in bytes. Zero (the default): what its type says if it has a largest
   /// size, and otherwise a small start that grows when a message does not fit. Declared, it
   /// is where an elastic topic starts, and all there is in a fixed one.
-  std::size_t capacity{0};
+  std::size_t capacity{crom_options_default().capacity};
   /// How many readers a written topic admits at once.
-  std::uint32_t max_readers{64};
+  std::uint32_t max_readers{crom_options_default().max_readers};
   /// How many of them reading at once the writer never waits for. Zero (the default): a
   /// few to start with, more if they are needed; in a fixed topic, eight.
-  std::uint32_t wait_free_readers{0};
+  std::uint32_t wait_free_readers{crom_options_default().wait_free_readers};
   /// The memory of a written topic is reserved whole from the start and never made again:
   /// what does not fit is an error. What real time needs.
-  bool fixed{false};
+  bool fixed{crom_options_default().fixed};
   /// History depth announced on the ROS graph.
-  std::uint32_t depth{10};
+  std::uint32_t depth{crom_options_default().depth};
   /// Reliable (default) or best effort, as announced on the ROS graph.
-  bool reliable{true};
+  bool reliable{crom_options_default().reliable};
   /// Transient local or volatile (default), as announced on the ROS graph.
-  bool transient_local{false};
+  bool transient_local{crom_options_default().transient_local};
   /// For an output: how many of its last messages are kept besides the latest one, so that
   /// a reader that drains the topic misses none. Zero keeps only the latest value.
-  std::uint32_t history{0};
+  std::uint32_t history{crom_options_default().history};
   /// Never leaves this machine: an output is not sent outside, an input is not fed from
   /// outside, even when a node outside publishes the topic.
-  bool local{false};
+  bool local{crom_options_default().local};
   /// Its messages are signed and checked: an output signs each one, an input refuses what
   /// does not match (damaged, of another topic, not signed) as if it had not come. Every
   /// writer of the topic must sign: declare it where it is written too, or in the system.
-  bool integrity{false};
+  bool integrity{crom_options_default().integrity};
 
   /// Default options with another message capacity.
   static Options with_capacity(std::size_t capacity)
@@ -522,8 +522,9 @@ public:
   const T * get_fresh(std::chrono::nanoseconds max_age)
   {
     get();
-    const auto old = age();
-    return (old && *old <= max_age && value_) ? &*value_ : nullptr;
+    bool fresh = false;
+    detail::check(crom_in_fresh(handle_.get(), detail::to_ns(max_age), &fresh));
+    return (fresh && value_) ? &*value_ : nullptr;
   }
 
   /// How old the value last returned by get() is, by its source timestamp and the clock of
@@ -606,7 +607,7 @@ public:
   void remap(const std::string & topic)
   {
     const std::string before = this->topic();
-    detail::check(crom_in_remap(handle_.get(), topic.c_str(), -1, nullptr));
+    detail::check(crom_in_remap(handle_.get(), topic.c_str(), CROM_REMAP_AT_ONCE, nullptr));
     forget_if_moved(before);
   }
 
@@ -1766,13 +1767,7 @@ public:
   /// late: more than zero. By default, the period.
   Schedule & deadline(std::chrono::nanoseconds deadline)
   {
-    // Zero is what the library reads as "the period": not a deadline anybody gives.
-    if (deadline.count() == 0) {
-      throw Error(Status::Argument, "the deadline of a schedule must be more than zero");
-    }
-    auto next = c_;
-    next.deadline_ns = deadline.count();
-    return checked(next);
+    return set(CROM_SCHEDULE_DEADLINE, deadline.count());
   }
 
   /// What to do when the deadline is missed `after` times in the last `within` cycles
@@ -1804,13 +1799,7 @@ public:
   /// most the deadline.
   Schedule & budget(std::chrono::nanoseconds budget)
   {
-    // Zero is what the library reads as "not said": not a budget anybody gives.
-    if (budget.count() <= 0) {
-      throw Error(Status::Argument, "the budget of a schedule must be more than zero");
-    }
-    auto next = c_;
-    next.budget_ns = budget.count();
-    return checked(next);
+    return set(CROM_SCHEDULE_BUDGET, budget.count());
   }
 
   /// What to do when a step goes on for longer than `after`: its deadline is looked at when
@@ -1818,25 +1807,16 @@ public:
   /// after ten times its deadline (at least a second).
   Schedule & on_stuck(std::chrono::nanoseconds after, Stuck stuck)
   {
-    if (after.count() <= 0) {
-      throw Error(Status::Argument, "a step is said stuck after more than zero");
-    }
-    auto next = c_;
-    next.stuck_after_ns = after.count();
-    next.on_stuck = static_cast<std::int32_t>(stuck);
-    return checked(next);
+    return set(stuck == Stuck::Exit ? CROM_SCHEDULE_STUCK_EXIT : CROM_SCHEDULE_STUCK_WARN, after.count());
   }
 
   /// Stops after this many cycles, counting the ones that were held.
   Schedule & max_cycles(std::uint64_t cycles)
   {
-    // Zero is what the library reads as "no limit": not a limit anybody gives.
-    if (cycles == 0) {
-      throw Error(Status::Argument, "a schedule cannot be limited to zero cycles");
+    if (cycles > static_cast<std::uint64_t>(INT64_MAX)) {
+      cycles = static_cast<std::uint64_t>(INT64_MAX);
     }
-    auto next = c_;
-    next.max_cycles = cycles;
-    return checked(next);
+    return set(CROM_SCHEDULE_MAX_CYCLES, static_cast<std::int64_t>(cycles));
   }
 
   /// Whether SIGINT and SIGTERM stop the run in order (the default) or are left as the
@@ -1884,6 +1864,13 @@ private:
     std::function<bool(Transition)>);
   Schedule() = default;
   // The core says whether the cycles can run like that; nothing changes if not.
+  // A field whose zero means "not said": the library judges it (D-118).
+  Schedule & set(std::int32_t what, std::int64_t value)
+  {
+    detail::check(crom_schedule_set(&c_, what, value));
+    return *this;
+  }
+
   Schedule & checked(const crom_schedule_t & next)
   {
     detail::check(crom_schedule_check(&next));
@@ -2293,6 +2280,23 @@ public:
     char * now = nullptr;
     char * why = nullptr;
     detail::check(crom_mode_request_outcome(handle_.get(), &phase, &now, &why));
+    return said(phase, now, why);
+  }
+
+  /// Waits at most `timeout` for how it ended: outside a step.
+  ModeOutcome wait(std::chrono::nanoseconds timeout)
+  {
+    std::int32_t phase = CROM_MODE_CHANGING;
+    char * now = nullptr;
+    char * why = nullptr;
+    detail::check(crom_mode_request_wait(handle_.get(), detail::to_ns(timeout), &phase, &now, &why));
+    return *said(phase, now, why);
+  }
+
+private:
+  // What the library said, its texts freed.
+  static std::optional<ModeOutcome> said(std::int32_t phase, char * now, char * why)
+  {
     const auto take = [](char * text) {
         std::optional<std::string> out;
         if (text) {
@@ -2309,22 +2313,6 @@ public:
     return ModeOutcome{phase == CROM_MODE_REACHED, now_text, why_text.value_or("")};
   }
 
-  /// Waits at most `timeout` for how it ended: outside a step.
-  ModeOutcome wait(std::chrono::nanoseconds timeout)
-  {
-    const auto until = std::chrono::steady_clock::now() + timeout;
-    while (true) {
-      if (auto done = outcome()) {
-        return *done;
-      }
-      if (std::chrono::steady_clock::now() >= until) {
-        throw Error(Status::Mode, "no answer in " + std::to_string(timeout.count() / 1000000) + " ms");
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-  }
-
-private:
   friend class Modes;
   explicit ModeRequest(crom_mode_request_t * handle)
   : handle_(handle, &crom_mode_request_destroy) {}

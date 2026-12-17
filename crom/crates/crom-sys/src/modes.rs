@@ -15,7 +15,7 @@
 //! The modes of the system for the other languages (D-105): what `crom::modes::Modes` and
 //! `crom::modes::ModeRequest` do, adapted. Every rule is in the core.
 
-use crate::{argument, crom_component_t, crom_status_t, guard, handle, maybe_text, out, shared, text, Fail};
+use crate::{argument, crom_component_t, crom_status_t, guard, handle, maybe_text, out, shared, text, Fail, Out};
 use crom::modes::{ModeRequest, Modes, Outcome, Phase};
 use std::ffi::{c_char, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -49,16 +49,23 @@ fn phase(p: Phase) -> i32 {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct crom_mode_status_t {
+    /// The number of the last request.
     pub number: u64,
+    /// The mode it asked for.
     pub asked: *const c_char,
     /// Null when no mode was reached.
     pub reached: *const c_char,
+    /// Where the change stands (`CROM_MODE_*`).
     pub phase: i32,
+    /// Why.
     pub cause: *const c_char,
+    /// What is missing, line by line.
     pub missing: *const *const c_char,
+    /// How many lines.
     pub missing_count: usize,
     /// The modes, from the most capable to the safest.
     pub names: *const *const c_char,
+    /// How many modes.
     pub name_count: usize,
 }
 
@@ -66,15 +73,23 @@ pub struct crom_mode_status_t {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct crom_mode_event_t {
+    /// When, by the wall clock.
     pub wall_ns: i64,
+    /// When, by the clock of the domain.
     pub domain_ns: i64,
     /// Null when it was in no mode.
     pub from: *const c_char,
+    /// The mode it went to.
     pub to: *const c_char,
+    /// Why.
     pub cause: *const c_char,
+    /// How it ended (`CROM_MODE_*`).
     pub phase: i32,
+    /// How long it took.
     pub took_ns: i64,
+    /// What it said, line by line.
     pub detail: *const *const c_char,
+    /// How many lines.
     pub detail_count: usize,
 }
 
@@ -288,21 +303,46 @@ pub unsafe extern "C" fn crom_mode_request_outcome(
         // SAFETY: the header's contract: a handle made by this library and three writable outputs.
         let (mut phase, mut now, mut why, request) =
             unsafe { (out(phase, "phase")?, out(now, "now")?, out(why, "why")?, handle(request, "request")?) };
-        phase.put(CROM_MODE_CHANGING);
-        now.put(std::ptr::null_mut());
-        why.put(std::ptr::null_mut());
-        let owned = |t: &str| CString::new(t.replace('\0', " ")).unwrap_or_default().into_raw();
-        match request.inner.outcome()? {
-            None => {}
-            Some(Outcome::Reached) => phase.put(CROM_MODE_REACHED),
-            Some(Outcome::NotReached { now: mode, why: reason }) => {
-                phase.put(CROM_MODE_FAILED);
-                if let Some(m) = mode {
-                    now.put(owned(&m));
-                }
-                why.put(owned(&reason));
+        said(&mut phase, &mut now, &mut why, request.inner.outcome()?);
+        Ok(())
+    })
+}
+
+// How a change ended, as the outputs of the interface say it.
+fn said(phase: &mut Out<i32>, now: &mut Out<*mut c_char>, why: &mut Out<*mut c_char>, outcome: Option<Outcome>) {
+    phase.put(CROM_MODE_CHANGING);
+    now.put(std::ptr::null_mut());
+    why.put(std::ptr::null_mut());
+    let owned = |t: &str| CString::new(t.replace('\0', " ")).unwrap_or_default().into_raw();
+    match outcome {
+        None => {}
+        Some(Outcome::Reached) => phase.put(CROM_MODE_REACHED),
+        Some(Outcome::NotReached { now: mode, why: reason }) => {
+            phase.put(CROM_MODE_FAILED);
+            if let Some(m) = mode {
+                now.put(owned(&m));
             }
+            why.put(owned(&reason));
         }
+    }
+}
+
+/// Waits at most `timeout_ns` for how the change ended (outside a step): the outputs of
+/// [`crom_mode_request_outcome`]; CROM_ERR_MODE if no answer came in time.
+#[no_mangle]
+pub unsafe extern "C" fn crom_mode_request_wait(
+    request: *mut crom_mode_request_t,
+    timeout_ns: i64,
+    phase: *mut i32,
+    now: *mut *mut c_char,
+    why: *mut *mut c_char,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and three writable outputs.
+        let (mut phase, mut now, mut why, request) =
+            unsafe { (out(phase, "phase")?, out(now, "now")?, out(why, "why")?, handle(request, "request")?) };
+        let done = request.inner.wait(crate::timeout(timeout_ns, "timeout")?)?;
+        said(&mut phase, &mut now, &mut why, Some(done));
         Ok(())
     })
 }

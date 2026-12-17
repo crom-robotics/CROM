@@ -87,6 +87,9 @@ package Crom.Modes is
    --  How it ended, never waiting.
    function Get_Outcome (R : Request) return Outcome;
 
+   --  Waits at most Timeout for how it ended: outside a step. Mode_Error if no answer came.
+   function Wait (R : Request; Timeout : Duration) return Outcome;
+
 private
 
    type Modes is new Ada.Finalization.Limited_Controlled with record

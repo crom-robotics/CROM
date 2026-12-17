@@ -30,6 +30,8 @@ pub const TYPE_HASH_LEN: usize = 32;
 pub const MAX_BUFFERS: u32 = 65_535;
 /// Most readers a slot can register.
 pub const MAX_READERS: u32 = MAX_BUFFERS - 2;
+/// Readers a written topic admits at once unless its options say otherwise.
+pub const DEFAULT_MAX_READERS: u32 = 64;
 
 pub(crate) const DATA_MAGIC: u64 = u64::from_le_bytes(*b"CROMDATA");
 pub(crate) const REG_MAGIC: u64 = u64::from_le_bytes(*b"CROMREGS");

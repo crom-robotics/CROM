@@ -19,7 +19,7 @@ import enum
 import math
 import os
 
-ABI_VERSION = 17
+ABI_VERSION = 18
 
 
 class Status(enum.IntEnum):
@@ -232,6 +232,7 @@ def _declare(lib):
     out_ptr = c.POINTER(void_p)
     signatures = {
         'crom_abi_version': (c.c_uint32, []),
+        'crom_options_default': (COptions, []),
         'crom_last_error': (char_p, []),
         'crom_component_create': (c.c_int, [char_p, char_p, out_ptr]),
         'crom_component_create_in': (c.c_int, [char_p, char_p, c.c_uint32, char_p, out_ptr]),
@@ -258,6 +259,7 @@ def _declare(lib):
         'crom_modes_answer_free': (None, [void_p]),
         'crom_modes_set': (c.c_int, [void_p, char_p, out_ptr]),
         'crom_mode_request_outcome': (c.c_int, [void_p, c.POINTER(c.c_int32), void_p, void_p]),
+        'crom_mode_request_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_int32), void_p, void_p]),
         'crom_mode_request_destroy': (None, [void_p]),
         'crom_connect_in': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
         'crom_connect_out': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
@@ -268,6 +270,7 @@ def _declare(lib):
         'crom_in_updated': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
         'crom_in_age': (c.c_int, [void_p, c.POINTER(c.c_int64), c.POINTER(c.c_bool)]),
         'crom_in_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_bool)]),
+        'crom_in_fresh': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_bool)]),
         'crom_in_take': (c.c_int, [
             void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(CSampleInfo),
             c.POINTER(c.c_bool)]),
@@ -402,6 +405,7 @@ def _declare(lib):
         'crom_schedule_hz': (c.c_int, [c.c_double, c.POINTER(CSchedule)]),
         'crom_schedule_every': (c.c_int, [c.c_int64, c.POINTER(CSchedule)]),
         'crom_schedule_check': (c.c_int, [c.POINTER(CSchedule)]),
+        'crom_schedule_set': (c.c_int, [c.POINTER(CSchedule), c.c_int32, c.c_int64]),
         'crom_rate_create_hz': (c.c_int, [c.c_double, out_ptr]),
         'crom_rate_create': (c.c_int, [c.c_int64, out_ptr]),
         'crom_rate_sleep': (c.c_int, [void_p]),
@@ -499,10 +503,13 @@ def describe_type(ros_type):
 
 def ns(seconds, what):
     """Seconds to the nanoseconds of the library, as they are: whether they make sense is
-    the library's to say. Only what cannot be written in 64 bits is refused here."""
+    the library's to say (D-118). The one conversion of the binding."""
     if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or math.isnan(seconds):
         raise Error(Status.ARGUMENT, f'{what} must be a number of seconds')
+    # Beyond 64 bits it saturates: a wait of float('inf') is CROM_WAIT_FOREVER.
     nanoseconds = seconds * 1e9
-    if not -2**63 <= nanoseconds < 2**63:
-        raise Error(Status.ARGUMENT, f'{what} is out of range')
+    if nanoseconds >= 2**63:
+        return 2**63 - 1
+    if nanoseconds <= -2**63:
+        return -2**63
     return int(round(nanoseconds))

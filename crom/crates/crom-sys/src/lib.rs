@@ -33,6 +33,7 @@ use crom::{
 mod activities;
 mod modes;
 pub use activities::*;
+pub use modes::{crom_mode_event_t, crom_mode_status_t};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -42,7 +43,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 17;
+pub const ABI_VERSION: u32 = 18;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -355,7 +356,7 @@ mod outputs {
         }
     }
 }
-use outputs::{Out, OutArray};
+pub(crate) use outputs::{Out, OutArray};
 
 fn c_topic(topic: &str) -> CString {
     CString::new(topic).unwrap_or_default()
@@ -404,8 +405,17 @@ fn info(i: SampleInfo) -> crom_sample_info_t {
     crom_sample_info_t { seq: i.seq, stamp_ns: i.stamp.nanos(), writer: i.writer }
 }
 
-fn timeout(ns: i64) -> Duration {
-    Duration::from_nanos(u64::try_from(ns).unwrap_or(0))
+/// `CROM_REMAP_AT_ONCE`: `crom_in_remap` switches without waiting for data.
+pub const CROM_REMAP_AT_ONCE: i64 = -1;
+/// `CROM_WAIT_FOREVER`: a wait without limit.
+pub const CROM_WAIT_FOREVER: i64 = i64::MAX;
+
+// The one rule of every wait of the interface (D-118): from 0 (do not wait) to
+// CROM_WAIT_FOREVER; a negative one is an error, never read as "do not wait".
+pub(crate) fn timeout(ns: i64, what: &str) -> Result<Duration, Fail> {
+    u64::try_from(ns)
+        .map(Duration::from_nanos)
+        .map_err(|_| argument(&format!("{what} cannot be negative (0 does not wait, CROM_WAIT_FOREVER has no limit)")))
 }
 
 /// Version of the interface the library implements.
@@ -840,9 +850,6 @@ fn give_answer<T>(
 }
 
 // A wait from the caller: negative is a mistake, not "no wait".
-fn wait_of(ns: i64, what: &str) -> Result<Duration, Fail> {
-    u64::try_from(ns).map(Duration::from_nanos).map_err(|_| argument(&format!("{what} cannot be negative")))
-}
 
 /// The components of the domain (of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`) that can be
 /// rewired, on every machine if this one has a daemon, and their ports.
@@ -889,8 +896,8 @@ pub unsafe extern "C" fn crom_remote_remap(
                 .collect();
             (answer, changes, count, node, pairs?)
         };
-        let ready = wait_of(when_ready_ns, "when_ready")?;
-        let limit = wait_of(timeout_ns, "timeout")?;
+        let ready = timeout(when_ready_ns, "when_ready")?;
+        let limit = timeout(timeout_ns, "timeout")?;
         let domain = crom::Domain::from_env().map_err(crom::Error::from)?;
         let done = crom::remote::remap(&domain, node, &pairs, (!ready.is_zero()).then_some(ready), limit)?;
         let built = crom_remote_t::of_changes(&done)?;
@@ -913,7 +920,7 @@ pub unsafe extern "C" fn crom_remote_reset(
         // SAFETY: the header's contract: three writable outputs and a NUL-terminated text.
         let (answer, changes, count, node) =
             unsafe { (out(answer, "answer")?, out(changes, "changes")?, out(count, "count")?, text(node, "node")?) };
-        let limit = wait_of(timeout_ns, "timeout")?;
+        let limit = timeout(timeout_ns, "timeout")?;
         let domain = crom::Domain::from_env().map_err(crom::Error::from)?;
         let done = crom::remote::reset(&domain, node, limit)?;
         let built = crom_remote_t::of_changes(&done)?;
@@ -1046,7 +1053,7 @@ pub unsafe extern "C" fn crom_in_wait(input: *mut crom_in_t, timeout_ns: i64, up
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library and a writable output.
         let (mut updated, input) = unsafe { (out(updated, "updated")?, handle(input, "input")?) };
-        updated.put(input.inner.wait(timeout(timeout_ns))?);
+        updated.put(input.inner.wait(timeout(timeout_ns, "timeout")?)?);
         Ok(())
     })
 }
@@ -1119,6 +1126,17 @@ pub unsafe extern "C" fn crom_in_age(input: *const crom_in_t, age_ns: *mut i64, 
     })
 }
 
+/// Whether the sample handed out last is at most `max_age_ns` old.
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_fresh(input: *const crom_in_t, max_age_ns: i64, fresh: *mut bool) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a writable output.
+        let (mut fresh, input) = unsafe { (out(fresh, "fresh")?, shared(input, "input")?) };
+        fresh.put(input.inner.fresh(timeout(max_age_ns, "max_age")?));
+        Ok(())
+    })
+}
+
 /// The newest sample the topic holds.
 #[no_mangle]
 pub unsafe extern "C" fn crom_in_latest(
@@ -1180,11 +1198,11 @@ pub unsafe extern "C" fn crom_in_remap(
         // SAFETY: the header's contract: a handle made by this library, a NUL-terminated text
         // and a writable `switched` if not null.
         let (input, topic, switched) = unsafe { (handle(input, "input")?, text(topic, "topic")?, Out::new(switched)) };
-        let done = if wait_ns < 0 {
+        let done = if wait_ns == CROM_REMAP_AT_ONCE {
             input.inner.remap(topic)?;
             true
         } else {
-            input.inner.remap_when_ready(topic, timeout(wait_ns))?
+            input.inner.remap_when_ready(topic, timeout(wait_ns, "wait")?)?
         };
         input.topic = c_topic(input.inner.topic());
         if let Some(mut switched) = switched {
@@ -2196,7 +2214,7 @@ pub unsafe extern "C" fn crom_client_ask(
                 handle(client, "client")?,
             )
         };
-        let bytes = client.inner.ask(request, timeout(timeout_ns))?;
+        let bytes = client.inner.ask(request, timeout(timeout_ns, "timeout")?)?;
         answer.put(bytes.as_ptr());
         answer_len.put(bytes.len());
         Ok(())
@@ -2228,7 +2246,7 @@ pub unsafe extern "C" fn crom_client_call_wait(
                 handle(client, "client")?,
             )
         };
-        answer.put(client.inner.call_wait(request, timeout(timeout_ns))?);
+        answer.put(client.inner.call_wait(request, timeout(timeout_ns, "timeout")?)?);
         Ok(())
     })
 }
@@ -2265,7 +2283,7 @@ pub unsafe extern "C" fn crom_client_wait(
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library and a writable `arrived`.
         let (mut arrived, client) = unsafe { (out(arrived, "arrived")?, handle(client, "client")?) };
-        arrived.put(client.inner.wait(timeout(timeout_ns))?);
+        arrived.put(client.inner.wait(timeout(timeout_ns, "timeout")?)?);
         Ok(())
     })
 }
@@ -3073,7 +3091,7 @@ pub unsafe extern "C" fn crom_action_client_ask(
                 handle(client, "client")?,
             )
         };
-        let (how, bytes) = client.inner.ask(goal, timeout(timeout_ns), |piece| {
+        let (how, bytes) = client.inner.ask(goal, timeout(timeout_ns, "timeout")?, |piece| {
             if let Some(news) = news {
                 // SAFETY: the callback gets a valid buffer for the duration of the call.
                 unsafe { news(piece.as_ptr(), piece.len(), user) };
@@ -3117,7 +3135,7 @@ pub unsafe extern "C" fn crom_action_client_wait(
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library and a writable `happened`.
         let (mut happened, client) = unsafe { (out(happened, "happened")?, handle(client, "client")?) };
-        happened.put(client.inner.wait(timeout(timeout_ns))?);
+        happened.put(client.inner.wait(timeout(timeout_ns, "timeout")?)?);
         Ok(())
     })
 }
@@ -3718,6 +3736,71 @@ pub unsafe extern "C" fn crom_throttle_destroy(throttle: *mut crom_throttle_t) {
 pub unsafe extern "C" fn crom_schedule_check(schedule: *const crom_schedule_t) -> crom_status_t {
     // SAFETY: forwarded from the caller.
     guard(|| unsafe { schedule_of(schedule) }.map(|_| ()))
+}
+
+/// `crom_schedule_set`: its deadline.
+pub const CROM_SCHEDULE_DEADLINE: i32 = 1;
+/// `crom_schedule_set`: its budget.
+pub const CROM_SCHEDULE_BUDGET: i32 = 2;
+/// `crom_schedule_set`: its most cycles.
+pub const CROM_SCHEDULE_MAX_CYCLES: i32 = 3;
+/// `crom_schedule_set`: after how long a step is said stuck (it warns).
+pub const CROM_SCHEDULE_STUCK_WARN: i32 = 4;
+/// `crom_schedule_set`: after how long a step is said stuck (the process ends).
+pub const CROM_SCHEDULE_STUCK_EXIT: i32 = 5;
+
+/// Gives a field of `schedule` whose zero means "not said" (D-118): the value must be more
+/// than zero, and the schedule must still hold together; otherwise it is left as it was.
+#[no_mangle]
+pub unsafe extern "C" fn crom_schedule_set(schedule: *mut crom_schedule_t, what: i32, value: i64) -> crom_status_t {
+    guard(|| {
+        if schedule.is_null() {
+            return Err(argument("schedule is null"));
+        }
+        let name = match what {
+            CROM_SCHEDULE_DEADLINE => "the deadline",
+            CROM_SCHEDULE_BUDGET => "the budget",
+            CROM_SCHEDULE_MAX_CYCLES => "max_cycles",
+            CROM_SCHEDULE_STUCK_WARN | CROM_SCHEDULE_STUCK_EXIT => "the time a step may go on",
+            other => return Err(argument(&format!("schedule: {other} is not a field it sets"))),
+        };
+        if value <= 0 {
+            return Err(argument(&format!("{name} must be more than zero (0 in a schedule is: not said)")));
+        }
+        let stuck = if what == CROM_SCHEDULE_STUCK_EXIT { CROM_STUCK_EXIT } else { CROM_STUCK_WARN };
+        let p = schedule;
+        // SAFETY: a non-null pointer refers to a writable crom_schedule_t, as the header
+        // requires; only its integer fields are read and written, and schedule_of reads it
+        // as crom_schedule_check does.
+        unsafe {
+            use std::ptr::{addr_of, addr_of_mut};
+            let was = (
+                addr_of!((*p).deadline_ns).read(),
+                addr_of!((*p).budget_ns).read(),
+                addr_of!((*p).max_cycles).read(),
+                addr_of!((*p).stuck_after_ns).read(),
+                addr_of!((*p).on_stuck).read(),
+            );
+            match what {
+                CROM_SCHEDULE_DEADLINE => addr_of_mut!((*p).deadline_ns).write(value),
+                CROM_SCHEDULE_BUDGET => addr_of_mut!((*p).budget_ns).write(value),
+                CROM_SCHEDULE_MAX_CYCLES => addr_of_mut!((*p).max_cycles).write(value.unsigned_abs()),
+                _ => {
+                    addr_of_mut!((*p).stuck_after_ns).write(value);
+                    addr_of_mut!((*p).on_stuck).write(stuck);
+                }
+            }
+            if let Err(why) = schedule_of(p) {
+                addr_of_mut!((*p).deadline_ns).write(was.0);
+                addr_of_mut!((*p).budget_ns).write(was.1);
+                addr_of_mut!((*p).max_cycles).write(was.2);
+                addr_of_mut!((*p).stuck_after_ns).write(was.3);
+                addr_of_mut!((*p).on_stuck).write(was.4);
+                return Err(why);
+            }
+        }
+        Ok(())
+    })
 }
 
 // A schedule of that period, everything else as a structure of zeroes asks (but the

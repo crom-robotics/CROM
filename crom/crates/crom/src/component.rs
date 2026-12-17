@@ -79,7 +79,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             capacity: 0,
-            max_readers: 64,
+            max_readers: crom_shm::DEFAULT_MAX_READERS,
             wait_free_readers: 0,
             fixed: false,
             depth: 10,

@@ -446,6 +446,11 @@ package Crom is
    --  Whether a period went by since the last time it said yes.
    function Allow (T : Throttle) return Boolean;
 
+   --  The layout of the structs this binding gives the C library, as `crom.h` names them:
+   --  `name size align` and `name.field offset size`, one per line. A test compares it with
+   --  the layout of the header kept under its version (D-118).
+   function ABI_Layout return String;
+
 private
 
    type Time is record

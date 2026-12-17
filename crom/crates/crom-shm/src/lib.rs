@@ -206,7 +206,9 @@ pub use history::{
 #[cfg(not(loom))]
 pub use inspect::{inspect, monotonic_now_ns, ReaderInfo, SlotInfo};
 #[cfg(not(loom))]
-pub use layout::{slot_bytes, MAX_BUFFERS, MAX_CAPACITY, MAX_NAME_LEN, MAX_READERS, PAYLOAD_ALIGN, TYPE_HASH_LEN};
+pub use layout::{
+    slot_bytes, DEFAULT_MAX_READERS, MAX_BUFFERS, MAX_CAPACITY, MAX_NAME_LEN, MAX_READERS, PAYLOAD_ALIGN, TYPE_HASH_LEN,
+};
 #[cfg(not(loom))]
 pub use lock::FileLock;
 pub use proc::{pid_runs, Identity};

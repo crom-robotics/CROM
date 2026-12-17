@@ -165,7 +165,11 @@ def test_waiting(domain):
     start = time.monotonic()
     assert not reader.wait(0.06)
     assert time.monotonic() - start >= 0.05
-    assert not reader.wait(0) and not reader.wait(-5)
+    assert not reader.wait(0)
+    # A negative wait is a mistake (D-118), not "do not wait".
+    with pytest.raises(crom.Error) as caught:
+        reader.wait(-5)
+    assert caught.value.status == crom.Status.ARGUMENT
     # Longer than one slice of the wait: still on time.
     start = time.monotonic()
     assert not reader.wait(0.25)
@@ -2123,3 +2127,49 @@ def test_the_modes_of_the_system_from_a_program(domain, monkeypatch):
     status_of(modes.set, '')
     modes.close()
     assert status_of(modes.names) == crom.Status.ARGUMENT
+
+
+def test_the_structs_of_python_are_laid_out_as_the_header_says():
+    # The layout a C compiler makes of crom.h, kept under its version (D-118): every
+    # struct Python hands to the library must have the same size and offsets.
+    import ctypes
+
+    import crom._lib as lib
+    import crom.modes as modes
+    import crom.remote as remote
+    here = os.path.dirname(os.path.abspath(__file__))
+    beside = os.path.join(here, '..', '..', 'crom', 'crates', 'crom-sys', 'abi', 'layout.txt')
+    kept = os.environ.get('CROM_ABI_LAYOUT_FILE', beside)
+    with open(kept) as f:
+        lines = f.read().split('\n')
+    assert lines[0] == f'abi {lib.ABI_VERSION}', 'crom_py is of another version of the C interface'
+    sizes, offsets = {}, {}
+    for line in filter(None, lines[1:]):
+        name, a, b = line.split(' ')
+        if '.' in name:
+            offsets[name] = (int(a), int(b))
+        else:
+            sizes[name] = (int(a), int(b))
+    ours = {
+        'crom_options_t': lib.COptions, 'crom_sample_info_t': lib.CSampleInfo,
+        'crom_goal_id_t': lib.CGoalId, 'crom_schedule_t': lib.CSchedule, 'crom_tick_t': lib.CTick,
+        'crom_run_report_t': lib.CRunReport, 'crom_ticket_t': lib.CTicket,
+        'crom_param_value_t': lib.CParamValue, 'crom_transform_t': lib.CTransform,
+        'crom_stamped_transform_t': lib.CStampedTransform, 'crom_param_options_t': lib.CParamOptions,
+        'crom_port_t': lib.CPort, 'crom_stage_t': lib.CStage,
+        'crom_mode_status_t': modes._Status, 'crom_mode_event_t': modes._Event,
+        'crom_remote_port_t': remote._Port, 'crom_remote_component_t': remote._Component,
+        'crom_remote_change_t': remote._Change, 'crom_remote_rule_t': remote._Rule,
+    }
+    # Every struct of the header is mirrored, and every mirror is of the header.
+    assert sorted(ours) == sorted(sizes)
+    for name, struct in ours.items():
+        assert (ctypes.sizeof(struct), ctypes.alignment(struct)) == sizes[name], name
+        # A word Python keeps for itself is named otherwise here.
+        c_name = {'from_mode': 'from'}
+        fields = [(f[0], c_name.get(f[0], f[0])) for f in struct._fields_]
+        kept_fields = [k.split('.', 1)[1] for k in offsets if k.split('.', 1)[0] == name]
+        assert [c for _, c in fields] == kept_fields, f'{name}: {fields} != {kept_fields}'
+        for field, c in fields:
+            got = getattr(struct, field)
+            assert (got.offset, got.size) == offsets[f'{name}.{c}'], f'{name}.{c}'

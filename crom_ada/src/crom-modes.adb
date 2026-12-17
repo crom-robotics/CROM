@@ -162,12 +162,17 @@ package body Crom.Modes is
       R.Handle := Handle;
    end Set;
 
-   function Get_Outcome (R : Request) return Outcome is
+   --  Asks the library how a change ended (now, or waiting up to Wait_Ns) and reads it.
+   function Said (R : Request; Wait_Ns : Integer_64; Waiting : Boolean) return Outcome is
       Code : aliased Integer_32 := 0;
       Now  : aliased Interfaces.C.Strings.chars_ptr := Interfaces.C.Strings.Null_Ptr;
       Why  : aliased Interfaces.C.Strings.chars_ptr := Interfaces.C.Strings.Null_Ptr;
    begin
-      Check (Integer (Crom.C.Mode_Request_Outcome (R.Handle, Code'Access, Now'Access, Why'Access)));
+      if Waiting then
+         Check (Integer (Crom.C.Mode_Request_Wait (R.Handle, Wait_Ns, Code'Access, Now'Access, Why'Access)));
+      else
+         Check (Integer (Crom.C.Mode_Request_Outcome (R.Handle, Code'Access, Now'Access, Why'Access)));
+      end if;
       declare
          Result : constant Outcome :=
            (Ended => Code /= 0, Reached => Code = 1, Now => Text (Now), Why => Text (Why));
@@ -180,7 +185,12 @@ package body Crom.Modes is
          end if;
          return Result;
       end;
-   end Get_Outcome;
+   end Said;
+
+   function Get_Outcome (R : Request) return Outcome is (Said (R, 0, Waiting => False));
+
+   function Wait (R : Request; Timeout : Duration) return Outcome is
+     (Said (R, Crom.C.To_Ns (Timeout), Waiting => True));
 
    overriding procedure Finalize (M : in out Modes) is
    begin

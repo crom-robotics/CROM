@@ -174,9 +174,10 @@ fn components_are_rewired_from_outside_through_the_c_interface() {
     // Negative waits are mistakes, said by the core.
     for (ready, timeout, what) in [(-1, second, "when_ready"), (0, -1, "timeout")] {
         let (status, why) = remap("/listener", &[("/chatter", "/other")], ready, timeout).unwrap_err();
-        assert!(status == CROM_ERR_ARGUMENT && why == format!("{what} cannot be negative"), "{why}");
+        assert!(status == CROM_ERR_ARGUMENT && why.starts_with(&format!("{what} cannot be negative")), "{why}");
     }
-    assert_eq!(reset("/listener", -5), Err((CROM_ERR_ARGUMENT, "timeout cannot be negative".into())));
+    let (status, why) = reset("/listener", -5).unwrap_err();
+    assert!(status == CROM_ERR_ARGUMENT && why.starts_with("timeout cannot be negative"), "{why}");
     let (node, port) = (c("/listener"), c("/chatter"));
     let half = [crom_remote_rule_t { port: port.as_ptr(), topic: null() }];
     let (mut answer, mut list, mut count) = (null_mut(), null(), 0usize);

@@ -57,16 +57,7 @@ package body Crom.Topics is
          Integrity       => Boolean'Pos (Opt.Integrity));
    end To_C;
 
-   --  Nanoseconds of a duration for the C interface: never negative, never overflowing.
-   function To_Ns (Timeout : Duration) return Interfaces.Integer_64 is
-   begin
-      if Timeout <= 0.0 then
-         return 0;
-      elsif Timeout >= 1.0E9 then
-         return Interfaces.Integer_64'Last;
-      end if;
-      return Interfaces.Integer_64 (Long_Float (Timeout) * 1.0E9);
-   end To_Ns;
+   function To_Ns (D : Duration) return Interfaces.Integer_64 renames Crom.C.To_Ns;
 
    function To_Info (Info : Crom.C.Sample_Info) return Sample_Info is
      (Seq => Info.Seq, Stamp => To_Time (Info.Stamp_Ns), Writer => Info.Writer);
@@ -233,11 +224,10 @@ package body Crom.Topics is
    begin
       Take (I);
       declare
-         Old   : Duration;
-         Known : Boolean;
+         Fresh : aliased Interfaces.C.unsigned_char := 0;
       begin
-         Age (I, Old, Known);
-         Available := I.Has_Value and then Known and then Old <= Max_Age;
+         Check (Integer (Crom.C.In_Fresh (Checked (I.Handle, "input"), To_Ns (Max_Age), Fresh'Access)));
+         Available := I.Has_Value and then Fresh /= 0;
       end;
       if Available then
          M := I.Value;
@@ -312,6 +302,8 @@ package body Crom.Topics is
    function Topic (I : Input) return String is
      (Interfaces.C.Strings.Value (Crom.C.In_Topic (Checked (I.Handle, "input"))));
 
+   Remap_At_Once : constant Interfaces.Integer_64 := -1;
+
    function Remap_With (I : in out Input; Topic : String; Wait_Ns : Interfaces.Integer_64) return Boolean is
       Before   : constant String := Crom.Topics.Topic (I);
       Switched : aliased Interfaces.C.unsigned_char := 0;
@@ -326,7 +318,8 @@ package body Crom.Topics is
    end Remap_With;
 
    procedure Remap (I : in out Input; Topic : String) is
-      Ignored : constant Boolean := Remap_With (I, Topic, -1);
+      --  CROM_REMAP_AT_ONCE: switch without waiting for data.
+      Ignored : constant Boolean := Remap_With (I, Topic, Remap_At_Once);
    begin
       null;
    end Remap;

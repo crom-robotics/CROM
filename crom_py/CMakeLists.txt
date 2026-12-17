@@ -15,7 +15,9 @@ if(BUILD_TESTING)
   get_filename_component(fixtures "${crom_DIR}/../test/cdr_fixtures.txt" ABSOLUTE)
   ament_add_pytest_test(test_messages test/test_messages.py TIMEOUT 300
     ENV "CROM_FIXTURES=${fixtures}")
-  ament_add_pytest_test(test_api test/test_api.py TIMEOUT 300)
+  get_filename_component(layout "${crom_DIR}/../test/abi_layout.txt" ABSOLUTE)
+  ament_add_pytest_test(test_api test/test_api.py TIMEOUT 300
+    ENV "CROM_ABI_LAYOUT_FILE=${layout}")
 endif()
 
 ament_package()

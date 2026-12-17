@@ -296,11 +296,18 @@ fn waiting_and_remapping() {
     let out = connect_out(component, "/a", None);
     let input = connect_in(component, "/b");
     let mut flag = true;
-    // Nothing comes: a zero, a negative and a short wait all time out.
-    for ns in [0i64, -5, i64::MIN, 2_000_000] {
+    // Nothing comes: a zero and a short wait time out.
+    for ns in [0i64, 2_000_000] {
         assert_eq!(unsafe { crom_in_wait(input, ns, &mut flag) }, CROM_OK);
         assert!(!flag, "{ns}");
     }
+    // A negative wait is a mistake, never "do not wait" (D-118): said, and nothing changes.
+    for ns in [-5i64, i64::MIN] {
+        assert_eq!(unsafe { crom_in_wait(input, ns, &mut flag) }, CROM_ERR_ARGUMENT, "{ns}");
+        assert!(last_error().contains("cannot be negative"), "{}", last_error());
+    }
+    let b = c("/b");
+    assert_eq!(unsafe { crom_in_remap(input, b.as_ptr(), -2, &mut flag) }, CROM_ERR_ARGUMENT);
     // Waiting for data on a topic that has none does not switch, and changes nothing.
     flag = true;
     let a = c("/a");
@@ -314,19 +321,24 @@ fn waiting_and_remapping() {
     assert_eq!(unsafe { crom_in_wait(input, 5_000_000_000, &mut flag) }, CROM_OK);
     assert!(flag);
     assert_eq!(sample(crom_in_take, input).unwrap().0, b"x");
+    // Fresh, by the one rule of the core: within a long age it is; a negative one is a mistake.
+    let mut fresh = false;
+    assert_eq!(unsafe { crom_in_fresh(input, 60_000_000_000, &mut fresh) }, CROM_OK);
+    assert!(fresh);
+    assert_eq!(unsafe { crom_in_fresh(input, -1, &mut fresh) }, CROM_ERR_ARGUMENT);
 
     // The output moves: the input follows it by name.
     let moved = c("moved");
     assert_eq!(unsafe { crom_out_remap(out, moved.as_ptr()) }, CROM_OK);
     assert_eq!(unsafe { CStr::from_ptr(crom_out_topic(out)) }.to_str(), Ok("/moved"));
-    assert_eq!(unsafe { crom_in_remap(input, moved.as_ptr(), -1, &mut flag) }, CROM_OK);
+    assert_eq!(unsafe { crom_in_remap(input, moved.as_ptr(), CROM_REMAP_AT_ONCE, &mut flag) }, CROM_OK);
     assert!(flag);
     assert_eq!(set(out, b"y"), 1);
     assert_eq!(sample(crom_in_take, input).unwrap().0, b"y");
     // A bad name is refused and nothing moves.
     let bad = c("bad name");
     assert_eq!(unsafe { crom_out_remap(out, bad.as_ptr()) }, CROM_ERR_NAME);
-    assert_eq!(unsafe { crom_in_remap(input, bad.as_ptr(), -1, &mut flag) }, CROM_ERR_NAME);
+    assert_eq!(unsafe { crom_in_remap(input, bad.as_ptr(), CROM_REMAP_AT_ONCE, &mut flag) }, CROM_ERR_NAME);
     assert_eq!(unsafe { CStr::from_ptr(crom_out_topic(out)) }.to_str(), Ok("/moved"));
     assert_eq!(unsafe { CStr::from_ptr(crom_in_topic(input)) }.to_str(), Ok("/moved"));
     unsafe {
@@ -897,4 +909,31 @@ fn time_has_one_set_of_rules_for_every_language() {
     assert_eq!(ns, 7);
     assert_eq!(unsafe { crom_ns_from_seconds(1.0, null_mut()) }, CROM_ERR_ARGUMENT);
     assert_eq!(unsafe { crom_ns_to_msg(1, null_mut(), &mut nanosec) }, CROM_ERR_ARGUMENT);
+}
+
+#[test]
+fn fields_whose_zero_means_not_said_are_given_through_the_library() {
+    // SAFETY: a schedule of zeroes is a valid one (no flag set).
+    let mut s: crom_schedule_t = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { crom_schedule_every(10_000_000, &mut s) }, CROM_OK);
+    // Each, more than zero, and the schedule still holds together.
+    assert_eq!(unsafe { crom_schedule_set(&mut s, CROM_SCHEDULE_DEADLINE, 8_000_000) }, CROM_OK);
+    assert_eq!(unsafe { crom_schedule_set(&mut s, CROM_SCHEDULE_BUDGET, 2_000_000) }, CROM_OK);
+    assert_eq!(unsafe { crom_schedule_set(&mut s, CROM_SCHEDULE_MAX_CYCLES, 5) }, CROM_OK);
+    assert_eq!(unsafe { crom_schedule_set(&mut s, CROM_SCHEDULE_STUCK_EXIT, 1_000_000_000) }, CROM_OK);
+    assert_eq!(
+        (s.deadline_ns, s.budget_ns, s.max_cycles, s.stuck_after_ns, s.on_stuck),
+        (8_000_000, 2_000_000, 5, 1_000_000_000, CROM_STUCK_EXIT)
+    );
+    // Zero is "not said" in the struct: never given; negative neither.
+    for (what, value) in [(CROM_SCHEDULE_DEADLINE, 0), (CROM_SCHEDULE_BUDGET, -1), (CROM_SCHEDULE_MAX_CYCLES, 0)] {
+        assert_eq!(unsafe { crom_schedule_set(&mut s, what, value) }, CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("must be more than zero"), "{}", last_error());
+    }
+    // A budget over the deadline does not hold together: refused, and nothing changed.
+    assert_eq!(unsafe { crom_schedule_set(&mut s, CROM_SCHEDULE_BUDGET, 9_000_000) }, CROM_ERR_ARGUMENT);
+    assert_eq!(s.budget_ns, 2_000_000);
+    assert_eq!(unsafe { crom_schedule_set(&mut s, 99, 1) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_schedule_set(null_mut(), CROM_SCHEDULE_DEADLINE, 1) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_schedule_check(&s) }, CROM_OK);
 }

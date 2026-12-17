@@ -22,6 +22,13 @@ private package Crom.C is
    use Interfaces;
    use Interfaces.C;
 
+   --  Nanoseconds of a duration for the C interface, never overflowing (a billion seconds and
+   --  more is CROM_WAIT_FOREVER). A negative one goes as it is: what it means, the core says.
+   function To_Ns (D : Duration) return Integer_64 is
+     (if Long_Float (D) >= 1.0E9 then Integer_64'Last
+      elsif Long_Float (D) <= -1.0E9 then Integer_64'First
+      else Integer_64 (Long_Float (D) * 1.0E9));
+
    type Options is record
       Capacity        : size_t;
       Max_Readers     : Unsigned_32;
@@ -35,6 +42,9 @@ private package Crom.C is
       Integrity       : unsigned_char;
    end record
      with Convention => C;
+
+   function Options_Default return Options
+     with Import, Convention => C, External_Name => "crom_options_default";
 
    type Sample_Info is record
       Seq      : Unsigned_64;
@@ -153,6 +163,9 @@ private package Crom.C is
    function In_Wait
      (Input : System.Address; Timeout_Ns : Integer_64; Updated : access unsigned_char) return int
      with Import, Convention => C, External_Name => "crom_in_wait";
+
+   function In_Fresh (Input : System.Address; Max_Age_Ns : Integer_64; Fresh : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_in_fresh";
 
    function In_Take
      (Input     : System.Address;
@@ -548,6 +561,14 @@ private package Crom.C is
       Now     : access Strings.chars_ptr;
       Why     : access Strings.chars_ptr) return int
      with Import, Convention => C, External_Name => "crom_mode_request_outcome";
+
+   function Mode_Request_Wait
+     (Request    : System.Address;
+      Timeout_Ns : Integer_64;
+      Phase      : access Integer_32;
+      Now        : access Strings.chars_ptr;
+      Why        : access Strings.chars_ptr) return int
+     with Import, Convention => C, External_Name => "crom_mode_request_wait";
 
    procedure Mode_Request_Destroy (Request : System.Address)
      with Import, Convention => C, External_Name => "crom_mode_request_destroy";

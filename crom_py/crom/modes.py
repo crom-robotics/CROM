@@ -28,7 +28,6 @@ change whole; a failure goes to the safe mode, and the outcome says where it is 
 
 import ctypes
 import dataclasses
-import time
 
 from . import _lib
 from ._lib import Error, Status
@@ -177,9 +176,12 @@ class ModeRequest:
 
     def outcome(self):
         """How it ended (an :class:`Outcome`), or None while it changes; never waits."""
+        return self._said(_lib.lib.crom_mode_request_outcome)
+
+    def _said(self, ask, *before):
+        # Asks the library (outcome, or wait) and reads what it says.
         phase, now, why = ctypes.c_int32(), ctypes.c_void_p(), ctypes.c_void_p()
-        _lib.check(_lib.lib.crom_mode_request_outcome(
-            self._pointer, ctypes.byref(phase), ctypes.byref(now), ctypes.byref(why)))
+        _lib.check(ask(self._pointer, *before, ctypes.byref(phase), ctypes.byref(now), ctypes.byref(why)))
         try:
             if phase.value == CHANGING:
                 return None
@@ -194,11 +196,4 @@ class ModeRequest:
 
     def wait(self, timeout):
         """Wait at most ``timeout`` seconds for how it ended: outside a step."""
-        until = time.monotonic() + timeout
-        while True:
-            done = self.outcome()
-            if done is not None:
-                return done
-            if time.monotonic() >= until:
-                raise Error(Status.MODE, f'no answer in {timeout} s')
-            time.sleep(0.01)
+        return self._said(_lib.lib.crom_mode_request_wait, _lib.ns(timeout, 'timeout'))
