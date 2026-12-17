@@ -186,11 +186,8 @@ pub fn parameter_service<S: Source>(
     let mut client =
         component.client_bytes(&format!("{node}/{name}"), &service, Options::default()).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + timeout;
-    while !client.server_ready() {
-        if Instant::now() >= deadline {
-            return Err(format!("{node} has no parameters: nobody serves {node}/{name}"));
-        }
-        std::thread::sleep(Duration::from_millis(5));
+    if !client.wait_for_server(deadline).map_err(|e| e.to_string())? {
+        return Err(format!("{node} has no parameters: nobody serves {node}/{name}"));
     }
     let number = client.call(request).map_err(|e| e.to_string())?;
     loop {

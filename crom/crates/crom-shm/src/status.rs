@@ -19,6 +19,7 @@
 //! per cycle. A reader takes a consistent copy (the words are guarded by a counter that
 //! is odd while they change) or gives up; it never blocks the writer.
 
+use crate::bell::{until, Claim, Waited};
 use crate::error::{Error, Result};
 use crate::map::Map;
 use crate::proc;
@@ -70,6 +71,9 @@ const OFF_ROLE_LEN: usize = 1112;
 const OFF_ROLE: usize = 1120;
 /// Longest role of a status page, in bytes.
 pub const MAX_ROLE: usize = 128;
+// Rung by the component when it answers and by a requester giving the page back (D-118), in
+// room the earlier versions left at zero: an old component that does not ring is still seen.
+const OFF_BELL: usize = 1280;
 
 /// How a reader tries to get a copy that no update touched, before giving up.
 const READ_ATTEMPTS: usize = 64;
@@ -289,6 +293,7 @@ impl StatusWriter {
     /// Answers request `seq`, which it took, with `result`.
     pub fn complete(&self, seq: u64, result: u64) {
         crate::request::complete(self.word64(OFF_REQUEST_STATE), self.word64(OFF_RESULT), seq, result);
+        crate::bell::ring(self.word32(OFF_BELL));
     }
 
     /// Where the file is.
@@ -309,6 +314,8 @@ impl StatusWriter {
         self.word64(OFF_ACK_SEQ).store(u64::MAX, SeqCst);
         self.word64(OFF_ACK_NEXT).store(next_ns as u64, SeqCst);
         self.word64(OFF_ACK_SEQ).store(u64::from(clock_sequence), SeqCst);
+        // Whoever drives the clock sleeps until the cycles answer (D-118 C).
+        crate::bell::ring(self.word32(OFF_BELL));
     }
 }
 
@@ -377,84 +384,46 @@ pub fn request_within(
     let owner = u32::try_from(word64(OFF_PID).load(SeqCst)).map_err(|_| RequestError::NotAStatus)?;
     let alive = || proc::is_alive(owner, word64(OFF_START).load(SeqCst));
     let deadline = std::time::Instant::now() + timeout;
-    let pause = std::time::Duration::from_micros(200);
-    // The mailbox is held by one requester at a time: its pid and when it started.
-    let me = proc::own_pid();
-    let token = (u64::from(me) << 32) | (proc::start_time(me).unwrap_or(1) & 0xffff_ffff).max(1);
-    let claim = word64(OFF_CLAIM);
-    loop {
-        if !alive() {
-            return Err(RequestError::Dead);
-        }
-        match claim.compare_exchange(0, token, SeqCst, SeqCst) {
-            Ok(_) => break,
-            Err(holder) => {
-                // A holder that died is not waited for.
-                let pid = (holder >> 32) as u32;
-                let gone =
-                    proc::start_time(pid).map_or(true, |start| (start & 0xffff_ffff).max(1) != holder & 0xffff_ffff);
-                if gone && claim.compare_exchange(holder, token, SeqCst, SeqCst).is_ok() {
-                    break;
-                }
-            }
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err(RequestError::Busy);
-        }
-        std::thread::sleep(pause);
+    if !alive() {
+        return Err(RequestError::Dead);
     }
+    let bell = word32(OFF_BELL);
+    // The page is asked through by one requester at a time.
+    let claim = match Claim::take(word64(OFF_CLAIM), bell, deadline, alive) {
+        Waited::Got(claim) => claim,
+        Waited::Dead => return Err(RequestError::Dead),
+        Waited::Late => return Err(RequestError::Busy),
+    };
     let (state, result) = (word64(OFF_REQUEST_STATE), word64(OFF_RESULT));
     let outcome = (|| {
         // Never over a request being done (or left posted by a requester that died, which
         // the component will do): it is waited for, within the time of this one.
-        let seq = loop {
-            if let Some(seq) = crate::request::next(state) {
-                break seq;
-            }
-            if !alive() {
-                return Err(RequestError::Dead);
-            }
-            if std::time::Instant::now() >= deadline {
-                return Err(RequestError::Busy);
-            }
-            std::thread::sleep(pause);
+        let seq = match until(bell, deadline, alive, || crate::request::next(state)) {
+            Waited::Got(seq) => seq,
+            Waited::Dead => return Err(RequestError::Dead),
+            Waited::Late => return Err(RequestError::Busy),
         };
         crate::request::post(state, word64(OFF_REQUEST_CODE), seq, code);
-        loop {
-            if let Some(answered) = crate::request::answer(state, result, seq) {
-                return Ok(answered);
-            }
-            if !alive() {
-                return Err(RequestError::Dead);
-            }
-            if std::time::Instant::now() >= deadline {
-                break;
-            }
-            std::thread::sleep(pause);
+        match until(bell, deadline, alive, || crate::request::answer(state, result, seq)) {
+            Waited::Got(answered) => return Ok(answered),
+            Waited::Dead => return Err(RequestError::Dead),
+            Waited::Late => {}
         }
         // Out of time: taken back, unless the component is doing it.
         match crate::request::withdraw(state, result, seq) {
             crate::request::Withdrawn::Yes => Err(RequestError::Timeout),
             crate::request::Withdrawn::Answered(answered) => Ok(answered),
             crate::request::Withdrawn::Taken => {
-                let until = std::time::Instant::now() + grace;
-                loop {
-                    if let Some(answered) = crate::request::answer(state, result, seq) {
-                        return Ok(answered);
-                    }
-                    if !alive() {
-                        return Err(RequestError::Dead);
-                    }
-                    if std::time::Instant::now() >= until {
-                        return Err(RequestError::InProgress);
-                    }
-                    std::thread::sleep(pause);
+                let until_grace = std::time::Instant::now() + grace;
+                match until(bell, until_grace, alive, || crate::request::answer(state, result, seq)) {
+                    Waited::Got(answered) => Ok(answered),
+                    Waited::Dead => Err(RequestError::Dead),
+                    Waited::Late => Err(RequestError::InProgress),
                 }
             }
         }
     })();
-    // Released only if it is still ours.
-    let _ = claim.compare_exchange(token, 0, SeqCst, SeqCst);
+    drop(claim);
     outcome
 }
 
@@ -514,6 +483,11 @@ impl StatusWatch {
         proc::is_alive(self.pid, self.start)
     }
 
+    /// What the bell of the page says now: to compare in [`wait_rung`].
+    pub fn bell(&self) -> u32 {
+        self.map.word32(OFF_BELL).load(SeqCst)
+    }
+
     /// What the cycles last acknowledged: the sequence of the clock they saw, and when
     /// their next cycle is due. `None` while they are writing it, or before the first.
     pub fn acknowledged(&self) -> Option<(u32, i64)> {
@@ -522,6 +496,18 @@ impl StatusWatch {
         let seq = u32::try_from(seq).ok()?;
         (self.word64(OFF_ACK_SEQ) == u64::from(seq)).then_some((seq, next))
     }
+}
+
+/// Sleeps until the bell of one of `pages` no longer says what it said (each with the value
+/// [`StatusWatch::bell`] gave before looking), for at most `timeout`. Returns whether one rang;
+/// a page of a process that does not ring is found by looking again after `timeout`.
+pub fn wait_rung(pages: &[(&StatusWatch, u32)], timeout: std::time::Duration) -> bool {
+    let words: Vec<(&AtomicU32, u32)> = pages.iter().map(|(w, seen)| (w.map.word32(OFF_BELL), *seen)).collect();
+    if words.len() > crate::futex::WAIT_MANY_MAX {
+        std::thread::sleep(timeout.min(std::time::Duration::from_millis(1)));
+        return false;
+    }
+    crate::futex::wait_many(&words, timeout).unwrap_or(false)
 }
 
 /// A status file, as a reader finds it.

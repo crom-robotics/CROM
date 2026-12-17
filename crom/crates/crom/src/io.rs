@@ -837,6 +837,11 @@ impl RawIn {
         self.sources.has_writer()
     }
 
+    /// The directory of the store of its domain.
+    pub(crate) fn base(&self) -> &std::path::Path {
+        &self.base
+    }
+
     /// How many live writers the topic has, as of the last look.
     pub(crate) fn writers(&self) -> usize {
         self.sources.writers()

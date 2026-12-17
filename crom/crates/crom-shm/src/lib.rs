@@ -104,6 +104,7 @@
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+mod bell;
 pub mod blackbox;
 pub mod boxring;
 pub mod env;
@@ -218,7 +219,7 @@ pub use reader::{Held, Reader, Sample};
 pub use registry::reclaim_dead_readers;
 #[cfg(not(loom))]
 pub use status::{
-    read_status, request, request_within, scan_status, CycleStatus, RequestError, StatusInfo, StatusWatch,
+    read_status, request, request_within, scan_status, wait_rung, CycleStatus, RequestError, StatusInfo, StatusWatch,
     StatusWriter, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED, MAX_ROLE, MAX_STATUS_NAME,
 };
 #[cfg(not(loom))]

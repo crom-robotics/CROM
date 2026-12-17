@@ -19,6 +19,7 @@
 //! Everything in the page is read and written through atomics, texts too (a word at a
 //! time, under a sequence number that is odd while they change).
 
+use crate::bell::{until, Claim, Waited};
 use crate::error::{Error, Result};
 use crate::map::Map;
 use crate::proc;
@@ -50,6 +51,10 @@ const OFF_SEQ: usize = 32;
 const OFF_RULES_N: usize = 40;
 const OFF_NODE: usize = 48; // a text: length, then words
 const TEXT_SIZE: usize = 8 + MAX_CONTROL_TEXT;
+
+// Rung by whoever answers and by a requester giving the page back (D-118), in room the
+// earlier versions left at zero: an old process that does not ring is still seen.
+const OFF_BELL: usize = 504;
 
 const OFF_RULES: usize = 512;
 const RULE_SIZE: usize = 1024;
@@ -393,6 +398,7 @@ impl Control {
         p.put(at + R_MESSAGE, MAX_MESSAGE, message);
         p.w64(at + R_CODE).store(code, SeqCst);
         p.w64(at + R_ANSWERED).store(seq, SeqCst);
+        crate::bell::ring(p.w32(OFF_BELL));
         self.seq() == seq
     }
 }
@@ -531,31 +537,15 @@ pub fn ask(
     let (page, owner, start) = open(path).map_err(ControlError::Io)?.ok_or(ControlError::NotAControl)?;
     let alive = || proc::is_alive(owner, start);
     let deadline = Instant::now() + timeout;
-    let pause = Duration::from_micros(200);
-    let me = proc::own_pid();
-    let token = (u64::from(me) << 32) | (proc::start_time(me).unwrap_or(1) & 0xffff_ffff).max(1);
-    let claim = page.w64(OFF_CLAIM);
-    loop {
-        if !alive() {
-            return Err(ControlError::Dead);
-        }
-        match claim.compare_exchange(0, token, SeqCst, SeqCst) {
-            Ok(_) => break,
-            Err(holder) => {
-                // A holder that died is not waited for.
-                let pid = (holder >> 32) as u32;
-                let gone =
-                    proc::start_time(pid).map_or(true, |start| (start & 0xffff_ffff).max(1) != holder & 0xffff_ffff);
-                if gone && claim.compare_exchange(holder, token, SeqCst, SeqCst).is_ok() {
-                    break;
-                }
-            }
-        }
-        if Instant::now() >= deadline {
-            return Err(ControlError::Busy);
-        }
-        std::thread::sleep(pause);
+    if !alive() {
+        return Err(ControlError::Dead);
     }
+    let bell = page.w32(OFF_BELL);
+    let claim = match Claim::take(page.w64(OFF_CLAIM), bell, deadline, alive) {
+        Waited::Got(claim) => claim,
+        Waited::Dead => return Err(ControlError::Dead),
+        Waited::Late => return Err(ControlError::Busy),
+    };
     let seq_word = page.w64(OFF_SEQ);
     // Odd while written: no port reads half a request.
     let before = seq_word.load(SeqCst) & !1;
@@ -580,12 +570,10 @@ pub fn ask(
             })
             .collect()
     };
-    let outcome = loop {
-        let now = answers(&page);
-        if now.iter().all(Option::is_some) || !alive() || Instant::now() >= deadline {
-            break now;
-        }
-        std::thread::sleep(pause);
+    let outcome = match until(bell, deadline, alive, || Some(answers(&page)).filter(|a| a.iter().all(Option::is_some)))
+    {
+        Waited::Got(all) => all,
+        Waited::Dead | Waited::Late => answers(&page),
     };
     let outcome = if outcome.iter().all(Option::is_some) {
         outcome
@@ -598,8 +586,7 @@ pub fn ask(
         // What was answered up to the last moment counts.
         answers(&page)
     };
-    // Released only if it is still ours.
-    let _ = claim.compare_exchange(token, 0, SeqCst, SeqCst);
+    drop(claim);
     if !alive() && outcome.iter().any(Option::is_none) {
         return Err(ControlError::Dead);
     }

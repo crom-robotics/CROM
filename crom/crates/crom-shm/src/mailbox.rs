@@ -18,6 +18,7 @@
 //! Nobody polls: a request rings one futex word, an answer another, and each side sleeps
 //! on its own (a daemon at rest does not wake for nothing, diseño §18.0b).
 
+use crate::bell::{ring, until, Claim, Waited};
 use crate::error::{Error, Result};
 use crate::futex;
 use crate::map::Map;
@@ -53,8 +54,6 @@ const OFF_NEXT: usize = 56;
 // an older daemon, which does not ring them: both sides then look again after a while.
 const OFF_ASK_BELL: usize = 64;
 const OFF_ANSWER_BELL: usize = 68;
-// How often a requester looks again while it waits: the owner may die or not ring.
-const ANSWER_LOOK: Duration = Duration::from_millis(50);
 // The number of the request while its text is being written: nobody reads half of it.
 const WRITING: u64 = u64::MAX;
 const OFF_REQUEST: usize = 4096;
@@ -220,11 +219,6 @@ fn answer_file(path: &Path, seq: u64) -> PathBuf {
     path.with_file_name(name)
 }
 
-fn ring(bell: &AtomicU32) {
-    bell.fetch_add(1, SeqCst);
-    futex::wake_all(bell);
-}
-
 impl Drop for Mailbox {
     fn drop(&mut self) {
         if let Some(left) = self.long.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -288,75 +282,49 @@ pub fn ask(
         return Err(MailboxError::Dead);
     }
     let deadline = Instant::now() + timeout;
-    let pause = Duration::from_micros(200);
-    let me = proc::own_pid();
-    let token = (u64::from(me) << 32) | (proc::start_time(me).unwrap_or(1) & 0xffff_ffff).max(1);
-    let claim = page.w64(OFF_CLAIM);
-    loop {
-        match claim.compare_exchange(0, token, SeqCst, SeqCst) {
-            Ok(_) => break,
-            Err(holder) => {
-                // A holder that died is not waited for.
-                let pid = (holder >> 32) as u32;
-                let gone =
-                    proc::start_time(pid).map_or(true, |start| (start & 0xffff_ffff).max(1) != holder & 0xffff_ffff);
-                if gone && claim.compare_exchange(holder, token, SeqCst, SeqCst).is_ok() {
-                    break;
-                }
-            }
-        }
-        if !alive() {
-            return Err(MailboxError::Dead);
-        }
-        if Instant::now() >= deadline {
-            return Err(MailboxError::Busy);
-        }
-        std::thread::sleep(pause);
-    }
+    let bell = page.w32(OFF_ANSWER_BELL);
+    let claim = match Claim::take(page.w64(OFF_CLAIM), bell, deadline, alive) {
+        Waited::Got(claim) => claim,
+        Waited::Dead => return Err(MailboxError::Dead),
+        Waited::Late => return Err(MailboxError::Busy),
+    };
     // Numbers only go up: what a requester that died left is not ours.
     let seq = page.w64(OFF_NEXT).fetch_add(1, SeqCst) + 1;
     page.w64(OFF_ASKED).store(WRITING, SeqCst);
     page.put(OFF_REQUEST, request);
     page.w64(OFF_ASKED).store(seq, SeqCst);
     ring(page.w32(OFF_ASK_BELL));
-    let bell = page.w32(OFF_ANSWER_BELL);
-    let outcome = loop {
-        let rung = bell.load(SeqCst);
-        if page.w64(OFF_ANSWERED).load(SeqCst) == seq {
-            let text = page.get(OFF_ANSWER);
-            break Ok(match page.w64(OFF_OK).load(SeqCst) {
-                DONE => Ok(text),
-                code @ (DONE_IN_FILE | FAILED_IN_FILE) => {
-                    // Only the file of this answer, next to the mailbox: nothing else is read.
-                    let file = answer_file(path, seq);
-                    let read = if Path::new(&text) == file {
-                        std::fs::read_to_string(&file).map_err(|e| format!("cannot read the answer: {e}"))
-                    } else {
-                        Err("the answer names a file that is not its own".to_string())
-                    };
-                    let _ = std::fs::remove_file(&file);
-                    match read {
-                        Ok(whole) if code == DONE_IN_FILE => Ok(whole),
-                        Ok(whole) => Err(whole),
-                        Err(e) => Err(e),
-                    }
+    let answered = until(bell, deadline, alive, || {
+        if page.w64(OFF_ANSWERED).load(SeqCst) != seq {
+            return None;
+        }
+        let text = page.get(OFF_ANSWER);
+        Some(match page.w64(OFF_OK).load(SeqCst) {
+            DONE => Ok(text),
+            code @ (DONE_IN_FILE | FAILED_IN_FILE) => {
+                // Only the file of this answer, next to the mailbox: nothing else is read.
+                let file = answer_file(path, seq);
+                let read = if Path::new(&text) == file {
+                    std::fs::read_to_string(&file).map_err(|e| format!("cannot read the answer: {e}"))
+                } else {
+                    Err("the answer names a file that is not its own".to_string())
+                };
+                let _ = std::fs::remove_file(&file);
+                match read {
+                    Ok(whole) if code == DONE_IN_FILE => Ok(whole),
+                    Ok(whole) => Err(whole),
+                    Err(e) => Err(e),
                 }
-                _ => Err(text),
-            });
-        }
-        if !alive() {
-            break Err(MailboxError::Dead);
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break Err(MailboxError::Timeout);
-        }
-        if futex::wait(bell, rung, left.min(ANSWER_LOOK)).is_err() {
-            std::thread::sleep(pause);
-        }
-    };
-    let _ = claim.compare_exchange(token, 0, SeqCst, SeqCst);
-    outcome
+            }
+            _ => Err(text),
+        })
+    });
+    drop(claim);
+    match answered {
+        Waited::Got(said) => Ok(said),
+        Waited::Dead => Err(MailboxError::Dead),
+        Waited::Late => Err(MailboxError::Timeout),
+    }
 }
 
 #[cfg(test)]
@@ -521,7 +489,8 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(20), "the bell woke the owner");
         worker.join().unwrap();
         assert_eq!(mb.page.w32(OFF_ASK_BELL).load(SeqCst), 3);
-        assert_eq!(mb.page.w32(OFF_ANSWER_BELL).load(SeqCst), 3);
+        // Each answer rings, and so does each requester giving the mailbox back (D-118).
+        assert_eq!(mb.page.w32(OFF_ANSWER_BELL).load(SeqCst), 6);
         drop(mb);
     }
 
@@ -548,7 +517,8 @@ mod tests {
         });
         assert_eq!(ask(&p, "new", Duration::from_secs(10)).unwrap(), Ok("re new".into()));
         worker.join().unwrap();
-        assert_eq!(mb.page.w32(OFF_ANSWER_BELL).load(SeqCst), 0);
+        // The owner never rang: only the requester, giving the mailbox back.
+        assert_eq!(mb.page.w32(OFF_ANSWER_BELL).load(SeqCst), 1);
         drop(mb);
     }
 

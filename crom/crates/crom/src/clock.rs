@@ -240,10 +240,12 @@ impl Lockstep {
     // Returns, for each, its number, its name and when its next cycle is due.
     fn answers(&mut self, stop: &dyn Fn() -> bool) -> Result<Option<Vec<Answer>>, Error> {
         let begun = Instant::now();
-        let mut spins = 0u32;
         loop {
             let Some(driver) = &self.driver else { return Ok(None) };
             let sequence = driver.state().sequence();
+            // The bells before looking: an answer that comes while looking is not slept over.
+            let bells: Vec<(&crom_shm::StatusWatch, u32)> =
+                self.watched.values().filter(|w| w.alive() && !w.stopped()).map(|w| (w, w.bell())).collect();
             let mut found = Vec::with_capacity(self.watched.len());
             let mut missing = None;
             for watch in self.watched.values().filter(|w| w.alive() && !w.stopped()) {
@@ -269,13 +271,9 @@ impl Lockstep {
                     ),
                 });
             }
-            // A moment for them to wake: first without leaving the processor.
-            spins += 1;
-            if spins < 200 {
-                std::hint::spin_loop();
-            } else {
-                std::thread::sleep(Duration::from_micros(50));
-            }
+            // Asleep until one of them answers (D-118 C); a look every 20 ms at most, for a
+            // stop, a cycle that died, or a process of before that does not ring.
+            crom_shm::wait_rung(&bells, Duration::from_millis(20));
         }
     }
 

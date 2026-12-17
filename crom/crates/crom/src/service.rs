@@ -43,6 +43,33 @@ pub(crate) const HEADER: usize = 16;
 pub(crate) const WAIT_SLICE: Duration = Duration::from_millis(50);
 
 /// A wait of a client ends at once when the process is being shut down.
+/// Waits until `ready` (a server came), `deadline`, or a shutdown (D-118 C): asleep on the
+/// bell of the domain, which rings when a slot comes or goes, instead of looking every few
+/// milliseconds; a look every [`LOOK`] at most, for a shutdown asked.
+pub(crate) fn wait_for_server(
+    base: &std::path::Path,
+    name: &str,
+    deadline: Instant,
+    mut ready: impl FnMut() -> bool,
+) -> Result<bool, Error> {
+    let epoch = crom_shm::Epoch::open(base).map_err(Error::Shm)?;
+    loop {
+        let seen = epoch.value();
+        if ready() {
+            return Ok(true);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(false);
+        }
+        interrupted(name)?;
+        epoch.wait(seen, left.min(LOOK)).map_err(Error::Shm)?;
+    }
+}
+
+// The longest a waiter sleeps without looking whether the process is asked to stop.
+const LOOK: Duration = Duration::from_millis(50);
+
 pub(crate) fn interrupted(name: &str) -> Result<(), Error> {
     if crate::shutdown::requested() {
         return Err(Error::Unanswered { name: name.to_string(), reason: "the process is shutting down".to_string() });
@@ -417,6 +444,19 @@ impl BytesClient {
         Ok(())
     }
 
+    /// Waits until a server of the service is there, or `deadline`: whether one is. Asleep
+    /// until a slot of the domain comes or goes, not looking again and again. Not for a step.
+    pub fn wait_for_server(&mut self, deadline: Instant) -> Result<bool, Error> {
+        let base = self.replies.base().to_path_buf();
+        let name = self.movable.name().to_string();
+        wait_for_server(&base, &name, deadline, || self.server_ready())
+    }
+
+    // The directory of the store of its domain: where its bell is.
+    pub(crate) fn base(&self) -> &std::path::Path {
+        self.replies.base()
+    }
+
     /// Whether a server of the service is there.
     pub fn server_ready(&mut self) -> bool {
         self.outside();
@@ -486,12 +526,8 @@ impl BytesClient {
         crate::run::may_wait(self.movable.name(), "ask()", "call() and, in a later cycle, answer()")?;
         let deadline = Instant::now() + timeout;
         let unanswered = |name: &str, reason: String| Error::Unanswered { name: name.to_string(), reason };
-        while !self.server_ready() {
-            if Instant::now() >= deadline {
-                return Err(unanswered(self.movable.name(), format!("nobody serves it (waited {:?})", timeout)));
-            }
-            interrupted(self.movable.name())?;
-            std::thread::sleep(Duration::from_millis(2).min(deadline.saturating_duration_since(Instant::now())));
+        if !self.wait_for_server(deadline)? {
+            return Err(unanswered(self.movable.name(), format!("nobody serves it (waited {:?})", timeout)));
         }
         let number = self.call(request)?;
         loop {

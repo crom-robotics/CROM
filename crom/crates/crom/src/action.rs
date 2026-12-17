@@ -684,15 +684,13 @@ impl BytesActionClient {
     ) -> Result<(GoalStatus, &[u8]), Error> {
         crate::run::may_wait(&self.name, "ask()", "send() and, in the cycles that follow, feedback() and result()")?;
         let deadline = Instant::now() + timeout;
-        while !self.server_ready() {
-            if Instant::now() >= deadline {
-                return Err(Error::Unanswered {
-                    name: self.name.clone(),
-                    reason: format!("nobody serves it (waited {timeout:?})"),
-                });
-            }
-            crate::service::interrupted(&self.name)?;
-            std::thread::sleep(Duration::from_millis(2).min(deadline.saturating_duration_since(Instant::now())));
+        let base = self.send_goal.base().to_path_buf();
+        let name = self.name.clone();
+        if !crate::service::wait_for_server(&base, &name, deadline, || self.server_ready())? {
+            return Err(Error::Unanswered {
+                name: self.name.clone(),
+                reason: format!("nobody serves it (waited {timeout:?})"),
+            });
         }
         self.send(goal)?;
         loop {
