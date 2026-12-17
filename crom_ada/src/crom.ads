@@ -161,6 +161,10 @@ package Crom is
    --  What its main cycles last made of it (or those of the component it follows).
    function State (C : Component) return Lifecycle_State;
 
+   --  How many times the system reached another mode (D-121): to see, outside a cycle,
+   --  whether it moved since an earlier look. A step asks Mode_Changed.
+   function Mode_Epoch (C : Component) return Interfaces.Unsigned_32;
+
    --  The changes of state.
    --  Error is the error processing of ROS 2, after a fault (see Miss): accepted, the
    --  component is unconfigured; refused, finalized. It is never asked for with Make.
@@ -341,6 +345,10 @@ package Crom is
    --  source, or a jump back): what the step keeps with stamps of the time before is
    --  forgotten here.
    function Time_Reset (C : Cycle) return Boolean;
+
+   --  Whether the system reached another mode since the step before (D-121): what the step
+   --  computed for the mode before (a plan, a window of measures) is of another mode.
+   function Mode_Changed (C : Cycle) return Boolean;
 
    --  Makes this cycle the last one.
    procedure Stop (C : in out Cycle);
@@ -523,6 +531,7 @@ private
       Now_Ns : Interfaces.Integer_64 := 0;
       Late   : Duration := 0.0;
       Reset  : Boolean := False;
+      Moved  : Boolean := False;
    end record;
 
    --  For the children of this package: the handle of a component, and the exception

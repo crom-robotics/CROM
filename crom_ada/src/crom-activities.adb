@@ -109,7 +109,8 @@ package body Crom.Activities is
             Number  => T.Cycle,
             Now_Ns  => T.Now_Ns,
             Late    => To_Duration (T.Late_Ns),
-            Reset   => T.Time_Reset /= 0);
+            Reset   => T.Time_Reset /= 0,
+            Moved   => T.Mode_Changed /= 0);
       begin
          K.Step.On_Step (Context);
       end;

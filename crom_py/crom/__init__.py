@@ -1750,6 +1750,11 @@ class Component(_Handle):
         """Namespace of the component."""
         return _lib.lib.crom_component_namespace(self._get()).decode()
 
+    def mode_epoch(self):
+        """How many times the system reached another mode: to see, outside a cycle,
+        whether it moved since an earlier look. A step reads ``cycle.mode_changed``."""
+        return _lib.lib.crom_component_mode_epoch(self._get())
+
     @property
     def state(self):
         """Where the component is in its life.
@@ -2132,6 +2137,9 @@ class Cycle:
         #: source, or a jump back): what the step keeps with stamps of the time before is
         #: forgotten here.
         self.time_reset = bool(tick.time_reset)
+        #: Whether the system reached another mode since the step before: what the step
+        #: computed for the mode before (a plan, a window of measures) is of another mode.
+        self.mode_changed = bool(tick.mode_changed)
 
     # How it is stopped and traced: a cycle of its own, or a step the core calls (D-87).
     _stop_fn = staticmethod(lambda pointer: _lib.lib.crom_cycle_stop(pointer))

@@ -24,7 +24,7 @@ package body Crom is
    use type System.Address;
    use type Interfaces.Integer_64;
 
-   ABI_Version : constant := 19;
+   ABI_Version : constant := 20;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -263,6 +263,8 @@ package body Crom is
 
    function Time_Reset (C : Cycle) return Boolean is (C.Reset);
 
+   function Mode_Changed (C : Cycle) return Boolean is (C.Moved);
+
    ----------
    -- Time --
    ----------
@@ -360,7 +362,7 @@ package body Crom is
       Count    : constant Interfaces.C.size_t := Interfaces.C.size_t (Inputs.Count);
       Settings : aliased Crom.C.Schedule;
       Handle   : aliased System.Address := System.Null_Address;
-      Tick     : aliased Crom.C.Tick := (0, 0, 0, 0, 0, 0);
+      Tick     : aliased Crom.C.Tick := (0, 0, 0, 0, 0, 0, 0);
       Result   : aliased Crom.C.Run_Report := (0, 0, 0, 0, 0, 0, 0, 0, 0);
    begin
       --  Whether it makes sense is the library's to say (crom_schedule_check, below).
@@ -403,7 +405,8 @@ package body Crom is
                      Number  => Tick.Cycle,
                      Now_Ns  => Tick.Now_Ns,
                      Late    => To_Duration (Tick.Late_Ns),
-                     Reset   => Tick.Time_Reset /= 0);
+                     Reset   => Tick.Time_Reset /= 0,
+                     Moved   => Tick.Mode_Changed /= 0);
                   Ignored : Interfaces.C.int;
                begin
                   Step (Context);
@@ -504,6 +507,9 @@ package body Crom is
 
    Transition_Codes : constant array (Transition) of Interfaces.Integer_32 :=
      (Configure => 1, Cleanup => 2, Activate => 3, Deactivate => 4, Shutdown => 5, Error => 60);
+
+   function Mode_Epoch (C : Component) return Interfaces.Unsigned_32 is
+     (Crom.C.Component_Mode_Epoch (Handle_Of (C)));
 
    function State (C : Component) return Lifecycle_State is
       Now : aliased Interfaces.Integer_32 := 0;
@@ -768,6 +774,7 @@ package body Crom is
       Field ("crom_tick_t.now_ns", R9.Now_Ns'Position, R9.Now_Ns'Size / 8);
       Field ("crom_tick_t.late_ns", R9.Late_Ns'Position, R9.Late_Ns'Size / 8);
       Field ("crom_tick_t.time_reset", R9.Time_Reset'Position, R9.Time_Reset'Size / 8);
+      Field ("crom_tick_t.mode_changed", R9.Mode_Changed'Position, R9.Mode_Changed'Size / 8);
       Size ("crom_run_report_t", C.Run_Report'Object_Size / 8, C.Run_Report'Alignment);
       Field ("crom_run_report_t.stop", R10.Stop'Position, R10.Stop'Size / 8);
       Field ("crom_run_report_t.steps", R10.Steps'Position, R10.Steps'Size / 8);

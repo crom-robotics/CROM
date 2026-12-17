@@ -385,9 +385,10 @@ The `modes:` of a system file ([deploy](deploy.md#modes-of-the-system-modes)), k
 daemon of this computer. `crom mode load [<file>]` runs `crom check` first and gives them
 to the domain only if they fit; the daemon goes to the initial mode at once. `crom mode`
 says the mode it is in, why, and every mode; `crom ps` says it in its first line. `crom
-mode set <mode>` asks for a change and waits to say how it went: reached, or not reached
-and why (a failure goes to the safe mode, and says which component did not follow and
-where each one stayed); it exits with an error when the mode asked for is not the one
+mode set <mode> [--because WHY]` asks for a change and waits to say how it went: reached,
+or not reached and why (a failure goes to the fallback of the mode, or to the safe mode, and
+says which component did not follow and where each one stayed); `--because` goes into the
+cause, the log and the history; it exits with an error when the mode asked for is not the one
 reached. Up is only by request; rules only go down. `crom mode log` shows the last 20
 changes (`--all`, `-f` to follow): when, from and to, why, how it ended and how long it
 took. `crom mode clear` takes the modes away; the components are left as they are. The

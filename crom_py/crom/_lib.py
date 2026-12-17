@@ -19,7 +19,7 @@ import enum
 import math
 import os
 
-ABI_VERSION = 19
+ABI_VERSION = 20
 
 
 class Status(enum.IntEnum):
@@ -108,6 +108,7 @@ class CTick(ctypes.Structure):
         ('now_ns', ctypes.c_int64),
         ('late_ns', ctypes.c_int64),
         ('time_reset', ctypes.c_int32),
+        ('mode_changed', ctypes.c_int32),
     ]
 
 
@@ -243,6 +244,7 @@ def _declare(lib):
         'crom_component_state': (c.c_int, [void_p, c.POINTER(c.c_int32)]),
         'crom_component_name': (c.c_char_p, [void_p]),
         'crom_component_namespace': (c.c_char_p, [void_p]),
+        'crom_component_mode_epoch': (c.c_uint32, [void_p]),
         'crom_component_create_with': (c.c_int, [
             char_p, char_p, c.POINTER(c.c_char_p), c.c_size_t, out_ptr]),
         'crom_component_destroy': (None, [void_p]),
@@ -257,9 +259,10 @@ def _declare(lib):
         'crom_modes_status': (c.c_int, [void_p, void_p, void_p]),
         'crom_modes_history': (c.c_int, [void_p, c.c_size_t, void_p, void_p, void_p]),
         'crom_modes_answer_free': (None, [void_p]),
-        'crom_modes_set': (c.c_int, [void_p, char_p, out_ptr]),
-        'crom_mode_request_outcome': (c.c_int, [void_p, c.POINTER(c.c_int32), void_p, void_p]),
-        'crom_mode_request_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_int32), void_p, void_p]),
+        'crom_modes_set': (c.c_int, [void_p, char_p, char_p, out_ptr]),
+        'crom_mode_request_outcome': (c.c_int, [void_p, c.POINTER(c.c_int32), void_p, void_p, c.POINTER(c.c_int32)]),
+        'crom_mode_request_wait': (c.c_int, [
+            void_p, c.c_int64, c.POINTER(c.c_int32), void_p, void_p, c.POINTER(c.c_int32)]),
         'crom_mode_request_destroy': (None, [void_p]),
         'crom_connect_in': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
         'crom_connect_out': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),

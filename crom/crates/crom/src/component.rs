@@ -344,6 +344,12 @@ impl<S: Source> Component<S> {
         &self.domain
     }
 
+    /// How many times the system reached another mode (D-121): to see, outside a cycle,
+    /// whether it moved since an earlier look. A step asks [`crate::Ctx::mode_changed`].
+    pub fn mode_epoch(&self) -> u32 {
+        crate::record::bell(self.domain.shm_dir()).map_or(0, |bell| bell.mode())
+    }
+
     /// The modes of the system, to see, follow and change them (D-105). Made before the
     /// component runs: it has a thread of its own, which sends what is asked inside a step.
     pub fn modes(&self) -> Result<crate::modes::Modes, Error> {

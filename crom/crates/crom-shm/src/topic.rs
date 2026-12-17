@@ -220,6 +220,23 @@ impl Epoch {
         self.faults_word().fetch_add(1, SeqCst);
     }
 
+    // The mode epoch (D-121): the daemon moves it each time it reaches a mode. Zero in a
+    // file of before, which nobody moves.
+    fn mode_word(&self) -> &AtomicU32 {
+        self.map.word32(12)
+    }
+
+    /// How many times the domain reached a mode: one load, no system call.
+    #[must_use]
+    pub fn mode(&self) -> u32 {
+        self.mode_word().load(SeqCst)
+    }
+
+    /// Says the domain reached a mode.
+    pub fn bump_mode(&self) {
+        self.mode_word().fetch_add(1, SeqCst);
+    }
+
     /// `timeout`. Returns whether it rang.
     pub fn wait_daemon(&self, seen: u32, stop: Option<&Stop>, timeout: Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;

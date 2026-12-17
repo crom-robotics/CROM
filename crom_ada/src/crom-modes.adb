@@ -152,10 +152,15 @@ package body Crom.Modes is
          raise;
    end History;
 
-   procedure Set (M : Modes; Mode : String; R : in out Request'Class) is
+   procedure Set (M : Modes; Mode : String; R : in out Request'Class; Reason : String := "") is
       Handle : aliased System.Address := System.Null_Address;
+      Why    : aliased Interfaces.C.char_array := To_C (Reason, "reason");
    begin
-      Check (Integer (Crom.C.Modes_Set (M.Handle, To_C (Mode, "mode"), Handle'Access)));
+      Check
+        (Integer
+           (Crom.C.Modes_Set
+              (M.Handle, To_C (Mode, "mode"), (if Reason = "" then System.Null_Address else Why'Address),
+               Handle'Access)));
       if R.Handle /= System.Null_Address then
          Crom.C.Mode_Request_Destroy (R.Handle);
       end if;
@@ -167,15 +172,18 @@ package body Crom.Modes is
       Code : aliased Integer_32 := 0;
       Now  : aliased Interfaces.C.Strings.chars_ptr := Interfaces.C.Strings.Null_Ptr;
       Why  : aliased Interfaces.C.Strings.chars_ptr := Interfaces.C.Strings.Null_Ptr;
+      How  : aliased Integer_32 := 0;
    begin
       if Waiting then
-         Check (Integer (Crom.C.Mode_Request_Wait (R.Handle, Wait_Ns, Code'Access, Now'Access, Why'Access)));
+         Check
+           (Integer (Crom.C.Mode_Request_Wait (R.Handle, Wait_Ns, Code'Access, Now'Access, Why'Access, How'Access)));
       else
-         Check (Integer (Crom.C.Mode_Request_Outcome (R.Handle, Code'Access, Now'Access, Why'Access)));
+         Check (Integer (Crom.C.Mode_Request_Outcome (R.Handle, Code'Access, Now'Access, Why'Access, How'Access)));
       end if;
       declare
+         Kind   : constant Failure := (if How in 0 .. 4 then Failure'Val (Integer (How)) else Failed);
          Result : constant Outcome :=
-           (Ended => Code /= 0, Reached => Code = 1, Now => Text (Now), Why => Text (Why));
+           (Ended => Code /= 0, Reached => Code = 1, Now => Text (Now), Why => Text (Why), How => Kind);
       begin
          if Now /= Interfaces.C.Strings.Null_Ptr then
             Crom.C.String_Free (Now);

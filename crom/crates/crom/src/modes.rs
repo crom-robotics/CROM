@@ -21,7 +21,7 @@
 //! `mode <name>`; `active <mode> <component>` (in the order they are activated: whoever
 //! writes before whoever reads); `param <mode> <component> <name> <value>`; `initial
 //! <mode>`; `safe <mode>`; `within <ns>`; `lost <component> <mode>`; `stale <topic> <ns>
-//! <mode>`.
+//! <mode>`; since version 2, `fallback <mode> <mode>` and `settle <ns>` (D-121).
 
 use crom_core::domain::Domain;
 use crom_core::record::{self, Writer};
@@ -41,6 +41,8 @@ pub struct Mode {
     pub active: Vec<String>,
     /// The parameters it gives: component, name and value (as in a parameter file).
     pub parameters: Vec<(String, String, String)>,
+    /// Where a failed change to it goes, a safer mode; `None`: the safe mode (D-121).
+    pub fallback: Option<String>,
 }
 
 /// What makes the daemon go to a safer mode by itself.
@@ -83,6 +85,8 @@ pub struct Table {
     pub safe: String,
     /// How long a change may take.
     pub within: Duration,
+    /// How long after a mode is reached its rules wait before they act (D-121).
+    pub settle: Duration,
     /// The rules, in their order.
     pub rules: Vec<Rule>,
 }
@@ -91,6 +95,11 @@ impl Table {
     /// The mode called `name`.
     pub fn mode(&self, name: &str) -> Option<&Mode> {
         self.modes.iter().find(|m| m.name == name)
+    }
+
+    /// Where a failed change to `name` goes: its fallback, or the safe mode.
+    pub fn fallback_of(&self, name: &str) -> &str {
+        self.mode(name).and_then(|m| m.fallback.as_deref()).unwrap_or(&self.safe)
     }
 
     /// Its place from the most capable (0): higher is safer.
@@ -123,9 +132,15 @@ impl Table {
             for (component, name, value) in &mode.parameters {
                 w.line(&["param", &mode.name, component, name, value]);
             }
+            if let Some(fallback) = &mode.fallback {
+                w.line(&["fallback", &mode.name, fallback]);
+            }
         }
         w.line(&["initial", &self.initial]).line(&["safe", &self.safe]);
         w.line(&["within", &self.within.as_nanos().to_string()]);
+        if !self.settle.is_zero() {
+            w.line(&["settle", &self.settle.as_nanos().to_string()]);
+        }
         for rule in &self.rules {
             match &rule.when {
                 Condition::Lost(component) => w.line(&["lost", component, &rule.go]),
@@ -141,6 +156,7 @@ impl Table {
         let (_, lines) = record::read(text, "modes", TABLE_VERSION).map_err(|e| e.where_why())?;
         let mut modes: Vec<Mode> = Vec::new();
         let (mut initial, mut safe, mut within, mut rules) = (None, None, WITHIN, Vec::new());
+        let mut settle = Duration::ZERO;
         for line in &lines {
             let n = line.number;
             let bad = || format!("line {n}: '{}' is not a fact of a table of modes", line.fields.join(" "));
@@ -164,6 +180,14 @@ impl Table {
                 ["initial", mode] => initial = Some(mode.to_string()),
                 ["safe", mode] => safe = Some(mode.to_string()),
                 ["within", ns] => within = nanos(ns)?,
+                ["settle", ns] => settle = nanos(ns)?,
+                ["fallback", mode, to] => {
+                    let mode = named(&mut modes, mode).ok_or_else(bad)?;
+                    if mode.fallback.is_some() {
+                        return Err(format!("line {n}: mode '{}' has two fallbacks", mode.name));
+                    }
+                    mode.fallback = Some(to.to_string());
+                }
                 ["lost", component, go] => {
                     rules.push(Rule { when: Condition::Lost(component.to_string()), go: go.to_string() })
                 }
@@ -179,6 +203,7 @@ impl Table {
             initial: initial.or(first).ok_or("a table of modes with no mode")?,
             safe: safe.or(last).unwrap_or_default(),
             within,
+            settle,
             rules,
             modes,
         };
@@ -208,6 +233,20 @@ impl Table {
             for (i, (component, name, _)) in mode.parameters.iter().enumerate() {
                 if mode.parameters[..i].iter().any(|(c, p, _)| c == component && p == name) {
                     return Err(format!("mode '{}': {component} gets {name} twice", mode.name));
+                }
+            }
+        }
+        // A fallback is a safer mode: the chain of fallbacks ends in the safe mode, never in
+        // a circle.
+        for (i, mode) in self.modes.iter().enumerate() {
+            if let Some(fallback) = &mode.fallback {
+                let to = rank(fallback, &format!("mode '{}': fallback", mode.name))?;
+                if to <= i {
+                    return Err(format!(
+                        "mode '{}': its fallback '{fallback}' is not a safer mode (the modes go from the most capable \
+                         to the safest)",
+                        mode.name
+                    ));
                 }
             }
         }
@@ -315,6 +354,36 @@ impl Phase {
     }
 }
 
+/// Why a change did not reach the mode asked for (D-121).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    /// A component refused, failed or was not there.
+    Failed,
+    /// A component did not take its transition in time, and it was withdrawn: it will never
+    /// happen (D-108).
+    Withdrawn,
+    /// A component took its transition and did not finish in time: it is still being made.
+    InProgress,
+    /// Another change was asked meanwhile.
+    Superseded,
+}
+
+impl How {
+    /// Its word.
+    pub fn word(self) -> &'static str {
+        match self {
+            How::Failed => "failed",
+            How::Withdrawn => "withdrawn",
+            How::InProgress => "in_progress",
+            How::Superseded => "superseded",
+        }
+    }
+
+    fn from_word(word: &str) -> Option<How> {
+        [How::Failed, How::Withdrawn, How::InProgress, How::Superseded].into_iter().find(|h| h.word() == word)
+    }
+}
+
 /// What the daemon says of the modes (`.cromd.mode`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
@@ -330,12 +399,17 @@ pub struct Status {
     pub cause: String,
     /// What failed, or what is missing to be in `asked`: one line each.
     pub missing: Vec<String>,
+    /// Why the change asked did not reach it, kept down the fallbacks (D-121).
+    pub how: Option<How>,
 }
+
+/// The version of the text of the status of the modes.
+const STATUS_VERSION: u32 = 2;
 
 impl Status {
     /// As the file holds it.
     pub fn encode(&self) -> String {
-        let mut w = Writer::new("mode-status", 1);
+        let mut w = Writer::new("mode-status", STATUS_VERSION);
         w.line(&["number", &self.number.to_string()])
             .line(&["asked", &self.asked])
             .line(&["reached", self.reached.as_deref().unwrap_or_default()])
@@ -343,6 +417,9 @@ impl Status {
             .line(&["cause", &self.cause]);
         for line in &self.missing {
             w.line(&["missing", line]);
+        }
+        if let Some(how) = self.how {
+            w.line(&["how", how.word()]);
         }
         w.finish()
     }
@@ -356,8 +433,9 @@ impl Status {
             phase: Phase::Changing,
             cause: String::new(),
             missing: Vec::new(),
+            how: None,
         };
-        let (_, lines) = record::read(text, "mode-status", 1).ok()?;
+        let (_, lines) = record::read(text, "mode-status", STATUS_VERSION).ok()?;
         for line in &lines {
             let [key, value] = line.fields.as_slice() else { return None };
             let value = value.as_str();
@@ -368,6 +446,7 @@ impl Status {
                 "phase" => status.phase = Phase::from_word(value)?,
                 "cause" => status.cause = value.to_string(),
                 "missing" => status.missing.push(value.to_string()),
+                "how" => status.how = Some(How::from_word(value)?),
                 _ => return None,
             }
         }
@@ -538,10 +617,13 @@ pub enum Outcome {
     Reached,
     /// It is not: the mode it is in (if any) and why.
     NotReached {
-        /// Where it is now (the safe mode, after a failure), if anywhere.
+        /// Where it is now (a fallback or the safe mode, after a failure), if anywhere.
         now: Option<String>,
         /// Why: what failed, or that another change was asked meanwhile.
         why: String,
+        /// What kind of reason it is: withdrawn (never happens) or in progress when time
+        /// ran out, a failure, or another change.
+        how: How,
     },
 }
 
@@ -553,19 +635,21 @@ pub fn outcome(status: Option<&Status>, mode: &str, number: u64) -> Option<Outco
         return Some(Outcome::NotReached {
             now: status.reached.clone(),
             why: format!("another change was asked meanwhile (to {})", status.asked),
+            how: How::Superseded,
         });
     }
+    let how = status.how.unwrap_or(How::Failed);
     match status.phase {
         Phase::Reached if status.asked == mode => Some(Outcome::Reached),
-        // It failed, and the safe mode was reached instead.
-        Phase::Reached => Some(Outcome::NotReached { now: Some(status.asked.clone()), why: status.cause.clone() }),
+        // It failed, and a fallback or the safe mode was reached instead.
+        Phase::Reached => Some(Outcome::NotReached { now: Some(status.asked.clone()), why: status.cause.clone(), how }),
         Phase::Failed => {
             let mut why = status.cause.clone();
             for line in &status.missing {
                 why.push_str("; ");
                 why.push_str(line);
             }
-            Some(Outcome::NotReached { now: status.reached.clone(), why })
+            Some(Outcome::NotReached { now: status.reached.clone(), why, how })
         }
         Phase::Changing => None,
     }
@@ -621,8 +705,8 @@ struct Shared {
 
 #[derive(Default)]
 struct Work {
-    // Requests to send: their key, machine and mode.
-    to_send: Vec<(u64, Option<String>, String)>,
+    // Requests to send: their key, machine, mode and who asks (with the reason, if given).
+    to_send: Vec<(u64, Option<String>, String, String)>,
     // What each request is: sent (its machine and number), and how it ended.
     sent: std::collections::BTreeMap<u64, Sent>,
     next: u64,
@@ -684,11 +768,23 @@ impl Modes {
 
     /// Asks for `mode`, without waiting (also inside a step): the request, to follow.
     pub fn set(&self, mode: &str) -> ModeRequest {
+        self.set_because(mode, "")
+    }
+
+    /// The same, saying why (D-121): the reason goes with who asks into the cause of the
+    /// change, `crom mode log` and the history, to link it with the records of whoever
+    /// decided it. At most [`MAX_REASON`] bytes; longer, the request fails and says so.
+    pub fn set_because(&self, mode: &str, reason: &str) -> ModeRequest {
         let mut work = self.shared.work.lock().unwrap_or_else(|e| e.into_inner());
         work.next += 1;
         let key = work.next;
-        work.to_send.push((key, self.machine.clone(), mode.to_string()));
-        work.sent.insert(key, Sent { mode: mode.to_string(), ..Sent::default() });
+        let mut sent = Sent { mode: mode.to_string(), ..Sent::default() };
+        if reason.len() > MAX_REASON {
+            sent.failed = Some(format!("the reason is {} bytes, longer than {MAX_REASON}", reason.len()));
+        } else {
+            work.to_send.push((key, self.machine.clone(), mode.to_string(), with_reason(&self.shared.by, reason)));
+        }
+        work.sent.insert(key, sent);
         drop(work);
         self.shared.woken.notify_all();
         ModeRequest { shared: Holder::new(&self.shared.0), key }
@@ -742,8 +838,8 @@ impl Shared {
                 .collect();
             drop(work);
             let mut sent = Vec::new();
-            for (key, machine, mode) in to_send {
-                sent.push((key, self.send(machine.as_deref(), &mode)));
+            for (key, machine, mode, by) in to_send {
+                sent.push((key, send(&self.domain, machine.as_deref(), &mode, &by)));
             }
             let mut ended = Vec::new();
             for (key, host, number, mode) in pending {
@@ -772,12 +868,20 @@ impl Shared {
         }
     }
 
-    fn send(&self, machine: Option<&str>, mode: &str) -> Result<(String, u64), String> {
-        send(&self.domain, machine, mode, &self.by)
-    }
-
     fn status_of(&self, host: &str) -> Option<Status> {
         look_of(&self.domain, host)?.status
+    }
+}
+
+/// The longest reason a change of mode may give, in bytes.
+pub const MAX_REASON: usize = 256;
+
+/// Who asks for a change, with the reason if one is given: `crom mode set (me@pc): why`.
+pub fn with_reason(by: &str, reason: &str) -> String {
+    if reason.is_empty() {
+        by.to_string()
+    } else {
+        format!("{by}: {reason}")
     }
 }
 
@@ -843,8 +947,8 @@ impl Outcome {
     pub fn text(&self, mode: &str) -> String {
         match self {
             Outcome::Reached => format!("{mode}: reached"),
-            Outcome::NotReached { now: Some(now), why } => format!("{mode}: not reached: in {now} ({why})"),
-            Outcome::NotReached { now: None, why } => format!("{mode}: not reached ({why})"),
+            Outcome::NotReached { now: Some(now), why, .. } => format!("{mode}: not reached: in {now} ({why})"),
+            Outcome::NotReached { now: None, why, .. } => format!("{mode}: not reached ({why})"),
         }
     }
 }
@@ -883,7 +987,7 @@ impl ModeRequest {
 }
 
 /// The version of the text of a table of modes (D-118).
-pub const TABLE_VERSION: u32 = 1;
+pub const TABLE_VERSION: u32 = 2;
 
 /// How many changes the history keeps.
 pub const LOG_KEPT: usize = 1000;
@@ -924,17 +1028,25 @@ mod tests {
                     name: "nominal".into(),
                     active: vec!["/camera".into(), "/lidar".into(), "/pilot".into()],
                     parameters: vec![("/pilot".into(), "max_speed".into(), "1.0".into())],
+                    fallback: Some("degraded".into()),
                 },
                 Mode {
                     name: "degraded".into(),
                     active: vec!["/lidar".into(), "/pilot".into()],
                     parameters: vec![("/pilot".into(), "max_speed".into(), "0.3".into())],
+                    fallback: None,
                 },
-                Mode { name: "safe_stop".into(), active: vec!["/lidar".into(), "/stopper".into()], parameters: vec![] },
+                Mode {
+                    name: "safe_stop".into(),
+                    active: vec!["/lidar".into(), "/stopper".into()],
+                    parameters: vec![],
+                    fallback: None,
+                },
             ],
             initial: "nominal".into(),
             safe: "safe_stop".into(),
             within: Duration::from_millis(500),
+            settle: Duration::ZERO,
             rules: vec![
                 Rule { when: Condition::Lost("/camera".into()), go: "degraded".into() },
                 Rule { when: Condition::Stale("/scan".into(), Duration::from_millis(300)), go: "safe_stop".into() },
@@ -991,6 +1103,32 @@ mod tests {
         bad("mode\ta\nwithin\t0\n", "needs some time");
         bad("mode\ta\nwithin\tsoon\n", "not a fact");
         bad("mode\ta\nwhat\n", "not a fact");
+        // A fallback is a safer mode that exists, and one per mode (D-121).
+        bad("mode\ta\nmode\tb\nfallback\tb\ta\n", "is not a safer mode");
+        bad("mode\ta\nmode\tb\nfallback\ta\ta\n", "is not a safer mode");
+        bad("mode\ta\nmode\tb\nfallback\ta\tz\n", "fallback: no mode 'z'");
+        bad("mode\ta\nmode\tb\nmode\tc\nfallback\ta\tb\nfallback\ta\tc\n", "two fallbacks");
+        bad("mode\ta\nfallback\tz\ta\n", "not a fact");
+        bad("mode\ta\nsettle\tsoon\n", "not a fact");
+    }
+
+    // Where a failed change goes (D-121): its fallback, or the safe mode; and the time the
+    // rules wait after a change, kept.
+    #[test]
+    fn a_failed_change_goes_to_the_fallback_or_to_the_safe_mode() {
+        let mut t = table();
+        assert_eq!(t.fallback_of("nominal"), "degraded");
+        assert_eq!(t.fallback_of("degraded"), "safe_stop");
+        assert_eq!(t.fallback_of("safe_stop"), "safe_stop");
+        assert_eq!(t.fallback_of("flying"), "safe_stop");
+        t.settle = Duration::from_millis(250);
+        let back = Table::decode(&t.encode()).unwrap();
+        assert_eq!(back, t);
+        assert_eq!(back.settle, Duration::from_millis(250));
+        // A table of version 1, before them, reads: no fallbacks, no settling.
+        let old = "crom-modes\t1\nmode\ta\nmode\tb\n";
+        let t = Table::decode(old).unwrap();
+        assert_eq!((t.fallback_of("a"), t.settle), ("b", Duration::ZERO));
     }
 
     #[test]
@@ -1027,9 +1165,18 @@ mod tests {
             phase: Phase::Failed,
             cause: "crom mode set\t(x)".into(),
             missing: vec!["/camera: activate refused".into(), "/pilot: inactive".into()],
+            how: Some(How::Withdrawn),
         };
         // Whole, tabs and all (D-118): it was cut before.
         assert_eq!(Status::decode(&s.encode()), Some(s.clone()));
+        // Each reason by its word; a status of version 1 has none.
+        for how in [How::Failed, How::Withdrawn, How::InProgress, How::Superseded] {
+            let s = Status { how: Some(how), ..s.clone() };
+            assert_eq!(Status::decode(&s.encode()).unwrap().how, Some(how));
+        }
+        let old = Status::decode("crom-mode-status\t1\nnumber\t1\nasked\tm\nphase\treached\n").unwrap();
+        assert_eq!(old.how, None);
+        assert_eq!(Status::decode("asked\tm\nhow\tmaybe\n"), None);
         assert_eq!(Status::decode("asked\tm\nphase\tlost\n"), None);
         assert_eq!(Status::decode("number\t1\n"), None);
         let e = Event {
@@ -1047,6 +1194,53 @@ mod tests {
         let back = Event::decode(&e.encode()).unwrap();
         assert_eq!(back.detail, ["x; y", "z"], "each detail whole");
         assert_eq!(Event::decode("1\t2\n"), None);
+    }
+
+    // How a request ended, as a program is told (D-121): reached; in a fallback because a
+    // transition was withdrawn or is in progress; failed; or another change came.
+    #[test]
+    fn a_request_is_told_what_kind_of_reason_kept_it_from_its_mode() {
+        let status = |number, asked: &str, phase, how| Status {
+            number,
+            asked: asked.into(),
+            reached: Some("degraded".into()),
+            phase,
+            cause: "failed going to nominal: /camera did not take activate in time".into(),
+            missing: vec![],
+            how,
+        };
+        assert_eq!(outcome(Some(&status(3, "nominal", Phase::Reached, None)), "nominal", 3), Some(Outcome::Reached));
+        assert_eq!(outcome(Some(&status(3, "nominal", Phase::Changing, None)), "nominal", 3), None);
+        assert_eq!(outcome(Some(&status(2, "nominal", Phase::Reached, None)), "nominal", 3), None, "not taken yet");
+        let ended = |s: Status| match outcome(Some(&s), "nominal", 3) {
+            Some(Outcome::NotReached { now, how, .. }) => (now, how),
+            other => panic!("{other:?}"),
+        };
+        let in_degraded = Some("degraded".to_string());
+        assert_eq!(
+            ended(status(3, "degraded", Phase::Reached, Some(How::Withdrawn))),
+            (in_degraded.clone(), How::Withdrawn)
+        );
+        assert_eq!(
+            ended(status(3, "degraded", Phase::Reached, Some(How::InProgress))),
+            (in_degraded.clone(), How::InProgress)
+        );
+        assert_eq!(ended(status(3, "nominal", Phase::Failed, None)), (in_degraded.clone(), How::Failed));
+        assert_eq!(ended(status(4, "degraded", Phase::Reached, None)), (in_degraded, How::Superseded));
+    }
+
+    // A reason goes with who asks; one too long fails the request at once (D-121).
+    #[test]
+    fn a_reason_goes_with_who_asks_and_one_too_long_is_refused() {
+        assert_eq!(with_reason("crom mode set (me@pc)", ""), "crom mode set (me@pc)");
+        assert_eq!(with_reason("planner", "camera lost"), "planner: camera lost");
+        let dir = std::env::temp_dir().join(format!("crom-modes-reason-{}", std::process::id()));
+        let modes = Modes::new(Domain::with_dir(9, &dir).unwrap(), "test".into()).unwrap();
+        let request = modes.set_because("safe", &"x".repeat(MAX_REASON + 1));
+        let e = request.outcome().unwrap_err().to_string();
+        assert!(e.contains("longer than 256"), "{e}");
+        drop((request, modes));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1084,6 +1278,7 @@ mod tests {
             phase: Phase::Reached,
             cause: "rule lost /camera: its process is gone".into(),
             missing: vec![],
+            how: None,
         };
         let event = Event {
             wall_ns: 5,

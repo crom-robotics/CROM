@@ -173,6 +173,7 @@ modes:
     parameters:
       /pilot:
         max_speed: 1.0
+    fallback: degraded      # a failed change to nominal goes here (safe if not said)
   degraded:
     active: [/lidar, /pilot]
     parameters:
@@ -181,8 +182,9 @@ modes:
   safe_stop:
     active: [/stopper]
   initial: nominal          # the first one if not said
-  safe: safe_stop           # the last one if not said: where any failure goes
+  safe: safe_stop           # the last one if not said: where any failure ends
   within: 500ms             # what a change may take
+  settle: 300ms             # after a change, the rules wait this long (0 if not said)
   when:                     # by themselves, only towards safer modes
     lost /camera: degraded
     stale /scan 300ms: safe_stop
@@ -191,8 +193,11 @@ modes:
 The daemon of the machine keeps them. A change deactivates first what leaves (in reverse
 order), then sets the parameters (judged by the component, as any other way), then
 activates what enters, whoever writes before whoever reads; all within `within`. If any
-step fails (a transition refused, a parameter refused, the time), it goes to the safe mode
-and says why; nothing is left half done without saying so. A rule goes down by itself when
+step fails (a transition refused, a parameter refused, the time), it goes to the `fallback`
+of the mode asked for, and from there down its fallbacks to the safe mode, saying why;
+nothing is left half done without saying so. A fallback is always a safer mode, so the
+chain ends in the safe mode. Right after a change the system settles: for `settle` the
+rules do not act, and a topic watched by `stale` is watched from then. A rule goes down by itself when
 a component of the current mode is **lost** (its process gone, not active any more, or
 stuck in its step) or a topic is **stale** (nothing new for so long); it never goes up:
 back up is asked (`crom mode set`). The safe mode should need nothing that can be lost: a

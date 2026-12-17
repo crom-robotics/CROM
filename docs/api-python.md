@@ -503,9 +503,13 @@ Example: `switchboard_py`.
 
 `modes = component.modes()` before the component runs (`machine='robot'` for another
 machine): a `crom.modes.Modes`. `names()`, `current()`, `status()` and `history()` ask the
-daemon: outside a step. `modes.set('degraded')` never waits, inside a step too: a
-`ModeRequest`, whose `outcome()` is `None` while the change is made and then an `Outcome`
-(`reached`, or `now` and `why`); `wait(seconds)` outside a step. Failures are `crom.Error`
+daemon: outside a step. `modes.set('degraded')` never waits, inside a step too
+(`set('degraded', 'why')` says why, for the log): a `ModeRequest`, whose `outcome()` is `None`
+while the change is made and then an `Outcome` (`reached`, or `now`, `why` and `how`:
+`'failed'`, `'withdrawn'` when a transition will never be made, `'in_progress'` when it is
+still being made, or `'superseded'`); `wait(seconds)` outside a step. A step reads
+`cycle.mode_changed`, true in its first step after the system reached another mode;
+`component.mode_epoch()` outside. Failures are `crom.Error`
 with `crom.Status.MODE`. Example: `mode_manager_py`.
 
 ## Lifetime and threads

@@ -2779,6 +2779,17 @@ TEST(Api, the_modes_of_the_system_from_a_program)
     EXPECT_EQ(e.status(), crom::Status::Mode);
     EXPECT_NE(std::string(e.what()).find("no mode 'flying'"), std::string::npos) << e.what();
   }
+  // A reason too long: the request fails at once, saying so (D-121).
+  auto too_long = modes.set("safe_stop", std::string(300, 'x'));
+  try {
+    too_long.wait(5s);
+    ADD_FAILURE() << "no exception";
+  } catch (const crom::Error & e) {
+    EXPECT_EQ(e.status(), crom::Status::Mode);
+    EXPECT_NE(std::string(e.what()).find("longer than 256"), std::string::npos) << e.what();
+  }
+  // Nothing moved the mode epoch: no mode was reached.
+  EXPECT_EQ(component.mode_epoch(), 0u);
   EXPECT_TRUE(modes.history().empty());
   EXPECT_EQ(status_of([&] {modes.set("");}), crom::Status::Argument);
   unsetenv("CROM_AUTOSTART");

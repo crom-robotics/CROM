@@ -722,6 +722,12 @@ impl Ctx<'_> {
         self.tick.time_reset
     }
 
+    /// Whether the system reached another mode since the step before (D-121): see
+    /// [`Tick::mode_changed`].
+    pub fn mode_changed(&self) -> bool {
+        self.tick.mode_changed
+    }
+
     /// Makes this cycle the last one.
     pub fn stop(&self) {
         self.stop.set(true);
@@ -801,6 +807,10 @@ pub struct Tick {
     /// a recording played from its start). What the step keeps with stamps of the time
     /// before (the last stamp, a filter, a history) is of another time: forget it here.
     pub time_reset: bool,
+    /// The system reached another mode since the step before (D-121): what the step
+    /// computed for the mode before (a plan, a window of measures) is of another mode.
+    /// Never after a change that failed back to the same mode.
+    pub mode_changed: bool,
 }
 
 /// What [`Cycle::begin`] found.
@@ -944,6 +954,10 @@ pub struct Cycle {
     over_budget: (Option<Instant>, u64, Duration),
     // The epoch of the time of the domain at the last step (D-101).
     step_epoch: Option<u32>,
+    // The mode epoch of the domain at the last step, and at the last look of the stale run
+    // (D-121).
+    step_mode: Option<u32>,
+    stale_mode: Option<u32>,
     // What the thread that looks for stuck steps sees of these (D-104).
     watched: Option<std::sync::Arc<crate::watch::Watched>>,
     reaction: Option<Transition>,
@@ -1107,6 +1121,8 @@ impl Cycle {
             locks: (0, 0, 0),
             over_budget: (None, 0, Duration::ZERO),
             step_epoch: None,
+            step_mode: None,
+            stale_mode: None,
             watched: None,
             reaction: None,
             daemon_bell: None,
@@ -1656,11 +1672,20 @@ impl Cycle {
                 "the time of the domain started again",
             );
         }
+        // Whether the system reached another mode since the last step (D-121): one load. Data
+        // that went stale during the change does not count against the new mode.
+        let mode = self.daemon_bell.as_ref().map(|b| b.mode());
+        let mode_changed = self.step_mode.is_some_and(|before| Some(before) != mode);
+        if self.stale_mode != mode {
+            self.stale_run = 0;
+            self.stale_mode = mode;
+        }
         let tick = Tick {
             cycle: self.number,
             now: self.clock.as_ref().map_or_else(|| Time::from_nanos(now_ns()), Clock::now),
             late,
             time_reset,
+            mode_changed,
         };
 
         // The picture of the inputs, and whether their contracts hold.
@@ -1694,6 +1719,8 @@ impl Cycle {
         }
         if state == PortState::Ready {
             self.stale_run = 0;
+            // Seen by a step only once it runs: a held cycle leaves it for the next step.
+            self.step_mode = mode;
             // A wait of before this step is not of it.
             drop(crate::guarded::take_wait());
             self.step = Some(Instant::now());
@@ -2012,6 +2039,7 @@ impl Cycle {
             now: self.clock.as_ref().map_or_else(|| Time::from_nanos(now_ns()), Clock::now),
             late,
             time_reset: false,
+            mode_changed: false,
         };
         self.report.held += 1;
         if let Some(trace) = &self.trace {

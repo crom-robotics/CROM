@@ -211,7 +211,7 @@ impl Keeper {
                             self.voice.say(Kind::Restart, crom::Level::Warn, &text);
                         }
                         Err(e) => {
-                            if let Action::GiveUp(why) = watch.failed(&e) {
+                            if let Action::GiveUp(why) = watch.failed(&e.to_string()) {
                                 self.lost(&component, &why);
                             }
                         }

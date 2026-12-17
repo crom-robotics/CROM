@@ -691,11 +691,12 @@ fn restart(node: &Yaml, errors: &mut Vec<String>) -> crom::supervise::Table {
 }
 
 // `modes:` (D-105): modes by name, from the most capable to the safest, each with what is
-// active and the parameters it gives; and `initial`, `safe`, `within` and the rules in
-// `when` (`lost /camera: degraded`, `stale /scan 300ms: safe_stop`).
+// active, the parameters it gives and where a failed change to it goes (`fallback`, D-121);
+// and `initial`, `safe`, `within`, `settle` and the rules in `when` (`lost /camera:
+// degraded`, `stale /scan 300ms: safe_stop`).
 fn modes(node: &Yaml, errors: &mut Vec<String>) -> Option<crom::modes::Table> {
     use crom::modes::{Condition, Mode, Rule, Table};
-    const SETTINGS: [&str; 4] = ["initial", "safe", "within", "when"];
+    const SETTINGS: [&str; 5] = ["initial", "safe", "within", "settle", "when"];
     let Yaml::Map(entries) = node else {
         errors.push("modes: expected modes by name, each with active and parameters".into());
         return None;
@@ -707,6 +708,7 @@ fn modes(node: &Yaml, errors: &mut Vec<String>) -> Option<crom::modes::Table> {
         initial: String::new(),
         safe: String::new(),
         within: crom::modes::WITHIN,
+        settle: std::time::Duration::ZERO,
         rules: Vec::new(),
     };
     let scalar = |key: &str, value: &Yaml, errors: &mut Vec<String>| match value {
@@ -726,13 +728,21 @@ fn modes(node: &Yaml, errors: &mut Vec<String>) -> Option<crom::modes::Table> {
                 Some(_) => errors.push("modes.within: not a duration, as 500ms".into()),
                 None => {}
             },
+            "settle" => match scalar(name, value, errors).map(|t| crate::check::duration(&t)) {
+                Some(Ok(d)) => table.settle = d,
+                Some(Err(_)) => errors.push("modes.settle: not a duration, as 300ms".into()),
+                None => {}
+            },
             "when" => when = Some(value),
             _ => {
                 let at = format!("modes.{name}");
                 if !is_name(name) {
                     errors.push(format!("{at}: a mode name may only have letters, digits, '_' and '-'"));
                 }
-                let Some(f) = Fields::new(&at, value, &["active", "parameters"], errors) else { continue };
+                let Some(f) = Fields::new(&at, value, &["active", "parameters", "fallback"], errors) else {
+                    continue;
+                };
+                let fallback = f.scalar("fallback", errors);
                 let active = f.list("active", errors);
                 for c in &active {
                     if !full(c) {
@@ -772,7 +782,7 @@ fn modes(node: &Yaml, errors: &mut Vec<String>) -> Option<crom::modes::Table> {
                     }
                     Some(_) => errors.push(format!("{at}.parameters: expected components, each with its parameters")),
                 }
-                table.modes.push(Mode { name: name.clone(), active, parameters });
+                table.modes.push(Mode { name: name.clone(), active, parameters, fallback });
             }
         }
     }

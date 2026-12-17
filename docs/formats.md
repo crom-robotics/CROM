@@ -51,14 +51,14 @@ memory), so a domain runs one version of them, as it runs one version of the sto
 
 | Text | Kind | Version | Written by, read by |
 |---|---|---|---|
-| Modes (`.modes`) | `modes` | 1 | `crom mode load`, cromd |
+| Modes (`.modes`) | `modes` | 2 (fallbacks, settle) | `crom mode load`, cromd |
 | Restarts (`.restart`) | `restart` | 1 | `crom restart load`, cromd |
 | Schedule (`.schedule`, `CROM_SCHEDULE`) | `schedule` | 1 | `crom schedule set` / a release, components |
 | Signed topics (`.integrity`, `crom.integrity`) | `integrity` | 1 | `crom deploy` / cromd, components |
 | Black box (`.blackbox`) | `blackbox` | 1 | `crom blackbox on` / cromd, components |
 | Faults (shared memory page) | `faults` | 1 | `crom fault`, components |
 | Mode asked (`.cromd.mode_request`) | `mode-request` | 1 | `crom mode set`, cromd |
-| Mode said (`.cromd.mode`) | `mode-status` | 1 | cromd, `crom mode` |
+| Mode said (`.cromd.mode`) | `mode-status` | 2 (how a change failed) | cromd, `crom mode` |
 | Restarts said (`.cromd.restart`) | `restart-said` | 1 | cromd, `crom ps`, `crom restart` |
 | Network said (`.cromd.network`) | `daemon-network` | 1 | cromd, `crom daemon`, `crom why` |
 | Clock said (`.cromd.clock`) | `daemon-clock` | 1 | cromd, `crom clock` |

@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 19u
+#define CROM_ABI_VERSION 20u
 
 /* Every wait of this interface (`timeout_ns`, `wait_ns`) is from 0 (do not wait) to
  * CROM_WAIT_FOREVER (no limit); a negative one is CROM_ERR_ARGUMENT, never "do not wait". */
@@ -225,6 +225,9 @@ crom_status_t crom_component_state(crom_component_t * component, int32_t * state
  * while the component lives; an empty string for a null handle. */
 const char * crom_component_name(const crom_component_t * component);
 const char * crom_component_namespace(const crom_component_t * component);
+/* How many times the system reached another mode (D-121), to compare with an earlier look
+ * outside a cycle (a step reads tick.mode_changed); 0 for a null handle. */
+uint32_t crom_component_mode_epoch(const crom_component_t * component);
 
 /* Its inputs and outputs keep working and are destroyed on their own. */
 void crom_component_destroy(crom_component_t * component);
@@ -330,6 +333,13 @@ typedef struct crom_modes_answer_t crom_modes_answer_t;
 #define CROM_MODE_CHANGING 0
 #define CROM_MODE_REACHED 1
 #define CROM_MODE_FAILED 2
+/* Why a change failed (D-121): a component refused, failed or was not there; a transition
+ * was not taken in time and was withdrawn (it will never be made); one was taken and did
+ * not finish in time (it is being made); or another change was asked meanwhile. */
+#define CROM_MODE_HOW_FAILED 1
+#define CROM_MODE_HOW_WITHDRAWN 2
+#define CROM_MODE_HOW_IN_PROGRESS 3
+#define CROM_MODE_HOW_SUPERSEDED 4
 
 /* What the daemon says of the modes. `reached` is NULL when no mode was reached; `names`
  * are the modes, from the most capable to the safest. */
@@ -379,19 +389,23 @@ crom_status_t crom_modes_history(
 /* Frees an answer and everything it handed out. NULL does nothing. */
 void crom_modes_answer_free(crom_modes_answer_t * answer);
 
-/* Asks for `mode`, never waiting: the request, to follow. */
-crom_status_t crom_modes_set(crom_modes_t * modes, const char * mode, crom_mode_request_t ** request);
+/* Asks for `mode`, never waiting: the request, to follow. `reason` (NULL for none, at most
+ * 256 bytes) goes into the cause of the change, `crom mode log` and the history (D-121). */
+crom_status_t crom_modes_set(
+  crom_modes_t * modes, const char * mode, const char * reason, crom_mode_request_t ** request);
 
 /* How it ended, never waiting: `phase` CROM_MODE_CHANGING while it is made; REACHED; or
- * FAILED with `now` (the mode it is in, NULL for none) and `why`, to free with
- * crom_string_free(). CROM_ERR_MODE if it could not even be asked (no modes, no such
+ * FAILED with `now` (the mode it is in, NULL for none: a fallback or the safe mode after
+ * a failure), `why`, to free with crom_string_free(), and `how` (CROM_MODE_HOW_*; may be
+ * NULL; 0 unless FAILED). CROM_ERR_MODE if it could not even be asked (no modes, no such
  * mode, no daemon), and crom_last_error() says why. */
-crom_status_t crom_mode_request_outcome(crom_mode_request_t * request, int32_t * phase, char ** now, char ** why);
+crom_status_t crom_mode_request_outcome(
+  crom_mode_request_t * request, int32_t * phase, char ** now, char ** why, int32_t * how);
 
 /* Waits at most `timeout_ns` for how it ended (outside a step), and says it as
  * crom_mode_request_outcome() does; CROM_ERR_MODE if no answer came in time. */
 crom_status_t crom_mode_request_wait(
-  crom_mode_request_t * request, int64_t timeout_ns, int32_t * phase, char ** now, char ** why);
+  crom_mode_request_t * request, int64_t timeout_ns, int32_t * phase, char ** now, char ** why, int32_t * how);
 
 /* Destroys the request (the change goes on). NULL does nothing. */
 void crom_mode_request_destroy(crom_mode_request_t * request);
@@ -660,6 +674,10 @@ typedef struct crom_tick_t
    * recording played from its start). What the step keeps with stamps of the time before
    * is of another time: forget it then. 0 otherwise. */
   int32_t time_reset;
+  /* 1 if the system reached another mode since the step before (D-121): what the step
+   * computed for the mode before (a plan, a window of measures) is of another mode. Never
+   * after a change that failed back to the same mode. 0 otherwise. */
+  int32_t mode_changed;
 } crom_tick_t;
 
 /* What happened during the cycles so far. */

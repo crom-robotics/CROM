@@ -367,6 +367,7 @@ fn table(t: &crom::modes::Table) -> Value {
                             .collect(),
                     ),
                 ),
+                ("fallback", Value::Str(t.fallback_of(&m.name).to_string())),
             ])
         })
         .collect();
@@ -380,6 +381,7 @@ fn table(t: &crom::modes::Table) -> Value {
         ("initial", Value::Str(t.initial.clone())),
         ("safe", Value::Str(t.safe.clone())),
         ("within_ms", Value::Int(i64::try_from(t.within.as_millis()).unwrap_or(i64::MAX))),
+        ("settle_ms", Value::Int(i64::try_from(t.settle.as_millis()).unwrap_or(i64::MAX))),
         ("rules", Value::List(rules)),
     ])
 }

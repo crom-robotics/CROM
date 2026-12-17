@@ -109,6 +109,9 @@ private package Crom.C is
    function Component_State (Component : System.Address; State : access Integer_32) return int
      with Import, Convention => C, External_Name => "crom_component_state";
 
+   function Component_Mode_Epoch (Component : System.Address) return Unsigned_32
+     with Import, Convention => C, External_Name => "crom_component_mode_epoch";
+
    function Connect_In
      (Component : System.Address;
       Topic     : char_array;
@@ -235,6 +238,7 @@ private package Crom.C is
       Now_Ns  : Integer_64;
       Late_Ns : Integer_64;
       Time_Reset : Integer_32;
+      Mode_Changed : Integer_32;
    end record
      with Convention => C;
 
@@ -583,14 +587,16 @@ private package Crom.C is
    procedure Modes_Answer_Free (Answer : System.Address)
      with Import, Convention => C, External_Name => "crom_modes_answer_free";
 
-   function Modes_Set (Modes : System.Address; Mode : char_array; Request : access System.Address) return int
+   function Modes_Set
+     (Modes : System.Address; Mode : char_array; Reason : System.Address; Request : access System.Address) return int
      with Import, Convention => C, External_Name => "crom_modes_set";
 
    function Mode_Request_Outcome
      (Request : System.Address;
       Phase   : access Integer_32;
       Now     : access Strings.chars_ptr;
-      Why     : access Strings.chars_ptr) return int
+      Why     : access Strings.chars_ptr;
+      How     : access Integer_32) return int
      with Import, Convention => C, External_Name => "crom_mode_request_outcome";
 
    function Mode_Request_Wait
@@ -598,7 +604,8 @@ private package Crom.C is
       Timeout_Ns : Integer_64;
       Phase      : access Integer_32;
       Now        : access Strings.chars_ptr;
-      Why        : access Strings.chars_ptr) return int
+      Why        : access Strings.chars_ptr;
+      How        : access Integer_32) return int
      with Import, Convention => C, External_Name => "crom_mode_request_wait";
 
    procedure Mode_Request_Destroy (Request : System.Address)

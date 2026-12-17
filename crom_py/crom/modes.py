@@ -35,6 +35,8 @@ from ._lib import Error, Status
 __all__ = ['Event', 'ModeRequest', 'Modes', 'ModeStatus', 'Outcome']
 
 CHANGING, REACHED, FAILED = 0, 1, 2
+# Why a change failed (D-121), as the library numbers it.
+_HOWS = {1: 'failed', 2: 'withdrawn', 3: 'in_progress', 4: 'superseded'}
 _PHASES = {CHANGING: 'changing', REACHED: 'reached', FAILED: 'failed'}
 
 
@@ -69,11 +71,14 @@ class Event:
 
 @dataclasses.dataclass(frozen=True)
 class Outcome:
-    """How a change ended: reached, or not, with the mode it is in (or None) and why."""
+    """How a change ended: reached, or not, with the mode it is in (or None), why, and how:
+    ``'failed'``, ``'withdrawn'`` (a transition not taken in time: it will never be made),
+    ``'in_progress'`` (taken, not finished in time) or ``'superseded'`` (another change)."""
 
     reached: bool
     now: object = None
     why: str = ''
+    how: str = ''
 
 
 class _Status(ctypes.Structure):
@@ -156,10 +161,12 @@ class Modes:
         finally:
             _lib.lib.crom_modes_answer_free(answer)
 
-    def set(self, mode):
-        """Ask for ``mode``, never waiting: a :class:`ModeRequest` to follow."""
+    def set(self, mode, reason=''):
+        """Ask for ``mode``, never waiting: a :class:`ModeRequest` to follow. ``reason``
+        (at most 256 bytes) goes into the cause of the change and ``crom mode log``."""
         pointer = ctypes.c_void_p()
-        _lib.check(_lib.lib.crom_modes_set(self._get(), _lib.text(mode, 'mode'), ctypes.byref(pointer)))
+        why = _lib.text(reason, 'reason') if reason else None
+        _lib.check(_lib.lib.crom_modes_set(self._get(), _lib.text(mode, 'mode'), why, ctypes.byref(pointer)))
         return ModeRequest(pointer)
 
 
@@ -180,15 +187,16 @@ class ModeRequest:
 
     def _said(self, ask, *before):
         # Asks the library (outcome, or wait) and reads what it says.
-        phase, now, why = ctypes.c_int32(), ctypes.c_void_p(), ctypes.c_void_p()
-        _lib.check(ask(self._pointer, *before, ctypes.byref(phase), ctypes.byref(now), ctypes.byref(why)))
+        phase, now, why, how = ctypes.c_int32(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_int32()
+        _lib.check(ask(self._pointer, *before, ctypes.byref(phase), ctypes.byref(now), ctypes.byref(why),
+                       ctypes.byref(how)))
         try:
             if phase.value == CHANGING:
                 return None
             if phase.value == REACHED:
                 return Outcome(True)
             take = lambda p: None if not p.value else ctypes.string_at(p.value).decode('utf-8')  # noqa: E731
-            return Outcome(False, take(now), take(why) or '')
+            return Outcome(False, take(now), take(why) or '', _HOWS.get(how.value, 'failed'))
         finally:
             for p in (now, why):
                 if p.value:

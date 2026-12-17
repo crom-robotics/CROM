@@ -2146,6 +2146,158 @@ fn mode_is(domain: &Domain, number: u64, mode: &str) -> crom::modes::Status {
     })
 }
 
+// A failed change goes to the fallback of the mode asked for, and down the chain of
+// fallbacks to the safe mode (D-121).
+#[test]
+fn a_failed_change_goes_down_the_chain_of_fallbacks() {
+    use crom::State::Active;
+    let f = Fixture::new();
+    let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+    let names = ["camera", "lidar", "pilot", "stopper"];
+    let _threads: Vec<_> = names.iter().map(|n| runner(&f, n, Arc::new(Mutex::new(0.0)))).collect();
+    for n in names {
+        eventually(&format!("/{n} to run"), || life(&domain, &format!("/{n}")).filter(|s| *s == Active));
+    }
+    let table = crom::modes::Table::decode(
+        "mode\tnominal\nactive\tnominal\t/lidar\nactive\tnominal\t/camera\nactive\tnominal\t/pilot\n\
+         fallback\tnominal\tblind\n\
+         mode\tblind\nactive\tblind\t/lidar\nactive\tblind\t/pilot\n\
+         mode\tsafe_stop\nactive\tsafe_stop\t/lidar\nactive\tsafe_stop\t/stopper\n\
+         within\t3000000000\n",
+    )
+    .unwrap();
+    table.write(&domain).unwrap();
+    crom_shm::Epoch::open(domain.shm_dir()).unwrap().ring_daemon();
+    mode_is(&domain, 0, "nominal");
+    // The camera finalized: nominal cannot be reached, its fallback can.
+    crom::manage::transition(&domain, "/camera", crom::Transition::Shutdown, Duration::from_secs(2)).unwrap();
+    ask_mode(&domain, 1, "blind");
+    mode_is(&domain, 1, "blind");
+    ask_mode(&domain, 2, "nominal");
+    let s = mode_is(&domain, 2, "blind");
+    assert!(s.cause.starts_with("failed going to nominal: /camera"), "{}", s.cause);
+    assert_eq!(life(&domain, "/pilot"), Some(Active));
+    assert_eq!(life(&domain, "/stopper"), Some(crom::State::Inactive));
+    // The pilot finalized too: nominal fails, blind fails, and the safe mode is reached.
+    crom::manage::transition(&domain, "/pilot", crom::Transition::Shutdown, Duration::from_secs(2)).unwrap();
+    ask_mode(&domain, 3, "nominal");
+    let s = mode_is(&domain, 3, "safe_stop");
+    assert!(s.cause.starts_with("failed going to blind: /pilot"), "{}", s.cause);
+    assert_eq!(life(&domain, "/stopper"), Some(Active));
+    // The history says each step down.
+    use crom::modes::Phase::{Failed, Reached};
+    let tail: Vec<(String, crom::modes::Phase)> =
+        crom::modes::history(&domain).into_iter().rev().take(3).map(|e| (e.to, e.phase)).collect();
+    assert_eq!(
+        tail,
+        [("safe_stop".to_string(), Reached), ("blind".to_string(), Failed), ("nominal".to_string(), Failed)]
+    );
+    // A request that says why: the reason is in the cause and in the history (D-121).
+    let by = crom::modes::with_reason("test", "checking the reason");
+    let (_, number) = crom::modes::send(&domain, None, "safe_stop", &by).unwrap();
+    let s = mode_is(&domain, number, "safe_stop");
+    assert_eq!(s.cause, "test: checking the reason");
+    assert_eq!(crom::modes::history(&domain).last().unwrap().cause, "test: checking the reason");
+}
+
+// Right after a mode is reached its rules wait while the system settles, then act (D-121).
+#[test]
+fn the_rules_wait_while_the_system_settles() {
+    use crom::State::Active;
+    let f = Fixture::new();
+    let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+    let names = ["camera", "pilot"];
+    let _threads: Vec<_> = names.iter().map(|n| runner(&f, n, Arc::new(Mutex::new(0.0)))).collect();
+    for n in names {
+        eventually(&format!("/{n} to run"), || life(&domain, &format!("/{n}")).filter(|s| *s == Active));
+    }
+    crom::modes::Table::decode(
+        "mode\tnominal\nactive\tnominal\t/camera\nactive\tnominal\t/pilot\n\
+         mode\tdegraded\nactive\tdegraded\t/pilot\n\
+         within\t2000000000\nsettle\t800000000\nlost\t/camera\tdegraded\n",
+    )
+    .unwrap()
+    .write(&domain)
+    .unwrap();
+    crom_shm::Epoch::open(domain.shm_dir()).unwrap().ring_daemon();
+    mode_is(&domain, 0, "nominal");
+    let reached = Instant::now();
+    // Lost at once: the rule waits for the system to settle.
+    crom::manage::transition(&domain, "/camera", crom::Transition::Deactivate, Duration::from_secs(2)).unwrap();
+    std::thread::sleep(Duration::from_millis(300).saturating_sub(reached.elapsed()));
+    if reached.elapsed() < Duration::from_millis(700) {
+        assert_eq!(crom::modes::Status::read(&domain).unwrap().asked, "nominal", "acted while settling");
+    }
+    // Then it acts.
+    let s = mode_is(&domain, 0, "degraded");
+    // The daemon counts the 800 ms from when it reached nominal, a few milliseconds before
+    // this test saw it (it looks every 5 ms): so at least about 800 ms here, never at once.
+    assert!(reached.elapsed() >= Duration::from_millis(700), "{:?}", reached.elapsed());
+    assert!(s.cause.starts_with("rule lost /camera"), "{}", s.cause);
+}
+
+// A step is told once that another mode was reached; never for the same mode again, nor
+// for a failure that falls back to where it was; and data that went stale during a change
+// does not count against the new mode (D-121).
+#[test]
+fn a_step_is_told_once_that_another_mode_was_reached() {
+    use crom::State::Active;
+    let f = Fixture::new();
+    let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+    let told = Arc::new(Mutex::new(Vec::<u64>::new()));
+    let mut c = Component::builder("pilot").domain(domain.clone()).build().unwrap();
+    let seen = told.clone();
+    let pilot = std::thread::spawn(move || {
+        let _ = c.run(crom::Schedule::hz(100.0).unwrap(), (), |ctx, _| {
+            if ctx.mode_changed() {
+                seen.lock().unwrap().push(ctx.cycle());
+            }
+            Ok(())
+        });
+    });
+    let camera = runner(&f, "camera", Arc::new(Mutex::new(0.0)));
+    for n in ["/pilot", "/camera"] {
+        eventually(&format!("{n} to run"), || life(&domain, n).filter(|s| *s == Active));
+    }
+    crom::modes::Table::decode(
+        "mode\tnominal\nactive\tnominal\t/pilot\nactive\tnominal\t/camera\n\
+         mode\tdegraded\nactive\tdegraded\t/pilot\nwithin\t2000000000\n",
+    )
+    .unwrap()
+    .write(&domain)
+    .unwrap();
+    crom_shm::Epoch::open(domain.shm_dir()).unwrap().ring_daemon();
+    mode_is(&domain, 0, "nominal");
+    let count = |told: &Arc<Mutex<Vec<u64>>>| told.lock().unwrap().len();
+    // Its first mode: told (it may have stepped before the daemon reached it).
+    std::thread::sleep(Duration::from_millis(100));
+    let start = count(&told);
+    assert!(start <= 1, "{:?}", told.lock().unwrap());
+    // Another mode: told once.
+    ask_mode(&domain, 1, "degraded");
+    mode_is(&domain, 1, "degraded");
+    eventually("told of degraded", || (count(&told) == start + 1).then_some(()));
+    // The same mode again: not told.
+    ask_mode(&domain, 2, "degraded");
+    mode_is(&domain, 2, "degraded");
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(count(&told), start + 1, "told of the same mode");
+    // The camera finalized: nominal fails and falls back to degraded, where it was: not told.
+    crom::manage::transition(&domain, "/camera", crom::Transition::Shutdown, Duration::from_secs(2)).unwrap();
+    ask_mode(&domain, 3, "nominal");
+    let s = mode_is(&domain, 3, "degraded");
+    assert!(s.cause.starts_with("failed going to nominal"), "{}", s.cause);
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(count(&told), start + 1, "told of a failure back to the same mode");
+    // Told at most once per step, never twice in a row.
+    let steps = told.lock().unwrap().clone();
+    assert!(steps.windows(2).all(|w| w[1] > w[0]), "{steps:?}");
+    crom::modes::Table::remove(&domain).unwrap();
+    let _ = crom::manage::transition(&domain, "/pilot", crom::Transition::Shutdown, Duration::from_secs(2));
+    pilot.join().unwrap();
+    camera.join().unwrap();
+}
+
 #[test]
 fn the_daemon_keeps_the_modes_of_the_system() {
     use crom::State::{Active, Inactive};
@@ -2434,7 +2586,15 @@ fn a_change_that_takes_longer_than_it_may_goes_safe_and_safe_stays_as_it_is() {
     ask_mode(&domain, 1, "fast");
     let s = mode_is(&domain, 1, "safe_stop");
     assert!(s.cause.starts_with("failed going to fast: /slow"), "{}", s.cause);
-    assert!(s.cause.contains("withdrawn, it will not be done"), "{}", s.cause);
+    assert!(s.cause.contains("/slow did not take deactivate in time: withdrawn"), "{}", s.cause);
+    // The request is told it will never happen, not only that it failed (D-121).
+    assert_eq!(s.how, Some(crom::modes::How::Withdrawn));
+    match crom::modes::outcome(Some(&s), "fast", 1) {
+        Some(crom::modes::Outcome::NotReached { now, how, .. }) => {
+            assert_eq!((now.as_deref(), how), (Some("safe_stop"), crom::modes::How::Withdrawn));
+        }
+        other => panic!("{other:?}"),
+    }
     assert_eq!(life(&domain, "/stopper"), Some(Active));
     // Past its step: the withdrawn deactivation never happens; safe stays as it is.
     std::thread::sleep(Duration::from_millis(2500));

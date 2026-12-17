@@ -388,8 +388,11 @@ failure raises `Name_Error` or `Argument_Error` with the reason. Example: `switc
 
 `Crom.Modes.Create (Modes, Component)` before the component runs (`Machine => "robot"` for
 another machine). `Names`, `Current`, `Get_Status` and `History` ask the daemon: outside a
-step. `Modes.Set ("degraded", Request)` never waits, inside a step too; `Request.Get_Outcome`
-says `Ended`, then `Reached`, or `Now` and `Why`. Failures raise `Crom.Mode_Error`. Example:
+step. `Modes.Set ("degraded", Request)` never waits, inside a step too (`Reason => "why"`
+says why, for the log); `Request.Get_Outcome` says `Ended`, then `Reached`, or `Now`, `Why`
+and `How` (`Failed`, `Withdrawn` when a transition will never be made, `In_Progress` when it
+is still being made, or `Superseded`). A step asks `Crom.Mode_Changed (C)`, true in its first
+step after the system reached another mode; `Crom.Mode_Epoch (Component)` outside. Failures raise `Crom.Mode_Error`. Example:
 `mode_manager_ada`.
 
 ## Exceptions

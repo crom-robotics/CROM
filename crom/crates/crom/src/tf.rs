@@ -317,6 +317,8 @@ struct Sample {
     stamp: i64,
     parent: usize,
     transform: Transform,
+    // Who said it (the writer of `/tf` as its reader numbers them; 0 if not known).
+    writer: u64,
 }
 
 #[derive(Debug, Default)]
@@ -339,6 +341,15 @@ impl Frame {
         let last = self.samples.back()?.stamp;
         let first = self.samples[self.samples.len() - 1 - count].stamp;
         Some(last.saturating_sub(first) / count as i64)
+    }
+
+    // Whether one writer said everything from `from` on, and the transform just before it
+    // (what an instant from `from` on is made of): a speed between two writers is a jump.
+    fn one_writer_since(&self, from: i64) -> bool {
+        let start = self.samples.partition_point(|s| s.stamp < from).saturating_sub(1);
+        let mut writers = self.samples.range(start..).map(|s| s.writer);
+        let first = writers.next();
+        writers.all(|w| Some(w) == first)
     }
 
     // The transform to its parent at an instant; `None` asks for any (a fixed frame).
@@ -457,6 +468,21 @@ impl TfTree {
     /// sense (a frame that is its own parent, a rotation that is none, numbers that are
     /// not) or that is older than what is kept is not.
     pub fn set(&mut self, parent: &str, child: &str, stamp: Time, transform: Transform, fixed: bool) -> bool {
+        self.set_from(parent, child, stamp, transform, fixed, 0)
+    }
+
+    /// The same, saying who told it (any number that tells the writers apart): a frame
+    /// told by another writer has not moved at a speed, it jumped, and a lookup ahead does
+    /// not go on at a speed between the two (D-122).
+    pub fn set_from(
+        &mut self,
+        parent: &str,
+        child: &str,
+        stamp: Time,
+        transform: Transform,
+        fixed: bool,
+        writer: u64,
+    ) -> bool {
         let stamp_ns = stamp.nanos();
         let (parent, child) = (clean(parent), clean(child));
         let Some(rotation) = normalized(transform.rotation) else { return false };
@@ -483,7 +509,7 @@ impl TfTree {
             return false;
         }
         let index = frame.samples.partition_point(|s| s.stamp < stamp_ns);
-        let sample = Sample { stamp: stamp_ns, parent, transform };
+        let sample = Sample { stamp: stamp_ns, parent, transform, writer };
         match frame.samples.get_mut(index) {
             // Said twice for one instant: the last word counts.
             Some(same) if same.stamp == stamp_ns => *same = sample,
@@ -602,6 +628,12 @@ impl TfTree {
                     // Not enough past to know the speed.
                     return Err(error);
                 };
+                // A frame told by another writer in that stretch jumped: no speed, the latest
+                // is held (D-122).
+                let since = latest - self.window_ns;
+                if !paths.0.iter().chain(&paths.1).all(|f| self.frames[*f].one_writer_since(since)) {
+                    return Ok(Stamped { transform: last, stamp: when, extrapolated: true });
+                }
                 let step = before.inverse().then(&last);
                 let transform = last.then(&step.power(ahead as f64 / self.window_ns as f64));
                 Ok(Stamped { transform, stamp: when, extrapolated: true })
@@ -708,10 +740,10 @@ impl TfBuffer {
         let tree = &mut self.tree;
         let mut first_error = None;
         let mut take = |input: &mut BytesIn, fixed: bool| {
-            input.drain(|bytes, _| {
+            input.drain(|bytes, info| {
                 // A message that is not one is the business of whoever sent it.
                 let read = decode_tf_message(bytes, |parent, child, stamp, transform| {
-                    tree.set(parent, child, Time::from_nanos(stamp), transform, fixed);
+                    tree.set_from(parent, child, Time::from_nanos(stamp), transform, fixed, info.writer);
                 });
                 if let Err(e) = read {
                     first_error.get_or_insert(e);
@@ -1058,6 +1090,47 @@ mod tests {
     }
 
     // A frame told every `every` ns from `from`, moving one metre per second along x.
+    // D-122: another localizer takes over map -> odom. Localizer A says the robot stands at
+    // 0 until 1 s; localizer B, at 1.04 s, says 2 m. That is a jump, not a speed: going on
+    // "at the speed of the last 50 ms" puts it far beyond where either says.
+    #[test]
+    fn a_new_writer_of_a_frame_is_a_jump_and_not_a_speed() {
+        let told = |second: u64| {
+            let mut tree = TfTree::new();
+            for i in 0..=20 {
+                let t = Time::from_nanos(i * 50 * MS);
+                assert!(tree.set_from("map", "odom", t, Transform::from_translation(0.0, 0.0, 0.0), false, 1));
+            }
+            let b = Time::from_nanos(1_040 * MS);
+            assert!(tree.set_from("map", "odom", b, Transform::from_translation(2.0, 0.0, 0.0), false, second));
+            tree
+        };
+        let x_at = |tree: &TfTree, ms: i64| {
+            let found = tree.at("map", "odom", Time::from_nanos(ms * MS)).unwrap();
+            assert!(found.extrapolated);
+            found.transform.translation[0]
+        };
+        // Another writer: held where the new one says, not beyond.
+        let other = told(2);
+        assert!((x_at(&other, 1_080) - 2.0).abs() < 1e-9, "{}", x_at(&other, 1_080));
+        // The same writer: a real move, gone on at its speed, as before.
+        let same = told(1);
+        assert!(x_at(&same, 1_080) > 3.0, "{}", x_at(&same, 1_080));
+        // Once the new writer has the whole stretch to itself, speeds are back.
+        let mut other = other;
+        for (i, x) in [(1_060, 2.1), (1_080, 2.2), (1_100, 2.3)] {
+            assert!(other.set_from(
+                "map",
+                "odom",
+                Time::from_nanos(i * MS),
+                Transform::from_translation(x, 0.0, 0.0),
+                false,
+                2
+            ));
+        }
+        assert!(x_at(&other, 1_120) > 2.35, "{}", x_at(&other, 1_120));
+    }
+
     fn told_every(every: i64, from: i64, count: i64) -> TfTree {
         let mut tree = TfTree::new();
         for i in 0..count {

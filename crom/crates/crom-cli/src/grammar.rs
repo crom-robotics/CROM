@@ -595,10 +595,10 @@ pub static ROOT: Cmd = group(
                 leaf(
                     "set",
                     &[arg("mode", Kind::Mode)],
-                    &[timeout(MINUTES_10), MACHINE],
+                    &[timeout(MINUTES_10), MACHINE, text(&["--because"], N)],
                     &[(
-                        "mode set <mode> [--timeout T] [--machine M]",
-                        "change to a mode, and wait to say how it went (a\nfailure goes to the safe mode, and says why)",
+                        "mode set <mode> [--because WHY] [--timeout T] [--machine M]",
+                        "change to a mode, and wait to say how it went (a\nfailure goes to its fallback or the safe mode, and says\nwhy); --because goes into the log",
                     )],
                 ),
                 leaf(
@@ -1191,7 +1191,7 @@ mod tests {
     fn help_is_made_from_the_table() {
         let all = usage();
         assert!(all.starts_with("usage: crom <command>\n"));
-        assert!(all.contains("  mode set <mode> [--timeout T] [--machine M]\n"));
+        assert!(all.contains("  mode set <mode> [--because WHY] [--timeout T] [--machine M]\n"));
         let one = help_for(&w("mode set --help")).unwrap();
         assert!(one.starts_with("  mode set <mode>"), "{one}");
         assert!(!one.contains("mode load"));

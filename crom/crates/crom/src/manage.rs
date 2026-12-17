@@ -37,8 +37,16 @@ pub enum Refused {
     Failed(String, Option<State>, Transition),
     /// It answered something that is not an answer.
     Unknown(String, u64),
+    /// It did not take the transition in time, and it was withdrawn: it will never be made
+    /// (D-108).
+    Withdrawn(String, Transition),
+    /// It took the transition and did not finish in time: it is being made.
+    InProgress(String, Transition),
     /// It did not answer, or its page could not be used.
     NoAnswer(String, String),
+    /// It cannot be put at work: it is finalized, not running, says nothing of its life
+    /// cycle, or was not at work in time (`bring_up`).
+    NotUp(String, String),
 }
 
 impl std::fmt::Display for Refused {
@@ -50,7 +58,12 @@ impl std::fmt::Display for Refused {
             Refused::Invalid(node, s, t) => write!(f, "{node} is {}: it cannot {} from there", name(s), t.name()),
             Refused::Failed(node, s, t) => write!(f, "{node} refused to {}: it stays {}", t.name(), name(s)),
             Refused::Unknown(node, code) => write!(f, "{node} did not understand the request (answer {code})"),
+            Refused::Withdrawn(node, t) => {
+                write!(f, "{node} did not take {} in time: withdrawn, it will not be made", t.name())
+            }
+            Refused::InProgress(node, t) => write!(f, "{node} is still making {}: it did not finish in time", t.name()),
             Refused::NoAnswer(node, why) => write!(f, "{node}: {why}"),
+            Refused::NotUp(node, why) => write!(f, "{node} {why}"),
         }
     }
 }
@@ -108,26 +121,27 @@ pub enum Unmanaged {
 
 /// Takes the live component `node` of `domain` to Active, a step at a time, before
 /// `deadline`: the one way the daemon puts a component to work (a restart, a mode). Why
-/// not, in words.
-pub fn bring_up(domain: &Domain, node: &str, deadline: Instant, unmanaged: Unmanaged) -> Result<(), String> {
+/// not, as a [`Refused`]: withdrawn or in progress when a transition ran out of time.
+pub fn bring_up(domain: &Domain, node: &str, deadline: Instant, unmanaged: Unmanaged) -> Result<(), Refused> {
+    let not_up = |why: &str| Refused::NotUp(node.to_string(), why.to_string());
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(format!("{node} was not at work in time"));
+            return Err(not_up("was not at work in time"));
         }
         let state = look(domain, node).map_err(|e| match e {
-            Refused::NotRunning(_) => format!("{node} is not running"),
-            e => e.to_string(),
+            Refused::NotRunning(_) => not_up("is not running"),
+            e => e,
         })?;
         let step = match state.state {
             Some(State::Active) => return Ok(()),
             None if unmanaged == Unmanaged::IsUp => return Ok(()),
-            None => return Err(format!("{node} does not say where it is in its life cycle")),
+            None => return Err(not_up("does not say where it is in its life cycle")),
             Some(State::Inactive) => Transition::Activate,
             Some(State::Unconfigured) => Transition::Configure,
-            Some(State::Finalized) => return Err(format!("{node} is finalized")),
+            Some(State::Finalized) => return Err(not_up("is finalized")),
         };
-        transition(domain, node, step, left).map_err(|e| e.to_string())?;
+        transition(domain, node, step, left)?;
     }
 }
 
@@ -167,6 +181,8 @@ pub fn transition(
         Ok(crate::run::TRANSITION_INVALID) => Err(Refused::Invalid(node.to_string(), before, transition)),
         Ok(crate::run::TRANSITION_FAILED) => Err(Refused::Failed(node.to_string(), before, transition)),
         Ok(other) => Err(Refused::Unknown(node.to_string(), other)),
+        Err(crom_shm::RequestError::Timeout) => Err(Refused::Withdrawn(node.to_string(), transition)),
+        Err(crom_shm::RequestError::InProgress) => Err(Refused::InProgress(node.to_string(), transition)),
         Err(e) => Err(Refused::NoAnswer(node.to_string(), e.to_string())),
     }
 }

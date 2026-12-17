@@ -697,10 +697,15 @@ moves as one, with all its parts. Example: `switchboard`.
 For a program that manages the modes of the system ([deploy](deploy.md#modes-of-the-system-modes)):
 `let modes = component.modes()?` before the component runs (`modes.on("robot")` for those
 of another machine). `names()`, `current()`, `status()` and `history(n)` ask the daemon:
-outside a step. `modes.set("degraded")` never waits, inside a step too: it gives a
-`ModeRequest`, whose `outcome()` is `None` while the change is made and then
-`Outcome::Reached` or `Outcome::NotReached { now, why }` (the safe mode, after a failure);
-`wait(timeout)` waits for it outside a step. A program may go up or down; the rules of the
+outside a step. `modes.set("degraded")` never waits, inside a step too
+(`set_because(mode, why)` says why, for the log): it gives a `ModeRequest`, whose
+`outcome()` is `None` while the change is made and then `Outcome::Reached` or
+`Outcome::NotReached { now, why, how }` (the fallback or the safe mode, after a failure;
+`how` is `Failed`, `Withdrawn` when a transition was not taken in time and will never be
+made, `InProgress` when it was taken and is still being made, or `Superseded`);
+`wait(timeout)` waits for it outside a step. A step asks `ctx.mode_changed()`: true in its
+first step after the system reached another mode (never after a failure back to the same
+one); `component.mode_epoch()` says the same outside a cycle. A program may go up or down; the rules of the
 system only go down. Example: `mode_manager`, which brings the rover back to `nominal`.
 
 ## Timing

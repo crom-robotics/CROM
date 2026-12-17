@@ -46,6 +46,8 @@ pub enum Request {
         mode: String,
         /// How long to wait (what the modes say a change takes, and 2 s, if none).
         timeout: Option<Duration>,
+        /// Why, for the log (D-121).
+        because: Option<String>,
     },
     /// The changes so far: the last 20, or all; and those that come.
     Log {
@@ -72,9 +74,12 @@ pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
             file: p.arg(0).map(std::path::PathBuf::from),
             timeout: p.time("--timeout").unwrap_or(Duration::from_secs(10)),
         },
-        Some("set") => {
-            Request::Set { machine, mode: p.arg(0).unwrap_or_default().to_string(), timeout: p.time("--timeout") }
-        }
+        Some("set") => Request::Set {
+            machine,
+            mode: p.arg(0).unwrap_or_default().to_string(),
+            timeout: p.time("--timeout"),
+            because: p.text("--because").map(str::to_string),
+        },
         Some("log") => Request::Log { machine, all: p.has("--all"), follow: p.has("-f") },
         _ => Request::Show { machine },
     })
@@ -176,7 +181,9 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
             };
             Ok(format!("{report}{}{next}", show(&table, None, false)))
         }
-        Request::Set { machine, mode, timeout } => set(domain, machine.as_deref(), local, mode, *timeout),
+        Request::Set { machine, mode, timeout, because } => {
+            set(domain, machine.as_deref(), local, mode, *timeout, because.as_deref().unwrap_or_default())
+        }
         Request::Log { machine, all, follow: false } => Ok(answer(domain, machine.as_deref(), Some(*all))?.text()),
         Request::Log { machine, follow: true, .. } if machine.is_some() || !local => {
             Err("mode log -f follows the modes of this machine; of another, crom mode log --machine M".into())
@@ -205,7 +212,11 @@ fn set(
     local: bool,
     mode: &str,
     timeout: Option<Duration>,
+    because: &str,
 ) -> Result<String, String> {
+    if because.len() > crom::modes::MAX_REASON {
+        return Err(format!("--because: {} bytes, longer than {}", because.len(), crom::modes::MAX_REASON));
+    }
     if local && machine.is_none() {
         let table = Table::read(domain)?.ok_or("no modes in this domain (crom mode load)")?;
         if table.mode(mode).is_none() {
@@ -220,7 +231,7 @@ fn set(
             ));
         }
     }
-    let by = format!("crom mode set ({})", who());
+    let by = crom::modes::with_reason(&format!("crom mode set ({})", who()), because);
     let named = |host: &str, text: String| if local && machine.is_none() { text } else { format!("{host}: {text}") };
     let (host, outcome) =
         crom::modes::set_and_wait(domain, machine, mode, &by, timeout).map_err(|e| match machine {
@@ -284,9 +295,15 @@ pub fn show(table: &Table, status: Option<&Status>, daemon: bool) -> String {
         for (c, p, v) in &m.parameters {
             out.push_str(&format!("      {c} {p}={v}\n"));
         }
+        if let Some(fallback) = &m.fallback {
+            out.push_str(&format!("      failing, to {fallback}\n"));
+        }
     }
     for rule in &table.rules {
         out.push_str(&format!("  when {} -> {}\n", rule.describe(), rule.go));
+    }
+    if !table.settle.is_zero() {
+        out.push_str(&format!("  rules wait {} after a change\n", crom::describe::duration_text(table.settle)));
     }
     out
 }

@@ -16,7 +16,7 @@
 //! `crom::modes::ModeRequest` do, adapted. Every rule is in the core.
 
 use crate::{argument, crom_component_t, crom_status_t, guard, handle, maybe_text, out, shared, text, Fail, Out};
-use crom::modes::{ModeRequest, Modes, Outcome, Phase};
+use crom::modes::{How, ModeRequest, Modes, Outcome, Phase};
 use std::ffi::{c_char, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -36,6 +36,23 @@ pub const CROM_MODE_CHANGING: i32 = 0;
 pub const CROM_MODE_REACHED: i32 = 1;
 /// It failed.
 pub const CROM_MODE_FAILED: i32 = 2;
+/// Why a change failed (D-121): a component refused, failed or was not there.
+pub const CROM_MODE_HOW_FAILED: i32 = 1;
+/// A transition was not taken in time and was withdrawn: it will never be made.
+pub const CROM_MODE_HOW_WITHDRAWN: i32 = 2;
+/// A transition was taken and did not finish in time: it is being made.
+pub const CROM_MODE_HOW_IN_PROGRESS: i32 = 3;
+/// Another change was asked meanwhile.
+pub const CROM_MODE_HOW_SUPERSEDED: i32 = 4;
+
+fn how(h: How) -> i32 {
+    match h {
+        How::Failed => CROM_MODE_HOW_FAILED,
+        How::Withdrawn => CROM_MODE_HOW_WITHDRAWN,
+        How::InProgress => CROM_MODE_HOW_IN_PROGRESS,
+        How::Superseded => CROM_MODE_HOW_SUPERSEDED,
+    }
+}
 
 fn phase(p: Phase) -> i32 {
     match p {
@@ -267,62 +284,88 @@ pub unsafe extern "C" fn crom_modes_answer_free(answer: *mut crom_modes_answer_t
     }
 }
 
-/// Asks for `mode`, never waiting (also inside a step): the request, to follow.
+/// Asks for `mode`, never waiting (also inside a step), saying why if `reason` is not null
+/// (D-121): the request, to follow.
 #[no_mangle]
 pub unsafe extern "C" fn crom_modes_set(
     modes: *mut crom_modes_t,
     mode: *const c_char,
+    reason: *const c_char,
     request: *mut *mut crom_mode_request_t,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: the header's contract: a handle made by this library, a NUL-terminated text
-        // and a writable `request`.
-        let (mut request, modes, mode) =
-            unsafe { (out(request, "request")?, handle(modes, "modes")?, text(mode, "mode")?) };
+        // SAFETY: the header's contract: a handle made by this library, a NUL-terminated text,
+        // another or null, and a writable `request`.
+        let (mut request, modes, mode, reason) = unsafe {
+            (out(request, "request")?, handle(modes, "modes")?, text(mode, "mode")?, maybe_text(reason, "reason")?)
+        };
         request.put(std::ptr::null_mut());
         if mode.is_empty() {
             return Err(argument("mode is empty"));
         }
-        let inner = modes.inner.set(mode);
+        let inner = modes.inner.set_because(mode, reason.unwrap_or_default());
         request.put(Box::into_raw(Box::new(crom_mode_request_t { inner })));
         Ok(())
     })
 }
 
 /// How the change ended, never waiting: `phase` is CROM_MODE_CHANGING while it is being
-/// made; otherwise REACHED, or FAILED with `now` (the mode it is in; null for none) and
-/// `why`, texts to free with crom_string_free(). An error if it could not even be asked.
+/// made; otherwise REACHED, or FAILED with `now` (the mode it is in; null for none), `why`
+/// (texts to free with crom_string_free()) and `how` (CROM_MODE_HOW_*: failed, withdrawn,
+/// in progress or superseded; may be null; 0 unless FAILED). An error if it could not even
+/// be asked.
 #[no_mangle]
 pub unsafe extern "C" fn crom_mode_request_outcome(
     request: *mut crom_mode_request_t,
     phase: *mut i32,
     now: *mut *mut c_char,
     why: *mut *mut c_char,
+    how: *mut i32,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: the header's contract: a handle made by this library and three writable outputs.
-        let (mut phase, mut now, mut why, request) =
-            unsafe { (out(phase, "phase")?, out(now, "now")?, out(why, "why")?, handle(request, "request")?) };
-        said(&mut phase, &mut now, &mut why, request.inner.outcome()?);
+        // SAFETY: the header's contract: a handle made by this library, three writable outputs
+        // and a writable `how` if not null.
+        let (mut said_as, request) = unsafe {
+            (
+                Said { phase: out(phase, "phase")?, now: out(now, "now")?, why: out(why, "why")?, how: Out::new(how) },
+                handle(request, "request")?,
+            )
+        };
+        said_as.put(request.inner.outcome()?);
         Ok(())
     })
 }
 
-// How a change ended, as the outputs of the interface say it.
-fn said(phase: &mut Out<i32>, now: &mut Out<*mut c_char>, why: &mut Out<*mut c_char>, outcome: Option<Outcome>) {
-    phase.put(CROM_MODE_CHANGING);
-    now.put(std::ptr::null_mut());
-    why.put(std::ptr::null_mut());
-    let owned = |t: &str| CString::new(t.replace('\0', " ")).unwrap_or_default().into_raw();
-    match outcome {
-        None => {}
-        Some(Outcome::Reached) => phase.put(CROM_MODE_REACHED),
-        Some(Outcome::NotReached { now: mode, why: reason }) => {
-            phase.put(CROM_MODE_FAILED);
-            if let Some(m) = mode {
-                now.put(owned(&m));
+// Where a change is said: its outputs in the interface.
+struct Said<'a> {
+    phase: Out<'a, i32>,
+    now: Out<'a, *mut c_char>,
+    why: Out<'a, *mut c_char>,
+    how: Option<Out<'a, i32>>,
+}
+
+impl Said<'_> {
+    fn put(&mut self, outcome: Option<Outcome>) {
+        self.phase.put(CROM_MODE_CHANGING);
+        self.now.put(std::ptr::null_mut());
+        self.why.put(std::ptr::null_mut());
+        if let Some(how) = &mut self.how {
+            how.put(0);
+        }
+        let owned = |t: &str| CString::new(t.replace('\0', " ")).unwrap_or_default().into_raw();
+        match outcome {
+            None => {}
+            Some(Outcome::Reached) => self.phase.put(CROM_MODE_REACHED),
+            Some(Outcome::NotReached { now: mode, why: reason, how: kind }) => {
+                self.phase.put(CROM_MODE_FAILED);
+                if let Some(m) = mode {
+                    self.now.put(owned(&m));
+                }
+                self.why.put(owned(&reason));
+                if let Some(out) = &mut self.how {
+                    out.put(how(kind));
+                }
             }
-            why.put(owned(&reason));
         }
     }
 }
@@ -336,13 +379,19 @@ pub unsafe extern "C" fn crom_mode_request_wait(
     phase: *mut i32,
     now: *mut *mut c_char,
     why: *mut *mut c_char,
+    how: *mut i32,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: the header's contract: a handle made by this library and three writable outputs.
-        let (mut phase, mut now, mut why, request) =
-            unsafe { (out(phase, "phase")?, out(now, "now")?, out(why, "why")?, handle(request, "request")?) };
+        // SAFETY: the header's contract: a handle made by this library, three writable outputs
+        // and a writable `how` if not null.
+        let (mut said_as, request) = unsafe {
+            (
+                Said { phase: out(phase, "phase")?, now: out(now, "now")?, why: out(why, "why")?, how: Out::new(how) },
+                handle(request, "request")?,
+            )
+        };
         let done = request.inner.wait(crate::timeout(timeout_ns, "timeout")?)?;
-        said(&mut phase, &mut now, &mut why, Some(done));
+        said_as.put(Some(done));
         Ok(())
     })
 }

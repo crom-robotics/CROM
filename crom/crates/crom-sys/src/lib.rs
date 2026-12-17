@@ -43,7 +43,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 19;
+pub const ABI_VERSION: u32 = 20;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -651,6 +651,14 @@ pub unsafe extern "C" fn crom_component_name(component: *const crom_component_t)
 pub unsafe extern "C" fn crom_component_namespace(component: *const crom_component_t) -> *const c_char {
     // SAFETY: a non-null handle was created by this library.
     unsafe { component.as_ref() }.map_or(EMPTY.as_ptr().cast(), |c| c.namespace.as_ptr())
+}
+
+/// How many times the system reached another mode (D-121), to compare with an earlier
+/// look outside a cycle; 0 for a null handle.
+#[no_mangle]
+pub unsafe extern "C" fn crom_component_mode_epoch(component: *const crom_component_t) -> u32 {
+    // SAFETY: a non-null handle was created by this library and lives until it is destroyed.
+    unsafe { component.as_ref() }.map_or(0, |c| c.locked().mode_epoch())
 }
 
 /// Destroys a component.
@@ -1425,7 +1433,7 @@ pub const CROM_STOP_TOGETHER: i32 = 6;
 
 /// What `crom_cycle_begin` found.
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct crom_tick_t {
     /// One of the `CROM_TICK_` values.
     pub kind: i32,
@@ -1439,6 +1447,8 @@ pub struct crom_tick_t {
     pub late_ns: i64,
     /// 1 if the time of the domain started again since the step before (D-101), else 0.
     pub time_reset: i32,
+    /// 1 if the system reached another mode since the step before (D-121), else 0.
+    pub mode_changed: i32,
 }
 
 /// What happened during the cycles so far.
@@ -1723,14 +1733,29 @@ pub unsafe extern "C" fn crom_cycle_destroy(cycle: *mut crom_cycle_t) {
 
 // What a cycle began with, as C sees it.
 fn tick_of(found: Begin) -> crom_tick_t {
-    let (kind, stop, cycle, now_ns, late_ns, reset) = match found {
-        Begin::Step(t) => (CROM_TICK_STEP, CROM_STOP_STEP, t.cycle, t.now.nanos(), nanos(t.late), t.time_reset),
-        Begin::Held(t) => (CROM_TICK_HELD, CROM_STOP_STEP, t.cycle, t.now.nanos(), nanos(t.late), false),
-        Begin::Stop(stop) => (CROM_TICK_STOP, stop_code(stop), 0, 0, 0, false),
-        Begin::Transition(t) => (CROM_TICK_TRANSITION, t as i32, 0, 0, 0, false),
-        Begin::Rest => (CROM_TICK_REST, CROM_STOP_STEP, 0, 0, 0, false),
-    };
-    crom_tick_t { kind, stop, cycle, now_ns, late_ns, time_reset: i32::from(reset) }
+    let quiet = |kind, stop| crom_tick_t { kind, stop, ..crom_tick_t::default() };
+    match found {
+        Begin::Step(t) => crom_tick_t {
+            kind: CROM_TICK_STEP,
+            stop: CROM_STOP_STEP,
+            cycle: t.cycle,
+            now_ns: t.now.nanos(),
+            late_ns: nanos(t.late),
+            time_reset: i32::from(t.time_reset),
+            mode_changed: i32::from(t.mode_changed),
+        },
+        Begin::Held(t) => crom_tick_t {
+            kind: CROM_TICK_HELD,
+            stop: CROM_STOP_STEP,
+            cycle: t.cycle,
+            now_ns: t.now.nanos(),
+            late_ns: nanos(t.late),
+            ..crom_tick_t::default()
+        },
+        Begin::Stop(stop) => quiet(CROM_TICK_STOP, stop_code(stop)),
+        Begin::Transition(t) => quiet(CROM_TICK_TRANSITION, t as i32),
+        Begin::Rest => quiet(CROM_TICK_REST, CROM_STOP_STEP),
+    }
 }
 
 /// Waits for the next cycle and takes the picture of the inputs.

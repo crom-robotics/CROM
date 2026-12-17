@@ -285,7 +285,11 @@ part. A lookup never waits: the transform is there, or the step is told why not.
 because a control loop asks "now", which is always a little ahead of the last transform
 told, a lookup a little ahead (50 ms, or one and a half times the usual interval between
 transforms when they come more slowly; it can be changed, or turned off) is answered by
-going on at the speed the frames had, and says that it is a guess. In Rust, C++, Python and C.
+going on at the speed the frames had, and says that it is a guess. A frame that another
+writer starts telling (one localizer after another) has jumped, not moved: no speed is taken
+across the two, and the latest is held until the new writer has a stretch of its own
+(writers of CROM; what comes from ROS 2 arrives through the daemon as one writer). In Rust,
+C++, Python and C.
 
 A reader that wants what was published before it arrived gets it from ROS 2 nodes too:
 the daemon asks the publishers outside that keep their messages, as a ROS 2 subscriber
@@ -509,11 +513,12 @@ few modes (`nominal`, `degraded`, `safe_stop`), each saying which components are
 and which parameters they take, and rules that go to a safer mode when a component is lost
 or a topic goes stale. The daemon makes each change whole and in order (what leaves stops
 first, what enters starts writer before reader) within a time limit; a change that fails
-goes to the safe mode, saying why. `crom check` proves before anything runs that every
+goes to its fallback (a safer mode that still does something useful) or to the safe mode,
+saying why, and right after a change the rules wait for the system to settle. `crom check` proves before anything runs that every
 mode has what its components need; `crom mode set` asks for a change, `crom mode log`
 says every change with its cause, and `/crom/mode` tells the components and ROS 2. The
 components need nothing: they are taken through their life cycle and given parameters as
-the mode says ([deploy](deploy.md#modes-of-the-system-modes)). A program can manage them too, in any language: see the modes, ask for one from inside its step without waiting, and follow how it went (`component.modes()`).
+the mode says ([deploy](deploy.md#modes-of-the-system-modes)). A program can manage them too, in any language: see the modes, ask for one from inside its step without waiting, saying why, and follow how it went, including whether a transition that ran out of time will never be made or is still being made (`component.modes()`). Its steps are told when the system reached another mode (`mode_changed`), to drop what they computed for the mode before (a plan, a window of measures), and data that went stale during the change does not count against the new mode.
 
 ## What falls is put back to work
 

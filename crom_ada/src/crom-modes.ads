@@ -55,11 +55,17 @@ package Crom.Modes is
 
    --  How a change ended: Ended is False while it changes; then reached, or not, with
    --  the mode it is in ("" for none) and why.
+   --  Why a change did not reach its mode (D-121): a component refused, failed or was not
+   --  there; a transition not taken in time was withdrawn (it will never be made); one taken
+   --  did not finish in time (it is being made); or another change came.
+   type Failure is (None, Failed, Withdrawn, In_Progress, Superseded);
+
    type Outcome is record
       Ended   : Boolean := False;
       Reached : Boolean := False;
       Now     : Unbounded_String;
       Why     : Unbounded_String;
+      How     : Failure := None;
    end record;
 
    type Modes is tagged limited private;
@@ -81,8 +87,9 @@ package Crom.Modes is
    --  The last Last changes, oldest first.
    function History (M : Modes; Last : Natural := 20) return Event_Vectors.Vector;
 
-   --  Asks for Mode, never waiting: R follows it.
-   procedure Set (M : Modes; Mode : String; R : in out Request'Class);
+   --  Asks for Mode, never waiting: R follows it. Reason (at most 256 bytes) goes into
+   --  the cause of the change and `crom mode log`.
+   procedure Set (M : Modes; Mode : String; R : in out Request'Class; Reason : String := "");
 
    --  How it ended, never waiting.
    function Get_Outcome (R : Request) return Outcome;

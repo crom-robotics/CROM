@@ -2123,6 +2123,13 @@ def test_the_modes_of_the_system_from_a_program(domain, monkeypatch):
     with pytest.raises(crom.Error) as caught:
         wrong.wait(5.0)
     assert caught.value.status == crom.Status.MODE and "no mode 'flying'" in str(caught.value)
+    # A reason too long: the request fails at once, saying so (D-121).
+    long = modes.set('safe_stop', 'x' * 300)
+    with pytest.raises(crom.Error) as caught:
+        long.wait(5.0)
+    assert caught.value.status == crom.Status.MODE and 'longer than 256' in str(caught.value)
+    # Nothing moved the mode epoch: no mode was reached.
+    assert component.mode_epoch() == 0
     assert modes.history() == []
     status_of(modes.set, '')
     modes.close()

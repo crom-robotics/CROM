@@ -2041,6 +2041,9 @@ public:
   /// a recording played from its start). What the step keeps with stamps of the time before
   /// is of another time: forget it here.
   bool time_reset() const {return tick_.time_reset != 0;}
+  /// Whether the system reached another mode since the step before (D-121): what the step
+  /// computed for the mode before (a plan, a window of measures) is of another mode.
+  bool mode_changed() const {return tick_.mode_changed != 0;}
 
   /// How long after its scheduled time this cycle started.
   std::chrono::nanoseconds late() const {return std::chrono::nanoseconds(tick_.late_ns);}
@@ -2260,13 +2263,26 @@ struct ModeEvent
   std::vector<std::string> detail;
 };
 
+/// Why a change did not reach its mode (D-121): a component refused, failed or was not
+/// there; a transition was not taken in time and was withdrawn (it will never be made); one
+/// was taken and did not finish in time (it is being made); or another change came.
+enum class ModeHow
+{
+  None = 0,
+  Failed = CROM_MODE_HOW_FAILED,
+  Withdrawn = CROM_MODE_HOW_WITHDRAWN,
+  InProgress = CROM_MODE_HOW_IN_PROGRESS,
+  Superseded = CROM_MODE_HOW_SUPERSEDED,
+};
+
 /// How a change asked by a program ended: reached, or not, with the mode it is in (if
-/// any) and why.
+/// any), why and how.
 struct ModeOutcome
 {
   bool reached = false;
   std::optional<std::string> now;
   std::string why;
+  ModeHow how = ModeHow::None;
 };
 
 /// A change of mode asked, to follow: outcome() never waits, also inside a step.
@@ -2282,8 +2298,9 @@ public:
     std::int32_t phase = CROM_MODE_CHANGING;
     char * now = nullptr;
     char * why = nullptr;
-    detail::check(crom_mode_request_outcome(handle_.get(), &phase, &now, &why));
-    return said(phase, now, why);
+    std::int32_t how = 0;
+    detail::check(crom_mode_request_outcome(handle_.get(), &phase, &now, &why, &how));
+    return said(phase, now, why, how);
   }
 
   /// Waits at most `timeout` for how it ended: outside a step.
@@ -2292,13 +2309,14 @@ public:
     std::int32_t phase = CROM_MODE_CHANGING;
     char * now = nullptr;
     char * why = nullptr;
-    detail::check(crom_mode_request_wait(handle_.get(), detail::to_ns(timeout), &phase, &now, &why));
-    return *said(phase, now, why);
+    std::int32_t how = 0;
+    detail::check(crom_mode_request_wait(handle_.get(), detail::to_ns(timeout), &phase, &now, &why, &how));
+    return *said(phase, now, why, how);
   }
 
 private:
   // What the library said, its texts freed.
-  static std::optional<ModeOutcome> said(std::int32_t phase, char * now, char * why)
+  static std::optional<ModeOutcome> said(std::int32_t phase, char * now, char * why, std::int32_t how)
   {
     const auto take = [](char * text) {
         std::optional<std::string> out;
@@ -2313,7 +2331,7 @@ private:
     if (phase == CROM_MODE_CHANGING) {
       return std::nullopt;
     }
-    return ModeOutcome{phase == CROM_MODE_REACHED, now_text, why_text.value_or("")};
+    return ModeOutcome{phase == CROM_MODE_REACHED, now_text, why_text.value_or(""), static_cast<ModeHow>(how)};
   }
 
   friend class Modes;
@@ -2372,11 +2390,13 @@ public:
     return out;
   }
 
-  /// Asks for `mode`, never waiting: the request, to follow.
-  ModeRequest set(const std::string & mode)
+  /// Asks for `mode`, never waiting: the request, to follow. `reason` (at most 256 bytes)
+  /// goes into the cause of the change and `crom mode log`.
+  ModeRequest set(const std::string & mode, const std::string & reason = "")
   {
     crom_mode_request_t * request = nullptr;
-    detail::check(crom_modes_set(handle_.get(), mode.c_str(), &request));
+    detail::check(
+      crom_modes_set(handle_.get(), mode.c_str(), reason.empty() ? nullptr : reason.c_str(), &request));
     return ModeRequest(request);
   }
 
@@ -2687,6 +2707,9 @@ public:
 
   /// Namespace of the component.
   std::string node_namespace() const {return crom_component_namespace(handle_.get());}
+  /// How many times the system reached another mode (D-121): to see, outside a cycle,
+  /// whether it moved since an earlier look. A step reads cycle.mode_changed().
+  std::uint32_t mode_epoch() const {return crom_component_mode_epoch(handle_.get());}
 
   /// Where the component is in its life: what its main cycles last made of it (or those of
   /// the component it follows). Unconfigured before they start.

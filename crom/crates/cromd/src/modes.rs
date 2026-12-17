@@ -18,7 +18,7 @@
 //! on meanwhile. It sleeps until asked, until the daemon has news (a process died, a page
 //! changed), or until a watched topic would turn stale.
 
-use crom::modes::{Condition, Event, Phase, Request, Status, Table};
+use crom::modes::{Condition, Event, How, Phase, Request, Status, Table};
 use crom::supervise::Seen;
 use crom::{Domain, State, Transition};
 use std::collections::BTreeMap;
@@ -120,6 +120,16 @@ struct Watched {
     armed: Instant,
 }
 
+// Why a step of a change failed, and what kind of reason that is (D-121).
+fn refused(e: crom::manage::Refused) -> (How, String) {
+    let how = match e {
+        crom::manage::Refused::Withdrawn(..) => How::Withdrawn,
+        crom::manage::Refused::InProgress(..) => How::InProgress,
+        _ => How::Failed,
+    };
+    (how, e.to_string())
+}
+
 struct Keeper {
     domain: Domain,
     table: Table,
@@ -129,11 +139,16 @@ struct Keeper {
     // Each change as a span of `crom trace` (row `/crom/modes:<to> <how>`), beside the cycles.
     trace: Option<crom_shm::TraceWriter>,
     current: Option<String>,
+    // Until when the rules wait after the last mode reached (`settle`, D-121).
+    settled: Instant,
     status: Status,
     watched: BTreeMap<String, Watched>,
     voice: crate::blackbox::Voice,
     // What it shares with the restarts of the machine (D-112).
     supervision: Arc<crate::supervise::Shared>,
+    // Where the cycles see that another mode was reached (D-121), and the last one told.
+    epoch: Option<crom_shm::Epoch>,
+    told: Option<String>,
 }
 
 impl Keeper {
@@ -164,12 +179,14 @@ impl Keeper {
             phase: Phase::Changing,
             cause: "start".into(),
             missing: Vec::new(),
+            how: None,
         };
         let trace = crom_shm::TraceWriter::create(&domain.trace_dir(), "/crom/modes", 256)
             .map_err(|e| {
                 voice.say(crom::blackbox::Kind::Mode, crom::Level::Warn, &format!("no trace of the changes: {e}"))
             })
             .ok();
+        let epoch = crom_shm::Epoch::open(domain.shm_dir()).ok();
         Ok(Keeper {
             domain,
             table,
@@ -178,8 +195,11 @@ impl Keeper {
             said,
             trace,
             current: None,
+            settled: Instant::now(),
             status,
             watched: BTreeMap::new(),
+            epoch,
+            told: None,
             voice,
             supervision,
         })
@@ -195,14 +215,21 @@ impl Keeper {
         while !self.stopped() {
             if let Some(request) = self.asked() {
                 self.status.number = request.number;
+                self.status.how = None;
                 self.go(&request.mode, request.by);
                 continue;
             }
             if let Some((go, why)) = self.rule() {
+                self.status.how = None;
                 self.go(&go, why);
                 continue;
             }
-            let limit = self.next_stale();
+            // Woken when the rules start acting again, or when a watched topic turns stale.
+            let settling = self.settled.checked_duration_since(Instant::now());
+            let limit = match (self.next_stale(), settling) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
             self.wake.wait(limit);
         }
     }
@@ -226,6 +253,10 @@ impl Keeper {
 
     // The first rule whose condition holds and that goes to a safer mode than this one.
     fn rule(&mut self) -> Option<(String, String)> {
+        // Right after a change the system settles: its rules wait (`settle`, D-121).
+        if Instant::now() < self.settled {
+            return None;
+        }
         let rank = self.current.as_deref().and_then(|c| self.table.rank(c))?;
         let rules = self.table.rules.clone();
         // Every component as it is at one moment, read once for every rule (D-118).
@@ -297,7 +328,9 @@ impl Keeper {
     // How long `topic` had nothing new: the age of its last value, or since it is watched.
     fn age(&mut self, topic: &str) -> Option<Duration> {
         if !self.watched.contains_key(topic) {
-            self.watched.insert(topic.to_string(), Watched { reader: None, armed: Instant::now() });
+            // Watched from now, or from when the system is settled.
+            let armed = self.settled.max(Instant::now());
+            self.watched.insert(topic.to_string(), Watched { reader: None, armed });
         }
         if self.watched[topic].reader.is_none() {
             // Its type, from whoever has it in this domain.
@@ -315,7 +348,8 @@ impl Keeper {
             }
         }
         let watched = self.watched.get_mut(topic)?;
-        let since = watched.armed.elapsed();
+        // Zero while the system settles (armed in the future).
+        let since = Instant::now().saturating_duration_since(watched.armed);
         match watched.reader.as_mut() {
             Some(reader) => match reader.latest() {
                 Ok(Some(_)) => Some(reader.age().unwrap_or(since).min(since)),
@@ -338,7 +372,8 @@ impl Keeper {
         next
     }
 
-    // Goes to mode `to`; failing, to the safe mode; failing that, says so loudly.
+    // Goes to mode `to`; failing, to its fallback (D-121), and so on down to the safe mode
+    // (each fallback is a safer mode); failing that, says so loudly.
     fn go(&mut self, to: &str, cause: String) {
         let from = self.current.clone();
         let started = Instant::now();
@@ -350,6 +385,7 @@ impl Keeper {
             phase: Phase::Changing,
             cause: cause.clone(),
             missing: Vec::new(),
+            how: self.status.how,
         };
         self.write_status();
         // While it changes, nothing wanted at work, and the restarts wait (one at a time).
@@ -371,11 +407,23 @@ impl Keeper {
                 self.status.reached = Some(to.to_string());
                 self.status.phase = Phase::Reached;
                 self.write_status();
+                // The cycles see it at their next step: what they computed is of another mode.
+                // Never for the same mode again (asked again, or a failure that fell back to it).
+                if self.told.as_deref() != Some(to) {
+                    if let Some(epoch) = &self.epoch {
+                        epoch.bump_mode();
+                    }
+                    self.told = Some(to.to_string());
+                }
                 self.say(from.as_deref(), to, &cause, Phase::Reached, took, &[]);
-                // A topic watched again is watched from now.
-                self.watched.values_mut().for_each(|w| w.armed = Instant::now());
+                // The rules wait while it settles; a topic watched again is watched from then.
+                self.settled = Instant::now() + self.table.settle;
+                let settled = self.settled;
+                self.watched.values_mut().for_each(|w| w.armed = settled);
             }
-            Err(why) => {
+            Err((how, why)) => {
+                // The first reason down the fallbacks is the one the request is told.
+                self.status.how.get_or_insert(how);
                 let mut detail = vec![why.clone()];
                 detail.extend(self.where_each_is());
                 // Whatever it was in, it is not any more.
@@ -386,8 +434,8 @@ impl Keeper {
                 self.write_status();
                 self.say(from.as_deref(), to, &cause, Phase::Failed, took, &detail);
                 if to != self.table.safe {
-                    let safe = self.table.safe.clone();
-                    self.go(&safe, format!("failed going to {to}: {why}"));
+                    let fallback = self.table.fallback_of(to).to_string();
+                    self.go(&fallback, format!("failed going to {to}: {why}"));
                 } else {
                     let text = format!("cannot reach the safe mode {to}: {why}");
                     self.voice.say(crom::blackbox::Kind::Mode, crom::Level::Fatal, &text);
@@ -397,12 +445,14 @@ impl Keeper {
     }
 
     // The steps of the change, each with what is left of `deadline`.
-    fn change(&mut self, to: &str, deadline: Instant) -> Result<(), String> {
-        let plan = self.table.change(self.current.as_deref(), to).ok_or(format!("no mode '{to}'"))?;
+    fn change(&mut self, to: &str, deadline: Instant) -> Result<(), (How, String)> {
+        let failed = |why: String| (How::Failed, why);
+        let plan = self.table.change(self.current.as_deref(), to).ok_or_else(|| failed(format!("no mode '{to}'")))?;
+        let within = self.table.within;
         let left = || {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                Err(format!("it took longer than {} ms (within)", self.table.within.as_millis()))
+                Err(failed(format!("it took longer than {} ms (within)", within.as_millis())))
             } else {
                 Ok(left)
             }
@@ -411,12 +461,11 @@ impl Keeper {
             let time = left()?;
             match crom::manage::look(&self.domain, component).map(|l| l.state) {
                 Ok(Some(State::Active)) => {
-                    crom::manage::transition(&self.domain, component, Transition::Deactivate, time)
-                        .map_err(|e| e.to_string())?;
+                    crom::manage::transition(&self.domain, component, Transition::Deactivate, time).map_err(refused)?;
                 }
                 // Not active, or not there: nothing to stop.
                 Ok(_) | Err(crom::manage::Refused::NotRunning(_)) => {}
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(refused(e)),
             }
         }
         // The parameters of each component in one request, in the order of the file.
@@ -431,12 +480,13 @@ impl Keeper {
             let time = left()?;
             let values: Vec<(&str, crom::ParamValue)> =
                 values.iter().map(|(n, v)| (n.as_str(), crom::ParamValue::from_text(v))).collect();
-            crom::manage::set_parameters(&mut self.component, component, &values, time)?;
+            crom::manage::set_parameters(&mut self.component, component, &values, time).map_err(failed)?;
         }
         let active = self.table.mode(to).map(|m| m.active.clone()).unwrap_or_default();
         for component in &active {
             left()?;
-            crom::manage::bring_up(&self.domain, component, deadline, crom::manage::Unmanaged::IsError)?;
+            crom::manage::bring_up(&self.domain, component, deadline, crom::manage::Unmanaged::IsError)
+                .map_err(refused)?;
         }
         Ok(())
     }

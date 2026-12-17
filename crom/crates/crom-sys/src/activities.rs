@@ -168,6 +168,7 @@ impl Code {
             now_ns: ctx.now().nanos(),
             late_ns: crom::Duration::from(ctx.late()).nanos(),
             time_reset: i32::from(ctx.time_reset()),
+            mode_changed: i32::from(ctx.mode_changed()),
         };
         let mut step = crom_step_t { ctx: (ctx as *const Ctx<'_>).cast() };
         // SAFETY: the caller's code, given what it asked for; `step` lives for the call.

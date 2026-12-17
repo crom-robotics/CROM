@@ -89,6 +89,21 @@ fn initial_safe_and_within_may_be_said() {
     assert_eq!(t.modes[0].active, ["/x"]);
 }
 
+// Where a failed change goes and how long the rules wait after a change (D-121).
+#[test]
+fn fallbacks_and_settling_may_be_said() {
+    let s = System::parse(&format!(
+        "{BASE}modes:\n  nominal:\n    active: [/camera, /pilot]\n    fallback: blind\n  blind:\n    active: /pilot\n  \
+         safe_stop:\n    active: []\n  settle: 300ms\n"
+    ))
+    .unwrap();
+    let t = s.modes.unwrap();
+    assert_eq!(t.modes[0].fallback.as_deref(), Some("blind"));
+    assert_eq!((t.fallback_of("nominal"), t.fallback_of("blind")), ("blind", "safe_stop"));
+    assert_eq!(t.settle, Duration::from_millis(300));
+    assert_eq!(crom::modes::Table::decode(&t.encode()).unwrap(), t);
+}
+
 #[test]
 fn every_mistake_in_the_modes_is_said_where_it_is() {
     let says = |modes: &str, what: &[&str]| {
@@ -130,6 +145,13 @@ fn every_mistake_in_the_modes_is_said_where_it_is() {
     );
     says("modes:\n  a:\n    active: /x\n  b:\n    active: /y\n  when:\n    lost /x: c\n", &["no mode 'c'"]);
     says("modes:\n  a:\n    active: [/x, /x]\n", &["/x is active twice"]);
+    says(
+        "modes:\n  a:\n    active: /x\n  b:\n    active: /y\n    fallback: a\n",
+        &["mode 'b': its fallback 'a' is not a safer mode"],
+    );
+    says("modes:\n  a:\n    active: /x\n    fallback: c\n  b:\n    active: /y\n", &["fallback: no mode 'c'"]);
+    says("modes:\n  a:\n    active: /x\n    fallback: [b]\n  b:\n    active: /y\n", &["modes.a.fallback: expected"]);
+    says("modes:\n  a:\n    active: /x\n  settle: soon\n", &["modes.settle: not a duration"]);
     // Several at once, all said.
     says("modes:\n  a:\n    active: [x]\n  within: soon\n", &["'x' is not the full name", "modes.within"]);
 }
@@ -366,7 +388,17 @@ fn the_mode_of_another_machine_is_asked_with_its_name() {
     assert_eq!(parse(&["--machine", "robot"]).unwrap(), Request::Show { machine: m.clone() });
     assert_eq!(
         parse(&["set", "degraded", "--machine", "robot"]).unwrap(),
-        Request::Set { machine: m.clone(), mode: "degraded".into(), timeout: None }
+        Request::Set { machine: m.clone(), mode: "degraded".into(), timeout: None, because: None }
+    );
+    // With a reason, for the log (D-121).
+    assert_eq!(
+        parse(&["set", "degraded", "--because", "camera lost: blind estimate"]).unwrap(),
+        Request::Set {
+            machine: None,
+            mode: "degraded".into(),
+            timeout: None,
+            because: Some("camera lost: blind estimate".into())
+        }
     );
     assert_eq!(
         parse(&["--machine", "robot", "log", "--all"]).unwrap(),

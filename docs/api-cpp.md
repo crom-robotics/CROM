@@ -659,9 +659,12 @@ Example: `switchboard_cpp`.
 
 `auto modes = component.modes();` before the component runs (`component.modes("robot")` for
 another machine). `names()`, `current()`, `status()` and `history()` ask the daemon: outside a
-step. `modes.set("degraded")` never waits, inside a step too: a `crom::ModeRequest`, whose
-`outcome()` is empty while the change is made and then a `crom::ModeOutcome` (`reached`, or
-`now` and `why`); `wait(timeout)` outside a step. Failures are `crom::Status::Mode`. Example:
+step. `modes.set("degraded")` never waits, inside a step too (`set("degraded", "why")` says
+why, for the log): a `crom::ModeRequest`, whose `outcome()` is empty while the change is made
+and then a `crom::ModeOutcome` (`reached`, or `now`, `why` and `how`: `crom::ModeHow::Failed`,
+`Withdrawn` when a transition will never be made, `InProgress` when it is still being made,
+or `Superseded`); `wait(timeout)` outside a step. A step asks `cycle.mode_changed()`, true in
+its first step after the system reached another mode; `component.mode_epoch()` outside. Failures are `crom::Status::Mode`. Example:
 `mode_manager_cpp`.
 
 ## Threads and lifetime

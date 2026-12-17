@@ -1,4 +1,4 @@
-abi 19
+abi 20
 crom_options_t 32 8
 crom_options_t.capacity 0 8
 crom_options_t.max_readers 8 4
@@ -78,6 +78,7 @@ crom_tick_t.cycle 8 8
 crom_tick_t.now_ns 16 8
 crom_tick_t.late_ns 24 8
 crom_tick_t.time_reset 32 4
+crom_tick_t.mode_changed 36 4
 crom_run_report_t 72 8
 crom_run_report_t.stop 0 4
 crom_run_report_t.steps 8 8
