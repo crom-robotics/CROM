@@ -277,7 +277,7 @@ fn main() {
         }
     };
     let mut config = GatewayConfig::new(domain.clone(), zenoh);
-    config.network = format!("at {router}\nsecurity {}\n", security.describe());
+    config.router_at = router.clone();
     config.security = Some(security.clone());
     config.policy = policy.clone();
     config.verbose = true;

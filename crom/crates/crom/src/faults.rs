@@ -148,21 +148,31 @@ pub struct Fault {
 impl Fault {
     /// As the page holds it: one line.
     pub fn encode(&self) -> String {
-        format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\n",
-            self.target,
-            self.kind.word(),
-            self.kind.value(),
-            self.seed,
-            self.declared_ns,
-            self.until_ns
-        )
+        let fields = self.fields();
+        let escaped: Vec<String> = fields.iter().map(|f| crom_core::record::escape(f)).collect();
+        escaped.join("\t") + "\n"
+    }
+
+    fn fields(&self) -> [String; 6] {
+        [
+            self.target.clone(),
+            self.kind.word().to_string(),
+            self.kind.value().to_string(),
+            self.seed.to_string(),
+            self.declared_ns.to_string(),
+            self.until_ns.to_string(),
+        ]
     }
 
     /// Reads one line [`Fault::encode`] wrote.
     pub fn decode(line: &str) -> Option<Fault> {
-        let f: Vec<&str> = line.trim_end_matches('\n').split('\t').collect();
-        let [target, word, value, seed, declared, until] = f.as_slice() else { return None };
+        let f: Vec<String> =
+            line.trim_end_matches('\n').split('\t').map(crom_core::record::unescape).collect::<Result<_, _>>().ok()?;
+        Fault::from_fields(&f)
+    }
+
+    fn from_fields(f: &[String]) -> Option<Fault> {
+        let [target, word, value, seed, declared, until] = f else { return None };
         Some(Fault {
             target: target.to_string(),
             kind: Kind::decode(word, value)?,
@@ -180,7 +190,8 @@ impl Fault {
 
 /// The faults of a page of text, those that read.
 pub fn parse(text: &str) -> Vec<Fault> {
-    text.lines().filter_map(Fault::decode).collect()
+    let Ok((_, lines)) = crom_core::record::read(text, "faults", 1) else { return Vec::new() };
+    lines.iter().filter_map(|l| Fault::from_fields(&l.fields)).collect()
 }
 
 /// The faults declared in `domain` now (for `crom fault list`).
@@ -190,7 +201,11 @@ pub fn declared(domain: &Domain) -> Result<Vec<Fault>, String> {
 
 /// Declares `faults` in `domain`, all of them (those there before go).
 pub fn declare(domain: &Domain, faults: &[Fault]) -> Result<(), String> {
-    let text: String = faults.iter().map(Fault::encode).collect();
+    let mut w = crom_core::record::Writer::new("faults", 1);
+    for f in faults {
+        w.line(&f.fields());
+    }
+    let text = w.finish();
     crom_shm::faults::write(domain.shm_dir(), &text).map_err(|e| e.to_string())
 }
 

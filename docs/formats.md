@@ -39,12 +39,40 @@ could not be read any more would change its name, not its version.
 | Recordings | MCAP, profile `ros2` | the standard: read by `ros2 bag` too |
 | Answers of `--json` | 1 | (`"version"` in each answer) |
 
+## Text between processes: one codec, a version each
+
+The tables the tools give a domain and what its daemon says of itself are text in one form
+(`crom_core::record`): a header `crom-<kind>\t<version>`, then lines of fields separated by
+tabs, each field escaped (`\\` `\t` `\n` `\r`), so that any value goes through whole. A text
+without a header is version 1 (what came before the headers); one of a version newer than
+the program says so instead of being misread. They live as long as the domain (shared
+memory), so a domain runs one version of them, as it runs one version of the store.
+
+| Text | Kind | Version | Written by, read by |
+|---|---|---|---|
+| Modes (`.modes`) | `modes` | 1 | `crom mode load`, cromd |
+| Restarts (`.restart`) | `restart` | 1 | `crom restart load`, cromd |
+| Schedule (`.schedule`, `CROM_SCHEDULE`) | `schedule` | 1 | `crom schedule set` / a release, components |
+| Signed topics (`.integrity`, `crom.integrity`) | `integrity` | 1 | `crom deploy` / cromd, components |
+| Black box (`.blackbox`) | `blackbox` | 1 | `crom blackbox on` / cromd, components |
+| Faults (shared memory page) | `faults` | 1 | `crom fault`, components |
+| Mode asked (`.cromd.mode_request`) | `mode-request` | 1 | `crom mode set`, cromd |
+| Mode said (`.cromd.mode`) | `mode-status` | 1 | cromd, `crom mode` |
+| Restarts said (`.cromd.restart`) | `restart-said` | 1 | cromd, `crom ps`, `crom restart` |
+| Network said (`.cromd.network`) | `daemon-network` | 1 | cromd, `crom daemon`, `crom why` |
+| Clock said (`.cromd.clock`) | `daemon-clock` | 1 | cromd, `crom clock` |
+| Graph (`.graph`) | `graph` | 1 | cromd, the tools |
+
+The history of the modes (`.modes.log`) and the refusals of a seal (`sealed.refused`) are
+journals of escaped lines without a header, of which the last ones are kept.
+
 ## Between machines: only additions
 
 What crosses the network is the protocol of `rmw_zenoh`, which ROS 2 nodes speak too. CROM
 only adds to it what the others ignore: the check of a signed message after the attachment
 (D-110), its own liveliness tokens (`@crom/...`). A version of CROM reads what an older one
-sends, and the other way round.
+sends, and the other way round. What daemons tell each other beyond it (pictures of a
+machine, traces, modes, rewiring) escapes its fields as the texts between processes do.
 
 ## The C interface
 

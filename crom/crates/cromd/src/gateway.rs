@@ -78,9 +78,8 @@ pub struct GatewayConfig {
     /// What this daemon tells others its clock says is this far from it: a machine whose
     /// clock is off, to try the common time on one computer. Zero otherwise.
     pub pretend_clock_offset_ns: i64,
-    /// Where the router is expected and which security the session has, for `crom why`
-    /// and `crom security`; empty if nobody asks.
-    pub network: String,
+    /// Where the router is expected, for `crom why` and `crom security`; empty if nobody asks.
+    pub router_at: String,
     /// The security this daemon started with: while it runs, a change of `crom security`
     /// is reported, to be taken at the next start.
     pub security: Option<crom_core::security::SessionSource>,
@@ -145,7 +144,7 @@ impl GatewayConfig {
             interfaces: crom_idl::ShareDirs::from_env(),
             time_reference: false,
             pretend_clock_offset_ns: 0,
-            network: String::new(),
+            router_at: String::new(),
             security: None,
             policy: crate::policy::Policy::default(),
             conduct_patience: crate::conduct::PATIENCE,
@@ -692,20 +691,14 @@ impl State {
             ));
         }
         self.security_changed = changed;
-        let mut text = format!("router {}\n", if reached { "reached" } else { "not reached" });
-        text.push_str(&self.config.network);
-        if !self.config.network.is_empty() && !self.config.network.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str(&self.config.policy.describe());
-        if changed {
-            text.push_str(&format!("restart {}\n", now.describe()));
-        }
-        if let Err(e) = crom_shm::files::write_atomic(
-            &self.config.domain.daemon_network(),
-            text.as_bytes(),
-            crom_shm::files::Durable::No,
-        ) {
+        let said = crom::daemon_state::NetworkStatus {
+            reached,
+            at: self.config.router_at.clone(),
+            security: self.config.security.as_ref().map(|s| s.describe()).unwrap_or_default(),
+            restart: changed.then(|| now.describe()),
+            policy: self.config.policy.clone(),
+        };
+        if let Err(e) = said.write(&self.config.domain) {
             self.problem("network status".into(), &format!("cannot say whether it reaches the router: {e}"));
         }
     }
@@ -779,18 +772,12 @@ impl State {
             if status != self.clock_status {
                 self.voice.say(Kind::Clock, crom::Level::Info, &status);
             }
-            let mut text = format!("{}\n", detail.as_deref().unwrap_or(&status));
-            if !self.common.status().is_empty() {
-                text.push_str(&format!("common {}\n", self.common.status()));
-            }
-            for line in self.outside_clocks.lock().unwrap_or_else(|e| e.into_inner()).report() {
-                text.push_str(&format!("outside {line}\n"));
-            }
-            if let Err(e) = crom_shm::files::write_atomic(
-                &self.config.domain.daemon_clock(),
-                text.as_bytes(),
-                crom_shm::files::Durable::No,
-            ) {
+            let report = crom::daemon_state::ClockReport {
+                said: detail.clone().unwrap_or_else(|| status.clone()),
+                common: Some(self.common.status().to_string()).filter(|s| !s.is_empty()),
+                outside: self.outside_clocks.lock().unwrap_or_else(|e| e.into_inner()).report(),
+            };
+            if let Err(e) = report.write(&self.config.domain) {
                 self.problem("clock status".into(), &format!("cannot say which clock it keeps: {e}"));
             }
             self.clock_status = status;

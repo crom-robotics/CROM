@@ -1670,13 +1670,14 @@ fn what_comes_from_a_clock_that_is_off_is_moved_to_the_clock_of_this_machine() {
 
     // What the daemon says of the clocks outside, for crom clock.
     let status = Domain::with_dir(DOMAIN, &f.dir).unwrap().daemon_clock();
-    let said = eventually("the clocks outside said", || {
-        let text = std::fs::read_to_string(&status).ok()?;
-        text.contains("outside a clock 15").then_some(text)
+    let report = eventually("the clocks outside said", || {
+        let report = crom::daemon_state::ClockReport::decode(&std::fs::read_to_string(&status).ok()?)?;
+        report.outside.iter().any(|o| o.starts_with("a clock 15")).then_some(report)
     });
+    let said = format!("{report:?}");
     // Two clocks outside: the base's (its scans, its transforms, its node on simulated time)
     // and the synchronized machine's.
-    let clocks: Vec<&str> = said.lines().filter(|l| l.starts_with("outside ")).collect();
+    let clocks: Vec<&str> = report.outside.iter().map(String::as_str).collect();
     assert_eq!(clocks.len(), 2, "{said}");
     let base = clocks.iter().find(|l| l.contains("/scan")).unwrap();
     assert!(base.contains("ms behind, the stamps of its headers are moved (not those on another clock)"), "{said}");
@@ -1822,7 +1823,9 @@ fn only_what_the_machine_exports_leaves_and_only_what_it_imports_enters() {
     assert!(find(&e, EntityKind::Subscription, "/scan").is_none(), "not imported");
     assert_eq!(f.stats().inbound, 1, "a bridge for /goal_pose only");
     let said = std::fs::read_to_string(Domain::with_dir(DOMAIN, &f.dir).unwrap().daemon_network()).unwrap_or_default();
-    assert!(said.contains("export /odom,/map*\nimport /goal_pose\n"), "{said}");
+    let n = crom::daemon_state::NetworkStatus::decode(&said).expect("what it says of the network");
+    assert_eq!(n.policy.export, Some(vec!["/odom".to_string(), "/map*".to_string()]), "{said}");
+    assert_eq!(n.policy.import, Some(vec!["/goal_pose".to_string()]), "{said}");
 }
 
 // A step of the physics of the worlds below.

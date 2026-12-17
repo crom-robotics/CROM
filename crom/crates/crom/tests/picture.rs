@@ -156,7 +156,7 @@ fn the_machines_that_told_nothing_come_before_the_pictures_and_old_readers_skip_
     let odd = "silent\t\t-\nsilent\tx\tsoon\nsilent\nnoise\nsilent\tok\t-\n";
     assert_eq!(Machines::parse(odd).silent, vec![Silent { host: "ok".into(), gone_for: None }]);
     let tabbed = silent_text(&[Silent { host: "a\tb".into(), gone_for: None }]);
-    assert_eq!(Machines::parse(&tabbed).silent[0].host, "a b");
+    assert_eq!(Machines::parse(&tabbed).silent[0].host, "a\tb", "whole (D-118)");
     // `silent` lines after a picture belong to no one: they do not break it either.
     assert!(Machines::parse(&format!("{}silent\tlate\t-\n", lab.encode())).silent.is_empty());
     // Twice the same machine: once.

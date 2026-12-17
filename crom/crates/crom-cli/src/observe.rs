@@ -90,15 +90,12 @@ fn touch(path: &std::path::Path) {
 // does, a moment later (what is outside arrives right after the router is reached).
 fn wait_ready(domain: &Domain, within: Duration) {
     let end = Instant::now() + within;
-    let network = domain.daemon_network();
     while Instant::now() < end {
         // Waiting is using it: it must not leave meanwhile.
         touch(&domain.observed_mark());
-        if let Ok(said) = std::fs::read_to_string(&network) {
-            if said.contains("router reached") {
-                std::thread::sleep(Duration::from_millis(700).min(end.saturating_duration_since(Instant::now())));
-                return;
-            }
+        if crom::daemon_state::NetworkStatus::read(domain).is_some_and(|n| n.reached) {
+            std::thread::sleep(Duration::from_millis(700).min(end.saturating_duration_since(Instant::now())));
+            return;
         }
         std::thread::sleep(Duration::from_millis(50));
     }

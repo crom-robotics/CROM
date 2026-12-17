@@ -209,8 +209,14 @@ impl Daemon {
         }
     }
 
+    // What it says of the network, read as the tools read it, in lines `key value`.
     fn network(&self) -> String {
-        std::fs::read_to_string(self.shm.0.join(".cromd.network")).unwrap_or_default()
+        let text = std::fs::read_to_string(self.shm.0.join(".cromd.network")).unwrap_or_default();
+        crom::daemon_state::NetworkStatus::decode(&text).map_or_else(String::new, |n| {
+            let router = if n.reached { "reached" } else { "not reached" };
+            let restart = n.restart.map(|r| format!("restart {r}\n")).unwrap_or_default();
+            format!("router {router}\nat {}\nsecurity {}\n{restart}", n.at, n.security)
+        })
     }
 
     fn wait_for(&self, what: &str) -> String {

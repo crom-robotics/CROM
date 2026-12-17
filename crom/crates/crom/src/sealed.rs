@@ -359,7 +359,9 @@ pub(crate) fn check_remap(domain_dir: &std::path::Path, node: &str, to: &str) ->
 /// Remembers what was refused, for `crom ps`: a line per refusal, a bounded file.
 pub(crate) fn refused(domain_dir: &std::path::Path, node: &str, reason: &str) {
     let journal = crom_shm::files::Journal::new(Domain::file_in(domain_dir, Domain::sealed_refused), REFUSALS_KEPT);
-    let _ = journal.add(&format!("{}\t{}\t{node}\t{reason}", crom_shm::monotonic_now_ns(), std::process::id()));
+    let fields = [crom_shm::monotonic_now_ns().to_string(), std::process::id().to_string(), node.into(), reason.into()];
+    let escaped: Vec<String> = fields.iter().map(|f| crom_core::record::escape(f)).collect();
+    let _ = journal.add(&escaped.join("\t"));
 }
 
 /// How many refusals a sealed domain remembers: the last ones.
@@ -371,9 +373,9 @@ pub fn refusals(domain: &Domain) -> Vec<(u32, String, String)> {
         .unwrap_or_default()
         .lines()
         .filter_map(|l| {
-            let mut f = l.splitn(4, '\t');
-            let (_, pid, node, reason) = (f.next()?, f.next()?, f.next()?, f.next()?);
-            Some((pid.parse().ok()?, node.to_string(), reason.to_string()))
+            let f: Vec<String> = l.split('\t').map(crom_core::record::unescape).collect::<Result<_, _>>().ok()?;
+            let [_, pid, node, reason] = f.as_slice() else { return None };
+            Some((pid.parse().ok()?, node.clone(), reason.clone()))
         })
         .collect()
 }

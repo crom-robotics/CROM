@@ -28,6 +28,7 @@ pub mod host;
 pub mod keys;
 pub mod names;
 pub mod policy;
+pub mod record;
 pub mod routers;
 pub mod security;
 pub mod table;

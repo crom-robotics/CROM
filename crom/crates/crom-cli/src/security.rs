@@ -609,59 +609,8 @@ pub fn disable(files: &Files) -> Result<String, String> {
     ))
 }
 
-/// What cromd said of the network: (router reached, where, security, restart note).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DaemonNetwork {
-    /// Whether it is connected to a router.
-    pub reached: bool,
-    /// Where it looks for it.
-    pub at: String,
-    /// The security it started with.
-    pub security: String,
-    /// The security it would take if started again, when it changed.
-    pub restart: Option<String>,
-    /// What it lets leave and enter the machine (D-77).
-    pub policy: crom_core::policy::Policy,
-}
-
-impl DaemonNetwork {
-    /// Reads the file `cromd` writes (see [`crom_core::domain::Domain::daemon_network`]).
-    pub fn parse(text: &str) -> Option<Self> {
-        let mut out = DaemonNetwork::default();
-        let mut seen = false;
-        for line in text.lines() {
-            let (key, value) = line.split_once(' ').unwrap_or((line, ""));
-            match key {
-                "router" => {
-                    seen = true;
-                    out.reached = value == "reached";
-                }
-                "at" => out.at = value.to_string(),
-                "security" => out.security = value.to_string(),
-                "restart" => out.restart = Some(value.to_string()),
-                "export" | "import" => {
-                    let list = match value {
-                        "all" => None,
-                        "nothing" => Some(Vec::new()),
-                        names => Some(names.split(',').map(str::to_string).collect()),
-                    };
-                    if key == "export" {
-                        out.policy.export = list;
-                    } else {
-                        out.policy.import = list;
-                    }
-                }
-                _ => {}
-            }
-        }
-        seen.then_some(out)
-    }
-
-    /// Read from the domain, if its cromd says.
-    pub fn read(domain: &crom_core::domain::Domain) -> Option<Self> {
-        std::fs::read_to_string(domain.daemon_network()).ok().and_then(|t| Self::parse(&t))
-    }
-}
+/// What the daemon says of the network (the one type cromd writes and the tools read).
+pub use crom::daemon_state::NetworkStatus as DaemonNetwork;
 
 /// Whether security is on, and what is missing for everything to be seen.
 pub fn status(files: &Files, daemon: Option<&DaemonNetwork>, shell_variable: Option<&str>) -> String {
@@ -901,16 +850,5 @@ mod tests {
         for bad in ["", ".hidden", "a/b", "a b", "x\"", &"a".repeat(64)] {
             assert!(valid_member(bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn what_cromd_says_of_the_network() {
-        let d = DaemonNetwork::parse("router reached\nat tcp/localhost:7447\nsecurity off\n").unwrap();
-        assert!(d.reached && d.at == "tcp/localhost:7447" && d.security == "off" && d.restart.is_none());
-        let d = DaemonNetwork::parse("router not reached\nrestart on (crom security): /x\n").unwrap();
-        assert!(!d.reached);
-        assert_eq!(d.restart.as_deref(), Some("on (crom security): /x"));
-        assert_eq!(DaemonNetwork::parse(""), None);
-        assert_eq!(DaemonNetwork::parse("garbage"), None);
     }
 }

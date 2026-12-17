@@ -407,7 +407,8 @@ fn a_service_served_here_is_announced_and_answers_whoever_asks_outside() {
         .values()
         .all(|e| e.endpoint.as_ref().map_or(true, |ep| !ep.name.contains("_crom_"))));
     wait_offered(&f);
-    assert_eq!(f.stats().services_served, 1);
+    // Counters are published at the end of a scan, after the bridge opens.
+    f.wait_stats("the bridge counted", |s| s.services_served == 1);
 
     // The answer carries the number of the request and who asked, as the client gave them.
     assert_eq!(sum_of(&f.ask_sum(2, 3, 7, 1)), Some((5, 7, gid(1))));
@@ -604,7 +605,7 @@ fn a_service_served_outside_is_asked_by_local_clients() {
 
     let (token, queryable, asked) = f.external_server("/add", ADD);
     eventually("the server to be seen", || client.server_ready().then_some(()));
-    assert_eq!(f.stats().services_called, 1);
+    f.wait_stats("the bridge counted", |s| s.services_called == 1);
     // The request arrives as one of ROS 2: who asks (the gateway) and a number.
     let number = client.call(&AddRequest { a: 2, b: 3 }).unwrap();
     let got = asked.recv_timeout(TIMEOUT).expect("the request outside");

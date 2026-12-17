@@ -867,6 +867,32 @@ fn services_are_listed_as_services_and_their_topics_stay_hidden() {
     assert!(!monitor::ps(&view).contains("_crom_"));
 }
 
+// What a daemon that holds the domain says of the network: written as cromd writes it, with
+// the lock of the domain held, as by a daemon that runs (lines `key value`, as people read
+// them, for short).
+fn daemon_says(domain: &crom::Domain, lines: &str) -> Option<crom_shm::FileLock> {
+    let mut n = crom::daemon_state::NetworkStatus::default();
+    for line in lines.lines() {
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        let list = |v: &str| match v {
+            "all" => None,
+            "nothing" => Some(vec![]),
+            v => Some(v.split(',').map(str::to_string).collect()),
+        };
+        match key {
+            "router" => n.reached = value == "reached",
+            "at" => n.at = value.into(),
+            "security" => n.security = value.into(),
+            "restart" => n.restart = Some(value.into()),
+            "export" => n.policy.export = list(value),
+            "import" => n.policy.import = list(value),
+            other => panic!("{other}"),
+        }
+    }
+    n.write(domain).unwrap();
+    crom_shm::FileLock::try_acquire(&domain.daemon_lock()).unwrap()
+}
+
 #[test]
 fn why_and_the_map_say_when_cromd_does_not_reach_the_router_and_what_security_hides() {
     let t = TestDomain::new();
@@ -874,16 +900,15 @@ fn why_and_the_map_say_when_cromd_does_not_reach_the_router_and_what_security_hi
     let mut talker = t.component("/", "talker");
     let mut out = talker.connect_out_dyn("/chatter", TEXT, Options::default()).unwrap();
     out.set(&text("hello")).unwrap();
-    let network = t.domain().daemon_network();
 
     // Reached, without security: nothing to say.
-    std::fs::write(&network, "router reached\nat tcp/localhost:7447\nsecurity off\n").unwrap();
+    let _held = daemon_says(&t.domain(), "router reached\nat tcp/localhost:7447\nsecurity off\n");
     let fine = monitor::why(&t.view(), "/chatter");
     assert!(!fine.contains("router"), "{fine}");
     assert!(monitor::why(&t.view(), "/none").ends_with("nobody declares this topic\n"));
 
     // Not reached, without security: maybe the router is secured.
-    std::fs::write(&network, "router not reached\nat tcp/localhost:7447\nsecurity off\n").unwrap();
+    let _held = daemon_says(&t.domain(), "router not reached\nat tcp/localhost:7447\nsecurity off\n");
     let why = monitor::why(&t.view(), "/chatter");
     assert!(
         why.contains("  ! cromd does not reach the router (tcp/localhost:7447): ROS 2 nodes and other machines are out of reach; is it running? if it was started secured, cromd needs crom security enable\n"),
@@ -898,11 +923,10 @@ fn why_and_the_map_say_when_cromd_does_not_reach_the_router_and_what_security_hi
     );
 
     // Not reached, with security: the router has to be secured too.
-    std::fs::write(
-        &network,
+    let _held = daemon_says(
+        &t.domain(),
         "router not reached\nat as /s/session.json5 says\nsecurity on (crom security): /s/session.json5\n",
-    )
-    .unwrap();
+    );
     let why = monitor::why(&t.view(), "/chatter");
     assert!(
         why.contains("security is on (crom security): /s/session.json5: the router has to be started with it too"),
@@ -912,8 +936,10 @@ fn why_and_the_map_say_when_cromd_does_not_reach_the_router_and_what_security_hi
     assert!(map.contains("security on: crom security says how"), "{map}");
 
     // Reached, with security: who has no certificate is not seen.
-    std::fs::write(&network, "router reached\nat tls/localhost:7447\nsecurity on (crom security): /s/session.json5\n")
-        .unwrap();
+    let _held = daemon_says(
+        &t.domain(),
+        "router reached\nat tls/localhost:7447\nsecurity on (crom security): /s/session.json5\n",
+    );
     assert!(!monitor::why(&t.view(), "/chatter").contains("  ! "));
     let none = monitor::why(&t.view(), "/none");
     assert!(
@@ -961,11 +987,10 @@ fn why_says_what_stays_on_this_machine_and_who_outside_waits_for_it() {
     let mut odom = controller.connect_out_dyn("/odom", TEXT, Options::default()).unwrap();
     odom.set(&text("here")).unwrap();
     let _scan = base.connect_dyn("/scan", TEXT, Options::default()).unwrap();
-    std::fs::write(
-        t.domain().daemon_network(),
+    let _held = daemon_says(
+        &t.domain(),
         "router reached\nat tcp/localhost:7447\nsecurity off\nexport /map*,/tf\nimport /goal_pose\n",
-    )
-    .unwrap();
+    );
     let odom_why = monitor::why(&t.view(), "/odom");
     assert!(
         odom_why.contains("  - writer /controller: not sent outside, this machine exports only /map*, /tf\n"),
@@ -977,8 +1002,7 @@ fn why_says_what_stays_on_this_machine_and_who_outside_waits_for_it() {
         "{scan_why}"
     );
     // Everything allowed: nothing said.
-    std::fs::write(t.domain().daemon_network(), "router reached\nat x\nsecurity off\nexport all\nimport all\n")
-        .unwrap();
+    let _held = daemon_says(&t.domain(), "router reached\nat x\nsecurity off\nexport all\nimport all\n");
     assert!(!monitor::why(&t.view(), "/odom").contains("not sent outside"));
 }
 

@@ -111,7 +111,7 @@ fn a_release_carries_the_signed_topics_and_its_daemon_gives_them_to_the_domain_f
     let _ = std::fs::remove_dir_all(&dir);
     let written = crom_cli::deploy::write_release_files(&s, "m", &dir).unwrap();
     let file = written.iter().find(|p| p.ends_with("crom.integrity")).expect("the topics in the release");
-    assert_eq!(std::fs::read_to_string(file).unwrap(), "/cmd_vel\n");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "crom-integrity\t1\n/cmd_vel\n");
     let script = crom_cli::deploy::units::cromd_script(&s, &s.machines[0]);
     assert!(script.contains(" --integrity \"$release/crom.integrity\""), "{script}");
     let plain = System::parse(BASE).unwrap();

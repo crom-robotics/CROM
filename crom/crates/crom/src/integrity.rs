@@ -51,12 +51,17 @@ impl crom_core::table::DomainTable for Signed {
         let mut sorted = self.0.clone();
         sorted.sort();
         sorted.dedup();
-        sorted.iter().map(|t| format!("{t}\n")).collect()
+        let mut w = crom_core::record::Writer::new("integrity", 1);
+        for t in &sorted {
+            w.line(&[t]);
+        }
+        w.finish()
     }
 
     fn decode(text: &str) -> Result<Self, String> {
+        let (_, lines) = crom_core::record::read(text, "integrity", 1).map_err(|e| e.where_why())?;
         let mut topics = Vec::new();
-        for t in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        for t in lines.iter().filter_map(|l| l.fields.first()).map(|t| t.trim()).filter(|l| !l.is_empty()) {
             crom_core::names::validate_fqn(t).map_err(|e| format!("'{t}' is not a topic: {e}"))?;
             topics.push(t.to_string());
         }
@@ -173,7 +178,7 @@ mod tests {
     fn a_list_reads_back_and_a_bad_name_is_refused() {
         use crom_core::table::DomainTable as T;
         let topics = Signed(vec!["/scan".to_string(), "/cmd_vel".to_string(), "/scan".to_string()]);
-        assert_eq!(T::encode(&topics), "/cmd_vel\n/scan\n");
+        assert_eq!(T::encode(&topics), "crom-integrity\t1\n/cmd_vel\n/scan\n");
         let back = <Signed as T>::decode(&T::encode(&topics)).unwrap();
         assert_eq!(back.0, vec!["/cmd_vel".to_string(), "/scan".to_string()]);
         assert_eq!(<Signed as T>::decode("\n  /a/b \n\n").unwrap().0, vec!["/a/b".to_string()]);

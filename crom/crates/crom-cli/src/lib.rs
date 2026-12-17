@@ -1171,23 +1171,24 @@ pub fn clock_report(domain: &Domain) -> Result<String, String> {
         let _ = writeln!(out, "Resets: {}", state.epoch);
     }
     // What the daemon does with it: follow /clock by itself, or what it was pinned to.
-    let said = match crom_shm::FileLock::is_held(&domain.daemon_lock()) {
-        Ok(true) => std::fs::read_to_string(domain.daemon_clock()).unwrap_or_else(|_| "running".to_string()),
-        _ => "none: the clock is the system's until a cromd follows /clock".to_string(),
+    let report = if crom::daemon::held(domain) {
+        crom::daemon_state::ClockReport::read(domain)
+            .unwrap_or(crom::daemon_state::ClockReport { said: "running".into(), ..Default::default() })
+    } else {
+        crom::daemon_state::ClockReport {
+            said: "none: the clock is the system's until a cromd follows /clock".into(),
+            ..Default::default()
+        }
     };
-    let mut lines = said.lines();
-    let _ = writeln!(out, "Daemon: {}", lines.next().unwrap_or("running").trim());
+    let _ = writeln!(out, "Daemon: {}", report.said.trim());
     // The time common to the machines of the domain.
-    let rest: Vec<&str> = lines.collect();
-    if let Some(common) = rest.iter().find_map(|l| l.strip_prefix("common ")) {
+    if let Some(common) = &report.common {
         let _ = writeln!(out, "Common: {common}");
     }
-    let lines = rest.into_iter();
     // How far the clocks of the publishers outside are, and what is done with their stamps.
-    let outside: Vec<&str> = lines.filter_map(|l| l.strip_prefix("outside ")).collect();
-    if !outside.is_empty() {
+    if !report.outside.is_empty() {
         let _ = writeln!(out, "Clocks outside:");
-        for line in outside {
+        for line in &report.outside {
             let _ = writeln!(out, "  {line}");
         }
     }

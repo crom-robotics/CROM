@@ -128,7 +128,7 @@ pub fn silent_text(silent: &[Silent]) -> String {
         .iter()
         .map(|s| {
             let ago = s.gone_for.map_or("-".to_string(), |d| d.as_millis().to_string());
-            format!("silent\t{}\t{ago}\n", s.host.replace(['\t', '\n'], " "))
+            format!("silent\t{}\t{ago}\n", crom_core::record::escape(&s.host))
         })
         .collect()
 }
@@ -138,10 +138,15 @@ fn parse_silent(text: &str) -> Vec<Silent> {
     text.lines()
         .take_while(|l| !l.starts_with("picture\t"))
         .filter_map(|l| match l.split('\t').collect::<Vec<_>>().as_slice() {
-            ["silent", host, "-"] if !host.is_empty() => Some(Silent { host: host.to_string(), gone_for: None }),
-            ["silent", host, ms] if !host.is_empty() => {
-                ms.parse().ok().map(|ms| Silent { host: host.to_string(), gone_for: Some(Duration::from_millis(ms)) })
+            ["silent", host, "-"] if !host.is_empty() => {
+                Some(Silent { host: crom_core::record::unescape(host).ok()?, gone_for: None })
             }
+            ["silent", host, ms] if !host.is_empty() => ms.parse().ok().and_then(|ms| {
+                Some(Silent {
+                    host: crom_core::record::unescape(host).ok()?,
+                    gone_for: Some(Duration::from_millis(ms)),
+                })
+            }),
             _ => None,
         })
         .collect()
@@ -563,7 +568,8 @@ pub mod wire {
                     format!("modes\t{}\t{}", machine.as_deref().unwrap_or(""), u8::from(*log))
                 }
                 Request::ModeSet { machine, mode, by } => {
-                    format!("mode\t{}\t{mode}\t{}", machine.as_deref().unwrap_or(""), by.replace(['\t', '\n'], " "))
+                    let by = crom_core::record::escape(by);
+                    format!("mode\t{}\t{mode}\t{by}", machine.as_deref().unwrap_or(""))
                 }
             }
         }
@@ -595,9 +601,11 @@ pub mod wire {
                     })
                 }
                 ["modes", m, log] => Some(Request::Modes { machine: machine(m), log: *log == "1" }),
-                ["mode", m, mode, by] if !mode.is_empty() => {
-                    Some(Request::ModeSet { machine: machine(m), mode: mode.to_string(), by: by.to_string() })
-                }
+                ["mode", m, mode, by] if !mode.is_empty() => Some(Request::ModeSet {
+                    machine: machine(m),
+                    mode: mode.to_string(),
+                    by: crom_core::record::unescape(by).ok()?,
+                }),
                 ["reset", m, node, timeout] => {
                     Some(Request::Reset { machine: machine(m), node: node.to_string(), timeout: duration(timeout)? })
                 }

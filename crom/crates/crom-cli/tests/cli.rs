@@ -786,10 +786,12 @@ fn a_pin_needs_a_daemon_that_keeps_it() {
     assert_eq!(std::fs::read_to_string(domain.daemon_clock_pin()).unwrap(), "system\n");
     assert!(crom_cli::clock_report(&domain).unwrap().contains("Daemon: "));
     // What the daemon says of the clocks of the publishers outside, listed under it.
-    std::fs::write(
-        domain.daemon_clock(),
-        "auto: the system's\noutside /scan: a publisher 1440 ms behind, the stamps of its headers are moved\n",
-    )
+    crom::daemon_state::ClockReport {
+        said: "auto: the system's".into(),
+        common: None,
+        outside: vec!["/scan: a publisher 1440 ms behind, the stamps of its headers are moved".into()],
+    }
+    .write(&domain)
     .unwrap();
     let report = crom_cli::clock_report(&domain).unwrap();
     assert!(

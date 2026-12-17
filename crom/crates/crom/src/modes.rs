@@ -24,6 +24,7 @@
 //! <mode>`.
 
 use crom_core::domain::Domain;
+use crom_core::record::{self, Writer};
 use crom_core::table::DomainTable;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -113,41 +114,42 @@ impl Table {
 
     /// As text, one line per fact.
     pub fn encode(&self) -> String {
-        let mut out = String::new();
+        let mut w = Writer::new("modes", TABLE_VERSION);
         for mode in &self.modes {
-            out.push_str(&format!("mode\t{}\n", mode.name));
+            w.line(&["mode", &mode.name]);
             for component in &mode.active {
-                out.push_str(&format!("active\t{}\t{component}\n", mode.name));
+                w.line(&["active", &mode.name, component]);
             }
             for (component, name, value) in &mode.parameters {
-                out.push_str(&format!("param\t{}\t{component}\t{name}\t{value}\n", mode.name));
+                w.line(&["param", &mode.name, component, name, value]);
             }
         }
-        out.push_str(&format!("initial\t{}\nsafe\t{}\nwithin\t{}\n", self.initial, self.safe, self.within.as_nanos()));
+        w.line(&["initial", &self.initial]).line(&["safe", &self.safe]);
+        w.line(&["within", &self.within.as_nanos().to_string()]);
         for rule in &self.rules {
             match &rule.when {
-                Condition::Lost(component) => out.push_str(&format!("lost\t{component}\t{}\n", rule.go)),
-                Condition::Stale(topic, after) => {
-                    out.push_str(&format!("stale\t{topic}\t{}\t{}\n", after.as_nanos(), rule.go))
-                }
-            }
+                Condition::Lost(component) => w.line(&["lost", component, &rule.go]),
+                Condition::Stale(topic, after) => w.line(&["stale", topic, &after.as_nanos().to_string(), &rule.go]),
+            };
         }
-        out
+        w.finish()
     }
 
     /// Reads what [`Table::encode`] wrote, and checks it holds together: a line that does
     /// not read, or a table that does not, is an error that says why.
     pub fn decode(text: &str) -> Result<Table, String> {
+        let (_, lines) = record::read(text, "modes", TABLE_VERSION).map_err(|e| e.where_why())?;
         let mut modes: Vec<Mode> = Vec::new();
         let (mut initial, mut safe, mut within, mut rules) = (None, None, WITHIN, Vec::new());
-        for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-            let bad = || format!("line {}: '{line}' is not a fact of a table of modes", n + 1);
-            let nanos = |s: &str| s.parse::<u64>().ok().map(Duration::from_nanos).ok_or_else(bad);
-            let f: Vec<&str> = line.split('\t').collect();
+        for line in &lines {
+            let n = line.number;
+            let bad = || format!("line {n}: '{}' is not a fact of a table of modes", line.fields.join(" "));
+            let nanos = |s: &str| record::ns(s).map(Duration::from_nanos).map_err(|_| bad());
+            let f: Vec<&str> = line.fields.iter().map(String::as_str).collect();
             match f.as_slice() {
                 ["mode", name] => {
                     if modes.iter().any(|m| m.name == *name) {
-                        return Err(format!("line {}: mode '{name}' twice", n + 1));
+                        return Err(format!("line {n}: mode '{name}' twice"));
                     }
                     modes.push(Mode { name: name.to_string(), ..Mode::default() });
                 }
@@ -272,15 +274,18 @@ pub struct Request {
 impl Request {
     /// As the file holds it.
     pub fn encode(&self) -> String {
-        format!("{}\t{}\t{}\n", self.number, self.mode, clean(&self.by))
+        let mut w = Writer::new("mode-request", 1);
+        w.line(&[self.number.to_string(), self.mode.clone(), self.by.clone()]);
+        w.finish()
     }
 
     /// Reads what [`Request::encode`] wrote.
     pub fn decode(text: &str) -> Option<Request> {
-        let mut f = text.trim_end_matches('\n').splitn(3, '\t');
-        let number = f.next()?.parse().ok()?;
-        let mode = f.next().filter(|m| !m.is_empty())?.to_string();
-        Some(Request { number, mode, by: f.next().unwrap_or_default().to_string() })
+        let (_, lines) = record::read(text, "mode-request", 1).ok()?;
+        let line = lines.first()?;
+        let number = line.field(0).ok()?.parse().ok()?;
+        let mode = line.field(1).ok().filter(|m| !m.is_empty())?.to_string();
+        Some(Request { number, mode, by: line.field(2).unwrap_or_default().to_string() })
     }
 }
 
@@ -330,18 +335,16 @@ pub struct Status {
 impl Status {
     /// As the file holds it.
     pub fn encode(&self) -> String {
-        let mut out = format!(
-            "number\t{}\nasked\t{}\nreached\t{}\nphase\t{}\ncause\t{}\n",
-            self.number,
-            self.asked,
-            self.reached.as_deref().unwrap_or_default(),
-            self.phase.word(),
-            clean(&self.cause)
-        );
+        let mut w = Writer::new("mode-status", 1);
+        w.line(&["number", &self.number.to_string()])
+            .line(&["asked", &self.asked])
+            .line(&["reached", self.reached.as_deref().unwrap_or_default()])
+            .line(&["phase", self.phase.word()])
+            .line(&["cause", &self.cause]);
         for line in &self.missing {
-            out.push_str(&format!("missing\t{}\n", clean(line)));
+            w.line(&["missing", line]);
         }
-        out
+        w.finish()
     }
 
     /// Reads what [`Status::encode`] wrote.
@@ -354,9 +357,11 @@ impl Status {
             cause: String::new(),
             missing: Vec::new(),
         };
-        for line in text.lines() {
-            let (key, value) = line.split_once('\t')?;
-            match key {
+        let (_, lines) = record::read(text, "mode-status", 1).ok()?;
+        for line in &lines {
+            let [key, value] = line.fields.as_slice() else { return None };
+            let value = value.as_str();
+            match key.as_str() {
                 "number" => status.number = value.parse().ok()?,
                 "asked" => status.asked = value.to_string(),
                 "reached" => status.reached = Some(value.to_string()).filter(|v| !v.is_empty()),
@@ -399,23 +404,26 @@ pub struct Event {
 impl Event {
     /// One line: fields apart by tabs, what failed apart by `; `.
     pub fn encode(&self) -> String {
-        format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-            self.wall_ns,
-            self.domain_ns,
-            self.from.as_deref().unwrap_or("-"),
-            self.to,
-            clean(&self.cause),
-            self.phase.word(),
-            self.took.as_nanos(),
-            self.detail.iter().map(|d| clean(d).replace("; ", ", ")).collect::<Vec<_>>().join("; ")
-        )
+        let mut fields = vec![
+            self.wall_ns.to_string(),
+            self.domain_ns.to_string(),
+            self.from.clone().unwrap_or_else(|| "-".into()),
+            self.to.clone(),
+            self.cause.clone(),
+            self.phase.word().to_string(),
+            self.took.as_nanos().to_string(),
+        ];
+        // What failed: a field each, whole (D-118).
+        fields.extend(self.detail.iter().cloned());
+        let escaped: Vec<String> = fields.iter().map(|f| record::escape(f)).collect();
+        escaped.join("\t") + "\n"
     }
 
     /// Reads one line [`Event::encode`] wrote.
     pub fn decode(line: &str) -> Option<Event> {
-        let f: Vec<&str> = line.trim_end_matches('\n').split('\t').collect();
-        let [wall, domain, from, to, cause, phase, took, detail] = f.as_slice() else { return None };
+        let f: Vec<String> =
+            line.trim_end_matches('\n').split('\t').map(record::unescape).collect::<Result<_, _>>().ok()?;
+        let [wall, domain, from, to, cause, phase, took, detail @ ..] = f.as_slice() else { return None };
         Some(Event {
             wall_ns: wall.parse().ok()?,
             domain_ns: domain.parse().ok()?,
@@ -424,7 +432,7 @@ impl Event {
             cause: cause.to_string(),
             phase: Phase::from_word(phase)?,
             took: Duration::from_nanos(took.parse().ok()?),
-            detail: detail.split("; ").filter(|d| !d.is_empty()).map(str::to_string).collect(),
+            detail: detail.iter().filter(|d| !d.is_empty()).cloned().collect(),
         })
     }
 }
@@ -826,6 +834,9 @@ impl ModeRequest {
     }
 }
 
+/// The version of the text of a table of modes (D-118).
+pub const TABLE_VERSION: u32 = 1;
+
 /// How many changes the history keeps.
 pub const LOG_KEPT: usize = 1000;
 
@@ -839,11 +850,6 @@ pub fn log(domain: &Domain, event: &Event) -> std::io::Result<()> {
 pub fn history(domain: &Domain) -> Vec<Event> {
     let text = std::fs::read_to_string(domain.modes_log()).unwrap_or_default();
     text.lines().filter_map(Event::decode).collect()
-}
-
-// A text without tabs or new lines, to go in one field.
-fn clean(text: &str) -> String {
-    text.replace(['\t', '\n'], " ")
 }
 
 impl crom_core::table::DomainTable for Table {
@@ -894,6 +900,23 @@ mod tests {
         assert_eq!(Table::decode(&t.encode()).unwrap(), t);
         assert_eq!(t.rules[1].describe(), "stale /scan 300ms");
         assert_eq!(t.components(), ["/camera", "/lidar", "/pilot", "/stopper"]);
+        // Says what it is and in which version (D-118).
+        assert!(t.encode().starts_with(&format!("crom-modes\t{TABLE_VERSION}\n")));
+    }
+
+    // Any value of a parameter goes through whole: a tab or a line break in it once broke
+    // the table, and the daemon refused it all (D-118).
+    #[test]
+    fn a_parameter_with_tabs_and_line_breaks_goes_through_whole() {
+        let mut t = table();
+        let odd = "a\tb\nc\\d \\t";
+        t.modes[0].parameters.push(("/pilot".into(), "text".into(), odd.into()));
+        let back = Table::decode(&t.encode()).unwrap();
+        assert_eq!(back.modes[0].parameters.last().unwrap().2, odd);
+        assert_eq!(back, t);
+        // A table of another version of CROM says so.
+        let e = Table::decode(&t.encode().replacen(&format!("\t{TABLE_VERSION}\n"), "\t99\n", 1)).unwrap_err();
+        assert!(e.contains("another version of CROM"), "{e}");
     }
 
     #[test]
@@ -957,9 +980,8 @@ mod tests {
             cause: "crom mode set\t(x)".into(),
             missing: vec!["/camera: activate refused".into(), "/pilot: inactive".into()],
         };
-        let back = Status::decode(&s.encode()).unwrap();
-        assert_eq!(back.cause, "crom mode set (x)");
-        assert_eq!(Status { cause: s.cause.replace('\t', " "), ..s.clone() }, back);
+        // Whole, tabs and all (D-118): it was cut before.
+        assert_eq!(Status::decode(&s.encode()), Some(s.clone()));
         assert_eq!(Status::decode("asked\tm\nphase\tlost\n"), None);
         assert_eq!(Status::decode("number\t1\n"), None);
         let e = Event {
@@ -975,7 +997,7 @@ mod tests {
         assert_eq!(Event::decode(&e.encode()), Some(e.clone()));
         let e = Event { from: Some("a".into()), phase: Phase::Failed, detail: vec!["x; y".into(), "z".into()], ..e };
         let back = Event::decode(&e.encode()).unwrap();
-        assert_eq!(back.detail, ["x, y", "z"]);
+        assert_eq!(back.detail, ["x; y", "z"], "each detail whole");
         assert_eq!(Event::decode("1\t2\n"), None);
     }
 

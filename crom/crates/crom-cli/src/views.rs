@@ -102,19 +102,18 @@ pub fn graph(view: &View) -> Value {
 pub fn clock(domain: &Domain) -> Result<Value, String> {
     let clock = crom::Clock::of(domain).map_err(|e| e.to_string())?;
     let (state, now) = (clock.state(), clock.now().nanos());
-    let said = match crom_shm::FileLock::is_held(&domain.daemon_lock()) {
-        Ok(true) => std::fs::read_to_string(domain.daemon_clock()).ok(),
-        _ => None,
-    };
-    let lines: Vec<String> = said.as_deref().unwrap_or("").lines().map(str::to_string).collect();
-    let common = lines.iter().find_map(|l| l.strip_prefix("common ")).map(str::to_string);
-    let outside = lines.iter().filter_map(|l| l.strip_prefix("outside ")).map(str::to_string);
+    // A daemon that holds the domain says what it keeps ("running" until it says more).
+    let report = crom::daemon_state::ClockReport::read(domain);
+    let daemon = crom::daemon::held(domain)
+        .then(|| report.as_ref().map_or_else(|| "running".to_string(), |r| r.said.trim().to_string()));
+    let common = report.as_ref().and_then(|r| r.common.clone());
+    let outside = report.map(|r| r.outside).unwrap_or_default().into_iter();
     Ok(Value::answer(vec![
         ("source", Value::Str(state.source.name().to_string())),
         ("now_ns", Value::Int(now)),
         ("pace", Value::Num(state.pace)),
         ("resets", Value::Int(i64::from(state.epoch))),
-        ("daemon", Value::maybe(said.as_ref().map(|_| lines.first().map_or("running", |l| l.trim())))),
+        ("daemon", Value::maybe(daemon.as_deref())),
         ("common", Value::maybe(common.as_deref())),
         ("outside", texts(outside)),
     ]))

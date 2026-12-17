@@ -72,20 +72,22 @@ pub struct Table {
 impl Table {
     /// As text: one component per line, its restarts, window and grace (nanoseconds).
     pub fn encode(&self) -> String {
-        self.components
-            .iter()
-            .map(|(c, p)| format!("{c}\t{}\t{}\t{}\n", p.max, p.within.as_nanos(), p.grace.as_nanos()))
-            .collect()
+        let mut w = crom_core::record::Writer::new("restart", 1);
+        for (c, p) in &self.components {
+            w.line(&[c.clone(), p.max.to_string(), p.within.as_nanos().to_string(), p.grace.as_nanos().to_string()]);
+        }
+        w.finish()
     }
 
     /// Reads what [`Table::encode`] wrote, checking every line.
     pub fn decode(text: &str) -> Result<Table, String> {
+        let (_, lines) = crom_core::record::read(text, "restart", 1).map_err(|e| e.where_why())?;
         let mut components = BTreeMap::new();
-        for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-            let bad = |why: String| format!("line {}: {why}", n + 1);
-            let f: Vec<&str> = line.split('\t').collect();
+        for line in &lines {
+            let bad = |why: String| format!("line {}: {why}", line.number);
+            let f: Vec<&str> = line.fields.iter().map(String::as_str).collect();
             let [component, max, within, grace] = f.as_slice() else {
-                return Err(bad(format!("'{line}' is not a component and its restarts")));
+                return Err(bad(format!("'{}' is not a component and its restarts", f.join(" "))));
             };
             crom_core::names::validate_fqn(component).map_err(|e| bad(format!("'{component}': {e}")))?;
             let nanos = |s: &str| s.parse::<u64>().map(Duration::from_nanos).map_err(|_| bad(format!("'{s}'")));
@@ -124,28 +126,28 @@ impl Said {
 
     /// All of them, as text: one per line.
     pub fn encode(all: &[Said]) -> String {
-        all.iter()
-            .map(|s| {
-                let p = s.policy;
-                let lost = s.lost.as_deref().unwrap_or("").replace(['\t', '\n'], " ");
-                format!(
-                    "{}\t{}\t{}\t{}\t{}\t{lost}\n",
-                    s.component,
-                    s.restarts,
-                    p.max,
-                    p.within.as_nanos(),
-                    p.grace.as_nanos()
-                )
-            })
-            .collect()
+        let mut w = crom_core::record::Writer::new("restart-said", 1);
+        for s in all {
+            let p = s.policy;
+            w.line(&[
+                s.component.clone(),
+                s.restarts.to_string(),
+                p.max.to_string(),
+                p.within.as_nanos().to_string(),
+                p.grace.as_nanos().to_string(),
+                s.lost.clone().unwrap_or_default(),
+            ]);
+        }
+        w.finish()
     }
 
     /// What [`Said::encode`] wrote; lines that do not read are left out.
     pub fn decode(text: &str) -> Vec<Said> {
-        text.lines()
+        let Ok((_, lines)) = crom_core::record::read(text, "restart-said", 1) else { return Vec::new() };
+        lines
+            .iter()
             .filter_map(|line| {
-                let f: Vec<&str> = line.splitn(6, '\t').collect();
-                let [component, restarts, max, within, grace, lost] = f.as_slice() else { return None };
+                let [component, restarts, max, within, grace, lost] = line.fields.as_slice() else { return None };
                 Some(Said {
                     component: component.to_string(),
                     restarts: restarts.parse().ok()?,
@@ -554,9 +556,9 @@ mod tests {
         ];
         let back = Said::decode(&Said::encode(&all));
         assert_eq!(back[0], all[0]);
-        assert_eq!(back[1].lost.as_deref(), Some("it fell (x)"));
+        assert_eq!(back, all, "whole, tabs and all (D-118)");
         assert_eq!(back[0].text(), "/pilot 1 of 3 in 60 s");
-        assert_eq!(back[1].text(), "/camera lost (it fell (x))");
+        assert_eq!(back[1].text(), "/camera lost (it fell\t(x))");
         assert!(Said::decode("garbage\n/a\tx\t1\t1\t1\t\n").is_empty());
     }
 

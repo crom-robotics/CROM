@@ -96,6 +96,7 @@ mod watch;
 mod words;
 
 pub mod daemon;
+pub mod daemon_state;
 pub mod describe;
 pub mod picture;
 pub mod release;

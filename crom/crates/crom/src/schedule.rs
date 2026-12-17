@@ -109,23 +109,31 @@ impl Table {
 
     /// As text, one line per entry.
     pub fn encode(&self) -> String {
-        self.entries
-            .iter()
-            .map(|e| match e {
-                Entry::Order { name, place, activity, period, offset } => {
-                    format!("order\t{name}\t{place}\t{activity}\t{}\t{}\n", period.as_nanos(), offset.as_nanos())
-                }
-                Entry::On { activity, topic } => format!("on\t{activity}\t{topic}\n"),
-            })
-            .collect()
+        let mut w = crom_core::record::Writer::new("schedule", 1);
+        for e in &self.entries {
+            match e {
+                Entry::Order { name, place, activity, period, offset } => w.line(&[
+                    "order".to_string(),
+                    name.clone(),
+                    place.to_string(),
+                    activity.clone(),
+                    period.as_nanos().to_string(),
+                    offset.as_nanos().to_string(),
+                ]),
+                Entry::On { activity, topic } => w.line(&["on", activity, topic]),
+            };
+        }
+        w.finish()
     }
 
     /// Reads what [`Table::encode`] wrote; a line that does not read is an error, with it.
     pub fn decode(text: &str) -> Result<Table, String> {
+        let (_, lines) = crom_core::record::read(text, "schedule", 1).map_err(|e| e.where_why())?;
         let mut entries = Vec::new();
-        for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-            let bad = || format!("line {}: '{line}' is not an entry of a schedule", n + 1);
-            let f: Vec<&str> = line.split('\t').collect();
+        for line in &lines {
+            let n = line.number - 1;
+            let f: Vec<&str> = line.fields.iter().map(String::as_str).collect();
+            let bad = || format!("line {}: '{}' is not an entry of a schedule", n + 1, f.join(" "));
             let nanos = |s: &str| s.parse::<u64>().ok().map(Duration::from_nanos).ok_or_else(bad);
             let entry = match f.as_slice() {
                 ["order", name, place, activity, period, offset] if activity.starts_with('/') => Entry::Order {

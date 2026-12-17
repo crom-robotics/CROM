@@ -328,27 +328,15 @@ fn num<T: std::str::FromStr>(text: &str) -> Result<T, String> {
     text.parse().map_err(|_| format!("'{text}' is not a number"))
 }
 
-// Tabs, new lines and backslashes, written so that a field stays one field.
+// A field as every text of CROM writes it (D-118: one escape, crom_core::record).
 fn esc(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n")
+    crom_core::record::escape(text)
 }
 
+// What arrives from another machine is read whole; an escape it does not know is kept as it
+// came rather than refusing the picture.
 fn unesc(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('t') => out.push('\t'),
-            Some('n') => out.push('\n'),
-            Some(other) => out.push(other),
-            None => out.push('\\'),
-        }
-    }
-    out
+    crom_core::record::unescape(text).unwrap_or_else(|_| text.to_string())
 }
 
 fn hex(bytes: &[u8]) -> String {

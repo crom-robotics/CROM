@@ -167,24 +167,29 @@ impl Settings {
     /// As the lines of `.blackbox`.
     pub fn encode(&self) -> String {
         let ring = self.ring.unwrap_or(crom_shm::blackbox::DEFAULT_RING_BYTES as u64);
-        let mut out = format!("ring\t{ring}\n");
+        let mut w = crom_core::record::Writer::new("blackbox", 1);
+        w.line(&["ring".to_string(), ring.to_string()]);
         if let Some(size) = self.size {
-            out.push_str(&format!("size\t{size}\n"));
+            w.line(&["size".to_string(), size.to_string()]);
         }
         if let Some(n) = self.incidents {
-            out.push_str(&format!("incidents\t{n}\n"));
+            w.line(&["incidents".to_string(), n.to_string()]);
         }
         if let Some(dir) = &self.dir {
-            out.push_str(&format!("dir\t{}\n", dir.display()));
+            w.line(&["dir".to_string(), dir.display().to_string()]);
         }
-        out
+        w.finish()
     }
 
     /// From the lines of `.blackbox`; what is not understood is an error.
     pub fn decode(text: &str) -> Result<Settings, String> {
+        let (_, lines) = crom_core::record::read(text, "blackbox", 1).map_err(|e| e.to_string())?;
         let mut s = Settings::default();
-        for line in text.lines().filter(|l| !l.trim().is_empty()) {
-            let (key, value) = line.split_once('\t').ok_or(format!("blackbox: '{line}' is not a setting"))?;
+        for line in &lines {
+            let [key, value] = line.fields.as_slice() else {
+                return Err(format!("blackbox: line {}: '{}' is not a setting", line.number, line.fields.join(" ")));
+            };
+            let (key, value) = (key.as_str(), value.as_str());
             let number =
                 || value.trim().parse::<u64>().map_err(|_| format!("blackbox: {key} '{value}' is not a number"));
             match key {

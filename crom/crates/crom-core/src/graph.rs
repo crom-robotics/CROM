@@ -19,7 +19,6 @@
 //! directory, so that tools read it like everything else: at once and without
 //! joining the network. What is local is not in it; the endpoint records are.
 
-use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -92,46 +91,29 @@ pub struct GraphSnapshot {
     pub entries: Vec<GraphEntry>,
 }
 
-// Fields are separated by tabs: none may contain one, or a line break.
-fn clean(field: &str) -> String {
-    field.chars().map(|c| if c.is_control() { '_' } else { c }).collect()
-}
-
 impl GraphSnapshot {
     /// Text form: a header line, then one line per entry.
     pub fn to_text(&self) -> String {
-        let mut out = format!("cromd\t{}\t{}\n", self.daemon_pid, clean(&self.host));
+        let mut w = crate::record::Writer::new("graph", 1);
+        w.line(&["cromd", &self.daemon_pid.to_string(), &self.host]);
         for e in &self.entries {
-            let _ = writeln!(
-                out,
-                "{}\t{}\t{}\t{}\t{}\t{}",
-                e.kind.code(),
-                clean(&e.host),
-                clean(&e.session),
-                clean(&e.node),
-                clean(&e.name),
-                clean(&e.ros_type)
-            );
+            w.line(&[e.kind.code(), &e.host, &e.session, &e.node, &e.name, &e.ros_type]);
         }
-        out
+        w.finish()
     }
 
     /// Parses the text form; `None` if it is not one.
     pub fn parse(text: &str) -> Option<Self> {
-        let mut lines = text.lines();
-        let mut header = lines.next()?.split('\t');
-        if header.next()? != "cromd" {
+        let (_, lines) = crate::record::read(text, "graph", 1).ok()?;
+        let mut lines = lines.iter();
+        let [cromd, pid, host] = lines.next()?.fields.as_slice() else { return None };
+        if cromd != "cromd" {
             return None;
         }
-        let daemon_pid = header.next()?.parse().ok()?;
-        let host = header.next()?.to_string();
-        if header.next().is_some() {
-            return None;
-        }
+        let (daemon_pid, host) = (pid.parse().ok()?, host.to_string());
         let mut entries = Vec::new();
         for line in lines {
-            let fields: Vec<&str> = line.split('\t').collect();
-            let [kind, host, session, node, name, ros_type] = fields.as_slice() else { return None };
+            let [kind, host, session, node, name, ros_type] = line.fields.as_slice() else { return None };
             entries.push(GraphEntry {
                 kind: GraphKind::parse(kind)?,
                 host: host.to_string(),
@@ -209,9 +191,9 @@ mod tests {
     fn text_round_trip() {
         let s = sample();
         assert_eq!(GraphSnapshot::parse(&s.to_text()), Some(s.clone()));
-        assert!(s.to_text().starts_with("cromd\t4242\trobot-a\nnode\t\tabc123\t/talker\t\t\n"));
+        assert!(s.to_text().starts_with("crom-graph\t1\ncromd\t4242\trobot-a\nnode\t\tabc123\t/talker\t\t\n"));
         let empty = GraphSnapshot { daemon_pid: 1, host: String::new(), entries: vec![] };
-        assert_eq!(empty.to_text(), "cromd\t1\t\n");
+        assert_eq!(empty.to_text(), "crom-graph\t1\ncromd\t1\t\n");
         assert_eq!(GraphSnapshot::parse(&empty.to_text()), Some(empty));
         assert!(!s.entries[0].is_crom() && s.entries[2].is_crom());
     }
@@ -221,10 +203,8 @@ mod tests {
         let mut s = sample();
         s.host = "bad\thost\nname".into();
         s.entries[1].name = "/a\tb".into();
-        let parsed = GraphSnapshot::parse(&s.to_text()).unwrap();
-        assert_eq!(parsed.host, "bad_host_name");
-        assert_eq!(parsed.entries[1].name, "/a_b");
-        assert_eq!(parsed.entries.len(), s.entries.len());
+        // They go through whole (D-118: escaped, not cut).
+        assert_eq!(GraphSnapshot::parse(&s.to_text()), Some(s));
     }
 
     #[test]
@@ -240,7 +220,8 @@ mod tests {
             "cromd\t1\thost\nnode\t\tabc\t/n\t\n",
             "cromd\t1\thost\nnode\t\tabc\t/n\t\t\textra\n",
             "cromd\t1\thost\nthing\t\tabc\t/n\t\t\n",
-            "cromd\t1\thost\n\n",
+            "crom-modes\t1\ncromd\t1\thost\n",
+            "crom-graph\t9\ncromd\t1\thost\n",
         ] {
             assert_eq!(GraphSnapshot::parse(bad), None, "{bad:?}");
         }

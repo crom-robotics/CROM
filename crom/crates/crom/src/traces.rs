@@ -85,7 +85,7 @@ pub fn to_text(recs: &[Rec], lost: u64) -> String {
     for r in recs {
         out.push_str(&format!(
             "{}\t{}\t{}\t{}\t{}\n",
-            r.row.replace(['\t', '\n'], " "),
+            crom_core::record::escape(&r.row),
             r.start,
             r.end,
             r.scheduled.unwrap_or(0),
@@ -107,7 +107,7 @@ pub fn from_text(text: &str) -> Result<(Vec<Rec>, u64), String> {
             [row, start, end, scheduled, pid] => {
                 let scheduled = num(scheduled)?;
                 recs.push(Rec {
-                    row: row.to_string(),
+                    row: crom_core::record::unescape(row).map_err(|e| format!("line {}: {e}", n + 1))?,
                     start: num(start)?,
                     end: num(end)?,
                     scheduled: (scheduled > 0).then_some(scheduled),

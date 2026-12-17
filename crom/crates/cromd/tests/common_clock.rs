@@ -57,8 +57,15 @@ impl Machine {
         ClockReader::open(&self.dir).unwrap()
     }
 
+    // What its daemon says of the clock, read as the tools read it, in lines.
     fn said(&self) -> String {
-        std::fs::read_to_string(Domain::with_dir(DOMAIN, &self.dir).unwrap().daemon_clock()).unwrap_or_default()
+        let text =
+            std::fs::read_to_string(Domain::with_dir(DOMAIN, &self.dir).unwrap().daemon_clock()).unwrap_or_default();
+        crom::daemon_state::ClockReport::decode(&text).map_or_else(String::new, |r| {
+            let common = r.common.map(|c| format!("common {c}\n")).unwrap_or_default();
+            let outside: String = r.outside.iter().map(|o| format!("outside {o}\n")).collect();
+            format!("{}\n{common}{outside}", r.said)
+        })
     }
 }
 
