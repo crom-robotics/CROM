@@ -270,3 +270,32 @@ fn the_live_map_keeps_what_a_silent_machine_said_last_grey_and_forgets_it_when_i
     assert!(known.views[0].no_answer.is_none());
     assert_eq!(known.silent[0].host, "robot-z");
 }
+
+#[test]
+fn the_life_cycle_of_a_component_of_another_machine_is_seen_as_one_of_this_one() {
+    let here = dir("lifecycle");
+    let mut view = View::take(&Domain::with_dir(13, &here.0).unwrap()).unwrap();
+    view.machines.push(View::of_picture(robot()));
+    // Found by its name alone, or with its machine; said with where it runs.
+    let state = |view: &View, asked: &str| monitor::lifecycle_where(view, asked);
+    assert_eq!(state(&view, "/talker").unwrap().1, "crom@robot-b");
+    assert_eq!(state(&view, "talker").unwrap(), state(&view, "robot-b:/talker").unwrap());
+    assert_eq!(state(&view, "crom@robot-b:/talker").unwrap().1, "crom@robot-b");
+    // On a machine it is not on, or a name nobody has: said.
+    assert!(state(&view, "robot-c:/talker").unwrap_err().contains("on robot-c"));
+    assert!(state(&view, "/ghost").unwrap_err().contains("no component called '/ghost'"));
+    assert!(state(&view, "robot-b:bad name").is_err());
+    // Two machines with the same name: which one must be said.
+    view.machines.push(View::of_picture({
+        let mut p = robot();
+        p.host = "robot-c".into();
+        p
+    }));
+    let e = state(&view, "/talker").unwrap_err();
+    assert!(e.contains("2 components called '/talker'") && e.contains("machine:/talker"), "{e}");
+    assert_eq!(state(&view, "robot-c:/talker").unwrap().1, "crom@robot-c");
+    // The list says them all, each with its machine.
+    let list = monitor::lifecycle_list(&view);
+    assert!(list.starts_with("COMPONENT") && list.contains("WHERE"), "{list}");
+    assert_eq!(list.lines().filter(|l| l.starts_with("/talker")).count(), 2, "{list}");
+}

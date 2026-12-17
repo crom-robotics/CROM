@@ -310,13 +310,13 @@ pub static ROOT: Cmd = group(
                     "list",
                     &[],
                     &[JSON],
-                    &[("lifecycle list [--json]", "the state of every component that runs cycles")],
+                    &[("lifecycle list [--json]", "the state of every component that runs cycles, here and on the\nmachines that answer")],
                 ),
                 leaf(
                     "get",
                     &[arg("component", Kind::Cycle)],
                     &[JSON],
-                    &[("lifecycle get <component> [--json]", "the state of one")],
+                    &[("lifecycle get [<machine>:]<component> [--json]", "the state of one, on whichever machine it runs")],
                 ),
                 leaf(
                     "set",

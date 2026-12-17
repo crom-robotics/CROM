@@ -43,9 +43,24 @@ The listener prints what the talker publishes, through shared memory. `talker_cp
 running. It is what makes the components visible to ROS 2 and cleans up after the ones that
 die. It leaves by itself when the domain has had no components for a while.
 
+A topic holds **its latest value**, not a queue: a listener that looks less often than the
+talker writes sees the newest message, not a backlog (a ROS 2 subscription queues 10 by
+default). That is what state needs (a scan, a velocity command). For events where every
+message counts, an output keeps its last ones and a reader drains them: section 11 and
+[features](features.md#events-that-are-not-lost).
+
 ## 2. Join the ROS 2 graph
 
-CROM talks to ROS 2 nodes that use `rmw_zenoh`. Start the Zenoh router ROS 2 uses:
+CROM talks to ROS 2 nodes that use `rmw_zenoh`. In every terminal where a ROS 2 node or a
+`ros2` command runs, choose it first (Rolling uses another RMW by default, and its nodes
+would not see CROM):
+
+```bash
+export RMW_IMPLEMENTATION=rmw_zenoh_cpp
+ros2 daemon stop    # once, if a ros2 daemon was started with another RMW
+```
+
+Then start the Zenoh router ROS 2 uses:
 
 ```bash
 ros2 run rmw_zenoh_cpp rmw_zenohd
@@ -95,9 +110,9 @@ to anything, so looking does not change what you look at. See [the `crom` comman
 
 - Kill the CROM talker with `kill -9` and run `crom ps` and `ros2 node list`: it is gone
   from both within a fraction of a second, and the listeners keep running.
-- Kill `cromd`: the CROM components keep talking to each other; `crom ps` tells you that
-  ROS 2 no longer sees them. Start it again (`ros2 run crom cromd`) and they are back on
-  the graph.
+- Stop `cromd` (`crom daemon stop`): the CROM components keep talking to each other; `crom
+  ps` tells you that ROS 2 no longer sees them. Start it again (`ros2 run crom cromd`) and
+  they are back on the graph.
 
 ## 6. A component with a cycle
 
@@ -566,7 +581,7 @@ identifiers. The client is one call, `fibonacci.ask(&goal, timeout, |news| ...)`
 waits for the server, sends the goal, hears the news and returns how it ended.
 `fibonacci_action_client 30 3` asks the server to stop after three pieces of news, and
 `fibonacci_action_client -1` asks for something the server does not take. (A server that
-pursues several goals at once has them by name: `serve_action_goals`, in Rust.)
+pursues several goals at once has them by name: `serve_action_goals`.)
 `fibonacci_action_server_cpp`, `_py` and the clients with the same endings are the same
 programs in C++ and Python: any client asks any server.
 
@@ -840,7 +855,9 @@ python3 listener.py
 ```
 
 Every listener hears every talker, in either language, and `ros2 topic echo /chatter`
-hears them too once a Zenoh router runs (section 2). This section is built and run as it
+hears them too once a Zenoh router runs (section 2). They use `std_msgs/msg/String`; the
+programs of `crom_examples`, like the demo nodes of ROS 2, use `example_interfaces/msg/String`
+on the same `/chatter`, and a listener of one type does not hear a talker of the other. This section is built and run as it
 is written here by the tests of CROM.
 
 ## 17. Inside a ROS 2 program

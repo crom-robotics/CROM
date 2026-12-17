@@ -70,7 +70,7 @@ journals of escaped lines without a header, of which the last ones are kept.
 
 What crosses the network is the protocol of `rmw_zenoh`, which ROS 2 nodes speak too. CROM
 only adds to it what the others ignore: the check of a signed message after the attachment
-(D-110), its own liveliness tokens (`@crom/...`). A version of CROM reads what an older one
+(signed messages), its own liveliness tokens (`@crom/...`). A version of CROM reads what an older one
 sends, and the other way round. What daemons tell each other beyond it (pictures of a
 machine, traces, modes, rewiring) escapes its fields as the texts between processes do.
 
@@ -81,5 +81,5 @@ A program of C, C++, Python or Ada is built for one version of the interface
 
 | ABI | What changed |
 |---|---|
-| 17 | `crom_options_t.integrity` (D-110) |
-| 16 | the modes of the system (D-105) |
+| 17 | `crom_options_t.integrity` (signed messages) |
+| 16 | the modes of the system |

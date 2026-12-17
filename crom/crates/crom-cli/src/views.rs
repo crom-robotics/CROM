@@ -260,19 +260,18 @@ impl Answer for ClockAnswer {
 
 /// `crom lifecycle list`: every component of this machine that runs cycles, and its state.
 pub struct LifecycleList {
-    /// Component, pid and state, in order.
-    pub rows: Vec<(String, u32, String)>,
+    /// Component, where it runs, pid and state, in order.
+    pub rows: Vec<(String, String, u32, String)>,
 }
 
 impl LifecycleList {
     /// Of what `view` saw.
     pub fn of(view: &View) -> Self {
-        let mut rows: Vec<(String, u32, String)> = view
-            .cycles
-            .iter()
-            .map(|i| {
+        let mut rows: Vec<(String, String, u32, String)> = crate::monitor::cycles_everywhere(view)
+            .into_iter()
+            .map(|(place, i)| {
                 let state = crom::State::from_code(i.status.lifecycle).map_or("unknown", crom::State::name);
-                (i.name.clone(), i.pid, state.to_string())
+                (i.name.clone(), place, i.pid, state.to_string())
             })
             .collect();
         rows.sort();
@@ -282,8 +281,8 @@ impl LifecycleList {
 
 impl Answer for LifecycleList {
     fn text(&self) -> String {
-        let mut rows = vec![vec!["COMPONENT".to_string(), "PID".to_string(), "STATE".to_string()]];
-        rows.extend(self.rows.iter().map(|(n, p, s)| vec![n.clone(), p.to_string(), s.clone()]));
+        let mut rows = vec![["COMPONENT", "WHERE", "PID", "STATE"].map(String::from).to_vec()];
+        rows.extend(self.rows.iter().map(|(n, w, p, s)| vec![n.clone(), w.clone(), p.to_string(), s.clone()]));
         crate::monitor::table(&rows)
     }
 
@@ -291,9 +290,10 @@ impl Answer for LifecycleList {
         let list = self
             .rows
             .iter()
-            .map(|(n, p, s)| {
+            .map(|(n, w, p, s)| {
                 Value::obj(vec![
                     ("node", Value::Str(n.clone())),
+                    ("where", Value::Str(w.clone())),
                     ("pid", Value::Int(i64::from(*p))),
                     ("state", Value::Str(s.clone())),
                 ])
@@ -325,8 +325,12 @@ pub fn graph(view: &View) -> Value {
 
 /// `crom lifecycle get <component> --json`.
 pub fn lifecycle_get(view: &View, node: &str) -> Result<Value, String> {
-    let state = crate::monitor::lifecycle_get(view, node)?;
-    Ok(Value::answer(vec![("node", Value::Str(node.to_string())), ("state", Value::Str(state))]))
+    let (state, place) = crate::monitor::lifecycle_where(view, node)?;
+    Ok(Value::answer(vec![
+        ("node", Value::Str(node.to_string())),
+        ("where", Value::Str(place)),
+        ("state", Value::Str(state)),
+    ]))
 }
 
 fn status(s: &crom::modes::Status) -> Value {

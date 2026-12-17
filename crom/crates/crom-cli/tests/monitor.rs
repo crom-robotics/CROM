@@ -803,7 +803,7 @@ fn the_life_cycle_of_a_component_is_seen_and_changed_from_outside() {
 
     let set = |node: &str, transition| crom_cli::lifecycle_set(&t.domain(), node, transition, Duration::from_secs(20));
     // Nobody there yet.
-    assert_eq!(monitor::lifecycle_list(&t.view()), "COMPONENT  PID  STATE\n");
+    assert_eq!(monitor::lifecycle_list(&t.view()), "COMPONENT  WHERE  PID  STATE\n");
     assert!(set("/pump", Transition::Configure).unwrap_err().contains("no local component called '/pump'"));
     assert!(monitor::lifecycle_get(&t.view(), "/pump").is_err());
 
@@ -826,7 +826,10 @@ fn the_life_cycle_of_a_component_is_seen_and_changed_from_outside() {
     assert_eq!(monitor::lifecycle_get(&t.view(), "/pump").unwrap(), "unconfigured");
     assert_eq!(
         monitor::lifecycle_list(&t.view()),
-        format!("COMPONENT  PID{0}STATE\n/pump      {pid}  unconfigured\n", " ".repeat(pid.to_string().len() - 1))
+        format!(
+            "COMPONENT  WHERE  PID{0}STATE\n/pump      local  {pid}  unconfigured\n",
+            " ".repeat(pid.to_string().len() - 1)
+        )
     );
     assert!(monitor::ps(&t.view()).contains("unconfigured: 500 Hz, 0 steps"), "{}", monitor::ps(&t.view()));
 

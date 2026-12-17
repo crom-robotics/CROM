@@ -125,12 +125,12 @@ what happened so far.
 | `(deactivated: ...)` | after the state: a reaction of its schedule took it out of work, and why |
 | `held` | the last cycle did not: an input has no data recent enough for its contract |
 | `stalled` | no cycle finished for much longer than the period: a step that does not return |
-| `(stuck in its step for 3s)` | after the state: a step has been running for longer than it may take (D-104: ten times the deadline, at least one second, or `on_stuck`); it goes away when the step ends |
+| `(stuck in its step for 3s)` | after the state: a step has been running for longer than it may take (ten times the deadline, at least one second, or `on_stuck`); it goes away when the step ends |
 | `steps`, `held` | cycles that ran their step, and cycles that were held |
 | `late` | cycles that finished after their deadline |
 | `skipped` | scheduled cycles that never started because the previous ones took too long |
 | `step` | how long the last step took, and the longest one |
-| `[loop rt]` | at the end: the cycles are a stage of the loop `rt`, which runs in a thread of CROM next to the other loops and activities of a run (D-87) |
+| `[loop rt]` | at the end: the cycles are a stage of the loop `rt`, which runs in a thread of CROM next to the other loops and activities of a run |
 | `[drives the life cycle]` | at the end: the cycles of a run of activities and loops that make its transitions, with no step of any of them in progress |
 
 The component writes these figures in shared memory as it goes, without system calls;
@@ -442,7 +442,7 @@ $ crom fault list
 $ crom fault clear
 ```
 
-Faults made on purpose (D-106), to see that the system reacts as it was declared to:
+Faults made on purpose, to see that the system reacts as it was declared to:
 freshness and `on_stale`, deadlines and `on_miss`, a stuck step, the modes, a lost process.
 On a topic, at its writer: `drop <n>%` or `drop every <n>` (messages lost), `stop <time>`
 (not published for that long), `corrupt` (the bytes after the header changed), `stamp
@@ -450,7 +450,7 @@ On a topic, at its writer: `drop <n>%` or `drop every <n>` (messages lost), `sto
 seen that much later). On a component: `slow <time>` (each step takes that much more),
 `stall` (the next step never ends), `refuse <transition>` (refused when asked from
 outside), `kill` (its process dies with SIGKILL, once: a process started after it is not
-killed again). `crom fault clock reset`: the time of the domain starts again (D-101), when
+killed again). `crom fault clock reset`: the time of the domain starts again, when
 no source holds the clock. `--for` makes a fault last that long; a share chooses its
 messages by their number and the seed (`--seed`, 1 by default): the same seed, the same
 messages, and with lockstep the same run. A fault of the same kind on the same target takes
@@ -478,7 +478,7 @@ $ crom blackbox show 20261216-1031
 $ crom blackbox mark "it hit the door"
 ```
 
-What the black box of the domain kept (D-109): the events of the last 30 s (`--since`, in
+What the black box of the domain kept: the events of the last 30 s (`--since`, in
 s, m or h; `-f` follows what comes), the incidents and what one holds (by its name, the
 start of it, or its file), and a mark that keeps an incident around it. `crom blackbox on`
 turns it on for the processes that start from then on (`--size`, `--dir`); `off` turns it
@@ -760,13 +760,18 @@ when its cycles end.
 
 ```bash
 crom lifecycle list
-crom lifecycle get <component>
-crom lifecycle set <component> configure|activate|deactivate|cleanup|shutdown [--timeout S]
+crom lifecycle get [<machine>:]<component>
+crom lifecycle set <component> configure|activate|deactivate|cleanup|shutdown [--timeout T]
 ```
 
-The life cycle of the local components that hand their loop to CROM: the states and
-transitions of a ROS 2 managed node. (`ros2 lifecycle` works too, on the components
-written to be driven: see the tutorial.)
+The life cycle of the components that hand their loop to CROM: the states and transitions
+of a ROS 2 managed node. (`ros2 lifecycle` works too, on the components written to be
+driven: see the tutorial.)
+
+`list` and `get` show the components of this machine and those of every machine whose
+daemon answers, each with where it runs (`local` or `crom@<host>`). If two machines have a
+component with the same name, `get` asks which one: `crom lifecycle get robot:/controller`.
+`set` acts on the components of this machine.
 
 | Transition | From | To |
 |---|---|---|

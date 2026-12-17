@@ -36,6 +36,50 @@ fn main() -> Result<(), crom::Error> {
 }
 ```
 
+## Building
+
+A ROS 2 package with Rust programs is built by colcon through CMake, against the crates the
+`crom` package installs (sources and the crates they need, so it builds with no network):
+
+```xml
+<buildtool_depend>ament_cmake</buildtool_depend>
+<build_depend>cargo</build_depend>
+<depend>crom</depend>
+```
+
+```toml
+# Cargo.toml
+[package]
+name = "my_robot"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+crom = "0.0.1"
+```
+
+```cmake
+cmake_minimum_required(VERSION 3.16)
+project(my_robot NONE)
+find_package(ament_cmake REQUIRED)
+find_package(crom REQUIRED)  # brings cargo and crom_cargo_args()
+
+crom_cargo_args(CARGO_ARGS)
+set(TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo")
+crom_cargo_output(OUT "${TARGET_DIR}")  # another directory when built for another platform
+add_custom_target(my_robot_cargo ALL
+  COMMAND ${CARGO_EXECUTABLE} build --release --bins ${CARGO_ARGS} --target-dir ${TARGET_DIR}
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+  VERBATIM)
+install(PROGRAMS ${OUT}/talker ${OUT}/listener DESTINATION lib/${PROJECT_NAME})
+ament_package()
+```
+
+Then `ros2 run my_robot talker`. The build is `--locked --offline`: commit the `Cargo.lock`
+of the package (made once with `cargo generate-lockfile`, with CROM cloned next to it as in
+`crom_examples/.cargo/config.toml`), and other crates must be among the ones CROM installs.
+`crom_examples` is a complete package built this way.
+
 ## Components
 
 ```rust
@@ -627,7 +671,7 @@ moves as one, with all its parts. Example: `switchboard`.
 
 ## Modes of the system: `component.modes()`
 
-For a program that manages the modes of the system (D-105, [deploy](deploy.md#modes-of-the-system-modes)):
+For a program that manages the modes of the system ([deploy](deploy.md#modes-of-the-system-modes)):
 `let modes = component.modes()?` before the component runs (`modes.on("robot")` for those
 of another machine). `names()`, `current()`, `status()` and `history(n)` ask the daemon:
 outside a step. `modes.set("degraded")` never waits, inside a step too: it gives a

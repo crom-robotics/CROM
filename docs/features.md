@@ -11,7 +11,11 @@ writing, by name and message type. Names follow the ROS rules and resolve the sa
 A topic holds **the latest value**: `set` writes it and `get` reads it. There is no queue
 between them. If a writer publishes twice before a reader looks, the reader sees the second
 value; this is what state-like data (a scan, an odometry, a velocity command) needs.
-Message history, for data where every message matters, is planned.
+For data where every message matters (events, requests), an output keeps its last messages
+too (`history`) and a reader drains them: see [Events that are not lost](#events-that-are-not-lost).
+This is unlike a ROS 2 subscription, which queues 10 messages by default: in CROM a reader
+that is slower than its writer sees the newest value, not a backlog. The `depth` of the
+options is only what the topic announces to ROS 2 nodes, for their own queues.
 
 | A reader asks | With |
 |---|---|
@@ -637,7 +641,7 @@ crom__describe:
 
 (`program:` under `crom__describe` names the executable, `python3.12` for Python.)
 
-An activity, or a stage of a loop (D-87), says under its cycle what is its own and where it
+An activity, or a stage of a loop, says under its cycle what is its own and where it
 runs: `owns: ["output /wheels/command", "shared reader speed"]` and `loop: "rt"`. `crom
 check` judges the freshness of an input by the cycle that owns the output it reads, not by
 the fastest of its component.

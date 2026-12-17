@@ -110,11 +110,8 @@ fn run() -> Result<(), String> {
             Command::TopicInfo { topic } => crom_cli::views::TopicInfo::take(&domain, topic)?.json(),
             Command::Graph { .. } => crom_cli::views::graph(&View::take_all(&domain)?),
             Command::Clock => crom_cli::views::ClockAnswer::take(&domain)?.json(),
-            Command::LifecycleList => crom_cli::views::LifecycleList::of(&View::take(&domain)?).json(),
-            Command::LifecycleGet { node } => {
-                let node = crom_core::names::resolve("/", "crom", node).map_err(|e| e.to_string())?;
-                crom_cli::views::lifecycle_get(&View::take(&domain)?, &node)?
-            }
+            Command::LifecycleList => crom_cli::views::LifecycleList::of(&View::take_all(&domain)?).json(),
+            Command::LifecycleGet { node } => crom_cli::views::lifecycle_get(&View::take_all(&domain)?, node)?,
             Command::Param { action, timeout } => {
                 crom_cli::param::run_json(&mut component()?, &View::take(&domain)?, action, *timeout)?
             }
@@ -307,11 +304,8 @@ fn run() -> Result<(), String> {
             })?;
             println!("{} messages of {} topics played", done.messages, done.topics);
         }
-        Command::LifecycleList => print!("{}", monitor::lifecycle_list(&View::take(&domain)?)),
-        Command::LifecycleGet { node } => {
-            let node = crom_core::names::resolve("/", "crom", &node).map_err(|e| e.to_string())?;
-            println!("{}", monitor::lifecycle_get(&View::take(&domain)?, &node)?);
-        }
+        Command::LifecycleList => print!("{}", monitor::lifecycle_list(&View::take_all(&domain)?)),
+        Command::LifecycleGet { node } => println!("{}", monitor::lifecycle_get(&View::take_all(&domain)?, &node)?),
         Command::LifecycleSet { node, transition, timeout } => {
             print!("{}", crom_cli::lifecycle_set(&domain, &node, transition, timeout)?);
         }

@@ -161,8 +161,8 @@ processes in three languages.
 
 ## Modes of the system: `modes:`
 
-What the whole system does when a part fails is declared, not programmed in each component
-(D-105). A mode says which of the components it names are active, and which parameters
+What the whole system does when a part fails is declared, not programmed in each component.
+A mode says which of the components it names are active, and which parameters
 they take; components no mode names are left as they are. The modes go from the most
 capable to the safest:
 

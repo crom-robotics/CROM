@@ -41,3 +41,8 @@ pub mod request;
 #[allow(missing_docs, dead_code)]
 #[path = "../../crates/crom-shm/src/boxring.rs"]
 pub mod boxring;
+
+// The checksum the black box shares with the integrity of messages (D-118).
+#[allow(missing_docs, dead_code)]
+#[path = "../../crates/crom-shm/src/integrity.rs"]
+pub mod integrity;

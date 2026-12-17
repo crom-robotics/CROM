@@ -93,8 +93,11 @@ chatter.set(&ExampleString::new("Hello World"))?;
 ```rust
 let mut component = Component::new("listener")?;
 let mut chatter = component.connect::<ExampleString>("/chatter")?;
-if let Some(message) = chatter.get()? {
-    println!("I heard: [{}]", message.data);
+// Each new message, as it comes: asleep in between.
+while chatter.wait(std::time::Duration::from_secs(60))? {
+    if let Some(message) = chatter.get()? {
+        println!("I heard: [{}]", message.data);
+    }
 }
 ```
 
@@ -113,7 +116,9 @@ colcon build --symlink-install
 source install/setup.bash
 ```
 
-Then, one command per terminal:
+Then, one command per terminal. ROS 2 nodes must use Zenoh to see CROM: in each terminal
+that runs a ROS 2 node or `ros2` command, `export RMW_IMPLEMENTATION=rmw_zenoh_cpp` first
+(and `ros2 daemon stop` once, if a `ros2` daemon was started with another RMW).
 
 ```bash
 ros2 run rmw_zenoh_cpp rmw_zenohd     # the Zenoh router ROS 2 uses

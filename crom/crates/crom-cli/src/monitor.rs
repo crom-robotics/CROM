@@ -1136,17 +1136,47 @@ pub fn lifecycle_list(view: &View) -> String {
     crate::views::LifecycleList::of(view).text()
 }
 
-/// The state of the life cycle of component `node`, as text; an error if it does not
-/// run cycles or several processes have that name.
-pub fn lifecycle_get(view: &View, node: &str) -> Result<String, String> {
-    let found: Vec<&StatusInfo> = view.cycles.iter().filter(|info| info.name == node).collect();
+/// Where a component that runs cycles is (`local`, or `crom@<host>`), and its status:
+/// those of this machine and those of every machine that told what it has (D-95).
+pub(crate) fn cycles_everywhere(view: &View) -> Vec<(String, &StatusInfo)> {
+    let here = view.cycles.iter().map(|info| (view.place(), info));
+    let there = view.machines.iter().flat_map(|m| m.cycles.iter().map(move |info| (m.place(), info)));
+    here.chain(there).collect()
+}
+
+/// The state of the life cycle of component `asked` (`/node`, or `machine:/node` for one of
+/// another machine), as text, and where it runs; an error if no component of that name runs
+/// cycles, or several do and the machine was not said.
+pub fn lifecycle_where(view: &View, asked: &str) -> Result<(String, String), String> {
+    let (machine, node) = match asked.split_once(':') {
+        Some((m, n)) => (Some(m), n),
+        None => (None, asked),
+    };
+    let node = crom_core::names::resolve("/", "crom", node).map_err(|e| e.to_string())?;
+    let on = |place: &str| machine.map_or(true, |m| place == m || place == format!("crom@{m}"));
+    let found: Vec<(String, &StatusInfo)> =
+        cycles_everywhere(view).into_iter().filter(|(place, info)| info.name == node && on(place)).collect();
+    let state = |info: &StatusInfo| {
+        crom::State::from_code(info.status.lifecycle).map_or("unknown", crom::State::name).to_string()
+    };
     match found.as_slice() {
-        [] => Err(format!("no local component called '{node}' is running cycles")),
-        [one] => Ok(crom::State::from_code(one.status.lifecycle).map_or("unknown", crom::State::name).to_string()),
+        [] => Err(match machine {
+            Some(m) => format!("no component called '{node}' runs cycles on {m}"),
+            None if view.outside.is_none() => {
+                format!("no component called '{node}' runs cycles here (and no cromd looks at other machines)")
+            }
+            None => format!("no component called '{node}' runs cycles here or on the machines that answered"),
+        }),
+        [(place, info)] => Ok((state(info), place.clone())),
         many => Err(format!(
-            "{} processes have a component called '{node}': {}",
+            "{} components called '{node}' run cycles ({}): say which, as machine:{node}",
             many.len(),
-            many.iter().map(|i| i.pid.to_string()).collect::<Vec<_>>().join(", ")
+            many.iter().map(|(place, i)| format!("{place} pid {}", i.pid)).collect::<Vec<_>>().join(", ")
         )),
     }
+}
+
+/// The state of the life cycle of component `asked` (see [`lifecycle_where`]), as text.
+pub fn lifecycle_get(view: &View, asked: &str) -> Result<String, String> {
+    lifecycle_where(view, asked).map(|(state, _)| state)
 }
