@@ -38,31 +38,17 @@ pub enum Request {
 
 /// Reads the arguments after `daemon`.
 pub fn parse(args: &[&str]) -> Result<Request, String> {
-    let (verb, rest) = match args.split_first() {
-        None => return Ok(Request::Status),
-        Some((v, rest)) => (*v, rest),
-    };
-    let mut timeout = Duration::from_secs(10);
-    let mut it = rest.iter();
-    while let Some(word) = it.next() {
-        match *word {
-            "--timeout" if verb != "status" => {
-                timeout = it
-                    .next()
-                    .and_then(|v| v.parse::<f64>().ok())
-                    .filter(|s| s.is_finite() && *s > 0.0 && *s <= 3600.0)
-                    .map(Duration::from_secs_f64)
-                    .ok_or("daemon: --timeout needs seconds, more than 0 and up to 3600")?
-            }
-            w => return Err(format!("daemon {verb}: unexpected argument '{w}'")),
-        }
-    }
-    match verb {
-        "status" => Ok(Request::Status),
-        "stop" => Ok(Request::Stop(timeout)),
-        "restart" => Ok(Request::Restart(timeout)),
-        w => Err(format!("daemon: expected stop, restart or status, not '{w}'")),
-    }
+    from(&crate::grammar::read(&[&["daemon"], args].concat())?)
+}
+
+/// What `crom daemon` asks for, from what the grammar read.
+pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
+    let timeout = p.time("--timeout").unwrap_or(Duration::from_secs(10));
+    Ok(match p.path.get(1).copied() {
+        Some("stop") => Request::Stop(timeout),
+        Some("restart") => Request::Restart(timeout),
+        _ => Request::Status,
+    })
 }
 
 fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -190,8 +176,18 @@ mod tests {
             &["stop", "--timeout", "nan"],
             &["restart", "--timeout", "-1"],
         ] {
-            assert!(parse(bad).unwrap_err().contains("--timeout needs seconds"), "{bad:?}");
+            let e = parse(bad).unwrap_err();
+            assert!(
+                e.starts_with("daemon stop: --timeout") || e.starts_with("daemon restart: --timeout"),
+                "{bad:?}: {e}"
+            );
         }
+        // A time with its unit, as everywhere.
+        assert_eq!(parse(&["stop", "--timeout", "500ms"]), Ok(Request::Stop(Duration::from_millis(500))));
+        assert_eq!(parse(&["stop", "--timeout", "1min"]), Ok(Request::Stop(Duration::from_secs(60))));
+        let e = parse(&["stop", "--timeout", "2h"]).unwrap_err();
+        assert!(e.contains("is not a duration from 1ns to 1h"), "{e}");
+        assert!(parse(&["stop", "--timeout"]).unwrap_err().contains("needs a time"));
         assert!(parse(&["status", "--timeout", "1"]).is_err());
         assert!(parse(&["kill"]).unwrap_err().contains("'kill'"));
         assert!(parse(&["stop", "now"]).unwrap_err().contains("'now'"));

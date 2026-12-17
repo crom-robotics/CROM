@@ -37,7 +37,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// How soon after a change outside the gateway looks again: at once for a person, and
 /// long enough for the changes that come together to be seen together.
@@ -175,70 +175,67 @@ impl fmt::Display for GatewayError {
 
 impl std::error::Error for GatewayError {}
 
-#[derive(Debug, Default)]
-pub(crate) struct Counters {
-    pub(crate) scans: AtomicU64,
-    pub(crate) forwarded_out: AtomicU64,
-    pub(crate) lent_out: AtomicU64,
-    pub(crate) forwarded_in: AtomicU64,
-    pub(crate) dropped_in: AtomicU64,
-    pub(crate) bad_records: AtomicU64,
-    pub(crate) errors: AtomicU64,
-    pub(crate) nodes: AtomicU64,
-    pub(crate) endpoints: AtomicU64,
-    pub(crate) outbound: AtomicU64,
-    pub(crate) inbound: AtomicU64,
-    pub(crate) calls_in: AtomicU64,
-    pub(crate) replies_out: AtomicU64,
-    pub(crate) calls_out: AtomicU64,
-    pub(crate) replies_in: AtomicU64,
-    pub(crate) services_served: AtomicU64,
-    pub(crate) services_called: AtomicU64,
-    pub(crate) refused_in: AtomicU64,
-    pub(crate) refused_out: AtomicU64,
+// What the gateway counts, written once: the live counters and the snapshot made of them.
+macro_rules! counters {
+    ($($(#[doc = $doc:literal])* $name:ident,)*) => {
+        #[derive(Debug, Default)]
+        pub(crate) struct Counters {
+            $(pub(crate) $name: AtomicU64,)*
+        }
+
+        /// A snapshot of what the gateway has done and currently holds.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+        pub struct Stats {
+            $($(#[doc = $doc])* pub $name: u64,)*
+        }
+
+        impl Counters {
+            fn snapshot(&self) -> Stats {
+                Stats { $($name: self.$name.load(Ordering::SeqCst),)* }
+            }
+        }
+    };
 }
 
-/// A snapshot of what the gateway has done and currently holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Stats {
+counters! {
     /// Complete passes over the endpoint records.
-    pub scans: u64,
+    scans,
     /// Samples sent from shared memory to Zenoh.
-    pub forwarded_out: u64,
+    forwarded_out,
     /// Of those, the ones lent to Zenoh from the store, uncopied (D-115).
-    pub lent_out: u64,
+    lent_out,
     /// Samples written from Zenoh into shared memory.
-    pub forwarded_in: u64,
+    forwarded_in,
     /// External samples discarded (too large for the readers' capacity).
-    pub dropped_in: u64,
+    dropped_in,
     /// Record files that could not be understood.
-    pub bad_records: u64,
+    bad_records,
     /// Other failures (declarations refused, shared memory errors).
-    pub errors: u64,
+    errors,
     /// Local nodes announced right now.
-    pub nodes: u64,
+    nodes,
     /// Local endpoints announced right now.
-    pub endpoints: u64,
+    endpoints,
     /// Local writers being forwarded to Zenoh right now.
-    pub outbound: u64,
+    outbound,
     /// External topics being brought into shared memory right now.
-    pub inbound: u64,
+    inbound,
     /// Requests from outside handed to local servers of services.
-    pub calls_in: u64,
+    calls_in,
     /// Replies of local servers sent outside.
-    pub replies_out: u64,
+    replies_out,
     /// Requests of local clients asked outside.
-    pub calls_out: u64,
+    calls_out,
     /// Answers from outside handed to local clients.
-    pub replies_in: u64,
+    replies_in,
     /// Local services offered outside right now.
-    pub services_served: u64,
+    services_served,
     /// Services served outside that local clients can ask right now.
-    pub services_called: u64,
+    services_called,
     /// Samples of signed topics refused as they came, their check not matching (D-110).
-    pub refused_in: u64,
+    refused_in,
     /// Samples of signed topics not sent, their check not matching here (D-110).
-    pub refused_out: u64,
+    refused_out,
 }
 
 /// A running gateway. Stops when dropped.
@@ -363,7 +360,10 @@ impl Gateway {
         let shm = |e: crom_shm::Error| GatewayError::Io(std::io::Error::other(e.to_string()));
         let clock = Arc::new(crom_shm::ClockReader::open(config.domain.shm_dir()).map_err(shm)?);
         remove_stale_pin(&config.domain.daemon_clock_pin(), started);
-        let common = Common::start(&session, &config, &zid, &host, clock.clone()).map_err(GatewayError::Session)?;
+        // One voice for the daemon from here on: what it says goes to its log and its box.
+        let voice = crate::blackbox::Voice::default();
+        let common = Common::start(&session, &config, &zid, &host, clock.clone(), voice.clone())
+            .map_err(GatewayError::Session)?;
 
         let mut state = State {
             config,
@@ -377,7 +377,7 @@ impl Gateway {
             supervision: Arc::default(),
             supervisor: None,
             supervisor_unread: None,
-            voice: crate::blackbox::Voice::default(),
+            voice,
             blackbox: None,
             given_back: None,
             outflow: Arc::default(),
@@ -454,29 +454,7 @@ impl Gateway {
 
     /// What the gateway has done so far.
     pub fn stats(&self) -> Stats {
-        let c = &self.counters;
-        let get = |a: &AtomicU64| a.load(Ordering::SeqCst);
-        Stats {
-            scans: get(&c.scans),
-            forwarded_out: get(&c.forwarded_out),
-            lent_out: get(&c.lent_out),
-            forwarded_in: get(&c.forwarded_in),
-            dropped_in: get(&c.dropped_in),
-            bad_records: get(&c.bad_records),
-            errors: get(&c.errors),
-            nodes: get(&c.nodes),
-            endpoints: get(&c.endpoints),
-            outbound: get(&c.outbound),
-            inbound: get(&c.inbound),
-            calls_in: get(&c.calls_in),
-            replies_out: get(&c.replies_out),
-            calls_out: get(&c.calls_out),
-            replies_in: get(&c.replies_in),
-            services_served: get(&c.services_served),
-            services_called: get(&c.services_called),
-            refused_in: get(&c.refused_in),
-            refused_out: get(&c.refused_out),
-        }
+        self.counters.snapshot()
     }
 }
 
@@ -613,10 +591,9 @@ struct State {
 }
 
 impl State {
+    // Said on the console when verbose; kept in the box always.
     fn log(&self, text: &str) {
-        if self.config.verbose {
-            eprintln!("cromd: {text}");
-        }
+        self.voice.log(self.config.verbose, Kind::Log, crom::Level::Warn, text);
     }
 
     fn problem(&mut self, key: String, text: &str) {
@@ -790,7 +767,11 @@ impl State {
         let domain = self.config.domain.clone();
         // An archiver that died is said and started again.
         if let Some(why) = self.blackbox.as_ref().and_then(crate::blackbox::Archiver::died) {
-            eprintln!("cromd: blackbox: its thread ended ({why}): started again");
+            self.voice.say(
+                Kind::Log,
+                crom::Level::Error,
+                &format!("blackbox: its thread ended ({why}): started again"),
+            );
             self.blackbox = None;
         }
         let wanted = crate::blackbox::Archiver::wanted(&domain);
@@ -799,14 +780,15 @@ impl State {
                 Ok(a) => {
                     self.blackbox = Some(a);
                     self.reported.remove("blackbox");
-                    eprintln!("cromd: blackbox: on, kept in {}", crom::blackbox::disk::dir(&domain).display());
+                    let text = format!("blackbox: on, kept in {}", crom::blackbox::disk::dir(&domain).display());
+                    self.voice.say(Kind::Log, crom::Level::Info, &text);
                 }
                 Err(e) => self.problem("blackbox".into(), &format!("cannot keep the black box: {e}")),
             }
         } else if !wanted {
             if let Some(a) = self.blackbox.take() {
                 a.stop(&domain, &self.voice);
-                eprintln!("cromd: blackbox: off");
+                self.voice.say(Kind::Log, crom::Level::Info, "blackbox: off");
             }
         }
     }
@@ -831,7 +813,7 @@ impl State {
             }
             Err(e) => {
                 if self.modes_unread.as_deref() != Some(e.as_str()) {
-                    eprintln!("cromd: modes: {e}: left as they were");
+                    self.voice.say(Kind::Mode, crom::Level::Error, &format!("{e}: left as they were"));
                     self.modes_unread = Some(e);
                 }
                 return;
@@ -840,7 +822,8 @@ impl State {
         match table {
             None => {
                 if self.modes.take().is_some() {
-                    eprintln!("cromd: modes: no table any more: the components are left as they are");
+                    let text = "no table any more: the components are left as they are";
+                    self.voice.say(Kind::Mode, crom::Level::Warn, text);
                     let _ = std::fs::remove_file(self.config.domain.daemon_mode());
                 }
             }
@@ -882,7 +865,7 @@ impl State {
             }
             Err(e) => {
                 if self.supervisor_unread.as_deref() != Some(e.as_str()) {
-                    eprintln!("cromd: restart: {e}: left as it was");
+                    self.voice.say(Kind::Restart, crom::Level::Error, &format!("{e}: left as it was"));
                     self.supervisor_unread = Some(e);
                 }
                 return;
@@ -891,7 +874,8 @@ impl State {
         match table {
             None => {
                 if self.supervisor.take().is_some() {
-                    eprintln!("cromd: restart: no table any more: what falls stays down");
+                    let text = "no table any more: what falls stays down";
+                    self.voice.say(Kind::Restart, crom::Level::Warn, text);
                 }
             }
             Some(table) if self.supervisor.as_ref().map_or(true, |s| s.table != table) => {
@@ -945,6 +929,7 @@ impl State {
                 clock_key: format!("{prefix}**"),
                 driver: held,
                 read_clock: Box::new(move |s| clock_time(&prefix, own, s)),
+                voice: self.voice.clone(),
             };
             match crate::conduct::Conductor::start(context) {
                 Ok(conductor) => self.conductor = Some(conductor),
@@ -1404,6 +1389,7 @@ impl State {
                 arrivals: self.arrivals.clone(),
                 check: record.integrity.then(|| crom_shm::integrity::topic_id(&record.topic, &record.type_hash.0)),
                 refused: Refusals::new(self.voice.clone(), &record.topic, "from outside"),
+                voice: self.voice.clone(),
             });
             let live = sink.clone();
             match self.session.declare_subscriber_raw(&key, move |s| {
@@ -1532,8 +1518,7 @@ fn gid(zid: &str, entity_id: u32) -> [u8; 16] {
 }
 
 pub(crate) fn now_ns() -> i64 {
-    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)
+    crom_shm::system_now_ns()
 }
 
 /// From what size a sample goes out without a copy (D-115): below, copying it costs less than
@@ -1550,37 +1535,19 @@ struct Refusals {
     // The topic, and which way: "from outside", "to send outside".
     topic: String,
     way: &'static str,
-    // When it was said last, and how many came since.
-    state: Mutex<(Option<Instant>, u64)>,
+    rarely: Mutex<crom::report::Rarely>,
 }
 
 impl Refusals {
     fn new(voice: crate::blackbox::Voice, topic: &str, way: &'static str) -> Self {
-        Refusals { voice, topic: topic.to_string(), way, state: Mutex::new((None, 0)) }
+        let rarely = Mutex::new(crom::report::Rarely::new(REFUSALS_SAID_EVERY));
+        Refusals { voice, topic: topic.to_string(), way, rarely }
     }
 
     fn note(&self, verdict: crom_shm::integrity::Verdict) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.1 += 1;
-        let now = Instant::now();
-        if state.0.is_some_and(|at| now.saturating_duration_since(at) < REFUSALS_SAID_EVERY) {
-            return;
-        }
-        let why = match verdict {
-            crom_shm::integrity::Verdict::Unsigned => {
-                "it is not signed: integrity must be declared where it is written too"
-            }
-            _ => "its check does not match: damaged, or of another topic",
-        };
-        let text = format!(
-            "refused {} message(s) of {} {}: {why} (said at most every {} s)",
-            state.1,
-            self.topic,
-            self.way,
-            REFUSALS_SAID_EVERY.as_secs()
-        );
-        *state = (Some(now), 0);
-        drop(state);
+        let Some(why) = crom::integrity::Refusal::of(verdict) else { return };
+        let Some(n) = self.rarely.lock().unwrap_or_else(|e| e.into_inner()).note() else { return };
+        let text = crom::integrity::refusal_words(n, &self.topic, self.way, why, REFUSALS_SAID_EVERY).to_string();
         self.voice.say(Kind::Integrity, crom::Level::Error, &text);
     }
 }
@@ -1712,33 +1679,36 @@ struct InboundSink {
     // For a signed topic (D-110): what it is in the checks, and what was refused.
     check: Option<u32>,
     refused: Refusals,
+    // What it says, in the log and the box.
+    voice: crate::blackbox::Voice,
 }
 
 /// The type of `/clock` as it appears in the key its samples travel on.
 const CLOCK_DDS_TYPE: &str = "rosgraph_msgs::msg::dds_::Clock_";
 /// The type of `/clock`.
 const CLOCK_TYPE: &str = "rosgraph_msgs/msg/Clock";
-// What changed in the clocks outside, said in the log of the daemon.
-fn say(changes: &[Change]) {
+// What changed in the clocks outside, said in the log of the daemon and the box.
+fn say(voice: &crate::blackbox::Voice, changes: &[Change]) {
     for change in changes {
-        match change {
-            Change::Started(by, topics) => eprintln!(
-                "cromd: a clock outside is {} ({}): the stamps of its headers are moved to this machine's",
+        let text = match change {
+            Change::Started(by, topics) => format!(
+                "a clock outside is {} ({}): the stamps of its headers are moved to this machine's",
                 timeline::how_far(*by),
                 topics.join(", ")
             ),
-            Change::Corrected(from, to, topics) => eprintln!(
-                "cromd: a clock outside went from {} to {} ({}): its stamps are moved by that now",
+            Change::Corrected(from, to, topics) => format!(
+                "a clock outside went from {} to {} ({}): its stamps are moved by that now",
                 timeline::how_far(*from),
                 timeline::how_far(*to),
                 topics.join(", ")
             ),
-            Change::Stopped(by, topics) => eprintln!(
-                "cromd: a clock outside is {} now ({}): its stamps are left as they come",
+            Change::Stopped(by, topics) => format!(
+                "a clock outside is {} now ({}): its stamps are left as they come",
                 timeline::how_far(*by),
                 topics.join(", ")
             ),
-        }
+        };
+        voice.say(Kind::Clock, crom::Level::Warn, &text);
     }
 }
 
@@ -1844,7 +1814,7 @@ impl InboundSink {
                 let mut clocks = self.clocks.lock().unwrap_or_else(|e| e.into_inner());
                 let offset = if live {
                     let (offset, changes) = clocks.observe(a.gid, &self.record.topic, a.timestamp_ns, arrival);
-                    say(&changes);
+                    say(&self.voice, &changes);
                     Some(offset)
                 } else {
                     clocks.offset(&a.gid)
@@ -1954,7 +1924,7 @@ impl InboundSink {
         let mut clocks = self.clocks.lock().unwrap_or_else(|e| e.into_inner());
         if live {
             let first = timeline::stamp_at(bytes, found[0]);
-            say(&clocks.judge(attachment.gid, first, attachment.timestamp_ns));
+            say(&self.voice, &clocks.judge(attachment.gid, first, attachment.timestamp_ns));
         }
         if let Some(shift) = clocks.shift(&attachment.gid) {
             timeline::shift_stamps(bytes, &found, shift);
@@ -1980,7 +1950,8 @@ impl InboundSink {
         .map_err(|e| {
             // What comes from outside is dropped meanwhile: said once, with why.
             if !self.told.swap(true, Ordering::SeqCst) {
-                eprintln!("cromd: cannot bring {} from outside: {e}", r.topic);
+                let text = format!("cannot bring {} from outside: {e}", r.topic);
+                self.voice.say(Kind::Process, crom::Level::Error, &text);
             }
         })
         .ok()

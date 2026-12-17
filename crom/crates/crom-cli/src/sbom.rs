@@ -233,13 +233,11 @@ pub fn document(name: &str, packages: &[Package], created: &str) -> Value {
 /// When a document is made: `SOURCE_DATE_EPOCH` if set (the same document every time),
 /// otherwise now; RFC 3339, UTC.
 pub fn created() -> String {
-    let seconds = std::env::var("SOURCE_DATE_EPOCH").ok().and_then(|s| s.parse::<i64>().ok()).unwrap_or_else(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
-    });
-    let (y, mo, d, h, mi, s) = crom::describe::civil(u64::try_from(seconds).unwrap_or(0) * 1_000_000_000);
-    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
+    let seconds = std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or_else(|| crom_shm::system_now_ns().div_euclid(1_000_000_000));
+    crom_core::time::rfc3339(seconds.saturating_mul(1_000_000_000))
 }
 
 /// Where the `Cargo.lock` of the CROM this program comes from is: next to its sources, as
@@ -305,17 +303,16 @@ pub struct Request {
 
 /// `crom sbom ...` from its words.
 pub fn parse(words: &[&str]) -> Result<Request, String> {
-    let mut r = Request::default();
-    let mut it = words.iter();
-    while let Some(word) = it.next() {
-        match *word {
-            "--machine" => r.machine = Some(it.next().ok_or("sbom: --machine needs a name")?.to_string()),
-            "-o" | "--output" => r.out = Some(PathBuf::from(it.next().ok_or("sbom: -o needs a file")?)),
-            w if !w.starts_with('-') && r.system.is_none() => r.system = Some(PathBuf::from(w)),
-            w => return Err(format!("sbom: unexpected argument '{w}'")),
-        }
-    }
-    Ok(r)
+    from(&crate::grammar::read(&[&["sbom"], words].concat())?)
+}
+
+/// What `crom sbom` asks for, from what the grammar read.
+pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
+    Ok(Request {
+        system: p.arg(0).map(PathBuf::from),
+        machine: p.text("--machine").map(str::to_string),
+        out: p.text("-o").map(PathBuf::from),
+    })
 }
 
 /// `crom sbom`: the document, or where it was written and what it holds.

@@ -187,7 +187,7 @@ impl Duration {
 impl From<std::time::Duration> for Duration {
     /// Saturated beyond what 64 bits of nanoseconds hold (292 years).
     fn from(d: std::time::Duration) -> Self {
-        Duration(i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+        Duration(crom_shm::signed_ns_of(d))
     }
 }
 

@@ -167,8 +167,19 @@ pub fn system_clock_synchronized() -> Option<bool> {
 /// The clock of the system, nanoseconds since the Unix epoch.
 #[must_use]
 pub fn system_now_ns() -> i64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    i64::try_from(since.as_nanos()).unwrap_or(i64::MAX)
+    signed_ns_of(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default())
+}
+
+/// A span in nanoseconds; beyond what 64 bits hold (584 years), the most they do.
+#[must_use]
+pub fn ns_of(d: std::time::Duration) -> u64 {
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// A span in signed nanoseconds; beyond what they hold (292 years), the most they do.
+#[must_use]
+pub fn signed_ns_of(d: std::time::Duration) -> i64 {
+    i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)
 }
 
 fn open(base: &Path, writable: bool) -> Result<Map> {

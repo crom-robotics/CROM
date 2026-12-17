@@ -37,6 +37,7 @@ pub mod daemon;
 pub mod deploy;
 pub mod extension;
 pub mod fault;
+pub mod grammar;
 pub mod json;
 pub mod livegraph;
 pub mod mode;
@@ -52,155 +53,12 @@ pub mod trace;
 pub mod views;
 pub use monitor::View;
 pub use param::ParamAction;
+use views::Answer as _;
 
-/// Usage text.
-pub const USAGE: &str = "\
-usage: crom <command>
-
-  ps [--json]                       components and nodes: where they run, state, inputs and outputs
-  top [--once] [--period S] [--json]
-                                    topics: writers, readers, rate, age, size, memory, reader lag
-  graph [--once | --table | --dot] [--all]
-                                    the system as a live map: boxes coloured by health,
-                                    ─ topics, ═ services, ≡ actions, and what flows on them
-  why <topic>                       what is going on with a topic
-  remap [<component>] [--machine M]
-                                    what each port reads or writes, on every machine of
-                                    the domain: declared → now
-  remap <component> <port>:=<topic>... [--when-ready S] [--timeout S] [--machine M]
-                                    point ports elsewhere while it runs, all together or
-                                    none; --when-ready: inputs switch once it has data;
-                                    --machine: of another machine (or `machine:/component`)
-  remap <component> --reset [--machine M]
-                                    every port back where it was declared
-  check [--file F] [--timeout S] [<description>...]
-                                    whether the components of crom.system.yaml fit together,
-                                    from what each process declares (CROM_DESCRIBE): writers,
-                                    types, freshness, loops, chains; before anything runs
-  check --live                      the same, of the running domain
-  check --seal F ...                and seal what fits together into F: only that may run
-  seal [<file> [--machine M]]       seal the domain (or say how it is): what is not in the
-                                    seal is refused, with why; crom ps says if it is complete
-  seal --off                        lift the seal
-  node list                         nodes of the domain
-  topic list [-t]                   topics; -t adds their types
-  service list [-t]                 services: of this machine, of ROS 2 nodes and of other machines
-  action list [-t]                  actions: of this machine, of ROS 2 nodes and of other machines
-  lifecycle list                    the state of every component that runs cycles
-  lifecycle get <component>         the state of one
-  lifecycle set <component> configure|activate|deactivate|cleanup|shutdown [--timeout S]
-                                    ask a component for a transition and wait for its answer
-  param list [<node>]               the parameters of every node that has some, or of one
-  param get <node> <name>           the value of a parameter
-  param set <node> <name> <value>   change it: refused if it breaks what the node declared
-  param describe <node> <name>...   type, limits and what it is for
-                                    (all of them take --timeout S: how long to wait, 5 by default)
-  trace stats [--seconds S] [--file F] [--json]
-                                    what the components executed: how often, how long, how regular
-  trace gantt [--seconds S] [--file F] [--width N]
-                                    the same along time, one line per component and span
-  trace hist <span> [--elapsed] [--seconds S] [--file F]
-                                    how the execution times of a span are spread
-  trace record --out F [--seconds S] [--format yaets|perfetto]
-                                    follow the system for S seconds (5 by default) and save its trace
-  generate cpp|ada --out <dir> (<type>... | --all)
-                                    C++ headers, or Ada packages, for message types and the
-                                    types they contain
-  generate cpp --out <dir> --package <package> [--quiet]
-                                    the C++ headers of every interface of one package, and
-                                    only of it; prints the packages its types contain
-  bag record [-o <file>] (-a | <topic>...) [--duration S]
-                                    write what the topics carry to an MCAP file, until Ctrl-C
-  bag play <file> [--rate R] [--loop] [--delay S] [--clock | --lockstep] [--topics <topic>...]
-                                    publish a recording with the pace it was recorded at;
-                                    --clock makes its time the time of the whole domain;
-                                    --lockstep also waits for every component at each
-                                    instant: the same results every time, bit by bit
-  deploy init --ssh user@robot [--robot kobuki|icreate3|turtlebot4|custom] [--distro D]
-                                    a first crom.system.yaml (and pixi.toml) for a robot;
-                                    --list says the robots there are profiles for
-  deploy check [--file F] [--no-check]
-                                    read and check crom.system.yaml: what runs where, and
-                                    (crom check) whether its components fit together
-  doctor [--target M]               whether the machine can take the system, and what to change
-  deploy [--target M] [--dry-run] [--no-check]
-                                    install the system on its machine and start it, after
-                                    crom check; --dry-run writes what would be installed, and
-                                    sends nothing
-  deploy status | rollback          what runs there, releases kept; back to the previous good one
-  deploy stop | start               the system now (start waits for it to come up)
-  deploy enable | disable           whether it starts when the machine does
-  deploy remove [--yes]             stop it and take away all deploy put on the machine
-  deploy logs [<process>] [-f] [-n N]
-                                    what the processes said, from the journal of the machine
-  schedule                          the order and activation of the activities of this machine
-  schedule set [<file>] [--machine M] [--timeout S]
-                                    check the system (crom check) and make the schedule: of
-                                    its file (schedule:) into the domain, for each process to
-                                    take when it starts
-  schedule clear                    no schedule: each activity runs as its code says
-  mode                              the modes of the system and the one it is in
-  mode load [<file>] [--timeout S]  check the system (crom check) and give its modes
-                                    (modes:) to the domain: cromd goes to the initial one
-  mode set <mode> [--timeout S]     change to a mode, and wait to say how it went (a
-                                    failure goes to the safe mode, and says why)
-  mode log [--all] [-f]             the changes of mode: when, from and to, why, how they
-                                    ended (the last 20; -f follows)
-  mode clear                        no modes: the components are left as they are
-  restart                           the components cromd puts back to work when they fall,
-                                    how often it did, and which are lost
-  restart load [<file>] [--timeout S]  check the system (crom check) and give its restarts
-                                    (restart:) to the domain
-  restart clear                     nothing restarted: what falls stays down
-  sbom [<system file>] [--machine M] [-o FILE]
-                                    what CROM (and the environment of a machine of a system)
-                                    is made of, as an SPDX 2.3 document
-  fault <topic> drop <n>%|every <n> | stop <time> | corrupt | stamp <+-time> | delay <time>
-  fault <component> slow <time> | stall | refuse <transition> | kill
-                                    a fault on purpose, for the components that accept
-                                    them (CROM_FAULTS=1, or a seal with faults: allowed);
-                                    [--for <time>] how long, [--seed N] which messages
-  fault list | clear [<target>]     the faults made, and how long each has left; none any more
-  fault clock reset                 the time of the domain starts again
-  blackbox [--since 30s] [-f]       what the black box kept: lifecycle, reactions, late
-                                    cycles, faults, modes, processes, warnings of loggers
-  blackbox on [--size 16M] [--dir D] | off
-                                    turn it on (the processes that start from now on) or off
-  blackbox incidents | show <name>  the incidents kept (a copy around each grave event)
-  blackbox mark <why>               leave a mark: an incident is kept around it
-  shell [<machine>]                 a shell that sees a robot deployed to from here (its
-                                    domain, its router, its security): rviz2, ros2 ... just
-                                    work there; without a machine, the router of this computer
-                                    if one listens, else the last robot deployed to
-  run [<machine>] -- <command>      one command that sees it (crom run icreate3 -- rviz2)
-  env [<machine>]                   the same variables, for eval \"$(crom env icreate3)\"
-  daemon [stop | restart]           which cromd serves the domain; stop it in order, or stop
-                                    it and start another (it takes a change of security)
-  completion bash|zsh|fish          the completion script of a shell (the setup of the
-                                    workspace loads it for bash and zsh)
-  security [enable | disable]       whether the network is secured (mutual TLS), and what is
-                                    missing for every node to be seen; enable makes the
-                                    certificates and configurations, disable turns it off
-  clock                             what time it is in the domain, and who says so
-  clock pin system|sim              keep the clock of the domain the system's, or /clock's,
-                                    while its cromd lives (by default it follows /clock
-                                    while a node publishes it)
-  clock pin gazebo [<world>]        drive the world of Gazebo (default: 'default') in lockstep
-                                    with the cycles: it runs to the next instant a cycle is
-                                    due and waits for them (its control service bridged)
-  clock unpin                       back to following /clock while a node publishes it
-  bag info <file>                   what a recording holds
-  topic info <topic>                type, publishers and subscribers of a topic
-  topic echo <topic> [<type>] [--once | --count N] [--timeout S]
-                                    print the messages of a topic
-  topic hz <topic> [<type>] [--window N] [--timeout S]
-                                    measure the publishing rate of a topic
-
-Monitoring reads the shared memory of this machine: it subscribes to nothing.
-What runs elsewhere (ROS 2 nodes, other machines) is listed while cromd is running.
-The domain is taken from ROS_DOMAIN_ID and CROM_SHM_DIR.
-<type> is only needed when no component of the domain declares the topic.
-";
+/// What `crom help` says, made from the grammar ([`grammar::usage`]).
+pub fn usage() -> String {
+    grammar::usage()
+}
 
 /// Largest sequence printed in full by `topic echo`.
 const MAX_ITEMS: usize = 16;
@@ -232,64 +90,12 @@ pub fn node_list(domain: &Domain) -> Result<String, String> {
 
 /// `crom topic list`: the topics of this machine and, with cromd running, those outside it.
 pub fn topic_list(domain: &Domain, with_types: bool) -> Result<String, String> {
-    let mut topics: BTreeMap<String, BTreeSet<String>> = monitor::outside_topics(&View::take(domain)?);
-    for r in topic_records(domain)? {
-        topics.entry(r.topic).or_default().insert(r.ros_type);
-    }
-    // What an action is made of is not shown as topics: `action list` shows the action.
-    topics.retain(|topic, _| !monitor::hidden(topic));
-    let mut out = String::new();
-    for (topic, types) in topics {
-        if with_types {
-            let _ = writeln!(out, "{topic} [{}]", types.into_iter().collect::<Vec<_>>().join(", "));
-        } else {
-            let _ = writeln!(out, "{topic}");
-        }
-    }
-    Ok(out)
+    Ok(views::TopicList::take(domain, with_types)?.text())
 }
 
 /// `crom topic info <topic>`
 pub fn topic_info(domain: &Domain, topic: &str) -> Result<String, String> {
-    let all: Vec<EndpointRecord> = topic_records(domain)?.into_iter().filter(|r| r.topic == topic).collect();
-    if all.is_empty() {
-        return Err(format!("no component of this domain declares '{topic}'"));
-    }
-    let mut out = String::new();
-    let types: BTreeSet<&str> = all.iter().map(|r| r.ros_type.as_str()).collect();
-    let _ = writeln!(out, "Type: {}", types.into_iter().collect::<Vec<_>>().join(", "));
-    let _ = writeln!(out, "Type hash: {}", all[0].type_hash);
-    let refused = refused_by(domain, topic);
-    for (title, direction) in [("Publishers", Direction::Publisher), ("Subscribers", Direction::Subscription)] {
-        let side: Vec<&EndpointRecord> = all.iter().filter(|r| r.direction == direction).collect();
-        let _ = writeln!(out, "{title}: {}", side.len());
-        for r in side {
-            let node = node_fqn(&r.namespace, &r.node).unwrap_or_else(|_| r.node.clone());
-            let qos = format!(
-                "{}, {}, depth {}",
-                if r.reliable { "reliable" } else { "best effort" },
-                if r.transient_local { "transient local" } else { "volatile" },
-                r.depth
-            );
-            // A writer says how its memory is: fixed, or growing, and how often it grew.
-            let memory = match (r.direction, r.fixed, r.grown) {
-                (Direction::Publisher, true, _) => ", fixed".to_string(),
-                (Direction::Publisher, false, 0) => ", grows".to_string(),
-                (Direction::Publisher, false, 1) => ", grows, made again once".to_string(),
-                (Direction::Publisher, false, n) => format!(", grows, made again {n} times"),
-                _ => String::new(),
-            };
-            // Signed (D-110): and what a reader refused, counted in its process.
-            let signed = if r.integrity { ", signed" } else { "" };
-            let refusals = match refused.get(&r.pid) {
-                Some(n) if r.direction == Direction::Subscription => format!(", refused {n} in its process"),
-                _ => String::new(),
-            };
-            let _ =
-                writeln!(out, "  {node} (pid {}, capacity {} B{memory}, {qos}{signed}{refusals})", r.pid, r.capacity);
-        }
-    }
-    Ok(out)
+    Ok(views::TopicInfo::take(domain, topic)?.text())
 }
 
 /// How many messages of `topic` each reading process refused because their check did not
@@ -821,378 +627,195 @@ pub enum TraceAction {
     },
 }
 
-/// Parses the arguments after the program name.
+/// Parses the arguments after the program name, by the grammar of `crom` ([`grammar`]).
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let number = |flag: &str, value: Option<&&str>| -> Result<f64, String> {
-        value
-            .and_then(|v| v.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .ok_or_else(|| format!("{flag} needs a non-negative number"))
-    };
-    match words.as_slice() {
-        [] | ["help"] | ["--help"] | ["-h"] => Ok(Command::Help),
-        ["ps"] => Ok(Command::Ps { json: false }),
-        ["ps", "--json"] => Ok(Command::Ps { json: true }),
-        ["top", rest @ ..] => {
-            let (mut once, mut json, mut period) = (false, false, Duration::from_secs(1));
-            let mut it = rest.iter();
-            while let Some(word) = it.next() {
-                match *word {
-                    "--once" => once = true,
-                    "--json" => json = true,
-                    "--period" => {
-                        let seconds = number("--period", it.next())?;
-                        if seconds < 0.01 {
-                            return Err("--period needs at least 0.01 seconds".to_string());
-                        }
-                        period = Duration::from_secs_f64(seconds);
-                    }
-                    w => return Err(format!("unexpected argument '{w}'")),
-                }
+    if matches!(words.as_slice(), [] | ["help"] | ["--help"] | ["-h"]) {
+        return Ok(Command::Help);
+    }
+    command_of(&grammar::read(&words)?)
+}
+
+// What a command read by the grammar is: only what is particular to each is checked here.
+fn command_of(p: &grammar::Parsed<'_>) -> Result<Command, String> {
+    let arg = |i: usize| p.arg(i).map(str::to_string);
+    let first = || arg(0).unwrap_or_default();
+    let words = |from: usize| p.args[from.min(p.args.len())..].iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let timeout = |default: u64| p.time("--timeout").unwrap_or(Duration::from_secs(default));
+    Ok(match p.path.as_slice() {
+        ["ps"] => Command::Ps { json: p.has("--json") },
+        ["top"] => Command::Top {
+            once: p.has("--once"),
+            period: p.time("--period").unwrap_or(Duration::from_secs(1)),
+            json: p.has("--json"),
+        },
+        ["graph"] => {
+            let chosen: Vec<GraphMode> =
+                [("--once", GraphMode::Once), ("--table", GraphMode::Table), ("--dot", GraphMode::Dot)]
+                    .into_iter()
+                    .filter(|(f, _)| p.has(f))
+                    .map(|(_, m)| m)
+                    .collect();
+            if chosen.len() > 1 {
+                return Err("graph: --once, --table and --dot go one at a time".to_string());
             }
-            Ok(Command::Top { once, period, json })
+            Command::Graph { mode: chosen.first().copied().unwrap_or(GraphMode::Live), all: p.has("--all") }
         }
-        ["graph", rest @ ..] => {
-            let (mut mode, mut all) = (GraphMode::Live, false);
-            for word in rest {
-                let chosen = match *word {
-                    "--all" => {
-                        all = true;
-                        continue;
-                    }
-                    "--once" => GraphMode::Once,
-                    "--table" => GraphMode::Table,
-                    "--dot" => GraphMode::Dot,
-                    other => return Err(format!("graph: unexpected argument '{other}'")),
-                };
-                if mode != GraphMode::Live {
-                    return Err("graph: --once, --table and --dot go one at a time".to_string());
-                }
-                mode = chosen;
+        ["why"] => Command::Why { topic: first() },
+        ["seal"] => Command::Seal(seal::from(p)?),
+        ["check"] => Command::Check(check::from(p)?),
+        ["node", "list"] => Command::NodeList,
+        ["topic", "list"] => Command::TopicList { with_types: p.has("-t") },
+        ["topic", "info"] => Command::TopicInfo { topic: first() },
+        ["topic", verb @ ("echo" | "hz")] => {
+            let count = if p.has("--once") { Some(1) } else { p.count("--count").or(p.count("--window")) };
+            if p.has("--once") && p.has("--count") {
+                return Err("topic echo: --once or --count, not both".to_string());
             }
-            Ok(Command::Graph { mode, all })
+            let limits = Limits { count, timeout: p.time("--timeout") };
+            let (topic, ros_type) = (first(), arg(1));
+            if *verb == "echo" {
+                Command::TopicEcho { topic, ros_type, limits }
+            } else {
+                Command::TopicHz { topic, ros_type, limits }
+            }
         }
-        ["seal", rest @ ..] => Ok(Command::Seal(seal::parse(rest)?)),
-        ["check", rest @ ..] => Ok(Command::Check(check::parse_args(rest)?)),
-        ["why", topic] if !topic.starts_with('-') => Ok(Command::Why { topic: topic.to_string() }),
-        ["service", "list"] => Ok(Command::ServiceList { with_types: false }),
-        ["service", "list", "-t"] => Ok(Command::ServiceList { with_types: true }),
-        ["action", "list"] => Ok(Command::ActionList { with_types: false }),
-        ["action", "list", "-t"] => Ok(Command::ActionList { with_types: true }),
-        ["param", rest @ ..] => {
-            // The time to wait may close any of them.
-            let (rest, timeout) = match rest {
-                [rest @ .., "--timeout", value] => (rest, number("--timeout", Some(value))?),
-                rest => (rest, 5.0),
+        ["service", "list"] => Command::ServiceList { with_types: p.has("-t") },
+        ["action", "list"] => Command::ActionList { with_types: p.has("-t") },
+        ["param", verb] => {
+            let action = match *verb {
+                "list" => ParamAction::List { node: arg(0) },
+                "get" => ParamAction::Get { node: first(), name: arg(1).unwrap_or_default() },
+                "set" => ParamAction::Set {
+                    node: first(),
+                    name: arg(1).unwrap_or_default(),
+                    value: arg(2).unwrap_or_default(),
+                },
+                _ => ParamAction::Describe { node: first(), names: words(1) },
             };
-            let word = |text: &&str| !text.starts_with("--");
-            let action = match rest {
-                ["list"] => ParamAction::List { node: None },
-                ["list", node] if word(node) => ParamAction::List { node: Some(node.to_string()) },
-                ["get", node, name] if word(node) && word(name) => {
-                    ParamAction::Get { node: node.to_string(), name: name.to_string() }
-                }
-                ["set", node, name, value] if word(node) && word(name) => {
-                    ParamAction::Set { node: node.to_string(), name: name.to_string(), value: value.to_string() }
-                }
-                ["describe", node, names @ ..] if word(node) && !names.is_empty() && names.iter().all(word) => {
-                    ParamAction::Describe {
-                        node: node.to_string(),
-                        names: names.iter().map(|n| n.to_string()).collect(),
-                    }
-                }
-                _ => {
-                    return Err("param: list [<node>], get <node> <name>, set <node> <name> <value> or \
-                                 describe <node> <name>..."
-                        .to_string())
-                }
-            };
-            Ok(Command::Param { action, timeout: Duration::from_secs_f64(timeout.min(86_400.0)) })
+            Command::Param { action, timeout: timeout(5) }
         }
-        ["lifecycle", "list"] => Ok(Command::LifecycleList),
-        ["lifecycle", "get", node] if !node.starts_with('-') => Ok(Command::LifecycleGet { node: node.to_string() }),
-        ["remap", rest @ ..] => {
-            let (mut node, mut rules, mut when_ready, mut timeout, mut reset) =
-                (None, Vec::new(), None, Duration::from_secs(5), false);
-            let mut machine = None;
-            let mut it = rest.iter();
-            while let Some(word) = it.next() {
-                match *word {
-                    "--when-ready" => {
-                        when_ready = Some(Duration::from_secs_f64(number("--when-ready", it.next())?.min(86_400.0)))
+        ["lifecycle", "list"] => Command::LifecycleList,
+        ["lifecycle", "get"] => Command::LifecycleGet { node: first() },
+        ["lifecycle", "set"] => {
+            let name = arg(1).unwrap_or_default();
+            let transition = crom::Transition::from_name(&name).ok_or_else(|| {
+                format!("'{name}' is not a transition: configure, activate, deactivate, cleanup or shutdown")
+            })?;
+            Command::LifecycleSet { node: first(), transition, timeout: timeout(5) }
+        }
+        ["remap"] => {
+            let (node, rules_words) = match p.arg(0) {
+                Some(w) if !w.contains(":=") => (Some(w.to_string()), words(1)),
+                _ => (None, words(0)),
+            };
+            let mut rules = Vec::new();
+            for w in &rules_words {
+                match w.split_once(":=") {
+                    _ if node.is_none() => return Err("remap: say the component first, then port:=topic".into()),
+                    Some((from, to)) if !from.is_empty() && !to.is_empty() => {
+                        rules.push((from.to_string(), to.to_string()))
                     }
-                    "--timeout" => timeout = Duration::from_secs_f64(number("--timeout", it.next())?.min(86_400.0)),
-                    "--reset" => reset = true,
-                    "--machine" => {
-                        machine = Some(it.next().ok_or("remap: --machine needs the name of a machine")?.to_string())
-                    }
-                    w if w.starts_with('-') => return Err(format!("remap: unexpected argument '{w}'")),
-                    w if node.is_none() && !w.contains(":=") => node = Some(w.to_string()),
-                    w => match w.split_once(":=") {
-                        Some((from, to)) if !from.is_empty() && !to.is_empty() && node.is_some() => {
-                            rules.push((from.to_string(), to.to_string()))
-                        }
-                        _ if node.is_none() => return Err("remap: say the component first, then port:=topic".into()),
-                        _ => return Err(format!("remap: '{w}' is not port:=topic")),
-                    },
+                    _ => return Err(format!("remap: '{w}' is not port:=topic")),
                 }
             }
+            let (reset, when_ready) = (p.has("--reset"), p.time("--when-ready"));
             if reset && !rules.is_empty() {
                 return Err("remap: --reset puts every port back; rules go without it".into());
             }
             if (reset || when_ready.is_some()) && node.is_none() {
                 return Err("remap: say which component".into());
             }
-            Ok(Command::Remap { node, machine, rules, when_ready, timeout, reset })
-        }
-        ["lifecycle", "set", node, transition, rest @ ..] if !node.starts_with('-') => {
-            let transition = crom::Transition::from_name(transition).ok_or_else(|| {
-                format!("'{transition}' is not a transition: configure, activate, deactivate, cleanup or shutdown")
-            })?;
-            let timeout = match rest {
-                [] => 5.0,
-                ["--timeout", value] => number("--timeout", Some(value))?,
-                _ => return Err("lifecycle set: unexpected arguments".to_string()),
-            };
-            Ok(Command::LifecycleSet {
-                node: node.to_string(),
-                transition,
-                timeout: Duration::from_secs_f64(timeout.min(86_400.0)),
-            })
-        }
-        ["trace", verb @ ("stats" | "gantt" | "hist" | "record"), rest @ ..] => {
-            let (mut seconds, mut file, mut out, mut width, mut elapsed) = (None, None, None, 100usize, false);
-            let (mut perfetto, mut name, mut json, mut machine) = (false, None, false, None);
-            let mut it = rest.iter();
-            while let Some(word) = it.next() {
-                match *word {
-                    "--seconds" => seconds = Some(number("--seconds", it.next())?),
-                    "--machine" => machine = Some(it.next().ok_or("--machine needs a machine")?.to_string()),
-                    "--file" if *verb != "record" => {
-                        file = Some(it.next().ok_or("--file needs a file")?.to_string());
-                    }
-                    "--out" if *verb == "record" => out = Some(it.next().ok_or("--out needs a file")?.to_string()),
-                    "--format" if *verb == "record" => {
-                        perfetto = match it.next() {
-                            Some(&"yaets") => false,
-                            Some(&"perfetto") => true,
-                            _ => return Err("--format is yaets or perfetto".to_string()),
-                        };
-                    }
-                    "--width" if *verb == "gantt" => {
-                        let columns = number("--width", it.next())?;
-                        if !(10.0..=400.0).contains(&columns) {
-                            return Err("--width is between 10 and 400".to_string());
-                        }
-                        width = columns as usize;
-                    }
-                    "--elapsed" if *verb == "hist" => elapsed = true,
-                    "--json" if *verb == "stats" => json = true,
-                    word if *verb == "hist" && name.is_none() && !word.starts_with("--") => {
-                        name = Some(word.to_string());
-                    }
-                    other => return Err(format!("trace {verb}: unexpected argument '{other}'")),
-                }
+            Command::Remap {
+                node,
+                machine: p.text("--machine").map(str::to_string),
+                rules,
+                when_ready,
+                timeout: timeout(5),
+                reset,
             }
-            let action = match *verb {
-                "stats" => TraceAction::Stats { json },
-                "gantt" => TraceAction::Gantt { width },
-                "hist" => TraceAction::Hist { name: name.ok_or("trace hist needs the name of a span")?, elapsed },
-                _ => TraceAction::Record { out: out.ok_or("trace record needs --out <file>")?, perfetto },
-            };
+        }
+        ["trace", verb] => {
+            let (file, machine) = (p.text("--file").map(str::to_string), p.text("--machine").map(str::to_string));
             if machine.is_some() && file.is_some() {
                 return Err("trace: --machine or --file, not both".to_string());
             }
-            Ok(Command::Trace { action, seconds, file, machine })
+            let action = match *verb {
+                "stats" => TraceAction::Stats { json: p.has("--json") },
+                "gantt" => TraceAction::Gantt { width: p.count("--width").map_or(100, |w| w as usize) },
+                "hist" => TraceAction::Hist { name: first(), elapsed: p.has("--elapsed") },
+                _ => TraceAction::Record {
+                    out: p.text("--out").ok_or("trace record needs --out <file>")?.to_string(),
+                    perfetto: p.text("--format") == Some("perfetto"),
+                },
+            };
+            Command::Trace { action, seconds: p.time("--seconds").map(|d| d.as_secs_f64()), file, machine }
         }
-        ["generate", "cpp", "--out", out, "--package", package, rest @ ..]
-            if !out.starts_with('-') && !package.starts_with('-') && matches!(rest, [] | ["--quiet"]) =>
-        {
-            Ok(Command::GeneratePackage { out: out.to_string(), package: package.to_string(), quiet: !rest.is_empty() })
-        }
-        ["generate", language @ ("cpp" | "ada"), rest @ ..] => {
-            let (mut out, mut types, mut all) = (None, Vec::new(), false);
-            let mut it = rest.iter();
-            while let Some(word) = it.next() {
-                match *word {
-                    "--out" => {
-                        out = Some(
-                            it.next().filter(|d| !d.starts_with('-')).ok_or("--out needs a directory")?.to_string(),
-                        )
-                    }
-                    "--all" => all = true,
-                    w if w.starts_with('-') => return Err(format!("unexpected argument '{w}'")),
-                    w => types.push(w.to_string()),
+        ["generate", language] => {
+            let out = p.text("--out").ok_or("generate needs --out <dir>")?.to_string();
+            let (types, all) = (words(0), p.has("--all"));
+            match p.text("--package") {
+                Some(package) if *language == "cpp" && types.is_empty() && !all => {
+                    Command::GeneratePackage { out, package: package.to_string(), quiet: p.has("--quiet") }
                 }
+                Some(_) => return Err("generate: --package goes alone, without types or --all".to_string()),
+                None if all != types.is_empty() => return Err("generate needs either type names or --all".to_string()),
+                None if p.has("--quiet") => return Err("generate: --quiet goes with --package".to_string()),
+                None if *language == "cpp" => Command::GenerateCpp { out, types, all },
+                None => Command::GenerateAda { out, types, all },
             }
-            let out = out.ok_or("generate needs --out <dir>")?;
-            if all != types.is_empty() {
-                return Err("generate needs either type names or --all".to_string());
-            }
-            Ok(if *language == "cpp" {
-                Command::GenerateCpp { out, types, all }
-            } else {
-                Command::GenerateAda { out, types, all }
-            })
         }
-        ["bag", "info", file] if !file.starts_with('-') => Ok(Command::BagInfo { file: file.to_string() }),
-        ["bag", "record", rest @ ..] => {
-            let (mut out, mut topics, mut all, mut duration) = (None, Vec::new(), false, None);
-            let mut it = rest.iter();
-            while let Some(word) = it.next() {
-                match *word {
-                    "-o" | "--output" => {
-                        out = Some(it.next().filter(|f| !f.starts_with('-')).ok_or("-o needs a file")?.to_string());
-                    }
-                    "-a" | "--all" => all = true,
-                    "--duration" => {
-                        let seconds = number("--duration", it.next())?;
-                        duration = Some(Duration::from_secs_f64(seconds.min(86_400.0 * 365.0)));
-                    }
-                    w if w.starts_with('-') => return Err(format!("bag record: unexpected argument '{w}'")),
-                    w => topics.push(w.to_string()),
-                }
-            }
+        ["bag", "info"] => Command::BagInfo { file: first() },
+        ["bag", "record"] => {
+            let (topics, all) = (words(0), p.has("-a"));
             if all != topics.is_empty() {
                 return Err("bag record needs either topic names or -a".to_string());
             }
-            Ok(Command::BagRecord { out, topics, all, duration })
+            Command::BagRecord { out: p.text("-o").map(str::to_string), topics, all, duration: p.time("--duration") }
         }
-        ["bag", "play", file, rest @ ..] if !file.starts_with('-') => {
-            let mut options = bag::PlayOptions {
-                file: file.to_string(),
-                rate: 1.0,
-                looping: false,
-                delay: Duration::from_millis(500),
-                topics: Vec::new(),
-                clock: false,
-                lockstep: false,
-            };
-            let mut it = rest.iter().peekable();
-            while let Some(word) = it.next() {
-                match *word {
-                    "--rate" => {
-                        options.rate = number("--rate", it.next())?;
-                        if !(0.001..=1000.0).contains(&options.rate) {
-                            return Err("--rate is between 0.001 and 1000".to_string());
-                        }
-                    }
-                    "--loop" => options.looping = true,
-                    "--clock" => options.clock = true,
-                    "--lockstep" => (options.clock, options.lockstep) = (true, true),
-                    "--delay" => options.delay = Duration::from_secs_f64(number("--delay", it.next())?.min(3600.0)),
-                    "--topics" => {
-                        while let Some(topic) = it.next_if(|w| !w.starts_with('-')) {
-                            options.topics.push(topic.to_string());
-                        }
-                        if options.topics.is_empty() {
-                            return Err("--topics needs topic names".to_string());
-                        }
-                    }
-                    w => return Err(format!("bag play: unexpected argument '{w}'")),
-                }
+        ["bag", "play"] => Command::BagPlay(bag::PlayOptions {
+            file: first(),
+            rate: p.real("--rate").unwrap_or(1.0),
+            looping: p.has("--loop"),
+            delay: p.time("--delay").unwrap_or(Duration::from_millis(500)),
+            topics: p.texts("--topics").into_iter().map(str::to_string).collect(),
+            clock: p.has("--clock") || p.has("--lockstep"),
+            lockstep: p.has("--lockstep"),
+        }),
+        ["daemon", ..] => Command::Daemon(daemon::from(p)?),
+        ["security", ..] => Command::Security(security::from(p)?),
+        ["deploy", ..] | ["doctor"] => Command::Deploy(deploy::from(p)?),
+        ["schedule", ..] => Command::Schedule(check::schedule::from(p)?),
+        ["mode", ..] => Command::Mode(mode::from(p)?),
+        ["restart", ..] => Command::Restart(restart::from(p)?),
+        ["sbom"] => Command::Sbom(sbom::from(p)?),
+        ["fault", ..] => Command::Fault(fault::from(p)?),
+        ["blackbox", ..] => Command::Blackbox(blackbox::from(p)?),
+        ["shell"] => Command::Shell(arg(0)),
+        ["env"] => Command::Env(arg(0)),
+        ["run"] => {
+            let (machine, command) = shell::run_of(p)?;
+            Command::Run(machine, command)
+        }
+        ["clock"] => Command::Clock,
+        ["clock", "pin"] => match (first().as_str(), p.arg(1)) {
+            ("gazebo", Some(world)) if world_name(world) => Command::ClockPin(Some(format!("gazebo {world}"))),
+            ("gazebo", Some(world)) => {
+                return Err(format!(
+                    "'{world}' is not the name of a world (letters, digits and '_', not starting with a digit)"
+                ))
             }
-            Ok(Command::BagPlay(options))
-        }
-        ["daemon", rest @ ..] => Ok(Command::Daemon(daemon::parse(rest)?)),
-        ["security", rest @ ..] => Ok(Command::Security(security::parse(rest)?)),
-        ["deploy", rest @ ..] => Ok(Command::Deploy(deploy::parse(rest)?)),
-        ["doctor", rest @ ..] => Ok(Command::Deploy(deploy::parse(&[&["doctor"], rest].concat())?)),
-        ["schedule", rest @ ..] => Ok(Command::Schedule(check::schedule::parse(rest)?)),
-        ["mode", rest @ ..] => Ok(Command::Mode(mode::parse(rest)?)),
-        ["restart", rest @ ..] => Ok(Command::Restart(restart::parse(rest)?)),
-        ["sbom", rest @ ..] => Ok(Command::Sbom(sbom::parse(rest)?)),
-        ["fault", rest @ ..] => Ok(Command::Fault(fault::parse(rest)?)),
-        ["blackbox", rest @ ..] => Ok(Command::Blackbox(blackbox::parse(rest)?)),
-        ["shell"] => Ok(Command::Shell(None)),
-        ["shell", m] if !m.starts_with('-') => Ok(Command::Shell(Some((*m).to_string()))),
-        ["shell", ..] => Err("shell: usage: crom shell [machine]".to_string()),
-        ["env"] => Ok(Command::Env(None)),
-        ["env", m] if !m.starts_with('-') => Ok(Command::Env(Some((*m).to_string()))),
-        ["env", ..] => Err("env: usage: crom env [machine]".to_string()),
-        ["run", rest @ ..] => {
-            let (machine, args) = shell::parse_run(rest)?;
-            Ok(Command::Run(machine, args))
-        }
-        ["clock"] => Ok(Command::Clock),
-        ["clock", "pin", which @ ("system" | "sim" | "gazebo")] => Ok(Command::ClockPin(Some((*which).to_string()))),
-        ["clock", "pin", "gazebo", world] if world_name(world) => {
-            Ok(Command::ClockPin(Some(format!("gazebo {world}"))))
-        }
-        ["clock", "pin", "gazebo", world] => {
-            Err(format!("'{world}' is not the name of a world (letters, digits and '_', not starting with a digit)"))
-        }
-        ["clock", "pin", ..] => Err("clock pin takes system, sim or gazebo [<world>]".to_string()),
-        ["clock", "unpin"] => Ok(Command::ClockPin(None)),
-        ["node", "list"] => Ok(Command::NodeList),
-        ["topic", "list"] => Ok(Command::TopicList { with_types: false }),
-        ["topic", "list", "-t"] => Ok(Command::TopicList { with_types: true }),
-        ["topic", "info", topic] if !topic.starts_with('-') => Ok(Command::TopicInfo { topic: topic.to_string() }),
-        ["topic", verb @ ("echo" | "hz"), topic, rest @ ..] if !topic.starts_with('-') => {
-            let mut ros_type = None;
-            let mut limits = Limits { count: None, timeout: None };
-            let mut it = rest.iter();
-            while let Some(word) = it.next() {
-                match *word {
-                    "--once" if *verb == "echo" => limits.count = Some(1),
-                    "--count" if *verb == "echo" => limits.count = Some(number("--count", it.next())? as u64),
-                    "--window" if *verb == "hz" => limits.count = Some(number("--window", it.next())? as u64),
-                    "--timeout" => limits.timeout = Some(Duration::from_secs_f64(number("--timeout", it.next())?)),
-                    w if !w.starts_with('-') && ros_type.is_none() => ros_type = Some(w.to_string()),
-                    w => return Err(format!("unexpected argument '{w}'")),
-                }
-            }
-            let topic = topic.to_string();
-            Ok(if *verb == "echo" {
-                Command::TopicEcho { topic, ros_type, limits }
-            } else {
-                Command::TopicHz { topic, ros_type, limits }
-            })
-        }
-        other => Err(format!("unknown command '{}'", other.join(" "))),
-    }
+            (which, None) => Command::ClockPin(Some(which.to_string())),
+            (_, Some(_)) => return Err("clock pin: a world only for gazebo".to_string()),
+        },
+        ["clock", "unpin"] => Command::ClockPin(None),
+        _ => Command::Help,
+    })
 }
 
 /// `crom clock`: what time it is in the domain, and who says so.
 pub fn clock_report(domain: &Domain) -> Result<String, String> {
-    let clock = crom::Clock::of(domain).map_err(|e| e.to_string())?;
-    let (state, now) = (clock.state(), clock.now().nanos());
-    let mut out = String::new();
-    let _ = writeln!(out, "Source: {}", state.source.name());
-    let _ = writeln!(out, "Now:    {}.{:09}", now.div_euclid(1_000_000_000), now.rem_euclid(1_000_000_000));
-    if state.source != crom::ClockSource::System {
-        let pace = if state.pace == 0.0 {
-            "advances when its source says".to_string()
-        } else {
-            format!("{} times the clock on the wall", state.pace)
-        };
-        let _ = writeln!(out, "Pace:   {pace}");
-        let _ = writeln!(out, "Resets: {}", state.epoch);
-    }
-    // What the daemon does with it: follow /clock by itself, or what it was pinned to.
-    let report = if crom::daemon::held(domain) {
-        crom::daemon_state::ClockReport::read(domain)
-            .unwrap_or(crom::daemon_state::ClockReport { said: "running".into(), ..Default::default() })
-    } else {
-        crom::daemon_state::ClockReport {
-            said: "none: the clock is the system's until a cromd follows /clock".into(),
-            ..Default::default()
-        }
-    };
-    let _ = writeln!(out, "Daemon: {}", report.said.trim());
-    // The time common to the machines of the domain.
-    if let Some(common) = &report.common {
-        let _ = writeln!(out, "Common: {common}");
-    }
-    // How far the clocks of the publishers outside are, and what is done with their stamps.
-    if !report.outside.is_empty() {
-        let _ = writeln!(out, "Clocks outside:");
-        for line in &report.outside {
-            let _ = writeln!(out, "  {line}");
-        }
-    }
-    Ok(out)
+    Ok(views::ClockAnswer::take(domain)?.text())
 }
 
 // Whether `world` can name a world of Gazebo in a name of ROS 2.

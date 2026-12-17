@@ -133,7 +133,7 @@ fn the_arguments_of_run_and_the_lines_of_env_read_right() {
     assert_eq!(parse_run(&["--", "crom", "--", "x"]).unwrap().1, ["crom", "--", "x"]);
     assert!(parse_run(&["m"]).unwrap_err().contains("usage"));
     assert!(parse_run(&["m", "--"]).unwrap_err().contains("after --"));
-    assert!(parse_run(&["a", "b", "--", "x"]).unwrap_err().contains("one machine"));
+    assert!(parse_run(&["a", "b", "--", "x"]).unwrap_err().contains("run: unexpected argument 'b'"));
     // A value with a quote stays one word for the shell.
     let lines = env_text(&[("A".into(), Some("it's".into())), ("B".into(), None)]);
     assert_eq!(lines, "export A='it'\\''s'\nunset B\n");

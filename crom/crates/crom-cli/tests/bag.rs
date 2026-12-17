@@ -912,5 +912,5 @@ fn the_command_line_of_bag() {
     ] {
         assert!(parse(&args(wrong)).is_err(), "{wrong:?}");
     }
-    assert!(crom_cli::USAGE.contains("bag record") && crom_cli::USAGE.contains("bag play"));
+    assert!(crom_cli::usage().contains("bag record") && crom_cli::usage().contains("bag play"));
 }

@@ -61,19 +61,7 @@ pub fn from_yaets(text: &str) -> Result<Vec<Rec>, String> {
 }
 
 fn json_text(text: &str) -> String {
-    let mut out = String::from("\"");
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+    crate::json::quoted(text)
 }
 
 /// The trace as JSON trace events, which Perfetto (ui.perfetto.dev) and Chrome open.
@@ -216,27 +204,28 @@ pub fn stats(recs: &[Rec]) -> String {
 /// `crom trace stats --json`: the same figures for programs, one object per span, times in
 /// nanoseconds (`null` where there is none: a span seen once has no period).
 pub fn stats_json(recs: &[Rec]) -> String {
-    let number = |v: Option<f64>| v.map_or("null".to_string(), |v| format!("{v:.0}"));
-    let spans: Vec<String> = span_stats(recs)
+    use crate::json::Value;
+    let ns = |v: Option<f64>| v.map_or(Value::Null, |v| Value::Int(v.round() as i64));
+    let int = |n: u64| Value::Int(i64::try_from(n).unwrap_or(i64::MAX));
+    let spans = span_stats(recs)
         .into_iter()
         .map(|s| {
             let hz = s.period.and_then(|(mean, _, _)| (mean > 0.0).then(|| 1e9 / mean));
-            format!(
-                "{{\"span\":{},\"count\":{},\"hz\":{},\"time_avg_ns\":{:.0},\"time_max_ns\":{},\"time_p99_ns\":{},\"period_avg_ns\":{},\"period_min_ns\":{},\"period_max_ns\":{},\"late_max_ns\":{}}}",
-                json_text(s.row),
-                s.count,
-                hz.map_or("null".to_string(), |h| format!("{h:.3}")),
-                s.time_avg,
-                s.time_max,
-                s.time_p99,
-                number(s.period.map(|p| p.0)),
-                number(s.period.map(|p| p.1 as f64)),
-                number(s.period.map(|p| p.2 as f64)),
-                number(s.late_max.map(|l| l as f64)),
-            )
+            Value::obj(vec![
+                ("span", Value::Str(s.row.to_string())),
+                ("count", int(s.count as u64)),
+                ("hz", hz.map_or(Value::Null, Value::Num)),
+                ("time_avg_ns", ns(Some(s.time_avg))),
+                ("time_max_ns", int(s.time_max)),
+                ("time_p99_ns", int(s.time_p99)),
+                ("period_avg_ns", ns(s.period.map(|p| p.0))),
+                ("period_min_ns", ns(s.period.map(|p| p.1 as f64))),
+                ("period_max_ns", ns(s.period.map(|p| p.2 as f64))),
+                ("late_max_ns", ns(s.late_max.map(|l| l as f64))),
+            ])
         })
         .collect();
-    format!("[{}]\n", spans.join(",\n"))
+    Value::answer(vec![("spans", Value::List(spans))]).line()
 }
 
 /// `crom trace gantt`: one line per span, time from left to right.

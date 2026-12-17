@@ -378,7 +378,7 @@ impl std::fmt::Debug for DomainFaults {
 /// Whether this process accepts faults in `domain`: `CROM_FAULTS=1`, or a seal of the
 /// domain that allows them. Decided once per domain.
 fn accepted(domain: &Domain) -> bool {
-    let asked = std::env::var(VARIABLE).is_ok_and(|v| v == "1");
+    let asked = crom_shm::env::var_flag(VARIABLE, false);
     match crate::sealed::of_domain(domain) {
         // A sealed domain takes faults only if its seal says so, whatever the process says.
         Ok(Some(seal)) => seal.faults,

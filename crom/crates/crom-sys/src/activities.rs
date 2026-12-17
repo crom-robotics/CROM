@@ -166,7 +166,7 @@ impl Code {
             stop: 0,
             cycle: ctx.cycle(),
             now_ns: ctx.now().nanos(),
-            late_ns: i64::try_from(ctx.late().as_nanos()).unwrap_or(i64::MAX),
+            late_ns: crom::Duration::from(ctx.late()).nanos(),
             time_reset: i32::from(ctx.time_reset()),
         };
         let mut step = crom_step_t { ctx: (ctx as *const Ctx<'_>).cast() };
@@ -312,7 +312,7 @@ pub unsafe extern "C" fn crom_loop_add(looped: *mut crom_loop_t, stage: *const c
             let mut label = crom_core_name(&locked)?;
             let cycle = match cycle_name {
                 Some(name) => {
-                    label = format!("{label}:{name}");
+                    label = crom::names::Activity::name(&label, Some(name));
                     Cycle::for_component_as(&locked, name, schedule)?
                 }
                 None => Cycle::for_component(&locked, schedule)?,
@@ -504,7 +504,7 @@ unsafe fn handles<'a, T>(list: *const *mut T, count: usize) -> Result<&'a [*mut 
 }
 
 pub(crate) fn report_c(r: &RunReport) -> crom_run_report_t {
-    let ns = |d: Duration| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX);
+    let ns = |d: Duration| crom::Duration::from(d).nanos();
     crom_run_report_t {
         stop: stop_code(r.stop),
         steps: r.steps,

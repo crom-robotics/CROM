@@ -17,7 +17,7 @@
 use crom::ParamValue;
 use crom_cli::check::resources::{memory, parameters, size_text, ProcessFacts, Resources};
 use crom_cli::check::{read, Component, Cycle, Declared, Finding, Level, Port};
-use crom_cli::deploy::system::{size_bytes, System};
+use crom_cli::deploy::system::System;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -140,6 +140,46 @@ fn a_required_parameter_nobody_gives_and_a_value_of_another_type_are_errors() {
 }
 
 #[test]
+fn files_and_values_are_taken_in_the_order_given_as_a_component_takes_them() {
+    let d = Dir::new("order");
+    std::fs::write(d.0.join("fast.yaml"), "/controller:\n  ros__parameters:\n    max_speed: 9.0\n").unwrap();
+    // A file after the value wins over it: out of range.
+    let f = parameters(
+        &[controller()],
+        &with_run(&d, "prog --ros-args -p robot_radius:=1 -p max_speed:=2 --params-file fast.yaml"),
+    );
+    let errors = texts(&f, Level::Error);
+    assert!(errors.iter().any(|t| t.contains("max_speed") && t.contains("fast.yaml")), "{errors:#?}");
+    // The value after the file wins over it: nothing wrong.
+    let f = parameters(
+        &[controller()],
+        &with_run(&d, "prog --ros-args -p robot_radius:=1 --params-file fast.yaml -p max_speed:=2"),
+    );
+    assert!(texts(&f, Level::Error).is_empty(), "{f:#?}");
+    // A value for this node by name counts; after `--` nothing does.
+    let f =
+        parameters(&[controller()], &with_run(&d, "prog --ros-args -p controller:robot_radius:=1 -- -p max_speed:=9"));
+    assert!(texts(&f, Level::Error).is_empty(), "{f:#?}");
+}
+
+#[test]
+fn a_command_line_that_cannot_be_read_is_an_error_as_it_is_for_the_component() {
+    let d = Dir::new("unreadable");
+    for (run, part) in [
+        ("prog --ros-args -p robot_radius", "-p robot_radius: expected name:=value"),
+        ("prog --ros-args -p robot_radius:=1 --params-file", "--params-file: needs a value"),
+        ("prog --ros-args -r 1x:a:=b", "before ':' is not a node name"),
+    ] {
+        let f = parameters(&[controller()], &with_run(&d, run));
+        let errors = texts(&f, Level::Error);
+        assert!(
+            errors.iter().any(|t| t.contains("process p: its command line cannot be read") && t.contains(part)),
+            "{run}: {errors:#?}"
+        );
+    }
+}
+
+#[test]
 fn a_description_says_parameters_with_their_limits_and_memory() {
     let text =
         "crom__describe:\n  version: 1\n/c:\n  crom:\n    outputs:\n      /scan:\n        type: t/msg/T\n        \
@@ -213,7 +253,7 @@ fn memory_is_judged_by_process_and_by_machine() {
     let notes = texts(&memory(&[camera.clone()], &r), Level::Note);
     assert!(
         notes.iter().any(|t| t
-            == "memory of robot: 300 MiB of 4.0 GiB of /dev/shm (7%) (if it cannot seal its memory: crom doctor); \
+            == "memory of robot: 300 MiB of 4 GiB of /dev/shm (7%) (if it cannot seal its memory: crom doctor); \
                 largest: /image 300 MiB"),
         "{notes:#?}"
     );
@@ -256,16 +296,14 @@ fn an_output_of_a_real_time_activity_that_cannot_be_fixed_is_said_before() {
 
 #[test]
 fn sizes_read_and_written() {
-    assert_eq!(size_bytes("512M"), Some(512 << 20));
-    assert_eq!(size_bytes("2G"), Some(2 << 30));
-    assert_eq!(size_bytes("4096"), Some(4096));
-    for bad in ["", "0", "1X", "M", "-1M"] {
-        assert_eq!(size_bytes(bad), None, "{bad}");
-    }
     assert_eq!(size_text(412 << 20), "412 MiB");
-    assert_eq!(size_text(2 << 30), "2.0 GiB");
+    assert_eq!(size_text(2 << 30), "2 GiB");
+    assert_eq!(size_text(1536), "1.5 KiB");
     // The file says the /dev/shm of a machine.
     let base = "system: a\nmachines:\n  robot:\n    ssh: h\n    shm: 1G\n    processes:\n      p:\n        run: x\n";
     assert_eq!(System::parse(base).unwrap().machines[0].shm, Some(1 << 30));
     assert!(System::parse(&base.replace("shm: 1G", "shm: big")).is_err());
+    assert!(System::parse(&base.replace("shm: 1G", "shm: 0")).is_err());
+    // Every size the same way: units of 1024, any case, `MiB` too.
+    assert_eq!(System::parse(&base.replace("shm: 1G", "shm: 512mib")).unwrap().machines[0].shm, Some(512 << 20));
 }

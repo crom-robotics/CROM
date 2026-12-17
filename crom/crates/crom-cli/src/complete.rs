@@ -82,269 +82,7 @@ pub trait Live {
     fn ports(&self, node: &str) -> Vec<String>;
 }
 
-// What an argument or the value of a flag is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Nothing,
-    Topic,
-    TopicType,
-    Cycle,
-    Remappable,
-    // `port:=` for each port of the component given first, not given yet.
-    PortRule,
-    ParamNode,
-    Param,
-    Type,
-    Package,
-    Machine,
-    // A machine deployed to from here.
-    Deployed,
-    Process,
-    Mode,
-    Fixed(&'static [&'static str]),
-    Files(Option<&'static str>),
-    Dirs,
-}
-
-// A flag: its names, what its value is (none if it takes none), and whether the words after
-// it are values until the next flag (`--topics a b c`).
-struct Flag {
-    names: &'static [&'static str],
-    value: Option<Kind>,
-    many: bool,
-}
-
-const fn flag(names: &'static [&'static str]) -> Flag {
-    Flag { names, value: None, many: false }
-}
-
-const fn valued(names: &'static [&'static str], kind: Kind) -> Flag {
-    Flag { names, value: Some(kind), many: false }
-}
-
-// A command: its subcommands, or what it takes (arguments in order, the last one repeated
-// if `rest`), and its flags.
-struct Cmd {
-    name: &'static str,
-    subs: &'static [Cmd],
-    args: &'static [Kind],
-    rest: bool,
-    flags: &'static [Flag],
-}
-
-const fn leaf(name: &'static str, args: &'static [Kind], flags: &'static [Flag]) -> Cmd {
-    Cmd { name, subs: &[], args, rest: false, flags }
-}
-
-const fn many(name: &'static str, args: &'static [Kind], flags: &'static [Flag]) -> Cmd {
-    Cmd { name, subs: &[], args, rest: true, flags }
-}
-
-const fn group(name: &'static str, subs: &'static [Cmd]) -> Cmd {
-    Cmd { name, subs, args: &[], rest: false, flags: &[] }
-}
-
-const N: Kind = Kind::Nothing;
-const TIMEOUT: Flag = valued(&["--timeout"], N);
-const SECONDS: Flag = valued(&["--seconds"], N);
-const TRACE_FILE: Flag = valued(&["--file"], Kind::Files(None));
-const SYSTEM_FILE: Flag = valued(&["--file"], Kind::Files(Some(".yaml")));
-const TARGET: Flag = valued(&["--target"], Kind::Machine);
-// Another machine of the domain, as crom ps names it (D-95).
-const TRACE_MACHINE: Flag = valued(&["--machine"], N);
-const TRANSITIONS: &[&str] = &["configure", "activate", "deactivate", "cleanup", "shutdown"];
-const MCAP: Kind = Kind::Files(Some(".mcap"));
-
-const PARAM_FLAGS: &[Flag] = &[TIMEOUT];
-const NO_CHECK: Flag = flag(&["--no-check"]);
-const DEPLOY_FLAGS: &[Flag] = &[TARGET, flag(&["--dry-run"]), NO_CHECK, SYSTEM_FILE];
-
-static ROOT: Cmd = group(
-    "crom",
-    &[
-        leaf("ps", &[], &[flag(&["--json"])]),
-        leaf("top", &[], &[flag(&["--once"]), valued(&["--period"], N), flag(&["--json"])]),
-        leaf("graph", &[], &[flag(&["--once"]), flag(&["--table"]), flag(&["--dot"]), flag(&["--all"])]),
-        leaf("why", &[Kind::Topic], &[]),
-        many(
-            "remap",
-            &[Kind::Remappable, Kind::PortRule],
-            &[valued(&["--when-ready"], N), TIMEOUT, flag(&["--reset"]), valued(&["--machine"], N)],
-        ),
-        group("node", &[leaf("list", &[], &[])]),
-        group(
-            "topic",
-            &[
-                leaf("list", &[], &[flag(&["-t"])]),
-                leaf("info", &[Kind::Topic], &[]),
-                leaf("echo", &[Kind::Topic, Kind::TopicType], &[flag(&["--once"]), valued(&["--count"], N), TIMEOUT]),
-                leaf("hz", &[Kind::Topic], &[valued(&["--window"], N), TIMEOUT]),
-            ],
-        ),
-        group("service", &[leaf("list", &[], &[flag(&["-t"])])]),
-        group("action", &[leaf("list", &[], &[flag(&["-t"])])]),
-        group(
-            "lifecycle",
-            &[
-                leaf("list", &[], &[]),
-                leaf("get", &[Kind::Cycle], &[]),
-                leaf("set", &[Kind::Cycle, Kind::Fixed(TRANSITIONS)], &[TIMEOUT]),
-            ],
-        ),
-        group(
-            "param",
-            &[
-                leaf("list", &[Kind::ParamNode], PARAM_FLAGS),
-                leaf("get", &[Kind::ParamNode, Kind::Param], PARAM_FLAGS),
-                leaf("set", &[Kind::ParamNode, Kind::Param, N], PARAM_FLAGS),
-                many("describe", &[Kind::ParamNode, Kind::Param], PARAM_FLAGS),
-            ],
-        ),
-        group(
-            "trace",
-            &[
-                leaf("stats", &[], &[SECONDS, TRACE_FILE, TRACE_MACHINE, flag(&["--json"])]),
-                leaf("gantt", &[], &[SECONDS, TRACE_FILE, TRACE_MACHINE, valued(&["--width"], N)]),
-                leaf("hist", &[N], &[flag(&["--elapsed"]), SECONDS, TRACE_FILE, TRACE_MACHINE]),
-                leaf(
-                    "record",
-                    &[],
-                    &[
-                        valued(&["--out"], Kind::Files(None)),
-                        SECONDS,
-                        valued(&["--format"], Kind::Fixed(&["yaets", "perfetto"])),
-                        TRACE_MACHINE,
-                    ],
-                ),
-            ],
-        ),
-        group(
-            "generate",
-            &[
-                many(
-                    "cpp",
-                    &[Kind::Type],
-                    &[
-                        valued(&["--out"], Kind::Dirs),
-                        flag(&["--all"]),
-                        valued(&["--package"], Kind::Package),
-                        flag(&["--quiet"]),
-                    ],
-                ),
-                many("ada", &[Kind::Type], &[valued(&["--out"], Kind::Dirs), flag(&["--all"])]),
-            ],
-        ),
-        group(
-            "bag",
-            &[
-                leaf("info", &[MCAP], &[]),
-                many(
-                    "record",
-                    &[Kind::Topic],
-                    &[
-                        valued(&["-o", "--output"], Kind::Files(None)),
-                        flag(&["-a", "--all"]),
-                        valued(&["--duration"], N),
-                    ],
-                ),
-                leaf(
-                    "play",
-                    &[MCAP],
-                    &[
-                        valued(&["--rate"], N),
-                        flag(&["--loop"]),
-                        valued(&["--delay"], N),
-                        flag(&["--clock"]),
-                        flag(&["--lockstep"]),
-                        Flag { names: &["--topics"], value: Some(Kind::Topic), many: true },
-                    ],
-                ),
-            ],
-        ),
-        Cmd {
-            name: "deploy",
-            subs: &[
-                leaf(
-                    "init",
-                    &[],
-                    &[
-                        valued(&["--ssh"], N),
-                        valued(&["--robot"], Kind::Fixed(&["kobuki", "icreate3", "turtlebot4", "custom"])),
-                        valued(&["--distro"], Kind::Fixed(crate::deploy::init::DISTROS)),
-                        valued(&["--name"], N),
-                        valued(&["--platform"], Kind::Fixed(crate::deploy::system::PLATFORMS)),
-                        valued(&["--dir"], Kind::Dirs),
-                        flag(&["--force"]),
-                        flag(&["--list"]),
-                    ],
-                ),
-                leaf("check", &[], &[NO_CHECK, SYSTEM_FILE]),
-                leaf("status", &[], &[TARGET, SYSTEM_FILE]),
-                leaf("rollback", &[], &[TARGET, SYSTEM_FILE]),
-                leaf("stop", &[], &[TARGET, SYSTEM_FILE]),
-                leaf("start", &[], &[TARGET, SYSTEM_FILE]),
-                leaf("enable", &[], &[TARGET, SYSTEM_FILE]),
-                leaf("disable", &[], &[TARGET, SYSTEM_FILE]),
-                leaf("remove", &[], &[flag(&["--yes", "-y"]), TARGET, SYSTEM_FILE]),
-                leaf("logs", &[Kind::Process], &[flag(&["-f", "--follow"]), valued(&["-n"], N), TARGET, SYSTEM_FILE]),
-            ],
-            args: &[],
-            rest: false,
-            flags: DEPLOY_FLAGS,
-        },
-        leaf("doctor", &[], &[TARGET, SYSTEM_FILE]),
-        many(
-            "check",
-            &[Kind::Files(Some(".yaml"))],
-            &[SYSTEM_FILE, flag(&["--live"]), TIMEOUT, valued(&["--seal"], Kind::Files(Some(".yaml")))],
-        ),
-        leaf("seal", &[Kind::Files(Some(".yaml"))], &[valued(&["--machine"], N), flag(&["--off"])]),
-        group("clock", &[leaf("pin", &[Kind::Fixed(&["system", "sim", "gazebo"])], &[]), leaf("unpin", &[], &[])]),
-        group(
-            "fault",
-            &[leaf("list", &[], &[]), leaf("clear", &[Kind::Topic], &[]), group("clock", &[leaf("reset", &[], &[])])],
-        ),
-        group(
-            "blackbox",
-            &[
-                leaf("on", &[], &[valued(&["--size"], N), valued(&["--dir"], Kind::Files(None))]),
-                leaf("off", &[], &[]),
-                leaf("incidents", &[], &[]),
-                leaf("show", &[], &[]),
-                leaf("mark", &[], &[]),
-            ],
-        ),
-        group(
-            "mode",
-            &[
-                leaf("load", &[Kind::Files(Some(".yaml"))], &[TIMEOUT]),
-                leaf("set", &[Kind::Mode], &[TIMEOUT, valued(&["--machine"], N)]),
-                leaf("log", &[], &[flag(&["--all"]), flag(&["-f", "--follow"]), valued(&["--machine"], N)]),
-                leaf("clear", &[], &[]),
-            ],
-        ),
-        leaf(
-            "sbom",
-            &[Kind::Files(Some(".yaml"))],
-            &[valued(&["--machine"], N), valued(&["-o", "--output"], Kind::Files(None))],
-        ),
-        group("restart", &[leaf("load", &[Kind::Files(Some(".yaml"))], &[TIMEOUT]), leaf("clear", &[], &[])]),
-        group("daemon", &[leaf("status", &[], &[]), leaf("stop", &[], &[TIMEOUT]), leaf("restart", &[], &[TIMEOUT])]),
-        group("security", &[leaf("enable", &[], &[]), leaf("disable", &[], &[]), leaf("status", &[], &[])]),
-        group("completion", &[leaf("bash", &[], &[]), leaf("zsh", &[], &[]), leaf("fish", &[], &[])]),
-        group(
-            "schedule",
-            &[
-                leaf("set", &[Kind::Files(Some(".yaml"))], &[valued(&["--machine"], N), TIMEOUT]),
-                leaf("clear", &[], &[]),
-            ],
-        ),
-        leaf("shell", &[Kind::Deployed], &[]),
-        leaf("env", &[Kind::Deployed], &[]),
-        leaf("run", &[Kind::Deployed], &[]),
-        leaf("help", &[], &[]),
-    ],
-);
+use crate::grammar::{Cmd, Flag, Kind, ROOT};
 
 fn find_flag<'a>(cmd: &'a Cmd, word: &str) -> Option<&'a Flag> {
     cmd.flags.iter().find(|f| f.names.contains(&word))
@@ -380,7 +118,7 @@ pub fn complete(words: &[String], index: usize, live: &dyn Live) -> Reply {
     for word in &before[at..] {
         if let Some(f) = find_flag(cmd, word) {
             used.extend(f.names);
-            expecting = f.value.map(|k| (k, f.many));
+            expecting = f.value.map(|(k, _)| (k, f.many));
             continue;
         }
         match expecting {
@@ -417,9 +155,9 @@ pub fn complete(words: &[String], index: usize, live: &dyn Live) -> Reply {
         words.extend(live.extensions());
     }
     let due = if args.len() < cmd.args.len() {
-        Some(cmd.args[args.len()])
+        Some(cmd.args[args.len()].kind)
     } else if cmd.rest {
-        cmd.args.last().copied()
+        cmd.args.last().map(|a| a.kind)
     } else {
         None
     };
@@ -752,9 +490,9 @@ mod tests {
         assert_eq!(w("run "), s(&["icreate3", "kobuki"]));
         assert_eq!(w("schedule "), s(&["clear", "set"]));
         assert_eq!(w("security "), s(&["disable", "enable", "status"]));
-        assert_eq!(w("clock "), s(&["pin", "unpin"]));
+        assert_eq!(w("clock "), s(&["--json", "pin", "unpin"]));
         assert_eq!(w("clock pin "), s(&["gazebo", "sim", "system"]));
-        assert_eq!(w("mode "), s(&["clear", "load", "log", "set"]));
+        assert_eq!(w("mode "), s(&["--json", "--machine", "clear", "load", "log", "set"]));
         // The modes of the domain.
         assert_eq!(w("mode set "), s(&["degraded", "nominal", "safe_stop"]));
         assert_eq!(w("mode set d"), s(&["degraded"]));
@@ -766,8 +504,8 @@ mod tests {
 
     #[test]
     fn flags_once_each_and_only_those_of_the_command() {
-        assert_eq!(w("graph "), s(&["--all", "--dot", "--once", "--table"]));
-        assert_eq!(w("graph --once "), s(&["--all", "--dot", "--table"]));
+        assert_eq!(w("graph "), s(&["--all", "--dot", "--json", "--once", "--table"]));
+        assert_eq!(w("graph --once "), s(&["--all", "--dot", "--json", "--table"]));
         assert_eq!(w("top --"), s(&["--json", "--once", "--period"]));
         assert_eq!(w("ps -"), s(&["--json"]));
         assert_eq!(w("daemon stop -"), s(&["--timeout"]));
@@ -844,7 +582,7 @@ mod tests {
         assert_eq!(w("deploy logs --target kobuki "), s(&["cromd", "driver", "easynav"]));
         assert_eq!(w("deploy --dry-run "), s(&["--file", "--no-check", "--target"]), "after a flag, no subcommand");
         assert_eq!(w("deploy check "), s(&["--file", "--no-check"]));
-        assert_eq!(w("check --"), s(&["--file", "--live", "--seal", "--timeout"]));
+        assert_eq!(w("check --"), s(&["--file", "--json", "--live", "--seal", "--timeout"]));
         assert_eq!(w("seal --"), s(&["--machine", "--off"]));
         assert_eq!(w("deploy logs --file other.yaml "), s(&["camera", "cromd"]));
         assert_eq!(w("deploy logs "), s(&["cromd"]));
@@ -889,7 +627,7 @@ mod tests {
     #[test]
     fn every_command_of_the_usage_is_completed() {
         // The first word of each line of the usage, and its second if it is a word.
-        for line in crate::USAGE.lines().filter(|l| l.starts_with("  ") && !l.starts_with("   ")) {
+        for line in crate::usage().lines().filter(|l| l.starts_with("  ") && !l.starts_with("   ")) {
             // The command column only, not what it says of it.
             let mut parts = line.get(..36).unwrap_or(line).split_whitespace();
             let first = parts.next().unwrap();

@@ -1146,7 +1146,7 @@ impl Cycle {
         }
         // What the schedule of the system says of it (D-49 (2)): in an order, the period of
         // the order; whoever integrates decides, without touching this code.
-        let full = cycle_name.map_or_else(|| name.clone(), |c| format!("{name}:{c}"));
+        let full = crom_core::names::Activity::name(&name, cycle_name);
         // A schedule that does not read is said; the cycle then runs as its code says.
         let table = crate::schedule::Table::effective(component.domain()).unwrap_or_else(|e| {
             let text = format!("{e}: this cycle runs as its code says");
@@ -1181,9 +1181,7 @@ impl Cycle {
         if let Some(index) = cycle.described {
             crate::describe::cycle_of(index, &name, cycle_name);
         }
-        if let Some(cycle_name) = cycle_name {
-            name = format!("{name}:{cycle_name}");
-        }
+        name = crom_core::names::Activity::name(&name, cycle_name);
         cycle.label.clone_from(&name);
         cycle.faults = crate::faults::of(component.domain());
         cycle.teller = Teller::of(component.domain());
@@ -1285,7 +1283,7 @@ impl Cycle {
 
     // An instant on the clock the traces use.
     fn mono_ns(&self, instant: Instant) -> u64 {
-        let since = u64::try_from(instant.saturating_duration_since(self.origin.0).as_nanos()).unwrap_or(u64::MAX);
+        let since = crom_shm::ns_of(instant.saturating_duration_since(self.origin.0));
         self.origin.1.saturating_add(since)
     }
 
@@ -1318,7 +1316,7 @@ impl Cycle {
 
     // What the status page says of these cycles now.
     fn status_now(&self, state: u64) -> CycleStatus {
-        let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+        let ns = |d: Duration| crom_shm::ns_of(d);
         CycleStatus {
             period_ns: ns(self.schedule.period),
             deadline_ns: ns(self.deadline),
@@ -1452,7 +1450,7 @@ impl Cycle {
                 if let Some(e) = failure {
                     return Err(e);
                 }
-                let ns = u64::try_from(self.deadline.as_nanos()).unwrap_or(u64::MAX);
+                let ns = crom_shm::ns_of(self.deadline);
                 match RealTime::enter(rt::priority_for(ns), self.schedule.cpu) {
                     Ok(entered) => {
                         self.report.realtime = Some(entered.priority());
@@ -1852,7 +1850,7 @@ impl Cycle {
 
     // The component of these cycles: its full name, without the name of an activity.
     fn component(&self) -> &str {
-        self.label.split(':').next().unwrap_or(&self.label)
+        crom_core::names::Activity::component_of(&self.label)
     }
 
     // What the faults declared for the component do to the step about to run (D-106): it
@@ -2087,7 +2085,7 @@ impl Cycle {
     // at or after it: no drift, whatever the two rates are.
     fn due(&mut self) -> bool {
         let Some((nominal, time)) = self.within else { return true };
-        let period = i64::try_from(self.schedule.period.as_nanos()).unwrap_or(i64::MAX).max(1);
+        let period = crom_shm::signed_ns_of(self.schedule.period).max(1);
         // The first one, or the first after time was reset, is due at once.
         let due = match self.pace {
             Some((due, counted_in)) if counted_in == time => due,
@@ -2128,7 +2126,7 @@ impl Cycle {
         self.last_step = started.elapsed();
         if let Some(trace) = &self.trace {
             let start = self.mono_ns(started);
-            let end = start.saturating_add(u64::try_from(self.last_step.as_nanos()).unwrap_or(u64::MAX));
+            let end = start.saturating_add(crom_shm::ns_of(self.last_step));
             trace.record(crom_shm::SPAN_STEP, start, end, self.mono_ns(self.scheduled));
         }
         self.report.max_step = self.report.max_step.max(self.last_step);
@@ -2281,7 +2279,7 @@ impl Cycle {
         if let (Some((next, epoch)), Some(clock)) = (self.logical, &self.clock) {
             // The same on the clock that is driven: the next instant of that time, and
             // the ones it already went past are not replayed.
-            let step = i64::try_from(period.as_nanos()).unwrap_or(i64::MAX).max(1);
+            let step = crom_shm::signed_ns_of(period).max(1);
             let mut next = next.saturating_add(step);
             let clock = clock.state();
             let behind = clock.at(crom_shm::monotonic_now_ns()).saturating_sub(next);
@@ -2673,10 +2671,7 @@ impl<'a> Sequence<'a> {
     ) -> Result<SequenceReport, Error> {
         let mut stages = Vec::with_capacity(self.stages.len());
         for (name, setup, make) in self.stages {
-            let name = match &setup.cycle {
-                Some(cycle) => format!("{name}:{cycle}"),
-                None => name,
-            };
+            let name = crom_core::names::Activity::name(&name, setup.cycle.as_deref());
             stages.push((name, make(schedule, &setup)?));
         }
         let mut whole = Cycle::new(Schedule { start: State::Active, managed: false, ..schedule })?;

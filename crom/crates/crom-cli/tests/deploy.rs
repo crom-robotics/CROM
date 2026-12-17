@@ -78,7 +78,7 @@ fn a_full_description() {
     let order: Vec<&str> = m.processes.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(order, ["driver", "lidar", "easynav"]);
     let easynav = &m.processes[2];
-    assert_eq!((easynav.realtime, easynav.nice, easynav.memory.as_deref()), (Some(50), None, Some("1G")));
+    assert_eq!((easynav.realtime, easynav.nice, easynav.memory), (Some(50), None, Some(1 << 30)));
     assert_eq!(easynav.cpus, [2, 3]);
     assert_eq!(
         easynav.env,
@@ -104,7 +104,7 @@ fn what_is_not_written_takes_its_default() {
     assert_eq!((m.platform.as_str(), m.root.as_str(), m.clock.as_str()), ("linux-64", "~/crom", "system"));
     let p = &m.processes[0];
     assert!(p.after.is_empty() && p.cpus.is_empty() && p.env.is_empty());
-    assert_eq!((p.realtime, p.nice, p.memory.clone()), (None, None, None));
+    assert_eq!((p.realtime, p.nice, p.memory), (None, None, None));
 }
 
 #[test]
@@ -518,7 +518,7 @@ fn the_daemon_is_scheduled_as_the_file_says_and_the_doctor_checks_it_too() {
     );
     let s = System::parse(&text).unwrap();
     let c = &s.machines[0].cromd;
-    assert_eq!((c.realtime, c.nice, c.cpus.clone(), c.memory.as_deref()), (Some(40), None, vec![0, 5], Some("256M")));
+    assert_eq!((c.realtime, c.nice, c.cpus.clone(), c.memory), (Some(40), None, vec![0, 5], Some(256 << 20)));
     let unit = units::cromd_unit(&s, &s.machines[0]);
     for line in
         ["CPUSchedulingPolicy=fifo", "CPUSchedulingPriority=40", "LimitRTPRIO=40", "CPUAffinity=0 5", "MemoryMax=256M"]

@@ -45,12 +45,16 @@ pub enum Request {
 
 /// Reads the arguments after `security`.
 pub fn parse(args: &[&str]) -> Result<Request, String> {
-    match args {
-        [] | ["status"] => Ok(Request::Status),
-        ["enable"] => Ok(Request::Enable),
-        ["disable"] => Ok(Request::Disable),
-        [w, ..] => Err(format!("security: expected enable, disable or status, not '{w}'")),
-    }
+    from(&crate::grammar::read(&[&["security"], args].concat())?)
+}
+
+/// What `crom security` asks for, from what the grammar read.
+pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
+    Ok(match p.path.get(1).copied() {
+        Some("enable") => Request::Enable,
+        Some("disable") => Request::Disable,
+        _ => Request::Status,
+    })
 }
 
 /// The files of a secured network, in `dir`.
@@ -401,7 +405,7 @@ fn ensure_certificate(files: &Files, cert: &Path, key: &Path, name: &str) -> Res
 
 // A serial number nobody else used: time and process, in hex.
 fn serial() -> String {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let nanos = crom_shm::system_now_ns();
     format!("0x{:x}{:04x}", nanos, std::process::id() & 0xffff)
 }
 

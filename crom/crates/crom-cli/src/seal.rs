@@ -37,23 +37,17 @@ pub enum Request {
 
 /// Reads the arguments after `seal`.
 pub fn parse(args: &[&str]) -> Result<Request, String> {
-    let (mut file, mut machine, mut off) = (None, None, false);
-    let mut it = args.iter();
-    while let Some(word) = it.next() {
-        match *word {
-            "--off" => off = true,
-            "--machine" => machine = Some(it.next().ok_or("seal: --machine needs the name of a machine")?.to_string()),
-            w if w.starts_with('-') => return Err(format!("seal: unexpected argument '{w}'")),
-            w if file.is_none() => file = Some(PathBuf::from(w)),
-            w => return Err(format!("seal: unexpected argument '{w}'")),
-        }
-    }
+    from(&crate::grammar::read(&[&["seal"], args].concat())?)
+}
+
+/// What `crom seal` asks for, from what the grammar read.
+pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
+    let (file, machine, off) = (p.arg(0).map(PathBuf::from), p.text("--machine").map(str::to_string), p.has("--off"));
     match (file, off) {
         (Some(_), true) => Err("seal: a file or --off, not both".into()),
-        (None, true) if machine.is_some() => Err("seal: --machine goes with a file".into()),
+        (None, _) if machine.is_some() => Err("seal: --machine goes with a file".into()),
         (None, true) => Ok(Request::Off),
         (Some(file), false) => Ok(Request::Seal { file, machine }),
-        (None, false) if machine.is_some() => Err("seal: --machine goes with a file".into()),
         (None, false) => Ok(Request::Status),
     }
 }

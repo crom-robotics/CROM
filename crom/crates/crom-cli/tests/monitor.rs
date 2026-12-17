@@ -138,7 +138,7 @@ fn command_line() {
         assert!(parse(&args(bad)).is_err(), "{bad:?} should be rejected");
     }
     for word in ["ps", "top", "graph", "why", "service list", "action list"] {
-        assert!(crom_cli::USAGE.contains(word), "usage lacks {word}");
+        assert!(crom_cli::usage().contains(word), "usage lacks {word}");
     }
 }
 
@@ -157,7 +157,10 @@ fn an_empty_domain() {
     let why = monitor::why(&view, "/nothing");
     assert!(why.starts_with("/nothing: nobody declares this topic") && why.contains(NO_DAEMON), "{why}");
     assert_eq!(monitor::ps_json(&view), "{\"version\":1,\"daemon\":false,\"nodes\":[],\"silent\":[]}\n");
-    assert_eq!(monitor::top_json(None, &view), "{\"version\":1,\"daemon\":false,\"topics\":[],\"silent\":[]}\n");
+    assert_eq!(
+        monitor::top_json(None, &view),
+        "{\"version\":1,\"daemon\":false,\"topics\":[],\"machines\":[],\"silent\":[]}\n"
+    );
     assert_eq!((monitor::service_list(&view, true), monitor::action_list(&view, true)), (String::new(), String::new()));
     // A domain directory that does not exist yet is an empty domain, not an error.
     let missing = Domain::with_dir(5, t.dir.join("missing")).unwrap();

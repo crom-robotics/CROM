@@ -75,7 +75,10 @@ pub fn matches(pattern: &str, name: &str) -> bool {
 
 /// The name a topic or service goes by for the policy: the action it is part of, if any.
 pub fn policy_name(topic: &str) -> &str {
-    topic.find("/_action/").map_or(topic, |at| &topic[..at])
+    match crate::names::kind_of(topic) {
+        crate::names::NameKind::ActionPart(action) => action,
+        _ => topic,
+    }
 }
 
 /// Checks a pattern: a name from the root, with `*` where anything goes.

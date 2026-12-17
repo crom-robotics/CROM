@@ -78,7 +78,7 @@ fn activity(c: &Component, name: Option<&str>) -> String {
 }
 
 fn priority(deadline: Duration) -> i32 {
-    crom_shm::rt::priority_for(u64::try_from(deadline.as_nanos()).unwrap_or(u64::MAX))
+    crom_shm::rt::priority_for(crom_shm::ns_of(deadline))
 }
 
 /// The real-time tasks of the components: one per activity, one per loop. `on` gives, for

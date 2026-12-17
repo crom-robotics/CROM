@@ -112,6 +112,8 @@ pub use activity::{drive, driver, run, run_all, run_managed, Activity, Loop, Own
 pub use clock::{Clock, ClockDriver, ClockSource, ClockState, Lockstep, DEFAULT_LOCKSTEP_PATIENCE};
 pub use component::{Component, ComponentBuilder, Options, Transitions};
 pub use crom_core::domain::Domain;
+/// ROS name rules, activities and what a name is (one rule for every binding and tool).
+pub use crom_core::names;
 pub use crom_core::table::DomainTable;
 pub use crom_idl::cdr::{self, Value};
 pub use crom_shm::monotonic_now_ns;
@@ -134,7 +136,7 @@ pub use service::{BytesClient, BytesServer, Client, Server, Service, Ticket};
 pub use shared::{Shared, SharedBytes, SharedBytesReader, SharedBytesWriter, SharedReader, SharedWriter, MAX_READERS};
 pub use tf::{Stamped, TfBroadcaster, TfBuffer, TfError, TfTree, Transform};
 pub use throttle::Throttle;
-pub use time::{Duration, Time};
+pub use time::{ns_from_msg, ns_to_msg, Duration, Time};
 pub use watch::{Stuck, STUCK_EXIT};
 
 /// Describes an installed message type as JSON, without a component: fields, constants

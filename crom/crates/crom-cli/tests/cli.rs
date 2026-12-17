@@ -15,9 +15,7 @@
 //! Tests of the `crom` command, subcommand by subcommand.
 
 use crom::{Component, Domain, Options, Value};
-use crom_cli::{
-    format_message, node_list, parse, topic_echo, topic_hz, topic_info, topic_list, Command, Limits, USAGE,
-};
+use crom_cli::{format_message, node_list, parse, topic_echo, topic_hz, topic_info, topic_list, Command, Limits};
 use crom_idl::{MemorySource, Registry};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -132,7 +130,7 @@ fn command_line_parsing() {
     ] {
         assert!(parse(&args(bad)).is_err(), "{bad:?} should be rejected");
     }
-    assert!(USAGE.contains("topic echo") && USAGE.contains("ROS_DOMAIN_ID"));
+    assert!(crom_cli::usage().contains("topic echo") && crom_cli::usage().contains("ROS_DOMAIN_ID"));
 }
 
 #[test]
@@ -685,21 +683,19 @@ fn the_trace_commands() {
     assert_eq!(trace::stats(&[]), "no spans: nothing traced in that time\n");
 
     // The same figures for programs, in nanoseconds; null where there is none.
-    let json = trace::stats_json(&recs);
-    let lines: Vec<&str> = json.trim().trim_start_matches('[').trim_end_matches(']').split(",\n").collect();
-    assert_eq!(lines.len(), 3, "{json}");
+    // An answer as every other (D-107): its version, and the spans.
+    let json = crom_cli::json::parse(&trace::stats_json(&recs)).unwrap();
+    let spans = json.get("spans").unwrap().as_list().unwrap();
+    assert_eq!(spans.len(), 3, "{json:?}");
     assert_eq!(
-        lines[0],
-        "{\"span\":\"/camera\",\"count\":5,\"hz\":25.000,\"time_avg_ns\":10000000,\"time_max_ns\":10000000,\
+        crom_cli::json::Value::List(vec![spans[0].clone()]).line(),
+        "[{\"span\":\"/camera\",\"count\":5,\"hz\":25,\"time_avg_ns\":10000000,\"time_max_ns\":10000000,\
          \"time_p99_ns\":10000000,\"period_avg_ns\":40000000,\"period_min_ns\":40000000,\"period_max_ns\":40000000,\
-         \"late_max_ns\":0}"
+         \"late_max_ns\":0}]\n"
     );
-    assert!(
-        lines[2].contains("\"span\":\"/controller:plan\"") && lines[2].ends_with("\"late_max_ns\":null}"),
-        "{}",
-        lines[2]
-    );
-    assert_eq!(trace::stats_json(&[]), "[]\n");
+    assert_eq!(spans[2].get("span").and_then(|v| v.as_str()), Some("/controller:plan"));
+    assert_eq!(spans[2].get("late_max_ns"), Some(&crom_cli::json::Value::Null));
+    assert_eq!(trace::stats_json(&[]), "{\"version\":1,\"spans\":[]}\n");
 
     let gantt = trace::gantt(&recs, 98);
     let rows: Vec<&str> = gantt.lines().collect();
@@ -758,7 +754,7 @@ fn the_trace_commands() {
     // Perfetto: valid JSON for whatever the names hold.
     let odd = [Rec { row: "say \"hi\"\\\n".into(), start: 1_000, end: 3_500, scheduled: None, pid: 0 }];
     let json = trace::to_perfetto(&odd);
-    assert!(json.contains("\"name\":\"say \\\"hi\\\"\\\\\\u000a\""), "{json}");
+    assert!(json.contains("\"name\":\"say \\\"hi\\\"\\\\\\n\""), "{json}");
     assert!(json.contains("\"ph\":\"X\",\"ts\":0.000,\"dur\":2.500,"), "{json}");
     assert!(trace::to_perfetto(&recs).matches("\"ph\":\"X\"").count() == recs.len());
 

@@ -147,8 +147,8 @@ pub struct Scheduling {
     pub nice: Option<i32>,
     /// The CPUs it may run on.
     pub cpus: Vec<u32>,
-    /// Its memory limit as systemd writes it (`512M`, `2G`).
-    pub memory: Option<String>,
+    /// Its memory limit, in bytes.
+    pub memory: Option<u64>,
 }
 
 // What schedules and limits a process or the daemon, from its keys.
@@ -165,14 +165,7 @@ fn scheduling(at: &str, f: &Fields, errors: &mut Vec<String>) -> Scheduling {
             _ => errors.push(format!("{at}.cpus: '{cpu}' is not a CPU number, or is there twice")),
         }
     }
-    let memory = f.scalar("memory", errors);
-    if let Some(m) = &memory {
-        let digits = m.trim_end_matches(['K', 'M', 'G']);
-        let unit = m.len() - digits.len();
-        if unit > 1 || digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) || digits == "0" {
-            errors.push(format!("{at}.memory: '{m}' is not as 512M or 2G"));
-        }
-    }
+    let memory = f.size("memory", (1, u64::MAX), errors);
     Scheduling { realtime, nice, cpus, memory }
 }
 
@@ -191,8 +184,8 @@ pub struct Process {
     pub nice: Option<i32>,
     /// The CPUs it may run on.
     pub cpus: Vec<u32>,
-    /// Its memory limit as systemd writes it (`512M`, `2G`).
-    pub memory: Option<String>,
+    /// Its memory limit, in bytes.
+    pub memory: Option<u64>,
     /// Variables added to its environment, in the order of the file.
     pub env: Vec<(String, String)>,
     /// How `crom check` learns what it declares.
@@ -228,6 +221,20 @@ impl<'a> Fields<'a> {
             }
         }
         Some(Fields { at: at.to_string(), map })
+    }
+
+    // Yes or no, as everywhere (`crom_core::units::flag`).
+    fn flag(&self, key: &str, errors: &mut Vec<String>) -> Option<bool> {
+        let text = self.scalar(key, errors)?;
+        crom_core::units::flag(&text).map_err(|e| errors.push(format!("{}.{key}: {e}", self.at))).ok()
+    }
+
+    // A size from `range.0` to `range.1` bytes (`crom_core::units::size`).
+    fn size(&self, key: &str, range: (u64, u64), errors: &mut Vec<String>) -> Option<u64> {
+        let text = self.scalar(key, errors)?;
+        crom_core::units::size_in(&text, range.0, range.1)
+            .map_err(|e| errors.push(format!("{}.{key}: {e}", self.at)))
+            .ok()
     }
 
     fn scalar(&self, key: &str, errors: &mut Vec<String>) -> Option<String> {
@@ -329,14 +336,7 @@ impl System {
         if !["robot", "here"].contains(&build_on.as_str()) {
             errors.push(format!("build_on: '{build_on}' is not robot or here"));
         }
-        let security = match f.scalar("security", &mut errors).as_deref() {
-            None | Some("off" | "false") => false,
-            Some("on" | "true") => true,
-            Some(other) => {
-                errors.push(format!("security: '{other}' is not on or off"));
-                false
-            }
-        };
+        let security = f.flag("security", &mut errors).unwrap_or(false);
         let mut access = crate::access::Access::new();
         match f.map.get("access") {
             None => {}
@@ -403,14 +403,7 @@ impl System {
             names
         };
         let (external, multi) = (names("external"), names("multi"));
-        let closed = match f.scalar("closed", &mut errors).as_deref() {
-            None | Some("false" | "off") => false,
-            Some("true" | "on") => true,
-            Some(other) => {
-                errors.push(format!("closed: '{other}' is not true or false"));
-                false
-            }
-        };
+        let closed = f.flag("closed", &mut errors).unwrap_or(false);
         let mut chains = Vec::new();
         match f.map.get("chains") {
             None => {}
@@ -521,11 +514,7 @@ pub struct Order {
 /// Whether `name` names an activity: the full name of a component, and `:activity` if not
 /// its main one.
 pub fn is_activity(name: &str) -> bool {
-    let (component, activity) = name.split_once(':').unwrap_or((name, ""));
-    let named = crom_core::names::resolve("/", "crom", component).ok().as_deref() == Some(component);
-    let activity_ok =
-        name.contains(':') == !activity.is_empty() && activity.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    named && activity_ok
+    crom_core::names::Activity::parse(name).is_ok()
 }
 
 impl ScheduleDecl {
@@ -603,41 +592,24 @@ impl ScheduleDecl {
     }
 }
 
-/// Bytes of a size as systemd writes it (`512M`, `2G`, `4096`); `None` if it is not one.
-pub fn size_bytes(text: &str) -> Option<u64> {
-    let digits = text.trim_end_matches(['K', 'M', 'G', 'T']);
-    let unit = match &text[digits.len()..] {
-        "" => 1u64,
-        "K" => 1 << 10,
-        "M" => 1 << 20,
-        "G" => 1 << 30,
-        "T" => 1 << 40,
-        _ => return None,
-    };
-    digits.parse::<u64>().ok().filter(|n| *n > 0).and_then(|n| n.checked_mul(unit))
-}
-
 // `blackbox: on`, or with what it keeps: `{ size: 64M, incidents: 50, dir: /var/lib/box }`.
 fn blackbox(node: &Yaml, errors: &mut Vec<String>) -> Option<crom::blackbox::Settings> {
     if let Yaml::Scalar(text) = node {
-        return match &*unquoted(text) {
-            "on" | "true" => Some(crom::blackbox::Settings::default()),
-            "off" | "false" => None,
-            other => {
-                errors.push(format!("blackbox: '{other}' is not on or off (or its size, incidents and dir)"));
+        return match crom_core::units::flag(&unquoted(text)) {
+            Ok(true) => Some(crom::blackbox::Settings::default()),
+            Ok(false) => None,
+            Err(e) => {
+                errors.push(format!("blackbox: {e} (or its size, incidents and dir)"));
                 None
             }
         };
     }
     let f = Fields::new("blackbox", node, &["size", "incidents", "dir"], errors)?;
-    let mut settings = crom::blackbox::Settings::default();
-    if let Some(text) = f.scalar("size", errors) {
-        match size_bytes(&text).filter(|n| (1 << 20..=64 << 30).contains(n)) {
-            Some(n) => settings.size = Some(n),
-            None => errors.push(format!("blackbox.size: '{text}' is not a size from 1M to 64G")),
-        }
-    }
-    settings.incidents = f.number("incidents", (1usize, 10_000), errors);
+    let mut settings = crom::blackbox::Settings {
+        size: f.size("size", (1 << 20, 64 << 30), errors),
+        incidents: f.number("incidents", (1usize, 10_000), errors),
+        ..Default::default()
+    };
     if let Some(dir) = f.scalar("dir", errors) {
         if dir.starts_with('/') {
             settings.dir = Some(std::path::PathBuf::from(dir));
@@ -975,13 +947,7 @@ impl Machine {
         }
         let processes = in_order(&at, processes, errors);
         let cores = f.number("cores", (1u32, 4096u32), errors);
-        let shm = f.scalar("shm", errors).and_then(|text| {
-            let bytes = size_bytes(&text);
-            if bytes.is_none() {
-                errors.push(format!("{at}.shm: '{text}' is not as 512M or 2G"));
-            }
-            bytes
-        });
+        let shm = f.size("shm", (1, u64::MAX), errors);
         let at_cromd = format!("{at}.cromd");
         let cromd = match f.map.get("cromd") {
             None => Scheduling::default(),
@@ -1043,8 +1009,9 @@ impl Process {
             Some(_) => errors.push(format!("{at}.env: expected NAME: value below it")),
         }
         let describe = match f.scalar("describe", errors).as_deref() {
-            None | Some("run" | "yes" | "true") => Describe::Run,
-            Some("no" | "false") => Describe::No,
+            None | Some("run") => Describe::Run,
+            Some(word) if crom_core::units::flag(word) == Ok(true) => Describe::Run,
+            Some(word) if crom_core::units::flag(word) == Ok(false) => Describe::No,
             Some(file) if file.contains('\n') => {
                 errors.push(format!("{at}.describe: one line"));
                 Describe::No

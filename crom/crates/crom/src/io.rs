@@ -31,7 +31,7 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// How often a reader that found a writer of another type looks again.
 const ATTACH_PERIOD: Duration = Duration::from_millis(20);
@@ -103,8 +103,7 @@ pub struct SampleInfo {
 }
 
 pub(crate) fn now_ns() -> i64 {
-    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)
+    crom_shm::system_now_ns()
 }
 
 fn shm_error(topic: &str, ros_type: &str, e: crom_shm::Error) -> Error {
@@ -397,7 +396,7 @@ impl Sources {
         let Some(delay) = faults.delay(&self.topic) else { return false };
         let Some((_, info)) = self.sample(index) else { return false };
         let age = clock.now().nanos().saturating_sub(info.stamp.nanos());
-        age < i64::try_from(delay.as_nanos()).unwrap_or(i64::MAX)
+        age < crom_shm::signed_ns_of(delay)
     }
 
     /// Calls `f` with what no drain handed out yet, oldest first, and returns how many

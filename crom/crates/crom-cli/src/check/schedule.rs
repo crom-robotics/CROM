@@ -24,21 +24,16 @@ use std::time::Duration;
 
 // The component and the cycle an activity names: `/c` its main one, `/c:a` the one named a.
 fn find<'a>(cs: &'a [Component], activity: &str) -> Result<(&'a Component, &'a Cycle), String> {
-    let (fqn, name) = match activity.split_once(':') {
-        Some((fqn, name)) => (fqn, Some(name)),
-        None => (activity, None),
-    };
+    let crom_core::names::Activity { component: fqn, cycle: name } = crom_core::names::Activity::parse(activity)
+        .map_err(|_| format!("'{activity}' is not an activity (as /c or /c:rt)"))?;
     let c = cs.iter().find(|c| c.fqn == fqn).ok_or_else(|| format!("{fqn} is not a component here"))?;
     let cycle = match name {
         Some(name) => c.cycles.iter().find(|y| y.name.as_deref() == Some(name)),
         None => c.cycles.iter().find(|y| y.name.is_none()).or_else(|| c.cycles.first().filter(|_| c.cycles.len() == 1)),
     };
     cycle.map(|y| (c, y)).ok_or_else(|| {
-        let mut names: Vec<String> = c
-            .cycles
-            .iter()
-            .map(|y| y.name.as_ref().map_or_else(|| fqn.to_string(), |n| format!("{fqn}:{n}")))
-            .collect();
+        let mut names: Vec<String> =
+            c.cycles.iter().map(|y| crom_core::names::Activity::name(fqn, y.name.as_deref())).collect();
         names.sort();
         if names.is_empty() {
             format!("{fqn} runs no cycles")
@@ -232,33 +227,20 @@ pub enum Request {
 
 /// Reads the arguments after `schedule`.
 pub fn parse(args: &[&str]) -> Result<Request, String> {
-    match args {
-        [] => Ok(Request::Show),
-        ["clear"] => Ok(Request::Clear),
-        ["set", rest @ ..] => {
-            let (mut file, mut machine, mut timeout) = (None, None, Duration::from_secs(10));
-            let mut it = rest.iter();
-            while let Some(word) = it.next() {
-                let mut value = || it.next().copied().ok_or(format!("schedule set: {word} needs a value"));
-                match *word {
-                    "--machine" => machine = Some(value()?.to_string()),
-                    "--timeout" => {
-                        let v = value()?;
-                        timeout = v
-                            .parse::<f64>()
-                            .ok()
-                            .filter(|s| s.is_finite() && *s > 0.0 && *s <= 600.0)
-                            .map(Duration::from_secs_f64)
-                            .ok_or(format!("schedule set: --timeout '{v}' is not seconds, up to 600"))?;
-                    }
-                    w if !w.starts_with('-') && file.is_none() => file = Some(std::path::PathBuf::from(w)),
-                    w => return Err(format!("schedule set: unexpected argument '{w}'")),
-                }
-            }
-            Ok(Request::Set { file, machine, timeout })
-        }
-        [w, ..] => Err(format!("schedule: expected set or clear, not '{w}'")),
-    }
+    from(&crate::grammar::read(&[&["schedule"], args].concat())?)
+}
+
+/// What `crom schedule` asks for, from what the grammar read.
+pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
+    Ok(match p.path.get(1).copied() {
+        Some("clear") => Request::Clear,
+        Some("set") => Request::Set {
+            file: p.arg(0).map(std::path::PathBuf::from),
+            machine: p.text("--machine").map(str::to_string),
+            timeout: p.time("--timeout").unwrap_or(Duration::from_secs(10)),
+        },
+        _ => Request::Show,
+    })
 }
 
 /// The table of `domain` in words.

@@ -106,6 +106,7 @@
 
 pub mod blackbox;
 pub mod boxring;
+pub mod env;
 pub mod faults;
 pub mod files;
 pub mod integrity;
@@ -194,8 +195,8 @@ pub fn formats() -> [(&'static str, u32); 11] {
 }
 
 pub use clock::{
-    release_abandoned_clock, system_clock_synchronized, system_now_ns, ClockReader, ClockSource, ClockState,
-    ClockWriter,
+    ns_of, release_abandoned_clock, signed_ns_of, system_clock_synchronized, system_now_ns, ClockReader, ClockSource,
+    ClockState, ClockWriter,
 };
 pub use error::{Error, Result};
 #[cfg(not(loom))]

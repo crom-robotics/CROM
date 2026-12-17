@@ -570,10 +570,20 @@ impl BagInfo {
         let mut out = String::new();
         let seconds = |ns: u64| format!("{}.{:09}", ns / 1_000_000_000, ns % 1_000_000_000);
         let _ = writeln!(out, "File:      {path}");
-        let _ = writeln!(out, "Size:      {}", size_text(self.bytes));
+        let _ = writeln!(out, "Size:      {}", crom_core::units::human_bytes(self.bytes));
         let _ = writeln!(out, "Duration:  {} s", seconds(self.end_ns.saturating_sub(self.start_ns)));
-        let _ = writeln!(out, "Start:     {} ({})", date_text(self.start_ns), seconds(self.start_ns));
-        let _ = writeln!(out, "End:       {} ({})", date_text(self.end_ns), seconds(self.end_ns));
+        let _ = writeln!(
+            out,
+            "Start:     {} ({})",
+            crom_core::time::date_text(i64::try_from(self.start_ns).unwrap_or(i64::MAX)),
+            seconds(self.start_ns)
+        );
+        let _ = writeln!(
+            out,
+            "End:       {} ({})",
+            crom_core::time::date_text(i64::try_from(self.end_ns).unwrap_or(i64::MAX)),
+            seconds(self.end_ns)
+        );
         let _ = writeln!(out, "Messages:  {}", self.messages);
         if !self.complete {
             let _ = writeln!(out, "Cut short: the recording was not closed; this is what could be read");
@@ -588,24 +598,9 @@ impl BagInfo {
     }
 }
 
-fn size_text(bytes: u64) -> String {
-    match bytes {
-        b if b < 1024 => format!("{b} B"),
-        b if b < 1 << 20 => format!("{:.1} KiB", b as f64 / 1024.0),
-        b if b < 1 << 30 => format!("{:.1} MiB", b as f64 / f64::from(1u32 << 20)),
-        b => format!("{:.1} GiB", b as f64 / f64::from(1u32 << 30)),
-    }
-}
-
-pub(crate) fn date_text(ns: u64) -> String {
-    let (y, mo, d, h, mi, s) = crom::describe::civil(ns);
-    format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02} UTC")
-}
-
 /// The name a recording gets when none is given: `crom_bag_<date>-<time>.mcap`, in UTC.
-pub fn default_name(now_ns: u64) -> String {
-    let (y, mo, d, h, mi, s) = crom::describe::civil(now_ns);
-    format!("crom_bag_{y:04}_{mo:02}_{d:02}-{h:02}_{mi:02}_{s:02}.mcap")
+pub fn default_name(now_ns: i64) -> String {
+    format!("crom_bag_{}.mcap", crom_core::time::file_stem(now_ns))
 }
 
 /// `crom bag info`: what the recording in `path` holds, by reading all of it.
@@ -676,10 +671,10 @@ pub fn definition<S: Source>(registry: &mut Registry<S>, ros_type: &str) -> Stri
     out
 }
 
-/// Whether a topic is one of those tools leave out unless they are named: a part of its
-/// name starts with an underscore.
+/// Whether a topic is one of those tools leave out unless they are named: hidden, or a part
+/// of a service or an action (`names::kind_of`).
 pub fn is_hidden(topic: &str) -> bool {
-    topic.split('/').any(|part| part.starts_with('_'))
+    !crom_core::names::kind_of(topic).listed()
 }
 
 /// What `crom bag record` is asked for.
@@ -1044,9 +1039,9 @@ const CLOCK_PERIOD: Duration = Duration::from_millis(10);
 fn clock_message(now_ns: i64) -> [u8; 12] {
     let mut message = [0u8; 12];
     message[..4].copy_from_slice(&crom::cdr::HEADER_LE);
-    let seconds = i32::try_from(now_ns.div_euclid(1_000_000_000)).unwrap_or(i32::MAX);
+    let (seconds, nanoseconds) = crom::ns_to_msg(now_ns);
     message[4..8].copy_from_slice(&seconds.to_le_bytes());
-    message[8..].copy_from_slice(&(now_ns.rem_euclid(1_000_000_000) as u32).to_le_bytes());
+    message[8..].copy_from_slice(&nanoseconds.to_le_bytes());
     message
 }
 

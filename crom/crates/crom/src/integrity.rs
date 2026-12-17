@@ -24,12 +24,12 @@
 
 use crate::blackbox::Kind;
 use crate::log::Level;
-use crate::report::{line, Teller};
+use crate::report::{line, Rarely, Teller};
 use crom_core::domain::Domain;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub use crom_shm::integrity::{topic_id, Check, Verdict};
 
@@ -90,9 +90,9 @@ pub fn declared(domain: &Domain) -> Arc<BTreeSet<String>> {
     known.entry(domain.shm_dir().to_path_buf()).or_insert_with(|| Arc::new(read(domain))).clone()
 }
 
-/// Why a reader refused a message.
+/// Why a message was refused: by a reader, or by the daemon that carries it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Refusal {
+pub enum Refusal {
     /// Its check does not match: damaged, or of another topic.
     Wrong,
     /// It has no check: its writer does not sign.
@@ -102,7 +102,17 @@ pub(crate) enum Refusal {
 }
 
 impl Refusal {
-    fn text(self) -> &'static str {
+    /// What a check said, as a refusal: `None` if it was good.
+    pub fn of(verdict: crom_shm::integrity::Verdict) -> Option<Refusal> {
+        match verdict {
+            crom_shm::integrity::Verdict::Good => None,
+            crom_shm::integrity::Verdict::Unsigned => Some(Refusal::Unsigned),
+            crom_shm::integrity::Verdict::Wrong => Some(Refusal::Wrong),
+        }
+    }
+
+    /// Why, in words: the same for every reader and for the daemon.
+    pub fn text(self) -> &'static str {
         match self {
             Refusal::Wrong => "its check does not match: damaged, or of another topic",
             Refusal::Unsigned => "it is not signed: integrity must be declared where it is written too",
@@ -121,26 +131,27 @@ pub(crate) struct Refused {
     // Who reads, as the log names it, and what.
     who: String,
     topic: String,
-    total: u64,
-    unsaid: u64,
     last: Option<Refusal>,
-    said: Option<Instant>,
+    rarely: Rarely,
 }
 
 impl Refused {
     pub(crate) fn new(teller: Teller, clock: Option<crate::Clock>, who: String, topic: &str) -> Self {
-        Refused { teller, clock, who, topic: topic.to_string(), total: 0, unsaid: 0, last: None, said: None }
+        Self::every(teller, clock, who, topic, SAY_EVERY)
+    }
+
+    fn every(teller: Teller, clock: Option<crate::Clock>, who: String, topic: &str, every: Duration) -> Self {
+        Refused { teller, clock, who, topic: topic.to_string(), last: None, rarely: Rarely::new(every) }
     }
 
     /// How many it refused.
     pub(crate) fn total(&self) -> u64 {
-        self.total
+        self.rarely.total()
     }
 
     /// Counts one; said now if it may be.
     pub(crate) fn note(&mut self, why: Refusal) {
-        self.total += 1;
-        self.unsaid += 1;
+        self.rarely.count();
         self.last = Some(why);
         self.say();
     }
@@ -149,25 +160,41 @@ impl Refused {
     /// every [`SAY_EVERY`] (the first at once).
     pub(crate) fn say(&mut self) {
         let Some(why) = self.last else { return };
-        if self.unsaid == 0 || crate::run::in_step() {
+        if crate::run::in_step() {
             return;
         }
-        let now = Instant::now();
-        if self.said.is_some_and(|at| now.saturating_duration_since(at) < SAY_EVERY) {
-            return;
-        }
-        let text = line(format_args!(
-            "refused {} message(s) of {}: {} (said at most every {} s)",
-            self.unsaid,
-            self.topic,
-            why.text(),
-            SAY_EVERY.as_secs()
-        ));
+        let Some(n) = self.rarely.due() else { return };
+        let text = line(format_args!("{}", refusal_words(n, &self.topic, "", why, SAY_EVERY)));
         let stamp = self.clock.as_ref().map_or_else(crate::io::now_ns, |c| c.now().nanos());
         self.teller.tell(Kind::Integrity, Level::Error, &self.who, stamp, text.as_str());
-        self.unsaid = 0;
-        self.said = Some(now);
     }
+}
+
+/// What refusing says, for a reader and for the daemon alike: `refused <n> message(s) of
+/// <topic>[ <way>]: <why> (said at most every <s> s)`. Allocates nothing.
+pub fn refusal_words<'a>(
+    n: u64,
+    topic: &'a str,
+    way: &'a str,
+    why: Refusal,
+    every: std::time::Duration,
+) -> impl std::fmt::Display + 'a {
+    struct Words<'a>(u64, &'a str, &'a str, Refusal, u64);
+    impl std::fmt::Display for Words<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let space = if self.2.is_empty() { "" } else { " " };
+            write!(
+                f,
+                "refused {} message(s) of {}{space}{}: {} (said at most every {} s)",
+                self.0,
+                self.1,
+                self.2,
+                self.3.text(),
+                self.4
+            )
+        }
+    }
+    Words(n, topic, way, why, every.as_secs())
 }
 
 #[cfg(test)]
@@ -189,19 +216,26 @@ mod tests {
 
     #[test]
     fn what_is_refused_is_counted_and_said_at_most_every_ten_seconds() {
-        let mut r = Refused::new(Teller::default(), None, "/me".into(), "/cmd_vel");
+        let every = Duration::from_millis(50);
+        let mut r = Refused::every(Teller::default(), None, "/me".into(), "/cmd_vel", every);
         r.note(Refusal::Wrong);
-        assert_eq!((r.total(), r.unsaid), (1, 0), "the first, said at once");
+        assert_eq!(r.total(), 1);
+        assert_eq!(r.rarely.clone().due(), None, "the first, said at once");
         r.note(Refusal::Unsigned);
         r.note(Refusal::Back);
-        assert_eq!((r.total(), r.unsaid, r.last), (3, 2, Some(Refusal::Back)), "the next ones wait");
-        r.said = Some(Instant::now() - SAY_EVERY);
+        assert_eq!((r.total(), r.last), (3, Some(Refusal::Back)), "the next ones wait");
+        std::thread::sleep(every + Duration::from_millis(10));
+        assert_eq!(r.rarely.clone().due(), Some(2), "two wait to be said");
         r.say();
-        assert_eq!((r.total(), r.unsaid), (3, 0));
-        // Nothing new: nothing said.
-        let said = Some(Instant::now() - SAY_EVERY);
-        r.said = said;
+        assert_eq!(r.rarely.clone().due(), None, "said");
+        // Nothing new: nothing said, however long.
+        std::thread::sleep(every + Duration::from_millis(10));
         r.say();
-        assert_eq!(r.said, said, "nothing to say");
+        assert_eq!(r.total(), 3);
+        // The words, for a reader and for the daemon.
+        let words = refusal_words(2, "/scan", "from outside", Refusal::Wrong, SAY_EVERY).to_string();
+        assert_eq!(words, "refused 2 message(s) of /scan from outside: its check does not match: damaged, or of another topic (said at most every 10 s)");
+        let words = refusal_words(1, "/scan", "", Refusal::Back, SAY_EVERY).to_string();
+        assert!(words.starts_with("refused 1 message(s) of /scan: its number goes back"), "{words}");
     }
 }

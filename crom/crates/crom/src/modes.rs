@@ -775,29 +775,80 @@ impl Shared {
         }
     }
 
-    // Asked here if this machine has the modes and none other is named; else through the daemons.
     fn send(&self, machine: Option<&str>, mode: &str) -> Result<(String, u64), String> {
-        let host = crate::remote::machine_label(None);
-        let here = Table::read(&self.domain).ok().flatten();
-        match (machine, here) {
-            (None, Some(table)) | (Some(_), Some(table)) if machine.map_or(true, |m| m == host) => {
-                if table.mode(mode).is_none() {
-                    let names: Vec<&str> = table.modes.iter().map(|m| m.name.as_str()).collect();
-                    return Err(format!("no mode '{mode}' (there are: {})", names.join(", ")));
-                }
-                ask(&self.domain, mode, &self.by).map(|n| (host, n))
-            }
-            _ => crate::remote::mode_set(&self.domain, machine, mode, &self.by),
-        }
+        send(&self.domain, machine, mode, &self.by)
     }
 
     fn status_of(&self, host: &str) -> Option<Status> {
-        if host == crate::remote::machine_label(None) {
-            if let Some(s) = Status::read(&self.domain) {
-                return Some(s);
+        look_of(&self.domain, host)?.status
+    }
+}
+
+/// Asks for `mode` on behalf of `by`: here if this machine has the modes and none other is
+/// named, else through the daemons. The machine that took it and the number of the request.
+/// Refused at once without such a mode. Here, a request waits for a daemon to take it: one
+/// that starts later does.
+pub fn send(domain: &Domain, machine: Option<&str>, mode: &str, by: &str) -> Result<(String, u64), String> {
+    let host = crate::remote::machine_label(None);
+    let here = Table::read(domain).ok().flatten();
+    match (machine, here) {
+        (None, Some(table)) | (Some(_), Some(table)) if machine.map_or(true, |m| m == host) => {
+            if table.mode(mode).is_none() {
+                let names: Vec<&str> = table.modes.iter().map(|m| m.name.as_str()).collect();
+                return Err(format!("no mode '{mode}' (there are: {})", names.join(", ")));
             }
+            ask(domain, mode, by).map(|n| (host, n))
         }
-        crate::remote::modes(&self.domain, Some(host), false).ok()?.into_iter().next()?.status
+        _ => crate::remote::mode_set(domain, machine, mode, by),
+    }
+}
+
+/// The modes of machine `host` as its daemon says them: read here if it is this machine.
+pub fn look_of(domain: &Domain, host: &str) -> Option<Look> {
+    if host == crate::remote::machine_label(None) {
+        if let Some(here) = Look::here(domain, host, false) {
+            return Some(here);
+        }
+    }
+    crate::remote::modes(domain, Some(host), false).ok()?.into_iter().next()
+}
+
+/// Asks for `mode` and waits for how it ends (outside a step): the machine that took it and
+/// how it went. Waits at most `timeout`, or what its modes allow a change and a little more.
+/// The one way to change and wait: programs and `crom mode set` alike.
+pub fn set_and_wait(
+    domain: &Domain,
+    machine: Option<&str>,
+    mode: &str,
+    by: &str,
+    timeout: Option<Duration>,
+) -> Result<(String, Outcome), String> {
+    let (host, number) = send(domain, machine, mode, by)?;
+    let here = host == crate::remote::machine_label(None);
+    let start = std::time::Instant::now();
+    loop {
+        let look = look_of(domain, &host);
+        if let Some(done) = outcome(look.as_ref().and_then(|l| l.status.as_ref()), mode, number) {
+            return Ok((host, done));
+        }
+        let patience = timeout.unwrap_or_else(|| {
+            look.as_ref().map_or(Duration::from_secs(2), |l| l.table.within) + Duration::from_secs(3)
+        });
+        if start.elapsed() >= patience {
+            return Err(format!("{mode}: not reached in {} ms", patience.as_millis()));
+        }
+        std::thread::sleep(Duration::from_millis(if here { 20 } else { 100 }));
+    }
+}
+
+impl Outcome {
+    /// In words, for `mode`: `reached`, or where it is and why not.
+    pub fn text(&self, mode: &str) -> String {
+        match self {
+            Outcome::Reached => format!("{mode}: reached"),
+            Outcome::NotReached { now: Some(now), why } => format!("{mode}: not reached: in {now} ({why})"),
+            Outcome::NotReached { now: None, why } => format!("{mode}: not reached ({why})"),
+        }
     }
 }
 

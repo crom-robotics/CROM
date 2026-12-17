@@ -47,15 +47,34 @@ const KINDS: &str = "drop <n>%|every <n>, stop <time>, corrupt, stamp <+-time>, 
 
 /// `crom fault ...` from its words.
 pub fn parse(words: &[&str]) -> Result<Request, String> {
+    from(&crate::grammar::read(&[&["fault"], words].concat())?)
+}
+
+/// What `crom fault` asks for, from what the grammar read.
+pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
+    match p.path.as_slice() {
+        ["fault", "list"] => return Ok(Request::List),
+        ["fault", "clear"] => return Ok(Request::Clear(p.arg(0).map(str::to_string))),
+        ["fault", "clock", "reset"] => return Ok(Request::ClockReset),
+        _ => {}
+    }
+    let mut request = made(&p.args)?;
+    if let Request::Add { lasting, seed, .. } = &mut request {
+        if let Some(d) = p.time("--for") {
+            *lasting = Some(d);
+        }
+        *seed = p.count("--seed").unwrap_or(1);
+    }
+    Ok(request)
+}
+
+// A fault from its words: `<target> <kind> [<value>...]`.
+fn made(words: &[&str]) -> Result<Request, String> {
     let time = |what: &str, w: Option<&&str>| {
         let w = w.ok_or(format!("fault: {what} needs a time, as 300ms"))?;
         crate::check::duration(w).map_err(|_| format!("fault: '{w}' is not a time, as 300ms"))
     };
     match words {
-        ["list"] => Ok(Request::List),
-        ["clear"] => Ok(Request::Clear(None)),
-        ["clear", target] => Ok(Request::Clear(Some(target.to_string()))),
-        ["clock", "reset"] => Ok(Request::ClockReset),
         [target, kind, rest @ ..] if target.starts_with('/') => {
             let mut it = rest.iter().peekable();
             let mut value = || it.next();
@@ -88,7 +107,7 @@ pub fn parse(words: &[&str]) -> Result<Request, String> {
                     };
                     let d =
                         crate::check::duration(rest).map_err(|_| format!("fault: '{w}' is not a time, as +50ms"))?;
-                    Kind::Stamp(sign * i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+                    Kind::Stamp(sign * crom_shm::signed_ns_of(d))
                 }
                 "delay" => Kind::Delay(time("delay", value())?),
                 "slow" => Kind::Slow(time("slow", value())?),
@@ -106,18 +125,10 @@ pub fn parse(words: &[&str]) -> Result<Request, String> {
                 let w = it.next().ok_or("fault: stop needs a time, as 2s")?;
                 lasting = Some(crate::check::duration(w).map_err(|_| format!("fault: '{w}' is not a time, as 2s"))?);
             }
-            let mut seed = 1;
-            while let Some(word) = it.next() {
-                match *word {
-                    "--for" => lasting = Some(time("--for", it.next())?),
-                    "--seed" => {
-                        let w = it.next().ok_or("fault: --seed needs a number")?;
-                        seed = w.parse().map_err(|_| format!("fault: '{w}' is not a seed"))?;
-                    }
-                    w => return Err(format!("fault: unexpected argument '{w}'")),
-                }
+            if let Some(w) = it.next() {
+                return Err(format!("fault: unexpected argument '{w}'"));
             }
-            Ok(Request::Add { target: target.to_string(), kind, lasting, seed })
+            Ok(Request::Add { target: target.to_string(), kind, lasting, seed: 1 })
         }
         [w, ..] => {
             Err(format!("fault: expected a topic or a component (as /scan), list, clear or clock reset, not '{w}'"))
@@ -174,7 +185,7 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
         }
         Request::Add { target, kind, lasting, seed } => {
             may(domain)?;
-            let until_ns = lasting.map_or(0, |d| now.saturating_add(u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)));
+            let until_ns = lasting.map_or(0, |d| now.saturating_add(crom_shm::ns_of(d)));
             let fault = Fault { target: target.clone(), kind: kind.clone(), seed: *seed, declared_ns: now, until_ns };
             // Those still lasting, and this one in place of one of the same kind on the same target.
             let mut faults: Vec<Fault> = crom::faults::declared(domain)?

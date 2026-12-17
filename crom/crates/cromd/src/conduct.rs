@@ -317,8 +317,7 @@ pub(crate) fn control_request(control: Control) -> Vec<u8> {
     out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&[0, 0, 0, 0]);
     out.extend_from_slice(&0u32.to_le_bytes());
-    let sec = i32::try_from(to.div_euclid(1_000_000_000)).unwrap_or(i32::MAX);
-    let nanosec = to.rem_euclid(1_000_000_000) as u32;
+    let (sec, nanosec) = crom::ns_to_msg(to);
     out.extend_from_slice(&sec.to_le_bytes());
     out.extend_from_slice(&nanosec.to_le_bytes());
     out
@@ -364,6 +363,8 @@ pub(crate) struct Context {
     /// The clock of the domain, if the daemon held it already (following `/clock`): taken
     /// as it is, never let go in between.
     pub(crate) driver: Option<ClockDriver>,
+    /// What it says, in the log and the box.
+    pub(crate) voice: crate::blackbox::Voice,
 }
 
 impl Conductor {
@@ -407,6 +408,7 @@ impl Conductor {
             patience: context.patience,
             name: context.world,
             status: status.clone(),
+            voice: context.voice,
         };
         let thread = std::thread::Builder::new()
             .name("cromd-conduct".into())
@@ -525,6 +527,7 @@ struct Round {
     patience: Duration,
     name: String,
     status: Arc<Mutex<Status>>,
+    voice: crate::blackbox::Voice,
 }
 
 impl Round {
@@ -613,7 +616,11 @@ impl Round {
             out_late += u64::from(!behind.is_empty());
             for slot in behind {
                 if said.insert(format!("out {slot}")) {
-                    eprintln!("cromd: gazebo: what {slot} wrote had not left in {FLOW_PATIENCE:?}: the world went on");
+                    self.voice.say(
+                        crom::blackbox::Kind::Clock,
+                        crom::Level::Warn,
+                        &format!("gazebo: what {slot} wrote had not left in {FLOW_PATIENCE:?}: the world went on"),
+                    );
                 }
             }
             // The world runs to the next instant a cycle is due, and stops there.
@@ -639,12 +646,16 @@ impl Round {
             }
             for topic in late {
                 if said.insert(format!("in {topic}")) {
-                    eprintln!("cromd: gazebo: {topic} did not come in {FLOW_PATIENCE:?} at its instant: not waited for until it is regular again");
+                    self.voice.say(crom::blackbox::Kind::Clock, crom::Level::Warn, &format!("gazebo: {topic} did not come in {FLOW_PATIENCE:?} at its instant: not waited for until it is regular again"));
                 }
             }
             if reached < now {
                 // The world started again (reset): time does too, and everybody is told.
-                eprintln!("cromd: gazebo: the world started again, at {reached} ns (it was at {now} ns)");
+                self.voice.say(
+                    crom::blackbox::Kind::Clock,
+                    crom::Level::Warn,
+                    &format!("gazebo: the world started again, at {reached} ns (it was at {now} ns)"),
+                );
                 lockstep.reset(Time::from_nanos(reached));
             } else {
                 lockstep.advance(Time::from_nanos(reached));

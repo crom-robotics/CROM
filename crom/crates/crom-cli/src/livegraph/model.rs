@@ -112,26 +112,12 @@ pub struct Model {
 
 /// Topics every component has that say nothing of the system: hidden unless asked for.
 pub fn is_infrastructure(topic: &str) -> bool {
-    matches!(topic, "/rosout" | "/parameter_events") || topic.contains("/_action/")
+    !crom_core::names::kind_of(topic).declared()
 }
 
 // Services every node offers to tools.
 fn is_infrastructure_service(service: &str) -> bool {
-    const TOOLS: [&str; 10] = [
-        "/describe_parameters",
-        "/get_parameter_types",
-        "/get_parameters",
-        "/list_parameters",
-        "/set_parameters",
-        "/set_parameters_atomically",
-        "/get_type_description",
-        "/get_state",
-        "/get_available_states",
-        "/get_available_transitions",
-    ];
-    TOOLS.iter().any(|t| service.ends_with(t))
-        || service.ends_with("/change_state")
-        || service.ends_with("/get_transition_graph")
+    crom_core::names::is_node_service(service)
 }
 
 // A cycle of a component: its name, how it is now and how it was a moment ago.
@@ -139,7 +125,7 @@ type CycleOf<'a> = (&'a str, CycleRow, Option<CycleRow>);
 
 // The component a cycle belongs to: `/controller:rt` is a cycle of `/controller`.
 fn component_of(cycle: &str) -> &str {
-    cycle.rsplit_once(':').map_or(cycle, |(component, _)| component)
+    crom_core::names::Activity::component_of(cycle)
 }
 
 // Publications per second of a slot, between two views.

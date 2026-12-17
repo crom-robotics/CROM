@@ -119,15 +119,16 @@ pub fn shell(machine: Option<&str>) -> Result<i32, String> {
 
 /// Reads `[machine] [-- <command>...]` after `run`.
 pub fn parse_run(args: &[&str]) -> Result<(Option<String>, Vec<String>), String> {
-    let at = args.iter().position(|a| *a == "--").ok_or("run: usage: crom run [machine] -- <command> [args...]")?;
-    let (before, after) = (&args[..at], &args[at + 1..]);
-    let machine = match before {
-        [] => None,
-        [m] => Some((*m).to_string()),
-        _ => return Err("run: one machine at most before --".to_string()),
-    };
-    if after.is_empty() {
+    run_of(&crate::grammar::read(&[&["run"], args].concat())?)
+}
+
+/// The machine and the command of `crom run`, from what the grammar read.
+pub fn run_of(p: &crate::grammar::Parsed<'_>) -> Result<(Option<String>, Vec<String>), String> {
+    if !p.ended {
+        return Err("run: usage: crom run [machine] -- <command> [args...]".to_string());
+    }
+    if p.raw.is_empty() {
         return Err("run: what to run comes after --".to_string());
     }
-    Ok((machine, after.iter().map(|a| (*a).to_string()).collect()))
+    Ok((p.arg(0).map(str::to_string), p.raw.iter().map(|a| (*a).to_string()).collect()))
 }

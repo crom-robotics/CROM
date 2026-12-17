@@ -18,6 +18,7 @@
 //! `/dev/shm`, which counts in the memory of the process that writes each slot.
 
 use super::{error, warning, Component, Finding, Level};
+use crom_core::ros_args::RosArg;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -43,9 +44,6 @@ pub struct Resources {
     /// Where the processes run from: relative parameter files are found from there.
     pub root: PathBuf,
 }
-
-// What a command line gives: (node it is for, if said; name; value as written; where).
-type Given = (Option<String>, String, String, String);
 
 // The words of a command line, quotes taken away as a shell would.
 fn words(line: &str) -> Vec<String> {
@@ -73,40 +71,6 @@ fn words(line: &str) -> Vec<String> {
     out
 }
 
-// What the command line of a process gives its parameters, in the order a component takes
-// them (what comes later wins), and the parameter files it names.
-fn given_by(run: &str) -> (Vec<Given>, Vec<String>) {
-    let (mut given, mut files) = (Vec::new(), Vec::new());
-    let (mut ros, mut param, mut file) = (false, false, false);
-    for w in words(run) {
-        match w.as_str() {
-            _ if file => files.push(w.clone()),
-            "--ros-args" => ros = true,
-            "--" => ros = false,
-            "--params-file" if ros => {
-                file = true;
-                continue;
-            }
-            "-p" | "--param" if ros => {
-                param = true;
-                continue;
-            }
-            _ if param => {
-                if let Some((name, value)) = w.split_once(":=") {
-                    let (node, name) = match name.split_once(':') {
-                        Some((node, name)) => (Some(node.to_string()), name.to_string()),
-                        None => (None, name.to_string()),
-                    };
-                    given.push((node, name, value.to_string(), "-p".to_string()));
-                }
-            }
-            _ => {}
-        }
-        (param, file) = (false, false);
-    }
-    (given, files)
-}
-
 // How many single changes take one name to another.
 fn distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
@@ -129,7 +93,7 @@ fn closest<'a>(name: &str, names: impl Iterator<Item = &'a String>) -> Option<&'
 }
 
 fn short_name(fqn: &str) -> &str {
-    fqn.rsplit('/').next().unwrap_or(fqn)
+    crom_core::names::split_fqn(fqn).map_or(fqn, |(_, node)| node)
 }
 
 /// The findings on parameters.
@@ -143,7 +107,16 @@ pub fn parameters(cs: &[Component], resources: &Resources) -> Vec<Finding> {
         if mine.is_empty() {
             continue;
         }
-        let (command, files) = given_by(&facts.run);
+        // Read as the components read it: in order, what comes later wins.
+        let command = match crom_core::ros_args::parse(&words(&facts.run)) {
+            Ok(command) => command,
+            Err(e) => {
+                out.push(error(format!("process {process}: its command line cannot be read: {e}")));
+                continue;
+            }
+        };
+        let files: Vec<String> =
+            command.iter().filter_map(|a| if let RosArg::ParamsFile(f) = a { Some(f.clone()) } else { None }).collect();
         // What each file gives, file by file, as each component takes it.
         let mut texts: Vec<(String, String)> = Vec::new();
         for file in &files {
@@ -174,14 +147,16 @@ pub fn parameters(cs: &[Component], resources: &Resources) -> Vec<Finding> {
         }
         for c in &mine {
             let mut given: Vec<(String, String, String)> = Vec::new();
-            for (file, text) in &texts {
-                for (name, value) in crom::param::file_parameters(text, &c.fqn).unwrap_or_default() {
-                    given.push((name, value, file.clone()));
-                }
-            }
-            for (node, name, value, from) in &command {
-                if node.as_deref().map_or(true, |n| n == short_name(&c.fqn)) {
-                    given.push((name.clone(), value.clone(), from.clone()));
+            for arg in command.iter().filter(|a| a.is_for(&[short_name(&c.fqn)])) {
+                match arg {
+                    RosArg::ParamsFile(file) => {
+                        let Some((_, text)) = texts.iter().find(|(f, _)| f == file) else { continue };
+                        for (name, value) in crom::param::file_parameters(text, &c.fqn).unwrap_or_default() {
+                            given.push((name, value, file.clone()));
+                        }
+                    }
+                    RosArg::Param { name, value, .. } => given.push((name.clone(), value.clone(), "-p".into())),
+                    RosArg::Remap { .. } => {}
                 }
             }
             // What comes later wins: each name judged by its last value.
@@ -218,8 +193,8 @@ pub fn parameters(cs: &[Component], resources: &Resources) -> Vec<Finding> {
             }
         }
         // A value for a node of the process that is not there (`-p controler:max:=1`).
-        for (node, name, _, _) in &command {
-            let Some(node) = node else { continue };
+        for arg in &command {
+            let RosArg::Param { node: Some(node), name, .. } = arg else { continue };
             if !mine.iter().any(|c| short_name(&c.fqn) == node) {
                 let names: Vec<String> = mine.iter().map(|c| short_name(&c.fqn).to_string()).collect();
                 let hint = closest(node, names.iter()).map(|n| format!(" ({n}?)")).unwrap_or_default();
@@ -232,19 +207,8 @@ pub fn parameters(cs: &[Component], resources: &Resources) -> Vec<Finding> {
     out
 }
 
-/// A size for people: `412 MiB`.
-pub fn size_text(bytes: u64) -> String {
-    let b = bytes as f64;
-    if b >= (1u64 << 30) as f64 {
-        format!("{:.1} GiB", b / (1u64 << 30) as f64)
-    } else if b >= (1u64 << 20) as f64 {
-        format!("{:.0} MiB", b / (1u64 << 20) as f64)
-    } else if b >= 1024.0 {
-        format!("{:.0} KiB", b / 1024.0)
-    } else {
-        format!("{bytes} B")
-    }
-}
+/// A size for people (`412.0 MiB`): `crom_core::units::human_bytes`.
+pub use crom_core::units::human_bytes as size_text;
 
 // What a component takes at most, and whether something of it grows with no bound.
 fn most_of(c: &Component) -> (u64, bool) {
@@ -265,7 +229,7 @@ pub fn memory(cs: &[Component], resources: &Resources) -> Vec<Finding> {
                 let Some(topic) = owned.strip_prefix("output ") else { continue };
                 let port = c.ports.get("outputs").and_then(|p| p.get(topic));
                 if port.is_some_and(|p| p.bytes.is_some() && p.bytes_realtime.is_none()) {
-                    let activity = y.name.as_ref().map_or_else(|| c.fqn.clone(), |n| format!("{}:{n}", c.fqn));
+                    let activity = crom_core::names::Activity::name(&c.fqn, y.name.as_deref());
                     out.push(error(format!(
                         "{activity} writes {topic} in real time, and its type has no largest size: declare its capacity \
                          (Options::capacity), or make it fixed"

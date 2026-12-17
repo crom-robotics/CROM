@@ -128,7 +128,11 @@ fn durations_are_read_in_every_unit_and_nonsense_is_refused() {
     assert_eq!(duration("100ns"), Ok(Duration::from_nanos(100)));
     assert_eq!(duration(" 7ms "), Ok(MS(7)));
     assert_eq!(duration("0ms"), Ok(Duration::ZERO));
-    for bad in ["", "30", "ms", "30 m", "30min", "-1ms", "abcms", "nanms", "infs", "1e300s", "3h"] {
+    // One grammar everywhere: minutes and hours too, and a number alone is not one here.
+    assert_eq!(duration("30min"), Ok(Duration::from_secs(1800)));
+    assert_eq!(duration("30 m"), Ok(Duration::from_secs(1800)));
+    assert_eq!(duration("3h"), Ok(Duration::from_secs(10_800)));
+    for bad in ["", "30", "ms", "30 x", "30sec", "-1ms", "abcms", "nanms", "infs", "1e300s", "3d"] {
         assert!(duration(bad).is_err(), "{bad:?}");
     }
 }
@@ -986,8 +990,8 @@ fn a_system_of_crom_programs_is_checked_from_what_they_declare() {
     assert_eq!(
         text,
         "crom check: 3 components in 3 processes\n\
-         \x20   memory of robot: 33 KiB+ in the store (its /dev/shm is not known: shm: in the file); largest: \
-         /cmd_vel 17 KiB and grows, /scan 17 KiB and grows\n\
+         \x20   memory of robot: 33.2 KiB+ in the store (its /dev/shm is not known: shm: in the file); largest: \
+         /cmd_vel 16.6 KiB and grows, /scan 16.6 KiB and grows\n\
          \x20   chain scan_to_cmd (/scan → /controller → /cmd_vel): at most 15ms (limit 15ms)\n\
          fine: 0 errors, 0 warnings\n"
     );

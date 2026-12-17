@@ -112,7 +112,7 @@ fn the_command_line_of_remap() {
     assert_eq!(crom_cli::on_machine("robot-b:/fusion", None).unwrap(), "robot-b:/fusion");
     assert!(crom_cli::on_machine("robot-b:/fusion", Some("robot-c")).unwrap_err().contains("the machine twice"));
     for (bad, part) in [
-        ("remap /fusion --machine", "--machine needs the name of a machine"),
+        ("remap /fusion --machine", "remap: --machine needs a value"),
         ("remap /scan:=/back", "say the component first"),
         ("remap /fusion /scan", "'/scan' is not port:=topic"),
         ("remap /fusion /scan:=", "is not port:=topic"),
@@ -120,9 +120,10 @@ fn the_command_line_of_remap() {
         ("remap /fusion /scan:=/b --reset", "--reset puts every port back"),
         ("remap --reset", "say which component"),
         ("remap --when-ready 1", "say which component"),
-        ("remap /fusion --when-ready", "--when-ready needs"),
-        ("remap /fusion --when-ready -1", "--when-ready needs"),
-        ("remap /fusion --timeout x", "--timeout needs"),
+        ("remap /fusion --when-ready", "--when-ready needs a time"),
+        ("remap /fusion --when-ready -1", "--when-ready: '-1' is not a duration"),
+        ("remap /fusion --timeout x", "--timeout: 'x' is not a duration"),
+        ("remap /fusion --timeout 2d", "--timeout: '2d' is not a duration"),
         ("remap /fusion --bogus", "unexpected argument '--bogus'"),
     ] {
         let e = remap(bad).unwrap_err();

@@ -38,31 +38,19 @@ pub enum Request {
 
 /// `crom restart ...` from its words.
 pub fn parse(words: &[&str]) -> Result<Request, String> {
-    match words {
-        [] => Ok(Request::Show),
-        ["clear"] => Ok(Request::Clear),
-        ["load", rest @ ..] => {
-            let (mut file, mut timeout) = (None, Duration::from_secs(10));
-            let mut it = rest.iter();
-            while let Some(word) = it.next() {
-                match *word {
-                    "--timeout" => {
-                        let v = it.next().ok_or("restart load: --timeout needs seconds")?;
-                        timeout = v
-                            .parse::<f64>()
-                            .ok()
-                            .filter(|s| s.is_finite() && *s > 0.0 && *s <= 600.0)
-                            .map(Duration::from_secs_f64)
-                            .ok_or(format!("restart load: --timeout '{v}' is not seconds, up to 600"))?;
-                    }
-                    w if !w.starts_with('-') && file.is_none() => file = Some(std::path::PathBuf::from(w)),
-                    w => return Err(format!("restart load: unexpected argument '{w}'")),
-                }
-            }
-            Ok(Request::Load { file, timeout })
-        }
-        [w, ..] => Err(format!("restart: expected load or clear, not '{w}'")),
-    }
+    from(&crate::grammar::read(&[&["restart"], words].concat())?)
+}
+
+/// What `crom restart` asks for, from what the grammar read.
+pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
+    Ok(match p.path.get(1).copied() {
+        Some("clear") => Request::Clear,
+        Some("load") => Request::Load {
+            file: p.arg(0).map(std::path::PathBuf::from),
+            timeout: p.time("--timeout").unwrap_or(Duration::from_secs(10)),
+        },
+        _ => Request::Show,
+    })
 }
 
 // The daemon sleeps until something changes (D-96): told now.

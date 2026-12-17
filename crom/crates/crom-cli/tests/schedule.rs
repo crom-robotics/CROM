@@ -274,9 +274,13 @@ fn the_arguments_of_schedule_read_right() {
     );
     assert_eq!(parse(&["set"]).unwrap(), Request::Set { file: None, machine: None, timeout: ms(10_000) });
     assert!(parse(&["set", "--machine"]).unwrap_err().contains("needs a value"));
-    assert!(parse(&["set", "--timeout", "0"]).unwrap_err().contains("not seconds"));
+    assert!(parse(&["set", "--timeout", "0"]).unwrap_err().contains("is not a duration from 1ns to 10min"));
+    assert_eq!(
+        parse(&["set", "--timeout", "1500ms"]).unwrap(),
+        Request::Set { file: None, machine: None, timeout: ms(1500) }
+    );
     assert!(parse(&["set", "a", "b"]).unwrap_err().contains("unexpected argument 'b'"));
-    assert!(parse(&["now"]).unwrap_err().contains("expected set or clear"));
+    assert!(parse(&["now"]).unwrap_err().contains("schedule: expected set, clear, not 'now'"));
 }
 
 #[test]

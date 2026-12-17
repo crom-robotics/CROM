@@ -88,9 +88,172 @@ pub fn resolve(namespace: &str, node: &str, name: &str) -> Result<String, NameEr
     Ok(resolved)
 }
 
+/// A full node name split in its namespace and its name: `/a/b/n` is (`/a/b`, `n`), `/n` is
+/// (`/`, `n`). `None` if it is not a full node name.
+pub fn split_fqn(fqn: &str) -> Option<(&str, &str)> {
+    validate_fqn(fqn).ok()?;
+    let (namespace, node) = fqn.rsplit_once('/')?;
+    (!node.is_empty()).then_some((if namespace.is_empty() { "/" } else { namespace }, node))
+}
+
+/// An activity: a component, and the cycle of it when it is not its main one (`/c`,
+/// `/c:rt`). Every tool reads and writes them here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Activity<'a> {
+    /// The full name of the component.
+    pub component: &'a str,
+    /// Its cycle, if not the main one.
+    pub cycle: Option<&'a str>,
+}
+
+impl<'a> Activity<'a> {
+    /// Reads `/c` or `/c:cycle`; the component a full name, the cycle a token.
+    pub fn parse(text: &'a str) -> Result<Self, NameError> {
+        let bad = || NameError(text.to_string());
+        let (component, cycle) = match text.split_once(':') {
+            Some((component, cycle)) => {
+                validate_token(cycle).map_err(|_| bad())?;
+                (component, Some(cycle))
+            }
+            None => (text, None),
+        };
+        split_fqn(component).ok_or_else(bad)?;
+        Ok(Activity { component, cycle })
+    }
+
+    /// The component a name of an activity is of, without checking it: `/c:rt` is `/c`.
+    pub fn component_of(text: &str) -> &str {
+        text.split_once(':').map_or(text, |(component, _)| component)
+    }
+
+    /// How it is written: `/c` or `/c:cycle`.
+    pub fn name(component: &str, cycle: Option<&str>) -> String {
+        match cycle {
+            Some(cycle) => format!("{component}:{cycle}"),
+            None => component.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for Activity<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&Activity::name(self.component, self.cycle))
+    }
+}
+
+/// What a topic or service name is, by its name alone: one rule for every tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameKind<'a> {
+    /// One a component declares.
+    Topic,
+    /// One a component declares, hidden as ROS 2 hides it: a part of its name starts with `_`.
+    Hidden,
+    /// One of the hidden topics a CROM service travels on.
+    ServicePart,
+    /// One of the parts of an action, with the name of the action.
+    ActionPart(&'a str),
+    /// What ROS 2 gives every node: `/rosout`, `/parameter_events`.
+    Ros,
+}
+
+impl NameKind<'_> {
+    /// Whether a component declares it: it can be remapped and is checked.
+    pub fn declared(self) -> bool {
+        matches!(self, NameKind::Topic | NameKind::Hidden)
+    }
+
+    /// Whether lists show it without being asked (as `ros2 topic list` does).
+    pub fn listed(self) -> bool {
+        matches!(self, NameKind::Topic | NameKind::Ros)
+    }
+}
+
+/// What `name` is (see [`NameKind`]).
+pub fn kind_of(name: &str) -> NameKind<'_> {
+    if crate::endpoint::is_internal(name) {
+        NameKind::ServicePart
+    } else if let Some(at) = name.find("/_action/") {
+        NameKind::ActionPart(&name[..at])
+    } else if matches!(name, "/rosout" | "/parameter_events") {
+        NameKind::Ros
+    } else if name.split('/').any(|part| part.starts_with('_')) {
+        NameKind::Hidden
+    } else {
+        NameKind::Topic
+    }
+}
+
+/// Ends of the services every ROS 2 node offers to tools (parameters, type descriptions and,
+/// for lifecycle nodes, their states).
+pub const NODE_SERVICES: [&str; 12] = [
+    "/describe_parameters",
+    "/get_parameter_types",
+    "/get_parameters",
+    "/list_parameters",
+    "/set_parameters",
+    "/set_parameters_atomically",
+    "/get_type_description",
+    "/get_state",
+    "/get_available_states",
+    "/get_available_transitions",
+    "/change_state",
+    "/get_transition_graph",
+];
+
+/// Whether a service is one every node offers to tools (see [`NODE_SERVICES`]).
+pub fn is_node_service(service: &str) -> bool {
+    NODE_SERVICES.iter().any(|end| service.ends_with(end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_names_split_in_namespace_and_node() {
+        assert_eq!(split_fqn("/n"), Some(("/", "n")));
+        assert_eq!(split_fqn("/a/b/n"), Some(("/a/b", "n")));
+        for bad in ["", "/", "n", "/a/", "//n", "/1n", "a/n"] {
+            assert_eq!(split_fqn(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn activities_are_read_and_written_one_way() {
+        assert_eq!(Activity::parse("/c").unwrap(), Activity { component: "/c", cycle: None });
+        assert_eq!(Activity::parse("/ns/c:rt").unwrap(), Activity { component: "/ns/c", cycle: Some("rt") });
+        for bad in ["", "c", "/", "/c:", ":rt", "/c:r-t", "/c:a:b", "/c::a", "/c/:rt", "c:rt"] {
+            assert!(Activity::parse(bad).is_err(), "{bad:?}");
+        }
+        for text in ["/c", "/ns/c:rt"] {
+            assert_eq!(Activity::parse(text).unwrap().to_string(), text);
+        }
+        assert_eq!(Activity::name("/c", Some("rt")), "/c:rt");
+        assert_eq!(Activity::component_of("/c:rt"), "/c");
+        assert_eq!(Activity::component_of("/c"), "/c");
+    }
+
+    #[test]
+    fn what_a_name_is_by_its_name() {
+        assert_eq!(kind_of("/scan"), NameKind::Topic);
+        assert_eq!(kind_of("/a/b_c"), NameKind::Topic);
+        assert_eq!(kind_of("/_debug"), NameKind::Hidden);
+        assert_eq!(kind_of("/robot/_state/x"), NameKind::Hidden);
+        assert_eq!(kind_of("/add/_crom_request"), NameKind::ServicePart);
+        assert_eq!(kind_of("/add/_crom_reply"), NameKind::ServicePart);
+        assert_eq!(kind_of("/fib/_action/send_goal"), NameKind::ActionPart("/fib"));
+        assert_eq!(kind_of("/a/fib/_action/feedback"), NameKind::ActionPart("/a/fib"));
+        assert_eq!(kind_of("/rosout"), NameKind::Ros);
+        assert_eq!(kind_of("/parameter_events"), NameKind::Ros);
+        assert_eq!(kind_of("/robot/rosout"), NameKind::Topic);
+        // Declared: remapped and checked; listed: shown without asking.
+        assert!(kind_of("/_debug").declared() && !kind_of("/_debug").listed());
+        assert!(!kind_of("/rosout").declared() && kind_of("/rosout").listed());
+        assert!(!kind_of("/fib/_action/status").declared() && !kind_of("/fib/_action/status").listed());
+        assert!(kind_of("/scan").declared() && kind_of("/scan").listed());
+        assert!(is_node_service("/talker/get_parameters") && is_node_service("/lc/change_state"));
+        assert!(!is_node_service("/add_two_ints"));
+    }
 
     #[test]
     fn tokens() {

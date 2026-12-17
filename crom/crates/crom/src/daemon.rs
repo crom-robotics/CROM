@@ -67,7 +67,7 @@ pub fn find_program() -> Option<PathBuf> {
 
 /// Starts the daemon of `domain` unless one is running. Returns whether it started one.
 pub fn ensure_running(domain: &Domain) -> bool {
-    if std::env::var(AUTOSTART).is_ok_and(|v| v == "0") {
+    if !crom_shm::env::var_flag(AUTOSTART, true) {
         return false;
     }
     // Held by the daemon while it lives. If two components look at once, both start

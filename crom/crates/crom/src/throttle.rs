@@ -46,7 +46,7 @@ pub struct Throttle {
 impl Throttle {
     /// At most once per `period`, which must be greater than zero.
     pub fn new(period: Duration) -> Result<Throttle, crate::Error> {
-        let period_ns = u64::try_from(period.as_nanos()).unwrap_or(u64::MAX);
+        let period_ns = crom_shm::ns_of(period);
         if period_ns == 0 {
             return Err(crate::Error::Argument("the period of a throttle must be greater than zero".to_string()));
         }
@@ -60,7 +60,7 @@ impl Throttle {
 
     /// Whether this one goes through: the first does, and then one per period.
     pub fn allow(&self) -> bool {
-        let now = u64::try_from(origin().elapsed().as_nanos()).unwrap_or(u64::MAX).saturating_add(1);
+        let now = crom_shm::ns_of(origin().elapsed()).saturating_add(1);
         let last = self.last.load(Ordering::Relaxed);
         if last != 0 && now.saturating_sub(last) < self.period_ns {
             return false;

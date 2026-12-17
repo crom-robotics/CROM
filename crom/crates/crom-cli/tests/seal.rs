@@ -264,7 +264,8 @@ fn a_closed_system_is_checked_sealed_and_kept_by_deploy() {
     assert!(System::parse(&format!("{BASE}closed: maybe\n"))
         .unwrap_err()
         .join("\n")
-        .contains("closed: 'maybe' is not true or false"));
+        .contains("closed: 'maybe' is not on or off"));
+    assert!(System::parse(&format!("{BASE}closed: yes\n")).unwrap().closed);
     // cromd seals at start, as this machine.
     let script = units::cromd_script(&s, &s.machines[0]);
     assert!(script.contains("--sealed \"$release/crom.sealed.yaml\" --machine 'robot'"), "{script}");

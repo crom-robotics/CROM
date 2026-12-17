@@ -154,8 +154,15 @@ fn the_system_file_declares_its_black_box() {
         s.blackbox,
         Some(Settings { ring: None, size: Some(64 << 20), incidents: Some(50), dir: Some("/var/lib/box".into()) })
     );
+    // In braces, as the documentation writes it, and yes/no in any of its words.
+    let braces =
+        System::parse(&format!("{BASE}blackbox: {{ size: 64M, incidents: 50, dir: /var/lib/box }}\n")).unwrap();
+    assert_eq!(braces.blackbox, s.blackbox);
+    assert_eq!(System::parse(&format!("{BASE}blackbox: yes\n")).unwrap().blackbox, Some(Settings::default()));
+    assert_eq!(System::parse(&format!("{BASE}blackbox: 0\n")).unwrap().blackbox, None);
     for (bad, said) in [
         ("blackbox: maybe\n", "blackbox: 'maybe' is not on or off"),
+        ("blackbox: { size: 64M, size: 1G }\n", "'size' is there twice"),
         ("blackbox:\n  size: 10K\n", "blackbox.size: '10K' is not a size from 1M to 64G"),
         ("blackbox:\n  incidents: 0\n", "blackbox.incidents: '0' is not a number from 1 to 10000"),
         ("blackbox:\n  dir: box\n", "blackbox.dir: 'box' is not an absolute path"),

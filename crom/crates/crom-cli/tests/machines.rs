@@ -202,7 +202,7 @@ fn a_machine_that_tells_nothing_is_said_in_every_command_with_why() {
     view.machines.push(View::of_picture(robot()));
     view.silent = vec![silent("robot-c", None), silent("robot-d", Some(Duration::from_secs(150)))];
     let c = "crom@robot-c: no answer (it did not answer within 1 s)";
-    let d = "crom@robot-d: no answer (its daemon left the network 2 min ago)";
+    let d = "crom@robot-d: no answer (its daemon left the network 2.5 min ago)";
     for (what, text) in [
         ("ps", monitor::ps(&view)),
         ("top", monitor::top(None, &view)),

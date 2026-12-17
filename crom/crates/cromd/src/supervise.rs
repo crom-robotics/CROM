@@ -257,7 +257,8 @@ impl Keeper {
         if let Err(e) =
             crom_shm::files::write_atomic(&path, Said::encode(&said).as_bytes(), crom_shm::files::Durable::No)
         {
-            eprintln!("cromd: restart: cannot say how the components are: {e}");
+            let text = format!("cannot say how the components are: {e}");
+            self.voice.say(crom::blackbox::Kind::Restart, crom::Level::Error, &text);
         }
     }
 }

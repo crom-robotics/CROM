@@ -16,9 +16,7 @@
 //! through the parameter services every ROS 2 tool uses.
 
 use crate::monitor::View;
-use crom::msg::cdr::{Reader, Writer};
-use crom::param::wire;
-use crom::{Component, MessageError, ParamValue};
+use crom::{Component, ParamValue};
 use crom_core::endpoint::Direction;
 use crom_core::graph::GraphKind;
 use crom_idl::Source;
@@ -78,78 +76,124 @@ pub fn nodes_with_parameters(view: &View) -> Vec<String> {
     nodes.into_iter().filter(|node| !node.is_empty()).collect()
 }
 
-fn bad_answer(e: MessageError) -> String {
-    format!("an answer that cannot be read: {}", e.0)
-}
-
-// Asks service `name` of `node` and waits for its answer.
-fn call<S: Source>(
-    component: &mut Component<S>,
-    node: &str,
-    name: &str,
-    service: &str,
-    request: &[u8],
-    timeout: Duration,
-) -> Result<Vec<u8>, String> {
-    crom::manage::parameter_service(component, node, name, service, request, timeout)
-}
-
-fn names_request(names: &[String]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    let mut w = Writer::new(&mut out);
-    w.len(names.len()).and_then(|()| names.iter().try_for_each(|name| w.string(name))).map_err(bad_answer)?;
-    Ok(out)
-}
-
 // The names of the parameters of a node.
 pub(crate) fn list<S: Source>(
     component: &mut Component<S>,
     node: &str,
     timeout: Duration,
 ) -> Result<Vec<String>, String> {
-    let mut request = Vec::new();
-    {
-        // No prefixes, and all the way down.
-        let mut w = Writer::new(&mut request);
-        w.u32(0);
-        w.u64(0);
-    }
-    let answer = call(component, node, "list_parameters", "ListParameters", &request, timeout)?;
-    let mut r = Reader::new(&answer).map_err(bad_answer)?;
-    let count = r.count(4).map_err(bad_answer)?;
-    (0..count).map(|_| r.string().map_err(bad_answer)).collect()
+    crom::manage::list_parameters(component, node, timeout)
 }
 
-fn type_name(code: u8) -> &'static str {
-    match code {
-        1 => "bool",
-        2 => "integer",
-        3 => "double",
-        4 => "string",
-        5 => "byte_array",
-        6 => "bool_array",
-        7 => "integer_array",
-        8 => "double_array",
-        9 => "string_array",
-        _ => "not set",
-    }
-}
-
-// The value of parameter `name` of `node`.
 fn get<S: Source>(
     component: &mut Component<S>,
     node: &str,
     name: &str,
     timeout: Duration,
 ) -> Result<ParamValue, String> {
-    let request = names_request(&[name.to_string()])?;
-    let answer = call(component, node, "get_parameters", "GetParameters", &request, timeout)?;
-    let mut r = Reader::new(&answer).map_err(bad_answer)?;
-    let value = match r.count(1).map_err(bad_answer)? {
-        0 => None,
-        _ => wire::read_value(&mut r).map_err(bad_answer)?,
-    };
-    value.ok_or_else(|| format!("{node} has no parameter called '{name}'"))
+    crom::manage::get_parameter(component, node, name, timeout)
+}
+
+/// `crom param list`: the parameters of one node, or of every node that has some (with why
+/// not, for one that does not answer).
+pub struct ParamList {
+    /// Each node and its parameters, or why they are not known.
+    pub nodes: Vec<(String, Result<Vec<String>, String>)>,
+    /// Asked of one node: its names alone.
+    pub one: bool,
+}
+
+/// `crom param get`: the value of a parameter.
+pub struct ParamGet {
+    /// Its node.
+    pub node: String,
+    /// Its name.
+    pub name: String,
+    /// Its value.
+    pub value: ParamValue,
+}
+
+impl crate::views::Answer for ParamList {
+    fn text(&self) -> String {
+        let mut out = String::new();
+        for (node, names) in &self.nodes {
+            if !self.one {
+                let _ = writeln!(out, "{node}:");
+            }
+            let indent = if self.one { "" } else { "  " };
+            match names {
+                Ok(names) => names.iter().for_each(|name| {
+                    let _ = writeln!(out, "{indent}{name}");
+                }),
+                Err(e) => {
+                    let _ = writeln!(out, "{indent}({e})");
+                }
+            }
+        }
+        out
+    }
+
+    fn json(&self) -> crate::json::Value {
+        use crate::json::Value;
+        let nodes = self
+            .nodes
+            .iter()
+            .map(|(node, names)| {
+                let (list, error) = match names {
+                    Ok(list) => (Value::List(list.iter().cloned().map(Value::Str).collect()), Value::Null),
+                    Err(e) => (Value::List(Vec::new()), Value::Str(e.clone())),
+                };
+                Value::obj(vec![("node", Value::Str(node.clone())), ("parameters", list), ("error", error)])
+            })
+            .collect();
+        Value::answer(vec![("nodes", Value::List(nodes))])
+    }
+}
+
+impl crate::views::Answer for ParamGet {
+    fn text(&self) -> String {
+        format!("{}\n", self.value.to_text())
+    }
+
+    fn json(&self) -> crate::json::Value {
+        use crate::json::Value;
+        Value::answer(vec![
+            ("node", Value::Str(self.node.clone())),
+            ("name", Value::Str(self.name.clone())),
+            ("type", Value::Str(self.value.type_name().into())),
+            ("value", Value::Str(self.value.to_text())),
+        ])
+    }
+}
+
+/// What `crom param list` or `get` says, gathered once; `None` for the other actions.
+pub fn answer<S: Source>(
+    component: &mut Component<S>,
+    view: &View,
+    action: &ParamAction,
+    timeout: Duration,
+) -> Result<Option<Box<dyn crate::views::Answer>>, String> {
+    let resolve = |node: &str| crom_core::names::resolve("/", "crom", node).map_err(|e| e.to_string());
+    Ok(Some(match action {
+        ParamAction::List { node: Some(node) } => {
+            let node = resolve(node)?;
+            let names = list(component, &node, timeout)?;
+            Box::new(ParamList { nodes: vec![(node, Ok(names))], one: true })
+        }
+        ParamAction::List { node: None } => {
+            let nodes = nodes_with_parameters(view).into_iter().map(|n| {
+                let names = list(component, &n, timeout);
+                (n, names)
+            });
+            Box::new(ParamList { nodes: nodes.collect(), one: false })
+        }
+        ParamAction::Get { node, name } => {
+            let node = resolve(node)?;
+            let value = get(component, &node, name, timeout)?;
+            Box::new(ParamGet { node, name: name.clone(), value })
+        }
+        _ => return Ok(None),
+    }))
 }
 
 /// `crom param list|get ... --json` (D-107): what `run` says, for programs.
@@ -159,51 +203,9 @@ pub fn run_json<S: Source>(
     action: &ParamAction,
     timeout: Duration,
 ) -> Result<crate::json::Value, String> {
-    use crate::json::Value;
-    let resolve = |node: &str| crom_core::names::resolve("/", "crom", node).map_err(|e| e.to_string());
-    let names = |list: Vec<String>| Value::List(list.into_iter().map(Value::Str).collect());
-    match action {
-        ParamAction::List { node: Some(node) } => {
-            let node = resolve(node)?;
-            let list = list(component, &node, timeout)?;
-            Ok(Value::answer(vec![(
-                "nodes",
-                Value::List(vec![Value::obj(vec![("node", Value::Str(node)), ("parameters", names(list))])]),
-            )]))
-        }
-        ParamAction::List { node: None } => {
-            let mut nodes = Vec::new();
-            for node in nodes_with_parameters(view) {
-                let (list, error) = match list(component, &node, timeout) {
-                    Ok(list) => (names(list), Value::Null),
-                    Err(e) => (Value::List(Vec::new()), Value::Str(e)),
-                };
-                nodes.push(Value::obj(vec![("node", Value::Str(node)), ("parameters", list), ("error", error)]));
-            }
-            Ok(Value::answer(vec![("nodes", Value::List(nodes))]))
-        }
-        ParamAction::Get { node, name } => {
-            let node = resolve(node)?;
-            let value = get(component, &node, name, timeout)?;
-            let kind = match &value {
-                ParamValue::Bool(_) => "bool",
-                ParamValue::Integer(_) => "integer",
-                ParamValue::Double(_) => "double",
-                ParamValue::String(_) => "string",
-                ParamValue::Bytes(_) => "byte_array",
-                ParamValue::Bools(_) => "bool_array",
-                ParamValue::Integers(_) => "integer_array",
-                ParamValue::Doubles(_) => "double_array",
-                ParamValue::Strings(_) => "string_array",
-            };
-            Ok(Value::answer(vec![
-                ("node", Value::Str(node)),
-                ("name", Value::Str(name.clone())),
-                ("type", Value::Str(kind.into())),
-                ("value", Value::Str(value.to_text())),
-            ]))
-        }
-        _ => Err("--json is for crom param list and get".into()),
+    match answer(component, view, action, timeout)? {
+        Some(a) => Ok(a.json()),
+        None => Err("--json is for crom param list and get".into()),
     }
 }
 
@@ -214,32 +216,13 @@ pub fn run<S: Source>(
     action: &ParamAction,
     timeout: Duration,
 ) -> Result<String, String> {
+    if let Some(a) = answer(component, view, action, timeout)? {
+        return Ok(a.text());
+    }
     let resolve = |node: &str| crom_core::names::resolve("/", "crom", node).map_err(|e| e.to_string());
     let mut out = String::new();
     match action {
-        ParamAction::List { node: Some(node) } => {
-            let node = resolve(node)?;
-            for name in list(component, &node, timeout)? {
-                let _ = writeln!(out, "{name}");
-            }
-        }
-        ParamAction::List { node: None } => {
-            for node in nodes_with_parameters(view) {
-                let _ = writeln!(out, "{node}:");
-                match list(component, &node, timeout) {
-                    Ok(names) => names.iter().for_each(|name| {
-                        let _ = writeln!(out, "  {name}");
-                    }),
-                    Err(e) => {
-                        let _ = writeln!(out, "  ({e})");
-                    }
-                }
-            }
-        }
-        ParamAction::Get { node, name } => {
-            let value = get(component, &resolve(node)?, name, timeout)?;
-            let _ = writeln!(out, "{}", value.to_text());
-        }
+        ParamAction::List { .. } | ParamAction::Get { .. } => {}
         ParamAction::Set { node, name, value } => {
             let node = resolve(node)?;
             let value = ParamValue::from_text(value);
@@ -249,16 +232,13 @@ pub fn run<S: Source>(
         }
         ParamAction::Describe { node, names } => {
             let node = resolve(node)?;
-            let answer =
-                call(component, &node, "describe_parameters", "DescribeParameters", &names_request(names)?, timeout)?;
-            let mut r = Reader::new(&answer).map_err(bad_answer)?;
-            for _ in 0..r.count(1).map_err(bad_answer)? {
-                let d = wire::read_descriptor(&mut r).map_err(bad_answer)?;
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            for d in crom::manage::describe_parameters(component, &node, &names, timeout)? {
                 if d.type_code == 0 {
                     let _ = writeln!(out, "{}: not a parameter of {node}", d.name);
                     continue;
                 }
-                let _ = write!(out, "{}: {}", d.name, type_name(d.type_code));
+                let _ = write!(out, "{}: {}", d.name, crom::param::type_name(d.type_code));
                 if let Some((min, max)) = d.range {
                     let _ = write!(out, ", {min} to {max}");
                 }

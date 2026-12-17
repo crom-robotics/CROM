@@ -95,7 +95,7 @@ pub fn pid_runs(pid: u32) -> bool {
 
 /// Monotonic clock in nanoseconds.
 pub(crate) fn monotonic_ns() -> u64 {
-    u64::try_from(crate::sys::monotonic().as_nanos()).unwrap_or(u64::MAX)
+    crate::ns_of(crate::sys::monotonic())
 }
 
 /// Random value naming one incarnation of a slot.

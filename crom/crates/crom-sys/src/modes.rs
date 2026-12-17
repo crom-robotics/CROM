@@ -227,7 +227,7 @@ pub unsafe extern "C" fn crom_modes_history(
                 to: built.keep(&e.to)?,
                 cause: built.keep(&e.cause)?,
                 phase: phase(e.phase),
-                took_ns: i64::try_from(e.took.as_nanos()).unwrap_or(i64::MAX),
+                took_ns: crom::Duration::from(e.took).nanos(),
                 detail,
                 detail_count,
             };

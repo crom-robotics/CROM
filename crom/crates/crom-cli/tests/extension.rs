@@ -180,5 +180,5 @@ fn what_looks_at_the_system_says_it_as_json_too() {
     assert_eq!(v.get("components").unwrap().as_list().unwrap()[0].as_str(), Some("/talker"));
     // Where it is not offered, said.
     let out = run(&["daemon", "status", "--json"]);
-    assert!(String::from_utf8_lossy(&out.stderr).contains("--json is offered by the commands that look at"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("daemon status: unexpected argument '--json'"));
 }

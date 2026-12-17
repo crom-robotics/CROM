@@ -137,6 +137,13 @@ impl Value {
     }
 }
 
+/// `text` as a JSON string, quotes included: the one escape of the CLI.
+pub fn quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    string(text, &mut out);
+    out
+}
+
 fn string(s: &str, out: &mut String) {
     out.push('"');
     for c in s.chars() {

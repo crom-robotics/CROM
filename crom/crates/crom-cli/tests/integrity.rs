@@ -177,7 +177,10 @@ fn the_tools_say_what_is_signed_and_what_each_reader_refused() {
     assert_eq!(input.refused(), 3);
     let text = crom_cli::topic_info(&domain, "/cmd_vel").unwrap();
     assert!(text.contains(", signed, refused 3 in its process)"), "{text}");
-    let json = crom_cli::views::topic_info(&domain, "/cmd_vel").unwrap();
+    let json = {
+        use crom_cli::views::Answer as _;
+        crom_cli::views::TopicInfo::take(&domain, "/cmd_vel").unwrap().json()
+    };
     let subs = json.get("subscribers").and_then(|s| s.as_list()).unwrap();
     assert_eq!(subs[0].get("integrity"), Some(&crom_cli::json::Value::Bool(true)));
     assert_eq!(subs[0].get("refused"), Some(&crom_cli::json::Value::Int(3)));

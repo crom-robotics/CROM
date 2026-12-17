@@ -207,6 +207,67 @@ pub fn parameter_service<S: Source>(
     }
 }
 
+fn names_request(names: &[&str]) -> Result<Vec<u8>, crate::MessageError> {
+    let mut out = Vec::new();
+    let mut w = Writer::new(&mut out);
+    w.len(names.len())?;
+    names.iter().try_for_each(|name| w.string(name))?;
+    Ok(out)
+}
+
+/// The names of the parameters of `node`, all of them, as `component`; waits at most `timeout`.
+pub fn list_parameters<S: Source>(
+    component: &mut Component<S>,
+    node: &str,
+    timeout: Duration,
+) -> Result<Vec<String>, String> {
+    let unreadable = |e: crate::MessageError| format!("{node}: an answer that cannot be read: {}", e.0);
+    let mut request = Vec::new();
+    {
+        // No prefixes, and all the way down.
+        let mut w = Writer::new(&mut request);
+        w.u32(0);
+        w.u64(0);
+    }
+    let answer = parameter_service(component, node, "list_parameters", "ListParameters", &request, timeout)?;
+    let mut r = Reader::new(&answer).map_err(unreadable)?;
+    let count = r.count(4).map_err(unreadable)?;
+    (0..count).map(|_| r.string().map_err(unreadable)).collect()
+}
+
+/// The value of parameter `name` of `node`, as `component`; waits at most `timeout`.
+pub fn get_parameter<S: Source>(
+    component: &mut Component<S>,
+    node: &str,
+    name: &str,
+    timeout: Duration,
+) -> Result<ParamValue, String> {
+    let unreadable = |e: crate::MessageError| format!("{node}: an answer that cannot be read: {}", e.0);
+    let request = names_request(&[name]).map_err(unreadable)?;
+    let answer = parameter_service(component, node, "get_parameters", "GetParameters", &request, timeout)?;
+    let mut r = Reader::new(&answer).map_err(unreadable)?;
+    let value = match r.count(1).map_err(unreadable)? {
+        0 => None,
+        _ => wire::read_value(&mut r).map_err(unreadable)?,
+    };
+    value.ok_or_else(|| format!("{node} has no parameter called '{name}'"))
+}
+
+/// What `node` says of its parameters `names` (type, limits, read only, what it is for), as
+/// `component`; waits at most `timeout`. One it does not have comes with type 0.
+pub fn describe_parameters<S: Source>(
+    component: &mut Component<S>,
+    node: &str,
+    names: &[&str],
+    timeout: Duration,
+) -> Result<Vec<wire::Described>, String> {
+    let unreadable = |e: crate::MessageError| format!("{node}: an answer that cannot be read: {}", e.0);
+    let request = names_request(names).map_err(unreadable)?;
+    let answer = parameter_service(component, node, "describe_parameters", "DescribeParameters", &request, timeout)?;
+    let mut r = Reader::new(&answer).map_err(unreadable)?;
+    (0..r.count(1).map_err(unreadable)?).map(|_| wire::read_descriptor(&mut r).map_err(unreadable)).collect()
+}
+
 /// Gives `node` the parameters `values`, as `component`, in one request; waits at most
 /// `timeout`. Every value is judged by the component as when given any other way; the
 /// first it refuses is the error, with its reason.

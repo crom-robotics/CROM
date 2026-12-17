@@ -185,6 +185,8 @@ impl<S: Source> ComponentBuilder<S> {
     pub fn build(mut self) -> Result<Component<S>, Error> {
         let arguments = self.arguments.take().unwrap_or_else(|| std::env::args().collect());
         let given = self.name.clone();
+        // Read once: the node, its names and its parameters all take the same rules.
+        let arguments = crom_core::ros_args::parse(&arguments)?;
         let (namespace, name) = crate::param::node_remaps(&arguments, &self.name);
         if let Some(namespace) = namespace {
             self.namespace = namespace;
@@ -216,7 +218,7 @@ impl<S: Source> ComponentBuilder<S> {
         let node = names::node_fqn(&self.namespace, &self.name)?;
         // In a sealed system, only a component it has.
         crate::sealed::check(&domain, &node, None)?;
-        let params = Arc::new(ParamShared::new(node.clone(), &self.name, arguments.into_iter())?);
+        let params = Arc::new(ParamShared::new(node.clone(), &[given.as_str(), self.name.as_str()], &arguments)?);
         if crate::describe::requested() {
             crate::describe::component(&node, &params);
         }

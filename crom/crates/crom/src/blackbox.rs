@@ -213,7 +213,7 @@ impl Settings {
 
 /// How big a ring the domain asks for (its `.blackbox`), or the default.
 fn ring_bytes(domain: &Domain) -> Option<usize> {
-    let asked = std::env::var(VARIABLE).is_ok_and(|v| v == "1");
+    let asked = crom_shm::env::var_flag(VARIABLE, false);
     let settings = Settings::of(domain);
     let sealed = crate::sealed::of_domain(domain).ok().flatten().is_some_and(|s| s.blackbox);
     if settings.is_none() && !asked && !sealed {
@@ -405,9 +405,8 @@ pub mod disk {
     /// The file of an incident made at `wall_ns` by `cause` (a word):
     /// `<date>-<time>-<cause>.crombox`, in UTC, so that names sort by time.
     pub fn incident_name(wall_ns: i64, cause: &str) -> String {
-        let (y, mo, d, h, mi, s) = crate::describe::civil(u64::try_from(wall_ns).unwrap_or(0));
-        let ms = u64::try_from(wall_ns).unwrap_or(0) / 1_000_000 % 1000;
-        format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}.{ms:03}-{cause}.crombox")
+        let ms = crom_core::time::civil(wall_ns).milli;
+        format!("{}.{ms:03}-{cause}.crombox", crom_core::time::file_stem(wall_ns))
     }
 
     /// The pieces in `dir`, oldest first (`box-<n>.crombox`).

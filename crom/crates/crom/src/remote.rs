@@ -116,10 +116,7 @@ impl Silent {
 }
 
 fn ago_words(ago: Duration) -> String {
-    match ago.as_secs() {
-        s if s < 120 => format!("{s} s"),
-        s => format!("{} min", s / 60),
-    }
+    crom_core::units::human_duration(ago)
 }
 
 /// The `silent` lines that come before the pictures in the answer of a daemon.
@@ -265,8 +262,7 @@ fn find(domain: &Domain, node: &str) -> Result<(ControlInfo, String), Error> {
 
 // The full name `name` means for component `fqn`, as it resolves its own names.
 fn resolve_for(fqn: &str, name: &str) -> Result<String, Error> {
-    let (namespace, node) = fqn.rsplit_once('/').unwrap_or(("", fqn));
-    let namespace = if namespace.is_empty() { "/" } else { namespace };
+    let (namespace, node) = names::split_fqn(fqn).ok_or_else(|| Error::Name(names::NameError(fqn.to_string())))?;
     Ok(names::resolve(namespace, node, name)?)
 }
 
@@ -541,7 +537,7 @@ pub mod wire {
     }
 
     fn ns(d: Duration) -> u64 {
-        u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+        crom_shm::ns_of(d)
     }
 
     impl Request {

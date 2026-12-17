@@ -251,7 +251,7 @@ impl StatusWriter {
     /// Says that its step is stuck, and how long it had run; `None` when it ended after all.
     /// One store, no system call.
     pub fn set_stuck(&self, took: Option<std::time::Duration>) {
-        let ns = took.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX).max(1));
+        let ns = took.map_or(0, |d| crate::ns_of(d).max(1));
         self.word64(OFF_STUCK).store(ns, SeqCst);
     }
 

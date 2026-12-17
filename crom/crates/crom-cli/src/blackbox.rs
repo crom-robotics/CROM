@@ -16,6 +16,7 @@
 //! turning it on and off.
 
 use crate::json::Value;
+use crate::views::Answer as _;
 use crom::blackbox::{disk, Entry, Kind};
 use crom::DomainTable as _;
 use crom::{Domain, Level};
@@ -51,82 +52,21 @@ pub enum Request {
     Mark(String),
 }
 
-// Seconds or a duration with its unit: `30`, `30s`, `5m`, `2h`.
-fn duration(what: &str, v: Option<&&str>) -> Result<Duration, String> {
-    let v = v.ok_or(format!("{what} needs a duration (30s, 5m, 2h)"))?;
-    let (number, unit) = match v.find(|c: char| c.is_ascii_alphabetic()) {
-        Some(i) => v.split_at(i),
-        None => (*v, "s"),
-    };
-    let scale = match unit {
-        "s" => 1.0,
-        "m" => 60.0,
-        "h" => 3600.0,
-        _ => return Err(format!("{what} '{v}': the unit is s, m or h")),
-    };
-    number
-        .parse::<f64>()
-        .ok()
-        .filter(|n| n.is_finite() && *n > 0.0 && n * scale <= 30.0 * 86_400.0)
-        .map(|n| Duration::from_secs_f64(n * scale))
-        .ok_or(format!("{what} '{v}' is not a duration, up to 30 days"))
-}
-
-// A size with its unit: `16M`, `1G`, `512K`, or bytes.
-fn size(v: Option<&&str>) -> Result<u64, String> {
-    let v = v.ok_or("blackbox on: --size needs a size (16M, 1G)")?;
-    let (number, scale) = match v.chars().last() {
-        Some('K' | 'k') => (&v[..v.len() - 1], 1u64 << 10),
-        Some('M' | 'm') => (&v[..v.len() - 1], 1 << 20),
-        Some('G' | 'g') => (&v[..v.len() - 1], 1 << 30),
-        _ => (*v, 1),
-    };
-    number
-        .parse::<u64>()
-        .ok()
-        .and_then(|n| n.checked_mul(scale))
-        .filter(|n| (1 << 20..=64 << 30).contains(n))
-        .ok_or(format!("blackbox on: --size '{v}' is not a size from 1M to 64G"))
-}
-
 /// `crom blackbox ...` from its words.
 pub fn parse(words: &[&str]) -> Result<Request, String> {
-    match words {
-        ["on", rest @ ..] => {
-            let (mut size_asked, mut dir) = (None, None);
-            let mut it = rest.iter();
-            while let Some(word) = it.next() {
-                match *word {
-                    "--size" => size_asked = Some(size(it.next())?),
-                    "--dir" => dir = Some(PathBuf::from(it.next().ok_or("blackbox on: --dir needs a directory")?)),
-                    w => return Err(format!("blackbox on: unexpected argument '{w}'")),
-                }
-            }
-            Ok(Request::On { size: size_asked, dir })
-        }
-        ["off"] => Ok(Request::Off),
-        ["incidents"] => Ok(Request::Incidents),
-        ["show", name] => Ok(Request::Incident(name.to_string())),
-        ["show"] => Err("blackbox show: which incident? (crom blackbox incidents)".into()),
-        ["mark", why @ ..] if !why.is_empty() => Ok(Request::Mark(why.join(" "))),
-        ["mark"] => Err("blackbox mark: say why (crom blackbox mark \"the robot hit the door\")".into()),
-        rest => {
-            let (mut since, mut follow) = (Duration::from_secs(30), false);
-            let mut it = rest.iter();
-            while let Some(word) = it.next() {
-                match *word {
-                    "--since" => since = duration("blackbox: --since", it.next())?,
-                    "-f" | "--follow" => follow = true,
-                    w => {
-                        return Err(format!(
-                            "blackbox: expected on, off, incidents, show, mark, --since or -f, not '{w}'"
-                        ))
-                    }
-                }
-            }
-            Ok(Request::Show { since, follow })
-        }
-    }
+    from(&crate::grammar::read(&[&["blackbox"], words].concat())?)
+}
+
+/// What `crom blackbox` asks for, from what the grammar read.
+pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
+    Ok(match p.path.get(1).copied() {
+        Some("on") => Request::On { size: p.size("--size"), dir: p.text("--dir").map(PathBuf::from) },
+        Some("off") => Request::Off,
+        Some("incidents") => Request::Incidents,
+        Some("show") => Request::Incident(p.arg(0).unwrap_or_default().to_string()),
+        Some("mark") => Request::Mark(p.args.join(" ")),
+        _ => Request::Show { since: p.time("--since").unwrap_or(Duration::from_secs(30)), follow: p.has("-f") },
+    })
 }
 
 fn now_ns() -> i64 {
@@ -174,16 +114,8 @@ fn ring_from(ring: &BoxRing, mut at: u64) -> (Vec<Record>, u64) {
 
 /// One event in words: `<date time> [LEVEL] [who] <kind>: <text>`.
 pub fn line(e: &Entry) -> String {
-    let wall = u64::try_from(e.wall_ns).unwrap_or(0);
-    let (y, mo, d, h, mi, s) = crom::describe::civil(wall);
-    let ms = wall / 1_000_000 % 1000;
     let kind = e.kind.map_or("?", Kind::word);
-    format!(
-        "{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}.{ms:03}  [{}] [{}] {kind}: {}\n",
-        e.level.name(),
-        e.source,
-        e.text
-    )
+    format!("{}  [{}] [{}] {kind}: {}\n", crom_core::time::log_stamp(e.wall_ns), e.level.name(), e.source, e.text)
 }
 
 fn entry_json(e: &Entry) -> Value {
@@ -201,7 +133,7 @@ fn entry_json(e: &Entry) -> Value {
 
 // The events of the last `since`.
 fn recent(domain: &Domain, since: Duration) -> Vec<Entry> {
-    let from = now_ns().saturating_sub(i64::try_from(since.as_nanos()).unwrap_or(i64::MAX));
+    let from = now_ns().saturating_sub(crom_shm::signed_ns_of(since));
     let mut entries: Vec<Entry> = all(domain).iter().map(Entry::of).filter(|e| e.wall_ns >= from).collect();
     entries.sort_by_key(|e| (e.wall_ns, e.mono_ns));
     entries
@@ -225,20 +157,11 @@ fn incident_file(domain: &Domain, name: &str) -> Result<PathBuf, String> {
 /// `crom blackbox`, of `domain`.
 pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
     match request {
-        Request::Show { since, follow } => {
-            let entries = recent(domain, *since);
-            let mut out: String = entries.iter().map(line).collect();
-            if !follow {
-                if entries.is_empty() {
-                    out = if on(domain) {
-                        format!("nothing in the black box in the last {}\n", crom::describe::duration_text(*since))
-                    } else {
-                        "the black box is off (crom blackbox on, or blackbox: in the system file)\n".into()
-                    };
-                }
-                return Ok(out);
-            }
-            print!("{out}");
+        Request::Show { follow: false, .. } | Request::Incidents | Request::Incident(_) => {
+            Ok(answer(request, domain)?.text())
+        }
+        Request::Show { since, follow: true } => {
+            print!("{}", recent(domain, *since).iter().map(line).collect::<String>());
             follow_ring(domain)
         }
         Request::On { size, dir } => {
@@ -263,18 +186,6 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
             tell(domain);
             Ok(format!("the black box is off; what it kept stays in {}\n", disk::dir(domain).display()))
         }
-        Request::Incidents => {
-            let found = disk::incidents(&disk::dir(domain));
-            if found.is_empty() {
-                return Ok("no incidents kept\n".into());
-            }
-            Ok(found.iter().map(|p| incident_line(p)).collect())
-        }
-        Request::Incident(name) => {
-            let file = incident_file(domain, name)?;
-            let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-            Ok(disk::decode(&bytes).iter().map(|r| line(&Entry::of(r))).collect())
-        }
         Request::Mark(why) => {
             if !on(domain) {
                 return Err("the black box is off: nothing to mark (crom blackbox on)".into());
@@ -289,43 +200,102 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
 
 /// What `crom blackbox --json` says: the events, or the incidents.
 pub fn json(request: &Request, domain: &Domain) -> Result<Value, String> {
+    Ok(answer(request, domain)?.json())
+}
+
+/// What `crom blackbox`, `incidents` and `show` say, gathered once.
+pub enum BoxAnswer {
+    /// The events of the last `since`, and whether the box is on.
+    Events {
+        /// Whether it is on.
+        on: bool,
+        /// Where it keeps.
+        dir: PathBuf,
+        /// How far back.
+        since: Duration,
+        /// What it kept.
+        entries: Vec<Entry>,
+    },
+    /// The incidents kept: each file and its records.
+    Incidents(Vec<(PathBuf, Vec<Record>)>),
+    /// What one incident holds.
+    Incident(Vec<Entry>),
+}
+
+/// What `request` (show, incidents or one incident) finds in the box of `domain`.
+pub fn answer(request: &Request, domain: &Domain) -> Result<BoxAnswer, String> {
     match request {
-        Request::Show { since, follow: false } => Ok(Value::answer(vec![
-            ("on", Value::Bool(on(domain))),
-            ("dir", Value::Str(disk::dir(domain).display().to_string())),
-            ("events", Value::List(recent(domain, *since).iter().map(entry_json).collect())),
-        ])),
-        Request::Incidents => Ok(Value::answer(vec![(
-            "incidents",
-            Value::List(
-                disk::incidents(&disk::dir(domain))
-                    .iter()
-                    .map(|p| {
-                        let events = std::fs::read(p).map(|b| disk::decode(&b).len()).unwrap_or(0);
-                        Value::obj(vec![
-                            ("name", Value::Str(p.file_name().unwrap_or_default().to_string_lossy().into_owned())),
-                            ("path", Value::Str(p.display().to_string())),
-                            ("events", Value::Int(i64::try_from(events).unwrap_or(i64::MAX))),
-                        ])
-                    })
-                    .collect(),
-            ),
-        )])),
+        Request::Show { since, follow: false } => Ok(BoxAnswer::Events {
+            on: on(domain),
+            dir: disk::dir(domain),
+            since: *since,
+            entries: recent(domain, *since),
+        }),
+        Request::Incidents => Ok(BoxAnswer::Incidents(
+            disk::incidents(&disk::dir(domain))
+                .into_iter()
+                .map(|p| {
+                    let records = std::fs::read(&p).map(|b| disk::decode(&b)).unwrap_or_default();
+                    (p, records)
+                })
+                .collect(),
+        )),
         Request::Incident(name) => {
             let file = incident_file(domain, name)?;
             let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-            Ok(Value::answer(vec![(
-                "events",
-                Value::List(disk::decode(&bytes).iter().map(|r| entry_json(&Entry::of(r))).collect()),
-            )]))
+            Ok(BoxAnswer::Incident(disk::decode(&bytes).iter().map(Entry::of).collect()))
         }
         _ => Err("--json is offered by crom blackbox, blackbox incidents and blackbox show".into()),
     }
 }
 
-fn incident_line(p: &Path) -> String {
+impl crate::views::Answer for BoxAnswer {
+    fn text(&self) -> String {
+        match self {
+            BoxAnswer::Events { on: _, entries, .. } if !entries.is_empty() => entries.iter().map(line).collect(),
+            BoxAnswer::Events { on: true, since, .. } => {
+                format!("nothing in the black box in the last {}\n", crom_core::units::duration_text(*since))
+            }
+            BoxAnswer::Events { .. } => {
+                "the black box is off (crom blackbox on, or blackbox: in the system file)\n".into()
+            }
+            BoxAnswer::Incidents(found) if found.is_empty() => "no incidents kept\n".into(),
+            BoxAnswer::Incidents(found) => found.iter().map(|(p, records)| incident_line(p, records)).collect(),
+            BoxAnswer::Incident(entries) => entries.iter().map(line).collect(),
+        }
+    }
+
+    fn json(&self) -> Value {
+        match self {
+            BoxAnswer::Events { on, dir, entries, .. } => Value::answer(vec![
+                ("on", Value::Bool(*on)),
+                ("dir", Value::Str(dir.display().to_string())),
+                ("events", Value::List(entries.iter().map(entry_json).collect())),
+            ]),
+            BoxAnswer::Incidents(found) => Value::answer(vec![(
+                "incidents",
+                Value::List(
+                    found
+                        .iter()
+                        .map(|(p, records)| {
+                            Value::obj(vec![
+                                ("name", Value::Str(p.file_name().unwrap_or_default().to_string_lossy().into_owned())),
+                                ("path", Value::Str(p.display().to_string())),
+                                ("events", Value::Int(i64::try_from(records.len()).unwrap_or(i64::MAX))),
+                            ])
+                        })
+                        .collect(),
+                ),
+            )]),
+            BoxAnswer::Incident(entries) => {
+                Value::answer(vec![("events", Value::List(entries.iter().map(entry_json).collect()))])
+            }
+        }
+    }
+}
+
+fn incident_line(p: &Path, records: &[Record]) -> String {
     let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let records = std::fs::read(p).map(|b| disk::decode(&b)).unwrap_or_default();
     // What made it: the gravest event of the cause it is named after, the last of them.
     let cause = name.rsplit_once('-').map_or("", |(_, c)| c.trim_end_matches(".crombox"));
     let what = records

@@ -163,7 +163,7 @@ pub fn cromd_script(system: &System, machine: &Machine) -> String {
 }
 
 // How a unit is scheduled and limited.
-fn scheduling(realtime: Option<u32>, nice: Option<i32>, cpus: &[u32], memory: Option<&String>) -> String {
+fn scheduling(realtime: Option<u32>, nice: Option<i32>, cpus: &[u32], memory: Option<u64>) -> String {
     let mut out = String::new();
     if let Some(priority) = realtime {
         out.push_str(&format!("CPUSchedulingPolicy=fifo\nCPUSchedulingPriority={priority}\nLimitRTPRIO={priority}\n"));
@@ -176,7 +176,8 @@ fn scheduling(realtime: Option<u32>, nice: Option<i32>, cpus: &[u32], memory: Op
         out.push_str(&format!("CPUAffinity={}\n", cpus.join(" ")));
     }
     if let Some(memory) = memory {
-        out.push_str(&format!("MemoryMax={memory}\n"));
+        // systemd reads K, M, G and T as powers of 1024, as CROM does.
+        out.push_str(&format!("MemoryMax={}\n", crom_core::units::size_text(memory)));
     }
     out
 }
@@ -199,7 +200,7 @@ pub fn cromd_unit(system: &System, machine: &Machine) -> String {
         target = target_name(system),
         root = unit_root(machine),
     );
-    out.push_str(&scheduling(c.realtime, c.nice, &c.cpus, c.memory.as_ref()));
+    out.push_str(&scheduling(c.realtime, c.nice, &c.cpus, c.memory));
     out
 }
 
@@ -233,7 +234,7 @@ pub fn process_unit(system: &System, machine: &Machine, process: &Process) -> St
         let limit = format!("StartLimitBurst={}\nStartLimitIntervalSec={}\n", p.max + 1, p.within.as_secs());
         out = out.replacen("\n\n[Service]", &format!("\n{limit}\n[Service]"), 1);
     }
-    out.push_str(&scheduling(process.realtime, process.nice, &process.cpus, process.memory.as_ref()));
+    out.push_str(&scheduling(process.realtime, process.nice, &process.cpus, process.memory));
     out
 }
 

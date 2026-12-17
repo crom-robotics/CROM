@@ -15,10 +15,11 @@
 //! `crom mode` (D-105): the modes of the system in the domain, the one it is in, a change
 //! asked of its daemon, and their history.
 
+use crate::views::Answer as _;
 use crom::modes::{Event, Phase, Status, Table};
 use crom::Domain;
 use crom::DomainTable as _;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// What `crom mode` is asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,69 +60,24 @@ pub enum Request {
 
 /// `crom mode ...` from its words.
 pub fn parse(words: &[&str]) -> Result<Request, String> {
-    let seconds = |what: &str, v: Option<&&str>| {
-        let v = v.ok_or(format!("{what} needs seconds"))?;
-        v.parse::<f64>()
-            .ok()
-            .filter(|s| s.is_finite() && *s > 0.0 && *s <= 600.0)
-            .map(Duration::from_secs_f64)
-            .ok_or(format!("{what} '{v}' is not seconds, up to 600"))
-    };
-    // `--machine M` anywhere for show, set and log.
-    let mut machine = None;
-    let mut rest: Vec<&str> = Vec::new();
-    let mut it = words.iter();
-    while let Some(word) = it.next() {
-        if *word == "--machine" {
-            machine = Some(it.next().ok_or("mode: --machine needs the name of a machine")?.to_string());
-        } else {
-            rest.push(word);
+    from(&crate::grammar::read(&[&["mode"], words].concat())?)
+}
+
+/// What `crom mode` asks for, from what the grammar read.
+pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
+    let machine = p.text("--machine").map(str::to_string);
+    Ok(match p.path.get(1).copied() {
+        Some("clear") => Request::Clear,
+        Some("load") => Request::Load {
+            file: p.arg(0).map(std::path::PathBuf::from),
+            timeout: p.time("--timeout").unwrap_or(Duration::from_secs(10)),
+        },
+        Some("set") => {
+            Request::Set { machine, mode: p.arg(0).unwrap_or_default().to_string(), timeout: p.time("--timeout") }
         }
-    }
-    let words = rest.as_slice();
-    if machine.is_some() && matches!(words.first(), Some(&"load" | &"clear")) {
-        return Err("mode: load and clear are for this machine (crom deploy gives a robot its modes)".into());
-    }
-    match words {
-        [] => Ok(Request::Show { machine }),
-        ["clear"] => Ok(Request::Clear),
-        ["load", rest @ ..] => {
-            let (mut file, mut timeout) = (None, Duration::from_secs(10));
-            let mut it = rest.iter();
-            while let Some(word) = it.next() {
-                match *word {
-                    "--timeout" => timeout = seconds("mode load: --timeout", it.next())?,
-                    w if !w.starts_with('-') && file.is_none() => file = Some(std::path::PathBuf::from(w)),
-                    w => return Err(format!("mode load: unexpected argument '{w}'")),
-                }
-            }
-            Ok(Request::Load { file, timeout })
-        }
-        ["set", rest @ ..] => {
-            let (mut mode, mut timeout) = (None, None);
-            let mut it = rest.iter();
-            while let Some(word) = it.next() {
-                match *word {
-                    "--timeout" => timeout = Some(seconds("mode set: --timeout", it.next())?),
-                    w if !w.starts_with('-') && mode.is_none() => mode = Some(w.to_string()),
-                    w => return Err(format!("mode set: unexpected argument '{w}'")),
-                }
-            }
-            Ok(Request::Set { machine, mode: mode.ok_or("mode set: which mode?")?, timeout })
-        }
-        ["log", rest @ ..] => {
-            let (mut all, mut follow) = (false, false);
-            for word in rest {
-                match *word {
-                    "--all" => all = true,
-                    "-f" | "--follow" => follow = true,
-                    w => return Err(format!("mode log: unexpected argument '{w}'")),
-                }
-            }
-            Ok(Request::Log { machine, all, follow })
-        }
-        [w, ..] => Err(format!("mode: expected load, set, log or clear, not '{w}'")),
-    }
+        Some("log") => Request::Log { machine, all: p.has("--all"), follow: p.has("-f") },
+        _ => Request::Show { machine },
+    })
 }
 
 /// The daemon sleeps until something changes (D-96): told now.
@@ -135,25 +91,73 @@ fn daemon_runs(domain: &Domain) -> bool {
     crom_shm::FileLock::is_held(&domain.daemon_lock()).unwrap_or(false)
 }
 
+/// `crom mode` and `crom mode log`: the modes of each machine that has them (this one, or
+/// through the daemons), what its daemon says, and its changes when asked for.
+pub struct ModesAnswer {
+    /// The machines and their modes.
+    pub looks: Vec<crom::modes::Look>,
+    /// They are this machine's.
+    pub local: bool,
+    /// A daemon serves this domain.
+    pub daemon: bool,
+    /// The changes are asked for.
+    pub log: bool,
+}
+
+/// The modes of `machine`, or of this machine if it has them and none is named, or of every
+/// machine that has; with the last 20 changes (all with `Some(true)`) when `log` is said.
+pub fn answer(domain: &Domain, machine: Option<&str>, log: Option<bool>) -> Result<ModesAnswer, String> {
+    let host = crom::remote::machine_label(None);
+    let here = if machine.is_none() { crom::modes::Look::here(domain, &host, log.is_some()) } else { None };
+    let local = here.is_some();
+    let mut looks = match here {
+        Some(look) => vec![look],
+        None => crom::remote::modes(domain, machine, log.is_some())?,
+    };
+    if looks.is_empty() {
+        return Err(match machine {
+            Some(m) => format!("{m} has no modes"),
+            None => "no modes in this domain, here or on another machine (crom mode load)".into(),
+        });
+    }
+    if log == Some(false) {
+        for l in &mut looks {
+            let skip = l.log.len().saturating_sub(20);
+            l.log.drain(..skip);
+        }
+    }
+    Ok(ModesAnswer { looks, local, daemon: daemon_runs(domain), log: log.is_some() })
+}
+
+impl crate::views::Answer for ModesAnswer {
+    fn text(&self) -> String {
+        let mut out = String::new();
+        for l in &self.looks {
+            if !self.local {
+                out.push_str(&format!("{}:\n", l.host));
+            }
+            if !self.log {
+                out.push_str(&show(&l.table, l.status.as_ref(), self.daemon || !self.local));
+            } else if l.log.is_empty() && self.local {
+                out.push_str("no changes of mode yet\n");
+            } else {
+                out.extend(l.log.iter().map(event_line));
+            }
+        }
+        out
+    }
+
+    fn json(&self) -> crate::json::Value {
+        crate::views::modes_json(&self.looks, self.log)
+    }
+}
+
 /// `crom mode`, of `domain`. What it says, or why not; a change that failed is an error.
 pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
     // Without modes here, or for another machine: through the daemon, from whoever has them.
     let local = Table::read(domain)?.is_some();
     match request {
-        Request::Show { machine } if machine.is_some() || !local => {
-            let looks = crom::remote::modes(domain, machine.as_deref(), false)?;
-            if looks.is_empty() {
-                return Err(match machine {
-                    Some(m) => format!("{m} has no modes"),
-                    None => "no modes in this domain, here or on another machine (crom mode load)".into(),
-                });
-            }
-            Ok(looks.iter().map(|l| format!("{}:\n{}", l.host, show(&l.table, l.status.as_ref(), true))).collect())
-        }
-        Request::Show { .. } => {
-            let table = Table::read(domain)?.ok_or("no modes in this domain (crom mode load)")?;
-            Ok(show(&table, Status::read(domain).as_ref(), daemon_runs(domain)))
-        }
+        Request::Show { machine } => Ok(answer(domain, machine.as_deref(), None)?.text()),
         Request::Clear => {
             Table::remove(domain).map_err(|e| format!("cannot take the modes away: {e}"))?;
             tell(domain);
@@ -179,23 +183,8 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
             };
             Ok(format!("{report}{}{next}", show(&table, None, false)))
         }
-        Request::Set { machine, mode, timeout } if machine.is_some() || !local => {
-            set_there(domain, machine.as_deref(), mode, *timeout)
-        }
-        Request::Set { mode, timeout, .. } => set(domain, mode, *timeout),
-        Request::Log { machine, all, follow: false } if machine.is_some() || !local => {
-            let looks = crom::remote::modes(domain, machine.as_deref(), true)?;
-            if looks.is_empty() {
-                return Err("no modes in this domain, here or on another machine".into());
-            }
-            let mut out = String::new();
-            for l in &looks {
-                let skip = if *all { 0 } else { l.log.len().saturating_sub(20) };
-                out.push_str(&format!("{}:\n", l.host));
-                out.extend(l.log[skip..].iter().map(event_line));
-            }
-            Ok(out)
-        }
+        Request::Set { machine, mode, timeout } => set(domain, machine.as_deref(), local, mode, *timeout),
+        Request::Log { machine, all, follow: false } => Ok(answer(domain, machine.as_deref(), Some(*all))?.text()),
         Request::Log { machine, follow: true, .. } if machine.is_some() || !local => {
             Err("mode log -f follows the modes of this machine; of another, crom mode log --machine M".into())
         }
@@ -215,70 +204,39 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
     }
 }
 
-fn set(domain: &Domain, mode: &str, timeout: Option<Duration>) -> Result<String, String> {
-    let table = Table::read(domain)?.ok_or("no modes in this domain (crom mode load)")?;
-    if table.mode(mode).is_none() {
-        let names: Vec<&str> = table.modes.iter().map(|m| m.name.as_str()).collect();
-        return Err(format!("no mode '{mode}' (there are: {})", names.join(", ")));
-    }
-    if !daemon_runs(domain) {
-        return Err(format!(
-            "no cromd serves domain {}: modes are changed by it, start a component first",
-            domain.id()
-        ));
-    }
-    // Above what was asked before and what was answered: the highest wins.
-    let number = crom::modes::ask(domain, mode, &format!("crom mode set ({})", who()))?;
-    let patience = timeout.unwrap_or(table.within + Duration::from_secs(2));
-    let until = Instant::now() + patience;
-    loop {
-        if let Some(done) = outcome(Status::read(domain).as_ref(), mode, number) {
-            return done;
+// A change, asked and followed as every program does it (`crom::modes::set_and_wait`); one of
+// another machine is said with its name.
+fn set(
+    domain: &Domain,
+    machine: Option<&str>,
+    local: bool,
+    mode: &str,
+    timeout: Option<Duration>,
+) -> Result<String, String> {
+    if local && machine.is_none() {
+        let table = Table::read(domain)?.ok_or("no modes in this domain (crom mode load)")?;
+        if table.mode(mode).is_none() {
+            let names: Vec<&str> = table.modes.iter().map(|m| m.name.as_str()).collect();
+            return Err(format!("no mode '{mode}' (there are: {})", names.join(", ")));
         }
-        if Instant::now() >= until {
-            return Err(format!("{mode}: not reached in {patience:?} (crom mode says how it stands)"));
+        // A program's request waits for a daemon; the command says at once there is none.
+        if !daemon_runs(domain) {
+            return Err(format!(
+                "no cromd serves domain {}: modes are changed by it, start a component first",
+                domain.id()
+            ));
         }
-        std::thread::sleep(Duration::from_millis(20));
     }
-}
-
-// How a change asked as `number` ended, once it did.
-fn outcome(status: Option<&Status>, mode: &str, number: u64) -> Option<Result<String, String>> {
-    let status = status.filter(|s| s.number >= number)?;
-    if status.number > number {
-        return Some(Err(format!("another change was asked meanwhile (to {})", status.asked)));
-    }
-    match status.phase {
-        Phase::Reached if status.asked == mode => Some(Ok(format!("{mode}: reached\n"))),
-        // It failed, and the safe mode was reached instead.
-        Phase::Reached => Some(Err(format!("{mode}: not reached: in {} ({})", status.asked, status.cause))),
-        Phase::Failed => {
-            let mut out = format!("{mode}: failed ({})\n", status.cause);
-            for line in &status.missing {
-                out.push_str(&format!("  {line}\n"));
-            }
-            Some(Err(out.trim_end().to_string()))
-        }
-        Phase::Changing => None,
-    }
-}
-
-// A change asked of the daemon of another machine, followed through the daemon of this one.
-fn set_there(domain: &Domain, machine: Option<&str>, mode: &str, timeout: Option<Duration>) -> Result<String, String> {
-    let (host, number) = crom::remote::mode_set(domain, machine, mode, &format!("crom mode set ({})", who()))?;
-    let start = Instant::now();
-    loop {
-        let look = crom::remote::modes(domain, Some(&host), false)?.into_iter().next();
-        let patience = timeout.unwrap_or_else(|| {
-            look.as_ref().map_or(Duration::from_secs(2), |l| l.table.within) + Duration::from_secs(3)
-        });
-        if let Some(done) = outcome(look.as_ref().and_then(|l| l.status.as_ref()), mode, number) {
-            return done.map(|text| format!("{host}: {text}")).map_err(|why| format!("{host}: {why}"));
-        }
-        if start.elapsed() >= patience {
-            return Err(format!("{host}: {mode}: not reached in {patience:?} (crom mode --machine {host})"));
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    let by = format!("crom mode set ({})", who());
+    let named = |host: &str, text: String| if local && machine.is_none() { text } else { format!("{host}: {text}") };
+    let (host, outcome) =
+        crom::modes::set_and_wait(domain, machine, mode, &by, timeout).map_err(|e| match machine {
+            Some(m) => format!("{m}: {e}"),
+            None => e,
+        })?;
+    match outcome {
+        crom::modes::Outcome::Reached => Ok(format!("{}\n", named(&host, outcome.text(mode)))),
+        _ => Err(named(&host, outcome.text(mode))),
     }
 }
 
@@ -345,7 +303,7 @@ pub fn event_line(e: &Event) -> String {
     let took = e.took.as_secs_f64() * 1e3;
     let mut line = format!(
         "{}  {} -> {}  {}  {} in {took:.0} ms\n",
-        crate::bag::date_text(u64::try_from(e.wall_ns).unwrap_or(0)),
+        crom_core::time::date_text(e.wall_ns),
         e.from.as_deref().unwrap_or("(none)"),
         e.to,
         e.cause,

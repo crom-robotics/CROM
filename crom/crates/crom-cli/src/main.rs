@@ -15,9 +15,9 @@
 //! The `crom` command.
 
 use crom::{Component, Domain};
+use crom_cli::views::Answer as _;
 use crom_cli::{
     monitor, node_list, parse, topic_echo, topic_hz, topic_info, topic_list, Command, GraphMode, TraceAction, View,
-    USAGE,
 };
 use crom_idl::{Registry, ShareDirs};
 use std::io::Write;
@@ -42,12 +42,21 @@ fn run() -> Result<(), String> {
     if let Some(path) = args.first().and_then(|name| crom_cli::extension::find(name)) {
         return Err(crom_cli::extension::run(&path, &args[1..]));
     }
-    // `--json` on the commands that look at the system (D-107; `ps` and `top` take their own).
-    let json = args.iter().any(|a| a == "--json") && takes_json(&args)?;
-    let args: Vec<String> = if json { args.into_iter().filter(|a| a != "--json").collect() } else { args };
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    // `crom <command> --help`: its forms, from the grammar.
+    let asked_help = words.iter().take_while(|w| **w != "--").any(|w| matches!(*w, "--help" | "-h"));
+    if asked_help && words.len() > 1 {
+        let wanted: Vec<&str> = words.iter().copied().filter(|w| !matches!(*w, "--help" | "-h")).collect();
+        if let Some(help) = crom_cli::grammar::help_for(&wanted) {
+            print!("{help}");
+            return Ok(());
+        }
+    }
+    // `--json` where the grammar offers it (D-107; `ps`, `top` and `trace` take it themselves).
+    let json = crom_cli::grammar::takes_json(&words) && !matches!(words.first(), Some(&("ps" | "top" | "trace")));
     let command = parse(&args)?;
     if command == Command::Help {
-        print!("{USAGE}{}", crom_cli::extension::help());
+        print!("{}{}", crom_cli::usage(), crom_cli::extension::help());
         return Ok(());
     }
     // Deploying reads files and talks to machines: no domain here.
@@ -55,16 +64,11 @@ fn run() -> Result<(), String> {
         return crom_cli::deploy::run(request, &mut std::io::stdout());
     }
     // Checking reads files and runs processes on their own; --live looks at the domain.
-    if let (true, Command::Check(request)) = (json, &command) {
-        let (answer, errors) = crom_cli::views::check(request)?;
-        print!("{}", answer.line());
-        return if errors == 0 { Ok(()) } else { Err("check: the system does not fit together".to_string()) };
-    }
     if let Command::Check(request) = &command {
         let domain = if request.live { Some(Domain::from_env().map_err(|e| e.to_string())?) } else { None };
-        let (text, errors) = crom_cli::check::run(request, domain.as_ref())?;
-        print!("{text}");
-        return if errors == 0 { Ok(()) } else { Err("check: the system does not fit together".to_string()) };
+        let answer = crom_cli::check::answer(request, domain.as_ref())?;
+        print!("{}", if json { answer.json().line() } else { answer.text() });
+        return if answer.errors() == 0 { Ok(()) } else { Err("check: the system does not fit together".to_string()) };
     }
     // A terminal that sees a robot: of this computer, no domain of its own (D-97).
     match &command {
@@ -102,11 +106,11 @@ fn run() -> Result<(), String> {
     };
     if json {
         let answer = match &command {
-            Command::TopicList { .. } => crom_cli::views::topic_list(&domain)?,
-            Command::TopicInfo { topic } => crom_cli::views::topic_info(&domain, topic)?,
+            Command::TopicList { with_types } => crom_cli::views::TopicList::take(&domain, *with_types)?.json(),
+            Command::TopicInfo { topic } => crom_cli::views::TopicInfo::take(&domain, topic)?.json(),
             Command::Graph { .. } => crom_cli::views::graph(&View::take_all(&domain)?),
-            Command::Clock => crom_cli::views::clock(&domain)?,
-            Command::LifecycleList => crom_cli::views::lifecycle_list(&View::take(&domain)?),
+            Command::Clock => crom_cli::views::ClockAnswer::take(&domain)?.json(),
+            Command::LifecycleList => crom_cli::views::LifecycleList::of(&View::take(&domain)?).json(),
             Command::LifecycleGet { node } => {
                 let node = crom_core::names::resolve("/", "crom", node).map_err(|e| e.to_string())?;
                 crom_cli::views::lifecycle_get(&View::take(&domain)?, &node)?
@@ -115,10 +119,10 @@ fn run() -> Result<(), String> {
                 crom_cli::param::run_json(&mut component()?, &View::take(&domain)?, action, *timeout)?
             }
             Command::Mode(crom_cli::mode::Request::Show { machine }) => {
-                crom_cli::views::modes(&domain, machine.as_deref(), false)?
+                crom_cli::mode::answer(&domain, machine.as_deref(), None)?.json()
             }
-            Command::Mode(crom_cli::mode::Request::Log { machine, .. }) => {
-                crom_cli::views::modes(&domain, machine.as_deref(), true)?
+            Command::Mode(crom_cli::mode::Request::Log { machine, all, .. }) => {
+                crom_cli::mode::answer(&domain, machine.as_deref(), Some(*all))?.json()
             }
             Command::Blackbox(request) => crom_cli::blackbox::json(request, &domain)?,
             _ => return Err("--json is not offered by this command".into()),
@@ -284,8 +288,8 @@ fn run() -> Result<(), String> {
         Command::BagInfo { file } => print!("{}", crom_cli::bag::info(&file)?.report(&file)),
         Command::BagRecord { out, topics, all, duration } => {
             use crom_cli::bag;
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-            let out = out.unwrap_or_else(|| bag::default_name(u64::try_from(now).unwrap_or(0)));
+            let now = crom_shm::system_now_ns();
+            let out = out.unwrap_or_else(|| bag::default_name(now));
             // Ctrl-C ends the recording in order: the file is closed.
             crom::shutdown::install().map_err(|e| e.to_string())?;
             let mut registry = Registry::new(ShareDirs::from_env());
@@ -335,23 +339,5 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("crom: {e}");
         std::process::exit(1);
-    }
-}
-
-// Whether the command of `args` says what it says as JSON with `--json` (D-107): the commands
-// that look at the system. `ps` and `top` take the flag themselves; any other is told.
-fn takes_json(args: &[String]) -> Result<bool, String> {
-    let words: Vec<&str> = args.iter().map(String::as_str).filter(|a| *a != "--json").collect();
-    match words.as_slice() {
-        ["ps", ..] | ["top", ..] => Ok(false),
-        ["topic", "list", ..] | ["topic", "info", ..] | ["graph", ..] | ["clock"] | ["check", ..] => Ok(true),
-        ["lifecycle", "list"] | ["lifecycle", "get", ..] | ["param", "list", ..] | ["param", "get", ..] => Ok(true),
-        ["mode"] | ["mode", "--machine", _] | ["mode", "log", ..] | ["mode", "--machine", _, "log", ..] => Ok(true),
-        ["blackbox"] | ["blackbox", "--since", ..] | ["blackbox", "incidents"] | ["blackbox", "show", _] => Ok(true),
-        _ => Err(format!(
-            "--json is offered by the commands that look at the system (ps, top, topic list|info, graph, clock, \
-             mode, mode log, blackbox, blackbox incidents|show, lifecycle list|get, param list|get, check), not by '{}'",
-            words.join(" ")
-        )),
     }
 }

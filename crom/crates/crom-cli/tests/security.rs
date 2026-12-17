@@ -204,7 +204,7 @@ fn bad_arguments_are_refused() {
     let d = Dir::new("args");
     let out = crom(&d.0, &["on"], false);
     assert!(!out.status.success());
-    assert!(text(&out).contains("expected enable, disable or status"), "{}", text(&out));
+    assert!(text(&out).contains("security: expected enable, disable, status, not 'on'"), "{}", text(&out));
 }
 
 // A router from the router configuration on a free port, a member from the session one, and

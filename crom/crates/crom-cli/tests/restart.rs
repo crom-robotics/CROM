@@ -173,7 +173,7 @@ fn crom_restart_reads_its_words() {
         Ok(Request::Load { file: Some("s.yaml".into()), timeout: Duration::from_secs(3) })
     );
     assert!(parse(&["load", "--timeout", "0"]).is_err());
-    assert!(parse(&["now"]).unwrap_err().contains("expected load or clear"));
+    assert!(parse(&["now"]).unwrap_err().contains("restart: expected load, clear, not 'now'"));
     let nothing =
         Domain::with_dir(4, std::env::temp_dir().join(format!("crom-restart-none-{}", std::process::id()))).unwrap();
     assert!(crom_cli::restart::run(&Request::Show, &nothing).unwrap_err().contains("crom restart load"));

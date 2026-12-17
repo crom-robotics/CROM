@@ -48,10 +48,36 @@ it back); its exit is the exit of `crom`. `crom help` lists the extensions, each
 first line of what `crom-foo --help` says, and the completion of the shell knows them.
 `crom_examples` installs `crom-hello`, a few lines of Python.
 
-The commands that look at the system say what they say as JSON with `--json`, one object per
-answer with `"version"` (the version of its format, 1) and the same content as the text:
-`ps`, `top`, `topic list`, `topic info`, `graph`, `clock`, `mode`, `mode log`, `lifecycle list`,
-`lifecycle get`, `param list`, `param get`, `check`. Any other command says it does not offer it.
+The commands that look at the system say what they say as JSON with `--json`: one object per
+answer, with `"version"` (the version of its format, 1). The text and the JSON of a command
+come from the same answer, so they always say the same things. The commands that take it are
+`ps`, `top` (with `"machines"`, as its text has them), `graph`, `clock`, `mode`, `mode log`,
+`blackbox`, `check`, `trace stats` (`{"version", "spans": [...]}`) and:
+- `topic list`, `topic info`;
+- `lifecycle list`, `lifecycle get`;
+- `param list`, `param get`;
+- `blackbox incidents`, `blackbox show`.
+
+Any other command refuses `--json` as it refuses any flag it does not take.
+
+`crom help` lists every command. `crom <command> --help` shows only that command and the ones
+under it (`crom mode --help`). Both are made from the same table the command line is read
+with, and so is the completion of the shell, so they cannot disagree.
+
+## Times, sizes and yes/no
+
+The command line, the system file, descriptions and the `CROM_*` variables all read them the
+same way. Letter case does not matter.
+
+- **Times:** a number and `ns`, `us`, `ms`, `s`, `m` or `min`, or `h` (`500ms`, `0.5s`, `5min`).
+  On the command line and in variables, a number alone is seconds (`--timeout 2`). In files
+  the unit must be written.
+- **Sizes:** a number and `B`, `K`, `M`, `G` or `T`, or `KiB`, `MiB`, `GiB`, `TiB`. These are
+  always powers of 1024 (`512K`, `16M`, `1.5GiB`). A number alone is bytes. `KB` and `MB` are
+  refused because they are ambiguous.
+- **Yes/no:** `true`/`false`, `on`/`off`, `yes`/`no`, `1`/`0`.
+
+A value that cannot be read is refused, and the message names the range it must be in.
 
 ## Two kinds of information
 

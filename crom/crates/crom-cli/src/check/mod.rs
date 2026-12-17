@@ -39,22 +39,7 @@ const ALWAYS_MULTI: [&str; 2] = ["/tf", "/tf_static"];
 
 /// A duration as descriptions and systems write it: `30ms`, `1500us`, `2s`, `0.5s`, `100ns`.
 pub fn duration(text: &str) -> Result<Duration, String> {
-    let text = text.trim();
-    let bad = || format!("'{text}' is not a duration (as 30ms, 1500us, 2s)");
-    let at = text.find(|c: char| c.is_ascii_alphabetic()).ok_or_else(bad)?;
-    let (number, unit) = text.split_at(at);
-    let scale = match unit {
-        "ns" => 1e-9,
-        "us" => 1e-6,
-        "ms" => 1e-3,
-        "s" => 1.0,
-        _ => return Err(bad()),
-    };
-    let number: f64 = number.trim().parse().map_err(|_| bad())?;
-    if !number.is_finite() || number < 0.0 || number * scale > 1e9 {
-        return Err(bad());
-    }
-    Ok(Duration::from_secs_f64(number * scale))
+    crom_core::units::duration(text, crom_core::units::Bare::Refused)
 }
 
 /// A duration as `crom check` says it.
@@ -157,8 +142,7 @@ impl Component {
 // The node name of a key of a file: `controller` is `/controller`.
 fn node_name(key: &str) -> Option<String> {
     let name = if key.starts_with('/') { key.to_string() } else { format!("/{key}") };
-    let (ns, node) = name.rsplit_once('/')?;
-    crom_core::names::node_fqn(if ns.is_empty() { "/" } else { ns }, node).ok()
+    crom_core::names::split_fqn(&name).is_some().then_some(name)
 }
 
 fn scalar(node: &Yaml) -> Option<String> {
@@ -742,10 +726,7 @@ fn daemon_priorities(setup: &Setup) -> Vec<Finding> {
         let mut below: Vec<String> = Vec::new();
         for c in setup.components.iter().filter(|c| c.machine.as_deref() == Some(machine.as_str())) {
             for cycle in c.cycles.iter().filter(|c| c.realtime) {
-                let theirs = u32::try_from(crom_shm::rt::priority_for(
-                    u64::try_from(cycle.deadline.as_nanos()).unwrap_or(u64::MAX),
-                ))
-                .unwrap_or(0);
+                let theirs = u32::try_from(crom_shm::rt::priority_for(crom_shm::ns_of(cycle.deadline))).unwrap_or(0);
                 if *priority >= theirs {
                     below.push(format!("{} ({theirs}, by its {} deadline)", c.fqn, duration_text(cycle.deadline)));
                 }
@@ -926,7 +907,7 @@ fn chain_finding(
             problems.push(format!("{name} has no cycle: its time cannot be bounded"));
             continue;
         };
-        let activity = y.name.as_ref().map_or_else(|| name.clone(), |n| format!("{name}:{n}"));
+        let activity = crom_core::names::Activity::name(name, y.name.as_deref());
         // The first stage follows whoever writes its input.
         let first = before_stage.is_none();
         if first {
@@ -1056,25 +1037,18 @@ impl Default for Request {
 
 /// Reads the arguments after `check`.
 pub fn parse_args(args: &[&str]) -> Result<Request, String> {
-    let mut r = Request::default();
-    let mut it = args.iter();
-    while let Some(word) = it.next() {
-        match *word {
-            "--file" => r.file = Some(it.next().ok_or("check: --file needs a file")?.into()),
-            "--live" => r.live = true,
-            "--seal" => r.seal = Some(it.next().ok_or("check: --seal needs the file to write")?.into()),
-            "--timeout" => {
-                r.timeout = it
-                    .next()
-                    .and_then(|s| s.parse::<f64>().ok())
-                    .filter(|s| s.is_finite() && *s > 0.0 && *s <= 3600.0)
-                    .map(Duration::from_secs_f64)
-                    .ok_or("check: --timeout needs seconds, from more than 0 to 3600")?
-            }
-            w if w.starts_with('-') => return Err(format!("check: unexpected argument '{w}'")),
-            w => r.descriptions.push(w.into()),
-        }
-    }
+    from(&crate::grammar::read(&[&["check"], args].concat())?)
+}
+
+/// What `crom check` asks for, from what the grammar read.
+pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
+    let r = Request {
+        file: p.text("--file").map(Into::into),
+        descriptions: p.args.iter().map(Into::into).collect(),
+        live: p.has("--live"),
+        timeout: p.time("--timeout").unwrap_or(collect::TIMEOUT),
+        seal: p.text("--seal").map(Into::into),
+    };
     if r.live && r.seal.is_some() {
         return Err("check: a running domain is not sealed from what it shows: --seal checks the processes".into());
     }
@@ -1105,7 +1079,7 @@ fn setup_of(system: Option<&crate::deploy::system::System>) -> Setup {
             }
             for p in &m.processes {
                 setup.machines.processes.insert((m.name.clone(), p.name.clone()), (p.cpus.clone(), p.realtime));
-                let memory = p.memory.as_deref().and_then(crate::deploy::system::size_bytes);
+                let memory = p.memory;
                 setup
                     .resources
                     .processes
@@ -1182,6 +1156,18 @@ pub fn checked(
     descriptions: &[std::path::PathBuf],
     timeout: Duration,
 ) -> Result<(String, usize, Setup), String> {
+    let (header, findings, setup) = gathered(system, file, descriptions, timeout)?;
+    let (text, errors) = report(&header, &findings);
+    Ok((text, errors, setup))
+}
+
+// What a check found: its header, its findings in order, and what it looked at.
+fn gathered(
+    system: Option<&crate::deploy::system::System>,
+    file: &std::path::Path,
+    descriptions: &[std::path::PathBuf],
+    timeout: Duration,
+) -> Result<(String, Vec<Finding>, Setup), String> {
     let mut setup = setup_of(system);
     let mut findings = Vec::new();
     let mut said = Vec::new();
@@ -1208,8 +1194,7 @@ pub fn checked(
     let start = format!("crom check: {n} component{} in {}", if n == 1 { "" } else { "s" }, said.join(" and "));
     findings.extend(check(&setup));
     findings.sort_by_key(|f| f.level);
-    let (text, errors) = report(&header(start, &setup), &findings);
-    Ok((text, errors, setup))
+    Ok((header(start, &setup), findings, setup))
 }
 
 /// Writes the seal of `setup` (checked with no errors) into `file`: what it says.
@@ -1233,6 +1218,11 @@ pub fn write_seal(setup: &Setup, file: &std::path::Path) -> Result<String, Strin
 
 /// `crom check --live`: the running domain, with what `system` says around it.
 pub fn check_live(system: Option<&crate::deploy::system::System>, view: &crate::View) -> (String, usize) {
+    let (header, findings, _) = gathered_live(system, view);
+    report(&header, &findings)
+}
+
+fn gathered_live(system: Option<&crate::deploy::system::System>, view: &crate::View) -> (String, Vec<Finding>, Setup) {
     let mut setup = setup_of(system);
     setup.ages_known = false;
     setup.components = live::components(view);
@@ -1244,32 +1234,92 @@ pub fn check_live(system: Option<&crate::deploy::system::System>, view: &crate::
         if n == 1 { "" } else { "s" }
     );
     let findings = check(&setup);
-    report(&header(start, &setup), &findings)
+    (header(start, &setup), findings, setup)
+}
+
+/// What `crom check` found, gathered once: as text and as JSON (D-118 I).
+pub struct CheckAnswer {
+    /// What was checked.
+    pub header: String,
+    /// What was found, errors first.
+    pub findings: Vec<Finding>,
+    /// The components looked at.
+    pub components: Vec<String>,
+    /// What sealing said, when asked to seal.
+    pub sealed: Option<String>,
+}
+
+impl CheckAnswer {
+    /// How many errors.
+    pub fn errors(&self) -> usize {
+        self.findings.iter().filter(|f| f.level == Level::Error).count()
+    }
+}
+
+impl crate::views::Answer for CheckAnswer {
+    fn text(&self) -> String {
+        let (mut text, _) = report(&self.header, &self.findings);
+        text.push_str(self.sealed.as_deref().unwrap_or(""));
+        text
+    }
+
+    fn json(&self) -> crate::json::Value {
+        use crate::json::Value;
+        let findings = self
+            .findings
+            .iter()
+            .map(|f| {
+                let level = match f.level {
+                    Level::Error => "error",
+                    Level::Warning => "warning",
+                    Level::Note => "note",
+                };
+                Value::obj(vec![("level", Value::Str(level.into())), ("text", Value::Str(f.text.clone()))])
+            })
+            .collect();
+        Value::answer(vec![
+            ("fits", Value::Bool(self.errors() == 0)),
+            ("errors", Value::Int(i64::try_from(self.errors()).unwrap_or(i64::MAX))),
+            ("components", Value::List(self.components.iter().cloned().map(Value::Str).collect())),
+            ("findings", Value::List(findings)),
+            ("sealed", Value::maybe(self.sealed.as_deref().map(str::trim_end))),
+        ])
+    }
+}
+
+/// What a request finds, gathered once (and the seal written, if asked and it fits).
+pub fn answer(request: &Request, domain: Option<&crom::Domain>) -> Result<CheckAnswer, String> {
+    let default = std::path::PathBuf::from(crate::deploy::system::FILE);
+    let file = request.file.clone().unwrap_or_else(|| default.clone());
+    let system = if request.file.is_some() || default.exists() { Some(crate::deploy::load(&file)?) } else { None };
+    let (header, findings, setup) = if request.live {
+        let domain = domain.ok_or("check --live: no domain to look at")?;
+        gathered_live(system.as_ref(), &crate::View::take(domain)?)
+    } else {
+        if system.is_none() && request.descriptions.is_empty() {
+            return Err(format!(
+                "check: no {} here, and no descriptions: say what to check (--file F, or files written \
+                 with CROM_DESCRIBE)",
+                crate::deploy::system::FILE
+            ));
+        }
+        gathered(system.as_ref(), &file, &request.descriptions, request.timeout)?
+    };
+    let components = setup.components.iter().map(|c| c.fqn.clone()).collect();
+    let mut answer = CheckAnswer { header, findings, components, sealed: None };
+    if let Some(seal) = &request.seal {
+        answer.sealed = Some(if answer.errors() == 0 {
+            write_seal(&setup, seal)?
+        } else {
+            format!("not sealed into {}: it does not fit together\n", seal.display())
+        });
+    }
+    Ok(answer)
 }
 
 /// Runs a request: the report, and how many errors it found.
 pub fn run(request: &Request, domain: Option<&crom::Domain>) -> Result<(String, usize), String> {
-    let default = std::path::PathBuf::from(crate::deploy::system::FILE);
-    let file = request.file.clone().unwrap_or_else(|| default.clone());
-    let system = if request.file.is_some() || default.exists() { Some(crate::deploy::load(&file)?) } else { None };
-    if request.live {
-        let domain = domain.ok_or("check --live: no domain to look at")?;
-        return Ok(check_live(system.as_ref(), &crate::View::take(domain)?));
-    }
-    if system.is_none() && request.descriptions.is_empty() {
-        return Err(format!(
-            "check: no {} here, and no descriptions: say what to check (--file F, or files written \
-             with CROM_DESCRIBE)",
-            crate::deploy::system::FILE
-        ));
-    }
-    let (mut text, errors, setup) = checked(system.as_ref(), &file, &request.descriptions, request.timeout)?;
-    if let Some(seal) = &request.seal {
-        if errors == 0 {
-            text.push_str(&write_seal(&setup, seal)?);
-        } else {
-            text.push_str(&format!("not sealed into {}: it does not fit together\n", seal.display()));
-        }
-    }
-    Ok((text, errors))
+    use crate::views::Answer as _;
+    let answer = answer(request, domain)?;
+    Ok((answer.text(), answer.errors()))
 }

@@ -161,7 +161,7 @@ impl Table {
 /// the monotonic clock of the machine (shared by its processes) plus its offset, from `now`
 /// (monotonic nanoseconds). In nanoseconds from `now`.
 pub fn first_start(now: u64, period: Duration, offset: Duration) -> u64 {
-    let period = u64::try_from(period.as_nanos()).unwrap_or(u64::MAX).max(1);
+    let period = crom_shm::ns_of(period).max(1);
     let offset = u64::try_from(offset.as_nanos()).unwrap_or(0) % period;
     // The start of this period with its offset, or of the next if it already passed.
     let base = now - now % period + offset;
@@ -229,7 +229,7 @@ impl Drop for Relays {
 /// The number of the period whose start, plus `offset`, is `at` (monotonic ns), on the grid
 /// of `period`: the same for every place of an order.
 pub(crate) fn period_number(at: u64, period: Duration, offset: Duration) -> u64 {
-    let period = u64::try_from(period.as_nanos()).unwrap_or(u64::MAX).max(1);
+    let period = crom_shm::ns_of(period).max(1);
     let offset = u64::try_from(offset.as_nanos()).unwrap_or(0) % period;
     // Rounded: an instant a little off the grid is still its period.
     at.saturating_sub(offset).saturating_add(period / 2) / period

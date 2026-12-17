@@ -126,75 +126,49 @@ pub enum Request {
 }
 
 // `deploy init ...`
-fn parse_init(args: &[&str]) -> Result<Request, String> {
-    let (mut dir, mut robot, mut ssh, mut name) = (PathBuf::from("."), "custom".to_string(), None, None);
-    let (mut platform, mut distro, mut force) = (None, "rolling".to_string(), false);
-    let mut it = args.iter();
-    let value = |flag: &str, it: &mut std::slice::Iter<&str>| {
-        it.next().map(|v| v.to_string()).ok_or_else(|| format!("init: {flag} needs a value"))
-    };
-    while let Some(word) = it.next() {
-        match *word {
-            "--list" => return Ok(Request::Profiles),
-            "--robot" => robot = value("--robot", &mut it)?,
-            "--ssh" => ssh = Some(value("--ssh", &mut it)?),
-            "--name" => name = Some(value("--name", &mut it)?),
-            "--platform" => platform = Some(value("--platform", &mut it)?),
-            "--distro" => distro = value("--distro", &mut it)?,
-            "--dir" => dir = PathBuf::from(value("--dir", &mut it)?),
-            "--force" => force = true,
-            w => return Err(format!("init: unexpected argument '{w}'")),
-        }
-    }
-    let ssh = ssh.ok_or("init: --ssh user@robot is needed: how the robot is reached")?;
-    Ok(Request::Init { dir, robot, ssh, name, platform, distro, force })
-}
-
 /// Reads the arguments after `deploy` (`doctor` first for `crom doctor`).
 pub fn parse(args: &[&str]) -> Result<Request, String> {
-    if args.first() == Some(&"init") {
-        return parse_init(&args[1..]);
-    }
-    let (verb, rest) = match args.first() {
-        Some(
-            &w @ ("check" | "doctor" | "status" | "rollback" | "logs" | "stop" | "start" | "enable" | "disable"
-            | "remove"),
-        ) => (w, &args[1..]),
-        _ => ("deploy", args),
+    let words: Vec<&str> = match args.first() {
+        Some(&"doctor") => args.to_vec(),
+        _ => [&["deploy"], args].concat(),
     };
-    let (mut file, mut target, mut dry_run, mut check) = (PathBuf::from(FILE), None, false, true);
-    let (mut process, mut follow, mut lines, mut yes) = (None, false, 100u32, false);
-    let mut it = rest.iter();
-    while let Some(word) = it.next() {
-        match *word {
-            "--file" => file = PathBuf::from(it.next().ok_or(format!("{verb}: --file needs a file"))?),
-            "--target" if verb != "check" => {
-                target = Some(it.next().ok_or(format!("{verb}: --target needs a machine"))?.to_string())
-            }
-            "--dry-run" if verb == "deploy" => dry_run = true,
-            "--no-check" if matches!(verb, "deploy" | "check") => check = false,
-            "-f" | "--follow" if verb == "logs" => follow = true,
-            "--yes" | "-y" if verb == "remove" => yes = true,
-            "-n" if verb == "logs" => {
-                lines = it
-                    .next()
-                    .and_then(|n| n.parse().ok())
-                    .filter(|n| *n > 0)
-                    .ok_or("logs: -n needs a number of lines")?
-            }
-            w if verb == "logs" && process.is_none() && !w.starts_with('-') => process = Some(w.to_string()),
-            w => return Err(format!("{verb}: unexpected argument '{w}'")),
-        }
-    }
+    from(&crate::grammar::read(&words)?)
+}
+
+/// What `crom deploy` (or `crom doctor`) asks for, from what the grammar read.
+pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
+    let file = PathBuf::from(p.text("--file").unwrap_or(FILE));
+    let target = p.text("--target").map(str::to_string);
+    let verb = match p.path.as_slice() {
+        ["doctor"] => "doctor",
+        [_, verb] => verb,
+        _ => "deploy",
+    };
     Ok(match verb {
-        "check" => Request::Check { file, check },
+        "init" if p.has("--list") => Request::Profiles,
+        "init" => Request::Init {
+            dir: PathBuf::from(p.text("--dir").unwrap_or(".")),
+            robot: p.text("--robot").unwrap_or("custom").to_string(),
+            ssh: p.text("--ssh").ok_or("init: --ssh user@robot is needed: how the robot is reached")?.to_string(),
+            name: p.text("--name").map(str::to_string),
+            platform: p.text("--platform").map(str::to_string),
+            distro: p.text("--distro").unwrap_or("rolling").to_string(),
+            force: p.has("--force"),
+        },
+        "check" => Request::Check { file, check: !p.has("--no-check") },
         "doctor" => Request::Doctor { file, target },
         "status" => Request::Status { file, target },
         "rollback" => Request::Rollback { file, target },
-        "logs" => Request::Logs { file, target, process, follow, lines },
+        "logs" => Request::Logs {
+            file,
+            target,
+            process: p.arg(0).map(str::to_string),
+            follow: p.has("-f"),
+            lines: p.count("-n").map_or(100, |n| n as u32),
+        },
         "stop" | "start" | "enable" | "disable" => Request::Control { file, target, verb: verb.to_string() },
-        "remove" => Request::Remove { file, target, yes },
-        _ => Request::Deploy { file, target, dry_run, check },
+        "remove" => Request::Remove { file, target, yes: p.has("--yes") },
+        _ => Request::Deploy { file, target, dry_run: p.has("--dry-run"), check: !p.has("--no-check") },
     })
 }
 
@@ -217,7 +191,7 @@ pub fn load(file: &Path) -> Result<System, String> {
 }
 
 // How something is scheduled, in words.
-fn scheduling_words(realtime: Option<u32>, nice: Option<i32>, cpus: &[u32], memory: Option<&str>) -> Vec<String> {
+fn scheduling_words(realtime: Option<u32>, nice: Option<i32>, cpus: &[u32], memory: Option<u64>) -> Vec<String> {
     let mut how = Vec::new();
     if let Some(r) = realtime {
         how.push(format!("realtime {r}"));
@@ -229,7 +203,7 @@ fn scheduling_words(realtime: Option<u32>, nice: Option<i32>, cpus: &[u32], memo
         how.push(format!("cpus {}", cpus.iter().map(u32::to_string).collect::<Vec<_>>().join(",")));
     }
     if let Some(m) = memory {
-        how.push(format!("memory {m}"));
+        how.push(format!("memory {}", crom_core::units::size_text(m)));
     }
     how
 }
@@ -261,7 +235,7 @@ pub fn summary(system: &System) -> String {
             out.push_str(&format!("  network: exports {}; imports {}\n", names(&m.export), names(&m.import)));
         }
         let c = &m.cromd;
-        let daemon = scheduling_words(c.realtime, c.nice, &c.cpus, c.memory.as_deref());
+        let daemon = scheduling_words(c.realtime, c.nice, &c.cpus, c.memory);
         if !daemon.is_empty() {
             out.push_str(&format!("  cromd: {}\n", daemon.join("; ")));
         }
@@ -270,7 +244,7 @@ pub fn summary(system: &System) -> String {
             if !p.after.is_empty() {
                 how.push(format!("after {}", p.after.join(", ")));
             }
-            how.extend(scheduling_words(p.realtime, p.nice, &p.cpus, p.memory.as_deref()));
+            how.extend(scheduling_words(p.realtime, p.nice, &p.cpus, p.memory));
             let how = if how.is_empty() { String::new() } else { format!(" ({})", how.join("; ")) };
             out.push_str(&format!("  {}: {}{how}\n", p.name, p.run));
         }

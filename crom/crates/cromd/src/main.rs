@@ -39,8 +39,13 @@ const LOOK_AT_MOST: Duration = Duration::from_secs(5);
 /// How long a daemon started on purpose keeps taking the domain from those started on demand.
 const TAKE_OVER: Duration = Duration::from_secs(20);
 
-fn seconds(variable: &str) -> Option<f64> {
-    std::env::var(variable).ok().and_then(|v| v.parse::<f64>().ok()).filter(|p| p.is_finite() && *p > 0.0)
+// A time in a variable (`30`, `500ms`, `5min`); one that cannot be read is said and not taken.
+fn time_var(variable: &str) -> Option<Duration> {
+    let text = std::env::var(variable).ok()?;
+    let year = Duration::from_secs(365 * 86_400);
+    crom_core::units::duration_in(&text, crom_core::units::Bare::Seconds, Duration::from_millis(1), year)
+        .map_err(|e| eprintln!("cromd: {variable}: {e}; not taken"))
+        .ok()
 }
 
 fn main() {
@@ -288,7 +293,7 @@ fn main() {
     if std::env::var_os("CROM_CLOCK").is_some() {
         eprintln!("cromd: CROM_CLOCK is not used any more: the clock follows /clock while a node publishes it");
     }
-    let idle_limit = Duration::from_secs_f64(seconds("CROM_IDLE_EXIT").unwrap_or(30.0));
+    let idle_limit = time_var("CROM_IDLE_EXIT").unwrap_or(Duration::from_secs(30));
 
     // Started on demand, the router may not be there yet: keep trying while the domain
     // has components. Started by hand, a failure is reported at once.
@@ -345,7 +350,7 @@ fn main() {
     }
 
     // CROM_STATS_PERIOD=<seconds> prints the gateway counters periodically.
-    let stats_period = seconds("CROM_STATS_PERIOD").map(Duration::from_secs_f64);
+    let stats_period = time_var("CROM_STATS_PERIOD");
     let mut last_stats = Instant::now();
     let mut idle_since = Instant::now();
     // Zenoh withdraws our liveliness tokens when the process ends; nothing to clean up.

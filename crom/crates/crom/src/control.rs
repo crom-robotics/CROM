@@ -16,7 +16,7 @@
 //! them elsewhere while it runs (`crom remap`). Each port looks at the page when it is
 //! used, between cycles in a component that runs them.
 
-use crom_core::endpoint::{is_internal, EndpointRecord};
+use crom_core::endpoint::EndpointRecord;
 use crom_shm::control::{Asked, Control, PortKind};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -33,9 +33,7 @@ fn pages() -> std::sync::MutexGuard<'static, Pages> {
 // Whether a topic is one a component declares (not a part of a service or an action, nor
 // what ROS 2 gives every node).
 fn remappable(record: &EndpointRecord) -> bool {
-    !is_internal(&record.topic)
-        && !record.topic.contains("/_action/")
-        && !matches!(record.topic.as_str(), "/rosout" | "/parameter_events")
+    crom_core::names::kind_of(&record.topic).declared()
 }
 
 // While a cycle begins its ports: the request number each page had when the first of its

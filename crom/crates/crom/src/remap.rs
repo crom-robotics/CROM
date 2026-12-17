@@ -19,6 +19,7 @@
 
 use crate::Error;
 use crom_core::names;
+use crom_core::ros_args::RosArg;
 
 /// One rule of the command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,43 +36,23 @@ fn bad(rule: &str, reason: &str) -> Error {
 
 /// The remapping rules of a command line, for the node the program calls `node`, now at
 /// `namespace`/`name` (after `__ns` and `__node`). `__ns` and `__node` are not rules of names: the
-/// component takes them before. A rule that cannot be read is an error, never ignored.
-pub(crate) fn rules(arguments: &[String], node: &str, namespace: &str, name: &str) -> Result<Vec<Rule>, Error> {
+/// component takes them before. A rule that cannot be resolved is an error, never ignored.
+pub(crate) fn rules(arguments: &[RosArg], node: &str, namespace: &str, name: &str) -> Result<Vec<Rule>, Error> {
     let mut found = Vec::new();
-    let (mut ros, mut it) = (false, arguments.iter());
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--ros-args" => ros = true,
-            "--" => ros = false,
-            "-r" | "--remap" if ros => {
-                let Some(rule) = it.next() else { return Err(bad("", "-r needs from:=to after it")) };
-                let Some((from, to)) = rule.split_once(":=") else {
-                    return Err(bad(rule, "expected from:=to (or node:from:=to)"));
-                };
-                let (only, from) = match from.split_once(':') {
-                    Some((only, from)) => {
-                        names::validate_token(only)
-                            .map_err(|_| bad(rule, "what comes before ':' is not a node name"))?;
-                        (Some(only.to_string()), from)
-                    }
-                    None => (None, from),
-                };
-                if from.starts_with("__") {
-                    // `__ns`, `__node`: the component took them already.
-                    continue;
-                }
-                // The node by the name the program gave it, or by the one it has now.
-                if only.as_deref().is_some_and(|only| only != node && only != name) {
-                    continue;
-                }
-                let resolve = |text: &str, what: &str| {
-                    names::resolve(namespace, name, text)
-                        .map_err(|_| bad(rule, &format!("'{text}' is not a {what} name")))
-                };
-                found.push(Rule { node: only, from: resolve(from, "valid")?, to: resolve(to, "valid")? });
-            }
-            _ => {}
+    for arg in arguments {
+        let RosArg::Remap { node: only, from, to } = arg else { continue };
+        // `__ns`, `__node`: the component took them already.
+        if from.starts_with("__") || !arg.is_for(&[node, name]) {
+            continue;
         }
+        let rule = match only {
+            Some(only) => format!("{only}:{from}:={to}"),
+            None => format!("{from}:={to}"),
+        };
+        let resolve = |text: &str| {
+            names::resolve(namespace, name, text).map_err(|_| bad(&rule, &format!("'{text}' is not a valid name")))
+        };
+        found.push(Rule { node: only.clone(), from: resolve(from)?, to: resolve(to)? });
     }
     Ok(found)
 }
@@ -85,8 +66,14 @@ pub(crate) fn apply(rules: &[Rule], resolved: String) -> String {
 mod tests {
     use super::*;
 
-    fn a(text: &str) -> Vec<String> {
-        text.split_whitespace().map(str::to_string).collect()
+    fn a(text: &str) -> Vec<RosArg> {
+        crom_core::ros_args::parse(&text.split_whitespace().collect::<Vec<_>>()).unwrap()
+    }
+
+    // Read and resolved, as a component does.
+    fn read(text: &str) -> Result<Vec<Rule>, Error> {
+        let parsed = crom_core::ros_args::parse(&text.split_whitespace().collect::<Vec<_>>())?;
+        rules(&parsed, "me", "/", "me")
     }
 
     fn map(args: &str, name: &str) -> String {
@@ -126,20 +113,20 @@ mod tests {
     #[test]
     fn a_rule_that_cannot_be_read_is_an_error_that_says_it() {
         for (args, part) in [
-            ("p --ros-args -r", "-r needs from:=to"),
+            ("p --ros-args -r", "needs a value after it"),
             ("p --ros-args -r chatter", "expected from:=to"),
             ("p --ros-args -r chatter=talk", "expected from:=to"),
-            ("p --ros-args -r :=talk", "'' is not a valid name"),
+            ("p --ros-args -r :=talk", "expected from:=to"),
             ("p --ros-args -r chatter:=", "'' is not a valid name"),
             ("p --ros-args -r cha-tter:=talk", "'cha-tter' is not a valid name"),
             ("p --ros-args -r a:=/b//c", "'/b//c' is not a valid name"),
             ("p --ros-args -r 1me:a:=b", "before ':' is not a node name"),
             ("p --ros-args -r me:a:b:=c", "'a:b' is not a valid name"),
         ] {
-            let e = rules(&a(args), "me", "/", "me").unwrap_err().to_string();
+            let e = read(args).unwrap_err().to_string();
             assert!(e.contains(part), "{args}: {e}");
         }
         // A rule of another node is not read further than its node.
-        assert!(rules(&a("p --ros-args -r you:x-y:=z"), "me", "/", "me").unwrap().is_empty());
+        assert!(read("p --ros-args -r you:x-y:=z").unwrap().is_empty());
     }
 }

@@ -445,7 +445,7 @@ other:
     let broken = t.dir.join("broken.yaml");
     std::fs::write(&broken, "robot:\n  ros__parameters:\n    a: [1, 2\n").unwrap();
     let error = build(&["prog", "--ros-args", "--params-file", broken.to_str().unwrap()]).unwrap_err();
-    assert!(error.to_string().contains("line 3: a list that is never closed"), "{error}");
+    assert!(error.to_string().contains("line 3: a list or mapping that is never closed"), "{error}");
     // Nothing of a component that did not start is left in the domain.
     assert!(build(&["prog"]).is_ok());
 }

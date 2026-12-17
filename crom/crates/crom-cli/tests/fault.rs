@@ -94,10 +94,10 @@ fn every_fault_is_said_as_it_is_written() {
     bad(&["/scan", "stamp"], "stamp needs a time");
     bad(&["/pilot", "refuse", "fly"], "not a transition");
     bad(&["/pilot", "explode"], "not a fault");
-    bad(&["/scan", "corrupt", "--seed", "x"], "not a seed");
+    bad(&["/scan", "corrupt", "--seed", "x"], "--seed: 'x' is not a whole number");
     bad(&["/scan", "corrupt", "now"], "unexpected argument 'now'");
     bad(&["scan", "corrupt"], "expected a topic or a component");
-    bad(&[], "what?");
+    bad(&[], "fault: needs <target>");
 }
 
 #[test]

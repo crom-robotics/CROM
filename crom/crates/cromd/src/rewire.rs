@@ -258,7 +258,7 @@ impl Shared {
                 names.sort();
                 return Err(format!("no machine called {machine} in the domain (there are: {})", names.join(", ")));
             };
-            let payload = u64::try_from(follow.as_nanos()).unwrap_or(u64::MAX).to_string();
+            let payload = crom_shm::ns_of(follow).to_string();
             let answers =
                 ask_all(&self.session, &trace_key(self.domain.id(), &session), payload.as_bytes(), follow + MARGIN)
                     .map_err(|e| format!("cannot ask {machine}: {e}"))?;

@@ -29,6 +29,7 @@ use crate::error::{Error, MessageError};
 use crate::io::{now_ns, BytesOut};
 use crate::msg::cdr::{Reader, Sink, Writer};
 use crate::service::BytesServer;
+use crom_core::ros_args::RosArg;
 use crom_idl::Source;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -187,7 +188,8 @@ fn split_list(inner: &str) -> Vec<String> {
     items.into_iter().map(|item| item.trim().to_string()).collect()
 }
 
-fn type_name(code: u8) -> &'static str {
+/// The name of a type of parameter by its number, as `rcl_interfaces` numbers them.
+pub fn type_name(code: u8) -> &'static str {
     match code {
         1 => "bool",
         2 => "integer",
@@ -424,8 +426,8 @@ pub(crate) struct ParamShared {
 }
 
 impl ParamShared {
-    pub(crate) fn new(node: String, node_name: &str, arguments: impl Iterator<Item = String>) -> Result<Self, Error> {
-        let overrides = command_line_overrides(arguments, node_name, &node)?;
+    pub(crate) fn new(node: String, node_names: &[&str], arguments: &[RosArg]) -> Result<Self, Error> {
+        let overrides = command_line_overrides(arguments, node_names, &node)?;
         Ok(ParamShared {
             state: Mutex::new(State {
                 node,
@@ -497,77 +499,37 @@ impl ParamShared {
 // that is not a parameter file, is an error: a component that was told where its
 // parameters are does not start without them.
 fn command_line_overrides(
-    args: impl Iterator<Item = String>,
-    node_name: &str,
+    args: &[RosArg],
+    node_names: &[&str],
     node_fqn: &str,
 ) -> Result<Vec<(String, String)>, Error> {
     let mut found = Vec::new();
-    let (mut ros, mut param, mut file) = (false, false, false);
-    for arg in args {
-        match arg.as_str() {
-            _ if file => {
-                let wrong = |reason: String| Error::Parameter { name: arg.clone(), reason };
-                let text = std::fs::read_to_string(&arg).map_err(|e| wrong(format!("cannot read the file: {e}")))?;
+    for arg in args.iter().filter(|a| a.is_for(node_names)) {
+        match arg {
+            RosArg::ParamsFile(path) => {
+                let wrong = |reason: String| Error::Parameter { name: path.clone(), reason };
+                let text = std::fs::read_to_string(path).map_err(|e| wrong(format!("cannot read the file: {e}")))?;
                 found.extend(crate::param_file::parameters_for(&text, node_fqn).map_err(wrong)?);
             }
-            "--ros-args" => ros = true,
-            "--" => ros = false,
-            "--params-file" if ros => {
-                file = true;
-                continue;
-            }
-            "-p" | "--param" if ros => {
-                param = true;
-                continue;
-            }
-            _ if param => {
-                if let Some((name, value)) = arg.split_once(":=") {
-                    match name.split_once(':') {
-                        Some((node, name)) if node == node_name => found.push((name.to_string(), value.to_string())),
-                        Some(_) => {}
-                        None => found.push((name.to_string(), value.to_string())),
-                    }
-                }
-            }
-            _ => {}
+            RosArg::Param { name, value, .. } => found.push((name.clone(), value.clone())),
+            RosArg::Remap { .. } => {}
         }
-        (param, file) = (false, false);
     }
     Ok(found)
 }
 
 /// What the command line says of the node itself, as ROS 2 programs take it: `-r __ns:=/x`
-/// (its namespace) and `-r __node:=name` (its name), after `--ros-args`, also as
-/// `<node>:__ns:=/x` for one node of the process. What comes later wins. A namespace
-/// without its leading `/` gets one.
-pub(crate) fn node_remaps(args: &[String], node_name: &str) -> (Option<String>, Option<String>) {
+/// (its namespace) and `-r __node:=name` (its name), also as `<node>:__ns:=/x` for one node
+/// of the process. What comes later wins. A namespace without its leading `/` gets one.
+pub(crate) fn node_remaps(args: &[RosArg], node_name: &str) -> (Option<String>, Option<String>) {
     let (mut namespace, mut name) = (None, None);
-    let (mut ros, mut remap) = (false, false);
-    for arg in args {
-        match arg.as_str() {
-            "--ros-args" => ros = true,
-            "--" => ros = false,
-            "-r" | "--remap" if ros => {
-                remap = true;
-                continue;
-            }
-            _ if remap => {
-                if let Some((from, to)) = arg.split_once(":=") {
-                    let from = match from.split_once(':') {
-                        Some((node, what)) if node == node_name => what,
-                        Some(_) => "",
-                        None => from,
-                    };
-                    match from {
-                        "__ns" => namespace = Some(if to.starts_with('/') { to.to_string() } else { format!("/{to}") }),
-                        "__node" | "__name" => name = Some(to.to_string()),
-                        _ => {}
-                    }
-                }
-            }
+    for arg in args.iter().filter(|a| a.is_for(&[node_name])) {
+        let RosArg::Remap { from, to, .. } = arg else { continue };
+        match from.as_str() {
+            "__ns" => namespace = Some(if to.starts_with('/') { to.clone() } else { format!("/{to}") }),
+            "__node" | "__name" => name = Some(to.clone()),
             _ => {}
         }
-        remap = false;
     }
     (namespace, name)
 }
@@ -915,8 +877,9 @@ impl State {
         self.buffer.clear();
         let mut w = Writer::new(&mut self.buffer);
         let now = now_ns();
-        w.i32(i32::try_from(now.div_euclid(1_000_000_000)).unwrap_or(i32::MAX));
-        w.u32(now.rem_euclid(1_000_000_000) as u32);
+        let (sec, nanosec) = crate::time::ns_to_msg(now);
+        w.i32(sec);
+        w.u32(nanosec);
         let written = w.string(&self.node).and_then(|()| {
             for list in [new, changed, &[]] {
                 w.len(list.len())?;
@@ -1130,7 +1093,7 @@ pub mod wire {
 mod tests {
     #[test]
     fn the_command_line_moves_a_node_as_ros_2_does() {
-        let a = |text: &str| text.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let a = |text: &str| crom_core::ros_args::parse(&text.split_whitespace().collect::<Vec<_>>()).unwrap();
         assert_eq!(node_remaps(&a("prog"), "me"), (None, None));
         // Only after --ros-args, and only what is for this node.
         assert_eq!(node_remaps(&a("prog -r __ns:=/x"), "me"), (None, None));
@@ -1203,17 +1166,16 @@ mod tests {
 
     #[test]
     fn values_given_on_the_command_line() {
-        let args = |text: &str| text.split(' ').map(str::to_string).collect::<Vec<_>>().into_iter();
+        let args = |text: &str| crom_core::ros_args::parse(&text.split(' ').collect::<Vec<_>>()).unwrap();
         let found = command_line_overrides(
-            args("prog -p before:=1 --ros-args -p a:=1 --param b:=two -p me:c:=3 -p other:d:=4 -r x:=y -p e -- -p after:=5"),
-            "me",
+            &args("prog -p before:=1 --ros-args -p a:=1 --param b:=two -p me:c:=3 -p other:d:=4 -r x:=y -p given:e:=5 -- -p after:=5"),
+            &["me", "given"],
             "/me",
         )
         .unwrap();
-        let expected = [("a", "1"), ("b", "two"), ("c", "3")];
+        let expected = [("a", "1"), ("b", "two"), ("c", "3"), ("e", "5")];
         assert_eq!(found, expected.map(|(n, v)| (n.to_string(), v.to_string())));
-        assert!(command_line_overrides(args("prog"), "me", "/me").unwrap().is_empty());
-        assert!(command_line_overrides(args("prog --ros-args -p"), "me", "/me").unwrap().is_empty());
+        assert!(command_line_overrides(&args("prog"), &["me"], "/me").unwrap().is_empty());
     }
 
     #[test]
@@ -1224,34 +1186,33 @@ mod tests {
         std::fs::write(path("a.yaml"), "me:\n  ros__parameters:\n    speed: 1.0\n    gains:\n      p: 2\nother:\n  ros__parameters:\n    speed: 9.0\n").unwrap();
         std::fs::write(path("b.yaml"), "/**:\n  ros__parameters:\n    speed: 3.0\n    frames: [map, odom]\n").unwrap();
         std::fs::write(path("bad.yaml"), "me:\n  ros__parameters:\n    speed 1.0\n").unwrap();
-        let args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>().into_iter();
+        let args = |words: &[&str]| crom_core::ros_args::parse(words).unwrap();
         let pairs =
             |found: Vec<(String, String)>| found.into_iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>();
         // In the order they are given: a file, a value, another file.
         let (a, b) = (path("a.yaml"), path("b.yaml"));
         let found = command_line_overrides(
-            args(&["prog", "--ros-args", "--params-file", &a, "-p", "speed:=2.0", "--params-file", &b]),
-            "me",
+            &args(&["prog", "--ros-args", "--params-file", &a, "-p", "speed:=2.0", "--params-file", &b]),
+            &["me"],
             "/me",
         )
         .unwrap();
         assert_eq!(pairs(found), ["speed=1.0", "gains.p=2", "speed=2.0", "speed=3.0", "frames=[map, odom]"]);
         // Only after --ros-args, and each node takes what is for it.
-        assert!(command_line_overrides(args(&["prog", "--params-file", &a]), "me", "/me").unwrap().is_empty());
-        let found = command_line_overrides(args(&["prog", "--ros-args", "--params-file", &a]), "other", "/other");
+        assert!(command_line_overrides(&args(&["prog", "--params-file", &a]), &["me"], "/me").unwrap().is_empty());
+        let found = command_line_overrides(&args(&["prog", "--ros-args", "--params-file", &a]), &["other"], "/other");
         assert_eq!(pairs(found.unwrap()), ["speed=9.0"]);
-        let found = command_line_overrides(args(&["prog", "--ros-args", "--params-file", &a]), "me", "/ns/me");
+        let found = command_line_overrides(&args(&["prog", "--ros-args", "--params-file", &a]), &["me"], "/ns/me");
         assert!(found.unwrap().is_empty(), "a name without a namespace is of the root namespace");
-        assert!(command_line_overrides(args(&["prog", "--ros-args", "--params-file"]), "me", "/me")
-            .unwrap()
-            .is_empty());
+        // A file not named is not read as none.
+        assert!(crom_core::ros_args::parse(&["prog", "--ros-args", "--params-file"]).is_err());
         // A file that is not there, or is not a parameter file, says which and why.
         let missing = path("missing.yaml");
-        let error = command_line_overrides(args(&["prog", "--ros-args", "--params-file", &missing]), "me", "/me");
+        let error = command_line_overrides(&args(&["prog", "--ros-args", "--params-file", &missing]), &["me"], "/me");
         let text = error.unwrap_err().to_string();
         assert!(text.contains("missing.yaml") && text.contains("cannot read the file"), "{text}");
         let bad = path("bad.yaml");
-        let error = command_line_overrides(args(&["prog", "--ros-args", "--params-file", &bad]), "me", "/me");
+        let error = command_line_overrides(&args(&["prog", "--ros-args", "--params-file", &bad]), &["me"], "/me");
         let text = error.unwrap_err().to_string();
         assert!(text.contains("bad.yaml") && text.contains("line 3: expected 'name: value'"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);

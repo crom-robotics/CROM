@@ -169,6 +169,18 @@ impl From<crom_core::names::NameError> for Error {
     }
 }
 
+// A remapping rule says so as one; a parameter or its file, as a parameter.
+impl From<crom_core::ros_args::RosArgsError> for Error {
+    fn from(e: crom_core::ros_args::RosArgsError) -> Self {
+        let named = if e.arg.is_empty() { e.flag.clone() } else { e.arg.clone() };
+        let reason = e.why;
+        match e.flag.as_str() {
+            "-r" | "--remap" => Error::Remap { rule: named, reason },
+            _ => Error::Parameter { name: named, reason },
+        }
+    }
+}
+
 impl From<crom_core::domain::DomainError> for Error {
     fn from(e: crom_core::domain::DomainError) -> Self {
         Error::Domain(e)

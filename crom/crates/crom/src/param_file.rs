@@ -23,8 +23,8 @@
 //!       acceleration: 2.0   # the parameter limits.acceleration
 //! ```
 //!
-//! The part of YAML those files are written in is read here: mappings by indentation,
-//! lists in brackets or with dashes, quotes and comments.
+//! The part of YAML those files are written in is read here: mappings by indentation or in
+//! braces, lists in brackets or with dashes, quotes and comments.
 
 /// What a file holds under a key.
 #[derive(Debug, Clone, PartialEq)]
@@ -115,13 +115,13 @@ fn without_comment(line: &str) -> &str {
     line.trim_end()
 }
 
-// How many more brackets are opened than closed, outside quotes.
+// How many more brackets and braces are opened than closed, outside quotes.
 fn open_brackets(text: &str) -> i32 {
     let mut depth = 0;
     for (_, c, out) in outside_quotes(text) {
         match (out, c) {
-            (true, '[') => depth += 1,
-            (true, ']') => depth -= 1,
+            (true, '[' | '{') => depth += 1,
+            (true, ']' | '}') => depth -= 1,
             _ => {}
         }
     }
@@ -139,7 +139,7 @@ fn lines(text: &str) -> Result<Vec<Line>, String> {
             continue;
         }
         if open > 0 {
-            // The rest of a list that was opened above.
+            // The rest of a list or a mapping that was opened above.
             let Some(last) = found.last_mut() else { continue };
             last.text.push(' ');
             last.text.push_str(line.trim());
@@ -154,7 +154,7 @@ fn lines(text: &str) -> Result<Vec<Line>, String> {
         found.push(Line { number, indent, text: line[indent..].to_string() });
     }
     match (open > 0, found.last()) {
-        (true, Some(last)) => Err(format!("line {}: a list that is never closed", last.number)),
+        (true, Some(last)) => Err(format!("line {}: a list or mapping that is never closed", last.number)),
         _ => Ok(found),
     }
 }
@@ -265,14 +265,14 @@ fn key_of(text: &str) -> Option<(String, &str)> {
     None
 }
 
-// The items of a list written in brackets, each as it is written.
+// The items of a list in brackets or a mapping in braces, each as it is written.
 fn items(inner: &str) -> Vec<String> {
     let (mut found, mut current) = (Vec::new(), String::new());
     let mut depth = 0;
     for (_, c, out) in outside_quotes(inner) {
         match (out, c) {
-            (true, '[') => depth += 1,
-            (true, ']') => depth -= 1,
+            (true, '[' | '{') => depth += 1,
+            (true, ']' | '}') => depth -= 1,
             (true, ',') if depth == 0 => {
                 found.push(std::mem::take(&mut current).trim().to_string());
                 continue;
@@ -287,11 +287,29 @@ fn items(inner: &str) -> Vec<String> {
     found
 }
 
-fn value(text: &str) -> Node {
-    match text.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
-        Some(inner) => Node::List(items(inner)),
-        None => Node::Scalar(text.to_string()),
+// A value written on its line: a list in brackets, a mapping in braces
+// (`{ size: 64M, dir: /var/box }`, as YAML writes one in a line), or a plain value.
+fn value(text: &str) -> Result<Node, String> {
+    if let Some(inner) = text.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+        return Ok(Node::List(items(inner)));
     }
+    let Some(inner) = text.strip_prefix('{').and_then(|t| t.strip_suffix('}')) else {
+        return Ok(Node::Scalar(text.to_string()));
+    };
+    let mut map: Vec<(String, Node)> = Vec::new();
+    for item in items(inner) {
+        let Some((key, rest)) = key_of(&item) else {
+            return Err(format!("expected 'name: value' in braces, not '{item}'"));
+        };
+        if key.is_empty() {
+            return Err("a value without a name in braces".to_string());
+        }
+        if map.iter().any(|(k, _)| *k == key) {
+            return Err(format!("'{key}' is there twice"));
+        }
+        map.push((key, value(rest)?));
+    }
+    Ok(Node::Map(map))
 }
 
 // What the lines from `*at` on hold at `indent`: a mapping, or a list with dashes.
@@ -327,7 +345,7 @@ fn block(lines: &[Line], at: &mut usize, indent: usize) -> Result<Node, String> 
                 }
                 *at += 1;
                 let node = if !rest.is_empty() {
-                    value(rest)
+                    value(rest).map_err(|e| format!("line {}: {e}", line.number))?
                 } else {
                     // What it holds is below: further in, or a list at the same depth.
                     match lines.get(*at) {
@@ -346,8 +364,8 @@ fn block(lines: &[Line], at: &mut usize, indent: usize) -> Result<Node, String> 
     Ok(if is_list { Node::List(list) } else { Node::Map(map) })
 }
 
-/// The YAML of `text`: mappings by indentation, lists in brackets or with dashes (of plain
-/// values), quotes and comments. Errors say the line.
+/// The YAML of `text`: mappings by indentation or in braces, lists in brackets or with
+/// dashes (of plain values), quotes and comments. Errors say the line.
 pub fn parse(text: &str) -> Result<Node, String> {
     let lines = lines(text)?;
     let Some(first) = lines.first() else { return Ok(Node::Map(Vec::new())) };
@@ -560,10 +578,48 @@ node:
     }
 
     #[test]
+    fn mappings_in_braces_as_yaml_writes_them_in_a_line() {
+        let file = "\
+node:
+  ros__parameters:
+    gains: { p: 1.5, i: 0, d: [1, 2] }
+    deep: {a: {b: x, c: 'y, z'}, e: \"{not: a map}\"}
+    long: {
+      a: 1,
+      b: 2 }
+    empty: {}
+    text: a {b} c
+";
+        assert_eq!(
+            given(file, "/node"),
+            [
+                pair("gains.p", "1.5"),
+                pair("gains.i", "0"),
+                pair("gains.d", "[1, 2]"),
+                pair("deep.a.b", "x"),
+                pair("deep.a.c", "'y, z'"),
+                pair("deep.e", "\"{not: a map}\""),
+                pair("long.a", "1"),
+                pair("long.b", "2"),
+                pair("text", "a {b} c"),
+            ]
+        );
+        // The same tree as written by indentation.
+        let braces = parse("blackbox: { size: 64M, dir: /var/box }\n").unwrap();
+        let indented = parse("blackbox:\n  size: 64M\n  dir: /var/box\n").unwrap();
+        assert_eq!(braces, indented);
+    }
+
+    #[test]
     fn what_is_not_a_parameter_file_says_where() {
         for (text, why) in [
             ("node:\n\tros__parameters:\n", "line 2: a tab"),
-            ("node:\n  ros__parameters:\n    a: [1, 2\n", "line 3: a list that is never closed"),
+            ("node:\n  ros__parameters:\n    a: [1, 2\n", "line 3: a list or mapping that is never closed"),
+            ("node:\n  ros__parameters:\n    a: {b: 1\n", "line 3: a list or mapping that is never closed"),
+            ("node:\n  ros__parameters:\n    a: {b: 1, b: 2}\n", "line 3: 'b' is there twice"),
+            ("node:\n  ros__parameters:\n    a: {b}\n", "line 3: expected 'name: value' in braces, not 'b'"),
+            ("node:\n  ros__parameters:\n    a: {: 1}\n", "line 3: a value without a name in braces"),
+            ("node:\n  ros__parameters:\n    a: {b: {c}}\n", "line 3: expected 'name: value' in braces, not 'c'"),
             ("node:\n  ros__parameters:\n    just words\n", "line 3: expected 'name: value'"),
             ("node:\n  ros__parameters:\n      a: 1\n    b: 2\n   c: 3\n", "line 4: indented further"),
             ("  node:\n    a: 1\nother: 2\n", "line 3: indented less"),

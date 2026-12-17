@@ -41,6 +41,8 @@ fn ask_key(domain: u32, zid: &str) -> String {
 }
 
 pub(crate) struct Common {
+    // What it says, in the log and the box.
+    voice: crate::blackbox::Voice,
     me: Peer,
     domain: u32,
     base: PathBuf,
@@ -67,6 +69,7 @@ impl Common {
         zid: &str,
         host: &str,
         clock: Arc<ClockReader>,
+        voice: crate::blackbox::Voice,
     ) -> Result<Self, SessionError> {
         let (domain, base) = (config.domain.id(), config.domain.shm_dir().to_path_buf());
         let (reference, pretend_ns) = (config.time_reference, config.pretend_clock_offset_ns);
@@ -107,6 +110,7 @@ impl Common {
             let _ = pending.reply(&key, &encode_answer(received, answered), None);
         })?;
         Ok(Common {
+            voice,
             me,
             domain,
             base,
@@ -232,11 +236,12 @@ impl Common {
         match (how, &self.writer) {
             (Steer::Pace { pace, .. }, Some(writer)) => writer.set_pace(pace),
             (Steer::Reset(at), Some(writer)) => {
-                eprintln!(
-                    "cromd: clock: {:.0} ms from the one of {}: set at once, and time reset",
+                let text = format!(
+                    "{:.0} ms from the one of {}: set at once, and time reset",
                     ms(target - showing),
                     reference.host
                 );
+                self.voice.say(crom::blackbox::Kind::Clock, crom::Level::Warn, &text);
                 writer.reset(at, 1.0 + estimate.drift);
             }
             (how, None) => {
@@ -247,11 +252,9 @@ impl Common {
                 };
                 match ClockWriter::claim(&self.base, ClockSource::Common, start, pace) {
                     Ok(Some(writer)) => {
-                        eprintln!(
-                            "cromd: clock: follows the one of {}, {:.1} ms away",
-                            reference.host,
-                            ms(target - showing)
-                        );
+                        let text =
+                            format!("follows the one of {}, {:.1} ms away", reference.host, ms(target - showing));
+                        self.voice.say(crom::blackbox::Kind::Clock, crom::Level::Info, &text);
                         self.writer = Some(writer);
                     }
                     // Another source took it meanwhile: next time.

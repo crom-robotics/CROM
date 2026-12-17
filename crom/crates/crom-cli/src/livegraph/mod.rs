@@ -320,7 +320,7 @@ pub fn run(domain: &Domain, all: bool) -> Result<(), String> {
             looked = Instant::now();
             // Keep what the rates are measured against, and no more.
             let newest = views.last().map_or(0, |v| v.mono_ns);
-            let over = u64::try_from(RATE_OVER.as_nanos()).unwrap_or(u64::MAX);
+            let over = crom_shm::ns_of(RATE_OVER);
             while views.len() > 2 && newest.saturating_sub(views[1].mono_ns) >= over {
                 views.remove(0);
             }

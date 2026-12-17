@@ -47,7 +47,7 @@ pub fn on() -> bool {
         return false;
     }
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var(VARIABLE).map_or(true, |v| v != "0") && supported())
+    *ON.get_or_init(|| crate::env::var_flag(VARIABLE, true) && supported())
 }
 
 #[cfg(test)]

@@ -12,74 +12,299 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the commands that look at the system say with `--json` (D-107): the same as their
-//! text, for programs. Every answer has `"version"` ([`crate::json::VERSION`]).
+//! What the commands that look at the system say (D-107, D-118 I): each gathers what it says
+//! once, into an [`Answer`], and says it as text for people or as JSON for programs. Every
+//! JSON answer has `"version"` ([`crate::json::VERSION`]).
 
 use crate::json::Value;
 use crate::monitor::View;
 use crom::Domain;
 use crom_core::endpoint::Direction;
+use crom_core::endpoint::EndpointRecord;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+/// What a command says, gathered once: as text, and as JSON.
+pub trait Answer {
+    /// For people.
+    fn text(&self) -> String;
+    /// For programs.
+    fn json(&self) -> Value;
+}
+
+/// `crom topic list`: every topic and its types.
+pub struct TopicList {
+    /// Each topic and the types it is declared with.
+    pub topics: BTreeMap<String, BTreeSet<String>>,
+    /// Whether the text says the types.
+    pub with_types: bool,
+}
+
+impl TopicList {
+    /// The topics of `domain`: of this machine and those seen outside; parts of services and
+    /// actions are not shown as topics (`action list` shows the action).
+    pub fn take(domain: &Domain, with_types: bool) -> Result<Self, String> {
+        let mut topics: BTreeMap<String, BTreeSet<String>> = crate::monitor::outside_topics(&View::take(domain)?);
+        for r in crate::topic_records(domain)? {
+            topics.entry(r.topic).or_default().insert(r.ros_type);
+        }
+        topics.retain(|topic, _| !crate::monitor::hidden(topic));
+        Ok(TopicList { topics, with_types })
+    }
+}
+
+impl Answer for TopicList {
+    fn text(&self) -> String {
+        let mut out = String::new();
+        for (topic, types) in &self.topics {
+            if self.with_types {
+                let _ = writeln!(out, "{topic} [{}]", types.iter().cloned().collect::<Vec<_>>().join(", "));
+            } else {
+                let _ = writeln!(out, "{topic}");
+            }
+        }
+        out
+    }
+
+    fn json(&self) -> Value {
+        let list = self
+            .topics
+            .iter()
+            .map(|(name, types)| Value::obj(vec![("name", Value::Str(name.clone())), ("types", texts(types.clone()))]))
+            .collect();
+        Value::answer(vec![("topics", Value::List(list))])
+    }
+}
+
+/// `crom topic info <topic>`: its type, and who writes and reads it here.
+pub struct TopicInfo {
+    /// The topic.
+    pub topic: String,
+    /// Who declares it.
+    pub records: Vec<EndpointRecord>,
+    /// What each reading process refused (D-110), by pid.
+    pub refused: BTreeMap<u32, u64>,
+}
+
+impl TopicInfo {
+    /// Of `topic` in `domain`; an error if no component declares it.
+    pub fn take(domain: &Domain, topic: &str) -> Result<Self, String> {
+        let records: Vec<_> = crate::topic_records(domain)?.into_iter().filter(|r| r.topic == topic).collect();
+        if records.is_empty() {
+            return Err(format!("no component of this domain declares '{topic}'"));
+        }
+        Ok(TopicInfo { topic: topic.to_string(), records, refused: crate::refused_by(domain, topic) })
+    }
+
+    fn types(&self) -> BTreeSet<String> {
+        self.records.iter().map(|r| r.ros_type.clone()).collect()
+    }
+}
+
+fn node_of(r: &EndpointRecord) -> String {
+    crom_core::names::node_fqn(&r.namespace, &r.node).unwrap_or_else(|_| r.node.clone())
+}
+
+impl Answer for TopicInfo {
+    fn text(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(out, "Type: {}", self.types().into_iter().collect::<Vec<_>>().join(", "));
+        let _ = writeln!(out, "Type hash: {}", self.records[0].type_hash);
+        for (title, direction) in [("Publishers", Direction::Publisher), ("Subscribers", Direction::Subscription)] {
+            let side: Vec<&EndpointRecord> = self.records.iter().filter(|r| r.direction == direction).collect();
+            let _ = writeln!(out, "{title}: {}", side.len());
+            for r in side {
+                let qos = format!(
+                    "{}, {}, depth {}",
+                    if r.reliable { "reliable" } else { "best effort" },
+                    if r.transient_local { "transient local" } else { "volatile" },
+                    r.depth
+                );
+                // A writer says how its memory is: fixed, or growing, and how often it grew.
+                let memory = match (r.direction, r.fixed, r.grown) {
+                    (Direction::Publisher, true, _) => ", fixed".to_string(),
+                    (Direction::Publisher, false, 0) => ", grows".to_string(),
+                    (Direction::Publisher, false, 1) => ", grows, made again once".to_string(),
+                    (Direction::Publisher, false, n) => format!(", grows, made again {n} times"),
+                    _ => String::new(),
+                };
+                // Signed (D-110): and what a reader refused, counted in its process.
+                let signed = if r.integrity { ", signed" } else { "" };
+                let refusals = match self.refused.get(&r.pid) {
+                    Some(n) if r.direction == Direction::Subscription => format!(", refused {n} in its process"),
+                    _ => String::new(),
+                };
+                let _ = writeln!(
+                    out,
+                    "  {} (pid {}, capacity {} B{memory}, {qos}{signed}{refusals})",
+                    node_of(r),
+                    r.pid,
+                    r.capacity
+                );
+            }
+        }
+        out
+    }
+
+    fn json(&self) -> Value {
+        let side = |direction: Direction| {
+            Value::List(
+                self.records
+                    .iter()
+                    .filter(|r| r.direction == direction)
+                    .map(|r| {
+                        Value::obj(vec![
+                            ("node", Value::Str(node_of(r))),
+                            ("pid", Value::Int(i64::from(r.pid))),
+                            ("capacity", Value::Int(i64::try_from(r.capacity).unwrap_or(i64::MAX))),
+                            ("fixed", Value::Bool(r.fixed)),
+                            ("grown", Value::Int(i64::from(r.grown))),
+                            ("reliable", Value::Bool(r.reliable)),
+                            ("transient_local", Value::Bool(r.transient_local)),
+                            ("depth", Value::Int(i64::from(r.depth))),
+                            ("integrity", Value::Bool(r.integrity)),
+                            (
+                                "refused",
+                                Value::Int(i64::try_from(*self.refused.get(&r.pid).unwrap_or(&0)).unwrap_or(i64::MAX)),
+                            ),
+                        ])
+                    })
+                    .collect(),
+            )
+        };
+        Value::answer(vec![
+            ("topic", Value::Str(self.topic.clone())),
+            ("types", texts(self.types())),
+            ("type_hash", Value::Str(self.records[0].type_hash.to_string())),
+            ("publishers", side(Direction::Publisher)),
+            ("subscribers", side(Direction::Subscription)),
+        ])
+    }
+}
+
+/// `crom clock`: what time it is in the domain, and who says so.
+pub struct ClockAnswer {
+    /// Its source and how it goes.
+    pub state: crom::ClockState,
+    /// Now, in ns.
+    pub now: i64,
+    /// What the daemon says it keeps; `None` without a daemon.
+    pub daemon: Option<String>,
+    /// The time common to the machines of the domain.
+    pub common: Option<String>,
+    /// How far the clocks outside are, and what is done with their stamps.
+    pub outside: Vec<String>,
+}
+
+impl ClockAnswer {
+    /// Of `domain`, now.
+    pub fn take(domain: &Domain) -> Result<Self, String> {
+        let clock = crom::Clock::of(domain).map_err(|e| e.to_string())?;
+        let (state, now) = (clock.state(), clock.now().nanos());
+        // A daemon that holds the domain says what it keeps ("running" until it says more).
+        let report = crom::daemon::held(domain).then(|| crom::daemon_state::ClockReport::read(domain));
+        let daemon =
+            report.as_ref().map(|r| r.as_ref().map_or_else(|| "running".to_string(), |r| r.said.trim().to_string()));
+        let report = report.flatten();
+        Ok(ClockAnswer {
+            state,
+            now,
+            daemon,
+            common: report.as_ref().and_then(|r| r.common.clone()),
+            outside: report.map(|r| r.outside).unwrap_or_default(),
+        })
+    }
+}
+
+impl Answer for ClockAnswer {
+    fn text(&self) -> String {
+        let (state, now) = (&self.state, self.now);
+        let mut out = String::new();
+        let _ = writeln!(out, "Source: {}", state.source.name());
+        let _ = writeln!(out, "Now:    {}.{:09}", now.div_euclid(1_000_000_000), now.rem_euclid(1_000_000_000));
+        if state.source != crom::ClockSource::System {
+            let pace = if state.pace == 0.0 {
+                "advances when its source says".to_string()
+            } else {
+                format!("{} times the clock on the wall", state.pace)
+            };
+            let _ = writeln!(out, "Pace:   {pace}");
+            let _ = writeln!(out, "Resets: {}", state.epoch);
+        }
+        let daemon = self.daemon.as_deref().unwrap_or("none: the clock is the system's until a cromd follows /clock");
+        let _ = writeln!(out, "Daemon: {daemon}");
+        if let Some(common) = &self.common {
+            let _ = writeln!(out, "Common: {common}");
+        }
+        if !self.outside.is_empty() {
+            let _ = writeln!(out, "Clocks outside:");
+            for line in &self.outside {
+                let _ = writeln!(out, "  {line}");
+            }
+        }
+        out
+    }
+
+    fn json(&self) -> Value {
+        Value::answer(vec![
+            ("source", Value::Str(self.state.source.name().to_string())),
+            ("now_ns", Value::Int(self.now)),
+            ("pace", Value::Num(self.state.pace)),
+            ("resets", Value::Int(i64::from(self.state.epoch))),
+            ("daemon", Value::maybe(self.daemon.as_deref())),
+            ("common", Value::maybe(self.common.as_deref())),
+            ("outside", texts(self.outside.clone())),
+        ])
+    }
+}
+
+/// `crom lifecycle list`: every component of this machine that runs cycles, and its state.
+pub struct LifecycleList {
+    /// Component, pid and state, in order.
+    pub rows: Vec<(String, u32, String)>,
+}
+
+impl LifecycleList {
+    /// Of what `view` saw.
+    pub fn of(view: &View) -> Self {
+        let mut rows: Vec<(String, u32, String)> = view
+            .cycles
+            .iter()
+            .map(|i| {
+                let state = crom::State::from_code(i.status.lifecycle).map_or("unknown", crom::State::name);
+                (i.name.clone(), i.pid, state.to_string())
+            })
+            .collect();
+        rows.sort();
+        LifecycleList { rows }
+    }
+}
+
+impl Answer for LifecycleList {
+    fn text(&self) -> String {
+        let mut rows = vec![vec!["COMPONENT".to_string(), "PID".to_string(), "STATE".to_string()]];
+        rows.extend(self.rows.iter().map(|(n, p, s)| vec![n.clone(), p.to_string(), s.clone()]));
+        crate::monitor::table(&rows)
+    }
+
+    fn json(&self) -> Value {
+        let list = self
+            .rows
+            .iter()
+            .map(|(n, p, s)| {
+                Value::obj(vec![
+                    ("node", Value::Str(n.clone())),
+                    ("pid", Value::Int(i64::from(*p))),
+                    ("state", Value::Str(s.clone())),
+                ])
+            })
+            .collect();
+        Value::answer(vec![("components", Value::List(list))])
+    }
+}
 
 fn texts(items: impl IntoIterator<Item = String>) -> Value {
     Value::List(items.into_iter().map(Value::Str).collect())
-}
-
-/// `crom topic list --json`: every topic and its types.
-pub fn topic_list(domain: &Domain) -> Result<Value, String> {
-    let mut topics: BTreeMap<String, BTreeSet<String>> = crate::monitor::outside_topics(&View::take(domain)?);
-    for r in crate::topic_records(domain)? {
-        topics.entry(r.topic).or_default().insert(r.ros_type);
-    }
-    topics.retain(|topic, _| !crate::monitor::hidden(topic));
-    let list = topics
-        .into_iter()
-        .map(|(name, types)| Value::obj(vec![("name", Value::Str(name)), ("types", texts(types))]))
-        .collect();
-    Ok(Value::answer(vec![("topics", Value::List(list))]))
-}
-
-/// `crom topic info <topic> --json`: its type, and who writes and reads it here.
-pub fn topic_info(domain: &Domain, topic: &str) -> Result<Value, String> {
-    let all: Vec<_> = crate::topic_records(domain)?.into_iter().filter(|r| r.topic == topic).collect();
-    if all.is_empty() {
-        return Err(format!("no component of this domain declares '{topic}'"));
-    }
-    let types: BTreeSet<String> = all.iter().map(|r| r.ros_type.clone()).collect();
-    let refused = crate::refused_by(domain, topic);
-    let side = |direction: Direction| {
-        Value::List(
-            all.iter()
-                .filter(|r| r.direction == direction)
-                .map(|r| {
-                    Value::obj(vec![
-                        (
-                            "node",
-                            Value::Str(
-                                crom_core::names::node_fqn(&r.namespace, &r.node).unwrap_or_else(|_| r.node.clone()),
-                            ),
-                        ),
-                        ("pid", Value::Int(i64::from(r.pid))),
-                        ("capacity", Value::Int(i64::try_from(r.capacity).unwrap_or(i64::MAX))),
-                        ("fixed", Value::Bool(r.fixed)),
-                        ("grown", Value::Int(i64::from(r.grown))),
-                        ("reliable", Value::Bool(r.reliable)),
-                        ("transient_local", Value::Bool(r.transient_local)),
-                        ("depth", Value::Int(i64::from(r.depth))),
-                        ("integrity", Value::Bool(r.integrity)),
-                        ("refused", Value::Int(i64::try_from(*refused.get(&r.pid).unwrap_or(&0)).unwrap_or(i64::MAX))),
-                    ])
-                })
-                .collect(),
-        )
-    };
-    Ok(Value::answer(vec![
-        ("topic", Value::Str(topic.to_string())),
-        ("types", texts(types)),
-        ("type_hash", Value::Str(all[0].type_hash.to_string())),
-        ("publishers", side(Direction::Publisher)),
-        ("subscribers", side(Direction::Subscription)),
-    ]))
 }
 
 /// `crom graph --json`: the connections, as the table says them.
@@ -96,48 +321,6 @@ pub fn graph(view: &View) -> Value {
         })
         .collect();
     Value::answer(vec![("daemon", Value::Bool(view.outside.is_some())), ("connections", Value::List(list))])
-}
-
-/// `crom clock --json`: what time it is in the domain, and who says so.
-pub fn clock(domain: &Domain) -> Result<Value, String> {
-    let clock = crom::Clock::of(domain).map_err(|e| e.to_string())?;
-    let (state, now) = (clock.state(), clock.now().nanos());
-    // A daemon that holds the domain says what it keeps ("running" until it says more).
-    let report = crom::daemon_state::ClockReport::read(domain);
-    let daemon = crom::daemon::held(domain)
-        .then(|| report.as_ref().map_or_else(|| "running".to_string(), |r| r.said.trim().to_string()));
-    let common = report.as_ref().and_then(|r| r.common.clone());
-    let outside = report.map(|r| r.outside).unwrap_or_default().into_iter();
-    Ok(Value::answer(vec![
-        ("source", Value::Str(state.source.name().to_string())),
-        ("now_ns", Value::Int(now)),
-        ("pace", Value::Num(state.pace)),
-        ("resets", Value::Int(i64::from(state.epoch))),
-        ("daemon", Value::maybe(daemon.as_deref())),
-        ("common", Value::maybe(common.as_deref())),
-        ("outside", texts(outside)),
-    ]))
-}
-
-fn state_of(code: u64) -> Value {
-    Value::Str(crom::State::from_code(code).map_or("unknown", crom::State::name).to_string())
-}
-
-/// `crom lifecycle list --json`: every component that runs cycles, and where it is.
-pub fn lifecycle_list(view: &View) -> Value {
-    let mut cycles: Vec<_> = view.cycles.iter().collect();
-    cycles.sort_by(|a, b| (&a.name, a.pid).cmp(&(&b.name, b.pid)));
-    let list = cycles
-        .into_iter()
-        .map(|i| {
-            Value::obj(vec![
-                ("node", Value::Str(i.name.clone())),
-                ("pid", Value::Int(i64::from(i.pid))),
-                ("state", state_of(i.status.lifecycle)),
-            ])
-        })
-        .collect();
-    Value::answer(vec![("components", Value::List(list))])
 }
 
 /// `crom lifecycle get <component> --json`.
@@ -210,15 +393,9 @@ fn event(e: &crom::modes::Event) -> Value {
     ])
 }
 
-/// `crom mode --json` and `crom mode log --json`: the modes of each machine that has them
-/// (this one, or through the daemons), what its daemon says, and its history if `log`.
-pub fn modes(domain: &Domain, machine: Option<&str>, log: bool) -> Result<Value, String> {
-    let host = crom::remote::machine_label(None);
-    let here = if machine.is_none() { crom::modes::Look::here(domain, &host, log) } else { None };
-    let looks = match here {
-        Some(look) => vec![look],
-        None => crom::remote::modes(domain, machine, log)?,
-    };
+/// `crom mode --json` and `crom mode log --json`: each machine, its modes, what its daemon
+/// says, and its changes if `log`.
+pub fn modes_json(looks: &[crom::modes::Look], log: bool) -> Value {
     let list = looks
         .iter()
         .map(|l| {
@@ -233,33 +410,5 @@ pub fn modes(domain: &Domain, machine: Option<&str>, log: bool) -> Result<Value,
             Value::obj(fields)
         })
         .collect();
-    Ok(Value::answer(vec![("machines", Value::List(list))]))
-}
-
-/// `crom check --json`: what it found, and whether the system fits together.
-pub fn check(request: &crate::check::Request) -> Result<(Value, usize), String> {
-    let default = std::path::PathBuf::from(crate::deploy::system::FILE);
-    let file = request.file.clone().unwrap_or_else(|| default.clone());
-    let system = if request.file.is_some() || default.exists() { Some(crate::deploy::load(&file)?) } else { None };
-    if system.is_none() && request.descriptions.is_empty() {
-        return Err(format!("check: no {} here, and no descriptions", crate::deploy::system::FILE));
-    }
-    let (_, errors, setup) = crate::check::checked(system.as_ref(), &file, &request.descriptions, request.timeout)?;
-    let findings: Vec<Value> = crate::check::check(&setup)
-        .into_iter()
-        .map(|f| {
-            let level = if f.level == crate::check::Level::Error { "error" } else { "warning" };
-            Value::obj(vec![("level", Value::Str(level.into())), ("text", Value::Str(f.text))])
-        })
-        .collect();
-    let components = setup.components.iter().map(|c| Value::Str(c.fqn.clone())).collect();
-    Ok((
-        Value::answer(vec![
-            ("fits", Value::Bool(errors == 0)),
-            ("errors", Value::Int(i64::try_from(errors).unwrap_or(i64::MAX))),
-            ("components", Value::List(components)),
-            ("findings", Value::List(findings)),
-        ]),
-        errors,
-    ))
+    Value::answer(vec![("machines", Value::List(list))])
 }

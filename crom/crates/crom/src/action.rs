@@ -134,8 +134,8 @@ fn uuid(id: GoalId) -> Value {
 }
 
 fn time(ns: i64) -> Value {
-    let seconds = i32::try_from(ns.div_euclid(1_000_000_000)).unwrap_or(i32::MAX);
-    Value::Struct(vec![Value::I32(seconds), Value::U32(ns.rem_euclid(1_000_000_000) as u32)])
+    let (sec, nanosec) = crate::time::ns_to_msg(ns);
+    Value::Struct(vec![Value::I32(sec), Value::U32(nanosec)])
 }
 
 fn goal_info(id: GoalId, accepted_ns: i64) -> Value {

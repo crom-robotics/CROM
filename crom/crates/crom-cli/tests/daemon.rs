@@ -144,9 +144,9 @@ fn a_cromd_that_does_not_answer_is_killed() {
 fn bad_arguments_are_refused() {
     let Some(t) = Test::new(96) else { return };
     let (ok, text) = t.crom(&["halt"]);
-    assert!(!ok && text.contains("expected stop, restart or status, not 'halt'"), "{text}");
+    assert!(!ok && text.contains("daemon: expected status, stop, restart, not 'halt'"), "{text}");
     let (ok, text) = t.crom(&["stop", "--timeout", "x"]);
-    assert!(!ok && text.contains("--timeout needs seconds"), "{text}");
+    assert!(!ok && text.contains("--timeout: 'x' is not a duration"), "{text}");
 }
 
 #[test]

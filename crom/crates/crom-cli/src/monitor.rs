@@ -20,6 +20,7 @@
 //! the machine (ROS 2 nodes, CROM components elsewhere) comes from the snapshot
 //! the daemon keeps there, with less detail: names and types, not figures.
 
+use crate::json::Value;
 use crom::Domain;
 use crom_core::endpoint::{Direction, EndpointRecord};
 use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
@@ -149,20 +150,19 @@ impl View {
         self.silent.iter().map(|s| format!("crom@{}: no answer ({})\n", s.host, s.why())).collect()
     }
 
-    pub(crate) fn silent_json(&self) -> String {
-        let items: Vec<String> = self
-            .silent
-            .iter()
-            .map(|s| {
-                format!(
-                    "{{\"host\":{},\"gone_for\":{},\"why\":{}}}",
-                    json_string(&s.host),
-                    s.gone_for.map_or("null".into(), |d| format!("{}", d.as_secs_f64())),
-                    json_string(&s.why())
-                )
-            })
-            .collect();
-        format!("[{}]", items.join(","))
+    pub(crate) fn silent_json(&self) -> Value {
+        Value::List(
+            self.silent
+                .iter()
+                .map(|s| {
+                    Value::obj(vec![
+                        ("host", Value::Str(s.host.clone())),
+                        ("gone_for", s.gone_for.map_or(Value::Null, |d| Value::Num(d.as_secs_f64()))),
+                        ("why", Value::Str(s.why())),
+                    ])
+                })
+                .collect(),
+        )
     }
 
     /// Another machine, from what its daemon told.
@@ -235,33 +235,11 @@ impl View {
 }
 
 fn json_string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_control() => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn json_number(value: Option<f64>) -> String {
-    match value {
-        Some(v) if v.is_finite() => format!("{v}"),
-        _ => "null".to_string(),
-    }
+    crate::json::quoted(text)
 }
 
 // Rows as a table with aligned columns; the first row is the header.
-fn table(rows: &[Vec<String>]) -> String {
+pub(crate) fn table(rows: &[Vec<String>]) -> String {
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     let widths: Vec<usize> = (0..columns)
         .map(|c| rows.iter().filter_map(|r| r.get(c)).map(|s| s.chars().count()).max().unwrap_or(0))
@@ -386,14 +364,7 @@ impl CycleRow {
 
 // A short time, from nanoseconds.
 fn human_short(ns: u64) -> String {
-    let seconds = ns as f64 / 1e9;
-    if seconds >= 1.0 {
-        format!("{seconds:.1} s")
-    } else if seconds >= 1e-3 {
-        format!("{:.1} ms", seconds * 1e3)
-    } else {
-        format!("{:.0} us", seconds * 1e6)
-    }
+    crom_core::units::human_duration(std::time::Duration::from_nanos(ns))
 }
 
 /// `crom ps`: every component and node, local first, then those of the other machines
@@ -501,54 +472,54 @@ pub fn ps(view: &View) -> String {
 
 /// `crom ps --json`.
 pub fn ps_json(view: &View) -> String {
-    let items: Vec<String> = nodes(view)
+    let maybe = |v: Option<u32>| v.map_or(Value::Null, |n| Value::Int(i64::from(n)));
+    let count = |n: usize| Value::Int(i64::try_from(n).unwrap_or(i64::MAX));
+    let items = nodes(view)
         .iter()
         .map(|n| {
-            format!(
-                "{{\"node\":{},\"where\":{},\"pid\":{},\"alive\":{},\"inputs\":{},\"outputs\":{},\"services\":{},\"cycle\":{}}}",
-                json_string(&n.node),
-                json_string(&n.place),
-                n.pid.map_or("null".into(), |p| p.to_string()),
-                n.alive,
-                n.inputs,
-                n.outputs,
-                n.services,
-                n.cycle.as_ref().map_or("null".into(), cycle_json)
-            )
+            Value::obj(vec![
+                ("node", Value::Str(n.node.clone())),
+                ("where", Value::Str(n.place.clone())),
+                ("pid", maybe(n.pid)),
+                ("alive", Value::Bool(n.alive)),
+                ("inputs", count(n.inputs)),
+                ("outputs", count(n.outputs)),
+                ("services", count(n.services)),
+                ("cycle", n.cycle.as_ref().map_or(Value::Null, cycle_json)),
+            ])
         })
         .collect();
-    format!(
-        "{{\"version\":{},\"daemon\":{},\"nodes\":[{}],\"silent\":{}}}\n",
-        crate::json::VERSION,
-        view.outside.is_some(),
-        items.join(","),
-        view.silent_json()
-    )
+    Value::answer(vec![
+        ("daemon", Value::Bool(view.outside.is_some())),
+        ("nodes", Value::List(items)),
+        ("silent", view.silent_json()),
+    ])
+    .line()
 }
 
-fn cycle_json(c: &CycleRow) -> String {
+fn cycle_json(c: &CycleRow) -> Value {
     let s = &c.status;
-    let seconds = |ns: u64| ns as f64 / 1e9;
-    format!(
-        "{{\"state\":{},\"lifecycle\":{},\"rt_priority\":{},\"period\":{},\"deadline\":{},\"cycle\":{},\"steps\":{},\"held\":{},\"deadline_misses\":{},\
-         \"skipped\":{},\"last_step\":{},\"max_step\":{},\"last_late\":{},\"max_late\":{},\"cause\":{},\"role\":{}}}",
-        json_string(c.state()),
-        c.lifecycle().map_or("null".into(), |l| json_string(l.name())),
-        if s.rt_priority > 0 { s.rt_priority.to_string() } else { "null".into() },
-        seconds(s.period_ns),
-        seconds(s.deadline_ns),
-        s.cycle,
-        s.steps,
-        s.held,
-        s.deadline_misses,
-        s.skipped,
-        seconds(s.last_step_ns),
-        seconds(s.max_step_ns),
-        seconds(s.last_late_ns),
-        seconds(s.max_late_ns),
-        if c.cause.is_empty() { "null".into() } else { json_string(&c.cause) },
-        if c.role.is_empty() { "null".into() } else { json_string(&c.role) }
-    )
+    let seconds = |ns: u64| Value::Num(ns as f64 / 1e9);
+    let int = |n: u64| Value::Int(i64::try_from(n).unwrap_or(i64::MAX));
+    let text = |t: &str| if t.is_empty() { Value::Null } else { Value::Str(t.to_string()) };
+    Value::obj(vec![
+        ("state", Value::Str(c.state().to_string())),
+        ("lifecycle", c.lifecycle().map_or(Value::Null, |l| Value::Str(l.name().to_string()))),
+        ("rt_priority", if s.rt_priority > 0 { int(s.rt_priority) } else { Value::Null }),
+        ("period", seconds(s.period_ns)),
+        ("deadline", seconds(s.deadline_ns)),
+        ("cycle", int(s.cycle)),
+        ("steps", int(s.steps)),
+        ("held", int(s.held)),
+        ("deadline_misses", int(s.deadline_misses)),
+        ("skipped", int(s.skipped)),
+        ("last_step", seconds(s.last_step_ns)),
+        ("max_step", seconds(s.max_step_ns)),
+        ("last_late", seconds(s.last_late_ns)),
+        ("max_late", seconds(s.max_late_ns)),
+        ("cause", text(&c.cause)),
+        ("role", text(&c.role)),
+    ])
 }
 
 /// A topic, as `crom top` shows it.
@@ -634,26 +605,13 @@ pub fn topics(before: Option<&View>, now: &View) -> Vec<TopicRow> {
 }
 
 fn human_bytes(bytes: usize) -> String {
-    let b = bytes as f64;
-    if b >= 1024.0 * 1024.0 {
-        format!("{:.1} MiB", b / 1024.0 / 1024.0)
-    } else if b >= 1024.0 {
-        format!("{:.1} KiB", b / 1024.0)
-    } else {
-        format!("{bytes} B")
-    }
+    crom_core::units::human_bytes(bytes as u64)
 }
 
 fn human_seconds(seconds: f64) -> String {
-    if seconds >= 3600.0 {
-        format!("{:.1} h", seconds / 3600.0)
-    } else if seconds >= 60.0 {
-        format!("{:.1} min", seconds / 60.0)
-    } else if seconds >= 1.0 {
-        format!("{seconds:.1} s")
-    } else {
-        format!("{:.0} ms", seconds * 1e3)
-    }
+    crom_core::units::human_duration(
+        std::time::Duration::try_from_secs_f64(seconds.max(0.0)).unwrap_or(std::time::Duration::MAX),
+    )
 }
 
 // "2" local only, "2+1" with one outside.
@@ -712,35 +670,49 @@ fn top_here(before: Option<&View>, now: &View) -> String {
     out
 }
 
-/// `crom top --json`.
+// The topics of the machine of a view, as `crom top --json` says them.
+fn topics_json(before: Option<&View>, now: &View) -> Value {
+    let count = |n: usize| Value::Int(i64::try_from(n).unwrap_or(i64::MAX));
+    let number = |v: Option<f64>| v.map_or(Value::Null, Value::Num);
+    Value::List(
+        topics(before, now)
+            .iter()
+            .map(|t| {
+                Value::obj(vec![
+                    ("topic", Value::Str(t.topic.clone())),
+                    ("type", Value::Str(t.ros_type.clone())),
+                    ("writers", count(t.writers)),
+                    ("outside_writers", count(t.outside_writers)),
+                    ("readers", count(t.readers)),
+                    ("outside_readers", count(t.outside_readers)),
+                    ("hz", number(t.hz)),
+                    ("age_s", number(t.age_s)),
+                    ("size", t.size.map_or(Value::Null, count)),
+                    ("memory", count(t.memory)),
+                    ("lag", t.lag.map_or(Value::Null, |l| Value::Int(i64::try_from(l).unwrap_or(i64::MAX)))),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// `crom top --json`: what the text says, the other machines that told theirs too.
 pub fn top_json(before: Option<&View>, now: &View) -> String {
-    let items: Vec<String> = topics(before, now)
+    let machines = now
+        .machines
         .iter()
-        .map(|t| {
-            format!(
-                "{{\"topic\":{},\"type\":{},\"writers\":{},\"outside_writers\":{},\"readers\":{},\
-                 \"outside_readers\":{},\"hz\":{},\"age_s\":{},\"size\":{},\"memory\":{},\"lag\":{}}}",
-                json_string(&t.topic),
-                json_string(&t.ros_type),
-                t.writers,
-                t.outside_writers,
-                t.readers,
-                t.outside_readers,
-                json_number(t.hz),
-                json_number(t.age_s),
-                t.size.map_or("null".into(), |s| s.to_string()),
-                t.memory,
-                t.lag.map_or("null".into(), |l| l.to_string()),
-            )
+        .map(|machine| {
+            let was = before.and_then(|b| b.machines.iter().find(|m| m.host == machine.host));
+            Value::obj(vec![("machine", Value::Str(machine.place())), ("topics", topics_json(was, machine))])
         })
         .collect();
-    format!(
-        "{{\"version\":{},\"daemon\":{},\"topics\":[{}],\"silent\":{}}}\n",
-        crate::json::VERSION,
-        now.outside.is_some(),
-        items.join(","),
-        now.silent_json()
-    )
+    Value::answer(vec![
+        ("daemon", Value::Bool(now.outside.is_some())),
+        ("topics", topics_json(before, now)),
+        ("machines", Value::List(machines)),
+        ("silent", now.silent_json()),
+    ])
+    .line()
 }
 
 /// A connection: data that really flows from one node to another.
@@ -1107,9 +1079,9 @@ fn names_with_types(found: BTreeMap<String, BTreeSet<String>>, with_types: bool)
     out
 }
 
-// Services that make up an action, and other hidden ones, have a name part starting with '_'.
+// Parts of services and actions, and hidden names: lists leave them out (`names::kind_of`).
 pub(crate) fn hidden(name: &str) -> bool {
-    name.split('/').any(|part| part.starts_with('_'))
+    !crom_core::names::kind_of(name).listed()
 }
 
 /// `crom service list`: services served by the components of this machine, by ROS 2
@@ -1160,13 +1132,8 @@ pub fn outside_topics(view: &View) -> BTreeMap<String, BTreeSet<String>> {
 
 /// `crom lifecycle list`: every local component that runs cycles, and its state.
 pub fn lifecycle_list(view: &View) -> String {
-    let mut rows = vec![vec!["COMPONENT".to_string(), "PID".to_string(), "STATE".to_string()]];
-    for info in &view.cycles {
-        let state = crom::State::from_code(info.status.lifecycle).map_or("unknown", crom::State::name);
-        rows.push(vec![info.name.clone(), info.pid.to_string(), state.to_string()]);
-    }
-    rows[1..].sort();
-    table(&rows)
+    use crate::views::Answer as _;
+    crate::views::LifecycleList::of(view).text()
 }
 
 /// The state of the life cycle of component `node`, as text; an error if it does not

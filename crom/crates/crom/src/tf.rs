@@ -393,7 +393,7 @@ impl Default for TfTree {
 }
 
 fn nanos(duration: Duration) -> i64 {
-    i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX)
+    crom_shm::signed_ns_of(duration)
 }
 
 fn clean(frame: &str) -> &str {
@@ -648,8 +648,9 @@ pub fn encode_tf_message(transforms: &[FrameTransform], out: &mut Vec<u8>) -> Re
     w.len(transforms.len())?;
     for t in transforms {
         let stamp_ns = t.stamp.nanos();
-        w.i32(i32::try_from(stamp_ns.div_euclid(1_000_000_000)).unwrap_or(i32::MAX));
-        w.u32(stamp_ns.rem_euclid(1_000_000_000) as u32);
+        let (sec, nanosec) = crate::time::ns_to_msg(stamp_ns);
+        w.i32(sec);
+        w.u32(nanosec);
         w.string(&t.parent)?;
         w.string(&t.child)?;
         t.transform.translation.iter().chain(&t.transform.rotation).for_each(|v| w.f64(*v));

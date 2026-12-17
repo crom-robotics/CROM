@@ -162,8 +162,8 @@ fn the_machines_that_told_nothing_come_before_the_pictures_and_old_readers_skip_
     // Twice the same machine: once.
     let twice = silent_text(&[silent[0].clone(), silent[0].clone()]);
     assert_eq!(Machines::parse(&twice).silent.len(), 1);
-    // Words, in seconds and then minutes.
-    assert_eq!(silent[1].why(), "its daemon left the network 1 s ago");
+    // Words, in seconds and then minutes, rounded as every tool rounds (`units::human_duration`).
+    assert_eq!(silent[1].why(), "its daemon left the network 1.5 s ago");
     let long = Silent { host: "x".into(), gone_for: Some(Duration::from_secs(600)) };
     assert_eq!(long.why(), "its daemon left the network 10 min ago");
     assert_eq!(silent[0].why(), "it did not answer within 1 s");

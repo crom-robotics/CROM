@@ -100,7 +100,14 @@ impl Archiver {
         let pieces = Pieces::open(&dir, (disk::size(domain) / disk::PIECES).max(64 * 1024))?;
         std::fs::create_dir_all(dir.join("incidents"))?;
         let stop = Arc::new(AtomicBool::new(false));
-        let work = Work { ring: ring.clone(), pieces, dir, kept: disk::incidents_kept(domain), stop: stop.clone() };
+        let work = Work {
+            ring: ring.clone(),
+            pieces,
+            dir,
+            kept: disk::incidents_kept(domain),
+            stop: stop.clone(),
+            voice: voice.clone(),
+        };
         let worker = crom_shm::Worker::spawn("crom-blackbox", move |_| work.run())?;
         voice.follow(domain);
         Ok(Archiver { stop, ring, worker: Some(worker), _dir: held })
@@ -137,6 +144,8 @@ struct Work {
     dir: PathBuf,
     kept: usize,
     stop: Arc<AtomicBool>,
+    // What goes wrong here, in the log and in the box itself.
+    voice: Voice,
 }
 
 impl Work {
@@ -150,7 +159,9 @@ impl Work {
         let mut seen = ring.important();
         let mut stuck: Option<Instant> = None;
         let mut incident: Option<(Instant, i64, &'static str)> = None;
-        let (mut lost, mut lost_said) = (0u64, None::<Instant>);
+        let mut lost = crom::report::Rarely::new(LOST_EVERY);
+        // A disk that cannot be written is said as rarely: what it says goes to the box too.
+        let mut unwritten = crom::report::Rarely::new(LOST_EVERY);
         loop {
             let ending = self.stop.load(Ordering::SeqCst);
             let mut wait = EVERY;
@@ -184,30 +195,35 @@ impl Work {
                             break;
                         }
                         stuck = None;
-                        lost += 1;
+                        lost.count();
                         at = ring.resync(at + 1).unwrap_or_else(|| ring.cursor());
                     }
                     Read::NotYet => break,
                     Read::Bad => {
-                        lost += 1;
+                        lost.count();
                         at = ring.resync(at).unwrap_or_else(|| ring.cursor());
                     }
                 }
             }
             match self.pieces.flush(urgent) {
                 Ok(()) => ring.set_archived(at),
-                Err(e) => eprintln!("cromd: blackbox: cannot write {}: {e}", self.dir.display()),
+                Err(e) => {
+                    if let Some(n) = unwritten.note() {
+                        let text = format!("blackbox: cannot write {} ({n} time(s)): {e}", self.dir.display());
+                        self.voice.say(Kind::Log, Level::Error, &text);
+                    }
+                }
             }
-            if lost > 0 && lost_said.map_or(true, |t| t.elapsed() >= LOST_EVERY) {
-                eprintln!("cromd: blackbox: {lost} record(s) written over or left half written before kept");
-                lost_said = Some(Instant::now());
-                lost = 0;
+            if let Some(n) = lost.due() {
+                let text = format!("blackbox: {n} record(s) written over or left half written before kept");
+                self.voice.say(Kind::Log, Level::Error, &text);
             }
             if let Some((due, wall_ns, cause)) = incident {
                 if Instant::now() >= due || ending {
                     incident = None;
                     if let Err(e) = self.freeze(wall_ns, cause) {
-                        eprintln!("cromd: blackbox: cannot keep the incident: {e}");
+                        let text = format!("blackbox: cannot keep the incident: {e}");
+                        self.voice.say(Kind::Log, Level::Error, &text);
                     }
                 }
             }

@@ -372,11 +372,12 @@ fn the_mode_of_another_machine_is_asked_with_its_name() {
         parse(&["--machine", "robot", "log", "--all"]).unwrap(),
         Request::Log { machine: m, all: true, follow: false }
     );
+    // Load and clear are for this machine: they take no --machine.
     let e = parse(&["load", "--machine", "robot"]).unwrap_err();
-    assert!(e.contains("load and clear are for this machine"), "{e}");
-    assert!(parse(&["--machine"]).unwrap_err().contains("needs the name of a machine"));
-    assert!(parse(&["set"]).unwrap_err().contains("which mode?"));
-    assert!(parse(&["fly"]).unwrap_err().contains("expected load, set, log or clear"));
+    assert!(e.contains("mode load: unexpected argument '--machine'"), "{e}");
+    assert!(parse(&["--machine"]).unwrap_err().contains("mode: --machine needs a value"));
+    assert!(parse(&["set"]).unwrap_err().contains("mode set: needs <mode>"));
+    assert!(parse(&["fly"]).unwrap_err().contains("mode: expected load, set, log, clear, not 'fly'"));
 }
 
 #[test]

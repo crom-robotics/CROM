@@ -83,9 +83,9 @@ impl Manager {
         );
         let (kept, woken, shared) = (table.clone(), wake.clone(), supervision.clone());
         let worker = crom_shm::Worker::spawn("cromd-modes", move |_| {
-            match Keeper::new(domain, kept, &name, woken, voice, shared) {
+            match Keeper::new(domain, kept, &name, woken, voice.clone(), shared) {
                 Ok(mut keeper) => keeper.run(),
-                Err(e) => eprintln!("cromd: modes: cannot keep them: {e}"),
+                Err(e) => voice.say(crom::blackbox::Kind::Mode, crom::Level::Error, &format!("cannot keep them: {e}")),
             }
         })
         .map_err(|e| format!("cannot start the thread of the modes: {e}"))?;
@@ -166,7 +166,9 @@ impl Keeper {
             missing: Vec::new(),
         };
         let trace = crom_shm::TraceWriter::create(&domain.trace_dir(), "/crom/modes", 256)
-            .map_err(|e| eprintln!("cromd: modes: no trace of the changes: {e}"))
+            .map_err(|e| {
+                voice.say(crom::blackbox::Kind::Mode, crom::Level::Warn, &format!("no trace of the changes: {e}"))
+            })
             .ok();
         Ok(Keeper {
             domain,
@@ -457,15 +459,13 @@ impl Keeper {
         if let Err(e) =
             crom_shm::files::write_atomic(&path, self.status.encode().as_bytes(), crom_shm::files::Durable::No)
         {
-            eprintln!("cromd: modes: cannot say the mode: {e}");
+            self.voice.say(crom::blackbox::Kind::Mode, crom::Level::Error, &format!("cannot say the mode: {e}"));
         }
     }
 
     // Into the history, the log of the daemon, and the topic.
     fn say(&mut self, from: Option<&str>, to: &str, cause: &str, phase: Phase, took: Duration, detail: &[String]) {
-        let wall_ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX));
+        let wall_ns = crom_shm::system_now_ns();
         let domain_ns = crom_shm::ClockReader::open(self.domain.shm_dir()).map_or(wall_ns, |c| c.now_ns());
         let event = Event {
             wall_ns,
@@ -478,7 +478,7 @@ impl Keeper {
             detail: detail.to_vec(),
         };
         if let Err(e) = crom::modes::log(&self.domain, &event) {
-            eprintln!("cromd: modes: cannot keep the history: {e}");
+            self.voice.say(crom::blackbox::Kind::Mode, crom::Level::Error, &format!("cannot keep the history: {e}"));
         }
         let mut line =
             format!("{} -> {to} ({cause}): {} in {} ms", from.unwrap_or("(none)"), phase.word(), took.as_millis());
@@ -491,7 +491,8 @@ impl Keeper {
         self.voice.say(crom::blackbox::Kind::Mode, level, &line);
         if let Some(mode) = &self.current {
             if let Err(e) = self.said.set(&crom::msg::StdString::new(mode.clone())) {
-                eprintln!("cromd: modes: cannot say the mode on {TOPIC}: {e}");
+                let text = format!("cannot say the mode on {TOPIC}: {e}");
+                self.voice.say(crom::blackbox::Kind::Mode, crom::Level::Error, &text);
             }
         }
     }

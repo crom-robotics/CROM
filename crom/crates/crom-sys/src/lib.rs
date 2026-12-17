@@ -1113,7 +1113,7 @@ pub unsafe extern "C" fn crom_in_age(input: *const crom_in_t, age_ns: *mut i64, 
         let (mut age_ns, mut available, input) =
             unsafe { (out(age_ns, "age_ns")?, out(available, "available")?, shared(input, "input")?) };
         let age = input.inner.age();
-        age_ns.put(age.map_or(0, |a| i64::try_from(a.as_nanos()).unwrap_or(i64::MAX)));
+        age_ns.put(age.map_or(0, |a| crom::Duration::from(a).nanos()));
         available.put(age.is_some());
         Ok(())
     })
@@ -1500,7 +1500,7 @@ unsafe fn inputs<'a>(pointer: *const *mut crom_in_t, count: usize) -> Result<Inp
 }
 
 fn nanos(d: Duration) -> i64 {
-    i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)
+    crom::Duration::from(d).nanos()
 }
 
 fn stop_code(stop: Stop) -> i32 {
@@ -3667,7 +3667,7 @@ pub unsafe extern "C" fn crom_rate_missed(rate: *const crom_rate_t) -> u64 {
 #[no_mangle]
 pub unsafe extern "C" fn crom_rate_period_ns(rate: *const crom_rate_t) -> i64 {
     // SAFETY: a non-null handle was created by this library.
-    unsafe { rate.as_ref() }.map_or(0, |r| i64::try_from(r.inner.period().as_nanos()).unwrap_or(i64::MAX))
+    unsafe { rate.as_ref() }.map_or(0, |r| crom::Duration::from(r.inner.period()).nanos())
 }
 
 /// Destroys a rate; null is nothing.
@@ -3724,7 +3724,7 @@ pub unsafe extern "C" fn crom_schedule_check(schedule: *const crom_schedule_t) -
 // signals, handled).
 fn schedule_with(period: Duration) -> crom_schedule_t {
     crom_schedule_t {
-        period_ns: i64::try_from(period.as_nanos()).unwrap_or(i64::MAX),
+        period_ns: crom::Duration::from(period).nanos(),
         deadline_ns: 0,
         max_cycles: 0,
         handle_signals: true,
