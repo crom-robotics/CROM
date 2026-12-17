@@ -23,8 +23,8 @@ use crate::{
     CROM_TICK_STEP,
 };
 use crom::{
-    Activity, Ctx, Cycle, Error, Event, Loop, MailboxBytes, MailboxBytesReceiver, MailboxBytesSender, Port, Ports,
-    RunReport, SharedBytes, SharedBytesReader, SharedBytesWriter, State, Transition,
+    Activity, Ctx, Cycle, Error, Event, Guarded, Loop, MailboxBytes, MailboxBytesReceiver, MailboxBytesSender, Port,
+    Ports, RunReport, SharedBytes, SharedBytesReader, SharedBytesWriter, State, Transition,
 };
 use std::ffi::{c_char, c_void};
 use std::sync::{PoisonError, Weak};
@@ -597,6 +597,111 @@ destroy!(crom_shared_reader_destroy, crom_shared_reader_t);
 destroy!(crom_mailbox_destroy, crom_mailbox_t);
 destroy!(crom_mailbox_sender_destroy, crom_mailbox_sender_t);
 destroy!(crom_mailbox_receiver_destroy, crom_mailbox_receiver_t);
+
+/// Large state shared by activities (D-98): the lock with priority inheritance, who may
+/// use it and its measures. The state itself is the caller's, reached inside its `with`.
+pub struct crom_guarded_t {
+    inner: Guarded<()>,
+}
+
+/// What a guarded state measured.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct crom_guarded_stats_t {
+    /// Times it was used.
+    pub uses: u64,
+    /// How many of them found it held by another and waited.
+    pub waits: u64,
+    /// The longest wait.
+    pub max_wait_ns: i64,
+    /// The longest it was held.
+    pub max_hold_ns: i64,
+}
+
+destroy!(crom_guarded_destroy, crom_guarded_t);
+
+/// A guarded state called `name` (letters, digits and `_`), shared by nobody yet: any
+/// thread may use it until `crom_guarded_share` says who.
+#[no_mangle]
+pub unsafe extern "C" fn crom_guarded_create(name: *const c_char, created: *mut *mut crom_guarded_t) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a NUL-terminated text and a writable `created`.
+        let (mut created, name) = unsafe { (out(created, "guarded")?, text(name, "name")?) };
+        let inner = Guarded::new(name, (), &[])?;
+        created.put(Box::into_raw(Box::new(crom_guarded_t { inner })));
+        Ok(())
+    })
+}
+
+/// The activities and loops that use it, before they run: from then on, while they run,
+/// only them. Said again only while none of those it had runs.
+#[no_mangle]
+pub unsafe extern "C" fn crom_guarded_share(
+    guarded: *const crom_guarded_t,
+    activities: *const *mut crom_activity_t,
+    activity_count: usize,
+    loops: *const *mut crom_loop_t,
+    loop_count: usize,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: handles made by this library, `activity_count` and
+        // `loop_count` of them in the lists (as `crom_run` takes them).
+        let (guarded, users) = unsafe {
+            let ran = || argument("an activity or a loop that already ran shares nothing any more");
+            let mut users = Vec::with_capacity(activity_count.saturating_add(loop_count).min(64));
+            for p in handles(activities, activity_count)? {
+                users.push(shared(*p, "activity")?.inner.as_ref().ok_or_else(ran)?.owner());
+            }
+            for p in handles(loops, loop_count)? {
+                users.push(shared(*p, "loop")?.inner.as_ref().ok_or_else(ran)?.owner());
+            }
+            (shared(guarded, "guarded")?, users)
+        };
+        guarded.inner.share(&users)?;
+        Ok(())
+    })
+}
+
+/// Calls `body(user)` holding the state: see [`crom::Guarded::with`]. `CROM_ERR_ACTIVITY`,
+/// and `body` is not called, from an activity not declared, from another thread while they
+/// run, or inside another `crom_guarded_with`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_guarded_with(
+    guarded: *const crom_guarded_t,
+    body: Option<unsafe extern "C" fn(user: *mut c_void)>,
+    user: *mut c_void,
+) -> crom_status_t {
+    guard(|| {
+        // Used by several threads at once: only shared.
+        // SAFETY: the header's contract: a handle made by this library, alive until destroyed.
+        let guarded = unsafe { shared(guarded, "guarded")? };
+        let body = body.ok_or_else(|| argument("body is null"))?;
+        // SAFETY: the header's contract: `body` takes `user`, and returns (C++ catches inside).
+        guarded.inner.with(|()| unsafe { body(user) })?;
+        Ok(())
+    })
+}
+
+/// What it measured.
+#[no_mangle]
+pub unsafe extern "C" fn crom_guarded_stats(
+    guarded: *const crom_guarded_t,
+    stats: *mut crom_guarded_stats_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a writable `stats`.
+        let (guarded, mut stats) = unsafe { (shared(guarded, "guarded")?, out(stats, "stats")?) };
+        let s = guarded.inner.stats();
+        let ns = |d: Duration| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX);
+        stats.put(crom_guarded_stats_t {
+            uses: s.uses,
+            waits: s.waits,
+            max_wait_ns: ns(s.max_wait),
+            max_hold_ns: ns(s.max_hold),
+        });
+        Ok(())
+    })
+}
 
 /// A shared state called `name`, for messages of `capacity` bytes at most.
 #[no_mangle]

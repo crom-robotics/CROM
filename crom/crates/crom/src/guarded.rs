@@ -1,0 +1,304 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Large state shared by activities, without priority inversion (D-98).
+//!
+//! [`crate::Shared`] copies its whole value on every publication: right for a value of a
+//! few kilobytes, too much for a costmap of 2000x2000 that one activity paints a few cells
+//! of and another one reads. A `Guarded<T>` keeps the value in one place, behind a lock with
+//! priority inheritance: while an activity of real time waits for it, the one that holds it
+//! runs at its priority. The value is only reached inside [`Guarded::with`], which gives the
+//! lock back when it returns (also on a panic); the activities that use it are declared when
+//! it is made, `with` inside `with` is refused (no deadlock by construction), and how long
+//! each waited and held it is measured.
+//!
+//! Rules of thumb: [`crate::Shared`] for the latest value of a small or medium state,
+//! [`crate::Mailbox`] for notices, `Guarded` only for large state changed in parts. Inside
+//! `with`, copy or write what is needed and nothing more: the expensive work goes outside.
+
+use crate::activity::{self, Owner};
+use crate::error::Error;
+use crom_shm::PiLock;
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant};
+
+thread_local! {
+    // Whether this thread is inside a `with` now: another one inside is refused.
+    static INSIDE: Cell<bool> = const { Cell::new(false) };
+    // What the guarded states did to this thread, for the cycle it runs.
+    static HERE: RefCell<Here> = const { RefCell::new(Here { waits: 0, max_wait_ns: 0, max_hold_ns: 0, step: None }) };
+}
+
+// What the guarded states did to one thread: its status page, its trace and its warnings.
+struct Here {
+    waits: u64,
+    max_wait_ns: u64,
+    max_hold_ns: u64,
+    // The longest wait since the cycle last asked.
+    step: Option<Wait>,
+}
+
+/// One wait for a guarded state: what the cycle that waited says of it.
+#[derive(Debug, Clone)]
+pub(crate) struct Wait {
+    /// Its name in the trace: `wait:<name>`.
+    pub(crate) span: Arc<str>,
+    pub(crate) name: Arc<str>,
+    /// The activity that held it, when it was one of its users.
+    pub(crate) holder: Option<Arc<Owner>>,
+    /// From and to, on the monotonic clock.
+    pub(crate) start_ns: u64,
+    pub(crate) end_ns: u64,
+}
+
+/// Times this thread waited, its longest wait and its longest hold, in nanoseconds.
+pub(crate) fn measures() -> (u64, u64, u64) {
+    HERE.with(|h| {
+        let h = h.borrow();
+        (h.waits, h.max_wait_ns, h.max_hold_ns)
+    })
+}
+
+/// The longest wait of this thread since it was last asked; none if it never waited.
+pub(crate) fn take_wait() -> Option<Wait> {
+    HERE.with(|h| h.borrow_mut().step.take())
+}
+
+/// What a [`Guarded`] measured since it was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GuardedStats {
+    /// How many times it was used.
+    pub uses: u64,
+    /// How many of them found it held by another and waited.
+    pub waits: u64,
+    /// The longest wait.
+    pub max_wait: Duration,
+    /// The longest it was held.
+    pub max_hold: Duration,
+}
+
+#[derive(Debug, Default)]
+struct Measures {
+    uses: AtomicU64,
+    waits: AtomicU64,
+    max_wait_ns: AtomicU64,
+    max_hold_ns: AtomicU64,
+}
+
+#[derive(Debug)]
+struct Inner<T> {
+    name: Arc<str>,
+    span: Arc<str>,
+    lock: PiLock,
+    // The activity inside now (its number), 0 for none or for a thread of no activity.
+    holder: AtomicU64,
+    // Never contended: the lock with priority inheritance is taken first. It only gives
+    // the value to whoever holds that lock, in safe Rust.
+    value: Mutex<T>,
+    // Written only while none of them runs (share): read without waiting.
+    users: RwLock<Vec<Arc<Owner>>>,
+    measures: Measures,
+}
+
+/// Large state shared by the activities declared when it is made, reached only inside
+/// [`Guarded::with`], behind a lock with priority inheritance. Clones are the same state.
+#[derive(Debug)]
+pub struct Guarded<T> {
+    inner: Arc<Inner<T>>,
+}
+
+impl<T> Clone for Guarded<T> {
+    fn clone(&self) -> Self {
+        Guarded { inner: self.inner.clone() }
+    }
+}
+
+// Gives the lock back when `with` ends, however it ends, and measures how long it was held.
+struct Holding<'a> {
+    lock: &'a PiLock,
+    holder: &'a AtomicU64,
+    since: Instant,
+    max_hold_ns: &'a AtomicU64,
+}
+
+impl Drop for Holding<'_> {
+    fn drop(&mut self) {
+        let held = crom_shm::ns_of(self.since.elapsed());
+        self.max_hold_ns.fetch_max(held, Ordering::Relaxed);
+        HERE.with(|h| {
+            let mut h = h.borrow_mut();
+            h.max_hold_ns = h.max_hold_ns.max(held);
+        });
+        self.holder.store(0, Ordering::Relaxed);
+        INSIDE.with(|inside| inside.set(false));
+        // Only its holder gives it back, which this thread is: it cannot fail.
+        let _ = self.lock.unlock();
+    }
+}
+
+impl<T> Guarded<T> {
+    /// Makes it: its name (what errors and measures say), its value (all its memory taken
+    /// now: nothing is reserved inside `with`), and who uses it: the activities given, as
+    /// [`crate::Activity::owner`] or [`crate::Loop::owner`] say them. Before they run, and
+    /// after, any thread may use it (to prepare the state, to read what is left).
+    pub fn new(name: &str, value: T, users: &[&Arc<Owner>]) -> Result<Self, Error> {
+        crom_core::names::validate_token(name)
+            .map_err(|_| Error::Argument(format!("'{name}' is not a name for a guarded state (letters, digits, _)")))?;
+        described(name, users.iter().copied());
+        Ok(Guarded {
+            inner: Arc::new(Inner {
+                name: Arc::from(name),
+                span: Arc::from(format!("wait:{name}")),
+                lock: PiLock::new(),
+                holder: AtomicU64::new(0),
+                value: Mutex::new(value),
+                users: RwLock::new(users.iter().map(|u| (*u).clone()).collect()),
+                measures: Measures::default(),
+            }),
+        })
+    }
+
+    /// Its name.
+    pub fn name(&self) -> &str {
+        &self.inner.name
+    }
+
+    /// Runs `f` with the state, holding it: no other activity reaches it meanwhile, and one
+    /// of higher priority that waits for it raises this one to its priority until `f`
+    /// returns. Returns what `f` returns. [`Error::Activity`] from an activity that was not
+    /// declared, from any other thread while the declared ones run, or inside another
+    /// `with` (of this or of another `Guarded`): nothing runs then.
+    pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Result<R, Error> {
+        let inner = &*self.inner;
+        if INSIDE.with(Cell::get) {
+            return Err(Error::Activity {
+                port: inner.name.to_string(),
+                what: "used inside another with(): guarded states are never nested, so they never lock each other"
+                    .into(),
+            });
+        }
+        let here = activity::current();
+        {
+            let users = inner.users.read().unwrap_or_else(PoisonError::into_inner);
+            let allowed =
+                if here != 0 { users.iter().any(|u| u.id() == here) } else { !users.iter().any(|u| u.runs()) };
+            if !allowed {
+                return Err(Error::Activity {
+                    port: inner.name.to_string(),
+                    what: format!("it is shared by {} only, and they run: used from elsewhere", names(&users)),
+                });
+            }
+        }
+        if !inner.lock.try_lock() {
+            // Who holds it, as it was before waiting: what a late cycle says.
+            let holder_id = inner.holder.load(Ordering::Relaxed);
+            let start_ns = crom_shm::monotonic_now_ns();
+            inner.lock.lock().map_err(Error::Io)?;
+            let end_ns = crom_shm::monotonic_now_ns();
+            let waited = end_ns.saturating_sub(start_ns);
+            inner.measures.waits.fetch_add(1, Ordering::Relaxed);
+            inner.measures.max_wait_ns.fetch_max(waited, Ordering::Relaxed);
+            HERE.with(|h| {
+                let mut h = h.borrow_mut();
+                h.waits += 1;
+                h.max_wait_ns = h.max_wait_ns.max(waited);
+                if h.step.as_ref().map_or(true, |w| w.end_ns - w.start_ns < waited) {
+                    let users = inner.users.read().unwrap_or_else(PoisonError::into_inner);
+                    let holder = users.iter().find(|u| holder_id != 0 && u.id() == holder_id).cloned();
+                    h.step =
+                        Some(Wait { span: inner.span.clone(), name: inner.name.clone(), holder, start_ns, end_ns });
+                }
+            });
+        }
+        INSIDE.with(|inside| inside.set(true));
+        inner.holder.store(here, Ordering::Relaxed);
+        let _holding = Holding {
+            lock: &inner.lock,
+            holder: &inner.holder,
+            since: Instant::now(),
+            max_hold_ns: &inner.measures.max_hold_ns,
+        };
+        inner.measures.uses.fetch_add(1, Ordering::Relaxed);
+        // A panic inside an earlier `with` left the value as it was then: still the state.
+        let mut value = inner.value.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(f(&mut value))
+    }
+
+    /// What it measured: how many times it was used, waited for, and the longest wait and
+    /// hold.
+    pub fn stats(&self) -> GuardedStats {
+        let m = &self.inner.measures;
+        GuardedStats {
+            uses: m.uses.load(Ordering::Relaxed),
+            waits: m.waits.load(Ordering::Relaxed),
+            max_wait: Duration::from_nanos(m.max_wait_ns.load(Ordering::Relaxed)),
+            max_hold: Duration::from_nanos(m.max_hold_ns.load(Ordering::Relaxed)),
+        }
+    }
+
+    /// The names of the activities that use it.
+    pub fn users(&self) -> Vec<String> {
+        self.inner.users.read().unwrap_or_else(PoisonError::into_inner).iter().map(|u| u.name().to_string()).collect()
+    }
+
+    /// Says again who uses it, for a binding that makes its activities when they run (C++,
+    /// Ada): refused while one of those it has runs.
+    #[doc(hidden)]
+    pub fn share(&self, users: &[&Arc<Owner>]) -> Result<(), Error> {
+        let mut now = self.inner.users.write().unwrap_or_else(PoisonError::into_inner);
+        if now.iter().any(|u| u.runs()) {
+            return Err(Error::Activity {
+                port: self.inner.name.to_string(),
+                what: format!("shared again while {} run", names(&now)),
+            });
+        }
+        *now = users.iter().map(|u| (*u).clone()).collect();
+        described(&self.inner.name, users.iter().copied());
+        Ok(())
+    }
+}
+
+// Who shares it, for the description of the program (`--crom-describe`), if it is asked.
+fn described<'a>(name: &str, users: impl Iterator<Item = &'a Arc<Owner>>) {
+    if crate::describe::requested() {
+        crate::describe::guarded(name, users.map(|u| u.described().clone()).collect());
+    }
+}
+
+// The names of its users, for errors.
+fn names(users: &[Arc<Owner>]) -> String {
+    if users.is_empty() {
+        return "no activity".to_string();
+    }
+    users.iter().map(|u| u.name()).collect::<Vec<_>>().join(", ")
+}
+
+/// What a late cycle says of its wait, written without allocating: "; it waited 1.8 ms for
+/// 'costmap', held by map", or nothing.
+pub(crate) struct WaitText<'a>(pub(crate) Option<&'a Wait>);
+
+impl std::fmt::Display for WaitText<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Some(w) = self.0 else { return Ok(()) };
+        // In microseconds, as the rest of the warning.
+        let waited = crom_core::units::DurationText(Duration::from_micros(w.end_ns.saturating_sub(w.start_ns) / 1000));
+        write!(f, "; it waited {waited} for '{}'", w.name)?;
+        match &w.holder {
+            Some(holder) => write!(f, ", held by {}", holder.name()),
+            None => Ok(()),
+        }
+    }
+}

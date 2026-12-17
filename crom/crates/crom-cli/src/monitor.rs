@@ -358,8 +358,22 @@ impl CycleRow {
             s.skipped,
             human_short(s.last_step_ns),
             human_short(s.max_step_ns)
-        ) + &if self.role.is_empty() { String::new() } else { format!(" [{}]", self.role) }
+        ) + &locks_text(s)
+            + &if self.role.is_empty() { String::new() } else { format!(" [{}]", self.role) }
     }
+}
+
+// What guarded states (D-98) did to the steps; nothing for cycles that use none.
+fn locks_text(s: &CycleStatus) -> String {
+    if s.lock_waits == 0 && s.lock_max_hold_ns == 0 {
+        return String::new();
+    }
+    format!(
+        ", guarded: {} waits (max {}), held max {}",
+        s.lock_waits,
+        human_short(s.lock_max_wait_ns),
+        human_short(s.lock_max_hold_ns)
+    )
 }
 
 // A short time, from nanoseconds.
@@ -517,6 +531,9 @@ fn cycle_json(c: &CycleRow) -> Value {
         ("max_step", seconds(s.max_step_ns)),
         ("last_late", seconds(s.last_late_ns)),
         ("max_late", seconds(s.max_late_ns)),
+        ("lock_waits", int(s.lock_waits)),
+        ("lock_max_wait", seconds(s.lock_max_wait_ns)),
+        ("lock_max_hold", seconds(s.lock_max_hold_ns)),
         ("cause", text(&c.cause)),
         ("role", text(&c.role)),
     ])

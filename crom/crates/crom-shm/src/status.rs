@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
 const MAGIC: u32 = 0x5453_5243; // "CRST"
-pub(crate) const VERSION: u32 = 5;
+pub(crate) const VERSION: u32 = 6;
 const SIZE: usize = 4096;
 const EXTENSION: &str = "status";
 /// Longest component name a status file holds.
@@ -43,10 +43,12 @@ const OFF_START: usize = 24;
 const OFF_NAME_LEN: usize = 32;
 const OFF_NAME: usize = 40;
 const OFF_WORDS: usize = 304;
-const WORDS: usize = 15;
+const WORDS: usize = 18;
 // The mailbox for requests to the component: who holds it, the state of the request
 // (`crate::request`: number and phase), its code, and the answer.
 const OFF_CLAIM: usize = 512;
+// The words end before what follows them.
+const _: () = assert!(OFF_WORDS + WORDS * 8 <= OFF_CLAIM);
 const OFF_REQUEST_STATE: usize = 520;
 const OFF_REQUEST_CODE: usize = 528;
 // How long its step had run when it was said stuck (ns); 0 when it is not (D-118). Room the
@@ -118,6 +120,12 @@ pub struct CycleStatus {
     pub rt_priority: u64,
     /// State of the life cycle of the component; what the numbers mean is up to it.
     pub lifecycle: u64,
+    /// Times a step waited for a guarded state another activity held.
+    pub lock_waits: u64,
+    /// Longest of those waits.
+    pub lock_max_wait_ns: u64,
+    /// Longest a step held a guarded state.
+    pub lock_max_hold_ns: u64,
 }
 
 impl CycleStatus {
@@ -138,6 +146,9 @@ impl CycleStatus {
             self.state,
             self.rt_priority,
             self.lifecycle,
+            self.lock_waits,
+            self.lock_max_wait_ns,
+            self.lock_max_hold_ns,
         ]
     }
 
@@ -158,6 +169,9 @@ impl CycleStatus {
             state: w[12],
             rt_priority: w[13],
             lifecycle: w[14],
+            lock_waits: w[15],
+            lock_max_wait_ns: w[16],
+            lock_max_hold_ns: w[17],
         }
     }
 }

@@ -44,6 +44,9 @@ fn all(value: u64) -> CycleStatus {
         state: value,
         rt_priority: value,
         lifecycle: value,
+        lock_waits: value,
+        lock_max_wait_ns: value,
+        lock_max_hold_ns: value,
     }
 }
 
@@ -77,6 +80,9 @@ fn what_is_written_is_what_is_read() {
         state: CYCLE_HELD,
         rt_priority: 80,
         lifecycle: 2,
+        lock_waits: 4,
+        lock_max_wait_ns: 1_800_000,
+        lock_max_hold_ns: u64::MAX,
     };
     writer.write(&status);
     assert_eq!(read_status(writer.path()).unwrap().unwrap().status, status);

@@ -360,6 +360,37 @@ private package Crom.C is
    procedure Activity_Destroy (Handle : System.Address)
      with Import, Convention => C, External_Name => "crom_activity_destroy";
 
+   --  Guarded states (D-98).
+   type Guarded_Body is access procedure (User : System.Address) with Convention => C;
+
+   type Guarded_Stats is record
+      Uses        : Unsigned_64;
+      Waits       : Unsigned_64;
+      Max_Wait_Ns : Integer_64;
+      Max_Hold_Ns : Integer_64;
+   end record
+     with Convention => C;
+
+   function Guarded_Create (Name : char_array; Handle : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_guarded_create";
+
+   function Guarded_Share
+     (Guarded        : System.Address;
+      Activities     : System.Address;
+      Activity_Count : size_t;
+      Loops          : System.Address;
+      Loop_Count     : size_t) return int
+     with Import, Convention => C, External_Name => "crom_guarded_share";
+
+   function Guarded_With (Guarded : System.Address; Work : Guarded_Body; User : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_guarded_with";
+
+   function Guarded_Stats_Of (Guarded : System.Address; Stats : access Guarded_Stats) return int
+     with Import, Convention => C, External_Name => "crom_guarded_stats";
+
+   procedure Guarded_Destroy (Handle : System.Address)
+     with Import, Convention => C, External_Name => "crom_guarded_destroy";
+
    function Run
      (Component      : System.Address;
       Start_State    : Integer_32;

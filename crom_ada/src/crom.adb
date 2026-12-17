@@ -24,7 +24,7 @@ package body Crom is
    use type System.Address;
    use type Interfaces.Integer_64;
 
-   ABI_Version : constant := 18;
+   ABI_Version : constant := 19;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -685,6 +685,7 @@ package body Crom is
       R10 : C.Run_Report;
       R11 : C.Port;
       R12 : C.Stage;
+      R13 : C.Guarded_Stats;
       pragma Warnings (On, "*is read but never assigned*");
       pragma Warnings (On, "*never assigned a value*");
    begin
@@ -791,6 +792,11 @@ package body Crom is
       Field ("crom_stage_t.step", R12.Step'Position, R12.Step'Size / 8);
       Field ("crom_stage_t.transition", R12.Transition'Position, R12.Transition'Size / 8);
       Field ("crom_stage_t.user", R12.User'Position, R12.User'Size / 8);
+      Size ("crom_guarded_stats_t", C.Guarded_Stats'Object_Size / 8, C.Guarded_Stats'Alignment);
+      Field ("crom_guarded_stats_t.uses", R13.Uses'Position, R13.Uses'Size / 8);
+      Field ("crom_guarded_stats_t.waits", R13.Waits'Position, R13.Waits'Size / 8);
+      Field ("crom_guarded_stats_t.max_wait_ns", R13.Max_Wait_Ns'Position, R13.Max_Wait_Ns'Size / 8);
+      Field ("crom_guarded_stats_t.max_hold_ns", R13.Max_Hold_Ns'Position, R13.Max_Hold_Ns'Size / 8);
       return To_String (Out_Text);
    end ABI_Layout;
 

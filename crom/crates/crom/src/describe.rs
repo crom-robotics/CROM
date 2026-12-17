@@ -111,6 +111,8 @@ struct Registry {
     // What each output takes in the store, by component and topic: now, at most, and once
     // a real-time cycle fixes it (D-102).
     memory: BTreeMap<(String, String), Bytes>,
+    // The guarded states of the process and who shares each (D-98).
+    guarded: BTreeMap<String, Vec<crate::activity::Described>>,
     changed: Option<Instant>,
     // A cycle started; the thread that writes the description is there.
     started: bool,
@@ -271,6 +273,13 @@ pub(crate) fn memory(record: &EndpointRecord, shape: &crate::shape::Shape) {
 }
 
 /// The cycle `index` starts: it will never run.
+/// A guarded state and who shares it: said again when it is shared again.
+pub(crate) fn guarded(name: &str, users: Vec<crate::activity::Described>) {
+    let mut r = registry();
+    r.guarded.insert(name.to_string(), users);
+    touch(&mut r);
+}
+
 pub(crate) fn started(index: usize) {
     let mut r = registry();
     if let Some(c) = r.cycles.get_mut(index) {
@@ -442,8 +451,23 @@ fn text(r: &Registry) -> String {
     for fqn in fqns {
         let _ = writeln!(out, "{fqn}:\n  crom:");
         // Its cycles: the main one, and those with a name.
-        let cycles: Vec<&CycleEntry> = r.cycles.iter().filter(|c| c.component.as_deref() == Some(fqn)).collect();
-        let cycle_text = |out: &mut String, c: &CycleEntry, indent: &str| {
+        let cycles: Vec<(usize, &CycleEntry)> =
+            r.cycles.iter().enumerate().filter(|(_, c)| c.component.as_deref() == Some(fqn)).collect();
+        // The guarded states a cycle shares: as an activity, or as a stage of a loop.
+        let shares = |index: usize, c: &CycleEntry| -> Vec<String> {
+            use crate::activity::Described;
+            r.guarded
+                .iter()
+                .filter(|(_, users)| {
+                    users.iter().any(|u| match u {
+                        Described::Cycle(i) => *i == Some(index),
+                        Described::Loop(name) => c.in_loop.as_deref() == Some(name.as_str()),
+                    })
+                })
+                .map(|(name, _)| name.clone())
+                .collect()
+        };
+        let cycle_text = |out: &mut String, (index, c): (usize, &CycleEntry), indent: &str| {
             let s = &c.schedule;
             let _ = writeln!(out, "{indent}rate: {}", rate_text(s.period()));
             let _ = writeln!(out, "{indent}deadline: {}", duration_text(s.deadline_or_period()));
@@ -466,17 +490,21 @@ fn text(r: &Registry) -> String {
                 let owned: Vec<String> = c.owns.iter().map(|o| crate::param_file::quoted(o)).collect();
                 let _ = writeln!(out, "{indent}owns: [{}]", owned.join(", "));
             }
+            let shared = shares(index, c);
+            if !shared.is_empty() {
+                let _ = writeln!(out, "{indent}shares: [{}]", shared.join(", "));
+            }
         };
-        if let Some(main) = cycles.iter().find(|c| c.name.is_none()) {
+        if let Some(&main) = cycles.iter().find(|(_, c)| c.name.is_none()) {
             out.push_str("    cycle:\n");
             cycle_text(&mut out, main, "      ");
         }
-        let named: Vec<&&CycleEntry> = cycles.iter().filter(|c| c.name.is_some()).collect();
+        let named: Vec<(usize, &CycleEntry)> = cycles.iter().copied().filter(|(_, c)| c.name.is_some()).collect();
         if !named.is_empty() {
             out.push_str("    cycles:\n");
-            for c in named {
+            for (index, c) in named {
                 let _ = writeln!(out, "      {}:", c.name.as_deref().unwrap_or_default());
-                cycle_text(&mut out, c, "        ");
+                cycle_text(&mut out, (index, c), "        ");
             }
         }
         // What it connects, by kind.

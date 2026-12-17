@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 18u
+#define CROM_ABI_VERSION 19u
 
 /* Every wait of this interface (`timeout_ns`, `wait_ns`) is from 0 (do not wait) to
  * CROM_WAIT_FOREVER (no limit); a negative one is CROM_ERR_ARGUMENT, never "do not wait". */
@@ -1155,6 +1155,7 @@ typedef struct crom_shared_reader_t crom_shared_reader_t;
 typedef struct crom_mailbox_t crom_mailbox_t;
 typedef struct crom_mailbox_sender_t crom_mailbox_sender_t;
 typedef struct crom_mailbox_receiver_t crom_mailbox_receiver_t;
+typedef struct crom_guarded_t crom_guarded_t;
 
 /* The kind of a port given to a stage or an activity, and so of its handle. */
 typedef enum crom_port_kind_t
@@ -1264,6 +1265,28 @@ crom_status_t crom_mailbox_take(
 void crom_mailbox_destroy(crom_mailbox_t * mailbox);
 void crom_mailbox_sender_destroy(crom_mailbox_sender_t * sender);
 void crom_mailbox_receiver_destroy(crom_mailbox_receiver_t * receiver);
+
+/* Large state shared by activities (D-98): the lock with priority inheritance, who may use
+ * it and its measures; the state itself is the caller's, reached inside `body`. Any thread
+ * may use it until `crom_guarded_share` gives the activities and loops that do, before they
+ * run; while they run, only them (said again only while none of them runs). Before and
+ * after, any thread. `crom_guarded_with` calls `body(user)` holding it: CROM_ERR_ACTIVITY,
+ * and `body` is not called, from an activity not declared, from another thread while they
+ * run, or inside another `crom_guarded_with`. `body` must return: C++ catches inside. */
+typedef struct crom_guarded_stats_t
+{
+  uint64_t uses;       /* times it was used */
+  uint64_t waits;      /* how many of them found it held by another and waited */
+  int64_t max_wait_ns; /* the longest wait */
+  int64_t max_hold_ns; /* the longest it was held */
+} crom_guarded_stats_t;
+crom_status_t crom_guarded_create(const char * name, crom_guarded_t ** guarded);
+crom_status_t crom_guarded_share(
+  const crom_guarded_t * guarded, crom_activity_t * const * activities, size_t activity_count,
+  crom_loop_t * const * loops, size_t loop_count);
+crom_status_t crom_guarded_with(const crom_guarded_t * guarded, void (*body)(void * user), void * user);
+crom_status_t crom_guarded_stats(const crom_guarded_t * guarded, crom_guarded_stats_t * stats);
+void crom_guarded_destroy(crom_guarded_t * guarded);
 
 /* ---- Messages for people ----
  *

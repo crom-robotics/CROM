@@ -322,6 +322,26 @@ how many messages of how many bytes; any `Mailbox_Sender`, whose `Send` is `Fals
 full; one `Mailbox_Receiver`, drained with `Drain_Mailbox`). A message that does not fit is
 `Crom.Too_Large_Error`.
 
+State too large to copy in every cycle, that one activity changes in parts and another looks
+at, is guarded:
+
+```ada
+package Costmaps is new Crom.Activities.Guarded_States (Costmap);
+Grid : Costmaps.Guarded;
+Costmaps.Create (Grid, "costmap", Empty, (Map'Unchecked_Access, Control'Unchecked_Access));
+--  A work on it: a type with On_State, used with Use_State (Grid, Work) from a step.
+type Paint is new Costmaps.Work with record Cell : Natural; end record;
+overriding procedure On_State (W : in out Paint; S : in out Costmap);
+```
+
+`Use_State` calls `On_State` holding the state; what it raises leaves `Use_State` once the
+state is given back. Only the activities and sequences given (created, before they run) use
+it while they run (`Crom.Activity_Error` from anywhere else); before and after, any task. A
+`Use_State` inside another one is `Crom.Activity_Error` too: guarded states never lock each
+other. Its lock inherits priority, and free it costs one atomic operation. `Statistics` gives
+what it measured. The package may be instantiated anywhere. `costmap_guard.adb` is a complete
+program.
+
 ## Messages for people, and events
 
 ```ada

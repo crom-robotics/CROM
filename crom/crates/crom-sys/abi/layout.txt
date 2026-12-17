@@ -1,4 +1,4 @@
-abi 18
+abi 19
 crom_options_t 32 8
 crom_options_t.capacity 0 8
 crom_options_t.max_readers 8 4
@@ -122,6 +122,11 @@ crom_stage_t.port_count 48 8
 crom_stage_t.step 56 8
 crom_stage_t.transition 64 8
 crom_stage_t.user 72 8
+crom_guarded_stats_t 32 8
+crom_guarded_stats_t.uses 0 8
+crom_guarded_stats_t.waits 8 8
+crom_guarded_stats_t.max_wait_ns 16 8
+crom_guarded_stats_t.max_hold_ns 24 8
 crom_transform_t 56 8
 crom_transform_t.translation 0 24
 crom_transform_t.rotation 24 32

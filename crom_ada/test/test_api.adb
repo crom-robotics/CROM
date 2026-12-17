@@ -27,6 +27,7 @@ with Ada.Strings.Unbounded;
 with Ada.Text_IO;
 with Ada.Unchecked_Conversion;
 with Crom.Activities;
+with Crom.Activities.Guarded_States;
 with Crom.Bytes;
 with Crom.Modes;
 with Crom.Remote;
@@ -1804,6 +1805,154 @@ procedure Test_Api is
 
    procedure T26 is new Test (Time_Follows_The_Rules_Of_The_Core);
 
+   --  Large state shared by activities (D-98): only through Use_State, only by those declared.
+   type Cells is array (1 .. 256) of Interfaces.Unsigned_64;
+   package Grids is new Crom.Activities.Guarded_States (Cells);
+   Grid : Grids.Guarded;
+
+   type Paint is new Grids.Work with record
+      Value : Interfaces.Unsigned_64 := 0;
+   end record;
+   overriding procedure On_State (W : in out Paint; S : in out Cells);
+   overriding procedure On_State (W : in out Paint; S : in out Cells) is
+   begin
+      S := (others => W.Value);
+   end On_State;
+
+   type Look is new Grids.Work with record
+      Whole : Boolean := False;
+      First : Interfaces.Unsigned_64 := 0;
+   end record;
+   overriding procedure On_State (W : in out Look; S : in out Cells);
+   overriding procedure On_State (W : in out Look; S : in out Cells) is
+   begin
+      W.First := S (1);
+      W.Whole := (for all C of S => C = S (1));
+   end On_State;
+
+   type Inside is new Grids.Work with record
+      Refused : Boolean := False;
+   end record;
+   overriding procedure On_State (W : in out Inside; S : in out Cells);
+   overriding procedure On_State (W : in out Inside; S : in out Cells) is
+      pragma Unreferenced (S);
+      Again : Look;
+   begin
+      Grids.Use_State (Grid, Again);
+   exception
+      when Crom.Activity_Error => W.Refused := True;
+   end On_State;
+
+   type Raises is new Grids.Work with null record;
+   overriding procedure On_State (W : in out Raises; S : in out Cells);
+   overriding procedure On_State (W : in out Raises; S : in out Cells) is
+      pragma Unreferenced (W);
+   begin
+      S (1) := 7;
+      raise Program_Error with "on purpose";
+   end On_State;
+
+   Torn, Grid_Refused : Natural := 0 with Atomic;
+
+   type Mapper is new Crom.Activities.Step_Handler with null record;
+   overriding procedure On_Step (H : in out Mapper; C : in out Crom.Cycle);
+   overriding procedure On_Step (H : in out Mapper; C : in out Crom.Cycle) is
+      pragma Unreferenced (H);
+      P : Paint;
+   begin
+      P.Value := Crom.Number (C);
+      Grids.Use_State (Grid, P);
+      if Crom.Number (C) >= 30 then
+         Crom.Stop (C);
+      end if;
+   end On_Step;
+
+   type Checker is new Crom.Activities.Step_Handler with null record;
+   overriding procedure On_Step (H : in out Checker; C : in out Crom.Cycle);
+   overriding procedure On_Step (H : in out Checker; C : in out Crom.Cycle) is
+      pragma Unreferenced (H, C);
+      L : Look;
+   begin
+      Grids.Use_State (Grid, L);
+      if not L.Whole then
+         Torn := Torn + 1;
+      end if;
+   end On_Step;
+
+   type Intruder is new Crom.Activities.Step_Handler with null record;
+   overriding procedure On_Step (H : in out Intruder; C : in out Crom.Cycle);
+   overriding procedure On_Step (H : in out Intruder; C : in out Crom.Cycle) is
+      pragma Unreferenced (H, C);
+      L : Look;
+   begin
+      Grids.Use_State (Grid, L);
+   exception
+      when Crom.Activity_Error => Grid_Refused := Grid_Refused + 1;
+   end On_Step;
+
+   procedure A_Guarded_State_Is_Shared_By_The_Activities_Declared_Only is
+      Base     : Crom.Component;
+      Map      : aliased Crom.Activities.Activity;
+      Control  : aliased Crom.Activities.Activity;
+      Other    : aliased Crom.Activities.Activity;
+      M        : aliased Mapper;
+      K        : aliased Checker;
+      X        : aliased Intruder;
+      None     : Crom.Activities.Port_Set;
+      Reports  : Crom.Activities.Report_List (1 .. 3);
+      Nested   : Inside;
+      Bad      : Raises;
+      L        : Look;
+      Stats    : Grids.Stats;
+   begin
+      Create (Base, New_Domain, "base");
+      Map.Create (Base, "map", Every (0.002), None, M'Access);
+      Control.Create (Base, "control", Every (0.001), None, K'Access);
+      Other.Create (Base, "other", Every (0.001), None, X'Access);
+      Grids.Create (Grid, "grid", (others => 1), (Map'Unchecked_Access, Control'Unchecked_Access));
+      --  Before they run, anybody; never nested, and nothing runs inside.
+      Grids.Use_State (Grid, Nested);
+      Check (Nested.Refused, "a guarded state inside another is refused");
+      --  What On_State raises leaves Use_State, the state given back as it was left.
+      begin
+         Grids.Use_State (Grid, Bad);
+         Check (False, "the exception of the work was lost");
+      exception
+         when Error : Program_Error =>
+            Check (Ada.Exceptions.Exception_Message (Error) = "on purpose", "the same exception");
+      end;
+      Grids.Use_State (Grid, L);
+      Check (L.First = 7, "given back as it was left");
+      --  Whole again before the run: the reader checks that it stays so.
+      declare
+         Clean : Paint;
+      begin
+         Grids.Use_State (Grid, Clean);
+      end;
+      Torn := 0;
+      Grid_Refused := 0;
+      Crom.Activities.Run
+        (Base, (Map'Unchecked_Access, Control'Unchecked_Access, Other'Unchecked_Access),
+         Crom.Activities.No_Sequences, Reports);
+      Check (Torn = 0, "a reader saw the state half written");
+      Check (Grid_Refused >= 3, "an activity not declared is refused");
+      Grids.Use_State (Grid, L);
+      Check (L.Whole and then L.First = 30, "the last cycle of map painted it");
+      Stats := Grids.Statistics (Grid);
+      Check (Stats.Uses > 30 and then Stats.Max_Hold > 0.0, "it measured");
+      --  A name the core does not take.
+      declare
+         Wrong : Grids.Guarded;
+      begin
+         Grids.Create (Wrong, "no spaces", (others => 0));
+         Check (False, "a bad name was taken");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end A_Guarded_State_Is_Shared_By_The_Activities_Declared_Only;
+
+   procedure T30 is new Test (A_Guarded_State_Is_Shared_By_The_Activities_Declared_Only);
+
    procedure T23 is new Test (Activities_Sequences_Shared_Values_And_Mailboxes);
    procedure T24 is new Test (Outputs_Belong_To_Their_Activity_And_Exceptions_Leave_Run);
    procedure T25 is new Test (Shared_Values_And_Mailboxes_Say_What_Does_Not_Fit);
@@ -1944,6 +2093,7 @@ begin
    T27 ("the modes of the system from a program");
    T28 ("only what is signed is read");
    T29 ("records are laid out as the header says");
+   T30 ("a guarded state is shared by the activities declared only");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

@@ -41,21 +41,48 @@ pub struct Owner {
     id: u64,
     name: String,
     running: AtomicBool,
+    // Where the description of the program says it (D-98: what it shares).
+    described: Described,
+}
+
+/// Where an activity is in the description of the program (`--crom-describe`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Described {
+    /// The cycle of an activity, by its number there.
+    Cycle(Option<usize>),
+    /// A loop: every stage of it.
+    Loop(String),
 }
 
 impl Owner {
-    fn new(name: &str) -> Arc<Self> {
+    fn new(name: &str, described: Described) -> Arc<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Arc::new(Owner {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             name: name.to_string(),
             running: AtomicBool::new(false),
+            described,
         })
+    }
+
+    // Where the description of the program says it.
+    pub(crate) fn described(&self) -> &Described {
+        &self.described
     }
 
     /// The name of the activity.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    // Its number: what the thread that runs it says it runs.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    // Whether it runs now.
+    pub(crate) fn runs(&self) -> bool {
+        self.running.load(Ordering::Acquire)
     }
 
     /// Whether this thread may write a port of this activity: its own thread, or anybody
@@ -70,6 +97,11 @@ impl Owner {
             what: format!("it belongs to activity '{}' and is written only from its step while it runs", self.name),
         })
     }
+}
+
+/// The activity this thread runs, 0 for none.
+pub(crate) fn current() -> u64 {
+    CURRENT.with(Cell::get)
 }
 
 // Marks this thread as the one of an activity while it lives.
@@ -113,6 +145,11 @@ impl<'a> Activity<'a> {
         &self.owner.name
     }
 
+    /// Who it is, for what it shares with other activities ([`crate::Guarded`]).
+    pub fn owner(&self) -> &Arc<Owner> {
+        &self.owner
+    }
+
     /// The step of this activity and the ports it works with. The ports become the
     /// activity's: while it runs, its outputs are written from its step only
     /// ([`Error::Activity`] otherwise), and the inputs show, during each step, what their
@@ -145,7 +182,7 @@ impl Activity<'_> {
     /// (the bindings to other languages, which hold their components behind a lock).
     #[doc(hidden)]
     pub fn from_cycle(name: &str, cycle: Cycle) -> Self {
-        Activity { owner: Owner::new(name), cycle, steps: None }
+        Activity { owner: Owner::new(name, Described::Cycle(cycle.described())), cycle, steps: None }
     }
 }
 
@@ -155,7 +192,7 @@ impl<S: Source> Component<S> {
     /// [`run`] drives: its step runs while the component is active.
     pub fn activity<'a>(&self, name: &str, schedule: Schedule) -> Result<Activity<'a>, Error> {
         let cycle = Cycle::for_component_as(self, name, schedule.managed(false).handle_signals(false))?;
-        Ok(Activity { owner: Owner::new(name), cycle, steps: None })
+        Ok(Activity { owner: Owner::new(name, Described::Cycle(cycle.described())), cycle, steps: None })
     }
 }
 
@@ -179,7 +216,12 @@ impl<'a> Loop<'a> {
     /// A loop called `name` (what errors say) with the rate, deadline and real time of
     /// `schedule`.
     pub fn new(name: &str, schedule: Schedule) -> Self {
-        Loop { owner: Owner::new(name), schedule, stages: Vec::new() }
+        Loop { owner: Owner::new(name, Described::Loop(name.to_string())), schedule, stages: Vec::new() }
+    }
+
+    /// Who it is, for what it shares with other activities ([`crate::Guarded`]).
+    pub fn owner(&self) -> &Arc<Owner> {
+        &self.owner
     }
 
     /// Its name.

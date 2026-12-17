@@ -19,7 +19,7 @@ import enum
 import math
 import os
 
-ABI_VERSION = 18
+ABI_VERSION = 19
 
 
 class Status(enum.IntEnum):

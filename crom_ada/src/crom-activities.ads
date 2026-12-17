@@ -158,4 +158,16 @@ private
 
    overriding procedure Finalize (Q : in out Sequence);
 
+   --  The work on a guarded state (Crom.Activities.Guarded_States), called back by the core
+   --  from here, at library level: the generic may be instantiated anywhere.
+   type Guarded_Call is abstract tagged limited record
+      Raised  : Boolean := False;
+      Failure : Ada.Exceptions.Exception_Occurrence;
+   end record;
+
+   procedure Call (K : in out Guarded_Call) is abstract;
+
+   --  Calls K.Call holding the guarded state Handle; what it raised leaves here after.
+   procedure Use_Guarded (Handle : System.Address; K : in out Guarded_Call'Class);
+
 end Crom.Activities;

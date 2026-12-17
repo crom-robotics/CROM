@@ -27,6 +27,7 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <algorithm>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -2513,6 +2514,62 @@ struct StampLike
   std::uint32_t nanosec{0};
 };
 }  // namespace
+
+// Large state shared by activities (D-98): only inside with(), only by those declared.
+TEST(Activities, a_guarded_state_is_shared_by_the_activities_declared_only)
+{
+  Domain domain;
+  auto component = domain.component("base");
+  auto map = component.activity("map", every(2ms));
+  auto control = component.activity("control", every(1ms));
+  auto other = component.activity("other", every(1ms));
+  crom::Guarded<std::vector<std::uint64_t>> grid("grid", std::vector<std::uint64_t>(512, 1), {&map, &control});
+  // Before they run, anybody; what with() returns is a copy.
+  EXPECT_EQ(grid.with([](std::vector<std::uint64_t> & cells) {return cells.size();}), 512u);
+  // Never nested, and nothing runs inside: guarded states never lock each other.
+  crom::Guarded<int> other_state("other_state", 0);
+  EXPECT_EQ(status_of([&] {grid.with([&](auto &) {other_state.with([](int & v) {v = 1;});});}), crom::Status::Activity);
+  EXPECT_EQ(other_state.with([](int & v) {return v;}), 0);
+  // What f throws leaves with(), the state given back as f left it.
+  EXPECT_THROW(grid.with([](auto & cells) {cells[0] = 7; throw std::logic_error("on purpose");}), std::logic_error);
+  EXPECT_EQ(grid.with([](auto & cells) {return cells[0];}), 7u);
+  // Whole again before the run: the reader checks that it stays so.
+  grid.with([](auto & cells) {std::fill(cells.begin(), cells.end(), 0);});
+  std::atomic<int> torn{0}, refused{0};
+  std::atomic<std::uint64_t> last{0};
+  map.step(
+    crom::Ports(), [&](crom::Cycle & cycle) {
+      grid.with([&](auto & cells) {std::fill(cells.begin(), cells.end(), cycle.number());});
+      last = cycle.number();
+      if (cycle.number() >= 30) {
+        cycle.stop();
+      }
+    });
+  control.step(
+    crom::Ports(), [&](crom::Cycle &) {
+      if (!grid.with([](const auto & cells) {return std::all_of(cells.begin(), cells.end(), [&](auto c) {return c == cells[0];});})) {
+        ++torn;
+      }
+    });
+  other.step(
+    crom::Ports(), [&](crom::Cycle &) {
+      if (status_of([&] {grid.with([](auto &) {});}) == crom::Status::Activity) {
+        ++refused;
+      }
+    });
+  crom::run(component, {&map, &control, &other});
+  EXPECT_EQ(torn.load(), 0) << "a reader saw the state half written";
+  EXPECT_GE(refused.load(), 3);
+  EXPECT_EQ(grid.with([](auto & cells) {return cells[0];}), last.load());
+  const auto stats = grid.stats();
+  EXPECT_GT(stats.uses, 30u);
+  EXPECT_GT(stats.max_hold.count(), 0);
+  // The same activities run again: shared again, with their new handles.
+  refused = 0;
+  crom::run(component, {&map, &control, &other});
+  EXPECT_GE(refused.load(), 3);
+  EXPECT_EQ(torn.load(), 0);
+}
 
 TEST(Time, instants_and_spans_with_the_rules_of_the_core)
 {

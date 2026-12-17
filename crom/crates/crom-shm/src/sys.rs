@@ -121,6 +121,54 @@ pub(crate) fn futex_wake(word: &AtomicU32, count: i32) -> io::Result<usize> {
     os_result(rc).map(|n| usize::try_from(n).unwrap_or(0))
 }
 
+// Futexes with priority inheritance (D-98), private to the process: the word holds the
+// thread id of its holder; the kernel raises the holder to the priority of whoever waits.
+const FUTEX_LOCK_PI_PRIVATE: libc::c_int = 6 | 128;
+const FUTEX_UNLOCK_PI_PRIVATE: libc::c_int = 7 | 128;
+
+/// Takes the lock of `word` (holding a thread id, 0 when free) in the kernel, waiting as long
+/// as it takes; the holder runs at the priority of the highest waiter meanwhile.
+pub(crate) fn futex_lock_pi(word: &AtomicU32) -> io::Result<()> {
+    // SAFETY: `word` is a valid, aligned 32-bit word of this process for the whole call (a
+    // reference); with no timeout FUTEX_LOCK_PI only reads and writes that word.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_futex,
+            word.as_ptr(),
+            FUTEX_LOCK_PI_PRIVATE,
+            0u32,
+            std::ptr::null::<libc::timespec>(),
+            std::ptr::null::<u32>(),
+            0u32,
+        )
+    };
+    os_result(rc).map(|_| ())
+}
+
+/// Gives back the lock of `word`, held by this thread, to the waiter the kernel chooses.
+pub(crate) fn futex_unlock_pi(word: &AtomicU32) -> io::Result<()> {
+    // SAFETY: as in futex_lock_pi; FUTEX_UNLOCK_PI only reads and writes `word`.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_futex,
+            word.as_ptr(),
+            FUTEX_UNLOCK_PI_PRIVATE,
+            0u32,
+            std::ptr::null::<libc::timespec>(),
+            std::ptr::null::<u32>(),
+            0u32,
+        )
+    };
+    os_result(rc).map(|_| ())
+}
+
+/// The thread id of the calling thread (what a lock with priority inheritance holds).
+pub(crate) fn gettid() -> u32 {
+    // SAFETY: gettid takes no argument and cannot fail.
+    let tid = unsafe { libc::syscall(libc::SYS_gettid) };
+    u32::try_from(tid).unwrap_or(0)
+}
+
 // One entry of futex_waitv(2).
 #[repr(C)]
 struct WaitV {

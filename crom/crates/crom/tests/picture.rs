@@ -107,6 +107,9 @@ fn what_is_in_a_name_and_in_a_cycle_comes_back_whole() {
             state: 3,
             rt_priority: 80,
             lifecycle: 1,
+            lock_waits: 2,
+            lock_max_wait_ns: 1_800_000,
+            lock_max_hold_ns: u64::MAX,
         },
         cause: "deadline\tmissed".into(),
         role: "loop rt".into(),
@@ -168,4 +171,20 @@ fn the_machines_that_told_nothing_come_before_the_pictures_and_old_readers_skip_
     assert_eq!(long.why(), "its daemon left the network 10 min ago");
     assert_eq!(silent[0].why(), "it did not answer within 1 s");
     assert!(Machines::parse("").pictures.is_empty());
+}
+
+#[test]
+fn a_cycle_from_an_older_or_a_newer_machine_is_read() {
+    let head = "picture\tlab\t5\n";
+    let numbers: Vec<String> = (1..=20).map(|n| n.to_string()).collect();
+    let line = |n: usize| format!("{head}cycle\t/a\t1\t1\t\t\t{}\n", numbers[..n].join(" "));
+    // Older, before the guarded states: their words are zero.
+    let old = Picture::decode(&line(15)).unwrap();
+    let s = old.cycles[0].status;
+    assert_eq!((s.period_ns, s.lifecycle, s.lock_waits, s.lock_max_hold_ns), (1, 15, 0, 0));
+    // Ours, and a newer one that adds: what it added is left.
+    for n in [18, 20] {
+        let s = Picture::decode(&line(n)).unwrap().cycles[0].status;
+        assert_eq!((s.lifecycle, s.lock_waits, s.lock_max_wait_ns, s.lock_max_hold_ns), (15, 16, 17, 18), "{n}");
+    }
 }

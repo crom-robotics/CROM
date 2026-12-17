@@ -411,3 +411,111 @@ fn code_for_a_transition_that_fails_ends_the_run_with_its_error() {
         crom_component_destroy(component);
     }
 }
+
+// What the steps of the guarded test share: the state and what each one saw.
+struct Sharing {
+    guarded: AtomicU64,
+    cells: AtomicU64,
+    statuses: Mutex<Vec<crom_status_t>>,
+    steps: AtomicU64,
+    stop_after: u64,
+}
+
+unsafe extern "C" fn paint(user: *mut c_void) {
+    let sharing = unsafe { &*(user as *const Sharing) };
+    sharing.cells.fetch_add(1, Ordering::SeqCst);
+}
+
+unsafe extern "C" fn nested(user: *mut c_void) {
+    let sharing = unsafe { &*(user as *const Sharing) };
+    let guarded = sharing.guarded.load(Ordering::SeqCst) as *const crom_guarded_t;
+    let status = unsafe { crom_guarded_with(guarded, Some(paint), user) };
+    sharing.statuses.lock().unwrap().push(status);
+}
+
+unsafe extern "C" fn guarded_step(user: *mut c_void, step: *mut crom_step_t, _: *const crom_tick_t) -> crom_status_t {
+    let sharing = unsafe { &*(user as *const Sharing) };
+    let guarded = sharing.guarded.load(Ordering::SeqCst) as *const crom_guarded_t;
+    let status = unsafe { crom_guarded_with(guarded, Some(paint), user) };
+    sharing.statuses.lock().unwrap().push(status);
+    if sharing.steps.fetch_add(1, Ordering::SeqCst) + 1 == sharing.stop_after {
+        assert_eq!(unsafe { crom_step_stop(step) }, CROM_OK);
+    }
+    CROM_OK
+}
+
+fn sharing(stop_after: u64) -> Sharing {
+    Sharing {
+        guarded: AtomicU64::new(0),
+        cells: AtomicU64::new(0),
+        statuses: Mutex::new(Vec::new()),
+        steps: AtomicU64::new(0),
+        stop_after,
+    }
+}
+
+fn sharing_stage(sharing: &Sharing) -> crom_stage_t {
+    let mut s = stage(&Book::default(), &[]);
+    s.step = Some(guarded_step);
+    s.user = sharing as *const Sharing as *mut c_void;
+    s
+}
+
+#[test]
+fn a_guarded_state_is_shared_from_c_by_the_activities_declared_only() {
+    let t = TestDir::new();
+    let component = t.component("robot");
+    let (map_side, other_side) = (sharing(20), sharing(u64::MAX));
+    let map = activity(component, "map", 1, &sharing_stage(&map_side));
+    let other = activity(component, "other", 1, &sharing_stage(&other_side));
+    let name = c("grid");
+    let mut guarded = null_mut();
+    assert_eq!(unsafe { crom_guarded_create(name.as_ptr(), &mut guarded) }, CROM_OK, "{}", last_error());
+    let status = unsafe { crom_guarded_share(guarded, [map].as_ptr(), 1, null(), 0) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    for side in [&map_side, &other_side] {
+        side.guarded.store(guarded as u64, Ordering::SeqCst);
+    }
+    // Before the run, anybody; inside itself, nobody: `body` is not called.
+    assert_eq!(
+        unsafe { crom_guarded_with(guarded, Some(nested), &map_side as *const Sharing as *mut c_void) },
+        CROM_OK
+    );
+    assert_eq!(*map_side.statuses.lock().unwrap(), [CROM_ERR_ACTIVITY]);
+    assert!(last_error().contains("never nested"), "{}", last_error());
+    assert_eq!(map_side.cells.load(Ordering::SeqCst), 0);
+    map_side.statuses.lock().unwrap().clear();
+    let status =
+        unsafe { crom_run(component, 0, None, null_mut(), [map, other].as_ptr(), 2, null(), 0, null_mut(), 0) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    // The declared one used it every step; the other was refused every step.
+    let (mine, theirs) = (map_side.statuses.lock().unwrap().clone(), other_side.statuses.lock().unwrap().clone());
+    assert_eq!(mine, vec![CROM_OK; 20]);
+    assert!(!theirs.is_empty() && theirs.iter().all(|s| *s == CROM_ERR_ACTIVITY), "{theirs:?}");
+    assert_eq!((map_side.cells.load(Ordering::SeqCst), other_side.cells.load(Ordering::SeqCst)), (20, 0));
+    let mut stats = crom_guarded_stats_t::default();
+    assert_eq!(unsafe { crom_guarded_stats(guarded, &mut stats) }, CROM_OK);
+    assert_eq!((stats.uses, stats.waits), (21, 0), "{stats:?}");
+    assert!(stats.max_hold_ns > 0);
+    // Activities that already ran share nothing any more; wrong arguments are refused.
+    assert_eq!(unsafe { crom_guarded_share(guarded, [map].as_ptr(), 1, null(), 0) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_guarded_share(guarded, null(), 1, null(), 0) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_guarded_share(null(), null(), 0, null(), 0) }, CROM_ERR_ARGUMENT);
+    // Nobody: any thread again.
+    assert_eq!(unsafe { crom_guarded_share(guarded, null(), 0, null(), 0) }, CROM_OK);
+    let mut late = null_mut();
+    let bad = c("no good");
+    assert_eq!(unsafe { crom_guarded_create(bad.as_ptr(), &mut late) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_guarded_create(name.as_ptr(), null_mut()) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_guarded_with(guarded, None, null_mut()) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_guarded_with(null(), Some(paint), null_mut()) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_guarded_stats(guarded, null_mut()) }, CROM_ERR_ARGUMENT);
+    assert!(late.is_null());
+    unsafe {
+        crom_guarded_destroy(guarded);
+        crom_guarded_destroy(null_mut());
+        crom_activity_destroy(map);
+        crom_activity_destroy(other);
+        crom_component_destroy(component);
+    }
+}

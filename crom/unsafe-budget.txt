@@ -7,11 +7,13 @@
 # raised 2026-12-16: D-113 sealed memory: memfd_create and F_ADD_SEALS/F_GET_SEALS in crom-shm/src/sys.rs, the only way to ask the kernel for sealed memory (approved by fmrico 2026-12-16)
 # raised 2026-12-16: D-115: lend a pinned store sample to Zenoh uncopied (put_owned and its deleter), approved by fmrico
 # raised 2026-12-17: D-118 F3 (fmrico OK 2026-12-17): C functions crom_mode_request_wait, crom_in_fresh, crom_schedule_set, so the bindings stop copying that logic
+# raised 2026-12-17: D-98 (fmrico OK 2026-12-17): futex_lock_pi, futex_unlock_pi and gettid in crom-shm/src/sys.rs, the lock with priority inheritance of Guarded
+# raised 2026-12-17: D-98 (fmrico OK 2026-12-17): crom_guarded_create/share/with/stats/destroy, the C interface of Guarded, so C++ and Ada only adapt (share: C++ makes its activities when they run)
 crom 0
 crom-cli 0
 crom-core 0
 cromd 0
 crom-idl 0
-crom-shm 56
-crom-sys 406
+crom-shm 59
+crom-sys 416
 crom-zenoh 54

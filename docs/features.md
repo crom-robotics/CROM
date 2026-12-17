@@ -586,6 +586,18 @@ A component can have a fast loop and a slow one: other cycles besides its main o
 with a name, its rate, its thread and its line in `crom ps` (`/controller:fast`). They
 follow the one life cycle of the component.
 
+Activities share what they decide without locks: `Shared` for the latest value of
+something, `Mailbox` for notices. State too large to copy in every cycle, that one activity
+changes in parts and another looks at (a costmap, a particle filter), is `Guarded`: reached
+only inside `with`, which holds it, by the activities declared when it is made, never one
+inside another (so two of them never lock each other). Its lock inherits priority: an
+activity that waits for it raises the holder to its own priority until it lets go, so a
+real-time step waits for the section of the other, never for whatever else runs. Free, it
+costs one atomic operation and no system call. `crom ps` shows, for each activity, how often
+it waited, the longest wait and hold; a cycle late for waiting says for what and who held it
+(`it waited 1.8ms for 'costmap', held by map`). In Rust, C++, Ada and C; not in Python, whose
+own lock already serializes everything.
+
 A component can ask for real-time scheduling of its cycles (Rust, C++, Ada and C). The
 priority is derived from its deadline, the shorter the higher, and is the same rule in
 every process; the memory of the process is kept in RAM, and the cycles can be tied to a
@@ -681,6 +693,9 @@ crom check: 4 components in 5 processes (not described: camera)
 - Chains: a path of data with the longest it may take. Its bound is the period plus the
   deadline of each component on it; a component without cycles, or in Python, cannot be
   bounded.
+- Guarded states: one shared by a real-time activity and one that is not (the real-time one
+  waits as long as the other holds it), or by real-time ones with deadlines ten times apart,
+  is a warning.
 
 ```yaml
 external: [/image_raw]               # written outside the system (a ROS 2 driver)

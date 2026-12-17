@@ -409,6 +409,29 @@ protocols could give wrong bytes, never undefined behaviour. The writer of a
 (`Error::Activity` from anywhere else while it runs); readers and senders go anywhere.
 `SharedBytes` and `MailboxBytes` are the same with encoded bytes, for other languages.
 
+### Large state in place: `Guarded`
+
+```rust
+let costmap = crom::Guarded::new("costmap", Costmap::new(2000, 2000), &[map.owner(), control.owner()])?;
+let painted = costmap.clone();                       // clones are the same state
+map.step((), move |_, ()| { painted.with(|c| c.paint(cell))?; Ok(()) })?;
+control.step((), move |_, ()| { let cost = looked.with(|c| c.at(cell))?; /* ... */ Ok(()) })?;
+```
+
+For state too large to copy in every cycle as a `Shared` does, that one activity changes in
+parts and another looks at. It is reached only inside `with`, which holds it and returns what
+the closure returns; it is given back when the closure ends, also by a panic (the state stays
+as the closure left it). Only the activities given use it while they run (their `owner()`,
+of an `Activity` or a `Loop`); before and after, any thread, to prepare it or read what is
+left. A `with` inside another one, of this state or of another, is `Error::Activity` and runs
+nothing: guarded states never lock each other. Its lock inherits priority (a futex with
+priority inheritance): one that waits raises the holder to its priority until it lets go.
+Free, it is one atomic operation: no system call and no allocation (its memory is taken when
+it is made). `stats()` says how many times it was used and waited for, the longest wait and
+hold; `crom ps` says the same for each activity, the trace marks each wait (`wait:costmap`),
+and a late cycle says what it waited for and who held it. Keep inside only what needs it:
+copy out, or write in, the least. `costmap_guard` in `crom_examples` is a complete program.
+
 `crom::Cycle` gives the same cycles one at a time (`begin`, `end`), for code that has to
 drive the loop itself.
 

@@ -209,6 +209,7 @@ fn a_description_is_read_whole() {
                 realtime: true,
                 in_loop: None,
                 owns: vec![],
+                shares: vec![],
                 cpu: Some(2),
                 budget: Some(Duration::from_micros(1500)),
                 measured: None,
@@ -1176,4 +1177,58 @@ fn a_real_time_reader_of_a_writer_whose_memory_grows_is_warned() {
     assert!(read_back[0].ports["outputs"]["/scan"].fixed);
     assert!(read("/r:\n  crom:\n    inputs:\n      /scan:\n        type: t/msg/Text\n        fixed: true\n", "d.yaml")
         .is_err());
+}
+
+// ---------------------------------------------------------------- guarded states (D-98)
+
+fn sharing(control_rt: bool, map_rt: bool, map_deadline: &str) -> String {
+    format!(
+        "\
+crom__describe:
+  version: 1
+  crom: 0.0.1
+  program: \"base\"
+/base:
+  crom:
+    cycles:
+      control:
+        rate: 100.0
+        deadline: 10ms
+        realtime: {control_rt}
+        shares: [costmap]
+      map:
+        rate: 5.0
+        deadline: {map_deadline}
+        realtime: {map_rt}
+        shares: [costmap, other]
+"
+    )
+}
+
+fn guarded_warnings(text: &str) -> Vec<String> {
+    let setup = Setup { components: read(text, "d.yaml").unwrap(), ..Setup::default() };
+    check(&setup).into_iter().filter(|f| f.text.contains("guarded state")).map(|f| f.text).collect()
+}
+
+#[test]
+fn a_guarded_state_shared_by_real_time_and_not_is_warned_of() {
+    let said = guarded_warnings(&sharing(true, false, "200ms"));
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0]
+            .starts_with("guarded state 'costmap' is shared by /base:control in real time and by /base:map without it"),
+        "{}",
+        said[0]
+    );
+    // Both in real time, deadlines alike: nothing; one alone (other): nothing.
+    assert!(guarded_warnings(&sharing(true, true, "50ms")).is_empty());
+    assert!(guarded_warnings(&sharing(false, false, "200ms")).is_empty());
+    // Both in real time, one deadline ten times the other: the short one waits for the long.
+    let said = guarded_warnings(&sharing(true, true, "100ms"));
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("/base:control (deadline 10ms) and /base:map (deadline 100ms)"), "{}", said[0]);
+    // What is not a list is said.
+    let bad = sharing(true, false, "200ms").replace("shares: [costmap]", "shares: costmap");
+    let e = read(&bad, "d.yaml").unwrap_err();
+    assert!(e.contains("shares: expected a list"), "{e}");
 }

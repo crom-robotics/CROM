@@ -20,6 +20,7 @@ use crate::component::Component;
 use crate::describe::DurationText;
 use crate::error::Error;
 use crate::group::Entry;
+use crate::guarded::WaitText;
 use crate::io::now_ns;
 use crate::lifecycle::LifecycleServices;
 use crate::param::ParamShared;
@@ -932,6 +933,13 @@ pub struct Cycle {
     idle_cost: Duration,
     idle_done: Instant,
     warned: (Option<Instant>, u64, Duration),
+    // The longest wait for a guarded state of the last step, and of the worst late cycle
+    // since the last warning (D-98).
+    step_wait: Option<crate::guarded::Wait>,
+    warned_wait: Option<crate::guarded::Wait>,
+    // What the guarded states did to the thread of the steps: times it waited, its longest
+    // wait and hold (ns), as of the last step.
+    locks: (u64, u64, u64),
     // The same for steps over their budget.
     over_budget: (Option<Instant>, u64, Duration),
     // The epoch of the time of the domain at the last step (D-101).
@@ -1094,6 +1102,9 @@ impl Cycle {
             idle_cost: IDLE_COST,
             idle_done: Instant::now(),
             warned: (None, 0, Duration::ZERO),
+            step_wait: None,
+            warned_wait: None,
+            locks: (0, 0, 0),
             over_budget: (None, 0, Duration::ZERO),
             step_epoch: None,
             watched: None,
@@ -1333,6 +1344,9 @@ impl Cycle {
             state,
             rt_priority: self.report.realtime.and_then(|p| u64::try_from(p).ok()).unwrap_or(0),
             lifecycle: self.state as u64,
+            lock_waits: self.locks.0,
+            lock_max_wait_ns: self.locks.1,
+            lock_max_hold_ns: self.locks.2,
         }
     }
 
@@ -1680,6 +1694,8 @@ impl Cycle {
         }
         if state == PortState::Ready {
             self.stale_run = 0;
+            // A wait of before this step is not of it.
+            drop(crate::guarded::take_wait());
             self.step = Some(Instant::now());
             if let Some(watched) = &self.watched {
                 watched.enter();
@@ -2124,10 +2140,16 @@ impl Cycle {
             }
         }
         self.last_step = started.elapsed();
+        // On the thread of the step: what the guarded states did to it.
+        self.step_wait = crate::guarded::take_wait();
+        self.locks = crate::guarded::measures();
         if let Some(trace) = &self.trace {
             let start = self.mono_ns(started);
             let end = start.saturating_add(crom_shm::ns_of(self.last_step));
             trace.record(crom_shm::SPAN_STEP, start, end, self.mono_ns(self.scheduled));
+            if let Some(wait) = &self.step_wait {
+                trace.record(trace.name_id(&wait.span), wait.start_ns, wait.end_ns, 0);
+            }
         }
         self.report.max_step = self.report.max_step.max(self.last_step);
         self.report.steps += 1;
@@ -2174,20 +2196,25 @@ impl Cycle {
         self.misses = ((self.misses << 1) | u64::from(missed)) & mask;
         if missed {
             self.warned.1 += 1;
-            self.warned.2 = self.warned.2.max(took);
+            if took >= self.warned.2 {
+                self.warned.2 = took;
+                self.warned_wait = self.step_wait.clone();
+            }
         }
         // The first at once; then at most one every WARN_EVERY, with what came meanwhile.
         let due = self.warned.0.map_or(true, |last| now.saturating_duration_since(last) >= WARN_EVERY);
         if self.warned.1 > 0 && due {
             let (n, worst) = (self.warned.1, self.warned.2);
             let text = line(format_args!(
-                "{n} cycle(s) over their deadline of {} (the worst took {}; said at most every {} s)",
+                "{n} cycle(s) over their deadline of {} (the worst took {}{}; said at most every {} s)",
                 DurationText(self.deadline),
                 DurationText(Duration::from_micros(u64::try_from(worst.as_micros()).unwrap_or(0))),
+                WaitText(self.warned_wait.as_ref()),
                 WARN_EVERY.as_secs()
             ));
             self.say(Kind::Late, crate::log::Level::Warn, text.as_str());
             self.warned = (Some(now), 0, Duration::ZERO);
+            self.warned_wait = None;
         }
         if missed && miss != Miss::Warn && self.misses.count_ones() >= after && self.state == State::Active {
             let cause = line(format_args!(

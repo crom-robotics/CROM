@@ -339,3 +339,16 @@ fn shared_states_and_mailboxes_do_not_allocate_once_warm() {
     assert_eq!(n, 0, "allocations in steady state");
     assert!(seen > 0);
 }
+
+#[test]
+fn a_guarded_state_does_not_allocate() {
+    let guarded = crom::Guarded::new("costmap", [0u8; 64], &[]).unwrap();
+    guarded.with(|cells| cells[0] = 1).unwrap();
+    let n = allocations_in(|| {
+        for n in 0..1000u32 {
+            guarded.with(|cells| cells[(n % 64) as usize] += 1).unwrap();
+        }
+        assert_eq!(guarded.stats().uses, 1001);
+    });
+    assert_eq!(n, 0, "allocations in with()");
+}

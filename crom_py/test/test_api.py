@@ -2161,8 +2161,11 @@ def test_the_structs_of_python_are_laid_out_as_the_header_says():
         'crom_remote_port_t': remote._Port, 'crom_remote_component_t': remote._Component,
         'crom_remote_change_t': remote._Change, 'crom_remote_rule_t': remote._Rule,
     }
-    # Every struct of the header is mirrored, and every mirror is of the header.
-    assert sorted(ours) == sorted(sizes)
+    # Of what Python does not have, on purpose: guarded states (D-98), as its own lock
+    # already serializes everything.
+    not_here = {'crom_guarded_stats_t'}
+    # Every other struct of the header is mirrored, and every mirror is of the header.
+    assert sorted(ours) == sorted(set(sizes) - not_here)
     for name, struct in ours.items():
         assert (ctypes.sizeof(struct), ctypes.alignment(struct)) == sizes[name], name
         # A word Python keeps for itself is named otherwise here.

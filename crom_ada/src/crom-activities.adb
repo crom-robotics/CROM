@@ -362,4 +362,38 @@ package body Crom.Activities is
       end loop;
    end Run;
 
+   ----------------------
+   -- Guarded states --
+   ----------------------
+
+   type Guarded_Box is record
+      Target : access Guarded_Call'Class;
+   end record;
+
+   package Boxes is new System.Address_To_Access_Conversions (Guarded_Box);
+
+   --  Called back in the task that asked, holding the state.
+   procedure On_Guarded_C (User : System.Address)
+     with Convention => C;
+
+   procedure On_Guarded_C (User : System.Address) is
+      B : constant Boxes.Object_Pointer := Boxes.To_Pointer (User);
+   begin
+      B.Target.Call;
+   exception
+      --  Nothing may propagate through the C interface: kept, raised once given back.
+      when Error : others =>
+         B.Target.Raised := True;
+         Ada.Exceptions.Save_Occurrence (B.Target.Failure, Error);
+   end On_Guarded_C;
+
+   procedure Use_Guarded (Handle : System.Address; K : in out Guarded_Call'Class) is
+      B : aliased Guarded_Box := (Target => K'Unchecked_Access);
+   begin
+      Check (Integer (Crom.C.Guarded_With (Handle, On_Guarded_C'Access, Boxes.To_Address (B'Unchecked_Access))));
+      if K.Raised then
+         Ada.Exceptions.Reraise_Occurrence (K.Failure);
+      end if;
+   end Use_Guarded;
+
 end Crom.Activities;

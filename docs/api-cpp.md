@@ -416,6 +416,23 @@ one that holds the receiver takes them in order, each once. Their memory is take
 are made; a value that does not fit is `crom::Status::TooLarge` and changes nothing. The
 writer and the receiver given to a step belong to its activity.
 
+State too large to copy in every cycle, that one activity changes in parts and another looks
+at, is a `crom::Guarded`:
+
+```cpp
+crom::Guarded<Costmap> costmap("costmap", Costmap(2000, 2000), {&map, &control});
+costmap.with([&](Costmap & c) {c.paint(cell);});                     // in map's step
+const double cost = costmap.with([&](Costmap & c) {return c.at(cell);});  // in control's
+```
+
+It is reached only inside `with`, which holds it and returns what the function returns (a
+value: the state is not reached outside); what the function throws leaves `with` once the
+state is given back. Only the activities and loops given use it while they run
+(`crom::Status::Activity` from anywhere else); before and after, any thread. A `with` inside
+another one throws too: guarded states never lock each other. Its lock inherits priority,
+and free it costs one atomic operation. `stats()` gives what it measured; `crom ps` shows the
+same for each activity. Copies are the same state. `costmap_guard.cpp` is a complete program.
+
 ## Actions
 
 ```cpp

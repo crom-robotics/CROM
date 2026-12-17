@@ -564,3 +564,21 @@ fn with_integrity_signing_checking_and_refusing_in_a_step_make_no_system_calls()
     drop((out, unsigned, input, bytes, c, watcher));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_guarded_state_free_makes_no_system_calls() {
+    let guarded = crom::Guarded::new("costmap", [0u8; 64], &[]).unwrap();
+    let (uses, calls) = watch::calls(|gate| {
+        // The first use, on this thread, learns its thread id.
+        guarded.with(|cells| cells[0] = 1).unwrap();
+        gate.on();
+        for n in 0..1000u32 {
+            guarded.with(|cells| cells[(n % 64) as usize] += 1).unwrap();
+        }
+        gate.off();
+        guarded.stats().uses
+    });
+    assert_eq!(uses, 1001);
+    // Only a holder of higher priority, or one already there, goes to the system.
+    assert_eq!(unexpected(&calls, |_| false), Vec::<String>::new(), "with() made system calls");
+}

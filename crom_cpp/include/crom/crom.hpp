@@ -38,12 +38,15 @@
 #include <deque>
 #include <exception>
 #include <functional>
+#include <initializer_list>
+#include <map>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -3388,9 +3391,13 @@ private:
   friend struct RunReports;
   friend RunReports run(Component &, const std::vector<Activity *> &, const std::vector<Loop *> &, State,
     std::function<bool(Transition)>);
+  template<typename>
+  friend class Guarded;
   std::string name_;
   Schedule schedule_;
   Sequence stages_;
+  // The guarded states it shares: told to the core when it runs.
+  std::vector<std::shared_ptr<crom_guarded_t>> guarded_;
 };
 
 /// One way a component runs (D-87): its schedule, its ports and its step, in a thread the
@@ -3417,11 +3424,15 @@ private:
   Activity(crom_component_t * component, std::string name, const Schedule & schedule)
   : component_(component), name_(std::move(name)), schedule_(schedule) {}
 
+  template<typename>
+  friend class Guarded;
   crom_component_t * component_;
   std::string name_;
   Schedule schedule_;
   std::vector<crom_port_t> ports_;
   std::function<void(Cycle &)> step_;
+  // The guarded states it shares: told to the core when it runs.
+  std::vector<std::shared_ptr<crom_guarded_t>> guarded_;
 };
 
 inline Activity Component::activity(const std::string & name, const Schedule & schedule)
@@ -3485,6 +3496,21 @@ inline RunReports run(
   std::vector<crom_loop_t *> loop_handles;
   for (auto & made : made_loops) {
     loop_handles.push_back(made.get());
+  }
+  // Who shares each guarded state, now that their handles exist (D-98).
+  std::map<crom_guarded_t *, std::pair<std::vector<crom_activity_t *>, std::vector<crom_loop_t *>>> sharing;
+  for (std::size_t i = 0; i < activities.size(); ++i) {
+    for (auto & g : activities[i]->guarded_) {
+      sharing[g.get()].first.push_back(activity_handles[i]);
+    }
+  }
+  for (std::size_t i = 0; i < loops.size(); ++i) {
+    for (auto & g : loops[i]->guarded_) {
+      sharing[g.get()].second.push_back(loop_handles[i]);
+    }
+  }
+  for (auto & [g, users] : sharing) {
+    detail::check(crom_guarded_share(g, users.first.data(), users.first.size(), users.second.data(), users.second.size()));
   }
   std::size_t room = activity_handles.size();
   for (Loop * looped : loops) {
@@ -3762,6 +3788,111 @@ private:
   crom_port_t port_() const {return crom_port_t{CROM_PORT_MAILBOX_RECEIVER, handle_.get()};}
   std::unique_ptr<crom_mailbox_receiver_t, detail::MailboxReceiverDeleter> handle_;
   T value_;
+};
+
+/// What a guarded state measured.
+struct GuardedStats
+{
+  /// Times it was used.
+  std::uint64_t uses = 0;
+  /// How many of them found it held by another and waited.
+  std::uint64_t waits = 0;
+  /// The longest wait.
+  std::chrono::nanoseconds max_wait{0};
+  /// The longest it was held.
+  std::chrono::nanoseconds max_hold{0};
+};
+
+/// Who shares a guarded state: an activity or a loop.
+struct Sharer
+{
+  Sharer(Activity * activity)  // NOLINT: {&map, &control}
+  : activity(activity) {}
+  Sharer(Loop * loop)  // NOLINT
+  : loop(loop) {}
+  Activity * activity = nullptr;
+  Loop * loop = nullptr;
+};
+
+/// Large state that activities share and change in parts (D-98): a costmap, a particle
+/// filter. Reached only inside with(), which holds it: no other activity reaches it
+/// meanwhile, and one of higher priority that waits raises the holder to its priority
+/// until it is done. Only the activities given use it while they run; before and after,
+/// any thread. A with() inside another (of this one or of another) throws: guarded states
+/// never lock each other. Copies are the same state.
+///
+///     crom::Guarded<Costmap> costmap("costmap", Costmap(2000, 2000), {&map, &control});
+///     costmap.with([&](Costmap & c) {c.paint(cell);});                 // in map's step
+///     double cost = costmap.with([&](const Costmap & c) {return c.at(cell);});
+template<typename T>
+class Guarded
+{
+public:
+  Guarded(const std::string & name, T value, std::initializer_list<Sharer> users = {})
+  : value_(std::make_shared<T>(std::move(value)))
+  {
+    crom_guarded_t * made = nullptr;
+    detail::check(crom_guarded_create(name.c_str(), &made));
+    handle_ = std::shared_ptr<crom_guarded_t>(made, [](crom_guarded_t * h) {crom_guarded_destroy(h);});
+    for (const Sharer & user : users) {
+      if (user.activity != nullptr) {
+        user.activity->guarded_.push_back(handle_);
+      } else if (user.loop != nullptr) {
+        user.loop->guarded_.push_back(handle_);
+      } else {
+        throw Error(Status::Argument, name + ": a user of a guarded state is null");
+      }
+    }
+  }
+
+  /// Runs `f` with the state, holding it, and returns what `f` returns (a value: the state
+  /// is not reached outside). What `f` throws leaves here, once the state is given back.
+  template<typename F>
+  auto with(F && f)
+  {
+    using R = std::invoke_result_t<F &, T &>;
+    static_assert(!std::is_reference_v<R>, "with() reaches the state only inside: return a copy");
+    struct Call
+    {
+      F * f;
+      T * value;
+      std::conditional_t<std::is_void_v<R>, bool, std::optional<R>> result{};
+      std::exception_ptr thrown;
+      static void body(void * user)
+      {
+        auto * call = static_cast<Call *>(user);
+        try {
+          if constexpr (std::is_void_v<R>) {
+            (*call->f)(*call->value);
+          } else {
+            call->result.emplace((*call->f)(*call->value));
+          }
+        } catch (...) {
+          call->thrown = std::current_exception();
+        }
+      }
+    };
+    Call call{&f, value_.get()};
+    detail::check(crom_guarded_with(handle_.get(), &Call::body, &call));
+    if (call.thrown) {
+      std::rethrow_exception(call.thrown);
+    }
+    if constexpr (!std::is_void_v<R>) {
+      return std::move(*call.result);
+    }
+  }
+
+  /// What it measured.
+  GuardedStats stats() const
+  {
+    crom_guarded_stats_t c{};
+    detail::check(crom_guarded_stats(handle_.get(), &c));
+    return GuardedStats{c.uses, c.waits, std::chrono::nanoseconds(c.max_wait_ns), std::chrono::nanoseconds(c.max_hold_ns)};
+  }
+
+private:
+  std::shared_ptr<T> value_;
+  std::shared_ptr<crom_guarded_t> handle_;
 };
 
 /// Lets something through at most once per period: a message that a step would otherwise

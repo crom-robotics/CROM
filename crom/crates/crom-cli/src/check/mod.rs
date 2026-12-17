@@ -97,6 +97,8 @@ pub struct Cycle {
     pub in_loop: Option<String>,
     /// The ports given to it as its own (an activity, a stage of a loop): `output /cmd`.
     pub owns: Vec<String>,
+    /// The guarded states it shares with other activities of its program (D-98).
+    pub shares: Vec<String>,
     /// The processor it is tied to.
     pub cpu: Option<usize>,
     /// How long its step takes at most, as its code says (`Schedule::budget`, D-99).
@@ -165,12 +167,19 @@ fn map<'a>(node: &'a Yaml, at: &str, errors: &mut Vec<String>) -> &'a [(String, 
 fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) -> Option<Cycle> {
     let (mut period, mut deadline, mut realtime) = (None, None, false);
     let (mut cpu, mut budget) = (None, None);
-    let (mut in_loop, mut owns) = (None, Vec::new());
+    let (mut in_loop, mut owns, mut shares) = (None, Vec::new(), Vec::new());
     for (key, value) in map(node, at, errors) {
         if key == "owns" {
             match value {
                 Yaml::List(items) => owns = items.iter().map(|i| unquoted(i).into_owned()).collect(),
                 _ => errors.push(format!("{at}.owns: expected a list, as [output /cmd]")),
+            }
+            continue;
+        }
+        if key == "shares" {
+            match value {
+                Yaml::List(items) => shares = items.iter().map(|i| unquoted(i).into_owned()).collect(),
+                _ => errors.push(format!("{at}.shares: expected a list, as [costmap]")),
             }
             continue;
         }
@@ -209,6 +218,7 @@ fn cycle(name: Option<String>, node: &Yaml, at: &str, errors: &mut Vec<String>) 
         realtime,
         in_loop,
         owns,
+        shares,
         cpu,
         budget,
         measured: None,
@@ -501,6 +511,50 @@ fn having<'a>(components: &'a [Component], kind: &str, name: &str) -> Vec<&'a Co
     components.iter().filter(|c| c.has(kind, name)).collect()
 }
 
+// Guarded states (D-98): a real-time activity that shares one with an activity that is not
+// waits as long as the other holds it, and the other can be preempted by anything meanwhile;
+// two real-time ones with very different deadlines, the short one waits for the long one.
+fn guarded(cs: &[Component]) -> Vec<Finding> {
+    let mut out = Vec::new();
+    // Per program (a guarded state is of one process) and name: who shares it.
+    let mut by_name: BTreeMap<(&str, &str), Vec<(String, &Cycle)>> = BTreeMap::new();
+    for c in cs {
+        for cycle in &c.cycles {
+            let label = cycle.name.as_ref().map_or_else(|| c.fqn.clone(), |n| format!("{}:{n}", c.fqn));
+            for name in &cycle.shares {
+                by_name.entry((c.from.as_str(), name.as_str())).or_default().push((label.clone(), cycle));
+            }
+        }
+    }
+    for ((_, name), users) in &by_name {
+        let (fast, slow): (Vec<_>, Vec<_>) = users.iter().partition(|(_, c)| c.realtime);
+        let names = |who: &[&(String, &Cycle)]| list(&who.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>());
+        if !fast.is_empty() && !slow.is_empty() {
+            out.push(warning(format!(
+                "guarded state '{name}' is shared by {} in real time and by {} without it: the real-time \
+                 one waits as long as the other holds it, and that one can be preempted by anything; keep \
+                 its section short, or make it real time too (crom ps shows the longest hold)",
+                names(&fast),
+                names(&slow)
+            )));
+        }
+        let shortest = fast.iter().min_by_key(|(_, c)| c.deadline);
+        let longest = fast.iter().max_by_key(|(_, c)| c.deadline);
+        if let (Some((short, s)), Some((long, l))) = (shortest, longest) {
+            if l.deadline >= s.deadline * 10 {
+                out.push(warning(format!(
+                    "guarded state '{name}' is shared by {short} (deadline {}) and {long} (deadline {}): {short} \
+                     waits for each section of {long}; keep them well under {}",
+                    crom::describe::duration_text(s.deadline),
+                    crom::describe::duration_text(l.deadline),
+                    crom::describe::duration_text(s.deadline)
+                )));
+            }
+        }
+    }
+    out
+}
+
 /// Everything wrong in `setup`, errors first; the bounds of its chains at the end.
 pub fn check(setup: &Setup) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -520,6 +574,8 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
             )));
         }
     }
+
+    out.extend(guarded(cs));
 
     // Every name, with every port on it.
     let families =

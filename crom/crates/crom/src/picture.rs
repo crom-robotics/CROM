@@ -160,7 +160,7 @@ impl Picture {
         for c in &self.cycles {
             let s = &c.status;
             out.push_str(&format!(
-                "cycle\t{}\t{}\t{}\t{}\t{}\t{} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "cycle\t{}\t{}\t{}\t{}\t{}\t{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 esc(&c.name),
                 c.pid,
                 u8::from(c.alive),
@@ -180,7 +180,10 @@ impl Picture {
                 s.updated_mono_ns,
                 s.state,
                 s.rt_priority,
-                s.lifecycle
+                s.lifecycle,
+                s.lock_waits,
+                s.lock_max_wait_ns,
+                s.lock_max_hold_ns
             ));
         }
         out
@@ -284,10 +287,16 @@ impl Picture {
                 }
                 ["cycle", name, pid, alive, role, cause, numbers] => {
                     let v: Vec<u64> = numbers.split(' ').map(num).collect::<Result<_, _>>().map_err(bad)?;
+                    // 15 from a machine of before the guarded states (D-98), without their
+                    // words; more than 18 from a newer one, which only adds: the rest is left.
+                    if v.len() < 15 {
+                        return Err(bad(format!("{} numbers of a cycle, at least 15", v.len())));
+                    }
+                    let (words, locks) = (&v[..15], [0, 1, 2].map(|i| v.get(15 + i).copied().unwrap_or(0)));
                     let [period_ns, deadline_ns, cycle, steps, held, deadline_misses, skipped, last_step_ns, max_step_ns, last_late_ns, max_late_ns, updated_mono_ns, state, rt_priority, lifecycle] =
-                        v.as_slice()
+                        words
                     else {
-                        return Err(bad(format!("{} numbers of a cycle, not 15", v.len())));
+                        return Err(bad("15 words of a cycle".to_string()));
                     };
                     p.cycles.push(StatusInfo {
                         // Said in its cause, for people: the word itself stays on its machine.
@@ -311,6 +320,9 @@ impl Picture {
                             state: *state,
                             rt_priority: *rt_priority,
                             lifecycle: *lifecycle,
+                            lock_waits: locks[0],
+                            lock_max_wait_ns: locks[1],
+                            lock_max_hold_ns: locks[2],
                         },
                         cause: unesc(cause),
                         role: unesc(role),

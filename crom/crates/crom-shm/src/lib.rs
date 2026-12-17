@@ -112,6 +112,7 @@ pub mod faults;
 pub mod files;
 pub mod integrity;
 pub mod names;
+mod pilock;
 pub mod protocol;
 pub mod request;
 pub mod ring;
@@ -172,7 +173,7 @@ mod writer;
 /// another does not join it (`crom` says so, once, instead of failing segment by segment). It
 /// goes up with the format of any of its segments ([`formats`]); a test keeps the two in step,
 /// and `docs/formats.md` says what changed.
-pub const STORE_FORMAT: u32 = 1;
+pub const STORE_FORMAT: u32 = 2;
 
 /// Each kind of segment of the store and the version of its format. Those without a version
 /// of their own in the segment (the clock, the lifelines, the faults, the ring of the black
@@ -212,6 +213,7 @@ pub use layout::{
 };
 #[cfg(not(loom))]
 pub use lock::FileLock;
+pub use pilock::PiLock;
 pub use proc::{pid_runs, random_bytes, Identity};
 #[cfg(not(loom))]
 pub use reader::{Held, Reader, Sample};
