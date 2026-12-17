@@ -364,6 +364,88 @@ private package Crom.C is
    procedure Activity_Destroy (Handle : System.Address)
      with Import, Convention => C, External_Name => "crom_activity_destroy";
 
+   --  Other components seen and asked (D-123).
+   type Cycle_View is record
+      Name             : Strings.chars_ptr;
+      Role             : Strings.chars_ptr;
+      Period_Ns        : Integer_64;
+      Deadline_Ns      : Integer_64;
+      Cycle            : Unsigned_64;
+      Steps            : Unsigned_64;
+      Held             : Unsigned_64;
+      Deadline_Misses  : Unsigned_64;
+      Skipped          : Unsigned_64;
+      Last_Step_Ns     : Integer_64;
+      Max_Step_Ns      : Integer_64;
+      Max_Late_Ns      : Integer_64;
+      Rt_Priority      : Integer_32;
+      Lock_Waits       : Unsigned_64;
+      Lock_Max_Wait_Ns : Integer_64;
+      Lock_Max_Hold_Ns : Integer_64;
+   end record
+     with Convention => C;
+
+   type Component_View is record
+      Node        : Strings.chars_ptr;
+      State       : Integer_32;
+      Cause       : Strings.chars_ptr;
+      Stuck_Ns    : Integer_64;
+      Pid         : Unsigned_32;
+      Cycles      : System.Address;
+      Cycle_Count : size_t;
+   end record
+     with Convention => C;
+
+   type Topic_View is record
+      Writers : Unsigned_32;
+      Hz      : double;
+      Age_Ns  : Integer_64;
+      Size    : Integer_64;
+      Memory  : Unsigned_64;
+      Lag     : Integer_64;
+   end record
+     with Convention => C;
+
+   function Observe_Component
+     (Component : System.Address; Node : char_array; Answer : access System.Address;
+      View      : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_observe_component";
+
+   procedure Observed_Free (Answer : System.Address)
+     with Import, Convention => C, External_Name => "crom_observed_free";
+
+   function Topic_Watch_Create (Component : System.Address; Topic : char_array; Watch : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_topic_watch_create";
+
+   function Topic_Watch_Look (Watch : System.Address; View : access Topic_View) return int
+     with Import, Convention => C, External_Name => "crom_topic_watch_look";
+
+   procedure Topic_Watch_Destroy (Watch : System.Address)
+     with Import, Convention => C, External_Name => "crom_topic_watch_destroy";
+
+   function Manager_Create (Component : System.Address; Timeout_Ns : Integer_64; Manager : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_manager_create";
+
+   procedure Manager_Destroy (Manager : System.Address)
+     with Import, Convention => C, External_Name => "crom_manager_destroy";
+
+   function Manager_Transition
+     (Manager : System.Address; Node : char_array; Transition : Integer_32; Asked : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_manager_transition";
+
+   function Asked_Outcome
+     (Asked : System.Address; Phase : access Integer_32; How : access Integer_32; Why : access Strings.chars_ptr)
+      return int
+     with Import, Convention => C, External_Name => "crom_asked_outcome";
+
+   function Asked_Wait
+     (Asked : System.Address; Timeout_Ns : Integer_64; Phase : access Integer_32; How : access Integer_32;
+      Why   : access Strings.chars_ptr) return int
+     with Import, Convention => C, External_Name => "crom_asked_wait";
+
+   procedure Asked_Destroy (Asked : System.Address)
+     with Import, Convention => C, External_Name => "crom_asked_destroy";
+
    --  Guarded states (D-98).
    type Guarded_Body is access procedure (User : System.Address) with Convention => C;
 

@@ -358,6 +358,12 @@ impl<S: Source> Component<S> {
         crate::modes::Modes::new(self.domain.clone(), fqn)
     }
 
+    /// Asks things of other components of its domain without waiting (D-123): a
+    /// transition, parameters; 5 s for each to answer. Made outside a step.
+    pub fn manager(&self) -> Result<crate::manage::Manager, Error> {
+        crate::manage::Manager::new(&self.domain, std::time::Duration::from_secs(5))
+    }
+
     /// The clock of the domain: the time of the application, which a simulator or a
     /// recording that is played back may drive. See [`Clock`].
     pub fn clock(&self) -> &Clock {

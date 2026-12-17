@@ -1,0 +1,199 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Other components and topics from C, and asked things without waiting (D-123).
+
+use crom_c::*;
+use std::ffi::{CStr, CString};
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = PathBuf::from(format!(
+            "/dev/shm/crom-sys-observe-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        TestDir(dir)
+    }
+
+    fn c_component(&self, name: &str) -> *mut crom_component_t {
+        let (name, dir) = (c(name), c(self.0.to_str().unwrap()));
+        let mut component = null_mut();
+        let status = unsafe { crom_component_create_in(name.as_ptr(), null(), 5, dir.as_ptr(), &mut component) };
+        assert_eq!(status, CROM_OK, "{}", last_error());
+        component
+    }
+
+    // A component of Rust run in a thread at 50 Hz with a parameter max_speed (0 to 2) and
+    // an output /speed, until told to stop.
+    fn pilot(&self, stop: Arc<AtomicBool>, speed: Arc<Mutex<f64>>) -> std::thread::JoinHandle<()> {
+        let domain = crom::Domain::with_dir(5, &self.0).unwrap();
+        let mut c = crom::Component::builder("pilot").domain(domain).build().unwrap();
+        std::thread::spawn(move || {
+            let limits = crom::ParamOptions::new().range(0.0, 2.0);
+            let mut max_speed = c.param_with("max_speed", 1.0, limits).unwrap();
+            let mut out = c.connect_out::<crom::msg::StdString>("/speed").unwrap();
+            let _ = c.run(crom::Schedule::hz(50.0).unwrap().handle_signals(false), &mut out, |ctx, out| {
+                *speed.lock().unwrap() = *max_speed.get();
+                out.set(&crom::msg::StdString::new("go"))?;
+                if stop.load(Ordering::SeqCst) {
+                    ctx.stop();
+                }
+                Ok(())
+            });
+        })
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn c(text: &str) -> CString {
+    CString::new(text).unwrap()
+}
+
+fn last_error() -> String {
+    unsafe { CStr::from_ptr(crom_last_error()) }.to_str().unwrap().to_string()
+}
+
+fn eventually<R>(what: &str, mut f: impl FnMut() -> Option<R>) -> R {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(r) = f() {
+            return r;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// What a request said: its phase, how and why.
+fn waited(asked: *const crom_asked_t) -> (i32, i32, String) {
+    let (mut phase, mut how, mut why) = (-1, -1, null_mut());
+    let status = unsafe { crom_asked_wait(asked, 5_000_000_000, &mut phase, &mut how, &mut why) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    let text = if why.is_null() { String::new() } else { unsafe { CStr::from_ptr(why) }.to_str().unwrap().to_string() };
+    unsafe { crom_string_free(why) };
+    (phase, how, text)
+}
+
+#[test]
+fn other_components_and_topics_are_seen_and_asked_from_c() {
+    let t = TestDir::new();
+    let (stop, speed) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(0.0)));
+    let pilot = t.pilot(stop.clone(), speed.clone());
+    let me = t.c_component("manager");
+    let node = c("/pilot");
+    // The component, with its one cycle at 50 Hz.
+    let view = eventually("the pilot", || {
+        let (mut answer, mut view) = (null_mut(), null());
+        let status = unsafe { crom_observe_component(me, node.as_ptr(), &mut answer, &mut view) };
+        if status != CROM_OK {
+            return None;
+        }
+        let v = unsafe { *view };
+        let seen = (v.state, v.pid, v.stuck_ns, v.cycle_count, unsafe { (*v.cycles).period_ns });
+        unsafe { crom_observed_free(answer) };
+        (seen.0 == 3).then_some(seen)
+    });
+    assert_eq!(view, (3, std::process::id(), -1, 1, 20_000_000));
+    let (mut answer, mut seen) = (null_mut(), null());
+    let nobody = c("/nobody");
+    assert_eq!(unsafe { crom_observe_component(me, nobody.as_ptr(), &mut answer, &mut seen) }, CROM_ERR_ARGUMENT);
+    assert!(last_error().contains("/nobody"), "{}", last_error());
+    assert!(answer.is_null() && seen.is_null());
+    unsafe { crom_observed_free(null_mut()) };
+    // Its topic, without subscribing: no rate at the first look, about 50 Hz later.
+    let (topic, mut watch) = (c("/speed"), null_mut());
+    assert_eq!(unsafe { crom_topic_watch_create(me, topic.as_ptr(), &mut watch) }, CROM_OK, "{}", last_error());
+    let mut v = crom_topic_view_t::default();
+    assert_eq!(unsafe { crom_topic_watch_look(watch, &mut v) }, CROM_OK);
+    assert_eq!((v.writers, v.hz), (1, -1.0));
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(unsafe { crom_topic_watch_look(watch, &mut v) }, CROM_OK);
+    assert!((30.0..70.0).contains(&v.hz), "{}", v.hz);
+    assert!(v.age_ns >= 0 && v.size > 0 && v.memory > 0, "{v:?}");
+    unsafe { crom_topic_watch_destroy(watch) };
+    let bad = c("speed");
+    let mut none = null_mut();
+    assert_eq!(unsafe { crom_topic_watch_create(me, bad.as_ptr(), &mut none) }, CROM_ERR_ARGUMENT);
+    // Asked without waiting: parameters it takes and one it does not; transitions.
+    let mut manager = null_mut();
+    assert_eq!(unsafe { crom_manager_create(me, 3_000_000_000, &mut manager) }, CROM_OK, "{}", last_error());
+    let name = c("max_speed");
+    let names = [name.as_ptr()];
+    let value = |x: f64| crom_param_value_t {
+        type_: CROM_PARAM_DOUBLE,
+        bool_value: 0,
+        integer_value: 0,
+        double_value: x,
+        string_value: null(),
+        array: null(),
+        count: 0,
+    };
+    let mut asked = null_mut();
+    let fine = [value(0.5)];
+    assert_eq!(
+        unsafe { crom_manager_set_parameters(manager, node.as_ptr(), names.as_ptr(), fine.as_ptr(), 1, &mut asked) },
+        CROM_OK
+    );
+    assert_eq!(waited(asked), (CROM_ASKED_DONE, 0, String::new()));
+    unsafe { crom_asked_destroy(asked) };
+    eventually("max_speed 0.5", || (*speed.lock().unwrap() == 0.5).then_some(()));
+    let wrong = [value(9.0)];
+    unsafe { crom_manager_set_parameters(manager, node.as_ptr(), names.as_ptr(), wrong.as_ptr(), 1, &mut asked) };
+    let (phase, how, why) = waited(asked);
+    assert_eq!((phase, how), (CROM_ASKED_NOT_DONE, CROM_MODE_HOW_FAILED), "{why}");
+    unsafe { crom_asked_destroy(asked) };
+    unsafe { crom_manager_transition(manager, node.as_ptr(), 4, &mut asked) };
+    assert_eq!(waited(asked).0, CROM_ASKED_DONE);
+    unsafe { crom_asked_destroy(asked) };
+    unsafe { crom_manager_transition(manager, node.as_ptr(), 4, &mut asked) };
+    assert_eq!(waited(asked).0, CROM_ASKED_NOT_DONE, "deactivating what is inactive");
+    // Looked at without waiting: pending at first or already said; never an error.
+    let (mut phase, mut why) = (-1, null_mut());
+    assert_eq!(unsafe { crom_asked_outcome(asked, &mut phase, null_mut(), &mut why) }, CROM_OK);
+    assert!(phase == CROM_ASKED_NOT_DONE);
+    unsafe { crom_string_free(why) };
+    unsafe { crom_asked_destroy(asked) };
+    // What makes no sense is refused at once.
+    assert_eq!(unsafe { crom_manager_transition(manager, node.as_ptr(), 99, &mut asked) }, CROM_ERR_ARGUMENT);
+    assert_eq!(
+        unsafe { crom_manager_set_parameters(manager, node.as_ptr(), null(), null(), 0, &mut asked) },
+        CROM_ERR_ARGUMENT
+    );
+    let mut other = null_mut();
+    assert_eq!(unsafe { crom_manager_create(me, 0, &mut other) }, CROM_ERR_ARGUMENT);
+    unsafe { crom_manager_transition(manager, node.as_ptr(), 3, &mut asked) };
+    assert_eq!(waited(asked).0, CROM_ASKED_DONE);
+    unsafe {
+        crom_asked_destroy(asked);
+        crom_manager_destroy(manager);
+        crom_component_destroy(me);
+    }
+    stop.store(true, Ordering::SeqCst);
+    pilot.join().unwrap();
+}

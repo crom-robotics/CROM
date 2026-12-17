@@ -1852,6 +1852,27 @@ class Component(_Handle):
         _lib.check(_lib.lib.crom_modes_create(self._get(), name, ctypes.byref(pointer)))
         return _modes.Modes(pointer)
 
+    def observe(self, node):
+        """The live component ``node`` of its domain: its life cycle and its cycles, a
+        :class:`crom.manage.ComponentView` (outside a step, D-123)."""
+        from . import manage as _manage
+        return _manage.observe(self._get(), node)
+
+    def topic_watch(self, topic):
+        """A topic looked at again and again without subscribing: a :class:`crom.manage.TopicWatch`."""
+        from . import manage as _manage
+        pointer = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_topic_watch_create(self._get(), _lib.text(topic, 'topic'), ctypes.byref(pointer)))
+        return _manage.TopicWatch(pointer)
+
+    def manager(self, timeout=5.0):
+        """Asks other components without waiting, each to answer within ``timeout`` seconds:
+        a :class:`crom.manage.Manager`. Made before the component runs (a thread of its own)."""
+        from . import manage as _manage
+        pointer = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_manager_create(self._get(), _lib.ns(timeout, 'timeout'), ctypes.byref(pointer)))
+        return _manage.Manager(pointer)
+
     def tf_broadcaster(self):
         """Return what tells where frames are: a :class:`TfBroadcaster`."""
         pointer = ctypes.c_void_p()
@@ -2970,3 +2991,4 @@ class Throttle:
 
 # `crom.remote`: rewiring components from outside, also after a bare `import crom`.
 from . import remote  # noqa: E402, F401
+from . import manage  # noqa: E402, F401

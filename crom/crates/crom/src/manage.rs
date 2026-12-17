@@ -94,6 +94,11 @@ impl Board {
         Ok(Board { pages: pages.into_iter().filter(|(_, info)| info.alive).collect() })
     }
 
+    /// The pages of the live cycles on it.
+    pub fn pages(&self) -> impl Iterator<Item = &crom_shm::StatusInfo> {
+        self.pages.iter().map(|(_, info)| info)
+    }
+
     /// [`look`], on this board.
     pub fn look(&self, node: &str) -> Result<Look, Refused> {
         self.page(node).map(|(_, info)| Look::of(info))
@@ -304,4 +309,200 @@ pub fn set_parameters<S: Source>(
         wire::read_result(&mut r).map_err(unreadable)?.map_err(|reason| format!("{node}: {reason}"))?;
     }
     Ok(())
+}
+
+/// How a request to another component ended (D-123).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// Done: the transition made, the parameters taken.
+    Done,
+    /// Not done: what kind of reason (refused or failed; withdrawn, it will never be made;
+    /// or still in progress when time ran out, D-108) and why.
+    NotDone {
+        /// The kind of reason.
+        how: crate::modes::How,
+        /// Why, in words.
+        why: String,
+    },
+}
+
+enum Job {
+    Transition(String, Transition),
+    Parameters(String, Vec<(String, ParamValue)>),
+}
+
+#[derive(Default)]
+struct Desk {
+    jobs: std::collections::VecDeque<(u64, Job)>,
+    done: std::collections::BTreeMap<u64, Answer>,
+    // Requests nobody follows any more: their answers are not kept.
+    dropped: std::collections::BTreeSet<u64>,
+    next: u64,
+}
+
+struct Office {
+    domain: Domain,
+    timeout: Duration,
+    desk: std::sync::Mutex<Desk>,
+    woken: std::sync::Condvar,
+}
+
+impl Office {
+    fn desk(&self) -> std::sync::MutexGuard<'_, Desk> {
+        self.desk.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // Does the requests, one after another, until stopped.
+    fn work(&self, stop: &crom_shm::Stop) {
+        // Parameters are asked of a component through services: one of its own, made the
+        // first time it is needed, a tool as those of `crom` (never seen as part of a system).
+        let mut asker: Option<Component> = None;
+        while !stop.stopped() {
+            let job = {
+                let mut desk = self.desk();
+                match desk.jobs.pop_front() {
+                    Some(job) => job,
+                    None => {
+                        let _ = self.woken.wait_timeout(desk, Duration::from_millis(100));
+                        continue;
+                    }
+                }
+            };
+            let (key, job) = job;
+            let answer = match job {
+                Job::Transition(node, t) => match transition(&self.domain, &node, t, self.timeout) {
+                    Ok(_) => Answer::Done,
+                    Err(e) => Answer::NotDone { how: how_of(&e), why: e.to_string() },
+                },
+                Job::Parameters(node, values) => {
+                    if asker.is_none() {
+                        asker = Component::builder(&format!("crom_cli_manage_{}", std::process::id()))
+                            .domain(self.domain.clone())
+                            .autostart(false)
+                            .build()
+                            .ok();
+                    }
+                    match asker.as_mut() {
+                        None => Answer::NotDone {
+                            how: crate::modes::How::Failed,
+                            why: "no component to ask parameters with".into(),
+                        },
+                        Some(c) => {
+                            let values: Vec<(&str, ParamValue)> =
+                                values.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();
+                            match set_parameters(c, &node, &values, self.timeout) {
+                                Ok(()) => Answer::Done,
+                                Err(why) => Answer::NotDone { how: crate::modes::How::Failed, why },
+                            }
+                        }
+                    }
+                }
+            };
+            let mut desk = self.desk();
+            if !desk.dropped.remove(&key) {
+                desk.done.insert(key, answer);
+            }
+            drop(desk);
+            self.woken.notify_all();
+        }
+    }
+}
+
+fn how_of(e: &Refused) -> crate::modes::How {
+    match e {
+        Refused::Withdrawn(..) => crate::modes::How::Withdrawn,
+        Refused::InProgress(..) => crate::modes::How::InProgress,
+        _ => crate::modes::How::Failed,
+    }
+}
+
+/// Asks things of other components without waiting (D-123): a transition, parameters. A
+/// thread of its own makes each request, one after another; whoever asked looks at how it
+/// went with [`Asked::outcome`], also inside a step. Made outside a step.
+pub struct Manager {
+    office: std::sync::Arc<Office>,
+    _worker: std::sync::Arc<crom_shm::Worker>,
+}
+
+impl Manager {
+    /// For the components of `domain`, waiting at most `timeout` for each to answer.
+    pub fn new(domain: &Domain, timeout: Duration) -> Result<Manager, crate::Error> {
+        if timeout.is_zero() {
+            return Err(crate::Error::Argument("a manager needs some time for each answer".into()));
+        }
+        let office = std::sync::Arc::new(Office {
+            domain: domain.clone(),
+            timeout,
+            desk: std::sync::Mutex::new(Desk::default()),
+            woken: std::sync::Condvar::new(),
+        });
+        let working = office.clone();
+        let worker =
+            crom_shm::Worker::spawn("crom-manage", move |stop| working.work(stop)).map_err(crate::Error::Io)?;
+        Ok(Manager { office, _worker: std::sync::Arc::new(worker) })
+    }
+
+    fn ask(&self, job: Job) -> Asked {
+        let mut desk = self.office.desk();
+        desk.next += 1;
+        let key = desk.next;
+        desk.jobs.push_back((key, job));
+        drop(desk);
+        self.office.woken.notify_all();
+        Asked { office: self.office.clone(), _worker: self._worker.clone(), key }
+    }
+
+    /// Takes `node` (its full name) through `transition`, without waiting.
+    pub fn transition(&self, node: &str, transition: Transition) -> Asked {
+        self.ask(Job::Transition(node.to_string(), transition))
+    }
+
+    /// Gives `node` the parameters `values` in one request, without waiting: judged by it
+    /// as when given any other way.
+    pub fn set_parameters(&self, node: &str, values: &[(&str, ParamValue)]) -> Asked {
+        self.ask(Job::Parameters(node.to_string(), values.iter().map(|(n, v)| (n.to_string(), v.clone())).collect()))
+    }
+}
+
+/// A request to another component, to follow.
+pub struct Asked {
+    office: std::sync::Arc<Office>,
+    _worker: std::sync::Arc<crom_shm::Worker>,
+    key: u64,
+}
+
+impl Asked {
+    /// How it went; `None` while it is being made. Never waits: also inside a step.
+    pub fn outcome(&self) -> Option<Answer> {
+        self.office.desk().done.get(&self.key).cloned()
+    }
+
+    /// Waits at most `timeout` for how it went (outside a step).
+    pub fn wait(&self, timeout: Duration) -> Result<Answer, crate::Error> {
+        crate::run::may_wait("a request to another component", "wait", "outcome() in a later cycle")?;
+        let deadline = Instant::now() + timeout;
+        let mut desk = self.office.desk();
+        loop {
+            if let Some(answer) = desk.done.get(&self.key) {
+                return Ok(answer.clone());
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(crate::Error::Unanswered {
+                    name: "a request to another component".into(),
+                    reason: format!("no answer in {} ms", timeout.as_millis()),
+                });
+            }
+            desk = self.office.woken.wait_timeout(desk, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        let mut desk = self.office.desk();
+        if desk.done.remove(&self.key).is_none() {
+            desk.dropped.insert(self.key);
+        }
+    }
 }

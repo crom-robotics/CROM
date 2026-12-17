@@ -667,6 +667,17 @@ or `Superseded`); `wait(timeout)` outside a step. A step asks `cycle.mode_change
 its first step after the system reached another mode; `component.mode_epoch()` outside. Failures are `crom::Status::Mode`. Example:
 `mode_manager_cpp`.
 
+## Other components, seen and asked
+
+`component.observe("/pilot")` gives a `crom::ComponentView` (its state, cause, whether it is
+stuck, its process and its cycles); `component.topic_watch("/scan")` a `crom::TopicWatch`,
+whose `look()` gives the writers, age, size and rate since the look before of a topic,
+without subscribing. Both outside a step. `component.manager()` (before the component runs)
+asks without waiting: `transition("/pilot", crom::Transition::Deactivate)` or
+`set_parameters("/pilot", {{"max_speed", 0.3}})` give a `crom::AskedRequest`, whose
+`outcome()` is empty while it is made and then a `crom::AskedOutcome` (`done`, or `how` and
+`why`); `wait(timeout)` outside a step.
+
 ## Threads and lifetime
 
 An input, an output or a parameter is used by one thread at a time; different objects (even

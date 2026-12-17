@@ -1,0 +1,132 @@
+--  Copyright 2026 Intelligent Robotics Lab
+--
+--  Licensed under the Apache License, Version 2.0 (the "License");
+--  you may not use this file except in compliance with the License.
+--  You may obtain a copy of the License at
+--
+--      http://www.apache.org/licenses/LICENSE-2.0
+--
+--  Unless required by applicable law or agreed to in writing, software
+--  distributed under the License is distributed on an "AS IS" BASIS,
+--  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+--  See the License for the specific language governing permissions and
+--  limitations under the License.
+
+--  Other components seen from a program, and asked things without waiting (D-123): what
+--  `crom ps` and `crom top` read, and what `crom lifecycle set` asks. Observe and Look ask
+--  the domain: outside a step. Transition and Get_Outcome never wait, also inside a step.
+--
+--     Seen := Crom.Manage.Observe (Me, "/pilot");          --  its life and its cycles
+--     W.Create (Me, "/scan");  View := W.Look;              --  a topic, without subscribing
+--     M.Create (Me);  M.Transition ("/pilot", Crom.Deactivate, Asked);
+--     Answer := Asked.Get_Outcome;                           --  Ended, then Done, or How, Why
+
+with Ada.Containers.Vectors;
+with Ada.Finalization;
+with Ada.Strings.Unbounded;
+with Crom.Modes;
+with Interfaces;
+with System;
+
+package Crom.Manage is
+
+   use Ada.Strings.Unbounded;
+
+   --  One cycle of a component: its page in `crom ps`.
+   type Cycle_View is record
+      Name, Role      : Unbounded_String;
+      Period          : Duration := 0.0;
+      Deadline        : Duration := 0.0;
+      Cycle           : Interfaces.Unsigned_64 := 0;
+      Steps           : Interfaces.Unsigned_64 := 0;
+      Held            : Interfaces.Unsigned_64 := 0;
+      Deadline_Misses : Interfaces.Unsigned_64 := 0;
+      Skipped         : Interfaces.Unsigned_64 := 0;
+      Last_Step       : Duration := 0.0;
+      Max_Step        : Duration := 0.0;
+      Max_Late        : Duration := 0.0;
+      Rt_Priority     : Natural := 0;
+      Lock_Waits      : Interfaces.Unsigned_64 := 0;
+      Lock_Max_Wait   : Duration := 0.0;
+      Lock_Max_Hold   : Duration := 0.0;
+   end record;
+
+   package Cycle_Vectors is new Ada.Containers.Vectors (Positive, Cycle_View);
+
+   --  A component as its pages say it. Managed is False if it says nothing of its life.
+   type Component_View is record
+      Node    : Unbounded_String;
+      Managed : Boolean := False;
+      State   : Lifecycle_State := Unconfigured;
+      Cause   : Unbounded_String;
+      Stuck   : Boolean := False;
+      Stuck_For : Duration := 0.0;
+      Pid     : Interfaces.Unsigned_32 := 0;
+      Cycles  : Cycle_Vectors.Vector;
+   end record;
+
+   --  The live component Node (its full name) of the domain of C. Argument_Error if no such
+   --  component runs here.
+   function Observe (C : Component'Class; Node : String) return Component_View;
+
+   --  A topic as its slots say it here; Has_Hz is False at the first look.
+   type Topic_View is record
+      Writers : Natural := 0;
+      Has_Hz  : Boolean := False;
+      Hz      : Long_Float := 0.0;
+      Has_Age : Boolean := False;
+      Age     : Duration := 0.0;
+      Size    : Integer := -1;
+      Memory  : Interfaces.Unsigned_64 := 0;
+   end record;
+
+   --  A topic looked at again and again without subscribing.
+   type Topic_Watch is tagged limited private;
+
+   procedure Create (W : in out Topic_Watch; C : Component'Class; Topic : String);
+
+   --  The topic now; its rate since the look before.
+   function Look (W : in out Topic_Watch) return Topic_View;
+
+   --  How a request went: Ended is False while it is made; then Done, or How and Why.
+   type Asked_Outcome is record
+      Ended : Boolean := False;
+      Done  : Boolean := False;
+      How   : Crom.Modes.Failure := Crom.Modes.None;
+      Why   : Unbounded_String;
+   end record;
+
+   --  Asks other components without waiting, each to answer within Timeout. Made before
+   --  the component runs (a thread of its own).
+   type Manager is tagged limited private;
+   type Asked is tagged limited private;
+
+   procedure Create (M : in out Manager; C : Component'Class; Timeout : Duration := 5.0);
+
+   --  Takes Node through T, never waiting: A follows it.
+   procedure Transition (M : Manager; Node : String; T : Crom.Transition; A : in out Asked'Class);
+
+   --  How it went, never waiting.
+   function Get_Outcome (A : Asked) return Asked_Outcome;
+
+   --  Waits at most Timeout for how it went: outside a step.
+   function Wait (A : Asked; Timeout : Duration) return Asked_Outcome;
+
+private
+
+   type Topic_Watch is new Ada.Finalization.Limited_Controlled with record
+      Handle : System.Address := System.Null_Address;
+   end record;
+   overriding procedure Finalize (W : in out Topic_Watch);
+
+   type Manager is new Ada.Finalization.Limited_Controlled with record
+      Handle : System.Address := System.Null_Address;
+   end record;
+   overriding procedure Finalize (M : in out Manager);
+
+   type Asked is new Ada.Finalization.Limited_Controlled with record
+      Handle : System.Address := System.Null_Address;
+   end record;
+   overriding procedure Finalize (A : in out Asked);
+
+end Crom.Manage;

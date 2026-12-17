@@ -32,8 +32,13 @@ use crom::{
 };
 mod activities;
 mod modes;
+mod observe;
 pub use activities::*;
-pub use modes::{crom_mode_event_t, crom_mode_status_t};
+pub use modes::{
+    crom_mode_event_t, crom_mode_status_t, CROM_MODE_HOW_FAILED, CROM_MODE_HOW_IN_PROGRESS, CROM_MODE_HOW_SUPERSEDED,
+    CROM_MODE_HOW_WITHDRAWN,
+};
+pub use observe::*;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -43,7 +48,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 20;
+pub const ABI_VERSION: u32 = 21;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -773,10 +778,41 @@ pub struct crom_remote_rule_t {
     pub topic: *const c_char,
 }
 
+// The texts and lists of texts an answer of the interface hands out: kept by it, their
+// buffers never move while it lives (D-118, one for every answer).
+#[derive(Default)]
+pub(crate) struct Kept {
+    texts: Vec<CString>,
+    lists: Vec<Vec<*const c_char>>,
+}
+
+impl Kept {
+    // A text kept; interior NULs cannot be in a C string.
+    pub(crate) fn keep(&mut self, text: &str) -> Result<*const c_char, Fail> {
+        let c = CString::new(text).map_err(|_| argument("a text of the answer contains NUL"))?;
+        let pointer = c.as_ptr();
+        self.texts.push(c);
+        Ok(pointer)
+    }
+
+    // The same, or null for none.
+    pub(crate) fn keep_maybe(&mut self, text: Option<&str>) -> Result<*const c_char, Fail> {
+        text.map_or(Ok(std::ptr::null()), |t| self.keep(t))
+    }
+
+    // A list of texts kept: its first item (null for none) and its length.
+    pub(crate) fn keep_list(&mut self, items: &[String]) -> Result<(*const *const c_char, usize), Fail> {
+        let list: Vec<*const c_char> = items.iter().map(|i| self.keep(i)).collect::<Result<_, _>>()?;
+        let pointer = if list.is_empty() { std::ptr::null() } else { list.as_ptr() };
+        self.lists.push(list);
+        Ok((pointer, items.len()))
+    }
+}
+
 /// What a remote call answered: it owns every text and array it hands out, until
 /// [`crom_remote_free`].
 pub struct crom_remote_t {
-    texts: Vec<CString>,
+    kept: Kept,
     ports: Vec<crom_remote_port_t>,
     components: Vec<crom_remote_component_t>,
     changes: Vec<crom_remote_change_t>,
@@ -784,15 +820,7 @@ pub struct crom_remote_t {
 
 impl crom_remote_t {
     fn new() -> Box<Self> {
-        Box::new(Self { texts: Vec::new(), ports: Vec::new(), components: Vec::new(), changes: Vec::new() })
-    }
-
-    // A text kept by the answer; its buffer does not move when the answer does.
-    fn keep(&mut self, text: &str) -> Result<*const c_char, Fail> {
-        let c = CString::new(text).map_err(|_| argument("a name contains NUL"))?;
-        let pointer = c.as_ptr();
-        self.texts.push(c);
-        Ok(pointer)
+        Box::new(Self { kept: Kept::default(), ports: Vec::new(), components: Vec::new(), changes: Vec::new() })
     }
 
     fn of_ports(list: &[crom::remote::ComponentPorts]) -> Result<Box<Self>, Fail> {
@@ -802,10 +830,10 @@ impl crom_remote_t {
         for c in list {
             for p in &c.ports {
                 let port = crom_remote_port_t {
-                    kind: answer.keep(p.kind.name())?,
-                    declared: answer.keep(&p.declared)?,
-                    current: answer.keep(&p.current)?,
-                    ros_type: answer.keep(&p.ros_type)?,
+                    kind: answer.kept.keep(p.kind.name())?,
+                    declared: answer.kept.keep(&p.declared)?,
+                    current: answer.kept.keep(&p.current)?,
+                    ros_type: answer.kept.keep(&p.ros_type)?,
                 };
                 answer.ports.push(port);
             }
@@ -813,9 +841,9 @@ impl crom_remote_t {
         let mut first = 0;
         for c in list {
             let component = crom_remote_component_t {
-                node: answer.keep(&c.node)?,
+                node: answer.kept.keep(&c.node)?,
                 pid: c.pid,
-                machine: answer.keep(&c.machine)?,
+                machine: answer.kept.keep(&c.machine)?,
                 ports: if c.ports.is_empty() { std::ptr::null() } else { answer.ports[first..].as_ptr() },
                 port_count: c.ports.len(),
             };
@@ -829,10 +857,10 @@ impl crom_remote_t {
         let mut answer = Self::new();
         for d in done {
             let change = crom_remote_change_t {
-                kind: answer.keep(d.kind.name())?,
-                port: answer.keep(&d.port)?,
-                before: answer.keep(&d.before)?,
-                now: answer.keep(&d.now)?,
+                kind: answer.kept.keep(d.kind.name())?,
+                port: answer.kept.keep(&d.port)?,
+                before: answer.kept.keep(&d.before)?,
+                now: answer.kept.keep(&d.now)?,
             };
             answer.changes.push(change);
         }

@@ -78,6 +78,7 @@ pub mod formats;
 pub mod integrity;
 pub mod manage;
 pub mod modes;
+pub mod observe;
 mod rate;
 mod record;
 mod remap;

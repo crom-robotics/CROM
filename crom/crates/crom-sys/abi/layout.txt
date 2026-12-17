@@ -1,4 +1,4 @@
-abi 20
+abi 21
 crom_options_t 32 8
 crom_options_t.capacity 0 8
 crom_options_t.max_readers 8 4
@@ -109,6 +109,38 @@ crom_param_options_t.has_range 9 1
 crom_param_options_t.required 10 1
 crom_param_options_t.min 16 8
 crom_param_options_t.max 24 8
+crom_cycle_view_t 128 8
+crom_cycle_view_t.name 0 8
+crom_cycle_view_t.role 8 8
+crom_cycle_view_t.period_ns 16 8
+crom_cycle_view_t.deadline_ns 24 8
+crom_cycle_view_t.cycle 32 8
+crom_cycle_view_t.steps 40 8
+crom_cycle_view_t.held 48 8
+crom_cycle_view_t.deadline_misses 56 8
+crom_cycle_view_t.skipped 64 8
+crom_cycle_view_t.last_step_ns 72 8
+crom_cycle_view_t.max_step_ns 80 8
+crom_cycle_view_t.max_late_ns 88 8
+crom_cycle_view_t.rt_priority 96 4
+crom_cycle_view_t.lock_waits 104 8
+crom_cycle_view_t.lock_max_wait_ns 112 8
+crom_cycle_view_t.lock_max_hold_ns 120 8
+crom_component_view_t 56 8
+crom_component_view_t.node 0 8
+crom_component_view_t.state 8 4
+crom_component_view_t.cause 16 8
+crom_component_view_t.stuck_ns 24 8
+crom_component_view_t.pid 32 4
+crom_component_view_t.cycles 40 8
+crom_component_view_t.cycle_count 48 8
+crom_topic_view_t 48 8
+crom_topic_view_t.writers 0 4
+crom_topic_view_t.hz 8 8
+crom_topic_view_t.age_ns 16 8
+crom_topic_view_t.size 24 8
+crom_topic_view_t.memory 32 8
+crom_topic_view_t.lag 40 8
 crom_port_t 16 8
 crom_port_t.kind 0 4
 crom_port_t.handle 8 8

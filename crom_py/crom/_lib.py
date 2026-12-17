@@ -19,7 +19,7 @@ import enum
 import math
 import os
 
-ABI_VERSION = 20
+ABI_VERSION = 21
 
 
 class Status(enum.IntEnum):
@@ -245,6 +245,18 @@ def _declare(lib):
         'crom_component_name': (c.c_char_p, [void_p]),
         'crom_component_namespace': (c.c_char_p, [void_p]),
         'crom_component_mode_epoch': (c.c_uint32, [void_p]),
+        'crom_observe_component': (c.c_int, [void_p, char_p, out_ptr, void_p]),
+        'crom_observed_free': (None, [void_p]),
+        'crom_topic_watch_create': (c.c_int, [void_p, char_p, out_ptr]),
+        'crom_topic_watch_look': (c.c_int, [void_p, void_p]),
+        'crom_topic_watch_destroy': (None, [void_p]),
+        'crom_manager_create': (c.c_int, [void_p, c.c_int64, out_ptr]),
+        'crom_manager_destroy': (None, [void_p]),
+        'crom_manager_transition': (c.c_int, [void_p, char_p, c.c_int32, out_ptr]),
+        'crom_manager_set_parameters': (c.c_int, [void_p, char_p, void_p, void_p, size_t, out_ptr]),
+        'crom_asked_outcome': (c.c_int, [void_p, c.POINTER(c.c_int32), c.POINTER(c.c_int32), void_p]),
+        'crom_asked_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_int32), c.POINTER(c.c_int32), void_p]),
+        'crom_asked_destroy': (None, [void_p]),
         'crom_component_create_with': (c.c_int, [
             char_p, char_p, c.POINTER(c.c_char_p), c.c_size_t, out_ptr]),
         'crom_component_destroy': (None, [void_p]),

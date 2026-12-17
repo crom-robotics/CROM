@@ -708,6 +708,20 @@ first step after the system reached another mode (never after a failure back to 
 one); `component.mode_epoch()` says the same outside a cycle. A program may go up or down; the rules of the
 system only go down. Example: `mode_manager`, which brings the rover back to `nominal`.
 
+## Other components, seen and asked: `crom::observe`, `Manager`
+
+`crom::observe::component(&domain, "/pilot")` gives another component as its pages say it:
+its life cycle, why a reaction took it out of work, whether its step is stuck, its process
+and its cycles (rate, steps, held, late, the longest step, guarded waits). A
+`crom::observe::TopicWatch::new(&domain, "/scan")?` looks at a topic without subscribing:
+`look()` gives its live writers, the age and size of its newest message and its rate since
+the look before. Both read files: outside a step. `component.manager()?` (made before the
+component runs) asks without waiting: `transition("/pilot", Transition::Deactivate)` or
+`set_parameters("/pilot", &[("max_speed", ParamValue::Double(0.3))])` give an `Asked`, whose
+`outcome()` is `None` while it is made and then `Answer::Done` or `Answer::NotDone { how,
+why }` (`Failed`, `Withdrawn`: a transition not taken in time, which will never be made, or
+`InProgress`); `wait(timeout)` outside a step. `crom top` measures topics with the same.
+
 ## Timing
 
 `Rate::new(hz)` keeps a period without drift (`sleep()` waits until the next tick, not

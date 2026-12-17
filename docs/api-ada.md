@@ -395,6 +395,16 @@ is still being made, or `Superseded`). A step asks `Crom.Mode_Changed (C)`, true
 step after the system reached another mode; `Crom.Mode_Epoch (Component)` outside. Failures raise `Crom.Mode_Error`. Example:
 `mode_manager_ada`.
 
+## Other components, seen and asked: `Crom.Manage`
+
+`Crom.Manage.Observe (Me, "/pilot")` gives a `Component_View` (`State`, `Cause`, `Stuck`,
+`Pid`, `Cycles`); a `Topic_Watch` (`Create (W, Me, "/scan")`, `Look`) the writers, age and
+rate of a topic without subscribing. Both outside a step. A `Manager` (`Create (M, Me)`,
+before the component runs) asks a transition without waiting: `M.Transition ("/pilot",
+Crom.Deactivate, Asked)`, then `Asked.Get_Outcome` (`Ended`, `Done`, or `How` and `Why`);
+`Asked.Wait (Timeout)` outside a step. Parameters of other components come with the
+parameters of Ada.
+
 ## Exceptions
 
 `Argument_Error`, `Name_Error`, `Domain_Error`, `Type_Error`, `Type_Mismatch_Error`,

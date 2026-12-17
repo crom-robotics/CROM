@@ -2749,6 +2749,74 @@ TEST(Generic, waiting_sleeps_until_a_writer_publishes_and_again_once_drained)
   later.join();
 }
 
+// D-123: another component seen with its cycles, its topic measured without subscribing,
+// and asked things without waiting.
+TEST(Api, other_components_are_seen_measured_and_asked)
+{
+  Domain domain;
+  auto pilot = domain.component("pilot");
+  crom::ParamOptions limits;
+  limits.range = {0.0, 2.0};
+  auto speed = pilot.param("max_speed", 1.0, limits);
+  auto out = pilot.connect_out<String>("/speed");
+  std::atomic<bool> stop{false};
+  std::atomic<double> seen{0.0};
+  std::thread runner([&] {
+      pilot.run(
+        every(20ms), crom::Inputs(), [&](crom::Cycle & cycle) {
+          seen = speed.get();
+          out.set(text("go"));
+          if (stop) {
+            cycle.stop();
+          }
+        });
+    });
+  auto me = domain.component("manager");
+  const auto deadline = std::chrono::steady_clock::now() + 10s;
+  crom::ComponentView view;
+  for (;; ) {
+    try {
+      view = me.observe("/pilot");
+      if (view.state == crom::State::Active) {
+        break;
+      }
+    } catch (const crom::Error &) {
+    }
+    ASSERT_LT(std::chrono::steady_clock::now(), deadline) << "the pilot never ran";
+    std::this_thread::sleep_for(20ms);
+  }
+  EXPECT_EQ(view.node, "/pilot");
+  EXPECT_FALSE(view.stuck.has_value());
+  ASSERT_EQ(view.cycles.size(), 1u);
+  EXPECT_EQ(view.cycles[0].period, 20ms);
+  EXPECT_EQ(status_of([&] {me.observe("/nobody");}), crom::Status::Argument);
+  auto watch = me.topic_watch("/speed");
+  const auto first = watch.look();
+  EXPECT_EQ(first.writers, 1u);
+  EXPECT_FALSE(first.hz.has_value());
+  std::this_thread::sleep_for(400ms);
+  const auto later = watch.look();
+  ASSERT_TRUE(later.hz.has_value());
+  EXPECT_GT(*later.hz, 30.0);
+  EXPECT_LT(*later.hz, 70.0);
+  auto manager = me.manager(3s);
+  EXPECT_TRUE(manager.set_parameters("/pilot", {{"max_speed", 0.5}}).wait(5s).done);
+  for (auto until = std::chrono::steady_clock::now() + 5s; seen != 0.5; ) {
+    ASSERT_LT(std::chrono::steady_clock::now(), until) << "max_speed never changed";
+    std::this_thread::sleep_for(20ms);
+  }
+  const auto refused = manager.set_parameters("/pilot", {{"max_speed", 9.0}}).wait(5s);
+  EXPECT_FALSE(refused.done);
+  EXPECT_EQ(refused.how, crom::ModeHow::Failed);
+  EXPECT_NE(refused.why.find("/pilot"), std::string::npos) << refused.why;
+  EXPECT_TRUE(manager.transition("/pilot", crom::Transition::Deactivate).wait(5s).done);
+  EXPECT_EQ(me.observe("/pilot").state, crom::State::Inactive);
+  EXPECT_FALSE(manager.transition("/pilot", crom::Transition::Deactivate).wait(5s).done);
+  EXPECT_TRUE(manager.transition("/pilot", crom::Transition::Activate).wait(5s).done);
+  stop = true;
+  runner.join();
+}
+
 TEST(Api, the_modes_of_the_system_from_a_program)
 {
   // Without a daemon: what the domain has is read; what is asked waits for one.

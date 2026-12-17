@@ -24,7 +24,7 @@ package body Crom is
    use type System.Address;
    use type Interfaces.Integer_64;
 
-   ABI_Version : constant := 20;
+   ABI_Version : constant := 21;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -692,6 +692,9 @@ package body Crom is
       R11 : C.Port;
       R12 : C.Stage;
       R13 : C.Guarded_Stats;
+      R14 : C.Cycle_View;
+      R15 : C.Component_View;
+      R16 : C.Topic_View;
       pragma Warnings (On, "*is read but never assigned*");
       pragma Warnings (On, "*never assigned a value*");
    begin
@@ -785,6 +788,38 @@ package body Crom is
       Field ("crom_run_report_t.max_late_ns", R10.Max_Late_Ns'Position, R10.Max_Late_Ns'Size / 8);
       Field ("crom_run_report_t.realtime_priority", R10.Realtime'Position, R10.Realtime'Size / 8);
       Field ("crom_run_report_t.budget_overruns", R10.Budget_Overruns'Position, R10.Budget_Overruns'Size / 8);
+      Size ("crom_cycle_view_t", C.Cycle_View'Object_Size / 8, C.Cycle_View'Alignment);
+      Field ("crom_cycle_view_t.name", R14.Name'Position, R14.Name'Size / 8);
+      Field ("crom_cycle_view_t.role", R14.Role'Position, R14.Role'Size / 8);
+      Field ("crom_cycle_view_t.period_ns", R14.Period_Ns'Position, R14.Period_Ns'Size / 8);
+      Field ("crom_cycle_view_t.deadline_ns", R14.Deadline_Ns'Position, R14.Deadline_Ns'Size / 8);
+      Field ("crom_cycle_view_t.cycle", R14.Cycle'Position, R14.Cycle'Size / 8);
+      Field ("crom_cycle_view_t.steps", R14.Steps'Position, R14.Steps'Size / 8);
+      Field ("crom_cycle_view_t.held", R14.Held'Position, R14.Held'Size / 8);
+      Field ("crom_cycle_view_t.deadline_misses", R14.Deadline_Misses'Position, R14.Deadline_Misses'Size / 8);
+      Field ("crom_cycle_view_t.skipped", R14.Skipped'Position, R14.Skipped'Size / 8);
+      Field ("crom_cycle_view_t.last_step_ns", R14.Last_Step_Ns'Position, R14.Last_Step_Ns'Size / 8);
+      Field ("crom_cycle_view_t.max_step_ns", R14.Max_Step_Ns'Position, R14.Max_Step_Ns'Size / 8);
+      Field ("crom_cycle_view_t.max_late_ns", R14.Max_Late_Ns'Position, R14.Max_Late_Ns'Size / 8);
+      Field ("crom_cycle_view_t.rt_priority", R14.Rt_Priority'Position, R14.Rt_Priority'Size / 8);
+      Field ("crom_cycle_view_t.lock_waits", R14.Lock_Waits'Position, R14.Lock_Waits'Size / 8);
+      Field ("crom_cycle_view_t.lock_max_wait_ns", R14.Lock_Max_Wait_Ns'Position, R14.Lock_Max_Wait_Ns'Size / 8);
+      Field ("crom_cycle_view_t.lock_max_hold_ns", R14.Lock_Max_Hold_Ns'Position, R14.Lock_Max_Hold_Ns'Size / 8);
+      Size ("crom_component_view_t", C.Component_View'Object_Size / 8, C.Component_View'Alignment);
+      Field ("crom_component_view_t.node", R15.Node'Position, R15.Node'Size / 8);
+      Field ("crom_component_view_t.state", R15.State'Position, R15.State'Size / 8);
+      Field ("crom_component_view_t.cause", R15.Cause'Position, R15.Cause'Size / 8);
+      Field ("crom_component_view_t.stuck_ns", R15.Stuck_Ns'Position, R15.Stuck_Ns'Size / 8);
+      Field ("crom_component_view_t.pid", R15.Pid'Position, R15.Pid'Size / 8);
+      Field ("crom_component_view_t.cycles", R15.Cycles'Position, R15.Cycles'Size / 8);
+      Field ("crom_component_view_t.cycle_count", R15.Cycle_Count'Position, R15.Cycle_Count'Size / 8);
+      Size ("crom_topic_view_t", C.Topic_View'Object_Size / 8, C.Topic_View'Alignment);
+      Field ("crom_topic_view_t.writers", R16.Writers'Position, R16.Writers'Size / 8);
+      Field ("crom_topic_view_t.hz", R16.Hz'Position, R16.Hz'Size / 8);
+      Field ("crom_topic_view_t.age_ns", R16.Age_Ns'Position, R16.Age_Ns'Size / 8);
+      Field ("crom_topic_view_t.size", R16.Size'Position, R16.Size'Size / 8);
+      Field ("crom_topic_view_t.memory", R16.Memory'Position, R16.Memory'Size / 8);
+      Field ("crom_topic_view_t.lag", R16.Lag'Position, R16.Lag'Size / 8);
       Size ("crom_port_t", C.Port'Object_Size / 8, C.Port'Alignment);
       Field ("crom_port_t.kind", R11.Kind'Position, R11.Kind'Size / 8);
       Field ("crom_port_t.handle", R11.Handle'Position, R11.Handle'Size / 8);

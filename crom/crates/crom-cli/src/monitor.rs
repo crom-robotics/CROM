@@ -583,39 +583,27 @@ pub fn topics(before: Option<&View>, now: &View) -> Vec<TopicRow> {
         let mut types: BTreeSet<&str> = records.iter().map(|r| r.ros_type.as_str()).collect();
         types.extend(outside_pubs.iter().chain(&outside_subs).map(|e| e.ros_type.as_str()));
 
-        // A sample whose figures could not be read (a writer in a tight loop) has no time or size to show.
-        let newest =
-            slots.iter().filter(|s| s.info.seq > 0 && s.info.write_time != 0).max_by_key(|s| s.info.write_time);
-        let hz = before.and_then(|b| {
-            let seconds = now.mono_ns.saturating_sub(b.mono_ns) as f64 / 1e9;
-            if seconds <= 0.0 || slots.is_empty() {
-                return None;
-            }
-            let mut published = 0u64;
-            for s in &slots {
-                let earlier = b.slots.iter().find(|x| x.topic == s.topic && x.writer == s.writer);
-                // A slot that was not there starts from zero; one that restarted is counted from now.
-                let from = earlier.map_or(0, |x| x.info.seq);
-                published += s.info.seq.saturating_sub(from);
-            }
-            Some(published as f64 / seconds)
-        });
-        let lag = slots
-            .iter()
-            .flat_map(|s| s.info.readers.iter().filter(|r| r.alive).map(move |r| s.info.seq.saturating_sub(r.read_seq)))
-            .max();
+        // The one measure of a topic (D-123), with the rate between the two views.
+        let now_pairs: Vec<(&str, &crom_shm::SlotInfo)> = slots.iter().map(|s| (s.writer.as_str(), &s.info)).collect();
+        let before_pairs: Option<Vec<(&str, &crom_shm::SlotInfo)>> =
+            before.map(|b| b.slots.iter().filter(|x| x.topic == topic).map(|x| (x.writer.as_str(), &x.info)).collect());
+        let m = crom::observe::measure(
+            &now_pairs,
+            now.mono_ns,
+            before.and_then(|b| before_pairs.as_deref().map(|p| (p, b.mono_ns))),
+        );
         rows.push(TopicRow {
             topic: topic.to_string(),
             ros_type: types.into_iter().collect::<Vec<_>>().join(", "),
-            writers: slots.iter().filter(|s| !is_gateway(&s.writer) && s.info.writer_alive).count(),
+            writers: m.writers,
             outside_writers: outside_pubs.len(),
             readers: records.iter().filter(|r| r.direction == Direction::Subscription).count(),
             outside_readers: outside_subs.len(),
-            hz,
-            age_s: newest.map(|s| now.mono_ns.saturating_sub(s.info.write_time) as f64 / 1e9),
-            size: newest.map(|s| s.info.len),
-            memory: slots.iter().map(|s| s.info.segment_bytes).sum(),
-            lag,
+            hz: m.hz,
+            age_s: m.age.map(|a| a.as_secs_f64()),
+            size: m.size,
+            memory: m.memory,
+            lag: m.lag,
         });
     }
     rows

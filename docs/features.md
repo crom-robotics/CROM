@@ -615,7 +615,11 @@ in the format of YAETS or for Perfetto.
 
 What the cycles of every component are doing (rate, steps, held, late and skipped cycles,
 step times, or a step that does not return) is visible from outside while they run, with
-`crom ps`.
+`crom ps`. A program sees the same, in any language: another component's life cycle and
+cycles, a topic's writers, rate and age without subscribing to it, and it asks another
+component for a transition or parameters without waiting, following how it went
+(`component.observe`, `topic_watch`, `manager`): what a supervisor or an adaptation manager
+needs, without starting `crom` from code.
 
 ## Knowing what is going on
 

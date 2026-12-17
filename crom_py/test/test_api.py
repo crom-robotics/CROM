@@ -2142,6 +2142,7 @@ def test_the_structs_of_python_are_laid_out_as_the_header_says():
     import ctypes
 
     import crom._lib as lib
+    import crom.manage as manage
     import crom.modes as modes
     import crom.remote as remote
     here = os.path.dirname(os.path.abspath(__file__))
@@ -2167,6 +2168,8 @@ def test_the_structs_of_python_are_laid_out_as_the_header_says():
         'crom_mode_status_t': modes._Status, 'crom_mode_event_t': modes._Event,
         'crom_remote_port_t': remote._Port, 'crom_remote_component_t': remote._Component,
         'crom_remote_change_t': remote._Change, 'crom_remote_rule_t': remote._Rule,
+        'crom_cycle_view_t': manage._CycleView, 'crom_component_view_t': manage._ComponentView,
+        'crom_topic_view_t': manage._TopicView,
     }
     # Of what Python does not have, on purpose: guarded states (D-98), as its own lock
     # already serializes everything.
@@ -2183,3 +2186,64 @@ def test_the_structs_of_python_are_laid_out_as_the_header_says():
         for field, c in fields:
             got = getattr(struct, field)
             assert (got.offset, got.size) == offsets[f'{name}.{c}'], f'{name}.{c}'
+
+
+def test_other_components_are_seen_measured_and_asked(domain):
+    # D-123: a component's life and cycles, a topic without subscribing, and requests
+    # that never wait.
+    pilot = domain.component('pilot')
+    speed = pilot.param('max_speed', 1.0, range=(0.0, 2.0))
+    out = pilot.connect_out(String, '/speed')
+    stop = threading.Event()
+    seen_speed = []
+
+    def step(cycle):
+        seen_speed.append(speed.get())
+        out.set(String(data='go'))
+        if stop.is_set():
+            cycle.stop()
+
+    runner = threading.Thread(target=lambda: pilot.run(step, hz=50, handle_signals=False))
+    runner.start()
+    try:
+        me = domain.component('manager')
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                view = me.observe('/pilot')
+                if view.state == 'active':
+                    break
+            except crom.Error:
+                pass
+            assert time.monotonic() < deadline, 'the pilot never ran'
+            time.sleep(0.02)
+        assert (view.node, view.pid, view.stuck) == ('/pilot', os.getpid(), None)
+        assert len(view.cycles) == 1 and abs(view.cycles[0].period - 0.02) < 1e-9
+        assert status_of(me.observe, '/nobody') == crom.Status.ARGUMENT
+        # The topic: no rate at the first look, about 50 Hz later.
+        watch = me.topic_watch('/speed')
+        first = watch.look()
+        assert first.writers == 1 and first.hz is None
+        time.sleep(0.4)
+        later = watch.look()
+        assert 30 < later.hz < 70 and later.size > 0 and later.age is not None
+        assert status_of(me.topic_watch, 'speed') == crom.Status.ARGUMENT
+        # Asked without waiting.
+        manager = me.manager(timeout=3.0)
+        assert manager.set_parameters('/pilot', {'max_speed': 0.5}).wait(5.0) == crom.manage.Asked(True)
+        deadline = time.monotonic() + 5
+        while not seen_speed or seen_speed[-1] != 0.5:
+            assert time.monotonic() < deadline, 'max_speed never changed'
+            time.sleep(0.02)
+        refused = manager.set_parameters('/pilot', {'max_speed': 9.0}).wait(5.0)
+        assert not refused.done and refused.how == 'failed' and '/pilot' in refused.why
+        assert manager.transition('/pilot', 'deactivate').wait(5.0).done
+        assert me.observe('/pilot').state == 'inactive'
+        again = manager.transition('/pilot', 'deactivate').wait(5.0)
+        assert not again.done
+        assert manager.transition('/pilot', 'activate').wait(5.0).done
+        assert status_of(manager.transition, '/pilot', 'fly') == crom.Status.ARGUMENT
+        assert status_of(manager.set_parameters, '/pilot', {}) == crom.Status.ARGUMENT
+    finally:
+        stop.set()
+        runner.join()

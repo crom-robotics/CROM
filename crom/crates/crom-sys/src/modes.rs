@@ -15,7 +15,7 @@
 //! The modes of the system for the other languages (D-105): what `crom::modes::Modes` and
 //! `crom::modes::ModeRequest` do, adapted. Every rule is in the core.
 
-use crate::{argument, crom_component_t, crom_status_t, guard, handle, maybe_text, out, shared, text, Fail, Out};
+use crate::{argument, crom_component_t, crom_status_t, guard, handle, maybe_text, out, shared, text, Out};
 use crom::modes::{How, ModeRequest, Modes, Outcome, Phase};
 use std::ffi::{c_char, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -45,7 +45,7 @@ pub const CROM_MODE_HOW_IN_PROGRESS: i32 = 3;
 /// Another change was asked meanwhile.
 pub const CROM_MODE_HOW_SUPERSEDED: i32 = 4;
 
-fn how(h: How) -> i32 {
+pub(crate) fn how_code(h: How) -> i32 {
     match h {
         How::Failed => CROM_MODE_HOW_FAILED,
         How::Withdrawn => CROM_MODE_HOW_WITHDRAWN,
@@ -112,35 +112,14 @@ pub struct crom_mode_event_t {
 
 /// What a question about the modes answered: it owns every text and array it hands out.
 pub struct crom_modes_answer_t {
-    texts: Vec<CString>,
-    lists: Vec<Vec<*const c_char>>,
+    kept: crate::Kept,
     status: Vec<crom_mode_status_t>,
     events: Vec<crom_mode_event_t>,
 }
 
 impl crom_modes_answer_t {
     fn new() -> Box<Self> {
-        Box::new(Self { texts: Vec::new(), lists: Vec::new(), status: Vec::new(), events: Vec::new() })
-    }
-
-    // A text kept by the answer; its buffer does not move when the answer does.
-    fn keep(&mut self, text: &str) -> Result<*const c_char, Fail> {
-        let c = CString::new(text).map_err(|_| argument("a text of the modes contains NUL"))?;
-        let pointer = c.as_ptr();
-        self.texts.push(c);
-        Ok(pointer)
-    }
-
-    fn keep_maybe(&mut self, text: Option<&str>) -> Result<*const c_char, Fail> {
-        text.map_or(Ok(std::ptr::null()), |t| self.keep(t))
-    }
-
-    // A list of texts kept by the answer: its first item (null for none) and its length.
-    fn keep_list(&mut self, items: &[String]) -> Result<(*const *const c_char, usize), Fail> {
-        let list: Vec<*const c_char> = items.iter().map(|i| self.keep(i)).collect::<Result<_, _>>()?;
-        let pointer = if list.is_empty() { std::ptr::null() } else { list.as_ptr() };
-        self.lists.push(list);
-        Ok((pointer, items.len()))
+        Box::new(Self { kept: crate::Kept::default(), status: Vec::new(), events: Vec::new() })
     }
 }
 
@@ -196,15 +175,15 @@ pub unsafe extern "C" fn crom_modes_status(
         let names = modes.inner.names()?;
         let said = modes.inner.status()?;
         let mut built = crom_modes_answer_t::new();
-        let (names, name_count) = built.keep_list(&names)?;
+        let (names, name_count) = built.kept.keep_list(&names)?;
         if let Some(s) = said {
-            let (missing, missing_count) = built.keep_list(&s.missing)?;
+            let (missing, missing_count) = built.kept.keep_list(&s.missing)?;
             let made = crom_mode_status_t {
                 number: s.number,
-                asked: built.keep(&s.asked)?,
-                reached: built.keep_maybe(s.reached.as_deref())?,
+                asked: built.kept.keep(&s.asked)?,
+                reached: built.kept.keep_maybe(s.reached.as_deref())?,
                 phase: phase(s.phase),
-                cause: built.keep(&s.cause)?,
+                cause: built.kept.keep(&s.cause)?,
                 missing,
                 missing_count,
                 names,
@@ -214,10 +193,10 @@ pub unsafe extern "C" fn crom_modes_status(
         } else {
             let made = crom_mode_status_t {
                 number: 0,
-                asked: built.keep("")?,
+                asked: built.kept.keep("")?,
                 reached: std::ptr::null(),
                 phase: CROM_MODE_CHANGING,
-                cause: built.keep("")?,
+                cause: built.kept.keep("")?,
                 missing: std::ptr::null(),
                 missing_count: 0,
                 names,
@@ -251,13 +230,13 @@ pub unsafe extern "C" fn crom_modes_history(
         let history = modes.inner.history(last)?;
         let mut built = crom_modes_answer_t::new();
         for e in &history {
-            let (detail, detail_count) = built.keep_list(&e.detail)?;
+            let (detail, detail_count) = built.kept.keep_list(&e.detail)?;
             let made = crom_mode_event_t {
                 wall_ns: e.wall_ns,
                 domain_ns: e.domain_ns,
-                from: built.keep_maybe(e.from.as_deref())?,
-                to: built.keep(&e.to)?,
-                cause: built.keep(&e.cause)?,
+                from: built.kept.keep_maybe(e.from.as_deref())?,
+                to: built.kept.keep(&e.to)?,
+                cause: built.kept.keep(&e.cause)?,
                 phase: phase(e.phase),
                 took_ns: crom::Duration::from(e.took).nanos(),
                 detail,
@@ -363,7 +342,7 @@ impl Said<'_> {
                 }
                 self.why.put(owned(&reason));
                 if let Some(out) = &mut self.how {
-                    out.put(how(kind));
+                    out.put(how_code(kind));
                 }
             }
         }

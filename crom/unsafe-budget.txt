@@ -10,11 +10,12 @@
 # raised 2026-12-17: D-98 (fmrico OK 2026-12-17): futex_lock_pi, futex_unlock_pi and gettid in crom-shm/src/sys.rs, the lock with priority inheritance of Guarded
 # raised 2026-12-17: D-98 (fmrico OK 2026-12-17): crom_guarded_create/share/with/stats/destroy, the C interface of Guarded, so C++ and Ada only adapt (share: C++ makes its activities when they run)
 # raised 2026-12-17: D-121 (fmrico OK 2026-12-17): crom_component_mode_epoch, the mode epoch outside a cycle for C, C++, Python and Ada
+# raised 2026-12-17: D-123 (fmrico OK 2026-12-17): 12 functions of the C interface to see and ask other components (crom_observe_*, crom_topic_watch_*, crom_manager_*, crom_asked_*)
 crom 0
 crom-cli 0
 crom-core 0
 cromd 0
 crom-idl 0
 crom-shm 59
-crom-sys 418
+crom-sys 442
 crom-zenoh 54

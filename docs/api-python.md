@@ -512,6 +512,16 @@ still being made, or `'superseded'`); `wait(seconds)` outside a step. A step rea
 `component.mode_epoch()` outside. Failures are `crom.Error`
 with `crom.Status.MODE`. Example: `mode_manager_py`.
 
+## Other components, seen and asked
+
+`component.observe('/pilot')` gives a `crom.manage.ComponentView` (`state`, `cause`, `stuck`,
+`pid`, `cycles`); `component.topic_watch('/scan').look()` a `TopicView` (`writers`, `hz` since
+the look before, `age`, `size`), without subscribing. Both outside a step.
+`component.manager(timeout=5.0)` (before the component runs) asks without waiting:
+`transition('/pilot', 'deactivate')` or `set_parameters('/pilot', {'max_speed': 0.3})` give
+an `AskedRequest`, whose `outcome()` is `None` while it is made and then an `Asked` (`done`,
+or `how` and `why`); `wait(seconds)` outside a step.
+
 ## Lifetime and threads
 
 Components, inputs and outputs are released when they are no longer referenced, with

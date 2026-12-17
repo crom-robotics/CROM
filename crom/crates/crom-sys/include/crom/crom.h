@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 20u
+#define CROM_ABI_VERSION 21u
 
 /* Every wait of this interface (`timeout_ns`, `wait_ns`) is from 0 (do not wait) to
  * CROM_WAIT_FOREVER (no limit); a negative one is CROM_ERR_ARGUMENT, never "do not wait". */
@@ -1146,6 +1146,95 @@ crom_status_t crom_param_set(crom_param_t * param, const crom_param_value_t * va
  * applies the changes asked for. The cycles of a component do it between steps; a
  * component that runs a loop of its own calls it there. */
 crom_status_t crom_component_serve_parameters(crom_component_t * component);
+
+/* ---- Other components, seen and asked (D-123) ----
+ *
+ * Other components and topics, seen from a program (D-123): what `crom ps` and `crom top`
+ * read, outside a step. And asked things without waiting: a transition, parameters. */
+typedef struct crom_observed_t crom_observed_t;
+typedef struct crom_topic_watch_t crom_topic_watch_t;
+typedef struct crom_manager_t crom_manager_t;
+typedef struct crom_asked_t crom_asked_t;
+
+/* One cycle of a component (its page in `crom ps`). */
+typedef struct crom_cycle_view_t
+{
+  const char * name;         /* the component, or component:activity */
+  const char * role;         /* "loop rt", or empty */
+  int64_t period_ns;
+  int64_t deadline_ns;
+  uint64_t cycle;
+  uint64_t steps;
+  uint64_t held;
+  uint64_t deadline_misses;
+  uint64_t skipped;
+  int64_t last_step_ns;
+  int64_t max_step_ns;
+  int64_t max_late_ns;
+  int32_t rt_priority;       /* 0 under ordinary scheduling */
+  uint64_t lock_waits;       /* times a step waited for a guarded state (D-98) */
+  int64_t lock_max_wait_ns;
+  int64_t lock_max_hold_ns;
+} crom_cycle_view_t;
+
+/* A component as its pages say it. */
+typedef struct crom_component_view_t
+{
+  const char * node;
+  int32_t state;             /* 1 unconfigured, 2 inactive, 3 active, 4 finalized; 0 none */
+  const char * cause;        /* why a reaction took it out of work, or that it is stuck */
+  int64_t stuck_ns;          /* how long its stuck step had run; -1 if not stuck */
+  uint32_t pid;
+  const crom_cycle_view_t * cycles;
+  size_t cycle_count;
+} crom_component_view_t;
+
+/* A topic as its slots say it on this machine. */
+typedef struct crom_topic_view_t
+{
+  uint32_t writers;          /* live writers here (the daemon, for what comes from outside, apart) */
+  double hz;                 /* publications per second since the look before; -1 at the first */
+  int64_t age_ns;            /* since its newest message; -1 if none */
+  int64_t size;              /* of its newest message, in bytes; -1 if none */
+  uint64_t memory;           /* shared memory it takes, in bytes */
+  int64_t lag;               /* messages its slowest live reader is behind; -1 if none reads */
+} crom_topic_view_t;
+
+/* The live component `node` (its full name) of the domain of `component`: its life cycle
+ * and its cycles, owned by `answer` until crom_observed_free(). CROM_ERR_ARGUMENT if no
+ * such component runs here. */
+crom_status_t crom_observe_component(
+  const crom_component_t * component, const char * node, crom_observed_t ** answer,
+  const crom_component_view_t ** view);
+void crom_observed_free(crom_observed_t * answer);
+
+/* Looks at `topic` again and again without subscribing: its rate is what was published
+ * between two looks. */
+crom_status_t crom_topic_watch_create(const crom_component_t * component, const char * topic, crom_topic_watch_t ** watch);
+crom_status_t crom_topic_watch_look(crom_topic_watch_t * watch, crom_topic_view_t * view);
+void crom_topic_watch_destroy(crom_topic_watch_t * watch);
+
+/* Asks other components of the domain of `component` without waiting, each to answer
+ * within `timeout_ns`; it has a thread of its own (made outside a step). A transition (a
+ * crom_transition_t) or parameters, judged by the component as when given any other way:
+ * the request, to follow; asking and looking at it never wait, also inside a step. */
+#define CROM_ASKED_PENDING 0
+#define CROM_ASKED_DONE 1
+#define CROM_ASKED_NOT_DONE 2
+crom_status_t crom_manager_create(const crom_component_t * component, int64_t timeout_ns, crom_manager_t ** manager);
+void crom_manager_destroy(crom_manager_t * manager);
+crom_status_t crom_manager_transition(
+  const crom_manager_t * manager, const char * node, int32_t transition, crom_asked_t ** asked);
+crom_status_t crom_manager_set_parameters(
+  const crom_manager_t * manager, const char * node, const char * const * names,
+  const crom_param_value_t * values, size_t count, crom_asked_t ** asked);
+/* `phase` CROM_ASKED_PENDING, DONE, or NOT_DONE with `how` (CROM_MODE_HOW_*; may be NULL)
+ * and `why`, to free with crom_string_free(). Waiting: outside a step; CROM_ERR_UNANSWERED
+ * if no answer came in time. */
+crom_status_t crom_asked_outcome(const crom_asked_t * asked, int32_t * phase, int32_t * how, char ** why);
+crom_status_t crom_asked_wait(
+  const crom_asked_t * asked, int64_t timeout_ns, int32_t * phase, int32_t * how, char ** why);
+void crom_asked_destroy(crom_asked_t * asked);
 
 /* ---- Activities and loops (D-87) ----
  *

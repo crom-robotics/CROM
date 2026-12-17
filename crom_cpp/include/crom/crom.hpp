@@ -48,6 +48,7 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "crom/cdr.hpp"
@@ -2341,6 +2342,198 @@ private:
   std::unique_ptr<crom_mode_request_t, decltype(&crom_mode_request_destroy)> handle_;
 };
 
+/// One cycle of a component: its page in `crom ps` (D-123).
+struct CycleView
+{
+  std::string name;   ///< the component, or component:activity
+  std::string role;   ///< "loop rt", or empty
+  std::chrono::nanoseconds period{0};
+  std::chrono::nanoseconds deadline{0};
+  std::uint64_t cycle = 0;
+  std::uint64_t steps = 0;
+  std::uint64_t held = 0;
+  std::uint64_t deadline_misses = 0;
+  std::uint64_t skipped = 0;
+  std::chrono::nanoseconds last_step{0};
+  std::chrono::nanoseconds max_step{0};
+  std::chrono::nanoseconds max_late{0};
+  int rt_priority = 0;   ///< 0 under ordinary scheduling
+  std::uint64_t lock_waits = 0;   ///< times a step waited for a guarded state (D-98)
+  std::chrono::nanoseconds lock_max_wait{0};
+  std::chrono::nanoseconds lock_max_hold{0};
+};
+
+/// A component as its pages say it (D-123).
+struct ComponentView
+{
+  std::string node;
+  std::optional<State> state;   ///< empty if it says none
+  std::string cause;            ///< why a reaction took it out of work, or that it is stuck
+  std::optional<std::chrono::nanoseconds> stuck;   ///< how long its stuck step had run
+  std::uint32_t pid = 0;
+  std::vector<CycleView> cycles;
+};
+
+/// A topic as its slots say it on this machine (D-123).
+struct TopicView
+{
+  std::uint32_t writers = 0;
+  std::optional<double> hz;     ///< since the look before; empty at the first
+  std::optional<std::chrono::nanoseconds> age;
+  std::optional<std::size_t> size;
+  std::uint64_t memory = 0;
+  std::optional<std::uint64_t> lag;
+};
+
+/// A topic looked at again and again without subscribing: Component::topic_watch().
+class TopicWatch
+{
+public:
+  /// The topic now; its rate since the look before. Outside a step.
+  TopicView look()
+  {
+    crom_topic_view_t v{};
+    detail::check(crom_topic_watch_look(handle_.get(), &v));
+    TopicView out;
+    out.writers = v.writers;
+    if (v.hz >= 0) {out.hz = v.hz;}
+    if (v.age_ns >= 0) {out.age = std::chrono::nanoseconds(v.age_ns);}
+    if (v.size >= 0) {out.size = static_cast<std::size_t>(v.size);}
+    out.memory = v.memory;
+    if (v.lag >= 0) {out.lag = static_cast<std::uint64_t>(v.lag);}
+    return out;
+  }
+
+private:
+  friend class Component;
+  explicit TopicWatch(crom_topic_watch_t * handle)
+  : handle_(handle, &crom_topic_watch_destroy) {}
+  std::unique_ptr<crom_topic_watch_t, decltype(&crom_topic_watch_destroy)> handle_;
+};
+
+/// One parameter to give another component: a name and a value of any type a parameter has.
+class ParamSetting
+{
+public:
+  using Value = std::variant<
+    bool, std::int64_t, double, std::string, std::vector<std::uint8_t>, std::vector<bool>,
+    std::vector<std::int64_t>, std::vector<double>, std::vector<std::string>>;
+
+  ParamSetting(std::string name, bool value)
+  : name_(std::move(name)), value_(value) {}
+  ParamSetting(std::string name, int value)
+  : name_(std::move(name)), value_(static_cast<std::int64_t>(value)) {}
+  ParamSetting(std::string name, std::int64_t value)
+  : name_(std::move(name)), value_(value) {}
+  ParamSetting(std::string name, double value)
+  : name_(std::move(name)), value_(value) {}
+  ParamSetting(std::string name, const char * value)
+  : name_(std::move(name)), value_(std::string(value)) {}
+  ParamSetting(std::string name, std::string value)
+  : name_(std::move(name)), value_(std::move(value)) {}
+  template<typename Item>
+  ParamSetting(std::string name, std::vector<Item> value)
+  : name_(std::move(name)), value_(std::move(value)) {}
+
+  const std::string & name() const {return name_;}
+  const Value & value() const {return value_;}
+
+private:
+  std::string name_;
+  Value value_;
+};
+
+/// How a request to another component went: done, or not, with how and why (D-123).
+struct AskedOutcome
+{
+  bool done = false;
+  ModeHow how = ModeHow::None;   ///< Failed, Withdrawn (it will never be made) or InProgress
+  std::string why;
+};
+
+/// A request to another component, to follow: outcome() never waits, also inside a step.
+class AskedRequest
+{
+public:
+  std::optional<AskedOutcome> outcome()
+  {
+    std::int32_t phase = CROM_ASKED_PENDING, how = 0;
+    char * why = nullptr;
+    detail::check(crom_asked_outcome(handle_.get(), &phase, &how, &why));
+    return said(phase, how, why);
+  }
+
+  /// Waits at most `timeout` for how it went: outside a step.
+  AskedOutcome wait(std::chrono::nanoseconds timeout)
+  {
+    std::int32_t phase = CROM_ASKED_PENDING, how = 0;
+    char * why = nullptr;
+    detail::check(crom_asked_wait(handle_.get(), detail::to_ns(timeout), &phase, &how, &why));
+    return *said(phase, how, why);
+  }
+
+private:
+  friend class Manager;
+  explicit AskedRequest(crom_asked_t * handle)
+  : handle_(handle, &crom_asked_destroy) {}
+
+  static std::optional<AskedOutcome> said(std::int32_t phase, std::int32_t how, char * why)
+  {
+    std::string text;
+    if (why) {
+      text = why;
+      crom_string_free(why);
+    }
+    if (phase == CROM_ASKED_PENDING) {
+      return std::nullopt;
+    }
+    return AskedOutcome{phase == CROM_ASKED_DONE, static_cast<ModeHow>(how), text};
+  }
+
+  std::unique_ptr<crom_asked_t, decltype(&crom_asked_destroy)> handle_;
+};
+
+/// Asks other components without waiting: a transition, parameters (D-123). Made with
+/// Component::manager() before the component runs: it has a thread of its own.
+class Manager
+{
+public:
+  /// Takes `node` through `transition`, never waiting.
+  AskedRequest transition(const std::string & node, Transition transition)
+  {
+    crom_asked_t * asked = nullptr;
+    detail::check(crom_manager_transition(handle_.get(), node.c_str(), static_cast<std::int32_t>(transition), &asked));
+    return AskedRequest(asked);
+  }
+
+  /// Gives `node` the parameters in one request, never waiting: judged by it as when given
+  /// any other way. `manager.set_parameters("/pilot", {{"max_speed", 0.3}})`.
+  AskedRequest set_parameters(const std::string & node, const std::vector<ParamSetting> & settings)
+  {
+    std::vector<detail::ParamScratch> scratch(settings.size());
+    std::vector<crom_param_value_t> values;
+    std::vector<const char *> names;
+    for (std::size_t i = 0; i < settings.size(); ++i) {
+      names.push_back(settings[i].name().c_str());
+      values.push_back(
+        std::visit(
+          [&](const auto & v) {
+            return detail::ParamCodec<std::decay_t<decltype(v)>>::to_c(v, scratch[i]);
+          }, settings[i].value()));
+    }
+    crom_asked_t * asked = nullptr;
+    detail::check(
+      crom_manager_set_parameters(handle_.get(), node.c_str(), names.data(), values.data(), values.size(), &asked));
+    return AskedRequest(asked);
+  }
+
+private:
+  friend class Component;
+  explicit Manager(crom_manager_t * handle)
+  : handle_(handle, &crom_manager_destroy) {}
+  std::unique_ptr<crom_manager_t, decltype(&crom_manager_destroy)> handle_;
+};
+
 /// The modes of the system, for a program that manages them (D-105): made by
 /// Component::modes() before the component runs. set() never waits, also inside a step;
 /// names(), current(), status() and history() ask the daemon: outside a step.
@@ -2826,6 +3019,48 @@ public:
     crom_modes_t * handle = nullptr;
     detail::check(crom_modes_create(handle_.get(), machine ? machine->c_str() : nullptr, &handle));
     return Modes(handle);
+  }
+
+  /// The live component `node` of its domain: its life cycle and its cycles (D-123).
+  /// Outside a step; crom::Status::Argument if no such component runs here.
+  ComponentView observe(const std::string & node) const
+  {
+    crom_observed_t * answer = nullptr;
+    const crom_component_view_t * v = nullptr;
+    detail::check(crom_observe_component(handle_.get(), node.c_str(), &answer, &v));
+    std::unique_ptr<crom_observed_t, decltype(&crom_observed_free)> owned(answer, &crom_observed_free);
+    ComponentView out;
+    out.node = v->node;
+    if (v->state != 0) {out.state = static_cast<State>(v->state);}
+    out.cause = v->cause;
+    if (v->stuck_ns >= 0) {out.stuck = std::chrono::nanoseconds(v->stuck_ns);}
+    out.pid = v->pid;
+    for (std::size_t i = 0; i < v->cycle_count; ++i) {
+      const crom_cycle_view_t & c = v->cycles[i];
+      using ns = std::chrono::nanoseconds;
+      out.cycles.push_back(
+        CycleView{c.name, c.role, ns(c.period_ns), ns(c.deadline_ns), c.cycle, c.steps, c.held, c.deadline_misses,
+          c.skipped, ns(c.last_step_ns), ns(c.max_step_ns), ns(c.max_late_ns), c.rt_priority, c.lock_waits,
+          ns(c.lock_max_wait_ns), ns(c.lock_max_hold_ns)});
+    }
+    return out;
+  }
+
+  /// A topic looked at again and again without subscribing (D-123).
+  TopicWatch topic_watch(const std::string & topic) const
+  {
+    crom_topic_watch_t * handle = nullptr;
+    detail::check(crom_topic_watch_create(handle_.get(), topic.c_str(), &handle));
+    return TopicWatch(handle);
+  }
+
+  /// Asks other components without waiting, each to answer within `timeout` (D-123). Made
+  /// before the component runs: it has a thread of its own.
+  Manager manager(std::chrono::nanoseconds timeout = std::chrono::seconds(5)) const
+  {
+    crom_manager_t * handle = nullptr;
+    detail::check(crom_manager_create(handle_.get(), detail::to_ns(timeout), &handle));
+    return Manager(handle);
   }
 
   Tf tf()

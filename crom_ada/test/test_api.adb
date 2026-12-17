@@ -28,6 +28,7 @@ with Ada.Text_IO;
 with Ada.Unchecked_Conversion;
 with Crom.Activities;
 with Crom.Activities.Guarded_States;
+with Crom.Manage;
 with Crom.Bytes;
 with Crom.Modes;
 with Crom.Remote;
@@ -1953,6 +1954,85 @@ procedure Test_Api is
 
    procedure T30 is new Test (A_Guarded_State_Is_Shared_By_The_Activities_Declared_Only);
 
+   --  Another component seen with its cycles, a topic watched, and asked without waiting
+   --  (D-123).
+   Pilot_Stop : Boolean := False with Atomic;
+
+   procedure Pilot_Step (C : in out Crom.Cycle) is
+   begin
+      if Pilot_Stop then
+         Crom.Stop (C);
+      end if;
+   end Pilot_Step;
+
+   procedure Run_Pilot is new Crom.Run_Alone (Pilot_Step);
+
+   procedure Other_Components_Are_Seen_And_Asked is
+      use type Crom.Lifecycle_State;
+      use type Crom.Modes.Failure;
+      Dir    : constant String := New_Domain;
+      Pilot  : Crom.Component;
+      Me     : Crom.Component;
+      Seen   : Crom.Manage.Component_View;
+      Watch  : Crom.Manage.Topic_Watch;
+      View   : Crom.Manage.Topic_View;
+      M      : Crom.Manage.Manager;
+      Asked  : Crom.Manage.Asked;
+      Answer : Crom.Manage.Asked_Outcome;
+   begin
+      Create (Pilot, Dir, "pilot");
+      Create (Me, Dir, "manager");
+      Pilot_Stop := False;
+      declare
+         task Runner;
+         task body Runner is
+            Report : Crom.Run_Report;
+         begin
+            Run_Pilot (Pilot, Every (0.02), Report);
+         end Runner;
+      begin
+         for Attempt in 1 .. 500 loop
+            begin
+               Seen := Crom.Manage.Observe (Me, "/pilot");
+               exit when Seen.Managed and then Seen.State = Crom.Active;
+            exception
+               when Crom.Argument_Error => null;
+            end;
+            delay 0.02;
+         end loop;
+         Check (To_String (Seen.Node) = "/pilot" and then Seen.State = Crom.Active, "the pilot is seen active");
+         Check (Natural (Seen.Cycles.Length) = 1 and then Seen.Cycles.First_Element.Period = 0.02, "its cycle");
+         Check (not Seen.Stuck, "not stuck");
+         begin
+            Seen := Crom.Manage.Observe (Me, "/nobody");
+            Check (False, "a component that is not there was seen");
+         exception
+            when Crom.Argument_Error => null;
+         end;
+         --  A topic nobody writes: nothing, and no rate.
+         Watch.Create (Me, "/silence");
+         View := Watch.Look;
+         Check (View.Writers = 0 and then not View.Has_Hz, "an empty topic, first look");
+         View := Watch.Look;
+         Check (View.Writers = 0 and then not View.Has_Hz and then not View.Has_Age, "an empty topic");
+         --  Asked without waiting.
+         M.Create (Me, Timeout => 3.0);
+         M.Transition ("/pilot", Crom.Deactivate, Asked);
+         Answer := Asked.Wait (5.0);
+         Check (Answer.Ended and then Answer.Done, "deactivated");
+         Check (Crom.Manage.Observe (Me, "/pilot").State = Crom.Inactive, "seen inactive");
+         M.Transition ("/pilot", Crom.Deactivate, Asked);
+         Answer := Asked.Wait (5.0);
+         Check (Answer.Ended and then not Answer.Done and then Answer.How = Crom.Modes.Failed, "not twice");
+         M.Transition ("/pilot", Crom.Activate, Asked);
+         Answer := Asked.Wait (5.0);
+         Check (Answer.Done, "active again");
+         Pilot_Stop := True;
+      end;
+   end Other_Components_Are_Seen_And_Asked;
+
+   procedure T31 is new Test (Other_Components_Are_Seen_And_Asked);
+
    procedure T23 is new Test (Activities_Sequences_Shared_Values_And_Mailboxes);
    procedure T24 is new Test (Outputs_Belong_To_Their_Activity_And_Exceptions_Leave_Run);
    procedure T25 is new Test (Shared_Values_And_Mailboxes_Say_What_Does_Not_Fit);
@@ -2094,6 +2174,7 @@ begin
    T28 ("only what is signed is read");
    T29 ("records are laid out as the header says");
    T30 ("a guarded state is shared by the activities declared only");
+   T31 ("other components are seen and asked");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");
