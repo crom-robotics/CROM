@@ -724,6 +724,25 @@ let changed = top.look()?;
 What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. `crom::system::View` is the picture they are made from, and `crom::picture` names
 everything in it.
 
+## The shared memory of a domain: `crom::inspect`
+
+```rust
+let changes = crom::inspect::Changes::open(component.domain())?;   // one atomic load per look
+let mut seen = changes.value();
+// ... later: only when it changed, look again.
+if changes.value() != seen {
+    for (writer, slot) in crom::inspect::slots(component.domain(), "/scan") {
+        println!("{writer}: message {} with {} readers", slot.seq, slot.readers.len());
+    }
+}
+```
+
+`Changes` is a count that changes whenever a writer comes to the domain or leaves it: a tool
+that follows the topics (as `crom bag record` does) looks again only then. `slots` gives each
+writer of a topic and its shared memory, with the readers in it, and `refused_by` what each
+reader refused because a check did not match (D-110). Nothing here reads a message. In the
+other languages, `system_view("topic info", topic)` says the same writers and readers.
+
 ## Other components, seen and asked: `crom::observe`, `Manager`
 
 `crom::observe::component(&domain, "/pilot")` gives another component as its pages say it:

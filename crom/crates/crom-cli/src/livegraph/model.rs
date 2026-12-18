@@ -16,8 +16,9 @@
 //! it is doing. Made from the same views `ps`, `top` and `why` read.
 
 use crate::monitor::{self, is_gateway, CycleRow, LocalSlot, View, NOBODY};
-use crom_core::endpoint::{Direction, REPLY_SUFFIX, REQUEST_SUFFIX};
-use crom_core::graph::GraphKind;
+use crom::picture::Direction;
+use crom::system::GraphKind;
+use crom::system::{REPLY_SUFFIX, REQUEST_SUFFIX};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How something is doing, from best to worst; `Outside` is what the machine cannot judge.

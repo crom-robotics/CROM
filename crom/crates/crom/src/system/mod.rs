@@ -24,6 +24,7 @@ pub mod json;
 pub mod monitor;
 pub mod shape;
 
+pub use crom_core::endpoint::{REPLY_SUFFIX, REQUEST_SUFFIX};
 pub use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
 pub use monitor::View;
 
@@ -54,10 +55,7 @@ pub fn topic_records(domain: &Domain) -> Result<Vec<EndpointRecord>, String> {
 /// match (D-110), by pid: what the readers count in their places in the slots.
 pub fn refused_by(domain: &Domain, topic: &str) -> BTreeMap<u32, u64> {
     let mut by = BTreeMap::new();
-    let base = domain.shm_dir();
-    for writer in crom_shm::writers(base, topic).unwrap_or_default() {
-        let Ok(slot) = crom_shm::slot_name(topic, &writer) else { continue };
-        let Ok(info) = crom_shm::inspect(base, &slot) else { continue };
+    for (_, info) in crate::inspect::slots(domain, topic) {
         for r in info.readers.iter().filter(|r| r.rejected > 0) {
             *by.entry(r.pid).or_insert(0) += r.rejected;
         }

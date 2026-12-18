@@ -16,9 +16,9 @@
 //! through the parameter services every ROS 2 tool uses.
 
 use crate::monitor::View;
+use crom::picture::Direction;
+use crom::system::GraphKind;
 use crom::{Component, ParamValue};
-use crom_core::endpoint::Direction;
-use crom_core::graph::GraphKind;
 use crom_idl::Source;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;

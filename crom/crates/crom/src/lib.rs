@@ -102,6 +102,7 @@ mod words;
 pub mod daemon;
 pub mod daemon_state;
 pub mod describe;
+pub mod inspect;
 pub mod picture;
 pub mod release;
 pub mod remote;

@@ -17,7 +17,7 @@
 
 use super::{Component, Cycle, Port};
 use crate::monitor::{fqn, View};
-use crom_core::graph::GraphKind;
+use crom::system::GraphKind;
 use std::time::Duration;
 
 // The components that are `crom` itself looking.

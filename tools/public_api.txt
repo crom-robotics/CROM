@@ -1,10 +1,4 @@
 # What crom-cli still takes from inside crom (tools/public_api.sh, D-125): it may only go down.
-crom_core::endpoint	bag.rs	2
-crom_core::endpoint	livegraph/model.rs	1
-crom_core::endpoint	param.rs	1
-crom_core::graph	check/live.rs	1
-crom_core::graph	livegraph/model.rs	1
-crom_core::graph	param.rs	1
 crom_idl::Arity	lib.rs	1
 crom_idl::BaseType	lib.rs	1
 crom_idl::InterfaceKind	bag.rs	1
@@ -22,7 +16,6 @@ crom_idl::TypeName	bag.rs	1
 crom_shm::ClockReader	fault.rs	2
 crom_shm::ClockSource	fault.rs	1
 crom_shm::ClockWriter	fault.rs	1
-crom_shm::Epoch	bag.rs	2
 crom_shm::blackbox	blackbox.rs	1
 crom_shm::boxring	blackbox.rs	1
 crom_shm::pid_runs	deploy/flow.rs	1

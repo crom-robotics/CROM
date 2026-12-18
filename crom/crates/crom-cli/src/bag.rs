@@ -20,8 +20,8 @@
 //! the network.
 
 use crate::{monitor, topic_records, View};
+use crom::picture::Direction;
 use crom::{BytesIn, Component, Options};
-use crom_core::endpoint::Direction;
 use crom_idl::{InterfaceKind, Registry, Source, TypeName};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -807,7 +807,7 @@ struct Declared {
 fn declared_topics(domain: &crom::Domain, own: (&str, &str)) -> Result<BTreeMap<String, Declared>, String> {
     let mut found: BTreeMap<String, Declared> = BTreeMap::new();
     let pid = std::process::id();
-    let mine = |r: &crom_core::endpoint::EndpointRecord| r.pid == pid && (r.namespace.as_str(), r.node.as_str()) == own;
+    let mine = |r: &crom::picture::EndpointRecord| r.pid == pid && (r.namespace.as_str(), r.node.as_str()) == own;
     for r in topic_records(domain)?.into_iter().filter(|r| !mine(r)) {
         let capacity = usize::try_from(r.capacity).unwrap_or(usize::MAX);
         let writes = r.direction == Direction::Publisher;
@@ -871,7 +871,7 @@ pub fn record<S: Source, R: Source>(
     let mut last_log = started.1;
     let mut looked: Option<Instant> = None;
     // Changes when a writer of this machine comes or goes: a topic is found as it appears.
-    let epoch = crom_shm::Epoch::open(component.domain().shm_dir()).ok();
+    let epoch = crom::inspect::Changes::open(component.domain()).ok();
     let mut seen_epoch = None;
     let mut refused: Vec<String> = Vec::new();
 
@@ -920,7 +920,7 @@ pub fn record<S: Source, R: Source>(
     let outcome = std::thread::scope(|scope| -> Result<(), String> {
         let result = (|| -> Result<(), String> {
             loop {
-                let changes = epoch.as_ref().map(crom_shm::Epoch::value);
+                let changes = epoch.as_ref().map(crom::inspect::Changes::value);
                 if looked.map_or(true, |at| at.elapsed() >= LOOK) || changes != seen_epoch {
                     looked = Some(Instant::now());
                     seen_epoch = changes;
