@@ -768,7 +768,15 @@ fn a_component_that_only_runs_cycles_is_listed() {
         (row.place.as_str(), row.pid, row.alive, row.inputs, row.outputs),
         ("local", Some(std::process::id()), true, 0, 0)
     );
-    assert!(monitor::ps(&t.view()).contains("running: 2.0 Hz, "), "{}", monitor::ps(&t.view()));
+    // Listed once it exists; running once its cycles begin, a moment later.
+    loop {
+        let shown = monitor::ps(&t.view());
+        if shown.contains("running: 2.0 Hz, ") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{shown}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     go_tx.send(()).unwrap();
     assert_eq!(thread.join().unwrap().stop, crom::Stop::Step);
 }
