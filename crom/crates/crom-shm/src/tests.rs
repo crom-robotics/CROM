@@ -1272,11 +1272,11 @@ fn the_format_of_the_store_follows_the_formats_of_its_segments() {
     // A segment whose format changes changes this list: raise STORE_FORMAT, and say what
     // changed in docs/formats.md (a domain is of one format; another does not join it).
     let now = crate::formats();
-    let at_format_2 = [
+    let at_format_3 = [
         ("slot", 4),
         ("history", 2),
         ("status", 6),
-        ("control", 1),
+        ("control", 2),
         ("mailbox", 1),
         ("trace", 1),
         ("blackbox", 1),
@@ -1287,7 +1287,7 @@ fn the_format_of_the_store_follows_the_formats_of_its_segments() {
     ];
     assert_eq!(
         (crate::STORE_FORMAT, now),
-        (2, at_format_2),
+        (3, at_format_3),
         "a format of the store changed: raise STORE_FORMAT and write it in docs/formats.md"
     );
 }

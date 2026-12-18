@@ -31,7 +31,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const MAGIC: u32 = 0x5443_5243; // "CRCT"
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 const EXTENSION: &str = "control";
 
 /// Longest name of a node, a topic or a type the page keeps.
@@ -60,8 +60,9 @@ const OFF_RULES: usize = 512;
 const RULE_SIZE: usize = 1024;
 const R_PORT: usize = 0;
 const R_WAIT_MS: usize = 8;
-const R_ANSWERED: usize = 16;
-const R_CODE: usize = 24;
+// What became of the rule, decided once by whoever gets there first (D-127): the request
+// it is of, and its state (see `fate`). Word 24 is not used since version 2.
+const R_FATE: usize = 16;
 const R_TARGET: usize = 32;
 const R_MESSAGE: usize = R_TARGET + TEXT_SIZE;
 
@@ -140,6 +141,15 @@ pub const REMAP_NAME: u64 = 3;
 pub const REMAP_NO_DATA: u64 = 4;
 /// Something else failed (said in the message): nothing changed.
 pub const REMAP_FAILED: u64 = 5;
+
+// The state of a rule in `R_FATE`, below the number of its request: waiting, answered
+// with a code (`REMAP_OK`...), or given up by whoever asked.
+const FATE_WAITING: u64 = 0;
+const FATE_GIVEN_UP: u64 = 0xff;
+
+fn fate(seq: u64, state: u64) -> u64 {
+    (seq << 8) | state
+}
 
 fn file_name(dir: &Path, pid: u32, n: u64) -> PathBuf {
     dir.join(format!("{pid}-{n}.{EXTENSION}"))
@@ -389,17 +399,26 @@ impl Control {
 
     /// Answers rule `rule` of request `seq`. `false` if that request is no longer there
     /// (whoever asked gave up): what was done for it should be undone.
+    /// The answer and giving up race for the rule, and one of them wins (D-127): a new
+    /// request that comes once all answered does not undo what was answered.
     pub fn answer(&self, seq: u64, rule: usize, code: u64, message: &str) -> bool {
         if rule >= MAX_CONTROL_RULES || self.seq() != seq {
             return false;
         }
         let at = Page::rule(rule);
         let p = &self.page;
+        let word = p.w64(at + R_FATE);
+        let waiting = fate(seq, FATE_WAITING);
+        if word.load(SeqCst) != waiting {
+            return false;
+        }
+        // A code that says nothing (0) or looks like giving up is a failure.
+        let code = if (1..FATE_GIVEN_UP).contains(&code) { code } else { REMAP_FAILED };
+        // Only the text can be overwritten by an answer that lost: the outcome cannot.
         p.put(at + R_MESSAGE, MAX_MESSAGE, message);
-        p.w64(at + R_CODE).store(code, SeqCst);
-        p.w64(at + R_ANSWERED).store(seq, SeqCst);
+        let won = word.compare_exchange(waiting, fate(seq, code), SeqCst, SeqCst).is_ok();
         crate::bell::ring(p.w32(OFF_BELL));
-        self.seq() == seq
+        won
     }
 }
 
@@ -552,7 +571,8 @@ pub fn ask(
     seq_word.store(before + 1, SeqCst);
     for (i, r) in rules.iter().enumerate() {
         let at = Page::rule(i);
-        page.w64(at + R_ANSWERED).store(0, SeqCst);
+        // Waiting for the request about to be: an answer to an older one cannot land.
+        page.w64(at + R_FATE).store(fate(before + 2, FATE_WAITING), SeqCst);
         page.w64(at + R_PORT).store(r.port as u64, SeqCst);
         let wait = r.wait.map_or(0, |w| u64::try_from(w.as_millis()).unwrap_or(u64::MAX).max(1));
         page.w64(at + R_WAIT_MS).store(wait, SeqCst);
@@ -561,14 +581,14 @@ pub fn ask(
     page.w64(OFF_RULES_N).store(rules.len() as u64, SeqCst);
     let seq = before + 2;
     seq_word.store(seq, SeqCst);
+    // The answer of a rule whose fate is `word`, if it was answered.
+    let answer_of = |page: &Page, i: usize, word: u64| -> ControlAnswer {
+        let state = word & 0xff;
+        (word >> 8 == seq && state != FATE_WAITING && state != FATE_GIVEN_UP)
+            .then(|| (state, page.get(Page::rule(i) + R_MESSAGE, MAX_MESSAGE)))
+    };
     let answers = |page: &Page| -> Vec<ControlAnswer> {
-        (0..rules.len())
-            .map(|i| {
-                let at = Page::rule(i);
-                (page.w64(at + R_ANSWERED).load(SeqCst) == seq)
-                    .then(|| (page.w64(at + R_CODE).load(SeqCst), page.get(at + R_MESSAGE, MAX_MESSAGE)))
-            })
-            .collect()
+        (0..rules.len()).map(|i| answer_of(page, i, page.w64(Page::rule(i) + R_FATE).load(SeqCst))).collect()
     };
     let outcome = match until(bell, deadline, alive, || Some(answers(&page)).filter(|a| a.iter().all(Option::is_some)))
     {
@@ -578,13 +598,22 @@ pub fn ask(
     let outcome = if outcome.iter().all(Option::is_some) {
         outcome
     } else {
-        // Given up: an empty request in its place. A port that answers the old one from
-        // now on finds it gone and undoes what it did.
+        // Given up, rule by rule against its answer: one that answered first counts, one
+        // that comes later finds it given up and undoes what it did.
+        let outcome: Vec<ControlAnswer> = (0..rules.len())
+            .map(|i| {
+                let word = page.w64(Page::rule(i) + R_FATE);
+                match word.compare_exchange(fate(seq, FATE_WAITING), fate(seq, FATE_GIVEN_UP), SeqCst, SeqCst) {
+                    Ok(_) => None,
+                    Err(now) => answer_of(&page, i, now),
+                }
+            })
+            .collect();
+        // And an empty request in its place: a port that did not look yet takes nothing.
         seq_word.store(seq + 1, SeqCst);
         page.w64(OFF_RULES_N).store(0, SeqCst);
         seq_word.store(seq + 2, SeqCst);
-        // What was answered up to the last moment counts.
-        answers(&page)
+        outcome
     };
     drop(claim);
     if !alive() && outcome.iter().any(Option::is_none) {
@@ -762,6 +791,94 @@ mod tests {
         std::fs::write(d.join("x.control"), b"nothing").unwrap();
         assert!(matches!(ask(&d.join("x.control"), &[], Duration::from_millis(10)), Err(ControlError::NotAControl)));
         assert!(matches!(ask(&d.join("none.control"), &[], Duration::from_millis(10)), Err(ControlError::Io(_))));
+        drop(c);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // D-127: once every port answered, the next request comes at once; a port that was
+    // still saying its answer must not take it for giving up (and undo what it did).
+    #[test]
+    fn an_answer_that_landed_is_kept_however_soon_the_next_request_comes() {
+        let d = dir("soon");
+        let c = std::sync::Arc::new(Control::create(&d, "/pair").unwrap());
+        let ports = [
+            c.add_port(PortKind::Input, "/a1", "t/msg/T").unwrap(),
+            c.add_port(PortKind::Input, "/a2", "t/msg/T").unwrap(),
+        ];
+        let path = c.path().to_path_buf();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (owner, done) = (c.clone(), stop.clone());
+        let worker = std::thread::spawn(move || {
+            let (mut seen, mut lost) = ([0u64; 2], 0u32);
+            while !done.load(SeqCst) {
+                for (k, port) in ports.into_iter().enumerate() {
+                    if owner.seq() == seen[k] {
+                        continue;
+                    }
+                    if let Asked::Remap { seq, rule, .. } = owner.asked(port) {
+                        seen[k] = seq;
+                        lost += u32::from(!owner.answer(seq, rule, REMAP_OK, ""));
+                    }
+                }
+                std::hint::spin_loop();
+            }
+            lost
+        });
+        // Threads that keep the processors busy: the port is taken off its processor at
+        // any moment, as on a loaded machine (where the CI first saw it).
+        let busy: Vec<_> = (0..2 * std::thread::available_parallelism().map_or(2, usize::from))
+            .map(|_| {
+                let done = stop.clone();
+                std::thread::spawn(move || {
+                    while !done.load(SeqCst) {
+                        std::hint::spin_loop();
+                    }
+                })
+            })
+            .collect();
+        for round in 0..2000 {
+            let rules: Vec<ControlRule> =
+                ports.iter().map(|&port| ControlRule { port, target: format!("/r{round}"), wait: None }).collect();
+            let got = ask(&path, &rules, Duration::from_secs(5)).unwrap();
+            assert!(got.iter().all(|a| matches!(a, Some((REMAP_OK, _)))), "{got:?}");
+        }
+        stop.store(true, SeqCst);
+        busy.into_iter().for_each(|b| b.join().unwrap());
+        assert_eq!(worker.join().unwrap(), 0, "answers that landed and were then told they were too late");
+        drop(c);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // D-127: a rule answered and given up at the same moment has one fate, the same for both.
+    #[test]
+    fn an_answer_and_giving_up_agree_on_who_came_first() {
+        let d = dir("fate");
+        let c = std::sync::Arc::new(Control::create(&d, "/n").unwrap());
+        let a = c.add_port(PortKind::Input, "/a", "t/msg/T").unwrap();
+        let path = c.path().to_path_buf();
+        for wait_us in [0u64, 50, 200, 1000, 3000] {
+            let (owner, base) = (c.clone(), c.seq());
+            let worker = std::thread::spawn(move || loop {
+                match owner.asked(a) {
+                    Asked::Remap { seq, rule, .. } => {
+                        std::thread::sleep(Duration::from_micros(wait_us * 2));
+                        return Some(owner.answer(seq, rule, REMAP_OK, "done"));
+                    }
+                    // Given up and replaced before it looked.
+                    Asked::Nothing(seq) if seq >= base + 4 => return None,
+                    _ => std::hint::spin_loop(),
+                }
+            });
+            let got = ask(
+                &path,
+                &[ControlRule { port: a, target: "/x".into(), wait: None }],
+                Duration::from_micros(wait_us + 1),
+            )
+            .unwrap();
+            let kept = worker.join().unwrap();
+            // The port keeps what it did exactly when whoever asked counts it.
+            assert_eq!(kept.unwrap_or(false), got[0].is_some(), "{wait_us} us: {got:?} {kept:?}");
+        }
         drop(c);
         let _ = std::fs::remove_dir_all(&d);
     }

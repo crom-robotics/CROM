@@ -23,6 +23,7 @@ A format left by processes that are all gone is taken over by the next one. A te
 |---|---|---|
 | 1 | 0.0.1 | slot 4, history 2, status 5, control 1, mailbox 1, trace 1, black box ring 1, clock 1, lifeline 1, faults 1 |
 | 2 | 0.0.1 | status 6: what guarded states did to the steps of each cycle (waits, longest wait, longest hold) |
+| 3 | 0.0.1 | control 2: each rule of a remap has one fate (answered or given up), decided once, so a quick next request never undoes an answer |
 
 ## On disk: every version reads what came before
 
