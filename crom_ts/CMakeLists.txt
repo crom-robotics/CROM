@@ -91,7 +91,7 @@ install(DIRECTORY ${KOFFI}/src/koffi DESTINATION share/${PROJECT_NAME}/node_modu
   FILES_MATCHING PATTERN "*.cjs")
 install(DIRECTORY ${KOFFI}/build/koffi DESTINATION share/${PROJECT_NAME}/node_modules/koffi/build
   FILES_MATCHING PATTERN "koffi.node" PATTERN "v*_native" EXCLUDE)
-ament_environment_hooks(env-hooks/crom_ts_node_path.dsv.in)
+ament_environment_hooks(env-hooks/crom_ts_node_path.dsv.in env-hooks/crom_ts_node_path.sh.in)
 # The compiler and the little of Node programs are checked against, for packages with programs
 # in TypeScript (cmake/crom_ts-extras.cmake).
 install(DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/vendor/typescript-5.9.3/package/

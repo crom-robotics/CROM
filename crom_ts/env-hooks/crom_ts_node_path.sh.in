@@ -1,0 +1,3 @@
+# Where @crom/types and @crom/node are found (programs require() them through NODE_PATH): the
+# shells that source package.sh (colcon build and test) read this one, not the .dsv.
+ament_prepend_unique_value NODE_PATH "$AMENT_CURRENT_PREFIX/share/crom_ts/node_modules"
