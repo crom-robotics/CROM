@@ -2354,3 +2354,70 @@ def test_numpy_arrays_go_as_they_are_when_they_are_laid_out_as_the_message():
         Float64Array(data=numpy.array(values).reshape(100, 30)).encode()
     pixels = bytes(range(256)) * 100
     assert Image(data=numpy.frombuffer(pixels, dtype=numpy.uint8)).encode() == Image(data=pixels).encode()
+
+
+# D-128: a view reads in place; its buffers end at the next call on the input.
+def test_a_view_reads_in_place_and_its_buffers_end_at_the_next_call(domain):
+    component = domain.component('camera')
+    out = component.connect_out(Image, '/image')
+    reader = component.connect(Image, '/image')
+    assert reader.view() is None, 'nothing written'
+    pixels = bytes(range(256)) * 1200
+    out.set(Image(height=1, width=len(pixels), encoding='mono8', step=len(pixels), data=pixels))
+    image = reader.view()
+    assert isinstance(image.data, crom.BytesView) and memoryview(image.data).readonly
+    assert image.data == pixels and image.encoding == 'mono8' and image.width == len(pixels)
+    assert image.data[3] == 3 and list(image.data[:4]) == [0, 1, 2, 3] and len(image.data) == len(pixels)
+    with pytest.raises(TypeError):
+        image.data[0] = 1  # never written through
+    with pytest.raises(TypeError):
+        memoryview(image.data)[0] = 1
+    # A reading, as get() is: nothing new after it.
+    assert not reader.updated()
+    kept = bytes(image.data)
+    # The next call ends it: used afterwards, it raises instead of reading what came later.
+    out.set(Image(data=b'other'))
+    again = reader.view()
+    with pytest.raises(ValueError):
+        bytes(image.data)
+    assert repr(image.data) == 'BytesView(ended)'
+    assert kept == pixels and again.data == b'other'
+    # get() still gives values of their own.
+    out.set(Image(data=b'own'))
+    got = reader.get()
+    assert isinstance(got.data, bytes) and got.data == b'own'
+    with pytest.raises(ValueError):
+        len(again.data)
+    # A view is published again as it is (an image passed on), without copying it first.
+    out.set(Image(data=pixels))
+    relay_out = component.connect_out(Image, '/relayed')
+    relay_in = component.connect(Image, '/relayed')
+    relay_out.set(reader.view())
+    assert relay_in.get().data == pixels
+    # Empty buffers, and a type with no buffers at all.
+    out.set(Image())
+    assert len(reader.view().data) == 0
+    text_out = component.connect_out(String, '/text')
+    strings = component.connect(String, '/text')
+    text_out.set(String(data='hola'))
+    assert strings.view().data == 'hola'
+
+
+def test_a_buffer_made_from_a_view_stops_the_input_until_it_is_gone(domain):
+    numpy = pytest.importorskip('numpy')
+    component = domain.component('camera')
+    out = component.connect_out(Image, '/image')
+    reader = component.connect(Image, '/image')
+    out.set(Image(data=bytes(range(200))))
+    pixels = numpy.frombuffer(reader.view().data, dtype=numpy.uint8)
+    assert int(pixels.sum()) == sum(range(200))
+    # While the numpy array lives, the input refuses to go on (and to close): it would
+    # otherwise leave the array pointing at memory that is no longer its own.
+    for call in (reader.view, reader.get, reader.drain, reader.close):
+        with pytest.raises(crom.Error, match='still in use'):
+            call()
+    copied = numpy.array(pixels)
+    del pixels
+    assert reader.view().data == bytes(range(200))
+    assert int(copied.sum()) == sum(range(200))
+    reader.close()

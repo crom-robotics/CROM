@@ -32,6 +32,7 @@ import ctypes
 import dataclasses
 import enum
 import functools
+import gc
 import math
 import signal
 import threading
@@ -39,7 +40,7 @@ import time
 
 from . import _lib
 from ._lib import Error, Status
-from ._messages import decode as _decode, encode as _encode, encode_parts as _encode_parts, message, Message
+from ._messages import BytesView, decode as _decode, encode as _encode, encode_parts as _encode_parts, message, Message
 
 # crom_in_remap(): switch at once (CROM_REMAP_AT_ONCE in crom.h).
 _REMAP_AT_ONCE = -1
@@ -50,6 +51,7 @@ _SCHEDULE_STUCK_WARN, _SCHEDULE_STUCK_EXIT = 4, 5
 _DEFAULTS = _lib.lib.crom_options_default()
 
 __all__ = [
+    'BytesView',
     'Action', 'ActionClient', 'ActionServer', 'Activity', 'clear_shutdown', 'Client', 'Component',
     'Duration', 'Time',
     'GoalsServer', 'Outcome', 'Cycle', 'Error', 'In', 'Loop', 'Mailbox', 'MailboxReceiver',
@@ -166,6 +168,17 @@ class _Handle:
         self.close()
 
 
+def _release_all(views):
+    """Releases the memoryviews ``views``, last first: those that something still uses."""
+    kept = []
+    for view in reversed(views):
+        try:
+            view.release()
+        except BufferError:
+            kept.append(view)
+    return kept[::-1]
+
+
 class In(_Handle):
     """A topic open for reading."""
 
@@ -178,6 +191,33 @@ class In(_Handle):
         self._value = None
         self._info = None
         self._max_age = None
+        # The memoryviews of the last view(), over shared memory: released at the next call.
+        self._lent = []
+
+    def _release(self):
+        """Ends the last view: its buffers raise if used. A buffer still in use (a numpy array
+        made from it) cannot end: then nothing more is read, rather than leave it pointing at
+        memory that is no longer its own."""
+        kept = _release_all(self._lent)
+        if kept:
+            # What CPython makes to lend a buffer of ours (PEP 688) lives in a cycle until the
+            # collector passes: once more after it, before saying anything is in use.
+            gc.collect()
+            kept = _release_all(kept)
+        self._lent = kept
+        if kept:
+            raise Error(
+                Status.ARGUMENT,
+                f'{self.topic}: a view read before is still in use (something made from one of its '
+                'buffers, like a numpy array): copy what you keep (bytes(...), numpy.array(...)) '
+                'and drop the rest before using the input again')
+
+    def close(self):
+        """Release it now. Closing twice is harmless; using it afterwards is an error. Not while
+        something made from a view of it is in use (see :meth:`view`)."""
+        if self._pointer is not None:
+            self._release()
+        super().close()
 
     @property
     def topic(self):
@@ -205,7 +245,8 @@ class In(_Handle):
         _lib.check(_lib.lib.crom_in_set_max_age(self._get(), _lib.ns(seconds, 'max_age')))
         self._max_age = float(seconds)
 
-    def _sample(self, function):
+    def _sample(self, function, lent=None):
+        self._release()
         data, size = ctypes.c_void_p(), ctypes.c_size_t()
         info, available = _lib.CSampleInfo(), ctypes.c_bool()
         _lib.check(function(
@@ -215,9 +256,26 @@ class In(_Handle):
             return False
         # Decoded straight from shared memory, which stays untouched until the next call.
         view = (ctypes.c_ubyte * size.value).from_address(data.value) if size.value else b''
-        value = _decode(self._cls, view)
-        self._value, self._info = value, SampleInfo(info.seq, Time(info.stamp_ns), info.writer)
-        return True
+        value = _decode(self._cls, view, lent)
+        self._info = SampleInfo(info.seq, Time(info.stamp_ns), info.writer)
+        if lent is None:
+            self._value = value
+        else:
+            self._lent = lent
+        return value
+
+    def view(self):
+        """The latest value read in place, or ``None`` if nothing was ever written (D-128).
+
+        Its byte fields (the data of an image, of a point cloud) are :class:`BytesView` objects over
+        the shared memory of the topic, read only: nothing is copied. They are valid until the next call
+        on this input; used afterwards they raise. Keep what you need by copying it
+        (``bytes(...)``, ``numpy.array(...)``); a numpy array made with ``numpy.frombuffer``
+        must be gone before the next call. Inside a step it is the value the topic held when
+        the cycle began. It is a reading, as :meth:`get` is: read an input with one of the two.
+        """
+        value = self._sample(_lib.lib.crom_in_latest, [])
+        return None if value is False else value
 
     def get(self):
         """Return the latest value, or ``None`` if nothing was ever written.
@@ -271,6 +329,7 @@ class In(_Handle):
         cannot be decoded, or ``receive`` raises, the others are still delivered and the
         first exception is raised at the end.
         """
+        self._release()
         taken, failures = [], []
 
         def collect(data, size, info, _user):
@@ -318,6 +377,7 @@ class In(_Handle):
         return self._remap(topic, _lib.ns(timeout, 'timeout'))
 
     def _remap(self, topic, wait_ns):
+        self._release()
         before = self.topic
         switched = ctypes.c_bool()
         _lib.check(_lib.lib.crom_in_remap(

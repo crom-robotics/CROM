@@ -95,6 +95,7 @@ had not come; every writer of the topic must sign
 | | |
 |---|---|
 | `get()` | the latest value, or `None` if nothing was ever written |
+| `view()` | the latest value read in place: its byte fields are `crom.BytesView`s of the shared memory, nothing copied; valid until the next call on the input |
 | `updated()` | whether a value newer than the last one read is available |
 | `wait(timeout)` | sleep until there is one, for at most that many seconds |
 | `get_fresh(max_age)` | the value only if it is at most that many seconds old |
@@ -106,6 +107,27 @@ had not come; every writer of the topic must sign
 | `remap(topic)`, `remap_when_ready(topic, timeout)` | point the input at another topic |
 
 A value returned by `get()` is yours: it does not change when the next one arrives.
+
+`view()` is for big messages, like images and point clouds. Their byte fields are
+`crom.BytesView`s: they read like bytes (`len`, indexing, `==`, `bytes(...)`) and lend their
+memory, read only, to whoever asks (`numpy.frombuffer(image.data, numpy.uint8)`,
+`memoryview`). Text and arrays of numbers are copied, as in the other languages. A view is
+valid until the next call on its input (`get`, `view`, `drain`, `remap`, `close`); used
+afterwards it raises `ValueError`. What was made from it, such as a numpy array, must be gone
+by then: while it is not, the input raises `crom.Error` instead of going on, because the array
+would point at memory that is no longer its own. Keep what you need by copying it
+(`bytes(...)`, `numpy.array(...)`). Inside a step a view is the picture of when the cycle
+began, as `get()` is. It is a reading, as `get()` is: read an input with one of the two.
+(Python 3.12 or later; before it, the byte fields are read-only `memoryview`s, and what is
+made from them cannot be noticed.)
+
+```python
+image = camera.view()
+if image is not None:
+    pixels = numpy.frombuffer(image.data, dtype=numpy.uint8).reshape(image.height, image.width, 3)
+    process(pixels)          # no copy
+    del pixels               # before the next call on camera
+```
 
 ## Outputs
 

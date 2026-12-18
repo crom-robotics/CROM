@@ -155,11 +155,78 @@ class _Writer:
         self.data.extend(struct.pack('<I', count))
 
 
-class _Reader:
-    __slots__ = ('view', 'position', 'end')
+class BytesView:
+    """Bytes of a message read in place (``In.view``): the data of an image, of a point cloud.
 
-    def __init__(self, data):
-        self.view = memoryview(data).cast('B')
+    It reads like bytes (``len``, indexing, ``==``, ``bytes(...)``) and gives its buffer to
+    whoever asks (``numpy.frombuffer``, ``memoryview``), read only. It is valid until the next
+    call on the input it came from; used afterwards it raises ``ValueError``. Whatever was
+    made from it must be gone by then: the input refuses to go on while it is not.
+    """
+
+    __slots__ = ('_view',)
+
+    def __init__(self, view):
+        self._view = view
+
+    def __buffer__(self, flags):
+        # Every buffer handed out hangs on this view, so that its end can tell (D-128).
+        return self._view
+
+    def __release_buffer__(self, buffer):
+        pass
+
+    def __len__(self):
+        return len(self._view)
+
+    def __getitem__(self, index):
+        return self._view[index]
+
+    def __iter__(self):
+        return iter(self._view)
+
+    def __bytes__(self):
+        return self._view.tobytes()
+
+    def tobytes(self):
+        return self._view.tobytes()
+
+    def __eq__(self, other):
+        try:
+            return self._view == memoryview(other).cast('B')
+        except TypeError:
+            return NotImplemented
+
+    __hash__ = None
+
+    def __repr__(self):
+        try:
+            return f'BytesView({len(self._view)} bytes)'
+        except ValueError:
+            return 'BytesView(ended)'
+
+
+# A buffer of our own (PEP 688) needs Python 3.12; before, a plain read-only memoryview, whose
+# end cannot see what was made from it.
+_LEND_AS = BytesView if sys.version_info >= (3, 12) else None
+
+
+class _Reader:
+    """Reads a message. With ``lent`` (a list), byte buffers are read in place: read-only
+    memoryviews of ``data``, each kept in ``lent`` to be released later (D-128)."""
+
+    __slots__ = ('view', 'position', 'end', 'lent')
+
+    def __init__(self, data, lent=None):
+        self.lent = lent
+        if lent is None:
+            self.view = memoryview(data).cast('B')
+        else:
+            whole = memoryview(data)
+            flat = whole.cast('B')
+            self.view = flat.toreadonly()
+            # Released last to first: the slices, then what they come from.
+            lent.extend((whole, flat, self.view))
         self.end = len(self.view)
         if self.end < 4:
             _fail('the message is shorter than its header')
@@ -390,7 +457,12 @@ def _decode_fields(reader, cls):
                     _fail(f'{where}: length {count} exceeds the bound {field.size}')
             if field.base in _BYTES:
                 start = reader.take(count)
-                value = bytes(reader.view[start:start + count])
+                if reader.lent is None:
+                    value = bytes(reader.view[start:start + count])
+                else:
+                    part = reader.view[start:start + count]
+                    reader.lent.append(part)
+                    value = part if _LEND_AS is None else _LEND_AS(part)
             elif field.base in _NUMBERS:
                 code, size = _NUMBERS[field.base][:2]
                 if count:
@@ -464,10 +536,11 @@ def encode_parts(message):
     return writer.parts, writer.data
 
 
-def decode(cls, data):
-    """Build a message of class ``cls`` from CDR."""
+def decode(cls, data, lent=None):
+    """Build a message of class ``cls`` from CDR. With ``lent`` (a list), its byte buffers are
+    read-only memoryviews of ``data``, kept in ``lent``: see ``In.view``."""
     try:
-        return _decode_fields(_Reader(data), cls)
+        return _decode_fields(_Reader(data, lent), cls)
     except (struct.error, IndexError, ValueError, TypeError) as error:
         raise Error(Status.MESSAGE, f'{cls.TYPE}: malformed message ({error})') from None
 
