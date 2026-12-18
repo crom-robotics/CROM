@@ -319,7 +319,8 @@ fn activities_cooperate_through_a_shared_state_and_a_mailbox() {
             .unwrap();
     }
     let reports = crom::run(&c, vec![plan, control]).unwrap();
-    assert_eq!(reports[0].steps, 100);
+    // Plan stops at its cycle 100: a cycle a slow step ran over is skipped, not a step.
+    assert_eq!(reports[0].steps + reports[0].skipped, 100, "{:?}", reports[0]);
     assert_eq!(changed_inside.load(Ordering::SeqCst), 0, "a shared value changed inside a step");
     assert!(steady.load(Ordering::SeqCst) > 0);
     // Ten notices sent; the last may arrive after control ended.

@@ -165,7 +165,8 @@ fn activities_run_in_their_own_threads_and_end_together() {
     let reports = crom::run(&c, vec![a, b]).unwrap();
     assert_eq!(reports.len(), 2);
     assert_eq!((reports[0].stop, reports[1].stop), (Stop::Together, Stop::Step));
-    assert_eq!(reports[1].steps, 5);
+    // It stops at its cycle 5: a cycle a slow step ran over is skipped, not a step.
+    assert_eq!(reports[1].steps + reports[1].skipped, 5, "{reports:?}");
     assert!(reports[0].steps > reports[1].steps * 5, "{reports:?}");
     // Each in a thread of its own, none of them this one.
     let threads = threads.lock().unwrap();
