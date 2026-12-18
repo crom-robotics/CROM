@@ -352,10 +352,15 @@ impl Generator {
     fn put_elem(&self, base: &BaseType, x: &str, what: &str) -> String {
         match base {
             BaseType::Primitive(_) => format!("Crom.CDR.Put (W, {x});"),
-            BaseType::String { bound: Some(b) } | BaseType::WString { bound: Some(b) } => {
+            BaseType::String { bound: Some(b) } => {
                 format!("Crom.CDR.Check_Bound (Crom.CDR.UTF8_Length ({x}), {b}, \"{what}\"); Crom.CDR.Put (W, {x});")
             }
-            BaseType::String { .. } | BaseType::WString { .. } => format!("Crom.CDR.Put (W, {x});"),
+            BaseType::String { .. } => format!("Crom.CDR.Put (W, {x});"),
+            // A bound of a wstring counts its UTF-16 units.
+            BaseType::WString { bound: Some(b) } => format!(
+                "Crom.CDR.Check_Bound (Crom.CDR.UTF16_Length ({x}), {b}, \"{what}\"); Crom.CDR.Put_WString (W, {x});"
+            ),
+            BaseType::WString { .. } => format!("Crom.CDR.Put_WString (W, {x});"),
             BaseType::Nested(n) => format!("{}.Encode ({x}, W);", self.units[n]),
         }
     }
@@ -363,10 +368,14 @@ impl Generator {
     fn get_elem(&self, base: &BaseType, x: &str, what: &str) -> String {
         match base {
             BaseType::Primitive(_) => format!("Crom.CDR.Get (R, {x});"),
-            BaseType::String { bound: Some(b) } | BaseType::WString { bound: Some(b) } => {
+            BaseType::String { bound: Some(b) } => {
                 format!("Crom.CDR.Get (R, {x}); Crom.CDR.Check_Bound (Crom.CDR.UTF8_Length ({x}), {b}, \"{what}\");")
             }
-            BaseType::String { .. } | BaseType::WString { .. } => format!("Crom.CDR.Get (R, {x});"),
+            BaseType::String { .. } => format!("Crom.CDR.Get (R, {x});"),
+            BaseType::WString { bound: Some(b) } => format!(
+                "Crom.CDR.Get_WString (R, {x}); Crom.CDR.Check_Bound (Crom.CDR.UTF16_Length ({x}), {b}, \"{what}\");"
+            ),
+            BaseType::WString { .. } => format!("Crom.CDR.Get_WString (R, {x});"),
             BaseType::Nested(n) => format!("{}.Decode ({x}, R);", self.units[n]),
         }
     }
@@ -583,11 +592,6 @@ pub fn generate<S: Source>(registry: &mut Registry<S>, types: &[&str]) -> Result
                 continue;
             }
             let spec = registry.spec(&n)?.clone();
-            for f in &spec.fields {
-                if matches!(f.ty.base, BaseType::WString { .. }) {
-                    return Err(err(&n, format!("field '{}': wstring is not supported by the Ada generator", f.name)));
-                }
-            }
             g.hashes.insert(n.clone(), registry.hash(&n)?.to_string());
             g.units.insert(n.clone(), unit_name(&n)?);
             g.specs.insert(n, spec);
@@ -766,7 +770,11 @@ mod tests {
 
     #[test]
     fn what_cannot_be_generated_is_an_error() {
-        assert!(generate(&mut registry(), &["b/msg/Wide"]).unwrap_err().to_string().contains("wstring"));
+        // A wstring is UTF-8 text in an Unbounded_String, UTF-16 on the wire.
+        let wide = generate(&mut registry(), &["b/msg/Wide"]).unwrap();
+        let body = wide.iter().find(|(f, _)| f.ends_with("wide.adb")).map(|(_, t)| t.clone()).unwrap();
+        assert!(body.contains("Crom.CDR.Put_WString (W, M.text);"), "{body}");
+        assert!(body.contains("Crom.CDR.Get_WString (R, M.text);"), "{body}");
         assert!(generate(&mut registry(), &["b/msg/Nope"]).is_err());
         let mut s = MemorySource::new();
         s.insert("c/msg/Bad", "bool flag maybe")

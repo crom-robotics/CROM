@@ -42,22 +42,11 @@ def fixtures():
 FIXTURES = fixtures()
 
 
-def message_or_none(ros_type):
-    try:
-        return crom.message(ros_type)
-    except crom.Error as error:
-        # The only types without a class are those with wstring.
-        assert error.status == crom.Status.TYPE and 'wstring' in str(error), str(error)
-        return None
-
-
 def test_every_fixture_survives_the_round_trip():
-    checked, skipped, types = 0, 0, set()
+    checked, types = 0, set()
+    # Every type of the fixtures has a class (wstring too, since D-128).
     for number, (ros_type, ros) in enumerate(FIXTURES, 1):
-        cls = message_or_none(ros_type)
-        if cls is None:
-            skipped += 1
-            continue
+        cls = crom.message(ros_type)
         decoded = cls.decode(ros)
         ours = decoded.encode()
         where = f'line {number}: {ros_type}'
@@ -69,16 +58,14 @@ def test_every_fixture_survives_the_round_trip():
         assert cls.decode(ours).encode() == ours, where
         types.add(ros_type)
         checked += 1
-    print(f'fixtures checked: {checked} over {len(types)} types; without class: {skipped}')
-    assert checked >= 700 and len(types) >= 250 and skipped <= 20
+    print(f'fixtures checked: {checked} over {len(types)} types')
+    assert checked == len(FIXTURES) and len(types) >= 250
 
 
 def test_every_shortening_of_a_message_is_an_error():
     cuts = 0
     for ros_type, ros in FIXTURES[::4]:
-        cls = message_or_none(ros_type)
-        if cls is None:
-            continue
+        cls = crom.message(ros_type)
         ours = cls.decode(ros).encode()
         for size in range(len(ours)):
             with pytest.raises(crom.Error) as caught:
@@ -92,8 +79,8 @@ def test_garbage_is_an_error_or_a_message_but_never_another_exception():
     rng = random.Random(20261207)
     accepted = refused = 0
     for ros_type, ros in FIXTURES:
-        cls = message_or_none(ros_type)
-        if cls is None or len(ros) <= 4:
+        cls = crom.message(ros_type)
+        if len(ros) <= 4:
             continue
         for _ in range(10):
             data = bytearray(ros)
@@ -163,8 +150,6 @@ def test_types_that_do_not_exist_or_cannot_be_built():
         with pytest.raises(crom.Error) as caught:
             crom.message(bad)
         assert caught.value.status == crom.Status.TYPE, bad
-    with pytest.raises(crom.Error, match='wstring'):
-        crom.message('example_interfaces/msg/WString')
     for not_text in (None, 5, b'std_msgs/msg/String'):
         with pytest.raises(crom.Error) as caught:
             crom.message(not_text)
@@ -259,3 +244,31 @@ def test_the_text_of_a_string_follows_the_cores_rule():
     for text, why in (('a\0b', 'NUL'), ('\udc80', 'UTF-8')):
         with pytest.raises(crom.Error, match=why):
             String(data=text).encode()
+
+
+def test_a_wstring_goes_as_ros_2_puts_it():
+    # The bytes of rclpy's serialize_message for example_interfaces/msg/WString (the same with
+    # Zenoh and Fast DDS): the count of UTF-16 units, then each unit in four bytes.
+    WString = crom.message('example_interfaces/msg/WString')
+    for text, wire in (
+            ('', '00 01 00 00 00 00 00 00'),
+            ('a', '00 01 00 00 01 00 00 00 61 00 00 00'),
+            ('ñ€', '00 01 00 00 02 00 00 00 f1 00 00 00 ac 20 00 00'),
+            ('😀', '00 01 00 00 02 00 00 00 3d d8 00 00 00 de 00 00')):
+        assert WString(data=text).encode() == bytes.fromhex(wire), text
+        assert WString.decode(bytes.fromhex(wire)).data == text
+    # Not a unit, half a pair, a NUL, not text: refused, never another exception.
+    for wire in ('00 01 00 00 01 00 00 00 00 00 01 00', '00 01 00 00 01 00 00 00 3d d8 00 00',
+                 '00 01 00 00 01 00 00 00 00 00 00 00', '00 01 00 00 09 00 00 00 61 00 00 00'):
+        with pytest.raises(crom.Error):
+            WString.decode(bytes.fromhex(wire))
+    for bad in ('a\0b', '\ud83d', 5):
+        with pytest.raises(crom.Error):
+            WString(data=bad).encode()
+    # In sequences, arrays and with defaults (test_msgs/msg/WStrings), round trip.
+    WStrings = crom.message('test_msgs/msg/WStrings')
+    message = WStrings()
+    assert message.wstring_value_default3 == 'ハローワールド'
+    message.unbounded_sequence_of_wstrings = ['x', '😀', '']
+    message.array_of_wstrings = ['a', 'b', 'c']
+    assert WStrings.decode(message.encode()) == message

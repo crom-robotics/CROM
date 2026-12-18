@@ -27,6 +27,8 @@
 
 #include <cstddef>
 #include <string>
+
+#include "crom/cdr.hpp"
 #include <type_traits>
 #include <utility>
 
@@ -97,7 +99,11 @@ void copy_sequence(const From & from, To & to)
 template<typename From, typename To>
 void to_ros_into(const From & from, To & to)
 {
-  if constexpr (is_message<From>::value) {
+  if constexpr (std::is_same_v<From, std::string> && std::is_same_v<To, std::u16string>) {
+    // A wstring: UTF-8 in CROM, UTF-16 in rosidl.
+    to.clear();
+    cdr::for_each_utf16(from, [&to](char16_t unit) {to.push_back(unit);});
+  } else if constexpr (is_message<From>::value) {
     to = Ros<From>::to(from);
   } else if constexpr (is_sequence<From>::value) {
     copy_sequence<true>(from, to);
@@ -109,7 +115,12 @@ void to_ros_into(const From & from, To & to)
 template<typename From, typename To>
 void from_ros_into(const From & from, To & to)
 {
-  if constexpr (is_ros_message<From>::value) {
+  if constexpr (std::is_same_v<From, std::u16string> && std::is_same_v<To, std::string>) {
+    to.clear();
+    if (!cdr::append_utf16(from.data(), from.size(), to)) {
+      cdr::fail("a wstring of ROS 2 that is not UTF-16");
+    }
+  } else if constexpr (is_ros_message<From>::value) {
     to = Ros<typename CromOf<From>::type>::from(from);
   } else if constexpr (is_sequence<From>::value) {
     copy_sequence<false>(from, to);

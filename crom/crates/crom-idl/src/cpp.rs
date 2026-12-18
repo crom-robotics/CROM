@@ -271,7 +271,9 @@ impl Generator {
     fn borrows(&self, name: &str) -> bool {
         self.specs.get(name).is_some_and(|spec| {
             spec.fields.iter().any(|f| match &f.ty.base {
-                BaseType::String { .. } | BaseType::WString { .. } => true,
+                BaseType::String { .. } => true,
+                // Decoded from UTF-16: never borrowed.
+                BaseType::WString { .. } => false,
                 b if is_byte(b) => f.ty.arity != Arity::Single,
                 BaseType::Nested(n) => self.borrows(n),
                 BaseType::Primitive(_) => false,
@@ -281,7 +283,8 @@ impl Generator {
 
     fn view_elem_type(base: &BaseType) -> String {
         match base {
-            BaseType::String { .. } | BaseType::WString { .. } => "std::string_view".to_string(),
+            BaseType::String { .. } => "std::string_view".to_string(),
+            BaseType::WString { .. } => "std::string".to_string(),
             BaseType::Nested(n) => format!("{}::View", cpp_name(n)),
             BaseType::Primitive(_) => Self::elem_type(base),
         }
@@ -416,10 +419,18 @@ impl Generator {
     fn write_elem(base: &BaseType, x: &str, what: &str) -> String {
         match base {
             BaseType::Primitive(_) => format!("writer_.put({x});"),
-            BaseType::String { bound: Some(b) } | BaseType::WString { bound: Some(b) } => {
+            BaseType::String { bound: Some(b) } => {
                 format!("writer_.bound(::crom::cdr::utf8_length({x}), {b}ULL, {}); writer_.string({x});", literal(what))
             }
-            BaseType::String { .. } | BaseType::WString { .. } => format!("writer_.string({x});"),
+            BaseType::String { .. } => format!("writer_.string({x});"),
+            // A bound of a wstring counts its UTF-16 units.
+            BaseType::WString { bound: Some(b) } => {
+                format!(
+                    "writer_.bound(::crom::cdr::utf16_length({x}), {b}ULL, {}); writer_.wstring({x});",
+                    literal(what)
+                )
+            }
+            BaseType::WString { .. } => format!("writer_.wstring({x});"),
             BaseType::Nested(_) => format!("{x}.encode(writer_);"),
         }
     }
@@ -449,10 +460,17 @@ impl Generator {
     fn read_elem(base: &BaseType, x: &str, what: &str) -> String {
         match base {
             BaseType::Primitive(_) => format!("reader_.get({x});"),
-            BaseType::String { bound: Some(b) } | BaseType::WString { bound: Some(b) } => {
+            BaseType::String { bound: Some(b) } => {
                 format!("reader_.string({x}); reader_.bound(::crom::cdr::utf8_length({x}), {b}ULL, {});", literal(what))
             }
-            BaseType::String { .. } | BaseType::WString { .. } => format!("reader_.string({x});"),
+            BaseType::String { .. } => format!("reader_.string({x});"),
+            BaseType::WString { bound: Some(b) } => {
+                format!(
+                    "reader_.wstring({x}); reader_.bound(::crom::cdr::utf16_length({x}), {b}ULL, {});",
+                    literal(what)
+                )
+            }
+            BaseType::WString { .. } => format!("reader_.wstring({x});"),
             BaseType::Nested(_) => format!("{x}.decode(reader_);"),
         }
     }
@@ -661,11 +679,6 @@ pub fn generate<S: Source>(registry: &mut Registry<S>, types: &[&str]) -> Result
                 continue;
             }
             let spec = registry.spec(&n)?.clone();
-            for f in &spec.fields {
-                if matches!(f.ty.base, BaseType::WString { .. }) {
-                    return Err(err(&n, format!("field '{}': wstring is not supported by the C++ generator", f.name)));
-                }
-            }
             g.hashes.insert(n.clone(), registry.hash(&n)?.to_string());
             g.specs.insert(n, spec);
         }
@@ -949,8 +962,13 @@ mod tests {
 
     #[test]
     fn what_cannot_be_generated_is_an_error() {
-        let e = generate(&mut registry(), &["b/msg/Wide"]).unwrap_err();
-        assert!(e.to_string().contains("wstring"), "{e}");
+        // A wstring is UTF-8 text in a std::string, UTF-16 on the wire, never borrowed.
+        let wide = generate(&mut registry(), &["b/msg/Wide"]).unwrap();
+        let h = &wide["crom/b/msg/wide.hpp"];
+        assert!(h.contains("  std::string text{};"), "{h}");
+        assert!(h.contains("    writer_.wstring(text);"), "{h}");
+        assert!(h.contains("    reader_.wstring(text);"), "{h}");
+        assert!(h.contains("  using View = Wide;"), "{h}");
         assert!(generate(&mut registry(), &["b/msg/Nope"]).is_err());
         assert!(generate(&mut registry(), &["not a type"]).is_err());
         let mut s = MemorySource::new();

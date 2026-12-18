@@ -35,10 +35,6 @@ pub const FILE: &str = "crom-types.d.ts";
 const SERVICE_PARTS: [&str; 2] = ["Request", "Response"];
 const ACTION_PARTS: [&str; 3] = ["Goal", "Result", "Feedback"];
 
-fn err(interface: &str, message: String) -> Error {
-    Error::Parse { interface: interface.to_string(), line: 0, message }
-}
-
 /// What one name asks for: a message, or a whole service or action and its parts.
 enum Asked {
     Message(String),
@@ -74,11 +70,6 @@ impl Generator {
                 continue;
             }
             let spec = registry.spec(&n)?.clone();
-            for f in &spec.fields {
-                if matches!(f.ty.base, BaseType::WString { .. }) {
-                    return Err(err(&n, format!("field '{}': wstring is not supported in TypeScript", f.name)));
-                }
-            }
             found.push(spec);
         }
         // All or nothing: a type that fails leaves nothing half there.
@@ -261,6 +252,7 @@ mod tests {
             .insert("b/msg/Empty", "")
             .insert("b/msg/Wide", "wstring text")
             .insert("b/msg/HasWide", "Wide inner")
+            .insert("b/msg/Broken", "nowhere/Missing m")
             .insert("b/srv/Do", "int32 x\n---\nbool ok")
             .insert("b/action/Go", "float32 to\n---\nbool done\n---\nfloat32 left");
         Registry::new(s)
@@ -311,18 +303,20 @@ mod tests {
 
     #[test]
     fn what_cannot_be_generated() {
-        let e = generate(&mut registry(), &["b/msg/HasWide"]).unwrap_err().to_string();
-        assert!(e.contains("b/msg/Wide") && e.contains("field 'text': wstring is not supported in TypeScript"), "{e}");
+        // A wstring is a string of JavaScript (UTF-16 already).
+        let wide = generate(&mut registry(), &["b/msg/HasWide"]).unwrap();
+        assert!(wide.contains("\"b/msg/Wide\": { text: string; };"), "{wide}");
+        assert!(generate(&mut registry(), &["b/msg/Broken"]).is_err());
         assert!(generate(&mut registry(), &["b/msg/Missing"]).is_err());
         assert!(generate(&mut registry(), &["nonsense"]).is_err());
         // With all, the rest is there and nothing of what failed.
         let mut skipped = Vec::new();
         let text =
-            generate_all(&mut registry(), &["b/msg/HasWide", "b/msg/Empty"], |n, e| skipped.push(format!("{n}: {e}")))
+            generate_all(&mut registry(), &["b/msg/Broken", "b/msg/Empty"], |n, e| skipped.push(format!("{n}: {e}")))
                 .unwrap();
         assert_eq!(skipped.len(), 1, "{skipped:?}");
         assert!(text.contains("\"b/msg/Empty\": {};"), "{text}");
-        assert!(!text.contains("Wide"), "{text}");
+        assert!(!text.contains("Broken"), "{text}");
     }
 
     #[test]

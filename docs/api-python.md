@@ -64,7 +64,7 @@ A class has `TYPE` and `TYPE_HASH`; instances compare with `==` and print their 
 Assigning to a field that does not exist is an `AttributeError`, so a typo does not pass
 silently. Values are checked when a message is sent: a number that does not fit its type,
 text where a number goes or a sequence longer than its bound is a `crom.Error`, and nothing
-is published. `wstring` fields are not supported yet.
+is published. A `wstring` is a `str`, as a `string` is; on the wire it is UTF-16, as ROS 2 sends it, and its bound counts UTF-16 units.
 
 `message.encode()` gives the bytes ROS 2 puts on the wire, and `Class.decode(data)` reads them.
 

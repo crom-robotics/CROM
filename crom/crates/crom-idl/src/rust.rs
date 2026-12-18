@@ -100,14 +100,6 @@ impl<S: Source> Generator<'_, S> {
         for n in names.map(|t| t.type_name.clone()).collect::<Vec<_>>() {
             if !self.specs.contains_key(&n) {
                 let spec = self.registry.spec(&n)?.clone();
-                for f in &spec.fields {
-                    if matches!(f.ty.base, BaseType::WString { .. }) {
-                        return Err(err(
-                            &n,
-                            format!("field '{}': wstring is not supported by the Rust generator", f.name),
-                        ));
-                    }
-                }
                 self.specs.insert(n, spec);
             }
         }
@@ -120,7 +112,9 @@ impl<S: Source> Generator<'_, S> {
                 return *b;
             }
             let b = specs[name].fields.iter().any(|f| match &f.ty.base {
-                BaseType::String { .. } | BaseType::WString { .. } => true,
+                BaseType::String { .. } => true,
+                // Decoded from UTF-16: never borrowed.
+                BaseType::WString { .. } => false,
                 BaseType::Nested(n) => visit(n, specs, memo),
                 base => is_byte(base) && f.ty.arity != Arity::Single,
             });
@@ -159,7 +153,8 @@ impl<S: Source> Generator<'_, S> {
     fn view_base(&self, base: &BaseType) -> String {
         match base {
             BaseType::Primitive(p) => prim_type(*p).to_string(),
-            BaseType::String { .. } | BaseType::WString { .. } => "&'a str".to_string(),
+            BaseType::String { .. } => "&'a str".to_string(),
+            BaseType::WString { .. } => "::std::string::String".to_string(),
             BaseType::Nested(n) if self.borrows[n] => format!("{}View<'a>", Self::path(n)),
             BaseType::Nested(n) => Self::path(n),
         }
@@ -178,10 +173,15 @@ impl<S: Source> Generator<'_, S> {
     fn write_elem(&self, base: &BaseType, place: &str, value: &str, what: &str) -> String {
         match base {
             BaseType::Primitive(p) => format!("w.{}({value});", prim_type(*p)),
-            BaseType::String { bound: Some(b) } | BaseType::WString { bound: Some(b) } => {
+            BaseType::String { bound: Some(b) } => {
                 format!("w.bound({place}.chars().count(), {b}, \"{what}\")?; w.string(&{place})?;")
             }
-            BaseType::String { .. } | BaseType::WString { .. } => format!("w.string(&{place})?;"),
+            BaseType::String { .. } => format!("w.string(&{place})?;"),
+            // A bound of a wstring counts its UTF-16 units.
+            BaseType::WString { bound: Some(b) } => {
+                format!("w.bound({place}.encode_utf16().count(), {b}, \"{what}\")?; w.wstring(&{place})?;")
+            }
+            BaseType::WString { .. } => format!("w.wstring(&{place})?;"),
             BaseType::Nested(_) => format!("{place}.write(w)?;"),
         }
     }
@@ -208,7 +208,13 @@ impl<S: Source> Generator<'_, S> {
     fn read_elem(&self, base: &BaseType, view: bool, what: &str) -> String {
         match base {
             BaseType::Primitive(p) => format!("r.{}()?", prim_type(*p)),
-            BaseType::String { bound } | BaseType::WString { bound } => {
+            BaseType::WString { bound } => match bound {
+                Some(b) => {
+                    format!("{{ let s = r.wstring()?; r.bound(s.encode_utf16().count(), {b}, \"{what}\")?; s }}")
+                }
+                None => "r.wstring()?".to_string(),
+            },
+            BaseType::String { bound } => {
                 let read = if view { "r.str()?" } else { "r.string()?" };
                 match bound {
                     Some(b) => format!("{{ let s = {read}; r.bound(s.chars().count(), {b}, \"{what}\")?; s }}"),
@@ -224,9 +230,14 @@ impl<S: Source> Generator<'_, S> {
     fn read_elem_into(base: &BaseType, what: &str) -> String {
         match base {
             BaseType::Primitive(p) => format!("*x = r.{}()?;", prim_type(*p)),
-            BaseType::String { bound } | BaseType::WString { bound } => {
+            BaseType::String { bound } => {
                 let check = bound.map_or(String::new(), |b| format!("r.bound(s.chars().count(), {b}, \"{what}\")?; "));
                 format!("{{ let s = r.str()?; {check}x.clear(); x.push_str(s); }}")
+            }
+            BaseType::WString { bound } => {
+                let check =
+                    bound.map_or(String::new(), |b| format!("r.bound(s.encode_utf16().count(), {b}, \"{what}\")?; "));
+                format!("{{ let s = r.wstring()?; {check}*x = s; }}")
             }
             BaseType::Nested(_) => "x.read_into(r)?;".to_string(),
         }
@@ -634,13 +645,12 @@ mod tests {
         let mut r = registry();
         assert!(matches!(generate(&mut r, &["nope/msg/Missing"]), Err(Error::NotFound(_))));
         assert!(matches!(generate(&mut r, &["not a type"]), Err(Error::InvalidTypeName(_))));
-        match generate(&mut r, &["b/msg/UsesWide"]) {
-            Err(Error::Parse { interface, message, .. }) => {
-                assert_eq!(interface, "b/msg/Wide");
-                assert!(message.contains("wstring"), "{message}");
-            }
-            other => panic!("expected a wstring error, got {other:?}"),
-        }
+        // A wstring is a String, written and read as UTF-16, never borrowed by a view.
+        let wide = generate(&mut r, &["b/msg/UsesWide"]).unwrap();
+        assert!(wide.contains("    pub w: ::std::string::String,"), "{wide}");
+        assert!(wide.contains("w.wstring(&self.w)?;"), "{wide}");
+        assert!(wide.contains("r.wstring()?"), "{wide}");
+        assert!(wide.contains("type View<'a> = Wide;"), "nothing to borrow: {wide}");
         match generate(&mut r, &["b/msg/BadDefault"]) {
             Err(Error::Parse { message, .. }) => assert!(message.contains("default value 'abc'"), "{message}"),
             other => panic!("expected a default-value error, got {other:?}"),

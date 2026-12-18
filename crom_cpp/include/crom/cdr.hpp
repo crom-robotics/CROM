@@ -65,6 +65,70 @@ inline std::size_t utf8_length(std::string_view text)
   return cdr::text(text.data(), text.size());
 }
 
+/// The UTF-16 units of a text (UTF-8, already checked by the core's rule), in order: what a
+/// wstring is on the wire. Calls `unit(char16_t)` for each.
+template<typename F>
+void for_each_utf16(std::string_view text, F && unit)
+{
+  for (std::size_t i = 0; i < text.size(); ) {
+    const auto byte = static_cast<unsigned char>(text[i]);
+    const std::size_t extra = byte < 0x80 ? 0 : byte < 0xe0 ? 1 : byte < 0xf0 ? 2 : 3;
+    char32_t point = extra == 0 ? byte : byte & (0x3f >> extra);
+    for (std::size_t k = 1; k <= extra; ++k) {
+      point = (point << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3f);
+    }
+    i += extra + 1;
+    if (point >= 0x10000) {
+      point -= 0x10000;
+      unit(static_cast<char16_t>(0xd800 + (point >> 10)));
+      unit(static_cast<char16_t>(0xdc00 + (point & 0x3ff)));
+    } else {
+      unit(static_cast<char16_t>(point));
+    }
+  }
+}
+
+/// UTF-16 units of a text, for the bound of a wstring.
+inline std::size_t utf16_length(std::string_view text)
+{
+  cdr::text(text.data(), text.size());
+  std::size_t units = 0;
+  for_each_utf16(text, [&units](char16_t) {++units;});
+  return units;
+}
+
+/// Appends UTF-16 units to UTF-8 text; false if they are not UTF-16 (half a pair).
+inline bool append_utf16(const char16_t * units, std::size_t count, std::string & text)
+{
+  for (std::size_t i = 0; i < count; ++i) {
+    char32_t point = units[i];
+    if (point >= 0xd800 && point <= 0xdbff) {
+      if (i + 1 == count || units[i + 1] < 0xdc00 || units[i + 1] > 0xdfff) {
+        return false;
+      }
+      point = 0x10000 + ((point - 0xd800) << 10) + (units[++i] - 0xdc00);
+    } else if (point >= 0xdc00 && point <= 0xdfff) {
+      return false;
+    }
+    if (point < 0x80) {
+      text.push_back(static_cast<char>(point));
+    } else if (point < 0x800) {
+      text.push_back(static_cast<char>(0xc0 | (point >> 6)));
+      text.push_back(static_cast<char>(0x80 | (point & 0x3f)));
+    } else if (point < 0x10000) {
+      text.push_back(static_cast<char>(0xe0 | (point >> 12)));
+      text.push_back(static_cast<char>(0x80 | ((point >> 6) & 0x3f)));
+      text.push_back(static_cast<char>(0x80 | (point & 0x3f)));
+    } else {
+      text.push_back(static_cast<char>(0xf0 | (point >> 18)));
+      text.push_back(static_cast<char>(0x80 | ((point >> 12) & 0x3f)));
+      text.push_back(static_cast<char>(0x80 | ((point >> 6) & 0x3f)));
+      text.push_back(static_cast<char>(0x80 | (point & 0x3f)));
+    }
+  }
+  return true;
+}
+
 /// Bytes of a message read in place (the data of an image, a point cloud...): they borrow
 /// from the message, which must outlive them. Nothing is copied.
 class Bytes
@@ -158,6 +222,14 @@ public:
       fail("a sequence is too long for a message");
     }
     put(static_cast<std::uint32_t>(count));
+  }
+
+  /// A wstring: the count of its UTF-16 units, then each one in four bytes (as ROS 2 puts
+  /// it on the wire). The text is UTF-8, as every string of CROM.
+  void wstring(const std::string & text)
+  {
+    length(utf16_length(text));
+    for_each_utf16(text, [this](char16_t unit) {put(static_cast<std::uint32_t>(unit));});
   }
 
   /// A string: its length counting the terminator, the text and the terminator.
@@ -313,6 +385,26 @@ public:
     cdr::text(start, size);
     text.assign(start, size);
     position_ += length;
+  }
+
+  /// A wstring: UTF-16 units of four bytes each, decoded into UTF-8 text.
+  void wstring(std::string & text)
+  {
+    const std::size_t units = count(4);
+    std::vector<char16_t> code(units);
+    for (auto & unit : code) {
+      std::uint32_t value = 0;
+      get(value);
+      if (value > 0xffff) {
+        fail("a wstring unit that is not UTF-16");
+      }
+      unit = static_cast<char16_t>(value);
+    }
+    text.clear();
+    if (!append_utf16(code.data(), code.size(), text)) {
+      fail("a wstring that is not UTF-16");
+    }
+    cdr::text(text.data(), text.size());
   }
 
   /// A string read in place: it borrows from the message.

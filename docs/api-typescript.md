@@ -70,7 +70,7 @@ add.call({ a: 1n, b: 2n }); // int64 is bigint: { a: 1 } does not compile
 along. What is written (`set`, `reply`, `feedback`, `succeed`...) may leave fields out, inside
 too: they take their defaults. What is read has every field. `MessageOf<'pkg/msg/Name'>`,
 `RequestOf`, `ResponseOf`, `GoalOf`, `ResultOf` and `FeedbackOf` name the types, and the
-constants of `message(type).constants` are literal types. `wstring` is not supported.
+constants of `message(type).constants` are literal types. A `wstring` is a `string`, as a `string` of ROS 2 is; on the wire it is UTF-16, as ROS 2 sends it, and its bound counts UTF-16 units.
 
 ## The answers of the tools
 

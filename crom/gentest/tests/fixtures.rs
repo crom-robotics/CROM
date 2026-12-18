@@ -70,11 +70,8 @@ fn generated_code_matches_ros_for_every_fixture() {
 fn everything_installed_was_generated_or_explicitly_skipped() {
     println!("generated {} types; skipped {:?}", crom_gentest::GENERATED.len(), crom_gentest::SKIPPED);
     assert!(crom_gentest::GENERATED.len() >= 300, "only {} types", crom_gentest::GENERATED.len());
-    // The only reason to skip today is wstring.
-    for (name, reason) in crom_gentest::SKIPPED {
-        assert!(reason.contains("wstring"), "{name}: {reason}");
-    }
-    assert!(crom_gentest::SKIPPED.len() <= 3, "{:?}", crom_gentest::SKIPPED);
+    // Every installed type is generated (wstring too, since D-128).
+    assert!(crom_gentest::SKIPPED.is_empty(), "{:?}", crom_gentest::SKIPPED);
     // Every generated name dispatches, and garbage is an error rather than a panic.
     for name in crom_gentest::GENERATED {
         let r = crom_gentest::check(name, &[0xff, 0xff]).expect("known type");

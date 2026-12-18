@@ -185,6 +185,17 @@ impl<'a, S: Sink> Writer<'a, S> {
         Ok(())
     }
 
+    /// `wstring`: the count of its UTF-16 units, then each one in four bytes (as ROS 2
+    /// puts it on the wire).
+    pub fn wstring(&mut self, s: &str) -> Result<(), MessageError> {
+        text(s.as_bytes())?;
+        self.len(s.encode_utf16().count())?;
+        for unit in s.encode_utf16() {
+            self.out.put(&u32::from(unit).to_le_bytes());
+        }
+        Ok(())
+    }
+
     /// A sequence of `uint8`: length prefix and bytes.
     pub fn bytes(&mut self, b: &[u8]) -> Result<(), MessageError> {
         self.len(b.len())?;
@@ -323,6 +334,22 @@ impl<'a> Reader<'a> {
         self::text(text)
     }
 
+    /// `wstring`: UTF-16 units of four bytes each, decoded (it cannot be borrowed).
+    pub fn wstring(&mut self) -> Result<String, MessageError> {
+        let units = self.u32()? as usize;
+        if units > self.remaining() / 4 {
+            return Err(MessageError("the message is truncated".into()));
+        }
+        let mut code = Vec::with_capacity(units);
+        for _ in 0..units {
+            let unit = self.u32()?;
+            code.push(u16::try_from(unit).map_err(|_| MessageError(format!("{unit:#x} is not a UTF-16 unit")))?);
+        }
+        let s = String::from_utf16(&code).map_err(|_| MessageError("a wstring that is not UTF-16".into()))?;
+        text(s.as_bytes())?;
+        Ok(s)
+    }
+
     /// A sequence of `uint8`, borrowed.
     pub fn bytes(&mut self) -> Result<&'a [u8], MessageError> {
         let len = self.u32()? as usize;
@@ -364,6 +391,30 @@ mod tests {
         w.raw(&[6, 5]);
         w.len(3)?;
         Ok(())
+    }
+
+    // A wstring as ROS 2 puts it: its UTF-16 units, four bytes each, after their count.
+    #[test]
+    fn a_wstring_is_written_and_read_as_ros_2_puts_it() {
+        let mut bytes = Vec::new();
+        let mut w = Writer::new(&mut bytes);
+        w.u8(1);
+        w.wstring("a😀").unwrap();
+        assert!(w.wstring("a\0b").is_err(), "the rule of every text: no NUL");
+        assert_eq!(
+            bytes[4..],
+            [1, 0, 0, 0, 3, 0, 0, 0, 0x61, 0, 0, 0, 0x3d, 0xd8, 0, 0, 0, 0xde, 0, 0],
+            "aligned count of units, then each unit"
+        );
+        let mut r = Reader::new(&bytes).unwrap();
+        assert_eq!(r.u8().unwrap(), 1);
+        assert_eq!(r.wstring().unwrap(), "a😀");
+        // Not a unit, half a pair, more units than bytes: errors, never a panic.
+        for body in [&[1, 0, 0, 0, 0, 0, 1, 0][..], &[1, 0, 0, 0, 0x3d, 0xd8, 0, 0], &[9, 0, 0, 0, 0x61, 0, 0, 0]] {
+            let mut message = HEADER_LE.to_vec();
+            message.extend_from_slice(body);
+            assert!(Reader::new(&message).unwrap().wstring().is_err(), "{body:?}");
+        }
     }
 
     #[test]

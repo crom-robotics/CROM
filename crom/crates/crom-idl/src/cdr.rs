@@ -64,8 +64,6 @@ pub enum Value {
 pub enum CdrError {
     /// The type could not be resolved.
     Idl(Error),
-    /// `wstring` is not supported yet.
-    UnsupportedWString(String),
     /// Missing or unknown encapsulation header.
     BadHeader,
     /// The buffer ends before the value does.
@@ -105,7 +103,6 @@ impl fmt::Display for CdrError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CdrError::Idl(e) => write!(f, "{e}"),
-            CdrError::UnsupportedWString(at) => write!(f, "{at}: wstring is not supported"),
             CdrError::BadHeader => write!(f, "missing or unknown CDR header"),
             CdrError::Truncated { at } => write!(f, "{at}: buffer too short"),
             CdrError::InvalidBool { at } => write!(f, "{at}: invalid boolean"),
@@ -128,6 +125,9 @@ impl From<Error> for CdrError {
 enum Elem {
     Prim(Primitive),
     Str(Option<u64>),
+    // A wstring: UTF-16 units of 4 bytes each, after their count (what ROS 2 puts on the
+    // wire); a bound counts those units.
+    WStr(Option<u64>),
     // The full name of the type, and its fields.
     Struct(String, Vec<(String, Slot)>),
 }
@@ -143,7 +143,7 @@ impl Elem {
     fn min_size(&self) -> usize {
         match self {
             Elem::Prim(p) => p.size(),
-            Elem::Str(_) => 4,
+            Elem::Str(_) | Elem::WStr(_) => 4,
             Elem::Struct(..) => 1,
         }
     }
@@ -303,6 +303,12 @@ impl Bound {
                 // A bound counts characters: up to four bytes each, and the NUL.
                 self.up_to(bound.as_ref()?.checked_mul(4)?.checked_add(1)?);
             }
+            Elem::WStr(bound) => {
+                self.align(4);
+                self.fixed(4);
+                // A bound counts UTF-16 units, of four bytes each.
+                self.up_to(bound.as_ref()?.checked_mul(4)?);
+            }
             Elem::Struct(_, fields) => self.fields(fields)?,
         }
         Some(())
@@ -340,7 +346,7 @@ fn zero_slot(slot: &Slot) -> Value {
 fn zero_elem(elem: &Elem) -> Value {
     match elem {
         Elem::Struct(_, fields) => zero_struct(fields),
-        Elem::Str(_) => Value::String(String::new()),
+        Elem::Str(_) | Elem::WStr(_) => Value::String(String::new()),
         Elem::Prim(p) => match p {
             Primitive::Bool => Value::Bool(false),
             Primitive::Int8 => Value::I8(0),
@@ -365,7 +371,7 @@ fn plan<S: Source>(registry: &mut Registry<S>, type_name: &str, at: &str) -> Res
         let elem = match &f.ty.base {
             BaseType::Primitive(p) => Elem::Prim(*p),
             BaseType::String { bound } => Elem::Str(*bound),
-            BaseType::WString { .. } => return Err(CdrError::UnsupportedWString(at)),
+            BaseType::WString { bound } => Elem::WStr(*bound),
             BaseType::Nested(n) => Elem::Struct(n.clone(), plan(registry, n, &at)?),
         };
         out.push((f.name.clone(), Slot { elem, arity: f.ty.arity }));
@@ -481,6 +487,21 @@ fn write_elem<'a>(w: &mut Writer, elem: &'a Elem, value: &Value, path: &mut Vec<
             w.put_u32(len_u32(s.len() + 1, path)?);
             w.buf.extend_from_slice(s.as_bytes());
             w.buf.push(0);
+            Ok(())
+        }
+        Elem::WStr(bound) => {
+            let Value::String(s) = value else { return Err(mismatch("string")) };
+            text(s.as_bytes()).map_err(|_| CdrError::InvalidString { at: join(path) })?;
+            let units = s.encode_utf16().count();
+            if let Some(b) = bound {
+                if units as u64 > *b {
+                    return Err(CdrError::Length { at: join(path), limit: *b, found: units as u64 });
+                }
+            }
+            w.put_u32(len_u32(units, path)?);
+            for unit in s.encode_utf16() {
+                w.buf.extend_from_slice(&u32::from(unit).to_le_bytes());
+            }
             Ok(())
         }
         Elem::Prim(p) => {
@@ -630,6 +651,16 @@ impl Walk<'_> {
                 }
                 r.take(len, 1, path).map(|_| ())
             }
+            Elem::WStr(_) => {
+                let before = r.pos;
+                let units = r.u32(path)? as usize;
+                if self.pending {
+                    self.found.push(4 + before + (4 - before % 4) % 4);
+                    self.pending = false;
+                }
+                let bytes = units.checked_mul(4).ok_or_else(|| CdrError::Truncated { at: join(path) })?;
+                r.take(bytes, 4, path).map(|_| ())
+            }
             Elem::Prim(p) => self.take(r, p.size(), p.size(), path),
         }
     }
@@ -700,6 +731,26 @@ fn read_elem<'a>(r: &mut Reader<'_>, elem: &'a Elem, path: &mut Vec<&'a str>) ->
                 }
             }
             Ok(Value::String(s.to_string()))
+        }
+        Elem::WStr(bound) => {
+            let units = r.u32(path)? as usize;
+            if let Some(b) = bound {
+                if units as u64 > *b {
+                    return Err(CdrError::Length { at: join(path), limit: *b, found: units as u64 });
+                }
+            }
+            // A count the rest cannot hold is refused before anything is reserved for it.
+            if units > r.remaining() / 4 {
+                return Err(CdrError::Truncated { at: join(path) });
+            }
+            let mut code = Vec::with_capacity(units);
+            for _ in 0..units {
+                let unit = r.u32(path)?;
+                code.push(u16::try_from(unit).map_err(|_| CdrError::InvalidString { at: join(path) })?);
+            }
+            let s = String::from_utf16(&code).map_err(|_| CdrError::InvalidString { at: join(path) })?;
+            text(s.as_bytes()).map_err(|_| CdrError::InvalidString { at: join(path) })?;
+            Ok(Value::String(s))
         }
         Elem::Prim(p) => Ok(match p {
             Primitive::Bool => match r.take(1, 1, path)?[0] {
@@ -1241,16 +1292,53 @@ mod tests {
         assert_eq!(bytes.len(), 12);
     }
 
+    // A wstring as ROS 2 puts it on the wire (rclpy's serialize_message, the same with Zenoh
+    // and Fast DDS): the count of UTF-16 units, then each unit in four bytes.
+    #[test]
+    fn a_wstring_goes_as_utf16_units_of_four_bytes() {
+        let c = one("wstring w");
+        let s = |t: &str| st(vec![Value::String(t.into())]);
+        for (text, wire) in [
+            ("", "00 01 00 00 00 00 00 00"),
+            ("a", "00 01 00 00 01 00 00 00 61 00 00 00"),
+            ("ab", "00 01 00 00 02 00 00 00 61 00 00 00 62 00 00 00"),
+            ("ñ€", "00 01 00 00 02 00 00 00 f1 00 00 00 ac 20 00 00"),
+            ("😀", "00 01 00 00 02 00 00 00 3d d8 00 00 00 de 00 00"),
+        ] {
+            let bytes: Vec<u8> = wire.split(' ').map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
+            assert_eq!(c.encode(&s(text)).unwrap(), bytes, "{text:?}");
+            assert_eq!(c.decode(&bytes).unwrap(), s(text), "{text:?}");
+        }
+        // What Fast DDS pads the message with is not the field's.
+        assert_eq!(c.decode(&[0, 1, 0, 0, 1, 0, 0, 0, 0x61, 0, 0, 0, 0x65, 0x73, 0x3a, 0x3a]).unwrap(), s("a"));
+        // A unit that is not one, half a surrogate pair, a NUL, or more units than bytes: refused.
+        let bad = CdrError::InvalidString { at: "p/msg/M.w".into() };
+        assert_eq!(c.decode(&[0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0]).unwrap_err(), bad);
+        assert_eq!(c.decode(&[0, 1, 0, 0, 1, 0, 0, 0, 0x3d, 0xd8, 0, 0]).unwrap_err(), bad);
+        assert_eq!(c.decode(&[0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]).unwrap_err(), bad);
+        assert_eq!(
+            c.decode(&[0, 1, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x61, 0, 0, 0]).unwrap_err(),
+            CdrError::Truncated { at: "p/msg/M.w".into() }
+        );
+        assert_eq!(c.encode(&s("a\0b")).unwrap_err(), bad);
+        // A bound counts UTF-16 units: an emoji is two.
+        let b = one("wstring<=2 w");
+        assert!(b.encode(&s("😀")).is_ok());
+        assert!(matches!(b.encode(&s("a😀")), Err(CdrError::Length { limit: 2, found: 3, .. })));
+        let three = one("wstring w").encode(&s("abc")).unwrap();
+        assert!(matches!(b.decode(&three), Err(CdrError::Length { limit: 2, found: 3, .. })));
+        // In arrays, sequences and nested types, and big endian too.
+        let seq = one("wstring[] ws\nwstring[2] pair");
+        let v = st(vec![
+            Value::List(vec![Value::String("x".into()), Value::String("😀".into())]),
+            Value::List(vec![Value::String(String::new()), Value::String("y".into())]),
+        ]);
+        assert_eq!(seq.decode(&seq.encode(&v).unwrap()).unwrap(), v);
+        assert_eq!(c.decode(&[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0x61]).unwrap(), s("a"));
+    }
+
     #[test]
     fn construction_errors() {
-        assert_eq!(
-            try_codec(&[("p/msg/M", "wstring w")], "p/msg/M").unwrap_err(),
-            CdrError::UnsupportedWString("p/msg/M.w".into())
-        );
-        assert_eq!(
-            try_codec(&[("p/msg/M", "In i"), ("p/msg/In", "wstring<=3[] w")], "p/msg/M").unwrap_err(),
-            CdrError::UnsupportedWString("p/msg/M.i.w".into())
-        );
         assert_eq!(try_codec(&[], "p/msg/M").unwrap_err(), CdrError::Idl(Error::NotFound("p/msg/M".into())));
         assert_eq!(
             try_codec(&[("p/msg/M", "M[] again")], "p/msg/M").unwrap_err(),
@@ -1263,7 +1351,6 @@ mod tests {
     fn errors_have_readable_text() {
         let texts = [
             CdrError::Idl(Error::NotFound("a/msg/B".into())).to_string(),
-            CdrError::UnsupportedWString("x".into()).to_string(),
             CdrError::BadHeader.to_string(),
             CdrError::Truncated { at: "x".into() }.to_string(),
             CdrError::InvalidBool { at: "x".into() }.to_string(),

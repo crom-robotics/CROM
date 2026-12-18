@@ -145,7 +145,7 @@ with `=`. Field names are kept as they are in the definition. A name that Ada re
 that would clash, gets a suffix: `String_Msg` for a type, `_Field` for a field, `_Const`
 for a constant. `crom generate ada` prints the package of every type it writes. Bounds
 (`<=N`) are checked when a message is sent and when it is received. Floating-point fields
-carry infinities and not-a-number as they come. `wstring` fields are not supported yet.
+carry infinities and not-a-number as they come. A `wstring` is an `Unbounded_String` of UTF-8 text, as a `string` is; on the wire it is UTF-16, as ROS 2 sends it, and its bound counts UTF-16 units.
 
 They are the same messages on the wire as in the other languages and in ROS 2.
 

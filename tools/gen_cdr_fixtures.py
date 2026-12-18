@@ -21,6 +21,8 @@ Leaves are the values in declaration order, comma separated:
   the UTF-8 text, and 'n<count>' before the elements of every sequence.
 
 Usage (inside the Pixi env): python3 tools/gen_cdr_fixtures.py > .../cdr_fixtures.txt
+With type names (`example_interfaces/msg/WString`), only those: to add the cases of new
+types to the file without changing the rest (which depends on what is installed).
 """
 
 import random
@@ -46,10 +48,6 @@ INT_RANGE = {
     'uint64': (0, 2**64 - 1), 'int64': (-2**63, 2**63 - 1),
 }
 TEXTS = ['', 'a', 'frame', 'base_link', 'ñandú €', 'x' * 7, 'with space', 'odom_1234567']
-
-
-class HasWString(Exception):
-    pass
 
 
 def basic(rng, name, mode):
@@ -86,7 +84,12 @@ def gen(rng, t, mode, depth=0):
         v, leaf = basic(rng, t.typename, mode)
         return v, [leaf]
     if isinstance(t, AbstractWString):
-        raise HasWString()
+        # Text as any string (UTF-8 in the leaves), UTF-16 on the wire; one beyond the
+        # basic plane too.
+        s = '' if mode == 0 else rng.choice(TEXTS + ['😀 ok'])
+        if t.has_maximum_size():
+            s = s[:t.maximum_size]
+        return s, ['s' + s.encode('utf-8').hex()]
     if isinstance(t, (UnboundedString, BoundedString)):
         s = '' if mode == 0 else rng.choice(TEXTS)
         if isinstance(t, BoundedString):
@@ -115,21 +118,44 @@ def gen(rng, t, mode, depth=0):
     return values, leaves
 
 
+def has_wstring(t):
+    """Whether a rosidl type holds a wstring, itself or in what it contains."""
+    if isinstance(t, AbstractWString):
+        return True
+    if isinstance(t, (Array, AbstractSequence)):
+        return has_wstring(t.value_type)
+    if isinstance(t, NamespacedType):
+        cls = get_message('/'.join(t.namespaced_name()))
+        return any(has_wstring(st) for st in cls.SLOT_TYPES)
+    return False
+
+
 def emit(rng, name, cls, modes):
+    # Types with a wstring came later: a generator of their own, so that the cases of every
+    # other type stay as they were.
+    if any(has_wstring(st) for st in cls.SLOT_TYPES):
+        rng = random.Random(name)
     for mode in modes:
-        try:
-            msg = cls()
-            leaves = []
-            fill(rng, msg, mode, 0, leaves)
-        except HasWString:
-            print(f'skipped {name}: wstring', file=sys.stderr)
-            return 0
+        msg = cls()
+        leaves = []
+        fill(rng, msg, mode, 0, leaves)
         data = serialize_message(msg)
         print(f'{name}\t{bytes(data).hex()}\t{",".join(leaves)}')
     return len(modes)
 
 
+def only(names):
+    cases = 0
+    for full in names:
+        # Their own generator, as in the whole run: the same lines either way.
+        cases += emit(random.Random(full), full, get_message(full), [0, 1, 2])
+    print(f'{cases} cases', file=sys.stderr)
+
+
 def main():
+    if len(sys.argv) > 1:
+        only(sys.argv[1:])
+        return
     rng = random.Random(20261206)
     cases = 0
     for pkg, names in sorted(get_interfaces().items()):

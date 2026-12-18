@@ -468,25 +468,25 @@ fn generating_cpp_headers() {
 
     // All: what cannot be generated is reported and the rest is done.
     let mut source = interfaces();
-    source.insert("t/msg/Wide", "wstring text");
-    let installed: Vec<String> = ["t/msg/Text", "t/msg/Wide", "t/msg/Point"].iter().map(|s| s.to_string()).collect();
+    source.insert("t/msg/Broken", "int32 count abc");
+    let installed: Vec<String> = ["t/msg/Text", "t/msg/Broken", "t/msg/Point"].iter().map(|s| s.to_string()).collect();
     let mut skipped = Vec::new();
     let done = generate_cpp(source, &installed, &dir, &[], true, |why| skipped.push(why.to_string())).unwrap();
     assert_eq!(done, "t/msg/Text\nt/msg/Point\n");
     assert_eq!(skipped.len(), 1);
-    assert!(skipped[0].starts_with("t/msg/Wide: ") && skipped[0].contains("wstring"), "{skipped:?}");
-    assert!(dir.join("crom/t/msg/text.hpp").exists() && !dir.join("crom/t/msg/wide.hpp").exists());
+    assert!(skipped[0].starts_with("t/msg/Broken: ") && skipped[0].contains("default value"), "{skipped:?}");
+    assert!(dir.join("crom/t/msg/text.hpp").exists() && !dir.join("crom/t/msg/broken.hpp").exists());
 
     // A whole package, and only it: what it contains of other packages is told, not written.
     let mut two = MemorySource::new();
     two.insert("base/msg/Stamp", "int32 sec")
-        .insert("base/msg/Wide", "wstring text")
+        .insert("base/msg/Broken", "int32 count abc")
         .insert("robot/msg/Pose", "base/Stamp stamp\nfloat64 x")
         .insert("robot/msg/Path", "Pose[] poses")
         .insert("robot/srv/Go", "Pose target\n---\nbool ok")
         // What every service contains, as ROS 2 defines it.
         .insert("service_msgs/msg/ServiceEventInfo", "uint8 event_type\nint64 sequence_number");
-    let in_two: Vec<String> = ["base/msg/Stamp", "base/msg/Wide", "robot/msg/Pose", "robot/msg/Path", "robot/srv/Go"]
+    let in_two: Vec<String> = ["base/msg/Stamp", "base/msg/Broken", "robot/msg/Pose", "robot/msg/Path", "robot/srv/Go"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -511,15 +511,15 @@ fn generating_cpp_headers() {
     let depends =
         crom_cli::generate_cpp_package(two.clone(), &in_two, &package_dir, "base", |why| skipped.push(why.to_string()));
     assert_eq!(depends.unwrap(), Vec::<String>::new());
-    assert!(skipped.len() == 1 && skipped[0].starts_with("base/msg/Wide: "), "{skipped:?}");
+    assert!(skipped.len() == 1 && skipped[0].starts_with("base/msg/Broken: "), "{skipped:?}");
     assert!(
-        package_dir.join("crom/base/msg/stamp.hpp").exists() && !package_dir.join("crom/base/msg/wide.hpp").exists()
+        package_dir.join("crom/base/msg/stamp.hpp").exists() && !package_dir.join("crom/base/msg/broken.hpp").exists()
     );
     // A package that is not there, or of which nothing can be made, is an error.
     let err = crom_cli::generate_cpp_package(two.clone(), &in_two, &package_dir, "nowhere", none).unwrap_err();
     assert!(err.contains("no interfaces of 'nowhere' are installed"), "{err}");
-    let only_wide: Vec<String> = vec!["base/msg/Wide".to_string()];
-    let err = crom_cli::generate_cpp_package(two, &only_wide, &package_dir, "base", |_| {}).unwrap_err();
+    let only_broken: Vec<String> = vec!["base/msg/Broken".to_string()];
+    let err = crom_cli::generate_cpp_package(two, &only_broken, &package_dir, "base", |_| {}).unwrap_err();
     assert!(err.contains("none of the interfaces of 'base' can be generated"), "{err}");
     assert_eq!(
         parse(&args(&["generate", "cpp", "--out", "d", "--package", "sensor_msgs"])),
@@ -533,7 +533,7 @@ fn generating_cpp_headers() {
     let done = crom_cli::generate_ada(
         {
             let mut s = interfaces();
-            s.insert("t/msg/Wide", "wstring text");
+            s.insert("t/msg/Broken", "int32 count abc");
             s
         },
         &installed,

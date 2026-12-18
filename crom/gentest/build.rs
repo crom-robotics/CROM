@@ -42,7 +42,7 @@ fn main() {
         }
     }
 
-    // Types the generator refuses (today: those with wstring) are listed, not hidden.
+    // Types the generator refuses (none expected) are listed, not hidden.
     let mut registry = Registry::new(dirs);
     let (mut supported, mut skipped) = (Vec::new(), Vec::new());
     for t in &wanted {

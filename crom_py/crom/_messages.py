@@ -44,6 +44,8 @@ _NUMBERS = {
     'float64': ('d', 8, False, None, None),
 }
 _BYTES = ('uint8', 'byte', 'char')
+# A wstring is text too: on the wire, UTF-16 units of four bytes each.
+_TEXTS = ('string', 'wstring')
 
 _lock = threading.Lock()
 _classes = {}
@@ -71,7 +73,7 @@ class _Field:
             return self.cls()
         if self.base == 'bool':
             return False
-        if self.base == 'string':
+        if self.base in _TEXTS:
             return ''
         return 0 if _NUMBERS[self.base][2] else 0.0
 
@@ -93,7 +95,7 @@ class _Field:
                 return True
             if text in ('false', 'False', '0'):
                 return False
-        elif self.base == 'string':
+        elif self.base in _TEXTS:
             quoted = len(text) >= 2 and text[0] == text[-1] and text[0] in '"\''
             return text[1:-1] if quoted else text
         else:
@@ -288,6 +290,24 @@ def _put_string(writer, field, value, where):
     writer.data.append(0)
 
 
+def _put_wstring(writer, field, value, where):
+    if not isinstance(value, str):
+        _fail(f'{where}: expected a string, got {type(value).__name__}')
+    if '\0' in value:
+        _fail(f'{where}: a string cannot contain a NUL character')
+    try:
+        code = value.encode('utf-16-le')
+    except UnicodeEncodeError:
+        _fail(f'{where}: the string cannot be encoded as UTF-16')
+    units = len(code) // 2
+    # A bound of a wstring counts its UTF-16 units.
+    if field.string_bound is not None and units > field.string_bound:
+        _fail(f'{where}: length {units} exceeds the bound {field.string_bound}')
+    writer.length(units)
+    if units:
+        writer.data.extend(struct.pack(f'<{units}I', *struct.unpack(f'<{units}H', code)))
+
+
 def _put_element(writer, field, value, where):
     if field.base == 'nested':
         if not isinstance(value, field.cls):
@@ -299,6 +319,8 @@ def _put_element(writer, field, value, where):
         writer.data.append(1 if value else 0)
     elif field.base == 'string':
         _put_string(writer, field, value, where)
+    elif field.base == 'wstring':
+        _put_wstring(writer, field, value, where)
     else:
         _put_number(writer, field, value, where)
 
@@ -413,6 +435,23 @@ def _get_string(reader, field, where):
     return value
 
 
+def _get_wstring(reader, field, where):
+    units = reader.count(4)
+    if field.string_bound is not None and units > field.string_bound:
+        _fail(f'{where}: length {units} exceeds the bound {field.string_bound}')
+    start = reader.take(4 * units)
+    values = struct.unpack_from(f'<{units}I', reader.view, start)
+    if any(v > 0xffff for v in values):
+        _fail('a wstring unit that is not UTF-16')
+    try:
+        value = struct.pack(f'<{units}H', *values).decode('utf-16-le')
+    except UnicodeDecodeError:
+        _fail('a wstring that is not UTF-16')
+    if '\0' in value:
+        _fail('a string cannot contain a NUL character')
+    return value
+
+
 def _get_bool(reader):
     byte = reader.view[reader.take(1)]
     if byte > 1:
@@ -427,6 +466,8 @@ def _get_element(reader, field, where):
         return _get_bool(reader)
     if field.base == 'string':
         return _get_string(reader, field, where)
+    if field.base == 'wstring':
+        return _get_wstring(reader, field, where)
     code, size = _NUMBERS[field.base][:2]
     reader.align(size)
     return struct.unpack_from('<' + code, reader.view, reader.take(size))[0]
@@ -435,7 +476,7 @@ def _get_element(reader, field, where):
 def _min_size(field):
     if field.base in _NUMBERS:
         return _NUMBERS[field.base][1]
-    return 4 if field.base == 'string' else 1
+    return 4 if field.base in _TEXTS else 1
 
 
 def _decode_fields(reader, cls):
@@ -576,8 +617,6 @@ def _build(name, description, building):
         '__doc__': f'The ROS 2 message {name}.',
     }
     for field in fields:
-        if field.base == 'wstring':
-            raise Error(Status.TYPE, f"{name}: field '{field.name}': wstring is not supported")
         if field.base == 'nested':
             field.cls = _build(field.nested, description, building)
     for constant in description['types'][name]['constants']:

@@ -50,6 +50,10 @@ package Crom.CDR is
    --  A string: its length counting the terminator, the text and the terminator.
    procedure Put (W : in out Writer; V : Ada.Strings.Unbounded.Unbounded_String);
 
+   --  A wstring: the count of its UTF-16 units, then each one in four bytes (as ROS 2 puts it
+   --  on the wire). The text is UTF-8, as every string of CROM.
+   procedure Put_WString (W : in out Writer; V : Ada.Strings.Unbounded.Unbounded_String);
+
    --  A sequence of bytes: its length and the bytes, in one piece.
    procedure Put (W : in out Writer; V : Crom.Bytes.Buffer);
 
@@ -79,6 +83,9 @@ package Crom.CDR is
    procedure Get (R : in out Reader; V : out Ada.Strings.Unbounded.Unbounded_String);
    procedure Get (R : in out Reader; V : out Crom.Bytes.Buffer);
 
+   --  A wstring: UTF-16 units of four bytes each, decoded into UTF-8 text.
+   procedure Get_WString (R : in out Reader; V : out Ada.Strings.Unbounded.Unbounded_String);
+
    --  The length of a sequence whose elements take at least Min_Size bytes each. A
    --  length the rest of the message cannot hold is refused before anything is reserved.
    procedure Get_Count (R : in out Reader; Min_Size : Positive; Count : out Natural);
@@ -89,6 +96,10 @@ package Crom.CDR is
    --  Number of characters (code points) of a string, which is what bounds count. Raises
    --  Crom.Message_Error if it is not text by the core's rule (UTF-8 without NUL).
    function UTF8_Length (Text : Ada.Strings.Unbounded.Unbounded_String) return Natural;
+
+   --  Number of UTF-16 units of a text, which is what the bound of a wstring counts. Raises
+   --  Crom.Message_Error if it is not text by the core's rule.
+   function UTF16_Length (Text : Ada.Strings.Unbounded.Unbounded_String) return Natural;
 
 private
 

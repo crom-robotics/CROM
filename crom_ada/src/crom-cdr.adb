@@ -182,6 +182,58 @@ package body Crom.CDR is
       Raw (W, Storage_Array'(1 => 0));
    end Put;
 
+   --  The UTF-16 units of a text already checked by the core's rule (UTF-8), in order.
+   procedure For_Each_Unit (Text : String; Unit : not null access procedure (U : Unsigned_16)) is
+      I : Natural := Text'First;
+   begin
+      while I <= Text'Last loop
+         declare
+            Byte  : constant Unsigned_32 := Character'Pos (Text (I));
+            Extra : constant Natural :=
+              (if Byte < 16#80# then 0 elsif Byte < 16#E0# then 1 elsif Byte < 16#F0# then 2 else 3);
+            Point : Unsigned_32 :=
+              (if Extra = 0 then Byte else Byte and Shift_Right (16#3F#, Extra));
+         begin
+            for K in 1 .. Extra loop
+               Point := Shift_Left (Point, 6) or (Character'Pos (Text (I + K)) and 16#3F#);
+            end loop;
+            I := I + Extra + 1;
+            if Point >= 16#1_0000# then
+               Point := Point - 16#1_0000#;
+               Unit (Unsigned_16 (16#D800# + Shift_Right (Point, 10)));
+               Unit (Unsigned_16 (16#DC00# + (Point and 16#3FF#)));
+            else
+               Unit (Unsigned_16 (Point));
+            end if;
+         end;
+      end loop;
+   end For_Each_Unit;
+
+   function UTF16_Length (Text : Unbounded_String) return Natural is
+      Raw     : constant String := To_String (Text);
+      Checked : constant Natural := CDR.Text (Raw'Address, Raw'Length) with Unreferenced;
+      Units   : Natural := 0;
+      procedure Count (U : Unsigned_16) is
+         pragma Unreferenced (U);
+      begin
+         Units := Units + 1;
+      end Count;
+   begin
+      For_Each_Unit (Raw, Count'Access);
+      return Units;
+   end UTF16_Length;
+
+   procedure Put_WString (W : in out Writer; V : Unbounded_String) is
+      Raw : constant String := To_String (V);
+      procedure Put_Unit (U : Unsigned_16) is
+      begin
+         Put (W, Unsigned_32 (U));
+      end Put_Unit;
+   begin
+      Put_Length (W, UTF16_Length (V));
+      For_Each_Unit (Raw, Put_Unit'Access);
+   end Put_WString;
+
    procedure Put (W : in out Writer; V : Crom.Bytes.Buffer) is
    begin
       Put_Length (W, Crom.Bytes.Length (V));
@@ -364,6 +416,81 @@ package body Crom.CDR is
          end;
       end;
    end Get;
+
+   procedure Get_WString (R : in out Reader; V : out Unbounded_String) is
+      Count : Natural;
+      Text  : Unbounded_String;
+
+      procedure Append_Point (Point : Unsigned_32) is
+         procedure Byte (B : Unsigned_32) is
+         begin
+            Append (Text, Character'Val (B));
+         end Byte;
+      begin
+         if Point < 16#80# then
+            Byte (Point);
+         elsif Point < 16#800# then
+            Byte (16#C0# or Shift_Right (Point, 6));
+            Byte (16#80# or (Point and 16#3F#));
+         elsif Point < 16#1_0000# then
+            Byte (16#E0# or Shift_Right (Point, 12));
+            Byte (16#80# or (Shift_Right (Point, 6) and 16#3F#));
+            Byte (16#80# or (Point and 16#3F#));
+         else
+            Byte (16#F0# or Shift_Right (Point, 18));
+            Byte (16#80# or (Shift_Right (Point, 12) and 16#3F#));
+            Byte (16#80# or (Shift_Right (Point, 6) and 16#3F#));
+            Byte (16#80# or (Point and 16#3F#));
+         end if;
+      end Append_Point;
+   begin
+      Get_Count (R, 4, Count);
+      --  Unit by unit, nothing kept but the text: a long one does not fill the stack.
+      declare
+         Left : Natural := Count;
+
+         function Next return Unsigned_32 is
+            U : Unsigned_32;
+         begin
+            Get (R, U);
+            Left := Left - 1;
+            if U > 16#FFFF# then
+               Fail ("a wstring unit that is not UTF-16");
+            end if;
+            return U;
+         end Next;
+      begin
+         while Left > 0 loop
+            declare
+               U : constant Unsigned_32 := Next;
+            begin
+               if U in 16#D800# .. 16#DBFF# then
+                  if Left = 0 then
+                     Fail ("a wstring that is not UTF-16");
+                  end if;
+                  declare
+                     Low : constant Unsigned_32 := Next;
+                  begin
+                     if Low not in 16#DC00# .. 16#DFFF# then
+                        Fail ("a wstring that is not UTF-16");
+                     end if;
+                     Append_Point (16#1_0000# + Shift_Left (U - 16#D800#, 10) + (Low - 16#DC00#));
+                  end;
+               elsif U in 16#DC00# .. 16#DFFF# then
+                  Fail ("a wstring that is not UTF-16");
+               else
+                  Append_Point (U);
+               end if;
+            end;
+         end loop;
+      end;
+      declare
+         Raw     : constant String := To_String (Text);
+         Checked : constant Natural := CDR.Text (Raw'Address, Raw'Length) with Unreferenced;
+      begin
+         V := Text;
+      end;
+   end Get_WString;
 
    procedure Get (R : in out Reader; V : out Crom.Bytes.Buffer) is
       Count : Natural;

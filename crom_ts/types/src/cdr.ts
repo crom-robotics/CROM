@@ -94,7 +94,7 @@ class Field {
   elementDefault(): unknown {
     if (this.base === 'nested') return this.codec!.create();
     if (this.base === 'bool') return false;
-    if (this.base === 'string') return '';
+    if (this.base === 'string' || this.base === 'wstring') return '';
     const n = NUMBERS[this.base]!;
     return n.big ? 0n : 0;
   }
@@ -113,7 +113,7 @@ class Field {
     if (this.base === 'bool') {
       if (['true', 'True', '1'].includes(text)) return true;
       if (['false', 'False', '0'].includes(text)) return false;
-    } else if (this.base === 'string') {
+    } else if (this.base === 'string' || this.base === 'wstring') {
       const quoted = text.length >= 2 && text[0] === text[text.length - 1] && (text[0] === '"' || text[0] === "'");
       return quoted ? text.slice(1, -1) : text;
     } else {
@@ -128,7 +128,7 @@ class Field {
   minSize(): number {
     const n = NUMBERS[this.base];
     if (n) return n.size;
-    return this.base === 'string' ? 4 : 1;
+    return this.base === 'string' || this.base === 'wstring' ? 4 : 1;
   }
 }
 
@@ -309,6 +309,19 @@ function putString(w: Writer, f: Field, value: unknown, where: string): void {
   w.byte(0);
 }
 
+// A wstring: the count of its UTF-16 units, then each one in four bytes (as ROS 2 puts it
+// on the wire). A string of JavaScript is UTF-16 already; a bound counts its units.
+function putWString(w: Writer, f: Field, value: unknown, where: string): void {
+  if (typeof value !== 'string') fail(`${where}: expected a string, got ${kind(value)}`);
+  if (value.includes('\0')) fail(`${where}: a string cannot contain a NUL character`);
+  if (!value.isWellFormed()) fail(`${where}: the string cannot be encoded as UTF-16`);
+  if (f.stringBound !== null && value.length > f.stringBound) {
+    fail(`${where}: length ${value.length} exceeds the bound ${f.stringBound}`);
+  }
+  w.count(value.length);
+  for (let i = 0; i < value.length; i++) w.number('uint32', value.charCodeAt(i));
+}
+
 function putElement(w: Writer, f: Field, value: unknown, where: string): void {
   if (f.base === 'nested') {
     f.codec!.encodeInto(w, value, where);
@@ -317,6 +330,8 @@ function putElement(w: Writer, f: Field, value: unknown, where: string): void {
     w.byte(value ? 1 : 0);
   } else if (f.base === 'string') {
     putString(w, f, value, where);
+  } else if (f.base === 'wstring') {
+    putWString(w, f, value, where);
   } else {
     putNumber(w, f, value, where);
   }
@@ -343,6 +358,24 @@ function getString(r: Reader, f: Field, where: string): string {
   return value;
 }
 
+function getWString(r: Reader, f: Field, where: string): string {
+  const units = r.count(4);
+  if (f.stringBound !== null && units > f.stringBound) {
+    fail(`${where}: length ${units} exceeds the bound ${f.stringBound}`);
+  }
+  const code = new Array<number>(units);
+  for (let i = 0; i < units; i++) {
+    const unit = r.number('uint32') as number;
+    if (unit > 0xffff) fail('a wstring unit that is not UTF-16');
+    code[i] = unit;
+  }
+  let value = '';
+  for (let i = 0; i < units; i += 8192) value += String.fromCharCode(...code.slice(i, i + 8192));
+  if (!value.isWellFormed()) fail('a wstring that is not UTF-16');
+  if (value.includes('\0')) fail('a string cannot contain a NUL character');
+  return value;
+}
+
 function getElement(r: Reader, f: Field, where: string): unknown {
   if (f.base === 'nested') return f.codec!.decodeFrom(r);
   if (f.base === 'bool') {
@@ -351,6 +384,7 @@ function getElement(r: Reader, f: Field, where: string): unknown {
     return byte === 1;
   }
   if (f.base === 'string') return getString(r, f, where);
+  if (f.base === 'wstring') return getWString(r, f, where);
   return r.number(f.base);
 }
 
@@ -492,9 +526,8 @@ export function codecs(description: TypeDescription, known: Map<string, Codec> =
       if (!fields.some((f) => f.name === c.name)) constants[c.name] = constant(c);
     }
     for (const f of fields) {
-      if (f.base === 'wstring') throw new CromError(Status.Type, `${name}: field '${f.name}': wstring is not supported`);
       if (f.base === 'nested') f.codec = build(f.nested!, building);
-      else if (f.base !== 'bool' && f.base !== 'string' && !NUMBERS[f.base]) {
+      else if (f.base !== 'bool' && f.base !== 'string' && f.base !== 'wstring' && !NUMBERS[f.base]) {
         throw new CromError(Status.Type, `${name}: field '${f.name}': unknown type ${f.base}`);
       }
     }
