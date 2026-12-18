@@ -2173,6 +2173,9 @@ fn a_failed_change_goes_down_the_chain_of_fallbacks() {
     crom::manage::transition(&domain, "/camera", crom::Transition::Shutdown, Duration::from_secs(2)).unwrap();
     ask_mode(&domain, 1, "blind");
     mode_is(&domain, 1, "blind");
+    // Who sees the mode finds it in the history already: it is written there first.
+    let last = crom::modes::history(&domain).pop().expect("a history");
+    assert_eq!((last.to.as_str(), last.phase), ("blind", crom::modes::Phase::Reached));
     ask_mode(&domain, 2, "nominal");
     let s = mode_is(&domain, 2, "blind");
     assert!(s.cause.starts_with("failed going to nominal: /camera"), "{}", s.cause);

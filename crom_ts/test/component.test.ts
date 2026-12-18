@@ -260,3 +260,76 @@ test('a run that starts unconfigured is taken to work from outside, its code for
   );
   node.close();
 });
+
+test('activities: named runs of one component at once, each at its rate, following its life', async () => {
+  const base = new Component('ts_base');
+  let plans = 0;
+  let commands = 0;
+  let done = false;
+  const until = async (what: () => boolean, why: string) => {
+    for (let i = 0; i < 300 && !what(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert(what(), why);
+  };
+  // The main run drives the life cycle: inactive until it is taken to work from outside.
+  const plan = base.run({ hz: 20, start: 'inactive', onTransition: () => true }, (cycle) => {
+    plans++;
+    if (plans === 6) {
+      done = true;
+      cycle.stop();
+    }
+  });
+  const control = base.run({ hz: 200, name: 'control' }, (cycle) => {
+    commands++;
+    if (done) cycle.stop();
+  });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(commands, 0, 'no step of an activity while the component is not active');
+  // Not twice with one name, and an activity has no life cycle of its own.
+  await assert.rejects(base.run({ hz: 10, name: 'control' }, () => undefined), (e: unknown) => e instanceof CromError);
+  await assert.rejects(
+    base.run({ hz: 10, name: 'other', start: 'inactive' }, () => undefined),
+    (e: unknown) => e instanceof CromError && e.status === Status.Argument,
+  );
+  await assert.rejects(base.run({ hz: 10, name: 'not a name' }, () => undefined), (e: unknown) => e instanceof CromError);
+  assert.equal(await lifecycleSet('/ts_base', 'activate'), 0);
+  const [planned, controlled] = await Promise.all([plan, control]);
+  assert.equal(planned.steps, 6);
+  // Six plans at 20 Hz are about 0.3 s: tens of commands at 200 Hz, all in Node's thread.
+  assert(controlled.steps > 20, `${controlled.steps} commands`);
+  await until(() => commands === controlled.steps, 'the steps counted');
+  base.close();
+});
+
+test('a group: a follower lives where the main run of its leader takes it', async () => {
+  const leader = new Component('ts_leader');
+  const follower = new Component('ts_follower');
+  assert.throws(() => follower.follow({} as never), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
+  follower.follow(leader);
+  const seen: string[] = [];
+  let led = 0;
+  let followed = 0;
+  const leading = leader.run(
+    { hz: 50, start: 'unconfigured', onTransition: (t) => (seen.push(t), true) },
+    (cycle) => {
+      led++;
+      if (led === 10) cycle.stop();
+    },
+  );
+  const following = follower.run({ hz: 50 }, (cycle) => {
+    followed++;
+    if (led >= 10) cycle.stop();
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(follower.state, 'unconfigured');
+  assert.equal(followed, 0);
+  assert.equal(await lifecycleSet('/ts_leader', 'configure'), 0);
+  assert.equal(follower.state, 'inactive');
+  assert.equal(await lifecycleSet('/ts_leader', 'activate'), 0);
+  await Promise.all([leading, following]);
+  assert.deepEqual(seen, ['configure', 'activate']);
+  assert(followed > 0, 'the follower worked once its leader did');
+  // A follower has no life cycle of its own to drive by hand.
+  assert.throws(() => follower.transition('configure'), (e: unknown) => e instanceof CromError);
+  follower.close();
+  leader.close();
+});

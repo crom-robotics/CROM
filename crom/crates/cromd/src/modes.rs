@@ -406,7 +406,7 @@ impl Keeper {
                 self.supervision.want(self.table.mode(to).map(|m| m.active.clone()));
                 self.status.reached = Some(to.to_string());
                 self.status.phase = Phase::Reached;
-                self.write_status();
+                self.ended(from.as_deref(), to, &cause, took, &[]);
                 // The cycles see it at their next step: what they computed is of another mode.
                 // Never for the same mode again (asked again, or a failure that fell back to it).
                 if self.told.as_deref() != Some(to) {
@@ -415,7 +415,6 @@ impl Keeper {
                     }
                     self.told = Some(to.to_string());
                 }
-                self.say(from.as_deref(), to, &cause, Phase::Reached, took, &[]);
                 // The rules wait while it settles; a topic watched again is watched from then.
                 self.settled = Instant::now() + self.table.settle;
                 let settled = self.settled;
@@ -431,8 +430,7 @@ impl Keeper {
                 self.status.reached = None;
                 self.status.phase = Phase::Failed;
                 self.status.missing.clone_from(&detail);
-                self.write_status();
-                self.say(from.as_deref(), to, &cause, Phase::Failed, took, &detail);
+                self.ended(from.as_deref(), to, &cause, took, &detail);
                 if to != self.table.safe {
                     let fallback = self.table.fallback_of(to).to_string();
                     self.go(&fallback, format!("failed going to {to}: {why}"));
@@ -502,6 +500,13 @@ impl Keeper {
                 Err(e) => format!("{c}: {e}"),
             })
             .collect()
+    }
+
+    // A change that ended, as `self.status` says: into the history first, then the status, so
+    // that whoever sees the status finds its entry in the history.
+    fn ended(&mut self, from: Option<&str>, to: &str, cause: &str, took: Duration, detail: &[String]) {
+        self.say(from, to, cause, self.status.phase, took, detail);
+        self.write_status();
     }
 
     fn write_status(&self) {

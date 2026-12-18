@@ -105,6 +105,21 @@ simply made. `component.state` says where it is. `component.transition(name, cod
 one by hand, for programs without cycles and for tests: the code runs at once there, so it
 cannot be `async`.
 
+### Activities and groups
+
+A component may run several ways at once: `run({ hz, name: 'plan' }, step)` is an activity,
+cycles of the component besides its main ones, with their own rate and their line in
+`crom ps` (`/base:plan`). They follow the life cycle the main run drives, so `start` and
+`onTransition` go to the main run. Their steps, like every step, run in the thread of Node,
+one after another: what one decides and another uses is a plain variable, with no lock and
+no mailbox. This is `activities_ts` in `crom_examples`.
+
+`component.follow(leader)` makes the life cycle of `leader` its own too: components of one
+process configured, activated and shut down as one. The code of the members goes in the
+`onTransition` of the leader (no thread of CROM calls JavaScript, so there is no code of a
+follower to call from it); `group_ts` in `crom_examples` does it in order, and takes back
+the ones that went up when one refuses.
+
 SIGINT and SIGTERM end every run in order (`handleSignals: false` leaves them alone); a
 second one ends the process as usual. A component closes what it made with it, and the
 components still open are closed when the process ends, so what they had in the domain

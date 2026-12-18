@@ -100,6 +100,7 @@ const componentTransition = lib.func(
   'int crom_component_transition(void *, int32_t, crom_on_transition_t *, void *, _Out_ bool *)',
 );
 const componentState = lib.func('int crom_component_state(void *, _Out_ int32_t *)');
+const componentFollow = lib.func('int crom_component_follow(void *, void *)');
 const transitionFail = lib.func('int crom_transition_fail(const char *)');
 const connectIn = lib.func('int crom_connect_in(void *, const char *, const char *, void *, _Out_ void **)');
 const connectOut = lib.func('int crom_connect_out(void *, const char *, const char *, void *, _Out_ void **)');
@@ -114,6 +115,7 @@ const inTake = lib.func('int crom_in_take(void *, _Out_ void **, _Out_ size_t *,
 const outSet = lib.func('int crom_out_set(void *, const uint8_t *, size_t, void *)');
 const scheduleHz = lib.func('int crom_schedule_hz(double, _Out_ crom_schedule_t *)');
 const cycleCreate = lib.func('int crom_cycle_create(void *, const crom_schedule_t *, _Out_ void **)');
+const cycleCreateNamed = lib.func('int crom_cycle_create_named(void *, const char *, const crom_schedule_t *, _Out_ void **)');
 const bridgeStart = lib.func('int crom_bridge_start(void *, void **, size_t, _Out_ void **)');
 const bridgeNext = lib.func('int crom_bridge_next(void *, int64_t, _Out_ crom_tick_t *, _Out_ void **)');
 const bridgeDone = lib.func('int crom_bridge_done(void *, bool, bool)');
@@ -293,6 +295,11 @@ export interface RunOptions {
   maxCycles?: number;
   /** The inputs the cycle takes a picture of: each step sees what they held when it began. */
   inputs?: Input[];
+  /** An activity: cycles of the component besides its main ones, with this name (letters,
+   * digits and '_'), their own rate and their line in `crom ps` (/component:name). Several
+   * run at once, each step in the thread of Node. They follow the life cycle the main run
+   * (or the leader) drives, so `start` and `onTransition` are for the main run. */
+  name?: string;
   /** The state it starts in (active if not given): one that starts unconfigured or
    * inactive waits to be taken further (`crom lifecycle set`). */
   start?: Exclude<State, 'finalized'>;
@@ -457,6 +464,9 @@ export class Component {
     check(scheduleHz(options.hz, schedule));
     schedule['handle_signals'] = false;
     if (options.maxCycles !== undefined) schedule['max_cycles'] = options.maxCycles;
+    if (options.name !== undefined && (options.start !== undefined || options.onTransition !== undefined)) {
+      throw new CromError(Status.Argument, `${options.name}: an activity follows the life cycle of the main run; start and onTransition are for it`);
+    }
     if (options.start !== undefined) {
       if (!(options.start in STATES) || options.start === ('finalized' as string)) {
         throw new CromError(Status.Argument, `start: '${String(options.start)}' is unconfigured, inactive or active`);
@@ -469,7 +479,8 @@ export class Component {
     // Told of every transition only with code for them: otherwise the core makes them.
     schedule['managed'] = options.onTransition !== undefined;
     const cycleOut: unknown[] = [null];
-    check(cycleCreate(this.handle, schedule, cycleOut));
+    if (options.name === undefined) check(cycleCreate(this.handle, schedule, cycleOut));
+    else check(cycleCreateNamed(this.handle, text(options.name, 'the name of the activity'), schedule, cycleOut));
     const inputs = given.map((i) => i.handle);
     const bridgeOut: unknown[] = [null];
     check(bridgeStart(cycleOut[0], inputs.length ? inputs : null, inputs.length, bridgeOut));
@@ -528,6 +539,17 @@ export class Component {
       }
     }
     throw thrown;
+  }
+
+  /** Makes the life cycle of `leader` its own too: components of one process configured,
+   * activated and shut down as one. Its runs then follow where the main run of the leader
+   * takes it. Before it runs. Its code for the transitions goes in the leader's
+   * `onTransition` (no thread of CROM calls JavaScript, D-120). */
+  follow(leader: Component): void {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
+    if (!(leader instanceof Component)) throw new CromError(Status.Argument, 'a component follows a Component');
+    if (!leader.handle) throw new CromError(Status.Closed, `${leader.name} is closed`);
+    check(componentFollow(this.handle, leader.handle));
   }
 
   /** Where it is in its life: what its cycles last made of it (unconfigured before they
