@@ -282,13 +282,15 @@ fn activities_cooperate_through_a_shared_state_and_a_mailbox() {
         (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
 
     let mut plan = c.activity("plan", every(3)).unwrap();
-    plan.step((target.writer().unwrap(), events.sender()), |ctx, (target, events)| {
+    // It counts its own steps: on a busy machine a cycle a slow step ran over is skipped.
+    let planned = AtomicU64::new(0);
+    plan.step((target.writer().unwrap(), events.sender()), move |ctx, (target, events)| {
         *target.write() = pair(ctx.cycle());
         target.publish()?;
         if ctx.cycle() % 10 == 0 {
             events.send(&Pair { a: ctx.cycle(), b: 0, note: "stop".into() })?;
         }
-        if ctx.cycle() >= 100 {
+        if planned.fetch_add(1, Ordering::SeqCst) + 1 == 100 {
             ctx.stop();
         }
         Ok(())
@@ -319,8 +321,7 @@ fn activities_cooperate_through_a_shared_state_and_a_mailbox() {
             .unwrap();
     }
     let reports = crom::run(&c, vec![plan, control]).unwrap();
-    // Plan stops at its cycle 100: a cycle a slow step ran over is skipped, not a step.
-    assert_eq!(reports[0].steps + reports[0].skipped, 100, "{:?}", reports[0]);
+    assert_eq!(reports[0].steps, 100, "{:?}", reports[0]);
     assert_eq!(changed_inside.load(Ordering::SeqCst), 0, "a shared value changed inside a step");
     assert!(steady.load(Ordering::SeqCst) > 0);
     // Ten notices sent; the last may arrive after control ended.

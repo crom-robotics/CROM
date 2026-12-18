@@ -152,8 +152,8 @@ fn activities_run_in_their_own_threads_and_end_together() {
             if slow.fetch_add(1, Ordering::SeqCst) == 0 {
                 threads.lock().unwrap().push(std::thread::current().id());
             }
-            // The slow one ends the run after a while; the fast one ends with it.
-            if ctx.cycle() >= 5 {
+            // The slow one ends the run after five steps; the fast one ends with it.
+            if slow.load(Ordering::SeqCst) == 5 {
                 ctx.stop();
             }
             Ok(())
@@ -165,8 +165,7 @@ fn activities_run_in_their_own_threads_and_end_together() {
     let reports = crom::run(&c, vec![a, b]).unwrap();
     assert_eq!(reports.len(), 2);
     assert_eq!((reports[0].stop, reports[1].stop), (Stop::Together, Stop::Step));
-    // It stops at its cycle 5: a cycle a slow step ran over is skipped, not a step.
-    assert_eq!(reports[1].steps + reports[1].skipped, 5, "{reports:?}");
+    assert_eq!(reports[1].steps, 5, "{reports:?}");
     assert!(reports[0].steps > reports[1].steps * 5, "{reports:?}");
     // Each in a thread of its own, none of them this one.
     let threads = threads.lock().unwrap();

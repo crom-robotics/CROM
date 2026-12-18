@@ -281,6 +281,48 @@ fn a_component_with_cycles_switches_between_two_cycles_never_inside_a_step() {
 }
 
 #[test]
+fn the_ports_of_an_activity_are_pointed_elsewhere_while_it_runs_never_inside_a_step() {
+    // The same for an activity (D-87) run with crom::run: its ports are its own, and a remap
+    // from outside lands between two of its steps.
+    let t = TestDomain::new();
+    let mut talkers = t.component("talkers");
+    let mut a = talkers.connect_out::<Text>("/a").unwrap();
+    let mut b = talkers.connect_out::<Text>("/b").unwrap();
+    a.set(&text("a")).unwrap();
+    b.set(&text("b")).unwrap();
+    let domain = t.domain();
+    let switched = Arc::new(AtomicBool::new(false));
+    let s = switched.clone();
+    let runner = std::thread::spawn(move || {
+        let mut c = Component::builder("doer").domain(domain).interfaces(interfaces()).build().unwrap();
+        let input = c.connect::<Text>("/a").unwrap();
+        let out = c.connect_out::<Text>("/echo").unwrap();
+        let mut work = c.activity("work", Schedule::hz(200.0).unwrap().handle_signals(false)).unwrap();
+        work.step((input, out), move |ctx, (input, out)| {
+            let before = input.topic().to_string();
+            let value = input.get()?.cloned();
+            std::thread::sleep(Duration::from_millis(3));
+            assert_eq!(input.topic(), before, "switched inside a step");
+            if let Some(v) = value {
+                out.set(&v)?;
+                if v.0 == "b" && out.topic() == "/echo2" {
+                    s.store(true, Ordering::SeqCst);
+                    ctx.stop();
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        crom::run(&c, vec![work]).unwrap();
+    });
+    wait_for("the activity runs", || ports_of(&t, "/doer").len() == 2);
+    let done = remote::remap(&t.domain(), "/doer", &[("/a", "/b"), ("/echo", "/echo2")], None, WAIT).unwrap();
+    assert_eq!(done.len(), 2);
+    runner.join().unwrap();
+    assert!(switched.load(Ordering::SeqCst));
+}
+
+#[test]
 fn all_or_nothing_a_rule_that_cannot_be_done_undoes_the_others() {
     let t = TestDomain::new();
     let mut other = t.component("other");
