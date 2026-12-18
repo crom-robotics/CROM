@@ -264,7 +264,9 @@ fn a_component_with_an_explicit_domain_does_not_start_a_daemon() {
 #[test]
 fn the_daemon_waits_for_a_router_that_comes_later() {
     let mut world = World::new();
-    world.component("early", 6.0, &[]);
+    // It lives as long as the test may wait (the router may be reached seconds after it
+    // appears, Zenoh tries again ever more slowly); the world ends it.
+    world.component("early", TIMEOUT.as_secs_f64(), &[]);
     eventually("the daemon", || world.daemon_running().then_some(()));
     std::thread::sleep(Duration::from_millis(1500));
     // The router appears now: the component reaches the graph without anybody restarting anything.
