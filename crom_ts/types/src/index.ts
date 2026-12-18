@@ -18,3 +18,17 @@
 export { CromError, Status } from './errors.ts';
 export { Codec, codecs } from './cdr.ts';
 export type { ConstantDescription, FieldDescription, Message, TypeDescription } from './cdr.ts';
+export type {
+  Actions,
+  ConstantsOf,
+  Draft,
+  FeedbackOf,
+  GoalOf,
+  MessageConstants,
+  MessageOf,
+  Messages,
+  RequestOf,
+  ResponseOf,
+  ResultOf,
+  Services,
+} from './maps.ts';

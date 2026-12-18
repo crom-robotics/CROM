@@ -15,7 +15,7 @@
 // Message types, from the definitions installed, as the core describes them: no generation
 // step, as in Python. The codec itself is @crom/types, which a browser can use too.
 
-import { Codec, codecs, type TypeDescription } from '@crom/types';
+import { Codec, codecs, type ConstantsOf, type MessageOf, type TypeDescription } from '@crom/types';
 import { check, lib, taken, text } from './lib.ts';
 
 const describeType = lib.func('int crom_describe_type(const char *, _Out_ void **)');
@@ -28,9 +28,10 @@ export function describe(rosType: string): TypeDescription {
   return JSON.parse(taken(out[0])) as TypeDescription;
 }
 
-/** The codec of an installed type, `package/msg/Name`: one per type. */
-export function message(rosType: string): Codec {
+/** The codec of an installed type, `package/msg/Name`: one per type. Typed if the type
+ * was generated (`crom generate ts`). */
+export function message<K extends string>(rosType: K): Codec<MessageOf<K>, ConstantsOf<K>> {
   const ready = known.get(rosType);
-  if (ready && ready.hash) return ready;
-  return codecs(describe(rosType), known);
+  if (ready && ready.hash) return ready as unknown as Codec<MessageOf<K>, ConstantsOf<K>>;
+  return codecs(describe(rosType), known) as unknown as Codec<MessageOf<K>, ConstantsOf<K>>;
 }

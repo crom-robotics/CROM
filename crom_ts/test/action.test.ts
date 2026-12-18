@@ -135,6 +135,7 @@ test('bad uses are refused with the cause', async () => {
   for (const timeout of [0, -2, Number.NaN]) {
     await assert.rejects(client.ask({ order: 1 }, { timeout }), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
   }
+  // @ts-expect-error a wrong goal: the types refuse it, and so does the codec at run time
   await assert.rejects(client.ask({ order: 'x' }), (e: unknown) => e instanceof CromError && e.status === Status.Message);
   const started = Date.now();
   const pending = client.ask({ order: 1 }, { timeout: 0.3 });

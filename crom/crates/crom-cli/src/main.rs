@@ -239,6 +239,14 @@ fn run() -> Result<(), String> {
             })?;
             print!("{done}");
         }
+        Command::GenerateTs { out, types, all } => {
+            let dirs = ShareDirs::from_env();
+            let installed = crom_cli::installed_interfaces(&dirs);
+            let done = crom_cli::generate_ts(dirs, &installed, std::path::Path::new(&out), &types, all, |why| {
+                eprintln!("crom: skipped {why}")
+            })?;
+            print!("{done}");
+        }
         Command::Trace { action, seconds, file, machine } => {
             use crom_cli::trace;
             let recording = matches!(action, TraceAction::Record { .. });

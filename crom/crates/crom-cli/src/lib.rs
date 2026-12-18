@@ -507,6 +507,15 @@ pub enum Command {
         /// Every installed interface that can be generated.
         all: bool,
     },
+    /// `generate ts --out <dir> (<type>... | --all)`
+    GenerateTs {
+        /// Directory `crom-types.d.ts` is written to.
+        out: String,
+        /// Types asked for (messages, or whole services and actions); empty with `all`.
+        types: Vec<String>,
+        /// Every installed interface that can be generated.
+        all: bool,
+    },
     /// `trace stats|gantt|hist|record ...`
     Trace {
         /// What to do with the trace.
@@ -762,7 +771,9 @@ fn command_of(p: &grammar::Parsed<'_>) -> Result<Command, String> {
                 None if all != types.is_empty() => return Err("generate needs either type names or --all".to_string()),
                 None if p.has("--quiet") => return Err("generate: --quiet goes with --package".to_string()),
                 None if *language == "cpp" => Command::GenerateCpp { out, types, all },
-                None => Command::GenerateAda { out, types, all },
+                None if *language == "ada" => Command::GenerateAda { out, types, all },
+                None if *language == "ts" => Command::GenerateTs { out, types, all },
+                None => return Err(format!("generate: unknown language '{language}' (cpp, ada or ts)")),
             }
         }
         ["bag", "info"] => Command::BagInfo { file: first() },
@@ -969,6 +980,31 @@ pub fn generate_ada<S: Source>(
         }
     }
     Ok(done)
+}
+
+/// `crom generate ts`: writes `crom-types.d.ts` with the TypeScript types of `types` (or,
+/// with `all`, of every installed interface that can be generated) into `out`. Returns its
+/// path; with `all`, what cannot be generated is reported to `skipped`.
+pub fn generate_ts<S: Source>(
+    source: S,
+    installed: &[String],
+    out: &std::path::Path,
+    types: &[String],
+    all: bool,
+    mut skipped: impl FnMut(&str),
+) -> Result<String, String> {
+    let mut registry = Registry::new(source);
+    let text = if all {
+        let names: Vec<&str> = installed.iter().map(String::as_str).collect();
+        crom_idl::ts::generate_all(&mut registry, &names, |_, e| skipped(&e.to_string()))
+    } else {
+        let names: Vec<&str> = types.iter().map(String::as_str).collect();
+        crom_idl::ts::generate(&mut registry, &names)
+    }
+    .map_err(|e| e.to_string())?;
+    let path =
+        crom_idl::ts::write_to_dir(out, &text).map_err(|e| format!("cannot write into {}: {e}", out.display()))?;
+    Ok(format!("{}\n", path.display()))
 }
 
 /// Every installed interface by its own name: messages, services and actions, whole.

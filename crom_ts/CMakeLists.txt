@@ -99,13 +99,32 @@ install(DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/vendor/typescript-5.9.3/package/
 install(FILES types_min/node-min.d.ts DESTINATION share/${PROJECT_NAME}/types)
 
 if(BUILD_TESTING)
+  find_package(crom REQUIRED)
+  if(NOT CROM_EXECUTABLE)
+    message(FATAL_ERROR "the crom command was not found: it generates the types of the tests")
+  endif()
+  # The types of every installed interface (`crom generate ts --all`): all of them compile,
+  # and the tests check them against what the codec decodes.
+  set(generated ${CMAKE_CURRENT_BINARY_DIR}/test_types)
+  add_custom_target(crom_ts_test_types
+    COMMAND ${CROM_EXECUTABLE} generate ts --all --out ${generated} > ${generated}.txt 2> ${generated}.skipped
+    BYPRODUCTS ${generated}/crom-types.d.ts
+    COMMENT "TypeScript types of every installed interface"
+    VERBATIM)
   # The tests, compiled beside the packages and run with the test runner of Node.
+  set(config ${CMAKE_CURRENT_BINARY_DIR}/test_tsconfig.json)
+  file(WRITE ${config} "{
+  \"extends\": \"${CMAKE_CURRENT_SOURCE_DIR}/test/tsconfig.json\",
+  \"compilerOptions\": { \"outDir\": \"${CMAKE_CURRENT_BINARY_DIR}/test\", \"baseUrl\": \"${OUT}\" },
+  \"include\": [\"${CMAKE_CURRENT_SOURCE_DIR}/test/*.ts\", \"${CMAKE_CURRENT_SOURCE_DIR}/node/src/node.d.ts\",
+    \"${generated}/crom-types.d.ts\"]
+}
+")
   add_custom_command(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test/messages.test.js
-    COMMAND ${NODE_EXECUTABLE} ${TSC} -p ${CMAKE_CURRENT_SOURCE_DIR}/test/tsconfig.json
-      --outDir ${CMAKE_CURRENT_BINARY_DIR}/test --baseUrl ${OUT}
+    COMMAND ${NODE_EXECUTABLE} ${TSC} -p ${config}
     # On the target, not on its files: the rules that make them would run twice at once.
-    DEPENDS ${TEST_SOURCES} crom_ts
+    DEPENDS ${TEST_SOURCES} ${generated}/crom-types.d.ts crom_ts crom_ts_test_types
     COMMENT "crom_ts tests"
     VERBATIM)
   add_custom_target(crom_ts_tests ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/test/messages.test.js)
@@ -116,7 +135,7 @@ if(BUILD_TESTING)
     COMMAND ${NODE_EXECUTABLE} --test --test-reporter=junit --test-reporter-destination=${RESULT}
       --test-reporter=spec --test-reporter-destination=stdout
       ${CMAKE_CURRENT_BINARY_DIR}/test/*.test.js
-    ENV NODE_PATH=${OUT}
+    ENV NODE_PATH=${OUT} CROM_TS_TEST_TYPES=${generated}/crom-types.d.ts
     TIMEOUT 300)
 endif()
 

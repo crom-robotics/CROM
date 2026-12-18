@@ -33,6 +33,7 @@ mod registry;
 pub mod rust;
 pub mod sha256;
 mod spec;
+pub mod ts;
 mod typedesc;
 
 pub use error::Error;

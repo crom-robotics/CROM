@@ -15,7 +15,7 @@
 // Actions (D-120): a server pursues one goal at a time in its step, never waiting; a
 // client sends a goal and looks at it in its step, or asks and gets a Promise of the end.
 
-import { CromError, Status, type Codec, type Message } from '@crom/types';
+import { CromError, Status, type Codec, type Draft, type Message } from '@crom/types';
 import { check, copied, koffi, lib } from './lib.ts';
 
 const BytesFn = koffi.proto('void crom_bytes_fn(const uint8_t *data, size_t len, void *user)');
@@ -49,9 +49,9 @@ const ENDS = { succeeded: 4, canceled: 5, aborted: 6 } as const;
 /** How a goal ended. */
 export type End = keyof typeof ENDS;
 /** How a goal ended, and its result. */
-export interface Outcome {
+export interface Outcome<R = Message> {
   status: End;
-  result: Message;
+  result: R;
 }
 
 function endOf(code: number): End {
@@ -59,16 +59,16 @@ function endOf(code: number): End {
 }
 
 /** The codecs of an action: `<type>_Goal`, `_Result` and `_Feedback`. */
-export interface ActionCodecs {
-  goal: Codec;
-  result: Codec;
-  feedback: Codec;
+export interface ActionCodecs<G = Message, R = Message, F = Message> {
+  goal: Codec<G>;
+  result: Codec<R>;
+  feedback: Codec<F>;
 }
 
 /** How a server takes goals. */
-export interface ServeActionOptions {
+export interface ServeActionOptions<G = Message> {
   /** Which goals it takes: the others are rejected and never reach the step. */
-  accept?: (goal: Message) => boolean;
+  accept?: (goal: G) => boolean;
   /** A goal that arrives while another is pursued: it comes next and the server is told
    * to stop ('replace', the default), it waits its turn ('queue'), or it is rejected. */
   whenBusy?: keyof typeof BUSY;
@@ -76,16 +76,16 @@ export interface ServeActionOptions {
 
 /** Serves an action, one goal at a time: in each step goal() gives the goal to work on,
  * and feedback() or succeed(), abort(), canceled() say how it goes. */
-export class ActionServer {
+export class ActionServer<G = Message, R = Message, F = Message> {
   readonly name: string;
   /** @internal */ handle: unknown;
-  private readonly codecs: ActionCodecs;
-  private readonly accept: ((goal: Message) => boolean) | undefined;
-  private current: Message | undefined;
+  private readonly codecs: ActionCodecs<G, R, F>;
+  private readonly accept: ((goal: G) => boolean) | undefined;
+  private current: G | undefined;
   private fresh = false;
 
   /** @internal */
-  constructor(component: unknown, name: string, type: string, codecs: ActionCodecs, options: ServeActionOptions) {
+  constructor(component: unknown, name: string, type: string, codecs: ActionCodecs<G, R, F>, options: ServeActionOptions<G>) {
     const busy = options.whenBusy ?? 'replace';
     if (!(busy in BUSY)) throw new CromError(Status.Argument, `whenBusy is one of ${Object.keys(BUSY).join(', ')}`);
     if (options.accept !== undefined && typeof options.accept !== 'function') {
@@ -107,7 +107,7 @@ export class ActionServer {
 
   /** The goal to work on, or undefined: the one pursued, or the next one asked for, taken
    * here. Called in every step: it also attends who asks for results or to stop. */
-  goal(): Message | undefined {
+  goal(): G | undefined {
     const handle = this.open();
     check(serverPoll(handle));
     for (;;) {
@@ -154,23 +154,23 @@ export class ActionServer {
   }
 
   /** Says how the goal is going. */
-  feedback(feedback: Message): void {
+  feedback(feedback: Draft<F>): void {
     const bytes = this.codecs.feedback.encode(feedback);
     check(serverFeedback(this.open(), bytes, bytes.length));
   }
 
   /** The goal was reached: the server is free for the next one. */
-  succeed(result: Message): void {
+  succeed(result: Draft<R>): void {
     this.finish('succeeded', result);
   }
 
   /** The server gives the goal up. */
-  abort(result: Message): void {
+  abort(result: Draft<R>): void {
     this.finish('aborted', result);
   }
 
   /** The goal was given up because it was asked to stop. */
-  canceled(result: Message): void {
+  canceled(result: Draft<R>): void {
     this.finish('canceled', result);
   }
 
@@ -179,7 +179,7 @@ export class ActionServer {
     this.handle = null;
   }
 
-  private finish(how: End, result: Message): void {
+  private finish(how: End, result: Draft<R>): void {
     const bytes = this.codecs.result.encode(result);
     check(serverFinish(this.open(), ENDS[how], bytes, bytes.length));
     this.current = undefined;
@@ -193,16 +193,16 @@ export class ActionServer {
 
 /** Asks an action. A handle is used by one call at a time: asks wait in line for each
  * other, and the other calls are refused while one is in flight. */
-export class ActionClient {
+export class ActionClient<G = Message, R = Message, F = Message> {
   readonly name: string;
   /** @internal */ handle: unknown;
-  private readonly codecs: ActionCodecs;
+  private readonly codecs: ActionCodecs<G, R, F>;
   private line: Promise<unknown> = Promise.resolve();
   private asking = 0;
   private closing = false;
 
   /** @internal */
-  constructor(component: unknown, name: string, type: string, codecs: ActionCodecs) {
+  constructor(component: unknown, name: string, type: string, codecs: ActionCodecs<G, R, F>) {
     const out: unknown[] = [null];
     check(clientCreate(component, name, type, null, out));
     this.handle = out[0];
@@ -218,13 +218,13 @@ export class ActionClient {
   }
 
   /** Sends a goal, which becomes the one this client follows. It does not wait. */
-  send(goal: Message): void {
+  send(goal: Draft<G>): void {
     const bytes = this.codecs.goal.encode(goal);
     check(clientSend(this.free('send'), bytes, bytes.length));
   }
 
   /** The latest news of the goal followed, once; or, with `latest` false, the next one. */
-  feedback(latest = true): Message | undefined {
+  feedback(latest = true): F | undefined {
     const data: unknown[] = [null];
     const len = [0];
     const available = [false];
@@ -234,7 +234,7 @@ export class ActionClient {
 
   /** How the goal followed ended, once, when it has. A goal the server did not take is a
    * CromError with Status.Unanswered. */
-  result(): Outcome | undefined {
+  result(): Outcome<R> | undefined {
     const status = [0];
     const data: unknown[] = [null];
     const len = [0];
@@ -261,7 +261,7 @@ export class ActionClient {
    * `timeout` seconds in all; past it the server is asked to stop and it is a CromError
    * with Status.Unanswered, as it is if nobody serves or the goal is not taken. The wait is
    * in a thread away from Node's; not for a step, which uses send(), feedback(), result(). */
-  ask(goal: Message, options: { timeout?: number; news?: (feedback: Message) => void } = {}): Promise<Outcome> {
+  ask(goal: Draft<G>, options: { timeout?: number; news?: (feedback: F) => void } = {}): Promise<Outcome<R>> {
     const timeout = options.timeout ?? 60;
     const news = options.news;
     if (!(timeout > 0) || !Number.isFinite(timeout)) {
@@ -293,7 +293,7 @@ export class ActionClient {
     if (this.asking === 0) this.destroy();
   }
 
-  private once(bytes: Uint8Array, ns: bigint, timeout: number, news?: (feedback: Message) => void): Promise<Outcome> {
+  private once(bytes: Uint8Array, ns: bigint, timeout: number, news?: (feedback: F) => void): Promise<Outcome<R>> {
     return new Promise((resolve, reject) => {
       let thrown: unknown = undefined;
       // The library calls it from the thread that waits; koffi runs it in Node's, and that

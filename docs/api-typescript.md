@@ -45,6 +45,33 @@ number that does not fit is a `CromError` with `Status.Message`. `describe('pack
 gives the description itself, as JSON: what a browser is sent to make the same codec with
 `codecs()` from `@crom/types`.
 
+### Static types
+
+Without anything else, a message is a `Message` (any field goes; the codec checks it when it
+is encoded). `crom generate ts` gives TypeScript the types of the messages too, so that the
+compiler refuses a misspelled field or a value of another type before anything runs. It
+only writes types (`crom-types.d.ts`): the codecs still come from the installed definitions,
+so they are never out of date. In a package, `TYPES` does it:
+
+```cmake
+crom_ts_add_program(listener_ts ts/listener.ts TYPES example_interfaces/msg/String)
+```
+
+and the same code is now typed, with nothing to change:
+
+```typescript
+const chatter = component.connect('/chatter', 'example_interfaces/msg/String');
+const message = chatter.get(); // { data: string } | undefined
+const add = component.client('/add_two_ints', 'example_interfaces/srv/AddTwoInts');
+add.call({ a: 1n, b: 2n }); // int64 is bigint: { a: 1 } does not compile
+```
+
+`TYPES` takes messages and whole services and actions, and the types they contain come
+along. What is written (`set`, `reply`, `feedback`, `succeed`...) may leave fields out, inside
+too: they take their defaults. What is read has every field. `MessageOf<'pkg/msg/Name'>`,
+`RequestOf`, `ResponseOf`, `GoalOf`, `ResultOf` and `FeedbackOf` name the types, and the
+constants of `message(type).constants` are literal types. `wstring` is not supported.
+
 ## Cycles
 
 `component.run({ hz, maxCycles, inputs, onTransition }, step)` runs `step(cycle)` at its rate
@@ -214,7 +241,7 @@ compiler it keeps (nothing comes from the network):
 ```cmake
 find_package(crom_ts QUIET)
 if(crom_ts_AVAILABLE)
-  crom_ts_add_program(talker_ts ts/talker.ts)
+  crom_ts_add_program(talker_ts ts/talker.ts TYPES example_interfaces/msg/String)
   install(PROGRAMS ${talker_ts_PROGRAM} DESTINATION lib/${PROJECT_NAME})
 endif()
 ```

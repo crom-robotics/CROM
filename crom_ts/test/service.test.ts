@@ -80,6 +80,7 @@ test('bad uses are refused with the cause', async () => {
   for (const t of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
     await assert.rejects(client.ask({ a: 1n, b: 1n }, t), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
   }
+  // @ts-expect-error no such field: the types refuse it, and so does the codec at run time
   await assert.rejects(client.ask({ nope: 1 }), (e: unknown) => e instanceof CromError && e.status === Status.Message);
   // While an ask is in flight, the other calls on the handle are refused.
   const pending = client.ask({ a: 1n, b: 1n }, 0.2).catch(() => undefined);

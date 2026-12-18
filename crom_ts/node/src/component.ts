@@ -17,7 +17,19 @@
 // in the thread of Node; waiting for the next turn is done away from it, in the pool of
 // libuv, so the event loop goes on meanwhile.
 
-import { CromError, Status, type Codec, type Message } from '@crom/types';
+import {
+  CromError,
+  Status,
+  type Codec,
+  type Draft,
+  type FeedbackOf,
+  type GoalOf,
+  type Message,
+  type MessageOf,
+  type RequestOf,
+  type ResponseOf,
+  type ResultOf,
+} from '@crom/types';
 import { check, copied, koffi, lib, text } from './lib.ts';
 import { message } from './messages.ts';
 import { Client, SERVICE_LAYOUT, Server } from './service.ts';
@@ -151,14 +163,14 @@ export class Cycle {
 
 /** Reads a topic: the latest message, or the new one. While a run takes pictures of it, it
  * is used in the steps of that run only: the thread of the cycle uses it between them. */
-export class Input {
+export class Input<T = Message> {
   topic: string;
-  readonly codec: Codec;
+  readonly codec: Codec<T>;
   /** @internal */ handle: unknown;
   /** @internal */ runs = 0;
   /** @internal */ stepping = 0;
 
-  constructor(handle: unknown, topic: string, codec: Codec) {
+  constructor(handle: unknown, topic: string, codec: Codec<T>) {
     this.handle = handle;
     this.topic = topic;
     this.codec = codec;
@@ -179,7 +191,7 @@ export class Input {
     return out[0] === true;
   }
 
-  private read(fn: typeof inLatest): Message | undefined {
+  private read(fn: typeof inLatest): T | undefined {
     const data: unknown[] = [null];
     const len = [0];
     const info = {};
@@ -191,12 +203,12 @@ export class Input {
   }
 
   /** The latest message the topic holds; in a step, the one of the start of its cycle. */
-  get(): Message | undefined {
+  get(): T | undefined {
     return this.read(inLatest);
   }
 
   /** The newest message if it was not taken yet. */
-  take(): Message | undefined {
+  take(): T | undefined {
     return this.read(inTake);
   }
 
@@ -227,19 +239,19 @@ export class Input {
 }
 
 /** Writes a topic. */
-export class Output {
+export class Output<T = Message> {
   topic: string;
-  readonly codec: Codec;
+  readonly codec: Codec<T>;
   /** @internal */ handle: unknown;
 
-  constructor(handle: unknown, topic: string, codec: Codec) {
+  constructor(handle: unknown, topic: string, codec: Codec<T>) {
     this.handle = handle;
     this.topic = topic;
     this.codec = codec;
   }
 
   /** Publishes `value`: fields not given take their defaults. */
-  set(value: Message): void {
+  set(value: Draft<T>): void {
     const bytes = this.codec.encode(value);
     check(outSet(this.open(), bytes, bytes.length, null));
   }
@@ -315,8 +327,14 @@ function nextTurn(bridge: unknown): Promise<{ kind: number; stop: number; cycle:
   });
 }
 
-function actionCodecs(actionType: string): ActionCodecs {
-  return { goal: message(`${actionType}_Goal`), result: message(`${actionType}_Result`), feedback: message(`${actionType}_Feedback`) };
+function serviceCodecs<K extends string>(srvType: K): [Codec<RequestOf<K>>, Codec<ResponseOf<K>>] {
+  const part = <P>(name: string) => message(`${srvType}_${name}`) as unknown as Codec<P>;
+  return [part('Request'), part('Response')];
+}
+
+function actionCodecs<K extends string>(actionType: K): ActionCodecs<GoalOf<K>, ResultOf<K>, FeedbackOf<K>> {
+  const part = <P>(name: string) => message(`${actionType}_${name}`) as unknown as Codec<P>;
+  return { goal: part('Goal'), result: part('Result'), feedback: part('Feedback') };
 }
 
 // Components not closed when the process ends: closed then, so that what they made in the
@@ -351,7 +369,7 @@ export class Component {
   }
 
   /** Reads `topic`, of type `rosType` (`std_msgs/msg/String`). */
-  connect(topic: string, rosType: string): Input {
+  connect<K extends string>(topic: string, rosType: K): Input<MessageOf<K>> {
     const codec = message(rosType);
     const out: unknown[] = [null];
     check(connectIn(this.handle, text(topic, 'topic'), text(rosType, 'type'), null, out));
@@ -359,7 +377,7 @@ export class Component {
   }
 
   /** Writes `topic`, of type `rosType`. */
-  connectOut(topic: string, rosType: string): Output {
+  connectOut<K extends string>(topic: string, rosType: K): Output<MessageOf<K>> {
     const codec = message(rosType);
     const out: unknown[] = [null];
     check(connectOut(this.handle, text(topic, 'topic'), text(rosType, 'type'), null, out));
@@ -367,13 +385,15 @@ export class Component {
   }
 
   /** Serves service `name` of type `srvType` (`example_interfaces/srv/AddTwoInts`). */
-  serve(name: string, srvType: string): Server {
-    return this.keep(new Server(this.handle, text(name, 'name'), text(srvType, 'type'), message(`${srvType}_Request`), message(`${srvType}_Response`)));
+  serve<K extends string>(name: string, srvType: K): Server<RequestOf<K>, ResponseOf<K>> {
+    const [request, response] = serviceCodecs(srvType);
+    return this.keep(new Server(this.handle, text(name, 'name'), text(srvType, 'type'), request, response));
   }
 
   /** Asks service `name` of type `srvType`. */
-  client(name: string, srvType: string): Client {
-    return this.keep(new Client(this.handle, text(name, 'name'), text(srvType, 'type'), message(`${srvType}_Request`), message(`${srvType}_Response`)));
+  client<K extends string>(name: string, srvType: K): Client<RequestOf<K>, ResponseOf<K>> {
+    const [request, response] = serviceCodecs(srvType);
+    return this.keep(new Client(this.handle, text(name, 'name'), text(srvType, 'type'), request, response));
   }
 
   /** Declares parameter `name`; its value is `defaultValue` unless one was given from
@@ -400,12 +420,16 @@ export class Component {
 
   /** Serves action `name` of type `actionType` (`example_interfaces/action/Fibonacci`),
    * one goal at a time. */
-  serveAction(name: string, actionType: string, options: ServeActionOptions = {}): ActionServer {
+  serveAction<K extends string>(
+    name: string,
+    actionType: K,
+    options: ServeActionOptions<GoalOf<K>> = {},
+  ): ActionServer<GoalOf<K>, ResultOf<K>, FeedbackOf<K>> {
     return this.keep(new ActionServer(this.handle, text(name, 'name'), text(actionType, 'type'), actionCodecs(actionType), options));
   }
 
   /** Asks action `name` of type `actionType`. */
-  actionClient(name: string, actionType: string): ActionClient {
+  actionClient<K extends string>(name: string, actionType: K): ActionClient<GoalOf<K>, ResultOf<K>, FeedbackOf<K>> {
     return this.keep(new ActionClient(this.handle, text(name, 'name'), text(actionType, 'type'), actionCodecs(actionType)));
   }
 

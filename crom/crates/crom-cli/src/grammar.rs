@@ -431,6 +431,15 @@ pub static ROOT: Cmd = group(
                     &[text(&["--out"], Kind::Dirs), flag(&["--all"])],
                     &[("generate ada --out <dir> (<type>... | --all)", "Ada packages for message types and the\ntypes they contain")],
                 ),
+                many(
+                    "ts",
+                    &[opt("type", Kind::Type)],
+                    &[text(&["--out"], Kind::Dirs), flag(&["--all"])],
+                    &[(
+                        "generate ts --out <dir> (<type>... | --all)",
+                        "crom-types.d.ts: the TypeScript types of messages, services\nand actions, and of the types they contain",
+                    )],
+                ),
             ],
         ),
         group(

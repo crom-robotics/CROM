@@ -15,7 +15,7 @@
 // Services (D-120): a server takes requests and answers them in its step, never waiting;
 // a client asks and gets a Promise of the answer, waited for away from the thread of Node.
 
-import { CromError, Status, type Codec, type Message } from '@crom/types';
+import { CromError, Status, type Codec, type Draft, type Message } from '@crom/types';
 import { check, copied, koffi, lib } from './lib.ts';
 
 const Ticket = koffi.struct('crom_ticket_t', { client: 'uint64_t', seq: 'uint64_t' });
@@ -34,20 +34,20 @@ const clientAsk = lib.func('int crom_client_ask(void *, const uint8_t *, size_t,
 
 
 /** A request a server took, and what its answer needs. */
-export interface Request {
-  request: Message;
+export interface Request<Req = Message> {
+  request: Req;
   /** @internal */ ticket: { client: number | bigint; seq: number | bigint };
 }
 
 /** Serves a service: requests taken and answered in the step, never waiting. */
-export class Server {
+export class Server<Req = Message, Res = Message> {
   readonly name: string;
   /** @internal */ handle: unknown;
-  private readonly request: Codec;
-  private readonly response: Codec;
+  private readonly request: Codec<Req>;
+  private readonly response: Codec<Res>;
 
   /** @internal */
-  constructor(component: unknown, name: string, type: string, request: Codec, response: Codec) {
+  constructor(component: unknown, name: string, type: string, request: Codec<Req>, response: Codec<Res>) {
     const out: unknown[] = [null];
     check(serve(component, name, type, null, out));
     this.handle = out[0];
@@ -57,7 +57,7 @@ export class Server {
   }
 
   /** The next request not taken yet, oldest first. */
-  take(): Request | undefined {
+  take(): Request<Req> | undefined {
     const data: unknown[] = [null];
     const len = [0];
     const ticket: Record<string, number | bigint> = {};
@@ -68,7 +68,7 @@ export class Server {
   }
 
   /** Answers a request taken: fields not given take their defaults. */
-  reply(taken: Request, response: Message): void {
+  reply(taken: Request<Req>, response: Draft<Res>): void {
     const bytes = this.response.encode(response);
     check(serverReply(this.open(), taken.ticket, bytes, bytes.length));
   }
@@ -86,17 +86,17 @@ export class Server {
 
 /** Asks a service. A handle is used by one call at a time: asks wait in line for each
  * other, and the other calls are refused while one is in flight. */
-export class Client {
+export class Client<Req = Message, Res = Message> {
   readonly name: string;
   /** @internal */ handle: unknown;
-  private readonly request: Codec;
-  private readonly response: Codec;
+  private readonly request: Codec<Req>;
+  private readonly response: Codec<Res>;
   private line: Promise<unknown> = Promise.resolve();
   private asking = 0;
   private closing = false;
 
   /** @internal */
-  constructor(component: unknown, name: string, type: string, request: Codec, response: Codec) {
+  constructor(component: unknown, name: string, type: string, request: Codec<Req>, response: Codec<Res>) {
     const out: unknown[] = [null];
     check(clientCreate(component, name, type, null, out));
     this.handle = out[0];
@@ -113,13 +113,13 @@ export class Client {
   }
 
   /** Sends a request without waiting: for a step, which looks at answer() in later cycles. */
-  call(request: Message): void {
+  call(request: Draft<Req>): void {
     const bytes = this.request.encode(request);
     check(clientCall(this.free('call'), bytes, bytes.length, null));
   }
 
   /** The answer to the last request sent with call(), once, when it has arrived. */
-  answer(): Message | undefined {
+  answer(): Res | undefined {
     const data: unknown[] = [null];
     const len = [0];
     const available = [false];
@@ -130,7 +130,7 @@ export class Client {
   /** Asks and gets the answer: waits for a server if there is none yet, and for at most
    * `timeout` seconds in all (CromError with Status.Unanswered after). The wait is in a
    * thread away from Node's; not for a step, which uses call() and answer(). */
-  ask(request: Message, timeout = 5): Promise<Message> {
+  ask(request: Draft<Req>, timeout = 5): Promise<Res> {
     if (!(timeout > 0) || !Number.isFinite(timeout)) {
       return Promise.reject(new CromError(Status.Argument, `timeout: ${timeout} is not a number of seconds`));
     }
@@ -157,7 +157,7 @@ export class Client {
     if (this.asking === 0) this.destroy();
   }
 
-  private once(bytes: Uint8Array, ns: bigint, timeout: number): Promise<Message> {
+  private once(bytes: Uint8Array, ns: bigint, timeout: number): Promise<Res> {
     return new Promise((resolve, reject) => {
       const answer: unknown[] = [null];
       const len = [0];

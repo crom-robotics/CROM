@@ -708,19 +708,22 @@ without a certificate here, with what to do (`crom security enable`).
 code. `eval "$(crom env icreate3)"` sets the same variables in the terminal itself (for
 scripts). A `crom shell` inside another is refused: exit the first.
 
-## `crom generate cpp`, `crom generate ada`
+## `crom generate cpp`, `crom generate ada`, `crom generate ts`
 
 ```bash
 crom generate cpp --out generated sensor_msgs/msg/LaserScan geometry_msgs/msg/Twist
 crom generate ada --out generated sensor_msgs/msg/LaserScan
 crom generate ada --out generated --all
+crom generate ts --out generated example_interfaces/srv/AddTwoInts geometry_msgs/msg/Twist
 ```
 
 Writes the message code of the given types, and of every type they contain, from the
 installed ROS 2 definitions: C++ headers or Ada packages. `--all` does it for every
 installed type. It prints what it wrote (for Ada, the package of each type), and files that
-did not change are left untouched. The build of a package normally runs it for you: see
-the [C++](api-cpp.md) and [Ada](api-ada.md) pages.
+did not change are left untouched. For TypeScript it writes only the static types, in one
+file, `crom-types.d.ts`, and takes whole services and actions too. The build of a package
+normally runs it for you: see the [C++](api-cpp.md), [Ada](api-ada.md) and
+[TypeScript](api-typescript.md) pages.
 
 ## `crom trace`
 

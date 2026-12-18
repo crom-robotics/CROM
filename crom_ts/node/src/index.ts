@@ -15,7 +15,21 @@
 // @crom/node: CROM for programs of Node, through libcrom_c.
 
 export { CromError, Status } from '@crom/types';
-export type { Message } from '@crom/types';
+export type {
+  Actions,
+  ConstantsOf,
+  Draft,
+  FeedbackOf,
+  GoalOf,
+  Message,
+  MessageConstants,
+  MessageOf,
+  Messages,
+  RequestOf,
+  ResponseOf,
+  ResultOf,
+  Services,
+} from '@crom/types';
 export { ABI_VERSION } from './lib.ts';
 export { describe, message } from './messages.ts';
 export { Component, Cycle, Input, Output, LAYOUT } from './component.ts';

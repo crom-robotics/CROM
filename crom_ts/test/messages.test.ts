@@ -70,9 +70,11 @@ test('a message has its fields, its defaults and its constants, and refuses what
   assert.equal(Twist.type, 'geometry_msgs/msg/Twist');
   assert(Twist.hash.startsWith('RIHS01_'), Twist.hash);
   const twist = Twist.create();
-  assert.deepEqual(twist['linear'], { x: 0, y: 0, z: 0 });
+  assert.deepEqual(twist.linear, { x: 0, y: 0, z: 0 });
   // A misspelled field, a value of another type, a number that does not fit.
+  // @ts-expect-error misspelled (the codec checks it too: a Message from elsewhere has no types)
   assert.throws(() => Twist.create({ linaer: 1 }), isMessageError);
+  // @ts-expect-error a string for a float64
   assert.throws(() => Twist.encode({ ...twist, linear: { x: 'fast', y: 0, z: 0 } }), isMessageError);
   const Header = message('std_msgs/msg/Header');
   assert.throws(() => Header.encode({ stamp: { sec: 2 ** 31, nanosec: 0 }, frame_id: '' }), isMessageError);
@@ -80,11 +82,12 @@ test('a message has its fields, its defaults and its constants, and refuses what
   // 64-bit integers are bigint; bytes are Uint8Array.
   const Int64 = message('std_msgs/msg/Int64');
   const big = Int64.decode(Int64.encode({ data: -(2n ** 63n) }));
-  assert.equal(big['data'], -(2n ** 63n));
+  assert.equal(big.data, -(2n ** 63n));
+  // @ts-expect-error int64 is bigint (the codec checks it too)
   assert.throws(() => Int64.encode({ data: 1 }), isMessageError);
   const Bytes = message('std_msgs/msg/UInt8MultiArray');
   const back = Bytes.decode(Bytes.encode(Bytes.create({ data: Uint8Array.from([1, 2, 255]) })));
-  assert.deepEqual(back['data'], Uint8Array.from([1, 2, 255]));
+  assert.deepEqual(back.data, Uint8Array.from([1, 2, 255]));
   // Garbage: an error of its kind, never another exception.
   for (const junk of [new Uint8Array(0), Uint8Array.from([0, 1, 0]), Uint8Array.from([9, 9, 9, 9, 9])]) {
     assert.throws(() => Header.decode(junk), isMessageError);
