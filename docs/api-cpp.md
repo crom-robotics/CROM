@@ -108,6 +108,21 @@ geometry_msgs::msg::TwistStamped theirs = crom::to_ros(ours);         // CROM ->
 crom::geometry_msgs::msg::TwistStamped ours = crom::from_ros(theirs);  // ROS 2 -> CROM
 ```
 
+With that header included, a port also takes the type of ROS 2 itself: code written for ROS 2
+keeps its types, and nothing is converted by hand. The topic is that of CROM's type of the
+same name (the same type for every tool and every language, the same bytes), and the port
+converts at its border, field by field; `view()` reads CROM's view, in place. A type of ROS 2
+without its header is refused when compiling, saying which one to include.
+
+```cpp
+#include "crom/ros/geometry_msgs/msg/twist_stamped.hpp"
+
+auto cmd = component.connect<geometry_msgs::msg::TwistStamped>("/cmd_vel");
+auto limited = component.connect_out<geometry_msgs::msg::TwistStamped>("/cmd_vel_limited");
+```
+
+`ros_types_cpp` in `crom_examples` is a complete program (a speed limiter, without `rclcpp`).
+
 So an `rclcpp` node can keep its subscriptions, publishers and parameters, and hand to CROM
 what ROS 2 does not give: an activity in real time, with its deadline, its life cycle and
 `crom ps`, without making a component (below, "Without a component"). `ros2_with_crom` in

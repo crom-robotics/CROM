@@ -55,6 +55,7 @@
 #include "crom/crom.h"
 #include "crom/error.hpp"
 #include "crom/macros.hpp"
+#include "crom/ros_convert.hpp"
 
 namespace crom
 {
@@ -489,6 +490,33 @@ struct SampleInfo
 };
 
 
+namespace detail
+{
+
+// What a port of type T carries (A-22, D-128): T itself, or for a message of ROS 2 (rosidl)
+// the message of CROM with its name, converted at the border (crom/ros/... included).
+template<typename T, typename = void>
+struct Wire
+{
+  using type = T;
+  static constexpr bool ros = false;
+};
+
+template<typename T>
+struct Wire<T, std::enable_if_t<ros_detail::is_ros_message<T>::value>>
+{
+  using type = typename ros_detail::CromOf<T>::type;
+  static constexpr bool ros = true;
+};
+
+// Whether a port can carry T: a message of CROM, or of ROS 2 with its conversion.
+template<typename T, typename = void>
+struct Carried : std::false_type {};
+template<typename T>
+struct Carried<T, std::void_t<decltype(Wire<T>::type::TYPE)>> : std::true_type {};
+
+}  // namespace detail
+
 /// A topic open for reading.
 template<typename T>
 class In
@@ -529,7 +557,7 @@ public:
   /// for images and point clouds this avoids copying the data. Inside a step it is the
   /// value the topic held when the cycle began. It is a reading, as get() is: updated()
   /// tells afterwards whether a newer value came. Read an input with get() or with view().
-  template<typename U = T>
+  template<typename U = typename detail::Wire<T>::type>
   std::optional<typename U::View> view()
   {
     const std::uint8_t * data = nullptr;
@@ -688,7 +716,14 @@ private:
     if (!spare_) {
       spare_.emplace();
     }
-    cdr::decode(data, size, *spare_);
+    if constexpr (detail::Wire<T>::ros) {
+      // A message of ROS 2: read as the one of CROM, then converted, field by field.
+      typename detail::Wire<T>::type read;
+      cdr::decode(data, size, read);
+      *spare_ = crom::to_ros(read);
+    } else {
+      cdr::decode(data, size, *spare_);
+    }
     std::swap(value_, spare_);
   }
 
@@ -727,13 +762,24 @@ public:
     {
       const T * value;
       std::exception_ptr failure;
+      // Kept across the calls of an output that grows: converted once.
+      std::optional<typename detail::Wire<T>::type> converted;
     };
-    Context context{&value, nullptr};
+    Context context{&value, nullptr, std::nullopt};
     const crom_fill_fn fill = [](std::uint8_t * buffer, std::size_t capacity, void * user) -> std::int64_t {
         Context * c = static_cast<Context *>(user);
         // Nothing may be thrown through the C interface.
         try {
-          const std::size_t size = cdr::encode(*c->value, buffer, capacity);
+          std::size_t size = 0;
+          if constexpr (detail::Wire<T>::ros) {
+            // A message of ROS 2: converted to the one of CROM once, then encoded.
+            if (!c->converted) {
+              c->converted.emplace(crom::from_ros(*c->value));
+            }
+            size = cdr::encode(*c->converted, buffer, capacity);
+          } else {
+            size = cdr::encode(*c->value, buffer, capacity);
+          }
           return size > static_cast<std::size_t>(INT64_MAX) ? INT64_MAX : static_cast<std::int64_t>(size);
         } catch (...) {
           c->failure = std::current_exception();
@@ -2948,9 +2994,13 @@ public:
   template<typename T>
   In<T> connect(const std::string & topic, const Options & options = Options())
   {
+    static_assert(
+      detail::Carried<T>::value,
+      "a port carries a message of CROM, or one of ROS 2 (rosidl) with its conversion: "
+      "#include \"crom/ros/<package>/msg/<name>.hpp\"");
     const crom_options_t c = detail::to_c(options);
     crom_in_t * handle = nullptr;
-    detail::check(crom_connect_in(handle_.get(), topic.c_str(), T::TYPE, &c, &handle));
+    detail::check(crom_connect_in(handle_.get(), topic.c_str(), detail::Wire<T>::type::TYPE, &c, &handle));
     return In<T>(handle);
   }
 
@@ -2979,9 +3029,13 @@ public:
   template<typename T>
   Out<T> connect_out(const std::string & topic, const Options & options = Options())
   {
+    static_assert(
+      detail::Carried<T>::value,
+      "a port carries a message of CROM, or one of ROS 2 (rosidl) with its conversion: "
+      "#include \"crom/ros/<package>/msg/<name>.hpp\"");
     const crom_options_t c = detail::to_c(options);
     crom_out_t * handle = nullptr;
-    detail::check(crom_connect_out(handle_.get(), topic.c_str(), T::TYPE, &c, &handle));
+    detail::check(crom_connect_out(handle_.get(), topic.c_str(), detail::Wire<T>::type::TYPE, &c, &handle));
     return Out<T>(handle);
   }
 
