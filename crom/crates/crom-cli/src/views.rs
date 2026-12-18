@@ -30,6 +30,12 @@ pub trait Answer {
     fn text(&self) -> String;
     /// For programs.
     fn json(&self) -> Value;
+    /// The shape of `json` (crate::shape).
+    fn shape(&self) -> &'static crate::shape::Shape;
+    /// The line of `json`, checked against its shape.
+    fn said(&self) -> String {
+        crate::shape::say(self.shape(), &self.json())
+    }
 }
 
 /// `crom topic list`: every topic and its types.
@@ -54,6 +60,10 @@ impl TopicList {
 }
 
 impl Answer for TopicList {
+    fn shape(&self) -> &'static crate::shape::Shape {
+        &crate::shape::TOPIC_LIST
+    }
+
     fn text(&self) -> String {
         let mut out = String::new();
         for (topic, types) in &self.topics {
@@ -106,6 +116,10 @@ fn node_of(r: &EndpointRecord) -> String {
 }
 
 impl Answer for TopicInfo {
+    fn shape(&self) -> &'static crate::shape::Shape {
+        &crate::shape::TOPIC_INFO
+    }
+
     fn text(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "Type: {}", self.types().into_iter().collect::<Vec<_>>().join(", "));
@@ -217,6 +231,10 @@ impl ClockAnswer {
 }
 
 impl Answer for ClockAnswer {
+    fn shape(&self) -> &'static crate::shape::Shape {
+        &crate::shape::CLOCK
+    }
+
     fn text(&self) -> String {
         let (state, now) = (&self.state, self.now);
         let mut out = String::new();
@@ -280,6 +298,10 @@ impl LifecycleList {
 }
 
 impl Answer for LifecycleList {
+    fn shape(&self) -> &'static crate::shape::Shape {
+        &crate::shape::LIFECYCLE_LIST
+    }
+
     fn text(&self) -> String {
         let mut rows = vec![["COMPONENT", "WHERE", "PID", "STATE"].map(String::from).to_vec()];
         rows.extend(self.rows.iter().map(|(n, w, p, s)| vec![n.clone(), w.clone(), p.to_string(), s.clone()]));

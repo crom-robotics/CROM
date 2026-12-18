@@ -1313,6 +1313,10 @@ impl CheckAnswer {
 }
 
 impl crate::views::Answer for CheckAnswer {
+    fn shape(&self) -> &'static crate::shape::Shape {
+        &crate::shape::CHECK
+    }
+
     fn text(&self) -> String {
         let (mut text, _) = report(&self.header, &self.findings);
         text.push_str(self.sealed.as_deref().unwrap_or(""));

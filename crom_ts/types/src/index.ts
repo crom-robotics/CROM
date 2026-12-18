@@ -32,3 +32,5 @@ export type {
   ResultOf,
   Services,
 } from './maps.ts';
+// What the commands of crom say with --json (generated from crom-cli: crom generate ts --answers).
+export type * from './answers.ts';

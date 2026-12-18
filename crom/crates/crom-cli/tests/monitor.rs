@@ -837,6 +837,10 @@ fn the_life_cycle_of_a_component_is_seen_and_changed_from_outside() {
     // A name without its slash is the same component.
     assert_eq!(set("pump", Transition::Activate).unwrap(), "/pump: inactive -> active\n");
     assert_eq!(monitor::lifecycle_get(&t.view(), "/pump").unwrap(), "active");
+    // As JSON, with its shape (crom_cli::shape).
+    let said = crom_cli::views::lifecycle_get(&t.view(), "/pump").unwrap();
+    assert_eq!(crom_cli::shape::check(&said, &crom_cli::shape::LIFECYCLE_GET), Ok(()));
+    assert_eq!(said.get("state").unwrap().as_str(), Some("active"));
     assert_eq!(set("/pump", Transition::Configure).unwrap_err(), "/pump is active: it cannot configure from there");
     assert_eq!(set("/pump", Transition::Deactivate).unwrap(), "/pump: active -> inactive\n");
     assert!(monitor::ps(&t.view()).contains("inactive: 500 Hz, "), "{}", monitor::ps(&t.view()));

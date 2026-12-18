@@ -38,7 +38,7 @@ could not be read any more would change its name, not its version.
 | Seal (`crom__sealed`) | 1 | `crom/tests/formats/seal/v1.yaml` |
 | Description (`crom__describe`) | 1 | `crom-cli/tests/formats/describe/v1.yaml` |
 | Recordings | MCAP, profile `ros2` | the standard: read by `ros2 bag` too |
-| Answers of `--json` | 1 | (`"version"` in each answer) |
+| Answers of `--json` | 1 | their shapes (`crom-cli/src/shape.rs`): every answer is checked against its shape by the tests, and `@crom/types` has their TypeScript |
 
 ## Text between processes: one codec, a version each
 

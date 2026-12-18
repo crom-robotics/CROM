@@ -72,6 +72,15 @@ too: they take their defaults. What is read has every field. `MessageOf<'pkg/msg
 `RequestOf`, `ResponseOf`, `GoalOf`, `ResultOf` and `FeedbackOf` name the types, and the
 constants of `message(type).constants` are literal types. `wstring` is not supported.
 
+## The answers of the tools
+
+What the commands of `crom` say with `--json` has its types in `@crom/types` (`PsAnswer`,
+`TopAnswer`, `GraphAnswer`, `ModeAnswer`, `CheckAnswer`...), with nothing native: a page in a
+browser that is sent `crom ps --json` reads it typed. They are written from the shapes the
+commands themselves are checked against, so they say what the commands say. Times in
+nanoseconds since 1970 (`now_ns`, `wall_ns`) are larger than the integers a JavaScript number
+keeps exact: read them as approximate, or parse the text yourself if every nanosecond counts.
+
 ## Cycles
 
 `component.run({ hz, maxCycles, inputs, onTransition }, step)` runs `step(cycle)` at its rate

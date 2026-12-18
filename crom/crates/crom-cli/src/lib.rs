@@ -48,6 +48,7 @@ pub mod restart;
 pub mod sbom;
 pub mod seal;
 pub mod security;
+pub mod shape;
 pub mod shell;
 pub mod trace;
 pub mod views;
@@ -507,6 +508,11 @@ pub enum Command {
         /// Every installed interface that can be generated.
         all: bool,
     },
+    /// `generate ts --out <dir> --answers`
+    GenerateTsAnswers {
+        /// Directory `answers.ts` is written to.
+        out: String,
+    },
     /// `generate ts --out <dir> (<type>... | --all)`
     GenerateTs {
         /// Directory `crom-types.d.ts` is written to.
@@ -768,6 +774,11 @@ fn command_of(p: &grammar::Parsed<'_>) -> Result<Command, String> {
                     Command::GeneratePackage { out, package: package.to_string(), quiet: p.has("--quiet") }
                 }
                 Some(_) => return Err("generate: --package goes alone, without types or --all".to_string()),
+                None if p.has("--answers") => match (*language, all || !types.is_empty()) {
+                    ("ts", false) => Command::GenerateTsAnswers { out },
+                    ("ts", true) => return Err("generate ts: --answers goes alone, without types or --all".to_string()),
+                    _ => return Err("generate: --answers goes with ts".to_string()),
+                },
                 None if all != types.is_empty() => return Err("generate needs either type names or --all".to_string()),
                 None if p.has("--quiet") => return Err("generate: --quiet goes with --package".to_string()),
                 None if *language == "cpp" => Command::GenerateCpp { out, types, all },
@@ -1002,8 +1013,8 @@ pub fn generate_ts<S: Source>(
         crom_idl::ts::generate(&mut registry, &names)
     }
     .map_err(|e| e.to_string())?;
-    let path =
-        crom_idl::ts::write_to_dir(out, &text).map_err(|e| format!("cannot write into {}: {e}", out.display()))?;
+    let path = crom_idl::ts::write_to_dir(out, crom_idl::ts::FILE, &text)
+        .map_err(|e| format!("cannot write into {}: {e}", out.display()))?;
     Ok(format!("{}\n", path.display()))
 }
 

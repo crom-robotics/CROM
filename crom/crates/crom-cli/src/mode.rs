@@ -128,6 +128,10 @@ pub fn answer(domain: &Domain, machine: Option<&str>, log: Option<bool>) -> Resu
 }
 
 impl crate::views::Answer for ModesAnswer {
+    fn shape(&self) -> &'static crate::shape::Shape {
+        &crate::shape::MODE
+    }
+
     fn text(&self) -> String {
         let mut out = String::new();
         for l in &self.looks {

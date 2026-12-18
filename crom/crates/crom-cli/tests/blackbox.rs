@@ -79,7 +79,7 @@ fn on_it_keeps_and_shows_what_happens_and_off_it_stops() {
     let out = run(&show(), &domain).unwrap();
     assert!(out.contains("mark: hit the door") && out.contains("[crom blackbox mark ("), "{out}");
     // As JSON: on, where, and the events in order.
-    let j = json(&show(), &domain).unwrap().line();
+    let j = json(&show(), &domain).unwrap();
     assert!(j.contains("\"on\":true") && j.contains("\"kind\":\"mark\"") && j.contains("\"version\":1"), "{j}");
     // Off: its ring and configuration gone.
     assert!(run(&Request::Off, &domain).unwrap().contains("off"));
@@ -121,7 +121,7 @@ fn incidents_are_listed_and_shown() {
         assert!(shown.contains("[ERROR] [/pilot] reaction: deadline: stopped"), "{shown}");
     }
     assert!(run(&Request::Incident("nope".into()), &domain).unwrap_err().contains("no incident 'nope'"));
-    let j = json(&Request::Incidents, &domain).unwrap().line();
+    let j = json(&Request::Incidents, &domain).unwrap();
     assert!(j.contains(&format!("\"name\":\"{name}\"")) && j.contains("\"events\":2"), "{j}");
     // A damaged incident: what is whole still shows.
     bytes.truncate(bytes.len() - 3);

@@ -129,6 +129,12 @@ if(BUILD_TESTING)
     VERBATIM)
   add_custom_target(crom_ts_tests ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/test/messages.test.js)
   find_package(ament_cmake_test REQUIRED)
+  # answers.ts is written from the shapes of crom-cli: kept up to date with them.
+  ament_add_test(crom_ts_answers
+    COMMAND ${CMAKE_COMMAND} -DCROM=${CROM_EXECUTABLE} -DKEPT=${CMAKE_CURRENT_SOURCE_DIR}/types/src/answers.ts
+      -DOUT=${CMAKE_CURRENT_BINARY_DIR}/answers_now -P ${CMAKE_CURRENT_SOURCE_DIR}/test/answers_up_to_date.cmake
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+    TIMEOUT 60)
   set(RESULT ${CMAKE_BINARY_DIR}/test_results/${PROJECT_NAME}/crom_ts_test.xunit.xml)
   ament_add_test(crom_ts_test
     RESULT_FILE ${RESULT}

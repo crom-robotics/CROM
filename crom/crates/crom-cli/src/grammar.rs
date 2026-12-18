@@ -434,11 +434,14 @@ pub static ROOT: Cmd = group(
                 many(
                     "ts",
                     &[opt("type", Kind::Type)],
-                    &[text(&["--out"], Kind::Dirs), flag(&["--all"])],
-                    &[(
-                        "generate ts --out <dir> (<type>... | --all)",
-                        "crom-types.d.ts: the TypeScript types of messages, services\nand actions, and of the types they contain",
-                    )],
+                    &[text(&["--out"], Kind::Dirs), flag(&["--all"]), flag(&["--answers"])],
+                    &[
+                        (
+                            "generate ts --out <dir> (<type>... | --all)",
+                            "crom-types.d.ts: the TypeScript types of messages, services\nand actions, and of the types they contain",
+                        ),
+                        ("generate ts --out <dir> --answers", "answers.ts: the TypeScript types of what the commands\nsay with --json"),
+                    ],
                 ),
             ],
         ),

@@ -225,7 +225,7 @@ pub fn stats_json(recs: &[Rec]) -> String {
             ])
         })
         .collect();
-    Value::answer(vec![("spans", Value::List(spans))]).line()
+    crate::shape::say(&crate::shape::TRACE_STATS, &Value::answer(vec![("spans", Value::List(spans))]))
 }
 
 /// `crom trace gantt`: one line per span, time from left to right.

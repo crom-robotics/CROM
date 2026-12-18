@@ -22,6 +22,7 @@ import assert = require('node:assert/strict');
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Component, message, type MessageOf, type Message } from '@crom/node';
+import type { CheckAnswer, ModeAnswer, PsAnswer } from '@crom/types';
 
 const generated = readFileSync(process.env['CROM_TS_TEST_TYPES'] ?? '', 'utf8');
 
@@ -173,4 +174,16 @@ export function typed(c: Component): void {
   void status;
   const pose: MessageOf<'geometry_msgs/msg/Pose'> = { position: { x: 0, y: 0, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } };
   void pose;
+}
+
+// Only compiled: the answers of --json, as crom-cli shapes them (answers.ts).
+export function answers(ps: PsAnswer, mode: ModeAnswer, check: CheckAnswer): void {
+  const version: 1 = ps.version;
+  const period: number | undefined = ps.nodes[0]?.cycle?.period;
+  const log = mode.machines[0]?.log ?? [];
+  const level: 'error' | 'warning' | 'note' | undefined = check.findings[0]?.level;
+  void [version, period, log, level];
+  // @ts-expect-error a pid may be null: a ROS 2 node outside has none
+  const pid: number = ps.nodes[0]!.pid;
+  void pid;
 }

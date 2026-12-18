@@ -67,7 +67,7 @@ fn run() -> Result<(), String> {
     if let Command::Check(request) = &command {
         let domain = if request.live { Some(Domain::from_env().map_err(|e| e.to_string())?) } else { None };
         let answer = crom_cli::check::answer(request, domain.as_ref())?;
-        print!("{}", if json { answer.json().line() } else { answer.text() });
+        print!("{}", if json { answer.said() } else { answer.text() });
         return if answer.errors() == 0 { Ok(()) } else { Err("check: the system does not fit together".to_string()) };
     }
     // A terminal that sees a robot: of this computer, no domain of its own (D-97).
@@ -105,26 +105,29 @@ fn run() -> Result<(), String> {
             .map_err(|e| e.to_string())
     };
     if json {
-        let answer = match &command {
-            Command::TopicList { with_types } => crom_cli::views::TopicList::take(&domain, *with_types)?.json(),
-            Command::TopicInfo { topic } => crom_cli::views::TopicInfo::take(&domain, topic)?.json(),
-            Command::Graph { .. } => crom_cli::views::graph(&View::take_all(&domain)?),
-            Command::Clock => crom_cli::views::ClockAnswer::take(&domain)?.json(),
-            Command::LifecycleList => crom_cli::views::LifecycleList::of(&View::take_all(&domain)?).json(),
-            Command::LifecycleGet { node } => crom_cli::views::lifecycle_get(&View::take_all(&domain)?, node)?,
+        use crom_cli::shape;
+        let said = match &command {
+            Command::TopicList { with_types } => crom_cli::views::TopicList::take(&domain, *with_types)?.said(),
+            Command::TopicInfo { topic } => crom_cli::views::TopicInfo::take(&domain, topic)?.said(),
+            Command::Graph { .. } => shape::say(&shape::GRAPH, &crom_cli::views::graph(&View::take_all(&domain)?)),
+            Command::Clock => crom_cli::views::ClockAnswer::take(&domain)?.said(),
+            Command::LifecycleList => crom_cli::views::LifecycleList::of(&View::take_all(&domain)?).said(),
+            Command::LifecycleGet { node } => {
+                shape::say(&shape::LIFECYCLE_GET, &crom_cli::views::lifecycle_get(&View::take_all(&domain)?, node)?)
+            }
             Command::Param { action, timeout } => {
                 crom_cli::param::run_json(&mut component()?, &View::take(&domain)?, action, *timeout)?
             }
             Command::Mode(crom_cli::mode::Request::Show { machine }) => {
-                crom_cli::mode::answer(&domain, machine.as_deref(), None)?.json()
+                crom_cli::mode::answer(&domain, machine.as_deref(), None)?.said()
             }
             Command::Mode(crom_cli::mode::Request::Log { machine, all, .. }) => {
-                crom_cli::mode::answer(&domain, machine.as_deref(), Some(*all))?.json()
+                crom_cli::mode::answer(&domain, machine.as_deref(), Some(*all))?.said()
             }
             Command::Blackbox(request) => crom_cli::blackbox::json(request, &domain)?,
             _ => return Err("--json is not offered by this command".into()),
         };
-        print!("{}", answer.line());
+        print!("{said}");
         return Ok(());
     }
     match command {
@@ -238,6 +241,12 @@ fn run() -> Result<(), String> {
                 eprintln!("crom: skipped {why}")
             })?;
             print!("{done}");
+        }
+        Command::GenerateTsAnswers { out } => {
+            let path =
+                crom_idl::ts::write_to_dir(std::path::Path::new(&out), "answers.ts", &crom_cli::shape::typescript())
+                    .map_err(|e| format!("cannot write into {out}: {e}"))?;
+            println!("{}", path.display());
         }
         Command::GenerateTs { out, types, all } => {
             let dirs = ShareDirs::from_env();

@@ -503,12 +503,12 @@ pub fn ps_json(view: &View) -> String {
             ])
         })
         .collect();
-    Value::answer(vec![
+    let answer = Value::answer(vec![
         ("daemon", Value::Bool(view.outside.is_some())),
         ("nodes", Value::List(items)),
         ("silent", view.silent_json()),
-    ])
-    .line()
+    ]);
+    crate::shape::say(&crate::shape::PS, &answer)
 }
 
 fn cycle_json(c: &CycleRow) -> Value {
@@ -711,13 +711,13 @@ pub fn top_json(before: Option<&View>, now: &View) -> String {
             Value::obj(vec![("machine", Value::Str(machine.place())), ("topics", topics_json(was, machine))])
         })
         .collect();
-    Value::answer(vec![
+    let answer = Value::answer(vec![
         ("daemon", Value::Bool(now.outside.is_some())),
         ("topics", topics_json(before, now)),
         ("machines", Value::List(machines)),
         ("silent", now.silent_json()),
-    ])
-    .line()
+    ]);
+    crate::shape::say(&crate::shape::TOP, &answer)
 }
 
 /// A connection: data that really flows from one node to another.

@@ -229,11 +229,11 @@ pub fn generate_all<S: Source>(
     Ok(g.text())
 }
 
-/// Writes `text` as `dir/crom-types.d.ts` (`dir` created if missing), unless it is there
-/// already: nothing is compiled again for it.
-pub fn write_to_dir(dir: &Path, text: &str) -> std::io::Result<std::path::PathBuf> {
+/// Writes `text` as `dir/name` (`dir` created if missing), unless it is there already:
+/// nothing is compiled again for it.
+pub fn write_to_dir(dir: &Path, name: &str, text: &str) -> std::io::Result<std::path::PathBuf> {
     std::fs::create_dir_all(dir)?;
-    let path = dir.join(FILE);
+    let path = dir.join(name);
     if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
         std::fs::write(&path, text)?;
     }
@@ -332,10 +332,10 @@ mod tests {
         // Messages are sorted; services keep the order asked.
         assert_eq!(a.split("interface Services").next(), b.split("interface Services").next());
         let dir = std::env::temp_dir().join(format!("crom_ts_gen_{}", std::process::id()));
-        let path = write_to_dir(&dir, &a).unwrap();
+        let path = write_to_dir(&dir, FILE, &a).unwrap();
         let first = std::fs::metadata(&path).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
-        write_to_dir(&dir, &a).unwrap();
+        write_to_dir(&dir, FILE, &a).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), first);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), a);
         std::fs::remove_dir_all(&dir).unwrap();

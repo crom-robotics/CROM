@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn one_holder_at_a_time() {
+    // It counts on the lock being free the moment it is dropped.
+    let _alone = alone();
     let dir = TestDir::new("lock");
     let path = dir.path().join("the.lock");
     assert!(!FileLock::is_held(&path).unwrap(), "nobody holds a lock that does not exist");

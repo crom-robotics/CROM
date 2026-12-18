@@ -114,6 +114,10 @@ pub struct ParamGet {
 }
 
 impl crate::views::Answer for ParamList {
+    fn shape(&self) -> &'static crate::shape::Shape {
+        &crate::shape::PARAM_LIST
+    }
+
     fn text(&self) -> String {
         let mut out = String::new();
         for (node, names) in &self.nodes {
@@ -151,6 +155,10 @@ impl crate::views::Answer for ParamList {
 }
 
 impl crate::views::Answer for ParamGet {
+    fn shape(&self) -> &'static crate::shape::Shape {
+        &crate::shape::PARAM_GET
+    }
+
     fn text(&self) -> String {
         format!("{}\n", self.value.to_text())
     }
@@ -202,9 +210,9 @@ pub fn run_json<S: Source>(
     view: &View,
     action: &ParamAction,
     timeout: Duration,
-) -> Result<crate::json::Value, String> {
+) -> Result<String, String> {
     match answer(component, view, action, timeout)? {
-        Some(a) => Ok(a.json()),
+        Some(a) => Ok(a.said()),
         None => Err("--json is for crom param list and get".into()),
     }
 }

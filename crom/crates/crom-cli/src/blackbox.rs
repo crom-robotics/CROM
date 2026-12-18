@@ -199,8 +199,9 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
 }
 
 /// What `crom blackbox --json` says: the events, or the incidents.
-pub fn json(request: &Request, domain: &Domain) -> Result<Value, String> {
-    Ok(answer(request, domain)?.json())
+pub fn json(request: &Request, domain: &Domain) -> Result<String, String> {
+    use crate::views::Answer as _;
+    Ok(answer(request, domain)?.said())
 }
 
 /// What `crom blackbox`, `incidents` and `show` say, gathered once.
@@ -250,6 +251,14 @@ pub fn answer(request: &Request, domain: &Domain) -> Result<BoxAnswer, String> {
 }
 
 impl crate::views::Answer for BoxAnswer {
+    fn shape(&self) -> &'static crate::shape::Shape {
+        match self {
+            BoxAnswer::Events { .. } => &crate::shape::BLACKBOX,
+            BoxAnswer::Incidents(_) => &crate::shape::BLACKBOX_INCIDENTS,
+            BoxAnswer::Incident(_) => &crate::shape::BLACKBOX_SHOW,
+        }
+    }
+
     fn text(&self) -> String {
         match self {
             BoxAnswer::Events { on: _, entries, .. } if !entries.is_empty() => entries.iter().map(line).collect(),

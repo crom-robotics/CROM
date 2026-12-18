@@ -715,13 +715,15 @@ crom generate cpp --out generated sensor_msgs/msg/LaserScan geometry_msgs/msg/Tw
 crom generate ada --out generated sensor_msgs/msg/LaserScan
 crom generate ada --out generated --all
 crom generate ts --out generated example_interfaces/srv/AddTwoInts geometry_msgs/msg/Twist
+crom generate ts --out generated --answers
 ```
 
 Writes the message code of the given types, and of every type they contain, from the
 installed ROS 2 definitions: C++ headers or Ada packages. `--all` does it for every
 installed type. It prints what it wrote (for Ada, the package of each type), and files that
 did not change are left untouched. For TypeScript it writes only the static types, in one
-file, `crom-types.d.ts`, and takes whole services and actions too. The build of a package
+file, `crom-types.d.ts`, and takes whole services and actions too; with `--answers`, the
+types of what the commands say with `--json` (`answers.ts`, kept in `@crom/types`). The build of a package
 normally runs it for you: see the [C++](api-cpp.md), [Ada](api-ada.md) and
 [TypeScript](api-typescript.md) pages.
 
