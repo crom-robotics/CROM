@@ -287,6 +287,13 @@ report per activity, and `reports.loops` one `(whole, stages)` per loop. `activi
 `crom_examples` is a complete program. `Sequence.run` goes through the same engine, and its
 stages accept the same ports.
 
+Without a component, for a program of ROS 2 (`rclpy`) that only wants schedules and
+deadlines for some of its code: `crom.activity('control', step, period=0.002)` makes an
+activity of the component of the process, `crom.run([control, plan])` runs them, and
+`crom.now()` is the clock of the domain. That component is one per process, called as the
+script (`/motor_bridge` for `motor_bridge.py`); CROM sees it, ROS 2 does not. Mixing
+activities of the process and of a component in one run is refused.
+
 Between activities, without locks:
 
 ```python

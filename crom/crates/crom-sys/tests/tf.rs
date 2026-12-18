@@ -310,7 +310,7 @@ fn the_time_is_the_one_of_the_domain() {
     assert_eq!(unsafe { crom_cycle_end(cycle, null(), 0) }, CROM_OK);
     unsafe { crom_cycle_destroy(cycle) };
     drop(simulator);
-    assert_eq!(unsafe { crom_now_ns(null_mut(), &mut now) }, CROM_ERR_ARGUMENT);
+    // A NULL component is the component of the process (D-124, tests/process.rs).
     assert_eq!(unsafe { crom_now_ns(t.asker, null_mut()) }, CROM_ERR_ARGUMENT);
 }
 

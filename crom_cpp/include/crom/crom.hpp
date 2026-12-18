@@ -1746,6 +1746,11 @@ struct Runner;
 }  // namespace detail
 RunReports run(Component &, const std::vector<Activity *> &, const std::vector<Loop *> &, State,
   std::function<bool(Transition)>);
+namespace detail
+{
+RunReports run_all(crom_component_t *, const std::vector<Activity *> &, const std::vector<Loop *> &, State,
+  std::function<bool(Transition)>);
+}  // namespace detail
 
 class Schedule
 {
@@ -1864,8 +1869,8 @@ private:
   friend class Sequence;
   friend class Loop;
   friend class Activity;
-  friend RunReports run(Component &, const std::vector<Activity *> &, const std::vector<Loop *> &, State,
-    std::function<bool(Transition)>);
+  friend RunReports detail::run_all(crom_component_t *, const std::vector<Activity *> &, const std::vector<Loop *> &,
+    State, std::function<bool(Transition)>);
   Schedule() = default;
   // The core says whether the cycles can run like that; nothing changes if not.
   // A field whose zero means "not said": the library judges it (D-118).
@@ -3286,6 +3291,8 @@ private:
   friend class Loop;
   friend RunReports run(Component &, const std::vector<Activity *> &, const std::vector<Loop *> &, State,
     std::function<bool(Transition)>);
+  friend RunReports detail::run_all(crom_component_t *, const std::vector<Activity *> &, const std::vector<Loop *> &,
+    State, std::function<bool(Transition)>);
 
   static RunReport report_of(crom_cycle_t * cycle)
   {
@@ -3471,8 +3478,8 @@ private:
 
 private:
   friend class Loop;
-  friend RunReports run(Component &, const std::vector<Activity *> &, const std::vector<Loop *> &, State,
-    std::function<bool(Transition)>);
+  friend RunReports detail::run_all(crom_component_t *, const std::vector<Activity *> &, const std::vector<Loop *> &,
+    State, std::function<bool(Transition)>);
   // A loop of the core with these stages, their code kept in `codes` (D-87).
   static crom_loop_t * make_loop(
     const std::string & name, const crom_schedule_t & schedule, std::deque<Stage> & stages,
@@ -3647,8 +3654,8 @@ public:
 
 private:
   friend struct RunReports;
-  friend RunReports run(Component &, const std::vector<Activity *> &, const std::vector<Loop *> &, State,
-    std::function<bool(Transition)>);
+  friend RunReports detail::run_all(crom_component_t *, const std::vector<Activity *> &, const std::vector<Loop *> &,
+    State, std::function<bool(Transition)>);
   template<typename>
   friend class Guarded;
   std::string name_;
@@ -3663,6 +3670,13 @@ private:
 class Activity
 {
 public:
+  /// An activity of the component of the process (D-124): for a program of ROS 2 that
+  /// takes from CROM a schedule, a deadline, reactions, real time and `crom ps` without
+  /// making a component. Run it with crom::run(activities). The component of the process is
+  /// called as the program and ROS 2 does not see it; CROM does (`/program:name`).
+  Activity(std::string name, const Schedule & schedule)
+  : Activity(nullptr, std::move(name), schedule) {}
+
   /// Its ports and its step: the ports become the activity's own.
   template<typename Step>
   Activity & step(const Inputs & ports, Step && step)
@@ -3677,8 +3691,8 @@ public:
 
 private:
   friend class Component;
-  friend RunReports run(Component &, const std::vector<Activity *> &, const std::vector<Loop *> &, State,
-    std::function<bool(Transition)>);
+  friend RunReports detail::run_all(crom_component_t *, const std::vector<Activity *> &, const std::vector<Loop *> &,
+    State, std::function<bool(Transition)>);
   Activity(crom_component_t * component, std::string name, const Schedule & schedule)
   : component_(component), name_(std::move(name)), schedule_(schedule) {}
 
@@ -3707,15 +3721,12 @@ struct RunReports
   std::vector<SequenceReport> loops;
 };
 
-/// Runs `activities` and `loops`, each in a thread the core makes, until one of them ends:
-/// the others end with it (Stop::Together). This thread drives the life cycle of
-/// `component`: it starts in `start`, and `on_transition` (if given) is called for each
-/// transition with no step of any of them in progress; it returns whether it accepts.
-/// SIGINT and SIGTERM end the run. What a step throws ends the run and leaves run() once
-/// everything stopped.
-inline RunReports run(
-  Component & component, const std::vector<Activity *> & activities, const std::vector<Loop *> & loops = {},
-  State start = State::Active, std::function<bool(Transition)> on_transition = {})
+namespace detail
+{
+// Runs activities and loops of `component` (nullptr: of the process, D-124).
+inline RunReports run_all(
+  crom_component_t * component, const std::vector<Activity *> & activities, const std::vector<Loop *> & loops,
+  State start, std::function<bool(Transition)> on_transition)
 {
   detail::Runner runner;
   std::deque<detail::StageCode> codes;
@@ -3776,7 +3787,7 @@ inline RunReports run(
   }
   std::vector<crom_run_report_t> reports(room);
   const crom_status_t status = crom_run(
-    component.handle_.get(), static_cast<std::int32_t>(start),
+    component, static_cast<std::int32_t>(start),
     driver.on_transition ? &detail::StageCode::transition_fn : nullptr, &driver, activity_handles.data(),
     activity_handles.size(), loop_handles.data(), loop_handles.size(), reports.data(), reports.size());
   runner.finish(status);
@@ -3794,6 +3805,39 @@ inline RunReports run(
     out.loops.push_back(report);
   }
   return out;
+}
+}  // namespace detail
+
+/// Runs `activities` and `loops`, each in a thread the core makes, until one of them ends:
+/// the others end with it (Stop::Together). This thread drives the life cycle of
+/// `component`: it starts in `start`, and `on_transition` (if given) is called for each
+/// transition with no step of any of them in progress; it returns whether it accepts.
+/// SIGINT and SIGTERM end the run. What a step throws ends the run and leaves run() once
+/// everything stopped.
+inline RunReports run(
+  Component & component, const std::vector<Activity *> & activities, const std::vector<Loop *> & loops = {},
+  State start = State::Active, std::function<bool(Transition)> on_transition = {})
+{
+  return detail::run_all(component.handle_.get(), activities, loops, start, std::move(on_transition));
+}
+
+/// Runs activities of the process (made with Activity(name, schedule), D-124), as above:
+/// this thread drives their one life cycle, that of the component of the process, which
+/// `crom lifecycle set /program ...` takes through it too.
+inline RunReports run(
+  const std::vector<Activity *> & activities, State start = State::Active,
+  std::function<bool(Transition)> on_transition = {})
+{
+  return detail::run_all(nullptr, activities, {}, start, std::move(on_transition));
+}
+
+/// What time it is by the clock of the domain (the system's, a simulator's or a
+/// recording's), for a program without a component (D-124). Inside a step, cycle.now().
+inline Time now()
+{
+  std::int64_t ns = 0;
+  detail::check(crom_now_ns(nullptr, &ns));
+  return Time::from_nanoseconds(ns);
 }
 
 namespace detail

@@ -642,7 +642,7 @@ fn a_component_has_cycles_with_a_name_besides_its_main_ones() {
     }
     let name = c("slow");
     unsafe {
-        assert_eq!(crom_cycle_create_named(null_mut(), name.as_ptr(), &good, &mut other), CROM_ERR_ARGUMENT);
+        // A NULL component is the component of the process (D-124, tests/process.rs).
         assert_eq!(crom_cycle_create_named(t.component, null(), &good, &mut other), CROM_ERR_ARGUMENT);
         assert_eq!(crom_cycle_create_named(t.component, name.as_ptr(), null(), &mut other), CROM_ERR_ARGUMENT);
         assert_eq!(crom_cycle_create_named(t.component, name.as_ptr(), &good, null_mut()), CROM_ERR_ARGUMENT);

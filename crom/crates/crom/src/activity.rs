@@ -393,6 +393,15 @@ pub fn drive(
     if let Some(empty) = loops.iter().find(|l| l.stages.is_empty()) {
         return Err(Error::Cycle { name: empty.owner.name.clone(), reason: "a loop with no stages".into() });
     }
+    // An activity runs with the component it was made of: another one would drive a life
+    // cycle that is not its own (the component of the process included, D-124).
+    let owner = driver.label().to_string();
+    if let Some(stranger) = activities.iter().find(|a| !a.cycle.label().starts_with(&format!("{owner}:"))) {
+        return Err(Error::Argument(format!(
+            "activity {} is not of {owner}: it runs with the component it was made of",
+            stranger.cycle.label()
+        )));
+    }
     // Ends the run of everybody when dropped: when an activity ends, however it ends.
     struct Together(Arc<AtomicBool>);
     impl Drop for Together {

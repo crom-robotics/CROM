@@ -1580,6 +1580,51 @@ procedure Test_Api is
       Check (Crom.State (System) = Crom.Active, "left active");
    end Activities_Sequences_Shared_Values_And_Mailboxes;
 
+   --  D-124: activities of the component of the process, without a component.
+   type Ticker is new Crom.Activities.Step_Handler with record
+      Ticks : Natural := 0;
+   end record;
+
+   overriding procedure On_Step (H : in out Ticker; C : in out Crom.Cycle);
+
+   overriding procedure On_Step (H : in out Ticker; C : in out Crom.Cycle) is
+   begin
+      H.Ticks := H.Ticks + 1;
+      if H.Ticks >= 5 then
+         Crom.Stop (C);
+      end if;
+   end On_Step;
+
+   procedure Activities_Of_The_Process is
+      Dir     : constant String := New_Domain;
+      Node    : Crom.Component;
+      Tick    : aliased Crom.Activities.Activity;
+      Loose   : aliased Crom.Activities.Activity;
+      Counter : aliased Ticker;
+      None    : Crom.Activities.Port_Set;
+      Reports : Crom.Activities.Report_List (1 .. 1);
+   begin
+      Ada.Environment_Variables.Set ("CROM_SHM_DIR", Dir);
+      Ada.Environment_Variables.Set ("ROS_DOMAIN_ID", "12");
+      Ada.Environment_Variables.Set ("CROM_AUTOSTART", "0");
+      Check (Crom.Nanoseconds (Crom.Now) > 0, "the clock of the domain without a component");
+      Tick.Create ("tick", Every (0.002), None, Counter'Access);
+      Crom.Activities.Run ((1 => Tick'Unchecked_Access), Reports);
+      Check (Reports (1).Reason = Crom.By_Step, "the activity stopped itself");
+      Check (Reports (1).Steps = 5 and then Counter.Ticks = 5, "five steps");
+      --  An activity of the process does not run with a component.
+      Create (Node, Dir, "node");
+      Loose.Create ("loose", Every (0.002), None, Counter'Access);
+      begin
+         Crom.Activities.Run (Node, (1 => Loose'Unchecked_Access), Crom.Activities.No_Sequences, Reports);
+         Check (False, "an activity of the process ran with a component");
+      exception
+         when Crom.Argument_Error =>
+            null;
+      end;
+      Ada.Environment_Variables.Clear ("CROM_AUTOSTART");
+   end Activities_Of_The_Process;
+
    Refused : Natural := 0 with Atomic;
 
    type Writes_Its_Own is new Crom.Activities.Step_Handler with null record;
@@ -2032,6 +2077,7 @@ procedure Test_Api is
    end Other_Components_Are_Seen_And_Asked;
 
    procedure T31 is new Test (Other_Components_Are_Seen_And_Asked);
+   procedure T32 is new Test (Activities_Of_The_Process);
 
    procedure T23 is new Test (Activities_Sequences_Shared_Values_And_Mailboxes);
    procedure T24 is new Test (Outputs_Belong_To_Their_Activity_And_Exceptions_Leave_Run);
@@ -2175,6 +2221,7 @@ begin
    T29 ("records are laid out as the header says");
    T30 ("a guarded state is shared by the activities declared only");
    T31 ("other components are seen and asked");
+   T32 ("activities of the process, without a component");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

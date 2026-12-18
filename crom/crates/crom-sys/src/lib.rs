@@ -482,17 +482,34 @@ fn create(
     if let Some(arguments) = arguments {
         builder = builder.arguments(arguments);
     }
-    let inner = builder.build()?;
-    let made = crom_component_t {
+    component.put(Box::into_raw(Box::new(wrapped(builder.build()?))));
+    Ok(())
+}
+
+// A component as the interface holds it.
+fn wrapped(inner: Component) -> crom_component_t {
+    crom_component_t {
         clock: inner.clock().clone(),
         name: CString::new(inner.name()).unwrap_or_default(),
         namespace: CString::new(inner.namespace()).unwrap_or_default(),
         inner: Mutex::new(inner),
         logger: Mutex::new(None),
         tfs: Mutex::new(HashMap::new()),
-    };
-    component.put(Box::into_raw(Box::new(made)));
-    Ok(())
+    }
+}
+
+// The component of the process (D-124): what a NULL component means where the header says
+// so. Made the first time it is needed, called as the program and out of the graph of ROS 2
+// (crom::process), and kept until the process ends.
+pub(crate) fn process() -> Result<&'static crom_component_t, Fail> {
+    static MADE: Mutex<Option<&'static crom_component_t>> = Mutex::new(None);
+    let mut made = MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(component) = *made {
+        return Ok(component);
+    }
+    let component: &'static crom_component_t = Box::leak(Box::new(wrapped(crom::process::builder().build()?)));
+    *made = Some(component);
+    Ok(component)
 }
 
 /// Creates a component in the domain given by the environment.
@@ -1626,9 +1643,15 @@ pub unsafe extern "C" fn crom_cycle_create_named(
         // SAFETY: the header's contract: a handle made by this library, a NUL-terminated
         // text, a readable schedule and a writable `cycle`.
         let (component, name, cycle, schedule) = unsafe {
-            (shared(component, "component")?, text(name, "name")?, out(cycle, "cycle")?, schedule_of(schedule)?)
+            // NULL and NULL: the main cycles of the component of the process (D-124).
+            let (component, name) = if component.is_null() {
+                (process()?, maybe_text(name, "name")?)
+            } else {
+                (shared(component, "component")?, Some(text(name, "name")?))
+            };
+            (component, name, out(cycle, "cycle")?, schedule_of(schedule)?)
         };
-        cycle_create(Some(component), Some(name), schedule, cycle)
+        cycle_create(Some(component), name, schedule, cycle)
     })
 }
 
@@ -3355,7 +3378,10 @@ pub unsafe extern "C" fn crom_action_client_wait(
 pub unsafe extern "C" fn crom_now_ns(component: *mut crom_component_t, now_ns: *mut i64) -> crom_status_t {
     guard(|| {
         // SAFETY: the header's contract: a handle made by this library and a writable `now_ns`.
-        let (mut now_ns, component) = unsafe { (out(now_ns, "now_ns")?, shared(component, "component")?) };
+        let (mut now_ns, component) = unsafe {
+            let component = if component.is_null() { process()? } else { shared(component, "component")? };
+            (out(now_ns, "now_ns")?, component)
+        };
         now_ns.put(component.clock.now().nanos());
         Ok(())
     })

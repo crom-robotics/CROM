@@ -282,6 +282,11 @@ component of a sequence (`Add ... On_Transition`) or to the followers of a group
 `Crom.Activities.Sequence`, run alone with `Sequence.Run` (`pipeline_ada`) or next to
 activities (`two_rates_ada`), below.
 
+Without a component: `Create (A, Name, S, Ports, Handler)` (no `Node`) makes an activity of
+the component of the process, the `Run` that takes no `Node` runs them, and `Crom.Now` is the
+clock of the domain. That component is one per process, called as the program; CROM sees
+it, ROS 2 does not.
+
 ## Activities and sequences: tasks CROM makes
 
 ```ada

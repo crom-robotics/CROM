@@ -359,6 +359,10 @@ with no step of any activity in progress: an activity that would start a step me
 holds that cycle (counted in `held`), so one in real time never waits. `activities.rs` in
 `crom_examples` is a complete program.
 
+`crom::process::component()` is the component of the process (D-124): one per process, made
+the first time, called as the program and out of the graph of ROS 2 (it offers nothing to
+it), for a program that only wants activities. Its activities run with `crom::run` as any.
+
 ### Loops: sequences in threads CROM makes
 
 ```rust

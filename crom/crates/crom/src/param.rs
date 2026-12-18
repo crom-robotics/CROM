@@ -635,7 +635,7 @@ impl<S: Source> Component<S> {
         crate::describe::declared();
         // The services come with the first parameter: a component without parameters
         // offers none.
-        if state.services.is_none() && !state.no_services {
+        if state.services.is_none() && !state.no_services && !self.hidden() {
             state.services = Services::create(self, &state.node);
             state.no_services = state.services.is_none();
             shared.served.store(state.services.is_some(), Ordering::Relaxed);

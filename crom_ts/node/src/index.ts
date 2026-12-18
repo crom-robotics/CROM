@@ -32,7 +32,7 @@ export type {
 } from '@crom/types';
 export { ABI_VERSION } from './lib.ts';
 export { describe, message } from './messages.ts';
-export { Component, Cycle, Input, Output, LAYOUT } from './component.ts';
+export { Component, Cycle, Input, Output, LAYOUT, now, run } from './component.ts';
 export type { RunOptions, RunReport, State, Transition } from './component.ts';
 export { Client, Server } from './service.ts';
 export type { Request } from './service.ts';

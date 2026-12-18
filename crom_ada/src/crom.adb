@@ -261,6 +261,13 @@ package body Crom is
 
    function Now (C : Cycle) return Time is ((Ns => C.Now_Ns));
 
+   function Now return Time is
+      Ns : aliased Interfaces.Integer_64 := 0;
+   begin
+      Check (Integer (Crom.C.Now_Ns (System.Null_Address, Ns'Access)));
+      return (Ns => Ns);
+   end Now;
+
    function Time_Reset (C : Cycle) return Boolean is (C.Reset);
 
    function Mode_Changed (C : Cycle) return Boolean is (C.Moved);

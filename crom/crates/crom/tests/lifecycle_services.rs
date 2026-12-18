@@ -363,6 +363,42 @@ fn only_components_written_to_be_driven_offer_them_unless_told_otherwise() {
 }
 
 #[test]
+fn a_hidden_component_offers_nothing_to_ros_2_and_is_driven_all_the_same() {
+    // The component of a process (D-124): out of the graph of ROS 2, even asked for the
+    // services and with a parameter; next to it, the same not hidden offers them.
+    let t = TestDomain::new();
+    let made = |name: &str, hidden: bool| {
+        let builder = Component::builder(name).domain(t.domain()).interfaces(interfaces());
+        let mut c = if hidden { builder.hidden() } else { builder }.build().unwrap();
+        let _ = c.param("speed", 1.0);
+        c
+    };
+    let schedule = || every(1).start_in(State::Inactive).lifecycle_services(true);
+    let mut seen = made("seen", false);
+    let mut hidden = made("hidden", true);
+    let runners = [
+        std::thread::spawn(move || seen.run(schedule(), (), |_, _| Ok(())).unwrap()),
+        std::thread::spawn(move || hidden.run(schedule(), (), |_, _| Ok(())).unwrap()),
+    ];
+    let mut asker = t.component("tool");
+    let mut seen_tool = Tool::new(&mut asker, "/seen");
+    wait_for("the services of the one seen", || seen_tool.ready() && t.offered("seen").len() >= 6);
+    assert_eq!(t.offered("hidden"), Vec::<String>::new());
+    // CROM drives it as any other: its state, and a transition asked from outside.
+    let status = crom_shm::scan_status(&t.domain().status_dir()).unwrap();
+    let (_, info) = status.into_iter().find(|(_, info)| info.name == "/hidden").expect("the status of /hidden");
+    assert_eq!(info.status.lifecycle, State::Inactive as u64);
+    for (name, transition) in [("hidden", Transition::Shutdown), ("seen", Transition::Shutdown)] {
+        let status = crom_shm::scan_status(&t.domain().status_dir()).unwrap();
+        let (path, _) = status.into_iter().find(|(_, i)| i.name == format!("/{name}")).unwrap();
+        assert_eq!(crom_shm::request(&path, transition as u64, LONG).unwrap(), crom::TRANSITION_OK, "{name}");
+    }
+    for runner in runners {
+        assert_eq!(runner.join().unwrap().stop, Stop::Finalized);
+    }
+}
+
+#[test]
 fn without_the_interfaces_there_are_no_services_and_nothing_else_changes() {
     let t = TestDomain::new();
     let mut c = Component::builder("bare").domain(t.domain()).interfaces(MemorySource::new()).build().unwrap();

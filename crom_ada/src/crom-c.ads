@@ -302,6 +302,9 @@ private package Crom.C is
      (Cycle : System.Address; Name : char_array; Start_Ns : Unsigned_64; End_Ns : Unsigned_64) return int
      with Import, Convention => C, External_Name => "crom_cycle_trace";
 
+   function Now_Ns (Component : System.Address; Now : access Integer_64) return int
+     with Import, Convention => C, External_Name => "crom_now_ns";
+
    function Shutdown_Requested return unsigned_char
      with Import, Convention => C, External_Name => "crom_shutdown_requested";
 

@@ -864,7 +864,8 @@ is written here by the tests of CROM.
 
 A ROS 2 node does not have to become a component to use CROM. `ros2_with_crom` is an
 `rclcpp` node, with its subscription to `/cmd_vel`, its publisher on `/motor/velocity` and
-its parameter `max_accel`; in the same program, a CROM activity drives a simulated motor at
+its parameter `max_accel`; in the same program, with no component, a CROM activity
+(`crom::Activity`, of the process) drives a simulated motor at
 500 Hz in real time (where the system allows it), with a deadline, and brakes by itself
 when the last order is older than 0.2 s. The executor of `rclcpp` is spun by another
 activity, and the two sides meet in a `crom::Shared`: no lock, no thread of your own.
@@ -887,9 +888,9 @@ ros2 topic echo /motor/velocity --field twist.linear.x
 ```
 
 The motor ramps to 0.5 m/s at most at `max_accel`, and brakes to 0 when the publisher
-stops. `crom ps` shows `motor` with its three activities, the rate of each and how late
-the control loop ever started; Ctrl-C stops them in order and says how many control steps
-missed their deadline.
+stops. `crom ps` shows `ros2_with_crom` (the program) with its three activities, the rate of
+each and how late the control loop ever started; ROS 2 sees only the node `motor_bridge`.
+Ctrl-C stops them in order and says how many control steps missed their deadline.
 
 ## Notes
 

@@ -105,6 +105,14 @@ simply made. `component.state` says where it is. `component.transition(name, cod
 one by hand, for programs without cycles and for tests: the code runs at once there, so it
 cannot be `async`.
 
+### Without a component
+
+`run({ hz }, step)` and `run({ hz, name: 'fast' }, step)`, imported from `@crom/node` with no
+component, are of the component of the process: the first, its main run, which drives its
+life cycle (`start`, `onTransition`); the others, its activities, which follow it. That
+component is one per process, called as the script; CROM sees it, ROS 2 does not. `now()`
+is the clock of the domain, in nanoseconds.
+
 ### Activities and groups
 
 A component may run several ways at once: `run({ hz, name: 'plan' }, step)` is an activity,

@@ -110,9 +110,10 @@ crom::geometry_msgs::msg::TwistStamped ours = crom::from_ros(theirs);  // ROS 2 
 
 So an `rclcpp` node can keep its subscriptions, publishers and parameters, and hand to CROM
 what ROS 2 does not give: an activity in real time, with its deadline, its life cycle and
-`crom ps`. `ros2_with_crom` in `crom_examples` is one: `/cmd_vel` taken by `rclcpp`, a motor
-driven at 500 Hz by CROM, its state told on `/motor/velocity` by `rclcpp`, and the executor
-of `rclcpp` spun by a CROM activity.
+`crom ps`, without making a component (below, "Without a component"). `ros2_with_crom` in
+`crom_examples` is one: `/cmd_vel` taken by `rclcpp`, a motor driven at 500 Hz by CROM, its
+state told on `/motor/velocity` by `rclcpp`, and the executor of `rclcpp` spun by a CROM
+activity.
 
 Ports by the name of their type carry CDR bytes as they travel, header included (what
 `rclcpp::SerializedMessage` holds), for programs that move messages without looking inside:
@@ -398,6 +399,26 @@ that would start meanwhile holds its cycle, so one in real time never waits. Wha
 throws ends the run, and leaves `run` once everything stopped. `RunReports` has one report
 per activity and, per loop, its whole and its stages. `activities.cpp` in `crom_examples` is a
 complete program.
+
+**Without a component.** A program of ROS 2 that only wants a schedule, a deadline,
+reactions, real time and `crom ps` for some of its code does not need to make a component:
+
+```cpp
+crom::Activity control("control", crom::Schedule::every(2ms).deadline(1ms).realtime(crom::Realtime::IfPermitted));
+control.step(crom::Ports(order_reader), [&](crom::Cycle & cycle) {/* ... */});
+crom::Activity ros("ros", crom::Schedule::hz(100.0));
+ros.step(crom::Ports(order_writer), [&](crom::Cycle &) {executor.spin_some(0ms);});
+const auto reports = crom::run({&control, &ros});   // optional: start state, on_transition
+const crom::Time now = crom::now();                  // the clock of the domain, outside a step
+```
+
+These activities are of the component of the process: one per process, made when first
+needed, called as the program (`/ros2_with_crom`), in the domain of the environment. CROM
+sees it as any component (`crom ps`, `crom trace`, `crom lifecycle set /ros2_with_crom
+deactivate`); ROS 2 does not see it at all: it offers no services and no topics, and the
+program has its own nodes. An activity of the process runs with `crom::run(activities)`, and
+one of a component with `crom::run(component, ...)`: mixing them is refused.
+`ros2_with_crom` in `crom_examples` is a complete program.
 
 Between activities, without locks:
 

@@ -341,6 +341,10 @@ package Crom is
    --  The time of the cycle, on the clock of the domain: the same for the whole step.
    function Now (C : Cycle) return Time;
 
+   --  What time it is on the clock of the domain (the system's, a simulator's or a
+   --  recording's), for a program without a component (D-124). Inside a step, Now (C).
+   function Now return Time;
+
    --  Whether the time of the domain started again since the step before (another
    --  source, or a jump back): what the step keeps with stamps of the time before is
    --  forgotten here.

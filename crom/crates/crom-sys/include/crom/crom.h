@@ -747,7 +747,7 @@ crom_status_t crom_cycle_create(
  * has one cycle with each name at a time (and one main cycle). */
 crom_status_t crom_cycle_create_named(
   crom_component_t * component, const char * name, const crom_schedule_t * schedule,
-  crom_cycle_t ** cycle);
+  crom_cycle_t ** cycle);  /* `component` NULL: of the process; and `name` NULL: its main cycles */
 
 /* The inputs are not touched. */
 void crom_cycle_destroy(crom_cycle_t * cycle);
@@ -1263,6 +1263,16 @@ crom_status_t crom_asked_wait(
   const crom_asked_t * asked, int64_t timeout_ns, int32_t * phase, int32_t * how, char ** why, char ** error);
 void crom_asked_destroy(crom_asked_t * asked);
 
+/* ---- The component of the process (D-124) ----
+ *
+ * A program of ROS 2 takes from CROM activities with their schedule, deadlines, reactions,
+ * real time and `crom ps` without making a component: crom_activity_create, crom_run,
+ * crom_cycle_create_named and crom_now_ns take NULL as the component of the process. It is
+ * made the first time it is needed, called as the program, in the domain of the environment,
+ * and it is out of the graph of ROS 2 (no services of parameters or of a managed node: the
+ * program has its own nodes); `crom ps`, `crom lifecycle` and the traces see it as any
+ * component. One per process, kept until it ends. */
+
 /* ---- Activities and loops (D-87) ----
  *
  * The core runs the work of a component in threads of its own and calls the code of the
@@ -1348,7 +1358,8 @@ crom_status_t crom_loop_run(
 void crom_loop_destroy(crom_loop_t * loop);
 
 /* An activity of `component` called `name` (letters, digits and `_`), with its schedule,
- * its ports and its step (of `stage`, only `ports`, `port_count`, `step` and `user`). */
+ * its ports and its step (of `stage`, only `ports`, `port_count`, `step` and `user`).
+ * `component` NULL: of the component of the process (see "The component of the process"). */
 crom_status_t crom_activity_create(
   crom_component_t * component, const char * name, const crom_schedule_t * schedule,
   const crom_stage_t * stage, crom_activity_t ** activity);
@@ -1361,6 +1372,7 @@ void crom_activity_destroy(crom_activity_t * activity);
  * end the run. Reports: one per activity, then for each loop its whole and one per stage,
  * up to `report_count`. The activities and loops are used up; the first error of one is
  * returned. */
+/* (`component` NULL: the component of the process.) */
 crom_status_t crom_run(
   crom_component_t * component, int32_t start_state, crom_transition_fn transition, void * user,
   crom_activity_t * const * activities, size_t activity_count, crom_loop_t * const * loops,
@@ -1465,7 +1477,7 @@ crom_status_t crom_cycle_lead(crom_cycle_t * cycle, const crom_cycle_t * stage);
 
 /* What time it is, nanoseconds since the Unix epoch, by the clock of the domain. Inside
  * a step, tick.now_ns is the one to use: it is the same for the whole step. */
-crom_status_t crom_now_ns(crom_component_t * component, int64_t * now_ns);
+crom_status_t crom_now_ns(crom_component_t * component, int64_t * now_ns);  /* NULL: of the process */
 
 /* Instants and spans of time, in nanoseconds (D-92): the rules every language uses.
  * Arithmetic saturates instead of overflowing; seconds and factors round to the nearest

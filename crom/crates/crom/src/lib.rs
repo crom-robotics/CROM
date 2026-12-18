@@ -69,6 +69,7 @@ mod mailbox;
 pub mod msg;
 pub mod param;
 mod param_file;
+pub mod process;
 /// The part of YAML that parameter files and system descriptions are written in.
 pub mod yaml {
     pub use crate::param_file::{parse, quoted, unquoted, Node as Yaml};

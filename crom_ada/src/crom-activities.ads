@@ -65,6 +65,17 @@ package Crom.Activities is
       Ports   : Port_Set;
       Handler : not null access Step_Handler'Class);
 
+   --  An activity of the component of the process (D-124): for a program of ROS 2 that
+   --  takes from CROM a schedule, a deadline, reactions, real time and `crom ps` without
+   --  making a component. That component is called as the program and ROS 2 does not see it;
+   --  CROM does (`/program:name`). Run it with the Run that takes no Node.
+   procedure Create
+     (A       : in out Activity;
+      Name    : String;
+      S       : Schedule;
+      Ports   : Port_Set;
+      Handler : not null access Step_Handler'Class);
+
    --  Several components that run one after the other, in a fixed order, in every cycle.
    type Sequence is tagged limited private;
 
@@ -116,6 +127,14 @@ package Crom.Activities is
      (Node          : in out Component'Class;
       Activities    : Activity_List;
       Loops         : Sequence_List;
+      Reports       : out Report_List;
+      Start         : Lifecycle_State := Active;
+      On_Transition : access Transition_Handler'Class := null);
+
+   --  Runs activities of the process (D-124), as above: this task drives the life cycle of
+   --  the component of the process, which `crom lifecycle set /program ...` drives too.
+   procedure Run
+     (Activities    : Activity_List;
       Reports       : out Report_List;
       Start         : Lifecycle_State := Active;
       On_Transition : access Transition_Handler'Class := null);

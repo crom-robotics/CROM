@@ -179,13 +179,14 @@ package body Crom.Activities is
    -- Activities --
    ----------------
 
-   procedure Create
-     (A       : in out Activity;
-      Node    : in out Component'Class;
-      Name    : String;
-      S       : Schedule;
-      Ports   : Port_Set;
-      Handler : not null access Step_Handler'Class)
+   --  An activity of the component of Handle_C (Null_Address: of the process, D-124).
+   procedure Create_Of
+     (A        : in out Activity;
+      Handle_C : System.Address;
+      Name     : String;
+      S        : Schedule;
+      Ports    : Port_Set;
+      Handler  : not null access Step_Handler'Class)
    is
       Settings : aliased constant Crom.C.Schedule := To_C (S);
       Stage    : aliased Crom.C.Stage;
@@ -199,9 +200,30 @@ package body Crom.Activities is
       Check
         (Integer
            (Crom.C.Activity_Create
-              (Handle_Of (Node), To_C (Name, "the name of the activity"), Settings'Access, Stage'Access,
+              (Handle_C, To_C (Name, "the name of the activity"), Settings'Access, Stage'Access,
                Handle'Access)));
       A.Handle := Handle;
+   end Create_Of;
+
+   procedure Create
+     (A       : in out Activity;
+      Node    : in out Component'Class;
+      Name    : String;
+      S       : Schedule;
+      Ports   : Port_Set;
+      Handler : not null access Step_Handler'Class) is
+   begin
+      Create_Of (A, Handle_Of (Node), Name, S, Ports, Handler);
+   end Create;
+
+   procedure Create
+     (A       : in out Activity;
+      Name    : String;
+      S       : Schedule;
+      Ports   : Port_Set;
+      Handler : not null access Step_Handler'Class) is
+   begin
+      Create_Of (A, System.Null_Address, Name, S, Ports, Handler);
    end Create;
 
    overriding procedure Finalize (A : in out Activity) is
@@ -309,13 +331,15 @@ package body Crom.Activities is
       return Count;
    end Report_Count;
 
-   procedure Run
-     (Node          : in out Component'Class;
+   --  Runs them with the component of Handle_C driving the life cycle (Null_Address: the
+   --  component of the process, D-124).
+   procedure Run_Of
+     (Handle_C      : System.Address;
       Activities    : Activity_List;
       Loops         : Sequence_List;
       Reports       : out Report_List;
-      Start         : Lifecycle_State := Active;
-      On_Transition : access Transition_Handler'Class := null)
+      Start         : Lifecycle_State;
+      On_Transition : access Transition_Handler'Class)
    is
       Activity_Handles : array (1 .. Natural'Max (Activities'Length, 1)) of System.Address :=
         (others => System.Null_Address);
@@ -342,7 +366,7 @@ package body Crom.Activities is
       Driver.Transition := (if On_Transition = null then null else On_Transition.all'Unchecked_Access);
       Status :=
         Crom.C.Run
-          (Handle_Of (Node), Lifecycle_State'Pos (Start) + 1,
+          (Handle_C, Lifecycle_State'Pos (Start) + 1,
            (if On_Transition = null then null else On_Transition_C'Access), Driver'Address,
            Activity_Handles'Address, Interfaces.C.size_t (Activities'Length), Loop_Handles'Address,
            Interfaces.C.size_t (Loops'Length), Each'Address, Interfaces.C.size_t (Count));
@@ -361,6 +385,26 @@ package body Crom.Activities is
          exit when Index - Reports'First + 1 > Count;
          Reports (Index) := To_Report (Each (Index - Reports'First + 1));
       end loop;
+   end Run_Of;
+
+   procedure Run
+     (Node          : in out Component'Class;
+      Activities    : Activity_List;
+      Loops         : Sequence_List;
+      Reports       : out Report_List;
+      Start         : Lifecycle_State := Active;
+      On_Transition : access Transition_Handler'Class := null) is
+   begin
+      Run_Of (Handle_Of (Node), Activities, Loops, Reports, Start, On_Transition);
+   end Run;
+
+   procedure Run
+     (Activities    : Activity_List;
+      Reports       : out Report_List;
+      Start         : Lifecycle_State := Active;
+      On_Transition : access Transition_Handler'Class := null) is
+   begin
+      Run_Of (System.Null_Address, Activities, No_Sequences, Reports, Start, On_Transition);
    end Run;
 
    ----------------------

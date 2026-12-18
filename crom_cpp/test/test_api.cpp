@@ -2862,3 +2862,66 @@ TEST(Api, the_modes_of_the_system_from_a_program)
   EXPECT_EQ(status_of([&] {modes.set("");}), crom::Status::Argument);
   unsetenv("CROM_AUTOSTART");
 }
+
+TEST(Activities, of_the_process_without_a_component)
+{
+  // D-124: a program of ROS 2 takes activities from CROM without making a component; they
+  // are of the component of the process, called as the program.
+  Domain domain;
+  setenv("CROM_SHM_DIR", domain.dir().c_str(), 1);
+  setenv("ROS_DOMAIN_ID", "6", 1);
+  setenv("CROM_AUTOSTART", "0", 1);
+  EXPECT_GT(crom::now().nanoseconds(), 0);
+  std::atomic<int> steps{0};
+  std::atomic<bool> stop{false};
+  crom::Activity tick("tick", every(2ms).deadline(1ms));
+  tick.step(
+    crom::Ports(), [&](crom::Cycle & cycle) {
+      ++steps;
+      if (stop) {
+        cycle.stop();
+      }
+    });
+  std::vector<int> transitions;
+  crom::RunReports reports;
+  std::thread running([&] {
+      reports = crom::run(
+        {&tick}, crom::State::Active, [&](crom::Transition t) {
+          transitions.push_back(static_cast<int>(t));
+          return true;
+        });
+    });
+  // Seen by CROM, as the program is called, with its activity.
+  auto watcher = domain.component("watcher");
+  std::vector<std::string> names;
+  for (int i = 0; i < 500 && names.size() < 2; ++i) {
+    try {
+      names.clear();
+      for (const auto & c : watcher.observe("/test_api").cycles) {
+        names.push_back(c.name);
+      }
+    } catch (const crom::Error &) {
+    }
+    std::this_thread::sleep_for(10ms);
+  }
+  std::sort(names.begin(), names.end());
+  EXPECT_EQ(names, (std::vector<std::string>{"/test_api", "/test_api:tick"}));
+  while (steps < 5) {
+    std::this_thread::sleep_for(1ms);
+  }
+  stop = true;
+  running.join();
+  ASSERT_EQ(reports.activities.size(), 1u);
+  EXPECT_GE(reports.activities[0].steps, 5u);
+  EXPECT_EQ(transitions, (std::vector<int>{1, 3}));
+  // An activity of the process does not run with a component, nor the other way round.
+  crom::Activity loose("loose", every(1ms));
+  loose.step(crom::Ports(), [](crom::Cycle &) {});
+  EXPECT_EQ(status_of([&] {crom::run(watcher, {&loose});}), crom::Status::Argument);
+  auto owned = watcher.activity("owned", every(1ms));
+  owned.step(crom::Ports(), [](crom::Cycle &) {});
+  EXPECT_EQ(status_of([&] {crom::run({&owned});}), crom::Status::Argument);
+  unsetenv("CROM_SHM_DIR");
+  unsetenv("ROS_DOMAIN_ID");
+  unsetenv("CROM_AUTOSTART");
+}

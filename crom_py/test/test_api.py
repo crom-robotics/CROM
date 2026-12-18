@@ -2247,3 +2247,46 @@ def test_other_components_are_seen_measured_and_asked(domain):
     finally:
         stop.set()
         runner.join()
+
+
+def test_activities_of_the_process_without_a_component(domain, monkeypatch):
+    # D-124: a program of ROS 2 takes activities from CROM without making a component; they
+    # are of the component of the process, named after the script or module (here pytest).
+    monkeypatch.setenv('CROM_SHM_DIR', domain.dir)
+    monkeypatch.setenv('ROS_DOMAIN_ID', '8')
+    monkeypatch.setenv('CROM_AUTOSTART', '0')
+    assert crom.now().nanoseconds > 0
+    steps, stop, transitions = [], threading.Event(), []
+
+    def tick(cycle):
+        steps.append(cycle.number)
+        if stop.is_set():
+            cycle.stop()
+
+    activity = crom.activity('tick', tick, period=0.002)
+    reports = []
+    running = threading.Thread(target=lambda: reports.append(
+        crom.run([activity], on_transition=lambda t: transitions.append(t) or True)))
+    running.start()
+    watcher = domain.component('watcher')
+    names = []
+    deadline = time.monotonic() + 10
+    while len(names) < 2 and time.monotonic() < deadline:
+        try:
+            names = sorted(c.name for c in watcher.observe('/pytest').cycles)
+        except crom.Error:
+            pass
+        time.sleep(0.01)
+    assert names == ['/pytest', '/pytest:tick']
+    while len(steps) < 5 and time.monotonic() < deadline:
+        time.sleep(0.001)
+    stop.set()
+    running.join(10)
+    assert reports and reports[0].activities[0].steps >= 5
+    assert transitions == ['configure', 'activate']
+    # An activity of the process does not run with a component, nor the other way round.
+    loose = crom.activity('loose', lambda c: None, period=0.001)
+    assert status_of(crom.run, watcher, [loose]) == crom.Status.ARGUMENT
+    owned = watcher.activity('owned', lambda c: None, period=0.001)
+    assert status_of(crom.run, [owned]) == crom.Status.ARGUMENT
+    assert status_of(crom.run, [loose], [owned]) == crom.Status.ARGUMENT

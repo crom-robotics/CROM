@@ -385,7 +385,7 @@ pub unsafe extern "C" fn crom_activity_create(
         let (mut created, component, name, schedule, stage) = unsafe {
             (
                 out(created, "activity")?,
-                shared(component, "component")?,
+                if component.is_null() { crate::process()? } else { shared(component, "component")? },
                 text(name, "name")?,
                 schedule_of(schedule)?,
                 stage_of(stage, false)?,
@@ -441,7 +441,7 @@ pub unsafe extern "C" fn crom_run(
         // `loop_count` of them in the lists, and `report_count` writable reports at `reports`
         // if not null.
         let (component, start, taken_activities, taken_loops, mut reports) = unsafe {
-            let component = shared(component, "component")?;
+            let component = if component.is_null() { crate::process()? } else { shared(component, "component")? };
             let start = start?.unwrap_or(State::Active);
             let (activity_list, loop_list) = (handles(activities, activity_count)?, handles(loops, loop_count)?);
             let taken_activities = activity_list

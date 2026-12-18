@@ -58,7 +58,7 @@ __all__ = [
     'SharedReader', 'SharedWriter',
     'shutdown_requested', 'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket',
     'Transform',
-    'action', 'message', 'service',
+    'action', 'activity', 'message', 'now', 'service',
 ]
 
 # Longest uninterrupted sleep inside the library, so that Ctrl-C is answered promptly.
@@ -2032,15 +2032,9 @@ class Component(_Handle):
             control = robot.activity('control', follow, hz=100.0, inputs=[pose, cmd])
             crom.run(robot, [control])
         """
-        _lib.text(name, 'the name of the activity')
-        ports, count = _ports(step, inputs)
-        schedule = _schedule(hz, period, deadline, max_cycles, budget, on_stuck)
-        if on_miss is not None:
-            schedule.on_miss, schedule.miss_after, schedule.miss_within = _reaction(on_miss, 'on_miss', 2)
-        if on_stale is not None:
-            schedule.on_stale, schedule.stale_after = _reaction(on_stale, 'on_stale', 1)
-        _lib.check(_lib.lib.crom_schedule_check(ctypes.byref(schedule)))
-        return Activity(self, name, step, schedule, ports, count)
+        return _activity(self, name, step, hz=hz, period=period, inputs=inputs, deadline=deadline,
+                         max_cycles=max_cycles, on_miss=on_miss, on_stale=on_stale, budget=budget,
+                         on_stuck=on_stuck)
 
     def log(self, level, message):
         """Say something for people: on the console and on ``/rosout``.
@@ -2636,9 +2630,46 @@ class Loop:
         return self._stages._run(self._name, schedule, handle_signals)
 
 
+def _activity(component, name, step, *, hz, period, inputs, deadline, max_cycles, on_miss, on_stale,
+              budget, on_stuck):
+    _lib.text(name, 'the name of the activity')
+    ports, count = _ports(step, inputs)
+    schedule = _schedule(hz, period, deadline, max_cycles, budget, on_stuck)
+    if on_miss is not None:
+        schedule.on_miss, schedule.miss_after, schedule.miss_within = _reaction(on_miss, 'on_miss', 2)
+    if on_stale is not None:
+        schedule.on_stale, schedule.stale_after = _reaction(on_stale, 'on_stale', 1)
+    _lib.check(_lib.lib.crom_schedule_check(ctypes.byref(schedule)))
+    return Activity(component, name, step, schedule, ports, count)
+
+
+def activity(name, step, *, hz=None, period=None, inputs=(), deadline=None, max_cycles=None,
+             on_miss=None, on_stale=None, budget=None, on_stuck=None):
+    """An activity of the component of the process (D-124): for a program of ROS 2 that takes
+    from CROM a schedule, a deadline, reactions and ``crom ps`` without making a component.
+    The component of the process is called as the program and ROS 2 does not see it; CROM
+    does (``/program:name``). As :meth:`Component.activity`; run it with ``crom.run([...])``::
+
+        control = crom.activity('control', follow, hz=100.0, inputs=[order_reader])
+        crom.run([control])
+    """
+    return _activity(None, name, step, hz=hz, period=period, inputs=inputs, deadline=deadline,
+                     max_cycles=max_cycles, on_miss=on_miss, on_stale=on_stale, budget=budget,
+                     on_stuck=on_stuck)
+
+
+def now():
+    """What time it is by the clock of the domain, as a :class:`Time`, for a program without a
+    component (D-124). Inside a step, ``cycle.now``."""
+    ns = ctypes.c_int64()
+    _lib.check(_lib.lib.crom_now_ns(None, ctypes.byref(ns)))
+    return Time(ns.value)
+
+
 class Activity:
     """One way a component runs (D-87): its schedule, its ports and its step, in a thread
-    CROM makes. Made with :meth:`Component.activity`; run with :func:`crom.run`."""
+    CROM makes. Made with :meth:`Component.activity`, or :func:`crom.activity` for the
+    component of the process; run with :func:`crom.run`."""
 
     def __init__(self, component, name, step, schedule, ports, count):
         self._component, self._name, self._step = component, name, step
@@ -2672,9 +2703,17 @@ def run(component, activities=(), loops=(), *, start='active', on_transition=Non
         control = robot.activity('control', follow, hz=100.0, inputs=[pose, cmd])
         plan = robot.activity('plan', replan, hz=2.0, inputs=[goal, path])
         reports = crom.run(robot, [control, plan])
+
+    ``crom.run([control, plan])``, without a component, runs activities of the process
+    (:func:`crom.activity`, D-124): this thread drives the life cycle of the component of the
+    process, which ``crom lifecycle set /program ...`` takes through it too.
     """
-    if not isinstance(component, Component):
-        raise Error(Status.ARGUMENT, 'a run belongs to a crom.Component')
+    if isinstance(component, (list, tuple)):
+        if activities or loops:
+            raise Error(Status.ARGUMENT, 'a run of the process takes its activities alone')
+        component, activities = None, component
+    elif not isinstance(component, Component):
+        raise Error(Status.ARGUMENT, 'a run belongs to a crom.Component, or to the process')
     activities, loops = tuple(activities), tuple(loops)
     if not all(isinstance(a, Activity) for a in activities):
         raise Error(Status.ARGUMENT, 'the activities of a run are made with Component.activity()')
@@ -2697,7 +2736,8 @@ def run(component, activities=(), loops=(), *, start='active', on_transition=Non
             runner.keep_alive(stage, activity._ports)
             pointer = ctypes.c_void_p()
             _lib.check(_lib.lib.crom_activity_create(
-                activity._component._get(), _lib.text(activity._name, 'the name of the activity'),
+                None if activity._component is None else activity._component._get(),
+                _lib.text(activity._name, 'the name of the activity'),
                 ctypes.byref(activity._schedule), ctypes.byref(stage), ctypes.byref(pointer)))
             made_activities.append(pointer)
         for looped in loops:
@@ -2705,7 +2745,7 @@ def run(component, activities=(), loops=(), *, start='active', on_transition=Non
         room = len(activities) + sum(1 + len(looped) for looped in loops)
         reports = (_lib.CRunReport * max(room, 1))()
         status = _lib.lib.crom_run(
-            component._get(), _STATES[start], runner.transition(on_transition), None,
+            None if component is None else component._get(), _STATES[start], runner.transition(on_transition), None,
             (ctypes.c_void_p * max(len(made_activities), 1))(*made_activities), len(made_activities),
             (ctypes.c_void_p * max(len(made_loops), 1))(*made_loops), len(made_loops),
             reports, room)

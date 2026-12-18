@@ -369,6 +369,102 @@ function closeAll(): void {
 
 /** A component of CROM: it connects to topics and runs cycles. What it makes is closed with
  * it, and it is closed when the process ends if it was not before. */
+/** @internal What runs cycles: a component, or the process (handle null, D-124). */
+interface RunOwner {
+  handle: unknown;
+  readonly name: string;
+  runs: number;
+}
+
+// A run of `owner`: the body of Component.run and of run() for the process.
+async function runOf(owner: RunOwner, process: boolean, options: RunOptions, step: (cycle: Cycle) => void | Promise<void>): Promise<RunReport> {
+  if (!process && !owner.handle) throw new CromError(Status.Closed, `${owner.name} is closed`);
+  const given = options.inputs ?? [];
+  for (const i of given) if (!i.handle) throw new CromError(Status.Closed, `${i.topic} is closed`);
+  const schedule: Record<string, unknown> = {};
+  check(scheduleHz(options.hz, schedule));
+  schedule['handle_signals'] = false;
+  if (options.maxCycles !== undefined) schedule['max_cycles'] = options.maxCycles;
+  if (options.name !== undefined && (options.start !== undefined || options.onTransition !== undefined)) {
+    throw new CromError(Status.Argument, `${options.name}: an activity follows the life cycle of the main run; start and onTransition are for it`);
+  }
+  if (options.start !== undefined) {
+    if (!(options.start in STATES) || options.start === ('finalized' as string)) {
+      throw new CromError(Status.Argument, `start: '${String(options.start)}' is unconfigured, inactive or active`);
+    }
+    schedule['start_state'] = STATES[options.start];
+  }
+  if (options.onTransition !== undefined && typeof options.onTransition !== 'function') {
+    throw new CromError(Status.Argument, 'onTransition is not a function');
+  }
+  // Told of every transition only with code for them: otherwise the core makes them.
+  schedule['managed'] = options.onTransition !== undefined;
+  const cycleOut: unknown[] = [null];
+  const named = options.name === undefined ? null : text(options.name, 'the name of the activity');
+  // The process (D-124): its main cycles with no name, its activities with one.
+  if (process) check(cycleCreateNamed(null, named, schedule, cycleOut));
+  else if (named === null) check(cycleCreate(owner.handle, schedule, cycleOut));
+  else check(cycleCreateNamed(owner.handle, named, schedule, cycleOut));
+  const inputs = given.map((i) => i.handle);
+  const bridgeOut: unknown[] = [null];
+  check(bridgeStart(cycleOut[0], inputs.length ? inputs : null, inputs.length, bridgeOut));
+  const bridge = bridgeOut[0];
+  owner.runs++;
+  for (const i of given) i.runs++;
+  const giveBack = options.handleSignals === false ? () => undefined : takeSignals();
+  let thrown: unknown = undefined;
+  try {
+    for (;;) {
+      const tick = await nextTurn(bridge);
+      if (tick.kind === TICK_STOP) break;
+      if (tick.kind === TICK_REST || tick.kind === TICK_HELD) continue;
+      if (tick.kind === TICK_TRANSITION) {
+        let accepted = true;
+        try {
+          accepted = options.onTransition ? await options.onTransition(TRANSITIONS[tick.stop] ?? 'unknown') : true;
+        } catch (e) {
+          thrown = e;
+          accepted = false;
+          bridgeStop(bridge);
+        }
+        check(bridgeDone(bridge, accepted, true));
+        continue;
+      }
+      const cycle = new Cycle(tick);
+      for (const i of given) i.stepping++;
+      try {
+        await step(cycle);
+        check(bridgeDone(bridge, true, false));
+        if (cycle.stopped) check(bridgeStop(bridge));
+      } catch (e) {
+        thrown = e;
+        check(bridgeDone(bridge, false, false));
+      } finally {
+        for (const i of given) i.stepping--;
+      }
+    }
+  } finally {
+    giveBack();
+    owner.runs--;
+    for (const i of given) i.runs--;
+    const report: Record<string, number> = {};
+    bridgeDestroy(bridge, report);
+    if (thrown === undefined) {
+      // eslint-disable-next-line no-unsafe-finally
+      return {
+        stop: STOPS[report['stop'] ?? 0] ?? 'unknown',
+        steps: Number(report['steps']),
+        held: Number(report['held']),
+        deadlineMisses: Number(report['deadline_misses']),
+        skipped: Number(report['skipped']),
+        maxStep: Number(report['max_step_ns']) / 1e9,
+        maxLate: Number(report['max_late_ns']) / 1e9,
+      };
+    }
+  }
+  throw thrown;
+}
+
 export class Component {
   /** @internal */ handle: unknown;
   readonly name: string;
@@ -479,88 +575,7 @@ export class Component {
    * are done, or the component is shut down. The step runs in the thread of Node; it may be
    * `async`, and the next cycle waits for it. What it throws ends the run and leaves here. */
   async run(options: RunOptions, step: (cycle: Cycle) => void | Promise<void>): Promise<RunReport> {
-    if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
-    const given = options.inputs ?? [];
-    for (const i of given) if (!i.handle) throw new CromError(Status.Closed, `${i.topic} is closed`);
-    const schedule: Record<string, unknown> = {};
-    check(scheduleHz(options.hz, schedule));
-    schedule['handle_signals'] = false;
-    if (options.maxCycles !== undefined) schedule['max_cycles'] = options.maxCycles;
-    if (options.name !== undefined && (options.start !== undefined || options.onTransition !== undefined)) {
-      throw new CromError(Status.Argument, `${options.name}: an activity follows the life cycle of the main run; start and onTransition are for it`);
-    }
-    if (options.start !== undefined) {
-      if (!(options.start in STATES) || options.start === ('finalized' as string)) {
-        throw new CromError(Status.Argument, `start: '${String(options.start)}' is unconfigured, inactive or active`);
-      }
-      schedule['start_state'] = STATES[options.start];
-    }
-    if (options.onTransition !== undefined && typeof options.onTransition !== 'function') {
-      throw new CromError(Status.Argument, 'onTransition is not a function');
-    }
-    // Told of every transition only with code for them: otherwise the core makes them.
-    schedule['managed'] = options.onTransition !== undefined;
-    const cycleOut: unknown[] = [null];
-    if (options.name === undefined) check(cycleCreate(this.handle, schedule, cycleOut));
-    else check(cycleCreateNamed(this.handle, text(options.name, 'the name of the activity'), schedule, cycleOut));
-    const inputs = given.map((i) => i.handle);
-    const bridgeOut: unknown[] = [null];
-    check(bridgeStart(cycleOut[0], inputs.length ? inputs : null, inputs.length, bridgeOut));
-    const bridge = bridgeOut[0];
-    this.runs++;
-    for (const i of given) i.runs++;
-    const giveBack = options.handleSignals === false ? () => undefined : takeSignals();
-    let thrown: unknown = undefined;
-    try {
-      for (;;) {
-        const tick = await nextTurn(bridge);
-        if (tick.kind === TICK_STOP) break;
-        if (tick.kind === TICK_REST || tick.kind === TICK_HELD) continue;
-        if (tick.kind === TICK_TRANSITION) {
-          let accepted = true;
-          try {
-            accepted = options.onTransition ? await options.onTransition(TRANSITIONS[tick.stop] ?? 'unknown') : true;
-          } catch (e) {
-            thrown = e;
-            accepted = false;
-            bridgeStop(bridge);
-          }
-          check(bridgeDone(bridge, accepted, true));
-          continue;
-        }
-        const cycle = new Cycle(tick);
-        for (const i of given) i.stepping++;
-        try {
-          await step(cycle);
-          check(bridgeDone(bridge, true, false));
-          if (cycle.stopped) check(bridgeStop(bridge));
-        } catch (e) {
-          thrown = e;
-          check(bridgeDone(bridge, false, false));
-        } finally {
-          for (const i of given) i.stepping--;
-        }
-      }
-    } finally {
-      giveBack();
-      this.runs--;
-      for (const i of given) i.runs--;
-      const report: Record<string, number> = {};
-      bridgeDestroy(bridge, report);
-      if (thrown === undefined) {
-        // eslint-disable-next-line no-unsafe-finally
-        return {
-          stop: STOPS[report['stop'] ?? 0] ?? 'unknown',
-          steps: Number(report['steps']),
-          held: Number(report['held']),
-          deadlineMisses: Number(report['deadline_misses']),
-          skipped: Number(report['skipped']),
-          maxStep: Number(report['max_step_ns']) / 1e9,
-          maxLate: Number(report['max_late_ns']) / 1e9,
-        };
-      }
-    }
-    throw thrown;
+    return runOf(this, false, options, step);
   }
 
   /** Makes the life cycle of `leader` its own too: components of one process configured,
@@ -632,6 +647,27 @@ export class Component {
     open.delete(this);
     if (open.size === 0) process.off('exit', closeAll);
   }
+}
+
+// The component of the process (D-124): what run() and now() use without a component.
+const processOwner: RunOwner = { handle: null, name: 'the process', runs: 0 };
+const nowNs = lib.func('int crom_now_ns(void *, _Out_ int64_t *)');
+
+/** Runs `step` as `component.run()` does, but without a component: of the component of the
+ * process (D-124), for a program that takes from CROM a schedule, a deadline, reactions and
+ * `crom ps` and nothing else. That component is called as the program (its script) and ROS 2
+ * does not see it; CROM does. Without `name` it is its main run, which drives its life cycle
+ * (`start`, `onTransition`); with one, an activity that follows it. */
+export function run(options: RunOptions, step: (cycle: Cycle) => void | Promise<void>): Promise<RunReport> {
+  return runOf(processOwner, true, options, step);
+}
+
+/** What time it is by the clock of the domain, in nanoseconds since 1970, for a program
+ * without a component (D-124). Inside a step, `cycle.nowNs`. */
+export function now(): bigint {
+  const out = [0n];
+  check(nowNs(null, out));
+  return BigInt(out[0] as number | bigint);
 }
 
 export { CromError, Status };

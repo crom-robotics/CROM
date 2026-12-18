@@ -124,6 +124,7 @@ pub struct ComponentBuilder<S> {
     domain: Option<Domain>,
     autostart: Option<bool>,
     arguments: Option<Vec<String>>,
+    hidden: bool,
     source: S,
 }
 
@@ -135,6 +136,7 @@ impl ComponentBuilder<ShareDirs> {
             domain: None,
             autostart: None,
             arguments: None,
+            hidden: false,
             source: ShareDirs::from_env(),
         }
     }
@@ -168,6 +170,15 @@ impl<S: Source> ComponentBuilder<S> {
         self
     }
 
+    /// Out of the graph of ROS 2: it offers no services of parameters or of a managed node,
+    /// so ROS 2 does not see it; CROM does (`crom ps`, `crom lifecycle`, traces). The
+    /// component of a process is so (D-124, [`crate::process`]): the program has its own
+    /// nodes of ROS 2.
+    pub fn hidden(mut self) -> Self {
+        self.hidden = true;
+        self
+    }
+
     /// Where message definitions come from; by default the installed ROS packages.
     pub fn interfaces<T: Source>(self, source: T) -> ComponentBuilder<T> {
         ComponentBuilder {
@@ -176,6 +187,7 @@ impl<S: Source> ComponentBuilder<S> {
             domain: self.domain,
             autostart: self.autostart,
             arguments: self.arguments,
+            hidden: self.hidden,
             source,
         }
     }
@@ -239,6 +251,7 @@ impl<S: Source> ComponentBuilder<S> {
             cycles: Arc::new(Mutex::new(BTreeSet::new())),
             follows: false,
             member: None,
+            hidden: self.hidden,
         })
     }
 }
@@ -301,6 +314,8 @@ pub struct Component<S = ShareDirs> {
     follows: bool,
     // Its code for the transitions of the group it follows, while it exists.
     member: Option<u64>,
+    // Out of the graph of ROS 2 (D-124): no services of parameters or of a managed node.
+    hidden: bool,
 }
 
 impl<S> Drop for Component<S> {
@@ -403,6 +418,10 @@ impl<S: Source> Component<S> {
 
     pub(crate) fn follows(&self) -> bool {
         self.follows
+    }
+
+    pub(crate) fn hidden(&self) -> bool {
+        self.hidden
     }
 
     /// Makes the life cycle of `leader` the life cycle of this component too: several
