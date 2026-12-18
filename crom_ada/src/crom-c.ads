@@ -746,4 +746,46 @@ private package Crom.C is
    procedure Mode_Request_Destroy (Request : System.Address)
      with Import, Convention => C, External_Name => "crom_mode_request_destroy";
 
+   --  Parameters (crom_param_*).
+   type Param_Value is record
+      Kind          : unsigned_char;
+      Bool_Value    : unsigned_char;
+      Integer_Value : Integer_64;
+      Double_Value  : double;
+      String_Value  : System.Address;
+      List          : System.Address;
+      Count         : size_t;
+   end record
+     with Convention => C;
+
+   type Param_Options is record
+      Description : System.Address;
+      Read_Only   : unsigned_char;
+      Has_Range   : unsigned_char;
+      Required    : unsigned_char;
+      Min         : double;
+      Max         : double;
+   end record
+     with Convention => C;
+
+   function Param_Declare
+     (Component : System.Address; Name : char_array; Default : access constant Param_Value;
+      Opt       : access constant Param_Options; Param : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_param_declare";
+
+   procedure Param_Destroy (Param : System.Address)
+     with Import, Convention => C, External_Name => "crom_param_destroy";
+
+   function Param_Get (Param : System.Address; Value : access Param_Value) return int
+     with Import, Convention => C, External_Name => "crom_param_get";
+
+   function Param_Updated (Param : System.Address; Updated : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_param_updated";
+
+   function Param_Given (Component : System.Address; Name : char_array; Given : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_param_given";
+
+   function Param_Set (Param : System.Address; Value : access constant Param_Value) return int
+     with Import, Convention => C, External_Name => "crom_param_set";
+
 end Crom.C;

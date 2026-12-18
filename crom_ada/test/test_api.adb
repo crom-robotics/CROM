@@ -34,6 +34,7 @@ with Crom.Modes;
 with Crom.Remote;
 with Crom.CDR;
 with Crom.Topics;
+with Crom.Parameters;
 with Crom.Services;
 with Example_Interfaces.AddTwoInts_Request;
 with Example_Interfaces.AddTwoInts_Response;
@@ -1680,6 +1681,132 @@ procedure Test_Api is
       Check (Answer.sum = 0, "nothing was answered");
    end Services_Say_What_They_Cannot_Do;
 
+   --  Parameters of every type: their defaults come back as they were given, a change is
+   --  checked against what was declared, and what cannot be done is said.
+   procedure Parameters_Keep_Their_Type_And_Limits is
+      use Crom.Parameters;
+      Node    : Crom.Component;
+      Speed   : Param;
+      Count   : Param;
+      Flag    : Param;
+      Name    : Param;
+      Raw     : Param;
+      Flags   : Param;
+      Numbers : Param;
+      Gains   : Param;
+      Words   : Param;
+      Empty   : Param;
+      Fixed   : Param;
+      Bad     : Param;
+      Listed  : String_Lists.Vector;
+   begin
+      Create (Node, New_Domain, "params");
+      Create
+        (Speed, Node, "speed", 1.0,
+         (Description => Ada.Strings.Unbounded.To_Unbounded_String ("m/s"), Has_Range => True, Min => 0.0,
+          Max => 2.0, others => <>));
+      Create (Count, Node, "count", Interfaces.Integer_64'(-7));
+      Create (Flag, Node, "flag", True);
+      Create (Name, Node, "name", "héroe");
+      Create (Raw, Node, "raw", Byte_Array'(0, 255, 7));
+      Create (Flags, Node, "flags", Boolean_Array'(True, False));
+      Create (Numbers, Node, "numbers", Integer_Array'(Interfaces.Integer_64'First, 0, Interfaces.Integer_64'Last));
+      Create (Gains, Node, "gains", Float_Array'(0.5, -1.25));
+      Listed.Append ("a");
+      Listed.Append ("");
+      Listed.Append ("tres palabras");
+      Create (Words, Node, "words", Listed);
+      Create (Empty, Node, "empty", Integer_Array'(1 .. 0 => 0));
+      Create (Fixed, Node, "fixed", Interfaces.Integer_64'(4), (Read_Only => True, others => <>));
+      --  What was given comes back, each by its type.
+      Check (Kind (Speed) = Float_Param and then Get_Float (Speed) = 1.0, "speed");
+      Check (Kind (Count) = Integer_Param and then Get_Integer (Count) = -7, "count");
+      Check (Kind (Flag) = Boolean_Param and then Get_Boolean (Flag), "flag");
+      Check (Kind (Name) = String_Param and then Get_String (Name) = "héroe", "name");
+      Check (Kind (Raw) = Bytes_Param and then Get_Bytes (Raw) = Byte_Array'(0, 255, 7), "raw");
+      Check (Get_Booleans (Flags) = Boolean_Array'(True, False), "flags");
+      Check
+        (Get_Integers (Numbers) = Integer_Array'(Interfaces.Integer_64'First, 0, Interfaces.Integer_64'Last),
+         "numbers at their limits");
+      Check (Get_Floats (Gains) = Float_Array'(0.5, -1.25), "gains");
+      declare
+         Got : constant String_Lists.Vector := Get_Strings (Words);
+      begin
+         Check (String_Lists."=" (Got, Listed), "words, an empty one among them");
+      end;
+      Check (Get_Integers (Empty)'Length = 0, "an empty list");
+      --  Read by another type: refused.
+      begin
+         Check (Get_Float (Count) = 0.0 and False, "an integer read as a float");
+      exception
+         when Crom.Type_Error => null;
+      end;
+      --  Read: nothing new. Changed by the component itself, within its limits: it knows.
+      Check (not Updated (Speed), "nothing changed yet");
+      Set (Speed, 1.5);
+      Check (Get_Float (Speed) = 1.5 and then not Updated (Speed), "its own change is not news");
+      Set (Name, "otro");
+      Check (Get_String (Name) = "otro", "a text changed");
+      --  Out of its limits, of another type or read only: refused, and it stays as it was.
+      begin
+         Set (Speed, 9.0);
+         Check (False, "a speed out of its limits");
+      exception
+         when Error : Crom.Argument_Error =>
+            Check (Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (Error), "between 0 and 2") > 0,
+                   "why: " & Ada.Exceptions.Exception_Message (Error));
+      end;
+      Check (Get_Float (Speed) = 1.5 and then not Updated (Speed), "out of limits changed nothing");
+      begin
+         Set (Speed, "fast");
+         Check (False, "a text for a number");
+      exception
+         when Crom.Argument_Error | Crom.Type_Error | Crom.Type_Mismatch_Error => null;
+      end;
+      begin
+         Set (Fixed, Interfaces.Integer_64'(3));
+         Check (False, "a read-only parameter changed");
+      exception
+         when Error : Crom.Argument_Error =>
+            Check (Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (Error), "read only") > 0,
+                   "why: " & Ada.Exceptions.Exception_Message (Error));
+      end;
+      Check (Get_Integer (Fixed) = 4, "still 4");
+      --  A default out of its own limits, a name twice, a name C would cut: not declared.
+      begin
+         Create (Bad, Node, "bad", 5.0, (Has_Range => True, Min => 0.0, Max => 2.0, others => <>));
+         Check (False, "a default out of its limits");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      begin
+         Create (Bad, Node, "speed", 1.0);
+         Check (False, "a parameter declared twice");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      begin
+         Create (Bad, Node, "cut" & ASCII.NUL & "here", 1.0);
+         Check (False, "a name with a NUL");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      begin
+         Check (Kind (Bad) = Float_Param and False, "a parameter never declared has a type");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Check (not Given (Node, "speed"), "nothing given from outside");
+      --  Closed (twice is harmless): no more reading.
+      Close (Speed);
+      Close (Speed);
+      begin
+         Check (Get_Float (Speed) = 0.0 and False, "a closed parameter read");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end Parameters_Keep_Their_Type_And_Limits;
+
    Refused : Natural := 0 with Atomic;
 
    type Writes_Its_Own is new Crom.Activities.Step_Handler with null record;
@@ -2134,6 +2261,7 @@ procedure Test_Api is
    procedure T31 is new Test (Other_Components_Are_Seen_And_Asked);
    procedure T32 is new Test (Activities_Of_The_Process);
    procedure T33 is new Test (Services_Say_What_They_Cannot_Do);
+   procedure T34 is new Test (Parameters_Keep_Their_Type_And_Limits);
 
    procedure T23 is new Test (Activities_Sequences_Shared_Values_And_Mailboxes);
    procedure T24 is new Test (Outputs_Belong_To_Their_Activity_And_Exceptions_Leave_Run);
@@ -2279,6 +2407,7 @@ begin
    T31 ("other components are seen and asked");
    T32 ("activities of the process, without a component");
    T33 ("services say what they cannot do");
+   T34 ("parameters keep their type and limits");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

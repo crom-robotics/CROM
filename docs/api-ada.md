@@ -417,6 +417,35 @@ server is there. `Ask` waits for a server and for the answer, at most `Timeout`
 `add_two_ints_server_ada` and `add_two_ints_client_ada` in `crom_examples` are complete
 programs; they serve and ask the programs of every other language, and ROS 2 nodes.
 
+## Parameters: `Crom.Parameters`
+
+A parameter is declared with its default, which fixes its type, and with what it admits:
+
+```ada
+with Crom.Parameters; use Crom.Parameters;
+...
+Create (Max_Speed, Component, "max_speed", 1.0,
+        (Description => To_Unbounded_String ("How fast to go, in m/s"),
+         Has_Range => True, Min => 0.0, Max => 2.0, others => <>));
+Create (Label, Component, "label", "Cruising");
+Create (Wheels, Component, "wheels", Interfaces.Integer_64'(4), (Read_Only => True, others => <>));
+...   --  in the step:
+if Updated (Max_Speed) then ... end if;
+Speed := Get_Float (Max_Speed);
+```
+
+Booleans, 64-bit integers, `Long_Float`, strings, bytes and lists of each
+(`Boolean_Array`, `Integer_Array`, `Float_Array`, `Byte_Array`, `String_Lists.Vector`). A
+value given when the program starts (`--ros-args -p max_speed:=0.5`, or a parameter file)
+takes the place of the default; `Given` says whether one was. A change asked from outside
+(`crom param set`, `ros2 param set`) is checked against what was declared and applied
+between cycles, never inside a step; one that breaks it is refused before it reaches the
+component. There are no callbacks: the step reads the parameter as it reads an input, and
+`Updated` says whether it changed since it was last read. `Get_*` of another type than its
+own raises `Type_Error`; `Set` from inside the component is checked like a change from
+outside (`Argument_Error` says why it was refused). `cruise_ada` in `crom_examples` is a
+complete program.
+
 ## Rewiring from outside: `Crom.Remote`
 
 For a program that rewires others while they run (a GUI, a supervisor), what `crom remap`
