@@ -1126,18 +1126,21 @@ fn a_relay_says_the_period_passed_and_later_ones_too() {
 fn a_relay_wakes_who_waits_at_once() {
     let relay = std::sync::Arc::new(crate::Relay::new());
     let other = relay.clone();
+    // When it woke, measured where it woke: a thread that starts late changes nothing.
     let waiter = std::thread::spawn(move || {
-        let started = std::time::Instant::now();
-        (other.wait(7, std::time::Duration::from_secs(5)), started.elapsed())
+        let got = other.wait(7, std::time::Duration::from_secs(5));
+        (got, std::time::Instant::now())
     });
     std::thread::sleep(std::time::Duration::from_millis(20));
     // An earlier period does not wake it for good.
     relay.pass(6);
     std::thread::sleep(std::time::Duration::from_millis(20));
+    let passed = std::time::Instant::now();
     relay.pass(7);
-    let (got, took) = waiter.join().unwrap();
+    let (got, woke) = waiter.join().unwrap();
     assert!(got);
-    assert!(took >= std::time::Duration::from_millis(35) && took < std::time::Duration::from_secs(1), "{took:?}");
+    assert!(woke >= passed, "it woke before its period passed");
+    assert!(woke - passed < std::time::Duration::from_secs(1), "{:?}", woke - passed);
 }
 
 // ---------- integrity (D-110) ----------

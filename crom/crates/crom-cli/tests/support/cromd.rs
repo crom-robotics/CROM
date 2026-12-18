@@ -22,6 +22,12 @@ use std::time::SystemTime;
 // The crates cromd is made of, next to this one.
 const SOURCES: &[&str] = &["cromd", "crom", "crom-core", "crom-idl", "crom-shm", "crom-zenoh"];
 
+// A source only the tests of its crate compile (`#[cfg(test)] mod tests;`): cromd is not
+// built from it, and a change in it does not make cromd old.
+fn only_for_tests(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n == "tests.rs")
+}
+
 // The newest source file under `dir` (Rust sources and manifests), if any.
 fn newest(dir: &Path) -> Option<(SystemTime, PathBuf)> {
     let mut best: Option<(SystemTime, PathBuf)> = None;
@@ -29,7 +35,9 @@ fn newest(dir: &Path) -> Option<(SystemTime, PathBuf)> {
         let path = entry.path();
         let found = if path.is_dir() {
             newest(&path)
-        } else if path.extension().is_some_and(|e| e == "rs") || path.file_name().is_some_and(|n| n == "Cargo.toml") {
+        } else if (path.extension().is_some_and(|e| e == "rs") && !only_for_tests(&path))
+            || path.file_name().is_some_and(|n| n == "Cargo.toml")
+        {
             entry.metadata().ok().and_then(|m| m.modified().ok()).map(|t| (t, path))
         } else {
             None
