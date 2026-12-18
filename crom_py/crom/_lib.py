@@ -178,6 +178,9 @@ SAMPLE_FN = ctypes.CFUNCTYPE(
     None, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(CSampleInfo), ctypes.c_void_p)
 
 TRANSITION_FN = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_int32)
+# Writes a message into a buffer the library lends: crom_fill_fn.
+FILL_FN = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)
+
 # One message, encoded: crom_bytes_fn.
 BytesFn = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)
 
@@ -299,6 +302,7 @@ def _declare(lib):
         'crom_out_capacity': (size_t, [void_p]),
         'crom_out_readers': (size_t, [void_p]),
         'crom_out_set': (c.c_int, [void_p, char_p, size_t, c.POINTER(c.c_uint64)]),
+        'crom_out_set_with': (c.c_int, [void_p, FILL_FN, void_p, c.POINTER(c.c_uint64)]),
         'crom_out_remap': (c.c_int, [void_p, char_p]),
         'crom_in_set_max_age': (c.c_int, [void_p, c.c_int64]),
         'crom_cycle_create': (c.c_int, [void_p, c.POINTER(CSchedule), out_ptr]),

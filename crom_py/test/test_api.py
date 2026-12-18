@@ -2290,3 +2290,67 @@ def test_activities_of_the_process_without_a_component(domain, monkeypatch):
     owned = watcher.activity('owned', lambda c: None, period=0.001)
     assert status_of(crom.run, [owned]) == crom.Status.ARGUMENT
     assert status_of(crom.run, [loose], [owned]) == crom.Status.ARGUMENT
+
+
+# D-128: big fields are not copied while the message is built; they go once into the topic.
+def test_big_fields_are_written_once_and_arrive_whole(domain):
+    import array
+    from crom import _messages
+    component = domain.component('camera')
+    PointCloud2 = crom.message('sensor_msgs/msg/PointCloud2')
+    Float64Array = crom.message('std_msgs/msg/Float64MultiArray')
+    pixels = bytes(range(256)) * 1000
+    # The same bytes whatever holds them, small or big, and the same as packing them.
+    for data in (pixels, bytearray(pixels), memoryview(pixels), list(pixels[:5000]),
+                 b'', b'xy', bytes(_messages.LEND_AT - 1), bytes(_messages.LEND_AT)):
+        image = Image(height=1, width=len(data), encoding='mono8', step=len(data), data=data)
+        parts, last = _messages.encode_parts(image)
+        assert (parts is None) == (len(data) < _messages.LEND_AT), len(data)
+        assert _messages.encode(image) == Image.decode(_messages.encode(image)).encode()
+        assert Image.decode(_messages.encode(image)).data == bytes(data)
+    # Numbers laid out as the message has them are not packed again; any other are.
+    values = [0.5 * k for k in range(3000)]
+    packed = Float64Array(data=values).encode()
+    for numbers in (array.array('d', values), memoryview(array.array('d', values)), values, tuple(values)):
+        assert Float64Array(data=numbers).encode() == packed, type(numbers)
+    # Of another width or kind: packed one by one, as before.
+    assert Float64Array(data=array.array('f', values[:10])).encode() == Float64Array(data=values[:10]).encode()
+    assert Float64Array(data=array.array('q', range(10))).encode() == Float64Array(data=list(range(10))).encode()
+
+    # Published: what arrives is what was sent, on an elastic topic that has to grow and on
+    # a fixed one that refuses it whole.
+    out = component.connect_out(Image, '/camera', crom.Options(capacity=64))
+    reader = component.connect(Image, '/camera')
+    for size in (10, 300_000, 5000, 1_000_000):
+        image = Image(height=1, width=size, encoding='mono8', step=size, data=bytearray(pixels * 4)[:size])
+        seq = out.set(image)
+        got = reader.get()
+        assert got.data == bytes(image.data) and got.width == size, (seq, size)
+    cloud_out = component.connect_out(PointCloud2, '/cloud')
+    cloud_in = component.connect(PointCloud2, '/cloud')
+    cloud = PointCloud2(height=1, width=10_000, point_step=8, row_step=80_000, data=bytes(80_000))
+    cloud_out.set(cloud)
+    assert cloud_in.get().data == bytes(80_000)
+    fixed = component.connect_out(Image, '/fixed', crom.Options(capacity=4096, fixed=True))
+    fixed_reader = component.connect(Image, '/fixed')
+    assert status_of(fixed.set, Image(data=pixels)) == crom.Status.TOO_LARGE
+    assert fixed_reader.get() is None
+    # A buffer that cannot be lent as it is (not contiguous): copied, the same bytes.
+    strided = memoryview(bytearray(pixels))[::2]
+    out.set(Image(data=strided))
+    assert reader.get().data == bytes(strided)
+
+
+def test_numpy_arrays_go_as_they_are_when_they_are_laid_out_as_the_message():
+    numpy = pytest.importorskip('numpy')
+    Float64Array = crom.message('std_msgs/msg/Float64MultiArray')
+    values = [0.5 * k for k in range(3000)]
+    packed = Float64Array(data=values).encode()
+    assert Float64Array(data=numpy.array(values)).encode() == packed
+    assert Float64Array(data=numpy.array(values, dtype='>f8')).encode() == packed, 'big endian: packed'
+    assert Float64Array(data=numpy.array(values)[::2]).encode() == Float64Array(data=values[::2]).encode()
+    # Rows are not numbers: refused, as a list of lists is.
+    with pytest.raises(crom.Error, match='expected numbers'):
+        Float64Array(data=numpy.array(values).reshape(100, 30)).encode()
+    pixels = bytes(range(256)) * 100
+    assert Image(data=numpy.frombuffer(pixels, dtype=numpy.uint8)).encode() == Image(data=pixels).encode()

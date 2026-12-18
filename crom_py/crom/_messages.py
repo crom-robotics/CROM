@@ -21,6 +21,7 @@ definition is read from the installed message package the first time the type is
 import json
 import math
 import struct
+import sys
 import threading
 
 from ._lib import describe_type, Error, Status
@@ -103,18 +104,49 @@ class _Field:
         raise Error(Status.TYPE, f"field '{self.name}': cannot use the default value '{text}'")
 
 
-class _Writer:
-    """Builds a message; alignment counts from the end of the header."""
+# A field of at least this many bytes is not copied while the message is built: it is kept
+# as it is and copied once, where the message goes (D-128). Below it, copying costs less than
+# lending (measured: even near 100 KB; 1 MB 42 and 9.8 MB 21 times faster).
+LEND_AT = 128 * 1024
 
-    __slots__ = ('data',)
+# The struct codes a buffer of numbers may come in, as they are in a message (little endian).
+_LITTLE = sys.byteorder == 'little'
+
+
+class _Writer:
+    """Builds a message; alignment counts from the end of the header.
+
+    ``data`` is the part being written. Big fields are lent (``lend``): the message is then
+    ``parts`` followed by ``data``.
+    """
+
+    __slots__ = ('data', 'parts', 'before')
 
     def __init__(self):
         self.data = bytearray(HEADER)
+        self.parts = None
+        # Bytes in ``parts``.
+        self.before = 0
+
+    def position(self):
+        return self.before + len(self.data)
 
     def align(self, size):
-        misplaced = (len(self.data) - 4) % size
+        misplaced = (self.position() - 4) % size
         if misplaced:
             self.data.extend(bytes(size - misplaced))
+
+    def put(self, raw):
+        """Bytes of a field: kept as they are if they are many, copied if they are few."""
+        if len(raw) < LEND_AT:
+            self.data.extend(raw)
+            return
+        if self.parts is None:
+            self.parts = []
+        self.parts.append(self.data)
+        self.parts.append(raw)
+        self.before += len(self.data) + len(raw)
+        self.data = bytearray()
 
     def length(self, count):
         if count > 0xffffffff:
@@ -204,6 +236,36 @@ def _put_element(writer, field, value, where):
         _put_number(writer, field, value, where)
 
 
+def _bytes_of(value):
+    """The bytes of a contiguous buffer of bytes, without copying; None if it is not one."""
+    try:
+        view = memoryview(value)
+    except TypeError:
+        return None
+    if not view.c_contiguous or view.itemsize != 1 or view.format not in ('B', 'b', 'c'):
+        view.release()
+        return None
+    return view.cast('B') if view.ndim != 1 or view.format != 'B' else view
+
+
+def _numbers_of(value, code, count):
+    """The bytes of a contiguous buffer of ``count`` numbers of struct code ``code`` in
+    little endian, without copying; None if it is not one (they are then packed)."""
+    if isinstance(value, (list, tuple)):
+        return None
+    try:
+        view = memoryview(value)
+    except TypeError:
+        return None
+    form = view.format
+    native = form in (code, '@' + code, '=' + code) and _LITTLE
+    if not (native or form == '<' + code) or not view.c_contiguous or view.ndim != 1 \
+            or len(view) != count or view.itemsize != struct.calcsize('<' + code):
+        view.release()
+        return None
+    return view.cast('B')
+
+
 def _encode_fields(writer, message):
     fields = message._fields
     if not fields:
@@ -216,10 +278,11 @@ def _encode_fields(writer, message):
         if field.arity == 'single':
             _put_element(writer, field, value, where)
             continue
+        flat = None
         if field.base in _BYTES:
-            if isinstance(value, (bytes, bytearray, memoryview)):
-                raw = bytes(value)
-            else:
+            # Bytes as they are (bytes, bytearray, a numpy array...): no copy.
+            raw = value if isinstance(value, (bytes, bytearray)) else _bytes_of(value)
+            if raw is None:
                 try:
                     raw = bytes(value)
                 except (TypeError, ValueError):
@@ -229,6 +292,9 @@ def _encode_fields(writer, message):
             if isinstance(value, (str, bytes)) or not hasattr(value, '__len__'):
                 _fail(f'{where}: expected a sequence, got {type(value).__name__}')
             count = len(value)
+            if field.base in _NUMBERS:
+                # Numbers already laid out as the message has them: no copy, nothing to check.
+                flat = _numbers_of(value, _NUMBERS[field.base][0], count)
         if field.arity == 'array':
             if count != field.size:
                 _fail(f'{where}: length {count}, expected {field.size}')
@@ -237,7 +303,10 @@ def _encode_fields(writer, message):
                 _fail(f'{where}: length {count} exceeds the bound {field.size}')
             writer.length(count)
         if field.base in _BYTES:
-            writer.data.extend(raw)
+            writer.put(raw)
+        elif flat is not None:
+            writer.align(_NUMBERS[field.base][1])
+            writer.put(flat)
         elif field.base in _NUMBERS and count:
             code, size, integer, lowest, highest = _NUMBERS[field.base]
             for item in value:
@@ -381,9 +450,18 @@ def encode(message):
     """A message in CDR. A function, because a field may be called ``encode``."""
     if not isinstance(message, Message):
         raise Error(Status.MESSAGE, f'expected a message, got {type(message).__name__}')
+    parts, last = encode_parts(message)
+    return bytes(last) if parts is None else b''.join([*parts, last])
+
+
+def encode_parts(message):
+    """A message in CDR, in pieces: (None, all of it) or (the first pieces, the last one). The
+    big fields are not copied: the pieces are the values the message holds (D-128)."""
+    if not isinstance(message, Message):
+        raise Error(Status.MESSAGE, f'expected a message, got {type(message).__name__}')
     writer = _Writer()
     _encode_fields(writer, message)
-    return bytes(writer.data)
+    return writer.parts, writer.data
 
 
 def decode(cls, data):

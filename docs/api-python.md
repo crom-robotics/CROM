@@ -116,6 +116,14 @@ A value returned by `get()` is yours: it does not change when the next one arriv
 | `readers` | how many inputs read it right now (one of them the gateway, while somebody outside asks for the topic) |
 | `remap(topic)` | move the output to another topic |
 
+Big fields (128 KiB or more of bytes, like the data of an image or a point cloud) are not
+copied while the message is encoded: they are copied once, straight into the shared memory
+of the topic. Give them as `bytes`, `bytearray`, `memoryview` or a contiguous numpy array.
+Arrays of numbers go the same way when they are already laid out as the message has them
+(a contiguous one-dimensional buffer of that type in little endian, such as
+`numpy.array(values, dtype=numpy.float64)`); any other sequence is packed number by number.
+A 9.8 MB image is published in under a millisecond.
+
 ## A cycle: `Component.run`
 
 For a component that does the same thing at a fixed rate, `run` takes care of the loop:

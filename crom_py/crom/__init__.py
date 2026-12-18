@@ -39,7 +39,7 @@ import time
 
 from . import _lib
 from ._lib import Error, Status
-from ._messages import decode as _decode, encode as _encode, message, Message
+from ._messages import decode as _decode, encode as _encode, encode_parts as _encode_parts, message, Message
 
 # crom_in_remap(): switch at once (CROM_REMAP_AT_ONCE in crom.h).
 _REMAP_AT_ONCE = -1
@@ -327,6 +327,25 @@ class In(_Handle):
         return switched.value
 
 
+@_lib.FILL_FN
+def _fill(buffer, capacity, user):
+    """Writes the pieces of a message into the buffer the library lends: its size, or -1."""
+    try:
+        pieces = ctypes.cast(user, ctypes.POINTER(ctypes.py_object)).contents.value
+        size = sum(len(piece) for piece in pieces)
+        if size <= capacity:
+            into = memoryview((ctypes.c_char * size).from_address(buffer)).cast('B')
+            at = 0
+            for piece in pieces:
+                into[at:at + len(piece)] = piece
+                at += len(piece)
+            into.release()
+        # Larger than the buffer: an elastic topic grows and calls again.
+        return size
+    except Exception:  # noqa: BLE001 - nothing may cross the C interface
+        return -1
+
+
 class Out(_Handle):
     """A topic open for writing."""
 
@@ -365,9 +384,16 @@ class Out(_Handle):
         if not isinstance(value, self._cls):
             raise Error(
                 Status.MESSAGE, f'expected {self._cls.TYPE}, got {type(value).__name__}')
-        data = _encode(value)
+        parts, last = _encode_parts(value)
         seq = ctypes.c_uint64()
-        _lib.check(_lib.lib.crom_out_set(self._get(), data, len(data), ctypes.byref(seq)))
+        if parts is None:
+            # Small: one buffer, copied into the topic.
+            _lib.check(_lib.lib.crom_out_set(self._get(), bytes(last), len(last), ctypes.byref(seq)))
+            return seq.value
+        # Big fields are copied once, straight into the memory of the topic (D-128).
+        pieces = ctypes.py_object((*parts, last))
+        _lib.check(_lib.lib.crom_out_set_with(
+            self._get(), _fill, ctypes.cast(ctypes.pointer(pieces), ctypes.c_void_p), ctypes.byref(seq)))
         return seq.value
 
     def remap(self, topic):
