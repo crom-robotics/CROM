@@ -1759,6 +1759,133 @@ pub unsafe extern "C" fn crom_cycle_destroy(cycle: *mut crom_cycle_t) {
     }
 }
 
+/// A cycle run by a thread of the core whose steps are made by the caller, outside the
+/// threads of CROM (D-120): a program of Node.
+pub struct crom_bridge_t {
+    inner: crom::bridge::Bridge,
+}
+
+// The ports of a bridged cycle: its inputs and the transforms of its component, kept.
+struct BridgePorts {
+    inputs: Vec<*mut crom_in_t>,
+    tfs: TfList,
+}
+
+// SAFETY: the inputs are used by the thread of the cycle in `begin` and `end`, and by the
+// caller only between crom_bridge_next and crom_bridge_done, when that thread waits for its
+// answer: never at the same time (the handshake orders them).
+unsafe impl Send for BridgePorts {}
+
+impl Ports for BridgePorts {
+    fn each(&mut self, f: &mut dyn FnMut(&mut dyn Port)) {
+        CyclePorts(Inputs(&self.inputs), Arc::clone(&self.tfs)).each(f);
+    }
+}
+
+/// Runs `cycle` (and the `count` inputs it takes a picture of) in a thread of the core; the
+/// steps are made by the caller: crom_bridge_next, then crom_bridge_done. The cycle is the
+/// bridge's from now on: it is not used again, nor destroyed apart.
+#[no_mangle]
+pub unsafe extern "C" fn crom_bridge_start(
+    cycle: *mut crom_cycle_t,
+    inputs_list: *const *mut crom_in_t,
+    count: usize,
+    bridge: *mut *mut crom_bridge_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a cycle made by this library and given away, `count`
+        // inputs in `inputs_list` that outlive the bridge, and a writable `bridge`.
+        let (mut bridge, given) = unsafe { (out(bridge, "bridge")?, inputs(inputs_list, count)?) };
+        bridge.put(std::ptr::null_mut());
+        if cycle.is_null() {
+            return Err(argument("cycle is null"));
+        }
+        let inputs = given.0.to_vec();
+        // SAFETY: a non-null handle made by crom_cycle_create, given to the bridge for good.
+        let owned = unsafe { Box::from_raw(cycle) };
+        let crom_cycle_t { inner, tfs } = *owned;
+        let inner = crom::bridge::Bridge::start(inner, BridgePorts { inputs, tfs })?;
+        bridge.put(Box::into_raw(Box::new(crom_bridge_t { inner })));
+        Ok(())
+    })
+}
+
+/// The next turn, waiting at most `timeout_ns` (CROM_WAIT_FOREVER: no limit): a step
+/// (CROM_TICK_STEP: make it, then crom_bridge_done), a transition (CROM_TICK_TRANSITION:
+/// accept it or not with crom_bridge_done), the end (CROM_TICK_STOP, again and again), or
+/// CROM_TICK_REST if none came in time. Never call it from the thread of a cycle of CROM.
+#[no_mangle]
+pub unsafe extern "C" fn crom_bridge_next(
+    bridge: *const crom_bridge_t,
+    timeout_ns: i64,
+    tick: *mut crom_tick_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a writable `tick`.
+        let (mut tick, bridge) = unsafe { (out(tick, "tick")?, shared(bridge, "bridge")?) };
+        let limit = if timeout_ns == CROM_WAIT_FOREVER { None } else { Some(timeout(timeout_ns, "timeout")?) };
+        let found = match bridge.inner.next(limit) {
+            None => Begin::Rest,
+            Some(crom::bridge::Turn::Step(t)) => Begin::Step(t),
+            Some(crom::bridge::Turn::Transition(t)) => Begin::Transition(t),
+            Some(crom::bridge::Turn::Stop(s)) => Begin::Stop(s),
+            Some(crom::bridge::Turn::Failed(why)) => return Err(Fail(CROM_ERR_INTERNAL, why)),
+        };
+        tick.put(tick_of(found));
+        Ok(())
+    })
+}
+
+/// Answers the turn taken last, never waiting: for a step, whether it was made (false: it
+/// failed, the run ends); for a transition, whether it is accepted.
+#[no_mangle]
+pub unsafe extern "C" fn crom_bridge_done(bridge: *const crom_bridge_t, ok: bool, transition: bool) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library.
+        let bridge = unsafe { shared(bridge, "bridge")? };
+        bridge.inner.done(if transition {
+            crom::bridge::Reply::Transition(ok)
+        } else {
+            crom::bridge::Reply::Stepped(ok)
+        });
+        Ok(())
+    })
+}
+
+/// Ends the run: crom_bridge_next then gives its end. Never waits.
+#[no_mangle]
+pub unsafe extern "C" fn crom_bridge_stop(bridge: *const crom_bridge_t) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library.
+        unsafe { shared(bridge, "bridge")? }.inner.stop();
+        Ok(())
+    })
+}
+
+/// Destroys the bridge and its cycle, once no crom_bridge_next is waiting on it; what the
+/// cycles did in `report` if not null. NULL does nothing.
+#[no_mangle]
+pub unsafe extern "C" fn crom_bridge_destroy(bridge: *mut crom_bridge_t, report: *mut crom_run_report_t) {
+    if !bridge.is_null() {
+        // SAFETY: a non-null handle was made by this library and is destroyed once; a
+        // non-null `report` is writable.
+        let (owned, report) = unsafe { (Box::from_raw(bridge), Out::new(report)) };
+        let _ = catch_unwind(AssertUnwindSafe(move || {
+            owned.inner.stop();
+            // Its end comes at its next turn: a cycle at work, or one that waits to be.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while owned.inner.report().is_none() && std::time::Instant::now() < deadline {
+                let _ = owned.inner.next(Some(Duration::from_millis(100)));
+            }
+            let done = owned.inner.report();
+            drop(owned);
+            if let (Some(mut out), Some(r)) = (report, done) {
+                out.put(crate::activities::report_c(&r));
+            }
+        }));
+    }
+}
+
 // What a cycle began with, as C sees it.
 fn tick_of(found: Begin) -> crom_tick_t {
     let quiet = |kind, stop| crom_tick_t { kind, stop, ..crom_tick_t::default() };

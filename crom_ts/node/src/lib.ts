@@ -1,0 +1,87 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// libcrom_c, loaded with koffi: the only way to the core (D-88). Nothing here waits on the
+// thread of Node: what waits is called asynchronously, in the pool of libuv (D-120).
+
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { CromError, Status } from '@crom/types';
+
+/** The version of the C interface this package was written for. */
+export const ABI_VERSION = 21;
+
+// koffi is built with this package, from its source, without the network (D-120).
+const koffi = require('koffi') as typeof import('koffi');
+
+// Where libcrom_c is: CROM_LIB, or the lib/ of a prefix of the environment.
+function where(): string {
+  const given = process.env['CROM_LIB'];
+  if (given) return given;
+  const prefixes = [process.env['AMENT_PREFIX_PATH'], process.env['CONDA_PREFIX']]
+    .flatMap((v) => (v ?? '').split(':'))
+    .filter((p) => p !== '');
+  for (const prefix of prefixes) {
+    const path = join(prefix, 'lib', 'libcrom_c.so');
+    if (existsSync(path)) return path;
+  }
+  throw new CromError(Status.Io, 'libcrom_c.so not found: source the CROM install, or set CROM_LIB');
+}
+
+export const lib = koffi.load(where());
+
+const abiVersion = lib.func('uint32_t crom_abi_version(void)');
+export const lastError = lib.func('const char * crom_last_error(void)');
+export const stringFree = lib.func('void crom_string_free(void *)');
+
+{
+  const found = abiVersion();
+  if (found !== ABI_VERSION) {
+    throw new CromError(
+      Status.Internal,
+      `libcrom_c implements interface ${found}, but this package was written for interface ${ABI_VERSION}`,
+    );
+  }
+}
+
+/** Turns a failed call of the C interface into a CromError. */
+export function check(status: number): void {
+  if (status !== 0) {
+    throw new CromError(status as Status, lastError() ?? 'unknown failure');
+  }
+}
+
+/** Text for the C interface: refused if it has a NUL in it. */
+export function text(value: string, what: string): string {
+  if (typeof value !== 'string') throw new CromError(Status.Argument, `${what} is not a string`);
+  if (value.includes('\0')) throw new CromError(Status.Argument, `${what} contains a NUL character`);
+  return value;
+}
+
+/** A text the library made and the caller frees, as a string. */
+export function taken(pointer: unknown): string {
+  try {
+    return koffi.decode(pointer, 'char', -1) as string;
+  } finally {
+    stringFree(pointer);
+  }
+}
+
+/** Bytes the library lent, copied: they are only valid until its next call. */
+export function copied(pointer: unknown, len: number | bigint): Uint8Array {
+  if (Number(len) === 0) return new Uint8Array(0);
+  return new Uint8Array(koffi.view(pointer, Number(len)) as ArrayBuffer).slice();
+}
+
+export { koffi };

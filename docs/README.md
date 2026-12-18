@@ -11,5 +11,6 @@ CROM is in its first steps: these pages describe what works today, and they chan
 | [C++ API](api-cpp.md) | Components, inputs and outputs, generated messages |
 | [Python API](api-python.md) | Components, inputs and outputs, messages built at run time |
 | [Ada API](api-ada.md) | Components, inputs and outputs, generated messages |
+| [TypeScript API](api-typescript.md) | Components, topics and cycles from Node; messages in CDR for Node and browsers |
 | [Rust API](api-rust.md) | Components, inputs and outputs, messages |
 | [C interface](api-c.md) | The boundary other languages are built on |

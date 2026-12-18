@@ -1,0 +1,224 @@
+# TypeScript API
+
+The `crom_ts` package: two packages of Node, found through `NODE_PATH` once the workspace is
+sourced. `@crom/types` has the messages in CDR and nothing native, so a browser can use it
+too; `@crom/node` is CROM for programs of Node, through the C interface. Every failure is a
+`CromError` with a `status` (`Status`) that says what kind it is.
+
+TypeScript is optional, as Ada: without Node (a robot, often) `crom_ts` is not built and the
+rest of the workspace builds as before; `CROM_REQUIRE_TS=1` makes that an error. A package
+with programs in TypeScript checks `crom_ts_AVAILABLE` (see below).
+
+## A talker and a listener
+
+```ts
+import { Component } from '@crom/node';
+
+const component = new Component('talker');
+const chatter = component.connectOut('/chatter', 'example_interfaces/msg/String');
+await component.run({ hz: 1 }, (cycle) => {
+  chatter.set({ data: `Hello World: ${cycle.number}` });
+});
+```
+
+```ts
+import { Component } from '@crom/node';
+
+const component = new Component('listener');
+const chatter = component.connect('/chatter', 'example_interfaces/msg/String');
+await component.run({ hz: 100 }, () => {
+  const message = chatter.take();
+  if (message) console.log(`I heard: [${message['data']}]`);
+});
+```
+
+These are `talker_ts` and `listener_ts` in `crom_examples`. They talk to the programs of
+every other language and to ROS 2 nodes.
+
+## Messages
+
+`message('package/msg/Name')` gives the codec of an installed type, from its definition, as
+in Python: no generation step. A message is a plain object: `create(values)` makes one with
+every field at its default, `encode` and `decode` turn it into CDR and back. 64-bit integers
+are `bigint`, byte arrays `Uint8Array`; a misspelled field, a value of another type or a
+number that does not fit is a `CromError` with `Status.Message`. `describe('package/msg/Name')`
+gives the description itself, as JSON: what a browser is sent to make the same codec with
+`codecs()` from `@crom/types`.
+
+## Cycles
+
+`component.run({ hz, maxCycles, inputs, onTransition }, step)` runs `step(cycle)` at its rate
+until a step calls `cycle.stop()`, the cycles given are done, or the component is shut down,
+and resolves to what the run did. A thread of CROM keeps the rate, the deadline and the life
+cycle of the component; the step runs in the thread of Node, and may be `async` (the next
+cycle waits for it). No thread of CROM ever calls JavaScript: each cycle waits for the step
+through a bridge (`crom_bridge_*`), and waiting for the next turn is done away from the
+thread of Node, so the event loop goes on meanwhile. A slow step only delays its own cycle,
+whose deadline counts it. The inputs given take a picture when the cycle begins: `get()`
+gives what they held then for the whole step. What a step throws ends the run and leaves
+`run`. There is no real time in TypeScript: it has one thread of JavaScript, like Python.
+
+SIGINT and SIGTERM end every run in order (`handleSignals: false` leaves them alone); a
+second one ends the process as usual. A component closes what it made with it, and the
+components still open are closed when the process ends, so what they had in the domain
+goes with them. Closing a component, or an input, while a run uses it is refused.
+
+## Services
+
+```ts
+const service = component.serve('/add_two_ints', 'example_interfaces/srv/AddTwoInts');
+await component.run({ hz: 100 }, () => {
+  for (let taken = service.take(); taken; taken = service.take()) {
+    const { a, b } = taken.request as { a: bigint; b: bigint };
+    service.reply(taken, { sum: BigInt.asIntN(64, a + b) });
+  }
+});
+```
+
+```ts
+const service = component.client('/add_two_ints', 'example_interfaces/srv/AddTwoInts');
+const response = await service.ask({ a: 2n, b: 3n }, 10);
+```
+
+A server takes the requests in its step and answers them, without a callback and without
+waiting. A client's `ask(request, timeout)` waits for a server if there is none yet, asks,
+and resolves to the answer; the wait is in a thread away from the one of Node, and after
+`timeout` seconds it is a `CromError` with `Status.Unanswered`. A step does not wait: it
+sends with `call(request)` and looks at `answer()` in the cycles that follow. A client is
+used by one call at a time: asks wait in line for each other, and while one is in flight the
+other calls are refused (`Status.WouldBlock`). These are `add_two_ints_server_ts` and
+`add_two_ints_client_ts` in `crom_examples`; they serve and ask the programs of every other
+language and ROS 2 nodes.
+
+## Actions
+
+```ts
+const fibonacci = component.serveAction('/fibonacci', 'example_interfaces/action/Fibonacci', {
+  accept: (goal) => (goal['order'] as number) <= 45,
+});
+let sequence: number[] = [];
+await component.run({ hz: 5 }, () => {
+  const goal = fibonacci.goal();
+  if (!goal) return;
+  if (fibonacci.started) sequence = [0, 1];
+  if (fibonacci.stopRequested()) fibonacci.canceled({ sequence });
+  else if (sequence.length >= (goal['order'] as number) + 2) fibonacci.succeed({ sequence });
+  else {
+    sequence.push(sequence.at(-1)! + sequence.at(-2)!);
+    fibonacci.feedback({ sequence });
+  }
+});
+```
+
+```ts
+const fibonacci = component.actionClient('/fibonacci', 'example_interfaces/action/Fibonacci');
+const outcome = await fibonacci.ask({ order: 10 }, { news: (news) => console.log(news['sequence']) });
+// outcome.status: 'succeeded', 'canceled' or 'aborted'; outcome.result: the result.
+```
+
+A server pursues one goal at a time: in each step `goal()` gives the goal to work on (and
+attends who asks for results or to stop), `started` says whether it is new, and
+`feedback()`, `succeed()`, `abort()` or `canceled()` say how it goes. `accept` says which
+goals it takes; `whenBusy` what happens to a goal that arrives while another is pursued
+(`'replace'`, the default, `'queue'` or `'reject'`). A client's `ask(goal, { timeout, news })`
+waits for a server, sends the goal, gives each piece of news to `news` in the thread of
+Node, and resolves to how it ended; past `timeout` seconds (60 if not given) the server is
+asked to stop and it is a `CromError` with `Status.Unanswered`, as it is if nobody serves or
+the goal is rejected. A step uses `send()`, `feedback()`, `result()` and `stop()` instead.
+These are `fibonacci_action_server_ts` and `fibonacci_action_client_ts` in `crom_examples`.
+
+## Parameters
+
+```ts
+const maxSpeed = component.param('max_speed', 1.0, { description: 'm/s', range: [0, 2] });
+const wheels = component.param('wheels', 4n, { readOnly: true });
+await component.run({ hz: 2 }, () => {
+  if (maxSpeed.updated()) console.log(`max_speed is now ${maxSpeed.get()}`);
+});
+```
+
+`component.param(name, default, { description, readOnly, range, type, required })` declares
+a parameter; its value is the default unless one was given from outside
+(`--ros-args -p max_speed:=0.5`). The default fixes its type: a `boolean`, a `bigint`
+(integer, as in messages), a `number` (double), a `string`, a `Uint8Array`, or an array of
+one of those; `type` says it for a default that cannot (an empty array), and makes a
+`number` an integer (`{ type: 'integer' }`). `get()` reads it, `updated()` says whether
+another handle or somebody from outside changed it since, and `set(value)` changes it from
+inside. A change from outside (`ros2 param set`, `crom param set`) is checked against what
+was declared and applied between cycles; one that breaks it is refused. This is
+`cruise_ts` in `crom_examples`.
+
+## Transforms
+
+```ts
+const tf = component.tf();
+await component.run({ hz: 2 }, (cycle) => {
+  const found = tf.at('world', 'moon', cycle.nowNs);
+  if (!found) console.log(`not known yet: ${tf.why}`);
+  else console.log(found.transform.translation, found.transform.yaw, found.extrapolated);
+});
+```
+
+```ts
+const tf = component.tfBroadcaster();
+tf.sendStatic('planet', 'moon', Transform.fromTranslation(0.5, 0, 0));
+tf.send('world', 'planet', cycle.nowNs, Transform.fromXyYaw(x, y, heading));
+```
+
+`component.tf()` is a buffer of /tf and /tf_static that the cycles of the component keep up
+to date: it takes in what arrived when each cycle begins, and holds still during the step.
+A lookup (`at`, `latest`, `atThrough`) never waits: it gives a `StampedTransform` or
+`undefined`, and then `why` says why. Instants are nanoseconds since the epoch, as `bigint`
+(`cycle.nowNs`). `set` tells the buffer alone; `update` takes in what arrived, for a program
+without cycles. `Transform` (a translation and a unit quaternion) has the core's math:
+`fromXyYaw`, `yaw`, `then`, `inverse`, `apply`. These are `tf_broadcaster_ts` and
+`tf_listener_ts` in `crom_examples`.
+
+## Rewiring
+
+An input or an output is pointed elsewhere while it runs: `output.remap('/other')`,
+`input.remap('/other')` at once, or `input.remap('/other', 0.5)` only once the new topic has
+data, waiting at most half a second (not in a step). From outside, as `crom remap` does,
+`remote.ports()` lists the components that can be rewired and their ports,
+`remote.remap('/listener', { '/chatter': '/chatter2' })` points ports elsewhere (all or
+nothing, between two cycles of the component) and `remote.reset('/listener')` takes every
+port back where it was declared. These wait, at most `timeout` seconds, in the thread of
+Node, so that what went wrong is said in full: they are for programs that manage others,
+such as `switchboard_ts` in `crom_examples`.
+
+An input that a run takes pictures of is used in the steps of that run only: the thread of
+the cycle uses it between them, and a use from elsewhere meanwhile is refused
+(`Status.WouldBlock`).
+
+## Modes
+
+```ts
+const modes = component.modes();          // before it runs
+const asked = modes.set('nominal', 'three cycles in safe_stop');
+// In a later step:
+const outcome = asked.outcome();          // undefined while it is made
+if (outcome && !outcome.reached) console.log(outcome.now, outcome.why, outcome.how);
+```
+
+`modes.set(mode, reason)` asks for a mode and never waits, also in a step; the request's
+`outcome()` says how it ended once it has (`reached`, or the mode it is in after a failure,
+why, and how: `'failed'`, `'withdrawn'`, `'in_progress'` or `'superseded'`), and `wait(timeout)`
+waits for it away from the thread of Node. `status()` and `history(last)` ask the daemon:
+not for a step. This is `mode_manager_ts` in `crom_examples`.
+
+## Programs in a package
+
+A package with programs in TypeScript depends on `crom_ts` and compiles them with the
+compiler it keeps (nothing comes from the network):
+
+```cmake
+find_package(crom_ts QUIET)
+if(crom_ts_AVAILABLE)
+  crom_ts_add_program(talker_ts ts/talker.ts)
+  install(PROGRAMS ${talker_ts_PROGRAM} DESTINATION lib/${PROJECT_NAME})
+endif()
+```
+
+The program is compiled to CommonJS, because `NODE_PATH` is what finds the packages of
+`crom_ts` in a workspace of colcon, and the `import` of ESM does not look at it. A program
+written as ESM loads `@crom/node` with `createRequire(import.meta.url)('@crom/node')`.

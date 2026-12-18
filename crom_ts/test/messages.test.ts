@@ -1,0 +1,93 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Messages in CDR (D-120): the codec of @crom/types, with the descriptions the core gives
+// through @crom/node, against the fixtures every language shares (D-118).
+
+import { test } from 'node:test';
+import assert = require('node:assert/strict');
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { CromError, Status, codecs } from '@crom/types';
+import { describe, message } from '@crom/node';
+
+function fixtures(): string {
+  const prefixes = (process.env['AMENT_PREFIX_PATH'] ?? '').split(':').filter((p) => p !== '');
+  for (const prefix of prefixes) {
+    const path = join(prefix, 'share', 'crom', 'test', 'cdr_fixtures.txt');
+    if (existsSync(path)) return path;
+  }
+  throw new Error('cdr_fixtures.txt not found in AMENT_PREFIX_PATH');
+}
+
+const lines = readFileSync(fixtures(), 'utf8')
+  .split('\n')
+  .filter((l) => l.includes('\t'))
+  .map((l) => l.split('\t') as [string, string]);
+
+const isMessageError = (e: unknown) => e instanceof CromError && e.status === Status.Message;
+
+test('every fixture survives the round trip, and every cut is an error', () => {
+  const known = new Map();
+  let checked = 0;
+  let cuts = 0;
+  const types = new Set<string>();
+  lines.forEach(([type, hex], i) => {
+    const codec = codecs(describe(type), known);
+    const ros = Uint8Array.from(Buffer.from(hex, 'hex'));
+    const ours = codec.encode(codec.decode(ros));
+    const where = `line ${i + 1}: ${type}`;
+    // Alignment padding aside (ROS does not zero it), what ROS wrote.
+    assert(ours.length <= ros.length, where);
+    for (let k = 0; k < ours.length; k++) assert(ours[k] === ros[k] || ours[k] === 0, `${where}, byte ${k}`);
+    assert.deepEqual(codec.encode(codec.decode(ours)), ours, where);
+    if (i % 4 === 0) {
+      for (let size = 0; size < ours.length; size++) {
+        assert.throws(() => codec.decode(ours.subarray(0, size)), isMessageError, `${where} cut to ${size}`);
+        cuts++;
+      }
+    }
+    types.add(type);
+    checked++;
+  });
+  assert(checked >= 700 && types.size >= 250 && cuts >= 3000, `${checked} over ${types.size} types, ${cuts} cuts`);
+});
+
+test('a message has its fields, its defaults and its constants, and refuses what is not one', () => {
+  const Twist = message('geometry_msgs/msg/Twist');
+  assert.equal(Twist, message('geometry_msgs/msg/Twist'), 'one codec per type');
+  assert.equal(Twist.type, 'geometry_msgs/msg/Twist');
+  assert(Twist.hash.startsWith('RIHS01_'), Twist.hash);
+  const twist = Twist.create();
+  assert.deepEqual(twist['linear'], { x: 0, y: 0, z: 0 });
+  // A misspelled field, a value of another type, a number that does not fit.
+  assert.throws(() => Twist.create({ linaer: 1 }), isMessageError);
+  assert.throws(() => Twist.encode({ ...twist, linear: { x: 'fast', y: 0, z: 0 } }), isMessageError);
+  const Header = message('std_msgs/msg/Header');
+  assert.throws(() => Header.encode({ stamp: { sec: 2 ** 31, nanosec: 0 }, frame_id: '' }), isMessageError);
+  assert.throws(() => Header.encode({ stamp: { sec: 0, nanosec: 0 }, frame_id: 'a\0b' }), isMessageError);
+  // 64-bit integers are bigint; bytes are Uint8Array.
+  const Int64 = message('std_msgs/msg/Int64');
+  const big = Int64.decode(Int64.encode({ data: -(2n ** 63n) }));
+  assert.equal(big['data'], -(2n ** 63n));
+  assert.throws(() => Int64.encode({ data: 1 }), isMessageError);
+  const Bytes = message('std_msgs/msg/UInt8MultiArray');
+  const back = Bytes.decode(Bytes.encode(Bytes.create({ data: Uint8Array.from([1, 2, 255]) })));
+  assert.deepEqual(back['data'], Uint8Array.from([1, 2, 255]));
+  // Garbage: an error of its kind, never another exception.
+  for (const junk of [new Uint8Array(0), Uint8Array.from([0, 1, 0]), Uint8Array.from([9, 9, 9, 9, 9])]) {
+    assert.throws(() => Header.decode(junk), isMessageError);
+  }
+  assert.throws(() => message('nope/msg/Nope'), (e) => e instanceof CromError && e.status === Status.Type);
+});

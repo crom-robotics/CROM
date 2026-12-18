@@ -30,6 +30,17 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 
 struct Proc(Child);
 
+impl Proc {
+    // Whether it still runs, or how it ended: for what a failed test says.
+    fn state(&self) -> String {
+        let pid = self.0.id();
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => format!("cromd {pid} runs ({})", stat.split(' ').nth(2).unwrap_or("?")),
+            Err(_) => format!("cromd {pid} is gone"),
+        }
+    }
+}
+
 impl Drop for Proc {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -204,7 +215,7 @@ impl Daemon {
             if now.contains(what) {
                 return now;
             }
-            assert!(Instant::now() < deadline, "cromd never wrote '{what}'; it wrote: {now:?}");
+            assert!(Instant::now() < deadline, "cromd never wrote '{what}' ({}); it wrote: {now:?}", self.proc.state());
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -226,7 +237,12 @@ impl Daemon {
             if now.contains(what) {
                 return now;
             }
-            assert!(Instant::now() < deadline, "cromd never said '{what}'; it said: {now:?}");
+            assert!(
+                Instant::now() < deadline,
+                "cromd never said '{what}' ({}); it said: {now:?}; it wrote: {}",
+                self.proc.state(),
+                self.output()
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }

@@ -55,6 +55,7 @@
 
 mod action;
 mod activity;
+pub mod bridge;
 mod clock;
 mod component;
 mod control;

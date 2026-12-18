@@ -744,6 +744,24 @@ crom_status_t crom_cycle_create_named(
 /* The inputs are not touched. */
 void crom_cycle_destroy(crom_cycle_t * cycle);
 
+/* A cycle run by a thread of the core whose steps are made by the caller, outside the
+ * threads of CROM (D-120): a program of Node, which makes its steps in its own thread.
+ * crom_bridge_start takes `cycle` for good (it is not used nor destroyed apart) and the
+ * inputs it takes a picture of (they outlive the bridge). crom_bridge_next waits for the
+ * next turn (at most `timeout_ns`, CROM_WAIT_FOREVER for no limit): CROM_TICK_STEP (make the
+ * step, using the inputs only then, and answer crom_bridge_done(bridge, made, false)),
+ * CROM_TICK_TRANSITION (answer crom_bridge_done(bridge, accepted, true)), CROM_TICK_STOP
+ * (the end, again and again), or CROM_TICK_REST if none came in time; never call it from a
+ * thread of a cycle of CROM. crom_bridge_stop ends the run; crom_bridge_destroy, once no
+ * crom_bridge_next waits on it, gives what the cycles did in `report` (may be NULL). */
+typedef struct crom_bridge_t crom_bridge_t;
+crom_status_t crom_bridge_start(
+  crom_cycle_t * cycle, crom_in_t * const * inputs, size_t count, crom_bridge_t ** bridge);
+crom_status_t crom_bridge_next(const crom_bridge_t * bridge, int64_t timeout_ns, crom_tick_t * tick);
+crom_status_t crom_bridge_done(const crom_bridge_t * bridge, bool ok, bool transition);
+crom_status_t crom_bridge_stop(const crom_bridge_t * bridge);
+void crom_bridge_destroy(crom_bridge_t * bridge, crom_run_report_t * report);
+
 /* Waits until the next cycle has to start and takes the picture of the `count` inputs
  * (`inputs` may be null if `count` is zero). On failure the cycle did not start. */
 crom_status_t crom_cycle_begin(

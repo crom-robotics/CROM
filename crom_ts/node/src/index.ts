@@ -1,0 +1,34 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// @crom/node: CROM for programs of Node, through libcrom_c.
+
+export { CromError, Status } from '@crom/types';
+export type { Message } from '@crom/types';
+export { ABI_VERSION } from './lib.ts';
+export { describe, message } from './messages.ts';
+export { Component, Cycle, Input, Output, LAYOUT } from './component.ts';
+export type { RunOptions, RunReport } from './component.ts';
+export { Client, Server } from './service.ts';
+export type { Request } from './service.ts';
+export { ActionClient, ActionServer } from './action.ts';
+export type { End, Outcome, ServeActionOptions } from './action.ts';
+export { Param, PARAM_TYPES } from './param.ts';
+export type { ParamOptions, ParamType, ParamValue } from './param.ts';
+export { Tf, TfBroadcaster, Transform } from './tf.ts';
+export type { StampedTransform } from './tf.ts';
+export * as remote from './remote.ts';
+export type { RemoteChange, RemoteComponent, RemotePort } from './remote.ts';
+export { ModeRequest, Modes } from './modes.ts';
+export type { ModeEvent, ModeOutcome, ModeStatus } from './modes.ts';

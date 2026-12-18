@@ -1,0 +1,9 @@
+{
+  "name": "@crom/types",
+  "version": "0.0.1",
+  "description": "CROM's data in TypeScript: messages in CDR and the answers of the tools, with nothing native",
+  "license": "Apache-2.0",
+  "type": "commonjs",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts"
+}

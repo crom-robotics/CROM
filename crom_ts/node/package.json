@@ -1,0 +1,16 @@
+{
+  "name": "@crom/node",
+  "version": "0.0.1",
+  "description": "CROM for programs of Node, through its C interface",
+  "license": "Apache-2.0",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@crom/types": "0.0.1",
+    "koffi": "3.5.1"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts"
+}

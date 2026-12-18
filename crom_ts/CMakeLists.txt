@@ -1,0 +1,123 @@
+# Copyright 2026 Intelligent Robotics Lab
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# CROM for TypeScript (D-120). Nothing comes from the network: koffi is built from its
+# source (vendor/, with its cnoke) and the TypeScript is compiled by the tsc kept beside it.
+cmake_minimum_required(VERSION 3.16)
+project(crom_ts NONE)
+
+find_package(ament_cmake REQUIRED)
+find_program(NODE_EXECUTABLE node)
+
+# TypeScript is optional, as Ada: the rest of the workspace (a robot's) builds without Node.
+if(NOT NODE_EXECUTABLE)
+  set(skip "node was not found (on Ubuntu: sudo apt install nodejs; in pixi: nodejs)")
+  if(DEFINED ENV{CROM_REQUIRE_TS})
+    message(FATAL_ERROR "crom_ts: CROM_REQUIRE_TS is set, but ${skip}")
+  endif()
+  message(WARNING "crom_ts: CROM for TypeScript is not built: ${skip}")
+  ament_package(CONFIG_EXTRAS cmake/crom_ts-extras.cmake)
+  return()
+endif()
+
+set(VENDOR ${CMAKE_CURRENT_SOURCE_DIR}/vendor)
+set(OUT ${CMAKE_CURRENT_BINARY_DIR}/node_modules)
+
+# The tarballs kept, checked against their sums, and opened in the build.
+file(STRINGS ${VENDOR}/SHA256SUMS sums)
+foreach(line IN LISTS sums)
+  string(REGEX MATCH "^([0-9a-f]+)  (.+)$" _ "${line}")
+  set(sum ${CMAKE_MATCH_1})
+  set(pack ${CMAKE_MATCH_2})
+  file(SHA256 ${VENDOR}/${pack} found)
+  if(NOT found STREQUAL sum)
+    message(FATAL_ERROR "crom_ts: ${pack} is not the one kept (its sum changed)")
+  endif()
+  string(REGEX REPLACE "\\.tgz$" "" name ${pack})
+  file(ARCHIVE_EXTRACT INPUT ${VENDOR}/${pack} DESTINATION ${CMAKE_CURRENT_BINARY_DIR}/vendor/${name})
+endforeach()
+set(KOFFI ${CMAKE_CURRENT_BINARY_DIR}/vendor/koffi-3.5.1/package)
+set(TSC ${CMAKE_CURRENT_BINARY_DIR}/vendor/typescript-5.9.3/package/lib/tsc.js)
+
+# koffi, built here from its source with its own cnoke (CMake and a C++ compiler).
+add_custom_command(
+  OUTPUT ${KOFFI}/built.stamp
+  COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR} ${NODE_EXECUTABLE} cnoke.cjs -P . -D src/koffi --release
+  COMMAND ${CMAKE_COMMAND} -E touch built.stamp
+  WORKING_DIRECTORY ${KOFFI}
+  COMMENT "koffi, from its source"
+  VERBATIM)
+
+# The two packages, compiled to CommonJS (programs require() them through NODE_PATH).
+file(GLOB_RECURSE TYPES_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/types/src/*.ts)
+file(GLOB_RECURSE NODE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/node/src/*.ts)
+file(GLOB_RECURSE TEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/test/*.ts)
+add_custom_command(
+  OUTPUT ${OUT}/@crom/types/dist/index.js
+  COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/types/package.json ${OUT}/@crom/types/package.json
+  COMMAND ${NODE_EXECUTABLE} ${TSC} -p ${CMAKE_CURRENT_SOURCE_DIR}/types/tsconfig.json --outDir ${OUT}/@crom/types/dist
+  DEPENDS ${TYPES_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/types/tsconfig.json ${CMAKE_CURRENT_SOURCE_DIR}/types/package.json
+  COMMENT "@crom/types"
+  VERBATIM)
+add_custom_command(
+  OUTPUT ${OUT}/@crom/node/dist/index.js
+  COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/node/package.json ${OUT}/@crom/node/package.json
+  COMMAND ${CMAKE_COMMAND} -E create_symlink ${KOFFI} ${OUT}/koffi
+  COMMAND ${NODE_EXECUTABLE} ${TSC} -p ${CMAKE_CURRENT_SOURCE_DIR}/node/tsconfig.json --outDir ${OUT}/@crom/node/dist
+    --baseUrl ${OUT}
+  DEPENDS ${NODE_SOURCES} ${OUT}/@crom/types/dist/index.js ${KOFFI}/built.stamp
+    ${CMAKE_CURRENT_SOURCE_DIR}/node/tsconfig.json ${CMAKE_CURRENT_SOURCE_DIR}/node/package.json
+  COMMENT "@crom/node"
+  VERBATIM)
+add_custom_target(crom_ts ALL DEPENDS ${OUT}/@crom/node/dist/index.js)
+
+# Installed: the packages and koffi (only what it needs to run), found through NODE_PATH.
+install(DIRECTORY ${OUT}/@crom DESTINATION share/${PROJECT_NAME}/node_modules)
+install(FILES ${KOFFI}/package.json ${KOFFI}/index.cjs ${KOFFI}/index.d.ts ${KOFFI}/LICENSE.txt
+  DESTINATION share/${PROJECT_NAME}/node_modules/koffi)
+# Its loader (the .cjs under src/koffi, not the C++ it was built from) and the module built here.
+install(DIRECTORY ${KOFFI}/src/koffi DESTINATION share/${PROJECT_NAME}/node_modules/koffi/src
+  FILES_MATCHING PATTERN "*.cjs")
+install(DIRECTORY ${KOFFI}/build/koffi DESTINATION share/${PROJECT_NAME}/node_modules/koffi/build
+  FILES_MATCHING PATTERN "koffi.node" PATTERN "v*_native" EXCLUDE)
+ament_environment_hooks(env-hooks/crom_ts_node_path.dsv.in)
+# The compiler and the little of Node programs are checked against, for packages with programs
+# in TypeScript (cmake/crom_ts-extras.cmake).
+install(DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/vendor/typescript-5.9.3/package/
+  DESTINATION share/${PROJECT_NAME}/typescript)
+install(FILES types_min/node-min.d.ts DESTINATION share/${PROJECT_NAME}/types)
+
+if(BUILD_TESTING)
+  # The tests, compiled beside the packages and run with the test runner of Node.
+  add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test/messages.test.js
+    COMMAND ${NODE_EXECUTABLE} ${TSC} -p ${CMAKE_CURRENT_SOURCE_DIR}/test/tsconfig.json
+      --outDir ${CMAKE_CURRENT_BINARY_DIR}/test --baseUrl ${OUT}
+    # On the target, not on its files: the rules that make them would run twice at once.
+    DEPENDS ${TEST_SOURCES} crom_ts
+    COMMENT "crom_ts tests"
+    VERBATIM)
+  add_custom_target(crom_ts_tests ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/test/messages.test.js)
+  find_package(ament_cmake_test REQUIRED)
+  set(RESULT ${CMAKE_BINARY_DIR}/test_results/${PROJECT_NAME}/crom_ts_test.xunit.xml)
+  ament_add_test(crom_ts_test
+    RESULT_FILE ${RESULT}
+    COMMAND ${NODE_EXECUTABLE} --test --test-reporter=junit --test-reporter-destination=${RESULT}
+      --test-reporter=spec --test-reporter-destination=stdout
+      ${CMAKE_CURRENT_BINARY_DIR}/test/*.test.js
+    ENV NODE_PATH=${OUT}
+    TIMEOUT 300)
+endif()
+
+ament_package(CONFIG_EXTRAS cmake/crom_ts-extras.cmake)

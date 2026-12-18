@@ -1,0 +1,192 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A cycle whose step is made by someone that is not a thread of CROM (D-120): JavaScript,
+//! in the thread of Node. A thread of the core runs the cycle as any other (`begin` and
+//! `end`, untouched: deadlines, real time, lockstep, relays, transitions), and when a step
+//! or a transition is due it hands it over and waits for the answer. Whoever makes the step
+//! takes the turns with [`Bridge::next`] (which waits: Node calls it away from its thread)
+//! and answers with [`Bridge::done`] (which does not). No thread of CROM ever calls the code
+//! of the step; a slow step only keeps waiting the thread of its own cycle, whose deadline
+//! counts it.
+
+use crate::run::{Begin, Cycle, Ports, RunReport, Stop, Tick, Transition};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// What is due: a step, a transition, or the end of the run.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Turn {
+    /// A step: make it, then [`Bridge::done`].
+    Step(Tick),
+    /// A transition of the life cycle: answer whether it is accepted with [`Bridge::done`].
+    Transition(Transition),
+    /// The run is over, and why.
+    Stop(Stop),
+    /// The cycle failed: why.
+    Failed(String),
+}
+
+/// The answer to a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reply {
+    /// The step was made; `false` if it failed (the run ends).
+    Stepped(bool),
+    /// The transition is accepted, or not.
+    Transition(bool),
+}
+
+#[derive(Default)]
+struct State {
+    // Handed over and not taken yet; the last one stays once the run is over.
+    turn: Option<Turn>,
+    reply: Option<Reply>,
+    report: Option<RunReport>,
+    over: bool,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+    end: Arc<AtomicBool>,
+}
+
+impl Shared {
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// A cycle run by a thread of the core, its steps made elsewhere.
+pub struct Bridge {
+    shared: Arc<Shared>,
+    _worker: crom_shm::Worker,
+}
+
+impl Bridge {
+    /// Runs `cycle` with `ports` in a thread of its own. The ports are used by that thread
+    /// in `begin` and `end`, and by whoever makes the step only between [`Bridge::next`] and
+    /// [`Bridge::done`]: never at the same time.
+    pub fn start<P: Ports + Send + 'static>(mut cycle: Cycle, mut ports: P) -> Result<Bridge, crate::Error> {
+        let end = Arc::new(AtomicBool::new(false));
+        cycle.end_with(&end);
+        let shared = Arc::new(Shared { state: Mutex::new(State::default()), changed: Condvar::new(), end });
+        let working = shared.clone();
+        let worker = crom_shm::Worker::spawn("crom-bridge", move |_| {
+            loop {
+                let turn = match cycle.begin(&mut ports) {
+                    Ok(Begin::Step(tick)) => Turn::Step(tick),
+                    Ok(Begin::Transition(t)) => Turn::Transition(t),
+                    Ok(Begin::Stop(stop)) => Turn::Stop(stop),
+                    // Nothing for the step to do: a held cycle, a stage at rest.
+                    Ok(Begin::Held(_) | Begin::Rest) => continue,
+                    Err(e) => Turn::Failed(e.to_string()),
+                };
+                let last = matches!(turn, Turn::Stop(_) | Turn::Failed(_));
+                let mut state = working.state();
+                state.turn = Some(turn.clone());
+                state.reply = None;
+                if last {
+                    state.report = Some(cycle.report());
+                    state.over = true;
+                    drop(state);
+                    working.changed.notify_all();
+                    return;
+                }
+                drop(state);
+                working.changed.notify_all();
+                // The answer, or the end asked meanwhile (then the step counts as failed and a
+                // transition as refused).
+                let mut state = working.state();
+                let reply = loop {
+                    if let Some(reply) = state.reply.take() {
+                        break reply;
+                    }
+                    if working.end.load(Ordering::SeqCst) {
+                        state.turn = None;
+                        break match turn {
+                            Turn::Transition(_) => Reply::Transition(false),
+                            _ => Reply::Stepped(false),
+                        };
+                    }
+                    state = working
+                        .changed
+                        .wait_timeout(state, Duration::from_millis(100))
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                };
+                drop(state);
+                match reply {
+                    Reply::Stepped(made) => {
+                        if !made {
+                            cycle.stop();
+                        }
+                        cycle.end(&mut ports);
+                    }
+                    Reply::Transition(accepted) => cycle.transition_done(accepted),
+                }
+            }
+        })
+        .map_err(crate::Error::Io)?;
+        Ok(Bridge { shared, _worker: worker })
+    }
+
+    /// The next turn, waiting at most `timeout` (`None`: as long as it takes). Once the run
+    /// is over, its end again and again. Never in the thread of a cycle of CROM.
+    pub fn next(&self, timeout: Option<Duration>) -> Option<Turn> {
+        let deadline = timeout.map(|t| Instant::now() + t);
+        let mut state = self.shared.state();
+        loop {
+            if state.over {
+                return state.turn.clone();
+            }
+            if let Some(turn) = state.turn.take() {
+                return Some(turn);
+            }
+            let left = match deadline {
+                Some(d) => d.saturating_duration_since(Instant::now()),
+                None => Duration::from_millis(500),
+            };
+            if left.is_zero() {
+                return None;
+            }
+            state = self.shared.changed.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+
+    /// Answers the turn taken last. Never waits.
+    pub fn done(&self, reply: Reply) {
+        self.shared.state().reply = Some(reply);
+        self.shared.changed.notify_all();
+    }
+
+    /// Ends the run: [`Bridge::next`] then gives its end.
+    pub fn stop(&self) {
+        self.shared.end.store(true, Ordering::SeqCst);
+        self.shared.changed.notify_all();
+    }
+
+    /// What the cycles did, once the run is over.
+    pub fn report(&self) -> Option<RunReport> {
+        self.shared.state().report
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        // The thread ends at its next turn; the worker waits for it.
+        self.stop();
+    }
+}

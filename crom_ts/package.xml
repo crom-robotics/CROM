@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>crom_ts</name>
+  <version>0.0.1</version>
+  <description>CROM for TypeScript and Node: @crom/types (messages and the answers of the tools, nothing native, also for a browser) and @crom/node (the C interface of CROM, through koffi)</description>
+  <maintainer email="francisco.rico@urjc.es">Francisco Martín Rico</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <build_depend>nodejs</build_depend>
+  <exec_depend>nodejs</exec_depend>
+  <depend>crom</depend>
+  <test_depend>std_msgs</test_depend>
+  <test_depend>geometry_msgs</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

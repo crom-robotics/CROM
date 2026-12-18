@@ -1,0 +1,496 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Components, their topics and their cycles (D-120). A cycle is run by a thread of the core
+// through a bridge (crom_bridge_*): no thread of CROM ever calls JavaScript. The step runs
+// in the thread of Node; waiting for the next turn is done away from it, in the pool of
+// libuv, so the event loop goes on meanwhile.
+
+import { CromError, Status, type Codec, type Message } from '@crom/types';
+import { check, copied, koffi, lib, text } from './lib.ts';
+import { message } from './messages.ts';
+import { Client, SERVICE_LAYOUT, Server } from './service.ts';
+import { ActionClient, ActionServer, type ActionCodecs, type ServeActionOptions } from './action.ts';
+import { Param, PARAM_LAYOUT, type ParamOptions } from './param.ts';
+import { Tf, TfBroadcaster, TF_LAYOUT } from './tf.ts';
+import { REMOTE_LAYOUT } from './remote.ts';
+import { Modes, MODES_LAYOUT } from './modes.ts';
+
+const Schedule = koffi.struct('crom_schedule_t', {
+  period_ns: 'int64_t',
+  deadline_ns: 'int64_t',
+  max_cycles: 'uint64_t',
+  handle_signals: 'bool',
+  pin_cpu: 'bool',
+  realtime: 'int32_t',
+  cpu: 'uint32_t',
+  start_state: 'int32_t',
+  managed: 'bool',
+  on_miss: 'int32_t',
+  miss_after: 'uint32_t',
+  miss_within: 'uint32_t',
+  on_stale: 'int32_t',
+  stale_after: 'uint32_t',
+  budget_ns: 'int64_t',
+  stuck_after_ns: 'int64_t',
+  on_stuck: 'int32_t',
+});
+const Tick = koffi.struct('crom_tick_t', {
+  kind: 'int32_t',
+  stop: 'int32_t',
+  cycle: 'uint64_t',
+  now_ns: 'int64_t',
+  late_ns: 'int64_t',
+  time_reset: 'int32_t',
+  mode_changed: 'int32_t',
+});
+const Report = koffi.struct('crom_run_report_t', {
+  stop: 'int32_t',
+  steps: 'uint64_t',
+  held: 'uint64_t',
+  deadline_misses: 'uint64_t',
+  skipped: 'uint64_t',
+  max_step_ns: 'int64_t',
+  max_late_ns: 'int64_t',
+  realtime_priority: 'int32_t',
+  budget_overruns: 'uint64_t',
+});
+const SampleInfo = koffi.struct('crom_sample_info_t', { seq: 'uint64_t', stamp_ns: 'int64_t', writer: 'uint64_t' });
+
+/** The layout of each struct this package hands to the library: checked against the header. */
+export const LAYOUT: Record<string, unknown> = {
+  crom_schedule_t: Schedule,
+  crom_tick_t: Tick,
+  crom_run_report_t: Report,
+  crom_sample_info_t: SampleInfo,
+  ...SERVICE_LAYOUT,
+  ...PARAM_LAYOUT,
+  ...TF_LAYOUT,
+  ...REMOTE_LAYOUT,
+  ...MODES_LAYOUT,
+};
+
+const componentCreate = lib.func('int crom_component_create(const char *, const char *, _Out_ void **)');
+const componentDestroy = lib.func('void crom_component_destroy(void *)');
+const connectIn = lib.func('int crom_connect_in(void *, const char *, const char *, void *, _Out_ void **)');
+const connectOut = lib.func('int crom_connect_out(void *, const char *, const char *, void *, _Out_ void **)');
+const inDestroy = lib.func('void crom_in_destroy(void *)');
+const outDestroy = lib.func('void crom_out_destroy(void *)');
+const inUpdated = lib.func('int crom_in_updated(void *, _Out_ bool *)');
+const inLatest = lib.func('int crom_in_latest(void *, _Out_ void **, _Out_ size_t *, _Out_ crom_sample_info_t *, _Out_ bool *)');
+const inRemap = lib.func('int crom_in_remap(void *, const char *, int64_t, _Out_ bool *)');
+const outRemap = lib.func('int crom_out_remap(void *, const char *)');
+const REMAP_AT_ONCE = -1n;
+const inTake = lib.func('int crom_in_take(void *, _Out_ void **, _Out_ size_t *, _Out_ crom_sample_info_t *, _Out_ bool *)');
+const outSet = lib.func('int crom_out_set(void *, const uint8_t *, size_t, void *)');
+const scheduleHz = lib.func('int crom_schedule_hz(double, _Out_ crom_schedule_t *)');
+const cycleCreate = lib.func('int crom_cycle_create(void *, const crom_schedule_t *, _Out_ void **)');
+const bridgeStart = lib.func('int crom_bridge_start(void *, void **, size_t, _Out_ void **)');
+const bridgeNext = lib.func('int crom_bridge_next(void *, int64_t, _Out_ crom_tick_t *)');
+const bridgeDone = lib.func('int crom_bridge_done(void *, bool, bool)');
+const bridgeStop = lib.func('int crom_bridge_stop(void *)');
+const bridgeDestroy = lib.func('void crom_bridge_destroy(void *, _Out_ crom_run_report_t *)');
+
+const TICK_STEP = 0;
+const TICK_HELD = 1;
+const TICK_STOP = 2;
+const TICK_TRANSITION = 3;
+const TICK_REST = 4;
+const WAIT_FOREVER = 9223372036854775807n;
+const STOPS = ['step', 'shutdown', 'max_cycles', 'finalized', 'deadline_missed', 'stale_input', 'together', 'stuck'];
+const TRANSITIONS: Record<number, string> = { 1: 'configure', 2: 'cleanup', 3: 'activate', 4: 'deactivate', 5: 'shutdown', 60: 'error' };
+
+/** What a run did. */
+export interface RunReport {
+  stop: string;
+  steps: number;
+  held: number;
+  deadlineMisses: number;
+  skipped: number;
+  maxStep: number;
+  maxLate: number;
+}
+
+/** A cycle while its step runs: its number, its time, and how to end the run. */
+export class Cycle {
+  readonly number: number;
+  /** The time of the cycle, nanoseconds since the epoch, on the clock of the domain. */
+  readonly nowNs: bigint;
+  /** How long after its time it started, in seconds. */
+  readonly late: number;
+  /** The time of the domain started again since the step before. */
+  readonly timeReset: boolean;
+  /** The system reached another mode since the step before. */
+  readonly modeChanged: boolean;
+  stopped = false;
+
+  constructor(tick: { cycle: number | bigint; now_ns: number | bigint; late_ns: number | bigint; time_reset: number; mode_changed: number }) {
+    this.number = Number(tick.cycle);
+    this.nowNs = BigInt(tick.now_ns);
+    this.late = Number(tick.late_ns) / 1e9;
+    this.timeReset = tick.time_reset !== 0;
+    this.modeChanged = tick.mode_changed !== 0;
+  }
+
+  /** Makes this cycle the last one. */
+  stop(): void {
+    this.stopped = true;
+  }
+}
+
+/** Reads a topic: the latest message, or the new one. While a run takes pictures of it, it
+ * is used in the steps of that run only: the thread of the cycle uses it between them. */
+export class Input {
+  topic: string;
+  readonly codec: Codec;
+  /** @internal */ handle: unknown;
+  /** @internal */ runs = 0;
+  /** @internal */ stepping = 0;
+
+  constructor(handle: unknown, topic: string, codec: Codec) {
+    this.handle = handle;
+    this.topic = topic;
+    this.codec = codec;
+  }
+
+  private use(): unknown {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.topic} is closed`);
+    if (this.runs > 0 && this.stepping === 0) {
+      throw new CromError(Status.WouldBlock, `${this.topic}: used outside the steps of the run that takes pictures of it`);
+    }
+    return this.handle;
+  }
+
+  /** Whether a message newer than the last one taken is there. */
+  updated(): boolean {
+    const out = [false];
+    check(inUpdated(this.use(), out));
+    return out[0] === true;
+  }
+
+  private read(fn: typeof inLatest): Message | undefined {
+    const data: unknown[] = [null];
+    const len = [0];
+    const info = {};
+    const available = [false];
+    check(fn(this.use(), data, len, info, available));
+    if (!available[0]) return undefined;
+    // A copy out of shared memory: valid after the next read too.
+    return this.codec.decode(copied(data[0], len[0] as number));
+  }
+
+  /** The latest message the topic holds; in a step, the one of the start of its cycle. */
+  get(): Message | undefined {
+    return this.read(inLatest);
+  }
+
+  /** The newest message if it was not taken yet. */
+  take(): Message | undefined {
+    return this.read(inTake);
+  }
+
+  /** Points it at another topic of the same type, at once; or, with `whenReady` seconds,
+   * only once the new topic has data, waiting for it at most that long (not in a step).
+   * Whether it switched. */
+  remap(topic: string, whenReady?: number): boolean {
+    let wait = REMAP_AT_ONCE;
+    if (whenReady !== undefined) {
+      if (this.stepping > 0) throw new CromError(Status.WouldBlock, `${this.topic}: a step does not wait for a remap`);
+      if (typeof whenReady !== 'number' || !(whenReady >= 0) || !Number.isFinite(whenReady)) {
+        throw new CromError(Status.Argument, `whenReady: ${String(whenReady)} is not a number of seconds`);
+      }
+      wait = BigInt(Math.round(whenReady * 1e9));
+    }
+    const switched = [false];
+    check(inRemap(this.use(), text(topic, 'the topic'), wait, switched));
+    if (switched[0]) this.topic = topic;
+    return switched[0] === true;
+  }
+
+  /** Refused while a run takes pictures of it. */
+  close(): void {
+    if (this.runs > 0) throw new CromError(Status.WouldBlock, `${this.topic}: closed while a run uses it`);
+    if (this.handle) inDestroy(this.handle);
+    this.handle = null;
+  }
+}
+
+/** Writes a topic. */
+export class Output {
+  topic: string;
+  readonly codec: Codec;
+  /** @internal */ handle: unknown;
+
+  constructor(handle: unknown, topic: string, codec: Codec) {
+    this.handle = handle;
+    this.topic = topic;
+    this.codec = codec;
+  }
+
+  /** Publishes `value`: fields not given take their defaults. */
+  set(value: Message): void {
+    const bytes = this.codec.encode(value);
+    check(outSet(this.open(), bytes, bytes.length, null));
+  }
+
+  /** Moves it to another topic name. */
+  remap(topic: string): void {
+    check(outRemap(this.open(), text(topic, 'the topic')));
+    this.topic = topic;
+  }
+
+  private open(): unknown {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.topic} is closed`);
+    return this.handle;
+  }
+
+  close(): void {
+    if (this.handle) outDestroy(this.handle);
+    this.handle = null;
+  }
+}
+
+/** How a component runs: its rate, how many cycles, and what to do with its transitions. */
+export interface RunOptions {
+  /** Cycles per second. */
+  hz: number;
+  /** End after this many cycles. */
+  maxCycles?: number;
+  /** The inputs the cycle takes a picture of: each step sees what they held when it began. */
+  inputs?: Input[];
+  /** For each transition of its life cycle: whether it is accepted (true if not given). */
+  onTransition?: (transition: string) => boolean | Promise<boolean>;
+  /** Whether SIGINT and SIGTERM end the run in order (true if not given); a second one
+   * ends the process as usual. */
+  handleSignals?: boolean;
+}
+
+const shutdownRequest = lib.func('void crom_shutdown_request(void)');
+
+// SIGINT and SIGTERM while runs that take them go on: heard in Node's thread, they ask
+// the core to shut down, and every cycle ends in order. Only the first: the listeners
+// go, so a second signal ends the process as it would.
+let takingSignals = 0;
+function onSignal(): void {
+  process.off('SIGINT', onSignal);
+  process.off('SIGTERM', onSignal);
+  shutdownRequest();
+}
+function takeSignals(): () => void {
+  if (takingSignals++ === 0) {
+    process.on('SIGINT', onSignal);
+    process.on('SIGTERM', onSignal);
+  }
+  return () => {
+    if (--takingSignals === 0) {
+      process.off('SIGINT', onSignal);
+      process.off('SIGTERM', onSignal);
+    }
+  };
+}
+
+function nextTurn(bridge: unknown): Promise<{ kind: number; stop: number; cycle: number; now_ns: number; late_ns: number; time_reset: number; mode_changed: number }> {
+  return new Promise((resolve, reject) => {
+    const tick: Record<string, number> = {};
+    bridgeNext.async(bridge, WAIT_FOREVER, tick, (error: unknown, status: number) => {
+      if (error) return reject(error);
+      try {
+        check(status);
+      } catch (e) {
+        return reject(e);
+      }
+      resolve(tick as never);
+    });
+  });
+}
+
+function actionCodecs(actionType: string): ActionCodecs {
+  return { goal: message(`${actionType}_Goal`), result: message(`${actionType}_Result`), feedback: message(`${actionType}_Feedback`) };
+}
+
+// Components not closed when the process ends: closed then, so that what they made in the
+// domain (topics, services) goes with them, as it does in the other languages.
+const open = new Set<Component>();
+function closeAll(): void {
+  // One still running (process.exit() in a step) is left: its cycle uses what it made.
+  for (const component of [...open]) if (component.runs === 0) component.close();
+}
+
+/** A component of CROM: it connects to topics and runs cycles. What it makes is closed with
+ * it, and it is closed when the process ends if it was not before. */
+export class Component {
+  /** @internal */ handle: unknown;
+  readonly name: string;
+  private readonly made: { close(): void }[] = [];
+  /** @internal */ runs = 0;
+
+  /** In the domain of the environment (ROS_DOMAIN_ID, CROM_SHM_DIR). */
+  constructor(name: string, namespace?: string) {
+    const out: unknown[] = [null];
+    check(componentCreate(text(name, 'name'), namespace === undefined ? null : text(namespace, 'namespace'), out));
+    this.handle = out[0];
+    this.name = name;
+    if (open.size === 0) process.once('exit', closeAll);
+    open.add(this);
+  }
+
+  private keep<T extends { close(): void }>(thing: T): T {
+    this.made.push(thing);
+    return thing;
+  }
+
+  /** Reads `topic`, of type `rosType` (`std_msgs/msg/String`). */
+  connect(topic: string, rosType: string): Input {
+    const codec = message(rosType);
+    const out: unknown[] = [null];
+    check(connectIn(this.handle, text(topic, 'topic'), text(rosType, 'type'), null, out));
+    return this.keep(new Input(out[0], topic, codec));
+  }
+
+  /** Writes `topic`, of type `rosType`. */
+  connectOut(topic: string, rosType: string): Output {
+    const codec = message(rosType);
+    const out: unknown[] = [null];
+    check(connectOut(this.handle, text(topic, 'topic'), text(rosType, 'type'), null, out));
+    return this.keep(new Output(out[0], topic, codec));
+  }
+
+  /** Serves service `name` of type `srvType` (`example_interfaces/srv/AddTwoInts`). */
+  serve(name: string, srvType: string): Server {
+    return this.keep(new Server(this.handle, text(name, 'name'), text(srvType, 'type'), message(`${srvType}_Request`), message(`${srvType}_Response`)));
+  }
+
+  /** Asks service `name` of type `srvType`. */
+  client(name: string, srvType: string): Client {
+    return this.keep(new Client(this.handle, text(name, 'name'), text(srvType, 'type'), message(`${srvType}_Request`), message(`${srvType}_Response`)));
+  }
+
+  /** Declares parameter `name`; its value is `defaultValue` unless one was given from
+   * outside (`--ros-args -p name:=value`). The default fixes its type: a boolean, a bigint
+   * (integer), a number (double), a string, a Uint8Array, or an array of one of those. */
+  param(name: string, defaultValue: unknown, options: ParamOptions = {}): Param {
+    return this.keep(new Param(this.handle, text(name, 'the name of the parameter'), defaultValue, options));
+  }
+
+  /** The transforms between frames, kept up to date by the cycles of this component. */
+  tf(): Tf {
+    return this.keep(new Tf(this.handle));
+  }
+
+  /** What tells where frames are. */
+  tfBroadcaster(): TfBroadcaster {
+    return this.keep(new TfBroadcaster(this.handle));
+  }
+
+  /** The modes of the system (of `machine`, or of this one): made before it runs. */
+  modes(machine?: string): Modes {
+    return this.keep(new Modes(this.handle, machine));
+  }
+
+  /** Serves action `name` of type `actionType` (`example_interfaces/action/Fibonacci`),
+   * one goal at a time. */
+  serveAction(name: string, actionType: string, options: ServeActionOptions = {}): ActionServer {
+    return this.keep(new ActionServer(this.handle, text(name, 'name'), text(actionType, 'type'), actionCodecs(actionType), options));
+  }
+
+  /** Asks action `name` of type `actionType`. */
+  actionClient(name: string, actionType: string): ActionClient {
+    return this.keep(new ActionClient(this.handle, text(name, 'name'), text(actionType, 'type'), actionCodecs(actionType)));
+  }
+
+  /** Runs `step` at `options.hz` until a step stops it (`cycle.stop()`), the cycles given
+   * are done, or the component is shut down. The step runs in the thread of Node; it may be
+   * `async`, and the next cycle waits for it. What it throws ends the run and leaves here. */
+  async run(options: RunOptions, step: (cycle: Cycle) => void | Promise<void>): Promise<RunReport> {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
+    const given = options.inputs ?? [];
+    for (const i of given) if (!i.handle) throw new CromError(Status.Closed, `${i.topic} is closed`);
+    const schedule: Record<string, unknown> = {};
+    check(scheduleHz(options.hz, schedule));
+    schedule['handle_signals'] = false;
+    if (options.maxCycles !== undefined) schedule['max_cycles'] = options.maxCycles;
+    const cycleOut: unknown[] = [null];
+    check(cycleCreate(this.handle, schedule, cycleOut));
+    const inputs = given.map((i) => i.handle);
+    const bridgeOut: unknown[] = [null];
+    check(bridgeStart(cycleOut[0], inputs.length ? inputs : null, inputs.length, bridgeOut));
+    const bridge = bridgeOut[0];
+    this.runs++;
+    for (const i of given) i.runs++;
+    const giveBack = options.handleSignals === false ? () => undefined : takeSignals();
+    let thrown: unknown = undefined;
+    try {
+      for (;;) {
+        const tick = await nextTurn(bridge);
+        if (tick.kind === TICK_STOP) break;
+        if (tick.kind === TICK_REST || tick.kind === TICK_HELD) continue;
+        if (tick.kind === TICK_TRANSITION) {
+          let accepted = true;
+          try {
+            accepted = options.onTransition ? await options.onTransition(TRANSITIONS[tick.stop] ?? 'unknown') : true;
+          } catch (e) {
+            thrown = e;
+            accepted = false;
+            bridgeStop(bridge);
+          }
+          check(bridgeDone(bridge, accepted, true));
+          continue;
+        }
+        const cycle = new Cycle(tick);
+        for (const i of given) i.stepping++;
+        try {
+          await step(cycle);
+          check(bridgeDone(bridge, true, false));
+          if (cycle.stopped) check(bridgeStop(bridge));
+        } catch (e) {
+          thrown = e;
+          check(bridgeDone(bridge, false, false));
+        } finally {
+          for (const i of given) i.stepping--;
+        }
+      }
+    } finally {
+      giveBack();
+      this.runs--;
+      for (const i of given) i.runs--;
+      const report: Record<string, number> = {};
+      bridgeDestroy(bridge, report);
+      if (thrown === undefined) {
+        // eslint-disable-next-line no-unsafe-finally
+        return {
+          stop: STOPS[report['stop'] ?? 0] ?? 'unknown',
+          steps: Number(report['steps']),
+          held: Number(report['held']),
+          deadlineMisses: Number(report['deadline_misses']),
+          skipped: Number(report['skipped']),
+          maxStep: Number(report['max_step_ns']) / 1e9,
+          maxLate: Number(report['max_late_ns']) / 1e9,
+        };
+      }
+    }
+    throw thrown;
+  }
+
+  /** Closes what it made and lets go of it. */
+  close(): void {
+    if (this.runs > 0) throw new CromError(Status.WouldBlock, `${this.name}: closed while it runs`);
+    for (const thing of this.made.splice(0).reverse()) thing.close();
+    if (this.handle) componentDestroy(this.handle);
+    this.handle = null;
+    open.delete(this);
+    if (open.size === 0) process.off('exit', closeAll);
+  }
+}
+
+export { CromError, Status };

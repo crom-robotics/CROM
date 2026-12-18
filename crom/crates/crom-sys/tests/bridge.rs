@@ -1,0 +1,74 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A cycle whose steps the caller makes, from C (D-120).
+
+use crom_c::*;
+use std::ffi::CString;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+fn c(text: &str) -> CString {
+    CString::new(text).unwrap()
+}
+
+#[test]
+fn the_caller_makes_the_steps_of_a_bridged_cycle() {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = format!("/dev/shm/crom-sys-bridge-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+    let (name, d) = (c("node"), c(&dir));
+    let mut component = null_mut();
+    assert_eq!(unsafe { crom_component_create_in(name.as_ptr(), null(), 5, d.as_ptr(), &mut component) }, CROM_OK);
+    let mut schedule = crom_schedule_t::default();
+    assert_eq!(unsafe { crom_schedule_every(10_000_000, &mut schedule) }, CROM_OK);
+    schedule.handle_signals = false;
+    let mut cycle = null_mut();
+    assert_eq!(unsafe { crom_cycle_create(component, &schedule, &mut cycle) }, CROM_OK);
+    let mut bridge = null_mut();
+    assert_eq!(unsafe { crom_bridge_start(cycle, null(), 0, &mut bridge) }, CROM_OK);
+    let mut tick = crom_tick_t::default();
+    for n in 1..=5 {
+        assert_eq!(unsafe { crom_bridge_next(bridge, 5_000_000_000, &mut tick) }, CROM_OK);
+        assert_eq!((tick.kind, tick.cycle), (CROM_TICK_STEP, n));
+        assert_eq!(unsafe { crom_bridge_done(bridge, true, false) }, CROM_OK);
+    }
+    // Waiting no time: nothing yet, said so.
+    assert_eq!(unsafe { crom_bridge_next(bridge, 0, &mut tick) }, CROM_OK);
+    assert!(tick.kind == CROM_TICK_REST || tick.kind == CROM_TICK_STEP);
+    if tick.kind == CROM_TICK_STEP {
+        unsafe { crom_bridge_done(bridge, true, false) };
+    }
+    assert_eq!(unsafe { crom_bridge_stop(bridge) }, CROM_OK);
+    loop {
+        assert_eq!(unsafe { crom_bridge_next(bridge, CROM_WAIT_FOREVER, &mut tick) }, CROM_OK);
+        if tick.kind == CROM_TICK_STOP {
+            break;
+        }
+        unsafe { crom_bridge_done(bridge, true, false) };
+    }
+    assert_eq!(tick.stop, CROM_STOP_TOGETHER);
+    // What makes no sense is refused.
+    assert_eq!(unsafe { crom_bridge_next(bridge, -1, &mut tick) }, CROM_ERR_ARGUMENT);
+    let mut other = null_mut();
+    assert_eq!(unsafe { crom_bridge_start(null_mut(), null(), 0, &mut other) }, CROM_ERR_ARGUMENT);
+    assert!(other.is_null());
+    let mut report = crom_run_report_t::default();
+    unsafe { crom_bridge_destroy(bridge, &mut report) };
+    assert!(report.steps >= 5, "{report:?}");
+    unsafe {
+        crom_bridge_destroy(null_mut(), null_mut());
+        crom_component_destroy(component);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
