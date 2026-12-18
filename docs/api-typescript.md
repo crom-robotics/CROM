@@ -276,6 +276,17 @@ why, and how: `'failed'`, `'withdrawn'`, `'in_progress'` or `'superseded'`), and
 waits for it away from the thread of Node. `status()` and `history(last)` ask the daemon:
 not for a step. This is `mode_manager_ts` in `crom_examples`.
 
+## The system as `crom` sees it
+
+```ts
+const topics = component.systemView('topic list');           // typed: TopicListAnswer
+const info = component.systemView('topic info', '/scan');
+const top = component.systemWatch();                         // `crom top --json`
+const changed = top.look();                                  // TopAnswer
+```
+
+What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program.
+
 ## Other components, seen and asked
 
 `component.observe('/pilot')` gives what `crom ps` reads of another component: its life

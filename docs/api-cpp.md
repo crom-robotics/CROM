@@ -716,6 +716,17 @@ or `Superseded`); `wait(timeout)` outside a step. A step asks `cycle.mode_change
 its first step after the system reached another mode; `component.mode_epoch()` outside. Failures are `crom::Status::Mode`. Example:
 `mode_manager_cpp`.
 
+## The system as `crom` sees it
+
+```cpp
+std::string topics = component.system_view("topic list");        // JSON text
+std::string info = component.system_view("topic info", "/scan");
+auto top = component.system_watch();                             // `crom top --json`
+std::string changed = top.look();
+```
+
+What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. The text is read with a JSON library of your choice.
+
 ## Other components, seen and asked
 
 `component.observe("/pilot")` gives a `crom::ComponentView` (its state, cause, whether it is

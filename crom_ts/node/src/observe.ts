@@ -16,7 +16,18 @@
 // and `crom top` read, outside a step; and requests that never wait, followed later or
 // waited for away from the thread of Node.
 
-import { CromError, Status } from '@crom/types';
+import {
+  CromError,
+  Status,
+  type ClockAnswer,
+  type GraphAnswer,
+  type LifecycleGetAnswer,
+  type LifecycleListAnswer,
+  type PsAnswer,
+  type TopAnswer,
+  type TopicInfoAnswer,
+  type TopicListAnswer,
+} from '@crom/types';
 import { check, koffi, lib, taken, text, toldError } from './lib.ts';
 import { HOW } from './modes.ts';
 import { CValue, typeOf, type ParamValue } from './param.ts';
@@ -69,6 +80,10 @@ const observedFree = lib.func('void crom_observed_free(void *)');
 const watchCreate = lib.func('int crom_topic_watch_create(void *, const char *, _Out_ void **)');
 const watchLook = lib.func('int crom_topic_watch_look(void *, _Out_ crom_topic_view_t *)');
 const watchDestroy = lib.func('void crom_topic_watch_destroy(void *)');
+const viewSystem = lib.func('int crom_system_view(void *, const char *, const char *, _Out_ void **)');
+const systemWatchCreate = lib.func('int crom_system_watch_create(void *, _Out_ void **)');
+const systemWatchLook = lib.func('int crom_system_watch_look(void *, _Out_ void **)');
+const systemWatchDestroy = lib.func('void crom_system_watch_destroy(void *)');
 const managerCreate = lib.func('int crom_manager_create(void *, int64_t, _Out_ void **)');
 const managerDestroy = lib.func('void crom_manager_destroy(void *)');
 const managerTransition = lib.func('int crom_manager_transition(void *, const char *, int32_t, _Out_ void **)');
@@ -347,5 +362,52 @@ export class Manager {
   private open(): unknown {
     if (!this.handle) throw new CromError(Status.Closed, 'the manager is closed');
     return this.handle;
+  }
+}
+
+/** What `crom <what> --json` says, by `what` (D-125). */
+export interface SystemAnswers {
+  ps: PsAnswer;
+  graph: GraphAnswer;
+  'topic list': TopicListAnswer;
+  'topic info': TopicInfoAnswer;
+  clock: ClockAnswer;
+  'lifecycle list': LifecycleListAnswer;
+  'lifecycle get': LifecycleGetAnswer;
+}
+
+/** @internal What `crom <what> --json` says of the domain of `component`, read. */
+export function systemView<K extends keyof SystemAnswers>(
+  component: unknown,
+  what: K,
+  argument?: string,
+): SystemAnswers[K] {
+  const out: unknown[] = [null];
+  check(viewSystem(component, text(what, 'what'), argument === undefined ? null : text(argument, 'argument'), out));
+  return JSON.parse(taken(out[0])) as SystemAnswers[K];
+}
+
+/** `crom top --json` of a domain, look after look (D-125). */
+export class SystemWatch {
+  /** @internal */ handle: unknown;
+
+  /** @internal */
+  constructor(component: unknown) {
+    const out: unknown[] = [null];
+    check(systemWatchCreate(component, out));
+    this.handle = out[0];
+  }
+
+  /** What changed since the look before, as `crom top --json` says it. */
+  look(): TopAnswer {
+    if (!this.handle) throw new CromError(Status.Closed, 'the system watch is closed');
+    const out: unknown[] = [null];
+    check(systemWatchLook(this.handle, out));
+    return JSON.parse(taken(out[0])) as TopAnswer;
+  }
+
+  close(): void {
+    if (this.handle) systemWatchDestroy(this.handle);
+    this.handle = null;
   }
 }

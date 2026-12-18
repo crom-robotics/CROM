@@ -523,6 +523,17 @@ is still being made, or `Superseded`). A step asks `Crom.Mode_Changed (C)`, true
 step after the system reached another mode; `Crom.Mode_Epoch (Component)` outside. Failures raise `Crom.Mode_Error`. Example:
 `mode_manager_ada`.
 
+## The system as `crom` sees it: `Crom.Manage.System_View`
+
+```ada
+Topics : constant String := Crom.Manage.System_View (Component, "topic list");   --  JSON text
+Info   : constant String := Crom.Manage.System_View (Component, "topic info", "/scan");
+Crom.Manage.Create (Top, Component);                                          --  `crom top --json`
+Changed : constant String := Crom.Manage.Look (Top);
+```
+
+What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. The text is read with a JSON library (GNATCOLL.JSON, for one).
+
 ## Other components, seen and asked: `Crom.Manage`
 
 `Crom.Manage.Observe (Me, "/pilot")` gives a `Component_View` (`State`, `Cause`, `Stuck`,

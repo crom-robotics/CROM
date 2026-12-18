@@ -21,8 +21,10 @@
 #![forbid(unsafe_code)]
 
 use crom::names::node_fqn;
+use crom::picture::{Direction, EndpointRecord};
+pub use crom::system::refused_by;
+use crom::system::{records, topic_records};
 use crom::{Component, Domain, Options, SampleInfo, Value};
-use crom_core::endpoint::{scan, Direction, EndpointRecord};
 use crom_idl::{Arity, BaseType, Registry, Source};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -64,23 +66,6 @@ pub fn usage() -> String {
 /// Largest sequence printed in full by `topic echo`.
 const MAX_ITEMS: usize = 16;
 
-// Valid records of the domain; unreadable ones are ignored here (cromd reports them).
-fn records(domain: &Domain) -> Result<Vec<EndpointRecord>, String> {
-    let found =
-        scan(&domain.endpoints_dir()).map_err(|e| format!("cannot read {}: {e}", domain.endpoints_dir().display()))?;
-    Ok(found.into_iter().filter_map(|(_, r)| r.ok()).collect())
-}
-
-// Only what is a topic: neither services nor the hidden topics they are made of.
-fn topic_records(domain: &Domain) -> Result<Vec<EndpointRecord>, String> {
-    let mut all = records(domain)?;
-    all.retain(|r| {
-        matches!(r.direction, Direction::Publisher | Direction::Subscription)
-            && !crom_core::endpoint::is_internal(&r.topic)
-    });
-    Ok(all)
-}
-
 /// `crom node list`: the components of this machine and, with cromd running, the nodes outside it.
 pub fn node_list(domain: &Domain) -> Result<String, String> {
     let mut nodes: BTreeSet<String> =
@@ -97,21 +82,6 @@ pub fn topic_list(domain: &Domain, with_types: bool) -> Result<String, String> {
 /// `crom topic info <topic>`
 pub fn topic_info(domain: &Domain, topic: &str) -> Result<String, String> {
     Ok(views::TopicInfo::take(domain, topic)?.text())
-}
-
-/// How many messages of `topic` each reading process refused because their check did not
-/// match (D-110), by pid: what the readers count in their places in the slots.
-pub fn refused_by(domain: &Domain, topic: &str) -> BTreeMap<u32, u64> {
-    let mut by = BTreeMap::new();
-    let base = domain.shm_dir();
-    for writer in crom_shm::writers(base, topic).unwrap_or_default() {
-        let Ok(slot) = crom_shm::slot_name(topic, &writer) else { continue };
-        let Ok(info) = crom_shm::inspect(base, &slot) else { continue };
-        for r in info.readers.iter().filter(|r| r.rejected > 0) {
-            *by.entry(r.pid).or_insert(0) += r.rejected;
-        }
-    }
-    by
 }
 
 // The type and message size of a topic, from the records of the domain.

@@ -105,16 +105,14 @@ fn run() -> Result<(), String> {
             .map_err(|e| e.to_string())
     };
     if json {
-        use crom_cli::shape;
         let said = match &command {
-            Command::TopicList { with_types } => crom_cli::views::TopicList::take(&domain, *with_types)?.said(),
-            Command::TopicInfo { topic } => crom_cli::views::TopicInfo::take(&domain, topic)?.said(),
-            Command::Graph { .. } => shape::say(&shape::GRAPH, &crom_cli::views::graph(&View::take_all(&domain)?)),
-            Command::Clock => crom_cli::views::ClockAnswer::take(&domain)?.said(),
-            Command::LifecycleList => crom_cli::views::LifecycleList::of(&View::take_all(&domain)?).said(),
-            Command::LifecycleGet { node } => {
-                shape::say(&shape::LIFECYCLE_GET, &crom_cli::views::lifecycle_get(&View::take_all(&domain)?, node)?)
-            }
+            // What the core says, as any tool gets it (D-125).
+            Command::TopicList { .. } => crom::system::answer(&domain, "topic list", None)?,
+            Command::TopicInfo { topic } => crom::system::answer(&domain, "topic info", Some(topic))?,
+            Command::Graph { .. } => crom::system::answer(&domain, "graph", None)?,
+            Command::Clock => crom::system::answer(&domain, "clock", None)?,
+            Command::LifecycleList => crom::system::answer(&domain, "lifecycle list", None)?,
+            Command::LifecycleGet { node } => crom::system::answer(&domain, "lifecycle get", Some(node))?,
             Command::Param { action, timeout } => {
                 crom_cli::param::run_json(&mut component()?, &View::take(&domain)?, action, *timeout)?
             }
@@ -146,23 +144,22 @@ fn run() -> Result<(), String> {
         Command::Seal(request) => print!("{}", crom_cli::seal::run(&request, &domain)?),
         Command::Restart(request) => print!("{}", crom_cli::restart::run(&request, &domain)?),
         Command::Sbom(request) => print!("{}", crom_cli::sbom::run(&request)?),
-        Command::Ps { json } => {
+        Command::Ps { json: true } => print!("{}", crom::system::answer(&domain, "ps", None)?),
+        Command::Ps { json: false } => {
             let view = View::take_all(&domain)?;
-            if !json {
-                // A sealed domain says so first: what runs is what was verified, or not all.
-                if let Some(line) = crom_cli::seal::ps_line(&domain) {
-                    print!("{line}");
-                }
-                // And the mode it is in, when it has modes (D-105).
-                if let Some(line) = crom_cli::mode::ps_line(&domain) {
-                    print!("{line}");
-                }
-                // And the restarts, when the daemon looks after some (D-112).
-                if let Some(line) = crom_cli::restart::ps_line(&domain) {
-                    print!("{line}");
-                }
+            // A sealed domain says so first: what runs is what was verified, or not all.
+            if let Some(line) = crom_cli::seal::ps_line(&domain) {
+                print!("{line}");
             }
-            print!("{}", if json { monitor::ps_json(&view) } else { monitor::ps(&view) });
+            // And the mode it is in, when it has modes (D-105).
+            if let Some(line) = crom_cli::mode::ps_line(&domain) {
+                print!("{line}");
+            }
+            // And the restarts, when the daemon looks after some (D-112).
+            if let Some(line) = crom_cli::restart::ps_line(&domain) {
+                print!("{line}");
+            }
+            print!("{}", monitor::ps(&view));
         }
         Command::Top { once, period, json } => {
             let mut before = View::take_all(&domain)?;

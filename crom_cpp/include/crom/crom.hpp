@@ -2487,6 +2487,28 @@ private:
   std::unique_ptr<crom_topic_watch_t, decltype(&crom_topic_watch_destroy)> handle_;
 };
 
+/// `crom top --json` of a domain, look after look: Component::system_watch() (D-125).
+class SystemWatch
+{
+public:
+  /// What changed since the look before, as `crom top --json` says it (JSON text).
+  /// Outside a step.
+  std::string look()
+  {
+    char * json = nullptr;
+    detail::check(crom_system_watch_look(handle_.get(), &json));
+    std::string said(json);
+    crom_string_free(json);
+    return said;
+  }
+
+private:
+  friend class Component;
+  explicit SystemWatch(crom_system_watch_t * handle)
+  : handle_(handle, &crom_system_watch_destroy) {}
+  std::unique_ptr<crom_system_watch_t, decltype(&crom_system_watch_destroy)> handle_;
+};
+
 /// One parameter to give another component: a name and a value of any type a parameter has.
 class ParamSetting
 {
@@ -3128,6 +3150,28 @@ public:
           ns(c.lock_max_wait_ns), ns(c.lock_max_hold_ns)});
     }
     return out;
+  }
+
+  /// What `crom <what> --json` says of its domain, as the same JSON text (D-125): "ps",
+  /// "graph", "topic list", "topic info" (of the topic `argument`), "clock",
+  /// "lifecycle list", "lifecycle get" (of the component `argument`). The other machines of
+  /// the domain are asked: outside a step.
+  std::string system_view(const std::string & what, const std::optional<std::string> & argument = std::nullopt) const
+  {
+    char * json = nullptr;
+    detail::check(
+      crom_system_view(handle_.get(), what.c_str(), argument ? argument->c_str() : nullptr, &json));
+    std::string said(json);
+    crom_string_free(json);
+    return said;
+  }
+
+  /// `crom top --json` of its domain, look after look (D-125).
+  SystemWatch system_watch() const
+  {
+    crom_system_watch_t * handle = nullptr;
+    detail::check(crom_system_watch_create(handle_.get(), &handle));
+    return SystemWatch(handle);
   }
 
   /// A topic looked at again and again without subscribing (D-123).

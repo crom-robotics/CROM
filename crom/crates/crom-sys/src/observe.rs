@@ -17,8 +17,8 @@
 //! param set` ask, from the core (`crom::observe`, `crom::manage::Manager`).
 
 use crate::{
-    argument, crom_component_t, crom_param_value_t, crom_status_t, guard, handle, out, param_value, shared, text, Fail,
-    Kept, Out, CROM_ERR_ARGUMENT,
+    argument, crom_component_t, crom_param_value_t, crom_status_t, guard, handle, maybe_text, out, param_value, shared,
+    text, Fail, Kept, Out, CROM_ERR_ARGUMENT, CROM_ERR_IO, CROM_ERR_WOULD_BLOCK,
 };
 use crom::manage::{Answer, Asked, Manager, Refused};
 use crom::observe::TopicWatch;
@@ -411,5 +411,102 @@ pub unsafe extern "C" fn crom_asked_destroy(asked: *mut crom_asked_t) {
     if !asked.is_null() {
         // SAFETY: a non-null handle was made by this library and is destroyed once.
         drop(unsafe { Box::from_raw(asked) });
+    }
+}
+
+/// What the commands of `crom` say of a domain, as their `--json` says it (D-125): one
+/// answer at a time, from the core (`crom::system`). Waiting for other machines, it is
+/// refused inside a step.
+fn system_failure(e: String) -> Fail {
+    Fail(CROM_ERR_IO, e)
+}
+
+fn outside_a_step(what: &str) -> Result<(), Fail> {
+    if crom::in_step() {
+        return Err(Fail(
+            CROM_ERR_WOULD_BLOCK,
+            format!("{what} asks the other machines of the domain: not inside a step, which must not wait"),
+        ));
+    }
+    Ok(())
+}
+
+/// `crom <what> --json` of the domain of `component`, as JSON text: see `crom.h`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_system_view(
+    component: *const crom_component_t,
+    what: *const c_char,
+    argument: *const c_char,
+    json: *mut *mut c_char,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, a NUL-terminated
+        // text, another or null, and a writable `json`.
+        let (mut json, component, what, argument) = unsafe {
+            (
+                out(json, "json")?,
+                shared(component, "component")?,
+                text(what, "what")?,
+                maybe_text(argument, "argument")?,
+            )
+        };
+        json.put(std::ptr::null_mut());
+        crom::system::asks_well(what, argument).map_err(|e| Fail(CROM_ERR_ARGUMENT, e))?;
+        outside_a_step(what)?;
+        let domain = component.locked().domain().clone();
+        let said = crom::system::answer(&domain, what, argument).map_err(system_failure)?;
+        let c = CString::new(said).map_err(|_| Fail(CROM_ERR_IO, "an answer with a NUL in it".into()))?;
+        json.put(c.into_raw());
+        Ok(())
+    })
+}
+
+/// `crom top --json`, look after look.
+pub struct crom_system_watch_t {
+    inner: crom::system::Watch,
+}
+
+/// Takes the first picture of the domain of `component`: see `crom.h`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_system_watch_create(
+    component: *const crom_component_t,
+    watch: *mut *mut crom_system_watch_t,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a writable `watch`.
+        let (mut watch, component) = unsafe { (out(watch, "watch")?, shared(component, "component")?) };
+        watch.put(std::ptr::null_mut());
+        outside_a_step("top")?;
+        let domain = component.locked().domain().clone();
+        let inner = crom::system::Watch::new(&domain).map_err(system_failure)?;
+        watch.put(Box::into_raw(Box::new(crom_system_watch_t { inner })));
+        Ok(())
+    })
+}
+
+/// What changed since the last look, as `crom top --json`: see `crom.h`.
+#[no_mangle]
+pub unsafe extern "C" fn crom_system_watch_look(
+    watch: *mut crom_system_watch_t,
+    json: *mut *mut c_char,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a writable `json`.
+        let (mut json, watch) = unsafe { (out(json, "json")?, handle(watch, "watch")?) };
+        json.put(std::ptr::null_mut());
+        outside_a_step("top")?;
+        let said = watch.inner.look().map_err(system_failure)?;
+        let c = CString::new(said).map_err(|_| Fail(CROM_ERR_IO, "an answer with a NUL in it".into()))?;
+        json.put(c.into_raw());
+        Ok(())
+    })
+}
+
+/// Null is accepted.
+#[no_mangle]
+pub unsafe extern "C" fn crom_system_watch_destroy(watch: *mut crom_system_watch_t) {
+    if !watch.is_null() {
+        // SAFETY: a non-null handle was made by this library and is destroyed once.
+        drop(unsafe { Box::from_raw(watch) });
     }
 }

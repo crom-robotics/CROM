@@ -472,6 +472,21 @@ private package Crom.C is
    function Topic_Watch_Look (Watch : System.Address; View : access Topic_View) return int
      with Import, Convention => C, External_Name => "crom_topic_watch_look";
 
+   --  What the commands of crom say (D-125). Argument is null or a NUL-terminated text.
+   function System_View
+     (Component : System.Address; What : char_array; Argument : System.Address; Json : access Strings.chars_ptr)
+      return int
+     with Import, Convention => C, External_Name => "crom_system_view";
+
+   function System_Watch_Create (Component : System.Address; Watch : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_system_watch_create";
+
+   function System_Watch_Look (Watch : System.Address; Json : access Strings.chars_ptr) return int
+     with Import, Convention => C, External_Name => "crom_system_watch_look";
+
+   procedure System_Watch_Destroy (Watch : System.Address)
+     with Import, Convention => C, External_Name => "crom_system_watch_destroy";
+
    procedure Topic_Watch_Destroy (Watch : System.Address)
      with Import, Convention => C, External_Name => "crom_topic_watch_destroy";
 

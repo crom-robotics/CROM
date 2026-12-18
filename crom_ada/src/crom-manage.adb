@@ -105,6 +105,51 @@ package body Crom.Manage is
       end if;
    end Finalize;
 
+   --  A text the library gave, taken and freed.
+   function Taken (P : Interfaces.C.Strings.chars_ptr) return String is
+      Said : constant String := To_String (Text (P));
+   begin
+      Crom.C.String_Free (P);
+      return Said;
+   end Taken;
+
+   function System_View (C : Component'Class; What : String; Argument : String := "") return String is
+      Json  : aliased Interfaces.C.Strings.chars_ptr := Interfaces.C.Strings.Null_Ptr;
+      Arg   : aliased constant Interfaces.C.char_array := To_C (Argument, "the argument");
+      Given : constant System.Address := (if Argument = "" then System.Null_Address else Arg'Address);
+   begin
+      Check (Integer (Crom.C.System_View (Handle_Of (C), To_C (What, "what"), Given, Json'Access)));
+      return Taken (Json);
+   end System_View;
+
+   procedure Create (W : in out System_Watch; C : Component'Class) is
+      Handle : aliased System.Address := System.Null_Address;
+   begin
+      Check (Integer (Crom.C.System_Watch_Create (Handle_Of (C), Handle'Access)));
+      if W.Handle /= System.Null_Address then
+         Crom.C.System_Watch_Destroy (W.Handle);
+      end if;
+      W.Handle := Handle;
+   end Create;
+
+   function Look (W : in out System_Watch) return String is
+      Json : aliased Interfaces.C.Strings.chars_ptr := Interfaces.C.Strings.Null_Ptr;
+   begin
+      if W.Handle = System.Null_Address then
+         raise Argument_Error with "this system watch was not created";
+      end if;
+      Check (Integer (Crom.C.System_Watch_Look (W.Handle, Json'Access)));
+      return Taken (Json);
+   end Look;
+
+   overriding procedure Finalize (W : in out System_Watch) is
+   begin
+      if W.Handle /= System.Null_Address then
+         Crom.C.System_Watch_Destroy (W.Handle);
+         W.Handle := System.Null_Address;
+      end if;
+   end Finalize;
+
    procedure Create (M : in out Manager; C : Component'Class; Timeout : Duration := 5.0) is
       Handle : aliased System.Address := System.Null_Address;
    begin

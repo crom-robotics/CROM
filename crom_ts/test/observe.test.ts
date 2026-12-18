@@ -139,3 +139,29 @@ test('a manager takes another component through its life and gives it parameters
   boss.close();
   pilot.close();
 });
+
+test('what the commands of crom say is read as their --json says it (D-125)', () => {
+  const asker = new Component('ts_asker');
+  const out = asker.connectOut('/ts_answers', 'std_msgs/msg/String');
+  out.set({ data: 'hi' });
+  const topics = asker.systemView('topic list');
+  assert.equal(topics.version, 1);
+  assert(topics.topics.some((t) => t.name === '/ts_answers'), JSON.stringify(topics));
+  const info = asker.systemView('topic info', '/ts_answers');
+  assert.equal(info.topic, '/ts_answers');
+  assert(asker.systemView('ps').nodes.some((n) => n.node === '/ts_asker'));
+  for (const [what, argument] of [['tops', undefined], ['topic info', undefined], ['ps', 'x']] as const) {
+    assert.throws(
+      // A `what` outside the types is what a program written in JavaScript could send.
+      () => asker.systemView(what as 'ps', argument),
+      (e: unknown) => e instanceof CromError && e.status === Status.Argument,
+    );
+  }
+  const watch = asker.systemWatch();
+  for (let i = 0; i < 2; i++) {
+    out.set({ data: 'again' });
+    assert.equal(watch.look().version, 1);
+  }
+  watch.close();
+  asker.close();
+});

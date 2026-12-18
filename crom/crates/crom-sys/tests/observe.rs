@@ -197,3 +197,70 @@ fn other_components_and_topics_are_seen_and_asked_from_c() {
     stop.store(true, Ordering::SeqCst);
     pilot.join().unwrap();
 }
+
+// D-125: what the commands of crom say, from C, as their --json says it, and what cannot be
+// asked is said.
+#[test]
+fn the_answers_of_crom_are_given_to_c_as_their_json() {
+    let dir = TestDir::new();
+    let c_side = dir.c_component("asker");
+    let domain = crom::Domain::with_dir(5, &dir.0).unwrap();
+    let mut talker = crom::Component::builder("talker").domain(domain.clone()).build().unwrap();
+    let mut out = talker.connect_out::<crom::msg::StdString>("/chatter").unwrap();
+    out.set(&crom::msg::StdString::new("hi")).unwrap();
+    let view = |what: &str, argument: Option<&str>| -> (crom_status_t, String) {
+        let (what, argument) = (c(what), argument.map(c));
+        let mut json = null_mut();
+        let status = unsafe {
+            crom_system_view(c_side, what.as_ptr(), argument.as_ref().map_or(null(), |a| a.as_ptr()), &mut json)
+        };
+        if status != CROM_OK {
+            assert!(json.is_null());
+            return (status, last_error());
+        }
+        let text = unsafe { CStr::from_ptr(json) }.to_str().unwrap().to_string();
+        unsafe { crom_string_free(json) };
+        (status, text)
+    };
+    // The same text the core gives the commands.
+    let (status, topics) = view("topic list", None);
+    assert_eq!(status, CROM_OK);
+    assert_eq!(topics, crom::system::answer(&domain, "topic list", None).unwrap());
+    assert!(topics.contains("\"/chatter\"") && topics.contains("\"version\""), "{topics}");
+    let (status, info) = view("topic info", Some("/chatter"));
+    assert_eq!(status, CROM_OK, "{info}");
+    assert!(info.contains("std_msgs/msg/String"), "{info}");
+    let (status, ps) = view("ps", None);
+    assert!(status == CROM_OK && ps.contains("/talker"), "{ps}");
+    // What cannot be asked.
+    for (what, argument, why) in [
+        ("tops", None, "no answer called 'tops'"),
+        ("topic info", None, "needs an argument"),
+        ("ps", Some("x"), "takes no argument"),
+    ] {
+        let (status, said) = view(what, argument);
+        assert_eq!(status, CROM_ERR_ARGUMENT, "{what}");
+        assert!(said.contains(why), "{said}");
+    }
+    let (status, said) = view("topic info", Some("/nobody"));
+    assert_eq!(status, CROM_ERR_IO, "{said}");
+    let mut json = null_mut();
+    let none = c("ps");
+    assert_eq!(unsafe { crom_system_view(null(), none.as_ptr(), null(), &mut json) }, CROM_ERR_ARGUMENT);
+    // top, look after look.
+    let mut watch = null_mut();
+    assert_eq!(unsafe { crom_system_watch_create(c_side, &mut watch) }, CROM_OK, "{}", last_error());
+    for _ in 0..2 {
+        out.set(&crom::msg::StdString::new("again")).unwrap();
+        let mut json = null_mut();
+        assert_eq!(unsafe { crom_system_watch_look(watch, &mut json) }, CROM_OK, "{}", last_error());
+        let text = unsafe { CStr::from_ptr(json) }.to_str().unwrap().to_string();
+        unsafe { crom_string_free(json) };
+        assert!(text.contains("/chatter") && text.contains("\"version\""), "{text}");
+    }
+    unsafe { crom_system_watch_destroy(watch) };
+    unsafe { crom_system_watch_destroy(null_mut()) };
+    let mut json = null_mut();
+    assert_eq!(unsafe { crom_system_watch_look(null_mut(), &mut json) }, CROM_ERR_ARGUMENT);
+    unsafe { crom_component_destroy(c_side) };
+}

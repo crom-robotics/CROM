@@ -2421,3 +2421,25 @@ def test_a_buffer_made_from_a_view_stops_the_input_until_it_is_gone(domain):
     assert reader.view().data == bytes(range(200))
     assert int(copied.sum()) == sum(range(200))
     reader.close()
+
+
+# D-125: what the commands of crom say, read in Python as their --json says it.
+def test_the_answers_of_crom_are_read_as_their_json(domain):
+    component = domain.component('asker')
+    out = component.connect_out(String, '/chatter')
+    out.set(String(data='hi'))
+    topics = component.system_view('topic list')
+    assert topics['version'] >= 1 and '/chatter' in [t['name'] for t in topics['topics']]
+    info = component.system_view('topic info', '/chatter')
+    assert info['topic'] == '/chatter', info
+    assert any(n['node'] == '/asker' for n in component.system_view('ps')['nodes']), 'ps names it'
+    for what, argument, why in (('tops', None, "no answer called 'tops'"),
+                                ('topic info', None, 'needs an argument'),
+                                ('ps', 'x', 'takes no argument')):
+        with pytest.raises(crom.Error, match=why) as caught:
+            component.system_view(what, argument)
+        assert caught.value.status == crom.Status.ARGUMENT
+    watch = component.system_watch()
+    for _ in range(2):
+        out.set(String(data='again'))
+        assert watch.look()['version'] >= 1

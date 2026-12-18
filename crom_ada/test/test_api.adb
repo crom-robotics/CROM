@@ -1880,6 +1880,41 @@ procedure Test_Api is
       Check (Interfaces."=" (G.order, 0) and then R.sequence.Is_Empty, "nothing came");
    end Actions_Say_What_They_Cannot_Do;
 
+   --  What the commands of crom say, as their --json says it (D-125).
+   procedure The_Answers_Of_Crom is
+      Node  : Crom.Component;
+      Out_T : Strings.Output;
+      Watch : Crom.Manage.System_Watch;
+   begin
+      Create (Node, New_Domain, "asker");
+      Strings.Connect (Out_T, Node, "/chatter");
+      Strings.Set (Out_T, Text ("hi"));
+      declare
+         Topics : constant String := Crom.Manage.System_View (Node, "topic list");
+      begin
+         Check (Ada.Strings.Fixed.Index (Topics, """/chatter""") > 0, "the topic: " & Topics);
+         Check (Ada.Strings.Fixed.Index (Topics, """version""") > 0, "its version: " & Topics);
+      end;
+      Check
+        (Ada.Strings.Fixed.Index (Crom.Manage.System_View (Node, "topic info", "/chatter"), "std_msgs") > 0,
+         "the topic info");
+      begin
+         Check (Crom.Manage.System_View (Node, "tops") = "" and False, "an answer that is not there");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      begin
+         Check (Crom.Manage.System_View (Node, "topic info") = "" and False, "an argument missing");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Crom.Manage.Create (Watch, Node);
+      for I in 1 .. 2 loop
+         Strings.Set (Out_T, Text ("again"));
+         Check (Ada.Strings.Fixed.Index (Crom.Manage.Look (Watch), """version""") > 0, "top looks");
+      end loop;
+   end The_Answers_Of_Crom;
+
    Refused : Natural := 0 with Atomic;
 
    type Writes_Its_Own is new Crom.Activities.Step_Handler with null record;
@@ -2336,6 +2371,7 @@ procedure Test_Api is
    procedure T33 is new Test (Services_Say_What_They_Cannot_Do);
    procedure T34 is new Test (Parameters_Keep_Their_Type_And_Limits);
    procedure T35 is new Test (Actions_Say_What_They_Cannot_Do);
+   procedure T36 is new Test (The_Answers_Of_Crom);
 
    procedure T23 is new Test (Activities_Sequences_Shared_Values_And_Mailboxes);
    procedure T24 is new Test (Outputs_Belong_To_Their_Activity_And_Exceptions_Leave_Run);
@@ -2483,6 +2519,7 @@ begin
    T33 ("services say what they cannot do");
    T34 ("parameters keep their type and limits");
    T35 ("actions say what they cannot do");
+   T36 ("the answers of crom, as their json");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

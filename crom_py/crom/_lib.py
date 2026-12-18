@@ -19,7 +19,7 @@ import enum
 import math
 import os
 
-ABI_VERSION = 23
+ABI_VERSION = 24
 
 
 class Status(enum.IntEnum):
@@ -265,6 +265,10 @@ def _declare(lib):
         'crom_component_destroy': (None, [void_p]),
         'crom_describe_type': (c.c_int, [char_p, c.POINTER(void_p)]),
         'crom_string_free': (None, [void_p]),
+        'crom_system_view': (c.c_int, [void_p, char_p, char_p, c.POINTER(void_p)]),
+        'crom_system_watch_create': (c.c_int, [void_p, out_ptr]),
+        'crom_system_watch_look': (c.c_int, [void_p, c.POINTER(void_p)]),
+        'crom_system_watch_destroy': (None, [void_p]),
         'crom_remote_ports': (c.c_int, [void_p, void_p, void_p]),
         'crom_remote_remap': (c.c_int, [char_p, void_p, c.c_size_t, c.c_int64, c.c_int64, void_p, void_p, void_p]),
         'crom_remote_reset': (c.c_int, [char_p, c.c_int64, void_p, void_p, void_p]),
@@ -514,6 +518,14 @@ def describe_type(ros_type):
     """JSON description of an installed message type."""
     pointer = ctypes.c_void_p()
     check(lib.crom_describe_type(text(ros_type, 'the type'), ctypes.byref(pointer)))
+    try:
+        return ctypes.string_at(pointer).decode('utf-8')
+    finally:
+        lib.crom_string_free(pointer)
+
+
+def taken_text(pointer):
+    """A text the library gave (freed here): what crom_string_free() takes back."""
     try:
         return ctypes.string_at(pointer).decode('utf-8')
     finally:

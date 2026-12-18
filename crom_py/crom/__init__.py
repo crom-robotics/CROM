@@ -33,6 +33,7 @@ import dataclasses
 import enum
 import functools
 import gc
+import json
 import math
 import signal
 import threading
@@ -1950,6 +1951,23 @@ class Component(_Handle):
         pointer = ctypes.c_void_p()
         _lib.check(_lib.lib.crom_topic_watch_create(self._get(), _lib.text(topic, 'topic'), ctypes.byref(pointer)))
         return _manage.TopicWatch(pointer)
+
+    def system_view(self, what, argument=None):
+        """What ``crom <what> --json`` says of its domain, read (D-125): ``'ps'``, ``'graph'``,
+        ``'topic list'``, ``'topic info'`` (of the topic ``argument``), ``'clock'``,
+        ``'lifecycle list'``, ``'lifecycle get'`` (of the component ``argument``). The other
+        machines of the domain are asked: outside a step."""
+        pointer = ctypes.c_void_p()
+        arg = None if argument is None else _lib.text(argument, 'argument')
+        _lib.check(_lib.lib.crom_system_view(self._get(), _lib.text(what, 'what'), arg, ctypes.byref(pointer)))
+        return json.loads(_lib.taken_text(pointer))
+
+    def system_watch(self):
+        """``crom top --json`` of its domain, look after look: a :class:`crom.manage.SystemWatch`."""
+        from . import manage as _manage
+        pointer = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_system_watch_create(self._get(), ctypes.byref(pointer)))
+        return _manage.SystemWatch(pointer)
 
     def manager(self, timeout=5.0):
         """Asks other components without waiting, each to answer within ``timeout`` seconds:

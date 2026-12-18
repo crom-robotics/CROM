@@ -88,6 +88,21 @@ package Crom.Manage is
    --  The topic now; its rate since the look before.
    function Look (W : in out Topic_Watch) return Topic_View;
 
+   --  What `crom <What> --json` says of the domain of C, as the same JSON text (D-125):
+   --  "ps", "graph", "topic list", "topic info" (of the topic Argument), "clock",
+   --  "lifecycle list", "lifecycle get" (of the component Argument). The other machines of
+   --  the domain are asked: outside a step. Argument_Error for a What it does not know or a
+   --  wrong Argument.
+   function System_View (C : Component'Class; What : String; Argument : String := "") return String;
+
+   --  `crom top --json` of the domain of C, look after look.
+   type System_Watch is tagged limited private;
+
+   procedure Create (W : in out System_Watch; C : Component'Class);
+
+   --  What changed since the look before, as `crom top --json` says it.
+   function Look (W : in out System_Watch) return String;
+
    --  How a request went: Ended is False while it is made; then Done, or How and Why.
    type Asked_Outcome is record
       Ended : Boolean := False;
@@ -118,6 +133,12 @@ private
       Handle : System.Address := System.Null_Address;
    end record;
    overriding procedure Finalize (W : in out Topic_Watch);
+
+   type System_Watch is new Ada.Finalization.Limited_Controlled with record
+      Handle : System.Address := System.Null_Address;
+   end record;
+
+   overriding procedure Finalize (W : in out System_Watch);
 
    type Manager is new Ada.Finalization.Limited_Controlled with record
       Handle : System.Address := System.Null_Address;

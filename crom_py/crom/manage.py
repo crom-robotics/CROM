@@ -26,6 +26,7 @@ param set`` ask.
 
 import ctypes
 import dataclasses
+import json
 
 from . import _lib
 from ._lib import Error, Status
@@ -155,6 +156,24 @@ class TopicWatch:
         _lib.check(_lib.lib.crom_topic_watch_look(self._pointer, ctypes.byref(v)))
         return TopicView(v.writers, None if v.hz < 0 else v.hz, None if v.age_ns < 0 else v.age_ns / 1e9,
                          None if v.size < 0 else v.size, v.memory, None if v.lag < 0 else v.lag)
+
+
+class SystemWatch:
+    """``crom top --json``, look after look (D-125)."""
+
+    def __init__(self, pointer):
+        self._pointer = pointer
+
+    def __del__(self):
+        if getattr(self, '_pointer', None):
+            _lib.lib.crom_system_watch_destroy(self._pointer)
+            self._pointer = None
+
+    def look(self):
+        """What changed in the domain since the look before, as ``crom top --json`` says it."""
+        pointer = ctypes.c_void_p()
+        _lib.check(_lib.lib.crom_system_watch_look(self._pointer, ctypes.byref(pointer)))
+        return json.loads(_lib.taken_text(pointer))
 
 
 class Manager:

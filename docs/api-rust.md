@@ -712,6 +712,18 @@ first step after the system reached another mode (never after a failure back to 
 one); `component.mode_epoch()` says the same outside a cycle. A program may go up or down; the rules of the
 system only go down. Example: `mode_manager`, which brings the rover back to `nominal`.
 
+## The system as `crom` sees it: `crom::system`
+
+```rust
+let said = crom::system::answer(component.domain(), "topic list", None)?;   // JSON text
+let value = crom::system::json::parse(&said)?;
+let mut top = crom::system::Watch::new(component.domain())?;                 // `crom top --json`
+let changed = top.look()?;
+```
+
+What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. `crom::system::View` is the picture they are made from, and `crom::picture` names
+everything in it.
+
 ## Other components, seen and asked: `crom::observe`, `Manager`
 
 `crom::observe::component(&domain, "/pilot")` gives another component as its pages say it:

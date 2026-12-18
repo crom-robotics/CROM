@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 23u
+#define CROM_ABI_VERSION 24u
 
 /* Every wait of this interface (`timeout_ns`, `wait_ns`) is from 0 (do not wait) to
  * CROM_WAIT_FOREVER (no limit); a negative one is CROM_ERR_ARGUMENT, never "do not wait". */
@@ -1234,6 +1234,25 @@ crom_status_t crom_observe_component(
   const crom_component_t * component, const char * node, crom_observed_t ** answer,
   const crom_component_view_t ** view);
 void crom_observed_free(crom_observed_t * answer);
+
+/* What the commands of `crom` say of the domain of `component`, as their `--json` says it
+ * (the same text, with its "version" and shape; their types in TypeScript are in
+ * @crom/types): `what` is "ps", "graph", "topic list", "topic info", "clock",
+ * "lifecycle list" or "lifecycle get"; `argument` is the topic of "topic info" and the
+ * component of "lifecycle get", NULL for the others. `*json` is freed with
+ * crom_string_free(). The other machines of the domain are asked: not inside a step
+ * (CROM_ERR_WOULD_BLOCK). A `what` it does not know, or a wrong argument, is
+ * CROM_ERR_ARGUMENT. */
+crom_status_t crom_system_view(
+  const crom_component_t * component, const char * what, const char * argument, char ** json);
+
+/* `crom top --json`: what changed in the domain between two looks. Create takes the first
+ * picture; each look says what changed since the one before. Outside a step. */
+typedef struct crom_system_watch_t crom_system_watch_t;
+crom_status_t crom_system_watch_create(const crom_component_t * component, crom_system_watch_t ** watch);
+crom_status_t crom_system_watch_look(crom_system_watch_t * watch, char ** json);
+/* Null is accepted. */
+void crom_system_watch_destroy(crom_system_watch_t * watch);
 
 /* Looks at `topic` again and again without subscribing: its rate is what was published
  * between two looks. */

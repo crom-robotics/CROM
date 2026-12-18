@@ -601,6 +601,28 @@ TEST(Api, views_read_in_place)
   EXPECT_EQ(seen, (std::vector<std::string>{"mono8", "cycle 1", "cycle 2"}));
 }
 
+// D-125: what the commands of crom say, as their --json says it, and what cannot be asked.
+TEST(Api, the_answers_of_crom_are_given_as_their_json)
+{
+  Domain domain;
+  auto component = domain.component("asker");
+  auto out = component.connect_out<String>("/chatter");
+  out.set(text("hi"));
+  const std::string topics = component.system_view("topic list");
+  EXPECT_NE(topics.find("\"/chatter\""), std::string::npos) << topics;
+  EXPECT_NE(topics.find("\"version\""), std::string::npos) << topics;
+  EXPECT_NE(component.system_view("topic info", "/chatter").find("std_msgs/msg/String"), std::string::npos);
+  EXPECT_NE(component.system_view("ps").find("\"/asker\""), std::string::npos);
+  EXPECT_EQ(status_of([&] {component.system_view("tops");}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {component.system_view("topic info");}), crom::Status::Argument);
+  EXPECT_EQ(status_of([&] {component.system_view("ps", "x");}), crom::Status::Argument);
+  auto watch = component.system_watch();
+  for (int i = 0; i < 2; ++i) {
+    out.set(text("again"));
+    EXPECT_NE(watch.look().find("\"version\""), std::string::npos);
+  }
+}
+
 TEST(Api, objects_can_be_moved_and_outlive_their_component)
 {
   Domain domain;

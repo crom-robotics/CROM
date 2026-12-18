@@ -38,7 +38,16 @@ import { Param, PARAM_LAYOUT, type ParamOptions } from './param.ts';
 import { Tf, TfBroadcaster, TF_LAYOUT } from './tf.ts';
 import { REMOTE_LAYOUT } from './remote.ts';
 import { Modes, MODES_LAYOUT } from './modes.ts';
-import { Manager, observe, OBSERVE_LAYOUT, TopicWatch, type ComponentView } from './observe.ts';
+import {
+  Manager,
+  observe,
+  OBSERVE_LAYOUT,
+  systemView,
+  SystemWatch,
+  TopicWatch,
+  type ComponentView,
+  type SystemAnswers,
+} from './observe.ts';
 
 const Schedule = koffi.struct('crom_schedule_t', {
   period_ns: 'int64_t',
@@ -541,6 +550,20 @@ export class Component {
   observe(node: string): ComponentView {
     if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
     return observe(this.handle, node);
+  }
+
+  /** What `crom <what> --json` says of its domain, read (D-125): `'ps'`, `'graph'`, `'topic
+   * list'`, `'topic info'` (of the topic `argument`), `'clock'`, `'lifecycle list'`,
+   * `'lifecycle get'` (of the component `argument`). The other machines are asked: outside a step. */
+  systemView<K extends keyof SystemAnswers>(what: K, argument?: string): SystemAnswers[K] {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
+    return systemView(this.handle, what, argument);
+  }
+
+  /** `crom top --json` of its domain, look after look (D-125). */
+  systemWatch(): SystemWatch {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
+    return this.keep(new SystemWatch(this.handle));
   }
 
   /** A topic looked at again and again without subscribing, as `crom top` does. */
