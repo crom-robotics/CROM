@@ -1,0 +1,147 @@
+--  Copyright 2026 Intelligent Robotics Lab
+--
+--  Licensed under the Apache License, Version 2.0 (the "License");
+--  you may not use this file except in compliance with the License.
+--  You may obtain a copy of the License at
+--
+--      http://www.apache.org/licenses/LICENSE-2.0
+--
+--  Unless required by applicable law or agreed to in writing, software
+--  distributed under the License is distributed on an "AS IS" BASIS,
+--  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+--  See the License for the specific language governing permissions and
+--  limitations under the License.
+
+--  Transforms between frames (D-126): the TF of ROS 2, on /tf and /tf_static. A component
+--  that asks keeps its own picture of the frames; its cycles take in what arrived when each
+--  begins, and the picture holds still during the step. A lookup never waits: the transform
+--  is there, or Known is False and Why says why.
+--
+--     Crom.Tf.Create (Frames, Component);
+--     ...   --  in the step:
+--     Crom.Tf.Lookup (Frames, "world", "moon", Crom.Now (Cycle), Found, Known);
+
+with Ada.Finalization;
+with Ada.Strings.Unbounded;
+private with System;
+
+package Crom.Tf is
+
+   type Vector3 is record
+      X, Y, Z : Long_Float := 0.0;
+   end record;
+
+   --  A unit quaternion.
+   type Quaternion is record
+      X, Y, Z : Long_Float := 0.0;
+      W       : Long_Float := 1.0;
+   end record;
+
+   --  A rigid transform: a rotation, then a translation.
+   type Transform is record
+      Translation : Vector3;
+      Rotation    : Quaternion;
+   end record;
+
+   Identity : constant Transform;
+
+   --  A transform between two frames at an instant: what takes data in the source frame to
+   --  the target frame. Extrapolated: a guess a little ahead of the latest one known.
+   type Stamped_Transform is record
+      Value        : Transform;
+      Stamp        : Time;
+      Extrapolated : Boolean := False;
+   end record;
+
+   function From_Translation (X, Y, Z : Long_Float) return Transform;
+
+   --  A transform in the plane: a place and a heading, in radians.
+   function From_XY_Yaw (X, Y, Yaw : Long_Float) return Transform;
+
+   --  Its heading: its rotation about z, in radians.
+   function Yaw (T : Transform) return Long_Float;
+
+   --  B and then A: with A from frame B to frame A and B from C to B, from C to A.
+   function Then_Apply (A, B : Transform) return Transform;
+
+   --  The transform that undoes T.
+   function Inverse (T : Transform) return Transform;
+
+   --  Where a point is after T.
+   function Apply (T : Transform; Point : Vector3) return Vector3;
+
+   ----------------------------
+   -- What a component knows --
+   ----------------------------
+
+   type Buffer is new Ada.Finalization.Limited_Controlled with private;
+
+   --  The frames, as C's cycles see them; Cycle_Name: those of that named cycle.
+   procedure Create (B : in out Buffer; C : in out Component'Class);
+   procedure Create_For (B : in out Buffer; C : in out Component'Class; Cycle_Name : String);
+
+   --  Takes in what arrived: the cycles do it; this is for a program without them.
+   procedure Update (B : in out Buffer);
+
+   --  What takes data in Source to Target at an instant, or the latest one there is. Never
+   --  waits: Known is False when it is not there, and Why says why.
+   procedure Lookup
+     (B : in out Buffer; Target, Source : String; At_Time : Time; Found : out Stamped_Transform; Known : out Boolean);
+   procedure Latest
+     (B : in out Buffer; Target, Source : String; Found : out Stamped_Transform; Known : out Boolean);
+
+   --  Source at one instant to Target at another, through Fixed, a frame that does not move
+   --  meanwhile: where something seen then is now.
+   procedure Lookup_Through
+     (B : in out Buffer; Target : String; Target_Time : Time; Source : String; Source_Time : Time; Fixed : String;
+      Found : out Stamped_Transform; Known : out Boolean);
+
+   --  Why the last lookup found nothing.
+   function Why (B : Buffer) return String;
+
+   --  Tells this buffer, and nobody else, where Child is with respect to Parent (Fixed: at
+   --  every instant). Taken: whether it was kept.
+   procedure Set
+     (B : in out Buffer; Parent, Child : String; Stamp : Time; T : Transform; Fixed : Boolean; Taken : out Boolean);
+
+   --  How far ahead of the latest transform a lookup is still answered (50 ms at least);
+   --  zero turns it off. How long transforms are kept (10 s).
+   procedure Set_Future_Extrapolation (B : in out Buffer; Ahead : Time_Span);
+   procedure Set_Cache (B : in out Buffer; Kept : Time_Span);
+
+   procedure Close (B : in out Buffer);
+
+   --------------------------
+   -- What tells the frames --
+   --------------------------
+
+   type Broadcaster is new Ada.Finalization.Limited_Controlled with private;
+
+   procedure Create (B : in out Broadcaster; C : in out Component'Class);
+
+   --  Tells where Child is with respect to Parent at an instant.
+   procedure Send (B : in out Broadcaster; Parent, Child : String; Stamp : Time; T : Transform);
+
+   --  Tells it for good: it holds at every instant, and whoever arrives later still gets it.
+   procedure Send_Static (B : in out Broadcaster; Parent, Child : String; T : Transform);
+
+   procedure Close (B : in out Broadcaster);
+
+private
+
+   Identity : constant Transform := (others => <>);
+
+   type Buffer is new Ada.Finalization.Limited_Controlled with record
+      Handle : System.Address := System.Null_Address;
+      Reason : Ada.Strings.Unbounded.Unbounded_String;
+   end record;
+
+   overriding procedure Finalize (B : in out Buffer);
+
+   type Broadcaster is new Ada.Finalization.Limited_Controlled with record
+      Handle : System.Address := System.Null_Address;
+   end record;
+
+   overriding procedure Finalize (B : in out Broadcaster);
+
+end Crom.Tf;

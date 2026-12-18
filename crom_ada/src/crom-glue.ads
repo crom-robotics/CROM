@@ -15,9 +15,11 @@
 
 --  What every package of this binding needs to talk to the C interface: one place for it.
 
+with Ada.Streams;
 with Interfaces.C;
 with System;
 with Crom.C;
+with Crom.CDR;
 
 private package Crom.Glue is
 
@@ -29,5 +31,17 @@ private package Crom.Glue is
 
    --  Handle, or Argument_Error if it was never made or was closed.
    function Checked (Handle : System.Address; What : String) return System.Address;
+
+   --  A message in CDR, header included, in memory of its own: measured first, then written.
+   generic
+      type Message is private;
+      with procedure Encode (M : Message; W : in out Crom.CDR.Writer);
+   function Encoded (M : Message) return Ada.Streams.Stream_Element_Array;
+
+   --  A message from bytes the library lent: valid until its next call, so decoded at once.
+   generic
+      type Message is private;
+      with procedure Decode (M : out Message; R : in out Crom.CDR.Reader);
+   procedure Decoded (Data : System.Address; Len : Interfaces.C.size_t; M : out Message);
 
 end Crom.Glue;

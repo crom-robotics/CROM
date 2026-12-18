@@ -50,4 +50,27 @@ package body Crom.Glue is
       return Handle;
    end Checked;
 
+   function Encoded (M : Message) return Ada.Streams.Stream_Element_Array is
+      Measure : Crom.CDR.Writer;
+   begin
+      Crom.CDR.Open (Measure, System.Null_Address, 0);
+      Encode (M, Measure);
+      declare
+         Bytes : aliased Ada.Streams.Stream_Element_Array
+           (1 .. Ada.Streams.Stream_Element_Offset (Crom.CDR.Size (Measure)));
+         W     : Crom.CDR.Writer;
+      begin
+         Crom.CDR.Open (W, Bytes'Address, Bytes'Length);
+         Encode (M, W);
+         return Bytes;
+      end;
+   end Encoded;
+
+   procedure Decoded (Data : System.Address; Len : Interfaces.C.size_t; M : out Message) is
+      R : Crom.CDR.Reader;
+   begin
+      Crom.CDR.Open (R, Data, Natural (Len));
+      Decode (M, R);
+   end Decoded;
+
 end Crom.Glue;

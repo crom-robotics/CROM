@@ -788,4 +788,168 @@ private package Crom.C is
    function Param_Set (Param : System.Address; Value : access constant Param_Value) return int
      with Import, Convention => C, External_Name => "crom_param_set";
 
+   --  Actions (crom_serve_action, crom_action_server_*, crom_action_client_*).
+   function Serve_Action
+     (Component : System.Address; Name : char_array; Action_Type : char_array; Opt : access constant Options;
+      Server    : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_serve_action";
+
+   procedure Action_Server_Destroy (Server : System.Address)
+     with Import, Convention => C, External_Name => "crom_action_server_destroy";
+
+   function Action_Server_When_Busy (Server : System.Address; Busy : Integer_32) return int
+     with Import, Convention => C, External_Name => "crom_action_server_when_busy";
+
+   function Action_Server_Poll (Server : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_action_server_poll";
+
+   function Action_Server_Offer
+     (Server : System.Address; Data : access System.Address; Len : access size_t; Available : access unsigned_char)
+      return int
+     with Import, Convention => C, External_Name => "crom_action_server_offer";
+
+   function Action_Server_Decide (Server : System.Address; Accept_It : unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_action_server_decide";
+
+   function Action_Server_Goal
+     (Server    : System.Address; Data : access System.Address; Len : access size_t;
+      Available : access unsigned_char; Started : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_action_server_goal";
+
+   function Action_Server_Stop_Requested (Server : System.Address; Requested : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_action_server_stop_requested";
+
+   function Action_Server_Feedback (Server : System.Address; Data : System.Address; Len : size_t) return int
+     with Import, Convention => C, External_Name => "crom_action_server_feedback";
+
+   function Action_Server_Finish
+     (Server : System.Address; Status : Integer_32; Data : System.Address; Len : size_t) return int
+     with Import, Convention => C, External_Name => "crom_action_server_finish";
+
+   function Action_Client_Create
+     (Component : System.Address; Name : char_array; Action_Type : char_array; Opt : access constant Options;
+      Client    : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_action_client_create";
+
+   procedure Action_Client_Destroy (Client : System.Address)
+     with Import, Convention => C, External_Name => "crom_action_client_destroy";
+
+   function Action_Client_Ready (Client : System.Address; Ready : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_action_client_ready";
+
+   function Action_Client_Send (Client : System.Address; Data : System.Address; Len : size_t) return int
+     with Import, Convention => C, External_Name => "crom_action_client_send";
+
+   function Action_Client_Feedback
+     (Client    : System.Address; Latest : unsigned_char; Data : access System.Address; Len : access size_t;
+      Available : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_action_client_feedback";
+
+   function Action_Client_Result
+     (Client : System.Address; Status : access Integer_32; Data : access System.Address; Len : access size_t;
+      Available : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_action_client_result";
+
+   --  News and User are null here: Ada looks at the news itself (Next_Feedback).
+   function Action_Client_Ask
+     (Client : System.Address; Goal : System.Address; Len : size_t; Timeout_Ns : Integer_64;
+      News   : System.Address; User : System.Address; Status : access Integer_32; Result : access System.Address;
+      Result_Len : access size_t; Error : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_action_client_ask";
+
+   function Action_Client_Busy (Client : System.Address; Busy : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_action_client_busy";
+
+   function Action_Client_Stop (Client : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_action_client_stop";
+
+   function Action_Client_Wait (Client : System.Address; Timeout_Ns : Integer_64; Happened : access unsigned_char)
+      return int
+     with Import, Convention => C, External_Name => "crom_action_client_wait";
+
+   --  Transforms (crom_tf_*, crom_transform_*).
+   type Doubles_3 is array (1 .. 3) of double with Convention => C;
+   type Doubles_4 is array (1 .. 4) of double with Convention => C;
+
+   type Transform is record
+      Translation : Doubles_3;
+      Rotation    : Doubles_4;
+   end record
+     with Convention => C;
+
+   type Stamped_Transform is record
+      Value        : Transform;
+      Stamp_Ns     : Integer_64;
+      Extrapolated : unsigned_char;
+   end record
+     with Convention => C;
+
+   function Tf_Create (Component : System.Address; Tf : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_tf_create";
+
+   function Tf_Create_For (Component : System.Address; Cycle : char_array; Tf : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_tf_create_for";
+
+   procedure Tf_Destroy (Tf : System.Address)
+     with Import, Convention => C, External_Name => "crom_tf_destroy";
+
+   function Tf_Update (Tf : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_tf_update";
+
+   function Tf_At
+     (Tf : System.Address; Target : char_array; Source : char_array; When_Ns : Integer_64;
+      Found : access Stamped_Transform) return int
+     with Import, Convention => C, External_Name => "crom_tf_at";
+
+   function Tf_Latest
+     (Tf : System.Address; Target : char_array; Source : char_array; Found : access Stamped_Transform) return int
+     with Import, Convention => C, External_Name => "crom_tf_latest";
+
+   function Tf_At_Through
+     (Tf        : System.Address; Target : char_array; Target_Ns : Integer_64; Source : char_array;
+      Source_Ns : Integer_64; Fixed : char_array; Found : access Stamped_Transform) return int
+     with Import, Convention => C, External_Name => "crom_tf_at_through";
+
+   function Tf_Set
+     (Tf        : System.Address; Parent : char_array; Child : char_array; Stamp_Ns : Integer_64;
+      Value     : access constant Transform; Fixed : unsigned_char; Taken : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_tf_set";
+
+   function Tf_Set_Future_Extrapolation (Tf : System.Address; Ahead_Ns : Integer_64) return int
+     with Import, Convention => C, External_Name => "crom_tf_set_future_extrapolation";
+
+   function Tf_Set_Cache (Tf : System.Address; Cache_Ns : Integer_64) return int
+     with Import, Convention => C, External_Name => "crom_tf_set_cache";
+
+   function Tf_Broadcaster_Create (Component : System.Address; Broadcaster : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_tf_broadcaster_create";
+
+   procedure Tf_Broadcaster_Destroy (Broadcaster : System.Address)
+     with Import, Convention => C, External_Name => "crom_tf_broadcaster_destroy";
+
+   function Tf_Send
+     (Broadcaster : System.Address; Parent : char_array; Child : char_array; Stamp_Ns : Integer_64;
+      Value       : access constant Transform) return int
+     with Import, Convention => C, External_Name => "crom_tf_send";
+
+   function Tf_Send_Static
+     (Broadcaster : System.Address; Parent : char_array; Child : char_array; Value : access constant Transform)
+      return int
+     with Import, Convention => C, External_Name => "crom_tf_send_static";
+
+   function Transform_Then (A, B : access constant Transform; Out_T : access Transform) return int
+     with Import, Convention => C, External_Name => "crom_transform_then";
+
+   function Transform_Inverse (T : access constant Transform; Out_T : access Transform) return int
+     with Import, Convention => C, External_Name => "crom_transform_inverse";
+
+   function Transform_Apply (T : access constant Transform; Point : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_transform_apply";
+
+   function Transform_From_XY_Yaw (X, Y, Yaw : double; Out_T : access Transform) return int
+     with Import, Convention => C, External_Name => "crom_transform_from_xy_yaw";
+
+   function Transform_Yaw (T : access constant Transform) return double
+     with Import, Convention => C, External_Name => "crom_transform_yaw";
+
 end Crom.C;

@@ -34,9 +34,13 @@ with Crom.Modes;
 with Crom.Remote;
 with Crom.CDR;
 with Crom.Topics;
+with Crom.Actions;
 with Crom.Parameters;
 with Crom.Services;
 with Example_Interfaces.AddTwoInts_Request;
+with Example_Interfaces.Fibonacci_Feedback;
+with Example_Interfaces.Fibonacci_Goal;
+with Example_Interfaces.Fibonacci_Result;
 with Example_Interfaces.AddTwoInts_Response;
 with Interfaces;
 with Interfaces.C;
@@ -1637,6 +1641,15 @@ procedure Test_Api is
       Example_Interfaces.AddTwoInts_Response.Message, Example_Interfaces.AddTwoInts_Response.Encode,
       Example_Interfaces.AddTwoInts_Response.Decode);
 
+   package Fibonaccis is new Crom.Actions
+     ("example_interfaces/action/Fibonacci",
+      Example_Interfaces.Fibonacci_Goal.Message, Example_Interfaces.Fibonacci_Goal.Encode,
+      Example_Interfaces.Fibonacci_Goal.Decode,
+      Example_Interfaces.Fibonacci_Result.Message, Example_Interfaces.Fibonacci_Result.Encode,
+      Example_Interfaces.Fibonacci_Result.Decode,
+      Example_Interfaces.Fibonacci_Feedback.Message, Example_Interfaces.Fibonacci_Feedback.Encode,
+      Example_Interfaces.Fibonacci_Feedback.Decode);
+
    procedure Services_Say_What_They_Cannot_Do is
       Node      : Crom.Component;
       Server    : Adders.Server;
@@ -1806,6 +1819,66 @@ procedure Test_Api is
          when Crom.Argument_Error => null;
       end;
    end Parameters_Keep_Their_Type_And_Limits;
+
+   --  Actions with nobody at the other side, and closed: what cannot be done is said.
+   procedure Actions_Say_What_They_Cannot_Do is
+      Node      : Crom.Component;
+      Server    : Fibonaccis.Server;
+      Client    : Fibonaccis.Client;
+      G         : Example_Interfaces.Fibonacci_Goal.Message;
+      R         : Example_Interfaces.Fibonacci_Result.Message;
+      F         : Example_Interfaces.Fibonacci_Feedback.Message;
+      Status    : Fibonaccis.Goal_Status;
+      Available : Boolean;
+      Started   : Boolean;
+      Begun     : Ada.Calendar.Time;
+   begin
+      Create (Node, New_Domain, "node");
+      Fibonaccis.Connect (Client, Node, "/nobody_serves");
+      Check (not Fibonaccis.Ready (Client) and then not Fibonaccis.Busy (Client), "nobody serves it, nothing asked");
+      Fibonaccis.Next_Feedback (Client, F, Available);
+      Check (not Available, "no news of nothing");
+      Fibonaccis.Outcome (Client, Status, R, Available);
+      Check (not Available, "no end of nothing");
+      Begun := Ada.Calendar.Clock;
+      begin
+         Fibonaccis.Ask (Client, (order => 3), 0.3, Status, R);
+         Check (False, "an ask with nobody to answer returned");
+      exception
+         when Crom.Unanswered_Error => null;
+      end;
+      Check (Ada.Calendar."-" (Ada.Calendar.Clock, Begun) < 3.0, "unanswered in about its time");
+      begin
+         Fibonaccis.Ask (Client, (order => 3), 0.0, Status, R);
+         Check (False, "an ask with no time to wait");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Check (not Fibonaccis.Wait (Client, 0.05), "nothing happens to nothing");
+      --  A server nobody asks: nothing offered, nothing pursued.
+      Fibonaccis.Serve (Server, Node, "/fibonacci");
+      Fibonaccis.Set_When_Busy (Server, Fibonaccis.Queue);
+      Fibonaccis.Poll (Server);
+      Fibonaccis.Offer (Server, G, Available);
+      Check (not Available, "nothing offered");
+      Fibonaccis.Current (Server, G, Available, Started);
+      Check (not Available and then not Started, "nothing pursued");
+      Fibonaccis.Close (Server);
+      Fibonaccis.Close (Server);
+      begin
+         Fibonaccis.Poll (Server);
+         Check (False, "a closed server looked");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Fibonaccis.Close (Client);
+      begin
+         Check (Fibonaccis.Ready (Client) and False, "a closed client looked");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Check (Interfaces."=" (G.order, 0) and then R.sequence.Is_Empty, "nothing came");
+   end Actions_Say_What_They_Cannot_Do;
 
    Refused : Natural := 0 with Atomic;
 
@@ -2262,6 +2335,7 @@ procedure Test_Api is
    procedure T32 is new Test (Activities_Of_The_Process);
    procedure T33 is new Test (Services_Say_What_They_Cannot_Do);
    procedure T34 is new Test (Parameters_Keep_Their_Type_And_Limits);
+   procedure T35 is new Test (Actions_Say_What_They_Cannot_Do);
 
    procedure T23 is new Test (Activities_Sequences_Shared_Values_And_Mailboxes);
    procedure T24 is new Test (Outputs_Belong_To_Their_Activity_And_Exceptions_Leave_Run);
@@ -2408,6 +2482,7 @@ begin
    T32 ("activities of the process, without a component");
    T33 ("services say what they cannot do");
    T34 ("parameters keep their type and limits");
+   T35 ("actions say what they cannot do");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

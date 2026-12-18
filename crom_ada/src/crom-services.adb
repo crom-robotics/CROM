@@ -25,46 +25,10 @@ package body Crom.Services is
    function To_C (Text : String; What : String) return Interfaces.C.char_array renames Crom.Glue.To_C;
    function Checked (Handle : System.Address; What : String) return System.Address renames Crom.Glue.Checked;
 
-   --  A message in CDR, header included, in memory of its own: measured first, then written.
-   generic
-      type Message is private;
-      with procedure Encode (M : Message; W : in out Crom.CDR.Writer);
-   function Encoded (M : Message) return Ada.Streams.Stream_Element_Array;
-
-   function Encoded (M : Message) return Ada.Streams.Stream_Element_Array is
-      Measure : Crom.CDR.Writer;
-   begin
-      Crom.CDR.Open (Measure, System.Null_Address, 0);
-      Encode (M, Measure);
-      declare
-         Bytes : aliased Ada.Streams.Stream_Element_Array
-           (1 .. Ada.Streams.Stream_Element_Offset (Crom.CDR.Size (Measure)));
-         W     : Crom.CDR.Writer;
-      begin
-         Crom.CDR.Open (W, Bytes'Address, Bytes'Length);
-         Encode (M, W);
-         return Bytes;
-      end;
-   end Encoded;
-
-   function Request_Bytes is new Encoded (Request, Encode_Request);
-   function Response_Bytes is new Encoded (Response, Encode_Response);
-
-   --  A message from bytes the library lent: valid until its next call, so decoded at once.
-   generic
-      type Message is private;
-      with procedure Decode (M : out Message; R : in out Crom.CDR.Reader);
-   procedure Decoded (Data : System.Address; Len : Interfaces.C.size_t; M : out Message);
-
-   procedure Decoded (Data : System.Address; Len : Interfaces.C.size_t; M : out Message) is
-      R : Crom.CDR.Reader;
-   begin
-      Crom.CDR.Open (R, Data, Natural (Len));
-      Decode (M, R);
-   end Decoded;
-
-   procedure Decode_Request_Of is new Decoded (Request, Decode_Request);
-   procedure Decode_Response_Of is new Decoded (Response, Decode_Response);
+   function Request_Bytes is new Crom.Glue.Encoded (Request, Encode_Request);
+   function Response_Bytes is new Crom.Glue.Encoded (Response, Encode_Response);
+   procedure Decode_Request_Of is new Crom.Glue.Decoded (Request, Decode_Request);
+   procedure Decode_Response_Of is new Crom.Glue.Decoded (Response, Decode_Response);
 
    ----------------
    -- A server --

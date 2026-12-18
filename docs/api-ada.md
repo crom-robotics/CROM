@@ -446,6 +446,64 @@ own raises `Type_Error`; `Set` from inside the component is checked like a chang
 outside (`Argument_Error` says why it was refused). `cruise_ada` in `crom_examples` is a
 complete program.
 
+## Actions: `Crom.Actions`
+
+A generic over the generated packages of the goal, the result and the news of an action:
+
+```ada
+package Fibonacci is new Crom.Actions
+  ("example_interfaces/action/Fibonacci",
+   Goal.Message, Goal.Encode, Goal.Decode,
+   Result.Message, Result.Encode, Result.Decode,
+   Feedback.Message, Feedback.Encode, Feedback.Decode);
+
+--  A server pursues one goal at a time; its step takes the goals it wants and moves on.
+function Fits (G : Goal.Message) return Boolean is (G.order in 0 .. 45);
+procedure Take is new Fibonacci.Decide_All (Fits);
+...   --  in the step:
+Take (Server);
+Fibonacci.Current (Server, G, Available, Started);
+if Available then
+   ...  Fibonacci.Send_Feedback (Server, News);
+   ...  or Fibonacci.Finish (Server, Fibonacci.Succeeded, R);
+end if;
+
+--  A client sends a goal and looks at its news and at how it ended.
+Fibonacci.Send (Client, (order => 10));
+Fibonacci.Next_Feedback (Client, News, Available, Latest => False);
+Fibonacci.Outcome (Client, Status, R, Available);
+```
+
+There are no callbacks and no task per goal. `Stop_Requested` says whether the goal being
+pursued was asked to stop, by its client or by a newer goal (`Set_When_Busy`: `Replace`,
+`Queue` or `Reject`). `Wait` waits for something to happen to the goal, outside a step;
+`Ask` sends a goal and waits until it ends, at most `Timeout` (`Unanswered_Error` if nobody
+serves it, it is rejected or it takes too long). With `crom_ada_add_executable`, give the
+three parts in `TYPES` (`example_interfaces/action/Fibonacci_Goal`, `_Result`,
+`_Feedback`). `fibonacci_action_server_ada` and `fibonacci_action_client_ada` in
+`crom_examples` are complete programs, tested against every other language and ROS 2.
+
+## Transforms between frames: `Crom.Tf`
+
+```ada
+Crom.Tf.Create (Frames, Component);              --  the TF of ROS 2, /tf and /tf_static
+...   --  in the step:
+Crom.Tf.Lookup (Frames, "world", "moon", Crom.Now (Cycle), Found, Known);
+if not Known then Put_Line (Crom.Tf.Why (Frames)); end if;
+
+Crom.Tf.Create (Teller, Component);               --  a broadcaster
+Crom.Tf.Send_Static (Teller, "planet", "moon", Crom.Tf.From_Translation (0.5, 0.0, 0.0));
+Crom.Tf.Send (Teller, "world", "planet", Crom.Now (Cycle), Crom.Tf.From_XY_Yaw (X, Y, Yaw));
+```
+
+The cycles of the component take in what arrived when each begins, and the picture holds
+still during the step. A lookup never waits: `Known` is `False` when the transform is not
+there, and `Why` says why. A little ahead of the latest transform the answer is where the
+frames would be by going on at the speed they had, and `Extrapolated` says so.
+`Lookup_Through` goes through a frame that does not move; `Then_Apply`, `Inverse`, `Apply`
+and `Yaw` work on transforms. `tf_broadcaster_ada` and `tf_listener_ada` in `crom_examples`
+are complete programs.
+
 ## Rewiring from outside: `Crom.Remote`
 
 For a program that rewires others while they run (a GUI, a supervisor), what `crom remap`
