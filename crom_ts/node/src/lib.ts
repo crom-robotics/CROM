@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { CromError, Status } from '@crom/types';
 
 /** The version of the C interface this package was written for. */
-export const ABI_VERSION = 21;
+export const ABI_VERSION = 22;
 
 // koffi is built with this package, from its source, without the network (D-120).
 const koffi = require('koffi') as typeof import('koffi');
@@ -76,6 +76,12 @@ export function taken(pointer: unknown): string {
   } finally {
     stringFree(pointer);
   }
+}
+
+/** The failure of a call that waited in a pool thread, with the text the library gave in its
+ * `error` output (crom_last_error() of that thread is out of reach, D-120). */
+export function toldError(status: number, error: unknown): CromError {
+  return new CromError(status as Status, error ? taken(error) : 'it failed, and the library said nothing more');
 }
 
 /** Bytes the library lent, copied: they are only valid until its next call. */

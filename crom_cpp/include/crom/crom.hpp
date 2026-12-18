@@ -1124,7 +1124,7 @@ public:
     std::size_t size = 0;
     detail::check(
       crom_client_ask(
-        handle_.get(), buffer_.data(), buffer_.size(), detail::to_ns(timeout), &data, &size));
+        handle_.get(), buffer_.data(), buffer_.size(), detail::to_ns(timeout), &data, &size, nullptr));
     Response response;
     cdr::decode(data, size, response);
     return response;
@@ -1568,7 +1568,7 @@ public:
     std::size_t size = 0;
     const auto code = crom_action_client_ask(
       handle_.get(), buffer_.data(), buffer_.size(), detail::to_ns(timeout), hand_over, &call,
-      &status, &data, &size);
+      &status, &data, &size, nullptr);
     if (call.thrown) {
       std::rethrow_exception(call.thrown);
     }
@@ -2311,7 +2311,7 @@ public:
     char * now = nullptr;
     char * why = nullptr;
     std::int32_t how = 0;
-    detail::check(crom_mode_request_wait(handle_.get(), detail::to_ns(timeout), &phase, &now, &why, &how));
+    detail::check(crom_mode_request_wait(handle_.get(), detail::to_ns(timeout), &phase, &now, &why, &how, nullptr));
     return *said(phase, now, why, how);
   }
 

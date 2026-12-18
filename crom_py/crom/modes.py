@@ -185,11 +185,11 @@ class ModeRequest:
         """How it ended (an :class:`Outcome`), or None while it changes; never waits."""
         return self._said(_lib.lib.crom_mode_request_outcome)
 
-    def _said(self, ask, *before):
+    def _said(self, ask, *before, after=()):
         # Asks the library (outcome, or wait) and reads what it says.
         phase, now, why, how = ctypes.c_int32(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_int32()
         _lib.check(ask(self._pointer, *before, ctypes.byref(phase), ctypes.byref(now), ctypes.byref(why),
-                       ctypes.byref(how)))
+                       ctypes.byref(how), *after))
         try:
             if phase.value == CHANGING:
                 return None
@@ -204,4 +204,5 @@ class ModeRequest:
 
     def wait(self, timeout):
         """Wait at most ``timeout`` seconds for how it ended: outside a step."""
-        return self._said(_lib.lib.crom_mode_request_wait, _lib.ns(timeout, 'timeout'))
+        # The failure is read in this thread (crom_last_error): no `error` asked.
+        return self._said(_lib.lib.crom_mode_request_wait, _lib.ns(timeout, 'timeout'), after=(None,))

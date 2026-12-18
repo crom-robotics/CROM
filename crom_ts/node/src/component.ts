@@ -30,7 +30,7 @@ import {
   type ResponseOf,
   type ResultOf,
 } from '@crom/types';
-import { check, copied, koffi, lib, text } from './lib.ts';
+import { check, copied, koffi, lib, text, toldError } from './lib.ts';
 import { message } from './messages.ts';
 import { Client, SERVICE_LAYOUT, Server } from './service.ts';
 import { ActionClient, ActionServer, type ActionCodecs, type ServeActionOptions } from './action.ts';
@@ -115,7 +115,7 @@ const outSet = lib.func('int crom_out_set(void *, const uint8_t *, size_t, void 
 const scheduleHz = lib.func('int crom_schedule_hz(double, _Out_ crom_schedule_t *)');
 const cycleCreate = lib.func('int crom_cycle_create(void *, const crom_schedule_t *, _Out_ void **)');
 const bridgeStart = lib.func('int crom_bridge_start(void *, void **, size_t, _Out_ void **)');
-const bridgeNext = lib.func('int crom_bridge_next(void *, int64_t, _Out_ crom_tick_t *)');
+const bridgeNext = lib.func('int crom_bridge_next(void *, int64_t, _Out_ crom_tick_t *, _Out_ void **)');
 const bridgeDone = lib.func('int crom_bridge_done(void *, bool, bool)');
 const bridgeStop = lib.func('int crom_bridge_stop(void *)');
 const bridgeDestroy = lib.func('void crom_bridge_destroy(void *, _Out_ crom_run_report_t *)');
@@ -331,13 +331,10 @@ function takeSignals(): () => void {
 function nextTurn(bridge: unknown): Promise<{ kind: number; stop: number; cycle: number; now_ns: number; late_ns: number; time_reset: number; mode_changed: number }> {
   return new Promise((resolve, reject) => {
     const tick: Record<string, number> = {};
-    bridgeNext.async(bridge, WAIT_FOREVER, tick, (error: unknown, status: number) => {
+    const said: unknown[] = [null];
+    bridgeNext.async(bridge, WAIT_FOREVER, tick, said, (error: unknown, status: number) => {
       if (error) return reject(error);
-      try {
-        check(status);
-      } catch (e) {
-        return reject(e);
-      }
+      if (status !== Status.Ok) return reject(toldError(status, said[0]));
       resolve(tick as never);
     });
   });

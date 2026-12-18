@@ -39,19 +39,19 @@ fn the_caller_makes_the_steps_of_a_bridged_cycle() {
     assert_eq!(unsafe { crom_bridge_start(cycle, null(), 0, &mut bridge) }, CROM_OK);
     let mut tick = crom_tick_t::default();
     for n in 1..=5 {
-        assert_eq!(unsafe { crom_bridge_next(bridge, 5_000_000_000, &mut tick) }, CROM_OK);
+        assert_eq!(unsafe { crom_bridge_next(bridge, 5_000_000_000, &mut tick, null_mut()) }, CROM_OK);
         assert_eq!((tick.kind, tick.cycle), (CROM_TICK_STEP, n));
         assert_eq!(unsafe { crom_bridge_done(bridge, true, false) }, CROM_OK);
     }
     // Waiting no time: nothing yet, said so.
-    assert_eq!(unsafe { crom_bridge_next(bridge, 0, &mut tick) }, CROM_OK);
+    assert_eq!(unsafe { crom_bridge_next(bridge, 0, &mut tick, null_mut()) }, CROM_OK);
     assert!(tick.kind == CROM_TICK_REST || tick.kind == CROM_TICK_STEP);
     if tick.kind == CROM_TICK_STEP {
         unsafe { crom_bridge_done(bridge, true, false) };
     }
     assert_eq!(unsafe { crom_bridge_stop(bridge) }, CROM_OK);
     loop {
-        assert_eq!(unsafe { crom_bridge_next(bridge, CROM_WAIT_FOREVER, &mut tick) }, CROM_OK);
+        assert_eq!(unsafe { crom_bridge_next(bridge, CROM_WAIT_FOREVER, &mut tick, null_mut()) }, CROM_OK);
         if tick.kind == CROM_TICK_STOP {
             break;
         }
@@ -59,7 +59,16 @@ fn the_caller_makes_the_steps_of_a_bridged_cycle() {
     }
     assert_eq!(tick.stop, CROM_STOP_TOGETHER);
     // What makes no sense is refused.
-    assert_eq!(unsafe { crom_bridge_next(bridge, -1, &mut tick) }, CROM_ERR_ARGUMENT);
+    // And said in `error` too, for a caller in another thread (D-120); null when it went well.
+    let mut error: *mut std::ffi::c_char = null_mut();
+    assert_eq!(unsafe { crom_bridge_next(bridge, -1, &mut tick, &mut error) }, CROM_ERR_ARGUMENT);
+    assert!(!error.is_null());
+    let said = unsafe { std::ffi::CStr::from_ptr(error) }.to_string_lossy().into_owned();
+    assert!(said.contains("timeout"), "{said}");
+    unsafe { crom_string_free(error) };
+    let mut error: *mut std::ffi::c_char = 1 as *mut std::ffi::c_char;
+    assert_eq!(unsafe { crom_bridge_next(bridge, 0, &mut tick, &mut error) }, CROM_OK);
+    assert!(error.is_null(), "nothing to say when it went well");
     let mut other = null_mut();
     assert_eq!(unsafe { crom_bridge_start(null_mut(), null(), 0, &mut other) }, CROM_ERR_ARGUMENT);
     assert!(other.is_null());

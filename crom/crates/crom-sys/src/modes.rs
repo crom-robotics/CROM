@@ -359,11 +359,14 @@ pub unsafe extern "C" fn crom_mode_request_wait(
     now: *mut *mut c_char,
     why: *mut *mut c_char,
     how: *mut i32,
+    error: *mut *mut c_char,
 ) -> crom_status_t {
-    guard(|| {
-        // SAFETY: the header's contract: a handle made by this library, three writable outputs
-        // and a writable `how` if not null.
+    let mut told = None;
+    let status = guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, three writable outputs,
+        // and `how` and `error` writable if not null.
         let (mut said_as, request) = unsafe {
+            told = Out::new(error);
             (
                 Said { phase: out(phase, "phase")?, now: out(now, "now")?, why: out(why, "why")?, how: Out::new(how) },
                 handle(request, "request")?,
@@ -372,7 +375,8 @@ pub unsafe extern "C" fn crom_mode_request_wait(
         let done = request.inner.wait(crate::timeout(timeout_ns, "timeout")?)?;
         said_as.put(Some(done));
         Ok(())
-    })
+    });
+    crate::tell(told, status)
 }
 
 /// Destroys the request (the change goes on); null does nothing.

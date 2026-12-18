@@ -799,7 +799,7 @@ class ActionClient(_Handle):
         with _WaitInTheCore():
             code = _lib.lib.crom_action_client_ask(
                 self._get(), data, len(data), _lib.ns(timeout, 'timeout'), callback, None,
-                ctypes.byref(status), ctypes.byref(result), ctypes.byref(size))
+                ctypes.byref(status), ctypes.byref(result), ctypes.byref(size), None)
         if thrown:
             raise thrown[0]
         _lib.check(code)
@@ -1593,7 +1593,7 @@ class Client(_Handle):
         with _WaitInTheCore():
             code = _lib.lib.crom_client_ask(
                 self._get(), data, len(data), _lib.ns(timeout, 'timeout'),
-                ctypes.byref(answer), ctypes.byref(size))
+                ctypes.byref(answer), ctypes.byref(size), None)
         _lib.check(code)
         return _decode(self._service.Response, ctypes.string_at(answer.value or 0, size.value))
 

@@ -75,7 +75,11 @@ test('ask: news in order in the thread of Node, the result, and what news throws
     assert.deepEqual(heard, [...heard].sort((a, b) => a - b));
     assert(ticks > 0, 'the event loop stood still');
     // A goal the server does not take, and news that throws.
-    await assert.rejects(client.ask({ order: 50 }, { timeout: 5 }), (e: unknown) => e instanceof CromError && e.status === Status.Unanswered);
+    // The text is the core's, from the thread that waited (D-120).
+    await assert.rejects(
+      client.ask({ order: 50 }, { timeout: 5 }),
+      (e: unknown) => e instanceof CromError && e.status === Status.Unanswered && /the server rejected the goal/.test(e.message),
+    );
     await assert.rejects(
       client.ask({ order: 5 }, { news: () => { throw new Error('on purpose'); } }),
       /on purpose/,
@@ -140,7 +144,7 @@ test('bad uses are refused with the cause', async () => {
   const started = Date.now();
   const pending = client.ask({ order: 1 }, { timeout: 0.3 });
   assert.throws(() => client.send({ order: 1 }), (e: unknown) => e instanceof CromError && e.status === Status.WouldBlock);
-  await assert.rejects(pending, (e: unknown) => e instanceof CromError && e.status === Status.Unanswered);
+  await assert.rejects(pending, (e: unknown) => e instanceof CromError && e.status === Status.Unanswered && /nobody serves/.test(e.message));
   assert(Date.now() - started < 3000);
   const server = node.serveAction('/ts_gone', TYPE);
   server.close();

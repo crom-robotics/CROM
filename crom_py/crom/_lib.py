@@ -19,7 +19,7 @@ import enum
 import math
 import os
 
-ABI_VERSION = 21
+ABI_VERSION = 22
 
 
 class Status(enum.IntEnum):
@@ -274,7 +274,7 @@ def _declare(lib):
         'crom_modes_set': (c.c_int, [void_p, char_p, char_p, out_ptr]),
         'crom_mode_request_outcome': (c.c_int, [void_p, c.POINTER(c.c_int32), void_p, void_p, c.POINTER(c.c_int32)]),
         'crom_mode_request_wait': (c.c_int, [
-            void_p, c.c_int64, c.POINTER(c.c_int32), void_p, void_p, c.POINTER(c.c_int32)]),
+            void_p, c.c_int64, c.POINTER(c.c_int32), void_p, void_p, c.POINTER(c.c_int32), void_p]),
         'crom_mode_request_destroy': (None, [void_p]),
         'crom_connect_in': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
         'crom_connect_out': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
@@ -334,7 +334,7 @@ def _declare(lib):
             void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(c.c_bool)]),
         'crom_in_step': (c.c_bool, []),
         'crom_client_ask': (c.c_int, [
-            void_p, char_p, size_t, c.c_int64, c.POINTER(void_p), c.POINTER(size_t)]),
+            void_p, char_p, size_t, c.c_int64, c.POINTER(void_p), c.POINTER(size_t), void_p]),
         'crom_client_call_wait': (c.c_int, [
             void_p, char_p, size_t, c.c_int64, c.POINTER(void_p), c.POINTER(size_t),
             c.POINTER(c.c_bool)]),
@@ -380,7 +380,7 @@ def _declare(lib):
         'crom_action_client_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_bool)]),
         'crom_action_client_ask': (c.c_int, [
             void_p, char_p, size_t, c.c_int64, BytesFn, void_p, c.POINTER(c.c_int32),
-            c.POINTER(void_p), c.POINTER(size_t)]),
+            c.POINTER(void_p), c.POINTER(size_t), void_p]),
         'crom_param_declare': (c.c_int, [
             void_p, char_p, c.POINTER(CParamValue), c.POINTER(CParamOptions), out_ptr]),
         'crom_param_destroy': (None, [void_p]),

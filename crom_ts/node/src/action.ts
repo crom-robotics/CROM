@@ -16,7 +16,7 @@
 // client sends a goal and looks at it in its step, or asks and gets a Promise of the end.
 
 import { CromError, Status, type Codec, type Draft, type Message } from '@crom/types';
-import { check, copied, koffi, lib } from './lib.ts';
+import { check, copied, koffi, lib, toldError } from './lib.ts';
 
 const BytesFn = koffi.proto('void crom_bytes_fn(const uint8_t *data, size_t len, void *user)');
 
@@ -39,10 +39,9 @@ const clientResult = lib.func('int crom_action_client_result(void *, _Out_ int32
 const clientBusy = lib.func('int crom_action_client_busy(void *, _Out_ bool *)');
 const clientStop = lib.func('int crom_action_client_stop(void *)');
 const clientAsk = lib.func(
-  'int crom_action_client_ask(void *, const uint8_t *, size_t, int64_t, crom_bytes_fn *, void *, _Out_ int32_t *, _Out_ void **, _Out_ size_t *)',
+  'int crom_action_client_ask(void *, const uint8_t *, size_t, int64_t, crom_bytes_fn *, void *, _Out_ int32_t *, _Out_ void **, _Out_ size_t *, _Out_ void **)',
 );
 
-const shutdownRequested = lib.func('bool crom_shutdown_requested(void)');
 
 const BUSY = { replace: 0, queue: 1, reject: 2 } as const;
 const ENDS = { succeeded: 4, canceled: 5, aborted: 6 } as const;
@@ -279,7 +278,7 @@ export class ActionClient<G = Message, R = Message, F = Message> {
     }
     const ns = BigInt(Math.round(timeout * 1e9));
     this.asking++;
-    const asked = this.line.then(() => this.once(bytes, ns, timeout, news));
+    const asked = this.line.then(() => this.once(bytes, ns, news));
     this.line = asked.catch(() => undefined).finally(() => {
       this.asking--;
       if (this.closing && this.asking === 0) this.destroy();
@@ -293,7 +292,7 @@ export class ActionClient<G = Message, R = Message, F = Message> {
     if (this.asking === 0) this.destroy();
   }
 
-  private once(bytes: Uint8Array, ns: bigint, timeout: number, news?: (feedback: F) => void): Promise<Outcome<R>> {
+  private once(bytes: Uint8Array, ns: bigint, news?: (feedback: F) => void): Promise<Outcome<R>> {
     return new Promise((resolve, reject) => {
       let thrown: unknown = undefined;
       // The library calls it from the thread that waits; koffi runs it in Node's, and that
@@ -309,12 +308,13 @@ export class ActionClient<G = Message, R = Message, F = Message> {
       const status = [0];
       const result: unknown[] = [null];
       const len = [0];
-      const began = Date.now();
-      clientAsk.async(this.handle, bytes, bytes.length, ns, heard, null, status, result, len, (error: unknown, code: number) => {
+      const said: unknown[] = [null];
+      clientAsk.async(this.handle, bytes, bytes.length, ns, heard, null, status, result, len, said, (error: unknown, code: number) => {
         koffi.unregister(heard);
         if (error) return reject(error);
+        const failed = code !== Status.Ok ? toldError(code, said[0]) : undefined;
         if (thrown !== undefined) return reject(thrown);
-        if (code !== Status.Ok) return reject(new CromError(code as Status, this.why(code, timeout, Date.now() - began)));
+        if (failed) return reject(failed);
         try {
           resolve({ status: endOf(status[0] as number), result: this.codecs.result.decode(copied(result[0], len[0] as number)) });
         } catch (e) {
@@ -322,17 +322,6 @@ export class ActionClient<G = Message, R = Message, F = Message> {
         }
       });
     });
-  }
-
-  // The library said why in the thread that waited, which Node cannot read (D-120): told
-  // again from what can be seen here.
-  private why(code: number, timeout: number, tookMs: number): string {
-    if (code !== Status.Unanswered) return `asking ${this.name} failed`;
-    if (shutdownRequested()) return `${this.name}: the process is being shut down`;
-    const out = [false];
-    if (clientReady(this.handle, out) === Status.Ok && !out[0]) return `${this.name}: nobody serves it`;
-    if (tookMs < timeout * 1000 * 0.95) return `${this.name}: the server rejected the goal`;
-    return `${this.name}: the goal did not end within ${timeout} s; the server was asked to stop`;
   }
 
   private open(): void {

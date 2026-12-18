@@ -48,7 +48,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 21;
+pub const ABI_VERSION: u32 = 22;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -222,6 +222,21 @@ fn remember(text: &str) {
     // Interior NULs cannot be in a C string: they are replaced.
     let clean = CString::new(text.replace('\0', " ")).unwrap_or_default();
     let _ = LAST_ERROR.try_with(|slot| *slot.borrow_mut() = clean);
+}
+
+// What a call that waits gives besides its status (D-120): the text of its failure in
+// `error`, to free with crom_string_free() (null if it went well), for a caller that cannot
+// read crom_last_error() in the thread that waited (a pool thread of Node).
+fn tell(error: Option<Out<'_, *mut c_char>>, status: crom_status_t) -> crom_status_t {
+    if let Some(mut error) = error {
+        let text = if status == CROM_OK {
+            std::ptr::null_mut()
+        } else {
+            LAST_ERROR.try_with(|slot| slot.borrow().clone()).unwrap_or_default().into_raw()
+        };
+        error.put(text);
+    }
+    status
 }
 
 // Runs the body of a call: failures become a status and a text, panics stay on this side.
@@ -1819,10 +1834,16 @@ pub unsafe extern "C" fn crom_bridge_next(
     bridge: *const crom_bridge_t,
     timeout_ns: i64,
     tick: *mut crom_tick_t,
+    error: *mut *mut c_char,
 ) -> crom_status_t {
-    guard(|| {
-        // SAFETY: the header's contract: a handle made by this library and a writable `tick`.
-        let (mut tick, bridge) = unsafe { (out(tick, "tick")?, shared(bridge, "bridge")?) };
+    let mut told = None;
+    let status = guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, a writable `tick` and
+        // a writable `error` if not null.
+        let (mut tick, bridge) = unsafe {
+            told = Out::new(error);
+            (out(tick, "tick")?, shared(bridge, "bridge")?)
+        };
         let limit = if timeout_ns == CROM_WAIT_FOREVER { None } else { Some(timeout(timeout_ns, "timeout")?) };
         let found = match bridge.inner.next(limit) {
             None => Begin::Rest,
@@ -1833,7 +1854,8 @@ pub unsafe extern "C" fn crom_bridge_next(
         };
         tick.put(tick_of(found));
         Ok(())
-    })
+    });
+    tell(told, status)
 }
 
 /// Answers the turn taken last, never waiting: for a step, whether it was made (false: it
@@ -2382,11 +2404,14 @@ pub unsafe extern "C" fn crom_client_ask(
     timeout_ns: i64,
     answer: *mut *const u8,
     answer_len: *mut usize,
+    error: *mut *mut c_char,
 ) -> crom_status_t {
-    guard(|| {
-        // SAFETY: the header's contract: a handle made by this library, `len` readable bytes
-        // and two writable outputs.
+    let mut told = None;
+    let status = guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, `len` readable bytes,
+        // two writable outputs and a writable `error` if not null.
         let (mut answer, mut answer_len, request, client) = unsafe {
+            told = Out::new(error);
             (
                 out(answer, "answer")?,
                 out(answer_len, "answer_len")?,
@@ -2398,7 +2423,8 @@ pub unsafe extern "C" fn crom_client_ask(
         answer.put(bytes.as_ptr());
         answer_len.put(bytes.len());
         Ok(())
-    })
+    });
+    tell(told, status)
 }
 
 /// Sends a request and waits for its answer, for at most `timeout_ns`.
@@ -3258,11 +3284,14 @@ pub unsafe extern "C" fn crom_action_client_ask(
     status: *mut i32,
     result: *mut *const u8,
     result_len: *mut usize,
+    error: *mut *mut c_char,
 ) -> crom_status_t {
-    guard(|| {
-        // SAFETY: the header's contract: a handle made by this library, `len` readable bytes
-        // and three writable outputs.
+    let mut told = None;
+    let code = guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, `len` readable bytes,
+        // three writable outputs and a writable `error` if not null.
         let (mut status, mut result, mut result_len, goal, client) = unsafe {
+            told = Out::new(error);
             (
                 out(status, "status")?,
                 out(result, "result")?,
@@ -3281,7 +3310,8 @@ pub unsafe extern "C" fn crom_action_client_ask(
         result.put(bytes.as_ptr());
         result_len.put(bytes.len());
         Ok(())
-    })
+    });
+    tell(told, code)
 }
 
 /// Whether this client follows a goal that has not ended yet.

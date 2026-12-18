@@ -432,6 +432,7 @@ fn asking_for_a_goal_and_waiting_for_it_is_one_call_of_the_core() {
             &mut status,
             &mut data,
             &mut len,
+            null_mut(),
         );
         assert_eq!(code, CROM_OK, "{}", last_error());
         assert_eq!((status, numbers(std::slice::from_raw_parts(data, len))), (CROM_GOAL_SUCCEEDED, vec![0, 1, 1, 7]));
@@ -442,6 +443,7 @@ fn asking_for_a_goal_and_waiting_for_it_is_one_call_of_the_core() {
     unsafe {
         // Nobody serves any more: said after the time given; the news may be null.
         crom_action_server_destroy(server);
+        let mut error: *mut std::ffi::c_char = null_mut();
         let code = crom_action_client_ask(
             client,
             asked.as_ptr(),
@@ -452,9 +454,13 @@ fn asking_for_a_goal_and_waiting_for_it_is_one_call_of_the_core() {
             &mut status,
             &mut data,
             &mut len,
+            &mut error,
         );
         assert_eq!(code, CROM_ERR_UNANSWERED);
         assert!(last_error().contains("nobody serves"), "{}", last_error());
+        // The same text in `error`, for a caller that waited in another thread (D-120).
+        assert_eq!(CStr::from_ptr(error).to_string_lossy(), last_error());
+        crom_string_free(error);
         // What it needs, or it is refused.
         for code in [
             crom_action_client_ask(
@@ -467,8 +473,20 @@ fn asking_for_a_goal_and_waiting_for_it_is_one_call_of_the_core() {
                 &mut status,
                 &mut data,
                 &mut len,
+                null_mut(),
             ),
-            crom_action_client_ask(client, null(), 4, 0, None, null_mut(), &mut status, &mut data, &mut len),
+            crom_action_client_ask(
+                client,
+                null(),
+                4,
+                0,
+                None,
+                null_mut(),
+                &mut status,
+                &mut data,
+                &mut len,
+                null_mut(),
+            ),
             crom_action_client_ask(
                 client,
                 asked.as_ptr(),
@@ -479,6 +497,7 @@ fn asking_for_a_goal_and_waiting_for_it_is_one_call_of_the_core() {
                 null_mut(),
                 &mut data,
                 &mut len,
+                null_mut(),
             ),
             crom_action_client_ask(
                 client,
@@ -490,6 +509,7 @@ fn asking_for_a_goal_and_waiting_for_it_is_one_call_of_the_core() {
                 &mut status,
                 null_mut(),
                 &mut len,
+                null_mut(),
             ),
             crom_action_client_ask(
                 client,
@@ -500,6 +520,7 @@ fn asking_for_a_goal_and_waiting_for_it_is_one_call_of_the_core() {
                 null_mut(),
                 &mut status,
                 &mut data,
+                null_mut(),
                 null_mut(),
             ),
         ] {

@@ -687,7 +687,8 @@ private package Crom.C is
       Phase      : access Integer_32;
       Now        : access Strings.chars_ptr;
       Why        : access Strings.chars_ptr;
-      How        : access Integer_32) return int
+      How        : access Integer_32;
+      Error      : System.Address := System.Null_Address) return int
      with Import, Convention => C, External_Name => "crom_mode_request_wait";
 
    procedure Mode_Request_Destroy (Request : System.Address)

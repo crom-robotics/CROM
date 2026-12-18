@@ -21,7 +21,7 @@
  *
  * Rules that hold for every function:
  *  - It returns a status. On failure, crom_last_error() describes it and the
- *    output arguments are left untouched.
+ *    output arguments are left untouched (but `error` of the calls that wait).
  *  - A null pointer where one is required, or text that is not UTF-8, is
  *    CROM_ERR_ARGUMENT, never a crash.
  *  - A handle is used by one thread at a time. Different handles may be used
@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 21u
+#define CROM_ABI_VERSION 22u
 
 /* Every wait of this interface (`timeout_ns`, `wait_ns`) is from 0 (do not wait) to
  * CROM_WAIT_FOREVER (no limit); a negative one is CROM_ERR_ARGUMENT, never "do not wait". */
@@ -160,6 +160,12 @@ uint32_t crom_abi_version(void);
 /* Text of the last failure in this thread; an empty string if there was none.
  * Valid until the next failing call in this thread. Never null. */
 const char * crom_last_error(void);
+
+/* The calls that wait (crom_client_ask, crom_action_client_ask, crom_mode_request_wait,
+ * crom_bridge_next) take `char ** error` last, which may be NULL. If it is not, it gets the
+ * text of the failure (free it with crom_string_free()), or NULL if the call went well: for a
+ * caller that makes the call in another thread than the one that reads the failure (Node,
+ * whose waiting calls run in a pool thread), where crom_last_error() would not see it. */
 
 /* Messages as large as their type needs, 64 readers, memory that grows when needed,
  * ROS default QoS. */
@@ -403,9 +409,11 @@ crom_status_t crom_mode_request_outcome(
   crom_mode_request_t * request, int32_t * phase, char ** now, char ** why, int32_t * how);
 
 /* Waits at most `timeout_ns` for how it ended (outside a step), and says it as
- * crom_mode_request_outcome() does; CROM_ERR_MODE if no answer came in time. */
+ * crom_mode_request_outcome() does; CROM_ERR_MODE if no answer came in time. `error` (may be
+ * NULL): see "The calls that wait" above. */
 crom_status_t crom_mode_request_wait(
-  crom_mode_request_t * request, int64_t timeout_ns, int32_t * phase, char ** now, char ** why, int32_t * how);
+  crom_mode_request_t * request, int64_t timeout_ns, int32_t * phase, char ** now, char ** why, int32_t * how,
+  char ** error);
 
 /* Destroys the request (the change goes on). NULL does nothing. */
 void crom_mode_request_destroy(crom_mode_request_t * request);
@@ -757,7 +765,8 @@ void crom_cycle_destroy(crom_cycle_t * cycle);
 typedef struct crom_bridge_t crom_bridge_t;
 crom_status_t crom_bridge_start(
   crom_cycle_t * cycle, crom_in_t * const * inputs, size_t count, crom_bridge_t ** bridge);
-crom_status_t crom_bridge_next(const crom_bridge_t * bridge, int64_t timeout_ns, crom_tick_t * tick);
+crom_status_t crom_bridge_next(
+  const crom_bridge_t * bridge, int64_t timeout_ns, crom_tick_t * tick, char ** error);
 crom_status_t crom_bridge_done(const crom_bridge_t * bridge, bool ok, bool transition);
 crom_status_t crom_bridge_stop(const crom_bridge_t * bridge);
 void crom_bridge_destroy(crom_bridge_t * bridge, crom_run_report_t * report);
@@ -884,7 +893,7 @@ bool crom_in_step(void);
  * until the next call on this client. Refused inside a step (CROM_ERR_WOULD_BLOCK). */
 crom_status_t crom_client_ask(
   crom_client_t * client, const uint8_t * data, size_t len, int64_t timeout_ns,
-  const uint8_t ** answer, size_t * answer_len);
+  const uint8_t ** answer, size_t * answer_len, char ** error);
 
 /* Sends a request and waits for its answer, for at most `timeout_ns`: `*available` is false
  * if it did not arrive in time (it may still: crom_client_take() hands it out then). Ends
@@ -1069,7 +1078,7 @@ crom_status_t crom_action_client_result(
 crom_status_t crom_action_client_ask(
   crom_action_client_t * client, const uint8_t * goal, size_t len, int64_t timeout_ns,
   crom_bytes_fn news, void * user, int32_t * status, const uint8_t ** result,
-  size_t * result_len);
+  size_t * result_len, char ** error);
 
 /* Whether this client follows a goal that has not ended yet. */
 crom_status_t crom_action_client_busy(crom_action_client_t * client, bool * busy);

@@ -82,5 +82,6 @@ A program of C, C++, Python or Ada is built for one version of the interface
 
 | ABI | What changed |
 |---|---|
+| 22 | `char ** error` last in the calls that wait (`crom_client_ask`, `crom_action_client_ask`, `crom_mode_request_wait`, `crom_bridge_next`) |
 | 17 | `crom_options_t.integrity` (signed messages) |
 | 16 | the modes of the system |

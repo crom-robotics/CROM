@@ -16,7 +16,7 @@
 // also in a step; how it went, looked at in later steps or waited for away from Node.
 
 import { CromError, Status } from '@crom/types';
-import { check, koffi, lib, taken, text } from './lib.ts';
+import { check, koffi, lib, taken, text, toldError } from './lib.ts';
 
 const CStatus = koffi.struct('crom_mode_status_t', {
   number: 'uint64_t',
@@ -49,7 +49,9 @@ const modesHistory = lib.func('int crom_modes_history(void *, size_t, _Out_ void
 const answerFree = lib.func('void crom_modes_answer_free(void *)');
 const modesSet = lib.func('int crom_modes_set(void *, const char *, const char *, _Out_ void **)');
 const requestOutcome = lib.func('int crom_mode_request_outcome(void *, _Out_ int32_t *, _Out_ void **, _Out_ void **, _Out_ int32_t *)');
-const requestWait = lib.func('int crom_mode_request_wait(void *, int64_t, _Out_ int32_t *, _Out_ void **, _Out_ void **, _Out_ int32_t *)');
+const requestWait = lib.func(
+  'int crom_mode_request_wait(void *, int64_t, _Out_ int32_t *, _Out_ void **, _Out_ void **, _Out_ int32_t *, _Out_ void **)',
+);
 const requestDestroy = lib.func('void crom_mode_request_destroy(void *)');
 
 const CHANGING = 0;
@@ -151,10 +153,11 @@ export class ModeRequest {
       const now: unknown[] = [null];
       const why: unknown[] = [null];
       const how = [0];
-      requestWait.async(handle, BigInt(Math.round(timeout * 1e9)), phase, now, why, how, (error: unknown, code: number) => {
+      const said: unknown[] = [null];
+      requestWait.async(handle, BigInt(Math.round(timeout * 1e9)), phase, now, why, how, said, (error: unknown, code: number) => {
         this.waiting = false;
         if (error) return reject(error);
-        if (code !== Status.Ok) return reject(new CromError(code as Status, `no answer about the change of mode within ${timeout} s`));
+        if (code !== Status.Ok) return reject(toldError(code, said[0]));
         resolve(outcomeOf(phase[0] as number, now[0], why[0], how[0] as number) ?? { reached: false, why: 'still changing' });
       });
     });
