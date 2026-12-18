@@ -12,6 +12,7 @@
 --  See the License for the specific language governing permissions and
 --  limitations under the License.
 
+with Crom.Glue;
 with Ada.Strings.Fixed;
 with Interfaces.C;
 with Interfaces.C.Strings;
@@ -33,13 +34,7 @@ package body Crom.Remote is
    --  Durations as they are: whether they make sense is the core's to say.
    function Nanoseconds (D : Duration) return Integer_64 is (Integer_64 (Long_Float (D) * 1.0E9));
 
-   function To_C (Text : String; What : String) return Interfaces.C.char_array is
-   begin
-      if Ada.Strings.Fixed.Index (Text, String'(1 => ASCII.NUL)) /= 0 then
-         raise Argument_Error with What & " contains a NUL character";
-      end if;
-      return Interfaces.C.To_C (Text);
-   end To_C;
+   function To_C (Text : String; What : String) return Interfaces.C.char_array renames Crom.Glue.To_C;
 
    --  What changed, copied from the core's answer, which is freed.
    function Remapped_Of

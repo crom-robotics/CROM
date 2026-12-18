@@ -381,6 +381,42 @@ the leader last; the group goes down whoever refuses. `Crom.Make_Transition (Rob
 Crom.Configure, Robot_Code'Access)` makes a transition by hand, with no cycle of the group
 running. `group_ada` in `crom_examples` is a complete program.
 
+## Services: `Crom.Services`
+
+A generic over the generated packages of the request and the response of a service:
+
+```ada
+with Crom.Services;
+with Example_Interfaces.AddTwoInts_Request;
+with Example_Interfaces.AddTwoInts_Response;
+...
+package Request renames Example_Interfaces.AddTwoInts_Request;
+package Response renames Example_Interfaces.AddTwoInts_Response;
+package Adders is new Crom.Services
+  ("example_interfaces/srv/AddTwoInts",
+   Request.Message, Request.Encode, Request.Decode,
+   Response.Message, Response.Encode, Response.Decode);
+
+--  A server: its step answers every request that arrived.
+function Add (R : Request.Message) return Response.Message is ((sum => R.a + R.b));
+procedure Answer is new Adders.Answer_All (Add);
+Adders.Serve (Service, Component, "/add_two_ints");
+...   --  in the step:  Answer (Service);
+
+--  A client: in a step, Call and, in the cycles that follow, Answer; outside, one Ask.
+Adders.Connect (Client, Component, "/add_two_ints");
+Reply := Adders.Ask (Client, (a => 2, b => 3), Timeout => 10.0);
+```
+
+There are no callbacks. `Take` and `Reply` answer one request at a time (the `Ticket` of a
+request goes with its answer); `Answer_All` answers all, in order. `Ready` says whether a
+server is there. `Ask` waits for a server and for the answer, at most `Timeout`
+(`Unanswered_Error` after) and is refused inside a step (`Would_Block_Error`): a step uses
+`Call` and `Answer`. With `crom_ada_add_executable`, give the parts of the service in `TYPES`
+(`example_interfaces/srv/AddTwoInts_Request example_interfaces/srv/AddTwoInts_Response`).
+`add_two_ints_server_ada` and `add_two_ints_client_ada` in `crom_examples` are complete
+programs; they serve and ask the programs of every other language, and ROS 2 nodes.
+
 ## Rewiring from outside: `Crom.Remote`
 
 For a program that rewires others while they run (a GUI, a supervisor), what `crom remap`
@@ -414,7 +450,9 @@ parameters of Ada.
 
 `Argument_Error`, `Name_Error`, `Domain_Error`, `Type_Error`, `Type_Mismatch_Error`,
 `Too_Large_Error`, `Message_Error` (a message that cannot be encoded or decoded),
-`Shm_Error`, `IO_Error` and `Internal_Error`, all declared in `Crom`. An exception raised
+`Shm_Error`, `Closed_Error` (not in the seal), `Activity_Error` (a port used outside its
+activity), `Mode_Error`, `Unanswered_Error` (no answer in time), `Would_Block_Error` (a wait
+inside a step), `Transform_Error`, `IO_Error` and `Internal_Error`, all declared in `Crom`. An exception raised
 inside a `Drain` procedure reaches the caller of `Drain` after the remaining values have
 been delivered.
 

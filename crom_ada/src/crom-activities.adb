@@ -12,6 +12,7 @@
 --  See the License for the specific language governing permissions and
 --  limitations under the License.
 
+with Crom.Glue;
 with GNAT.Threads;
 with Interfaces.C;
 with System.Address_To_Access_Conversions;
@@ -64,15 +65,7 @@ package body Crom.Activities is
       Realtime_Priority => Natural (Integer'Max (Integer (R.Realtime), 0)),
       Budget_Overruns   => R.Budget_Overruns);
 
-   function To_C (Text : String; What : String) return Interfaces.C.char_array is
-   begin
-      for Ch of Text loop
-         if Ch = ASCII.NUL then
-            raise Argument_Error with What & " contains a NUL character";
-         end if;
-      end loop;
-      return Interfaces.C.To_C (Text);
-   end To_C;
+   function To_C (Text : String; What : String) return Interfaces.C.char_array renames Crom.Glue.To_C;
 
    --  The first exception of the code, kept to be raised once the run is over.
    procedure Keep (K : in out Code; Error : Ada.Exceptions.Exception_Occurrence) is

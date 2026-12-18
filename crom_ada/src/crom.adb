@@ -12,6 +12,7 @@
 --  See the License for the specific language governing permissions and
 --  limitations under the License.
 
+with Crom.Glue;
 with Ada.Strings.Unbounded;
 with GNAT.Threads;
 with System.Address_To_Access_Conversions;
@@ -40,6 +41,9 @@ package body Crom is
          when 7 => raise Message_Error with Text;
          when 8 => raise Shm_Error with Text;
          when 9 => raise IO_Error with Text;
+         when 11 => raise Unanswered_Error with Text;
+         when 12 => raise Would_Block_Error with Text;
+         when 13 => raise Transform_Error with Text;
          when 14 => raise Closed_Error with Text;
          when 15 => raise Activity_Error with Text;
          when 16 => raise Mode_Error with Text;
@@ -82,15 +86,7 @@ package body Crom is
    end Check_Library;
 
    --  A NUL inside the text would cut it short in C without anybody noticing.
-   function To_C (Text : String; What : String) return Interfaces.C.char_array is
-   begin
-      for Ch of Text loop
-         if Ch = ASCII.NUL then
-            raise Argument_Error with What & " contains a NUL character";
-         end if;
-      end loop;
-      return Interfaces.C.To_C (Text);
-   end To_C;
+   function To_C (Text : String; What : String) return Interfaces.C.char_array renames Crom.Glue.To_C;
 
    procedure Create (C : in out Component; Name : String; Namespace : String := "/") is
       Handle : aliased System.Address := System.Null_Address;

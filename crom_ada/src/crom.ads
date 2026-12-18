@@ -58,6 +58,12 @@ package Crom is
    Activity_Error : exception;
    --  The modes of the system: none, no such mode, nobody to take a change (D-105).
    Mode_Error : exception;
+   --  No answer in time: nobody serves, or the server did not answer.
+   Unanswered_Error : exception;
+   --  A call that would wait, where nothing may wait (inside a step).
+   Would_Block_Error : exception;
+   --  A transform that is not known (where it must be).
+   Transform_Error : exception;
    --  File system failure.
    IO_Error : exception;
    --  A defect inside CROM was contained.

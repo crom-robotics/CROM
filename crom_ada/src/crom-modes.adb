@@ -12,6 +12,7 @@
 --  See the License for the specific language governing permissions and
 --  limitations under the License.
 
+with Crom.Glue;
 with Interfaces.C;
 with Interfaces.C.Strings;
 with Crom.C;
@@ -46,15 +47,7 @@ package body Crom.Modes is
    end Texts;
 
    --  A NUL inside the text would cut it short in C without anybody noticing.
-   function To_C (Text : String; What : String) return Interfaces.C.char_array is
-   begin
-      for Ch of Text loop
-         if Ch = ASCII.NUL then
-            raise Argument_Error with What & " contains a NUL character";
-         end if;
-      end loop;
-      return Interfaces.C.To_C (Text);
-   end To_C;
+   function To_C (Text : String; What : String) return Interfaces.C.char_array renames Crom.Glue.To_C;
 
    function Phase_Of (Code : Integer_32) return Phase is
      (case Code is when 1 => Reached, when 2 => Failed, when others => Changing);

@@ -305,6 +305,55 @@ private package Crom.C is
    function Now_Ns (Component : System.Address; Now : access Integer_64) return int
      with Import, Convention => C, External_Name => "crom_now_ns";
 
+   --  Services (crom_serve, crom_client_*).
+   type Ticket is record
+      Client : Unsigned_64;
+      Seq    : Unsigned_64;
+   end record
+     with Convention => C;
+
+   function Serve
+     (Component : System.Address; Name : char_array; Service_Type : char_array; Opt : access constant Options;
+      Server    : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_serve";
+
+   procedure Server_Destroy (Server : System.Address)
+     with Import, Convention => C, External_Name => "crom_server_destroy";
+
+   function Server_Take
+     (Server    : System.Address; Data : access System.Address; Len : access size_t; T : access Ticket;
+      Available : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_server_take";
+
+   function Server_Reply
+     (Server : System.Address; T : access constant Ticket; Data : System.Address; Len : size_t) return int
+     with Import, Convention => C, External_Name => "crom_server_reply";
+
+   function Client_Create
+     (Component : System.Address; Name : char_array; Service_Type : char_array; Opt : access constant Options;
+      Client    : access System.Address) return int
+     with Import, Convention => C, External_Name => "crom_client_create";
+
+   procedure Client_Destroy (Client : System.Address)
+     with Import, Convention => C, External_Name => "crom_client_destroy";
+
+   function Client_Ready (Client : System.Address; Ready : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_client_ready";
+
+   function Client_Call
+     (Client : System.Address; Data : System.Address; Len : size_t; Seq : access Unsigned_64) return int
+     with Import, Convention => C, External_Name => "crom_client_call";
+
+   function Client_Answer
+     (Client : System.Address; Data : access System.Address; Len : access size_t;
+      Available : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_client_answer";
+
+   function Client_Ask
+     (Client : System.Address; Data : System.Address; Len : size_t; Timeout_Ns : Integer_64;
+      Answer : access System.Address; Answer_Len : access size_t; Error : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_client_ask";
+
    function Shutdown_Requested return unsigned_char
      with Import, Convention => C, External_Name => "crom_shutdown_requested";
 

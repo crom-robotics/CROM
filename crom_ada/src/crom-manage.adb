@@ -13,6 +13,7 @@
 --  limitations under the License.
 
 
+with Crom.Glue;
 with Interfaces.C;
 with Interfaces.C.Strings;
 with Crom.C;
@@ -31,15 +32,7 @@ package body Crom.Manage is
    function Span (Ns : Interfaces.Integer_64) return Duration is
      (Duration (Long_Float (Ns) / 1.0E9));
 
-   function To_C (Text : String; What : String) return Interfaces.C.char_array is
-   begin
-      for Ch of Text loop
-         if Ch = ASCII.NUL then
-            raise Argument_Error with What & " contains a NUL character";
-         end if;
-      end loop;
-      return Interfaces.C.To_C (Text);
-   end To_C;
+   function To_C (Text : String; What : String) return Interfaces.C.char_array renames Crom.Glue.To_C;
 
    function Observe (C : Component'Class; Node : String) return Component_View is
       Answer : aliased System.Address := System.Null_Address;

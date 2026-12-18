@@ -12,6 +12,7 @@
 --  See the License for the specific language governing permissions and
 --  limitations under the License.
 
+with Crom.Glue;
 with Crom.C;
 with Crom.Calls;
 with Interfaces.C;
@@ -24,38 +25,11 @@ package body Crom.Topics is
    use type Interfaces.C.unsigned_char;
    use type Interfaces.Integer_64;
 
-   function Checked (Handle : System.Address; What : String) return System.Address is
-   begin
-      if Handle = System.Null_Address then
-         raise Argument_Error with "this " & What & " is not connected, or was closed";
-      end if;
-      return Handle;
-   end Checked;
+   function Checked (Handle : System.Address; What : String) return System.Address renames Crom.Glue.Checked;
 
-   function To_C (Text : String; What : String) return Interfaces.C.char_array is
-   begin
-      for Ch of Text loop
-         if Ch = ASCII.NUL then
-            raise Argument_Error with What & " contains a NUL character";
-         end if;
-      end loop;
-      return Interfaces.C.To_C (Text);
-   end To_C;
+   function To_C (Text : String; What : String) return Interfaces.C.char_array renames Crom.Glue.To_C;
 
-   function To_C (Opt : Options) return Crom.C.Options is
-   begin
-      return
-        (Capacity        => Interfaces.C.size_t (Opt.Capacity),
-         Max_Readers     => Interfaces.Unsigned_32 (Opt.Max_Readers),
-         Depth           => Interfaces.Unsigned_32 (Opt.Depth),
-         Reliable        => Boolean'Pos (Opt.Reliable),
-         Transient_Local => Boolean'Pos (Opt.Transient_Local),
-         Local           => Boolean'Pos (Opt.Local),
-         History         => Interfaces.Unsigned_32 (Opt.History),
-         Wait_Free       => Interfaces.Unsigned_32 (Opt.Wait_Free_Readers),
-         Fixed           => Boolean'Pos (Opt.Fixed),
-         Integrity       => Boolean'Pos (Opt.Integrity));
-   end To_C;
+   function To_C (Opt : Options) return Crom.C.Options renames Crom.Glue.To_C;
 
    function To_Ns (D : Duration) return Interfaces.Integer_64 renames Crom.C.To_Ns;
 

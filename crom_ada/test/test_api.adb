@@ -34,6 +34,9 @@ with Crom.Modes;
 with Crom.Remote;
 with Crom.CDR;
 with Crom.Topics;
+with Crom.Services;
+with Example_Interfaces.AddTwoInts_Request;
+with Example_Interfaces.AddTwoInts_Response;
 with Interfaces;
 with Interfaces.C;
 with Sensor_Msgs.Image;
@@ -1625,6 +1628,58 @@ procedure Test_Api is
       Ada.Environment_Variables.Clear ("CROM_AUTOSTART");
    end Activities_Of_The_Process;
 
+   --  D-126: services in Ada, what they refuse and say (the examples ask across languages).
+   package Adders is new Crom.Services
+     ("example_interfaces/srv/AddTwoInts",
+      Example_Interfaces.AddTwoInts_Request.Message, Example_Interfaces.AddTwoInts_Request.Encode,
+      Example_Interfaces.AddTwoInts_Request.Decode,
+      Example_Interfaces.AddTwoInts_Response.Message, Example_Interfaces.AddTwoInts_Response.Encode,
+      Example_Interfaces.AddTwoInts_Response.Decode);
+
+   procedure Services_Say_What_They_Cannot_Do is
+      Node      : Crom.Component;
+      Server    : Adders.Server;
+      Client    : Adders.Client;
+      Asked     : Example_Interfaces.AddTwoInts_Request.Message;
+      Answer    : Example_Interfaces.AddTwoInts_Response.Message;
+      Ticket    : Adders.Ticket;
+      Available : Boolean;
+      Started   : Ada.Calendar.Time;
+   begin
+      Create (Node, New_Domain, "node");
+      Adders.Connect (Client, Node, "/nobody_serves");
+      Check (not Adders.Ready (Client), "nobody serves it");
+      Adders.Answer (Client, Answer, Available);
+      Check (not Available, "no answer to nothing asked");
+      Started := Ada.Calendar.Clock;
+      begin
+         Answer := Adders.Ask (Client, (a => 1, b => 2), Timeout => 0.3);
+         Check (False, "an ask with nobody to answer returned");
+      exception
+         when Crom.Unanswered_Error => null;
+      end;
+      Check (Ada.Calendar."-" (Ada.Calendar.Clock, Started) < 3.0, "unanswered in about its time");
+      begin
+         Answer := Adders.Ask (Client, (a => 1, b => 2), Timeout => 0.0);
+         Check (False, "an ask with no time to wait");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      --  A server with nothing asked of it has nothing to take.
+      Adders.Serve (Server, Node, "/adds");
+      Adders.Take (Server, Asked, Ticket, Available);
+      Check (not Available, "nothing taken");
+      Adders.Close (Server);
+      Adders.Close (Server);
+      begin
+         Adders.Take (Server, Asked, Ticket, Available);
+         Check (False, "a closed server took");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Check (Answer.sum = 0, "nothing was answered");
+   end Services_Say_What_They_Cannot_Do;
+
    Refused : Natural := 0 with Atomic;
 
    type Writes_Its_Own is new Crom.Activities.Step_Handler with null record;
@@ -2078,6 +2133,7 @@ procedure Test_Api is
 
    procedure T31 is new Test (Other_Components_Are_Seen_And_Asked);
    procedure T32 is new Test (Activities_Of_The_Process);
+   procedure T33 is new Test (Services_Say_What_They_Cannot_Do);
 
    procedure T23 is new Test (Activities_Sequences_Shared_Values_And_Mailboxes);
    procedure T24 is new Test (Outputs_Belong_To_Their_Activity_And_Exceptions_Leave_Run);
@@ -2222,6 +2278,7 @@ begin
    T30 ("a guarded state is shared by the activities declared only");
    T31 ("other components are seen and asked");
    T32 ("activities of the process, without a component");
+   T33 ("services say what they cannot do");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");
