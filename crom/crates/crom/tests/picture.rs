@@ -26,7 +26,10 @@ struct TestDomain {
 
 impl TestDomain {
     fn new(name: &str) -> Self {
-        let dir = PathBuf::from(format!("/dev/shm/crom-picture-test-{}-{name}", std::process::id()));
+        // A number of its own too: two tests that run at once never share a domain.
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = PathBuf::from(format!("/dev/shm/crom-picture-test-{}-{n}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         TestDomain { dir }
     }
@@ -198,7 +201,7 @@ fn every_part_of_a_picture_has_a_name_of_crom() {
         let readers: Vec<&ReaderInfo> = slots.iter().flat_map(|s| &s.readers).collect();
         (records, slots, readers, p.cycles.iter().collect())
     }
-    let t = TestDomain::new("names");
+    let t = TestDomain::new("parts");
     let mut c = Component::builder("namer").domain(t.domain()).interfaces(interfaces()).build().unwrap();
     let mut out = c.connect_out_bytes("/named", "test_msgs/msg/Text", Options::default()).unwrap();
     let mut input = c.connect_bytes("/named", "test_msgs/msg/Text", Options::default()).unwrap();
