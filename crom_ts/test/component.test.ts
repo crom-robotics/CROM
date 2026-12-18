@@ -169,3 +169,94 @@ test('inputs and outputs are pointed elsewhere while they run, and used only in 
   node.close();
   assert.throws(() => out.set({ data: 'x' }), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
 });
+
+test('a life cycle by hand: made, refused, failed, and from the wrong state not made', () => {
+  const node = new Component('ts_by_hand');
+  assert.equal(node.state, 'unconfigured');
+  const seen: string[] = [];
+  assert.equal(node.transition('configure', (t) => (seen.push(t), true)), true);
+  assert.equal(node.state, 'inactive');
+  // Refused going up: it stays where it was.
+  assert.equal(node.transition('activate', () => false), false);
+  assert.equal(node.state, 'inactive');
+  // What the code throws is thrown here, and the transition is not made.
+  const broken = new Error('no camera');
+  assert.throws(() => node.transition('activate', () => { throw broken; }), (e) => e === broken);
+  assert.equal(node.state, 'inactive');
+  // The code runs at once: it cannot be async.
+  assert.throws(
+    () => node.transition('activate', (() => Promise.resolve(true)) as unknown as () => boolean),
+    (e) => e instanceof CromError && e.status === Status.Argument,
+  );
+  assert.equal(node.state, 'inactive');
+  assert.equal(node.transition('activate'), true);
+  assert.equal(node.state, 'active');
+  // Not from where it is: not made, nothing run.
+  assert.equal(node.transition('configure', (t) => (seen.push(t), true)), false);
+  assert.deepEqual(seen, ['configure']);
+  for (const bad of ['jump', 'error']) {
+    assert.throws(
+      () => node.transition(bad as never),
+      (e) => e instanceof CromError && e.status === Status.Argument,
+      bad,
+    );
+  }
+  assert.equal(node.transition('shutdown'), true);
+  assert.equal(node.state, 'finalized');
+  node.close();
+  assert.throws(() => node.state, (e) => e instanceof CromError && e.status === Status.Closed);
+  assert.throws(() => node.transition('configure'), (e) => e instanceof CromError && e.status === Status.Closed);
+});
+
+// `crom lifecycle set`, as a program that manages others asks it.
+function lifecycleSet(node: string, transition: string): Promise<number | null> {
+  const prefix = (process.env['AMENT_PREFIX_PATH'] ?? '').split(':').find((p) => p.endsWith('/crom'));
+  assert(prefix, 'the crom package is not in AMENT_PREFIX_PATH');
+  return new Promise((resolve) => {
+    const child = spawn(`${prefix}/bin/crom`, ['lifecycle', 'set', node, transition], { env: process.env });
+    child.on('exit', (code) => resolve(code));
+  });
+}
+
+test('a run that starts unconfigured is taken to work from outside, its code for each transition', async () => {
+  const node = new Component('ts_managed');
+  const seen: string[] = [];
+  let steps = 0;
+  const running = node.run(
+    {
+      hz: 100,
+      start: 'unconfigured',
+      onTransition: async (t) => {
+        seen.push(t);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return t !== 'cleanup';
+      },
+    },
+    (cycle) => {
+      steps++;
+      if (steps === 5) cycle.stop();
+    },
+  );
+  const until = async (what: () => boolean, why: string) => {
+    for (let i = 0; i < 300 && !what(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert(what(), why);
+  };
+  await until(() => node.state === 'unconfigured', 'unconfigured at the start');
+  assert.equal(steps, 0, 'no step while it is not active');
+  assert.equal(await lifecycleSet('/ts_managed', 'configure'), 0);
+  assert.equal(node.state, 'inactive');
+  // Refused by its code: crom says so, and it stays.
+  assert.notEqual(await lifecycleSet('/ts_managed', 'cleanup'), 0);
+  assert.equal(node.state, 'inactive');
+  assert.equal(steps, 0);
+  assert.equal(await lifecycleSet('/ts_managed', 'activate'), 0);
+  const report = await running;
+  assert.equal(report.steps, 5);
+  assert.deepEqual(seen, ['configure', 'cleanup', 'activate']);
+  // While it runs, by hand is refused; and a start that is not one, said.
+  await assert.rejects(
+    node.run({ hz: 10, start: 'finalized' as never }, () => undefined),
+    (e: unknown) => e instanceof CromError && e.status === Status.Argument,
+  );
+  node.close();
+});

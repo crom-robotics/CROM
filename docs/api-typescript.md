@@ -83,7 +83,7 @@ keeps exact: read them as approximate, or parse the text yourself if every nanos
 
 ## Cycles
 
-`component.run({ hz, maxCycles, inputs, onTransition }, step)` runs `step(cycle)` at its rate
+`component.run({ hz, maxCycles, inputs, start, onTransition }, step)` runs `step(cycle)` at its rate
 until a step calls `cycle.stop()`, the cycles given are done, or the component is shut down,
 and resolves to what the run did. A thread of CROM keeps the rate, the deadline and the life
 cycle of the component; the step runs in the thread of Node, and may be `async` (the next
@@ -93,6 +93,17 @@ thread of Node, so the event loop goes on meanwhile. A slow step only delays its
 whose deadline counts it. The inputs given take a picture when the cycle begins: `get()`
 gives what they held then for the whole step. What a step throws ends the run and leaves
 `run`. There is no real time in TypeScript: it has one thread of JavaScript, like Python.
+
+### The life cycle
+
+Every component has the life cycle of a ROS 2 managed node, and its step only runs while it
+is active. `start: 'unconfigured'` (or `'inactive'`) makes it wait until it is taken further
+from outside (`crom lifecycle set`, or a manager). `onTransition(transition)` is its code for
+each transition (`'configure'`, `'activate'`...): it returns whether it is accepted, and may
+be `async`; what it throws is a failure, which ends the run. Without it, transitions are
+simply made. `component.state` says where it is. `component.transition(name, code)` makes
+one by hand, for programs without cycles and for tests: the code runs at once there, so it
+cannot be `async`.
 
 SIGINT and SIGTERM end every run in order (`handleSignals: false` leaves them alone); a
 second one ends the process as usual. A component closes what it made with it, and the

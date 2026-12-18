@@ -20,6 +20,7 @@ declare module 'node:assert/strict' {
   const assert: {
     (value: unknown, message?: string): asserts value;
     equal(actual: unknown, expected: unknown, message?: string): void;
+    notEqual(actual: unknown, expected: unknown, message?: string): void;
     deepEqual(actual: unknown, expected: unknown, message?: string): void;
     throws(body: () => unknown, check?: (error: unknown) => boolean, message?: string): void;
     ok(value: unknown, message?: string): void;

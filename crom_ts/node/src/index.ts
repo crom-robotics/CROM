@@ -33,7 +33,7 @@ export type {
 export { ABI_VERSION } from './lib.ts';
 export { describe, message } from './messages.ts';
 export { Component, Cycle, Input, Output, LAYOUT } from './component.ts';
-export type { RunOptions, RunReport } from './component.ts';
+export type { RunOptions, RunReport, State, Transition } from './component.ts';
 export { Client, Server } from './service.ts';
 export type { Request } from './service.ts';
 export { ActionClient, ActionServer } from './action.ts';

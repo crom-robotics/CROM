@@ -95,6 +95,12 @@ export const LAYOUT: Record<string, unknown> = {
 
 const componentCreate = lib.func('int crom_component_create(const char *, const char *, _Out_ void **)');
 const componentDestroy = lib.func('void crom_component_destroy(void *)');
+const TransitionFn = koffi.proto('bool crom_on_transition_t(void *context, int32_t transition)');
+const componentTransition = lib.func(
+  'int crom_component_transition(void *, int32_t, crom_on_transition_t *, void *, _Out_ bool *)',
+);
+const componentState = lib.func('int crom_component_state(void *, _Out_ int32_t *)');
+const transitionFail = lib.func('int crom_transition_fail(const char *)');
 const connectIn = lib.func('int crom_connect_in(void *, const char *, const char *, void *, _Out_ void **)');
 const connectOut = lib.func('int crom_connect_out(void *, const char *, const char *, void *, _Out_ void **)');
 const inDestroy = lib.func('void crom_in_destroy(void *)');
@@ -122,6 +128,12 @@ const TICK_REST = 4;
 const WAIT_FOREVER = 9223372036854775807n;
 const STOPS = ['step', 'shutdown', 'max_cycles', 'finalized', 'deadline_missed', 'stale_input', 'together', 'stuck'];
 const TRANSITIONS: Record<number, string> = { 1: 'configure', 2: 'cleanup', 3: 'activate', 4: 'deactivate', 5: 'shutdown', 60: 'error' };
+/** Where a component is in its life. */
+export type State = 'unconfigured' | 'inactive' | 'active' | 'finalized';
+const STATES: Record<State, number> = { unconfigured: 1, inactive: 2, active: 3, finalized: 4 };
+/** A transition asked from outside (`crom lifecycle set`) or by hand. */
+export type Transition = 'configure' | 'cleanup' | 'activate' | 'deactivate' | 'shutdown';
+const ASKED: Record<Transition, number> = { configure: 1, cleanup: 2, activate: 3, deactivate: 4, shutdown: 5 };
 
 /** What a run did. */
 export interface RunReport {
@@ -281,7 +293,11 @@ export interface RunOptions {
   maxCycles?: number;
   /** The inputs the cycle takes a picture of: each step sees what they held when it began. */
   inputs?: Input[];
-  /** For each transition of its life cycle: whether it is accepted (true if not given). */
+  /** The state it starts in (active if not given): one that starts unconfigured or
+   * inactive waits to be taken further (`crom lifecycle set`). */
+  start?: Exclude<State, 'finalized'>;
+  /** Code for each transition of its life cycle: whether it is accepted. Without it, they
+   * are simply made. */
   onTransition?: (transition: string) => boolean | Promise<boolean>;
   /** Whether SIGINT and SIGTERM end the run in order (true if not given); a second one
    * ends the process as usual. */
@@ -444,6 +460,17 @@ export class Component {
     check(scheduleHz(options.hz, schedule));
     schedule['handle_signals'] = false;
     if (options.maxCycles !== undefined) schedule['max_cycles'] = options.maxCycles;
+    if (options.start !== undefined) {
+      if (!(options.start in STATES) || options.start === ('finalized' as string)) {
+        throw new CromError(Status.Argument, `start: '${String(options.start)}' is unconfigured, inactive or active`);
+      }
+      schedule['start_state'] = STATES[options.start];
+    }
+    if (options.onTransition !== undefined && typeof options.onTransition !== 'function') {
+      throw new CromError(Status.Argument, 'onTransition is not a function');
+    }
+    // Told of every transition only with code for them: otherwise the core makes them.
+    schedule['managed'] = options.onTransition !== undefined;
     const cycleOut: unknown[] = [null];
     check(cycleCreate(this.handle, schedule, cycleOut));
     const inputs = given.map((i) => i.handle);
@@ -504,6 +531,55 @@ export class Component {
       }
     }
     throw thrown;
+  }
+
+  /** Where it is in its life: what its cycles last made of it (unconfigured before they
+   * start), or those of the component it follows. */
+  get state(): State {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
+    const out = [0];
+    check(componentState(this.handle, out));
+    const found = (Object.keys(STATES) as State[]).find((s) => STATES[s] === out[0]);
+    if (!found) throw new CromError(Status.Internal, `${this.name}: state ${out[0]} is not known`);
+    return found;
+  }
+
+  /** Makes a transition of its life cycle by hand, with `onTransition` as its code: for
+   * programs without cycles, and for tests. Whether it was made: not if it does not start
+   * from the state it is in, nor if the code refuses it going up. The code runs at once,
+   * here: it cannot be async. Refused while it runs. */
+  transition(name: Transition, onTransition?: (transition: string) => boolean): boolean {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
+    if (!(name in ASKED)) throw new CromError(Status.Argument, `'${String(name)}' is not a transition`);
+    if (onTransition !== undefined && typeof onTransition !== 'function') {
+      throw new CromError(Status.Argument, 'onTransition is not a function');
+    }
+    let thrown: unknown = undefined;
+    // Called back in this thread, while the call below lasts: no thread of CROM calls it.
+    const code = onTransition
+      ? koffi.register((_context: unknown, transition: number) => {
+          try {
+            const accepted: unknown = onTransition(TRANSITIONS[transition] ?? 'unknown');
+            if (accepted instanceof Promise) throw new CromError(Status.Argument, 'onTransition of transition() cannot be async');
+            return accepted !== false;
+          } catch (e) {
+            // A failure, not a refusal: said to the core, and thrown here after.
+            if (thrown === undefined) thrown = e;
+            transitionFail(e instanceof Error ? `${e.name}: ${e.message}` : String(e));
+            return false;
+          }
+        }, koffi.pointer(TransitionFn))
+      : null;
+    const made = [false];
+    let status: number;
+    try {
+      status = componentTransition(this.handle, ASKED[name], code, null, made);
+    } finally {
+      if (code) koffi.unregister(code);
+    }
+    if (thrown !== undefined) throw thrown;
+    check(status);
+    return made[0] === true;
   }
 
   /** Closes what it made and lets go of it. */
