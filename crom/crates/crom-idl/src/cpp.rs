@@ -261,7 +261,84 @@ struct Generator {
     hashes: BTreeMap<String, String>,
 }
 
+fn is_byte(base: &BaseType) -> bool {
+    matches!(base, BaseType::Primitive(Primitive::Byte | Primitive::Char | Primitive::Uint8))
+}
+
 impl Generator {
+    // Whether the view of a type borrows from the message: it has strings or byte buffers,
+    // itself or in what it contains (D-128, as `View` in Rust).
+    fn borrows(&self, name: &str) -> bool {
+        self.specs.get(name).is_some_and(|spec| {
+            spec.fields.iter().any(|f| match &f.ty.base {
+                BaseType::String { .. } | BaseType::WString { .. } => true,
+                b if is_byte(b) => f.ty.arity != Arity::Single,
+                BaseType::Nested(n) => self.borrows(n),
+                BaseType::Primitive(_) => false,
+            })
+        })
+    }
+
+    fn view_elem_type(base: &BaseType) -> String {
+        match base {
+            BaseType::String { .. } | BaseType::WString { .. } => "std::string_view".to_string(),
+            BaseType::Nested(n) => format!("{}::View", cpp_name(n)),
+            BaseType::Primitive(_) => Self::elem_type(base),
+        }
+    }
+
+    fn view_field_type(f: &Field) -> String {
+        if is_byte(&f.ty.base) && f.ty.arity != Arity::Single {
+            return "::crom::cdr::Bytes".to_string();
+        }
+        let base = Self::view_elem_type(&f.ty.base);
+        match f.ty.arity {
+            Arity::Single => base,
+            Arity::Array(n) => format!("std::array<{base}, {n}>"),
+            Arity::BoundedSequence(_) | Arity::UnboundedSequence => format!("std::vector<{base}>"),
+        }
+    }
+
+    // Reading a field of a view: byte buffers are borrowed; the rest reads as in the type,
+    // with views for strings and contained types.
+    fn view_read_field(f: &Field) -> String {
+        let name = ident(&f.name);
+        if !is_byte(&f.ty.base) || f.ty.arity == Arity::Single {
+            return Self::read_field(f);
+        }
+        match f.ty.arity {
+            Arity::Array(n) => format!("reader_.bytes({name}, {n}ULL);"),
+            Arity::BoundedSequence(b) => {
+                format!("reader_.bytes({name}); reader_.bound({name}.size(), {b}ULL, {});", literal(&f.name))
+            }
+            _ => format!("reader_.bytes({name});"),
+        }
+    }
+
+    // The view of a type: its fields read in place, strings and byte buffers borrowing from
+    // the message (valid while it is); `View` is the type itself when nothing borrows.
+    fn view(&self, spec: &MessageSpec, name: &str) -> String {
+        if !self.borrows(&spec.name) {
+            return format!("  /// Read in place: nothing to borrow, so the value itself.\n  using View = {name};\n");
+        }
+        let mut out = String::from(
+            "  /// Read in place: strings and byte buffers borrow from the message, which must outlive it.\n  \
+             struct View\n  {\n",
+        );
+        for f in &spec.fields {
+            let _ = writeln!(out, "    {} {}{{}};", Self::view_field_type(f), ident(&f.name));
+        }
+        out.push_str(
+            "\n    /// Reads the fields from CDR without copying strings or byte buffers.\n    \
+                      void decode(::crom::cdr::Reader & reader_)\n    {\n",
+        );
+        for f in &spec.fields {
+            let _ = writeln!(out, "      {}", Self::view_read_field(f));
+        }
+        out.push_str("    }\n  };\n");
+        out
+    }
+
     fn elem_type(base: &BaseType) -> String {
         match base {
             BaseType::Primitive(p) => prim_type(*p).to_string(),
@@ -420,7 +497,7 @@ impl Generator {
         let _ = writeln!(out, "#ifndef {guard}\n#define {guard}\n");
         out.push_str(
             "#include <array>\n#include <cstdint>\n#include <limits>\n#include <memory>\n#include <string>\n\
-             #include <vector>\n\n",
+             #include <string_view>\n#include <vector>\n\n",
         );
         out.push_str("#include \"crom/cdr.hpp\"\n");
         let mut nested: Vec<&str> = spec
@@ -498,6 +575,8 @@ impl Generator {
             let _ = writeln!(out, "    {}", Self::read_field(f));
         }
         out.push_str("  }\n\n");
+        out.push_str(&self.view(spec, &t.name));
+        out.push('\n');
 
         let t_name = &t.name;
         if spec.fields.is_empty() {
@@ -751,6 +830,37 @@ mod tests {
         ] {
             assert!(h.contains(expected), "missing {expected:?} in:\n{h}");
         }
+    }
+
+    // D-128: what reads in place borrows strings and byte buffers; a type with neither, and
+    // whose contained types have neither, is its own view.
+    #[test]
+    fn views_borrow_strings_and_bytes_and_are_the_type_itself_when_nothing_borrows() {
+        let headers = generate(&mut registry(), &["b/msg/Everything", "a/msg/Time"]).unwrap();
+        let time = &headers["crom/a/msg/time.hpp"];
+        assert!(time.contains("  using View = Time;\n"), "{time}");
+        assert!(headers["crom/a/msg/header.hpp"].contains("    ::crom::a::msg::Time::View stamp{};\n"));
+        let h = &headers["crom/b/msg/everything.hpp"];
+        for expected in [
+            "  struct View\n",
+            "    ::crom::a::msg::Header::View header{};\n",
+            "    std::string_view name{};\n",
+            "    std::string_view short_name{};\n",
+            "    std::array<double, 9> matrix{};\n",
+            "    ::crom::cdr::Bytes data{};\n",
+            "    ::crom::cdr::Bytes quad{};\n",
+            "    std::vector<::crom::a::msg::Time::View> times{};\n",
+            "    std::vector<std::string_view> words{};\n",
+            "      reader_.bytes(data);\n",
+            "      reader_.bytes(quad, 4ULL);\n",
+            "      reader_.string(short_name); reader_.bound(::crom::cdr::utf8_length(short_name), 5ULL, \"short_name\");\n",
+            "#include <string_view>\n",
+        ] {
+            assert!(h.contains(expected), "missing {expected:?} in\n{h}");
+        }
+        // The empty type has nothing to borrow.
+        let empty = generate(&mut registry(), &["b/msg/Empty"]).unwrap();
+        assert!(empty["crom/b/msg/empty.hpp"].contains("  using View = Empty;\n"));
     }
 
     #[test]

@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -59,10 +60,38 @@ inline std::size_t text(const char * data, std::size_t size)
 }
 
 /// Characters of a string, for its bound; what is not text by the core's rule is refused.
-inline std::size_t utf8_length(const std::string & text)
+inline std::size_t utf8_length(std::string_view text)
 {
   return cdr::text(text.data(), text.size());
 }
+
+/// Bytes of a message read in place (the data of an image, a point cloud...): they borrow
+/// from the message, which must outlive them. Nothing is copied.
+class Bytes
+{
+public:
+  Bytes() = default;
+  Bytes(const std::uint8_t * data, std::size_t size) noexcept : data_(data), size_(size) {}
+
+  const std::uint8_t * data() const noexcept {return data_;}
+  std::size_t size() const noexcept {return size_;}
+  bool empty() const noexcept {return size_ == 0;}
+  const std::uint8_t * begin() const noexcept {return data_;}
+  const std::uint8_t * end() const noexcept {return data_ + size_;}
+  std::uint8_t operator[](std::size_t i) const noexcept {return data_[i];}
+  /// A copy that does not depend on the message.
+  std::vector<std::uint8_t> to_vector() const {return std::vector<std::uint8_t>(begin(), end());}
+
+  bool operator==(const Bytes & other) const noexcept
+  {
+    return size_ == other.size_ && (size_ == 0 || std::memcmp(data_, other.data_, size_) == 0);
+  }
+  bool operator!=(const Bytes & other) const noexcept {return !(*this == other);}
+
+private:
+  const std::uint8_t * data_{nullptr};
+  std::size_t size_{0};
+};
 
 /// Writes a message into a buffer.
 ///
@@ -284,6 +313,43 @@ public:
     cdr::text(start, size);
     text.assign(start, size);
     position_ += length;
+  }
+
+  /// A string read in place: it borrows from the message.
+  void string(std::string_view & text)
+  {
+    std::uint32_t length = 0;
+    get(length);
+    if (length > remaining()) {
+      fail("the message is truncated");
+    }
+    const char * start = reinterpret_cast<const char *>(data_ + position_);
+    std::size_t size = length;
+    if (length != 0) {
+      if (start[length - 1] != '\0') {
+        fail("string without terminator");
+      }
+      size = length - 1;
+    }
+    cdr::text(start, size);
+    text = std::string_view(start, size);
+    position_ += length;
+  }
+
+  /// `count` bytes in a row (a fixed array), read in place.
+  void bytes(Bytes & out, std::size_t count)
+  {
+    if (count > remaining()) {
+      fail("the message is truncated");
+    }
+    out = Bytes(data_ + position_, count);
+    position_ += count;
+  }
+
+  /// A sequence of bytes, read in place.
+  void bytes(Bytes & out)
+  {
+    bytes(out, count(1));
   }
 
   /// Checks a length against the bound declared for it.

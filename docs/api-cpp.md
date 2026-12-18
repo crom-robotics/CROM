@@ -162,6 +162,7 @@ topic must sign ([features](features.md#signed-messages)).
 | | |
 |---|---|
 | `get()` | pointer to the latest value, or `nullptr` if nothing was ever written; valid until the next call |
+| `view()` | the latest value read in place (`std::optional<T::View>`): strings are `std::string_view` and byte buffers `crom::cdr::Bytes`, borrowed from the shared memory until the next call on the input; nothing is copied |
 | `updated()` | whether a value newer than the last one read is available |
 | `wait(timeout)` | sleep until there is one; not for a thread that must not block |
 | `get_fresh(max_age)` | the value only if it is at most that old |
@@ -174,6 +175,18 @@ topic must sign ([features](features.md#signed-messages)).
 ```cpp
 if (const auto * scan = laser.get()) {
   use(*scan);
+}
+```
+
+`view()` is for big messages, like images and point clouds: `get()` decodes the message into
+a value of its own (the data is copied), `view()` reads it where it is. A type with no strings
+and no byte buffers has itself as its view. Inside a step the view is the picture of when the
+cycle began, as `get()` is. It is a reading, as `get()` is: afterwards `updated()` says whether
+a newer value came. Read an input with one of the two.
+
+```cpp
+if (const auto image = camera.view()) {
+  process(image->data.data(), image->data.size(), image->encoding);   // no copy
 }
 ```
 

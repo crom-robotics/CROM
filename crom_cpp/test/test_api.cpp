@@ -535,6 +535,72 @@ TEST(Api, images_travel_whole)
   EXPECT_EQ(status_of([&] {exact.set(image);}), crom::Status::TooLarge);
 }
 
+// D-128: a view reads in place; strings and byte buffers borrow from the shared memory.
+TEST(Api, views_read_in_place)
+{
+  using Image = crom::sensor_msgs::msg::Image;
+  static_assert(
+    std::is_same<crom::geometry_msgs::msg::PoseWithCovariance::View,
+    crom::geometry_msgs::msg::PoseWithCovariance>::value, "nothing to borrow: the type itself");
+  static_assert(std::is_same<decltype(Image::View{}.data), crom::cdr::Bytes>::value, "bytes borrowed");
+  static_assert(std::is_same<decltype(Image::View{}.encoding), std::string_view>::value, "text borrowed");
+  Domain domain;
+  auto component = domain.component("camera");
+  auto out = component.connect_out<Image>("/image");
+  auto input = component.connect<Image>("/image");
+  EXPECT_FALSE(input.view().has_value()) << "nothing written";
+  Image image;
+  image.header.frame_id = "camera";
+  image.height = 480;
+  image.width = 640;
+  image.encoding = "rgb8";
+  image.step = 640 * 3;
+  image.data.resize(480 * 640 * 3);
+  for (std::size_t i = 0; i < image.data.size(); ++i) {
+    image.data[i] = static_cast<std::uint8_t>(i * 7);
+  }
+  out.set(image);
+  const auto view = input.view();
+  ASSERT_TRUE(view.has_value());
+  EXPECT_EQ(view->header.frame_id, "camera");
+  EXPECT_EQ(view->encoding, "rgb8");
+  EXPECT_EQ(view->width, 640u);
+  ASSERT_EQ(view->data.size(), image.data.size());
+  EXPECT_EQ(view->data.to_vector(), image.data);
+  EXPECT_NE(view->data.data(), image.data.data()) << "read where it is, not from the writer's copy";
+  // A view is a reading, as get() is: nothing new after it; read again, the same bytes.
+  EXPECT_FALSE(input.updated());
+  EXPECT_EQ(input.view()->data.to_vector(), image.data) << "the same bytes, read again";
+
+  // Empty buffers and texts, and a type with nothing to borrow.
+  out.set(Image{});
+  EXPECT_TRUE(input.view()->data.empty());
+  EXPECT_TRUE(input.view()->encoding.empty());
+  auto pose_out = component.connect_out<crom::geometry_msgs::msg::PoseWithCovariance>("/pose");
+  auto pose_in = component.connect<crom::geometry_msgs::msg::PoseWithCovariance>("/pose");
+  crom::geometry_msgs::msg::PoseWithCovariance pose;
+  pose.pose.position.x = 1.5;
+  pose.covariance[35] = 0.25;
+  pose_out.set(pose);
+  EXPECT_TRUE(*pose_in.view() == pose);
+
+  // Inside a step: the picture of when the cycle began, whatever is written meanwhile.
+  image.encoding = "mono8";
+  out.set(image);
+  std::vector<std::string> seen;
+  component.run(
+    crom::Schedule::every(5ms).handle_signals(false).max_cycles(3), crom::Inputs(input),
+    [&](crom::Cycle & cycle) {
+      // A view lasts until the next call on the input: what is kept is copied.
+      const std::string before(input.view()->encoding);
+      image.encoding = "cycle " + std::to_string(cycle.number());
+      out.set(image);
+      EXPECT_EQ(input.view()->encoding, before);
+      seen.push_back(before);
+    });
+  EXPECT_EQ(seen, (std::vector<std::string>{"mono8", "cycle 1", "cycle 2"}));
+}
+
 TEST(Api, objects_can_be_moved_and_outlive_their_component)
 {
   Domain domain;

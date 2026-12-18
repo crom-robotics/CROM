@@ -522,6 +522,31 @@ public:
     return value_ ? &*value_ : nullptr;
   }
 
+  /// The latest value read in place, or nothing if nothing was ever written (D-128).
+  ///
+  /// Nothing is copied: strings and byte buffers of the view (`T::View`) borrow from the
+  /// shared memory of the topic, which stays untouched until the next call on this input;
+  /// for images and point clouds this avoids copying the data. Inside a step it is the
+  /// value the topic held when the cycle began. It is a reading, as get() is: updated()
+  /// tells afterwards whether a newer value came. Read an input with get() or with view().
+  template<typename U = T>
+  std::optional<typename U::View> view()
+  {
+    const std::uint8_t * data = nullptr;
+    std::size_t size = 0;
+    crom_sample_info_t info{};
+    bool available = false;
+    detail::check(crom_in_latest(handle_.get(), &data, &size, &info, &available));
+    if (!available) {
+      return std::nullopt;
+    }
+    cdr::Reader reader(data, size);
+    typename U::View view;
+    view.decode(reader);
+    info_ = SampleInfo{info.seq, Time::from_nanoseconds(info.stamp_ns), info.writer};
+    return view;
+  }
+
   /// Like get(), but only if the value is at most `max_age` old (see age()).
   const T * get_fresh(std::chrono::nanoseconds max_age)
   {
