@@ -2468,7 +2468,7 @@ public:
   {
     std::int32_t phase = CROM_ASKED_PENDING, how = 0;
     char * why = nullptr;
-    detail::check(crom_asked_wait(handle_.get(), detail::to_ns(timeout), &phase, &how, &why));
+    detail::check(crom_asked_wait(handle_.get(), detail::to_ns(timeout), &phase, &how, &why, nullptr));
     return *said(phase, how, why);
   }
 

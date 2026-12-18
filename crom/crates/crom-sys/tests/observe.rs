@@ -93,7 +93,7 @@ fn eventually<R>(what: &str, mut f: impl FnMut() -> Option<R>) -> R {
 // What a request said: its phase, how and why.
 fn waited(asked: *const crom_asked_t) -> (i32, i32, String) {
     let (mut phase, mut how, mut why) = (-1, -1, null_mut());
-    let status = unsafe { crom_asked_wait(asked, 5_000_000_000, &mut phase, &mut how, &mut why) };
+    let status = unsafe { crom_asked_wait(asked, 5_000_000_000, &mut phase, &mut how, &mut why, std::ptr::null_mut()) };
     assert_eq!(status, CROM_OK, "{}", last_error());
     let text = if why.is_null() { String::new() } else { unsafe { CStr::from_ptr(why) }.to_str().unwrap().to_string() };
     unsafe { crom_string_free(why) };

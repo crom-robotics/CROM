@@ -38,6 +38,7 @@ import { Param, PARAM_LAYOUT, type ParamOptions } from './param.ts';
 import { Tf, TfBroadcaster, TF_LAYOUT } from './tf.ts';
 import { REMOTE_LAYOUT } from './remote.ts';
 import { Modes, MODES_LAYOUT } from './modes.ts';
+import { Manager, observe, OBSERVE_LAYOUT, TopicWatch, type ComponentView } from './observe.ts';
 
 const Schedule = koffi.struct('crom_schedule_t', {
   period_ns: 'int64_t',
@@ -90,6 +91,7 @@ export const LAYOUT: Record<string, unknown> = {
   ...PARAM_LAYOUT,
   ...TF_LAYOUT,
   ...REMOTE_LAYOUT,
+  ...OBSERVE_LAYOUT,
   ...MODES_LAYOUT,
 };
 
@@ -436,6 +438,26 @@ export class Component {
   /** The modes of the system (of `machine`, or of this one): made before it runs. */
   modes(machine?: string): Modes {
     return this.keep(new Modes(this.handle, machine));
+  }
+
+  /** The live component `node` (its full name) of its domain: its life cycle and its
+   * cycles, as `crom ps` reads them. Outside a step. */
+  observe(node: string): ComponentView {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
+    return observe(this.handle, node);
+  }
+
+  /** A topic looked at again and again without subscribing, as `crom top` does. */
+  topicWatch(topic: string): TopicWatch {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
+    return this.keep(new TopicWatch(this.handle, topic));
+  }
+
+  /** Asks other components without waiting, each to answer within `timeout` seconds. Made
+   * before it runs: it has a thread of its own. */
+  manager(timeout = 5): Manager {
+    if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
+    return this.keep(new Manager(this.handle, timeout));
   }
 
   /** Serves action `name` of type `actionType` (`example_interfaces/action/Fibonacci`),

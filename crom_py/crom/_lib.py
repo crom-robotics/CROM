@@ -19,7 +19,7 @@ import enum
 import math
 import os
 
-ABI_VERSION = 22
+ABI_VERSION = 23
 
 
 class Status(enum.IntEnum):
@@ -255,7 +255,7 @@ def _declare(lib):
         'crom_manager_transition': (c.c_int, [void_p, char_p, c.c_int32, out_ptr]),
         'crom_manager_set_parameters': (c.c_int, [void_p, char_p, void_p, void_p, size_t, out_ptr]),
         'crom_asked_outcome': (c.c_int, [void_p, c.POINTER(c.c_int32), c.POINTER(c.c_int32), void_p]),
-        'crom_asked_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_int32), c.POINTER(c.c_int32), void_p]),
+        'crom_asked_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_int32), c.POINTER(c.c_int32), void_p, void_p]),
         'crom_asked_destroy': (None, [void_p]),
         'crom_component_create_with': (c.c_int, [
             char_p, char_p, c.POINTER(c.c_char_p), c.c_size_t, out_ptr]),

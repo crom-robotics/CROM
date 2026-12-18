@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { CromError, Status } from '@crom/types';
 
 /** The version of the C interface this package was written for. */
-export const ABI_VERSION = 22;
+export const ABI_VERSION = 23;
 
 // koffi is built with this package, from its source, without the network (D-120).
 const koffi = require('koffi') as typeof import('koffi');

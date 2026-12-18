@@ -64,7 +64,7 @@ const INT64_MAX = 2n ** 63n - 1n;
 const isInt64 = (v: unknown): v is bigint => typeof v === 'bigint' && v >= INT64_MIN && v <= INT64_MAX;
 
 /** The type of a value as a parameter; undefined if it cannot tell (an empty array). */
-function typeOf(value: unknown): number | undefined {
+export function typeOf(value: unknown): number | undefined {
   if (typeof value === 'boolean') return PARAM_TYPES.bool;
   if (typeof value === 'bigint') return PARAM_TYPES.integer;
   if (typeof value === 'number') return PARAM_TYPES.double;
@@ -83,7 +83,8 @@ const encoder = new TextEncoder();
 
 // The C value of `value` as a parameter of type `kind`, and the memory it points to, which
 // is freed after the call.
-class CValue {
+/** @internal */
+export class CValue {
   readonly value: Record<string, unknown>;
   private readonly owned: unknown[] = [];
 

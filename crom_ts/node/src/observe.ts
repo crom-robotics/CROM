@@ -1,0 +1,351 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Other components and topics, seen and asked from a program (D-123, D-120): what `crom ps`
+// and `crom top` read, outside a step; and requests that never wait, followed later or
+// waited for away from the thread of Node.
+
+import { CromError, Status } from '@crom/types';
+import { check, koffi, lib, taken, text, toldError } from './lib.ts';
+import { HOW } from './modes.ts';
+import { CValue, typeOf, type ParamValue } from './param.ts';
+
+const CCycleView = koffi.struct('crom_cycle_view_t', {
+  name: 'const char *',
+  role: 'const char *',
+  period_ns: 'int64_t',
+  deadline_ns: 'int64_t',
+  cycle: 'uint64_t',
+  steps: 'uint64_t',
+  held: 'uint64_t',
+  deadline_misses: 'uint64_t',
+  skipped: 'uint64_t',
+  last_step_ns: 'int64_t',
+  max_step_ns: 'int64_t',
+  max_late_ns: 'int64_t',
+  rt_priority: 'int32_t',
+  lock_waits: 'uint64_t',
+  lock_max_wait_ns: 'int64_t',
+  lock_max_hold_ns: 'int64_t',
+});
+const CComponentView = koffi.struct('crom_component_view_t', {
+  node: 'const char *',
+  state: 'int32_t',
+  cause: 'const char *',
+  stuck_ns: 'int64_t',
+  pid: 'uint32_t',
+  cycles: 'const void *',
+  cycle_count: 'size_t',
+});
+const CTopicView = koffi.struct('crom_topic_view_t', {
+  writers: 'uint32_t',
+  hz: 'double',
+  age_ns: 'int64_t',
+  size: 'int64_t',
+  memory: 'uint64_t',
+  lag: 'int64_t',
+});
+
+/** @internal The structs of this module, for the check of their layout. */
+export const OBSERVE_LAYOUT: Record<string, unknown> = {
+  crom_cycle_view_t: CCycleView,
+  crom_component_view_t: CComponentView,
+  crom_topic_view_t: CTopicView,
+};
+
+const observeComponent = lib.func('int crom_observe_component(void *, const char *, _Out_ void **, _Out_ void **)');
+const observedFree = lib.func('void crom_observed_free(void *)');
+const watchCreate = lib.func('int crom_topic_watch_create(void *, const char *, _Out_ void **)');
+const watchLook = lib.func('int crom_topic_watch_look(void *, _Out_ crom_topic_view_t *)');
+const watchDestroy = lib.func('void crom_topic_watch_destroy(void *)');
+const managerCreate = lib.func('int crom_manager_create(void *, int64_t, _Out_ void **)');
+const managerDestroy = lib.func('void crom_manager_destroy(void *)');
+const managerTransition = lib.func('int crom_manager_transition(void *, const char *, int32_t, _Out_ void **)');
+const managerSetParameters = lib.func(
+  'int crom_manager_set_parameters(void *, const char *, const char **, const crom_param_value_t *, size_t, _Out_ void **)',
+);
+const askedOutcome = lib.func('int crom_asked_outcome(void *, _Out_ int32_t *, _Out_ int32_t *, _Out_ void **)');
+const askedWait = lib.func(
+  'int crom_asked_wait(void *, int64_t, _Out_ int32_t *, _Out_ int32_t *, _Out_ void **, _Out_ void **)',
+);
+const askedDestroy = lib.func('void crom_asked_destroy(void *)');
+
+const PENDING = 0;
+const DONE = 1;
+const STATES = [undefined, 'unconfigured', 'inactive', 'active', 'finalized'] as const;
+const ASKED: Record<string, number> = { configure: 1, cleanup: 2, activate: 3, deactivate: 4, shutdown: 5 };
+
+/** One cycle of a component: its page in `crom ps`. Times in seconds. */
+export interface CycleView {
+  name: string;
+  role: string;
+  period: number;
+  deadline: number;
+  cycle: bigint;
+  steps: bigint;
+  held: bigint;
+  deadlineMisses: bigint;
+  skipped: bigint;
+  lastStep: number;
+  maxStep: number;
+  maxLate: number;
+  rtPriority: number;
+  lockWaits: bigint;
+  lockMaxWait: number;
+  lockMaxHold: number;
+}
+
+/** A component as its pages say it. */
+export interface ComponentView {
+  node: string;
+  /** Its life cycle; undefined if it says none. */
+  state: (typeof STATES)[number];
+  /** Why a reaction took it out of work, or that it is stuck; empty if nothing. */
+  cause: string;
+  /** How long its stuck step had run, in seconds; undefined if it is not stuck. */
+  stuck: number | undefined;
+  pid: number;
+  cycles: CycleView[];
+}
+
+/** A topic as its slots say it on this machine. */
+export interface TopicView {
+  writers: number;
+  /** Publications per second since the look before; undefined at the first. */
+  hz: number | undefined;
+  /** Seconds since its newest message; undefined if none. */
+  age: number | undefined;
+  /** Bytes of its newest message; undefined if none. */
+  size: number | undefined;
+  memory: bigint;
+  /** Messages its slowest reader is behind; undefined if none reads. */
+  lag: number | undefined;
+}
+
+/** How a request to another component went. */
+export interface AskedOutcome {
+  done: boolean;
+  /** If not done: 'failed', 'withdrawn' (it will never be made) or 'in_progress'. */
+  how?: (typeof HOW)[number];
+  why?: string;
+}
+
+const seconds = (ns: unknown) => Number(ns) / 1e9;
+const big = (n: unknown) => BigInt(n as number | bigint);
+
+/** @internal The live component `node` of the domain of `component`. */
+export function observe(component: unknown, node: string): ComponentView {
+  const answer: unknown[] = [null];
+  const view: unknown[] = [null];
+  check(observeComponent(component, text(node, 'node'), answer, view));
+  try {
+    const v = koffi.decode(view[0], CComponentView) as Record<string, unknown>;
+    const count = Number(v['cycle_count']);
+    const cycles = count === 0 ? [] : (koffi.decode(v['cycles'], CCycleView, count) as Record<string, unknown>[]);
+    return {
+      node: (v['node'] as string | null) ?? '',
+      state: STATES[Number(v['state'])],
+      cause: (v['cause'] as string | null) ?? '',
+      stuck: Number(v['stuck_ns']) < 0 ? undefined : seconds(v['stuck_ns']),
+      pid: Number(v['pid']),
+      cycles: cycles.map((c) => ({
+        name: (c['name'] as string | null) ?? '',
+        role: (c['role'] as string | null) ?? '',
+        period: seconds(c['period_ns']),
+        deadline: seconds(c['deadline_ns']),
+        cycle: big(c['cycle']),
+        steps: big(c['steps']),
+        held: big(c['held']),
+        deadlineMisses: big(c['deadline_misses']),
+        skipped: big(c['skipped']),
+        lastStep: seconds(c['last_step_ns']),
+        maxStep: seconds(c['max_step_ns']),
+        maxLate: seconds(c['max_late_ns']),
+        rtPriority: Number(c['rt_priority']),
+        lockWaits: big(c['lock_waits']),
+        lockMaxWait: seconds(c['lock_max_wait_ns']),
+        lockMaxHold: seconds(c['lock_max_hold_ns']),
+      })),
+    };
+  } finally {
+    observedFree(answer[0]);
+  }
+}
+
+/** A topic looked at again and again without subscribing. */
+export class TopicWatch {
+  readonly topic: string;
+  /** @internal */ handle: unknown;
+
+  /** @internal */
+  constructor(component: unknown, topic: string) {
+    const out: unknown[] = [null];
+    check(watchCreate(component, text(topic, 'topic'), out));
+    this.handle = out[0];
+    this.topic = topic;
+  }
+
+  /** The topic now; its rate is since the look before. */
+  look(): TopicView {
+    if (!this.handle) throw new CromError(Status.Closed, `the watch of ${this.topic} is closed`);
+    const v: Record<string, unknown> = {};
+    check(watchLook(this.handle, v));
+    const maybe = (n: unknown) => (Number(n) < 0 ? undefined : Number(n));
+    return {
+      writers: Number(v['writers']),
+      hz: maybe(v['hz']),
+      age: Number(v['age_ns']) < 0 ? undefined : seconds(v['age_ns']),
+      size: maybe(v['size']),
+      memory: big(v['memory']),
+      lag: maybe(v['lag']),
+    };
+  }
+
+  close(): void {
+    if (this.handle) watchDestroy(this.handle);
+    this.handle = null;
+  }
+}
+
+// What a request says: the text of `why` is the caller's, taken whatever the phase.
+function outcomeOf(phase: number, how: number, why: unknown): AskedOutcome | undefined {
+  const text = why ? taken(why) : undefined;
+  if (phase === PENDING) return undefined;
+  if (phase === DONE) return { done: true };
+  return { done: false, how: HOW[how] ?? 'failed', ...(text !== undefined ? { why: text } : {}) };
+}
+
+// A request nobody closed goes when it is collected: it goes on regardless.
+const forgotten = new FinalizationRegistry((handle: unknown) => askedDestroy(handle));
+
+/** A request to another component: how it went, looked at never waiting, or waited for. */
+export class AskedRequest {
+  /** @internal */ handle: unknown;
+  private waiting = false;
+
+  /** @internal */
+  constructor(handle: unknown) {
+    this.handle = handle;
+    forgotten.register(this, handle, this);
+  }
+
+  /** How it went, once it has; undefined while it is made. Never waits: also in a step. */
+  outcome(): AskedOutcome | undefined {
+    const phase = [0];
+    const how = [0];
+    const why: unknown[] = [null];
+    check(askedOutcome(this.free(), phase, how, why));
+    return outcomeOf(phase[0] as number, how[0] as number, why[0]);
+  }
+
+  /** Waits at most `timeout` seconds for how it went, away from the thread of Node; a
+   * CromError with Status.Unanswered if no answer came in time. Not for a step. */
+  wait(timeout = 10): Promise<AskedOutcome> {
+    if (typeof timeout !== 'number' || !(timeout > 0) || !Number.isFinite(timeout)) {
+      return Promise.reject(new CromError(Status.Argument, `timeout: ${String(timeout)} is not a number of seconds`));
+    }
+    let handle: unknown;
+    try {
+      handle = this.free();
+    } catch (e) {
+      return Promise.reject(e);
+    }
+    this.waiting = true;
+    return new Promise((resolve, reject) => {
+      const phase = [0];
+      const how = [0];
+      const why: unknown[] = [null];
+      const said: unknown[] = [null];
+      askedWait.async(handle, BigInt(Math.round(timeout * 1e9)), phase, how, why, said, (error: unknown, code: number) => {
+        this.waiting = false;
+        if (error) return reject(error);
+        if (code !== Status.Ok) return reject(toldError(code, said[0]));
+        resolve(outcomeOf(phase[0] as number, how[0] as number, why[0]) ?? { done: false, how: 'in_progress' });
+      });
+    });
+  }
+
+  /** Lets go of it; the request goes on. Refused while a wait is in flight. */
+  close(): void {
+    if (this.waiting) throw new CromError(Status.WouldBlock, 'a wait for this request is in flight');
+    if (this.handle) {
+      forgotten.unregister(this);
+      askedDestroy(this.handle);
+    }
+    this.handle = null;
+  }
+
+  private free(): unknown {
+    if (!this.handle) throw new CromError(Status.Closed, 'the request is closed');
+    if (this.waiting) throw new CromError(Status.WouldBlock, 'a wait for this request is in flight');
+    return this.handle;
+  }
+}
+
+/** Asks other components without waiting: a transition, parameters, each to be answered
+ * within the time it was made with. */
+export class Manager {
+  /** @internal */ handle: unknown;
+
+  /** @internal */
+  constructor(component: unknown, timeout: number) {
+    if (typeof timeout !== 'number' || !(timeout > 0) || !Number.isFinite(timeout)) {
+      throw new CromError(Status.Argument, `timeout: ${String(timeout)} is not a number of seconds`);
+    }
+    const out: unknown[] = [null];
+    check(managerCreate(component, BigInt(Math.round(timeout * 1e9)), out));
+    this.handle = out[0];
+  }
+
+  /** Takes `node` through `transition` ('configure', 'activate', 'deactivate', 'cleanup',
+   * 'shutdown'), never waiting. */
+  transition(node: string, transition: 'configure' | 'cleanup' | 'activate' | 'deactivate' | 'shutdown'): AskedRequest {
+    const code = ASKED[transition];
+    if (code === undefined) throw new CromError(Status.Argument, `'${String(transition)}' is not a transition`);
+    const out: unknown[] = [null];
+    check(managerTransition(this.open(), text(node, 'node'), code, out));
+    return new AskedRequest(out[0]);
+  }
+
+  /** Gives `node` the parameters `values` in one request, never waiting: judged by it as
+   * when given any other way. Integers are bigint, as in `param()`. */
+  setParameters(node: string, values: Record<string, ParamValue>): AskedRequest {
+    const entries = values && typeof values === 'object' ? Object.entries(values) : [];
+    if (entries.length === 0) throw new CromError(Status.Argument, 'values: names and values, not empty');
+    const made: CValue[] = [];
+    try {
+      for (const [name, value] of entries) {
+        const kind = typeOf(value);
+        if (kind === undefined) throw new CromError(Status.Argument, `${name}: ${String(value)} is not a value a parameter can have`);
+        made.push(new CValue(value, kind, name));
+      }
+      const names = entries.map(([name]) => text(name, 'the name of a parameter'));
+      const out: unknown[] = [null];
+      check(managerSetParameters(this.open(), text(node, 'node'), names, made.map((c) => c.value), names.length, out));
+      return new AskedRequest(out[0]);
+    } finally {
+      for (const c of made) c.free();
+    }
+  }
+
+  close(): void {
+    if (this.handle) managerDestroy(this.handle);
+    this.handle = null;
+  }
+
+  private open(): unknown {
+    if (!this.handle) throw new CromError(Status.Closed, 'the manager is closed');
+    return this.handle;
+  }
+}

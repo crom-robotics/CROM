@@ -1,0 +1,141 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Other components seen and asked (D-123) from TypeScript: what `crom ps` and `crom top`
+// read, and requests that never wait, followed or waited for away from Node's thread.
+
+import { test } from 'node:test';
+import assert = require('node:assert/strict');
+import { Component, CromError, Status } from '@crom/node';
+
+const dir = `/dev/shm/crom-ts-observe-${process.pid}`;
+process.env['CROM_SHM_DIR'] = dir;
+process.env['ROS_DOMAIN_ID'] = '46';
+process.env['CROM_AUTOSTART'] = '0';
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(what: () => boolean, why: string): Promise<void> {
+  for (let i = 0; i < 300 && !what(); i++) await pause(10);
+  assert(what(), why);
+}
+
+test('a component and a topic are seen as crom ps and crom top see them, never subscribing', async () => {
+  const pilot = new Component('ts_pilot');
+  const out = pilot.connectOut('/ts_seen', 'std_msgs/msg/String');
+  const watcher = new Component('ts_watcher');
+  const watch = watcher.topicWatch('/ts_seen');
+  let stop = false;
+  const running = pilot.run({ hz: 50 }, (cycle) => {
+    out.set({ data: `${cycle.number}` });
+    if (stop) cycle.stop();
+  });
+  await until(() => watcher.observe('/ts_pilot').cycles[0]?.steps !== undefined && watcher.observe('/ts_pilot').cycles[0]!.steps > 5n, 'the pilot to step');
+  const seen = watcher.observe('/ts_pilot');
+  assert.equal(seen.node, '/ts_pilot');
+  assert.equal(seen.state, 'active');
+  assert.equal(seen.stuck, undefined);
+  assert.equal(seen.pid, process.pid);
+  assert.equal(seen.cycles[0]!.name, '/ts_pilot');
+  assert(Math.abs(seen.cycles[0]!.period - 0.02) < 1e-9, `${seen.cycles[0]!.period}`);
+  // The first look has no rate; the next one, what was published between the two.
+  const first = watch.look();
+  assert.equal(first.writers, 1);
+  assert.equal(first.hz, undefined);
+  assert(first.age !== undefined && first.size !== undefined && first.memory > 0n, JSON.stringify(first, (_, v) => (typeof v === 'bigint' ? `${v}` : v)));
+  await pause(300);
+  const second = watch.look();
+  assert(second.hz !== undefined && second.hz > 30 && second.hz < 70, `${second.hz} Hz`);
+  // What is not there is said, as are bad names.
+  assert.throws(() => watcher.observe('/ts_nobody'), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
+  assert.throws(() => watcher.observe('bad name!'), (e: unknown) => e instanceof CromError);
+  stop = true;
+  await running;
+  watch.close();
+  assert.throws(() => watch.look(), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
+  watcher.close();
+  pilot.close();
+});
+
+test('a manager takes another component through its life and gives it parameters, never waiting', async () => {
+  const pilot = new Component('ts_managed_pilot');
+  const speed = pilot.param('max_speed', 1.0, { range: [0, 2] });
+  const boss = new Component('ts_boss');
+  const manager = boss.manager(2);
+  let stop = false;
+  let steps = 0;
+  let slow = false;
+  let inSlowStep = false;
+  const running = pilot.run({ hz: 50, onTransition: () => true }, async (cycle) => {
+    steps++;
+    if (slow) {
+      inSlowStep = true;
+      await pause(800);
+      inSlowStep = false;
+    }
+    if (stop) cycle.stop();
+  });
+  await until(() => steps > 2, 'the pilot to step');
+
+  const down = manager.transition('/ts_managed_pilot', 'deactivate');
+  assert.deepEqual(await down.wait(5), { done: true });
+  assert.deepEqual(down.outcome(), { done: true });
+  assert.equal(boss.observe('/ts_managed_pilot').state, 'inactive');
+  // From where it is, a transition that is not one is not done, and says why.
+  const wrong = await manager.transition('/ts_managed_pilot', 'deactivate').wait(5);
+  assert.equal(wrong.done, false);
+  assert(wrong.why && wrong.why.length > 0, JSON.stringify(wrong));
+  assert.deepEqual(await manager.transition('/ts_managed_pilot', 'activate').wait(5), { done: true });
+
+  // Parameters, judged by the component as when given any other way.
+  assert.deepEqual(await manager.setParameters('/ts_managed_pilot', { max_speed: 0.5 }).wait(5), { done: true });
+  await until(() => speed.get() === 0.5, 'the new value');
+  const refused = await manager.setParameters('/ts_managed_pilot', { max_speed: 7.0 }).wait(5);
+  assert.equal(refused.done, false);
+  assert(refused.why && /max_speed/.test(refused.why), JSON.stringify(refused));
+  assert.equal(speed.get(), 0.5);
+
+  // Nobody there: not done, at once, and why.
+  const nobody = await manager.transition('/ts_nobody', 'activate').wait(5);
+  assert.equal(nobody.done, false);
+  assert(nobody.why && /ts_nobody/.test(nobody.why), JSON.stringify(nobody));
+  // A transition waits for the step in progress: a wait shorter than that ends unanswered,
+  // with the core's text (D-120).
+  slow = true;
+  await until(() => inSlowStep, 'a slow step');
+  const late = manager.transition('/ts_managed_pilot', 'deactivate');
+  await assert.rejects(
+    late.wait(0.1),
+    (e: unknown) => e instanceof CromError && e.status === Status.Unanswered && e.message.length > 0 && !/said nothing more/.test(e.message),
+  );
+  slow = false;
+  assert.deepEqual(await late.wait(5), { done: true });
+  assert.deepEqual(await manager.transition('/ts_managed_pilot', 'activate').wait(5), { done: true });
+  // What makes no sense is refused at once.
+  assert.throws(() => manager.transition('/ts_managed_pilot', 'jump' as never), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
+  assert.throws(() => manager.setParameters('/ts_managed_pilot', {}), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
+  assert.throws(() => manager.setParameters('/ts_managed_pilot', { x: [] }), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
+  const asked = manager.transition('/ts_managed_pilot', 'activate');
+  await assert.rejects(asked.wait(0), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
+  const waiting = asked.wait(5);
+  assert.throws(() => asked.close(), (e: unknown) => e instanceof CromError && e.status === Status.WouldBlock);
+  await waiting;
+  asked.close();
+  assert.throws(() => asked.outcome(), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
+  assert.throws(() => boss.manager(0), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
+
+  stop = true;
+  await running;
+  boss.close();
+  pilot.close();
+});

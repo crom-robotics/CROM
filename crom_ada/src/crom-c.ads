@@ -440,7 +440,7 @@ private package Crom.C is
 
    function Asked_Wait
      (Asked : System.Address; Timeout_Ns : Integer_64; Phase : access Integer_32; How : access Integer_32;
-      Why   : access Strings.chars_ptr) return int
+      Why   : access Strings.chars_ptr; Error : System.Address := System.Null_Address) return int
      with Import, Convention => C, External_Name => "crom_asked_wait";
 
    procedure Asked_Destroy (Asked : System.Address)

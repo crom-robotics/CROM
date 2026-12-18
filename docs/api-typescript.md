@@ -268,6 +268,22 @@ why, and how: `'failed'`, `'withdrawn'`, `'in_progress'` or `'superseded'`), and
 waits for it away from the thread of Node. `status()` and `history(last)` ask the daemon:
 not for a step. This is `mode_manager_ts` in `crom_examples`.
 
+## Other components, seen and asked
+
+`component.observe('/pilot')` gives what `crom ps` reads of another component: its life
+cycle (`state`), the `cause` if a reaction took it out of work, how long a stuck step has run
+(`stuck`), its process and its `cycles` (rate, steps, held, deadline misses, lateness...).
+`component.topicWatch('/scan')` looks at a topic again and again without subscribing, as
+`crom top` does: `look()` gives its writers, rate since the look before, age, size, memory
+and lag. Both outside a step.
+
+`component.manager(timeout)`, made before the component runs, asks without waiting:
+`transition('/pilot', 'deactivate')` or `setParameters('/pilot', { max_speed: 0.3 })`
+(integers as `bigint`) give an `AskedRequest`, whose `outcome()` is undefined while it is
+made and then `{ done }` or `{ done: false, how, why }`; it never waits, also in a step.
+`wait(timeout)` waits away from the thread of Node, and ends with the text of the core if no
+answer came in time. This is `supervisor_ts` in `crom_examples`.
+
 ## Programs in a package
 
 A package with programs in TypeScript depends on `crom_ts` and compiles them with the

@@ -56,7 +56,8 @@ const requestDestroy = lib.func('void crom_mode_request_destroy(void *)');
 
 const CHANGING = 0;
 const REACHED = 1;
-const HOW = ['', 'failed', 'withdrawn', 'in_progress', 'superseded'] as const;
+/** @internal How a change or a request did not happen (CROM_MODE_HOW_*). */
+export const HOW = ['', 'failed', 'withdrawn', 'in_progress', 'superseded'] as const;
 const PHASES = ['changing', 'reached', 'failed'] as const;
 
 /** How a change of mode ended. */

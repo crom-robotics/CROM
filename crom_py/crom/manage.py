@@ -210,9 +210,9 @@ class AskedRequest:
             _lib.lib.crom_asked_destroy(self._pointer)
             self._pointer = None
 
-    def _said(self, ask, *before):
+    def _said(self, ask, *before, after=()):
         phase, how, why = ctypes.c_int32(), ctypes.c_int32(), ctypes.c_void_p()
-        _lib.check(ask(self._pointer, *before, ctypes.byref(phase), ctypes.byref(how), ctypes.byref(why)))
+        _lib.check(ask(self._pointer, *before, ctypes.byref(phase), ctypes.byref(how), ctypes.byref(why), *after))
         try:
             if phase.value == PENDING:
                 return None
@@ -230,4 +230,5 @@ class AskedRequest:
 
     def wait(self, timeout):
         """Wait at most ``timeout`` seconds for how it went: outside a step."""
-        return self._said(_lib.lib.crom_asked_wait, _lib.ns(timeout, 'timeout'))
+        # The failure is read in this thread (crom_last_error): no `error` asked.
+        return self._said(_lib.lib.crom_asked_wait, _lib.ns(timeout, 'timeout'), after=(None,))

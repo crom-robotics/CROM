@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 22u
+#define CROM_ABI_VERSION 23u
 
 /* Every wait of this interface (`timeout_ns`, `wait_ns`) is from 0 (do not wait) to
  * CROM_WAIT_FOREVER (no limit); a negative one is CROM_ERR_ARGUMENT, never "do not wait". */
@@ -162,7 +162,7 @@ uint32_t crom_abi_version(void);
 const char * crom_last_error(void);
 
 /* The calls that wait (crom_client_ask, crom_action_client_ask, crom_mode_request_wait,
- * crom_bridge_next) take `char ** error` last, which may be NULL. If it is not, it gets the
+ * crom_asked_wait, crom_bridge_next) take `char ** error` last, which may be NULL. If it is not, it gets the
  * text of the failure (free it with crom_string_free()), or NULL if the call went well: for a
  * caller that makes the call in another thread than the one that reads the failure (Node,
  * whose waiting calls run in a pool thread), where crom_last_error() would not see it. */
@@ -1260,7 +1260,7 @@ crom_status_t crom_manager_set_parameters(
  * if no answer came in time. */
 crom_status_t crom_asked_outcome(const crom_asked_t * asked, int32_t * phase, int32_t * how, char ** why);
 crom_status_t crom_asked_wait(
-  const crom_asked_t * asked, int64_t timeout_ns, int32_t * phase, int32_t * how, char ** why);
+  const crom_asked_t * asked, int64_t timeout_ns, int32_t * phase, int32_t * how, char ** why, char ** error);
 void crom_asked_destroy(crom_asked_t * asked);
 
 /* ---- Activities and loops (D-87) ----

@@ -26,7 +26,7 @@ crom_out_set(out, bytes, len, NULL);
 
 - It returns a `crom_status_t`. On failure, `crom_last_error()` describes it (per thread),
   and the output arguments are left untouched. The calls that wait (`crom_client_ask`,
-  `crom_action_client_ask`, `crom_mode_request_wait`, `crom_bridge_next`) also take
+  `crom_action_client_ask`, `crom_mode_request_wait`, `crom_asked_wait`, `crom_bridge_next`) also take
   `char ** error` last (may be `NULL`): the same text, to free with `crom_string_free()`,
   for a caller that waits in one thread and reads the failure in another (Node does).
 - A null pointer where one is required, or text that is not UTF-8, is `CROM_ERR_ARGUMENT`:

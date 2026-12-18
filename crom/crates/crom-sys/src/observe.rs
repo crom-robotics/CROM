@@ -388,16 +388,21 @@ pub unsafe extern "C" fn crom_asked_wait(
     phase: *mut i32,
     how: *mut i32,
     why: *mut *mut c_char,
+    error: *mut *mut c_char,
 ) -> crom_status_t {
-    guard(|| {
-        // SAFETY: the header's contract: a handle made by this library, two writable outputs
-        // and a writable `how` if not null.
-        let (mut phase, mut how, mut why, asked) =
-            unsafe { (out(phase, "phase")?, Out::new(how), out(why, "why")?, shared(asked, "asked")?) };
+    let mut told = None;
+    let status = guard(|| {
+        // SAFETY: the header's contract: a handle made by this library, two writable outputs,
+        // and `how` and `error` writable if not null.
+        let (mut phase, mut how, mut why, asked) = unsafe {
+            told = Out::new(error);
+            (out(phase, "phase")?, Out::new(how), out(why, "why")?, shared(asked, "asked")?)
+        };
         let answer = asked.inner.wait(crate::timeout(timeout_ns, "timeout")?)?;
         said(Some(answer), &mut phase, how.as_mut(), &mut why);
         Ok(())
-    })
+    });
+    crate::tell(told, status)
 }
 
 /// Destroys the request (it goes on; its answer is not kept). NULL does nothing.
