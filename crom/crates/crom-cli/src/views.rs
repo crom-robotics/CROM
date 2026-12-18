@@ -112,7 +112,7 @@ impl TopicInfo {
 }
 
 fn node_of(r: &EndpointRecord) -> String {
-    crom_core::names::node_fqn(&r.namespace, &r.node).unwrap_or_else(|_| r.node.clone())
+    crom::names::node_fqn(&r.namespace, &r.node).unwrap_or_else(|_| r.node.clone())
 }
 
 impl Answer for TopicInfo {

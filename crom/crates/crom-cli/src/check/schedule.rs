@@ -24,7 +24,7 @@ use std::time::Duration;
 
 // The component and the cycle an activity names: `/c` its main one, `/c:a` the one named a.
 fn find<'a>(cs: &'a [Component], activity: &str) -> Result<(&'a Component, &'a Cycle), String> {
-    let crom_core::names::Activity { component: fqn, cycle: name } = crom_core::names::Activity::parse(activity)
+    let crom::names::Activity { component: fqn, cycle: name } = crom::names::Activity::parse(activity)
         .map_err(|_| format!("'{activity}' is not an activity (as /c or /c:rt)"))?;
     let c = cs.iter().find(|c| c.fqn == fqn).ok_or_else(|| format!("{fqn} is not a component here"))?;
     let cycle = match name {
@@ -33,7 +33,7 @@ fn find<'a>(cs: &'a [Component], activity: &str) -> Result<(&'a Component, &'a C
     };
     cycle.map(|y| (c, y)).ok_or_else(|| {
         let mut names: Vec<String> =
-            c.cycles.iter().map(|y| crom_core::names::Activity::name(fqn, y.name.as_deref())).collect();
+            c.cycles.iter().map(|y| crom::names::Activity::name(fqn, y.name.as_deref())).collect();
         names.sort();
         if names.is_empty() {
             format!("{fqn} runs no cycles")

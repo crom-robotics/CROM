@@ -86,7 +86,7 @@ pub fn from(p: &crate::grammar::Parsed<'_>) -> Result<Request, String> {
 }
 
 fn daemon_runs(domain: &Domain) -> bool {
-    crom_shm::FileLock::is_held(&domain.daemon_lock()).unwrap_or(false)
+    crom::daemon::held(domain)
 }
 
 /// `crom mode` and `crom mode log`: the modes of each machine that has them (this one, or

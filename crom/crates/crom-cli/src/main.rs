@@ -210,7 +210,7 @@ fn run() -> Result<(), String> {
             }
         }
         Command::Why { topic } => {
-            let topic = crom_core::names::resolve("/", "crom", &topic).map_err(|e| e.to_string())?;
+            let topic = crom::names::resolve("/", "crom", &topic).map_err(|e| e.to_string())?;
             print!("{}", monitor::why(&View::take_all(&domain)?, &topic));
         }
         Command::ServiceList { with_types } => print!("{}", monitor::service_list(&View::take(&domain)?, with_types)),

@@ -156,14 +156,14 @@ pub fn collect(system: &System, workspace: &Path, timeout: Duration) -> Result<C
     }
     for a in &mut asked {
         // Whatever it started goes with it, ended or not.
-        let _ = crom_shm::shutdown::kill_group(a.child.id());
+        let _ = crom::shutdown::kill_group(a.child.id());
         if a.ended.is_none() {
             let _ = a.child.wait();
         }
     }
     // And is gone before this returns: a killed process takes a moment to end.
     let until = Instant::now() + Duration::from_secs(5);
-    while asked.iter().any(|a| !crom_shm::shutdown::group_gone(a.child.id())) && Instant::now() < until {
+    while asked.iter().any(|a| !crom::shutdown::group_gone(a.child.id())) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(5));
     }
     for a in asked {

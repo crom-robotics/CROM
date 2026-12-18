@@ -93,7 +93,7 @@ fn closest<'a>(name: &str, names: impl Iterator<Item = &'a String>) -> Option<&'
 }
 
 fn short_name(fqn: &str) -> &str {
-    crom_core::names::split_fqn(fqn).map_or(fqn, |(_, node)| node)
+    crom::names::split_fqn(fqn).map_or(fqn, |(_, node)| node)
 }
 
 /// The findings on parameters.
@@ -229,7 +229,7 @@ pub fn memory(cs: &[Component], resources: &Resources) -> Vec<Finding> {
                 let Some(topic) = owned.strip_prefix("output ") else { continue };
                 let port = c.ports.get("outputs").and_then(|p| p.get(topic));
                 if port.is_some_and(|p| p.bytes.is_some() && p.bytes_realtime.is_none()) {
-                    let activity = crom_core::names::Activity::name(&c.fqn, y.name.as_deref());
+                    let activity = crom::names::Activity::name(&c.fqn, y.name.as_deref());
                     out.push(error(format!(
                         "{activity} writes {topic} in real time, and its type has no largest size: declare its capacity \
                          (Options::capacity), or make it fixed"

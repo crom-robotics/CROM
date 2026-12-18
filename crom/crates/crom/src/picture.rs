@@ -18,9 +18,15 @@
 //! ask the daemon of another for its own, as text, only when a command looks (§18.0b).
 
 use crom_core::domain::Domain;
-use crom_core::endpoint::{scan, Direction, EndpointRecord};
-use crom_shm::{CycleStatus, ReaderInfo, SlotInfo, StatusInfo, TYPE_HASH_LEN};
+use crom_core::endpoint::scan;
+use crom_shm::TYPE_HASH_LEN;
 use std::collections::BTreeSet;
+
+// What a picture is made of, with names of its own: whoever gets one can name every part of
+// it (D-125: a tool outside CROM reads it as `crom ps` does).
+pub use crom_core::endpoint::{Direction, EndpointRecord};
+pub use crom_idl::TypeHash;
+pub use crom_shm::{CycleStatus, ReaderInfo, SlotInfo, StatusInfo, CYCLE_HELD, CYCLE_RUNNING, CYCLE_STOPPED};
 
 /// One shared memory slot: what one writer of a topic holds.
 #[derive(Debug, Clone, PartialEq, Eq)]

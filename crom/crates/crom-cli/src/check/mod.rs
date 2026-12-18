@@ -144,7 +144,7 @@ impl Component {
 // The node name of a key of a file: `controller` is `/controller`.
 fn node_name(key: &str) -> Option<String> {
     let name = if key.starts_with('/') { key.to_string() } else { format!("/{key}") };
-    crom_core::names::split_fqn(&name).is_some().then_some(name)
+    crom::names::split_fqn(&name).is_some().then_some(name)
 }
 
 fn scalar(node: &Yaml) -> Option<String> {
@@ -313,7 +313,7 @@ pub fn read(text: &str, from: &str) -> Result<Vec<Component>, String> {
                 kind if KINDS.contains(&kind) => {
                     let ports = c.ports.entry(kind.to_string()).or_default();
                     for (name, node) in map(v, &at, &mut errors) {
-                        if crom_core::names::resolve("/", "crom", name).ok().as_deref() != Some(name.as_str()) {
+                        if crom::names::resolve("/", "crom", name).ok().as_deref() != Some(name.as_str()) {
                             errors.push(format!("{at}: '{name}' is not a full name, as /scan"));
                         }
                         ports.insert(name.clone(), port(node, &format!("{at}.{name}"), kind, &mut errors));
@@ -782,7 +782,7 @@ fn daemon_priorities(setup: &Setup) -> Vec<Finding> {
         let mut below: Vec<String> = Vec::new();
         for c in setup.components.iter().filter(|c| c.machine.as_deref() == Some(machine.as_str())) {
             for cycle in c.cycles.iter().filter(|c| c.realtime) {
-                let theirs = u32::try_from(crom_shm::rt::priority_for(crom_shm::ns_of(cycle.deadline))).unwrap_or(0);
+                let theirs = u32::try_from(crom::rt::priority_for(crom_shm::ns_of(cycle.deadline))).unwrap_or(0);
                 if *priority >= theirs {
                     below.push(format!("{} ({theirs}, by its {} deadline)", c.fqn, duration_text(cycle.deadline)));
                 }
@@ -963,7 +963,7 @@ fn chain_finding(
             problems.push(format!("{name} has no cycle: its time cannot be bounded"));
             continue;
         };
-        let activity = crom_core::names::Activity::name(name, y.name.as_deref());
+        let activity = crom::names::Activity::name(name, y.name.as_deref());
         // The first stage follows whoever writes its input.
         let first = before_stage.is_none();
         if first {

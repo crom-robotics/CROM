@@ -17,7 +17,7 @@
 //! so that watching a robot from a laptop needs nothing but the commands.
 
 use crate::Command;
-use crom_core::domain::Domain;
+use crom::Domain;
 use std::time::{Duration, Instant};
 
 /// Whether a command looks at what is outside this machine (ROS 2 nodes, other machines).

@@ -159,7 +159,7 @@ fn left(f: &Fault, now: u64) -> String {
 
 /// `crom fault`, in `domain`: what it says, or why not.
 pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
-    let now = crom_shm::monotonic_now_ns();
+    let now = crom::monotonic_now_ns();
     match request {
         Request::List => {
             let faults: Vec<Fault> = crom::faults::declared(domain)?.into_iter().filter(|f| f.lasts(now)).collect();

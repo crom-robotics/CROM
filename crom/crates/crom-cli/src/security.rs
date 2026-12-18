@@ -746,7 +746,7 @@ pub fn stage_access(system: &crate::deploy::system::System, into: &Path) -> Resu
 }
 
 /// Runs a request for this user.
-pub fn run(request: &Request, domain: Option<&crom_core::domain::Domain>) -> Result<String, String> {
+pub fn run(request: &Request, domain: Option<&crom::Domain>) -> Result<String, String> {
     let files = Files::of_user()?;
     match request {
         Request::Enable => enable(&files),

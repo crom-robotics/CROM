@@ -25,7 +25,7 @@ pub mod model;
 pub mod render;
 
 use crate::monitor::View;
-use crom_core::domain::Domain;
+use crom::Domain;
 use layout::Layout;
 use model::{Health, LinkKind, Model};
 use render::{Motion, Selected};

@@ -101,6 +101,8 @@ jobs:
         run: tools/unsafe_budget.sh
       - name: One way to do each thing (what is left only goes down)
         run: tools/one_way.sh
+      - name: The CLI on the public API (what it takes from inside only goes down)
+        run: tools/public_api.sh
 
   test:
     name: Rust tests

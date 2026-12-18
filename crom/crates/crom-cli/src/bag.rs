@@ -674,7 +674,7 @@ pub fn definition<S: Source>(registry: &mut Registry<S>, ros_type: &str) -> Stri
 /// Whether a topic is one of those tools leave out unless they are named: hidden, or a part
 /// of a service or an action (`names::kind_of`).
 pub fn is_hidden(topic: &str) -> bool {
-    !crom_core::names::kind_of(topic).listed()
+    !crom::names::kind_of(topic).listed()
 }
 
 /// What `crom bag record` is asked for.
@@ -848,7 +848,7 @@ pub fn record<S: Source, R: Source>(
     }
     let mut named = Vec::new();
     for topic in &options.topics {
-        let resolved = crom_core::names::resolve("/", "crom", topic).map_err(|e| e.to_string())?;
+        let resolved = crom::names::resolve("/", "crom", topic).map_err(|e| e.to_string())?;
         if !named.contains(&resolved) {
             named.push(resolved);
         }
@@ -1100,7 +1100,7 @@ pub fn play<S: Source>(
     }
     let mut only = Vec::new();
     for topic in &options.topics {
-        only.push(crom_core::names::resolve("/", "crom", topic).map_err(|e| e.to_string())?);
+        only.push(crom::names::resolve("/", "crom", topic).map_err(|e| e.to_string())?);
     }
     let found = info(&options.file)?;
     if let Some(missing) = only.iter().find(|name| !found.topics.iter().any(|t| t.topic == **name)) {

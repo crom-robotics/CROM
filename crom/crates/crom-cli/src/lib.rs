@@ -20,9 +20,9 @@
 
 #![forbid(unsafe_code)]
 
+use crom::names::node_fqn;
 use crom::{Component, Domain, Options, SampleInfo, Value};
 use crom_core::endpoint::{scan, Direction, EndpointRecord};
-use crom_core::names::node_fqn;
 use crom_idl::{Arity, BaseType, Registry, Source};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -278,7 +278,7 @@ pub fn nothing_arrived(domain: &Domain, topic: &str, waited: Option<Duration>) -
         Some(t) => format!("nothing arrived on {topic} in {:.1} s", t.as_secs_f64()),
         None => format!("nothing arrived on {topic}"),
     };
-    if !crom_shm::FileLock::is_held(&domain.daemon_lock()).unwrap_or(false) {
+    if !crom::daemon::held(domain) {
         out.push_str(&format!(
             "; no cromd serves domain {}: what ROS 2 nodes and other machines publish is not seen",
             domain.id()
@@ -850,7 +850,7 @@ fn world_name(world: &str) -> bool {
 /// `crom clock pin system|sim|gazebo [<world>]` and `crom clock unpin`: what the daemon of
 /// `domain` keeps the clock with, for as long as it lives.
 pub fn clock_pin(domain: &Domain, pin: Option<&str>) -> Result<String, String> {
-    if !crom_shm::FileLock::is_held(&domain.daemon_lock()).unwrap_or(false) {
+    if !crom::daemon::held(domain) {
         return Err(format!(
             "no cromd serves domain {}: a pin lasts as long as the daemon, start a component first",
             domain.id()
@@ -1051,7 +1051,7 @@ pub fn lifecycle_set(
     transition: crom::Transition,
     timeout: Duration,
 ) -> Result<String, String> {
-    let node = crom_core::names::resolve("/", "crom", node).map_err(|e| e.to_string())?;
+    let node = crom::names::resolve("/", "crom", node).map_err(|e| e.to_string())?;
     let (before, after) = crom::manage::transition(domain, &node, transition, timeout).map_err(|e| e.to_string())?;
     let name = |s: Option<crom::State>| s.map_or("unknown", crom::State::name);
     Ok(format!("{node}: {} -> {}\n", name(before), name(after)))
@@ -1078,7 +1078,7 @@ pub fn remap_list(domain: &Domain, node: Option<&str>, machine: Option<&str>) ->
         Some((m, n)) if machine.is_none() => (Some(m), Some(n)),
         _ => (machine, node),
     };
-    let node = node.map(|n| crom_core::names::resolve("/", "crom", n)).transpose().map_err(|e| e.to_string())?;
+    let node = node.map(|n| crom::names::resolve("/", "crom", n)).transpose().map_err(|e| e.to_string())?;
     let all = crom::remote::ports(domain);
     let shown: Vec<_> = all
         .iter()
@@ -1124,8 +1124,8 @@ pub fn remap_run(
     .map_err(|e| e.to_string())?;
     // As it was named: with its machine, if it was.
     let node = match node.split_once(':') {
-        Some((m, n)) => format!("{m}:{}", crom_core::names::resolve("/", "crom", n).map_err(|e| e.to_string())?),
-        None => crom_core::names::resolve("/", "crom", node).map_err(|e| e.to_string())?,
+        Some((m, n)) => format!("{m}:{}", crom::names::resolve("/", "crom", n).map_err(|e| e.to_string())?),
+        None => crom::names::resolve("/", "crom", node).map_err(|e| e.to_string())?,
     };
     let mut out = String::new();
     if done.is_empty() {

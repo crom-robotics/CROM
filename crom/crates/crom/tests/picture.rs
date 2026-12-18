@@ -14,10 +14,10 @@
 
 //! What one machine has, as another reads it (D-95).
 
-use crom::picture::Picture;
+// Only what crom gives: a tool outside CROM names every part of a picture (D-125).
+use crom::picture::{CycleStatus, Direction, EndpointRecord, Picture, ReaderInfo, SlotInfo, StatusInfo, TypeHash};
 use crom::{Component, Domain, Options};
 use crom_idl::MemorySource;
-use crom_shm::{CycleStatus, StatusInfo};
 use std::path::PathBuf;
 
 struct TestDomain {
@@ -187,4 +187,28 @@ fn a_cycle_from_an_older_or_a_newer_machine_is_read() {
         let s = Picture::decode(&line(n)).unwrap().cycles[0].status;
         assert_eq!((s.lifecycle, s.lock_waits, s.lock_max_wait_ns, s.lock_max_hold_ns), (15, 16, 17, 18), "{n}");
     }
+}
+
+// Every part of a picture can be named by whoever gets one, through crom alone.
+#[test]
+fn every_part_of_a_picture_has_a_name_of_crom() {
+    fn parts(p: &Picture) -> (Vec<&EndpointRecord>, Vec<&SlotInfo>, Vec<&ReaderInfo>, Vec<&StatusInfo>) {
+        let records: Vec<&EndpointRecord> = p.records.iter().chain(&p.services).chain(&p.internal).collect();
+        let slots: Vec<&SlotInfo> = p.slots.iter().chain(&p.service_slots).map(|s| &s.info).collect();
+        let readers: Vec<&ReaderInfo> = slots.iter().flat_map(|s| &s.readers).collect();
+        (records, slots, readers, p.cycles.iter().collect())
+    }
+    let t = TestDomain::new("names");
+    let mut c = Component::builder("namer").domain(t.domain()).interfaces(interfaces()).build().unwrap();
+    let mut out = c.connect_out_bytes("/named", "test_msgs/msg/Text", Options::default()).unwrap();
+    let mut input = c.connect_bytes("/named", "test_msgs/msg/Text", Options::default()).unwrap();
+    out.set(&text("hi")).unwrap();
+    let _ = input.take().unwrap();
+    let picture = Picture::take(&t.domain(), "here").unwrap();
+    let (records, slots, readers, cycles) = parts(&picture);
+    let directions: Vec<Direction> = records.iter().map(|r| r.direction).collect();
+    assert!(directions.contains(&Direction::Publisher) && directions.contains(&Direction::Subscription));
+    let _hashes: Vec<&TypeHash> = records.iter().map(|r| &r.type_hash).collect();
+    assert!(!slots.is_empty() && !readers.is_empty(), "{picture:?}");
+    let _states: Vec<&CycleStatus> = cycles.iter().map(|c| &c.status).collect();
 }

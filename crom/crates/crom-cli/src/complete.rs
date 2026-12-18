@@ -261,14 +261,14 @@ fn kinds(kind: Kind, current: &str, c: &Context<'_>) -> Reply {
 
 /// What lives in this domain and on this disk.
 pub struct System {
-    domain: Option<crom_core::domain::Domain>,
+    domain: Option<crom::Domain>,
     view: std::cell::OnceCell<Option<crate::monitor::View>>,
 }
 
 impl System {
     /// The domain of the environment, if it is valid.
     pub fn from_env() -> Self {
-        System { domain: crom_core::domain::Domain::from_env().ok(), view: std::cell::OnceCell::new() }
+        System { domain: crom::Domain::from_env().ok(), view: std::cell::OnceCell::new() }
     }
 
     fn view(&self) -> Option<&crate::monitor::View> {
@@ -302,7 +302,7 @@ impl Live for System {
     }
 
     fn ports(&self, node: &str) -> Vec<String> {
-        let (Some(domain), Ok(node)) = (&self.domain, crom_core::names::resolve("/", "crom", node)) else {
+        let (Some(domain), Ok(node)) = (&self.domain, crom::names::resolve("/", "crom", node)) else {
             return Vec::new();
         };
         crom::remote::ports(domain)
@@ -319,7 +319,7 @@ impl Live for System {
 
     fn parameters(&self, node: &str) -> Vec<String> {
         let Some(domain) = &self.domain else { return Vec::new() };
-        let Ok(node) = crom_core::names::resolve("/", "crom", node) else { return Vec::new() };
+        let Ok(node) = crom::names::resolve("/", "crom", node) else { return Vec::new() };
         let component = crom::Component::builder(&format!("crom_complete_{}", std::process::id()))
             .domain(domain.clone())
             .autostart(false)

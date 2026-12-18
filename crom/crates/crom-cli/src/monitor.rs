@@ -21,11 +21,11 @@
 //! the daemon keeps there, with less detail: names and types, not figures.
 
 use crate::json::Value;
+use crom::names::node_fqn;
+use crom::picture::{CycleStatus, SlotInfo, StatusInfo, CYCLE_HELD, CYCLE_STOPPED};
 use crom::Domain;
 use crom_core::endpoint::{Direction, EndpointRecord};
 use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
-use crom_core::names::node_fqn;
-use crom_shm::{CycleStatus, SlotInfo, StatusInfo, CYCLE_HELD, CYCLE_STOPPED};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -584,8 +584,8 @@ pub fn topics(before: Option<&View>, now: &View) -> Vec<TopicRow> {
         types.extend(outside_pubs.iter().chain(&outside_subs).map(|e| e.ros_type.as_str()));
 
         // The one measure of a topic (D-123), with the rate between the two views.
-        let now_pairs: Vec<(&str, &crom_shm::SlotInfo)> = slots.iter().map(|s| (s.writer.as_str(), &s.info)).collect();
-        let before_pairs: Option<Vec<(&str, &crom_shm::SlotInfo)>> =
+        let now_pairs: Vec<(&str, &SlotInfo)> = slots.iter().map(|s| (s.writer.as_str(), &s.info)).collect();
+        let before_pairs: Option<Vec<(&str, &SlotInfo)>> =
             before.map(|b| b.slots.iter().filter(|x| x.topic == topic).map(|x| (x.writer.as_str(), &x.info)).collect());
         let m = crom::observe::measure(
             &now_pairs,
@@ -1086,7 +1086,7 @@ fn names_with_types(found: BTreeMap<String, BTreeSet<String>>, with_types: bool)
 
 // Parts of services and actions, and hidden names: lists leave them out (`names::kind_of`).
 pub(crate) fn hidden(name: &str) -> bool {
-    !crom_core::names::kind_of(name).listed()
+    !crom::names::kind_of(name).listed()
 }
 
 /// `crom service list`: services served by the components of this machine, by ROS 2
@@ -1157,7 +1157,7 @@ pub fn lifecycle_where(view: &View, asked: &str) -> Result<(String, String), Str
         Some((m, n)) => (Some(m), n),
         None => (None, asked),
     };
-    let node = crom_core::names::resolve("/", "crom", node).map_err(|e| e.to_string())?;
+    let node = crom::names::resolve("/", "crom", node).map_err(|e| e.to_string())?;
     let on = |place: &str| machine.map_or(true, |m| place == m || place == format!("crom@{m}"));
     let found: Vec<(String, &StatusInfo)> =
         cycles_everywhere(view).into_iter().filter(|(place, info)| info.name == node && on(place)).collect();

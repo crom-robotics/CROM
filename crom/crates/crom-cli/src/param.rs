@@ -181,7 +181,7 @@ pub fn answer<S: Source>(
     action: &ParamAction,
     timeout: Duration,
 ) -> Result<Option<Box<dyn crate::views::Answer>>, String> {
-    let resolve = |node: &str| crom_core::names::resolve("/", "crom", node).map_err(|e| e.to_string());
+    let resolve = |node: &str| crom::names::resolve("/", "crom", node).map_err(|e| e.to_string());
     Ok(Some(match action {
         ParamAction::List { node: Some(node) } => {
             let node = resolve(node)?;
@@ -227,7 +227,7 @@ pub fn run<S: Source>(
     if let Some(a) = answer(component, view, action, timeout)? {
         return Ok(a.text());
     }
-    let resolve = |node: &str| crom_core::names::resolve("/", "crom", node).map_err(|e| e.to_string());
+    let resolve = |node: &str| crom::names::resolve("/", "crom", node).map_err(|e| e.to_string());
     let mut out = String::new();
     match action {
         ParamAction::List { .. } | ParamAction::Get { .. } => {}

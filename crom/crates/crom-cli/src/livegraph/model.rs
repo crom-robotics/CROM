@@ -112,12 +112,12 @@ pub struct Model {
 
 /// Topics every component has that say nothing of the system: hidden unless asked for.
 pub fn is_infrastructure(topic: &str) -> bool {
-    !crom_core::names::kind_of(topic).declared()
+    !crom::names::kind_of(topic).declared()
 }
 
 // Services every node offers to tools.
 fn is_infrastructure_service(service: &str) -> bool {
-    crom_core::names::is_node_service(service)
+    crom::names::is_node_service(service)
 }
 
 // A cycle of a component: its name, how it is now and how it was a moment ago.
@@ -125,7 +125,7 @@ type CycleOf<'a> = (&'a str, CycleRow, Option<CycleRow>);
 
 // The component a cycle belongs to: `/controller:rt` is a cycle of `/controller`.
 fn component_of(cycle: &str) -> &str {
-    crom_core::names::Activity::component_of(cycle)
+    crom::names::Activity::component_of(cycle)
 }
 
 // Publications per second of a slot, between two views.

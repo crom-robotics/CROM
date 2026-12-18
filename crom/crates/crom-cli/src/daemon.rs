@@ -21,7 +21,7 @@
 
 use crate::security::DaemonNetwork;
 pub use crom::daemon::{held, running, service_of, stop, Running};
-use crom_core::domain::Domain;
+use crom::Domain;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 

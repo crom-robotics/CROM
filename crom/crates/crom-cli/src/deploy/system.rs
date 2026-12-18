@@ -437,7 +437,7 @@ impl System {
         // Topics by their full names: what is signed is said one by one, no patterns.
         let integrity = f.list("integrity", &mut errors);
         for topic in &integrity {
-            if let Err(e) = crom_core::names::validate_fqn(topic) {
+            if let Err(e) = crom::names::validate_fqn(topic) {
                 errors.push(format!("integrity: '{topic}' is not the full name of a topic: {e}"));
             }
         }
@@ -514,7 +514,7 @@ pub struct Order {
 /// Whether `name` names an activity: the full name of a component, and `:activity` if not
 /// its main one.
 pub fn is_activity(name: &str) -> bool {
-    crom_core::names::Activity::parse(name).is_ok()
+    crom::names::Activity::parse(name).is_ok()
 }
 
 impl ScheduleDecl {
@@ -550,7 +550,7 @@ impl ScheduleDecl {
                     if !is_activity(activity) {
                         errors.push(format!("{at}: '{activity}' is not an activity (as /planner or /controller:rt)"));
                     }
-                    if crom_core::names::resolve("/", "crom", &topic).ok().as_deref() != Some(topic.as_str()) {
+                    if crom::names::resolve("/", "crom", &topic).ok().as_deref() != Some(topic.as_str()) {
                         errors.push(format!("{at}: '{topic}' is not the full name of a topic (as /goals)"));
                     }
                     once(activity, &at, errors);
@@ -655,7 +655,7 @@ fn restart(node: &Yaml, errors: &mut Vec<String>) -> crom::supervise::Table {
     };
     for (component, value) in entries {
         let at = format!("restart.{component}");
-        if let Err(e) = crom_core::names::validate_fqn(component) {
+        if let Err(e) = crom::names::validate_fqn(component) {
             errors.push(format!("{at}: not the full name of a component: {e}"));
             continue;
         }
@@ -702,7 +702,7 @@ fn modes(node: &Yaml, errors: &mut Vec<String>) -> Option<crom::modes::Table> {
         return None;
     };
     let before = errors.len();
-    let full = |name: &str| crom_core::names::resolve("/", "crom", name).ok().as_deref() == Some(name);
+    let full = |name: &str| crom::names::resolve("/", "crom", name).ok().as_deref() == Some(name);
     let mut table = Table {
         modes: Vec::new(),
         initial: String::new(),
@@ -860,7 +860,7 @@ impl Chain {
         }
         for (i, item) in path.iter().enumerate() {
             let what = if i % 2 == 0 { "topic" } else { "component" };
-            if crom_core::names::resolve("/", "crom", item).ok().as_deref() != Some(item.as_str()) {
+            if crom::names::resolve("/", "crom", item).ok().as_deref() != Some(item.as_str()) {
                 errors.push(format!("{at}.path: '{item}' is not the full name of a {what} (as /scan)"));
             }
         }
