@@ -232,6 +232,8 @@ private package Crom.C is
       Budget_Ns      : Integer_64;
       Stuck_After_Ns : Integer_64;
       On_Stuck       : Integer_32;
+      On_Daemon_Lost       : Integer_32;
+      Daemon_Lost_After_Ns : Integer_64;
    end record
      with Convention => C;
 

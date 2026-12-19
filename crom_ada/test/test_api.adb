@@ -1504,6 +1504,18 @@ procedure Test_Api is
         (Node, (Period => 0.005, Handle_Signals => False, On_Stale => Crom.Stop, Stale_After => 3, others => <>),
          Inputs, Report);
       Check (Report.Reason = Crom.By_Stale and then Report.Held = 3 and then Steps = 0, "stopped by a stale input");
+      --  The daemon gone (Aud-9): shorter than its beat can tell, refused.
+      begin
+         Run_Count
+           (Node,
+            (Period => 0.005, Handle_Signals => False, On_Daemon_Lost => Crom.Stop, Daemon_Lost_After => 0.1,
+             others => <>),
+            Inputs, Report);
+         Check (False, "a daemon lost after 100 ms is refused");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Check (Crom.Stop_Reason'Pos (Crom.By_Daemon_Lost) = 7, "the reason of a daemon gone is the one of C");
    end Reactions_To_Missed_Deadlines_And_Stale_Inputs;
 
    procedure T22 is new Test (Reactions_To_Missed_Deadlines_And_Stale_Inputs);
@@ -2537,13 +2549,12 @@ procedure Test_Api is
       Check (not Has and then M.Current = "", "nothing said yet");
       M.Set ("safe_stop", R);
       delay 0.3;
-      Check (not R.Get_Outcome.Ended, "nobody takes it: still changing");
-      --  Waiting for it: no answer in time is said, by the core.
+      --  No daemon takes it: it fails at once, saying so (Aud-9), and waiting says the same.
       begin
          Check (R.Wait (0.2).Ended and False, "an answer without a daemon");
       exception
          when Error : Crom.Mode_Error =>
-            Check (Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (Error), "no answer") > 0,
+            Check (Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (Error), "no daemon to take it") > 0,
                    "why: " & Ada.Exceptions.Exception_Message (Error));
       end;
       M.Set ("flying", Wrong);

@@ -24,7 +24,7 @@ package body Crom is
    use type System.Address;
    use type Interfaces.Integer_64;
 
-   ABI_Version : constant := 28;
+   ABI_Version : constant := 29;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -387,7 +387,9 @@ package body Crom is
          Stale_After    => Interfaces.Unsigned_32 (S.Stale_After),
          Budget_Ns      => To_Ns (S.Budget),
          Stuck_After_Ns => To_Ns (S.Stuck_After),
-         On_Stuck       => Stuck_Mode'Pos (S.On_Stuck));
+         On_Stuck       => Stuck_Mode'Pos (S.On_Stuck),
+         On_Daemon_Lost       => Miss'Pos (S.On_Daemon_Lost),
+         Daemon_Lost_After_Ns => To_Ns (S.Daemon_Lost_After));
       Check (Integer (Crom.C.Schedule_Check (Settings'Access)));
       for Index in 1 .. Inputs.Count loop
          Handles (Index) := Open_Handle (Inputs.Items (Index).all);
@@ -792,6 +794,9 @@ package body Crom is
       Field ("crom_schedule_t.budget_ns", R8.Budget_Ns'Position, R8.Budget_Ns'Size / 8);
       Field ("crom_schedule_t.stuck_after_ns", R8.Stuck_After_Ns'Position, R8.Stuck_After_Ns'Size / 8);
       Field ("crom_schedule_t.on_stuck", R8.On_Stuck'Position, R8.On_Stuck'Size / 8);
+      Field ("crom_schedule_t.on_daemon_lost", R8.On_Daemon_Lost'Position, R8.On_Daemon_Lost'Size / 8);
+      Field
+        ("crom_schedule_t.daemon_lost_after_ns", R8.Daemon_Lost_After_Ns'Position, R8.Daemon_Lost_After_Ns'Size / 8);
       Size ("crom_tick_t", C.Tick'Object_Size / 8, C.Tick'Alignment);
       Field ("crom_tick_t.kind", R9.Kind'Position, R9.Kind'Size / 8);
       Field ("crom_tick_t.stop", R9.Stop'Position, R9.Stop'Size / 8);

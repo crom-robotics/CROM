@@ -364,6 +364,16 @@ fn main() {
         }
     };
     eprintln!("cromd: domain {} at {}, router {router}", domain.id(), domain.shm_dir().display());
+    // Under systemd (Type=notify): it is up now; and, with a watchdog, it says it is alive only
+    // while its essential threads answer (Aud-9).
+    if let Err(e) = cromd::health::notify("READY=1") {
+        eprintln!("cromd: cannot tell systemd it is ready: {e}");
+    }
+    let watchdog = cromd::health::watchdog();
+    if let Some(period) = watchdog {
+        eprintln!("cromd: watched by systemd every {period:?}: alive while its threads answer");
+    }
+    let mut said_stuck: Vec<&'static str> = Vec::new();
     if policy != cromd::policy::Policy::default() {
         eprintln!("cromd: what crosses: {}", policy.describe().trim_end().replace('\n', "; "));
     }
@@ -381,12 +391,34 @@ fn main() {
     let look_every =
         if autostarted { (idle_limit / 4).clamp(Duration::from_millis(50), LOOK_AT_MOST) } else { LOOK_AT_MOST };
     let look_every = stats_period.map_or(look_every, |p| look_every.min(p));
+    // A third of the watchdog: a thread silent for two rounds is still caught in time.
+    let look_every = watchdog.map_or(look_every, |w| look_every.min(w / 3));
     loop {
         crom_shm::shutdown::wait(look_every);
         if crom_shm::shutdown::requested() {
             eprintln!("cromd: asked to stop: leaving");
+            let _ = cromd::health::notify("STOPPING=1");
             drop(gateway);
             return;
+        }
+        if watchdog.is_some() {
+            let mut stuck = cromd::health::of_process().round();
+            // The thread of the lifelines beats in shared memory on its own.
+            if crom_shm::lifeline::WatchView::open(domain.shm_dir()).is_some_and(|view| !view.fresh()) {
+                stuck.push("lifelines");
+            }
+            if stuck.is_empty() {
+                if let Err(e) = cromd::health::notify("WATCHDOG=1") {
+                    eprintln!("cromd: cannot tell systemd it is alive: {e}");
+                }
+                said_stuck.clear();
+            } else if stuck != said_stuck {
+                eprintln!(
+                    "cromd: its threads {} stopped answering: systemd is not told it is alive, and starts it again",
+                    stuck.join(", ")
+                );
+                said_stuck = stuck;
+            }
         }
         if stats_period.is_some_and(|p| last_stats.elapsed() >= p) {
             eprintln!("cromd: {:?}", gateway.stats());

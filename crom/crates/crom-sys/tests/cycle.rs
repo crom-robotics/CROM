@@ -105,6 +105,8 @@ fn schedule(period_ms: i64, max_cycles: u64) -> crom_schedule_t {
         budget_ns: 0,
         stuck_after_ns: 0,
         on_stuck: 0,
+        on_daemon_lost: 0,
+        daemon_lost_after_ns: 0,
     }
 }
 
@@ -309,6 +311,8 @@ fn stopping_deadlines_and_reports() {
             budget_ns: 2 * MS,
             stuck_after_ns: 0,
             on_stuck: 0,
+            on_daemon_lost: 0,
+            daemon_lost_after_ns: 0,
         },
     );
     for number in 1..=3u64 {
@@ -356,6 +360,8 @@ fn a_request_to_shut_down_ends_the_cycles() {
         budget_ns: 0,
         stuck_after_ns: 0,
         on_stuck: 0,
+        on_daemon_lost: 0,
+        daemon_lost_after_ns: 0,
     };
     let cycle = create(t.component, slow);
     assert!(crom_ok());

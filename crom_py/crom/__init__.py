@@ -2182,7 +2182,7 @@ class Component(_Handle):
 
     def run(self, step, *, hz=None, period=None, inputs=(), deadline=None, max_cycles=None,
             handle_signals=True, on_transition=None, start='active', cycle=None,
-            on_miss=None, on_stale=None, budget=None, on_stuck=None):
+            on_miss=None, on_stale=None, budget=None, on_stuck=None, on_daemon_lost=None):
         """Run ``step(cycle)`` at a fixed rate until it is told to stop; return a RunReport.
 
         The rate is ``hz`` cycles per second or one cycle every ``period`` seconds. Each
@@ -2207,7 +2207,10 @@ class Component(_Handle):
         ``'stop'`` (the run ends with ``Stop.DEADLINE_MISSED``). ``('stop', 2, 5)`` reacts
         after 2 misses in the last 5 cycles (at most 64). ``on_stale`` does the same when an
         input keeps being stale: ``('stop', 3)`` after 3 held cycles in a row
-        (``Stop.STALE``). Only on the clock of the system.
+        (``Stop.STALE``). Only on the clock of the system. ``on_daemon_lost`` does the same
+        when the daemon of the domain is gone, once it was seen: ``('stop', 5.0)`` after 5 s
+        (``Stop.DAEMON_LOST``); by default ``'warn'`` after 3 s, said once, and once more
+        when it is back.
 
         The run ends when the step calls ``cycle.stop()``, on SIGINT or SIGTERM (the cycle
         in progress finishes first; ``handle_signals=False`` leaves them alone), after
@@ -2234,10 +2237,11 @@ class Component(_Handle):
                 'ones that take start and on_transition')
         return _run(
             self._get(), step, hz, period, inputs, deadline, max_cycles, handle_signals,
-            on_transition, start, cycle, on_miss, on_stale, budget, on_stuck)
+            on_transition, start, cycle, on_miss, on_stale, budget, on_stuck, on_daemon_lost)
 
     def activity(self, name, step, *, hz=None, period=None, inputs=(), deadline=None,
-                 max_cycles=None, on_miss=None, on_stale=None, budget=None, on_stuck=None):
+                 max_cycles=None, on_miss=None, on_stale=None, budget=None, on_stuck=None,
+                 on_daemon_lost=None):
         """An activity of this component (D-87): one way it runs, in a thread CROM makes.
 
         ``name`` (letters, digits and ``_``) is its line in ``crom ps``
@@ -2250,7 +2254,7 @@ class Component(_Handle):
         """
         return _activity(self, name, step, hz=hz, period=period, inputs=inputs, deadline=deadline,
                          max_cycles=max_cycles, on_miss=on_miss, on_stale=on_stale, budget=budget,
-                         on_stuck=on_stuck)
+                         on_stuck=on_stuck, on_daemon_lost=on_daemon_lost)
 
     def log(self, level, message):
         """Say something for people: on the console and on ``/rosout``.
@@ -2339,6 +2343,8 @@ class Stop(enum.IntEnum):
     STALE = 5
     #: Another activity of the same run ended, and the run ended with it.
     TOGETHER = 6
+    #: The daemon of the domain was gone as long as ``on_daemon_lost`` allows, with ``'stop'``.
+    DAEMON_LOST = 7
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2567,7 +2573,7 @@ def _positive_ns(seconds, what, limit=86400.0):
 _ns = _lib.ns
 
 
-def _schedule(hz, period, deadline, max_cycles, budget=None, on_stuck=None):
+def _schedule(hz, period, deadline, max_cycles, budget=None, on_stuck=None, on_daemon_lost=None):
     # Built and checked by the library (crom_schedule_hz, crom_schedule_every,
     # crom_schedule_check): this only says it in Python.
     if (hz is None) == (period is None):
@@ -2601,6 +2607,16 @@ def _schedule(hz, period, deadline, max_cycles, budget=None, on_stuck=None):
             raise Error(Status.ARGUMENT, "on_stuck is (seconds, 'warn' or 'exit')")
         given(_SCHEDULE_STUCK_EXIT if what == 'exit' else _SCHEDULE_STUCK_WARN,
               _ns(after, 'the time a step may go on'))
+    if on_daemon_lost is not None:
+        # A reaction, or (reaction, seconds): what to do when the daemon is gone that long.
+        parts = on_daemon_lost if isinstance(on_daemon_lost, tuple) else (on_daemon_lost,)
+        if not parts or len(parts) > 2 or parts[0] not in _MISSES:
+            raise Error(Status.ARGUMENT,
+                        f"on_daemon_lost is one of {', '.join(map(repr, _MISSES))}, or a tuple of one "
+                        'and how many seconds the daemon may be gone')
+        schedule.on_daemon_lost = _MISSES[parts[0]]
+        if len(parts) == 2:
+            schedule.daemon_lost_after_ns = _ns(parts[1], 'the time the daemon may be gone')
     _lib.check(_lib.lib.crom_schedule_check(ctypes.byref(schedule)))
     return schedule
 
@@ -2715,9 +2731,9 @@ def _create_cycle(component, cycle, schedule, pointer):
 
 def _run(component, step, hz, period, inputs, deadline, max_cycles, handle_signals,
          on_transition=None, start='active', cycle=None, on_miss=None, on_stale=None, budget=None,
-         on_stuck=None):
+         on_stuck=None, on_daemon_lost=None):
     handles, count = _handles(step, inputs)
-    schedule = _schedule(hz, period, deadline, max_cycles, budget, on_stuck)
+    schedule = _schedule(hz, period, deadline, max_cycles, budget, on_stuck, on_daemon_lost)
     if on_miss is not None:
         schedule.on_miss, schedule.miss_after, schedule.miss_within = _reaction(on_miss, 'on_miss', 2)
     if on_stale is not None:
@@ -2977,10 +2993,10 @@ class Loop:
 
 
 def _activity(component, name, step, *, hz, period, inputs, deadline, max_cycles, on_miss, on_stale,
-              budget, on_stuck):
+              budget, on_stuck, on_daemon_lost=None):
     _lib.text(name, 'the name of the activity')
     ports, count = _ports(step, inputs)
-    schedule = _schedule(hz, period, deadline, max_cycles, budget, on_stuck)
+    schedule = _schedule(hz, period, deadline, max_cycles, budget, on_stuck, on_daemon_lost)
     if on_miss is not None:
         schedule.on_miss, schedule.miss_after, schedule.miss_within = _reaction(on_miss, 'on_miss', 2)
     if on_stale is not None:
@@ -2990,7 +3006,7 @@ def _activity(component, name, step, *, hz, period, inputs, deadline, max_cycles
 
 
 def activity(name, step, *, hz=None, period=None, inputs=(), deadline=None, max_cycles=None,
-             on_miss=None, on_stale=None, budget=None, on_stuck=None):
+             on_miss=None, on_stale=None, budget=None, on_stuck=None, on_daemon_lost=None):
     """An activity of the component of the process (D-124): for a program of ROS 2 that takes
     from CROM a schedule, a deadline, reactions and ``crom ps`` without making a component.
     The component of the process is called as the program and ROS 2 does not see it; CROM
@@ -3001,7 +3017,7 @@ def activity(name, step, *, hz=None, period=None, inputs=(), deadline=None, max_
     """
     return _activity(None, name, step, hz=hz, period=period, inputs=inputs, deadline=deadline,
                      max_cycles=max_cycles, on_miss=on_miss, on_stale=on_stale, budget=budget,
-                     on_stuck=on_stuck)
+                     on_stuck=on_stuck, on_daemon_lost=on_daemon_lost)
 
 
 def now():

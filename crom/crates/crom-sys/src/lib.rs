@@ -48,7 +48,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 28;
+pub const ABI_VERSION: u32 = 29;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -1510,6 +1510,11 @@ pub struct crom_schedule_t {
     pub stuck_after_ns: i64,
     /// What a stuck step does: `CROM_STUCK_WARN` (zero) or `CROM_STUCK_EXIT`.
     pub on_stuck: i32,
+    /// What to do when the daemon of the domain is gone for `daemon_lost_after_ns`, once it
+    /// was seen (Aud-9): a `CROM_MISS_` value; warn (zero) says it once.
+    pub on_daemon_lost: i32,
+    /// See `on_daemon_lost`, in nanoseconds; zero: 3 s. At least 500 ms.
+    pub daemon_lost_after_ns: i64,
 }
 
 /// A stuck step is said, once (D-104).
@@ -1592,6 +1597,8 @@ pub const CROM_STOP_DEADLINE_MISSED: i32 = 4;
 pub const CROM_STOP_STALE: i32 = 5;
 /// Another activity of the same run ended, and the run ended with it.
 pub const CROM_STOP_TOGETHER: i32 = 6;
+/// The daemon of the domain was gone, and the schedule said to stop.
+pub const CROM_STOP_DAEMON_LOST: i32 = 7;
 
 /// What `crom_cycle_begin` found.
 #[repr(C)]
@@ -1702,6 +1709,7 @@ fn stop_code(stop: Stop) -> i32 {
         Stop::DeadlineMissed => CROM_STOP_DEADLINE_MISSED,
         Stop::Stale => CROM_STOP_STALE,
         Stop::Together => CROM_STOP_TOGETHER,
+        Stop::DaemonLost => CROM_STOP_DAEMON_LOST,
     }
 }
 
@@ -1782,6 +1790,8 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
         budget_ns,
         stuck_after_ns,
         on_stuck,
+        on_daemon_lost,
+        daemon_lost_after_ns,
     ) = unsafe {
         (
             std::ptr::addr_of!((*schedule).start_state).read(),
@@ -1801,6 +1811,8 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
             std::ptr::addr_of!((*schedule).budget_ns).read(),
             std::ptr::addr_of!((*schedule).stuck_after_ns).read(),
             std::ptr::addr_of!((*schedule).on_stuck).read(),
+            std::ptr::addr_of!((*schedule).on_daemon_lost).read(),
+            std::ptr::addr_of!((*schedule).daemon_lost_after_ns).read(),
         )
     };
     if managed > 1 {
@@ -1868,6 +1880,13 @@ unsafe fn schedule_of(schedule: *const crom_schedule_t) -> Result<Schedule, Fail
     if on_stale != CROM_MISS_WARN || stale_after != 0 {
         built = built.on_stale(miss_of(on_stale, "on_stale")?, stale_after);
     }
+    // Zeroes: warn, after the default time.
+    let lost_after = match daemon_lost_after_ns {
+        0 => crom::DAEMON_LOST_AFTER,
+        a if a > 0 => Duration::from_nanos(a.unsigned_abs()),
+        _ => return Err(argument("schedule: daemon_lost_after_ns is negative")),
+    };
+    built = built.on_daemon_lost(miss_of(on_daemon_lost, "on_daemon_lost")?, lost_after);
     built.validate()?;
     Ok(built)
 }
@@ -4217,6 +4236,8 @@ fn schedule_with(period: Duration) -> crom_schedule_t {
         budget_ns: 0,
         stuck_after_ns: 0,
         on_stuck: CROM_STUCK_WARN,
+        on_daemon_lost: CROM_MISS_WARN,
+        daemon_lost_after_ns: 0,
     }
 }
 

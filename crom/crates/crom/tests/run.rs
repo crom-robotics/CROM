@@ -15,7 +15,7 @@
 //! The cycle of a component: rate, picture of the inputs, freshness contracts and monitors.
 
 use crom::{
-    Component, Domain, Error, Message, MessageError, Options, Port, Realtime, RunReport, Schedule, Sequence, Stop,
+    Component, Domain, Error, Message, MessageError, Miss, Options, Port, Realtime, RunReport, Schedule, Sequence, Stop,
 };
 use crom_idl::MemorySource;
 use std::path::PathBuf;
@@ -345,6 +345,57 @@ fn without_valid_for_a_message_is_good_for_ever() {
     zero.set(&text("kept")).unwrap();
     std::thread::sleep(Duration::from_millis(30));
     assert_eq!(read.get().unwrap(), Some(&text("kept")));
+}
+
+#[test]
+fn a_cycle_reacts_when_the_daemon_it_saw_is_gone() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    std::fs::create_dir_all(&t.dir).unwrap();
+    // The daemon of the domain, as its beat says: there for half a second, then gone.
+    let watch = std::sync::Arc::new(crom_shm::lifeline::Watch::create(&t.dir).unwrap());
+    let beating = std::sync::Arc::new(AtomicBool::new(true));
+    let (w, b) = (watch.clone(), beating.clone());
+    let beater = std::thread::spawn(move || {
+        while b.load(Ordering::SeqCst) {
+            w.beat();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let stopper = {
+        let b = beating.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            b.store(false, Ordering::SeqCst);
+        })
+    };
+    let started = Instant::now();
+    let schedule = every(10).max_cycles(1000).on_daemon_lost(Miss::Stop, Duration::from_millis(500));
+    let report = c.run(schedule, (), |_, ()| Ok(())).unwrap();
+    // A second after its last beat it is not believed, and half a second after that it is gone.
+    assert_eq!(report.stop, Stop::DaemonLost, "{report:?}");
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(1800) && took < Duration::from_secs(6), "{took:?}");
+    stopper.join().unwrap();
+    beater.join().unwrap();
+
+    // Back, it is seen again; a short silence is nothing.
+    watch.beat();
+    let report =
+        c.run(every(10).max_cycles(30).on_daemon_lost(Miss::Stop, Duration::from_secs(5)), (), |_, ()| Ok(())).unwrap();
+    assert_eq!(report.stop, Stop::MaxCycles);
+}
+
+#[test]
+fn a_cycle_without_a_daemon_from_the_start_says_nothing_of_it() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let schedule = every(10).max_cycles(250).on_daemon_lost(Miss::Stop, Duration::from_millis(500));
+    let report = c.run(schedule, (), |_, ()| Ok(())).unwrap();
+    assert_eq!(report.stop, Stop::MaxCycles, "never seen, never lost: {report:?}");
+    // Shorter than its beat can tell: refused, saying the least.
+    let e = c.run(every(10).on_daemon_lost(Miss::Warn, Duration::from_millis(100)), (), |_, ()| Ok(())).unwrap_err();
+    assert!(e.to_string().contains("on_daemon_lost"), "{e}");
 }
 
 #[test]

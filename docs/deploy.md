@@ -126,6 +126,14 @@ at or above the threads of the network interrupts (50 under PREEMPT_RT), or at o
 component of its machine that runs in real time. `crom doctor` checks that the user may use
 the priority and the niceness asked for, the daemon's too.
 
+systemd watches the daemon (`Type=notify`, `WatchdogSec=15` in its unit). `cromd` says it
+is ready once it serves, and that it is alive only while its threads (control, modes,
+restarts, black box, lifelines) answer: it asks each of them every five seconds, waking it
+only then, and one that answered neither of the last two questions, unless it is busy with
+something that has its own deadline (a change of mode, a restart), is stuck. Its log says
+which; systemd kills it and starts it again. The components see it go, and say it, or react
+as their schedule says (`on_daemon_lost`, [features](features.md#when-the-daemon-is-gone)).
+
 Then `crom check` asks every process what it declares (`CROM_DESCRIBE`, see
 [features](features.md#checked-before-it-runs)) and says whether they fit together: who
 writes what is read, types, freshness, chains. `crom deploy check` and `crom deploy` run it.

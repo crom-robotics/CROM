@@ -1,4 +1,4 @@
-abi 28
+abi 29
 crom_options_t 40 8
 crom_options_t.capacity 0 8
 crom_options_t.max_readers 8 4
@@ -54,7 +54,7 @@ crom_mode_event_t.phase 40 4
 crom_mode_event_t.took_ns 48 8
 crom_mode_event_t.detail 56 8
 crom_mode_event_t.detail_count 64 8
-crom_schedule_t 88 8
+crom_schedule_t 96 8
 crom_schedule_t.period_ns 0 8
 crom_schedule_t.deadline_ns 8 8
 crom_schedule_t.max_cycles 16 8
@@ -72,6 +72,8 @@ crom_schedule_t.stale_after 60 4
 crom_schedule_t.budget_ns 64 8
 crom_schedule_t.stuck_after_ns 72 8
 crom_schedule_t.on_stuck 80 4
+crom_schedule_t.on_daemon_lost 84 4
+crom_schedule_t.daemon_lost_after_ns 88 8
 crom_tick_t 40 8
 crom_tick_t.kind 0 4
 crom_tick_t.stop 4 4

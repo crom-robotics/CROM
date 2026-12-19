@@ -882,7 +882,14 @@ fn schedules_are_built_and_checked_by_the_core() {
         assert_eq!(checked(&|s| (s.on_stale, s.stale_after) = (CROM_MISS_STOP, 5)), CROM_OK);
         assert_eq!(checked(&|s| s.deadline_ns = 500_000), CROM_OK);
         assert_eq!(checked(&|s| s.max_cycles = 7), CROM_OK);
+        // The daemon gone (Aud-9): zeroes are a warning after 3 s.
+        assert_eq!((good.on_daemon_lost, good.daemon_lost_after_ns), (CROM_MISS_WARN, 0));
+        assert_eq!(checked(&|s| (s.on_daemon_lost, s.daemon_lost_after_ns) = (CROM_MISS_STOP, 0)), CROM_OK);
+        assert_eq!(checked(&|s| (s.on_daemon_lost, s.daemon_lost_after_ns) = (CROM_MISS_STOP, 2_000_000_000)), CROM_OK);
         for (what, code) in [
+            ("daemon lost after 100 ms", checked(&|s| s.daemon_lost_after_ns = 100_000_000)),
+            ("daemon lost after a negative time", checked(&|s| s.daemon_lost_after_ns = -1)),
+            ("no such reaction to the daemon", checked(&|s| s.on_daemon_lost = 99)),
             ("on_miss 4 in 3", checked(&|s| (s.on_miss, s.miss_after, s.miss_within) = (CROM_MISS_STOP, 4, 3))),
             ("on_miss in 65", checked(&|s| (s.on_miss, s.miss_after, s.miss_within) = (CROM_MISS_STOP, 1, 65))),
             ("on_miss stop with zeroes", checked(&|s| s.on_miss = CROM_MISS_STOP)),

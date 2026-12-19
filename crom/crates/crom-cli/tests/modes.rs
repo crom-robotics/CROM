@@ -353,6 +353,23 @@ fn cromd_gives_the_domain_its_modes_before_anything_or_does_not_run() {
     let _ = child.wait();
     assert_eq!(crom::modes::Table::read(&domain).unwrap(), Some(table));
     assert!(status.missing.iter().any(|m| m.contains("not running")), "{status:?}");
+    // The daemon is gone (Aud-9): a change asked now fails at once, saying why, instead of
+    // waiting for an answer that never comes; from a program and as crom mode set does.
+    let asked = Instant::now();
+    let e = crom::modes::set_and_wait(&domain, None, "degraded", "test", None).unwrap_err();
+    assert!(e.contains("no daemon to take it"), "{e}");
+    let asker = crom::Component::builder("asker").domain(domain.clone()).build().unwrap();
+    let request = asker.modes().unwrap().set("degraded");
+    let failed = loop {
+        match request.outcome() {
+            Err(e) => break e.to_string(),
+            Ok(Some(done)) => panic!("an answer from nobody: {done:?}"),
+            Ok(None) => {}
+        }
+        assert!(asked.elapsed() < Duration::from_secs(2), "no answer, and no failure either");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(failed.contains("no daemon to take it"), "{failed}");
     // What cannot be read stops it, said.
     std::fs::write(&file, "mode\ta\nlost\t/x\ta\n").unwrap();
     for args in [vec!["--modes", file.to_str().unwrap()], vec!["--modes", "/nowhere"], vec!["--modes"]] {

@@ -287,6 +287,11 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
   and `Crom.Fault` runs the error processing of ROS 2 (the transition `Error`).
   `On_Stale` and `Stale_After` do the same after that many cycles in a row held by a stale
   input. A run stopped this way ends with `By_Deadline_Missed` or `By_Stale`.
+- **The daemon gone.** The modes, the restarts, the network and what cleans up after a process
+  that died are kept by `cromd`; without it a cycle goes on, and says it once, when the
+  daemon has been gone for 3 s (after it was seen: a program without a daemon from the
+  start, while developing, says nothing), and once more when it is back. `On_Daemon_Lost => Crom.Stop, Daemon_Lost_After => 2.0` reacts as the others, and
+  stops with `By_Daemon_Lost` (`watchdog_ada daemon` in the examples).
 - **A budget.** `Budget => 0.005` says the step takes at most that (at most the deadline):
   `crom check` uses it to prove the real-time cycles of a machine fit in its processors,
   and a step that takes longer is counted (`Report.Budget_Overruns`) and said.

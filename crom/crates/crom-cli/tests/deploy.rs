@@ -520,9 +520,17 @@ fn the_daemon_is_scheduled_as_the_file_says_and_the_doctor_checks_it_too() {
     let c = &s.machines[0].cromd;
     assert_eq!((c.realtime, c.nice, c.cpus.clone(), c.memory), (Some(40), None, vec![0, 5], Some(256 << 20)));
     let unit = units::cromd_unit(&s, &s.machines[0]);
-    for line in
-        ["CPUSchedulingPolicy=fifo", "CPUSchedulingPriority=40", "LimitRTPRIO=40", "CPUAffinity=0 5", "MemoryMax=256M"]
-    {
+    for line in [
+        "CPUSchedulingPolicy=fifo",
+        "CPUSchedulingPriority=40",
+        "LimitRTPRIO=40",
+        "CPUAffinity=0 5",
+        "MemoryMax=256M",
+        // It says when it is up, and systemd starts it again if it stops answering (Aud-9).
+        "Type=notify",
+        "NotifyAccess=main",
+        "WatchdogSec=15",
+    ] {
         assert!(unit.lines().any(|l| l == line), "no '{line}' in\n{unit}");
     }
     assert!(deploy::summary(&s).contains("  cromd: realtime 40; cpus 0,5; memory 256M\n"), "{}", deploy::summary(&s));

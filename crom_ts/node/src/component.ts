@@ -68,6 +68,8 @@ const Schedule = koffi.struct('crom_schedule_t', {
   budget_ns: 'int64_t',
   stuck_after_ns: 'int64_t',
   on_stuck: 'int32_t',
+  on_daemon_lost: 'int32_t',
+  daemon_lost_after_ns: 'int64_t',
 });
 const Tick = koffi.struct('crom_tick_t', {
   kind: 'int32_t',

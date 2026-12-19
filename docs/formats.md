@@ -94,6 +94,7 @@ version always has its line here: a test of `crom-sys` compares it with the head
 
 | ABI | What changed |
 |---|---|
+| 29 | `crom_schedule_t.on_daemon_lost` and `daemon_lost_after_ns`: what the cycles do when the daemon of the domain is gone, and `CROM_STOP_DAEMON_LOST` (Aud-9) |
 | 28 | `crom_options_t.valid_for_ns`: how long each message of an output is good for after it is published, and `crom_in_expired`, whether a value a binding keeps is past it (Aud-8) |
 | 27 | starting and stopping a program (D-129): `crom_init`, `crom_ok`, `crom_shutdown`, `crom_why`; `crom_shutdown_requested`, `crom_shutdown_request` and `crom_shutdown_take_signals` are gone |
 | 26 | the clock of the domain from outside: `crom_clock_pin`, `crom_clock_pinned`, `crom_clock_restart` |

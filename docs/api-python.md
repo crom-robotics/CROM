@@ -235,6 +235,11 @@ report = component.run(step, hz=20.0, inputs=[scan])
   of ROS 2 (`on_transition` gets `'error'`: accepted, unconfigured; refused, finalized).
   `on_stale=('stop', n)` does the same after `n` cycles in a row held by a stale input. A
   run stopped this way ends with `Stop.DEADLINE_MISSED` or `Stop.STALE`.
+- **The daemon gone.** The modes, the restarts, the network and what cleans up after a process
+  that died are kept by `cromd`; without it a cycle goes on, and says it once, when the
+  daemon has been gone for 3 s (after it was seen: a program without a daemon from the
+  start, while developing, says nothing), and once more when it is back. `on_daemon_lost=('stop', 2.0)` reacts as the others, and stops with
+  `Stop.DAEMON_LOST` (`watchdog_py daemon` in the examples).
 - **A budget.** `budget=0.005` says the step takes at most that: `crom check` counts on it,
   and a step that takes longer is counted (`report.budget_overruns`) and said. Python is
   never real time, so here it is a note for the check, not a guarantee.

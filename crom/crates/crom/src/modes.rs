@@ -842,9 +842,16 @@ impl Shared {
                 sent.push((key, send(&self.domain, machine.as_deref(), &mode, &by)));
             }
             let mut ended = Vec::new();
+            let mut gone = Vec::new();
+            let here = crate::remote::machine_label(None);
             for (key, host, number, mode) in pending {
                 let status = self.status_of(&host);
-                ended.push((key, outcome(status.as_ref(), &mode, number)));
+                let done = outcome(status.as_ref(), &mode, number);
+                // Its daemon went away before it answered: it never will (Aud-9).
+                if done.is_none() && host == here && !daemon_here(&self.domain) {
+                    gone.push(key);
+                }
+                ended.push((key, done));
             }
             work = self.work.lock().unwrap_or_else(|e| e.into_inner());
             for (key, result) in sent {
@@ -858,6 +865,11 @@ impl Shared {
             for (key, done) in ended {
                 if let (Some(s), Some(done)) = (work.sent.get_mut(&key), done) {
                     s.outcome = Some(done);
+                }
+            }
+            for key in gone {
+                if let Some(s) = work.sent.get_mut(&key) {
+                    s.failed = Some(NO_DAEMON.to_string());
                 }
             }
             // Followed every 50 ms until it ends: a change takes what its mode says.
@@ -898,10 +910,22 @@ pub fn send(domain: &Domain, machine: Option<&str>, mode: &str, by: &str) -> Res
                 let names: Vec<&str> = table.modes.iter().map(|m| m.name.as_str()).collect();
                 return Err(format!("no mode '{mode}' (there are: {})", names.join(", ")));
             }
+            // Nobody would take it: said now, not by a wait that never ends (Aud-9).
+            if !daemon_here(domain) {
+                return Err(NO_DAEMON.to_string());
+            }
             ask(domain, mode, by).map(|n| (host, n))
         }
         _ => crate::remote::mode_set(domain, machine, mode, by),
     }
+}
+
+// What a request is told when the daemon of its machine, which keeps the modes, is not there.
+const NO_DAEMON: &str = "no daemon to take it: the modes are kept by cromd, which is not running";
+
+// Whether the daemon of `domain` runs on this machine (it holds its lock).
+fn daemon_here(domain: &Domain) -> bool {
+    crom_shm::FileLock::is_held(&domain.daemon_lock()).unwrap_or(false)
 }
 
 /// The modes of machine `host` as its daemon says them: read here if it is this machine.
@@ -937,6 +961,9 @@ pub fn set_and_wait(
         });
         if start.elapsed() >= patience {
             return Err(format!("{mode}: not reached in {} ms", patience.as_millis()));
+        }
+        if here && !daemon_here(domain) {
+            return Err(format!("{mode}: {NO_DAEMON}"));
         }
         std::thread::sleep(Duration::from_millis(if here { 20 } else { 100 }));
     }

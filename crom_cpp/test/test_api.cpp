@@ -1398,6 +1398,15 @@ TEST(Run, reactions_to_missed_deadlines_and_stale_inputs)
   EXPECT_EQ(status_of([] {every(1ms).on_miss(crom::Miss::Stop, 0, 1);}), crom::Status::Argument);
   EXPECT_EQ(status_of([] {every(1ms).on_miss(crom::Miss::Stop, 1, 65);}), crom::Status::Argument);
   EXPECT_EQ(status_of([] {every(1ms).on_stale(crom::Miss::Stop, 0);}), crom::Status::Argument);
+  // The daemon gone (Aud-9): shorter than its beat can tell, refused.
+  EXPECT_EQ(status_of([] {every(1ms).on_daemon_lost(crom::Miss::Stop, 100ms);}), crom::Status::Argument);
+  EXPECT_EQ(static_cast<int>(crom::Stop::DaemonLost), CROM_STOP_DAEMON_LOST);
+  {
+    // Never seen, never lost: the run ends as it was told.
+    auto quiet = component.run(
+      every(1ms).on_daemon_lost(crom::Miss::Stop, 2s).max_cycles(20), crom::Inputs(), [](crom::Cycle &) {});
+    EXPECT_EQ(quiet.stop, crom::Stop::MaxCycles);
+  }
 
   // Stop after two misses in the last three cycles.
   int steps = 0;
@@ -2994,10 +3003,16 @@ TEST(Api, the_modes_of_the_system_from_a_program)
   EXPECT_EQ(modes.names(), (std::vector<std::string>{"nominal", "safe_stop"}));
   EXPECT_FALSE(modes.status().has_value());
   EXPECT_FALSE(modes.current().has_value());
-  // Asked: nobody takes it, so it stays a change being made; never waiting.
+  // Asked: no daemon takes it, and it fails at once, saying so (Aud-9); never waiting.
   auto request = modes.set("safe_stop");
   std::this_thread::sleep_for(300ms);
-  EXPECT_FALSE(request.outcome().has_value());
+  try {
+    (void)request.outcome();
+    ADD_FAILURE() << "an outcome without a daemon";
+  } catch (const crom::Error & e) {
+    EXPECT_EQ(e.status(), crom::Status::Mode);
+    EXPECT_NE(std::string(e.what()).find("no daemon to take it"), std::string::npos) << e.what();
+  }
   EXPECT_EQ(status_of([&] {request.wait(200ms);}), crom::Status::Mode);
   // A mode there is not: said by its request.
   auto wrong = modes.set("flying");

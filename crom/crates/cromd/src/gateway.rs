@@ -411,7 +411,10 @@ impl Gateway {
             orphans: BTreeSet::new(),
         };
         let control = crom_shm::Worker::spawn("cromd-control", move |stop_flag| {
+            // An essential thread: it looks at least every scan period, and answers then (Aud-9).
+            let pulse = crate::health::register("control", || {});
             while !stop_flag.stopped() {
+                pulse.answer();
                 // Read before looking: what rings while it looks is not missed.
                 let seen = news.daemon_bell();
                 state.tick();

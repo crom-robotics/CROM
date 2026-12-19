@@ -83,8 +83,11 @@ impl Manager {
         );
         let (kept, woken, shared) = (table.clone(), wake.clone(), supervision.clone());
         let worker = crom_shm::Worker::spawn("cromd-modes", move |_| {
+            // An essential thread: it answers the watchdog in its loop (Aud-9).
+            let poked = woken.clone();
+            let pulse = crate::health::register("modes", move || poked.poke());
             match Keeper::new(domain, kept, &name, woken, voice.clone(), shared) {
-                Ok(mut keeper) => keeper.run(),
+                Ok(mut keeper) => keeper.run(&pulse),
                 Err(e) => voice.say(crom::blackbox::Kind::Mode, crom::Level::Error, &format!("cannot keep them: {e}")),
             }
         })
@@ -143,6 +146,8 @@ struct Keeper {
     settled: Instant,
     status: Status,
     watched: BTreeMap<String, Watched>,
+    // What it answers the watchdog with (Aud-9): busy while a change waits for its components.
+    pulse: Option<Arc<crate::health::Pulse>>,
     voice: crate::blackbox::Voice,
     // What it shares with the restarts of the machine (D-112).
     supervision: Arc<crate::supervise::Shared>,
@@ -188,6 +193,7 @@ impl Keeper {
             .ok();
         let epoch = crom_shm::Epoch::open(domain.shm_dir()).ok();
         Ok(Keeper {
+            pulse: None,
             domain,
             table,
             wake,
@@ -209,10 +215,12 @@ impl Keeper {
         self.wake.stop.load(Ordering::SeqCst)
     }
 
-    fn run(&mut self) {
+    fn run(&mut self, pulse: &crate::health::Registered) {
+        self.pulse = Some(pulse.pulse());
         let initial = self.table.initial.clone();
         self.go(&initial, "start".into());
         while !self.stopped() {
+            pulse.answer();
             if let Some(request) = self.asked() {
                 self.status.number = request.number;
                 self.status.how = None;
@@ -392,8 +400,13 @@ impl Keeper {
         self.supervision.want(Some(Vec::new()));
         let result = {
             let supervision = self.supervision.clone();
-            let _one_at_a_time = supervision.act();
-            self.change(to, started + self.table.within)
+            // Bounded by its own deadline: not stuck while it waits for its components.
+            let _one_at_a_time = supervision.act(self.table.within, self.pulse.as_deref());
+            let changed = self.change(to, started + self.table.within);
+            if let Some(pulse) = &self.pulse {
+                pulse.done();
+            }
+            changed
         };
         let took = started.elapsed();
         if let Some(trace) = &self.trace {

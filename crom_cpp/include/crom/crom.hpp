@@ -1895,6 +1895,17 @@ public:
     return checked(next);
   }
 
+  /// What to do when the daemon of the domain (cromd) is gone for `after`, once it was seen:
+  /// the modes, the restarts and the network go with it. By default Miss::Warn after 3 s,
+  /// said once, and once more when it is back. Miss::Stop ends with Stop::DaemonLost.
+  Schedule & on_daemon_lost(Miss miss, std::chrono::nanoseconds after = std::chrono::seconds(3))
+  {
+    auto next = c_;
+    next.on_daemon_lost = static_cast<std::int32_t>(miss);
+    next.daemon_lost_after_ns = after.count();
+    return checked(next);
+  }
+
   /// How long the step takes at most (its budget): what `crom check` counts on to say,
   /// before anything runs, whether the cycles of a machine fit in its processors. A step
   /// that takes longer is counted (RunReport::budget_overruns) and said. More than zero, at
@@ -2187,6 +2198,9 @@ enum class Stop
   Stale = CROM_STOP_STALE,
   /// Another activity of the same run ended, and the run ended with it.
   Together = CROM_STOP_TOGETHER,
+  /// The daemon of the domain was gone as long as Schedule::on_daemon_lost() allows, with
+  /// Miss::Stop.
+  DaemonLost = CROM_STOP_DAEMON_LOST,
 };
 
 /// What happened during a run.

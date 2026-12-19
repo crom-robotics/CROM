@@ -379,6 +379,31 @@ pub struct Schedule {
     // and when inputs are stale `after` cycles in a row.
     miss: (Miss, u32, u32),
     stale: Option<(Miss, u32)>,
+    // What to do when the daemon of the domain is gone for this long (Aud-9).
+    daemon_lost: (Miss, Duration),
+}
+
+/// How long the daemon may be silent before the cycles say it is gone, unless the schedule
+/// says otherwise ([`Schedule::on_daemon_lost`]).
+pub const DAEMON_LOST_AFTER: Duration = Duration::from_secs(3);
+
+/// The shortest time [`Schedule::on_daemon_lost`] accepts. The daemon beats every 400 ms and a
+/// beat is believed for a second: it is said gone that second after its last beat, and
+/// this long after that.
+pub const DAEMON_LOST_AT_LEAST: Duration = Duration::from_millis(500);
+
+// How often a cycle tries to find the page of a daemon that was not there yet.
+const DAEMON_LOOK_EVERY: Duration = Duration::from_secs(2);
+
+// What a cycle knows of the daemon of its domain (Aud-9).
+#[derive(Debug, Default)]
+struct DaemonWatch {
+    base: Option<std::path::PathBuf>,
+    view: Option<crom_shm::lifeline::WatchView>,
+    tried: Option<Instant>,
+    seen: bool,
+    silent_since: Option<Instant>,
+    said_lost: bool,
 }
 
 /// How often, at most, the cycles say they missed their deadline.
@@ -422,6 +447,12 @@ impl Schedule {
         if let Some((_, 0)) = self.stale {
             return Err(wrong("on_stale: after 0 cycles makes no sense: at least 1".into()));
         }
+        if self.daemon_lost.1 < DAEMON_LOST_AT_LEAST {
+            return Err(wrong(format!(
+                "on_daemon_lost: after {:?} is shorter than the daemon beats: at least {:?}",
+                self.daemon_lost.1, DAEMON_LOST_AT_LEAST
+            )));
+        }
         if self.max_cycles == Some(0) {
             return Err(wrong("max_cycles: zero cycles makes no sense: at least 1".into()));
         }
@@ -461,6 +492,7 @@ impl Schedule {
             lifecycle_services: None,
             miss: (Miss::Warn, 1, 1),
             stale: None,
+            daemon_lost: (Miss::Warn, DAEMON_LOST_AFTER),
         })
     }
 
@@ -485,6 +517,17 @@ impl Schedule {
     /// says it, at most every ten seconds.
     pub fn on_stale(mut self, miss: Miss, after: u32) -> Self {
         self.stale = Some((miss, after));
+        self
+    }
+
+    /// What to do when the daemon of the domain (`cromd`) is gone for `after` (Aud-9): the
+    /// modes, the restarts, the network and what cleans up after a process that died go with
+    /// it. By default [`Miss::Warn`] after [`DAEMON_LOST_AFTER`]: said once when it goes, and
+    /// once when it comes back. Only once it was seen: a program that runs without a daemon
+    /// from the start (while developing) says nothing. Looked at between cycles, without a
+    /// system call.
+    pub fn on_daemon_lost(mut self, miss: Miss, after: Duration) -> Self {
+        self.daemon_lost = (miss, after);
         self
     }
 
@@ -751,6 +794,8 @@ pub enum Stop {
     Stale,
     /// Another activity of the same [`crate::run`] ended, and the run ends with it (D-87).
     Together,
+    /// The daemon of the domain was gone, and [`Schedule::on_daemon_lost`] said to stop.
+    DaemonLost,
 }
 
 /// What the cycles of a component do when they keep missing their deadline, or when an
@@ -968,6 +1013,8 @@ pub struct Cycle {
     // cycle, cause) changed in a step and is still to be told (D-118): told once the step ends.
     daemon_bell: Option<Arc<crom_shm::Epoch>>,
     health_untold: bool,
+    // Whether the daemon of the domain is there (Aud-9): its beat, once it was seen.
+    daemon: DaemonWatch,
     // What its cycles were doing when its page was last written (CYCLE_RUNNING...).
     published: std::cell::Cell<u64>,
 }
@@ -1130,6 +1177,7 @@ impl Cycle {
             watched: None,
             reaction: None,
             daemon_bell: None,
+            daemon: DaemonWatch::default(),
             health_untold: false,
             published: std::cell::Cell::new(CYCLE_RUNNING),
         })
@@ -1250,6 +1298,7 @@ impl Cycle {
             StatusWriter::create_with(&component.domain().status_dir(), &name, Some(&initial)).map_err(Error::Shm)?;
         cycle.status = Some(Arc::new(writer));
         cycle.daemon_bell = crate::record::bell(component.domain().shm_dir());
+        cycle.daemon.base = Some(component.domain().shm_dir().to_path_buf());
         // What the schedule of the system makes of it, said where crom ps shows the role.
         if let Some(planned) = &cycle.planned {
             cycle.set_role(&planned.describe());
@@ -1382,11 +1431,55 @@ impl Cycle {
         }
         self.idled = true;
         let started = Instant::now();
+        self.watch_daemon();
         ports.each(&mut |port| port.between_cycles());
         let took = started.elapsed();
         self.idle_cost = took.max(self.idle_cost.saturating_mul(7) / 8);
         self.idle_done = Instant::now();
         true
+    }
+
+    // Whether the daemon of the domain is still there (Aud-9): its beat in shared memory,
+    // read without a system call. Said when it goes (after the schedule's time) and when it
+    // comes back; a reaction other than a warning acts as on a stale input.
+    fn watch_daemon(&mut self) {
+        let Some(base) = &self.daemon.base else { return };
+        if self.daemon.view.is_none() {
+            // Opening is a system call: tried at most every few seconds, until it is there.
+            if self.daemon.tried.is_some_and(|at| at.elapsed() < DAEMON_LOOK_EVERY) {
+                return;
+            }
+            self.daemon.tried = Some(Instant::now());
+            self.daemon.view = crom_shm::lifeline::WatchView::open(base);
+        }
+        let Some(view) = &self.daemon.view else { return };
+        let (miss, after) = self.schedule.daemon_lost;
+        if view.fresh() {
+            if self.daemon.said_lost {
+                self.say(Kind::Reaction, crate::log::Level::Info, "the daemon of the domain is back");
+            }
+            self.daemon.seen = true;
+            self.daemon.silent_since = None;
+            self.daemon.said_lost = false;
+            return;
+        }
+        if !self.daemon.seen {
+            return;
+        }
+        let since = *self.daemon.silent_since.get_or_insert_with(Instant::now);
+        if self.daemon.said_lost || since.elapsed() < after {
+            return;
+        }
+        self.daemon.said_lost = true;
+        let cause = line(format_args!(
+            "the daemon of the domain is gone for {}: no modes, restarts or network until it is back",
+            crom_core::units::DurationText(after)
+        ));
+        if miss == Miss::Warn {
+            self.say(Kind::Reaction, crate::log::Level::Warn, cause.as_str());
+        } else if self.state == State::Active && self.reaction.is_none() {
+            self.react(miss, cause.as_str(), Stop::DaemonLost);
+        }
     }
 
     // When a schedule starts afresh: now, or in an order at its place in the next period

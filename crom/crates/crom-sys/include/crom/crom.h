@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 28u
+#define CROM_ABI_VERSION 29u
 
 /* Every wait of this interface (`timeout_ns`, `wait_ns`) is from 0 (do not wait) to
  * CROM_WAIT_FOREVER (no limit); a negative one is CROM_ERR_ARGUMENT, never "do not wait". */
@@ -608,6 +608,12 @@ typedef struct crom_schedule_t
   int64_t stuck_after_ns;
   /* What a stuck step does: a crom_stuck_t (zero: say it, once). */
   int32_t on_stuck;
+  /* What to do when the daemon of the domain is gone for daemon_lost_after_ns, once it was
+   * seen: a crom_miss_t (CROM_MISS_WARN, the default, says it once; CROM_MISS_STOP ends with
+   * CROM_STOP_DAEMON_LOST). */
+  int32_t on_daemon_lost;
+  /* See on_daemon_lost; zero: 3 s. At least 500 ms. */
+  int64_t daemon_lost_after_ns;
 } crom_schedule_t;
 
 /* What a step that does not end makes the process do. */
@@ -695,7 +701,9 @@ typedef enum crom_stop_t
   /* An input kept being stale, and the schedule said to stop. */
   CROM_STOP_STALE = 5,
   /* Another activity of the same run ended, and the run ended with it. */
-  CROM_STOP_TOGETHER = 6
+  CROM_STOP_TOGETHER = 6,
+  /* The daemon of the domain was gone, and the schedule said to stop. */
+  CROM_STOP_DAEMON_LOST = 7
 } crom_stop_t;
 
 /* What crom_cycle_begin() found. */

@@ -220,6 +220,19 @@ Deadlines only count on the clock of the system: a simulator or a recording that
 the time says nothing of how late a cycle is. The `watchdog` example shows it in every
 language.
 
+### When the daemon is gone
+
+The modes, the restarts, the network, and what cleans up after a process that died, are
+kept by the daemon of the machine (`cromd`); the data between its components are not, and
+go on without it. A cycle knows the daemon is there by its beat in shared memory, read
+between cycles without a system call: once it saw it, a daemon silent for 3 s is said, once,
+and said again when it is back. `on_daemon_lost` takes the reactions above instead (stop:
+`DaemonLost`). A change of mode asked meanwhile fails at once, saying that there is no
+daemon to take it, instead of waiting for an answer that never comes. Deployed, systemd
+starts the daemon again when it dies, and when it stops answering
+([deploy](deploy.md#the-description-cromsystemyaml)). The `watchdog daemon` example stops
+when its daemon is killed.
+
 ## Events that are not lost
 
 A topic holds its latest value, and that is all a topic of state needs. For events,

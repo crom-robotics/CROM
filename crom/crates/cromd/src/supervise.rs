@@ -23,15 +23,18 @@ use crom::manage::Unmanaged;
 use crom::supervise::{Action, Said, Seen, Table, Watch};
 use crom::Domain;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What the restarts and the modes share: who may take components through transitions now,
 /// what the mode wants at work, and which supervised components are lost.
 #[derive(Default)]
 pub(crate) struct Shared {
     acting: Mutex<()>,
+    // Until when whoever acts now may take (monotonic ns; 0: nobody acts): what one that waits
+    // for it says to the watchdog (Aud-9).
+    acting_until: AtomicU64,
     // The components the mode reached wants active; `None` while there are no modes.
     wanted: Mutex<Option<Vec<String>>>,
     // Why each supervised component is lost (`None`: it is being looked after).
@@ -40,10 +43,34 @@ pub(crate) struct Shared {
     modes: Mutex<Option<Arc<Wake>>>,
 }
 
+/// The turn of whoever acts (see [`Shared::act`]).
+pub(crate) struct Acting<'a> {
+    _guard: MutexGuard<'a, ()>,
+    shared: &'a Shared,
+}
+
+impl Drop for Acting<'_> {
+    fn drop(&mut self) {
+        self.shared.acting_until.store(0, Ordering::Release);
+    }
+}
+
 impl Shared {
-    /// One at a time: whoever holds it takes components through transitions.
-    pub(crate) fn act(&self) -> MutexGuard<'_, ()> {
-        self.acting.lock().unwrap_or_else(|e| e.into_inner())
+    /// One at a time: whoever holds it takes components through transitions, for at most
+    /// `takes`. Its thread is busy for the watchdog meanwhile, and while it waits for the one
+    /// before (Aud-9): until that one's deadline, and then its own.
+    pub(crate) fn act(&self, takes: Duration, pulse: Option<&crate::health::Pulse>) -> Acting<'_> {
+        if let Some(pulse) = pulse {
+            let now = crom_shm::monotonic_now_ns();
+            let before = Duration::from_nanos(self.acting_until.load(Ordering::Acquire).saturating_sub(now));
+            pulse.busy_until(Instant::now() + before + takes);
+        }
+        let guard = self.acting.lock().unwrap_or_else(|e| e.into_inner());
+        self.acting_until.store(crom_shm::monotonic_now_ns().saturating_add(crom_shm::ns_of(takes)), Ordering::Release);
+        if let Some(pulse) = pulse {
+            pulse.busy_until(Instant::now() + takes);
+        }
+        Acting { _guard: guard, shared: self }
     }
 
     /// The modes say which components the mode they reached wants at work (`None`: no modes).
@@ -99,7 +126,11 @@ impl Supervisor {
         let forget = Arc::new(AtomicBool::new(true));
         let (kept, woken, forgets) = (table.clone(), wake.clone(), forget.clone());
         let worker = crom_shm::Worker::spawn("cromd-restart", move |_| {
-            Keeper { domain, shared, voice, wake: woken, watches: watches(&kept), forget: forgets }.run();
+            // An essential thread: it answers the watchdog in its loop (Aud-9).
+            let poked = woken.clone();
+            let pulse = crate::health::register("restarts", move || poked.poke());
+            Keeper { domain, shared, voice, wake: woken, watches: watches(&kept), forget: forgets, pulse: None }
+                .run(&pulse);
         })
         .map_err(|e| format!("cannot start the thread of the restarts: {e}"))?;
         Ok(Supervisor { table, wake, worker: Some(worker), forget })
@@ -140,11 +171,15 @@ struct Keeper {
     wake: Arc<Wake>,
     watches: BTreeMap<String, Watch>,
     forget: Arc<AtomicBool>,
+    // What it answers the watchdog with (Aud-9).
+    pulse: Option<Arc<crate::health::Pulse>>,
 }
 
 impl Keeper {
-    fn run(&mut self) {
+    fn run(&mut self, pulse: &crate::health::Registered) {
+        self.pulse = Some(pulse.pulse());
         while !self.wake.stop.load(Ordering::SeqCst) {
+            pulse.answer();
             self.look();
             let now = Instant::now();
             let limit = self.watches.values().filter_map(|w| w.next(now)).min();
@@ -196,9 +231,12 @@ impl Keeper {
                 Action::Restore(why) => {
                     let grace = watch.policy().grace;
                     let restored = {
-                        let _one_at_a_time = self.shared.act();
+                        let _one_at_a_time = self.shared.act(grace, self.pulse.as_deref());
                         crom::manage::bring_up(&self.domain, &component, Instant::now() + grace, Unmanaged::IsUp)
                     };
+                    if let Some(pulse) = &self.pulse {
+                        pulse.done();
+                    }
                     let watch = self.watches.get_mut(&component).expect("looked at above");
                     match restored {
                         Ok(()) => {

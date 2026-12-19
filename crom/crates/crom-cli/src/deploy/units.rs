@@ -195,6 +195,9 @@ pub fn cromd_unit(system: &System, machine: &Machine) -> String {
          PartOf={target}\n\
          \n\
          [Service]\n\
+         Type=notify\n\
+         NotifyAccess=main\n\
+         WatchdogSec=15\n\
          ExecStart={root}/current/bin/cromd\n\
          Restart=always\n\
          RestartSec=2\n\

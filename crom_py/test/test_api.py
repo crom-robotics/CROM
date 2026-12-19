@@ -1004,6 +1004,15 @@ def test_reactions_to_missed_deadlines_and_stale_inputs(domain):
         assert e.value.status == crom.Status.ARGUMENT, wrong
     with pytest.raises(crom.Error):
         component.run(lambda c: None, period=0.001, on_stale=('stop', 0), handle_signals=False)
+    # The daemon gone (Aud-9): shorter than its beat can tell, or not a reaction, refused.
+    for wrong in (('stop', 0.1), 'crash', ('stop', 1.0, 2), ('stop', -1)):
+        with pytest.raises(crom.Error):
+            component.run(lambda c: None, period=0.001, on_daemon_lost=wrong, handle_signals=False)
+    # Never seen, never lost: the run ends as it was told.
+    quiet = component.run(lambda c: None, period=0.001, max_cycles=20, on_daemon_lost=('stop', 2.0),
+                          handle_signals=False)
+    assert quiet.stop == crom.Stop.MAX_CYCLES
+    assert crom.Stop.DAEMON_LOST == 7
 
     # Stop after two misses in the last three cycles.
     steps = []
@@ -2131,10 +2140,12 @@ def test_the_modes_of_the_system_from_a_program(domain, monkeypatch):
         table.write('mode\tnominal\nactive\tnominal\t/pilot\nmode\tsafe_stop\n')
     assert modes.names() == ['nominal', 'safe_stop']
     assert modes.status() is None and modes.current() is None
-    # Asked: nobody takes it, so it stays a change being made; never waiting.
+    # Asked: no daemon takes it, and it fails at once, saying so (Aud-9); never waiting.
     request = modes.set('safe_stop')
     time.sleep(0.3)
-    assert request.outcome() is None
+    with pytest.raises(crom.Error) as caught:
+        request.outcome()
+    assert caught.value.status == crom.Status.MODE and 'no daemon to take it' in str(caught.value)
     with pytest.raises(crom.Error) as caught:
         request.wait(0.2)
     assert caught.value.status == crom.Status.MODE

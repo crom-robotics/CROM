@@ -108,7 +108,11 @@ impl Archiver {
             stop: stop.clone(),
             voice: voice.clone(),
         };
-        let worker = crom_shm::Worker::spawn("crom-blackbox", move |_| work.run())?;
+        let worker = crom_shm::Worker::spawn("crom-blackbox", move |_| {
+            // An essential thread: it wakes every second anyway, and answers then (Aud-9).
+            let pulse = crate::health::register("black box", || {});
+            work.run(&pulse);
+        })?;
         voice.follow(domain);
         Ok(Archiver { stop, ring, worker: Some(worker), _dir: held })
     }
@@ -149,7 +153,7 @@ struct Work {
 }
 
 impl Work {
-    fn run(mut self) {
+    fn run(mut self, pulse: &crate::health::Registered) {
         let ring = self.ring.clone();
         // Where it was left, unless the ring is not the one it was left in.
         let mut at = ring.archived();
@@ -163,6 +167,7 @@ impl Work {
         // A disk that cannot be written is said as rarely: what it says goes to the box too.
         let mut unwritten = crom::report::Rarely::new(LOST_EVERY);
         loop {
+            pulse.answer();
             let ending = self.stop.load(Ordering::SeqCst);
             let mut wait = EVERY;
             if stuck.is_some() {

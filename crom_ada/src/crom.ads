@@ -291,6 +291,11 @@ package Crom is
       --  deadline, at least a second.
       Stuck_After : Duration := 0.0;
       On_Stuck    : Stuck_Mode := Stuck_Warn;
+      --  What to do when the daemon of the domain (cromd) is gone Daemon_Lost_After, once it
+      --  was seen: the modes, the restarts and the network go with it. Warn (the default) says
+      --  it once, and once more when it is back; Stop ends with By_Daemon_Lost. Zero: 3 s.
+      On_Daemon_Lost    : Miss := Warn;
+      Daemon_Lost_After : Duration := 0.0;
    end record;
 
    --  A schedule of Rate cycles per second: a positive number.
@@ -392,7 +397,8 @@ package Crom is
       By_Finalized,   --  the component (its group) was shut down
       By_Deadline_Missed,  --  On_Miss is Stop, and the deadline was missed that often
       By_Stale,            --  On_Stale is Stop, and an input was stale that long
-      By_Together);        --  another activity of the same run ended
+      By_Together,         --  another activity of the same run ended
+      By_Daemon_Lost);     --  On_Daemon_Lost is Stop, and the daemon was gone that long
 
    --  What happened during a run.
    type Run_Report is record
