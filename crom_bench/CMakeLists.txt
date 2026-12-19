@@ -54,6 +54,8 @@ endforeach()
 
 # And with the Python API: crom_bench_py pub|sub
 install(PROGRAMS py/crom_bench.py DESTINATION lib/${PROJECT_NAME} RENAME crom_bench_py)
+# The limits of the CI and the measures kept, as examples for a robot (Aud-7).
+install(DIRECTORY limits data DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_test REQUIRED)

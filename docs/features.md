@@ -484,6 +484,16 @@ needs less limits the sleep states of its processor (`intel_idle.max_cstate=1`, 
 in the end is the figure on the robot itself, with its own load: `crom_bench_wcet rt 60`
 there.
 
+A measure can be kept and checked. `--save DIR` writes it as a CSV file: the processor,
+the kernel, whether it ran in real time, and a row per primitive in nanoseconds (with
+`--note` to say what load it had). `--limits FILE` compares it with the most each
+primitive may take, a row each (`"set, 64-byte string",20,50`: its 99th percentile and its
+worst in microseconds, either may be empty), and ends with 2 saying what went past them.
+A robot keeps its own limits next to its system. The measures above are kept in
+`crom_bench/data/wcet`, and the CI checks every change against `crom_bench/limits/ci.csv`:
+limits for a shared machine and a debug build, which catch a wait or a system call in the
+path of the data, not microseconds.
+
 Whether the writers of a topic are alive (`has_writer`, `writers`) is known without asking
 the system either. Each process that writes has a word in shared memory that says it died,
 marked by whoever finds out first: the daemon, told by the kernel the moment it happens,

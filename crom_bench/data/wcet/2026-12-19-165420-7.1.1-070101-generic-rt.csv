@@ -1,0 +1,16 @@
+# cpu: Intel(R) Core(TM) Ultra 9 285H
+# kernel: 7.1.1-070101-generic #202606191302 SMP PREEMPT_DYNAMIC Fri Jun 19 13:51:48 UTC 2026
+# realtime: priority 80
+# seconds: 30
+# late_cycles: 0
+# note: laptop, idle, generic kernel
+what,samples,p50_ns,p99_ns,p9999_ns,max_ns
+"set, 64-byte string",300000,139,401,657,7434
+"get, 64-byte string",300000,215,267,433,6890
+"set, 320x240 rgb8 image",300000,3030,5856,6754,33638
+"get, 320x240 rgb8 image",300000,3202,4714,6460,122384
+"late start of a cycle",30000,68987,117095,180879,227597
+"set, 64-byte string, signed",30000,3682,4557,10697,27875
+"get, 64-byte string, signed",30000,1891,2257,5961,27644
+"set, 320x240 rgb8 image, signed",30000,127317,157464,484347,508996
+"get, 320x240 rgb8 image, signed",30000,96416,103287,163964,214081

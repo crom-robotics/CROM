@@ -171,6 +171,110 @@ pub fn micros(d: Duration) -> String {
     format!("{:.1}", d.as_nanos() as f64 / 1000.0)
 }
 
+/// A measure as a CSV file, to keep (Aud-7): what machine and kernel, whether in real time,
+/// for how long, then a row per primitive in nanoseconds. No name of the machine: the files
+/// are kept in a public repository.
+#[must_use]
+pub fn to_csv(m: &Measure, seconds: f64, note: &str) -> String {
+    let cpu = std::fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|info| {
+            info.lines().find_map(|l| {
+                l.strip_prefix("model name").and_then(|r| r.split_once(':')).map(|(_, v)| v.trim().to_string())
+            })
+        })
+        .unwrap_or_else(|| "unknown".into());
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/version")
+        .ok()
+        .zip(std::fs::read_to_string("/proc/sys/kernel/osrelease").ok())
+        .map_or_else(|| "unknown".into(), |(v, r)| format!("{} {}", r.trim(), v.trim()));
+    let mut out = format!("# cpu: {cpu}\n# kernel: {kernel}\n");
+    out += &format!("# realtime: {}\n", m.realtime.map_or("no".into(), |p| format!("priority {p}")));
+    out += &format!("# seconds: {seconds}\n# late_cycles: {}\n", m.late_cycles);
+    if !note.is_empty() {
+        out += &format!("# note: {}\n", note.replace('\n', " "));
+    }
+    out += "what,samples,p50_ns,p99_ns,p9999_ns,max_ns\n";
+    let ns = |d: Duration| d.as_nanos();
+    for r in &m.rows {
+        out += &format!("\"{}\",{},{},{},{},{}\n", r.what, r.samples, ns(r.p50), ns(r.p99), ns(r.p9999), ns(r.max));
+    }
+    out
+}
+
+/// The most a primitive may take, in a limits file: `what,p99_us,max_us`, a row per
+/// primitive (its name in quotes, as it has commas); an empty figure is not looked at.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Limit {
+    /// The primitive, as the measure names it.
+    pub what: String,
+    /// The most its 99th percentile may be.
+    pub p99: Option<Duration>,
+    /// The most its worst may be.
+    pub max: Option<Duration>,
+}
+
+/// Reads a limits file; lines starting with `#` and empty ones are left. An error says the
+/// line.
+pub fn parse_limits(text: &str) -> Result<Vec<Limit>, String> {
+    let mut limits = Vec::new();
+    let mut header = false;
+    for (n, line) in text.lines().enumerate().map(|(i, l)| (i + 1, l.trim())) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if !header {
+            if line != "what,p99_us,max_us" {
+                return Err(format!("line {n}: the first row must be 'what,p99_us,max_us'"));
+            }
+            header = true;
+            continue;
+        }
+        let bad = |why: &str| format!("line {n}: {why}: {line}");
+        let rest = line.strip_prefix('"').ok_or_else(|| bad("the primitive goes in quotes"))?;
+        let (what, rest) = rest.split_once('"').ok_or_else(|| bad("its quotes are not closed"))?;
+        let figures: Vec<&str> =
+            rest.strip_prefix(',').ok_or_else(|| bad("two figures follow it"))?.split(',').collect();
+        let [p99, max] = figures.as_slice() else { return Err(bad("two figures follow it")) };
+        let micros = |text: &str| -> Result<Option<Duration>, String> {
+            match text.trim() {
+                "" => Ok(None),
+                t => t
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .map(|v| Some(Duration::from_nanos((v * 1000.0).round() as u64)))
+                    .ok_or_else(|| bad("a figure is microseconds, more than zero")),
+            }
+        };
+        limits.push(Limit { what: what.to_string(), p99: micros(p99)?, max: micros(max)? });
+    }
+    if !header {
+        return Err("no 'what,p99_us,max_us' row: not a limits file".into());
+    }
+    Ok(limits)
+}
+
+/// What of a measure goes past its limits, a line each; empty if nothing. A limit for a
+/// primitive the measure does not have is one too: a renamed primitive does not turn its
+/// limit off without saying.
+#[must_use]
+pub fn over_limits(m: &Measure, limits: &[Limit]) -> Vec<String> {
+    let mut over = Vec::new();
+    for limit in limits {
+        let Some(row) = m.rows.iter().find(|r| r.what == limit.what) else {
+            over.push(format!("{}: not measured (renamed, or the black box is off?)", limit.what));
+            continue;
+        };
+        for (name, got, most) in [("p99", row.p99, limit.p99), ("max", row.max, limit.max)] {
+            if let Some(most) = most.filter(|most| got > *most) {
+                over.push(format!("{}: {name} {} us, over its limit of {} us", row.what, micros(got), micros(most)));
+            }
+        }
+    }
+    over
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,5 +295,85 @@ mod tests {
         // Signing an image costs: its CRC is of every byte, written and read.
         assert!(m.rows[7].p50 > m.rows[2].p50 && m.rows[8].p50 > m.rows[3].p50, "{:?}", m.rows);
         assert_eq!(micros(Duration::from_nanos(1260)), "1.3");
+        // Within the limits kept for the CI: what would show is a system call, a look at
+        // a file or a wait in the path of the data, not microseconds.
+        let ci = parse_limits(include_str!("../limits/ci.csv")).unwrap();
+        assert_eq!(over_limits(&m, &ci), Vec::<String>::new(), "{:?}", m.rows);
+    }
+
+    fn row(what: &'static str, p99_us: u64, max_us: u64) -> Row {
+        let us = Duration::from_micros;
+        Row { what, samples: 10, p50: us(1), p99: us(p99_us), p9999: us(max_us), max: us(max_us) }
+    }
+
+    fn measure_of(rows: Vec<Row>) -> Measure {
+        Measure { rows, realtime: Some(80), late_cycles: 3 }
+    }
+
+    #[test]
+    fn limits_say_what_goes_past_them_and_nothing_else() {
+        let m = measure_of(vec![row("set, 64-byte string", 5, 40), row("late start of a cycle", 30, 600)]);
+        let limits = parse_limits(
+            "# the laptop\nwhat,p99_us,max_us\n\n\"set, 64-byte string\",10,30\n\"late start of a cycle\",50,\n",
+        )
+        .unwrap();
+        assert_eq!(
+            limits[1],
+            Limit { what: "late start of a cycle".into(), p99: Some(Duration::from_micros(50)), max: None }
+        );
+        // The worst of the string is over; the empty limit of the late start is not looked at.
+        assert_eq!(over_limits(&m, &limits), ["set, 64-byte string: max 40.0 us, over its limit of 30.0 us"]);
+        // Exactly the limit is within it; fractions of a microsecond are kept.
+        let at = parse_limits("what,p99_us,max_us\n\"set, 64-byte string\",5,40\n").unwrap();
+        assert!(over_limits(&m, &at).is_empty());
+        let half = parse_limits("what,p99_us,max_us\n\"set, 64-byte string\",4.5,\n").unwrap();
+        assert_eq!(over_limits(&m, &half), ["set, 64-byte string: p99 5.0 us, over its limit of 4.5 us"]);
+        // A limit for something not measured is said, not forgotten.
+        let gone = parse_limits("what,p99_us,max_us\n\"get, a renamed thing\",1,\n").unwrap();
+        assert!(over_limits(&m, &gone)[0].contains("not measured"));
+    }
+
+    #[test]
+    fn a_limits_file_that_is_wrong_says_its_line() {
+        for (text, says) in [
+            ("", "not a limits file"),
+            ("# only words\n", "not a limits file"),
+            ("what,p99,max\n", "line 1"),
+            ("what,p99_us,max_us\nset, 64-byte string,1,2\n", "line 2: the primitive goes in quotes"),
+            ("what,p99_us,max_us\n\"set,1,2\n", "quotes are not closed"),
+            ("what,p99_us,max_us\n\"set\",1\n", "two figures"),
+            ("what,p99_us,max_us\n\"set\",1,2,3\n", "two figures"),
+            ("what,p99_us,max_us\n\"set\",-1,\n", "more than zero"),
+            ("what,p99_us,max_us\n\"set\",0,\n", "more than zero"),
+            ("what,p99_us,max_us\n\"set\",inf,\n", "more than zero"),
+            ("what,p99_us,max_us\n\"set\",ten,\n", "line 2"),
+        ] {
+            let e = parse_limits(text).unwrap_err();
+            assert!(e.contains(says), "{text:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_kept_measure_has_its_machine_and_a_row_per_primitive() {
+        let m = measure_of(vec![row("set, 64-byte string", 5, 40)]);
+        let csv = to_csv(&m, 60.0, "idle,\nno load");
+        let lines: Vec<&str> = csv.lines().collect();
+        assert!(lines[0].starts_with("# cpu: ") && lines[1].starts_with("# kernel: "), "{csv}");
+        assert_eq!(
+            lines[2..6],
+            ["# realtime: priority 80", "# seconds: 60", "# late_cycles: 3", "# note: idle, no load"]
+        );
+        assert_eq!(lines[6], "what,samples,p50_ns,p99_ns,p9999_ns,max_ns");
+        assert_eq!(lines[7], "\"set, 64-byte string\",10,1000,5000,40000,40000");
+        assert_eq!(lines.len(), 8);
+    }
+
+    #[test]
+    fn the_limits_kept_for_the_ci_are_read_and_name_what_is_measured() {
+        let limits = parse_limits(include_str!("../limits/ci.csv")).unwrap();
+        assert!(!limits.is_empty());
+        for limit in &limits {
+            assert!(WHAT.contains(&limit.what.as_str()), "{limit:?}");
+        }
     }
 }

@@ -1,0 +1,14 @@
+# Limits of crom_bench_wcet in the CI (Aud-7): a debug build, ordinary scheduling, on a shared
+# machine. Only the 99th percentile, some twenty times what a laptop measures in debug (the
+# worst there is noise). They catch a system call that blocks, a look at a file or a wait in
+# the path of the data, not microseconds. The late start of a cycle is not limited: in debug
+# the signed image alone takes the 1 ms of a cycle. A robot keeps its own limits.
+what,p99_us,max_us
+"set, 64-byte string",50,
+"get, 64-byte string",50,
+"set, 320x240 rgb8 image",300,
+"get, 320x240 rgb8 image",300,
+"set, 64-byte string, signed",100,
+"get, 64-byte string, signed",100,
+"set, 320x240 rgb8 image, signed",20000,
+"get, 320x240 rgb8 image, signed",20000,

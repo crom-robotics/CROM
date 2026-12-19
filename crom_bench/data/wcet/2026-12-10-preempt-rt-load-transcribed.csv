@@ -1,0 +1,11 @@
+# cpu: Intel(R) Core(TM) Ultra 9 285H
+# kernel: linux-realtime 7.0 (Ubuntu 26.04), PREEMPT_RT
+# realtime: priority 80
+# seconds: 60
+# note: stress-ng on 15 of 16 cores; transcribed from docs/features.md (D-47): only p99.99 and the worst were published; cyclictest alone: max 597 us
+what,samples,p50_ns,p99_ns,p9999_ns,max_ns
+"set, 64-byte string",,,,1200,86500
+"get, 64-byte string",,,,1000,38600
+"set, 320x240 rgb8 image",,,,10200,60600
+"get, 320x240 rgb8 image",,,,6800,124500
+"late start of a cycle",,,,332800,553500
