@@ -56,6 +56,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "crom-core"
+version = "0.0.1"
+dependencies = [
+ "crom-idl",
+ "crom-shm",
+]
+
+[[package]]
+name = "crom-idl"
+version = "0.0.1"
+
+[[package]]
 name = "crom-shm"
 version = "0.0.1"
 dependencies = [
@@ -66,6 +78,8 @@ dependencies = [
 name = "crom-shm-verify"
 version = "0.0.1"
 dependencies = [
+ "crom-core",
+ "crom-idl",
  "crom-shm",
  "libc",
  "loom",

@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 # Model checking and property tests: separate crate with its own lock file, so
 # their dependency trees stay out of the released package.
-exclude = ["verify", "gentest"]
+exclude = ["verify", "gentest", "fuzz"]
 
 [workspace.package]
 version = "0.0.1"

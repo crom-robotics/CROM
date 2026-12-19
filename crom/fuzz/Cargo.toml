@@ -1,0 +1,39 @@
+[package]
+name = "crom-fuzz"
+description = "Fuzzing guided by coverage (cargo fuzz, nightly) of what reads data from outside (Aud-19); not part of the released package"
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: libfuzzer-sys is not a dependency of CROM.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+crom-idl = { path = "../crates/crom-idl" }
+crom-core = { path = "../crates/crom-core" }
+
+[[bin]]
+name = "cdr"
+path = "fuzz_targets/cdr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "msg"
+path = "fuzz_targets/msg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "yaml"
+path = "fuzz_targets/yaml.rs"
+test = false
+doc = false
+bench = false

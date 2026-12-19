@@ -47,7 +47,7 @@ struct Line {
 /// text only where a value starts (`don't` is plain text); in double quotes `\` escapes
 /// the next character, in single quotes `''` is a quote.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Quotes {
+pub struct Quotes {
     open: Option<char>,
     skip: bool,
     before: Option<char>,
@@ -55,7 +55,7 @@ pub(crate) struct Quotes {
 
 impl Quotes {
     /// Takes `c`, followed by `next`: whether it is outside quotes (and not a quote).
-    pub(crate) fn outside(&mut self, c: char, next: Option<char>) -> bool {
+    pub fn outside(&mut self, c: char, next: Option<char>) -> bool {
         let before = self.before.replace(c);
         if std::mem::take(&mut self.skip) {
             return false;
@@ -438,14 +438,14 @@ fn patterns(path: &mut Vec<String>, node: &Node, into: &mut Vec<String>) {
 }
 
 /// The nodes a file gives parameters to (`/controller_node`, `/**`), in its order.
-pub(crate) fn node_patterns(text: &str) -> Result<Vec<String>, String> {
+pub fn node_patterns(text: &str) -> Result<Vec<String>, String> {
     let mut found = Vec::new();
     patterns(&mut Vec::new(), &parse(text)?, &mut found);
     Ok(found)
 }
 
 /// Whether the node pattern of a file (`/**`, `/robot/*`) names the node `node_fqn`.
-pub(crate) fn pattern_names(pattern: &str, node_fqn: &str) -> bool {
+pub fn pattern_names(pattern: &str, node_fqn: &str) -> bool {
     let pattern: Vec<&str> = pattern.split('/').filter(|p| !p.is_empty()).collect();
     let fqn: Vec<&str> = node_fqn.split('/').filter(|p| !p.is_empty()).collect();
     names(&pattern, &fqn)
@@ -453,7 +453,7 @@ pub(crate) fn pattern_names(pattern: &str, node_fqn: &str) -> bool {
 
 /// The parameters a file gives to the node whose full name is `node_fqn`
 /// (`/namespace/name`), as pairs of name and value as written, in the order of the file.
-pub(crate) fn parameters_for(text: &str, node_fqn: &str) -> Result<Vec<(String, String)>, String> {
+pub fn parameters_for(text: &str, node_fqn: &str) -> Result<Vec<(String, String)>, String> {
     let root = parse(text)?;
     let fqn: Vec<&str> = node_fqn.split('/').filter(|p| !p.is_empty()).collect();
     let mut found = Vec::new();
@@ -704,12 +704,6 @@ node:
             let found = parameters_for(&file, "/node").unwrap();
             let value = |name: &str| found.iter().find(|(n, _)| n == name).unwrap().1.clone();
             assert_eq!(unquoted(&value("p")), text, "{file}");
-            assert_eq!(crate::ParamValue::from_text(&value("p")), crate::ParamValue::String(text.to_string()));
-            assert_eq!(
-                crate::ParamValue::from_text(&value("l")),
-                crate::ParamValue::Strings(vec![text.to_string(), text.to_string()]),
-                "{file}"
-            );
         }
     }
 
@@ -725,10 +719,6 @@ node:
         assert_eq!(value("b"), "don't");
         assert_eq!(unquoted(&value("c")), "it's # no");
         assert_eq!(value("d: e"), "1");
-        assert_eq!(
-            crate::ParamValue::from_text(&value("f")),
-            crate::ParamValue::Strings(vec!["g, h".into(), "i'j".into(), "k\"]l".into()])
-        );
         assert_eq!(unquoted(&value("m")), "n\" # o");
     }
 }

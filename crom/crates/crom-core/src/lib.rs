@@ -35,3 +35,4 @@ pub mod security;
 pub mod table;
 pub mod time;
 pub mod units;
+pub mod yaml;

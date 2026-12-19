@@ -1091,6 +1091,33 @@ pub mod wire {
 
 #[cfg(test)]
 mod tests {
+    use crom_core::yaml::{parameters_for, quoted};
+
+    // What the YAML of a file holds, read as the value of a parameter (the parser, in crom-core).
+    #[test]
+    fn quoted_texts_in_a_file_are_the_values_of_their_parameters() {
+        use crate::ParamValue;
+        for text in ["plain", "a # b", "x: y", "[1, 2]", "it's", "\"", "\\", "trailing space "] {
+            let written = quoted(text);
+            let file =
+                format!("node:\n  ros__parameters:\n    p: {written}  # a comment\n    l: [{written}, {written}]\n");
+            let found = parameters_for(&file, "/node").unwrap();
+            let value = |name: &str| found.iter().find(|(n, _)| n == name).unwrap().1.clone();
+            assert_eq!(ParamValue::from_text(&value("p")), ParamValue::String(text.to_string()), "{file}");
+            assert_eq!(
+                ParamValue::from_text(&value("l")),
+                ParamValue::Strings(vec![text.to_string(), text.to_string()]),
+                "{file}"
+            );
+        }
+        let file = "node:\n  ros__parameters:\n    f: [\"g, h\", 'i''j', \"k\\\"]l\"]\n";
+        let found = parameters_for(file, "/node").unwrap();
+        assert_eq!(
+            ParamValue::from_text(&found[0].1),
+            ParamValue::Strings(vec!["g, h".into(), "i'j".into(), "k\"]l".into()])
+        );
+    }
+
     #[test]
     fn the_command_line_moves_a_node_as_ros_2_does() {
         let a = |text: &str| crom_core::ros_args::parse(&text.split_whitespace().collect::<Vec<_>>()).unwrap();
