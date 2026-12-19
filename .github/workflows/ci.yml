@@ -27,7 +27,9 @@ jobs:
       image: ros:rolling
       # The CROM store lives in /dev/shm; Docker gives only 64 MB by default. Real time for
       # the unprivileged user of the tests (SCHED_FIFO, locked memory): its tests run, not skip.
-      options: --shm-size=2g --ulimit rtprio=99 --ulimit memlock=-1
+      # The limits alone are not enough here (rtprio stays 0): root raises them, and PAM
+      # (runuser) gives them to the ci user, with these two capabilities.
+      options: --shm-size=2g --ulimit rtprio=99 --ulimit memlock=-1 --cap-add=SYS_NICE --cap-add=SYS_RESOURCE
     steps:
       - &apt
         name: System packages
@@ -68,6 +70,7 @@ jobs:
             runuser -u $who -- chrt -f 1 true && echo "$who: SCHED_FIFO ok" || echo "$who: SCHED_FIFO refused"
           done
           cat /sys/fs/cgroup/cpu.rt_runtime_us /proc/sys/kernel/sched_rt_runtime_us 2>/dev/null || true
+          grep -E "realtime priority|locked memory" /proc/1/limits /proc/self/limits || true
           if [ -n "${RUST_TOOLCHAIN:-}" ]; then
             components=(); for c in ${RUST_COMPONENTS:-}; do components+=(-c "$c"); done
             runuser -u ci -- env HOME=/home/ci bash -c 'curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$@"' \
