@@ -198,14 +198,22 @@ pub fn keys(bytes: &[u8]) -> Vec<Key> {
     out
 }
 
-// What is being typed after `/`, if anything.
-struct State {
-    selected: Option<Selected>,
-    scroll: (usize, usize),
-    paused: bool,
-    all: bool,
-    filter: String,
-    typing: Option<String>,
+/// What the person looking at the live map chose: what is selected, where the picture is
+/// moved to, whether it is paused, which topics it shows, and what is typed after `/`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct State {
+    /// The box or link chosen.
+    pub selected: Option<Selected>,
+    /// How far the picture is moved: columns, rows.
+    pub scroll: (usize, usize),
+    /// The picture holds still.
+    pub paused: bool,
+    /// Every topic, those of every component too.
+    pub all: bool,
+    /// Only what has this in its name.
+    pub filter: String,
+    /// What is being typed after `/`, if anything.
+    pub typing: Option<String>,
 }
 
 impl State {
@@ -229,9 +237,69 @@ impl State {
         };
         self.selected = Some(choices[next]);
     }
+
+    /// What `key` does, on the picture of `model`; `true` when it is to end.
+    pub fn key(&mut self, key: Key, model: &Model) -> bool {
+        if let Some(typing) = self.typing.as_mut() {
+            match key {
+                Key::Enter => {
+                    self.filter = self.typing.take().unwrap_or_default();
+                    self.selected = None;
+                }
+                Key::Escape => self.typing = None,
+                Key::Erase => {
+                    typing.pop();
+                }
+                Key::Char(c) if !c.is_control() => typing.push(c),
+                _ => {}
+            }
+            return false;
+        }
+        match key {
+            Key::Char('q') => return true,
+            Key::Next => self.step(model, true),
+            Key::Previous => self.step(model, false),
+            Key::Char('p') => self.paused = !self.paused,
+            Key::Char('a') => self.all = !self.all,
+            Key::Char('/') => self.typing = Some(self.filter.clone()),
+            Key::Escape => {
+                self.selected = None;
+                self.filter.clear();
+            }
+            Key::Left | Key::Char('h') => self.scroll.0 = self.scroll.0.saturating_sub(8),
+            Key::Right | Key::Char('l') => self.scroll.0 += 8,
+            Key::Up | Key::Char('k') => self.scroll.1 = self.scroll.1.saturating_sub(4),
+            Key::Down | Key::Char('j') => self.scroll.1 += 4,
+            _ => {}
+        }
+        false
+    }
+
+    /// Kept to the picture of `model` drawn as `layout` in `cols` by `rows` of picture: what
+    /// is selected still there and in sight, and the picture never moved past its edges.
+    pub fn fit(&mut self, model: &Model, layout: &Layout, cols: usize, rows: usize) {
+        self.selected = self.selected.filter(|s| match *s {
+            Selected::Box(v) => v < model.boxes.len(),
+            Selected::Link(k) => k < model.links.len(),
+        });
+        if let Some(p) = self.selected.and_then(|s| match s {
+            Selected::Box(v) => layout.boxes.get(v),
+            Selected::Link(_) => None,
+        }) {
+            if p.x < self.scroll.0 || p.x + p.width > self.scroll.0 + cols {
+                self.scroll.0 = p.x.saturating_sub(2);
+            }
+            if p.y < self.scroll.1 || p.y + p.height > self.scroll.1 + rows {
+                self.scroll.1 = p.y.saturating_sub(1);
+            }
+        }
+        self.scroll.0 = self.scroll.0.min(layout.width.saturating_sub(cols));
+        self.scroll.1 = self.scroll.1.min(layout.height.saturating_sub(rows));
+    }
 }
 
-fn detail(model: &Model, selected: Option<Selected>) -> Vec<String> {
+/// What the pane under the picture says: of what is selected, or the keys.
+pub fn detail(model: &Model, selected: Option<Selected>) -> Vec<String> {
     match selected {
         Some(Selected::Box(v)) => model.boxes.get(v).map(|b| b.detail.clone()).unwrap_or_default(),
         Some(Selected::Link(k)) => model
@@ -279,6 +347,48 @@ impl Machines {
     }
 }
 
+/// The rows of the picture on a terminal of `rows` rows: the title, the legend and the
+/// pane under it take the rest.
+pub fn picture_rows(rows: usize) -> usize {
+    rows.saturating_sub(DETAIL_LINES + 2).max(3)
+}
+
+/// One frame of the live map of domain `id` on a terminal of `size` (columns, rows), drawn
+/// from its top left corner: the title, the picture as `state` has it, the legend, and the pane.
+pub fn frame(id: u32, model: &Model, layout: &Layout, state: &State, motion: Motion, size: (usize, usize)) -> String {
+    let (cols, picture_rows) = (size.0, picture_rows(size.1));
+    let canvas = render::draw(model, layout, state.selected, motion);
+    let mut frame = String::from("\x1b[H");
+    let title = format!(
+        " crom graph — domain {}{}{}",
+        id,
+        if state.paused { "  [paused]" } else { "" },
+        if state.filter.is_empty() { String::new() } else { format!("  [filter: {}]", state.filter) }
+    );
+    frame.push_str(&format!("\x1b[1m{}\x1b[0m\x1b[K\r\n", layout::fit(&title, cols)));
+    let lines = canvas.lines(state.scroll.0, cols, true);
+    for row in 0..picture_rows {
+        let line = lines.get(state.scroll.1 + row).map_or("", String::as_str);
+        frame.push_str(line);
+        frame.push_str("\x1b[K\r\n");
+    }
+    frame.push_str(&legend(model, true));
+    frame.push_str("\x1b[K\r\n");
+    let mut below = detail(model, state.selected);
+    if let Some(typing) = &state.typing {
+        below = vec![format!("filter: {typing}_   (Enter: apply, Esc: cancel)")];
+    }
+    for i in 0..DETAIL_LINES {
+        let line = below.get(i).map_or("", String::as_str);
+        frame.push_str(&layout::fit(line, cols));
+        frame.push_str("\x1b[K");
+        if i + 1 < DETAIL_LINES {
+            frame.push_str("\r\n");
+        }
+    }
+    frame
+}
+
 /// `crom graph`: the live map, until `q` or Ctrl-C.
 pub fn run(domain: &Domain, all: bool) -> Result<(), String> {
     crom::init();
@@ -311,7 +421,7 @@ pub fn run(domain: &Domain, all: bool) -> Result<(), String> {
     };
     let mut views: Vec<View> = vec![take()?];
     let mut looked = Instant::now();
-    let mut state = State { selected: None, scroll: (0, 0), paused: false, all, filter: String::new(), typing: None };
+    let mut state = State { all, ..State::default() };
     loop {
         if !crom::ok() {
             break;
@@ -330,95 +440,15 @@ pub fn run(domain: &Domain, all: bool) -> Result<(), String> {
         let Some(now) = views.last() else { break };
         let before = if views.len() > 1 { views.first() } else { None };
         let (model, layout) = map(before, now, state.all, &state.filter);
-        // A choice that is gone is forgotten.
-        state.selected = state.selected.filter(|s| match *s {
-            Selected::Box(v) => v < model.boxes.len(),
-            Selected::Link(k) => k < model.links.len(),
-        });
-
         let (cols, rows) = Terminal::size();
-        let picture_rows = rows.saturating_sub(DETAIL_LINES + 2).max(3);
-        // The chosen box in sight.
-        if let Some(Selected::Box(v)) = state.selected {
-            let p = &layout.boxes[v];
-            if p.x < state.scroll.0 || p.x + p.width > state.scroll.0 + cols {
-                state.scroll.0 = p.x.saturating_sub(2);
-            }
-            if p.y < state.scroll.1 || p.y + p.height > state.scroll.1 + picture_rows {
-                state.scroll.1 = p.y.saturating_sub(1);
-            }
-        }
-        state.scroll.0 = state.scroll.0.min(layout.width.saturating_sub(cols));
-        state.scroll.1 = state.scroll.1.min(layout.height.saturating_sub(picture_rows));
-
-        let t = start.elapsed().as_secs_f64();
-        let canvas = render::draw(&model, &layout, state.selected, Motion { t, on: !state.paused });
-        let mut frame = String::from("\x1b[H");
-        let title = format!(
-            " crom graph — domain {}{}{}",
-            domain.id(),
-            if state.paused { "  [paused]" } else { "" },
-            if state.filter.is_empty() { String::new() } else { format!("  [filter: {}]", state.filter) }
-        );
-        frame.push_str(&format!("\x1b[1m{}\x1b[0m\x1b[K\r\n", layout::fit(&title, cols)));
-        let lines = canvas.lines(state.scroll.0, cols, true);
-        for row in 0..picture_rows {
-            let line = lines.get(state.scroll.1 + row).map_or("", String::as_str);
-            frame.push_str(line);
-            frame.push_str("\x1b[K\r\n");
-        }
-        frame.push_str(&legend(&model, true));
-        frame.push_str("\x1b[K\r\n");
-        let mut below = detail(&model, state.selected);
-        if let Some(typing) = &state.typing {
-            below = vec![format!("filter: {typing}_   (Enter: apply, Esc: cancel)")];
-        }
-        for i in 0..DETAIL_LINES {
-            let line = below.get(i).map_or("", String::as_str);
-            frame.push_str(&layout::fit(line, cols));
-            frame.push_str("\x1b[K");
-            if i + 1 < DETAIL_LINES {
-                frame.push_str("\r\n");
-            }
-        }
-        print!("{frame}");
+        state.fit(&model, &layout, cols, picture_rows(rows));
+        let motion = Motion { t: start.elapsed().as_secs_f64(), on: !state.paused };
+        print!("{}", frame(domain.id(), &model, &layout, &state, motion, (cols, rows)));
         let _ = std::io::stdout().flush();
-
         for key in keys(&Terminal::keys(FRAME)) {
-            if let Some(typing) = state.typing.as_mut() {
-                match key {
-                    Key::Enter => {
-                        state.filter = state.typing.take().unwrap_or_default();
-                        state.selected = None;
-                    }
-                    Key::Escape => state.typing = None,
-                    Key::Erase => {
-                        typing.pop();
-                    }
-                    Key::Char(c) if !c.is_control() => typing.push(c),
-                    _ => {}
-                }
-                continue;
-            }
-            match key {
-                Key::Char('q') => {
-                    drop(terminal);
-                    return Ok(());
-                }
-                Key::Next => state.step(&model, true),
-                Key::Previous => state.step(&model, false),
-                Key::Char('p') => state.paused = !state.paused,
-                Key::Char('a') => state.all = !state.all,
-                Key::Char('/') => state.typing = Some(state.filter.clone()),
-                Key::Escape => {
-                    state.selected = None;
-                    state.filter.clear();
-                }
-                Key::Left | Key::Char('h') => state.scroll.0 = state.scroll.0.saturating_sub(8),
-                Key::Right | Key::Char('l') => state.scroll.0 += 8,
-                Key::Up | Key::Char('k') => state.scroll.1 = state.scroll.1.saturating_sub(4),
-                Key::Down | Key::Char('j') => state.scroll.1 += 4,
-                _ => {}
+            if state.key(key, &model) {
+                drop(terminal);
+                return Ok(());
             }
         }
     }

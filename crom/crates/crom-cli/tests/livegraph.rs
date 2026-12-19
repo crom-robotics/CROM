@@ -637,3 +637,191 @@ fn a_cut_name_keeps_how_many_more_it_stands_for() {
         assert!(fit("/a/long/topic/name +7", room).chars().count() <= room, "room {room}");
     }
 }
+
+// The live map without a terminal: what each key does, how the picture is kept in sight,
+// and what a frame shows.
+
+fn press(state: &mut live::State, model: &Model, keys: &[Key]) -> bool {
+    keys.iter().any(|k| state.key(k.clone(), model))
+}
+
+#[test]
+fn tab_chooses_boxes_then_links_round_and_round() {
+    let model = synthetic(&["/a", "/b", "/c"], &[("/t", "/a", "/b")]);
+    let mut s = live::State::default();
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        assert!(!s.key(Key::Next, &model));
+        seen.push(s.selected.unwrap());
+    }
+    assert_eq!(seen, [Selected::Box(0), Selected::Box(1), Selected::Box(2), Selected::Link(0), Selected::Box(0)]);
+    s.key(Key::Previous, &model);
+    assert_eq!(s.selected, Some(Selected::Link(0)), "back from the first is the last");
+    s.key(Key::Previous, &model);
+    assert_eq!(s.selected, Some(Selected::Box(2)));
+    // Nothing chosen: backwards starts from the last.
+    let mut s = live::State::default();
+    s.key(Key::Previous, &model);
+    assert_eq!(s.selected, Some(Selected::Link(0)));
+    // A choice no longer in the model: forwards starts again from the first.
+    s.selected = Some(Selected::Box(9));
+    s.key(Key::Next, &model);
+    assert_eq!(s.selected, Some(Selected::Box(0)));
+    // Nothing to choose: nothing chosen.
+    let empty = synthetic(&[], &[]);
+    s.key(Key::Next, &empty);
+    assert_eq!(s.selected, None);
+    s.selected = Some(Selected::Box(0));
+    s.key(Key::Previous, &empty);
+    assert_eq!(s.selected, None);
+}
+
+#[test]
+fn keys_move_pause_show_all_and_quit() {
+    let model = synthetic(&["/a"], &[]);
+    let mut s = live::State::default();
+    assert!(!press(&mut s, &model, &[Key::Right, Key::Char('l'), Key::Down, Key::Char('j'), Key::Char('j')]));
+    assert_eq!(s.scroll, (16, 12));
+    press(&mut s, &model, &[Key::Left, Key::Char('k')]);
+    assert_eq!(s.scroll, (8, 8));
+    // Never past the top left corner.
+    press(&mut s, &model, &[Key::Char('h'), Key::Left, Key::Up, Key::Up, Key::Up]);
+    assert_eq!(s.scroll, (0, 0));
+    press(&mut s, &model, &[Key::Char('p'), Key::Char('a')]);
+    assert!(s.paused && s.all);
+    press(&mut s, &model, &[Key::Char('p'), Key::Char('a')]);
+    assert!(!s.paused && !s.all);
+    // Keys that do nothing do nothing.
+    let before = s.clone();
+    press(&mut s, &model, &[Key::Char('z'), Key::Enter, Key::Erase]);
+    assert_eq!(s, before);
+    assert!(s.key(Key::Char('q'), &model), "q ends it");
+}
+
+#[test]
+fn a_filter_is_typed_after_a_slash() {
+    let model = synthetic(&["/a", "/b"], &[("/t", "/a", "/b")]);
+    let mut s = live::State { selected: Some(Selected::Box(1)), ..live::State::default() };
+    s.key(Key::Char('/'), &model);
+    assert_eq!(s.typing.as_deref(), Some(""));
+    // While typing, every key is a letter: q does not end it, a does not show all.
+    assert!(!press(&mut s, &model, &[Key::Char('s'), Key::Char('q'), Key::Char('a'), Key::Char('n')]));
+    assert!(!s.all);
+    press(&mut s, &model, &[Key::Erase, Key::Char('\u{1}'), Key::Next, Key::Right]);
+    assert_eq!((s.typing.as_deref(), s.scroll), (Some("sqa"), (0, 0)), "Tab, arrows and control keys are not typed");
+    press(&mut s, &model, &[Key::Erase, Key::Erase, Key::Char('c'), Key::Char('a'), Key::Char('n')]);
+    s.key(Key::Enter, &model);
+    assert_eq!((s.filter.as_str(), s.typing.as_ref(), s.selected), ("scan", None, None), "applied, choice forgotten");
+    // Typed again from what it was; Escape leaves it as it was.
+    s.key(Key::Char('/'), &model);
+    assert_eq!(s.typing.as_deref(), Some("scan"));
+    press(&mut s, &model, &[Key::Erase, Key::Escape]);
+    assert_eq!((s.filter.as_str(), s.typing.as_ref()), ("scan", None));
+    // Escape, not typing: no choice and no filter.
+    s.key(Key::Next, &model);
+    s.key(Key::Escape, &model);
+    assert_eq!((s.filter.as_str(), s.selected), ("", None));
+}
+
+#[test]
+fn the_chosen_box_is_kept_in_sight_and_the_picture_within_its_edges() {
+    let names: Vec<String> = (0..12).map(|i| format!("/node_{i:02}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let chain: Vec<(String, &str, &str)> =
+        names.windows(2).map(|w| (format!("/t{}", &w[0][6..]), w[0], w[1])).collect();
+    let links: Vec<(&str, &str, &str)> = chain.iter().map(|(t, a, b)| (t.as_str(), *a, *b)).collect();
+    let model = synthetic(&names, &links);
+    let l = layout::layout(&model);
+    let (cols, rows) = (40, 10);
+    assert!(l.width > cols, "a picture wider than the terminal: {}", l.width);
+    // The last box chosen: the picture moves to it.
+    let last = names.len() - 1;
+    let mut s = live::State { selected: Some(Selected::Box(last)), ..live::State::default() };
+    s.fit(&model, &l, cols, rows);
+    let p = &l.boxes[last];
+    assert!(s.scroll.0 <= p.x && p.x < s.scroll.0 + cols, "{:?} not in sight from {:?}", p, s.scroll);
+    // Moved too far: back to the edge.
+    s.selected = None;
+    s.scroll = (10_000, 10_000);
+    s.fit(&model, &l, cols, rows);
+    assert_eq!(s.scroll, (l.width - cols, l.height.saturating_sub(rows)));
+    // The first chosen again: back to the left.
+    s.selected = Some(Selected::Box(0));
+    s.fit(&model, &l, cols, rows);
+    assert_eq!(s.scroll.0, l.boxes[0].x.saturating_sub(2));
+    // A link chosen does not move it; a choice that went away is forgotten.
+    s.selected = Some(Selected::Link(0));
+    let scroll = s.scroll;
+    s.fit(&model, &l, cols, rows);
+    assert_eq!((s.selected, s.scroll), (Some(Selected::Link(0)), scroll));
+    let fewer = synthetic(&names[..2], &links[..1]);
+    s.selected = Some(Selected::Link(3));
+    s.fit(&fewer, &layout::layout(&fewer), cols, rows);
+    assert_eq!(s.selected, None);
+    s.selected = Some(Selected::Box(5));
+    s.fit(&fewer, &layout::layout(&fewer), cols, rows);
+    assert_eq!(s.selected, None);
+    // A picture smaller than the terminal never moves.
+    s.scroll = (7, 7);
+    s.fit(&fewer, &layout::layout(&fewer), 200, 100);
+    assert_eq!(s.scroll, (0, 0));
+}
+
+#[test]
+fn a_frame_has_its_title_picture_legend_and_pane() {
+    let mut model = synthetic(&["/a", "/b"], &[("/t", "/a", "/b")]);
+    model.boxes[0].detail = vec!["/a: a component".into(), "running 10 Hz".into()];
+    model.links[0].detail = vec!["first line, replaced".into(), "10 Hz".into()];
+    let l = layout::layout(&model);
+    let still = render::Motion { t: 0.0, on: false };
+    let (cols, rows) = (100, 30);
+    let lines = |frame: &str| frame.split("\r\n").count();
+    let mut s = live::State::default();
+    let f = live::frame(7, &model, &l, &s, still, (cols, rows));
+    assert!(f.starts_with("\x1b[H\x1b[1m crom graph — domain 7\x1b[0m"), "{f:?}");
+    assert_eq!(lines(&f), 1 + live::picture_rows(rows) + 1 + 6);
+    assert!(f.contains("2 components and nodes, 1 links") && f.contains("\x1b[32m3 fine\x1b[0m"), "{f:?}");
+    assert!(f.contains("Tab/Shift-Tab: choose a box or a link"), "the keys, with nothing chosen");
+    // Paused and filtered: said in the title.
+    s.paused = true;
+    s.filter = "/t".into();
+    let f = live::frame(7, &model, &l, &s, still, (cols, rows));
+    assert!(f.contains("domain 7  [paused]  [filter: /t]"), "{f:?}");
+    // What is chosen fills the pane: a box, its own lines; a link, what it is first.
+    s.selected = Some(Selected::Box(0));
+    assert!(live::frame(7, &model, &l, &s, still, (cols, rows)).contains("/a: a component\x1b[K\r\nrunning 10 Hz"));
+    s.selected = Some(Selected::Link(0));
+    let f = live::frame(7, &model, &l, &s, still, (cols, rows));
+    assert!(f.contains("topic /t: /a → /b\x1b[K\r\n10 Hz") && !f.contains("replaced"), "{f:?}");
+    for (kind, said) in [(LinkKind::Service, "service /t"), (LinkKind::Action, "action /t")] {
+        model.links[0].kind = kind;
+        assert!(live::frame(7, &model, &l, &s, still, (cols, rows)).contains(said), "{said}");
+    }
+    // While a filter is typed, the pane says so.
+    s.typing = Some("sc".into());
+    assert!(live::frame(7, &model, &l, &s, still, (cols, rows)).contains("filter: sc_   (Enter: apply, Esc: cancel)"));
+    // A terminal too small: three rows of picture at least, every line cut to its width.
+    let f = live::frame(7, &model, &l, &s, still, (20, 4));
+    assert_eq!(lines(&f), 1 + 3 + 1 + 6);
+    assert_eq!(live::picture_rows(4), 3);
+    // Without a daemon, unreached, and machines that told nothing: the legend says why.
+    model.daemon = false;
+    assert!(live::frame(7, &model, &l, &s, still, (cols, rows)).contains("cromd is not running"));
+    model.daemon = true;
+    model.unreached = Some("no router at tcp/localhost:7447".into());
+    model.silent = vec![crom::remote::Silent { host: "robot".into(), gone_for: None }];
+    let f = live::frame(7, &model, &l, &s, still, (cols, rows));
+    assert!(
+        f.contains("\x1b[33m   (no router at tcp/localhost:7447)")
+            && f.contains("(crom@robot: no answer, it did not answer")
+    );
+    // The same legend, with and without colours, for crom graph --once.
+    let t = TestDomain::new();
+    let plain = live::picture(None, &t.view(), false, false);
+    assert!(
+        plain.contains("0 components and nodes, 0 links: 0 fine 0 to look at 0 wrong 0 quiet")
+            && !plain.contains('\x1b')
+    );
+    let painted = live::picture(None, &t.view(), false, true);
+    assert!(painted.contains("\x1b[32m0 fine\x1b[0m") && painted.contains("\x1b[33m0 to look at"), "{painted:?}");
+}

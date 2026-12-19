@@ -387,3 +387,189 @@ fn a_writer_and_a_receiver_are_used_only_by_their_activity_while_it_runs() {
     assert!(mailbox.sender().send(&Pair::default()).unwrap());
     writer.lock().unwrap().publish().unwrap();
 }
+
+// One byte: 255 does not encode, an odd one does not decode.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Odd(u8);
+
+impl Message for Odd {
+    const TYPE: &'static str = "test_msgs/msg/Odd";
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        if self.0 == 255 {
+            return Err(MessageError("255 does not encode".into()));
+        }
+        out.extend_from_slice(&crom::cdr::HEADER_LE);
+        out.push(self.0);
+        Ok(())
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MessageError> {
+        match bytes.get(4) {
+            Some(n) if n % 2 == 0 => Ok(Odd(*n)),
+            Some(n) => Err(MessageError(format!("{n} is odd"))),
+            None => Err(MessageError("short".into())),
+        }
+    }
+}
+
+fn message_error<T: std::fmt::Debug>(what: Result<T, Error>, name: &str, why: &str) {
+    match what {
+        Err(Error::Message { topic, reason }) => assert!(topic == name && reason.contains(why), "{topic}: {reason}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn what_does_not_encode_or_decode_is_an_error_that_names_it() {
+    // Made from a prototype that does not encode: refused at once.
+    message_error(Shared::new("/s", Odd(255)), "/s", "255 does not encode");
+    message_error(Shared::with_capacity("/s", Odd(255), 64), "/s", "255 does not encode");
+    message_error(Mailbox::new("/m", 2, Odd(255)), "/m", "255 does not encode");
+    // A value that does not encode is not published, and the last one stays.
+    let shared = Shared::new("/s", Odd(2)).unwrap();
+    let (mut writer, mut reader) = (shared.writer().unwrap(), shared.reader().unwrap());
+    assert_eq!(writer.publish().unwrap(), 1);
+    writer.write().0 = 255;
+    message_error(writer.publish(), "/s", "255 does not encode");
+    assert_eq!(reader.get().unwrap(), Some(&Odd(2)));
+    // One that does not decode: the reader says so, and reads on once a good one comes.
+    writer.write().0 = 3;
+    assert_eq!(writer.publish().unwrap(), 2);
+    message_error(reader.get(), "/s", "3 is odd");
+    writer.write().0 = 4;
+    writer.publish().unwrap();
+    assert_eq!(reader.get().unwrap(), Some(&Odd(4)));
+    assert_eq!(reader.seq(), 3);
+    // The same for a mailbox: not sent, or said when taken, and the next ones follow.
+    let mailbox = Mailbox::new("/m", 4, Odd(0)).unwrap();
+    let (mut sender, mut receiver) = (mailbox.sender(), mailbox.receiver().unwrap());
+    message_error(sender.send(&Odd(255)), "/m", "255 does not encode");
+    assert!(sender.send(&Odd(1)).unwrap() && sender.send(&Odd(6)).unwrap());
+    message_error(receiver.drain(|_| panic!("an odd one handed")), "/m", "1 is odd");
+    let mut got = Vec::new();
+    assert_eq!(receiver.drain(|o| got.push(o.0)).unwrap(), 1);
+    assert_eq!(got, [6]);
+}
+
+#[test]
+fn every_port_says_what_it_is_and_of_what() {
+    let shared = Shared::new("/target", Pair::default()).unwrap();
+    let mailbox = Mailbox::new("/events", 2, Pair::default()).unwrap();
+    let shared_bytes = crom::SharedBytes::new("/speed", 16);
+    let mailbox_bytes = crom::MailboxBytes::new("/notes", 3, 8).unwrap();
+    assert_eq!((shared_bytes.name(), shared_bytes.capacity()), ("/speed", 16));
+    assert_eq!((mailbox_bytes.name(), mailbox_bytes.capacity(), mailbox_bytes.size()), ("/notes", 3, 8));
+    let ports: Vec<(Box<dyn Port>, &str, &str)> = vec![
+        (Box::new(shared.writer().unwrap()), "shared writer", "/target"),
+        (Box::new(shared.reader().unwrap()), "shared reader", "/target"),
+        (Box::new(mailbox.sender()), "mailbox sender", "/events"),
+        (Box::new(mailbox.receiver().unwrap()), "mailbox receiver", "/events"),
+        (Box::new(shared_bytes.writer().unwrap()), "shared writer", "/speed"),
+        (Box::new(shared_bytes.reader().unwrap()), "shared reader", "/speed"),
+        (Box::new(mailbox_bytes.sender()), "mailbox sender", "/notes"),
+        (Box::new(mailbox_bytes.receiver().unwrap()), "mailbox receiver", "/notes"),
+    ];
+    for (mut port, kind, topic) in ports {
+        assert_eq!((port.port_kind(), port.port_topic()), (kind, topic));
+        // Always ready, outside an activity too.
+        assert!(matches!(port.begin_cycle(crom::Time::default()).unwrap(), crom::PortState::Ready));
+        port.end_cycle();
+    }
+    // What a debugger shows names them.
+    for shown in [
+        format!("{shared_bytes:?}"),
+        format!("{mailbox_bytes:?}"),
+        format!("{:?}", mailbox_bytes.sender()),
+        format!("{:?}", crom::SharedBytes::new("/speed", 16).writer().unwrap()),
+        format!("{:?}", shared_bytes.reader().unwrap()),
+    ] {
+        assert!(shown.contains("/speed") || shown.contains("/notes"), "{shown}");
+    }
+    assert!(format!("{:?}", crom::MailboxBytes::new("/notes", 1, 1).unwrap().receiver().unwrap()).contains("head: 0"));
+}
+
+#[test]
+fn a_writer_or_a_receiver_belongs_to_one_activity() {
+    let t = TestDomain::new();
+    let c = t.component("base");
+    let shared = crom::SharedBytes::new("/target", 8);
+    let mailbox = crom::MailboxBytes::new("/events", 2, 8).unwrap();
+    let writer = Arc::new(Mutex::new(shared.writer().unwrap()));
+    let receiver = Arc::new(Mutex::new(mailbox.receiver().unwrap()));
+    let mut first = c.activity("first", every(2)).unwrap();
+    first.step((Lent(writer.clone()), Lent(receiver.clone())), |_, _| Ok(())).unwrap();
+    let mut second = c.activity("second", every(2)).unwrap();
+    let refused = |given: Result<&mut crom::Activity, Error>, what: &str| match given {
+        Err(Error::Activity { port, what: why }) => assert!(why.contains(what), "{port}: {why}"),
+        other => panic!("{:?}", other.map(|_| ())),
+    };
+    refused(
+        second.step(Lent(writer.clone()), |_, _| Ok(())),
+        "its writer belongs to activity 'first', not to 'second'",
+    );
+    refused(
+        second.step(Lent(receiver.clone()), |_, _| Ok(())),
+        "its receiver belongs to activity 'first', not to 'second'",
+    );
+    // Readers and senders go with any of them.
+    second
+        .step((shared.reader().unwrap(), mailbox.sender()), |ctx, _| {
+            ctx.stop();
+            Ok(())
+        })
+        .unwrap();
+    // Giving it again to the one that has it is no change.
+    let mut again = Lent(writer.clone());
+    again.adopt(first.owner()).unwrap();
+}
+
+#[test]
+fn in_bytes_they_take_part_in_the_cycles_as_the_typed_ones() {
+    let t = TestDomain::new();
+    let c = t.component("base");
+    let shared = crom::SharedBytes::new("/target", 8);
+    let mailbox = crom::MailboxBytes::new("/events", 64, 8).unwrap();
+    let mut plan = c.activity("plan", every(1)).unwrap();
+    plan.step((shared.writer().unwrap(), mailbox.sender()), |ctx, (target, events)| {
+        target.publish(&ctx.cycle().to_le_bytes())?;
+        events.send(&ctx.cycle().to_le_bytes())?;
+        if ctx.cycle() >= 60 {
+            ctx.stop();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let (held, taken, changed_inside) =
+        (Arc::new(AtomicU64::new(0)), Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
+    let mut control = c.activity("control", every(5)).unwrap();
+    {
+        let (held, taken, changed_inside) = (held.clone(), taken.clone(), changed_inside.clone());
+        control
+            .step((shared.reader().unwrap(), mailbox.receiver().unwrap()), move |ctx, (target, events)| {
+                // The value holds still for the whole step, whatever plan publishes.
+                let first = target.get().map(<[u8]>::to_vec);
+                std::thread::sleep(Duration::from_millis(3));
+                if target.get().map(<[u8]>::to_vec) != first {
+                    changed_inside.store(true, Ordering::SeqCst);
+                }
+                if first.is_some() {
+                    held.fetch_add(1, Ordering::SeqCst);
+                }
+                while let Some(bytes) = events.take()? {
+                    taken.lock().unwrap().push(u64::from_le_bytes(bytes.try_into().unwrap()));
+                }
+                if ctx.cycle() >= 20 {
+                    ctx.stop();
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    crom::run(&c, vec![plan, control]).unwrap();
+    assert!(!changed_inside.load(Ordering::SeqCst), "a shared value changed inside a step");
+    assert!(held.load(Ordering::SeqCst) > 0);
+    let taken = taken.lock().unwrap();
+    assert!(!taken.is_empty());
+    assert!(taken.windows(2).all(|w| w[1] == w[0] + 1), "in order, each once: {taken:?}");
+}

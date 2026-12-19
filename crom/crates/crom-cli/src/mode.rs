@@ -108,9 +108,12 @@ pub fn answer(domain: &Domain, machine: Option<&str>, log: Option<bool>) -> Resu
     let host = crom::remote::machine_label(None);
     let here = if machine.is_none() { crom::modes::Look::here(domain, &host, log.is_some()) } else { None };
     let local = here.is_some();
-    let mut looks = match here {
-        Some(look) => vec![look],
-        None => crom::remote::modes(domain, machine, log.is_some())?,
+    let mut looks = match (here, machine) {
+        (Some(look), _) => vec![look],
+        (None, Some(_)) => crom::remote::modes(domain, machine, log.is_some())?,
+        // None here: what other machines have, if they can be asked.
+        (None, None) => crom::remote::modes(domain, None, log.is_some())
+            .map_err(|why| format!("no modes in this domain here (crom mode load); nor elsewhere: {why}"))?,
     };
     if looks.is_empty() {
         return Err(match machine {

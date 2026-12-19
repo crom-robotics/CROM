@@ -252,8 +252,8 @@ jobs:
         working-directory: crom
         run: |
           cargo llvm-cov --no-fail-fast --workspace --lcov --output-path lcov.info
-          # What is covered, by file and in all: the number the gate is set from (Aud-21).
-          cargo llvm-cov report --summary-only | tail -40
+          # What is covered, by file and in all; less than 90 % of the lines fails (Aud-21, §18.1).
+          cargo llvm-cov report --summary-only --fail-under-lines 90
       - name: Upload to Codecov
         uses: codecov/codecov-action@v5
         with:

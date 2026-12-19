@@ -41,7 +41,6 @@
         clippy::unimplemented
     )
 )]
-use crom::DomainTable as _;
 use crom_core::domain::Domain;
 use crom_zenoh::session::Config;
 use cromd::{in_use, ClockPolicy, Gateway, GatewayConfig, GatewayError};
@@ -61,123 +60,125 @@ fn time_var(variable: &str) -> Option<Duration> {
         .ok()
 }
 
-fn main() {
-    let usage = "usage: cromd [--autostarted] [--clock auto|system|sim|gazebo[:<world>]] [--time-reference] \
-                 [--pretend-clock-offset MS] [--export NAMES] [--import NAMES] [--sealed FILE [--machine M]] [--modes FILE] [--blackbox FILE] [--integrity FILE] [--valid-for FILE] [--restart FILE]";
-    let (mut autostarted, mut clock, mut reference, mut pretend) = (false, ClockPolicy::Auto, false, 0i64);
-    let mut policy = cromd::policy::Policy::default();
-    let (mut sealed, mut machine) = (None, None);
-    let mut modes: Option<String> = None;
-    let mut blackbox: Option<String> = None;
-    let mut integrity: Option<String> = None;
-    let mut valid_for: Option<String> = None;
-    let mut restart: Option<String> = None;
-    let args: Vec<String> = std::env::args().skip(1).collect();
+const USAGE: &str = "usage: cromd [--autostarted] [--clock auto|system|sim|gazebo[:<world>]] [--time-reference] \
+                     [--pretend-clock-offset MS] [--export NAMES] [--import NAMES] [--sealed FILE [--machine M]] [--modes FILE] [--blackbox FILE] [--integrity FILE] [--valid-for FILE] [--restart FILE]";
+
+/// What cromd is asked to do, from its arguments.
+#[derive(Debug, Default, PartialEq)]
+struct Args {
+    /// Started by a component that found none: it leaves when the domain is idle.
+    autostarted: bool,
+    /// A robot that must keep its own time whatever publishes /clock (crom deploy).
+    clock: Option<ClockPolicy>,
+    /// The machine the others take their time from (D-27).
+    reference: bool,
+    /// To try the common time on one computer: how far off it says its clock is, in ns.
+    pretend_ns: i64,
+    /// What may leave and enter the machine.
+    policy: cromd::policy::Policy,
+    /// A sealed system (D-48), and the machine of it this one is.
+    sealed: Option<String>,
+    machine: Option<String>,
+    /// The tables it gives the domain before anything runs.
+    blackbox: Option<String>,
+    restart: Option<String>,
+    integrity: Option<String>,
+    valid_for: Option<String>,
+    modes: Option<String>,
+}
+
+impl Args {
+    // The value a flag takes, and what it is, for the error when it is missing.
+    fn slot(&mut self, flag: &str) -> Option<(&mut Option<String>, &'static str)> {
+        Some(match flag {
+            "--sealed" => (&mut self.sealed, "the file of the seal"),
+            "--machine" => (&mut self.machine, "the name of this machine in the system"),
+            "--blackbox" => (&mut self.blackbox, "the file of its settings"),
+            "--restart" => (&mut self.restart, "the file of its components"),
+            "--integrity" => (&mut self.integrity, "the file of its topics"),
+            "--valid-for" => (&mut self.valid_for, "the file of its topics"),
+            "--modes" => (&mut self.modes, "the file of the modes"),
+            _ => return None,
+        })
+    }
+}
+
+/// Its arguments read; why not, said as cromd says it.
+fn parse(args: &[String]) -> Result<Args, String> {
+    let mut a = Args::default();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
-            "--autostarted" => autostarted = true,
-            // The machine the others take their time from (D-27).
-            "--time-reference" => reference = true,
-            // To try the common time on one computer: what this daemon tells the others its
-            // clock says is this many milliseconds off.
+            "--autostarted" => a.autostarted = true,
+            "--time-reference" => a.reference = true,
             "--pretend-clock-offset" => match rest.next().and_then(|v| v.parse::<i64>().ok()) {
-                Some(ms) if ms.abs() <= 10 * 365 * 24 * 3_600_000 => pretend = ms * 1_000_000,
-                _ => {
-                    eprintln!("cromd: --pretend-clock-offset takes milliseconds ({usage})");
-                    std::process::exit(2);
-                }
+                Some(ms) if ms.abs() <= 10 * 365 * 24 * 3_600_000 => a.pretend_ns = ms * 1_000_000,
+                _ => return Err(format!("--pretend-clock-offset takes milliseconds, ten years at most ({USAGE})")),
             },
-            // What may leave and enter the machine: names separated by commas, with * where
-            // anything goes; an empty list lets nothing through.
+            // Names separated by commas, with * where anything goes; an empty list lets nothing through.
             which @ ("--export" | "--import") => {
-                let list = rest.next().map(|v| cromd::policy::Policy::list(v));
-                match list {
-                    Some(Ok(names)) if which == "--export" => policy.export = Some(names),
-                    Some(Ok(names)) => policy.import = Some(names),
-                    Some(Err(e)) => {
-                        eprintln!("cromd: {which}: {e}");
-                        std::process::exit(2);
-                    }
-                    None => {
-                        eprintln!("cromd: {which} takes names separated by commas ({usage})");
-                        std::process::exit(2);
-                    }
-                }
+                let names = rest.next().ok_or_else(|| format!("{which} takes names separated by commas ({USAGE})"))?;
+                let names = cromd::policy::Policy::list(names).map_err(|e| format!("{which}: {e}"))?;
+                *(if which == "--export" { &mut a.policy.export } else { &mut a.policy.import }) = Some(names);
             }
-            // A sealed system (D-48): only what the file has may run in the domain.
-            "--sealed" => match rest.next() {
-                Some(file) => sealed = Some(file.clone()),
-                None => {
-                    eprintln!("cromd: --sealed takes the file of the seal ({usage})");
-                    std::process::exit(2);
-                }
-            },
-            // The black box of the system (D-109), on from the start.
-            "--blackbox" => match rest.next() {
-                Some(file) => blackbox = Some(file.clone()),
-                None => {
-                    eprintln!("cromd: --blackbox takes the file of its settings ({usage})");
-                    std::process::exit(2);
-                }
-            },
-            // The components it puts back to work (D-112), from the start.
-            "--restart" => match rest.next() {
-                Some(file) => restart = Some(file.clone()),
-                None => {
-                    eprintln!("cromd: --restart takes the file of its components ({usage})");
-                    std::process::exit(2);
-                }
-            },
-            // The checked topics of the system (D-110), from the start.
-            "--integrity" => match rest.next() {
-                Some(file) => integrity = Some(file.clone()),
-                None => {
-                    eprintln!("cromd: --integrity takes the file of its topics ({usage})");
-                    std::process::exit(2);
-                }
-            },
-            // How long the messages of its topics are good for (Aud-8), from the start.
-            "--valid-for" => match rest.next() {
-                Some(file) => valid_for = Some(file.clone()),
-                None => {
-                    eprintln!("cromd: --valid-for takes the file of its topics ({usage})");
-                    std::process::exit(2);
-                }
-            },
-            // The modes of the system (D-105), kept from the start.
-            "--modes" => match rest.next() {
-                Some(file) => modes = Some(file.clone()),
-                None => {
-                    eprintln!("cromd: --modes takes the file of the modes ({usage})");
-                    std::process::exit(2);
-                }
-            },
-            "--machine" => match rest.next() {
-                Some(m) => machine = Some(m.clone()),
-                None => {
-                    eprintln!("cromd: --machine takes the name of this machine in the system ({usage})");
-                    std::process::exit(2);
-                }
-            },
-            // A robot that must keep its own time whatever publishes /clock (crom deploy).
             "--clock" => match rest.next().map(String::as_str) {
-                Some("auto") => clock = ClockPolicy::Auto,
-                Some(which) if ClockPolicy::from_pin(which).is_some() => {
-                    clock = ClockPolicy::from_pin(which).unwrap_or(ClockPolicy::Auto)
-                }
+                Some("auto") => a.clock = Some(ClockPolicy::Auto),
+                Some(which) if ClockPolicy::from_pin(which).is_some() => a.clock = ClockPolicy::from_pin(which),
                 other => {
                     let given = other.map_or("nothing".to_string(), |o| format!("'{o}'"));
-                    eprintln!("cromd: --clock takes auto, system, sim or gazebo[:<world>], not {given} ({usage})");
-                    std::process::exit(2);
+                    return Err(format!("--clock takes auto, system, sim or gazebo[:<world>], not {given} ({USAGE})"));
                 }
             },
-            other => {
-                eprintln!("cromd: unexpected argument '{other}' ({usage})");
-                std::process::exit(2);
-            }
+            flag => match a.slot(flag) {
+                Some((slot, what)) => {
+                    *slot = Some(rest.next().ok_or_else(|| format!("{flag} takes {what} ({USAGE})"))?.clone())
+                }
+                None => return Err(format!("unexpected argument '{flag}' ({USAGE})")),
+            },
         }
     }
+    if a.machine.is_some() && a.sealed.is_none() {
+        return Err(format!("--machine goes with --sealed ({USAGE})"));
+    }
+    Ok(a)
+}
+
+// The table of `file` given to `domain`; why not, after its flag.
+fn give<T: crom::DomainTable>(domain: &Domain, flag: &str, file: &Option<String>) -> Result<Option<T>, String> {
+    let Some(file) = file else { return Ok(None) };
+    let put = || {
+        let text = std::fs::read_to_string(file).map_err(|e| format!("cannot read {file}: {e}"))?;
+        let table = T::decode(&text).map_err(|e| format!("{file}: {}: {e}", T::KIND))?;
+        table.write(domain).map_err(|e| format!("cannot give it to the domain: {e}"))?;
+        Ok(table)
+    };
+    put().map(Some).map_err(|e: String| format!("{flag}: {e}"))
+}
+
+/// The tables of the arguments given to `domain`, before anything runs: on (the black
+/// box), looked after (restarts, modes) and checked (integrity, valid_for) from the
+/// first look. What it says of them; why not.
+fn give_tables(domain: &Domain, a: &Args) -> Result<Vec<String>, String> {
+    let mut said = Vec::new();
+    give::<crom::blackbox::Settings>(domain, "--blackbox", &a.blackbox)?;
+    give::<crom::supervise::Table>(domain, "--restart", &a.restart)?;
+    give::<crom::integrity::Checked>(domain, "--integrity", &a.integrity)?;
+    give::<crom::validity::ValidFor>(domain, "--valid-for", &a.valid_for)?;
+    if let (Some(t), Some(file)) = (give::<crom::modes::Table>(domain, "--modes", &a.modes)?, &a.modes) {
+        said.push(format!("modes from {file}: {} of them, starting in {}", t.modes.len(), t.initial));
+    }
+    Ok(said)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = parse(&args).unwrap_or_else(|e| {
+        eprintln!("cromd: {e}");
+        std::process::exit(2);
+    });
+    let (autostarted, reference, pretend) = (args.autostarted, args.reference, args.pretend_ns);
+    let clock = args.clock.clone().unwrap_or(ClockPolicy::Auto);
+    let policy = args.policy.clone();
     // SIGINT and SIGTERM (crom daemon stop, systemd) end it in order: what it announced is
     // withdrawn and what it wrote in the domain is removed. A second signal kills it.
     if let Err(e) = crom_shm::shutdown::install() {
@@ -200,12 +201,13 @@ fn main() {
         std::process::exit(2);
     }
     // Sealed before anything runs; a seal that cannot be put is no reason to run open.
-    if let Some(file) = &sealed {
+    if let Some(file) = &args.sealed {
         let put = std::fs::read_to_string(file)
             .map_err(|e| format!("cannot read {file}: {e}"))
             .and_then(|text| crom::sealed::Sealed::parse(&text).map_err(|e| format!("{file}: {e}")))
             .and_then(|s| {
-                let m = crom::sealed::machine_for(&s, machine.as_deref()).map_err(|e| format!("{e} with --machine"))?;
+                let m = crom::sealed::machine_for(&s, args.machine.as_deref())
+                    .map_err(|e| format!("{e} with --machine"))?;
                 crom::sealed::seal(&domain, &s, &m).map(|()| (s, m))
             });
         match put {
@@ -217,71 +219,12 @@ fn main() {
                 std::process::exit(2);
             }
         }
-    } else if machine.is_some() {
-        eprintln!("cromd: --machine goes with --sealed ({usage})");
-        std::process::exit(2);
     }
-    // The black box into the domain before anything runs: on for every process it starts.
-    if let Some(file) = &blackbox {
-        let put = std::fs::read_to_string(file)
-            .map_err(|e| format!("cannot read {file}: {e}"))
-            .and_then(|text| crom::blackbox::Settings::decode(&text).map_err(|e| format!("{file}: {e}")))
-            .and_then(|s| s.write(&domain).map_err(|e| format!("cannot give it to the domain: {e}")));
-        if let Err(e) = put {
-            eprintln!("cromd: --blackbox: {e}");
+    match give_tables(&domain, &args) {
+        Ok(said) => said.iter().for_each(|s| eprintln!("cromd: {s}")),
+        Err(e) => {
+            eprintln!("cromd: {e}");
             std::process::exit(2);
-        }
-    }
-    // The restarts into the domain before anything runs: looked after from the first look.
-    if let Some(file) = &restart {
-        let put = std::fs::read_to_string(file)
-            .map_err(|e| format!("cannot read {file}: {e}"))
-            .and_then(|text| crom::supervise::Table::decode(&text).map_err(|e| format!("{file}: {e}")))
-            .and_then(|t| t.write(&domain).map_err(|e| format!("cannot give it to the domain: {e}")));
-        if let Err(e) = put {
-            eprintln!("cromd: --restart: {e}");
-            std::process::exit(2);
-        }
-    }
-    // The checked topics into the domain before anything runs: every process adds and verifies their check.
-    if let Some(file) = &integrity {
-        let put = std::fs::read_to_string(file)
-            .map_err(|e| format!("cannot read {file}: {e}"))
-            .and_then(|text| {
-                <crom::integrity::Checked as crom::DomainTable>::decode(&text)
-                    .map_err(|e| format!("{file}: integrity: {e}"))
-            })
-            .and_then(|t| t.write(&domain).map_err(|e| format!("cannot give them to the domain: {e}")));
-        if let Err(e) = put {
-            eprintln!("cromd: --integrity: {e}");
-            std::process::exit(2);
-        }
-    }
-    if let Some(file) = &valid_for {
-        let put = std::fs::read_to_string(file)
-            .map_err(|e| format!("cannot read {file}: {e}"))
-            .and_then(|text| {
-                <crom::validity::ValidFor as crom::DomainTable>::decode(&text)
-                    .map_err(|e| format!("{file}: valid_for: {e}"))
-            })
-            .and_then(|t| t.write(&domain).map_err(|e| format!("cannot give them to the domain: {e}")));
-        if let Err(e) = put {
-            eprintln!("cromd: --valid-for: {e}");
-            std::process::exit(2);
-        }
-    }
-    // The modes into the domain before anything runs: kept from the first look.
-    if let Some(file) = &modes {
-        let put = std::fs::read_to_string(file)
-            .map_err(|e| format!("cannot read {file}: {e}"))
-            .and_then(|text| crom::modes::Table::decode(&text).map_err(|e| format!("{file}: {e}")))
-            .and_then(|t| t.write(&domain).map(|()| t).map_err(|e| format!("cannot give them to the domain: {e}")));
-        match put {
-            Ok(t) => eprintln!("cromd: modes from {file}: {} of them, starting in {}", t.modes.len(), t.initial),
-            Err(e) => {
-                eprintln!("cromd: --modes: {e}");
-                std::process::exit(2);
-            }
         }
     }
     // The configuration file of the secured network, if any, with the router given here over it.
@@ -447,5 +390,178 @@ fn main() {
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crom::DomainTable;
+    use std::path::PathBuf;
+
+    fn args(text: &str) -> Vec<String> {
+        text.split_whitespace().map(str::to_string).collect()
+    }
+
+    fn refused(text: &str, why: &str) {
+        match parse(&args(text)) {
+            Err(e) => assert!(e.contains(why), "{text}: {e}"),
+            Ok(a) => panic!("{text}: taken as {a:?}"),
+        }
+    }
+
+    #[test]
+    fn nothing_given_is_the_daemon_of_every_day() {
+        let a = parse(&[]).unwrap();
+        assert_eq!(a, Args::default());
+        assert_eq!(a.clock, None, "auto unless said");
+    }
+
+    #[test]
+    fn every_flag_is_taken() {
+        let a = parse(&args(
+            "--autostarted --time-reference --pretend-clock-offset -250 --export /odom,/map* --import , \
+             --sealed s.seal --machine robot --blackbox b --restart r --integrity i --valid-for v --modes m \
+             --clock gazebo:depot",
+        ))
+        .unwrap();
+        assert!(a.autostarted && a.reference);
+        assert_eq!(a.pretend_ns, -250_000_000);
+        assert_eq!(a.policy.export, Some(vec!["/odom".to_string(), "/map*".to_string()]));
+        assert_eq!(a.policy.import, Some(vec![]), "an empty list lets nothing in");
+        assert_eq!(a.clock, Some(ClockPolicy::Gazebo("depot".into())));
+        let files = [&a.sealed, &a.machine, &a.blackbox, &a.restart, &a.integrity, &a.valid_for, &a.modes];
+        let files: Vec<_> = files.iter().map(|f| f.as_deref().unwrap()).collect();
+        assert_eq!(files, ["s.seal", "robot", "b", "r", "i", "v", "m"]);
+        // Every clock, the last said wins.
+        for (given, clock) in [
+            ("auto", ClockPolicy::Auto),
+            ("system", ClockPolicy::System),
+            ("sim", ClockPolicy::Sim),
+            ("gazebo", ClockPolicy::Gazebo("default".into())),
+        ] {
+            let a = parse(&args(&format!("--clock sim --clock {given}"))).unwrap();
+            assert_eq!(a.clock, Some(clock), "{given}");
+        }
+        // Ten years off, the most; on either side.
+        let ten_years = 10 * 365 * 24 * 3_600_000i64;
+        for ms in [ten_years, -ten_years, 0] {
+            assert_eq!(parse(&args(&format!("--pretend-clock-offset {ms}"))).unwrap().pretend_ns, ms * 1_000_000);
+        }
+    }
+
+    #[test]
+    fn what_it_cannot_take_is_said_with_how_to_say_it() {
+        for flag in ["--sealed", "--blackbox", "--restart", "--integrity", "--valid-for", "--modes"] {
+            refused(flag, &format!("{flag} takes the file of"));
+        }
+        refused("--sealed s --machine", "--machine takes the name of this machine");
+        refused("--machine robot", "--machine goes with --sealed");
+        refused("--clock", "--clock takes auto, system, sim or gazebo[:<world>], not nothing");
+        refused("--clock moon", "not 'moon'");
+        refused("--clock gazebo:a/b", "not 'gazebo:a/b'");
+        refused("--pretend-clock-offset", "--pretend-clock-offset takes milliseconds");
+        refused("--pretend-clock-offset soon", "--pretend-clock-offset takes milliseconds");
+        refused(&format!("--pretend-clock-offset {}", 10 * 365 * 24 * 3_600_000i64 + 1), "ten years at most");
+        refused("--pretend-clock-offset 99999999999999999999", "takes milliseconds");
+        refused("--export", "--export takes names separated by commas");
+        refused("--import", "--import takes names separated by commas");
+        refused("--export odom", "--export: 'odom' is not a name from the root");
+        refused("--import /a,/b;c", "--import: '/b;c'");
+        refused("--bogus", "unexpected argument '--bogus'");
+        refused("--autostarted extra", "unexpected argument 'extra'");
+        // A flag's value is never read as a flag: the next one is its value.
+        assert_eq!(parse(&args("--modes --restart")).unwrap().modes.as_deref(), Some("--restart"));
+    }
+
+    struct Place {
+        dir: PathBuf,
+        domain: Domain,
+    }
+
+    impl Place {
+        fn new(name: &str) -> Self {
+            let dir = PathBuf::from(format!("/dev/shm/crom-cromd-args-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let domain = Domain::with_dir(9, dir.join("domain")).unwrap();
+            Place { dir, domain }
+        }
+
+        fn file(&self, name: &str, text: &str) -> Option<String> {
+            let path = self.dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            Some(path.display().to_string())
+        }
+    }
+
+    impl Drop for Place {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    const MODES: &str = "mode\tnominal\nmode\tsafe_stop\n";
+
+    #[test]
+    fn its_tables_go_to_the_domain_before_anything_runs() {
+        let p = Place::new("given");
+        // None given: none written, nothing said.
+        assert!(give_tables(&p.domain, &Args::default()).unwrap().is_empty());
+        assert_eq!(crom::modes::Table::read(&p.domain).unwrap(), None);
+        let checked = crom::integrity::Checked(vec!["/odom".into()]);
+        let valid = crom::validity::ValidFor([("/scan".to_string(), Duration::from_millis(200))].into());
+        let a = Args {
+            blackbox: p.file("b", &crom::blackbox::Settings::default().encode()),
+            restart: p.file("r", &crom::supervise::Table::default().encode()),
+            integrity: p.file("i", &checked.encode()),
+            valid_for: p.file("v", &valid.encode()),
+            modes: p.file("m", MODES),
+            ..Args::default()
+        };
+        let said = give_tables(&p.domain, &a).unwrap();
+        assert_eq!(said.len(), 1);
+        assert!(said[0].contains("2 of them, starting in nominal"), "{said:?}");
+        assert_eq!(crom::integrity::Checked::read(&p.domain).unwrap(), Some(checked));
+        assert_eq!(crom::validity::ValidFor::read(&p.domain).unwrap(), Some(valid));
+        assert_eq!(crom::modes::Table::read(&p.domain).unwrap().map(|t| t.initial), Some("nominal".into()));
+        assert!(crom::supervise::Table::read(&p.domain).unwrap().is_some());
+        assert!(crom::blackbox::Settings::read(&p.domain).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_table_that_cannot_be_given_is_said_with_its_flag_and_file() {
+        let p = Place::new("refused");
+        let missing = Some(p.dir.join("nowhere").display().to_string());
+        let a = Args { modes: missing.clone(), ..Args::default() };
+        let e = give_tables(&p.domain, &a).unwrap_err();
+        assert!(e.starts_with("--modes: cannot read") && e.contains("nowhere"), "{e}");
+        // One that does not read: its flag, its file and its kind; those before it are given.
+        let a = Args {
+            integrity: p.file("i", &crom::integrity::Checked(vec!["/odom".into()]).encode()),
+            valid_for: p.file("v", "not a table"),
+            modes: p.file("m", MODES),
+            ..Args::default()
+        };
+        let e = give_tables(&p.domain, &a).unwrap_err();
+        assert!(e.starts_with("--valid-for: ") && e.contains("/v: valid_for: "), "{e}");
+        assert!(crom::integrity::Checked::read(&p.domain).unwrap().is_some());
+        assert_eq!(crom::modes::Table::read(&p.domain).unwrap(), None, "nothing after it");
+        // Each flag says its own name.
+        for (flag, a) in [
+            ("--blackbox", Args { blackbox: missing.clone(), ..Args::default() }),
+            ("--restart", Args { restart: missing.clone(), ..Args::default() }),
+            ("--integrity", Args { integrity: missing.clone(), ..Args::default() }),
+            ("--modes", Args { modes: p.file("bad", "mode\n"), ..Args::default() }),
+        ] {
+            let e = give_tables(&p.domain, &a).unwrap_err();
+            assert!(e.starts_with(&format!("{flag}: ")), "{e}");
+        }
+        // A domain it cannot write to: said, not taken as given.
+        let blocked = Domain::with_dir(9, p.dir.join("b").join("domain")).unwrap();
+        std::fs::write(p.dir.join("b"), "a file where its directory would be").unwrap();
+        let a = Args { modes: p.file("m2", MODES), ..Args::default() };
+        let e = give_tables(&blocked, &a).unwrap_err();
+        assert!(e.starts_with("--modes: cannot give it to the domain"), "{e}");
     }
 }

@@ -171,5 +171,10 @@ pub fn group_gone(pgid: u32) -> bool {
 /// written first). For a process whose other threads are in the middle of something
 /// the program owns, where running its exit code could hang or crash.
 pub fn exit_now(code: i32) -> ! {
+    // Built to measure coverage (cargo llvm-cov says `--cfg coverage`): the profile of the
+    // process is written by an exit handler, so the ordinary exit, or what ran is not counted.
+    if cfg!(coverage) {
+        std::process::exit(code);
+    }
     crate::sys::exit_now(code)
 }

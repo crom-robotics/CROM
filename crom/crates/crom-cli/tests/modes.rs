@@ -454,3 +454,134 @@ fn the_modes_are_kept_by_the_daemon_of_one_machine() {
           the daemon of one machine for now"]
     );
 }
+
+// ---------- crom mode, the command (D-105, D-121) ----------
+
+// nominal needs /pilot, which never runs here; safe_stop needs nobody.
+const SMALL: &str = "mode\tnominal\nactive\tnominal\t/pilot\nmode\tsafe_stop\n";
+
+fn domain_in(dir: &std::path::Path) -> crom::Domain {
+    std::fs::create_dir_all(dir).unwrap();
+    crom::Domain::with_dir(4, dir).unwrap()
+}
+
+#[test]
+fn crom_mode_says_what_it_is_asked_and_what_it_cannot_do_without_a_daemon() {
+    use crom_cli::mode::{parse, run, Request};
+    // What each form of the command asks.
+    assert_eq!(parse(&[]).unwrap(), Request::Show { machine: None });
+    assert_eq!(parse(&["--machine", "robot"]).unwrap(), Request::Show { machine: Some("robot".into()) });
+    assert_eq!(parse(&["clear"]).unwrap(), Request::Clear);
+    assert_eq!(
+        parse(&["set", "safe_stop", "--because", "brakes", "--timeout", "3s"]).unwrap(),
+        Request::Set {
+            machine: None,
+            mode: "safe_stop".into(),
+            timeout: Some(Duration::from_secs(3)),
+            because: Some("brakes".into())
+        }
+    );
+    assert_eq!(parse(&["log", "--all"]).unwrap(), Request::Log { machine: None, all: true, follow: false });
+    assert_eq!(parse(&["load"]).unwrap(), Request::Load { file: None, timeout: Duration::from_secs(10) });
+    let dir = std::env::temp_dir().join(format!("crom-mode-cmd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let domain = domain_in(&dir);
+    // No modes: said, with what to do.
+    let e = run(&Request::Show { machine: None }, &domain).unwrap_err();
+    assert!(e.contains("no modes in this domain") && e.contains("crom mode load"), "{e}");
+    assert!(crom_cli::mode::ps_line(&domain).is_none());
+    // The table of the domain, nothing kept yet.
+    std::fs::write(domain.modes_table(), SMALL).unwrap();
+    let shown = run(&Request::Show { machine: None }, &domain).unwrap();
+    assert!(
+        shown.contains("  1. nominal (initial): /pilot\n") && shown.contains("  2. safe_stop (safe): \n"),
+        "{shown}"
+    );
+    assert_eq!(crom_cli::mode::ps_line(&domain).unwrap(), "mode: none yet (no cromd keeps the modes)\n");
+    // A change: the command says at once what is wrong, and why.
+    let set = |mode: &str, because: Option<&str>| {
+        run(
+            &Request::Set { machine: None, mode: mode.into(), timeout: None, because: because.map(str::to_string) },
+            &domain,
+        )
+    };
+    let e = set("safe_stop", None).unwrap_err();
+    assert!(e.contains("no cromd serves domain 4"), "{e}");
+    let e = set("flying", None).unwrap_err();
+    assert!(e.contains("no mode 'flying' (there are: nominal, safe_stop)"), "{e}");
+    let e = set("safe_stop", Some(&"x".repeat(300))).unwrap_err();
+    assert!(e.contains("--because: 300 bytes, longer than 256"), "{e}");
+    // The log: nothing yet; followed, only this machine's.
+    assert_eq!(
+        run(&Request::Log { machine: None, all: false, follow: false }, &domain).unwrap(),
+        "no changes of mode yet\n"
+    );
+    let e = run(&Request::Log { machine: Some("robot".into()), all: false, follow: true }, &domain).unwrap_err();
+    assert!(e.contains("follows the modes of this machine"), "{e}");
+    // Load: a file that is not there, or without modes, is said.
+    let missing = Request::Load { file: Some(dir.join("nowhere.yaml")), timeout: Duration::from_secs(1) };
+    assert!(run(&missing, &domain).is_err());
+    let plain = dir.join("plain.yaml");
+    std::fs::write(&plain, BASE).unwrap();
+    let e = run(&Request::Load { file: Some(plain.clone()), timeout: Duration::from_secs(1) }, &domain).unwrap_err();
+    assert!(e.contains("declares no modes"), "{e}");
+    // Clear: no modes any more.
+    assert_eq!(run(&Request::Clear, &domain).unwrap(), "no modes: the components are left as they are\n");
+    assert!(!domain.modes_table().exists());
+    assert!(run(&Request::Show { machine: None }, &domain).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn crom_mode_with_its_daemon_changes_shows_and_logs() {
+    use crom_cli::mode::{run, Request};
+    let Some(cromd) = support::cromd() else { return };
+    let dir = std::env::temp_dir().join(format!("crom-mode-daemon-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let domain = domain_in(&dir.join("shm"));
+    let file = dir.join("small.modes");
+    std::fs::write(&file, SMALL).unwrap();
+    let mut child = std::process::Command::new(&cromd)
+        .args(["--modes", file.to_str().unwrap()])
+        .env("CROM_SHM_DIR", dir.join("shm"))
+        .env("ROS_DOMAIN_ID", "4")
+        .env("CROM_ZENOH_ROUTER", "tcp/127.0.0.1:9")
+        .env("CROM_SECURITY_DIR", dir.join("no-security"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // It fails its first mode (nobody runs) and falls to the safe one.
+    let start = Instant::now();
+    while crom_cli::mode::ps_line(&domain).map_or(true, |l| !l.starts_with("mode: safe_stop (")) {
+        assert!(start.elapsed() < Duration::from_secs(20), "{:?}", crom_cli::mode::ps_line(&domain));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let shown = run(&Request::Show { machine: None }, &domain).unwrap();
+    assert!(shown.starts_with("mode: safe_stop (failed going to nominal"), "{shown}");
+    assert!(shown.contains("* 2. safe_stop (safe): \n"), "the mode it is in, marked: {shown}");
+    let set = |mode: &str| {
+        run(
+            &Request::Set {
+                machine: None,
+                mode: mode.into(),
+                timeout: Some(Duration::from_secs(10)),
+                because: Some("a test".into()),
+            },
+            &domain,
+        )
+    };
+    assert_eq!(set("safe_stop").unwrap(), "safe_stop: reached\n");
+    let e = set("nominal").unwrap_err();
+    assert!(e.starts_with("nominal: not reached") && e.contains("/pilot"), "{e}");
+    // The log: every change, its way and its cause; the last ones and all of them.
+    let log = run(&Request::Log { machine: None, all: false, follow: false }, &domain).unwrap();
+    let all = run(&Request::Log { machine: None, all: true, follow: false }, &domain).unwrap();
+    assert_eq!(log, all, "fewer than 20: the same");
+    assert!(log.contains("(none) -> nominal") && log.contains("safe_stop -> nominal"), "{log}");
+    assert!(log.contains("crom mode set (") && log.contains("): a test"), "who asked, and why: {log}");
+    assert!(log.contains("    /pilot is not running\n"), "what failed: {log}");
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}
