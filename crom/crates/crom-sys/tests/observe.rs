@@ -244,9 +244,8 @@ fn the_answers_of_crom_are_given_to_c_as_their_json() {
     }
     let (status, said) = view("topic info", Some("/nobody"));
     assert_eq!(status, CROM_ERR_IO, "{said}");
-    let mut json = null_mut();
-    let none = c("ps");
-    assert_eq!(unsafe { crom_system_view(null(), none.as_ptr(), null(), &mut json) }, CROM_ERR_ARGUMENT);
+    // Without a component it is the domain of the environment (D-125 Ext-8): tested in
+    // tests/clock.rs, a process of its own, as it reads the variables of the process.
     // top, look after look.
     let mut watch = null_mut();
     assert_eq!(unsafe { crom_system_watch_create(c_side, &mut watch) }, CROM_OK, "{}", last_error());

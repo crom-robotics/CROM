@@ -2547,3 +2547,54 @@ def test_a_crom_error_nobody_catches_is_said_in_one_line(tmp_path):
     script.write_text('import crom\ncrom.init()\nraise ValueError("not ours")\n')
     done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=30)
     assert done.returncode == 1 and 'Traceback' in done.stderr and 'ValueError: not ours' in done.stderr
+
+
+def test_a_tool_sees_the_domain_without_being_a_component(domain, monkeypatch):
+    monkeypatch.setenv('CROM_SHM_DIR', domain.dir)
+    monkeypatch.setenv('ROS_DOMAIN_ID', '8')
+    talker = domain.component('talker')
+    seen = talker.connect_out(String, '/seen')  # kept: a port lives while it is referenced
+    names = [t['name'] for t in crom.system_view('topic list')['topics']]
+    assert '/seen' in names
+    assert '/tool' not in [n['node'] for n in crom.system_view('ps')['nodes']]
+    assert status_of(crom.system_view, 'nonsense') == crom.Status.ARGUMENT
+    crom.system_watch().look()
+    del seen
+
+
+def test_the_kit_for_testing_what_uses_crom(monkeypatch):
+    from crom import testing
+    with testing.Domain() as a, testing.Domain() as b:
+        assert a.dir != b.dir and a.dir.is_dir()
+        assert a.env['CROM_SHM_DIR'] == str(a.dir)
+        # A program runs in the domain, with its environment.
+        p = a.run(sys.executable, '-c', 'import os; print(os.environ["CROM_SHM_DIR"])')
+        p.wait(timeout=30)
+        testing.wait_until(lambda: any(str(a.dir) in f.read_text() for f in a.dir.glob('*.log')),
+                           'the program to say its domain')
+        # A daemon of pretend lets what needs one work.
+        monkeypatch.setenv('CROM_SHM_DIR', a.env['CROM_SHM_DIR'])
+        monkeypatch.setenv('ROS_DOMAIN_ID', a.env['ROS_DOMAIN_ID'])
+        assert status_of(crom.clock.pin, 'sim') == crom.Status.UNANSWERED
+        with testing.FakeDaemon(a):
+            crom.clock.pin('sim')
+            assert crom.clock.pinned() == 'sim'
+        # A wait that gives up says what it waited for.
+        with pytest.raises(AssertionError, match='waiting for the impossible'):
+            testing.wait_until(lambda: False, 'the impossible', timeout=0.05)
+        left = a.dir
+    assert not left.exists()
+
+
+def test_the_template_of_an_extension_passes_its_own_test():
+    # templates/crom_ext_python is copied by whoever starts an extension: its test runs
+    # here, so that it never goes stale (D-125).
+    import pathlib
+    import subprocess
+    template = pathlib.Path(__file__).resolve().parents[2] / 'templates' / 'crom_ext_python'
+    if not template.is_dir():
+        pytest.skip('the sources of CROM are not here')
+    done = subprocess.run(
+        [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', str(template / 'test')],
+        capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stdout + done.stderr

@@ -3098,3 +3098,18 @@ TEST(Api, the_clock_of_the_domain_from_outside)
   unsetenv("CROM_SHM_DIR");
   unsetenv("ROS_DOMAIN_ID");
 }
+
+TEST(Api, a_tool_sees_the_domain_without_being_a_component)
+{
+  Domain domain;
+  setenv("CROM_SHM_DIR", domain.dir().c_str(), 1);
+  setenv("ROS_DOMAIN_ID", "9", 1);
+  auto talker = domain.component("talker");
+  auto out = talker.connect_out<String>("/seen");
+  EXPECT_NE(crom::system_view("topic list").find("\"/seen\""), std::string::npos);
+  EXPECT_EQ(status_of([] {crom::system_view("nonsense");}), crom::Status::Argument);
+  auto watch = crom::system_watch();
+  EXPECT_FALSE(watch.look().empty());
+  unsetenv("CROM_SHM_DIR");
+  unsetenv("ROS_DOMAIN_ID");
+}

@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The clock of a domain through the C interface (D-125): its own process, because the
-//! domain is the one of the environment.
+//! The clock of a domain, and what a tool sees of it, through the C interface (D-125): its
+//! own process, because the domain is the one of the environment.
 
 use crom_c::*;
 use std::ffi::{c_char, CStr, CString};
@@ -78,5 +78,15 @@ fn the_clock_is_pinned_and_started_again_through_the_c_interface() {
         assert_eq!(crom_clock_restart(&mut before, null_mut()), CROM_ERR_ARGUMENT);
         assert_eq!(crom_clock_pinned(null_mut()), CROM_ERR_ARGUMENT);
     }
+    // A tool looks at the same domain without being a component (D-125 Ext-8).
+    let what = CString::new("topic list").unwrap();
+    let mut json: *mut c_char = null_mut();
+    assert_eq!(unsafe { crom_system_view(null(), what.as_ptr(), null(), &mut json) }, CROM_OK, "{}", last_error());
+    let said = unsafe { CStr::from_ptr(json) }.to_str().unwrap().to_string();
+    unsafe { crom_string_free(json) };
+    assert!(said.starts_with("{\"version\":1,\"topics\":"), "{said}");
+    let mut watch = null_mut();
+    assert_eq!(unsafe { crom_system_watch_create(null(), &mut watch) }, CROM_OK, "{}", last_error());
+    unsafe { crom_system_watch_destroy(watch) };
     let _ = std::fs::remove_dir_all(&dir);
 }

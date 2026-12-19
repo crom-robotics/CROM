@@ -421,6 +421,15 @@ fn system_failure(e: String) -> Fail {
     Fail(CROM_ERR_IO, e)
 }
 
+// The domain of `component`, or without one, that of the environment (a tool that looks
+// without being a component, D-125 Ext-8).
+fn domain_of(component: Option<&crom_component_t>) -> Result<crom::Domain, Fail> {
+    match component {
+        Some(c) => Ok(c.locked().domain().clone()),
+        None => crom::Domain::from_env().map_err(|e| Fail::from(crom::Error::from(e))),
+    }
+}
+
 fn outside_a_step(what: &str) -> Result<(), Fail> {
     if crom::in_step() {
         return Err(Fail(
@@ -440,20 +449,14 @@ pub unsafe extern "C" fn crom_system_view(
     json: *mut *mut c_char,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: the header's contract: a handle made by this library, a NUL-terminated
-        // text, another or null, and a writable `json`.
-        let (mut json, component, what, argument) = unsafe {
-            (
-                out(json, "json")?,
-                shared(component, "component")?,
-                text(what, "what")?,
-                maybe_text(argument, "argument")?,
-            )
-        };
+        // SAFETY: the header's contract: null or a handle made by this library, a
+        // NUL-terminated text, another or null, and a writable `json`.
+        let (mut json, component, what, argument) =
+            unsafe { (out(json, "json")?, component.as_ref(), text(what, "what")?, maybe_text(argument, "argument")?) };
         json.put(std::ptr::null_mut());
         crom::system::asks_well(what, argument).map_err(|e| Fail(CROM_ERR_ARGUMENT, e))?;
         outside_a_step(what)?;
-        let domain = component.locked().domain().clone();
+        let domain = domain_of(component)?;
         let said = crom::system::answer(&domain, what, argument).map_err(system_failure)?;
         let c = CString::new(said).map_err(|_| Fail(CROM_ERR_IO, "an answer with a NUL in it".into()))?;
         json.put(c.into_raw());
@@ -473,11 +476,12 @@ pub unsafe extern "C" fn crom_system_watch_create(
     watch: *mut *mut crom_system_watch_t,
 ) -> crom_status_t {
     guard(|| {
-        // SAFETY: the header's contract: a handle made by this library and a writable `watch`.
-        let (mut watch, component) = unsafe { (out(watch, "watch")?, shared(component, "component")?) };
+        // SAFETY: the header's contract: null or a handle made by this library, and a
+        // writable `watch`.
+        let (mut watch, component) = unsafe { (out(watch, "watch")?, component.as_ref()) };
         watch.put(std::ptr::null_mut());
         outside_a_step("top")?;
-        let domain = component.locked().domain().clone();
+        let domain = domain_of(component)?;
         let inner = crom::system::Watch::new(&domain).map_err(system_failure)?;
         watch.put(Box::into_raw(Box::new(crom_system_watch_t { inner })));
         Ok(())

@@ -376,8 +376,21 @@ export interface SystemAnswers {
   'lifecycle get': LifecycleGetAnswer;
 }
 
+/** What `crom <what> --json` says of the domain of the environment (ROS_DOMAIN_ID,
+ * CROM_SHM_DIR), without being a component: for a tool, as `crom` itself (D-125). The same
+ * as Component.systemView. */
+export function systemView<K extends keyof SystemAnswers>(what: K, argument?: string): SystemAnswers[K] {
+  return systemViewOf(null, what, argument);
+}
+
+/** `crom top --json` of the domain of the environment, look after look, without being a
+ * component. */
+export function systemWatch(): SystemWatch {
+  return new SystemWatch(null);
+}
+
 /** @internal What `crom <what> --json` says of the domain of `component`, read. */
-export function systemView<K extends keyof SystemAnswers>(
+export function systemViewOf<K extends keyof SystemAnswers>(
   component: unknown,
   what: K,
   argument?: string,

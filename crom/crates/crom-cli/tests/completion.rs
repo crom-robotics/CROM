@@ -44,7 +44,8 @@ impl Place {
         Place { dir, shm }
     }
 
-    // Runs `script` in `shell`, in the place, with the crom built first in the PATH.
+    // Runs `script` in `shell`, in the place, with the crom built first in the PATH and no
+    // installed packages (their extensions would change what is completed).
     fn run(&self, shell: &Path, args: &[&str], script: &str) -> String {
         let crom = Path::new(env!("CARGO_BIN_EXE_crom"));
         let path = format!("{}:{}", crom.parent().unwrap().display(), std::env::var("PATH").unwrap_or_default());
@@ -56,6 +57,10 @@ impl Place {
             .env("ROS_DOMAIN_ID", "97")
             .env("CROM_SHM_DIR", &self.shm)
             .env("CROM_AUTOSTART", "0")
+            // Only the commands of crom: no extension the machine happens to have installed
+            // (a package of the workspace that installs `crom-topics` would add `topics`).
+            .env_remove("AMENT_PREFIX_PATH")
+            .env_remove("CONDA_PREFIX")
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();

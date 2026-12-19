@@ -108,23 +108,40 @@ package body Crom.Manage is
    --  A text the library gave, taken and freed.
    function Taken (P : Interfaces.C.Strings.chars_ptr) return String renames Crom.Glue.Taken;
 
-   function System_View (C : Component'Class; What : String; Argument : String := "") return String is
+   --  With a component, or without one (Null_Address: the domain of the environment).
+   function View_Of (Handle : System.Address; What : String; Argument : String) return String is
       Json  : aliased Interfaces.C.Strings.chars_ptr := Interfaces.C.Strings.Null_Ptr;
       Arg   : aliased constant Interfaces.C.char_array := To_C (Argument, "the argument");
       Given : constant System.Address := (if Argument = "" then System.Null_Address else Arg'Address);
    begin
-      Check (Integer (Crom.C.System_View (Handle_Of (C), To_C (What, "what"), Given, Json'Access)));
+      Check (Integer (Crom.C.System_View (Handle, To_C (What, "what"), Given, Json'Access)));
       return Taken (Json);
-   end System_View;
+   end View_Of;
 
-   procedure Create (W : in out System_Watch; C : Component'Class) is
+   function System_View (C : Component'Class; What : String; Argument : String := "") return String is
+     (View_Of (Handle_Of (C), What, Argument));
+
+   function System_View (What : String; Argument : String := "") return String is
+     (View_Of (System.Null_Address, What, Argument));
+
+   procedure Watch_Of (W : in out System_Watch; Of_Handle : System.Address) is
       Handle : aliased System.Address := System.Null_Address;
    begin
-      Check (Integer (Crom.C.System_Watch_Create (Handle_Of (C), Handle'Access)));
+      Check (Integer (Crom.C.System_Watch_Create (Of_Handle, Handle'Access)));
       if W.Handle /= System.Null_Address then
          Crom.C.System_Watch_Destroy (W.Handle);
       end if;
       W.Handle := Handle;
+   end Watch_Of;
+
+   procedure Create (W : in out System_Watch; C : Component'Class) is
+   begin
+      Watch_Of (W, Handle_Of (C));
+   end Create;
+
+   procedure Create (W : in out System_Watch) is
+   begin
+      Watch_Of (W, System.Null_Address);
    end Create;
 
    function Look (W : in out System_Watch) return String is

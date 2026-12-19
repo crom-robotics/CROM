@@ -64,7 +64,7 @@ __all__ = [
     'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket',
     'Transform',
     'action', 'activity', 'init', 'installed_types', 'message', 'now', 'ok', 'service', 'shutdown',
-    'type_definition', 'why',
+    'system_view', 'system_watch', 'type_definition', 'why',
 ]
 
 # Longest uninterrupted sleep inside the library, so that Ctrl-C is answered promptly.
@@ -2057,17 +2057,11 @@ class Component(_Handle):
         ``'topic list'``, ``'topic info'`` (of the topic ``argument``), ``'clock'``,
         ``'lifecycle list'``, ``'lifecycle get'`` (of the component ``argument``). The other
         machines of the domain are asked: outside a step."""
-        pointer = ctypes.c_void_p()
-        arg = None if argument is None else _lib.text(argument, 'argument')
-        _lib.check(_lib.lib.crom_system_view(self._get(), _lib.text(what, 'what'), arg, ctypes.byref(pointer)))
-        return json.loads(_lib.taken_text(pointer))
+        return _system_view(self._get(), what, argument)
 
     def system_watch(self):
         """``crom top --json`` of its domain, look after look: a :class:`crom.manage.SystemWatch`."""
-        from . import manage as _manage
-        pointer = ctypes.c_void_p()
-        _lib.check(_lib.lib.crom_system_watch_create(self._get(), ctypes.byref(pointer)))
-        return _manage.SystemWatch(pointer)
+        return _system_watch(self._get())
 
     def manager(self, timeout=5.0):
         """Asks other components without waiting, each to answer within ``timeout`` seconds:
@@ -2502,6 +2496,33 @@ def why():
         return None
     text = _lib.taken_text(pointer) if pointer.value else ''
     return Why('signal' if kind.value == 1 else 'requested', signal_number.value, text)
+
+
+def system_view(what, argument=None):
+    """What ``crom <what> --json`` says of the domain of the environment (``ROS_DOMAIN_ID``,
+    ``CROM_SHM_DIR``), without being a component: for a tool, as ``crom`` itself (D-125).
+    The same as :meth:`Component.system_view`."""
+    return _system_view(None, what, argument)
+
+
+def system_watch():
+    """``crom top --json`` of the domain of the environment, look after look, without being
+    a component: a :class:`crom.manage.SystemWatch`."""
+    return _system_watch(None)
+
+
+def _system_view(component, what, argument):
+    pointer = ctypes.c_void_p()
+    arg = None if argument is None else _lib.text(argument, 'argument')
+    _lib.check(_lib.lib.crom_system_view(component, _lib.text(what, 'what'), arg, ctypes.byref(pointer)))
+    return json.loads(_lib.taken_text(pointer))
+
+
+def _system_watch(component):
+    from . import manage as _manage
+    pointer = ctypes.c_void_p()
+    _lib.check(_lib.lib.crom_system_watch_create(component, ctypes.byref(pointer)))
+    return _manage.SystemWatch(pointer)
 
 
 def _stopped():

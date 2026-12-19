@@ -17,7 +17,7 @@
 
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
-import { Component, CromError, Status } from '@crom/node';
+import { Component, CromError, Status, systemView, systemWatch } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-observe-${process.pid}`;
 process.env['CROM_SHM_DIR'] = dir;
@@ -157,6 +157,11 @@ test('what the commands of crom say is read as their --json says it (D-125)', ()
       (e: unknown) => e instanceof CromError && e.status === Status.Argument,
     );
   }
+  // A tool sees the same without being a component: the domain of the environment.
+  assert(systemView('topic list').topics.some((t) => t.name === '/ts_answers'));
+  const free = systemWatch();
+  assert.equal(free.look().version, 1);
+  free.close();
   const watch = asker.systemWatch();
   for (let i = 0; i < 2; i++) {
     out.set({ data: 'again' });

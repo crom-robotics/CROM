@@ -2619,10 +2619,32 @@ public:
 
 private:
   friend class Component;
+  friend SystemWatch system_watch();
   explicit SystemWatch(crom_system_watch_t * handle)
   : handle_(handle, &crom_system_watch_destroy) {}
   std::unique_ptr<crom_system_watch_t, decltype(&crom_system_watch_destroy)> handle_;
 };
+
+/// What `crom <what> --json` says of the domain of the environment (ROS_DOMAIN_ID,
+/// CROM_SHM_DIR), without being a component: for a tool, as `crom` itself (D-125). The same
+/// as Component::system_view.
+inline std::string system_view(const std::string & what, const std::optional<std::string> & argument = std::nullopt)
+{
+  char * json = nullptr;
+  detail::check(crom_system_view(nullptr, what.c_str(), argument ? argument->c_str() : nullptr, &json));
+  std::string said(json);
+  crom_string_free(json);
+  return said;
+}
+
+/// `crom top --json` of the domain of the environment, look after look, without being a
+/// component.
+inline SystemWatch system_watch()
+{
+  crom_system_watch_t * handle = nullptr;
+  detail::check(crom_system_watch_create(nullptr, &handle));
+  return SystemWatch(handle);
+}
 
 /// One parameter to give another component: a name and a value of any type a parameter has.
 class ParamSetting

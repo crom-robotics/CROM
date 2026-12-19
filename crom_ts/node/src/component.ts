@@ -43,7 +43,7 @@ import {
   Manager,
   observe,
   OBSERVE_LAYOUT,
-  systemView,
+  systemViewOf,
   SystemWatch,
   TopicWatch,
   type ComponentView,
@@ -534,7 +534,7 @@ export class Component {
    * `'lifecycle get'` (of the component `argument`). The other machines are asked: outside a step. */
   systemView<K extends keyof SystemAnswers>(what: K, argument?: string): SystemAnswers[K] {
     if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
-    return systemView(this.handle, what, argument);
+    return systemViewOf(this.handle, what, argument);
   }
 
   /** `crom top --json` of its domain, look after look (D-125). */

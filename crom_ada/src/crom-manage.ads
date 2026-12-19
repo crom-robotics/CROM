@@ -95,10 +95,16 @@ package Crom.Manage is
    --  wrong Argument.
    function System_View (C : Component'Class; What : String; Argument : String := "") return String;
 
+   --  The same of the domain of the environment (ROS_DOMAIN_ID, CROM_SHM_DIR), without being a
+   --  component: for a tool, as `crom` itself.
+   function System_View (What : String; Argument : String := "") return String;
+
    --  `crom top --json` of the domain of C, look after look.
    type System_Watch is tagged limited private;
 
    procedure Create (W : in out System_Watch; C : Component'Class);
+   --  Of the domain of the environment, without being a component.
+   procedure Create (W : in out System_Watch);
 
    --  What changed since the look before, as `crom top --json` says it.
    function Look (W : in out System_Watch) return String;

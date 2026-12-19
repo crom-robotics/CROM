@@ -776,6 +776,8 @@ let changed = top.look()?;
 What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. `crom::system::View` is the picture they are made from, and `crom::picture` names
 everything in it.
 
+A tool that looks without being a component calls `crom::system::answer(&domain, ...)` with `crom::Domain::from_env()`; `crom::testing` gives its tests a domain of their own (see [Extending crom](extending.md)).
+
 ## The types of messages: `crom::types`
 
 ```rust

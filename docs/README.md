@@ -14,3 +14,5 @@ CROM is in its first steps: these pages describe what works today, and they chan
 | [TypeScript API](api-typescript.md) | Components, topics and cycles from Node; messages in CDR for Node and browsers |
 | [Rust API](api-rust.md) | Components, inputs and outputs, messages |
 | [C interface](api-c.md) | The boundary other languages are built on |
+| [Design](design.md) | Why CROM is the way it is: every decision with its reasons, what was rejected, and the rules a change must respect. Give it to your AI assistant before contributing |
+| [Extending `crom`](extending.md) | Commands of your own: what they get, which API to use, how to test them, a template |

@@ -1986,6 +1986,8 @@ procedure Test_Api is
       Check (Crom.Clock.Pinned = "", "no pin");
       Crom.Clock.Restart (Before, After);
       Check (After > Before, "the epoch goes on");
+      --  A tool sees the domain without being a component (D-125).
+      Check (Ada.Strings.Fixed.Index (Crom.Manage.System_View ("topic list"), """version"":1") > 0, "a view");
       Ada.Environment_Variables.Clear ("CROM_SHM_DIR");
       Ada.Environment_Variables.Clear ("ROS_DOMAIN_ID");
    end The_Clock_From_Outside;

@@ -1266,12 +1266,14 @@ void crom_observed_free(crom_observed_t * answer);
  * component of "lifecycle get", NULL for the others. `*json` is freed with
  * crom_string_free(). The other machines of the domain are asked: not inside a step
  * (CROM_ERR_WOULD_BLOCK). A `what` it does not know, or a wrong argument, is
- * CROM_ERR_ARGUMENT. */
+ * CROM_ERR_ARGUMENT. `component` may be NULL: then the domain of ROS_DOMAIN_ID and
+ * CROM_SHM_DIR, for a tool that looks without being a component. */
 crom_status_t crom_system_view(
   const crom_component_t * component, const char * what, const char * argument, char ** json);
 
 /* `crom top --json`: what changed in the domain between two looks. Create takes the first
- * picture; each look says what changed since the one before. Outside a step. */
+ * picture; each look says what changed since the one before. Outside a step. `component`
+ * may be NULL, as in crom_system_view(). */
 typedef struct crom_system_watch_t crom_system_watch_t;
 crom_status_t crom_system_watch_create(const crom_component_t * component, crom_system_watch_t ** watch);
 crom_status_t crom_system_watch_look(crom_system_watch_t * watch, char ** json);

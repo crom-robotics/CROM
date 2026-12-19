@@ -71,6 +71,7 @@ pub mod msg;
 pub mod param;
 mod param_file;
 pub mod process;
+pub mod testing;
 #[doc(hidden)]
 pub use lifetime::clear as clear_shutdown;
 /// The part of YAML that parameter files and system descriptions are written in.
