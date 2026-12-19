@@ -62,6 +62,12 @@ jobs:
           # runuser opens a PAM session, which sets the limits of the user again: real time
           # (SCHED_FIFO) and locked memory for it too, as the container has them.
           printf 'ci - rtprio 99\nci - memlock unlimited\n' > /etc/security/limits.d/90-crom-ci.conf
+          # What real time this machine gives, to root and to ci (diagnosis of the RT tests).
+          for who in root ci; do
+            echo "$who: rtprio $(runuser -u $who -- bash -c 'ulimit -r') memlock $(runuser -u $who -- bash -c 'ulimit -l')"
+            runuser -u $who -- chrt -f 1 true && echo "$who: SCHED_FIFO ok" || echo "$who: SCHED_FIFO refused"
+          done
+          cat /sys/fs/cgroup/cpu.rt_runtime_us /proc/sys/kernel/sched_rt_runtime_us 2>/dev/null || true
           if [ -n "${RUST_TOOLCHAIN:-}" ]; then
             components=(); for c in ${RUST_COMPONENTS:-}; do components+=(-c "$c"); done
             runuser -u ci -- env HOME=/home/ci bash -c 'curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$@"' \

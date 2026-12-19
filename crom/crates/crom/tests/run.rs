@@ -492,11 +492,12 @@ fn a_producer_and_a_consumer_at_different_rates() {
 
 // Whether this machine lets us ask for real time at all (a build farm usually does not).
 fn real_time_permitted() -> bool {
-    let ok = std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).is_ok()).join().unwrap();
+    let entered = std::thread::spawn(|| crom_shm::rt::RealTime::enter(1, None).map(drop)).join().unwrap();
+    let ok = entered.is_ok();
     // With CROM_REQUIRE_RT set (the CI), a machine without it is a failure, not a skip.
     assert!(
         ok || std::env::var_os("CROM_REQUIRE_RT").is_none(),
-        "CROM_REQUIRE_RT: this machine does not allow real time"
+        "CROM_REQUIRE_RT: this machine does not allow real time: {entered:?}"
     );
     ok
 }

@@ -22,10 +22,11 @@ use std::process::{Command, Stdio};
 // Whether this machine lets us ask for real time at all (a build farm usually does not).
 // With CROM_REQUIRE_RT set (the CI), a machine without it is a failure, not a skip.
 fn permitted() -> bool {
-    let ok = std::thread::spawn(|| RealTime::enter(1, None).is_ok()).join().unwrap();
+    let entered = std::thread::spawn(|| RealTime::enter(1, None).map(drop)).join().unwrap();
+    let ok = entered.is_ok();
     assert!(
         ok || std::env::var_os("CROM_REQUIRE_RT").is_none(),
-        "CROM_REQUIRE_RT: this machine does not allow real time"
+        "CROM_REQUIRE_RT: this machine does not allow real time: {entered:?}"
     );
     ok
 }
