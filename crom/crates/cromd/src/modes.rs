@@ -341,7 +341,7 @@ impl Keeper {
                 .find(|r| r.topic == topic)
                 .map(|r| r.ros_type);
             if let Some(ros_type) = ros_type {
-                let reader = self.component.connect_bytes(topic, &ros_type, crom::Options::default()).ok();
+                let reader = self.component.connect_in_bytes(topic, &ros_type, crom::Options::default()).ok();
                 if let Some(w) = self.watched.get_mut(topic) {
                     w.reader = reader;
                 }

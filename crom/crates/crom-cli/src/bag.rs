@@ -349,7 +349,7 @@ pub fn record<S: Source, R: Source>(
                             transient_local: true,
                             ..Options::default()
                         };
-                        let input = match component.connect_bytes(&topic, &declared.ros_type, reading) {
+                        let input = match component.connect_in_bytes(&topic, &declared.ros_type, reading) {
                             Ok(input) => input,
                             // One topic that cannot be read does not stop the others.
                             Err(e) => {

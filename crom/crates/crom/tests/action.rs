@@ -309,7 +309,7 @@ fn the_status_topic_tells_where_every_goal_is() {
     let mut client = client_side.action_client::<Fibonacci>("/fibonacci").unwrap();
     let latched = Options { transient_local: true, ..Options::default() };
     let mut status =
-        client_side.connect_dyn("/fibonacci/_action/status", "action_msgs/msg/GoalStatusArray", latched).unwrap();
+        client_side.connect_in_dyn("/fibonacci/_action/status", "action_msgs/msg/GoalStatusArray", latched).unwrap();
     // (goal, status) of every goal the topic lists now.
     let mut listed = move || -> Vec<(GoalId, i8)> {
         let Some(Value::Struct(array)) = status.get().unwrap().cloned() else { panic!("no status yet") };

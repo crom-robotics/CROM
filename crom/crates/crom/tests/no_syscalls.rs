@@ -279,8 +279,8 @@ fn reading_and_writing_make_no_system_calls() {
     let mut c = component(&dir, "node");
     let mut out = c.connect_out::<Reading>("/reading").unwrap();
     let mut other = c.connect_out::<Reading>("/reading").unwrap();
-    let mut input = c.connect::<Reading>("/reading").unwrap();
-    let mut bytes = c.connect_bytes("/reading", Reading::TYPE, Options::default()).unwrap();
+    let mut input = c.connect_in::<Reading>("/reading").unwrap();
+    let mut bytes = c.connect_in_bytes("/reading", Reading::TYPE, Options::default()).unwrap();
     // The daemon, come after the component: the death of a writer is marked as soon as it
     // happens, and the readers, once they find it (the first round), need not look at /proc.
     let watcher = crom_shm::lifeline::Watcher::start(std::path::Path::new(&dir)).unwrap();
@@ -327,8 +327,8 @@ fn the_cycles_of_a_component_make_no_system_calls_but_to_wait() {
     let watcher = crom_shm::lifeline::Watcher::start(std::path::Path::new(&dir)).unwrap();
     let mut c = component(&dir, "node");
     let mut out = c.connect_out::<Reading>("/reading").unwrap();
-    let mut input = c.connect::<Reading>("/reading").unwrap();
-    let mut starving = c.connect::<Reading>("/nobody").unwrap();
+    let mut input = c.connect_in::<Reading>("/reading").unwrap();
+    let mut starving = c.connect_in::<Reading>("/nobody").unwrap();
     input.set_max_age(Some(Duration::from_secs(60)));
     starving.set_max_age(Some(Duration::from_secs(60)));
     let schedule = Schedule::every(Duration::from_micros(500)).unwrap().handle_signals(false);
@@ -386,7 +386,7 @@ fn without_the_daemon_a_step_still_makes_no_system_calls() {
     let _ = std::fs::remove_dir_all(&dir);
     let mut c = component(&dir, "node");
     let mut out = c.connect_out::<Reading>("/reading").unwrap();
-    let mut input = c.connect::<Reading>("/reading").unwrap();
+    let mut input = c.connect_in::<Reading>("/reading").unwrap();
     let schedule = Schedule::every(Duration::from_millis(2)).unwrap().handle_signals(false);
     let (steps, calls) = watch::calls(|gate| {
         let mut cycle = Cycle::for_component(&c, schedule).unwrap();
@@ -451,7 +451,7 @@ fn with_the_black_box_on_a_step_that_warns_makes_no_system_calls() {
     let mut c = component(&dir, "node");
     let mut log = c.logger();
     log.set_console(false);
-    let mut input = c.connect::<Reading>("/nobody").unwrap();
+    let mut input = c.connect_in::<Reading>("/nobody").unwrap();
     let schedule = Schedule::every(Duration::from_millis(1)).unwrap().handle_signals(false);
     // Nobody writes here: /rosout is not installed in this test, so the warnings go only to the box.
     assert!(!log.publishes());
@@ -517,8 +517,8 @@ fn with_integrity_signing_checking_and_refusing_in_a_step_make_no_system_calls()
     // A writer that does not sign, next to it: what it writes is refused.
     // Fixed, as in real time: its first message makes no memory again.
     let mut unsigned = c.connect_out_bytes("/reading", Reading::TYPE, Options::default().fixed()).unwrap();
-    let mut input = c.connect_with::<Reading>("/reading", Options::default().integrity()).unwrap();
-    let mut bytes = c.connect_bytes("/reading", Reading::TYPE, Options::default().integrity()).unwrap();
+    let mut input = c.connect_in_with::<Reading>("/reading", Options::default().integrity()).unwrap();
+    let mut bytes = c.connect_in_bytes("/reading", Reading::TYPE, Options::default().integrity()).unwrap();
     let watcher = crom_shm::lifeline::Watcher::start(std::path::Path::new(&dir)).unwrap();
     until_watched(&dir);
     let mut encoded = Vec::new();

@@ -26,7 +26,7 @@ import crom
 crom.init()
 String = crom.message('example_interfaces/msg/String')
 component = crom.Component('listener')
-chatter = component.connect(String, '/chatter')
+chatter = component.connect_in(String, '/chatter')
 rate = crom.Rate(100.0)
 while crom.ok():
     for message, info in chatter.drain():
@@ -131,7 +131,7 @@ component = crom.Component('planner', '/robot1')
 
 | | |
 |---|---|
-| `connect(message_type, topic, options=None)` | open a topic for reading: an `In` |
+| `connect_in(message_type, topic, options=None)` | open a topic for reading: an `In` |
 | `connect_out(message_type, topic, options=None)` | open a topic for writing: an `Out` |
 
 `message_type` is a class from `crom.message()` or the type name. `crom.Options`:
@@ -205,7 +205,7 @@ A 9.8 MB image is published in under a millisecond.
 For a component that does the same thing at a fixed rate, `run` takes care of the loop:
 
 ```python
-scan = component.connect('sensor_msgs/msg/LaserScan', '/scan')
+scan = component.connect_in('sensor_msgs/msg/LaserScan', '/scan')
 cmd = component.connect_out('geometry_msgs/msg/Twist', '/cmd_vel')
 scan.max_age = 0.15
 
@@ -618,7 +618,7 @@ with `crom.Status.MODE`. Example: `mode_manager_py`.
 ## Topics by the name of their type: CDR bytes
 
 ```python
-scan = component.connect_generic('/scan', 'sensor_msgs/msg/LaserScan')
+scan = component.connect_in_generic('/scan', 'sensor_msgs/msg/LaserScan')
 copy = component.connect_out_generic('/scan_copy', 'sensor_msgs/msg/LaserScan')
 for data, info in scan.drain():      # bytes, header included
     copy.set(data)

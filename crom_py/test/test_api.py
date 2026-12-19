@@ -62,7 +62,7 @@ def status_of(function, *arguments, **keywords):
 def test_set_then_get(domain):
     component = domain.component('node')
     out = component.connect_out(String, '/chatter')
-    reader = component.connect('std_msgs/msg/String', 'chatter')
+    reader = component.connect_in('std_msgs/msg/String', 'chatter')
     # A string has no largest size: a small start, which grows.
     assert (out.topic, reader.topic, out.capacity) == ('/chatter', '/chatter', 4096)
     # Its one reader, from the moment it connects.
@@ -87,7 +87,7 @@ def test_only_what_is_signed_is_read(domain):
     # Integrity (D-110): what a writer that signs publishes is read; what one that does not
     # publishes, refused as if it had not come.
     component = domain.component('node')
-    reader = component.connect(String, '/cmd', crom.Options(integrity=True))
+    reader = component.connect_in(String, '/cmd', crom.Options(integrity=True))
     plain = component.connect_out(String, '/cmd')
     plain.set(String(data='not signed'))
     assert reader.get() is None, 'an unsigned message is refused'
@@ -98,7 +98,7 @@ def test_only_what_is_signed_is_read(domain):
 
 def test_values_outlive_their_writer_and_freshness_tells(domain):
     component = domain.component('node')
-    reader = component.connect(String, '/t')
+    reader = component.connect_in(String, '/t')
     out = component.connect_out(String, '/t')
     assert not reader.updated()
     out.set(String(data='last words'))
@@ -114,7 +114,7 @@ def test_values_outlive_their_writer_and_freshness_tells(domain):
 
 def test_several_writers_and_drain(domain):
     component = domain.component('node')
-    reader = component.connect(String, '/tf')
+    reader = component.connect_in(String, '/tf')
     assert reader.drain() == []
     outs = [component.connect_out(String, '/tf') for _ in range(3)]
     outs[1].set(String(data='b1'))
@@ -141,7 +141,7 @@ def test_several_writers_and_drain(domain):
 
 def test_an_exception_in_drain_is_raised_after_the_rest_is_delivered(domain):
     component = domain.component('node')
-    reader = component.connect(String, '/t')
+    reader = component.connect_in(String, '/t')
     outs = [component.connect_out(String, '/t') for _ in range(3)]
     for out, text in zip(outs, ('one', 'boom', 'three')):
         out.set(String(data=text))
@@ -162,7 +162,7 @@ def test_an_exception_in_drain_is_raised_after_the_rest_is_delivered(domain):
 
 def test_waiting(domain):
     component = domain.component('node')
-    reader = component.connect(String, '/t')
+    reader = component.connect_in(String, '/t')
     start = time.monotonic()
     assert not reader.wait(0.06)
     assert time.monotonic() - start >= 0.05
@@ -198,7 +198,7 @@ def test_waiting(domain):
 def test_remapping_while_running(domain):
     component = domain.component('driver', '/robot')
     out = component.connect_out(String, 'cmd')
-    reader = component.connect(String, '/other')
+    reader = component.connect_in(String, '/other')
     assert out.topic == '/robot/cmd'
     out.set(String(data='one'))
     assert not reader.remap_when_ready('/nothing', 0.02) and reader.topic == '/other'
@@ -228,24 +228,24 @@ def test_failures_are_exceptions_with_their_kind(domain):
     assert status_of(crom.Component, 'node', shm_dir='/dev/shm/x') == crom.Status.ARGUMENT
     assert status_of(crom.Component, 5) == crom.Status.ARGUMENT
     assert status_of(crom.Component, 'a\0b') == crom.Status.ARGUMENT
-    assert status_of(component.connect, String, '') == crom.Status.NAME
+    assert status_of(component.connect_in, String, '') == crom.Status.NAME
     assert status_of(component.connect_out, String, '/a b') == crom.Status.NAME
-    assert status_of(component.connect, String, None) == crom.Status.ARGUMENT
-    assert status_of(component.connect, 'std_msgs/msg/Nope', '/t') == crom.Status.TYPE
+    assert status_of(component.connect_in, String, None) == crom.Status.ARGUMENT
+    assert status_of(component.connect_in, 'std_msgs/msg/Nope', '/t') == crom.Status.TYPE
     for not_a_type in (None, 5, str, crom.Message, String()):
-        assert status_of(component.connect, not_a_type, '/t') == crom.Status.ARGUMENT
-    assert status_of(component.connect, String, '/t', options={'capacity': 1}) == crom.Status.ARGUMENT
+        assert status_of(component.connect_in, not_a_type, '/t') == crom.Status.ARGUMENT
+    assert status_of(component.connect_in, String, '/t', options={'capacity': 1}) == crom.Status.ARGUMENT
     for bad in (crom.Options(capacity=-1), crom.Options(max_readers=2**32), crom.Options(depth=1.5),
                 crom.Options(capacity=True), crom.Options(wait_free_readers=-1)):
         assert status_of(component.connect_out, String, '/t', bad) == crom.Status.ARGUMENT
 
     # A topic that exists with another type.
     out = component.connect_out(String, '/typed')
-    assert status_of(component.connect, 'std_msgs/msg/Empty', '/typed') == crom.Status.TYPE_MISMATCH
+    assert status_of(component.connect_in, 'std_msgs/msg/Empty', '/typed') == crom.Status.TYPE_MISMATCH
 
     # A message larger than a fixed topic: refused with both sizes, nothing published.
     small = component.connect_out(String, '/small', crom.Options(capacity=16, fixed=True))
-    reader = component.connect(String, '/small')
+    reader = component.connect_in(String, '/small')
     with pytest.raises(crom.Error, match='16') as caught:
         small.set(String(data='this text does not fit in sixteen bytes'))
     assert caught.value.status == crom.Status.TOO_LARGE
@@ -256,7 +256,7 @@ def test_failures_are_exceptions_with_their_kind(domain):
 
     # An elastic topic (the default) makes room instead, with no gap in the numbering.
     roomy = component.connect_out(String, '/roomy', crom.Options(capacity=16))
-    roomy_reader = component.connect(String, '/roomy')
+    roomy_reader = component.connect_in(String, '/roomy')
     assert roomy.set(String(data='short')) == 1
     assert roomy.set(String(data='z' * 5000)) == 2
     assert roomy_reader.get().data == 'z' * 5000
@@ -269,15 +269,15 @@ def test_failures_are_exceptions_with_their_kind(domain):
 
     # No reader place left.
     narrow = component.connect_out(String, '/narrow', crom.Options(max_readers=1))
-    first = component.connect(String, '/narrow')
-    assert status_of(component.connect, String, '/narrow') == crom.Status.SHM
+    first = component.connect_in(String, '/narrow')
+    assert status_of(component.connect_in, String, '/narrow') == crom.Status.SHM
     del narrow, first
 
 
 def test_a_message_that_cannot_be_decoded_is_reported_once(domain):
     component = domain.component('node')
     Bool = crom.message('std_msgs/msg/Bool')
-    reader = component.connect(Bool, '/garbled')
+    reader = component.connect_in(Bool, '/garbled')
     good = component.connect_out(Bool, '/garbled')
     good.set(Bool(data=True))
     assert reader.get().data is True
@@ -304,7 +304,7 @@ def test_images_travel_whole(domain):
     component = domain.component('camera')
     options = crom.Options(capacity=4 * 1024 * 1024)
     out = component.connect_out(Image, '/image', options)
-    reader = component.connect(Image, '/image', options)
+    reader = component.connect_in(Image, '/image', options)
     image = Image(height=720, width=1280, encoding='rgb8', step=1280 * 3)
     image.header.frame_id = 'camera'
     image.header.stamp.sec = 12
@@ -326,13 +326,13 @@ def test_images_travel_whole(domain):
 def test_closing_and_lifetime(domain):
     component = domain.component('node')
     out = component.connect_out(String, '/t')
-    reader = component.connect(String, '/t')
+    reader = component.connect_in(String, '/t')
     # Endpoints outlive their component.
     component.close()
     component.close()
     assert out.set(String(data='still here')) == 1
     assert reader.get().data == 'still here'
-    assert status_of(component.connect, String, '/t') == crom.Status.ARGUMENT
+    assert status_of(component.connect_in, String, '/t') == crom.Status.ARGUMENT
     # A closed endpoint refuses every use instead of crashing.
     reader.close()
     for use in (reader.get, reader.updated, reader.drain, lambda: reader.topic, lambda: reader.writers,
@@ -364,7 +364,7 @@ def test_a_writer_and_a_reader_in_other_threads(domain):
         time.sleep(0.5)
 
     thread = threading.Thread(target=writer)
-    reader = domain.component('reader').connect(String, '/load')
+    reader = domain.component('reader').connect_in(String, '/load')
     thread.start()
     last, deadline = 0, time.monotonic() + 30
     while last < samples:
@@ -415,7 +415,7 @@ def test_throttle():
 
 def test_runs_that_make_no_sense_are_refused(domain):
     component = domain.component('node')
-    reader = component.connect(String, '/t')
+    reader = component.connect_in(String, '/t')
 
     def step(_cycle):
         raise AssertionError('the step ran')
@@ -442,8 +442,8 @@ def test_runs_that_make_no_sense_are_refused(domain):
 def test_the_step_runs_at_the_rate_on_a_picture_of_its_inputs(domain):
     component = domain.component('node')
     out = component.connect_out(String, '/t')
-    reader = component.connect(String, '/t')
-    other = component.connect(String, '/other')
+    reader = component.connect_in(String, '/t')
+    other = component.connect_in(String, '/other')
     out.set(String(data='zero'))
     seen = []
 
@@ -471,7 +471,7 @@ def test_the_step_runs_at_the_rate_on_a_picture_of_its_inputs(domain):
 def test_a_step_never_sees_an_input_that_breaks_its_contract(domain):
     component = domain.component('node')
     out = component.connect_out(String, '/sensor')
-    reader = component.connect(String, '/sensor')
+    reader = component.connect_in(String, '/sensor')
     reader.max_age = 0.03
     assert reader.max_age == 0.03
     ran = []
@@ -501,7 +501,7 @@ def step_nothing(_cycle):
 def test_stopping_deadlines_and_exceptions(domain):
     component = domain.component('node')
     out = component.connect_out(String, '/t')
-    reader = component.connect(String, '/t')
+    reader = component.connect_in(String, '/t')
 
     resets = []
 
@@ -606,10 +606,10 @@ def test_stretches_of_a_step_with_a_name(domain):
 def test_a_sequence_runs_its_components_in_order_on_fresh_pictures(domain):
     sensor, filt, control = (domain.component(n) for n in ('sensor', 'filter', 'control'))
     raw = sensor.connect_out(String, '/raw')
-    raw_in = filt.connect(String, '/raw')
+    raw_in = filt.connect_in(String, '/raw')
     filtered = filt.connect_out(String, '/filtered')
-    filtered_in = control.connect(String, '/filtered')
-    starving = control.connect(String, '/nobody')
+    filtered_in = control.connect_in(String, '/filtered')
+    starving = control.connect_in(String, '/nobody')
     starving.max_age = 1.0
     seen, order = [], []
 
@@ -1024,7 +1024,7 @@ def test_reactions_to_missed_deadlines_and_stale_inputs(domain):
     writer = domain.component('sensor')
     writer.connect_out(String, '/scan').set(String(data='old'))
     time.sleep(0.02)
-    scan = component.connect(String, '/scan')
+    scan = component.connect_in(String, '/scan')
     scan.max_age = 0.005
     steps = []
     report = component.run(
@@ -1084,8 +1084,8 @@ def test_messages_for_people_and_outputs_that_keep_their_messages(domain, capfd)
     # An output that keeps its last messages: a drain gets every one of them.
     events = component.connect_out(String, '/events', crom.Options(capacity=256, history=8))
     plain = component.connect_out(String, '/plain')
-    reader = component.connect(String, '/events')
-    state = component.connect(String, '/plain')
+    reader = component.connect_in(String, '/events')
+    state = component.connect_in(String, '/plain')
     for n in range(5):
         events.set(String(data=f'event {n}'))
         plain.set(String(data=f'state {n}'))
@@ -1850,7 +1850,7 @@ def test_components_are_rewired_from_outside(domain, monkeypatch):
     monkeypatch.setenv('CROM_SHM_DIR', domain.dir)
     monkeypatch.setenv('ROS_DOMAIN_ID', '8')
     component = domain.component('listener')
-    reader = component.connect(String, '/chatter')
+    reader = component.connect_in(String, '/chatter')
     stop = threading.Event()
 
     def read():
@@ -2324,19 +2324,19 @@ def test_big_fields_are_written_once_and_arrive_whole(domain):
     # Published: what arrives is what was sent, on an elastic topic that has to grow and on
     # a fixed one that refuses it whole.
     out = component.connect_out(Image, '/camera', crom.Options(capacity=64))
-    reader = component.connect(Image, '/camera')
+    reader = component.connect_in(Image, '/camera')
     for size in (10, 300_000, 5000, 1_000_000):
         image = Image(height=1, width=size, encoding='mono8', step=size, data=bytearray(pixels * 4)[:size])
         seq = out.set(image)
         got = reader.get()
         assert got.data == bytes(image.data) and got.width == size, (seq, size)
     cloud_out = component.connect_out(PointCloud2, '/cloud')
-    cloud_in = component.connect(PointCloud2, '/cloud')
+    cloud_in = component.connect_in(PointCloud2, '/cloud')
     cloud = PointCloud2(height=1, width=10_000, point_step=8, row_step=80_000, data=bytes(80_000))
     cloud_out.set(cloud)
     assert cloud_in.get().data == bytes(80_000)
     fixed = component.connect_out(Image, '/fixed', crom.Options(capacity=4096, fixed=True))
-    fixed_reader = component.connect(Image, '/fixed')
+    fixed_reader = component.connect_in(Image, '/fixed')
     assert status_of(fixed.set, Image(data=pixels)) == crom.Status.TOO_LARGE
     assert fixed_reader.get() is None
     # A buffer that cannot be lent as it is (not contiguous): copied, the same bytes.
@@ -2364,7 +2364,7 @@ def test_numpy_arrays_go_as_they_are_when_they_are_laid_out_as_the_message():
 def test_a_view_reads_in_place_and_its_buffers_end_at_the_next_call(domain):
     component = domain.component('camera')
     out = component.connect_out(Image, '/image')
-    reader = component.connect(Image, '/image')
+    reader = component.connect_in(Image, '/image')
     assert reader.view() is None, 'nothing written'
     pixels = bytes(range(256)) * 1200
     out.set(Image(height=1, width=len(pixels), encoding='mono8', step=len(pixels), data=pixels))
@@ -2395,14 +2395,14 @@ def test_a_view_reads_in_place_and_its_buffers_end_at_the_next_call(domain):
     # A view is published again as it is (an image passed on), without copying it first.
     out.set(Image(data=pixels))
     relay_out = component.connect_out(Image, '/relayed')
-    relay_in = component.connect(Image, '/relayed')
+    relay_in = component.connect_in(Image, '/relayed')
     relay_out.set(reader.view())
     assert relay_in.get().data == pixels
     # Empty buffers, and a type with no buffers at all.
     out.set(Image())
     assert len(reader.view().data) == 0
     text_out = component.connect_out(String, '/text')
-    strings = component.connect(String, '/text')
+    strings = component.connect_in(String, '/text')
     text_out.set(String(data='hola'))
     assert strings.view().data == 'hola'
 
@@ -2411,7 +2411,7 @@ def test_a_buffer_made_from_a_view_stops_the_input_until_it_is_gone(domain):
     numpy = pytest.importorskip('numpy')
     component = domain.component('camera')
     out = component.connect_out(Image, '/image')
-    reader = component.connect(Image, '/image')
+    reader = component.connect_in(Image, '/image')
     out.set(Image(data=bytes(range(200))))
     pixels = numpy.frombuffer(reader.view().data, dtype=numpy.uint8)
     assert int(pixels.sum()) == sum(range(200))
@@ -2453,21 +2453,21 @@ def test_the_answers_of_crom_are_read_as_their_json(domain):
 def test_generic_ports_carry_the_bytes_of_any_type(domain):
     component = domain.component('bridge')
     typed_out = component.connect_out(String, '/typed')
-    raw_in = component.connect_generic('/typed', 'std_msgs/msg/String')
+    raw_in = component.connect_in_generic('/typed', 'std_msgs/msg/String')
     assert raw_in.type == 'std_msgs/msg/String' and raw_in.topic == '/typed'
     typed_out.set(String(data='hola'))
     taken = raw_in.drain()
     assert len(taken) == 1 and String.decode(taken[0][0]).data == 'hola' and taken[0][1].seq == 1
     raw_out = component.connect_out_generic('/raw', 'std_msgs/msg/String')
-    typed_in = component.connect(String, '/raw')
+    typed_in = component.connect_in(String, '/raw')
     assert raw_out.set(String(data='adios').encode()) == 1
     assert typed_in.get().data == 'adios'
     for bad in (b'', b'\x00\x00\x00\x00abc', b'xy'):
         with pytest.raises(crom.Error) as caught:
             raw_out.set(bad)
         assert caught.value.status == crom.Status.ARGUMENT
-    assert status_of(component.connect_generic, '/x', 'no_such_pkg/msg/Nothing') == crom.Status.TYPE
-    assert status_of(component.connect_generic, '/typed', 'std_msgs/msg/Empty') == crom.Status.TYPE_MISMATCH
+    assert status_of(component.connect_in_generic, '/x', 'no_such_pkg/msg/Nothing') == crom.Status.TYPE
+    assert status_of(component.connect_in_generic, '/typed', 'std_msgs/msg/Empty') == crom.Status.TYPE_MISMATCH
     assert not raw_in.wait(0.05), 'nothing new'
 
 

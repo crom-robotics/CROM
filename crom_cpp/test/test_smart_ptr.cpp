@@ -413,7 +413,7 @@ TEST(SmartPtr, a_component_made_shared_or_unique_with_every_constructor)
     EXPECT_EQ(with_arguments->param("speed", 1.0).get(), 0.5);
     // The same writer and reader through both makers, in one domain.
     auto out = by_name->connect_out<String>("/chatter");
-    auto input = in_namespace->connect<String>("/chatter");
+    auto input = in_namespace->connect_in<String>("/chatter");
     out.set(text("hello"));
     ASSERT_NE(input.get(), nullptr);
     EXPECT_EQ(input.get()->data, "hello");
@@ -443,7 +443,7 @@ TEST(SmartPtr, what_a_component_gives_shared_outlives_the_pointer_to_it)
   auto writer = crom::Component::make_shared("writer", "/", 6, domain.dir());
   auto reader = crom::Component::make_unique("reader", "/", 6, domain.dir());
   auto out = crom::Out<String>::make_shared(writer->connect_out<String>("/chatter"));
-  auto input = crom::In<String>::make_unique(reader->connect<String>("/chatter"));
+  auto input = crom::In<String>::make_unique(reader->connect_in<String>("/chatter"));
   EXPECT_EQ(domain.slots(), 1u);
 
   crom::Component::WeakPtr weak = writer;
@@ -537,7 +537,7 @@ TEST(SmartPtr, components_held_by_pointer_run_in_a_shared_sequence)
   auto sensor = crom::Component::make_shared("sensor", "/", 6, domain.dir());
   auto control = crom::Component::make_unique("control", "/", 6, domain.dir());
   auto raw = sensor->connect_out<String>("/raw");
-  auto raw_in = control->connect<String>("/raw");
+  auto raw_in = control->connect_in<String>("/raw");
   std::vector<std::string> seen;
 
   auto sequence = crom::Sequence::make_shared();
@@ -560,7 +560,7 @@ TEST(SmartPtr, a_component_of_the_user_with_its_own_names)
 {
   Domain domain;
   auto observer = crom::Component::make_shared("observer", "/", 6, domain.dir());
-  auto plan = observer->connect<String>("/nav/plan");
+  auto plan = observer->connect_in<String>("/nav/plan");
 
   auto planner = Planner::make_shared(domain.dir());
   EXPECT_EQ(planner->name(), "planner");

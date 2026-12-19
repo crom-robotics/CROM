@@ -113,7 +113,7 @@ fn a_machine_sees_what_another_has_with_its_figures() {
     let mut listener =
         Component::builder("listener").domain(b.domain.clone()).interfaces(interfaces()).build().unwrap();
     let mut out = talker.connect_out::<Text>("/chatter").unwrap();
-    let mut input = listener.connect::<Text>("/chatter").unwrap();
+    let mut input = listener.connect_in::<Text>("/chatter").unwrap();
     out.set(&Text("hi".into())).unwrap();
     assert!(input.get().unwrap().is_some());
     // From robot-a, its daemon asks robot-b's, only now.

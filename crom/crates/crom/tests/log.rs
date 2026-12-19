@@ -63,7 +63,7 @@ fn messages_reach_rosout_as_ros_defines_them() {
     let mut planner = component(&dir, "/robot1", "planner", true);
     let mut watcher = component(&dir, "/", "watcher", true);
     // Read with the codec built from the definition: what a ROS 2 node would decode.
-    let mut rosout = watcher.connect_dyn("/rosout", LOG, Options::default()).unwrap();
+    let mut rosout = watcher.connect_in_dyn("/rosout", LOG, Options::default()).unwrap();
     let mut log = planner.logger();
     log.set_console(false);
     assert_eq!((log.name(), log.publishes(), log.level()), ("robot1.planner", true, Level::Info));
@@ -110,7 +110,7 @@ fn messages_reach_rosout_as_ros_defines_them() {
 
     // A text that is too long is cut where a character ends; a NUL does not cut it short.
     log.set_level(Level::Info);
-    let mut typed = watcher.connect::<Log>("/rosout").unwrap();
+    let mut typed = watcher.connect_in::<Log>("/rosout").unwrap();
     assert!(log.info(&"€".repeat(MAX_LOG_TEXT)));
     let message = typed.get().unwrap().unwrap().clone();
     assert!(

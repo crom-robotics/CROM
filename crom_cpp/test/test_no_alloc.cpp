@@ -61,11 +61,11 @@ TEST(NoAlloc, reading_messages_with_strings_and_sequences)
   {
     crom::Component c("node", "/", 6, dir);
     auto text_out = c.connect_out<crom::std_msgs::msg::String>("/text");
-    auto text_in = c.connect<crom::std_msgs::msg::String>("/text");
+    auto text_in = c.connect_in<crom::std_msgs::msg::String>("/text");
     auto image_out = c.connect_out<crom::sensor_msgs::msg::Image>("/image");
-    auto image_in = c.connect<crom::sensor_msgs::msg::Image>("/image");
+    auto image_in = c.connect_in<crom::sensor_msgs::msg::Image>("/image");
     auto list_out = c.connect_out<crom::rcl_interfaces::msg::ListParametersResult>("/list");
-    auto list_in = c.connect<crom::rcl_interfaces::msg::ListParametersResult>("/list");
+    auto list_in = c.connect_in<crom::rcl_interfaces::msg::ListParametersResult>("/list");
 
     // Two of each, of different sizes, written in turns.
     std::vector<crom::std_msgs::msg::String> texts(2);

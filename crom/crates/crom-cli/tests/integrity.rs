@@ -166,7 +166,7 @@ fn the_tools_say_what_is_signed_and_what_each_reader_refused() {
     source.insert("test_msgs/msg/Num", "uint32 n");
     let mut c = crom::Component::builder("base").domain(domain.clone()).interfaces(source).build().unwrap();
     let signed = crom::Options::default().integrity();
-    let mut input = c.connect_bytes("/cmd_vel", "test_msgs/msg/Num", signed).unwrap();
+    let mut input = c.connect_in_bytes("/cmd_vel", "test_msgs/msg/Num", signed).unwrap();
     let mut rogue = c.connect_out_bytes("/cmd_vel", "test_msgs/msg/Num", crom::Options::default()).unwrap();
     for n in 0..3u32 {
         let mut bytes = vec![0, 1, 0, 0];

@@ -39,7 +39,7 @@
 //!
 //! let mut c = Component::new("example")?;
 //! let mut out = c.connect_out::<Text>("/chatter")?;
-//! let mut input = c.connect::<Text>("/chatter")?;
+//! let mut input = c.connect_in::<Text>("/chatter")?;
 //! out.set(&Text("hello".into()))?;
 //! if let Some(msg) = input.get()? {
 //!     println!("{}", msg.0);

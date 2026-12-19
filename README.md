@@ -92,7 +92,7 @@ chatter.set(&ExampleString::new("Hello World"))?;
 
 ```rust
 let mut component = Component::new("listener")?;
-let mut chatter = component.connect::<ExampleString>("/chatter")?;
+let mut chatter = component.connect_in::<ExampleString>("/chatter")?;
 // Each new message, as it comes: asleep in between.
 while chatter.wait(std::time::Duration::from_secs(60))? {
     if let Some(message) = chatter.get()? {

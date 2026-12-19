@@ -99,7 +99,7 @@ fn a_writer_and_its_reader_are_two_boxes_and_a_live_line() {
     let mut talker = t.component("talker");
     let mut listener = t.component("listener");
     let mut out = talker.connect_out_dyn("/chatter", TEXT, Options::default()).unwrap();
-    let mut input = listener.connect_dyn("/chatter", TEXT, Options::default()).unwrap();
+    let mut input = listener.connect_in_dyn("/chatter", TEXT, Options::default()).unwrap();
     out.set(&text("hello")).unwrap();
     input.get().unwrap();
     let before = t.view();
@@ -125,7 +125,7 @@ fn a_writer_and_its_reader_are_two_boxes_and_a_live_line() {
 fn reading_what_nobody_writes_is_grey_and_says_so() {
     let t = TestDomain::new();
     let mut lonely = t.component("lonely");
-    let _input = lonely.connect_dyn("/scan", TEXT, Options::default()).unwrap();
+    let _input = lonely.connect_in_dyn("/scan", TEXT, Options::default()).unwrap();
     let model = model::model(None, &t.view(), false);
     let scan = link_of(&model, "/scan");
     // A goal or an initial pose nobody has sent yet: waiting, not wrong.
@@ -146,9 +146,9 @@ fn a_topic_nobody_reads_is_no_line_and_types_that_disagree_are_red() {
     unread.set(&text("x")).unwrap();
     let mut mixed = a.connect_out_dyn("/mixed", TEXT, Options::default()).unwrap();
     mixed.set(&text("x")).unwrap();
-    let _reader = b.connect_dyn("/mixed", TEXT, Options::default()).unwrap();
+    let _reader = b.connect_in_dyn("/mixed", TEXT, Options::default()).unwrap();
     // A reader of another type: refused by CROM when it connects, or red on the map.
-    let other = c.connect_dyn("/mixed", "t/msg/Count", Options::default());
+    let other = c.connect_in_dyn("/mixed", "t/msg/Count", Options::default());
     let model = model::model(None, &t.view(), false);
     assert!(model.links.iter().all(|l| l.name != "/diagnostics_of_a"));
     assert!(box_of(&model, "/a").detail.iter().any(|l| l.contains("/diagnostics_of_a (nobody reads it)")));
@@ -166,7 +166,7 @@ fn the_topics_of_every_component_are_hidden_unless_asked_for() {
     let mut b = t.component("b");
     let mut log = a.connect_out_dyn("/rosout", TEXT, Options::default()).unwrap();
     log.set(&text("hi")).unwrap();
-    let _reader = b.connect_dyn("/rosout", TEXT, Options::default()).unwrap();
+    let _reader = b.connect_in_dyn("/rosout", TEXT, Options::default()).unwrap();
     assert!(model::model(None, &t.view(), false).links.is_empty());
     assert_eq!(model::model(None, &t.view(), true).links.len(), 1);
     assert!(model::is_infrastructure("/parameter_events") && model::is_infrastructure("/fib/_action/status"));
@@ -231,7 +231,7 @@ fn a_component_whose_cycles_are_held_is_yellow() {
     let t = TestDomain::new();
     let mut worker = t.component("worker");
     let thread = std::thread::spawn(move || {
-        let mut input = worker.connect_dyn("/never", TEXT, Options::default()).unwrap();
+        let mut input = worker.connect_in_dyn("/never", TEXT, Options::default()).unwrap();
         input.set_max_age(Some(Duration::from_millis(10)));
         // Held cycles do not run the step, so it cannot stop itself: a limited run.
         let schedule = crom::Schedule::hz(100.0).unwrap().max_cycles(60).handle_signals(false);
@@ -482,7 +482,7 @@ fn once_is_a_picture_with_its_legend() {
     let mut talker = t.component("talker");
     let mut listener = t.component("listener");
     let mut out = talker.connect_out_dyn("/chatter", TEXT, Options::default()).unwrap();
-    let _input = listener.connect_dyn("/chatter", TEXT, Options::default()).unwrap();
+    let _input = listener.connect_in_dyn("/chatter", TEXT, Options::default()).unwrap();
     out.set(&text("hi")).unwrap();
     let picture = live::picture(None, &t.view(), false, false);
     assert!(picture.contains("/talker") && picture.contains("/listener") && picture.contains("/chatter"), "{picture}");
@@ -503,7 +503,7 @@ fn a_reader_that_has_not_read_yet_is_joined_to_its_writer() {
     let mut sleepy = t.component("sleepy");
     let mut out = talker.connect_out_dyn("/news", TEXT, Options::default()).unwrap();
     out.set(&text("first")).unwrap();
-    let _input = sleepy.connect_dyn("/news", TEXT, Options::default()).unwrap();
+    let _input = sleepy.connect_in_dyn("/news", TEXT, Options::default()).unwrap();
     let model = model::model(None, &t.view(), false);
     let news = link_of(&model, "/news");
     assert_eq!((news.from.as_str(), news.to.as_str()), ("/talker", "/sleepy"), "joined to who writes it");
@@ -515,8 +515,8 @@ fn a_reader_that_has_not_read_yet_is_joined_to_its_writer() {
 fn what_nobody_writes_comes_from_one_box() {
     let t = TestDomain::new();
     let mut nav = t.component("nav");
-    let _goal = nav.connect_dyn("/goal_pose", TEXT, Options::default()).unwrap();
-    let _pose = nav.connect_dyn("/initialpose", TEXT, Options::default()).unwrap();
+    let _goal = nav.connect_in_dyn("/goal_pose", TEXT, Options::default()).unwrap();
+    let _pose = nav.connect_in_dyn("/initialpose", TEXT, Options::default()).unwrap();
     let model = model::model(None, &t.view(), false);
     let nobody: Vec<&NodeBox> = model.boxes.iter().filter(|b| b.kind == BoxKind::Nobody).collect();
     assert_eq!(nobody.len(), 1, "{:?}", ids(&model));
@@ -539,7 +539,7 @@ fn topics_between_the_same_two_boxes_are_one_line() {
     let mut scan = base.connect_out_dyn("/scan", TEXT, Options::default()).unwrap();
     let mut tf = base.connect_out_dyn("/tf", TEXT, Options::default()).unwrap();
     let mut inputs: Vec<_> =
-        ["/odom", "/scan", "/tf"].iter().map(|n| nav.connect_dyn(n, TEXT, Options::default()).unwrap()).collect();
+        ["/odom", "/scan", "/tf"].iter().map(|n| nav.connect_in_dyn(n, TEXT, Options::default()).unwrap()).collect();
     for o in [&mut odom, &mut scan, &mut tf] {
         o.set(&text("x")).unwrap();
     }

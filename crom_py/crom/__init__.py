@@ -21,7 +21,7 @@
     chatter = component.connect_out(String, '/chatter')
     chatter.set(String(data='Hello World'))
 
-    reader = component.connect(String, '/chatter')
+    reader = component.connect_in(String, '/chatter')
     message = reader.get()          # None until someone writes
 
 Every failure is a ``crom.Error``. An object is used by one thread at a time; different
@@ -1943,7 +1943,7 @@ class Component(_Handle):
         _lib.check(_lib.lib.crom_component_state(self._get(), ctypes.byref(now)))
         return {code: name for name, code in _STATES.items()}[now.value]
 
-    def connect(self, message_type, topic, options=None):
+    def connect_in(self, message_type, topic, options=None):
         """Connect to a topic for reading. It does not need to exist yet."""
         return self._connect(_lib.lib.crom_connect_in, In, message_type, topic, options)
 
@@ -1951,7 +1951,7 @@ class Component(_Handle):
         """Connect to a topic for writing. A topic admits several writers."""
         return self._connect(_lib.lib.crom_connect_out, Out, message_type, topic, options)
 
-    def connect_generic(self, topic, type_name, options=None):
+    def connect_in_generic(self, topic, type_name, options=None):
         """Connect for reading to a topic by the name of its type (``'nav_msgs/msg/Odometry'``):
         its messages come as CDR bytes, header included (D-94, D-125). What a bridge or a
         recorder needs. The type must be installed."""

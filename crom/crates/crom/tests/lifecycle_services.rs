@@ -121,7 +121,7 @@ impl Tool {
         let transitions = client("get_available_transitions", "GetAvailableTransitions");
         let graph = client("get_transition_graph", "GetAvailableTransitions");
         let events = component
-            .connect_bytes(
+            .connect_in_bytes(
                 &format!("{node}/transition_event"),
                 "lifecycle_msgs/msg/TransitionEvent",
                 Options { transient_local: true, ..small },

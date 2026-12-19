@@ -32,7 +32,7 @@ int main(int argc, char ** argv)
 {
   crom::init(argc, argv);
   crom::Component component("listener");
-  auto chatter = component.connect<crom::example_interfaces::msg::String>("/chatter");
+  auto chatter = component.connect_in<crom::example_interfaces::msg::String>("/chatter");
   crom::Rate rate(100.0);
   while (crom::ok()) {
     chatter.drain(
@@ -194,7 +194,7 @@ without its header is refused when compiling, saying which one to include.
 ```cpp
 #include "crom/ros/geometry_msgs/msg/twist_stamped.hpp"
 
-auto cmd = component.connect<geometry_msgs::msg::TwistStamped>("/cmd_vel");
+auto cmd = component.connect_in<geometry_msgs::msg::TwistStamped>("/cmd_vel");
 auto limited = component.connect_out<geometry_msgs::msg::TwistStamped>("/cmd_vel_limited");
 ```
 
@@ -213,7 +213,7 @@ Ports by the name of their type carry CDR bytes as they travel, header included 
 ```cpp
 crom::GenericOut out = component.connect_out_generic("/odom", "nav_msgs/msg/Odometry");
 out.set(bytes, size);                                   // not CDR little endian: Status::Argument
-crom::GenericIn in = component.connect_generic("/cmd_vel", "geometry_msgs/msg/Twist");
+crom::GenericIn in = component.connect_in_generic("/cmd_vel", "geometry_msgs/msg/Twist");
 in.drain([](const std::uint8_t * data, std::size_t size, const crom::SampleInfo & info) {...});
 ```
 
@@ -240,7 +240,7 @@ crom::Component component("planner", "/robot1");
 
 | | |
 |---|---|
-| `connect<T>(topic, options = {})` | open a topic for reading: an `In<T>` |
+| `connect_in<T>(topic, options = {})` | open a topic for reading: an `In<T>` |
 | `connect_out<T>(topic, options = {})` | open a topic for writing: an `Out<T>` |
 
 `crom::Options`: `capacity` (largest message: by default what its type allows, or a small
@@ -303,7 +303,7 @@ nothing is published.
 For a component that does the same thing at a fixed rate, `run` takes care of the loop:
 
 ```cpp
-auto scan = component.connect<crom::sensor_msgs::msg::LaserScan>("/scan");
+auto scan = component.connect_in<crom::sensor_msgs::msg::LaserScan>("/scan");
 auto cmd = component.connect_out<crom::geometry_msgs::msg::Twist>("/cmd_vel");
 scan.set_max_age(150ms);
 
@@ -848,7 +848,7 @@ which take the arguments of a constructor. That holds for `Component`, `Sequence
 
 ```cpp
 auto component = crom::Component::make_shared("planner");
-auto scan = crom::In<crom::sensor_msgs::msg::LaserScan>::make_shared(component->connect<crom::sensor_msgs::msg::LaserScan>("/scan"));
+auto scan = crom::In<crom::sensor_msgs::msg::LaserScan>::make_shared(component->connect_in<crom::sensor_msgs::msg::LaserScan>("/scan"));
 ```
 
 A class of yours gets them with `CROM_SMART_PTR_DEFINITIONS` (from `crom/macros.hpp`, which

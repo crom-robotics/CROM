@@ -153,7 +153,7 @@ fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
 fn the_ports_of_every_component_are_seen_as_declared_and_as_they_point_now() {
     let t = TestDomain::new();
     let mut c = t.with_args("fusion", &["p", "--ros-args", "-r", "scan:=/front/scan"]);
-    let mut scan = c.connect::<Text>("scan").unwrap();
+    let mut scan = c.connect_in::<Text>("scan").unwrap();
     let _odom = c.connect_out::<Text>("/odom").unwrap();
     let mut other = t.component("other");
     let _x = other.connect_out_bytes("/x", "test_msgs/msg/Text", Options::default()).unwrap();
@@ -188,7 +188,7 @@ fn an_input_of_a_program_with_its_own_loop_is_pointed_elsewhere_and_hears_the_ne
     let mut listener = t.component("listener");
     let heard = Arc::new(std::sync::Mutex::new(String::new()));
     let h = heard.clone();
-    let mut input = listener.connect::<Text>("/a").unwrap();
+    let mut input = listener.connect_in::<Text>("/a").unwrap();
     let busy = Busy::run(move || {
         if let Ok(Some(v)) = input.get() {
             *h.lock().unwrap() = v.0.clone();
@@ -224,7 +224,7 @@ fn an_output_moves_and_its_readers_follow_the_names() {
     let mut writer = t.component("writer");
     let mut out = writer.connect_out_bytes("/old", "test_msgs/msg/Text", Options::default()).unwrap();
     let mut reader = t.component("reader");
-    let mut on_new = reader.connect::<Text>("/new").unwrap();
+    let mut on_new = reader.connect_in::<Text>("/new").unwrap();
     let busy = Busy::run(move || {
         let _ = out.set(&{
             let mut v = Vec::new();
@@ -251,7 +251,7 @@ fn a_component_with_cycles_switches_between_two_cycles_never_inside_a_step() {
     let s = switched.clone();
     let runner = std::thread::spawn(move || {
         let mut c = Component::builder("cycler").domain(domain).interfaces(interfaces()).build().unwrap();
-        let mut input = c.connect::<Text>("/a").unwrap();
+        let mut input = c.connect_in::<Text>("/a").unwrap();
         let mut out = c.connect_out::<Text>("/echo").unwrap();
         let schedule = Schedule::hz(200.0).unwrap().handle_signals(false);
         c.run(schedule, (&mut input, &mut out), |ctx, (input, out)| {
@@ -295,7 +295,7 @@ fn the_ports_of_an_activity_are_pointed_elsewhere_while_it_runs_never_inside_a_s
     let s = switched.clone();
     let runner = std::thread::spawn(move || {
         let mut c = Component::builder("doer").domain(domain).interfaces(interfaces()).build().unwrap();
-        let input = c.connect::<Text>("/a").unwrap();
+        let input = c.connect_in::<Text>("/a").unwrap();
         let out = c.connect_out::<Text>("/echo").unwrap();
         let mut work = c.activity("work", Schedule::hz(200.0).unwrap().handle_signals(false)).unwrap();
         work.step((input, out), move |ctx, (input, out)| {
@@ -328,8 +328,8 @@ fn all_or_nothing_a_rule_that_cannot_be_done_undoes_the_others() {
     let mut other = t.component("other");
     let _number = other.connect_out_bytes("/number", "test_msgs/msg/Number", Options::default()).unwrap();
     let mut c = t.component("two");
-    let mut used = c.connect::<Text>("/used").unwrap();
-    let _idle = c.connect::<Text>("/idle").unwrap();
+    let mut used = c.connect_in::<Text>("/used").unwrap();
+    let _idle = c.connect_in::<Text>("/idle").unwrap();
     let busy = Busy::run(move || {
         let _ = used.get();
     });
@@ -378,7 +378,7 @@ fn an_input_can_wait_for_data_on_its_new_topic_before_it_switches() {
     let mut a = talkers.connect_out::<Text>("/a").unwrap();
     a.set(&text("a")).unwrap();
     let mut listener = t.component("listener");
-    let mut input = listener.connect::<Text>("/a").unwrap();
+    let mut input = listener.connect_in::<Text>("/a").unwrap();
     let last = Arc::new(std::sync::Mutex::new(String::new()));
     let l = last.clone();
     let busy = Busy::run(move || {
@@ -434,8 +434,8 @@ fn rules_for_several_ports_of_a_cycle_land_in_the_same_cycle_however_they_arrive
     let (m, n, s) = (mixed.clone(), steps.clone(), stop.clone());
     let runner = std::thread::spawn(move || {
         let mut c = Component::builder("pair").domain(domain).interfaces(interfaces()).build().unwrap();
-        let mut one = c.connect::<Text>("/a1").unwrap();
-        let mut two = c.connect::<Text>("/a2").unwrap();
+        let mut one = c.connect_in::<Text>("/a1").unwrap();
+        let mut two = c.connect_in::<Text>("/a2").unwrap();
         let schedule = Schedule::hz(1000.0).unwrap().handle_signals(false);
         c.run(schedule, (&mut one, &mut two), |ctx, (one, two)| {
             // Both on a, or both on b: never one of each.

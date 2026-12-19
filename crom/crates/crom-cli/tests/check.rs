@@ -938,7 +938,7 @@ fn program() {
         }
         "controller" => {
             let mut c = component("controller");
-            let mut scan = c.connect_dyn("/scan", "t/msg/Text", Options::default()).unwrap();
+            let mut scan = c.connect_in_dyn("/scan", "t/msg/Text", Options::default()).unwrap();
             let age: u64 = std::env::var("CROM_TEST_MAX_AGE").unwrap().parse().unwrap();
             scan.set_max_age(Some(MS(age)));
             let ty = std::env::var("CROM_TEST_CMD_TYPE").unwrap_or_else(|_| "t/msg/Text".into());
@@ -947,7 +947,7 @@ fn program() {
         }
         "base" => {
             let mut c = component("base");
-            let mut cmd = c.connect_dyn("/cmd_vel", "t/msg/Text", Options::default()).unwrap();
+            let mut cmd = c.connect_in_dyn("/cmd_vel", "t/msg/Text", Options::default()).unwrap();
             c.run(Schedule::hz(50.0).unwrap(), &mut cmd, never).unwrap();
         }
         other => panic!("no program {other}"),
@@ -1129,12 +1129,12 @@ fn a_running_domain_is_checked_as_it_is() {
     let _a = a.connect_out_dyn("/cmd_vel", "t/msg/Text", Options::default()).unwrap();
     let mut b = make("controller");
     let _b = b.connect_out_dyn("/cmd_vel", "t/msg/Text", Options::default()).unwrap();
-    let _b_in = b.connect_dyn("/scna", "t/msg/Text", Options::default()).unwrap();
+    let _b_in = b.connect_in_dyn("/scna", "t/msg/Text", Options::default()).unwrap();
     let mut c = make("base");
-    let _c = c.connect_dyn("/cmd_vel", "t/msg/Text", Options::default()).unwrap();
+    let _c = c.connect_in_dyn("/cmd_vel", "t/msg/Text", Options::default()).unwrap();
     // crom itself, looking: not part of the system.
     let mut tool = make(&format!("crom_cli_{}", std::process::id()));
-    let _t = tool.connect_dyn("/whatever", "t/msg/Text", Options::default()).unwrap();
+    let _t = tool.connect_in_dyn("/whatever", "t/msg/Text", Options::default()).unwrap();
     let view = crom_cli::View::take(&domain).unwrap();
     let (text, errors) = check_live(None, &view);
     assert_eq!(errors, 2, "{text}");

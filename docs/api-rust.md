@@ -30,7 +30,7 @@ use crom::{Component, Rate};
 fn main() -> Result<(), crom::Error> {
     crom::init();
     let mut component = Component::new("listener")?;
-    let mut chatter = component.connect::<ExampleString>("/chatter")?;
+    let mut chatter = component.connect_in::<ExampleString>("/chatter")?;
     let mut rate = Rate::new(100.0);
     while crom::ok() {
         chatter.drain(|message, _| println!("I heard: [{}]", message.data))?;
@@ -130,10 +130,10 @@ let mut c = Component::builder("planner").namespace("/robot1").build()?;
 
 | Method | |
 |---|---|
-| `connect::<T>(name)` / `connect_with(name, options)` | open a topic for reading |
+| `connect_in::<T>(name)` / `connect_in_with(name, options)` | open a topic for reading |
 | `connect_out::<T>(name)` / `connect_out_with(name, options)` | open a topic for writing |
-| `connect_dyn`, `connect_out_dyn` | the same with the type given by name; values are `crom::Value` |
-| `connect_bytes`, `connect_out_bytes` | the same with encoded messages (CDR) |
+| `connect_in_dyn`, `connect_out_dyn` | the same with the type given by name; values are `crom::Value` |
+| `connect_in_bytes`, `connect_out_bytes` | the same with encoded messages (CDR) |
 | `resolve(name)` | the full name a topic name resolves to |
 
 `Options`: `capacity` (largest message: by default what its type allows, or a small start
@@ -204,7 +204,7 @@ use crom::{Component, Schedule};
 use std::time::Duration;
 
 let mut component = Component::new("controller")?;
-let mut scan = component.connect::<LaserScan>("/scan")?;
+let mut scan = component.connect_in::<LaserScan>("/scan")?;
 let mut cmd = component.connect_out::<Twist>("/cmd_vel")?;
 scan.set_max_age(Some(Duration::from_millis(150)));
 

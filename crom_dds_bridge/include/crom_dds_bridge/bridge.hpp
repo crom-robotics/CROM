@@ -323,7 +323,7 @@ private:
     rclcpp::QoS qos(rclcpp::KeepLast(10));
     qos.reliable();
     transient ? qos.transient_local() : qos.durability_volatile();
-    link.in = std::make_unique<crom::GenericIn>(component_.connect_generic(link.topic, type));
+    link.in = std::make_unique<crom::GenericIn>(component_.connect_in_generic(link.topic, type));
     link.publisher = node_->create_generic_publisher(link.topic, type, qos);
     ToDds * forwarded = &link;
     link.forwarder = std::thread([this, forwarded] {forward(*forwarded);});

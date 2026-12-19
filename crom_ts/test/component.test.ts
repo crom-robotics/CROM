@@ -29,7 +29,7 @@ test('a talker and a listener run at once, each step in the thread of Node', asy
   const talker = new Component('ts_talker');
   const listener = new Component('ts_listener');
   const out = talker.connectOut('/ts_chatter', 'std_msgs/msg/String');
-  const input = listener.connect('/ts_chatter', 'std_msgs/msg/String');
+  const input = listener.connectIn('/ts_chatter', 'std_msgs/msg/String');
   const heard = new Set<string>();
   let ticks = 0;
   const timer = setInterval(() => ticks++, 5);
@@ -110,7 +110,7 @@ test('SIGINT and SIGTERM end a run in order', async () => {
 
 test('what a run uses is not closed under it, and a component closes what it made', async () => {
   const node = new Component('ts_closer');
-  const input = node.connect('/ts_closer', 'std_msgs/msg/String');
+  const input = node.connectIn('/ts_closer', 'std_msgs/msg/String');
   const out = node.connectOut('/ts_closer', 'std_msgs/msg/String');
   let refused = 0;
   await node.run({ hz: 200, maxCycles: 3, inputs: [input] }, () => {
@@ -136,7 +136,7 @@ test('what a run uses is not closed under it, and a component closes what it mad
 test('inputs and outputs are pointed elsewhere while they run, and used only in the steps', async () => {
   const node = new Component('ts_remapper');
   const out = node.connectOut('/ts_remap_a', 'std_msgs/msg/String');
-  const input = node.connect('/ts_remap_b', 'std_msgs/msg/String');
+  const input = node.connectIn('/ts_remap_b', 'std_msgs/msg/String');
   let heard: string | undefined;
   let refused = false;
   const timer = setInterval(() => {

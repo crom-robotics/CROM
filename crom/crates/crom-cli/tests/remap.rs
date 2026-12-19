@@ -140,7 +140,7 @@ struct Busy {
 impl Busy {
     fn new(t: &TestDomain, name: &str, input: &str, output: &str) -> Busy {
         let mut c = t.component(name);
-        let mut i = c.connect_bytes(input, "t/msg/Text", Options::default()).unwrap();
+        let mut i = c.connect_in_bytes(input, "t/msg/Text", Options::default()).unwrap();
         let mut o = c.connect_out_bytes(output, "t/msg/Text", Options::default()).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();

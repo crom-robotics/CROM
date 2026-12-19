@@ -60,7 +60,7 @@ fn robot() -> Picture {
     let mut talker = Component::builder("talker").domain(domain.clone()).interfaces(interfaces()).build().unwrap();
     let mut listener = Component::builder("listener").domain(domain.clone()).interfaces(interfaces()).build().unwrap();
     let mut out = talker.connect_out_bytes("/chatter", "test_msgs/msg/Text", Options::default()).unwrap();
-    let mut input = listener.connect_bytes("/chatter", "test_msgs/msg/Text", Options::default()).unwrap();
+    let mut input = listener.connect_in_bytes("/chatter", "test_msgs/msg/Text", Options::default()).unwrap();
     out.set(&text("hi")).unwrap();
     assert!(input.updated().unwrap());
     let mut p = Picture::take(&domain, "robot-b").unwrap();

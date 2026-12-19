@@ -456,9 +456,9 @@ fn what_is_published_is_recorded_and_played_back() {
     let other = TestDomain::new();
     let mut listener = other.component("listener");
     let reading = Options { depth: 64, ..Options::default() };
-    let mut shared_in = listener.connect_dyn("/shared", "t/msg/Text", reading).unwrap();
-    let mut burst_in = listener.connect_dyn("/burst", "t/msg/Text", reading).unwrap();
-    let mut late_in = listener.connect_dyn("/late", "t/msg/Text", reading).unwrap();
+    let mut shared_in = listener.connect_in_dyn("/shared", "t/msg/Text", reading).unwrap();
+    let mut burst_in = listener.connect_in_dyn("/burst", "t/msg/Text", reading).unwrap();
+    let mut late_in = listener.connect_in_dyn("/late", "t/msg/Text", reading).unwrap();
     let played = Arc::new(AtomicBool::new(false));
     let (heard, done, took) = std::thread::scope(|scope| {
         let listening = scope.spawn(|| {
@@ -576,8 +576,8 @@ fn playing_some_topics_again_and_again_until_told_to_stop() {
 
     let mut player = t.component("player");
     let mut listener = t.component("listener");
-    let kept_in = std::cell::RefCell::new(listener.connect_dyn("/kept", "t/msg/Text", Options::default()).unwrap());
-    let left_in = std::cell::RefCell::new(listener.connect_dyn("/left", "t/msg/Text", Options::default()).unwrap());
+    let kept_in = std::cell::RefCell::new(listener.connect_in_dyn("/kept", "t/msg/Text", Options::default()).unwrap());
+    let left_in = std::cell::RefCell::new(listener.connect_in_dyn("/left", "t/msg/Text", Options::default()).unwrap());
     let options = PlayOptions {
         file: file.clone(),
         rate: 1.0,
@@ -659,7 +659,7 @@ fn a_recording_that_is_played_can_be_the_time_of_the_domain() {
     let clock = listener_component.clock().clone();
     assert_eq!(crom_cli::clock_report(&t.domain()).unwrap().lines().next(), Some("Source: system"));
     let mut listener = t.component("reader");
-    let input = std::cell::RefCell::new(listener.connect_bytes("/data", "t/msg/Text", Options::default()).unwrap());
+    let input = std::cell::RefCell::new(listener.connect_in_bytes("/data", "t/msg/Text", Options::default()).unwrap());
     let seen = std::cell::RefCell::new((Vec::new(), Vec::new(), String::new()));
     let begun = Instant::now();
     // What the listener sees while it is played: the stamps, and what "now" is.
@@ -746,7 +746,7 @@ fn played_in_lockstep(jitter: u64) -> Vec<(i64, String)> {
     bag.finish().unwrap();
 
     let mut watcher = t.component("watcher");
-    let mut input = watcher.connect_dyn("/data", "t/msg/Text", Options::default()).unwrap();
+    let mut input = watcher.connect_in_dyn("/data", "t/msg/Text", Options::default()).unwrap();
     let playing = AtomicBool::new(true);
     let seen = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|scope| {

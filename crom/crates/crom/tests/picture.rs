@@ -65,7 +65,7 @@ fn a_machine_read_back_is_the_machine() {
     let mut a = Component::builder("talker").domain(t.domain()).interfaces(interfaces()).build().unwrap();
     let mut b = Component::builder("listener").domain(t.domain()).interfaces(interfaces()).build().unwrap();
     let mut out = a.connect_out_bytes("/chatter", "test_msgs/msg/Text", Options::default()).unwrap();
-    let mut input = b.connect_bytes("/chatter", "test_msgs/msg/Text", Options::default()).unwrap();
+    let mut input = b.connect_in_bytes("/chatter", "test_msgs/msg/Text", Options::default()).unwrap();
     out.set(&text("hello")).unwrap();
     assert!(input.updated().unwrap(), "the listener sees it");
 
@@ -204,7 +204,7 @@ fn every_part_of_a_picture_has_a_name_of_crom() {
     let t = TestDomain::new("parts");
     let mut c = Component::builder("namer").domain(t.domain()).interfaces(interfaces()).build().unwrap();
     let mut out = c.connect_out_bytes("/named", "test_msgs/msg/Text", Options::default()).unwrap();
-    let mut input = c.connect_bytes("/named", "test_msgs/msg/Text", Options::default()).unwrap();
+    let mut input = c.connect_in_bytes("/named", "test_msgs/msg/Text", Options::default()).unwrap();
     out.set(&text("hi")).unwrap();
     let _ = input.take().unwrap();
     let picture = Picture::take(&t.domain(), "here").unwrap();

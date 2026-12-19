@@ -264,7 +264,7 @@ fn ros2_topic_echo_shows_a_crom_topic() {
 fn a_ros_talker_is_read_by_a_crom_listener() {
     let world = World::start();
     let mut listener = world.component("crom_listener");
-    let mut chatter = listener.connect::<ExampleString>("/chatter").unwrap();
+    let mut chatter = listener.connect_in::<ExampleString>("/chatter").unwrap();
     assert_eq!(chatter.get().unwrap(), None);
     let (_talker, _lines) = world.node("demo_nodes_cpp", "talker");
 
@@ -294,7 +294,7 @@ fn a_ros_talker_is_read_by_a_crom_listener() {
 fn both_directions_at_once() {
     let world = World::start();
     let mut c = world.component("crom_bridge_user");
-    let mut input = c.connect::<ExampleString>("/chatter").unwrap();
+    let mut input = c.connect_in::<ExampleString>("/chatter").unwrap();
     let mut out = c.connect_out::<ExampleString>("/crom_out").unwrap();
     let (_talker, _lines) = world.node("demo_nodes_cpp", "talker");
 
@@ -340,7 +340,7 @@ fn crom_and_ros_writers_share_a_topic() {
     let mut l = world.component("crom_listener");
     let mut out_a = a.connect_out::<ExampleString>("/chatter").unwrap();
     let mut out_b = b.connect_out::<ExampleString>("/chatter").unwrap();
-    let mut input = l.connect::<ExampleString>("/chatter").unwrap();
+    let mut input = l.connect_in::<ExampleString>("/chatter").unwrap();
     let (_talker, _talker_lines) = world.node("demo_nodes_cpp", "talker");
     let (_listener, heard) = world.node("demo_nodes_cpp", "listener");
 

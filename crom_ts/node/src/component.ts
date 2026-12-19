@@ -473,7 +473,7 @@ export class Component {
   }
 
   /** Reads `topic`, of type `rosType` (`std_msgs/msg/String`). */
-  connect<K extends string>(topic: string, rosType: K): Input<MessageOf<K>> {
+  connectIn<K extends string>(topic: string, rosType: K): Input<MessageOf<K>> {
     const codec = message(rosType);
     const out: unknown[] = [null];
     check(connectIn(this.handle, text(topic, 'topic'), text(rosType, 'type'), null, out));

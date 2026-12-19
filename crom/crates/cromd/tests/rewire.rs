@@ -137,7 +137,7 @@ impl Listener {
             .autostart(false)
             .build()
             .unwrap();
-        let mut input = c.connect::<Text>(topic).unwrap();
+        let mut input = c.connect_in::<Text>(topic).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();
         let thread = std::thread::spawn(move || {

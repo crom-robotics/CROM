@@ -791,7 +791,7 @@ int main(int argc, char ** argv)
 {
   crom::init(argc, argv);
   crom::Component component("listener");
-  auto chatter = component.connect<crom::std_msgs::msg::String>("/chatter");
+  auto chatter = component.connect_in<crom::std_msgs::msg::String>("/chatter");
   crom::Rate rate(100.0);
   while (crom::ok()) {
     chatter.drain(
@@ -843,7 +843,7 @@ import crom
 crom.init()
 String = crom.message('std_msgs/msg/String')
 component = crom.Component('py_listener')
-chatter = component.connect(String, '/chatter')
+chatter = component.connect_in(String, '/chatter')
 rate = crom.Rate(100.0)
 while crom.ok():
     for message, _info in chatter.drain():

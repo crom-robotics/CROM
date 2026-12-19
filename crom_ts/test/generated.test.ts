@@ -133,7 +133,7 @@ export function typed(c: Component): void {
   // @ts-expect-error a string for a float64
   twist.set({ linear: { x: '1' } });
 
-  const header = c.connect('/header', 'std_msgs/msg/Header').get();
+  const header = c.connectIn('/header', 'std_msgs/msg/Header').get();
   if (header) {
     const frame: string = header.frame_id;
     const sec: number = header.stamp.sec;

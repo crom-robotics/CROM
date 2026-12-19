@@ -133,9 +133,9 @@ fn a_cycle_works_on_a_picture_of_its_inputs() {
     let t = TestDomain::new();
     let mut c = t.component("node");
     let mut out = c.connect_out::<Text>("/t").unwrap();
-    let mut input = c.connect::<Text>("/t").unwrap();
-    let mut dynamic = c.connect_dyn("/t", TEXT, Options::default()).unwrap();
-    let mut bytes = c.connect_bytes("/t", TEXT, Options::default()).unwrap();
+    let mut input = c.connect_in::<Text>("/t").unwrap();
+    let mut dynamic = c.connect_in_dyn("/t", TEXT, Options::default()).unwrap();
+    let mut bytes = c.connect_in_bytes("/t", TEXT, Options::default()).unwrap();
     out.set(&text("zero")).unwrap();
     let mut seen = Vec::new();
     c.run(
@@ -181,8 +181,8 @@ fn a_cycle_without_news_says_so_and_keeps_the_value() {
     let t = TestDomain::new();
     let mut c = t.component("node");
     let mut out = c.connect_out::<Text>("/t").unwrap();
-    let mut input = c.connect::<Text>("/t").unwrap();
-    let mut bytes = c.connect_bytes("/t", TEXT, Options::default()).unwrap();
+    let mut input = c.connect_in::<Text>("/t").unwrap();
+    let mut bytes = c.connect_in_bytes("/t", TEXT, Options::default()).unwrap();
     let mut log = Vec::new();
     c.run(every(1).max_cycles(4), (&mut input, &mut bytes), |ctx, (input, bytes)| {
         log.push((input.updated()?, input.get()?.cloned(), bytes.updated()?, bytes.take()?.is_some()));
@@ -208,8 +208,8 @@ fn what_a_cycle_took_and_did_not_read_is_not_lost() {
     let t = TestDomain::new();
     let mut c = t.component("node");
     let mut out = c.connect_out::<Text>("/t").unwrap();
-    let mut input = c.connect::<Text>("/t").unwrap();
-    let mut dynamic = c.connect_dyn("/t", TEXT, Options::default()).unwrap();
+    let mut input = c.connect_in::<Text>("/t").unwrap();
+    let mut dynamic = c.connect_in_dyn("/t", TEXT, Options::default()).unwrap();
     out.set(&text("taken, not read")).unwrap();
     c.run(every(1).max_cycles(2), (&mut input, &mut dynamic), |_, _| Ok(())).unwrap();
     assert!(!input.updated().unwrap(), "the cycle took it");
@@ -219,7 +219,7 @@ fn what_a_cycle_took_and_did_not_read_is_not_lost() {
     out.set(&text("later")).unwrap();
     assert_eq!(input.get().unwrap(), Some(&text("later")));
     // And the bytes: owed until taken, unless something newer came meanwhile.
-    let mut bytes = c.connect_bytes("/t", TEXT, Options::default()).unwrap();
+    let mut bytes = c.connect_in_bytes("/t", TEXT, Options::default()).unwrap();
     c.run(every(1).max_cycles(2), &mut bytes, |_, _| Ok(())).unwrap();
     assert!(bytes.updated().unwrap());
     assert_eq!(bytes.take().unwrap().unwrap().1.seq, 2);
@@ -244,7 +244,7 @@ fn a_step_never_sees_an_input_that_breaks_its_contract() {
     let t = TestDomain::new();
     let mut c = t.component("node");
     let mut out = c.connect_out::<Text>("/sensor").unwrap();
-    let mut input = c.connect::<Text>("/sensor").unwrap();
+    let mut input = c.connect_in::<Text>("/sensor").unwrap();
     assert_eq!(input.max_age(), None);
     input.set_max_age(Some(Duration::from_millis(30)));
     assert_eq!(input.max_age(), Some(Duration::from_millis(30)));
@@ -291,8 +291,8 @@ fn the_contract_holds_for_every_kind_of_input() {
     let t = TestDomain::new();
     let mut c = t.component("node");
     let mut out = c.connect_out::<Text>("/t").unwrap();
-    let mut dynamic = c.connect_dyn("/t", TEXT, Options::default()).unwrap();
-    let mut bytes = c.connect_bytes("/t", TEXT, Options::default()).unwrap();
+    let mut dynamic = c.connect_in_dyn("/t", TEXT, Options::default()).unwrap();
+    let mut bytes = c.connect_in_bytes("/t", TEXT, Options::default()).unwrap();
     dynamic.set_max_age(Some(Duration::from_secs(60)));
     bytes.set_max_age(Some(Duration::from_secs(60)));
     assert_eq!((dynamic.max_age(), bytes.max_age()), (Some(Duration::from_secs(60)), Some(Duration::from_secs(60))));
@@ -406,7 +406,7 @@ fn an_error_in_the_step_ends_the_run_and_frees_the_inputs() {
     let t = TestDomain::new();
     let mut c = t.component("node");
     let mut out = c.connect_out::<Text>("/t").unwrap();
-    let mut input = c.connect::<Text>("/t").unwrap();
+    let mut input = c.connect_in::<Text>("/t").unwrap();
     let mut small =
         c.connect_out_with::<Text>("/small", Options { fixed: true, ..Options::with_capacity(16) }).unwrap();
     out.set(&text("one")).unwrap();
@@ -431,7 +431,7 @@ fn a_message_that_cannot_be_decoded_is_an_error_of_the_cycle_that_reads_it() {
     let mut c = t.component("node");
     let mut raw = c.connect_out_bytes("/t", TEXT, Options::default()).unwrap();
     let mut out = c.connect_out::<Text>("/t").unwrap();
-    let mut input = c.connect::<Text>("/t").unwrap();
+    let mut input = c.connect_in::<Text>("/t").unwrap();
     out.set(&text("good")).unwrap();
     assert_eq!(input.get().unwrap(), Some(&text("good")));
     raw.set(&[0, 1, 0, 0, 0xff, 0xff, 0xff, 0x7f, b'x']).unwrap();
@@ -467,7 +467,7 @@ fn a_producer_and_a_consumer_at_different_rates() {
         })
     };
     let mut c = t.component("consumer");
-    let mut input = c.connect::<Text>("/count").unwrap();
+    let mut input = c.connect_in::<Text>("/count").unwrap();
     input.set_max_age(Some(Duration::from_millis(500)));
     let mut seen: Vec<u64> = Vec::new();
     let report = c
@@ -622,7 +622,7 @@ fn every_step_is_traced_and_a_step_can_add_stretches_of_its_own() {
     let trace_dir = Domain::with_dir(7, &t.dir).unwrap().trace_dir();
     let mut c = t.component("tracer");
     let mut out = c.connect_out::<Text>("/t").unwrap();
-    let mut input = c.connect::<Text>("/t").unwrap();
+    let mut input = c.connect_in::<Text>("/t").unwrap();
     // Fresh for the first cycles, whatever a busy machine takes to get going.
     input.set_max_age(Some(Duration::from_millis(60)));
     let mut spans: Vec<(String, u64, u64, u64)> = Vec::new();
@@ -680,9 +680,9 @@ fn every_step_is_traced_and_a_step_can_add_stretches_of_its_own() {
 fn pipeline(t: &TestDomain, forward: bool, cycles: u64) -> (Vec<(u64, u64)>, crom::SequenceReport) {
     let (mut sensor, mut filter, mut control) = (t.component("sensor"), t.component("filter"), t.component("control"));
     let mut raw_out = sensor.connect_out::<Text>("/raw").unwrap();
-    let mut raw_in = filter.connect::<Text>("/raw").unwrap();
+    let mut raw_in = filter.connect_in::<Text>("/raw").unwrap();
     let mut filtered_out = filter.connect_out::<Text>("/filtered").unwrap();
-    let mut filtered_in = control.connect::<Text>("/filtered").unwrap();
+    let mut filtered_in = control.connect_in::<Text>("/filtered").unwrap();
     let seen = std::cell::RefCell::new(Vec::new());
     let mut sequence = Sequence::new();
     assert!(sequence.is_empty());
@@ -755,9 +755,9 @@ fn each_component_of_a_sequence_keeps_its_contracts_and_is_seen_on_its_own() {
     let domain = Domain::with_dir(7, &t.dir).unwrap();
     let (mut feeder, mut picky, mut slow) = (t.component("feeder"), t.component("picky"), t.component("slow"));
     let mut feed = feeder.connect_out::<Text>("/feed").unwrap();
-    let mut starving = picky.connect::<Text>("/nobody_writes").unwrap();
+    let mut starving = picky.connect_in::<Text>("/nobody_writes").unwrap();
     starving.set_max_age(Some(Duration::from_millis(100)));
-    let mut fed = slow.connect::<Text>("/feed").unwrap();
+    let mut fed = slow.connect_in::<Text>("/feed").unwrap();
     let observed = std::cell::RefCell::new((Vec::new(), Vec::new()));
     let mut sequence = Sequence::new();
     sequence.add(&feeder, &mut feed, |ctx, out| out.set(&Text(ctx.cycle().to_string())).map(|_| ())).unwrap();
@@ -872,7 +872,7 @@ fn a_sequence_ends_when_a_step_says_so_or_fails() {
 fn a_step_looks_at_its_inputs_it_does_not_wait_for_them() {
     let t = TestDomain::new();
     let mut c = t.component("node");
-    let mut input = c.connect::<Text>("/chatter").unwrap();
+    let mut input = c.connect_in::<Text>("/chatter").unwrap();
     let mut refused = None;
     let report = c
         .run(every(1).max_cycles(3), &mut input, |ctx, input| {
@@ -924,7 +924,7 @@ fn a_real_time_cycle_takes_the_memory_of_its_outputs_before_it_starts() {
     // fixed at its largest message, whatever it started with.
     let mut declared = c.connect_out_with::<Text>("/declared", Options::with_capacity(64)).unwrap();
     let mut tiny = c.connect_out_bytes("/tiny", TINY, Options::with_capacity(4)).unwrap();
-    let mut input = c.connect::<Text>("/declared").unwrap();
+    let mut input = c.connect_in::<Text>("/declared").unwrap();
     let report = c
         .run(realtime().max_cycles(2), (&mut declared, &mut tiny), |_, (declared, _)| {
             declared.set(&text("from the cycle"))?;
@@ -958,8 +958,8 @@ fn a_real_time_input_looks_for_new_writers_only_between_cycles() {
     let t = TestDomain::new();
     let mut c = t.component("reader");
     let mut writer_side = t.component("writer");
-    let mut late = c.connect::<Text>("/late").unwrap();
-    let mut ordinary = c.connect::<Text>("/late").unwrap();
+    let mut late = c.connect_in::<Text>("/late").unwrap();
+    let mut ordinary = c.connect_in::<Text>("/late").unwrap();
     late.prepare_realtime().unwrap();
     let mut kept = None;
     let mut inside = None;
@@ -987,7 +987,7 @@ fn a_real_time_run_never_misses_what_a_growing_writer_publishes() {
     let t = TestDomain::new();
     let mut c = t.component("reader");
     let mut writer_side = t.component("writer");
-    let mut input = c.connect::<Text>("/news").unwrap();
+    let mut input = c.connect_in::<Text>("/news").unwrap();
     let mut out = writer_side.connect_out_with::<Text>("/news", Options::with_capacity(16)).unwrap();
     let long = "a message much longer than sixteen bytes".to_string();
     let mut got = Vec::new();
@@ -1014,8 +1014,8 @@ fn a_drain_in_a_step_gets_what_arrived_between_cycles() {
     let t = TestDomain::new();
     let mut c = t.component("reader");
     let mut writer_side = t.component("writer");
-    let mut kept = c.connect::<Text>("/kept").unwrap();
-    let mut plain = c.connect::<Text>("/plain").unwrap();
+    let mut kept = c.connect_in::<Text>("/kept").unwrap();
+    let mut plain = c.connect_in::<Text>("/plain").unwrap();
     let mut with_history =
         writer_side.connect_out_with::<Text>("/kept", Options { history: 8, ..Options::default() }).unwrap();
     let mut latest_only = writer_side.connect_out::<Text>("/plain").unwrap();
@@ -1053,7 +1053,7 @@ fn a_stage_of_a_real_time_sequence_finds_a_writer_that_comes_later() {
     let t = TestDomain::new();
     let (feeder, mut reader) = (t.component("feeder"), t.component("reader"));
     let mut late_writer = t.component("late_writer");
-    let mut pose = reader.connect::<Text>("/late_pose").unwrap();
+    let mut pose = reader.connect_in::<Text>("/late_pose").unwrap();
     pose.set_max_age(Some(Duration::from_millis(200)));
     let writer = std::cell::RefCell::new(None);
     let ran = std::cell::Cell::new(0u32);
@@ -1135,7 +1135,7 @@ fn a_real_time_sequence_finds_a_writer_that_comes_after_it_started() {
     let t = TestDomain::new();
     let mut reader = t.component("controller");
     let mut writer = t.component("localizer");
-    let mut input = reader.connect::<Text>("/pose").unwrap();
+    let mut input = reader.connect_in::<Text>("/pose").unwrap();
     input.set_max_age(Some(Duration::from_millis(500)));
     let stepped = AtomicBool::new(false);
     std::thread::scope(|s| {
@@ -1174,7 +1174,7 @@ fn a_real_time_input_keeps_up_with_two_writers_whose_memory_grows() {
     let mut localizer = t.component("localizer");
     let mut input = {
         let mut r = t.component("controller_inputs");
-        let mut i = r.connect::<Text>("/pose").unwrap();
+        let mut i = r.connect_in::<Text>("/pose").unwrap();
         i.set_max_age(Some(Duration::from_millis(200)));
         std::mem::forget(r);
         i

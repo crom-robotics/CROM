@@ -91,7 +91,7 @@ fn signed() -> Options {
 
 fn pair(c: &mut Component<MemorySource>, topic: &str, writer: Options, reader: Options) -> (BytesOut, BytesIn) {
     let out = c.connect_out_bytes(topic, NUM, writer).unwrap();
-    let input = c.connect_bytes(topic, NUM, reader).unwrap();
+    let input = c.connect_in_bytes(topic, NUM, reader).unwrap();
     (out, input)
 }
 
@@ -141,7 +141,7 @@ fn what_its_writer_signed_is_read_as_any_message() {
     assert_eq!(take(&mut input), Some(51));
     assert_eq!(input.refused(), 0);
     // A reader without integrity reads a signed topic as any other.
-    let mut plain = c.connect_bytes("/cmd_vel", NUM, Options::default()).unwrap();
+    let mut plain = c.connect_in_bytes("/cmd_vel", NUM, Options::default()).unwrap();
     assert_eq!(plain.latest().unwrap().map(|(b, _)| read_num(b)), Some(51));
 }
 
@@ -172,7 +172,7 @@ fn a_message_corrupted_on_its_way_is_refused_never_decoded() {
     let t = TestDomain::new();
     let mut c = t.component("victim");
     let (mut out, mut input) = pair(&mut c, "/scan", signed(), signed());
-    let mut plain = c.connect_bytes("/scan", NUM, Options::default()).unwrap();
+    let mut plain = c.connect_in_bytes("/scan", NUM, Options::default()).unwrap();
     out.set(&num(1)).unwrap();
     assert_eq!(take(&mut input), Some(1));
     t.corrupt("/scan");
@@ -221,7 +221,7 @@ fn a_byte_changed_in_shared_memory_is_refused() {
 fn a_message_of_another_topic_is_refused() {
     let t = TestDomain::new();
     let mut c = t.component("victim");
-    let mut input = c.connect_bytes("/cmd_vel", NUM, signed()).unwrap();
+    let mut input = c.connect_in_bytes("/cmd_vel", NUM, signed()).unwrap();
     // A writer of the topic that signs as another topic of the same type: what is written
     // where it does not belong (a remap gone wrong, a process writing the wrong slot).
     let hash = crom_idl::Registry::new({

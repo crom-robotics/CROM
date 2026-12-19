@@ -90,7 +90,7 @@ fn a_drain_gets_every_message_of_a_writer_that_keeps_them() {
     let t = TestDomain::new();
     let mut c = t.component("node");
     let mut events = c.connect_out_with::<Text>("/events", kept(8)).unwrap();
-    let mut input = c.connect::<Text>("/events").unwrap();
+    let mut input = c.connect_in::<Text>("/events").unwrap();
     assert_eq!((t.files(".hist"), t.files(".data")), (1, 1));
     let mut drained = Vec::new();
     assert_eq!(input.drain(|m, i| drained.push((m.0.clone(), i.seq))).unwrap(), 0);
@@ -120,23 +120,23 @@ fn a_drain_gets_every_message_of_a_writer_that_keeps_them() {
     assert!(drained.windows(2).all(|w| w[1].1 == w[0].1 + 1), "{drained:?}");
 
     // `get` is still the latest value, for whoever only wants that.
-    let mut state = c.connect::<Text>("/events").unwrap();
+    let mut state = c.connect_in::<Text>("/events").unwrap();
     assert_eq!(state.get().unwrap().unwrap().0.trim_end(), "event 40");
     // A reader that arrives late starts with the latest value, like on any topic...
-    let mut late = c.connect::<Text>("/events").unwrap();
+    let mut late = c.connect_in::<Text>("/events").unwrap();
     let mut backlog = Vec::new();
     late.drain(|m, _| backlog.push(m.0.trim_end().to_string())).unwrap();
     assert_eq!(backlog, ["event 40"]);
     // ...unless it asks for the past too: then it finds what the writer still keeps.
     let wants_the_past = Options { transient_local: true, ..Options::default() };
-    let mut latched = c.connect_with::<Text>("/events", wants_the_past).unwrap();
+    let mut latched = c.connect_in_with::<Text>("/events", wants_the_past).unwrap();
     backlog.clear();
     latched.drain(|m, _| backlog.push(m.0.trim_end().to_string())).unwrap();
     assert!(backlog.len() >= 8 && backlog.last().unwrap() == "event 40", "{}", backlog.len());
     assert_eq!(latched.drain(|_, _| panic!("delivered twice")).unwrap(), 0);
 
     // Reading the latest value is another reading: a drain still brings it, once.
-    let mut mixed = c.connect::<Text>("/events").unwrap();
+    let mut mixed = c.connect_in::<Text>("/events").unwrap();
     assert_eq!(mixed.get().unwrap().unwrap().0.trim_end(), "event 40");
     let mut again = Vec::new();
     mixed.drain(|m, _| again.push(m.0.trim_end().to_string())).unwrap();
@@ -149,8 +149,8 @@ fn a_drain_gets_every_message_of_a_writer_that_keeps_them() {
     assert_eq!(after, ["event 41", "event 42"]);
 
     // The bytes and the dynamic values come the same way.
-    let mut bytes = c.connect_bytes("/events", TEXT, Options::default()).unwrap();
-    let mut dynamic = c.connect_dyn("/events", TEXT, Options::default()).unwrap();
+    let mut bytes = c.connect_in_bytes("/events", TEXT, Options::default()).unwrap();
+    let mut dynamic = c.connect_in_dyn("/events", TEXT, Options::default()).unwrap();
     let (mut raw, mut values) = (0, 0);
     for n in 43..=47 {
         events.set(&Text(format!("event {n}"))).unwrap();
@@ -163,7 +163,7 @@ fn a_drain_gets_every_message_of_a_writer_that_keeps_them() {
     // The history goes away with its writer, and comes back on the topic it moves to.
     events.remap("/elsewhere").unwrap();
     assert_eq!((t.files(".hist"), t.files(".data")), (1, 1));
-    let mut moved = c.connect::<Text>("/elsewhere").unwrap();
+    let mut moved = c.connect_in::<Text>("/elsewhere").unwrap();
     events.set(&Text("a".into())).unwrap();
     events.set(&Text("b".into())).unwrap();
     assert_eq!(moved.drain(|_, _| {}).unwrap(), 2);
@@ -178,7 +178,7 @@ fn writers_with_and_without_history_share_a_topic() {
     let mut keeper = c.connect_out_with::<Text>("/mixed", kept(16)).unwrap();
     let mut plain = c.connect_out_with::<Text>("/mixed", kept(0)).unwrap();
     let mut other = c.connect_out_with::<Text>("/mixed", kept(16)).unwrap();
-    let mut input = c.connect::<Text>("/mixed").unwrap();
+    let mut input = c.connect_in::<Text>("/mixed").unwrap();
     assert_eq!(t.files(".hist"), 2);
     // Interleaved, a little apart so that their times tell them apart.
     let mut said = Vec::new();

@@ -112,8 +112,8 @@ fn reading_and_writing_do_not_allocate() {
     let mut c = component(&dir, "node");
     let mut out = c.connect_out::<Reading>("/reading").unwrap();
     let mut other = c.connect_out::<Reading>("/reading").unwrap();
-    let mut input = c.connect::<Reading>("/reading").unwrap();
-    let mut bytes = c.connect_bytes("/reading", Reading::TYPE, Options::default()).unwrap();
+    let mut input = c.connect_in::<Reading>("/reading").unwrap();
+    let mut bytes = c.connect_in_bytes("/reading", Reading::TYPE, Options::default()).unwrap();
     // The first round finds the writers and sizes what is reused afterwards.
     let round = |n: u64,
                  out: &mut crom::Out<Reading>,
@@ -154,8 +154,8 @@ fn the_cycles_of_a_component_do_not_allocate() {
     let _ = std::fs::remove_dir_all(&dir);
     let mut c = component(&dir, "node");
     let mut out = c.connect_out::<Reading>("/reading").unwrap();
-    let mut input = c.connect::<Reading>("/reading").unwrap();
-    let mut starving = c.connect::<Reading>("/nobody").unwrap();
+    let mut input = c.connect_in::<Reading>("/reading").unwrap();
+    let mut starving = c.connect_in::<Reading>("/nobody").unwrap();
     input.set_max_age(Some(Duration::from_secs(60)));
     let schedule = Schedule::every(Duration::from_micros(200)).unwrap().handle_signals(false);
     let mut cycle = Cycle::for_component(&c, schedule).unwrap();
@@ -205,7 +205,7 @@ fn saying_a_missed_deadline_or_a_stale_input_does_not_allocate() {
     let dir = format!("/dev/shm/crom-noalloc-{}-said", std::process::id());
     let _ = std::fs::remove_dir_all(&dir);
     let mut c = component(&dir, "node");
-    let mut starving = c.connect::<Reading>("/nobody").unwrap();
+    let mut starving = c.connect_in::<Reading>("/nobody").unwrap();
     starving.set_max_age(Some(Duration::from_secs(60)));
     let schedule = Schedule::every(Duration::from_millis(2)).unwrap().deadline(Duration::from_millis(1));
     let mut late = Cycle::for_component(&c, schedule.handle_signals(false)).unwrap();
@@ -262,11 +262,11 @@ fn reading_messages_with_strings_and_sequences_does_not_allocate() {
     let domain = Domain::with_dir(7, std::path::Path::new(&dir)).unwrap();
     let mut c = Component::builder("node").domain(domain).interfaces(source).build().unwrap();
     let mut text_out = c.connect_out::<crom::msg::StdString>("/text").unwrap();
-    let mut text_in = c.connect::<crom::msg::StdString>("/text").unwrap();
+    let mut text_in = c.connect_in::<crom::msg::StdString>("/text").unwrap();
     let mut image_out = c.connect_out::<Image>("/image").unwrap();
-    let mut image_in = c.connect::<Image>("/image").unwrap();
+    let mut image_in = c.connect_in::<Image>("/image").unwrap();
     let mut cloud_out = c.connect_out::<PointCloud2>("/cloud").unwrap();
-    let mut cloud_in = c.connect::<PointCloud2>("/cloud").unwrap();
+    let mut cloud_in = c.connect_in::<PointCloud2>("/cloud").unwrap();
     // Two of each, of different sizes, written in turns: what was read before is reused.
     let texts = [crom::msg::StdString::new("short"), crom::msg::StdString::new("a somewhat longer text")];
     let image = |n: u32| Image {

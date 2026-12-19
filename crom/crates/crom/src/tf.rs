@@ -864,8 +864,8 @@ impl<S: Source> Component<S> {
             epoch: clock.state().epoch,
             clock,
             tree: TfTree::new(),
-            moving: self.connect_bytes("/tf", "tf2_msgs/msg/TFMessage", moving)?,
-            fixed: self.connect_bytes("/tf_static", "tf2_msgs/msg/TFMessage", fixed)?,
+            moving: self.connect_in_bytes("/tf", "tf2_msgs/msg/TFMessage", moving)?,
+            fixed: self.connect_in_bytes("/tf_static", "tf2_msgs/msg/TFMessage", fixed)?,
         })
     }
 

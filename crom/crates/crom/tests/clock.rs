@@ -138,7 +138,7 @@ fn what_is_published_is_stamped_with_the_clock_of_the_domain() {
     let simulator = t.simulator(T0);
     let (mut writer, mut reader) = (t.component("writer"), t.component("reader"));
     let mut out = writer.connect_out_bytes("/data", TEXT, Options { history: 8, ..Options::default() }).unwrap();
-    let mut input = reader.connect_bytes("/data", TEXT, Options::default()).unwrap();
+    let mut input = reader.connect_in_bytes("/data", TEXT, Options::default()).unwrap();
     let message = [0u8, 1, 0, 0, 1, 0, 0, 0, 0];
     out.set(&message).unwrap();
     std::thread::sleep(Duration::from_millis(5));
@@ -251,7 +251,7 @@ fn freshness_is_judged_by_the_clock_of_the_domain() {
     let simulator = t.simulator(T0);
     let (mut writer, mut reader) = (t.component("writer"), t.component("reader"));
     let mut out = writer.connect_out_bytes("/data", TEXT, Options::default()).unwrap();
-    let mut input = reader.connect_bytes("/data", TEXT, Options::default()).unwrap();
+    let mut input = reader.connect_in_bytes("/data", TEXT, Options::default()).unwrap();
     input.set_max_age(Some(Duration::from_millis(50)));
     out.set(&[0, 1, 0, 0, 1, 0, 0, 0, 0]).unwrap();
     let mut cycle = Cycle::for_component(&reader, schedule(10)).unwrap();
@@ -406,7 +406,7 @@ fn run_in_lockstep(instants: i64, jitter: u64) -> Trace {
                 let mut inputs: Vec<_> = ["alpha", "bravo", "charlie"]
                     .iter()
                     .filter(|other| **other != name)
-                    .map(|other| component.connect_bytes(&format!("/{other}"), TEXT, Options::default()).unwrap())
+                    .map(|other| component.connect_in_bytes(&format!("/{other}"), TEXT, Options::default()).unwrap())
                     .collect();
                 let mut cycle = Cycle::for_component(&component, schedule(period)).unwrap();
                 ready.wait();
@@ -725,7 +725,7 @@ fn the_age_of_a_value_is_counted_by_the_clock_of_the_domain() {
     let mut writer = t.component("writer");
     let mut reader = t.component("reader");
     let mut out = writer.connect_out_bytes("/data", TEXT, Options::default()).unwrap();
-    let mut typed = reader.connect_bytes("/data", TEXT, Options::default()).unwrap();
+    let mut typed = reader.connect_in_bytes("/data", TEXT, Options::default()).unwrap();
     assert_eq!(typed.age(), None, "nothing taken yet");
     out.set(&[0, 1, 0, 0, 2, 0, 0, 0, b'a', 0]).unwrap();
     assert!(typed.take().unwrap().is_some());
@@ -747,7 +747,7 @@ fn in_real_time_inputs_find_writers_that_come_later_whatever_drives_the_clock() 
         let _simulator =
             ClockDriver::claim(&t.domain(), ClockSource::Simulation, Time::from_nanos(T0), pace).unwrap().unwrap();
         let (mut writer, mut reader) = (t.component("writer"), t.component("reader"));
-        let mut input = reader.connect_bytes("/data", TEXT, Options::default()).unwrap();
+        let mut input = reader.connect_in_bytes("/data", TEXT, Options::default()).unwrap();
         input.set_max_age(Some(Duration::from_millis(500)));
         let fresh = AtomicU32::new(0);
         let done = AtomicBool::new(false);

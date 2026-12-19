@@ -989,9 +989,9 @@ impl<S: Source> Component<S> {
         check_action_type(&name, action_type)?;
         let parts = Parts::new(&name, action_type);
         let codecs = Codecs::new(self, &name, action_type)?;
-        let feedback = self.connect_bytes(&parts.feedback.0, &parts.feedback.1, options)?;
+        let feedback = self.connect_in_bytes(&parts.feedback.0, &parts.feedback.1, options)?;
         let status =
-            self.connect_bytes(&parts.status.0, &parts.status.1, Options { transient_local: true, ..options })?;
+            self.connect_in_bytes(&parts.status.0, &parts.status.1, Options { transient_local: true, ..options })?;
         let send_goal = self.client_bytes(&parts.send_goal.0, &parts.send_goal.1, options)?;
         let cancel_goal = self.client_bytes(&parts.cancel_goal.0, &parts.cancel_goal.1, options)?;
         let get_result = self.client_bytes(&parts.get_result.0, &parts.get_result.1, options)?;

@@ -70,7 +70,7 @@ impl Drop for Writer {
 // long after that a step saw it gone.
 fn seen_gone_after(writer: &mut Writer) -> Duration {
     let mut c = component(&writer.dir, "reader");
-    let mut input = c.connect_dyn("/t", TEXT, Options::default()).unwrap();
+    let mut input = c.connect_in_dyn("/t", TEXT, Options::default()).unwrap();
     let start = Instant::now();
     let mut killed: Option<Instant> = None;
     let mut gone = None;
@@ -118,7 +118,7 @@ fn with_the_daemon_a_dead_writer_is_seen_at_once() {
 fn outside_cycles_a_dead_writer_is_seen_as_before() {
     let mut writer = Writer::start("outside");
     let mut c = component(&writer.dir, "reader");
-    let mut input = c.connect_dyn("/t", TEXT, Options::default()).unwrap();
+    let mut input = c.connect_in_dyn("/t", TEXT, Options::default()).unwrap();
     let start = Instant::now();
     // Writers are found when the topic is read.
     while input.get().unwrap().is_none() || input.writers() != 1 {

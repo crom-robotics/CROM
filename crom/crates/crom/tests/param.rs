@@ -145,7 +145,7 @@ impl Tool {
         let list = client("list_parameters", "ListParameters");
         let options = Options { transient_local: true, ..Options::default() };
         let events =
-            component.connect_bytes("/parameter_events", "rcl_interfaces/msg/ParameterEvent", options).unwrap();
+            component.connect_in_bytes("/parameter_events", "rcl_interfaces/msg/ParameterEvent", options).unwrap();
         Tool { get, types, set, set_atomically, describe, list, events }
     }
 

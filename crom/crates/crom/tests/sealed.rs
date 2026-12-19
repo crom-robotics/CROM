@@ -74,7 +74,7 @@ fn interfaces() -> MemorySource {
 fn hash_of_text() -> String {
     let t = TestDomain::new();
     let mut c = t.component("probe").unwrap();
-    let _in = c.connect_dyn("/probe", TEXT, Options::default()).unwrap();
+    let _in = c.connect_in_dyn("/probe", TEXT, Options::default()).unwrap();
     let records = scan(&t.domain().endpoints_dir()).unwrap();
     records.into_iter().filter_map(|(_, r)| r.ok()).find(|r| r.topic == "/probe").unwrap().type_hash.to_string()
 }
@@ -119,12 +119,12 @@ fn only_what_was_sealed_runs_and_the_rest_is_refused_with_why() {
     let _add = talker.serve_bytes("/add", "t/srv/Add", Options::default()).unwrap();
     let _speed = talker.param("speed", 1.0).unwrap();
     let mut listener = t.component("listener").unwrap();
-    let mut heard = listener.connect_dyn("/chatter", TEXT, Options::default()).unwrap();
+    let mut heard = listener.connect_in_dyn("/chatter", TEXT, Options::default()).unwrap();
 
     // Nothing else: a component, a topic, a type, a definition, a service.
     let e = closed(t.component("intruder"));
     assert_eq!(e, format!("sealed system: /intruder is not in the sealed system (fingerprint {print})"));
-    let e = closed(listener.connect_dyn("/chater", TEXT, Options::default()));
+    let e = closed(listener.connect_in_dyn("/chater", TEXT, Options::default()));
     assert_eq!(
         e,
         format!("sealed system: /listener: input /chater ({TEXT}) is not in the sealed system (fingerprint {print})")
@@ -134,7 +134,7 @@ fn only_what_was_sealed_runs_and_the_rest_is_refused_with_why() {
     let e = closed(listener.connect_out_dyn("/chatter", TEXT, Options::default()));
     assert!(e.contains("/listener: output /chatter"), "{e}");
     let mut other = t.component("listener").unwrap();
-    let e = closed(other.connect_dyn("/chatter", "t/msg/Other", Options::default()));
+    let e = closed(other.connect_in_dyn("/chatter", "t/msg/Other", Options::default()));
     assert_eq!(e, "sealed system: /listener: input /chatter is t/msg/Text in the sealed system, not t/msg/Other");
     let e = closed(talker.client_bytes("/add", "t/srv/Add", Options::default()));
     assert!(e.contains("/talker: client /add"), "{e}");
@@ -220,9 +220,9 @@ fn a_seal_that_cannot_be_used_refuses_everything_and_lifting_it_opens_again() {
 fn a_running_system_sealed_afterwards_takes_nothing_new() {
     let t = TestDomain::new();
     let mut listener = t.component("listener").unwrap();
-    let _in = listener.connect_dyn("/chatter", TEXT, Options::default()).unwrap();
+    let _in = listener.connect_in_dyn("/chatter", TEXT, Options::default()).unwrap();
     sealed::seal(&t.domain(), &system(), "robot").unwrap();
     // What it had goes on; something new is refused.
-    let e = closed(listener.connect_dyn("/new", TEXT, Options::default()));
+    let e = closed(listener.connect_in_dyn("/new", TEXT, Options::default()));
     assert!(e.contains("input /new"), "{e}");
 }

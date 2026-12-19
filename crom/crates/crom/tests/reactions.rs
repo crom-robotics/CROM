@@ -244,7 +244,7 @@ fn an_input_that_keeps_being_stale_reacts_with_its_name() {
     out.set(&crom::Value::Struct(vec![crom::Value::String("old".into())])).unwrap();
     std::thread::sleep(20 * MS);
     let mut c = t.component("planner");
-    let mut scan = c.connect_dyn("/scan", "t/msg/Text", Options::default()).unwrap();
+    let mut scan = c.connect_in_dyn("/scan", "t/msg/Text", Options::default()).unwrap();
     scan.set_max_age(Some(5 * MS));
     let ran = AtomicBool::new(false);
     let report = c
@@ -277,7 +277,7 @@ fn stale_program() {
     out.set(&crom::Value::Struct(vec![crom::Value::String("old".into())])).unwrap();
     std::thread::sleep(20 * MS);
     let mut c = t.component("planner");
-    let mut scan = c.connect_dyn("/scan", "t/msg/Text", Options::default()).unwrap();
+    let mut scan = c.connect_in_dyn("/scan", "t/msg/Text", Options::default()).unwrap();
     scan.set_max_age(Some(5 * MS));
     let report = c.run(every(2).on_stale(Miss::Warn, 3).max_cycles(30), &mut scan, |_, _| Ok(())).unwrap();
     assert_eq!(report.stop, Stop::MaxCycles, "a warning only: it goes on");
@@ -287,7 +287,7 @@ fn stale_program() {
 fn missing_program() {
     let t = TestDomain::new();
     let mut c = t.component("planner");
-    let mut scan = c.connect_dyn("/never", "t/msg/Text", Options::default()).unwrap();
+    let mut scan = c.connect_in_dyn("/never", "t/msg/Text", Options::default()).unwrap();
     scan.set_max_age(Some(5 * MS));
     let report = c.run(every(2).on_stale(Miss::Warn, 3).max_cycles(10), &mut scan, |_, _| Ok(())).unwrap();
     assert_eq!((report.stop, report.held), (Stop::MaxCycles, 10));

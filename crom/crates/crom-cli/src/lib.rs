@@ -129,7 +129,7 @@ pub fn topic_echo<S: Source>(
 ) -> Result<u64, String> {
     let (ros_type, capacity) = resolve_type(component.domain(), topic, given_type)?;
     let mut input =
-        component.connect_dyn(topic, &ros_type, Options::with_capacity(capacity)).map_err(|e| e.to_string())?;
+        component.connect_in_dyn(topic, &ros_type, Options::with_capacity(capacity)).map_err(|e| e.to_string())?;
     let start = Instant::now();
     let mut printed = 0u64;
     loop {
@@ -220,7 +220,7 @@ pub fn topic_hz<S: Source>(
 ) -> Result<Rate, String> {
     let (ros_type, capacity) = resolve_type(component.domain(), topic, given_type)?;
     let mut input =
-        component.connect_dyn(topic, &ros_type, Options::with_capacity(capacity)).map_err(|e| e.to_string())?;
+        component.connect_in_dyn(topic, &ros_type, Options::with_capacity(capacity)).map_err(|e| e.to_string())?;
     let start = Instant::now();
     // Stamps of the first and of the latest message seen, and the publications in between.
     let mut first: Option<i64> = None;

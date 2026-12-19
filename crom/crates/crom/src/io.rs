@@ -1306,7 +1306,7 @@ impl<T: Message> In<T> {
 
     /// Points this input at another topic of the same type, while running.
     ///
-    /// The name is resolved like in `connect`. The value read from the old topic
+    /// The name is resolved like in `connect_in`. The value read from the old topic
     /// is forgotten: [`In::get`] returns `None` until the new topic has data. If
     /// the new topic exists with another type, an error is returned and nothing changes.
     pub fn remap(&mut self, name: &str) -> Result<(), Error> {

@@ -1110,7 +1110,7 @@ pub unsafe extern "C" fn crom_connect_in(
                 options(opts)?,
             )
         };
-        let inner = component.locked().connect_bytes(topic, ros_type, opts)?;
+        let inner = component.locked().connect_in_bytes(topic, ros_type, opts)?;
         let topic = c_topic(inner.topic());
         input.put(Box::into_raw(Box::new(crom_in_t { inner, topic })));
         Ok(())

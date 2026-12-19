@@ -127,7 +127,7 @@ fn an_order_between_processes_runs_on_the_clock_of_the_machine_one_after_the_oth
     // (start on the monotonic clock, what it saw of the first's count).
     let mut seen: Vec<(u64, Option<String>)> = Vec::new();
     let mut second = t.component("second");
-    let input = second.connect::<ExampleString>("/count").unwrap();
+    let input = second.connect_in::<ExampleString>("/count").unwrap();
     let started = std::time::Instant::now();
     second
         .run(every(50).max_cycles(45), input, |_, input| {
@@ -195,7 +195,7 @@ fn relayed_components(work: Duration) -> Relayed {
         let (td, sc, r) = (&t, seconds.clone(), roles.clone());
         scope.spawn(move || {
             let mut second = td.component("second");
-            let input = second.connect::<ExampleString>("/count").unwrap();
+            let input = second.connect_in::<ExampleString>("/count").unwrap();
             second
                 .run(every(50).max_cycles(30), input, |ctx, input| {
                     let start = now();
@@ -316,7 +316,7 @@ fn an_activity_on_data_runs_when_its_input_comes_and_at_its_period_without_it() 
         let d = delays.clone();
         let listener = scope.spawn(move || {
             let mut listener = td.component("listener");
-            let input = listener.connect::<ExampleString>("/news").unwrap();
+            let input = listener.connect_in::<ExampleString>("/news").unwrap();
             // Its code says once a second: it runs at each message instead.
             listener
                 .run(every(1000).max_cycles(10), input, |_, input| {
@@ -353,7 +353,7 @@ fn an_activity_on_data_without_any_still_runs_at_its_period() {
         .write(&t.domain())
         .unwrap();
     let mut c = t.component("waiting");
-    let input = c.connect::<ExampleString>("/never").unwrap();
+    let input = c.connect_in::<ExampleString>("/never").unwrap();
     // What crom ps shows of it: how the schedule runs it.
     let cycle = crom::Cycle::for_component(&c, every(50)).unwrap();
     assert_eq!(cycle.planned().map(Entry::describe), Some("on /never".to_string()));

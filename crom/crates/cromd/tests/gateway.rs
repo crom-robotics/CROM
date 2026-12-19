@@ -335,7 +335,7 @@ fn components_appear_on_the_graph_and_leave_it() {
     let mut c = f.component("/robot1", "driver");
     let options = Options { depth: 3, reliable: false, transient_local: true, ..Options::default() };
     let out = c.connect_out_with::<Text>("status", options).unwrap();
-    let input = c.connect::<Text>("/count").unwrap();
+    let input = c.connect_in::<Text>("/count").unwrap();
 
     let entities =
         eventually("node, publisher and subscription", || Some(f.gateway_entities()).filter(|e| e.len() == 3));
@@ -377,7 +377,7 @@ fn two_components_are_two_nodes() {
     let mut a = f.component("/", "talker");
     let mut b = f.component("/", "listener");
     let _out = a.connect_out::<Text>("/chatter").unwrap();
-    let _in = b.connect::<Text>("/chatter").unwrap();
+    let _in = b.connect_in::<Text>("/chatter").unwrap();
     let entities = eventually("two nodes and two endpoints", || Some(f.gateway_entities()).filter(|e| e.len() == 4));
     assert!(find(&entities, EntityKind::Node, "/talker").is_some());
     assert!(find(&entities, EntityKind::Node, "/listener").is_some());
@@ -572,7 +572,7 @@ fn a_latched_topic_sends_its_value_to_a_late_subscriber() {
 fn external_data_reaches_local_readers() {
     let f = Fixture::new();
     let mut c = f.component("/", "listener");
-    let mut input = c.connect_with::<Text>("/chatter", Options::with_capacity(64)).unwrap();
+    let mut input = c.connect_in_with::<Text>("/chatter", Options::with_capacity(64)).unwrap();
     f.wait_stats("the inbound bridge", |s| s.inbound == 1);
     assert_eq!(input.get().unwrap(), None);
 
@@ -620,9 +620,9 @@ fn external_data_reaches_local_readers() {
 fn readers_of_one_external_topic_share_the_bridge_with_the_largest_size() {
     let f = Fixture::new();
     let mut c = f.component("/", "listener");
-    let mut small = c.connect_with::<Text>("/chatter", Options::with_capacity(32)).unwrap();
+    let mut small = c.connect_in_with::<Text>("/chatter", Options::with_capacity(32)).unwrap();
     f.wait_stats("the bridge", |s| s.inbound == 1);
-    let mut large = c.connect_with::<Text>("/chatter", Options::with_capacity(4096)).unwrap();
+    let mut large = c.connect_in_with::<Text>("/chatter", Options::with_capacity(4096)).unwrap();
     f.settle();
     assert_eq!(f.stats().inbound, 1);
 
@@ -644,7 +644,7 @@ fn local_and_external_writers_share_a_topic() {
     let f = Fixture::new();
     let mut c = f.component("/", "node");
     let mut out = c.connect_out::<Text>("/chatter").unwrap();
-    let mut input = c.connect::<Text>("/chatter").unwrap();
+    let mut input = c.connect_in::<Text>("/chatter").unwrap();
     f.wait_stats("both endpoints and the bridge", |s| s.endpoints == 2 && s.inbound == 1);
     out.set(&Text("local".into())).unwrap();
     assert_eq!(input.get().unwrap(), Some(&Text("local".into())));
@@ -691,7 +691,7 @@ fn what_the_gateway_sends_out_does_not_come_back_in() {
     let f = Fixture::new();
     let mut c = f.component("/", "node");
     let mut out = c.connect_out::<Text>("/echo").unwrap();
-    let mut input = c.connect::<Text>("/echo").unwrap();
+    let mut input = c.connect_in::<Text>("/echo").unwrap();
     // Forwarded out for the external subscriber, and bridged in for the local reader.
     let (_token, _sub, rx) = f.external_subscriber("/echo", TEXT);
     f.wait_stats("both bridges", |s| s.outbound == 1 && s.inbound == 1);
@@ -810,7 +810,7 @@ fn victim_component_entry() {
         .build()
         .unwrap();
     let mut out = c.connect_out::<Text>("/victim_out").unwrap();
-    let mut input = c.connect::<Text>("/shared").unwrap();
+    let mut input = c.connect_in::<Text>("/shared").unwrap();
     // Bounded even if the parent forgets about us. It runs cycles, so it also says what
     // they are doing in a file of its own.
     let schedule = crom::Schedule::every(Duration::from_millis(2)).unwrap().max_cycles(15_000).handle_signals(false);
@@ -851,7 +851,7 @@ fn a_killed_component_leaves_no_trace() {
     rx.recv_timeout(TIMEOUT).expect("data from the victim");
     assert_eq!(f.stats().outbound, 1);
     // ...and it holds the only reader place of /shared.
-    assert!(matches!(owner.connect::<Text>("/shared"), Err(crom::Error::Shm(crom_shm::Error::TooManyReaders))));
+    assert!(matches!(owner.connect_in::<Text>("/shared"), Err(crom::Error::Shm(crom_shm::Error::TooManyReaders))));
 
     // ...and it says what its cycles are doing.
     let status_dir = Domain::with_dir(DOMAIN, &f.dir).unwrap().status_dir();
@@ -881,7 +881,7 @@ fn a_killed_component_leaves_no_trace() {
     let left = crom_core::endpoint::scan(&dir).unwrap();
     assert!(left.iter().all(|(_, r)| r.as_ref().unwrap().pid == std::process::id()), "{left:?}");
     // Shared memory: its reader place is free again...
-    let mut reader = eventually("the reader place to be reclaimed", || owner.connect::<Text>("/shared").ok());
+    let mut reader = eventually("the reader place to be reclaimed", || owner.connect_in::<Text>("/shared").ok());
     assert_eq!(reader.get().unwrap(), Some(&Text("pinned by the victim".into())));
     // ...the writer of /shared was never disturbed...
     assert_eq!(shared.set(&Text("still publishing".into())).unwrap(), 2);
@@ -899,7 +899,7 @@ fn a_killed_component_leaves_no_trace() {
 fn a_dead_writers_last_value_is_kept_while_someone_reads_it() {
     let f = Fixture::new();
     let mut c = f.component("/", "reader");
-    let mut input = c.connect::<Text>("/victim_out").unwrap();
+    let mut input = c.connect_in::<Text>("/victim_out").unwrap();
     let mut victim = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "victim_component_entry", "--nocapture", "--test-threads=1"])
         .env("CROMD_TEST_VICTIM_DIR", &f.dir)
@@ -920,7 +920,7 @@ fn a_dead_writers_last_value_is_kept_while_someone_reads_it() {
     assert_eq!(crom_shm::writers(&f.dir, "/victim_out").unwrap().len(), 1, "not removed under a live reader");
     // A reader that arrives now does not get what the dead writer left: for it, the
     // writer is gone, exactly as if it had left in order.
-    let mut late = c.connect::<Text>("/victim_out").unwrap();
+    let mut late = c.connect_in::<Text>("/victim_out").unwrap();
     assert_eq!(late.get().unwrap(), None);
     assert!(!late.has_writer());
     assert!(input.get().unwrap().is_some_and(|t| t.0.starts_with("alive ")), "the old reader keeps it");
@@ -938,7 +938,7 @@ fn a_restarted_gateway_announces_everything_again() {
     let mut f = Fixture::new();
     let mut c = f.component("/", "survivor");
     let mut out = c.connect_out::<Text>("/chatter").unwrap();
-    let mut input = c.connect::<Text>("/chatter").unwrap();
+    let mut input = c.connect_in::<Text>("/chatter").unwrap();
     eventually("the announcements", || (f.gateway_entities().len() == 3).then_some(()));
     let first_zid = f.gateway.as_ref().unwrap().zid().to_string();
 
@@ -991,7 +991,7 @@ fn remapping_moves_the_endpoints_on_the_graph_and_the_bridges() {
     let f = Fixture::new();
     let mut c = f.component("/", "mover");
     let mut out = c.connect_out::<Text>("/out_a").unwrap();
-    let mut input = c.connect::<Text>("/in_a").unwrap();
+    let mut input = c.connect_in::<Text>("/in_a").unwrap();
     let topics = |f: &Fixture, kind: EntityKind| -> Vec<String> {
         let mut v: Vec<String> = f
             .gateway_entities()
@@ -1090,7 +1090,7 @@ fn stopping_the_gateway_withdraws_everything() {
     let mut f = Fixture::new();
     let mut c = f.component("/", "talker");
     let _out = c.connect_out::<Text>("/chatter").unwrap();
-    let _in = c.connect::<Text>("/other").unwrap();
+    let _in = c.connect_in::<Text>("/other").unwrap();
     eventually("the announcements", || (f.gateway_entities().len() == 3).then_some(()));
     let zid = f.gateway.as_ref().unwrap().zid().to_string();
     assert!(!zid.is_empty());
@@ -1227,7 +1227,7 @@ fn gateways_tell_each_other_which_machine_they_are() {
     let _plan = on_a.connect_out::<Text>("/plan").unwrap();
     let mut on_b =
         Component::builder("driver").namespace("/base").domain(domain_b).interfaces(interfaces()).build().unwrap();
-    let mut plan_in = on_b.connect::<Text>("/plan").unwrap();
+    let mut plan_in = on_b.connect_in::<Text>("/plan").unwrap();
     let _odom = on_b.connect_out::<Text>("/odom").unwrap();
 
     // Machine A sees the component of B, and knows where it runs.
@@ -1324,14 +1324,14 @@ fn a_reader_that_wants_the_past_gets_what_was_published_outside_before_it_arrive
 
     // A reader that does not want the past: nothing is asked for it.
     let mut c = f.component("/", "listener");
-    let mut plain = c.connect::<Text>("/latched").unwrap();
+    let mut plain = c.connect_in::<Text>("/latched").unwrap();
     f.wait_stats("the inbound bridge", |s| s.inbound == 1);
     f.settle();
     assert_eq!((asked.load(Ordering::SeqCst), plain.get().unwrap()), (0, None));
 
     // One that does: the publisher is asked, once, and every message it kept arrives, in order.
     let latched = Options { transient_local: true, depth: 5, ..Options::default() };
-    let mut input = c.connect_with::<Text>("/latched", latched).unwrap();
+    let mut input = c.connect_in_with::<Text>("/latched", latched).unwrap();
     let mut got = Vec::new();
     eventually("the past", || {
         input.drain(|text, info| got.push((text.0.clone(), info.stamp.nanos()))).unwrap();
@@ -1358,7 +1358,7 @@ fn a_reader_that_wants_the_past_gets_what_was_published_outside_before_it_arrive
     assert_eq!(f.stats().forwarded_in, before + 1);
 
     // A reader that arrives even later finds the past in shared memory.
-    let mut late = c.connect_with::<Text>("/latched", latched).unwrap();
+    let mut late = c.connect_in_with::<Text>("/latched", latched).unwrap();
     let mut found = Vec::new();
     late.drain(|text, _| found.push(text.0.clone())).unwrap();
     assert_eq!(found, ["first", "second", "third"]);
@@ -1414,7 +1414,7 @@ fn pinned_to_sim_the_clock_of_the_domain_is_what_clock_says() {
     // What arrives from outside is stamped with the time of the domain when it arrived:
     // the clock of whoever sent it is another one.
     let mut c = f.component("/", "listener");
-    let mut input = c.connect_with::<Text>("/chatter", Options::with_capacity(64)).unwrap();
+    let mut input = c.connect_in_with::<Text>("/chatter", Options::with_capacity(64)).unwrap();
     f.wait_stats("the inbound bridge", |s| s.inbound == 1);
     let publisher =
         f.ext.declare_publisher(&topic_key(DOMAIN, "/chatter", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
@@ -1427,7 +1427,7 @@ fn pinned_to_sim_the_clock_of_the_domain_is_what_clock_says() {
     assert_eq!(input.info().unwrap().stamp.nanos(), 100_030_000_000);
     // And what a component publishes, with it too.
     let mut out = c.connect_out::<Text>("/said").unwrap();
-    let mut back = c.connect::<Text>("/said").unwrap();
+    let mut back = c.connect_in::<Text>("/said").unwrap();
     out.set(&Text("now".into())).unwrap();
     back.get().unwrap();
     assert_eq!(back.info().unwrap().stamp.nanos(), 100_030_000_000);
@@ -1607,7 +1607,7 @@ fn what_comes_from_a_clock_that_is_off_is_moved_to_the_clock_of_this_machine() {
     // of the base on simulated time.
     let topics = ["/scan", "/synced", "/simulated", "/scan_tf"];
     let mut inputs: Vec<_> =
-        topics.iter().map(|t| c.connect_with::<Stamped>(t, Options::with_capacity(128)).unwrap()).collect();
+        topics.iter().map(|t| c.connect_in_with::<Stamped>(t, Options::with_capacity(128)).unwrap()).collect();
     f.wait_stats("the four bridges", |s| s.inbound == 4);
     let key = |t: &str| topic_key(DOMAIN, t, STAMPED, &hash_of(STAMPED), None).unwrap();
     let publishers: Vec<_> = topics.iter().map(|t| f.ext.declare_publisher(&key(t)).unwrap()).collect();
@@ -1695,7 +1695,7 @@ fn a_definition_that_could_not_be_read_is_read_again_later() {
     std::fs::create_dir_all(&share).unwrap();
     let f = Fixture::start(false, share.clone());
     let mut c = f.component("/", "listener");
-    let mut input = c.connect_with::<Stamped>("/scan", Options::with_capacity(128)).unwrap();
+    let mut input = c.connect_in_with::<Stamped>("/scan", Options::with_capacity(128)).unwrap();
     f.wait_stats("the bridge", |s| s.inbound == 1);
     let key = topic_key(DOMAIN, "/scan", STAMPED, &hash_of(STAMPED), None).unwrap();
     let publisher = f.ext.declare_publisher(&key).unwrap();
@@ -1766,7 +1766,7 @@ fn a_local_output_is_neither_announced_nor_sent() {
     assert_eq!(rx.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout));
     assert_eq!(f.stats().outbound, 0);
     // On this machine it is a topic like any other.
-    let mut reader = c.connect::<Text>("/cmd_vel").unwrap();
+    let mut reader = c.connect_in::<Text>("/cmd_vel").unwrap();
     kept.set(&Text("here".into())).unwrap();
     assert_eq!(reader.get().unwrap(), Some(&Text("here".into())));
 }
@@ -1775,12 +1775,12 @@ fn a_local_output_is_neither_announced_nor_sent() {
 fn a_local_input_is_not_fed_from_outside_even_beside_one_that_is() {
     let f = Fixture::new();
     let mut c = f.component("/", "base");
-    let mut kept = c.connect_with::<Text>("/cmd_vel", Options::with_capacity(64).local()).unwrap();
+    let mut kept = c.connect_in_with::<Text>("/cmd_vel", Options::with_capacity(64).local()).unwrap();
     f.settle();
     assert_eq!(f.stats().inbound, 0, "only a local reader: nothing comes in");
     assert!(find(&f.gateway_entities(), EntityKind::Subscription, "/cmd_vel").is_none());
     // Another reader of the topic that is not local: the bridge comes, the local one ignores it.
-    let mut open = c.connect_with::<Text>("/cmd_vel", Options::with_capacity(64)).unwrap();
+    let mut open = c.connect_in_with::<Text>("/cmd_vel", Options::with_capacity(64)).unwrap();
     f.wait_stats("the inbound bridge", |s| s.inbound == 1);
     let publisher =
         f.ext.declare_publisher(&topic_key(DOMAIN, "/cmd_vel", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
@@ -1808,8 +1808,8 @@ fn only_what_the_machine_exports_leaves_and_only_what_it_imports_enters() {
     let _odom = c.connect_out::<Text>("/odom").unwrap();
     let _map = c.connect_out::<Text>("/map_updates").unwrap();
     let _cmd = c.connect_out::<Text>("/cmd_vel").unwrap();
-    let _goal = c.connect::<Text>("/goal_pose").unwrap();
-    let _scan = c.connect::<Text>("/scan").unwrap();
+    let _goal = c.connect_in::<Text>("/goal_pose").unwrap();
+    let _scan = c.connect_in::<Text>("/scan").unwrap();
     eventually("what is exported and imported, on the graph", || {
         let e = f.gateway_entities();
         (find(&e, EntityKind::Publisher, "/odom").is_some()
@@ -2085,7 +2085,7 @@ fn driving_gazebo_what_the_world_publishes_at_an_instant_is_there_for_the_cycles
     let f = Fixture::driving_gazebo(Duration::from_secs(2));
     let world = FakeWorld::start(&f, 3_000_000_000, true);
     let mut c = f.component("/", "ctl");
-    let mut scan = c.connect_with::<Stamped>("/scan", Options::with_capacity(128)).unwrap();
+    let mut scan = c.connect_in_with::<Stamped>("/scan", Options::with_capacity(128)).unwrap();
     f.wait_stats("the inbound bridge", |s| s.inbound == 1);
     clock_said(&f, "drives gazebo world 'default' in lockstep");
     // At 20 Hz for 2 s of the world: what scan it sees at each instant.
@@ -2337,7 +2337,7 @@ fn the_daemon_keeps_the_modes_of_the_system() {
     eventually("max_speed 1.5", || (*speed.lock().unwrap() == 1.5).then_some(()));
     // It says it on its topic, latched: whoever comes later reads it.
     let mut c = Component::builder("watcher").domain(domain.clone()).build().unwrap();
-    let mut said = c.connect::<crom::msg::StdString>("/crom/mode").unwrap();
+    let mut said = c.connect_in::<crom::msg::StdString>("/crom/mode").unwrap();
     eventually("/crom/mode to say nominal", || said.get().unwrap().filter(|m| m.data == "nominal").map(|_| ()));
 
     // Asked for degraded: the camera stops, the pilot slows down.
@@ -2674,9 +2674,9 @@ fn signed_attachment(topic: &str, sequence: i64, timestamp_ns: i64, payload: &[u
 fn a_signed_topic_from_outside_is_checked_before_it_is_read() {
     let f = Fixture::new();
     let mut c = f.component("/", "driver");
-    let mut input = c.connect_with::<Text>("/cmd", Options::with_capacity(64).integrity()).unwrap();
+    let mut input = c.connect_in_with::<Text>("/cmd", Options::with_capacity(64).integrity()).unwrap();
     // Another reader of the topic, without integrity: the bridge is one, and checks for both.
-    let mut plain = c.connect_with::<Text>("/cmd", Options::with_capacity(64)).unwrap();
+    let mut plain = c.connect_in_with::<Text>("/cmd", Options::with_capacity(64)).unwrap();
     f.wait_stats("the inbound bridge", |s| s.inbound == 1);
     let publisher = f.ext.declare_publisher(&topic_key(DOMAIN, "/cmd", TEXT, &hash_of(TEXT), None).unwrap()).unwrap();
     let mut sequence = 0;
@@ -2776,7 +2776,7 @@ fn between_two_systems_a_signed_topic_is_checked_from_end_to_end() {
     let mut on_a = a.component("/", "planner");
     let mut signed = on_a.connect_out_with::<Text>("/cmd", Options::default().integrity()).unwrap();
     let mut on_b = Component::builder("driver").domain(domain_b).interfaces(interfaces()).build().unwrap();
-    let mut input = on_b.connect_with::<Text>("/cmd", Options::default().integrity()).unwrap();
+    let mut input = on_b.connect_in_with::<Text>("/cmd", Options::default().integrity()).unwrap();
     let got = eventually("signed data from the other machine", || {
         signed.set(&Text("go".into())).unwrap();
         std::thread::sleep(Duration::from_millis(20));

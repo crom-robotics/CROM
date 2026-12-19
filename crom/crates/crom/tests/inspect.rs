@@ -60,7 +60,7 @@ fn who_writes_and_reads_a_topic_and_when_writers_change_is_seen_from_outside() {
     assert!(slots(&t.domain(), "/looked").is_empty(), "nobody writes it yet");
     let mut out = c.connect_out_bytes("/looked", "test_msgs/msg/Text", Options::default()).unwrap();
     assert_ne!(changes.value(), before, "a writer came");
-    let mut input = c.connect_bytes("/looked", "test_msgs/msg/Text", Options::default()).unwrap();
+    let mut input = c.connect_in_bytes("/looked", "test_msgs/msg/Text", Options::default()).unwrap();
     out.set(&text("hi")).unwrap();
     let _ = input.take().unwrap();
     let found = slots(&t.domain(), "/looked");

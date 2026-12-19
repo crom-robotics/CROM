@@ -158,7 +158,7 @@ def subscribe(values):
         raise ValueError("--read: only 'copy' is available in Python")
     message_type = 'sensor_msgs/msg/PointCloud2' if cloud else 'sensor_msgs/msg/Image'
     component = crom.Component(values.get('node', 'crom_bench_sub'))
-    reader = component.connect(
+    reader = component.connect_in(
         message_type, values.get('topic', '/bench'),
         crom.Options(capacity=height * width * step + 1024))
 

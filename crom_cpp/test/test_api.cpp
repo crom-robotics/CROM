@@ -115,7 +115,7 @@ TEST(Api, set_then_get)
   Domain domain;
   auto component = domain.component("node");
   auto out = component.connect_out<String>("/chatter");
-  auto input = component.connect<String>("chatter");
+  auto input = component.connect_in<String>("chatter");
   EXPECT_EQ(out.topic(), "/chatter");
   EXPECT_EQ(input.topic(), "/chatter");
   // A string has no largest size: a small start, which grows.
@@ -156,7 +156,7 @@ TEST(Api, only_what_is_signed_is_read)
 {
   Domain domain;
   auto component = domain.component("node");
-  auto input = component.connect<String>("/cmd", crom::Options{}.with_integrity());
+  auto input = component.connect_in<String>("/cmd", crom::Options{}.with_integrity());
   auto plain = component.connect_out<String>("/cmd");
   plain.set(text("not signed"));
   EXPECT_EQ(input.get(), nullptr) << "an unsigned message is refused";
@@ -170,7 +170,7 @@ TEST(Api, values_outlive_their_writer_and_freshness_tells)
 {
   Domain domain;
   auto component = domain.component("node");
-  auto input = component.connect<String>("/t");
+  auto input = component.connect_in<String>("/t");
   {
     auto out = component.connect_out<String>("/t");
     EXPECT_FALSE(input.updated());
@@ -193,7 +193,7 @@ TEST(Api, several_writers_and_drain)
 {
   Domain domain;
   auto component = domain.component("node");
-  auto input = component.connect<String>("/tf");
+  auto input = component.connect_in<String>("/tf");
   std::vector<crom::Out<String>> outs;
   for (int i = 0; i < 3; ++i) {
     outs.push_back(component.connect_out<String>("/tf"));
@@ -234,7 +234,7 @@ TEST(Api, an_exception_in_drain_does_not_cross_the_library_and_the_rest_is_deliv
 {
   Domain domain;
   auto component = domain.component("node");
-  auto input = component.connect<String>("/t");
+  auto input = component.connect_in<String>("/t");
   auto a = component.connect_out<String>("/t");
   auto b = component.connect_out<String>("/t");
   auto c = component.connect_out<String>("/t");
@@ -265,7 +265,7 @@ TEST(Api, waiting)
 {
   Domain domain;
   auto component = domain.component("node");
-  auto input = component.connect<String>("/t");
+  auto input = component.connect_in<String>("/t");
   auto start = std::chrono::steady_clock::now();
   EXPECT_FALSE(input.wait(60ms));
   EXPECT_GE(std::chrono::steady_clock::now() - start, 50ms);
@@ -295,7 +295,7 @@ TEST(Api, remapping_while_running)
   Domain domain;
   auto component = domain.component("driver", "/robot");
   auto out = component.connect_out<String>("cmd");
-  auto input = component.connect<String>("/other");
+  auto input = component.connect_in<String>("/other");
   EXPECT_EQ(out.topic(), "/robot/cmd");
   out.set(text("one"));
 
@@ -331,7 +331,7 @@ TEST(Api, components_are_rewired_from_outside)
   setenv("CROM_SHM_DIR", domain.dir().c_str(), 1);
   setenv("ROS_DOMAIN_ID", "6", 1);
   auto component = domain.component("listener");
-  auto input = component.connect<String>("/chatter");
+  auto input = component.connect_in<String>("/chatter");
   std::atomic<bool> stop{false};
   std::thread reader([&] {
       while (!stop) {
@@ -389,16 +389,16 @@ TEST(Api, failures_are_exceptions_with_their_kind)
   EXPECT_EQ(status_of([&] {domain.component("node", "no_slash");}), crom::Status::Name);
   EXPECT_EQ(status_of([] {crom::Component c("node", "/", 999, "/dev/shm/x");}), crom::Status::Domain);
   EXPECT_EQ(status_of([] {crom::Component c("node", "/", 1, "relative");}), crom::Status::Domain);
-  EXPECT_EQ(status_of([&] {component.connect<String>("");}), crom::Status::Name);
+  EXPECT_EQ(status_of([&] {component.connect_in<String>("");}), crom::Status::Name);
   EXPECT_EQ(status_of([&] {component.connect_out<String>("/a b");}), crom::Status::Name);
 
   // A topic that exists with another type.
   auto out = component.connect_out<String>("/typed");
-  EXPECT_EQ(status_of([&] {component.connect<crom::std_msgs::msg::Empty>("/typed");}), crom::Status::TypeMismatch);
+  EXPECT_EQ(status_of([&] {component.connect_in<crom::std_msgs::msg::Empty>("/typed");}), crom::Status::TypeMismatch);
 
   // A message larger than a fixed topic: refused with both sizes, nothing published.
   auto small = component.connect_out<String>("/small", crom::Options::with_capacity(16).as_fixed());
-  auto input = component.connect<String>("/small");
+  auto input = component.connect_in<String>("/small");
   EXPECT_EQ(small.capacity(), 16u);
   try {
     small.set(text("this text does not fit in sixteen bytes"));
@@ -416,7 +416,7 @@ TEST(Api, failures_are_exceptions_with_their_kind)
 
   // An elastic topic (the default) makes room instead, with no gap in the numbering.
   auto roomy = component.connect_out<String>("/roomy", crom::Options::with_capacity(16));
-  auto roomy_input = component.connect<String>("/roomy");
+  auto roomy_input = component.connect_in<String>("/roomy");
   EXPECT_EQ(roomy.set(text("short")), 1u);
   const std::string long_text(5000, 'z');
   EXPECT_EQ(roomy.set(text(long_text)), 2u);
@@ -431,15 +431,15 @@ TEST(Api, failures_are_exceptions_with_their_kind)
   crom::Options one;
   one.max_readers = 1;
   auto narrow = component.connect_out<String>("/narrow", one);
-  auto first = component.connect<String>("/narrow");
-  EXPECT_EQ(status_of([&] {component.connect<String>("/narrow");}), crom::Status::Shm);
+  auto first = component.connect_in<String>("/narrow");
+  EXPECT_EQ(status_of([&] {component.connect_in<String>("/narrow");}), crom::Status::Shm);
 }
 
 TEST(Api, a_message_that_cannot_be_decoded_is_reported_once)
 {
   Domain domain;
   auto component = domain.component("node");
-  auto input = component.connect<String>("/garbled");
+  auto input = component.connect_in<String>("/garbled");
   auto good = component.connect_out<String>("/garbled");
   good.set(text("fine"));
   ASSERT_NE(input.get(), nullptr);
@@ -512,7 +512,7 @@ TEST(Api, images_travel_whole)
   auto component = domain.component("camera");
   const auto options = crom::Options::with_capacity(4 * 1024 * 1024);
   auto out = component.connect_out<crom::sensor_msgs::msg::Image>("/image", options);
-  auto input = component.connect<crom::sensor_msgs::msg::Image>("/image", options);
+  auto input = component.connect_in<crom::sensor_msgs::msg::Image>("/image", options);
   crom::sensor_msgs::msg::Image image;
   image.header.frame_id = "camera";
   image.header.stamp.sec = 12;
@@ -549,7 +549,7 @@ TEST(Api, views_read_in_place)
   Domain domain;
   auto component = domain.component("camera");
   auto out = component.connect_out<Image>("/image");
-  auto input = component.connect<Image>("/image");
+  auto input = component.connect_in<Image>("/image");
   EXPECT_FALSE(input.view().has_value()) << "nothing written";
   Image image;
   image.header.frame_id = "camera";
@@ -579,7 +579,7 @@ TEST(Api, views_read_in_place)
   EXPECT_TRUE(input.view()->data.empty());
   EXPECT_TRUE(input.view()->encoding.empty());
   auto pose_out = component.connect_out<crom::geometry_msgs::msg::PoseWithCovariance>("/pose");
-  auto pose_in = component.connect<crom::geometry_msgs::msg::PoseWithCovariance>("/pose");
+  auto pose_in = component.connect_in<crom::geometry_msgs::msg::PoseWithCovariance>("/pose");
   crom::geometry_msgs::msg::PoseWithCovariance pose;
   pose.pose.position.x = 1.5;
   pose.covariance[35] = 0.25;
@@ -634,7 +634,7 @@ TEST(Api, objects_can_be_moved_and_outlive_their_component)
     auto component = domain.component("node");
     auto moved = std::move(component);
     out.emplace(moved.connect_out<String>("/t"));
-    input.emplace(moved.connect<String>("/t"));
+    input.emplace(moved.connect_in<String>("/t"));
   }
   crom::Out<String> other = std::move(*out);
   EXPECT_EQ(other.set(text("still here")), 1u);
@@ -660,7 +660,7 @@ TEST(Api, a_writer_and_a_reader_in_other_threads)
       std::this_thread::sleep_for(500ms);
     });
   auto component = domain.component("reader");
-  auto input = component.connect<String>("/load");
+  auto input = component.connect_in<String>("/load");
   std::uint64_t last = 0;
   const auto deadline = std::chrono::steady_clock::now() + 30s;
   while (last < samples) {
@@ -725,8 +725,8 @@ TEST(Run, the_step_runs_at_the_rate_on_a_picture_of_its_inputs)
   Domain domain;
   auto component = domain.component("node");
   auto out = component.connect_out<String>("/t");
-  auto input = component.connect<String>("/t");
-  auto other = component.connect<String>("/other");
+  auto input = component.connect_in<String>("/t");
+  auto other = component.connect_in<String>("/other");
   out.set(text("zero"));
   std::vector<std::string> seen;
   std::vector<std::uint64_t> numbers;
@@ -770,7 +770,7 @@ TEST(Run, a_step_never_sees_an_input_that_breaks_its_contract)
   Domain domain;
   auto component = domain.component("node");
   auto out = component.connect_out<String>("/sensor");
-  auto input = component.connect<String>("/sensor");
+  auto input = component.connect_in<String>("/sensor");
   EXPECT_FALSE(input.max_age().has_value());
   input.set_max_age(30ms);
   EXPECT_EQ(input.max_age(), std::optional<std::chrono::nanoseconds>(30ms));
@@ -804,7 +804,7 @@ TEST(Run, stopping_deadlines_and_exceptions)
   Domain domain;
   auto component = domain.component("node");
   auto out = component.connect_out<String>("/t");
-  auto input = component.connect<String>("/t");
+  auto input = component.connect_in<String>("/t");
   auto report = component.run(
     every(20ms).deadline(5ms).budget(2ms), crom::Inputs(), [&](crom::Cycle & cycle) {
       // The time of the system never starts again by itself.
@@ -849,7 +849,7 @@ TEST(Run, stopping_deadlines_and_exceptions)
 
   // A message that cannot be decoded is an error of the cycle that reads it.
   auto bad = component.connect_out<crom::std_msgs::msg::Empty>("/bad");
-  auto reader = component.connect<String>("/other");
+  auto reader = component.connect_in<String>("/other");
   (void)bad;
   report = component.run(every(1ms).max_cycles(2), crom::Inputs(reader), [&](crom::Cycle &) {reader.get();});
   EXPECT_EQ(report.steps, 2u);
@@ -920,10 +920,10 @@ TEST(Run, a_sequence_runs_its_components_in_order_on_fresh_pictures)
   auto filter = domain.component("filter");
   auto control = domain.component("control");
   auto raw = sensor.connect_out<String>("/raw");
-  auto raw_in = filter.connect<String>("/raw");
+  auto raw_in = filter.connect_in<String>("/raw");
   auto filtered = filter.connect_out<String>("/filtered");
-  auto filtered_in = control.connect<String>("/filtered");
-  auto starving = control.connect<String>("/nobody");
+  auto filtered_in = control.connect_in<String>("/filtered");
+  auto starving = control.connect_in<String>("/nobody");
   starving.set_max_age(1s);
   std::vector<std::pair<std::uint64_t, std::string>> seen;
   std::vector<std::string> order;
@@ -1420,7 +1420,7 @@ TEST(Run, reactions_to_missed_deadlines_and_stale_inputs)
   auto out = writer.connect_out<String>("/scan");
   out.set(text("old"));
   std::this_thread::sleep_for(20ms);
-  auto scan = component.connect<String>("/scan");
+  auto scan = component.connect_in<String>("/scan");
   scan.set_max_age(5ms);
   steps = 0;
   report = component.run(
@@ -1552,8 +1552,8 @@ TEST(Api, messages_for_people_and_outputs_that_keep_their_messages)
   keeping.history = 8;
   auto events = component.connect_out<String>("/events", keeping);
   auto plain = component.connect_out<String>("/plain");
-  auto reader = component.connect<String>("/events");
-  auto state = component.connect<String>("/plain");
+  auto reader = component.connect_in<String>("/events");
+  auto state = component.connect_in<String>("/plain");
   for (int n = 0; n < 5; ++n) {
     events.set(text("event " + std::to_string(n)));
     plain.set(text("state " + std::to_string(n)));
@@ -2761,7 +2761,7 @@ TEST(Generic, ports_by_the_name_of_their_type_carry_the_bytes_as_they_are)
   auto component = domain.component("relay");
   // Typed out, generic in: the bytes are those of the encoded message, header included.
   auto typed_out = component.connect_out<String>("/chatter");
-  auto generic_in = component.connect_generic("/chatter", "std_msgs/msg/String");
+  auto generic_in = component.connect_in_generic("/chatter", "std_msgs/msg/String");
   EXPECT_EQ(generic_in.type(), "std_msgs/msg/String");
   EXPECT_EQ(generic_in.topic(), "/chatter");
   typed_out.set(text("hello"));
@@ -2777,7 +2777,7 @@ TEST(Generic, ports_by_the_name_of_their_type_carry_the_bytes_as_they_are)
 
   // Generic out, typed in: what a bridge publishes is read as the message it is.
   auto generic_out = component.connect_out_generic("/relayed", "std_msgs/msg/String");
-  auto typed_in = component.connect<String>("/relayed");
+  auto typed_in = component.connect_in<String>("/relayed");
   const auto bytes = crom::cdr::encode(text("through"));
   EXPECT_EQ(generic_out.set(bytes.data(), bytes.size()), 1u);
   const String * read = typed_in.get();
@@ -2790,7 +2790,7 @@ TEST(Generic, ports_by_the_name_of_their_type_carry_the_bytes_as_they_are)
   const auto other = crom::cdr::encode(text("other"));
   second.set(other.data(), other.size());
   generic_out.set(bytes.data(), bytes.size());
-  auto all = component.connect_generic("/relayed", "std_msgs/msg/String");
+  auto all = component.connect_in_generic("/relayed", "std_msgs/msg/String");
   std::set<std::uint64_t> writers;
   all.drain([&](const std::uint8_t *, std::size_t, const crom::SampleInfo & info) {writers.insert(info.writer);});
   EXPECT_EQ(writers.size(), 2u);
@@ -2801,11 +2801,11 @@ TEST(Generic, what_is_not_a_message_of_an_installed_type_is_refused)
 {
   Domain domain;
   auto component = domain.component("relay");
-  EXPECT_EQ(status_of([&] {component.connect_generic("/x", "no_such_msgs/msg/Nothing");}), crom::Status::Type);
+  EXPECT_EQ(status_of([&] {component.connect_in_generic("/x", "no_such_msgs/msg/Nothing");}), crom::Status::Type);
   EXPECT_EQ(status_of([&] {component.connect_out_generic("/x", "not a type");}), crom::Status::Type);
   // The topic exists with another type.
   auto typed = component.connect_out<String>("/typed");
-  EXPECT_EQ(status_of([&] {component.connect_generic("/typed", "std_msgs/msg/Empty");}), crom::Status::TypeMismatch);
+  EXPECT_EQ(status_of([&] {component.connect_in_generic("/typed", "std_msgs/msg/Empty");}), crom::Status::TypeMismatch);
   // A writer of another type is let in (D-38): its readers are told, as with typed ports.
   auto typed_writer = component.connect_out<String>("/clash");
   auto other = component.connect_out_generic("/clash", "std_msgs/msg/Empty");
@@ -2813,12 +2813,12 @@ TEST(Generic, what_is_not_a_message_of_an_installed_type_is_refused)
   typed_writer.set(text("a"));
   EXPECT_EQ(
     status_of([&] {
-      auto reader = component.connect<String>("/clash");
+      auto reader = component.connect_in<String>("/clash");
       reader.get();
     }), crom::Status::TypeMismatch);
 
   auto out = component.connect_out_generic("/bytes", "std_msgs/msg/String");
-  auto in = component.connect_generic("/bytes", "std_msgs/msg/String");
+  auto in = component.connect_in_generic("/bytes", "std_msgs/msg/String");
   const std::uint8_t short_one[] = {0x00, 0x01, 0x00};
   const std::uint8_t big_endian[] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00};
   EXPECT_EQ(status_of([&] {out.set(nullptr, 8);}), crom::Status::Argument);
@@ -2839,7 +2839,7 @@ TEST(Generic, they_are_ports_of_an_activity)
   Domain domain;
   auto component = domain.component("relay");
   auto out = component.connect_out_generic("/owned", "std_msgs/msg/String");
-  auto in = component.connect_generic("/owned", "std_msgs/msg/String");
+  auto in = component.connect_in_generic("/owned", "std_msgs/msg/String");
   std::size_t got = 0;
   auto owner = component.activity("owner", crom::Schedule::every(1ms));
   owner.step(
@@ -2873,7 +2873,7 @@ TEST(Generic, waiting_sleeps_until_a_writer_publishes_and_again_once_drained)
   Domain domain;
   auto component = domain.component("relay");
   auto out = component.connect_out_generic("/wake", "std_msgs/msg/String");
-  auto in = component.connect_generic("/wake", "std_msgs/msg/String");
+  auto in = component.connect_in_generic("/wake", "std_msgs/msg/String");
   // Nothing yet: it sleeps the whole time.
   const auto before = std::chrono::steady_clock::now();
   EXPECT_FALSE(in.wait(50ms));

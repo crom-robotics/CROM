@@ -113,7 +113,7 @@ TEST_F(Fixture, what_dds_publishers_write_reaches_crom_as_it_is)
 {
   auto publisher = dds_->create_publisher<std_msgs::msg::String>("/chatter", 10);
   auto & b = bridge({{"/chatter", Direction::ToCrom}});
-  auto reader = component().connect<crom::std_msgs::msg::String>("/chatter");
+  auto reader = component().connect_in<crom::std_msgs::msg::String>("/chatter");
   int n = 0;
   std::string last;
   ASSERT_TRUE(
@@ -154,7 +154,7 @@ TEST_F(Fixture, each_dds_publisher_is_a_crom_writer_of_its_own_and_goes_with_it)
   auto first = dds_->create_publisher<std_msgs::msg::String>("/tf_like", 10);
   auto second = dds_->create_publisher<std_msgs::msg::String>("/tf_like", 10);
   auto & b = bridge({{"/tf_like", Direction::ToCrom}});
-  auto reader = component().connect_generic("/tf_like", "std_msgs/msg/String");
+  auto reader = component().connect_in_generic("/tf_like", "std_msgs/msg/String");
   std::set<std::uint64_t> writers;
   ASSERT_TRUE(
     until([&] {
@@ -179,7 +179,7 @@ TEST_F(Fixture, transient_local_publishers_are_heard_by_those_who_come_later)
   publisher->publish(ros_text("once"));
   // The bridge comes after the only message there will be.
   bridge({{"/static", Direction::ToCrom}});
-  auto reader = component().connect<crom::std_msgs::msg::String>("/static");
+  auto reader = component().connect_in<crom::std_msgs::msg::String>("/static");
   std::string got;
   ASSERT_TRUE(
     until([&] {
@@ -194,7 +194,7 @@ TEST_F(Fixture, best_effort_publishers_are_heard)
   auto publisher = dds_->create_publisher<std_msgs::msg::String>("/scan_like",
     rclcpp::SensorDataQoS());
   bridge({{"/scan_like", Direction::ToCrom}});
-  auto reader = component().connect<crom::std_msgs::msg::String>("/scan_like");
+  auto reader = component().connect_in<crom::std_msgs::msg::String>("/scan_like");
   ASSERT_TRUE(until([&] {publisher->publish(ros_text("x")); return reader.get() != nullptr;}));
 }
 

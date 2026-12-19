@@ -56,7 +56,7 @@ fn component(name: &str) -> Component<MemorySource> {
 }
 
 fn text_in(c: &mut Component<MemorySource>, topic: &str) -> crom::DynIn {
-    c.connect_dyn(topic, "t/msg/Text", Options::default()).unwrap()
+    c.connect_in_dyn(topic, "t/msg/Text", Options::default()).unwrap()
 }
 
 fn text_out(c: &mut Component<MemorySource>, topic: &str) -> crom::DynOut {

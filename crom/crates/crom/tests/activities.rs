@@ -246,7 +246,7 @@ fn an_output_is_written_only_by_its_activity_while_it_runs() {
     let t = TestDomain::new();
     let mut c = t.component("robot");
     let out = Arc::new(Mutex::new(c.connect_out::<Text>("/news").unwrap()));
-    let mut reader = c.connect::<Text>("/news").unwrap();
+    let mut reader = c.connect_in::<Text>("/news").unwrap();
     // Before the run, anybody sets it up.
     out.lock().unwrap().set(&Text("before".into())).unwrap();
     let mut writer = c.activity("writer", every(2)).unwrap();
@@ -474,7 +474,7 @@ fn loops_run_components_in_order_in_their_own_thread_with_one_life_cycle() {
     a.follow(&system).unwrap();
     b.follow(&system).unwrap();
     let out = a.connect_out::<Text>("/relay").unwrap();
-    let input = b.connect::<Text>("/relay").unwrap();
+    let input = b.connect_in::<Text>("/relay").unwrap();
     let order = Arc::new(Mutex::new(Vec::new()));
     let transitioning = Arc::new(AtomicBool::new(false));
     let overlaps = Arc::new(AtomicU64::new(0));

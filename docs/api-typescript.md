@@ -27,7 +27,7 @@ import { Component, init } from '@crom/node';
 
 init();
 const component = new Component('listener');
-const chatter = component.connect('/chatter', 'example_interfaces/msg/String');
+const chatter = component.connectIn('/chatter', 'example_interfaces/msg/String');
 await component.run({ hz: 100 }, () => {
   const message = chatter.take();
   if (message) console.log(`I heard: [${message['data']}]`);
@@ -107,7 +107,7 @@ crom_ts_add_program(listener_ts ts/listener.ts TYPES example_interfaces/msg/Stri
 and the same code is now typed, with nothing to change:
 
 ```typescript
-const chatter = component.connect('/chatter', 'example_interfaces/msg/String');
+const chatter = component.connectIn('/chatter', 'example_interfaces/msg/String');
 const message = chatter.get(); // { data: string } | undefined
 const add = component.client('/add_two_ints', 'example_interfaces/srv/AddTwoInts');
 add.call({ a: 1n, b: 2n }); // int64 is bigint: { a: 1 } does not compile

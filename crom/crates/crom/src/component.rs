@@ -610,14 +610,14 @@ impl<S: Source> Component<S> {
     }
 
     /// Connects to a topic for reading, with default options.
-    pub fn connect<T: Message>(&mut self, name: &str) -> Result<In<T>, Error> {
-        self.connect_with(name, Options::default())
+    pub fn connect_in<T: Message>(&mut self, name: &str) -> Result<In<T>, Error> {
+        self.connect_in_with(name, Options::default())
     }
 
     /// Connects to a topic for reading.
     ///
     /// The topic does not need to exist yet: [`In::get`] returns `None` until someone writes it.
-    pub fn connect_with<T: Message>(&mut self, name: &str, options: Options) -> Result<In<T>, Error> {
+    pub fn connect_in_with<T: Message>(&mut self, name: &str, options: Options) -> Result<In<T>, Error> {
         let record = self.record(Direction::Subscription, name, T::TYPE, &options)?;
         Ok(In::new(RawIn::open(&self.domain, record)?))
     }
@@ -647,7 +647,7 @@ impl<S: Source> Component<S> {
     }
 
     /// Connects for reading a topic whose type is only known by name.
-    pub fn connect_dyn(&mut self, name: &str, ros_type: &str, options: Options) -> Result<DynIn, Error> {
+    pub fn connect_in_dyn(&mut self, name: &str, ros_type: &str, options: Options) -> Result<DynIn, Error> {
         let record = self.record(Direction::Subscription, name, ros_type, &options)?;
         let codec = self.codec(name, ros_type)?;
         Ok(DynIn::new(RawIn::open(&self.domain, record)?, codec))
@@ -661,7 +661,7 @@ impl<S: Source> Component<S> {
     }
 
     /// Connects for reading a topic as encoded bytes, with the type given by name.
-    pub fn connect_bytes(&mut self, name: &str, ros_type: &str, options: Options) -> Result<BytesIn, Error> {
+    pub fn connect_in_bytes(&mut self, name: &str, ros_type: &str, options: Options) -> Result<BytesIn, Error> {
         let record = self.record(Direction::Subscription, name, ros_type, &options)?;
         Ok(BytesIn::new(RawIn::open(&self.domain, record)?))
     }

@@ -101,7 +101,7 @@ fn status_restart_and_stop() {
     let mut talker = Component::builder("talker").domain(domain.clone()).autostart(false).build().unwrap();
     let mut listener = Component::builder("listener").domain(domain).autostart(false).build().unwrap();
     let mut out = talker.connect_out::<crom::msg::ExampleString>("/chatter").unwrap();
-    let mut input = listener.connect::<crom::msg::ExampleString>("/chatter").unwrap();
+    let mut input = listener.connect_in::<crom::msg::ExampleString>("/chatter").unwrap();
     let (ok, again) = t.crom(&["restart"]);
     assert!(ok, "{again}");
     assert!(
@@ -219,7 +219,7 @@ fn a_cromd_started_on_purpose_takes_the_domain_from_one_started_on_demand() {
     let mut talker = Component::builder("talker").domain(domain.clone()).autostart(false).build().unwrap();
     let mut listener = Component::builder("listener").domain(domain).autostart(false).build().unwrap();
     let mut out = talker.connect_out::<crom::msg::ExampleString>("/chatter").unwrap();
-    let mut input = listener.connect::<crom::msg::ExampleString>("/chatter").unwrap();
+    let mut input = listener.connect_in::<crom::msg::ExampleString>("/chatter").unwrap();
 
     // The service starts: the other leaves, it stays and serves.
     let mut service = t.on_purpose();

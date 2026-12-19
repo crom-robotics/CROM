@@ -164,7 +164,7 @@ fn eventually<R>(what: &str, mut f: impl FnMut() -> Option<R>) -> R {
 fn nothing_to_read_before_anyone_writes() {
     let t = TestDomain::new();
     let mut c = t.component("reader");
-    let mut input = c.connect::<Text>("/chatter").unwrap();
+    let mut input = c.connect_in::<Text>("/chatter").unwrap();
     assert_eq!(input.topic(), "/chatter");
     assert_eq!(input.get().unwrap(), None);
     assert!(!input.updated().unwrap());
@@ -180,10 +180,10 @@ fn an_output_knows_how_many_read_it() {
     let other = b.connect_out::<Text>("/chatter").unwrap();
     assert_eq!((out.readers(), other.readers()), (0, 0));
     // An input reads every writer of its topic, from the moment it connects.
-    let first = a.connect::<Text>("/chatter").unwrap();
+    let first = a.connect_in::<Text>("/chatter").unwrap();
     assert_eq!((out.readers(), other.readers()), (1, 1));
-    let mut second = b.connect::<Text>("/chatter").unwrap();
-    let _elsewhere = b.connect::<Text>("/other").unwrap();
+    let mut second = b.connect_in::<Text>("/chatter").unwrap();
+    let _elsewhere = b.connect_in::<Text>("/other").unwrap();
     assert_eq!((out.readers(), other.readers()), (2, 2));
     // A writer that arrives later is read once the inputs look again.
     let late = b.connect_out::<Text>("/chatter").unwrap();
@@ -202,7 +202,7 @@ fn an_output_knows_how_many_read_it() {
     let dynamic = a.connect_out_dyn("/dynamic", Text::TYPE, Options::default()).unwrap();
     let bytes = a.connect_out_bytes("/bytes", Text::TYPE, Options::default()).unwrap();
     assert_eq!((dynamic.readers(), bytes.readers()), (0, 0));
-    let mut reader = b.connect_bytes("/bytes", Text::TYPE, Options::default()).unwrap();
+    let mut reader = b.connect_in_bytes("/bytes", Text::TYPE, Options::default()).unwrap();
     let _ = reader.updated();
     let _ = reader.latest();
     assert_eq!(bytes.readers(), 1);
@@ -213,7 +213,7 @@ fn set_then_get() {
     let t = TestDomain::new();
     let mut c = t.component("node");
     let mut out = c.connect_out::<Text>("/chatter").unwrap();
-    let mut input = c.connect::<Text>("/chatter").unwrap();
+    let mut input = c.connect_in::<Text>("/chatter").unwrap();
     assert!(input.has_writer());
     assert_eq!(input.get().unwrap(), None, "connected but nothing written yet");
 
@@ -246,7 +246,7 @@ fn a_late_reader_gets_the_last_value() {
         out.set(&Counter { value, x: 0.5 }).unwrap();
     }
     let mut late = t.component("late");
-    let mut input = late.connect::<Counter>("/count").unwrap();
+    let mut input = late.connect_in::<Counter>("/count").unwrap();
     assert!(input.updated().unwrap());
     assert_eq!(input.get().unwrap(), Some(&Counter { value: 5, x: 0.5 }));
     assert_eq!(input.info().unwrap().seq, 5);
@@ -256,7 +256,7 @@ fn a_late_reader_gets_the_last_value() {
 fn a_reader_attaches_when_the_writer_appears_later() {
     let t = TestDomain::new();
     let mut reader = t.component("reader");
-    let mut input = reader.connect::<Text>("/later").unwrap();
+    let mut input = reader.connect_in::<Text>("/later").unwrap();
     assert_eq!(input.get().unwrap(), None);
 
     let mut writer = t.component("writer");
@@ -273,7 +273,7 @@ fn several_readers_see_the_same_values() {
     let mut c = t.component("node");
     let options = Options { max_readers: 8, ..Options::default() };
     let mut out = c.connect_out_with::<Counter>("/count", options).unwrap();
-    let mut readers: Vec<_> = (0..8).map(|_| c.connect::<Counter>("/count").unwrap()).collect();
+    let mut readers: Vec<_> = (0..8).map(|_| c.connect_in::<Counter>("/count").unwrap()).collect();
     for value in 1..=3 {
         out.set(&Counter { value, x: value as f64 }).unwrap();
         for r in &mut readers {
@@ -281,10 +281,10 @@ fn several_readers_see_the_same_values() {
         }
     }
     // The ninth exceeds the limit declared.
-    assert!(matches!(c.connect::<Counter>("/count"), Err(Error::Shm(crom_shm::Error::TooManyReaders))));
+    assert!(matches!(c.connect_in::<Counter>("/count"), Err(Error::Shm(crom_shm::Error::TooManyReaders))));
     // Dropping one frees its place.
     readers.pop();
-    assert!(c.connect::<Counter>("/count").is_ok());
+    assert!(c.connect_in::<Counter>("/count").is_ok());
 }
 
 // Ids of the writers that have a slot in a topic of the test domain.
@@ -298,7 +298,7 @@ fn a_topic_admits_several_writers() {
     let mut a = t.component("a");
     let mut b = t.component("b");
     let mut reader = t.component("reader");
-    let mut input = reader.connect::<Text>("/chatter").unwrap();
+    let mut input = reader.connect_in::<Text>("/chatter").unwrap();
     assert_eq!(input.writers(), 0);
 
     let mut out_a = a.connect_out::<Text>("/chatter").unwrap();
@@ -351,7 +351,7 @@ fn one_component_may_write_a_topic_twice() {
     let mut c = t.component("node");
     let mut first = c.connect_out::<Text>("/twice").unwrap();
     let mut second = c.connect_out::<Text>("/twice").unwrap();
-    let mut input = c.connect::<Text>("/twice").unwrap();
+    let mut input = c.connect_in::<Text>("/twice").unwrap();
     first.set(&Text("first".into())).unwrap();
     second.set(&Text("second".into())).unwrap();
     assert_eq!(input.get().unwrap(), Some(&Text("second".into())));
@@ -363,7 +363,7 @@ fn a_value_published_before_its_writer_left_is_still_read() {
     let t = TestDomain::new();
     let mut c = t.component("node");
     let mut stays = c.connect_out::<Text>("/t").unwrap();
-    let mut input = c.connect::<Text>("/t").unwrap();
+    let mut input = c.connect_in::<Text>("/t").unwrap();
     stays.set(&Text("old".into())).unwrap();
     assert_eq!(input.get().unwrap(), Some(&Text("old".into())));
     {
@@ -389,7 +389,7 @@ fn a_value_published_before_its_writer_left_is_still_read() {
 fn drain_gives_the_latest_of_each_writer() {
     let t = TestDomain::new();
     let mut c = t.component("node");
-    let mut input = c.connect::<Counter>("/tf").unwrap();
+    let mut input = c.connect_in::<Counter>("/tf").unwrap();
     let mut seen = Vec::new();
     assert_eq!(input.drain(|v, _| seen.push(v.value)).unwrap(), 0, "nothing before anyone writes");
 
@@ -440,7 +440,7 @@ fn drain_gives_the_latest_of_each_writer() {
 fn drain_reports_a_bad_sample_and_still_delivers_the_others() {
     let t = TestDomain::new();
     let mut c = t.component("node");
-    let mut input = c.connect::<Picky>("/mixed").unwrap();
+    let mut input = c.connect_in::<Picky>("/mixed").unwrap();
     let mut outs: Vec<_> = (0..3).map(|_| c.connect_out::<Picky>("/mixed").unwrap()).collect();
     for (out, text) in outs.iter_mut().zip(["one", "poison", "three"]) {
         out.set(&Picky(text.into())).unwrap();
@@ -462,7 +462,7 @@ fn drain_reports_a_bad_sample_and_still_delivers_the_others() {
 fn wait_is_woken_by_any_writer() {
     let t = TestDomain::new();
     let mut c = t.component("node");
-    let mut input = c.connect::<Counter>("/any").unwrap();
+    let mut input = c.connect_in::<Counter>("/any").unwrap();
     let mut outs: Vec<_> = (0..3).map(|_| c.connect_out::<Counter>("/any").unwrap()).collect();
     assert!(!input.wait(Duration::from_millis(30)).unwrap(), "three silent writers");
     for round in 0..3u64 {
@@ -487,7 +487,7 @@ fn wait_is_woken_by_any_writer() {
 fn a_writer_that_joins_wakes_a_waiting_reader() {
     let t = TestDomain::new();
     let mut c = t.component("node");
-    let mut input = c.connect::<Text>("/join").unwrap();
+    let mut input = c.connect_in::<Text>("/join").unwrap();
     // A live but silent writer is already there.
     let _silent = c.connect_out::<Text>("/join").unwrap();
     let mut other = t.component("other");
@@ -515,7 +515,7 @@ fn several_writers_and_readers_under_load() {
         let mut readers = Vec::new();
         for r in 0..3 {
             let mut c = t.component(&format!("reader{r}"));
-            let mut input = c.connect::<Counter>("/load").unwrap();
+            let mut input = c.connect_in::<Counter>("/load").unwrap();
             readers.push(scope.spawn(move || {
                 // The value of every writer only grows, and all of them reach the end.
                 let mut last = [0u64; WRITERS as usize];
@@ -564,7 +564,7 @@ fn the_view_shows_the_newest_value_of_any_writer() {
     let options = Options::with_capacity(4096);
     let mut left = c.connect_out_with::<crom::msg::sensor::Image>("/image", options).unwrap();
     let mut right = c.connect_out_with::<crom::msg::sensor::Image>("/image", options).unwrap();
-    let mut input = c.connect_with::<crom::msg::sensor::Image>("/image", options).unwrap();
+    let mut input = c.connect_in_with::<crom::msg::sensor::Image>("/image", options).unwrap();
     assert!(input.view().unwrap().is_none());
     left.set(&image(1, 100)).unwrap();
     assert_eq!(input.view().unwrap().unwrap().data[0], 1);
@@ -588,7 +588,7 @@ fn a_writer_of_another_type_among_good_ones_is_reported() {
     let t = TestDomain::new();
     let mut c = t.component("node");
     let mut good = c.connect_out::<Text>("/mixed_types").unwrap();
-    let mut input = c.connect::<Text>("/mixed_types").unwrap();
+    let mut input = c.connect_in::<Text>("/mixed_types").unwrap();
     good.set(&Text("fine".into())).unwrap();
     assert_eq!(input.get().unwrap(), Some(&Text("fine".into())));
     {
@@ -606,7 +606,7 @@ fn a_writer_of_another_type_among_good_ones_is_reported() {
 fn readers_keep_the_last_value_and_follow_a_new_writer() {
     let t = TestDomain::new();
     let mut c = t.component("node");
-    let mut input = c.connect::<Text>("/chatter").unwrap();
+    let mut input = c.connect_in::<Text>("/chatter").unwrap();
     {
         let mut first = c.connect_out::<Text>("/chatter").unwrap();
         first.set(&Text("from the first".into())).unwrap();
@@ -630,7 +630,7 @@ fn type_clashes_are_reported() {
     let t = TestDomain::new();
     let mut c = t.component("node");
     let _out = c.connect_out::<Text>("/topic").unwrap();
-    match c.connect::<Counter>("/topic") {
+    match c.connect_in::<Counter>("/topic") {
         Err(Error::TypeMismatch { topic, requested }) => {
             assert_eq!((topic.as_str(), requested.as_str()), ("/topic", "test_msgs/msg/Counter"));
         }
@@ -640,7 +640,7 @@ fn type_clashes_are_reported() {
     assert_eq!(scan(&t.domain().endpoints_dir()).unwrap().len(), 1);
 
     // Reader first, writer of another type later: the reader finds out when it looks.
-    let mut early = c.connect::<Counter>("/other").unwrap();
+    let mut early = c.connect_in::<Counter>("/other").unwrap();
     let _late_writer = c.connect_out::<Text>("/other").unwrap();
     let err = eventually("the clash to surface", || early.get().err());
     assert!(matches!(err, Error::TypeMismatch { .. }), "{err:?}");
@@ -652,8 +652,8 @@ fn a_message_that_does_not_fit_makes_an_elastic_output_larger() {
     let mut c = t.component("node");
     let options = Options { history: 16, ..Options::with_capacity(16) };
     let mut out = c.connect_out_with::<Text>("/grows", options).unwrap();
-    let mut every = c.connect::<Text>("/grows").unwrap();
-    let mut latest = c.connect::<Text>("/grows").unwrap();
+    let mut every = c.connect_in::<Text>("/grows").unwrap();
+    let mut latest = c.connect_in::<Text>("/grows").unwrap();
     let (small, first) = (out.capacity(), slots(&t, "/grows"));
     assert_eq!(out.set(&Text("a".into())).unwrap(), 1);
     let big = "x".repeat(3 * small);
@@ -671,7 +671,7 @@ fn a_message_that_does_not_fit_makes_an_elastic_output_larger() {
     assert_eq!(got, [("a".to_string(), 1), (big, 2), ("b".to_string(), 3)]);
     assert_eq!(latest.get().unwrap(), Some(&Text("b".into())));
     // A reader that arrives now finds the larger slot.
-    let mut late = c.connect::<Text>("/grows").unwrap();
+    let mut late = c.connect_in::<Text>("/grows").unwrap();
     assert_eq!(late.get().unwrap(), Some(&Text("b".into())));
 }
 
@@ -680,7 +680,7 @@ fn readers_holding_every_buffer_make_an_elastic_output_add_buffers() {
     let t = TestDomain::new();
     let mut c = t.component("node");
     let mut out = c.connect_out::<Counter>("/held").unwrap();
-    let mut readers: Vec<_> = (0..12).map(|_| c.connect::<Counter>("/held").unwrap()).collect();
+    let mut readers: Vec<_> = (0..12).map(|_| c.connect_in::<Counter>("/held").unwrap()).collect();
     // Each reader keeps the value it took, and the buffer under it, while the writer
     // goes on: the writer never runs out, it makes room.
     for (value, reader) in (1..=12).zip(&mut readers) {
@@ -709,7 +709,7 @@ fn a_fixed_output_never_grows() {
     let options = Options { fixed: true, wait_free_readers: 2, ..Options::with_capacity(64) };
     let mut out = c.connect_out_with::<Counter>("/f", options).unwrap();
     let first = slots(&t, "/f");
-    let mut readers: Vec<_> = (0..3).map(|_| c.connect::<Counter>("/f").unwrap()).collect();
+    let mut readers: Vec<_> = (0..3).map(|_| c.connect_in::<Counter>("/f").unwrap()).collect();
     // Two readers, as declared, are never waited for: 4 buffers, one latest and one free.
     for (value, reader) in (1..=2).zip(&mut readers) {
         out.set(&Counter { value, x: 0.0 }).unwrap();
@@ -742,7 +742,7 @@ fn oversized_messages_are_refused_without_harm() {
     let t = TestDomain::new();
     let mut c = t.component("node");
     let mut out = c.connect_out_with::<Text>("/small", Options { fixed: true, ..Options::with_capacity(16) }).unwrap();
-    let mut input = c.connect::<Text>("/small").unwrap();
+    let mut input = c.connect_in::<Text>("/small").unwrap();
     assert!(out.capacity() >= 16);
     let fits = "x".repeat(out.capacity() - 9);
     let too_big = "x".repeat(out.capacity() - 8);
@@ -765,7 +765,7 @@ fn a_message_that_fails_to_decode_is_reported_once() {
     let t = TestDomain::new();
     let mut c = t.component("node");
     let mut out = c.connect_out::<Picky>("/picky").unwrap();
-    let mut input = c.connect::<Picky>("/picky").unwrap();
+    let mut input = c.connect_in::<Picky>("/picky").unwrap();
     out.set(&Picky("good".into())).unwrap();
     assert_eq!(input.get().unwrap(), Some(&Picky("good".into())));
 
@@ -791,7 +791,7 @@ fn a_message_that_fails_to_encode_publishes_nothing() {
     let t = TestDomain::new();
     let mut c = t.component("node");
     let mut out = c.connect_out::<Picky>("/picky").unwrap();
-    let mut input = c.connect::<Picky>("/picky").unwrap();
+    let mut input = c.connect_in::<Picky>("/picky").unwrap();
     match out.set(&Picky("unsendable".into())) {
         Err(Error::Message { reason, .. }) => assert_eq!(reason, "refused to encode"),
         other => panic!("expected an encode error, got {other:?}"),
@@ -809,10 +809,10 @@ fn names_are_resolved_like_ros() {
     assert_eq!(c.connect_out::<Text>("status").unwrap().topic(), "/robot1/status");
     assert_eq!(c.connect_out::<Text>("~/debug").unwrap().topic(), "/robot1/driver/debug");
     assert_eq!(c.connect_out::<Text>("/global").unwrap().topic(), "/global");
-    assert_eq!(c.connect::<Text>("status").unwrap().topic(), "/robot1/status");
+    assert_eq!(c.connect_in::<Text>("status").unwrap().topic(), "/robot1/status");
     assert_eq!(c.resolve("~").unwrap(), "/robot1/driver");
     for bad in ["", "a//b", "~x", "/a/", "with space", "/"] {
-        assert!(matches!(c.connect::<Text>(bad), Err(Error::Name(_))), "{bad:?}");
+        assert!(matches!(c.connect_in::<Text>(bad), Err(Error::Name(_))), "{bad:?}");
         assert!(matches!(c.connect_out::<Text>(bad), Err(Error::Name(_))), "{bad:?}");
     }
 }
@@ -841,9 +841,9 @@ fn unknown_message_types_are_refused() {
             Ok(Unknown)
         }
     }
-    assert!(matches!(c.connect::<Unknown>("/x"), Err(Error::Type(crom_idl::Error::NotFound(_)))));
+    assert!(matches!(c.connect_in::<Unknown>("/x"), Err(Error::Type(crom_idl::Error::NotFound(_)))));
     assert!(matches!(c.connect_out::<Unknown>("/x"), Err(Error::Type(_))));
-    assert!(matches!(c.connect_dyn("/x", "not a type", Options::default()), Err(Error::Type(_))));
+    assert!(matches!(c.connect_in_dyn("/x", "not a type", Options::default()), Err(Error::Type(_))));
     assert!(scan(&t.domain().endpoints_dir()).unwrap().is_empty());
 }
 
@@ -864,7 +864,7 @@ fn endpoints_are_recorded_for_the_daemon() {
         integrity: false,
     };
     let out = c.connect_out_with::<Text>("status", options).unwrap();
-    let input = c.connect::<Counter>("/count").unwrap();
+    let input = c.connect_in::<Counter>("/count").unwrap();
 
     let records: Vec<_> = scan(&t.domain().endpoints_dir()).unwrap().into_iter().map(|(_, r)| r.unwrap()).collect();
     assert_eq!(records.len(), 2);
@@ -893,8 +893,8 @@ fn dynamic_and_typed_endpoints_interoperate() {
 
     // Dynamic writer, typed and dynamic readers.
     let mut out = c.connect_out_dyn("/dyn", "test_msgs/msg/Text", Options::default()).unwrap();
-    let mut typed = c.connect::<Text>("/dyn").unwrap();
-    let mut dynamic = c.connect_dyn("/dyn", "test_msgs/msg/Text", Options::default()).unwrap();
+    let mut typed = c.connect_in::<Text>("/dyn").unwrap();
+    let mut dynamic = c.connect_in_dyn("/dyn", "test_msgs/msg/Text", Options::default()).unwrap();
     assert_eq!((out.topic(), dynamic.topic()), ("/dyn", "/dyn"));
     assert_eq!(dynamic.get().unwrap(), None);
     assert_eq!(out.set(&text("ñandú")).unwrap(), 1);
@@ -906,7 +906,7 @@ fn dynamic_and_typed_endpoints_interoperate() {
 
     // Typed writer, dynamic reader: the hand-written encoding is real CDR.
     let mut typed_out = c.connect_out::<Counter>("/count").unwrap();
-    let mut dyn_in = c.connect_dyn("/count", "test_msgs/msg/Counter", Options::default()).unwrap();
+    let mut dyn_in = c.connect_in_dyn("/count", "test_msgs/msg/Counter", Options::default()).unwrap();
     typed_out.set(&Counter { value: u64::MAX, x: -2.5 }).unwrap();
     assert_eq!(dyn_in.get().unwrap(), Some(&Value::Struct(vec![Value::U64(u64::MAX), Value::F64(-2.5)])));
 
@@ -920,7 +920,7 @@ fn a_fast_writer_and_a_reader_in_other_threads() {
     let t = TestDomain::new();
     let mut c = t.component("node");
     let mut out = c.connect_out::<Counter>("/fast").unwrap();
-    let mut input = c.connect::<Counter>("/fast").unwrap();
+    let mut input = c.connect_in::<Counter>("/fast").unwrap();
     const N: u64 = 200_000;
     let writer = std::thread::spawn(move || {
         for value in 1..=N {
@@ -965,7 +965,7 @@ fn images_are_written_in_place_and_read_without_copy() {
     let t = TestDomain::new();
     let mut c = t.component("camera");
     let mut out = c.connect_out_with::<Image>("/image", Options::with_capacity(4096)).unwrap();
-    let mut input = c.connect::<Image>("/image").unwrap();
+    let mut input = c.connect_in::<Image>("/image").unwrap();
     assert!(input.view().unwrap().is_none(), "nothing written yet");
 
     assert_eq!(out.set(&image(0x11, 1000)).unwrap(), 1);
@@ -1002,7 +1002,7 @@ fn an_image_larger_than_the_topic_is_refused_with_its_size() {
     let mut c = t.component("camera");
     let mut out =
         c.connect_out_with::<Image>("/image", Options { fixed: true, ..Options::with_capacity(256) }).unwrap();
-    let mut input = c.connect::<Image>("/image").unwrap();
+    let mut input = c.connect_in::<Image>("/image").unwrap();
     let capacity = out.capacity();
     // Everything but the pixels takes 48 bytes in this image: CDR header, stamp,
     // frame id, sizes, encoding, step and the length of the data.
@@ -1044,7 +1044,7 @@ fn a_view_of_garbage_is_an_error() {
         }
     }
     let mut out = c.connect_out::<Garbage>("/image").unwrap();
-    let mut input = c.connect::<Image>("/image").unwrap();
+    let mut input = c.connect_in::<Image>("/image").unwrap();
     out.set(&Garbage).unwrap();
     assert!(matches!(input.view(), Err(Error::Message { .. })));
     assert!(matches!(input.get(), Ok(None)), "the bad sample was taken; nothing valid was ever read");
@@ -1071,7 +1071,7 @@ fn an_input_can_be_remapped_while_running() {
     front.set(&Text("front 1".into())).unwrap();
     back.set(&Text("back 1".into())).unwrap();
 
-    let mut scan_in = c.connect::<Text>("/scan_front").unwrap();
+    let mut scan_in = c.connect_in::<Text>("/scan_front").unwrap();
     assert_eq!(scan_in.get().unwrap(), Some(&Text("front 1".into())));
     assert_eq!(scan_in.topic(), "/scan_front");
 
@@ -1087,7 +1087,7 @@ fn an_input_can_be_remapped_while_running() {
     assert_eq!(scan_in.get().unwrap(), Some(&Text("back 2".into())));
 
     // Its place in the old topic (which admits one reader) is free again.
-    let other = c.connect::<Text>("/scan_front").unwrap();
+    let other = c.connect_in::<Text>("/scan_front").unwrap();
     drop(other);
     // The daemon sees the subscription under its new name only.
     let subs: Vec<String> =
@@ -1110,7 +1110,7 @@ fn remapping_to_a_topic_nobody_writes_yet() {
     let mut c = t.component("node");
     let mut a = c.connect_out::<Text>("/a").unwrap();
     a.set(&Text("a".into())).unwrap();
-    let mut input = c.connect::<Text>("/a").unwrap();
+    let mut input = c.connect_in::<Text>("/a").unwrap();
     assert!(input.get().unwrap().is_some());
 
     input.remap("/later").unwrap();
@@ -1129,7 +1129,7 @@ fn a_refused_remap_changes_nothing() {
     let mut texts = c.connect_out::<Text>("/texts").unwrap();
     let _counters = c.connect_out::<Counter>("/counters").unwrap();
     texts.set(&Text("still here".into())).unwrap();
-    let mut input = c.connect::<Text>("/texts").unwrap();
+    let mut input = c.connect_in::<Text>("/texts").unwrap();
     assert!(input.get().unwrap().is_some());
     let before = recorded(&t);
 
@@ -1153,7 +1153,7 @@ fn remap_when_ready_never_leaves_the_input_empty() {
     let mut c = t.component("node");
     let mut main = c.connect_out::<Text>("/main").unwrap();
     main.set(&Text("main".into())).unwrap();
-    let mut input = c.connect::<Text>("/main").unwrap();
+    let mut input = c.connect_in::<Text>("/main").unwrap();
     assert!(input.get().unwrap().is_some());
 
     // The backup does not exist: after the timeout, nothing has changed.
@@ -1192,8 +1192,8 @@ fn an_output_can_be_remapped_while_running() {
     let t = TestDomain::new();
     let mut c = t.component_in("/robot", "driver");
     let mut out = c.connect_out::<Text>("/cmd").unwrap();
-    let mut old_reader = c.connect::<Text>("/cmd").unwrap();
-    let mut new_reader = c.connect::<Text>("/cmd_safe").unwrap();
+    let mut old_reader = c.connect_in::<Text>("/cmd").unwrap();
+    let mut new_reader = c.connect_in::<Text>("/cmd_safe").unwrap();
     out.set(&Text("one".into())).unwrap();
     assert_eq!(old_reader.get().unwrap(), Some(&Text("one".into())));
 
@@ -1215,7 +1215,7 @@ fn an_output_can_be_remapped_while_running() {
     assert_eq!(out.set(&Text("three".into())).unwrap(), 2);
     // A name that already has a writer is joined: both write it from then on.
     let mut taken = c.connect_out::<Text>("/taken").unwrap();
-    let mut taken_reader = c.connect::<Text>("/taken").unwrap();
+    let mut taken_reader = c.connect_in::<Text>("/taken").unwrap();
     out.remap("/taken").unwrap();
     taken.set(&Text("theirs".into())).unwrap();
     assert_eq!(out.set(&Text("ours".into())).unwrap(), 1);
@@ -1235,7 +1235,7 @@ fn dynamic_endpoints_can_be_remapped_too() {
     let mut c = t.component("node");
     let text = |s: &str| Value::Struct(vec![Value::String(s.into())]);
     let mut out = c.connect_out_dyn("/a", "test_msgs/msg/Text", Options::default()).unwrap();
-    let mut input = c.connect_dyn("/a", "test_msgs/msg/Text", Options::default()).unwrap();
+    let mut input = c.connect_in_dyn("/a", "test_msgs/msg/Text", Options::default()).unwrap();
     out.set(&text("on a")).unwrap();
     assert_eq!(input.get().unwrap(), Some(&text("on a")));
     out.remap("/b").unwrap();
@@ -1250,7 +1250,7 @@ fn dynamic_endpoints_can_be_remapped_too() {
 fn stale_values_are_not_handed_out_as_fresh() {
     let t = TestDomain::new();
     let mut c = t.component("node");
-    let mut input = c.connect::<Text>("/sensor").unwrap();
+    let mut input = c.connect_in::<Text>("/sensor").unwrap();
     assert_eq!(input.get_fresh(Duration::from_secs(1)).unwrap(), None, "nothing written yet");
     {
         let mut out = c.connect_out::<Text>("/sensor").unwrap();
@@ -1282,7 +1282,7 @@ fn stale_values_are_not_handed_out_as_fresh() {
 fn wait_times_out_without_data_and_returns_at_once_with_it() {
     let t = TestDomain::new();
     let mut c = t.component("node");
-    let mut input = c.connect::<Text>("/waited").unwrap();
+    let mut input = c.connect_in::<Text>("/waited").unwrap();
 
     // No writer at all.
     let start = Instant::now();
@@ -1311,7 +1311,7 @@ fn wait_times_out_without_data_and_returns_at_once_with_it() {
 fn wait_is_woken_by_a_publication_from_another_thread() {
     let t = TestDomain::new();
     let mut c = t.component("node");
-    let mut input = c.connect::<Counter>("/woken").unwrap();
+    let mut input = c.connect_in::<Counter>("/woken").unwrap();
     let mut out = c.connect_out::<Counter>("/woken").unwrap();
     assert_eq!(input.get().unwrap(), None);
     let writer = std::thread::spawn(move || {
@@ -1335,7 +1335,7 @@ fn wait_is_woken_by_a_publication_from_another_thread() {
 fn wait_notices_a_writer_that_appears_while_waiting() {
     let t = TestDomain::new();
     let mut reader = t.component("reader");
-    let mut input = reader.connect::<Text>("/appears").unwrap();
+    let mut input = reader.connect_in::<Text>("/appears").unwrap();
     let domain = t.domain();
     let writer = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(80));
@@ -1393,7 +1393,7 @@ fn reading_from_another_process_and_surviving_its_death() {
     let t = TestDomain::new();
     std::fs::create_dir_all(&t.dir).unwrap();
     let mut c = t.component("parent");
-    let mut input = c.connect::<Counter>("/from_child").unwrap();
+    let mut input = c.connect_in::<Counter>("/from_child").unwrap();
     let mut child = spawn_child_writer(&t);
 
     let first = eventually("data from the child process", || input.get().unwrap().map(|c| c.value));
@@ -1425,7 +1425,7 @@ fn one_of_several_writer_processes_is_killed() {
     let t = TestDomain::new();
     std::fs::create_dir_all(&t.dir).unwrap();
     let mut c = t.component("parent");
-    let mut input = c.connect::<Counter>("/from_child").unwrap();
+    let mut input = c.connect_in::<Counter>("/from_child").unwrap();
     let mut first = spawn_child_writer_from(&t, 0);
     let mut second = spawn_child_writer_from(&t, SECOND);
 
@@ -1462,7 +1462,7 @@ fn one_of_several_writer_processes_is_killed() {
     // What the dead one left is still there, until another writer arrives and sweeps it.
     assert_eq!(slots(&t, "/from_child").len(), 2);
     // A reader that arrives now only sees the survivor: nothing of the dead writer reaches it.
-    let mut late = c.connect::<Counter>("/from_child").unwrap();
+    let mut late = c.connect_in::<Counter>("/from_child").unwrap();
     assert_eq!(late.writers(), 1);
     for _ in 0..20 {
         late.wait(TIMEOUT).unwrap();
@@ -1489,18 +1489,18 @@ fn what_a_dead_writer_of_another_type_left_is_not_a_clash() {
     let t = TestDomain::new();
     std::fs::create_dir_all(&t.dir).unwrap();
     let mut c = t.component("parent");
-    let mut probe = c.connect::<Counter>("/from_child").unwrap();
+    let mut probe = c.connect_in::<Counter>("/from_child").unwrap();
     let mut child = spawn_child_writer(&t);
     eventually("data from the child process", || probe.get().unwrap().map(|c| c.value));
     // While it lives, reading its topic as another type is refused.
-    assert!(matches!(c.connect::<Text>("/from_child"), Err(Error::TypeMismatch { .. })));
+    assert!(matches!(c.connect_in::<Text>("/from_child"), Err(Error::TypeMismatch { .. })));
     child.kill().unwrap();
     child.wait().unwrap();
     eventually("the writer to be seen as dead", || (!probe.has_writer()).then_some(()));
     drop(probe);
     assert_eq!(slots(&t, "/from_child").len(), 1);
     // Its leftovers are removed instead of blocking the topic for ever.
-    let mut input = c.connect::<Text>("/from_child").unwrap();
+    let mut input = c.connect_in::<Text>("/from_child").unwrap();
     assert!(slots(&t, "/from_child").is_empty());
     let mut out = c.connect_out::<Text>("/from_child").unwrap();
     out.set(&Text("reused".into())).unwrap();
@@ -1516,7 +1516,7 @@ fn the_domain_is_private_to_the_user() {
     std::fs::set_permissions(&t.dir, std::fs::Permissions::from_mode(0o777)).unwrap();
     let mut c = t.component("node");
     let mut out = c.connect_out::<Text>("/secret").unwrap();
-    let mut input = c.connect::<Text>("/secret").unwrap();
+    let mut input = c.connect_in::<Text>("/secret").unwrap();
     out.set(&Text("for my eyes only".into())).unwrap();
     assert!(input.get().unwrap().is_some());
 
@@ -1649,7 +1649,7 @@ fn the_command_line_remaps_topics_services_and_actions_as_ros_2_does() {
     // What flows goes by the new name: a reader of /talk hears it, and the records say so.
     let mut out = talker.connect_out::<Text>("chatter").unwrap();
     let mut listener = make("listener", &["prog"]).unwrap();
-    let mut heard = listener.connect::<Text>("/talk").unwrap();
+    let mut heard = listener.connect_in::<Text>("/talk").unwrap();
     out.set(&Text("hello".into())).unwrap();
     let start = Instant::now();
     while heard.get().unwrap().is_none() {

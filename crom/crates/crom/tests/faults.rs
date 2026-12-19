@@ -81,7 +81,7 @@ fn read_num(bytes: &[u8]) -> u32 {
 fn delivered(t: &TestDomain, topic: &str, count: u32) -> Vec<u32> {
     let mut c = t.component("writer");
     let mut out = c.connect_out_bytes(topic, NUM, Options::default()).unwrap();
-    let mut reader = c.connect_bytes(topic, NUM, Options::default()).unwrap();
+    let mut reader = c.connect_in_bytes(topic, NUM, Options::default()).unwrap();
     let mut seen = Vec::new();
     for n in 1..=count {
         out.set(&num(n)).unwrap();
@@ -117,7 +117,7 @@ fn a_topic_stops_for_a_while_and_comes_back() {
     let t = TestDomain::new();
     let mut c = t.component("writer");
     let mut out = c.connect_out_bytes("/scan", NUM, Options::default()).unwrap();
-    let mut reader = c.connect_bytes("/scan", NUM, Options::default()).unwrap();
+    let mut reader = c.connect_in_bytes("/scan", NUM, Options::default()).unwrap();
     out.set(&num(1)).unwrap();
     assert!(reader.take().unwrap().is_some());
     t.fault("/scan", Kind::Stop, 0, Some(Duration::from_millis(300)));
@@ -138,7 +138,7 @@ fn corrupted_bytes_keep_their_header_and_stamps_move() {
     let t = TestDomain::new();
     let mut c = t.component("writer");
     let mut out = c.connect_out_bytes("/x", NUM, Options::default()).unwrap();
-    let mut reader = c.connect_bytes("/x", NUM, Options::default()).unwrap();
+    let mut reader = c.connect_in_bytes("/x", NUM, Options::default()).unwrap();
     t.fault("/x", Kind::Corrupt, 0, None);
     out.set(&num(42)).unwrap();
     let (bytes, _) = reader.take().unwrap().unwrap();
@@ -164,7 +164,7 @@ fn a_reader_sees_each_message_later() {
     let t = TestDomain::new();
     let mut c = t.component("writer");
     let mut out = c.connect_out_bytes("/late", NUM, Options::default()).unwrap();
-    let mut reader = c.connect_bytes("/late", NUM, Options::default()).unwrap();
+    let mut reader = c.connect_in_bytes("/late", NUM, Options::default()).unwrap();
     t.fault("/late", Kind::Delay(Duration::from_millis(150)), 0, None);
     let written = Instant::now();
     out.set(&num(5)).unwrap();

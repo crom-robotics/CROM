@@ -143,7 +143,7 @@ fn listing_nodes_and_topics() {
     let mut planner = t.component("/", "planner");
     let _scan = driver.connect_out_dyn("scan", "t/msg/Scan", Options::default()).unwrap();
     let _status = driver.connect_out_dyn("/status", "t/msg/Text", Options::default()).unwrap();
-    let _in = planner.connect_dyn("/robot/scan", "t/msg/Scan", Options::default()).unwrap();
+    let _in = planner.connect_in_dyn("/robot/scan", "t/msg/Scan", Options::default()).unwrap();
 
     assert_eq!(node_list(&t.domain()).unwrap(), "/planner\n/robot/driver\n");
     assert_eq!(topic_list(&t.domain(), false).unwrap(), "/robot/scan\n/status\n");
@@ -157,8 +157,8 @@ fn topic_information() {
     let mut planner = t.component("/", "planner");
     let options = Options { capacity: 4096, depth: 5, reliable: false, transient_local: true, ..Options::default() };
     let mut out = driver.connect_out_bytes("/scan", "t/msg/Scan", options).unwrap();
-    let _a = planner.connect_dyn("/scan", "t/msg/Scan", Options::default()).unwrap();
-    let _b = planner.connect_dyn("/scan", "t/msg/Scan", Options::default()).unwrap();
+    let _a = planner.connect_in_dyn("/scan", "t/msg/Scan", Options::default()).unwrap();
+    let _b = planner.connect_in_dyn("/scan", "t/msg/Scan", Options::default()).unwrap();
 
     let info = topic_info(&t.domain(), "/scan").unwrap();
     let pid = std::process::id();

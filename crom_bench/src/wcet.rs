@@ -73,18 +73,18 @@ pub fn measure(seconds: f64, realtime: bool) -> Result<Measure, crom::Error> {
     let cycles = ((seconds * 1000.0).round() as u64).max(1);
     let mut component = Component::new("crom_bench_wcet")?;
     let mut small_out = component.connect_out::<StdString>("/crom_bench/wcet/small")?;
-    let mut small_in = component.connect::<StdString>("/crom_bench/wcet/small")?;
+    let mut small_in = component.connect_in::<StdString>("/crom_bench/wcet/small")?;
     // Room for the image, and a little more.
     let image_options = Options::with_capacity(256 * 1024);
     let mut image_out = component.connect_out_with::<Image>("/crom_bench/wcet/image", image_options)?;
-    let mut image_in = component.connect_with::<Image>("/crom_bench/wcet/image", image_options)?;
+    let mut image_in = component.connect_in_with::<Image>("/crom_bench/wcet/image", image_options)?;
     // The same, signed and checked (D-110).
     let signed = Options::default().integrity();
     let mut small_signed_out = component.connect_out_with::<StdString>("/crom_bench/wcet/small_signed", signed)?;
-    let mut small_signed_in = component.connect_with::<StdString>("/crom_bench/wcet/small_signed", signed)?;
+    let mut small_signed_in = component.connect_in_with::<StdString>("/crom_bench/wcet/small_signed", signed)?;
     let image_signed = Options { integrity: true, ..image_options };
     let mut image_signed_out = component.connect_out_with::<Image>("/crom_bench/wcet/image_signed", image_signed)?;
-    let mut image_signed_in = component.connect_with::<Image>("/crom_bench/wcet/image_signed", image_signed)?;
+    let mut image_signed_in = component.connect_in_with::<Image>("/crom_bench/wcet/image_signed", image_signed)?;
     let small = StdString::new("x".repeat(64));
     let image = Image {
         header: Header { frame_id: "camera".into(), ..Header::default() },

@@ -21,7 +21,7 @@
 //   auto chatter = component.connect_out<example_interfaces::msg::String>("/chatter");
 //   chatter.set(message);
 //
-//   auto input = component.connect<example_interfaces::msg::String>("/chatter");
+//   auto input = component.connect_in<example_interfaces::msg::String>("/chatter");
 //   if (const auto * message = input.get()) { ... }
 //
 // Message types are generated from the ROS 2 definitions with crom_generate_interfaces()
@@ -3129,7 +3129,7 @@ public:
   /// Connects to a topic for reading. The topic does not need to exist yet: get() returns
   /// null until someone writes it.
   template<typename T>
-  In<T> connect(const std::string & topic, const Options & options = Options())
+  In<T> connect_in(const std::string & topic, const Options & options = Options())
   {
     static_assert(
       detail::Carried<T>::value,
@@ -3143,7 +3143,7 @@ public:
 
   /// Connects to a topic for reading by the name of its type (`"nav_msgs/msg/Odometry"`):
   /// its messages come as CDR bytes. The type must be installed (its definition is read).
-  GenericIn connect_generic(const std::string & topic, const std::string & type, const Options & options = Options())
+  GenericIn connect_in_generic(const std::string & topic, const std::string & type, const Options & options = Options())
   {
     const crom_options_t c = detail::to_c(options);
     crom_in_t * handle = nullptr;

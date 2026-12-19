@@ -174,7 +174,7 @@ fn components_of_this_machine() {
     let mut listener = t.component("/robot", "listener");
     let _out = talker.connect_out_dyn("/chatter", TEXT, Options::default()).unwrap();
     let _status = talker.connect_out_dyn("/status", TEXT, Options::default()).unwrap();
-    let _in = listener.connect_dyn("/chatter", TEXT, Options::default()).unwrap();
+    let _in = listener.connect_in_dyn("/chatter", TEXT, Options::default()).unwrap();
 
     let view = t.view();
     let nodes = monitor::nodes(&view);
@@ -218,8 +218,8 @@ fn topics_with_their_figures() {
     let mut listener = t.component("/", "listener");
     let options = Options::with_capacity(1000);
     let mut out = talker.connect_out_dyn("/chatter", TEXT, options).unwrap();
-    let mut input = listener.connect_dyn("/chatter", TEXT, options).unwrap();
-    let _idle = listener.connect_dyn("/silent", TEXT, options).unwrap();
+    let mut input = listener.connect_in_dyn("/chatter", TEXT, options).unwrap();
+    let _idle = listener.connect_in_dyn("/silent", TEXT, options).unwrap();
     let _quiet = talker.connect_out_dyn("/quiet", TEXT, options).unwrap();
 
     // Before anything is published.
@@ -301,7 +301,7 @@ fn watching_does_not_take_part() {
     assert!(view.slots[0].info.readers.is_empty(), "nobody registered as a reader");
     assert_eq!(view.records.len(), 1, "nor announced an endpoint");
     let mut listener = t.component("/", "listener");
-    assert!(listener.connect_dyn("/narrow", TEXT, Options::default()).is_ok(), "the only place is still free");
+    assert!(listener.connect_in_dyn("/narrow", TEXT, Options::default()).is_ok(), "the only place is still free");
 }
 
 #[test]
@@ -314,9 +314,9 @@ fn the_graph_shows_real_connections() {
     let mut out = talker.connect_out_dyn("/chatter", TEXT, Options::default()).unwrap();
     let _out2 = other.connect_out_dyn("/chatter", TEXT, Options::default()).unwrap();
     let _lonely = talker.connect_out_dyn("/unread", TEXT, Options::default()).unwrap();
-    let mut a = listener.connect_dyn("/chatter", TEXT, Options::default()).unwrap();
-    let _b = second.connect_dyn("/chatter", TEXT, Options::default()).unwrap();
-    let _waiting = second.connect_dyn("/unwritten", TEXT, Options::default()).unwrap();
+    let mut a = listener.connect_in_dyn("/chatter", TEXT, Options::default()).unwrap();
+    let _b = second.connect_in_dyn("/chatter", TEXT, Options::default()).unwrap();
+    let _waiting = second.connect_in_dyn("/unwritten", TEXT, Options::default()).unwrap();
     out.set(&text("x")).unwrap();
     assert!(a.get().unwrap().is_some());
 
@@ -355,7 +355,7 @@ fn why_explains_a_healthy_topic_and_its_problems() {
     let mut talker = t.component("/", "talker");
     let mut listener = t.component("/", "listener");
     let mut out = talker.connect_out_dyn("/chatter", TEXT, Options { max_readers: 2, ..Options::default() }).unwrap();
-    let mut input = listener.connect_dyn("/chatter", TEXT, Options::default()).unwrap();
+    let mut input = listener.connect_in_dyn("/chatter", TEXT, Options::default()).unwrap();
     out.set(&text("hello")).unwrap();
     assert!(input.get().unwrap().is_some());
 
@@ -378,7 +378,7 @@ fn why_explains_a_healthy_topic_and_its_problems() {
     assert!(lagging.contains("  ! reader /listener is 7 samples behind writer /talker\n"), "{lagging}");
 
     // Every reader place is taken.
-    let _second = listener.connect_dyn("/chatter", TEXT, Options::default()).unwrap();
+    let _second = listener.connect_in_dyn("/chatter", TEXT, Options::default()).unwrap();
     let full = monitor::why(&t.view(), "/chatter");
     assert!(
         full.contains("  ! writer /talker has no reader places left (2 of 2): another reader cannot connect\n"),
@@ -392,13 +392,13 @@ fn why_explains_a_healthy_topic_and_its_problems() {
     assert!(quiet.contains("  - nobody reads it\n"), "{quiet}");
 
     // Readers without a writer.
-    let _orphan = listener.connect_dyn("/orphan", TEXT, Options::default()).unwrap();
+    let _orphan = listener.connect_in_dyn("/orphan", TEXT, Options::default()).unwrap();
     let orphan = monitor::why(&t.view(), "/orphan");
     assert!(orphan.contains("  ! nobody is writing it; 1 reader(s) wait\n"), "{orphan}");
 
     // Endpoints that disagree on the type.
-    let _one = listener.connect_dyn("/clash", TEXT, Options::default()).unwrap();
-    let _two = talker.connect_dyn("/clash", "t/msg/Count", Options::default()).unwrap();
+    let _one = listener.connect_in_dyn("/clash", TEXT, Options::default()).unwrap();
+    let _two = talker.connect_in_dyn("/clash", "t/msg/Count", Options::default()).unwrap();
     let clash = monitor::why(&t.view(), "/clash");
     assert!(clash.contains("  ! its endpoints do not agree on the type: t/msg/Count, t/msg/Text\n"), "{clash}");
 
@@ -432,7 +432,7 @@ fn doomed_writer_entry() {
 fn a_dead_component_is_shown_as_dead() {
     let t = TestDomain::new();
     let mut listener = t.component("/", "listener");
-    let mut input = listener.connect_dyn("/doomed_topic", TEXT, Options::default()).unwrap();
+    let mut input = listener.connect_in_dyn("/doomed_topic", TEXT, Options::default()).unwrap();
     let mut child = Process::new(std::env::current_exe().unwrap())
         .args(["--exact", "doomed_writer_entry", "--nocapture", "--test-threads=1"])
         .env("CROM_MONITOR_TEST_CHILD_DIR", &t.dir)
@@ -501,7 +501,7 @@ fn what_is_outside_the_machine_is_listed_with_less_detail() {
     t.outside(outside_world());
     let mut local = t.component("/", "local");
     let _out = local.connect_out_dyn("/to_ros", TEXT, Options::default()).unwrap();
-    let _in = local.connect_dyn("/from_ros", TEXT, Options::default()).unwrap();
+    let _in = local.connect_in_dyn("/from_ros", TEXT, Options::default()).unwrap();
     let view = t.view();
     assert!(view.outside.is_some());
 
@@ -582,7 +582,7 @@ fn connections_with_the_outside_go_through_the_daemon() {
     t.outside(outside_world());
     let mut local = t.component("/", "local");
     let mut out = local.connect_out_dyn("/to_ros", TEXT, Options::default()).unwrap();
-    let mut input = local.connect_dyn("/from_ros", TEXT, Options::default()).unwrap();
+    let mut input = local.connect_in_dyn("/from_ros", TEXT, Options::default()).unwrap();
     out.set(&text("out")).unwrap();
     // What the daemon does: it writes the slot `gw` of a topic that comes from outside,
     // and reads the slot of a local writer to send it out.
@@ -649,7 +649,7 @@ fn the_cycles_of_a_component_are_seen_while_they_run() {
     let message = Value::Struct(vec![Value::String("x".into())]);
     feed.set(&message).unwrap();
     let thread = std::thread::spawn(move || {
-        let mut input = worker.connect_dyn("/feed", TEXT, Options::default()).unwrap();
+        let mut input = worker.connect_in_dyn("/feed", TEXT, Options::default()).unwrap();
         let schedule = crom::Schedule::hz(200.0).unwrap().deadline(Duration::from_millis(2)).handle_signals(false);
         let mut phase = "run";
         let report = worker
@@ -976,7 +976,7 @@ fn why_says_what_stays_on_this_machine_and_who_outside_waits_for_it() {
     let mut controller = t.component("/", "controller");
     let mut base = t.component("/", "base");
     let mut cmd = controller.connect_out_dyn("/cmd_vel", TEXT, Options::default().local()).unwrap();
-    let _reader = base.connect_dyn("/cmd_vel", TEXT, Options::default().local()).unwrap();
+    let _reader = base.connect_in_dyn("/cmd_vel", TEXT, Options::default().local()).unwrap();
     cmd.set(&text("stop")).unwrap();
 
     // Nobody outside: a fact, not a problem.
@@ -1004,7 +1004,7 @@ fn why_says_what_stays_on_this_machine_and_who_outside_waits_for_it() {
     // The policy of the machine, as cromd says it.
     let mut odom = controller.connect_out_dyn("/odom", TEXT, Options::default()).unwrap();
     odom.set(&text("here")).unwrap();
-    let _scan = base.connect_dyn("/scan", TEXT, Options::default()).unwrap();
+    let _scan = base.connect_in_dyn("/scan", TEXT, Options::default()).unwrap();
     let _held = daemon_says(
         &t.domain(),
         "router reached\nat tcp/localhost:7447\nsecurity off\nexport /map*,/tf\nimport /goal_pose\n",
@@ -1044,7 +1044,7 @@ fn the_graph_shows_what_stays_here_while_somebody_outside_waits_for_it() {
         entry(GraphKind::Publisher, "", "/joystick", "/scan", TEXT),
     ]);
     let mut base = t.component("/", "base");
-    let _scan = base.connect_dyn("/scan", TEXT, Options::default().local()).unwrap();
+    let _scan = base.connect_in_dyn("/scan", TEXT, Options::default().local()).unwrap();
     let table = monitor::graph(&t.view(), false);
     let kept: Vec<&str> = table.lines().filter(|l| l.ends_with("kept")).collect();
     assert_eq!(kept.len(), 2, "{table}");
@@ -1085,7 +1085,7 @@ fn the_graph_shows_what_stays_here_while_somebody_outside_waits_for_it() {
 fn why_says_when_the_access_rules_keep_out_what_a_machine_publishes() {
     let t = TestDomain::new();
     let mut base = t.component("/", "base");
-    let _cmd = base.connect_dyn("/cmd_vel", TEXT, Options::default()).unwrap();
+    let _cmd = base.connect_in_dyn("/cmd_vel", TEXT, Options::default()).unwrap();
     t.outside(vec![entry(GraphKind::Publisher, "", "/teleop", "/cmd_vel", TEXT)]);
     let mut view = t.view();
     let plain = monitor::why(&view, "/cmd_vel");
