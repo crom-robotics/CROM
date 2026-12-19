@@ -16,7 +16,7 @@ name = "crom_c"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-crom = { path = "../crom" }
+crom.workspace = true
 
 [dev-dependencies]
-crom-shm = { path = "../crom-shm" }
+crom-shm.workspace = true

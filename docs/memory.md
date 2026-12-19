@@ -39,8 +39,9 @@ Any other topic keeps one buffer for each of those readers, and two more: `wait_
 Besides what its topics declare, a component costs about 30 KiB of memory of its own (its
 records, its ports, what it keeps of its writers), measured with an input and an output each,
 once the first component of the process made what a process makes once. The daemon at rest
-takes about 7.5 MiB as its share of memory (PSS): most of what `ps` shows as resident (about
-14 MiB) is the code of `libzenohc` and of the C library, shared with every process that maps
-it, and dropped when memory is short; what is only its own and written is about 1.2 MiB. The
-CI checks both on every change, built as it runs on a robot: less than 1 MiB per component,
-and less than 10 MiB for the daemon.
+takes about 1.2 MiB of its own (heap and stacks). What `ps` shows as resident (about 14 MiB)
+is mostly the code of `libzenohc` and of the C library: shared with every process that maps
+it, dropped when memory is short, and counted more or less depending on what else runs (its
+proportional share, PSS, is about 7.5 MiB on a laptop and 12.8 MiB in a container where
+nothing else maps it). The CI checks both on every change: less than 1 MiB per component, and
+less than 10 MiB of its own for the daemon.

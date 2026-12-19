@@ -14,6 +14,16 @@ license = "Apache-2.0"
 authors = ["Francisco Martín Rico <fmrico@gmail.com>"]
 repository = "https://github.com/crom-robotics/CROM"
 
+# The crates of CROM as the others depend on them: by path here, and with the version
+# crates.io asks for (the same as the workspace's: bump both together).
+[workspace.dependencies]
+crom = { path = "crates/crom", version = "0.0.1" }
+crom-core = { path = "crates/crom-core", version = "0.0.1" }
+crom-formats = { path = "crates/crom-formats", version = "0.0.1" }
+crom-idl = { path = "crates/crom-idl", version = "0.0.1" }
+crom-shm = { path = "crates/crom-shm", version = "0.0.1" }
+crom-zenoh = { path = "crates/crom-zenoh", version = "0.0.1" }
+
 [workspace.lints.rust]
 missing_docs = "warn"
 unsafe_op_in_unsafe_fn = "deny"

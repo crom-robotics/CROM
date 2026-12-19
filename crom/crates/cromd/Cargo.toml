@@ -11,11 +11,11 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-crom = { path = "../crom" }
-crom-core = { path = "../crom-core" }
-crom-idl = { path = "../crom-idl" }
-crom-shm = { path = "../crom-shm" }
-crom-zenoh = { path = "../crom-zenoh" }
+crom.workspace = true
+crom-core.workspace = true
+crom-idl.workspace = true
+crom-shm.workspace = true
+crom-zenoh.workspace = true
 
 [dev-dependencies]
-crom = { path = "../crom" }
+crom.workspace = true

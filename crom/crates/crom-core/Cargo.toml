@@ -11,5 +11,5 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-crom-idl = { path = "../crom-idl" }
-crom-shm = { path = "../crom-shm" }
+crom-idl.workspace = true
+crom-shm.workspace = true

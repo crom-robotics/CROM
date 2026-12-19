@@ -14,8 +14,8 @@ links = "crom_zenoh_shim"
 workspace = true
 
 [dependencies]
-crom-idl = { path = "../crom-idl" }
-crom-core = { path = "../crom-core" }
+crom-idl.workspace = true
+crom-core.workspace = true
 
 [features]
 default = ["zenohc"]

@@ -11,9 +11,9 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-crom-core = { path = "../crom-core" }
-crom-idl = { path = "../crom-idl" }
-crom-shm = { path = "../crom-shm" }
+crom-core.workspace = true
+crom-idl.workspace = true
+crom-shm.workspace = true
 
 [dev-dependencies]
 # Only to count the system calls of the data path (tests/no_syscalls.rs).
