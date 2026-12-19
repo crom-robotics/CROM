@@ -27,6 +27,7 @@ system: kobuki_nav
 domain: 7
 start_timeout: 20
 environment: robot
+build_on: robot
 build: [kobuki_driver]
 machines:
   kobuki:
@@ -41,11 +42,53 @@ machines:
         after: driver
 ";
 
+// The same system, its packages built here and sent ready to run.
+const SYSTEM_HERE: &str = "\
+system: kobuki_nav
+domain: 7
+start_timeout: 20
+environment: robot
+build: [kobuki_driver]
+machines:
+  kobuki:
+    ssh: crom@kobuki.fake
+    platform: linux-64
+    root: ~/crom
+    processes:
+      driver:
+        run: kobuki_ros_node
+";
+
+const PIXI_TOML: &str = "[workspace]\nchannels = [\"https://prefix.dev/robostack-jazzy\", \"conda-forge\"]\n";
+
+// pixi: builds a package into a .conda named as conda names it, lists what the user asked
+// for, solves (a lock of what it was given), indexes nothing; what it is asked, written down.
+const PIXI: &str = r##"#!/bin/bash
+echo "$*" >> "$FAKE_LOG"
+case "$1" in
+  build)
+    path=""; out=""
+    while [ $# -gt 0 ]; do case "$1" in --path) path=$2; shift 2 ;; --output-dir) out=$2; shift 2 ;; *) shift ;; esac; done
+    name=$(basename "$path"); echo "$name" > "$out/ros-jazzy-${name//_/-}-1.0.0-h0_0.conda" ;;
+  list) echo '[{"name":"ros-jazzy-ros-base","version":"0.11.0","kind":"conda"},{"name":"pip","version":"24","kind":"pypi"}]' ;;
+  lock) m=""; while [ $# -gt 0 ]; do case "$1" in --manifest-path) m=$2; shift 2 ;; *) shift ;; esac; done
+    sha256sum "$m" > "$(dirname "$m")/pixi.lock" ;;
+esac
+exit 0
+"##;
+
+// pixi-unpack, as the machine runs it: an environment with nothing but its activation.
+const PIXI_UNPACK: &str = r##"#!/bin/bash
+dir=""
+while [ $# -gt 0 ]; do case "$1" in -o) dir=$2; shift 2 ;; *) shift ;; esac; done
+mkdir -p "$dir"; echo "# environment" > "$dir/activate.sh"
+"##;
+
 // ssh: its options and destination dropped, what is left run here as the machine would.
 const SSH: &str = r#"#!/bin/bash
 while [ $# -gt 0 ]; do
   case "$1" in
-    -o|-p) shift 2 ;;
+    -o|-p|-l|-i|-F) shift 2 ;;
     -G) echo "hostname kobuki.fake"; exit 0 ;;
     -*) shift ;;
     *) break ;;
@@ -79,6 +122,46 @@ esac
 exit 0
 "#;
 
+// pixi-pack: a pack that, run on the machine, makes an environment with a colcon (that fails
+// while .build_fails is in the home there) and a cmake.
+const PIXI_PACK: &str = r##"#!/bin/bash
+[ "$1" = --version ] && { echo "pixi-pack 0.0.9"; exit 0; }
+out=""; executable=no
+while [ $# -gt 0 ]; do
+  case "$1" in --output-file) out=$2; shift 2 ;; --create-executable) executable=yes; shift ;; *) shift ;; esac
+done
+echo "packed" >> "$(dirname "$out")/../packs.log"
+[ $executable = no ] && { echo "a tar" > "$out"; exit 0; }
+cat > "$out" <<'PACK'
+#!/bin/bash
+dir=""
+while [ $# -gt 0 ]; do case "$1" in -o) dir=$2; shift 2 ;; *) shift ;; esac; done
+mkdir -p "$dir/bin"
+printf '#!/bin/bash\n[ -f "$HOME/.build_fails" ] && { echo "error: kobuki_driver does not build"; exit 1; }\nmkdir -p install; echo "# setup" > install/setup.bash\n' > "$dir/bin/colcon"
+printf '#!/bin/bash\n' > "$dir/bin/cmake"
+printf '#!/bin/bash\necho "$*" >> "$HOME/crom.log"\n' > "$dir/bin/crom"
+chmod +x "$dir/bin/colcon" "$dir/bin/cmake" "$dir/bin/crom"
+echo "export PATH=\"$dir/bin:\$PATH\"" > "$dir/activate.sh"
+PACK
+chmod +x "$out"
+"##;
+
+// The lock of the workspace: environment robot, one package, as the SBOM reads it.
+const LOCK: &str = "version: 6
+environments:
+  robot:
+    channels:
+    - url: https://conda.anaconda.org/conda-forge/
+    packages:
+      linux-64:
+      - conda: https://conda.anaconda.org/conda-forge/linux-64/zlib-1.3.1-h4ab18f5_1.conda
+packages:
+- conda: https://conda.anaconda.org/conda-forge/linux-64/zlib-1.3.1-h4ab18f5_1.conda
+  sha256: 57bdd289a9b2bd1f5ea7e9b5b5b0c1f2e8e5b6c5f8f3a3a2d2e0f3b1a8e7d6c5
+  md5: 57aa7f1b4b3a1b8e5c2d9f0e6a7b8c9d
+  license: Zlib
+";
+
 const JOURNALCTL: &str = "#!/bin/bash\necho \"journal of $*\"\n";
 
 // loginctl: the user lingers, unless .no_systemd says this machine has no systemd for it.
@@ -90,6 +173,10 @@ struct Machine {
 
 impl Machine {
     fn new() -> Self {
+        Self::with(SYSTEM)
+    }
+
+    fn with(system: &str) -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         let n = N.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("crom-deploy-machine-{}-{n}", std::process::id()));
@@ -99,13 +186,27 @@ impl Machine {
             ("home/bin/systemctl", SYSTEMCTL),
             ("home/bin/journalctl", JOURNALCTL),
             ("home/bin/loginctl", LOGINCTL),
+            ("here/pixi-pack", PIXI_PACK),
+            ("here/pixi", PIXI),
+            // Fetched once and kept: here, so that it is not fetched.
+            ("ws/build/crom_deploy/tools/pixi-unpack-x86_64-unknown-linux-musl-0.0.9", PIXI_UNPACK),
         ] {
             let path = dir.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, text).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        std::fs::write(dir.join("crom_system.yaml"), SYSTEM).unwrap();
+        // The workspace deployed from, apart from the machine and this computer's home.
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(ws.join("src/kobuki_driver")).unwrap();
+        std::fs::write(ws.join("crom_system.yaml"), system).unwrap();
+        std::fs::write(ws.join("pixi.toml"), PIXI_TOML).unwrap();
+        std::fs::create_dir_all(ws.join("src/kobuki_msgs")).unwrap();
+        std::fs::write(ws.join("src/kobuki_msgs/package.xml"), "<package><name>kobuki_msgs</name></package>\n")
+            .unwrap();
+        std::fs::write(ws.join("pixi.lock"), LOCK).unwrap();
+        let driver = "<package><name>kobuki_driver</name><depend>kobuki_msgs</depend></package>\n";
+        std::fs::write(ws.join("src/kobuki_driver/package.xml"), driver).unwrap();
         Machine { dir }
     }
 
@@ -149,10 +250,17 @@ impl Machine {
         let path = format!("{}:{}", self.dir.join("here").display(), std::env::var("PATH").unwrap_or_default());
         let out = Command::new(env!("CARGO_BIN_EXE_crom"))
             .args(words.split_whitespace())
-            .args(["--file", &self.dir.join("crom_system.yaml").display().to_string()])
-            .current_dir(&self.dir)
+            .args(["--file", &self.dir.join("ws/crom_system.yaml").display().to_string()])
+            .current_dir(self.dir.join("ws"))
             .env("PATH", path)
             .env("FAKE_HOME", self.home())
+            .env("FAKE_LOG", self.dir.join("pixi.log"))
+            // This computer's own files (the authority that signs, the routers it knows) in the test.
+            .env("HOME", self.dir.join("local"))
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("CROM_SECURITY_DIR")
+            .env_remove("CROM_ROUTERS_FILE")
             .env_remove("CROM_SSH_OPTIONS")
             .output()
             .unwrap();
@@ -296,7 +404,7 @@ fn the_doctor_examines_the_machine_through_ssh_and_a_deploy_stops_where_it_finds
     assert!(user.is_empty() || said.contains(&format!("as {user}")), "{said}");
     let said = m.refuses("deploy", "kobuki is not ready: fix what `crom doctor` says first");
     assert!(said.contains("deploying kobuki_nav to kobuki (crom@kobuki.fake)"), "{said}");
-    assert!(said.contains("[1/8] checking the machine ... not ready"), "{said}");
+    assert!(said.contains("[1/7] checking the machine ... not ready"), "{said}");
     assert!(!exists(&m.root().join("releases")), "nothing sent: {said}");
     // A machine that cannot be reached: said, nothing else tried.
     std::fs::write(
@@ -305,4 +413,162 @@ fn the_doctor_examines_the_machine_through_ssh_and_a_deploy_stops_where_it_finds
     )
     .unwrap();
     m.refuses("deploy status", "refused");
+}
+
+// Whether the machine is ready apart from what this test makes of it (the kernel, /dev/shm
+// and the clock are of the computer that runs it); said when not.
+fn ready(m: &Machine) -> bool {
+    let (ok, said) = m.crom("doctor");
+    if !ok {
+        eprintln!("this computer is not a machine ready for a deploy; not tried:\n{said}");
+    }
+    ok && which("openssl") && which("rsync")
+}
+
+fn which(tool: &str) -> bool {
+    Command::new("sh").args(["-c", &format!("command -v {tool}")]).output().is_ok_and(|o| o.status.success())
+}
+
+#[test]
+fn a_whole_deploy_sends_builds_signs_starts_and_keeps_its_releases() {
+    let m = Machine::new();
+    if !ready(&m) {
+        return;
+    }
+    let said = m.says(
+        "deploy",
+        &[
+            "deploying kobuki_nav to kobuki (crom@kobuki.fake)",
+            "[1/7] checking the machine ... ready",
+            "[2/7] packing environment 'robot' for linux-64 ... packed",
+            "sending the environment ... sent and unpacked",
+            "sending the sources ... sent",
+            "building release 1 on the machine ... built",
+            "writing the release ... release 1 is ready, signed",
+            "[7/7] starting release 1 ... up: every process ran for 5 s",
+            "release 1 of kobuki_nav is on kobuki",
+        ],
+    );
+    assert!(!said.contains("        warn "), "{said}");
+    let release = m.root().join("releases/1");
+    assert_eq!(m.current(), "releases/1");
+    for file in [
+        ".good",
+        "release.txt",
+        "sbom.spdx.json",
+        "install/setup.bash",
+        "src/crom_system.yaml",
+        "src/src/kobuki_driver/package.xml",
+    ] {
+        assert!(exists(&release.join(file)), "{file} in the release");
+    }
+    assert!(exists(&m.root().join("trust/ca.pem")), "the machine trusts the authority from now on");
+    assert!(!exists(&m.root().join("deploying")), "the lock is given back");
+    // Its router is written down here: this computer sees it from now on.
+    let routers = std::fs::read_to_string(m.dir.join("local/.config/crom/routers")).unwrap_or_default();
+    assert_eq!(routers, "7 tcp/kobuki.fake:7447 kobuki\n");
+    m.says("deploy status", &["release 1, from", "signature: valid, by the authority it trusts", "1 good, current"]);
+
+    // Again: the environment is there and the pack is kept, only the sources go.
+    let said =
+        m.says("deploy", &["already packed", "sending the environment ... already there", "release 2 of kobuki_nav"]);
+    assert_eq!(
+        std::fs::read_to_string(m.dir.join("ws/build/crom_deploy/packs.log")).unwrap().lines().count(),
+        1,
+        "{said}"
+    );
+    assert_eq!(m.current(), "releases/2");
+
+    // A build that fails: said with its last lines, the release set apart, the old one runs on.
+    std::fs::write(m.home().join(".build_fails"), "").unwrap();
+    let said = m.refuses("deploy", "the build failed on kobuki; its last lines:");
+    assert!(said.contains("kobuki_driver does not build"), "{said}");
+    assert_eq!(m.current(), "releases/2");
+    let failed = std::fs::read_dir(m.root().join("releases")).unwrap().filter_map(Result::ok);
+    assert!(failed.into_iter().any(|e| e.file_name().to_string_lossy().starts_with("3-failed-")));
+    std::fs::remove_file(m.home().join(".build_fails")).unwrap();
+
+    // One that does not come up: back to the good one before it, which runs again.
+    std::fs::write(m.home().join(".failing"), "crom-kobuki_nav-lidar.service").unwrap();
+    let said = m.refuses("deploy", "did not come up: crom-kobuki_nav-lidar.service failed or was started again");
+    assert!(said.contains("went back to release 2, which runs again"), "{said}");
+    assert_eq!(m.current(), "releases/2");
+    assert!(!exists(&m.root().join("deploying")), "the lock is given back after a failure too");
+}
+
+#[test]
+fn built_here_only_what_changed_is_built_again_and_sent_ready_to_run() {
+    let m = Machine::with(SYSTEM_HERE);
+    if !ready(&m) {
+        return;
+    }
+    let pixi = || std::fs::read_to_string(m.dir.join("pixi.log")).unwrap_or_default();
+    m.says(
+        "deploy",
+        &[
+            "[2/8] building the packages here for linux-64 ... 2 conda packages, 2 built again",
+            "[3/8] packing environment 'robot' with them ... packed",
+            "[4/8] sending the environment ... sent and unpacked",
+            "[6/8] putting release 1 together ... together",
+            "release 1 of kobuki_nav is on kobuki",
+        ],
+    );
+    let built: Vec<String> = pixi().lines().filter(|l| l.starts_with("build")).map(str::to_string).collect();
+    assert_eq!(built.len(), 2, "{built:?}");
+    assert!(built[0].contains("manifests/kobuki_msgs") && built[1].contains("manifests/kobuki_driver"), "in order");
+    assert!(exists(&m.root().join("tools/pixi-unpack")), "the unpacker went once");
+    assert!(
+        exists(&m.root().join("releases/1/env/activate.sh"))
+            && exists(&m.root().join("releases/1/src/crom_system.yaml"))
+    );
+    let manifest =
+        std::fs::read_to_string(m.dir.join("ws/build/crom_deploy/packages/pack/linux-64/pixi.toml")).unwrap();
+    assert!(
+        manifest.contains("ros-jazzy-ros-base = \"==0.11.0\"") && manifest.contains("ros-jazzy-kobuki-driver = \"*\""),
+        "{manifest}"
+    );
+    assert!(!manifest.contains("pip"), "only conda packages: {manifest}");
+
+    // Nothing changed: nothing built, the same pack, nothing sent but the sources.
+    m.says(
+        "deploy",
+        &["2 conda packages, 0 built again", "already packed", "sending the environment ... already there"],
+    );
+    assert_eq!(pixi().lines().filter(|l| l.starts_with("build")).count(), 4, "pixi is asked, its cache keeps them");
+
+    // A message changes: it and what depends on it are built again.
+    std::fs::write(m.dir.join("ws/src/kobuki_msgs/Status.msg"), "uint8 battery\n").unwrap();
+    m.says("deploy", &["2 conda packages, 2 built again", "release 3 of kobuki_nav is on kobuki"]);
+    assert_eq!(m.current(), "releases/3");
+}
+
+#[test]
+fn a_secured_system_takes_its_certificates_and_who_may_do_what() {
+    let secured = SYSTEM.replace(
+        "machines:\n",
+        "security: on\naccess:\n  laptop:\n    publish: [/goal_pose]\n    subscribe: [/odom]\nmachines:\n",
+    );
+    let m = Machine::with(&secured);
+    if !ready(&m) {
+        return;
+    }
+    m.says("deploy", &["release 1 is ready, signed", "release 1 of kobuki_nav is on kobuki"]);
+    let security = m.root().join("releases/1/security");
+    for file in ["ca.pem", "machine.pem", "machine.key", "access.json5", "access.txt"] {
+        assert!(exists(&security.join(file)), "{file} in the release");
+    }
+    let mode = |f: &str| std::fs::metadata(security.join(f)).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(""), mode("machine.key")), (0o700, 0o600), "only for its user");
+    let rules = std::fs::read_to_string(security.join("access.txt")).unwrap();
+    assert!(rules.contains("laptop") && rules.contains("/goal_pose"), "{rules}");
+    // The configurations are made there, by the crom of the release.
+    let asked = std::fs::read_to_string(m.home().join("crom.log")).unwrap_or_default();
+    assert!(asked.contains("security enable"), "{asked}");
+    // Here, the authority and the certificate of the machine, kept for the next release.
+    let mine = m.dir.join("local/.config/crom/security");
+    assert!(exists(&mine.join("ca.pem")) && exists(&mine.join("ca.key")), "the authority of this user");
+    let again = m.says("deploy", &["release 2 of kobuki_nav is on kobuki"]);
+    let first = std::fs::read(security.join("machine.pem")).unwrap();
+    let second = std::fs::read(m.root().join("releases/2/security/machine.pem")).unwrap();
+    assert_eq!(first, second, "the same certificate for the same machine: {again}");
 }
