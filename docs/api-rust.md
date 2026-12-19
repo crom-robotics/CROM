@@ -793,6 +793,38 @@ topic echo` prints it. The registry reads the installed definitions, or others
 alone, and are what the other languages get. `type_info` in `crom_examples` is a complete
 program.
 
+## The formats of CROM: `crom-formats`
+
+The files CROM writes and reads, as a library for tools of your own, with no command line
+in between:
+
+```rust
+use crom_formats::{blackbox, mcap, trace};
+
+let info = mcap::info("run.mcap")?;                       // topics, messages, first and last
+mcap::read_file("run.mcap", |record| { /* Schema, Channel, Message */ Ok(ControlFlow::Continue(())) })?;
+let mut bag = mcap::BagWriter::new(std::fs::File::create("out.mcap")?, "my tool")?;
+
+let yaets = trace::to_yaets(&spans);                      // spans from crom::traces::collect
+let perfetto = trace::to_perfetto(&spans);                // ui.perfetto.dev opens it
+
+for r in blackbox::records(&domain) { /* on disk, then in the ring */ }
+```
+
+- **`mcap`**: recordings in MCAP with the profile of ROS 2, as `ros2 bag` writes them by
+  default: `BagWriter` (channels, messages, the summary `ros2 bag info` reads), `read_records`
+  / `read_file` record by record (a reader may stop early), and `info`. A file cut short (a
+  recorder that died) is read as far as it goes, and `info.complete` says so.
+- **`trace`**: execution traces as YAETS (`name start end` per line, both ways) and as the
+  JSON trace events of Perfetto and Chrome; `keep_last` keeps the last seconds.
+- **`blackbox`**: the records of the black box as they are kept on disk (`encode`, `decode`,
+  `read_all`: framed, each with its CRC, so one cut by a power loss is skipped), and
+  `records(domain)`: what a domain holds, on disk and in its ring. `crom::blackbox::Ring`
+  reads the ring of a domain and follows it (`read_from`, `wait_important`); reading never
+  turns the box on.
+
+These are what `crom bag`, `crom trace` and `crom blackbox` use.
+
 ## The shared memory of a domain: `crom::inspect`
 
 ```rust

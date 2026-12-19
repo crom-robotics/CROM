@@ -296,7 +296,7 @@ fn run() -> Result<(), String> {
         }
         Command::Clock => print!("{}", crom_cli::clock_report(&domain)?),
         Command::ClockPin(pin) => print!("{}", crom_cli::clock_pin(&domain, pin.as_deref())?),
-        Command::BagInfo { file } => print!("{}", crom_cli::bag::info(&file)?.report(&file)),
+        Command::BagInfo { file } => print!("{}", crom_cli::bag::report(&crom_cli::bag::info(&file)?, &file)),
         Command::BagRecord { out, topics, all, duration } => {
             use crom_cli::bag;
             let now = crom_shm::system_now_ns();

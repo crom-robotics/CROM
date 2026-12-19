@@ -444,6 +444,89 @@ pub mod disk {
     }
 }
 
+/// A record as the black box keeps it: what it is, who wrote it, when, and its bytes.
+pub use crom_shm::boxring::Record;
+
+/// The ring of the black box of a domain, read (D-125): what a tool needs to show what
+/// happened and to follow what comes, without writing to it.
+pub struct Ring(crom_shm::blackbox::BoxRing);
+
+impl Ring {
+    /// Whether the domain has a ring now: its box is on in some process.
+    pub fn exists(domain: &Domain) -> bool {
+        crom_shm::blackbox::BoxRing::exists(domain.shm_dir())
+    }
+
+    /// The ring of `domain`, if there is one: reading never makes it (that would turn the
+    /// box on). `None` when the box is off.
+    pub fn open(domain: &Domain) -> Result<Option<Ring>, crate::Error> {
+        if !Ring::exists(domain) {
+            return Ok(None);
+        }
+        crom_shm::blackbox::BoxRing::open(domain.shm_dir(), 0).map(|r| Some(Ring(r))).map_err(crate::Error::Shm)
+    }
+
+    /// Removes the ring of `domain` (the box is turned off): what is on disk stays.
+    pub fn remove(domain: &Domain) -> std::io::Result<()> {
+        crom_shm::blackbox::BoxRing::remove(domain.shm_dir())
+    }
+
+    /// Where the next record will be written.
+    pub fn end(&self) -> u64 {
+        self.0.cursor()
+    }
+
+    /// Up to where the daemon has the ring on disk.
+    pub fn archived(&self) -> u64 {
+        self.0.archived()
+    }
+
+    /// The good records from `at` on, and where they end: what was overwritten or damaged
+    /// is skipped.
+    pub fn read_from(&self, mut at: u64) -> (Vec<Record>, u64) {
+        use crom_shm::boxring::Read;
+        let ring = &self.0;
+        let mut out = Vec::new();
+        loop {
+            match ring.read(at) {
+                Read::Good(r, next) => {
+                    out.push(r);
+                    at = next;
+                }
+                Read::NotYet if at < ring.cursor() => match ring.resync(at + 1) {
+                    Some(next) => at = next,
+                    None => return (out, at),
+                },
+                Read::NotYet => return (out, at),
+                Read::Bad => match ring.resync(at) {
+                    Some(next) => at = next,
+                    None => return (out, ring.cursor()),
+                },
+            }
+        }
+    }
+
+    /// How many important records (a warning or worse) were written: what to wait on.
+    pub fn important(&self) -> u32 {
+        self.0.important()
+    }
+
+    /// Sleeps until an important record comes after `seen`, at most `timeout`.
+    pub fn wait_important(&self, seen: u32, timeout: std::time::Duration) {
+        self.0.wait_important(seen, timeout);
+    }
+}
+
+/// Everything the black box of `domain` holds: what is on disk, then what the ring has that
+/// is not on disk yet.
+pub fn records(domain: &Domain) -> Vec<Record> {
+    let mut records = disk::read_all(&disk::dir(domain));
+    if let Ok(Some(ring)) = Ring::open(domain) {
+        records.extend(ring.read_from(ring.archived()).0);
+    }
+    records
+}
+
 impl crom_core::table::DomainTable for Settings {
     const KIND: &'static str = "blackbox";
     fn path(domain: &Domain) -> PathBuf {

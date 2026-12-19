@@ -447,7 +447,7 @@ fn what_is_published_is_recorded_and_played_back() {
     let shared = info.topics.iter().find(|x| x.topic == "/shared").unwrap();
     assert_eq!((shared.ros_type.as_str(), shared.encoding.as_str(), shared.messages), ("t/msg/Text", "cdr", 120));
     assert_eq!(shared.qos, Qos::default());
-    let printed = info.report(&file);
+    let printed = bag::report(&info, &file);
     assert!(printed.contains("Messages:  190\n"), "{printed}");
     assert!(printed.contains("/shared  t/msg/Text  120\n"), "{printed}");
     assert!(!printed.contains("Cut short"), "{printed}");
@@ -835,7 +835,7 @@ fn a_recording_that_was_cut_short_is_still_played() {
     let info = bag::info(&file).unwrap();
     assert!(!info.complete);
     assert!(info.messages > 0 && info.messages < 21, "{info:?}");
-    assert!(info.report(&file).contains("Cut short"), "{}", info.report(&file));
+    assert!(bag::report(&info, &file).contains("Cut short"), "{}", bag::report(&info, &file));
     // An empty file with a name is not a recording.
     std::fs::write(t.file("empty.mcap"), "").unwrap();
     assert!(bag::info(&t.file("empty.mcap")).unwrap_err().contains("not an MCAP file"));

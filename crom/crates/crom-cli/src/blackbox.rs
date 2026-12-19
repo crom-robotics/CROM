@@ -18,10 +18,9 @@
 use crate::json::Value;
 use crate::views::Answer as _;
 use crom::blackbox::{disk, Entry, Kind};
+use crom::blackbox::{Record, Ring};
 use crom::DomainTable as _;
 use crom::{Domain, Level};
-use crom_shm::blackbox::BoxRing;
-use crom_shm::boxring::{Read, Record};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -75,41 +74,12 @@ fn now_ns() -> i64 {
 
 // Whether the box of `domain` is on now (declared, or a ring a process opened).
 fn on(domain: &Domain) -> bool {
-    domain.blackbox_settings().exists() || BoxRing::exists(domain.shm_dir())
+    domain.blackbox_settings().exists() || Ring::exists(domain)
 }
 
 // Everything kept on disk, then what the ring holds that is not on disk yet.
 fn all(domain: &Domain) -> Vec<Record> {
-    let mut records = disk::read_all(&disk::dir(domain));
-    if BoxRing::exists(domain.shm_dir()) {
-        if let Ok(ring) = BoxRing::open(domain.shm_dir(), 0) {
-            let (records_from, _) = ring_from(&ring, ring.archived());
-            records.extend(records_from);
-        }
-    }
-    records
-}
-
-// The good records of the ring from `at` on, and where it ends.
-fn ring_from(ring: &BoxRing, mut at: u64) -> (Vec<Record>, u64) {
-    let mut out = Vec::new();
-    loop {
-        match ring.read(at) {
-            Read::Good(r, next) => {
-                out.push(r);
-                at = next;
-            }
-            Read::NotYet if at < ring.cursor() => match ring.resync(at + 1) {
-                Some(next) => at = next,
-                None => return (out, at),
-            },
-            Read::NotYet => return (out, at),
-            Read::Bad => match ring.resync(at) {
-                Some(next) => at = next,
-                None => return (out, ring.cursor()),
-            },
-        }
-    }
+    crom::blackbox::records(domain)
 }
 
 /// One event in words: `<date time> [LEVEL] [who] <kind>: <text>`.
@@ -182,7 +152,7 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
                 return Err("the system is sealed with its black box on: it cannot be turned off".into());
             }
             let _ = std::fs::remove_file(domain.blackbox_settings());
-            BoxRing::remove(domain.shm_dir()).map_err(|e| e.to_string())?;
+            Ring::remove(domain).map_err(|e| e.to_string())?;
             crom::daemon::tell(domain);
             Ok(format!("the black box is off; what it kept stays in {}\n", disk::dir(domain).display()))
         }
@@ -327,15 +297,15 @@ fn who() -> String {
 fn follow_ring(domain: &Domain) -> Result<String, String> {
     use std::io::Write;
     let ring = loop {
-        if BoxRing::exists(domain.shm_dir()) {
-            break BoxRing::open(domain.shm_dir(), 0).map_err(|e| e.to_string())?;
+        if let Some(ring) = Ring::open(domain).map_err(|e| e.to_string())? {
+            break ring;
         }
         std::thread::sleep(Duration::from_millis(500));
     };
-    let mut at = ring.cursor();
+    let mut at = ring.end();
     loop {
         let seen = ring.important();
-        let (records, next) = ring_from(&ring, at);
+        let (records, next) = ring.read_from(at);
         at = next;
         let mut out = std::io::stdout().lock();
         for r in &records {
