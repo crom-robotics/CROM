@@ -2443,3 +2443,25 @@ def test_the_answers_of_crom_are_read_as_their_json(domain):
     for _ in range(2):
         out.set(String(data='again'))
         assert watch.look()['version'] >= 1
+
+
+# D-94, D-125: ports by the name of their type, with CDR bytes.
+def test_generic_ports_carry_the_bytes_of_any_type(domain):
+    component = domain.component('bridge')
+    typed_out = component.connect_out(String, '/typed')
+    raw_in = component.connect_generic('/typed', 'std_msgs/msg/String')
+    assert raw_in.type == 'std_msgs/msg/String' and raw_in.topic == '/typed'
+    typed_out.set(String(data='hola'))
+    taken = raw_in.drain()
+    assert len(taken) == 1 and String.decode(taken[0][0]).data == 'hola' and taken[0][1].seq == 1
+    raw_out = component.connect_out_generic('/raw', 'std_msgs/msg/String')
+    typed_in = component.connect(String, '/raw')
+    assert raw_out.set(String(data='adios').encode()) == 1
+    assert typed_in.get().data == 'adios'
+    for bad in (b'', b'\x00\x00\x00\x00abc', b'xy'):
+        with pytest.raises(crom.Error) as caught:
+            raw_out.set(bad)
+        assert caught.value.status == crom.Status.ARGUMENT
+    assert status_of(component.connect_generic, '/x', 'no_such_pkg/msg/Nothing') == crom.Status.TYPE
+    assert status_of(component.connect_generic, '/typed', 'std_msgs/msg/Empty') == crom.Status.TYPE_MISMATCH
+    assert not raw_in.wait(0.05), 'nothing new'

@@ -331,11 +331,11 @@ impl Live for System {
     }
 
     fn types(&self) -> Vec<String> {
-        crate::installed_types(&crom_idl::ShareDirs::from_env())
+        crate::installed_types(&crom::types::ShareDirs::from_env())
     }
 
     fn packages(&self) -> Vec<String> {
-        let mut out: Vec<String> = crate::installed_interfaces(&crom_idl::ShareDirs::from_env())
+        let mut out: Vec<String> = crate::installed_interfaces(&crom::types::ShareDirs::from_env())
             .into_iter()
             .filter_map(|t| t.split('/').next().map(str::to_string))
             .collect();

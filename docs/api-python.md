@@ -549,6 +549,19 @@ still being made, or `'superseded'`); `wait(seconds)` outside a step. A step rea
 `component.mode_epoch()` outside. Failures are `crom.Error`
 with `crom.Status.MODE`. Example: `mode_manager_py`.
 
+## Topics by the name of their type: CDR bytes
+
+```python
+scan = component.connect_generic('/scan', 'sensor_msgs/msg/LaserScan')
+copy = component.connect_out_generic('/scan_copy', 'sensor_msgs/msg/LaserScan')
+for data, info in scan.drain():      # bytes, header included
+    copy.set(data)
+```
+
+For a bridge or a recorder: any type installed, without a class for it. `set` refuses bytes that
+do not start with a little-endian CDR header. `wait(timeout)` sleeps until something new is
+there, outside a step. `raw_relay_py` in `crom_examples` is a complete program.
+
 ## The system as `crom` sees it
 
 ```python

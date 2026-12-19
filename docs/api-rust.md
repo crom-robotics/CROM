@@ -724,6 +724,20 @@ let changed = top.look()?;
 What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. `crom::system::View` is the picture they are made from, and `crom::picture` names
 everything in it.
 
+## The types of messages: `crom::types`
+
+```rust
+let installed = crom::types::installed_types(&crom::types::ShareDirs::from_env());
+let mut registry = crom::types::Registry::new(crom::types::ShareDirs::from_env());
+let text = crom::types::definition(&mut registry, "sensor_msgs/msg/LaserScan");   // as ros2 bag keeps it
+let shown = crom::types::format_message(&mut registry, "std_msgs/msg/String", &value)?; // as topic echo
+```
+
+What `crom topic echo`, `crom bag` and the completion of names use: the types installed, the
+text of a definition with the types it contains (what MCAP keeps), and a message as `ros2
+topic echo` prints it. The registry reads the installed definitions, or others
+(`MemorySource`). Its hash and fields are in `crom::describe_type`.
+
 ## The shared memory of a domain: `crom::inspect`
 
 ```rust

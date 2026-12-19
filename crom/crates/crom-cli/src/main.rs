@@ -14,12 +14,12 @@
 
 //! The `crom` command.
 
+use crom::types::{Registry, ShareDirs};
 use crom::{Component, Domain};
 use crom_cli::views::Answer as _;
 use crom_cli::{
     monitor, node_list, parse, topic_echo, topic_hz, topic_info, topic_list, Command, GraphMode, TraceAction, View,
 };
-use crom_idl::{Registry, ShareDirs};
 use std::io::Write;
 use std::time::Duration;
 

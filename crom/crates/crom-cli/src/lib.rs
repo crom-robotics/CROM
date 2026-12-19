@@ -24,8 +24,9 @@ use crom::names::node_fqn;
 use crom::picture::{Direction, EndpointRecord};
 pub use crom::system::refused_by;
 use crom::system::{records, topic_records};
-use crom::{Component, Domain, Options, SampleInfo, Value};
-use crom_idl::{Arity, BaseType, Registry, Source};
+pub use crom::types::{format_message, installed_interfaces, installed_types};
+use crom::types::{Registry, Source};
+use crom::{Component, Domain, Options, SampleInfo};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
@@ -62,9 +63,6 @@ use views::Answer as _;
 pub fn usage() -> String {
     grammar::usage()
 }
-
-/// Largest sequence printed in full by `topic echo`.
-const MAX_ITEMS: usize = 16;
 
 /// `crom node list`: the components of this machine and, with cromd running, the nodes outside it.
 pub fn node_list(domain: &Domain) -> Result<String, String> {
@@ -108,78 +106,6 @@ fn resolve_type(domain: &Domain, topic: &str, given: Option<&str>) -> Result<(St
         (Some(t), _) => Ok((t.to_string(), capacity)),
         (None, Some((t, _))) => Ok((t, capacity)),
         (None, None) => Err(format!("nobody in this domain declares '{topic}': give its type")),
-    }
-}
-
-/// Prints a message in the style of `ros2 topic echo`.
-pub fn format_message<S: Source>(registry: &mut Registry<S>, ros_type: &str, value: &Value) -> Result<String, String> {
-    let mut out = String::new();
-    write_struct(registry, ros_type, value, 0, &mut out)?;
-    Ok(out)
-}
-
-fn write_struct<S: Source>(
-    registry: &mut Registry<S>,
-    ros_type: &str,
-    value: &Value,
-    depth: usize,
-    out: &mut String,
-) -> Result<(), String> {
-    let spec = registry.spec(ros_type).map_err(|e| e.to_string())?.clone();
-    let Value::Struct(values) = value else { return Err(format!("{ros_type}: not a structure")) };
-    let pad = "  ".repeat(depth);
-    for (field, v) in spec.fields.iter().zip(values) {
-        match (&field.ty.base, &field.ty.arity, v) {
-            (BaseType::Nested(nested), Arity::Single, v) => {
-                let _ = writeln!(out, "{pad}{}:", field.name);
-                write_struct(registry, nested, v, depth + 1, out)?;
-            }
-            (BaseType::Nested(nested), _, Value::List(items)) => {
-                if items.is_empty() {
-                    let _ = writeln!(out, "{pad}{}: []", field.name);
-                    continue;
-                }
-                let _ = writeln!(out, "{pad}{}:", field.name);
-                for item in items.iter().take(MAX_ITEMS) {
-                    // First line of each element starts with "- ".
-                    let mut block = String::new();
-                    write_struct(registry, nested, item, depth + 1, &mut block)?;
-                    let marker = format!("{pad}- ");
-                    out.push_str(&block.replacen(&"  ".repeat(depth + 1), &marker, 1));
-                }
-                if items.len() > MAX_ITEMS {
-                    let _ = writeln!(out, "{pad}# ... {} elements in total", items.len());
-                }
-            }
-            (_, _, v) => {
-                let _ = writeln!(out, "{pad}{}: {}", field.name, scalar(v));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn scalar(v: &Value) -> String {
-    let list = |items: Vec<String>, total: usize| {
-        let more = if total > MAX_ITEMS { format!(", ... ({total} in total)") } else { String::new() };
-        format!("[{}{more}]", items.join(", "))
-    };
-    match v {
-        Value::Bool(x) => x.to_string(),
-        Value::I8(x) => x.to_string(),
-        Value::U8(x) => x.to_string(),
-        Value::I16(x) => x.to_string(),
-        Value::U16(x) => x.to_string(),
-        Value::I32(x) => x.to_string(),
-        Value::U32(x) => x.to_string(),
-        Value::I64(x) => x.to_string(),
-        Value::U64(x) => x.to_string(),
-        Value::F32(x) => format!("{x:?}"),
-        Value::F64(x) => format!("{x:?}"),
-        Value::String(s) => format!("{s:?}"),
-        Value::Bytes(b) => list(b.iter().take(MAX_ITEMS).map(u8::to_string).collect(), b.len()),
-        Value::List(l) => list(l.iter().take(MAX_ITEMS).map(scalar).collect(), l.len()),
-        Value::Struct(_) => "{...}".to_string(),
     }
 }
 
@@ -986,31 +912,6 @@ pub fn generate_ts<S: Source>(
     let path = crom_idl::ts::write_to_dir(out, crom_idl::ts::FILE, &text)
         .map_err(|e| format!("cannot write into {}: {e}", out.display()))?;
     Ok(format!("{}\n", path.display()))
-}
-
-/// Every installed interface by its own name: messages, services and actions, whole.
-pub fn installed_interfaces(dirs: &crom_idl::ShareDirs) -> Vec<String> {
-    dirs.list().iter().map(ToString::to_string).collect()
-}
-
-/// Every message-like type installed: messages, and the parts of services and actions.
-pub fn installed_types(dirs: &crom_idl::ShareDirs) -> Vec<String> {
-    let mut out = Vec::new();
-    for t in dirs.list() {
-        match t.kind {
-            crom_idl::InterfaceKind::Msg => out.push(t.to_string()),
-            crom_idl::InterfaceKind::Srv => {
-                out.push(format!("{t}_Request"));
-                out.push(format!("{t}_Response"));
-            }
-            crom_idl::InterfaceKind::Action => {
-                for part in ["Goal", "Result", "Feedback"] {
-                    out.push(format!("{t}_{part}"));
-                }
-            }
-        }
-    }
-    out
 }
 
 /// `crom lifecycle set`: asks component `node` of `domain` for `transition`, waits for

@@ -29,6 +29,7 @@ with Ada.Unchecked_Conversion;
 with Crom.Activities;
 with Crom.Activities.Guarded_States;
 with Crom.Manage;
+with Crom.Generic_Topics;
 with Crom.Bytes;
 with Crom.Modes;
 with Crom.Remote;
@@ -1915,6 +1916,38 @@ procedure Test_Api is
       end loop;
    end The_Answers_Of_Crom;
 
+   --  Ports by the name of their type, with CDR bytes (D-94, D-125).
+   procedure Generic_Ports_Carry_Bytes is
+      Node      : Crom.Component;
+      Typed_Out : Strings.Output;
+      Raw_In    : Crom.Generic_Topics.Generic_Input;
+      Raw_Out   : Crom.Generic_Topics.Generic_Output;
+      Typed_In  : Strings.Input;
+      Bytes     : Crom.Bytes.Buffer;
+      Available : Boolean;
+      Got       : Std_Msgs.String_Msg.Message;
+      Has       : Boolean;
+   begin
+      Create (Node, New_Domain, "bridge");
+      Strings.Connect (Typed_Out, Node, "/typed");
+      Crom.Generic_Topics.Connect (Raw_In, Node, "/typed", "std_msgs/msg/String");
+      Strings.Set (Typed_Out, Text ("hola"));
+      Crom.Generic_Topics.Take (Raw_In, Bytes, Available);
+      Check (Available and then Crom.Bytes.Length (Bytes) > 4, "the bytes came");
+      Crom.Generic_Topics.Take (Raw_In, Bytes, Available);
+      Check (not Available, "taken once");
+      Crom.Generic_Topics.Connect (Raw_Out, Node, "/raw", "std_msgs/msg/String");
+      Strings.Connect (Typed_In, Node, "/raw");
+      Check (Interfaces."=" (Crom.Generic_Topics.Set (Raw_Out, Crom.Bytes.To_Array (Bytes)), 1), "published");
+      Strings.Get (Typed_In, Got, Has);
+      Check (Has and then Ada.Strings.Unbounded.To_String (Got.data) = "hola", "read typed");
+      begin
+         Check (Interfaces."=" (Crom.Generic_Topics.Set (Raw_Out, (1 .. 2 => 0)), 0), "too short");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end Generic_Ports_Carry_Bytes;
+
    Refused : Natural := 0 with Atomic;
 
    type Writes_Its_Own is new Crom.Activities.Step_Handler with null record;
@@ -2372,6 +2405,7 @@ procedure Test_Api is
    procedure T34 is new Test (Parameters_Keep_Their_Type_And_Limits);
    procedure T35 is new Test (Actions_Say_What_They_Cannot_Do);
    procedure T36 is new Test (The_Answers_Of_Crom);
+   procedure T37 is new Test (Generic_Ports_Carry_Bytes);
 
    procedure T23 is new Test (Activities_Sequences_Shared_Values_And_Mailboxes);
    procedure T24 is new Test (Outputs_Belong_To_Their_Activity_And_Exceptions_Leave_Run);
@@ -2520,6 +2554,7 @@ begin
    T34 ("parameters keep their type and limits");
    T35 ("actions say what they cannot do");
    T36 ("the answers of crom, as their json");
+   T37 ("generic ports carry bytes");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

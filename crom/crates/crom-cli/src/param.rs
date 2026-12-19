@@ -18,8 +18,8 @@
 use crate::monitor::View;
 use crom::picture::Direction;
 use crom::system::GraphKind;
+use crom::types::Source;
 use crom::{Component, ParamValue};
-use crom_idl::Source;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::time::Duration;

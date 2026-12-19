@@ -55,7 +55,7 @@ __all__ = [
     'BytesView',
     'Action', 'ActionClient', 'ActionServer', 'Activity', 'clear_shutdown', 'Client', 'Component',
     'Duration', 'Time',
-    'GoalsServer', 'Outcome', 'Cycle', 'Error', 'In', 'Loop', 'Mailbox', 'MailboxReceiver',
+    'GenericIn', 'GenericOut', 'GoalsServer', 'Outcome', 'Cycle', 'Error', 'In', 'Loop', 'Mailbox', 'MailboxReceiver',
     'MailboxSender', 'Message', 'Options', 'Out', 'Param', 'Rate', 'request_shutdown', 'run',
     'RunReport', 'RunReports', 'SampleInfo', 'Sequence', 'Server', 'Service', 'Shared',
     'SharedReader', 'SharedWriter',
@@ -405,6 +405,93 @@ def _fill(buffer, capacity, user):
         return size
     except Exception:  # noqa: BLE001 - nothing may cross the C interface
         return -1
+
+
+class GenericIn(_Handle):
+    """A topic open for reading by the name of its type: its messages as CDR bytes."""
+
+    _destroy = _lib.lib.crom_in_destroy
+    _PORT = _lib.PORT_IN
+
+    def __init__(self, pointer, type_name):
+        super().__init__(pointer)
+        self.type = type_name
+
+    @property
+    def topic(self):
+        """Fully qualified topic name."""
+        return _lib.lib.crom_in_topic(self._get()).decode()
+
+    def drain(self, receive=None):
+        """The new message of every writer, oldest first, as ``(bytes, info)``; with
+        ``receive``, calls ``receive(data, info)`` for each and returns how many there were.
+        What ``receive`` raises is raised at the end; the others are still delivered."""
+        taken, failures = [], []
+
+        def collect(data, size, info, _user):
+            # Nothing may be raised through the C interface.
+            try:
+                raw = ctypes.string_at(data, size) if size else b''
+                sample = SampleInfo(info.contents.seq, Time(info.contents.stamp_ns), info.contents.writer)
+                if receive is not None:
+                    receive(raw, sample)
+                taken.append((raw, sample))
+            except BaseException as error:  # noqa: B902 - re-raised below
+                failures.append(error)
+
+        count = ctypes.c_size_t()
+        _lib.check(_lib.lib.crom_in_drain(self._get(), _lib.SAMPLE_FN(collect), None, ctypes.byref(count)))
+        if failures:
+            raise failures[0]
+        return count.value if receive is not None else taken
+
+    def wait(self, timeout):
+        """Sleep until a writer publishes something not drained yet, for at most ``timeout``
+        seconds; whether there is. Outside a step."""
+        updated = ctypes.c_bool()
+        _lib.check(_lib.lib.crom_in_wait(self._get(), _lib.ns(timeout, 'timeout'), ctypes.byref(updated)))
+        return updated.value
+
+    @property
+    def has_writer(self):
+        """Whether the topic currently has a live writer."""
+        return bool(_lib.lib.crom_in_has_writer(self._get()))
+
+    @property
+    def writers(self):
+        """How many live writers the topic has, as of the last read."""
+        return _lib.lib.crom_in_writers(self._get())
+
+
+class GenericOut(_Handle):
+    """A topic open for writing by the name of its type: it publishes CDR bytes."""
+
+    _destroy = _lib.lib.crom_out_destroy
+    _PORT = _lib.PORT_OUT
+
+    def __init__(self, pointer, type_name):
+        super().__init__(pointer)
+        self.type = type_name
+
+    @property
+    def topic(self):
+        """Fully qualified topic name."""
+        return _lib.lib.crom_out_topic(self._get()).decode()
+
+    @property
+    def readers(self):
+        """How many inputs read it right now."""
+        return _lib.lib.crom_out_readers(self._get())
+
+    def set(self, data):  # noqa: A003 - the name of the operation in every language
+        """Publish ``data``, a CDR message of the type with its header, and return its sequence
+        number. Bytes that do not start with a little-endian CDR header are refused."""
+        raw = bytes(data)
+        if len(raw) < 4 or raw[0] != 0 or raw[1] != 1:
+            raise Error(Status.ARGUMENT, f'{self.topic}: not a little-endian CDR message (its header)')
+        seq = ctypes.c_uint64()
+        _lib.check(_lib.lib.crom_out_set(self._get(), raw, len(raw), ctypes.byref(seq)))
+        return seq.value
 
 
 class Out(_Handle):
@@ -1861,6 +1948,16 @@ class Component(_Handle):
         """Connect to a topic for writing. A topic admits several writers."""
         return self._connect(_lib.lib.crom_connect_out, Out, message_type, topic, options)
 
+    def connect_generic(self, topic, type_name, options=None):
+        """Connect for reading to a topic by the name of its type (``'nav_msgs/msg/Odometry'``):
+        its messages come as CDR bytes, header included (D-94, D-125). What a bridge or a
+        recorder needs. The type must be installed."""
+        return self._connect_generic(_lib.lib.crom_connect_in, GenericIn, topic, type_name, options)
+
+    def connect_out_generic(self, topic, type_name, options=None):
+        """Connect for writing to a topic by the name of its type: it publishes CDR bytes."""
+        return self._connect_generic(_lib.lib.crom_connect_out, GenericOut, topic, type_name, options)
+
     def param(self, name, default, *, description='', read_only=False, range=None,  # noqa: A002
               type=None, required=False):  # noqa: A002 - the words a person would use
         """Declare a parameter; return its :class:`Param`.
@@ -2177,6 +2274,16 @@ class Component(_Handle):
         if level not in _LEVELS:
             raise Error(Status.ARGUMENT, f'the level of a message is one of {", ".join(_LEVELS)}')
         _lib.check(_lib.lib.crom_log_set_level(self._get(), _LEVELS[level]))
+
+    def _connect_generic(self, function, wrapper, topic, type_name, options):
+        if options is not None and not isinstance(options, Options):
+            raise Error(Status.ARGUMENT, 'options must be a crom.Options')
+        c_options = (options or Options())._to_c()
+        pointer = ctypes.c_void_p()
+        _lib.check(function(
+            self._get(), _lib.text(topic, 'the topic'), _lib.text(type_name, 'the type'),
+            ctypes.byref(c_options), ctypes.byref(pointer)))
+        return wrapper(pointer, type_name)
 
     def _connect(self, function, wrapper, message_type, topic, options):
         cls = _message_class(message_type)

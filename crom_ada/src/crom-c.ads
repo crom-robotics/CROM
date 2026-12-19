@@ -197,6 +197,9 @@ private package Crom.C is
    function Out_Capacity (Output : System.Address) return size_t
      with Import, Convention => C, External_Name => "crom_out_capacity";
 
+   function Out_Set (Output : System.Address; Data : System.Address; Len : size_t; Seq : access Unsigned_64) return int
+     with Import, Convention => C, External_Name => "crom_out_set";
+
    function Out_Set_With
      (Output : System.Address; Fill : Fill_Fn; User : System.Address; Seq : access Unsigned_64)
       return int

@@ -109,6 +109,7 @@ pub mod remote;
 pub mod sealed;
 pub mod system;
 pub mod traces;
+pub mod types;
 
 pub use action::{
     Action, ActionClient, ActionEvent, ActionServer, BytesActionClient, BytesActionEvent, BytesActionServer,

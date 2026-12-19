@@ -21,8 +21,9 @@
 
 use crate::{monitor, topic_records, View};
 use crom::picture::Direction;
+pub use crom::types::definition;
+use crom::types::{Registry, Source};
 use crom::{BytesIn, Component, Options};
-use crom_idl::{InterfaceKind, Registry, Source, TypeName};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::File;
@@ -650,25 +651,6 @@ pub fn info(path: &str) -> Result<BagInfo, String> {
         found.start_ns = 0;
     }
     Ok(found)
-}
-
-/// The definition of a message type and of the types it contains, as `ros2 bag` keeps
-/// it; empty if the type is not installed.
-pub fn definition<S: Source>(registry: &mut Registry<S>, ros_type: &str) -> String {
-    let text = |registry: &Registry<S>, full: &str| {
-        let name = TypeName::parse(full).ok()?;
-        registry.source().read(&name.package, InterfaceKind::Msg, &name.name)
-    };
-    let Some(mut out) = text(registry, ros_type) else { return String::new() };
-    let Ok(description) = registry.description(ros_type) else { return out };
-    for nested in &description.referenced_type_descriptions {
-        let Some(body) = text(registry, &nested.type_name) else { continue };
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
-        let _ = write!(out, "{}\nMSG: {}\n{body}", "=".repeat(80), nested.type_name.replacen("/msg/", "/", 1));
-    }
-    out
 }
 
 /// Whether a topic is one of those tools leave out unless they are named: hidden, or a part

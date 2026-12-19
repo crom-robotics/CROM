@@ -523,6 +523,22 @@ is still being made, or `Superseded`). A step asks `Crom.Mode_Changed (C)`, true
 step after the system reached another mode; `Crom.Mode_Epoch (Component)` outside. Failures raise `Crom.Mode_Error`. Example:
 `mode_manager_ada`.
 
+## Topics by the name of their type: `Crom.Generic_Topics`
+
+```ada
+Crom.Generic_Topics.Connect (Scan, Component, "/scan", "sensor_msgs/msg/LaserScan");
+Crom.Generic_Topics.Connect (Copy, Component, "/scan_copy", "sensor_msgs/msg/LaserScan");
+Crom.Generic_Topics.Take (Scan, Bytes, Available);          --  a Crom.Bytes.Buffer
+if Available then
+   Seq := Crom.Generic_Topics.Set (Copy, Crom.Bytes.To_Array (Bytes));
+end if;
+```
+
+For a bridge or a recorder: any type installed, without a package generated for it; the
+messages are CDR bytes with their header. `Set` refuses bytes that do not start with a
+little-endian CDR header (`Argument_Error`). `Wait` sleeps until something new is there,
+outside a step. `raw_relay_ada` in `crom_examples` is a complete program.
+
 ## The system as `crom` sees it: `Crom.Manage.System_View`
 
 ```ada
