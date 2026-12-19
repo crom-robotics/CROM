@@ -16,11 +16,13 @@
 # raised 2026-12-19: D-125 step 3: crom_type_definition and crom_types_installed in C (approved by fmrico 2026-12-19)
 # raised 2026-12-19: D-125 step 5: crom_clock_pin, crom_clock_pinned, crom_clock_restart in C (approved by fmrico 2026-12-19)
 # raised 2026-12-19: D-129: crom_init, crom_shutdown, crom_why in C (approved by fmrico 2026-12-19)
+# raised 2026-12-19: Aud-2: clock_nanosleep with TIMER_ABSTIME for the wait of a cycle (approved by fmrico 2026-12-19)
 crom 0
 crom-cli 0
 crom-core 0
 cromd 0
+crom-formats 0
 crom-idl 0
-crom-shm 59
+crom-shm 60
 crom-sys 478
 crom-zenoh 54

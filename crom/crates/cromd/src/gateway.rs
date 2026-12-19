@@ -230,6 +230,9 @@ counters! {
     refused_in,
     /// Samples of signed topics not sent, their check not matching here (D-110).
     refused_out,
+    /// Samples of a topic with a history that were gone before they could be sent: the
+    /// writer kept its last ones and the forwarder fell further behind (said in the log).
+    missed_out,
 }
 
 /// A running gateway. Stops when dropped.
@@ -1281,6 +1284,8 @@ impl State {
                 outflow: self.outflow.clone(),
                 check,
                 refused,
+                voice: self.voice.clone(),
+                missed_said: Mutex::new(crom::report::Rarely::new(REFUSALS_SAID_EVERY)),
             };
             match crom_shm::Worker::spawn("cromd-forward", move |stop| job.run(stop)) {
                 Ok(worker) => {
@@ -1531,9 +1536,29 @@ struct Forwarder {
     // For a signed topic (D-110): what it is in the checks, and what was refused.
     check: Option<u32>,
     refused: Refusals,
+    // What it says when messages of a history were gone before they could be sent.
+    voice: crate::blackbox::Voice,
+    missed_said: Mutex<crom::report::Rarely>,
 }
 
 impl Forwarder {
+    // Counts and says the messages of a history gone before they could be sent.
+    fn note_missed(&self, n: u64) {
+        if n == 0 {
+            return;
+        }
+        self.counters.missed_out.fetch_add(n, Ordering::SeqCst);
+        let mut rarely = self.missed_said.lock().unwrap_or_else(|e| e.into_inner());
+        rarely.count_many(n);
+        if let Some(total) = rarely.due() {
+            let text = format!(
+                "{}: {total} message(s) of its history were gone before they could be sent outside: its writer \
+                 keeps its last ones and the way out was slower (a larger history, or fewer messages)",
+                self.record.topic
+            );
+            self.voice.say(Kind::Log, crom::Level::Warn, &text);
+        }
+    }
     fn run(self, stop: &crom_shm::Stop) {
         let mut reader: Option<SlotReader> = None;
         let mut sequence = 0i64;
@@ -1561,6 +1586,7 @@ impl Forwarder {
             let _ = crom_shm::Reader::wait_any_or(&[r.reader()], None, Some(stop), FORWARD_WAIT);
             // Every message, not only the one that is there when we look, if the writer
             // keeps the ones before.
+            let missed_before = r.missed();
             let read = r.read_each(|m| {
                 let (message, stamp, seq, check) = (m.bytes, m.stamp, m.seq, m.check);
                 // What does not match its check here is not sent: it would be refused there.
@@ -1597,6 +1623,7 @@ impl Forwarder {
                 }
             });
             self.outflow.forwarded(&flow, r.taken());
+            self.note_missed(r.missed() - missed_before);
             // If the writer is gone, so will be its record, and this forwarder.
             if read.is_err() || !r.writer_alive() {
                 reader = None;

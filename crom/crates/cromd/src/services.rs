@@ -85,6 +85,10 @@ pub(crate) struct SlotReader {
     history: Option<HistoryReader>,
     // Sequence number of the last message handed out.
     taken: u64,
+    // Messages of a writer with a history that were gone before they were handed out: it
+    // kept its last ones and this reader fell further behind (never for a writer without
+    // one, whose readers want its latest value).
+    missed: u64,
 }
 
 impl SlotReader {
@@ -99,7 +103,7 @@ impl SlotReader {
             .ok()
             .and_then(|path| HistoryReader::open(&path, from_oldest).ok().flatten());
         let taken = if from_oldest { 0 } else { reader.get().map_or(0, |sample| sample.seq()) };
-        Some(SlotReader { reader, history, taken })
+        Some(SlotReader { reader, history, taken, missed: 0 })
     }
 
     pub(crate) fn reader(&self) -> &Reader {
@@ -113,6 +117,11 @@ impl SlotReader {
     /// The number of the last message handed out.
     pub(crate) fn taken(&self) -> u64 {
         self.taken
+    }
+
+    /// Messages of a writer with a history that were gone before they were handed out.
+    pub(crate) fn missed(&self) -> u64 {
+        self.missed
     }
 
     /// Calls `f(message, timestamp)` with every message not handed out yet, oldest
@@ -132,10 +141,18 @@ impl SlotReader {
             Err(crom_shm::Error::Held) => return Ok(()),
             got => got?.map(|s| s.seq()),
         };
-        let taken = &mut self.taken;
+        let (taken, missed) = (&mut self.taken, &mut self.missed);
+        let kept = self.history.is_some();
+        // A number jumped over, with a history: what it kept no longer had it.
+        let mut gap = |seq: u64, taken: u64| {
+            if kept && taken > 0 && seq > taken + 1 {
+                *missed += seq - taken - 1;
+            }
+        };
         if let Some(history) = &mut self.history {
             history.read(|past| {
                 if past.seq > *taken {
+                    gap(past.seq, *taken);
                     *taken = past.seq;
                     f(Message { bytes: past.bytes, stamp: past.stamp, seq: past.seq, check: past.check, slot: None });
                 }
@@ -144,6 +161,7 @@ impl SlotReader {
         // Not in the history yet, or a writer without one: the sample pinned in the slot.
         if let (Some(seq), Some(sample)) = (latest, self.reader.current()) {
             if seq > *taken {
+                gap(seq, *taken);
                 *taken = seq;
                 let (bytes, stamp, check) = (sample.bytes(), sample.stamp(), sample.check());
                 f(Message { bytes, stamp, seq, check, slot: Some(&self.reader) });
@@ -852,6 +870,57 @@ mod tests {
             local: false,
             integrity: false,
         }
+    }
+
+    // A writer of `history` (0: none) on topic /t, and a reader of it from now on.
+    fn kept(name: &str, history: u32) -> (PathBuf, crate::slot::GatewaySlot, SlotReader) {
+        let base = std::env::temp_dir().join(format!("cromd-missed-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let hash = [3u8; 32];
+        let mut slot =
+            crate::slot::GatewaySlot::create(&base, "/t", &hash, crom::shape::Class::Topic, 64, 1024, history, 1 << 20)
+                .unwrap();
+        slot.set(b"first", 1).unwrap();
+        let writer = crom_shm::writers(&base, "/t").unwrap().remove(0);
+        let name = crom_shm::slot_name("/t", &writer).unwrap();
+        let reader = SlotReader::connect(&base, &name, &hash, false).unwrap();
+        (base, slot, reader)
+    }
+
+    #[test]
+    fn a_reader_that_falls_behind_a_history_counts_what_was_gone() {
+        // Far more written than the history keeps before the reader looks: what it gets
+        // is the last ones, in order, and what was gone is counted, never silent.
+        let (base, mut slot, mut reader) = kept("history", 4);
+        for n in 2..=201 {
+            slot.set(format!("m{n}").as_bytes(), n).unwrap();
+        }
+        let mut seqs = Vec::new();
+        reader.read_each(|m| seqs.push(m.seq)).unwrap();
+        assert_eq!(seqs.last(), Some(&201));
+        assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "the last ones, in order: {seqs:?}");
+        assert!(seqs.len() < 200, "a history keeps fewer than 200: {}", seqs.len());
+        assert_eq!(reader.missed(), 200 - seqs.len() as u64, "{seqs:?}");
+        // Keeping up, nothing more is missed.
+        let missed = reader.missed();
+        slot.set(b"m202", 202).unwrap();
+        reader.read_each(|_| {}).unwrap();
+        assert_eq!(reader.missed(), missed);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_reader_of_the_latest_value_misses_nothing_it_was_promised() {
+        // Without a history the latest value is all a writer keeps: skipping is no loss.
+        let (base, mut slot, mut reader) = kept("latest", 0);
+        for n in 2..=201 {
+            slot.set(format!("m{n}").as_bytes(), n).unwrap();
+        }
+        let mut seqs = Vec::new();
+        reader.read_each(|m| seqs.push(m.seq)).unwrap();
+        assert_eq!((seqs, reader.missed()), (vec![201], 0));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

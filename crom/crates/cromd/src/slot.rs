@@ -125,7 +125,7 @@ impl GatewaySlot {
     }
 
     #[cfg(test)]
-    fn set(&mut self, bytes: &[u8], stamp: i64) -> Result<u64, crom_shm::Error> {
+    pub(crate) fn set(&mut self, bytes: &[u8], stamp: i64) -> Result<u64, crom_shm::Error> {
         let published = self.publish(bytes.len(), stamp, None, |buffer| {
             buffer.copy_from_slice(bytes);
             true

@@ -96,6 +96,20 @@ pub fn ordinary() -> io::Result<()> {
     Ok(())
 }
 
+/// The monotonic clock (`CLOCK_MONOTONIC`, the one of [`std::time::Instant`] on Linux), as
+/// the time since it started.
+#[must_use]
+pub fn monotonic_now() -> std::time::Duration {
+    crate::sys::monotonic()
+}
+
+/// Sleeps until `deadline` of [`monotonic_now`], an absolute time: a thread preempted
+/// between working out its next wake-up and sleeping does not wake later for it (D-46). It
+/// may return early (a signal): the caller looks at the time again.
+pub fn sleep_until(deadline: std::time::Duration) {
+    crate::sys::sleep_until_monotonic(deadline);
+}
+
 /// How much of its stack a thread touches on entering real time ([`prefault_stack`]).
 pub const PREFAULT_STACK: usize = 256 * 1024;
 

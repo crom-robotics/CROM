@@ -862,6 +862,9 @@ pub struct Cycle {
     number: u64,
     // When the cycle in progress, or the next one, has to start.
     scheduled: Instant,
+    // The same instant on the monotonic clock: one `Instant` and its reading, taken together,
+    // so that a wait sleeps until an absolute time (Aud-2, D-46).
+    clock_base: (Instant, Duration),
     // When the step in progress started.
     step: Option<Instant>,
     over: Option<Stop>,
@@ -1068,6 +1071,7 @@ impl Cycle {
             },
             number: 0,
             scheduled: Instant::now(),
+            clock_base: (Instant::now(), crom_shm::rt::monotonic_now()),
             step: None,
             over: None,
             status: None,
@@ -1649,9 +1653,13 @@ impl Cycle {
                     Entry::Inactive => continue,
                 }
             }
-            // The wait for the relay was the sleep.
+            // The wait for the relay was the sleep. Until the instant it is due, an absolute
+            // time: being preempted before sleeping adds nothing to the wake-up (Aud-2).
             if relay.is_none() {
-                std::thread::sleep(left.min(SLEEP_SLICE));
+                let (base, base_mono) = self.clock_base;
+                let due = base_mono + self.scheduled.saturating_duration_since(base);
+                let slice = crom_shm::rt::monotonic_now() + SLEEP_SLICE;
+                crom_shm::rt::sleep_until(due.min(slice));
             }
         }
         self.idled = false;

@@ -483,12 +483,24 @@ fn large_messages_go_out_lent_each_once_and_signed() {
         let check = crom::integrity::Check::from_crc(a.check);
         assert_eq!(check.verify(id, a.sequence as u64, a.timestamp_ns, payload), crom::integrity::Verdict::Good);
     };
-    for n in 0..32 {
-        let (payload, attachment) = kept.recv_timeout(TIMEOUT).unwrap_or_else(|_| panic!("frame {n} never arrived"));
-        assert!(payload == encode_text(&text(n)), "frame {n} differs");
+    // With a history every frame goes out once, in order; unless the way out falls more than
+    // the history behind (a large frame lent to Zenoh is waited for before the slot is read
+    // again: on a slow machine the writer may go 16 further). Then what is gone is counted,
+    // never silent: what arrived and what was missed are the 32 written.
+    let (first, attachment) = kept.recv_timeout(TIMEOUT).unwrap_or_else(|_| panic!("no frame arrived"));
+    let frame_of =
+        |payload: &[u8]| (0..32).find(|n| payload == encode_text(&text(*n))).expect("a frame that was written");
+    verify("/frames", &first, attachment);
+    let mut arrived = vec![frame_of(&first)];
+    while arrived.last() != Some(&31) {
+        let (payload, attachment) = kept.recv_timeout(TIMEOUT).unwrap_or_else(|_| panic!("after {arrived:?} nothing"));
         verify("/frames", &payload, attachment);
+        arrived.push(frame_of(&payload));
     }
     assert!(kept.recv_timeout(QUIET).is_err(), "something arrived twice");
+    assert!(arrived.windows(2).all(|w| w[0] < w[1]), "out of order or twice: {arrived:?}");
+    let missed = f.stats().missed_out;
+    assert_eq!(arrived.len() as u64 + missed, 32, "arrived {arrived:?}, counted missed {missed}");
     let mut seen = Vec::new();
     while let Ok((payload, attachment)) = latest.recv_timeout(QUIET) {
         verify("/image", &payload, attachment);
@@ -2848,10 +2860,21 @@ fn a_component_that_falls_is_put_back_to_work_until_its_restarts_run_out() {
     // It falls twice: each time put back to work, and counted.
     for n in 1..=2 {
         falls.store(1, Ordering::SeqCst);
-        eventually(&format!("restart {n}"), || {
-            said(&domain, "/pilot")
-                .filter(|s| s.restarts == n && s.lost.is_none() && life(&domain, "/pilot") == Some(Active))
-        });
+        // What it saw last, said if it never sees the restart (it failed once in a battery
+        // and was never seen again: the next time, these say where it stopped).
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let (s, l) = (said(&domain, "/pilot"), life(&domain, "/pilot"));
+            if s.as_ref().is_some_and(|s| s.restarts == n && s.lost.is_none()) && l == Some(Active) {
+                break;
+            }
+            let left = falls.load(Ordering::SeqCst);
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for restart {n}: last seen {s:?}, life {l:?}, falls left {left}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
     // A third time in the window: lost, and left down.
     falls.store(1, Ordering::SeqCst);

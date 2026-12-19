@@ -59,6 +59,9 @@ jobs:
         run: |
           useradd --create-home --uid 1001 ci
           chown -R ci:ci "$GITHUB_WORKSPACE"
+          # runuser opens a PAM session, which sets the limits of the user again: real time
+          # (SCHED_FIFO) and locked memory for it too, as the container has them.
+          printf 'ci - rtprio 99\nci - memlock unlimited\n' > /etc/security/limits.d/90-crom-ci.conf
           if [ -n "${RUST_TOOLCHAIN:-}" ]; then
             components=(); for c in ${RUST_COMPONENTS:-}; do components+=(-c "$c"); done
             runuser -u ci -- env HOME=/home/ci bash -c 'curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$@"' \

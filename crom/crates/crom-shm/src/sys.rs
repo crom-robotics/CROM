@@ -48,6 +48,16 @@ fn timespec(d: Duration) -> libc::timespec {
 
 // ---- Time ----
 
+/// Sleeps until `deadline` of the monotonic clock: an absolute time (`clock_nanosleep` with
+/// `TIMER_ABSTIME`), so that being preempted between working out the deadline and sleeping
+/// adds nothing to the wake-up (D-46). A signal may wake it early: the caller looks again.
+pub(crate) fn sleep_until_monotonic(deadline: Duration) {
+    let ts = timespec(deadline);
+    // SAFETY: `ts` is a valid absolute time read by the kernel; with TIMER_ABSTIME no
+    // remaining time is written back, so the null pointer is what the call takes.
+    let _ = unsafe { libc::clock_nanosleep(libc::CLOCK_MONOTONIC, libc::TIMER_ABSTIME, &ts, std::ptr::null_mut()) };
+}
+
 /// The monotonic clock (`CLOCK_MONOTONIC`).
 pub(crate) fn monotonic() -> Duration {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
