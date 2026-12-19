@@ -48,6 +48,8 @@ impl Drop for Dir {
 
 fn have_openssl() -> bool {
     let ok = Command::new("openssl").arg("version").output().is_ok_and(|o| o.status.success());
+    // With CROM_REQUIRE_OPENSSL set (the CI), a machine without it is a failure, not a skip.
+    assert!(ok || std::env::var_os("CROM_REQUIRE_OPENSSL").is_none(), "CROM_REQUIRE_OPENSSL: no openssl here");
     if !ok {
         eprintln!("no openssl here: not tried");
     }

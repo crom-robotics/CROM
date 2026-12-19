@@ -1,0 +1,28 @@
+# What the dependencies of CROM may be (Aud-18): `cargo deny check`, in the CI on every push.
+# CROM depends on little (libc); the C side (zenoh-c, built by its ROS package) is outside
+# what cargo sees.
+
+[graph]
+all-features = true
+
+[advisories]
+# Every RustSec advisory counts: vulnerable, unmaintained or yanked.
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+# Those of CROM and of what it uses; anything else is a decision, not a surprise.
+allow = ["Apache-2.0", "MIT"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+# The crates of the workspace depend on each other by path.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -34,7 +34,8 @@ jobs:
       - &apt
         name: System packages
         shell: bash
-        run: apt-get update && apt-get install -y --no-install-recommends curl git gnat gprbuild
+        # openssl: the tests of TLS make their certificates with it (and fail without it).
+        run: apt-get update && apt-get install -y --no-install-recommends curl git gnat gprbuild openssl
       - &checkout
         uses: actions/checkout@v4
       - &rosdep
@@ -110,6 +111,11 @@ jobs:
           for pkg in crom crom_bench; do
             (cd $pkg && cargo clippy --workspace --all-targets -- -D warnings)
           done
+      - name: Dependencies (licences, advisories, sources)
+        run: |
+          curl -LsSf https://github.com/EmbarkStudios/cargo-deny/releases/download/0.18.3/cargo-deny-0.18.3-x86_64-unknown-linux-musl.tar.gz \
+            | tar xzf - -C /tmp
+          /tmp/cargo-deny-0.18.3-x86_64-unknown-linux-musl/cargo-deny --manifest-path crom/Cargo.toml check
       - name: Unsafe code within its budget (it only goes down)
         run: tools/unsafe_budget.sh
       - name: One way to do each thing (what is left only goes down)
@@ -124,8 +130,9 @@ jobs:
     container: *container
     env:
       RUST_TOOLCHAIN: stable
-      # The tests of real time fail instead of skipping where it is not allowed.
+      # The tests of real time, and of TLS, fail instead of skipping where they cannot run.
       CROM_REQUIRE_RT: "1"
+      CROM_REQUIRE_OPENSSL: "1"
     steps:
       - *apt
       - *checkout
@@ -139,7 +146,10 @@ jobs:
         run: cargo test --no-fail-fast
       - name: Test against ROS 2 nodes
         working-directory: crom
-        run: cargo test --no-fail-fast -p crom-zenoh -p cromd --test ros_interop -- --ignored
+        run: |
+          cargo test --no-fail-fast -p crom-zenoh -p cromd --test ros_interop -- --ignored
+          # The secured rmw_zenohd with nodes of ROS 2 (Aud-17).
+          cargo test --no-fail-fast -p crom-cli -p cromd --test security -- --ignored
 
   reproducible:
     name: Reproducible build
@@ -235,7 +245,10 @@ jobs:
             | tar xzf - -C "$HOME/.cargo/bin"
       - name: Measure
         working-directory: crom
-        run: cargo llvm-cov --no-fail-fast --workspace --lcov --output-path lcov.info
+        run: |
+          cargo llvm-cov --no-fail-fast --workspace --lcov --output-path lcov.info
+          # What is covered, by file and in all: the number the gate is set from (Aud-21).
+          cargo llvm-cov report --summary-only | tail -40
       - name: Upload to Codecov
         uses: codecov/codecov-action@v5
         with:

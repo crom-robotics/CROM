@@ -116,6 +116,11 @@ impl Network {
         let dir = Dir(std::env::temp_dir().join(unique("certs")));
         std::fs::create_dir_all(&dir.0).unwrap();
         if !certificates(&dir.0) {
+            // With CROM_REQUIRE_OPENSSL set (the CI), a failure, not a skip.
+            assert!(
+                std::env::var_os("CROM_REQUIRE_OPENSSL").is_none(),
+                "CROM_REQUIRE_OPENSSL: no openssl here, or it cannot make certificates"
+            );
             eprintln!("no openssl here, or it cannot make certificates: not tried");
             return None;
         }
