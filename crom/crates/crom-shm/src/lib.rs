@@ -45,7 +45,9 @@
 //! `loan`, `commit`, `set`, `get`, `updated` and `release` never allocate and
 //! make no system call, except `clock_gettime` in `commit` (vDSO) and, on the
 //! first publication after a reader registers or leaves, the mapping of its
-//! hazard segment. The writer is wait-free and readers are lock-free.
+//! hazard segment. The writer is wait-free. Readers are lock-free, and wait-free in a slot
+//! whose writer helps them ([`WriterConfig::with_help`], Aud-1): a pin takes at most two
+//! tries, then what the writer set aside for it.
 //! `writer_alive`, `connect`, `create` and the cleanup functions are not for
 //! the real-time path.
 //!
@@ -62,8 +64,9 @@
 //! | Slot: registry header | 64 |
 //! | Buffer: header | 64, plus the payload rounded up to 64 |
 //! | Reader: registry entry + hazard segment | 16 + 64 |
+//! | Reader, in a slot with help: its help in the data segment | 16 |
 //!
-//! A slot has `max_readers + 2` buffers. Each file takes whole pages of
+//! A slot has `max_readers + 2` buffers, `2 * max_readers + 2` with help. Each file takes whole pages of
 //! tmpfs, so on Linux a hazard segment really costs one page per reader.
 //!
 //! # Limits of this version
@@ -173,7 +176,7 @@ mod writer;
 /// another does not join it (`crom` says so, once, instead of failing segment by segment). It
 /// goes up with the format of any of its segments ([`formats`]); a test keeps the two in step,
 /// and `docs/formats.md` says what changed.
-pub const STORE_FORMAT: u32 = 3;
+pub const STORE_FORMAT: u32 = 4;
 
 /// Each kind of segment of the store and the version of its format. Those without a version
 /// of their own in the segment (the clock, the lifelines, the faults, the ring of the black
@@ -209,7 +212,8 @@ pub use history::{
 pub use inspect::{inspect, monotonic_now_ns, ReaderInfo, SlotInfo};
 #[cfg(not(loom))]
 pub use layout::{
-    slot_bytes, DEFAULT_MAX_READERS, MAX_BUFFERS, MAX_CAPACITY, MAX_NAME_LEN, MAX_READERS, PAYLOAD_ALIGN, TYPE_HASH_LEN,
+    helped_slot_bytes, slot_bytes, DEFAULT_MAX_READERS, MAX_BUFFERS, MAX_CAPACITY, MAX_NAME_LEN, MAX_READERS,
+    PAYLOAD_ALIGN, TYPE_HASH_LEN,
 };
 #[cfg(not(loom))]
 pub use lock::FileLock;

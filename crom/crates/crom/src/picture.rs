@@ -141,7 +141,7 @@ impl Picture {
                     .map(|r| {
                         let pinned = r.pinned.map_or("-".to_string(), |p| p.to_string());
                         let (alive, waiting) = (u8::from(r.alive), u8::from(r.waiting));
-                        format!("{}:{alive}:{pinned}:{waiting}:{}:{}", r.pid, r.read_seq, r.rejected)
+                        format!("{}:{alive}:{pinned}:{waiting}:{}:{}:{}", r.pid, r.read_seq, r.rejected, r.retries)
                     })
                     .collect();
                 out.push_str(&format!(
@@ -255,10 +255,13 @@ impl Picture {
                     let mut readers = Vec::new();
                     for r in rest[10].split(',').filter(|s| !s.is_empty()) {
                         let g: Vec<&str> = r.split(':').collect();
-                        // The count of refused samples came with D-110: a picture from before has none.
-                        let (pid, alive, pinned, waiting, read_seq, rejected) = match g.as_slice() {
-                            [p, a, n, w, s] => (p, a, n, w, s, &"0"),
-                            [p, a, n, w, s, x] => (p, a, n, w, s, x),
+                        // The count of refused samples came with D-110, the retries with Aud-1: a
+                        // picture from before has none.
+                        let (pid, alive, pinned, waiting, read_seq, rejected, retries) = match g.as_slice() {
+                            [p, a, n, w, s] => (p, a, n, w, s, &"0", &"0"),
+                            [p, a, n, w, s, x] => (p, a, n, w, s, x, &"0"),
+                            // Fields of later versions are left for them.
+                            [p, a, n, w, s, x, t, ..] => (p, a, n, w, s, x, t),
                             _ => return Err(bad(format!("a reader '{r}'"))),
                         };
                         readers.push(ReaderInfo {
@@ -268,6 +271,7 @@ impl Picture {
                             waiting: *waiting == "1",
                             read_seq: num(read_seq).map_err(bad)?,
                             rejected: num(rejected).map_err(bad)?,
+                            retries: num(retries).map_err(bad)?,
                         });
                     }
                     let info = SlotInfo {

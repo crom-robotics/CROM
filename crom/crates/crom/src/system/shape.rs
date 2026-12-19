@@ -159,6 +159,7 @@ pub const PS: Shape = Shape::Named(
                     ("inputs", Shape::Int),
                     ("outputs", Shape::Int),
                     ("services", Shape::Int),
+                    ("retries", Shape::Int),
                     ("cycle", Shape::Opt(&CYCLE)),
                 ]),
             )),

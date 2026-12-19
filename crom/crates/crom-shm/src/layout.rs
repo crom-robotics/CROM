@@ -16,7 +16,9 @@
 //!
 //! Data segment: [`DataHeader`] padded to [`HEADER_SIZE`], then `n_buffers`
 //! buffers of `stride` bytes, each a [`BufHeader`] padded to
-//! [`BUF_HEADER_SIZE`] followed by the payload (aligned to [`PAYLOAD_ALIGN`]).
+//! [`BUF_HEADER_SIZE`] followed by the payload (aligned to [`PAYLOAD_ALIGN`]), then, in a
+//! slot with help (Aud-1), `help_entries` pairs of words (token, `latest` word), one per
+//! registry entry: what the writer gives a reader that two publications overtook.
 
 use core::sync::atomic::{AtomicU32, AtomicU64};
 
@@ -36,7 +38,7 @@ pub const DEFAULT_MAX_READERS: u32 = 64;
 pub(crate) const DATA_MAGIC: u64 = u64::from_le_bytes(*b"CROMDATA");
 pub(crate) const REG_MAGIC: u64 = u64::from_le_bytes(*b"CROMREGS");
 pub(crate) const HAZ_MAGIC: u64 = u64::from_le_bytes(*b"CROMHAZD");
-pub(crate) const VERSION: u32 = 4;
+pub(crate) const VERSION: u32 = 5;
 
 /// Bytes reserved for the data header.
 pub(crate) const HEADER_SIZE: usize = 384;
@@ -46,6 +48,8 @@ pub(crate) const BUF_HEADER_SIZE: usize = 64;
 pub(crate) const REG_HEADER_SIZE: usize = 64;
 /// Bytes of a registry entry.
 pub(crate) const REG_ENTRY_SIZE: usize = 16;
+/// Bytes of the help of one reader: its token and the `latest` word given for it.
+pub(crate) const HELP_ENTRY_SIZE: usize = 16;
 /// Bytes of a hazard segment.
 pub(crate) const HAZ_SIZE: usize = 64;
 /// Largest payload capacity accepted (1 TiB), keeps arithmetic far from overflow.
@@ -73,6 +77,8 @@ pub(crate) struct DataHeader {
     pub name: [u8; MAX_NAME_LEN],
     /// Bumped on every publication and on close; the futex word readers sleep on.
     pub notify: AtomicU32,
+    /// Readers the writer helps (wait-free readers, Aud-1); 0 when it does not.
+    pub help_entries: u32,
 }
 
 /// Header of one buffer; written by the writer before publishing it.
@@ -123,6 +129,10 @@ pub(crate) struct HazHeader {
     pub read_seq: AtomicU64,
     /// Samples the reader refused because their check did not match (D-110); only read by tools.
     pub rejected: AtomicU64,
+    /// Its token while it pins in a slot with help (Aud-1), else 0.
+    pub ann: AtomicU64,
+    /// Pins that had to look again because a publication came in between; only read by tools.
+    pub retries: AtomicU64,
 }
 
 // SAFETY: (this and the next four) `#[repr(C)]`, made of integers, byte arrays and atomics, so
@@ -152,12 +162,20 @@ pub fn slot_bytes(capacity: usize, n_buffers: u32) -> Option<usize> {
     Geometry::new(capacity, n_buffers).ok().map(|g| g.total)
 }
 
+/// [`slot_bytes`] of a slot whose writer helps `readers` readers (wait-free readers, Aud-1).
+#[must_use]
+pub fn helped_slot_bytes(capacity: usize, n_buffers: u32, readers: u32) -> Option<usize> {
+    Geometry::helped(capacity, n_buffers, readers).ok().map(|g| g.total)
+}
+
 /// Sizes and offsets of a data segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Geometry {
     pub capacity: usize,
     pub n_buffers: u32,
     pub stride: usize,
+    /// Readers the writer helps (0: none).
+    pub help_entries: u32,
     pub total: usize,
 }
 
@@ -180,7 +198,22 @@ impl Geometry {
             .checked_mul(n_buffers as usize)
             .and_then(|body| body.checked_add(HEADER_SIZE))
             .ok_or("segment too large")?;
-        Ok(Self { capacity, n_buffers, stride, total })
+        Ok(Self { capacity, n_buffers, stride, help_entries: 0, total })
+    }
+
+    /// The geometry of a slot whose writer helps `readers` readers.
+    pub fn helped(capacity: usize, n_buffers: u32, readers: u32) -> Result<Self, &'static str> {
+        let plain = Self::new(capacity, n_buffers)?;
+        if readers > MAX_READERS {
+            return Err("too many readers");
+        }
+        let total = plain.total.checked_add(readers as usize * HELP_ENTRY_SIZE).ok_or("segment too large")?;
+        Ok(Self { help_entries: readers, total, ..plain })
+    }
+
+    /// Offset of the help of registry entry `index` (its token; the word follows).
+    pub fn help_offset(&self, index: u32) -> usize {
+        HEADER_SIZE + self.n_buffers as usize * self.stride + index as usize * HELP_ENTRY_SIZE
     }
 
     /// Offset of the header of buffer `idx`.

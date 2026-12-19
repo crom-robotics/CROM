@@ -58,6 +58,47 @@
 //!
 //! A reader retries only when the writer publishes in between: it is lock-free.
 //!
+//! # Wait-free readers (Aud-1), for the slots that declare it
+//!
+//! In a slot of a real-time or `fixed` topic the reader ends in a bounded number of steps,
+//! however fast the writer publishes. Nobody writes the memory of another (D-113): the
+//! writer helps in its own memory. Each reader has, in its segment, `ann` (a token of its
+//! own, never 0, while it pins); the writer has, in its, `help_token[r]` and `help_word[r]`.
+//!
+//! **Reader ([`pin_helped`])**: store `ann = t` (a new token); then at most twice: load
+//! `latest`, store its index in `hazard`, load `latest` again, and if unchanged it is
+//! pinned (`ann = 0`). If both fail: `help_token[r]` is `t` (below), and `help_word[r]` is
+//! a buffer the writer keeps for it while `ann` stays `t`; the reader stores it in its
+//! `hazard` and only then `ann = 0`. The writer loads `ann` before `hazard`: a scan that
+//! loads `ann` after it went to 0 loads `hazard` after it holds the buffer.
+//!
+//! **Writer ([`pick_free_helping`])**: for each reader, `ann` then `hazard`, loaded once:
+//! the hazard is busy; if `ann` is a token `t`, the buffer of `help_word[r]` is busy when
+//! `help_token[r] == t`, otherwise the writer first stores `help_word[r] = latest` and then
+//! `help_token[r] = t`, and that buffer is busy.
+//!
+//! **Why two tries are enough.** Let the reader store `ann = t` at `a`, and fail its second
+//! validation: some publication `P2` stored `latest` between its second load of `latest`
+//! and that validation, and some `P1` between its first load and the first validation,
+//! which came after `a`. The writer is one thread: `P2` scanned after `P1` stored, so after
+//! `a`, and saw `ann = t` (the reader changes it only when it is done). So `P2` stored
+//! `help_token[r] = t` and `help_word[r]` (or an earlier scan did) before storing `latest`:
+//! the reader loads them after its validation saw that `latest`, so it finds both. The
+//! order of the two stores does not matter (a loom model checks it).
+//!
+//! **Why a helped buffer is never rewritten.** `help_word[r]` names the latest buffer when
+//! the writer scanned: written whole and published (the writer gives nothing before its
+//! first publication; `P2` scanned after `P1` stored, so it has one to give). From that scan on, every publication
+//! finds `ann = t` and `help_token[r] = t`, and keeps the buffer busy, until the reader
+//! changes `ann`, which it does only once its hazard holds the buffer. A scan loads `ann`
+//! and then `hazard`: if it loads `ann = t` the help keeps the buffer, otherwise `ann` went
+//! to 0 before, and the hazard, stored before that, keeps it. `help_word[r]` is never
+//! written again while `ann = t`: it is only written when `help_token[r]` differs.
+//!
+//! **Progress of the writer.** A reader makes at most two buffers busy at once (its hazard
+//! and its help, while it pins), plus the latest: with `n >= 2 * readers + 2` buffers one
+//! is always free.
+//!
 //! # Blocking wait
 //!
 //! A reader can sleep until the next publication. Two more words take part:
@@ -135,18 +176,25 @@ pub const fn idx_of(word: u64) -> u32 {
 
 /// Pins the latest buffer. Returns its `latest` word, or `None` if empty.
 pub fn pin(latest: &AtomicU64, hazard: &AtomicU64) -> Option<u64> {
+    pin_counted(latest, hazard).0
+}
+
+/// [`pin`], and how many times it had to try again (a publication came in between).
+pub fn pin_counted(latest: &AtomicU64, hazard: &AtomicU64) -> (Option<u64>, u64) {
+    let mut retries = 0;
     loop {
         let word = latest.load(SeqCst);
         if seq_of(word) == 0 {
             hazard.store(NO_HAZARD, SeqCst);
-            return None;
+            return (None, retries);
         }
         hazard.store(u64::from(idx_of(word)), SeqCst);
         barrier();
         // Validation: the buffer was still the latest after the hazard was visible.
         if latest.load(SeqCst) == word {
-            return Some(word);
+            return (Some(word), retries);
         }
+        retries += 1;
     }
 }
 
@@ -184,6 +232,113 @@ where
     mark(latest_idx as u64);
     for hazard in hazards {
         mark(hazard.load(SeqCst));
+    }
+    for (w, &word) in busy.iter().enumerate() {
+        if word != u64::MAX {
+            let idx = w as u32 * 64 + (!word).trailing_zeros();
+            return if idx < n_buffers { Some(idx) } else { None };
+        }
+    }
+    None
+}
+
+/// `ann` of a reader that is not pinning, and `help_token` of a reader not helped yet (the
+/// writer sets it when it maps a new reader at that registry entry: the tokens of the one
+/// before mean nothing for it).
+pub const NO_TOKEN: u64 = 0;
+
+/// Pins the latest buffer in a slot with help (see the module docs): bounded, whatever the
+/// writer does. `token` is new for each pin and never [`NO_TOKEN`]. As [`pin_counted`]:
+/// the `latest` word (`None` if empty) and the failed validations (0 to 2). Either way the
+/// buffer ends pinned by `hazard`, so it is released with [`unpin`]. [`Unhelped`] when the
+/// writer left no help (a writer that breaks the protocol): nothing is pinned then.
+pub fn pin_helped(
+    latest: &AtomicU64,
+    hazard: &AtomicU64,
+    ann: &AtomicU64,
+    help_token: &AtomicU64,
+    help_word: &AtomicU64,
+    token: u64,
+) -> Result<(Option<u64>, u64), Unhelped> {
+    ann.store(token, SeqCst);
+    barrier();
+    for retries in 0..2 {
+        let word = latest.load(SeqCst);
+        if seq_of(word) == 0 {
+            hazard.store(NO_HAZARD, SeqCst);
+            ann.store(NO_TOKEN, SeqCst);
+            return Ok((None, retries));
+        }
+        hazard.store(u64::from(idx_of(word)), SeqCst);
+        barrier();
+        if latest.load(SeqCst) == word {
+            ann.store(NO_TOKEN, SeqCst);
+            return Ok((Some(word), retries));
+        }
+    }
+    // Two publications came in between: the second one left a buffer for this token.
+    if help_token.load(SeqCst) != token {
+        hazard.store(NO_HAZARD, SeqCst);
+        ann.store(NO_TOKEN, SeqCst);
+        return Err(Unhelped);
+    }
+    let word = help_word.load(SeqCst);
+    // The help becomes a plain pin: hazard first, then `ann` goes. The writer loads `ann`
+    // before `hazard`, so every scan sees one of the two.
+    hazard.store(u64::from(idx_of(word)), SeqCst);
+    barrier();
+    ann.store(NO_TOKEN, SeqCst);
+    Ok((Some(word), 2))
+}
+
+/// Two publications overtook a reader of a slot with help, and its writer left it nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unhelped;
+
+/// The words of one reader for [`pick_free_helping`]: its `hazard` and `ann` (its memory),
+/// and the writer's `help_token` and `help_word` for it (the writer's memory).
+pub struct Helped<'a> {
+    /// The reader's hazard.
+    pub hazard: &'a AtomicU64,
+    /// The reader's announcement.
+    pub ann: &'a AtomicU64,
+    /// The token the writer last helped.
+    pub help_token: &'a AtomicU64,
+    /// The buffer it gave for that token.
+    pub help_word: &'a AtomicU64,
+}
+
+/// [`pick_free`] for a slot with help: the writer also keeps, for each reader that
+/// announces a pin, a buffer it can take (see the module docs). `latest` is the current
+/// `latest` word. Each word of a reader is loaded once.
+pub fn pick_free_helping<'a, I>(n_buffers: u32, latest: u64, readers: I, busy: &mut [u64]) -> Option<u32>
+where
+    I: Iterator<Item = Helped<'a>>,
+{
+    let words = busy_words(n_buffers);
+    let busy = busy.get_mut(..words)?;
+    for word in busy.iter_mut() {
+        *word = 0;
+    }
+    let mut mark = |idx: u64| {
+        if idx < n_buffers as u64 {
+            busy[(idx / 64) as usize] |= 1 << (idx % 64);
+        }
+    };
+    mark(u64::from(idx_of(latest)));
+    for r in readers {
+        // `ann` before `hazard`: a reader moving its help to its hazard is seen in one.
+        let token = r.ann.load(SeqCst);
+        mark(r.hazard.load(SeqCst));
+        // Nothing published yet: nothing to give (a reader that sees it empty stops).
+        if token == NO_TOKEN || seq_of(latest) == 0 {
+            continue;
+        }
+        if r.help_token.load(SeqCst) != token {
+            r.help_word.store(latest, SeqCst);
+            r.help_token.store(token, SeqCst);
+        }
+        mark(u64::from(idx_of(r.help_word.load(SeqCst))));
     }
     for (w, &word) in busy.iter().enumerate() {
         if word != u64::MAX {

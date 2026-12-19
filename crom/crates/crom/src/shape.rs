@@ -96,6 +96,17 @@ pub fn capacity(declared: usize, largest: Option<usize>, header: usize) -> Capac
     }
 }
 
+/// Buffers for `wait_free` readers that never make the writer wait. A fixed topic is of real
+/// time: its writer helps its readers so that they never wait either (Aud-1), and each can
+/// then hold two buffers.
+fn buffers_for(wait_free: u32, fixed: bool) -> u32 {
+    if fixed {
+        wait_free.saturating_mul(2).saturating_add(2)
+    } else {
+        wait_free + 2
+    }
+}
+
 /// The memory of a written topic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shape {
@@ -135,7 +146,7 @@ impl Shape {
         let history = if options.history > 0 { options.history } else { class.history() };
         Ok(Shape {
             capacity: capacity.bytes,
-            buffers: wait_free + 2,
+            buffers: buffers_for(wait_free, options.fixed),
             readers,
             history,
             fixed: options.fixed,
@@ -147,7 +158,12 @@ impl Shape {
     /// Bytes it takes in the store: its slot and its history, with the formulas of the
     /// store itself (D-102).
     pub fn bytes(&self) -> u64 {
-        let slot = crom_shm::slot_bytes(self.capacity, self.buffers).unwrap_or(usize::MAX);
+        let slot = if self.fixed {
+            crom_shm::helped_slot_bytes(self.capacity, self.buffers, self.readers)
+        } else {
+            crom_shm::slot_bytes(self.capacity, self.buffers)
+        }
+        .unwrap_or(usize::MAX);
         let history = match self.history {
             0 => 0,
             n => crom_shm::history_bytes(self.capacity.max(1), n as usize).unwrap_or(usize::MAX),
@@ -222,7 +238,9 @@ impl Shape {
                 })
             }
         };
-        let buffers = self.buffers.max(FIXED_WAIT_FREE.min(self.readers) + 2);
+        // The readers it kept from waiting, at least as many as a fixed topic, now helped.
+        let wait_free = self.buffers.saturating_sub(2).max(FIXED_WAIT_FREE.min(self.readers));
+        let buffers = buffers_for(wait_free, true);
         // The history keeps its bytes (see `for_message`).
         let history = match self.history {
             0 => 0,
@@ -243,7 +261,12 @@ impl Shape {
 
     /// How the store makes it.
     pub fn config(&self) -> WriterConfig {
-        WriterConfig::new(self.capacity, self.readers).with_buffers(self.buffers)
+        let config = WriterConfig::new(self.capacity, self.readers).with_buffers(self.buffers);
+        if self.fixed {
+            config.with_help()
+        } else {
+            config
+        }
     }
 
     /// Makes the slot `slot` of this shape under `base`, with its history if it keeps one:
@@ -317,7 +340,15 @@ mod tests {
 
         let fixed = Options { fixed: true, ..options() };
         let f = Shape::new(Class::Topic, capacity(0, Some(52), 0), &fixed, "/t").unwrap();
-        assert_eq!((f.capacity, f.buffers, f.fixed), (52, 10, true));
+        // Eight readers that never wait, and whose writer helps them: two buffers each.
+        assert_eq!((f.capacity, f.buffers, f.fixed), (52, 18, true));
+        assert!(f.config().help);
+        assert!(!s.config().help);
+        let one =
+            Shape::new(Class::Topic, capacity(0, Some(52), 0), &Options { max_readers: 1, ..fixed }, "/t").unwrap();
+        assert_eq!(one.buffers, 4);
+        // Its bytes are what the store makes, help included.
+        assert_eq!(f.bytes(), crom_shm::helped_slot_bytes(52, 18, 64).unwrap() as u64);
         assert_eq!((f.for_message(1000), f.for_readers()), (None, None));
         // Fixed and nothing says how large: refused, saying what to declare.
         let e = Shape::new(Class::Topic, start, &fixed, "/scan").unwrap_err().to_string();
@@ -331,7 +362,7 @@ mod tests {
         // Bounded: the largest message of the type, whatever it started with.
         let bounded = Shape::new(Class::Topic, capacity(16, Some(100), 0), &options(), "/t").unwrap();
         let f = bounded.fixed_for_realtime("/t").unwrap();
-        assert_eq!((f.capacity, f.buffers, f.fixed), (100, 10, true));
+        assert_eq!((f.capacity, f.buffers, f.fixed), (100, 18, true));
         assert_eq!((f.for_message(101), f.for_readers()), (None, None));
         // Declared: what was declared, or what it grew to.
         let declared = Shape::new(Class::Topic, capacity(2048, None, 0), &options(), "/t").unwrap();
@@ -350,7 +381,7 @@ mod tests {
         let few = Options { max_readers: 2, history: 8, ..options() };
         let small = Shape::new(Class::Topic, capacity(1024, None, 0), &few, "/t").unwrap();
         let f = small.for_message(1500).unwrap().fixed_for_realtime("/t").unwrap();
-        assert_eq!((f.capacity, f.buffers, f.history), (2048, 4, 4));
+        assert_eq!((f.capacity, f.buffers, f.history), (2048, 6, 4));
     }
 
     #[test]

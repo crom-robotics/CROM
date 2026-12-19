@@ -192,6 +192,24 @@ fn a_cycle_from_an_older_or_a_newer_machine_is_read() {
     }
 }
 
+#[test]
+fn a_reader_from_an_older_or_a_newer_machine_is_read() {
+    let head = "picture\tlab\t5\n";
+    let hash = "00".repeat(32);
+    let slot = |reader: &str| format!("{head}slot\t/a\tw\t{hash}\t1\t4\t2\t7\t1\t3\t0\t0\t0\t100\t{reader}\n");
+    let reader = |r: &str| Picture::decode(&slot(r)).unwrap().slots[0].info.readers[0];
+    // Before the refused samples (D-110) and before the retries (Aud-1): zero.
+    let r = reader("9:1:-:0:3");
+    assert_eq!((r.pid, r.read_seq, r.rejected, r.retries), (9, 3, 0, 0));
+    assert_eq!(reader("9:1:2:1:3:4").rejected, 4);
+    // Ours, and a newer one that adds: what it added is left.
+    for line in ["9:1:2:1:3:4:5", "9:1:2:1:3:4:5:6:7"] {
+        let r = reader(line);
+        assert_eq!((r.pinned, r.waiting, r.rejected, r.retries), (Some(2), true, 4, 5), "{line}");
+    }
+    assert!(Picture::decode(&slot("9:1:2")).unwrap_err().contains("a reader"));
+}
+
 // Every part of a picture can be named by whoever gets one, through crom alone.
 #[test]
 fn every_part_of_a_picture_has_a_name_of_crom() {

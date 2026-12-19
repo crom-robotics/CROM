@@ -26,7 +26,9 @@ writers only between cycles. `crom check` warns when a component with a real-tim
 reads a topic written with memory that grows: when it grows, the real-time cycle sees it
 one cycle later.
 
-A fixed topic keeps a buffer for each reader that may read at the same time without ever making the writer wait (`wait_free_readers`, 8 by default when fixed). It keeps two more for the writer.
+In a fixed topic neither side ever waits. The writer always finds a free buffer. A reader takes the latest message in at most two tries: if the writer publishes twice while it tries, the writer has already set a message aside for it. So a reader may hold two buffers for an instant, and a fixed topic keeps two buffers for each reader that may read at the same time (`wait_free_readers`, 8 by default when fixed), and two more for the writer: `2 × wait_free_readers + 2`. With 8 readers that is 18 buffers. A camera image of 6 MB with 4 readers takes 60 MB. The help also takes 16 bytes per reader the topic admits.
+
+Any other topic keeps one buffer for each of those readers, and two more: `wait_free_readers + 2`. Its readers try again for as long as the writer keeps publishing in between. `crom ps` shows how often that happened (`RETRY`).
 
 ## What comes from outside
 

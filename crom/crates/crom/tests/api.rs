@@ -709,17 +709,19 @@ fn a_fixed_output_never_grows() {
     let options = Options { fixed: true, wait_free_readers: 2, ..Options::with_capacity(64) };
     let mut out = c.connect_out_with::<Counter>("/f", options).unwrap();
     let first = slots(&t, "/f");
-    let mut readers: Vec<_> = (0..3).map(|_| c.connect_in::<Counter>("/f").unwrap()).collect();
-    // Two readers, as declared, are never waited for: 4 buffers, one latest and one free.
-    for (value, reader) in (1..=2).zip(&mut readers) {
+    let mut readers: Vec<_> = (0..5).map(|_| c.connect_in::<Counter>("/f").unwrap()).collect();
+    // Two readers, as declared, never wait and are never waited for: each may hold two
+    // buffers while its writer helps it (Aud-1), so 6 buffers.
+    let shm = crom::inspect::slots(&t.domain(), "/f");
+    assert_eq!(shm[0].1.n_buffers, 6);
+    // Each reader holds a different message: five held and the latest take all six.
+    for (value, reader) in (1..=5).zip(&mut readers) {
         out.set(&Counter { value, x: 0.0 }).unwrap();
         assert_eq!(reader.get().unwrap().unwrap().value, value);
     }
-    out.set(&Counter { value: 3, x: 0.0 }).unwrap();
-    assert_eq!(readers[2].get().unwrap().unwrap().value, 3);
-    // A third holding one is beyond what was declared: no room, and no growing.
-    out.set(&Counter { value: 4, x: 0.0 }).unwrap();
-    assert!(matches!(out.set(&Counter { value: 5, x: 0.0 }), Err(Error::Shm(crom_shm::Error::NoFreeBuffer))));
+    out.set(&Counter { value: 6, x: 0.0 }).unwrap();
+    // Beyond what was declared: no room, and no growing.
+    assert!(matches!(out.set(&Counter { value: 7, x: 0.0 }), Err(Error::Shm(crom_shm::Error::NoFreeBuffer))));
     assert_eq!(slots(&t, "/f"), first);
 }
 

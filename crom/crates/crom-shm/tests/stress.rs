@@ -25,8 +25,15 @@ use crom_shm::{Reader, Writer, WriterConfig};
 
 /// Publishes `total` samples while `readers_n` threads read; returns samples seen per reader.
 fn run(tag: &str, capacity: usize, readers_n: u32, total: u64, hold_every: u64) -> Vec<u64> {
+    run_with(tag, WriterConfig::new(capacity, readers_n), total, hold_every)
+}
+
+/// [`run`] with a writer made as `config` says. In a slot with help, a pin takes at most
+/// two retries (Aud-1).
+fn run_with(tag: &str, config: WriterConfig, total: u64, hold_every: u64) -> Vec<u64> {
+    let (capacity, readers_n) = (config.capacity, config.max_readers);
     let dir = TestDir::new(tag);
-    let mut writer = Writer::create(dir.path(), "/stress", &HASH, WriterConfig::new(capacity, readers_n)).unwrap();
+    let mut writer = Writer::create(dir.path(), "/stress", &HASH, config).unwrap();
     let done = Arc::new(AtomicBool::new(false));
     let mut handles = Vec::new();
     for r in 0..readers_n {
@@ -62,6 +69,11 @@ fn run(tag: &str, capacity: usize, readers_n: u32, total: u64, hold_every: u64) 
                     // The final sample must be observable once the writer stopped.
                     assert_eq!(reader.get().unwrap().seq(), total);
                     assert!(!reader.updated());
+                    println!("{r}: {gets} pins, {} retries", reader.retries());
+                    if config.help {
+                        let bound = 2 * (gets + 1);
+                        assert!(reader.retries() <= bound, "reader {r}: {} retries in {gets} pins", reader.retries());
+                    }
                     return distinct;
                 }
             }
@@ -96,11 +108,32 @@ fn one_writer_many_readers_large_payload() {
 }
 
 #[test]
+fn helped_readers_of_a_writer_publishing_flat_out() {
+    // Small payloads: the writer publishes as fast as it can, overtaking the readers.
+    run_with("h4", WriterConfig::new(64, 4).with_help(), 2_000_000, 0);
+}
+
+#[test]
+fn helped_readers_that_hold_large_samples() {
+    run_with("h8", WriterConfig::new(16 * 1024, 8).with_help(), 200_000, 3);
+}
+
+#[test]
 fn readers_come_and_go_while_the_writer_publishes() {
-    let dir = TestDir::new("comego");
-    let capacity = 1024;
+    come_and_go("comego", WriterConfig::new(1024, 4));
+}
+
+#[test]
+fn helped_readers_come_and_go_taking_the_places_of_others() {
+    // A new reader in the place of an old one: the help given to the old one is not its.
+    come_and_go("comegoh", WriterConfig::new(1024, 4).with_help());
+}
+
+fn come_and_go(tag: &str, config: WriterConfig) {
+    let dir = TestDir::new(tag);
+    let capacity = config.capacity;
     let total = 1_000_000u64;
-    let mut writer = Writer::create(dir.path(), "/stress", &HASH, WriterConfig::new(capacity, 4)).unwrap();
+    let mut writer = Writer::create(dir.path(), "/stress", &HASH, config).unwrap();
     let done = Arc::new(AtomicBool::new(false));
     let path = dir.path().to_path_buf();
     let handles: Vec<_> = (0..4)

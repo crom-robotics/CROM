@@ -282,6 +282,9 @@ pub struct NodeRow {
     pub outputs: usize,
     /// Services it serves (only known for what is outside).
     pub services: usize,
+    /// Times its reads had to look again because a publication came in between (Aud-1);
+    /// counted by process and topic, so components of one process reading one topic share it.
+    pub retries: u64,
     /// What its cycles are doing, if it runs some.
     pub cycle: Option<CycleRow>,
 }
@@ -417,6 +420,7 @@ fn rows_of(view: &View) -> Vec<NodeRow> {
             inputs: 0,
             outputs: 0,
             services: 0,
+            retries: 0,
             cycle: None,
         });
         match r.direction {
@@ -424,6 +428,15 @@ fn rows_of(view: &View) -> Vec<NodeRow> {
             Direction::Subscription => row.inputs += 1,
             Direction::ServiceServer => row.services += 1,
             Direction::ServiceClient => {}
+        }
+    }
+    for slot in &view.slots {
+        for reader in slot.info.readers.iter().filter(|r| r.retries > 0) {
+            for node in view.reader_nodes(reader.pid, &slot.topic) {
+                if let Some(row) = local.get_mut(&(node, reader.pid)) {
+                    row.retries += reader.retries;
+                }
+            }
         }
     }
     // A component that runs cycles is listed even if it reads and writes nothing.
@@ -436,6 +449,7 @@ fn rows_of(view: &View) -> Vec<NodeRow> {
             inputs: 0,
             outputs: 0,
             services: 0,
+            retries: 0,
             cycle: None,
         });
         row.cycle = Some(CycleRow::new(info.status, view.mono_ns).with_cause(&info.cause).with_role(&info.role));
@@ -455,6 +469,7 @@ fn outside_rows(view: &View) -> Vec<NodeRow> {
             inputs: 0,
             outputs: 0,
             services: 0,
+            retries: 0,
             cycle: None,
         });
         match e.kind {
@@ -469,7 +484,7 @@ fn outside_rows(view: &View) -> Vec<NodeRow> {
 
 /// `crom ps`, as text.
 pub fn ps(view: &View) -> String {
-    let mut rows = vec![vec!["COMPONENT", "WHERE", "PID", "STATE", "IN", "OUT", "SRV", "CYCLE"]
+    let mut rows = vec![vec!["COMPONENT", "WHERE", "PID", "STATE", "IN", "OUT", "SRV", "RETRY", "CYCLE"]
         .into_iter()
         .map(String::from)
         .collect::<Vec<_>>()];
@@ -482,6 +497,7 @@ pub fn ps(view: &View) -> String {
             n.inputs.to_string(),
             n.outputs.to_string(),
             n.services.to_string(),
+            n.retries.to_string(),
             n.cycle.as_ref().map_or("-".into(), CycleRow::text),
         ]);
     }
@@ -508,6 +524,7 @@ pub fn ps_json(view: &View) -> String {
                 ("inputs", count(n.inputs)),
                 ("outputs", count(n.outputs)),
                 ("services", count(n.services)),
+                ("retries", Value::Int(i64::try_from(n.retries).unwrap_or(i64::MAX))),
                 ("cycle", n.cycle.as_ref().map_or(Value::Null, cycle_json)),
             ])
         })

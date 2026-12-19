@@ -97,6 +97,8 @@ pub struct Reader {
     last_seq: u64,
     // How many samples of this reader are lent out and not given back yet (D-115).
     held: Arc<Lending>,
+    // Its token for the next pin, in a slot whose writer helps (Aud-1).
+    token: u64,
 }
 
 // The samples a reader lent, and the bell that rings when one comes back.
@@ -170,7 +172,11 @@ fn validate(map: &Map, name: &str, type_hash: &[u8; TYPE_HASH_LEN]) -> Result<Ge
         return Err(Error::TypeMismatch);
     }
     let capacity = usize::try_from(header.capacity).map_err(|_| Error::Corrupt("capacity out of range"))?;
-    let geometry = Geometry::new(capacity, header.n_buffers).map_err(Error::Corrupt)?;
+    let geometry = match header.help_entries {
+        0 => Geometry::new(capacity, header.n_buffers),
+        readers => Geometry::helped(capacity, header.n_buffers, readers),
+    }
+    .map_err(Error::Corrupt)?;
     if header.stride != geometry.stride as u64 || header.total_size != geometry.total as u64 {
         return Err(Error::Corrupt("inconsistent geometry"));
     }
@@ -232,6 +238,7 @@ impl Reader {
             lifeline,
             last_seq: 0,
             held: Arc::default(),
+            token: protocol::NO_TOKEN,
         })
     }
 
@@ -251,6 +258,8 @@ impl Reader {
                 hazard: AtomicU64::new(NO_HAZARD),
                 read_seq: AtomicU64::new(0),
                 rejected: AtomicU64::new(0),
+                ann: AtomicU64::new(protocol::NO_TOKEN),
+                retries: AtomicU64::new(0),
             };
             map.write(0, header);
             Ok(map)
@@ -273,6 +282,22 @@ impl Reader {
         &self.hazard.view::<HazHeader>(0).waiting
     }
 
+    // Pins the latest buffer: with the help of its writer if it gives it (bounded), else
+    // trying again while publications come in between. The `latest` word and the retries.
+    fn pin(&mut self) -> Result<(Option<u64>, u64)> {
+        let haz = self.hazard.view::<HazHeader>(0);
+        let latest = &self.data.view::<DataHeader>(0).latest;
+        if self.index >= self.geometry.help_entries {
+            return Ok(protocol::pin_counted(latest, &haz.hazard));
+        }
+        // Never NO_TOKEN; the writer forgets the tokens of whoever had this entry before.
+        self.token = self.token.wrapping_add(1).max(1);
+        let at = self.geometry.help_offset(self.index);
+        let (help_token, help_word) = (self.data.word64(at), self.data.word64(at + 8));
+        protocol::pin_helped(latest, &haz.hazard, &haz.ann, help_token, help_word, self.token)
+            .map_err(|protocol::Unhelped| Error::Corrupt("the writer gave no help to a reader it overtook twice"))
+    }
+
     /// Pins and returns the latest sample, or `None` if nothing was published.
     ///
     /// Reports a corrupt segment as an error instead of hiding it.
@@ -281,7 +306,12 @@ impl Reader {
         if self.is_holding() {
             return Err(Error::Held);
         }
-        let Some(word) = protocol::pin(&self.header().latest, self.hazard()) else {
+        let (pinned, retries) = self.pin()?;
+        if retries > 0 {
+            // For the tools (Aud-1): how often a publication came in between.
+            self.hazard.view::<HazHeader>(0).retries.fetch_add(retries, Relaxed);
+        }
+        let Some(word) = pinned else {
             return Ok(None);
         };
         let (seq, idx) = (seq_of(word), idx_of(word));
@@ -447,6 +477,13 @@ impl Reader {
     #[must_use]
     pub fn latest_seq(&self) -> u64 {
         seq_of(self.header().latest.load(SeqCst))
+    }
+
+    /// Pins so far that had to look again because a publication came in between (Aud-1):
+    /// at most two per pin when its writer helps, unbounded otherwise.
+    #[must_use]
+    pub fn retries(&self) -> u64 {
+        self.hazard.view::<HazHeader>(0).retries.load(Relaxed)
     }
 
     /// Counts a sample refused because its check did not match (D-110), for the tools.

@@ -44,13 +44,24 @@ pub struct WriterConfig {
     pub max_readers: u32,
     /// Buffers of the slot; `None` means `max_readers + 2` (wait-free writer).
     pub n_buffers: Option<u32>,
+    /// Whether the writer helps its readers, so that they too never wait (Aud-1): each
+    /// reader can then hold two buffers, so the writer never waits with `2 * readers + 2`.
+    pub help: bool,
 }
 
 impl WriterConfig {
     /// Slot of `capacity` bytes for up to `max_readers` readers.
     #[must_use]
     pub fn new(capacity: usize, max_readers: u32) -> Self {
-        Self { capacity, max_readers, n_buffers: None }
+        Self { capacity, max_readers, n_buffers: None, help: false }
+    }
+
+    /// Makes its readers wait-free too (Aud-1): a reader pins in at most two tries, and
+    /// then takes what the writer left it. Without buffers said, `2 * max_readers + 2`.
+    #[must_use]
+    pub fn with_help(mut self) -> Self {
+        self.help = true;
+        self
     }
 
     /// Overrides the number of buffers (fewer than `max_readers + 2` can fail to publish).
@@ -63,6 +74,10 @@ impl WriterConfig {
     fn geometry(&self) -> Result<Geometry> {
         if self.max_readers > MAX_READERS {
             return Err(Error::InvalidConfig("too many readers"));
+        }
+        if self.help {
+            let n_buffers = self.n_buffers.unwrap_or(self.max_readers.saturating_mul(2).saturating_add(2));
+            return Geometry::helped(self.capacity, n_buffers, self.max_readers).map_err(Error::InvalidConfig);
         }
         let n_buffers = self.n_buffers.unwrap_or(self.max_readers + 2);
         Geometry::new(self.capacity, n_buffers).map_err(Error::InvalidConfig)
@@ -82,6 +97,10 @@ impl ReaderView {
 
     fn waiting(&self) -> &AtomicU32 {
         &self.map.view::<HazHeader>(0).waiting
+    }
+
+    fn ann(&self) -> &AtomicU64 {
+        &self.map.view::<HazHeader>(0).ann
     }
 }
 
@@ -233,6 +252,7 @@ impl Writer {
                 latest: AtomicU64::new(0),
                 name: name_bytes,
                 notify: AtomicU32::new(0),
+                help_entries: geometry.help_entries,
             };
             map.write(0, header);
             let meta = file.metadata()?;
@@ -348,7 +368,14 @@ impl Writer {
                 continue;
             }
             match open_hazard(&self.paths, self.nonce, id) {
-                Ok(map) => *view = Some(ReaderView { id, map }),
+                Ok(map) => {
+                    // A new reader here: the tokens helped for the one before mean nothing
+                    // for it. Before any scan looks at it.
+                    if index < self.geometry.help_entries {
+                        self.data.word64(self.geometry.help_offset(index)).store(protocol::NO_TOKEN, SeqCst);
+                    }
+                    *view = Some(ReaderView { id, map });
+                }
                 Err(err) => {
                     // The reader may have left or been reclaimed meanwhile.
                     if self.registry.entry(index).word.load(SeqCst) == word {
@@ -374,9 +401,25 @@ impl Writer {
             return Err(Error::SeqExhausted);
         }
         self.sync_readers()?;
-        let hazards = self.readers.iter().flatten().map(ReaderView::hazard);
-        let idx = protocol::pick_free(self.geometry.n_buffers, self.latest_idx, hazards, &mut self.busy)
-            .ok_or(Error::NoFreeBuffer)?;
+        let picked = if self.geometry.help_entries > 0 {
+            let (data, geometry) = (&self.data, self.geometry);
+            let latest = data.view::<DataHeader>(0).latest.load(SeqCst);
+            let readers = self.readers.iter().enumerate().filter_map(|(index, view)| {
+                let view = view.as_ref()?;
+                let at = geometry.help_offset(u32::try_from(index).ok()?);
+                Some(protocol::Helped {
+                    hazard: view.hazard(),
+                    ann: view.ann(),
+                    help_token: data.word64(at),
+                    help_word: data.word64(at + 8),
+                })
+            });
+            protocol::pick_free_helping(geometry.n_buffers, latest, readers, &mut self.busy)
+        } else {
+            let hazards = self.readers.iter().flatten().map(ReaderView::hazard);
+            protocol::pick_free(self.geometry.n_buffers, self.latest_idx, hazards, &mut self.busy)
+        };
+        let idx = picked.ok_or(Error::NoFreeBuffer)?;
         Ok(Loan { writer: self, idx, len })
     }
 
@@ -595,5 +638,8 @@ impl Writer {
     }
     pub(crate) fn payload_addr(&self, idx: u32) -> usize {
         self.data.address(self.geometry.payload_offset(idx))
+    }
+    pub(crate) fn help_token(&self, index: u32) -> &AtomicU64 {
+        self.data.word64(self.geometry.help_offset(index))
     }
 }

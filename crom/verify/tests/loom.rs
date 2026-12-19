@@ -28,8 +28,8 @@
 use std::sync::atomic::Ordering::SeqCst;
 
 use crom_shm_verify::protocol::{
-    barrier, busy_words, finish_wait, idx_of, notify_publish, pick_free, pin, prepare_wait, publish, seq_of, unpin,
-    AtomicU32, AtomicU64, NO_HAZARD,
+    barrier, busy_words, finish_wait, idx_of, notify_publish, pick_free, pick_free_helping, pin, pin_helped,
+    prepare_wait, publish, seq_of, unpin, AtomicU32, AtomicU64, Helped, NO_HAZARD, NO_TOKEN,
 };
 use loom::cell::UnsafeCell;
 use loom::sync::atomic::AtomicBool;
@@ -208,6 +208,196 @@ fn broken_writer_rescanning_hazards_loses_wait_freedom() {
     // Needs a stale tentative hazard stored in the middle of the scan:
     // 5 publications and 6 preemptions to reach it.
     model_with::<1>(Some(6), 5, 2, WriterKind::RescansHazards, true);
+}
+
+// ---------- wait-free readers: the writer helps (Aud-1) ----------
+
+/// A slot with help: `R` readers, `n` buffers; `ann`/`hazards` are the readers'
+/// memory, `help_token`/`help_word` the writer's.
+struct HelpSlot<const R: usize> {
+    latest: AtomicU64,
+    hazards: [AtomicU64; R],
+    anns: [AtomicU64; R],
+    help_token: [AtomicU64; R],
+    help_word: [AtomicU64; R],
+    buffers: Vec<UnsafeCell<u64>>,
+}
+
+impl<const R: usize> HelpSlot<R> {
+    fn new(n: usize) -> Arc<Self> {
+        Arc::new(Self {
+            latest: AtomicU64::new(0),
+            hazards: std::array::from_fn(|_| AtomicU64::new(NO_HAZARD)),
+            anns: std::array::from_fn(|_| AtomicU64::new(NO_TOKEN)),
+            help_token: std::array::from_fn(|_| AtomicU64::new(NO_TOKEN)),
+            help_word: std::array::from_fn(|_| AtomicU64::new(0)),
+            buffers: (0..n).map(|_| UnsafeCell::new(0)).collect(),
+        })
+    }
+}
+
+/// How the writer of a slot with help behaves (the real way and two broken ones).
+#[derive(Clone, Copy, PartialEq)]
+enum HelperKind {
+    Correct,
+    /// Never helps: the plain `pick_free`.
+    DoesNotHelp,
+    /// Gives a new word at every scan, even for a token already helped.
+    HelpsAgain,
+    /// Loads `hazard` before `ann`: misses a reader moving its help to its hazard.
+    HazardBeforeAnn,
+    /// Helps before its first publication: gives a buffer never published.
+    HelpsEmpty,
+}
+
+fn helping_writer<const R: usize>(slot: &HelpSlot<R>, n: usize, publications: u64, kind: HelperKind) {
+    let n = n as u32;
+    let mut busy = vec![0u64; busy_words(n)];
+    let mut latest = 0u64;
+    for seq in 1..=publications {
+        let picked = match kind {
+            HelperKind::Correct => pick_free_helping(
+                n,
+                latest,
+                (0..R).map(|r| Helped {
+                    hazard: &slot.hazards[r],
+                    ann: &slot.anns[r],
+                    help_token: &slot.help_token[r],
+                    help_word: &slot.help_word[r],
+                }),
+                &mut busy,
+            ),
+            HelperKind::DoesNotHelp => pick_free(n, idx_of(latest), slot.hazards.iter(), &mut busy),
+            HelperKind::HelpsAgain | HelperKind::HazardBeforeAnn | HelperKind::HelpsEmpty => {
+                for word in busy.iter_mut() {
+                    *word = 0;
+                }
+                let mut mark = |i: u64| {
+                    if i < u64::from(n) {
+                        busy[(i / 64) as usize] |= 1 << (i % 64);
+                    }
+                };
+                mark(u64::from(idx_of(latest)));
+                for r in 0..R {
+                    let (token, hazard) = if kind == HelperKind::HazardBeforeAnn {
+                        let hazard = slot.hazards[r].load(SeqCst);
+                        (slot.anns[r].load(SeqCst), hazard)
+                    } else {
+                        (slot.anns[r].load(SeqCst), slot.hazards[r].load(SeqCst))
+                    };
+                    mark(hazard);
+                    if token != NO_TOKEN && (kind == HelperKind::HelpsEmpty || seq_of(latest) != 0) {
+                        if kind == HelperKind::HelpsAgain || slot.help_token[r].load(SeqCst) != token {
+                            slot.help_word[r].store(latest, SeqCst);
+                            slot.help_token[r].store(token, SeqCst);
+                        }
+                        mark(u64::from(idx_of(slot.help_word[r].load(SeqCst))));
+                    }
+                }
+                (0..n).find(|&i| busy[(i / 64) as usize] & (1 << (i % 64)) == 0)
+            }
+        };
+        let idx = picked.expect("wait-freedom: a buffer must always be free");
+        slot.buffers[idx as usize].with_mut(|p| unsafe { *p = seq });
+        publish(&slot.latest, seq, idx);
+        latest = slot.latest.load(SeqCst);
+    }
+}
+
+/// A reader that pins and reads `gets` times, each pin with a new token.
+fn helped_reader<const R: usize>(slot: &HelpSlot<R>, r: usize, gets: u64) {
+    let mut last = 0;
+    for get in 1..=gets {
+        let token = get;
+        let (pinned, retries) =
+            pin_helped(&slot.latest, &slot.hazards[r], &slot.anns[r], &slot.help_token[r], &slot.help_word[r], token)
+                .expect("the writer did not help");
+        assert!(retries <= 2, "a helped pin is bounded");
+        let Some(word) = pinned else { continue };
+        assert_ne!(seq_of(word), 0, "pinned a buffer never published");
+        assert!(seq_of(word) >= last, "sequence went back");
+        last = seq_of(word);
+        let value = slot.buffers[idx_of(word) as usize].with(|p| unsafe { *p });
+        assert_eq!(value, seq_of(word), "pinned buffer was rewritten");
+        unpin(&slot.hazards[r]);
+    }
+}
+
+fn help_model<const R: usize>(n: usize, publications: u64, gets: u64, kind: HelperKind) {
+    help_model_with::<R>(None, n, publications, gets, kind);
+}
+
+fn help_model_with<const R: usize>(bound: Option<usize>, n: usize, publications: u64, gets: u64, kind: HelperKind) {
+    let mut builder = loom::model::Builder::new();
+    if bound.is_some() {
+        builder.preemption_bound = bound;
+    }
+    builder.check(move || {
+        let slot = HelpSlot::<R>::new(n);
+        let readers: Vec<_> = (0..R)
+            .map(|r| {
+                let slot = Arc::clone(&slot);
+                thread::spawn(move || helped_reader(&slot, r, gets))
+            })
+            .collect();
+        helping_writer(&slot, n, publications, kind);
+        for handle in readers {
+            handle.join().unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_helped_reader_never_sees_a_rewritten_buffer() {
+    // 2R+2 = 4 buffers, 5 publications: every buffer is reused.
+    help_model::<1>(4, 5, 2, HelperKind::Correct);
+}
+
+#[test]
+fn a_helped_reader_pinning_once_across_a_fast_writer() {
+    help_model::<1>(4, 6, 1, HelperKind::Correct);
+}
+
+#[test]
+fn two_helped_readers_never_see_a_rewritten_buffer() {
+    help_model::<2>(6, 4, 1, HelperKind::Correct);
+}
+
+#[test]
+fn two_helped_readers_pinning_twice() {
+    help_model_with::<2>(Some(3), 6, 4, 2, HelperKind::Correct);
+}
+
+#[test]
+#[should_panic(expected = "did not help")]
+fn broken_writer_that_does_not_help_is_caught() {
+    // Two failed validations in a row: more preemptions than the CI bound.
+    help_model_with::<1>(Some(6), 4, 4, 1, HelperKind::DoesNotHelp);
+}
+
+#[test]
+#[should_panic]
+fn broken_writer_helping_a_token_again_is_caught() {
+    // The given buffer is let go while read: a deeper bound than the CI's.
+    help_model_with::<1>(Some(6), 4, 6, 1, HelperKind::HelpsAgain);
+}
+
+#[test]
+#[should_panic]
+fn broken_writer_loading_the_hazard_before_the_announcement_is_caught() {
+    help_model_with::<1>(Some(6), 4, 6, 2, HelperKind::HazardBeforeAnn);
+}
+
+#[test]
+#[should_panic(expected = "never published")]
+fn broken_writer_helping_before_it_publishes_is_caught() {
+    help_model_with::<1>(Some(6), 4, 4, 1, HelperKind::HelpsEmpty);
+}
+
+#[test]
+#[should_panic(expected = "wait-freedom")]
+fn helping_with_only_readers_plus_two_buffers_loses_wait_freedom() {
+    help_model::<1>(3, 5, 2, HelperKind::Correct);
 }
 
 // ---------- blocking wait: no lost wake-up ----------

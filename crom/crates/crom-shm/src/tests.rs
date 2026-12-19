@@ -177,6 +177,7 @@ fn header_layout_is_stable_and_small() {
     assert_eq!(off!(DataHeader, latest), 104);
     assert_eq!(off!(DataHeader, name), 112);
     assert_eq!(off!(DataHeader, notify), 368);
+    assert_eq!(off!(DataHeader, help_entries), 372);
     assert_eq!(std::mem::size_of::<DataHeader>(), 376);
     assert_eq!(std::mem::size_of::<BufHeader>(), 40);
     assert_eq!(off!(BufHeader, check), 32);
@@ -186,11 +187,81 @@ fn header_layout_is_stable_and_small() {
     assert_eq!(off!(HazHeader, hazard), 24);
     assert_eq!(off!(HazHeader, read_seq), 32);
     assert_eq!(off!(HazHeader, rejected), 40);
-    assert_eq!(VERSION, 4);
+    assert_eq!(off!(HazHeader, ann), 48);
+    assert_eq!(off!(HazHeader, retries), 56);
+    assert_eq!(std::mem::size_of::<HazHeader>(), HAZ_SIZE);
+    assert_eq!(VERSION, 5);
     // Per-slot overhead, reported in the crate docs.
     assert_eq!((HEADER_SIZE, BUF_HEADER_SIZE, REG_HEADER_SIZE, REG_ENTRY_SIZE, HAZ_SIZE), (384, 64, 64, 16, 64));
     assert_eq!(registry_size(0), 64);
     assert_eq!(registry_size(10), 224);
+}
+
+#[test]
+fn a_slot_with_help_has_twice_the_buffers_and_a_help_per_reader_after_them() {
+    let dir = TestDir::new("geomh");
+    let writer = Writer::create(dir.path(), "/s", &HASH, WriterConfig::new(100, 3).with_help()).unwrap();
+    let g = Geometry::helped(100, 8, 3).unwrap();
+    assert_eq!((writer.n_buffers(), writer.segment_size()), (8, g.total));
+    assert_eq!(g.total, Geometry::new(100, 8).unwrap().total + 3 * HELP_ENTRY_SIZE);
+    assert_eq!(g.help_offset(0), Geometry::new(100, 8).unwrap().total);
+    assert_eq!(g.help_offset(2) + HELP_ENTRY_SIZE, g.total);
+    assert_eq!(std::fs::metadata(dir.data("/s")).unwrap().len(), g.total as u64);
+    assert_eq!(crate::helped_slot_bytes(100, 8, 3), Some(g.total));
+    // Buffers said are kept; out of range readers or buffers are refused.
+    let said = WriterConfig::new(100, 3).with_help().with_buffers(5);
+    assert_eq!(Writer::create(dir.path(), "/t", &HASH, said).unwrap().n_buffers(), 5);
+    assert!(Geometry::helped(100, 8, MAX_READERS + 1).is_err());
+    assert!(Geometry::helped(100, 1, 3).is_err());
+    assert_eq!(crate::helped_slot_bytes(MAX_CAPACITY + 1, 8, 3), None);
+}
+
+#[test]
+fn a_reader_of_a_slot_with_help_reads_what_is_written() {
+    let dir = TestDir::new("helped");
+    let mut writer = Writer::create(dir.path(), "/s", &HASH, WriterConfig::new(64, 2).with_help()).unwrap();
+    let mut reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    assert!(reader.get().is_none(), "nothing written yet");
+    for n in 1..=20u8 {
+        writer.set(&[n; 10], i64::from(n)).unwrap();
+        let sample = reader.get().unwrap();
+        assert_eq!((sample.seq(), sample.bytes()), (u64::from(n), &[n; 10][..]));
+    }
+    // Nobody published in between: no pin looked twice.
+    assert_eq!(reader.retries(), 0);
+    let info = crate::inspect(dir.path(), "/s").unwrap();
+    assert_eq!(info.readers[0].retries, 0);
+}
+
+#[test]
+fn a_new_reader_in_the_place_of_another_is_not_given_its_help() {
+    let dir = TestDir::new("helpreset");
+    let mut writer = Writer::create(dir.path(), "/s", &HASH, WriterConfig::new(64, 1).with_help()).unwrap();
+    let first = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    writer.set(b"a", 1).unwrap();
+    // As if the writer had helped the first reader's first pin.
+    writer.help_token(0).store(1, SeqCst);
+    drop(first);
+    let mut second = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    // The next publication finds a new reader in place 0: its help starts empty.
+    writer.set(b"b", 2).unwrap();
+    assert_eq!(writer.help_token(0).load(SeqCst), crate::protocol::NO_TOKEN);
+    assert_eq!(second.get().unwrap().bytes(), b"b");
+}
+
+#[test]
+fn a_slot_that_says_more_helped_readers_than_it_has_room_for_is_refused() {
+    crate::sealed::files_in_this_thread();
+    let dir = TestDir::new("helpsaid");
+    let _writer = Writer::create(dir.path(), "/s", &HASH, WriterConfig::new(64, 1).with_help()).unwrap();
+    patch(&dir.data("/s"), off!(DataHeader, help_entries), &1000u32.to_le_bytes());
+    // Its size no longer matches what the header says it is.
+    let err = Reader::connect(dir.path(), "/s", &HASH).unwrap_err();
+    assert!(matches!(err, Error::Corrupt(_)), "{err:?}");
+    let err = crate::inspect(dir.path(), "/s").unwrap_err();
+    assert!(matches!(err, Error::Truncated), "{err:?}");
+    patch(&dir.data("/s"), off!(DataHeader, help_entries), &u32::MAX.to_le_bytes());
+    assert!(matches!(Reader::connect(dir.path(), "/s", &HASH), Err(Error::Corrupt(_))));
 }
 
 #[test]
@@ -1275,8 +1346,8 @@ fn the_format_of_the_store_follows_the_formats_of_its_segments() {
     // A segment whose format changes changes this list: raise STORE_FORMAT, and say what
     // changed in docs/formats.md (a domain is of one format; another does not join it).
     let now = crate::formats();
-    let at_format_3 = [
-        ("slot", 4),
+    let at_format_4 = [
+        ("slot", 5),
         ("history", 2),
         ("status", 6),
         ("control", 2),
@@ -1290,7 +1361,7 @@ fn the_format_of_the_store_follows_the_formats_of_its_segments() {
     ];
     assert_eq!(
         (crate::STORE_FORMAT, now),
-        (3, at_format_3),
+        (4, at_format_4),
         "a format of the store changed: raise STORE_FORMAT and write it in docs/formats.md"
     );
 }

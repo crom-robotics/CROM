@@ -47,6 +47,8 @@ pub struct ReaderInfo {
     pub read_seq: u64,
     /// Samples it refused because their check did not match (D-110).
     pub rejected: u64,
+    /// Pins that had to look again because a publication came in between (Aud-1).
+    pub retries: u64,
 }
 
 /// The state of a slot at one instant.
@@ -131,7 +133,11 @@ pub fn inspect(base: &Path, name: &str) -> Result<SlotInfo> {
         return Err(Error::BadVersion { found: header.version });
     }
     let capacity = usize::try_from(header.capacity).map_err(|_| Error::Corrupt("capacity out of range"))?;
-    let geometry = Geometry::new(capacity, header.n_buffers).map_err(Error::Corrupt)?;
+    let geometry = match header.help_entries {
+        0 => Geometry::new(capacity, header.n_buffers),
+        readers => Geometry::helped(capacity, header.n_buffers, readers),
+    }
+    .map_err(Error::Corrupt)?;
     if geometry.total > len {
         return Err(Error::Truncated);
     }
@@ -182,6 +188,7 @@ pub fn inspect(base: &Path, name: &str) -> Result<SlotInfo> {
                 waiting: hazard.waiting.load(SeqCst) != 0,
                 read_seq: hazard.read_seq.load(Relaxed),
                 rejected: hazard.rejected.load(Relaxed),
+                retries: hazard.retries.load(Relaxed),
             });
         }
     }
