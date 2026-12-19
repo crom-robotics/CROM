@@ -4535,6 +4535,47 @@ inline std::vector<Remapped> reset(const std::string & node, std::chrono::nanose
 
 }  // namespace remote
 
+/// The clock of the domain, from outside (D-125): what `crom clock pin|unpin` and
+/// `crom fault clock-reset` do. A pin lasts while the daemon of the domain lives.
+namespace clock
+{
+
+/// Keeps the clock with `which` ("system", "sim", "gazebo" or "gazebo <world>").
+inline void pin(const std::string & which) {detail::check(crom_clock_pin(which.c_str()));}
+
+/// Back to following /clock while a node publishes it.
+inline void unpin() {detail::check(crom_clock_pin(nullptr));}
+
+/// The pin, if there is one.
+inline std::optional<std::string> pinned()
+{
+  char * text = nullptr;
+  detail::check(crom_clock_pinned(&text));
+  if (text == nullptr) {
+    return std::nullopt;
+  }
+  std::string said(text);
+  crom_string_free(text);
+  return said;
+}
+
+/// The epochs of the clock before and after a restart.
+struct Restarted
+{
+  std::uint32_t before{0};
+  std::uint32_t after{0};
+};
+
+/// Starts the time of the domain again, as the system's.
+inline Restarted restart()
+{
+  Restarted done;
+  detail::check(crom_clock_restart(&done.before, &done.after));
+  return done;
+}
+
+}  // namespace clock
+
 }  // namespace crom
 
 #endif  // CROM__CROM_HPP_

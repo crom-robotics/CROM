@@ -1,7 +1,4 @@
 # What crom-cli still takes from inside crom (tools/public_api.sh, D-125): it may only go down.
-crom_shm::ClockReader	fault.rs	2
-crom_shm::ClockSource	fault.rs	1
-crom_shm::ClockWriter	fault.rs	1
 crom_shm::blackbox	blackbox.rs	1
 crom_shm::boxring	blackbox.rs	1
 crom_shm::pid_runs	deploy/flow.rs	1

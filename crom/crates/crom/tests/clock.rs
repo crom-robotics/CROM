@@ -783,3 +783,72 @@ fn in_real_time_inputs_find_writers_that_come_later_whatever_drives_the_clock() 
         });
     }
 }
+
+#[test]
+fn a_pin_is_read_one_way_and_written_back_the_same() {
+    use crom::clock::Pin;
+    for (text, pin) in [
+        ("system", Pin::System),
+        ("sim\n", Pin::Sim),
+        ("gazebo", Pin::Gazebo("default".into())),
+        ("gazebo small_house\n", Pin::Gazebo("small_house".into())),
+        ("gazebo:_w2", Pin::Gazebo("_w2".into())),
+    ] {
+        let read = Pin::parse(text).unwrap();
+        assert_eq!(read, pin, "{text}");
+        assert_eq!(Pin::parse(&read.to_string()).unwrap(), pin, "written back");
+    }
+    for bad in ["", "auto", "gazebos", "gazebo:", "gazebo 2w", "gazebo a/b", "gazebo a b", "System"] {
+        assert!(matches!(Pin::parse(bad), Err(Error::Argument(_))), "{bad:?}");
+    }
+    assert!(Pin::valid_world("default") && !Pin::valid_world("") && !Pin::valid_world("2w"));
+}
+
+#[test]
+fn a_pin_needs_the_daemon_and_lasts_in_its_file() {
+    use crom::clock::{pin, pinned, Pin};
+    let t = TestDomain::new();
+    let domain = t.domain();
+    domain.ensure_private().unwrap();
+    let refused = pin(&domain, Some(&Pin::Sim)).unwrap_err();
+    assert!(matches!(refused, Error::Unanswered { .. }) && refused.to_string().contains("no cromd"), "{refused}");
+    assert_eq!(pinned(&domain), None);
+    let lock = crom_shm::FileLock::try_acquire(&domain.daemon_lock()).unwrap().unwrap();
+    pin(&domain, Some(&Pin::Gazebo("warehouse".into()))).unwrap();
+    assert_eq!(pinned(&domain), Some(Pin::Gazebo("warehouse".into())));
+    pin(&domain, Some(&Pin::System)).unwrap();
+    assert_eq!(pinned(&domain), Some(Pin::System), "a pin replaces the one before");
+    pin(&domain, None).unwrap();
+    assert_eq!(pinned(&domain), None);
+    pin(&domain, None).unwrap();
+    // A file nobody can read as a pin is no pin.
+    std::fs::write(domain.daemon_clock_pin(), "nonsense\n").unwrap();
+    assert_eq!(pinned(&domain), None);
+    drop(lock);
+    let _ = std::fs::remove_dir_all(&t.dir);
+}
+
+#[test]
+fn the_time_starts_again_unless_a_source_holds_it_or_a_seal_forbids_it() {
+    let t = TestDomain::new();
+    let domain = t.domain();
+    domain.ensure_private().unwrap();
+    let first = crom::clock::restart(&domain).unwrap();
+    assert!(first.after > first.before, "{first:?}");
+    let second = crom::clock::restart(&domain).unwrap();
+    assert_eq!(second.before, first.after);
+    // Held by a simulator: its time, not restarted here.
+    let held = ClockDriver::claim(&domain, ClockSource::Simulation, Time::from_nanos(T0), 0.0).unwrap().unwrap();
+    let e = crom::clock::restart(&domain).unwrap_err();
+    assert!(matches!(e, Error::Parameter { .. }) && e.to_string().contains("held by its source"), "{e}");
+    drop(held);
+    assert!(crom::clock::restart(&domain).is_ok(), "free again");
+    // Sealed without faults: refused; with them: done.
+    let mut seal = crom::sealed::Sealed::default();
+    crom::sealed::seal(&domain, &seal, crom::sealed::ANY_MACHINE).unwrap();
+    assert!(matches!(crom::clock::restart(&domain), Err(Error::Closed { .. })));
+    seal.faults = true;
+    crom::sealed::seal(&domain, &seal, crom::sealed::ANY_MACHINE).unwrap();
+    assert!(crom::clock::restart(&domain).is_ok());
+    let _ = std::fs::remove_dir_all(&t.dir);
+}

@@ -1,4 +1,4 @@
-abi 25
+abi 26
 crom_options_t 32 8
 crom_options_t.capacity 0 8
 crom_options_t.max_readers 8 4

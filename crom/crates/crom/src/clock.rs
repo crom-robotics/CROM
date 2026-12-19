@@ -85,6 +85,126 @@ impl Clock {
     }
 }
 
+/// What the daemon of a domain keeps the clock with, whoever publishes `/clock`
+/// (`crom clock pin`): without a pin, it follows `/clock` while a node publishes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pin {
+    /// The clock of the system.
+    System,
+    /// The one of `/clock`: it stands still at zero until somebody says what time it is.
+    Sim,
+    /// A world of Gazebo, driven by the daemon in lockstep with the cycles.
+    Gazebo(String),
+}
+
+impl Pin {
+    /// `system`, `sim`, `gazebo` (world `default`), `gazebo <world>` or `gazebo:<world>`;
+    /// a world is letters, digits and `_`, not starting with a digit.
+    pub fn parse(text: &str) -> Result<Self, Error> {
+        let bad = |why: String| Error::Argument(format!("clock pin '{}': {why}", text.trim()));
+        match text.trim() {
+            "system" => Ok(Pin::System),
+            "sim" => Ok(Pin::Sim),
+            "gazebo" => Ok(Pin::Gazebo("default".into())),
+            other => {
+                let Some(world) = other.strip_prefix("gazebo").and_then(|w| w.strip_prefix([':', ' '])) else {
+                    return Err(bad("system, sim or gazebo [<world>]".into()));
+                };
+                let world = world.trim();
+                if !Pin::valid_world(world) {
+                    return Err(bad(format!(
+                        "'{world}' is not the name of a world (letters, digits and '_', not starting with a digit)"
+                    )));
+                }
+                Ok(Pin::Gazebo(world.into()))
+            }
+        }
+    }
+
+    /// Whether `world` can name a world of Gazebo.
+    pub fn valid_world(world: &str) -> bool {
+        let mut chars = world.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    }
+}
+
+impl std::fmt::Display for Pin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Pin::System => f.write_str("system"),
+            Pin::Sim => f.write_str("sim"),
+            Pin::Gazebo(world) => write!(f, "gazebo {world}"),
+        }
+    }
+}
+
+/// Pins the clock of `domain` for as long as its daemon lives; `None` takes the pin away.
+/// The daemon is told at once. An error if no daemon serves the domain.
+pub fn pin(domain: &Domain, pin: Option<&Pin>) -> Result<(), Error> {
+    if !crate::daemon::held(domain) {
+        return Err(Error::Unanswered {
+            name: "cromd".into(),
+            reason: format!("no cromd serves domain {}: a pin lasts as long as the daemon", domain.id()),
+        });
+    }
+    let path = domain.daemon_clock_pin();
+    match pin {
+        Some(pin) => crom_shm::files::write_atomic(&path, format!("{pin}\n").as_bytes(), crom_shm::files::Durable::No)?,
+        None => match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        },
+    }
+    // The daemon sleeps until something changes (D-96): told now, not at its next look.
+    crate::daemon::tell(domain);
+    Ok(())
+}
+
+/// The pin of the clock of `domain`, if there is one that can be read.
+pub fn pinned(domain: &Domain) -> Option<Pin> {
+    Pin::parse(&std::fs::read_to_string(domain.daemon_clock_pin()).ok()?).ok()
+}
+
+/// What [`restart`] did: the epoch of the clock before and after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Restarted {
+    /// Before.
+    pub before: u32,
+    /// After: cycles and buffers start afresh.
+    pub after: u32,
+}
+
+/// Starts the time of `domain` again, as the system's (`crom fault clock-reset`): for a
+/// clock left behind. Refused while a source holds it, and in a domain sealed without
+/// `faults: allowed`.
+pub fn restart(domain: &Domain) -> Result<Restarted, Error> {
+    if let Ok(Some(seal)) = crate::sealed::of_domain(domain) {
+        if !seal.faults {
+            return Err(Error::Closed {
+                reason: "sealed without faults: allowed: its clock cannot be started again".into(),
+            });
+        }
+    }
+    let base = domain.shm_dir();
+    let before = ClockReader::open(base).map_err(Error::Shm)?.state();
+    match ClockWriter::claim(base, ClockSource::System, crom_shm::system_now_ns(), 1.0).map_err(Error::Shm)? {
+        // Taken and let go: the time starts again, and is the system's.
+        Some(writer) => drop(writer),
+        None => {
+            return Err(Error::Parameter {
+                name: "clock".into(),
+                reason: format!(
+                    "it is held by its source ({:?}): its time starts again when that source says so",
+                    before.source
+                ),
+            })
+        }
+    }
+    let after = ClockReader::open(base).map(|c| c.state().epoch).unwrap_or(before.epoch);
+    Ok(Restarted { before: before.epoch, after })
+}
+
 /// The source of time of a domain: a simulator, or whatever plays a recording. While it
 /// exists it is the only one; when it is dropped, the clock is the one of the system
 /// again.

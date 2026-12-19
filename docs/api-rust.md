@@ -696,6 +696,17 @@ timeout)` and `remote::reset(&domain, node, timeout)`. A component of another ma
 `Output`, `Server`, `Client`, `ActionServer`, `ActionClient`): a service or an action
 moves as one, with all its parts. Example: `switchboard`.
 
+## The clock of the domain from outside: `crom::clock`
+
+```rust
+crom::clock::pin(&domain, Some(&crom::clock::Pin::parse("sim")?))?;   // what crom clock pin does
+let now = crom::clock::pinned(&domain);                              // Some(Pin::Sim)
+crom::clock::pin(&domain, None)?;                                    // crom clock unpin
+let done = crom::clock::restart(&domain)?;                           // crom fault clock-reset
+```
+
+A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Example: `clock_pin`.
+
 ## Modes of the system: `component.modes()`
 
 For a program that manages the modes of the system ([deploy](deploy.md#modes-of-the-system-modes)):

@@ -108,16 +108,11 @@ impl ClockPolicy {
     /// The policy a pin names: `system`, `sim`, or `gazebo` with the name of its world
     /// (`gazebo:<world>` or `gazebo <world>`; `default` if none).
     pub fn from_pin(text: &str) -> Option<Self> {
-        let text = text.trim();
-        match text {
-            "system" => Some(ClockPolicy::System),
-            "sim" => Some(ClockPolicy::Sim),
-            "gazebo" => Some(ClockPolicy::Gazebo("default".into())),
-            _ => {
-                let world = text.strip_prefix("gazebo")?.strip_prefix([':', ' '])?.trim();
-                crate::conduct::valid_world(world).then(|| ClockPolicy::Gazebo(world.into()))
-            }
-        }
+        Some(match crom::clock::Pin::parse(text).ok()? {
+            crom::clock::Pin::System => ClockPolicy::System,
+            crom::clock::Pin::Sim => ClockPolicy::Sim,
+            crom::clock::Pin::Gazebo(world) => ClockPolicy::Gazebo(world),
+        })
     }
 }
 

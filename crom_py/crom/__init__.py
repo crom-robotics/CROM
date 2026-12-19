@@ -3258,4 +3258,6 @@ class Throttle:
 
 # `crom.remote`: rewiring components from outside, also after a bare `import crom`.
 from . import remote  # noqa: E402, F401
+# `crom.clock`: the clock of the domain from outside (D-125).
+from . import clock  # noqa: E402, F401
 from . import manage  # noqa: E402, F401

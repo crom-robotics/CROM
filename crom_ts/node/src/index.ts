@@ -44,6 +44,7 @@ export type { ParamOptions, ParamType, ParamValue } from './param.ts';
 export { Tf, TfBroadcaster, Transform } from './tf.ts';
 export type { StampedTransform } from './tf.ts';
 export * as remote from './remote.ts';
+export * as clock from './clock.ts';
 export type { RemoteChange, RemoteComponent, RemotePort } from './remote.ts';
 export { ModeRequest, Modes } from './modes.ts';
 export type { ModeEvent, ModeOutcome, ModeStatus } from './modes.ts';

@@ -708,6 +708,17 @@ or an action moves as one),
 `crom::remote::reset(node)`. A component of another machine is reached through the daemons, named `machine:/node` if it is not on this one only. All or nothing; a failure is a `crom::Error` that says why.
 Example: `switchboard_cpp`.
 
+## The clock of the domain from outside: `crom::clock`
+
+```cpp
+crom::clock::pin("sim");                          // what crom clock pin does
+std::optional<std::string> now = crom::clock::pinned();
+crom::clock::unpin();
+crom::clock::Restarted done = crom::clock::restart();  // crom fault clock-reset
+```
+
+A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Example: `clock_pin_cpp`.
+
 ## Modes of the system: `component.modes()`
 
 `auto modes = component.modes();` before the component runs (`component.modes("robot")` for

@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 25u
+#define CROM_ABI_VERSION 26u
 
 /* Every wait of this interface (`timeout_ns`, `wait_ns`) is from 0 (do not wait) to
  * CROM_WAIT_FOREVER (no limit); a negative one is CROM_ERR_ARGUMENT, never "do not wait". */
@@ -334,6 +334,20 @@ crom_status_t crom_remote_reset(
 
 /* Frees an answer and everything it handed out. NULL does nothing. */
 void crom_remote_free(crom_remote_t * answer);
+
+/* The clock of the domain of ROS_DOMAIN_ID and CROM_SHM_DIR (D-125), as crom clock pin|unpin
+ * and crom fault clock-reset. A pin lasts while the daemon of the domain lives:
+ * "system", "sim", "gazebo" or "gazebo <world>" (CROM_ERR_ARGUMENT otherwise); NULL takes it
+ * away. CROM_ERR_UNANSWERED if no daemon serves the domain. */
+crom_status_t crom_clock_pin(const char * pin);
+
+/* The pin, as text to free with crom_string_free(), or NULL if there is none. */
+crom_status_t crom_clock_pinned(char ** pin);
+
+/* Starts the time of the domain again, as the system's, for a clock left behind: the epochs
+ * of the clock before and after. CROM_ERR_ARGUMENT while a source holds it,
+ * CROM_ERR_CLOSED in a domain sealed without faults: allowed. */
+crom_status_t crom_clock_restart(uint32_t * before, uint32_t * after);
 
 /* The modes of the system (D-105): see them, follow them, change them, from a program;
  * of this machine or of another, through the daemons. The calls that ask (status,

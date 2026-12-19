@@ -57,13 +57,6 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether `world` can be the name of a world in a name of ROS 2.
-pub fn valid_world(world: &str) -> bool {
-    let mut chars = world.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// How far each forwarder of the daemon went: what the cycles wrote has left once every
 /// one forwarded up to what its writer published.
 #[derive(Default)]
@@ -679,12 +672,6 @@ mod tests {
         assert_eq!(ClockPolicy::from_pin("gazebo 2w"), None);
         assert_eq!(ClockPolicy::from_pin("gazebos"), None);
         assert_eq!(ClockPolicy::from_pin("sim"), Some(ClockPolicy::Sim));
-    }
-
-    #[test]
-    fn worlds_have_names_of_ros_2() {
-        assert!(valid_world("default") && valid_world("small_house") && valid_world("_w2"));
-        assert!(!valid_world("") && !valid_world("2w") && !valid_world("a/b") && !valid_world("a b"));
     }
 
     #[test]

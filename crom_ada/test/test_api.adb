@@ -29,6 +29,7 @@ with Ada.Unchecked_Conversion;
 with Crom.Activities;
 with Crom.Activities.Guarded_States;
 with Crom.Manage;
+with Crom.Clock;
 with Crom.Generic_Topics;
 with Crom.Bytes;
 with Crom.Modes;
@@ -1948,6 +1949,33 @@ procedure Test_Api is
       end;
    end Generic_Ports_Carry_Bytes;
 
+   procedure The_Clock_From_Outside is
+      Dir           : constant String := New_Domain;
+      Node          : Crom.Component;
+      Before, After : Interfaces.Unsigned_32;
+   begin
+      Ada.Environment_Variables.Set ("CROM_SHM_DIR", Dir);
+      Ada.Environment_Variables.Set ("ROS_DOMAIN_ID", "13");
+      Create (Node, Dir, "clock_user");
+      begin
+         Crom.Clock.Pin ("sim");
+         Check (False, "a pin without a daemon");
+      exception
+         when Crom.Unanswered_Error => null;
+      end;
+      begin
+         Crom.Clock.Pin ("gazebo 2w");
+         Check (False, "a bad world");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      Check (Crom.Clock.Pinned = "", "no pin");
+      Crom.Clock.Restart (Before, After);
+      Check (After > Before, "the epoch goes on");
+      Ada.Environment_Variables.Clear ("CROM_SHM_DIR");
+      Ada.Environment_Variables.Clear ("ROS_DOMAIN_ID");
+   end The_Clock_From_Outside;
+
    procedure Installed_Types_And_Definitions is
       use Ada.Strings.Fixed;
       Text : constant String := Crom.Generic_Topics.Type_Definition ("std_msgs/msg/Header");
@@ -2426,6 +2454,7 @@ procedure Test_Api is
    procedure T36 is new Test (The_Answers_Of_Crom);
    procedure T37 is new Test (Generic_Ports_Carry_Bytes);
    procedure T38 is new Test (Installed_Types_And_Definitions);
+   procedure T39 is new Test (The_Clock_From_Outside);
 
    procedure T23 is new Test (Activities_Sequences_Shared_Values_And_Mailboxes);
    procedure T24 is new Test (Outputs_Belong_To_Their_Activity_And_Exceptions_Leave_Run);
@@ -2576,6 +2605,7 @@ begin
    T36 ("the answers of crom, as their json");
    T37 ("generic ports carry bytes");
    T38 ("installed types and their definitions");
+   T39 ("the clock from outside");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

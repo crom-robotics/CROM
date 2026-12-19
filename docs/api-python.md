@@ -536,6 +536,17 @@ a service or an action moves as one),
 `crom.remote.reset(node)`. A component of another machine is reached through the daemons, named `machine:/node` if it is not on this one only. All or nothing; a failure is a `crom.Error` that says why.
 Example: `switchboard_py`.
 
+## The clock of the domain from outside: `crom.clock`
+
+```python
+crom.clock.pin('sim')                # what crom clock pin does
+crom.clock.pinned()                  # 'sim', or None
+crom.clock.unpin()
+before, after = crom.clock.restart()  # crom fault clock-reset: the epochs
+```
+
+A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Example: `clock_pin_py`.
+
 ## Modes of the system: `component.modes()`
 
 `modes = component.modes()` before the component runs (`machine='robot'` for another

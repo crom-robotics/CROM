@@ -562,7 +562,7 @@ fn the_trace_commands() {
     assert_eq!(words("clock unpin"), Ok(Command::ClockPin(None)));
     assert!(words("clock pin").is_err() && words("clock pin replay").is_err());
     // A world of Gazebo, driven in lockstep: 'default' unless named, with a name of ROS 2.
-    assert_eq!(words("clock pin gazebo"), Ok(Command::ClockPin(Some("gazebo".into()))));
+    assert_eq!(words("clock pin gazebo"), Ok(Command::ClockPin(Some("gazebo default".into()))));
     assert_eq!(words("clock pin gazebo small_house"), Ok(Command::ClockPin(Some("gazebo small_house".into()))));
     let wrong = words("clock pin gazebo 2house").unwrap_err();
     assert!(wrong.contains("not the name of a world"), "{wrong}");

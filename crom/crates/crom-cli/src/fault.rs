@@ -204,24 +204,8 @@ pub fn run(request: &Request, domain: &Domain) -> Result<String, String> {
         }
         Request::ClockReset => {
             may(domain)?;
-            let base = domain.shm_dir();
-            let state = crom_shm::ClockReader::open(base).map(|c| c.state()).map_err(|e| e.to_string())?;
-            let now_ns = crom_shm::system_now_ns();
-            match crom_shm::ClockWriter::claim(base, crom_shm::ClockSource::System, now_ns, 1.0) {
-                // Taken and let go: the time starts again, and is the system's.
-                Ok(Some(writer)) => {
-                    drop(writer);
-                    let after = crom_shm::ClockReader::open(base).map(|c| c.state().epoch).unwrap_or(state.epoch);
-                    Ok(format!("the time of domain {} started again (epoch {} -> {after})\n", domain.id(), state.epoch))
-                }
-                Ok(None) => Err(format!(
-                    "the clock of domain {} is held by its source ({:?}): its time starts again when that source says \
-                     so",
-                    domain.id(),
-                    state.source
-                )),
-                Err(e) => Err(e.to_string()),
-            }
+            let done = crom::clock::restart(domain).map_err(|e| format!("domain {}: {e}", domain.id()))?;
+            Ok(format!("the time of domain {} started again (epoch {} -> {})\n", domain.id(), done.before, done.after))
         }
     }
 }

@@ -2480,3 +2480,18 @@ def test_installed_types_and_their_definitions():
     assert 'std_srvs/srv/SetBool' not in installed['types'], 'a whole service is no type'
     assert {'std_msgs/msg/Header', 'std_srvs/srv/SetBool_Request'} <= set(installed['types'])
     assert installed['types'] == sorted(installed['types'])
+
+
+def test_the_clock_of_the_domain_from_outside(domain, monkeypatch):
+    monkeypatch.setenv('CROM_SHM_DIR', domain.dir)
+    monkeypatch.setenv('ROS_DOMAIN_ID', '9')
+    domain.component('clock_user')
+    # A pin needs a daemon to keep it; a pin that cannot be is refused first.
+    assert status_of(crom.clock.pin, 'sim') == crom.Status.UNANSWERED
+    for bad in ('auto', 'gazebo 2w', '', 3):
+        assert status_of(crom.clock.pin, bad) == crom.Status.ARGUMENT, bad
+    assert crom.clock.pinned() is None
+    assert status_of(crom.clock.unpin) == crom.Status.UNANSWERED
+    before, after = crom.clock.restart()
+    assert after > before
+    assert crom.clock.restart()[0] == after

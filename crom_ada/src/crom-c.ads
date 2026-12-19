@@ -481,6 +481,16 @@ private package Crom.C is
       return int
      with Import, Convention => C, External_Name => "crom_system_view";
 
+   --  The clock of the domain (D-125). Pin is null to take it away.
+   function Clock_Pin (Pin : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_clock_pin";
+
+   function Clock_Pinned (Pin : access Strings.chars_ptr) return int
+     with Import, Convention => C, External_Name => "crom_clock_pinned";
+
+   function Clock_Restart (Before, After : access Interfaces.Unsigned_32) return int
+     with Import, Convention => C, External_Name => "crom_clock_restart";
+
    --  Installed types (D-125).
    function Type_Definition (Ros_Type : char_array; Text : access Strings.chars_ptr) return int
      with Import, Convention => C, External_Name => "crom_type_definition";

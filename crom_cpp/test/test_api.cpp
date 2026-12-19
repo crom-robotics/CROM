@@ -3025,3 +3025,21 @@ TEST(Types, installed_and_their_definitions)
   EXPECT_EQ(json.rfind("{\"version\":1,", 0), 0u) << json;
   EXPECT_NE(json.find("\"std_srvs/srv/SetBool_Request\""), std::string::npos);
 }
+
+TEST(Api, the_clock_of_the_domain_from_outside)
+{
+  Domain domain;
+  setenv("CROM_SHM_DIR", domain.dir().c_str(), 1);
+  setenv("ROS_DOMAIN_ID", "9", 1);
+  auto component = domain.component("clock_user");
+  // A pin needs a daemon to keep it; a pin that cannot be is refused first.
+  EXPECT_EQ(status_of([] {crom::clock::pin("sim");}), crom::Status::Unanswered);
+  EXPECT_EQ(status_of([] {crom::clock::pin("gazebo 2w");}), crom::Status::Argument);
+  EXPECT_EQ(status_of([] {crom::clock::unpin();}), crom::Status::Unanswered);
+  EXPECT_FALSE(crom::clock::pinned().has_value());
+  const auto first = crom::clock::restart();
+  EXPECT_GT(first.after, first.before);
+  EXPECT_EQ(crom::clock::restart().before, first.after);
+  unsetenv("CROM_SHM_DIR");
+  unsetenv("ROS_DOMAIN_ID");
+}

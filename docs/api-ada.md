@@ -512,6 +512,17 @@ does: `Crom.Remote.Ports` (each component and its ports, with their `Kind`: `in`
 Port, Topic, When_Ready, Timeout)` (or several rules: `(To_Rule (Port, Topic), ...)`) and `Crom.Remote.Reset (Node)`. A component of another machine is reached through the daemons, named `machine:/node` if it is not on this one only. All or nothing; a
 failure raises `Name_Error` or `Argument_Error` with the reason. Example: `switchboard_ada`.
 
+## The clock of the domain from outside: `Crom.Clock`
+
+```ada
+Crom.Clock.Pin ("sim");                    --  what crom clock pin does
+Put_Line (Crom.Clock.Pinned);              --  "sim", or "" if none
+Crom.Clock.Unpin;
+Crom.Clock.Restart (Before, After);        --  crom fault clock-reset: the epochs
+```
+
+A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Without a daemon, `Unanswered_Error`. Example: `clock_pin_ada`.
+
 ## Modes of the system: `Crom.Modes`
 
 `Crom.Modes.Create (Modes, Component)` before the component runs (`Machine => "robot"` for

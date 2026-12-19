@@ -48,7 +48,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 25;
+pub const ABI_VERSION: u32 = 26;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -1033,6 +1033,51 @@ pub unsafe extern "C" fn crom_remote_free(answer: *mut crom_remote_t) {
         // SAFETY: a non-null answer came from Box::into_raw in this library and is freed once.
         drop(unsafe { Box::from_raw(answer) });
     }
+}
+
+/// Pins the clock of the domain of the environment while its daemon lives (D-125): `system`,
+/// `sim`, `gazebo` or `gazebo <world>`; null takes the pin away.
+#[no_mangle]
+pub unsafe extern "C" fn crom_clock_pin(pin: *const c_char) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: null or a NUL-terminated text.
+        let pin = unsafe { maybe_text(pin, "pin")? };
+        let pin = pin.map(crom::clock::Pin::parse).transpose()?;
+        let domain = crom::Domain::from_env().map_err(crom::Error::from)?;
+        crom::clock::pin(&domain, pin.as_ref())?;
+        Ok(())
+    })
+}
+
+/// The pin of the clock of the domain of the environment, or null if there is none.
+#[no_mangle]
+pub unsafe extern "C" fn crom_clock_pinned(pin: *mut *mut c_char) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a writable `pin`.
+        let mut pin = unsafe { out(pin, "pin")? };
+        pin.put(std::ptr::null_mut());
+        let domain = crom::Domain::from_env().map_err(crom::Error::from)?;
+        if let Some(pinned) = crom::clock::pinned(&domain) {
+            let c = CString::new(pinned.to_string()).map_err(|_| Fail(CROM_ERR_IO, "a pin with a NUL in it".into()))?;
+            pin.put(c.into_raw());
+        }
+        Ok(())
+    })
+}
+
+/// Starts the time of the domain of the environment again, as the system's: the epochs of
+/// its clock before and after.
+#[no_mangle]
+pub unsafe extern "C" fn crom_clock_restart(before: *mut u32, after: *mut u32) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: two writable outputs.
+        let (mut before, mut after) = unsafe { (out(before, "before")?, out(after, "after")?) };
+        let domain = crom::Domain::from_env().map_err(crom::Error::from)?;
+        let done = crom::clock::restart(&domain)?;
+        before.put(done.before);
+        after.put(done.after);
+        Ok(())
+    })
 }
 
 /// Frees text returned by this library.

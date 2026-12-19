@@ -262,6 +262,18 @@ An input that a run takes pictures of is used in the steps of that run only: the
 the cycle uses it between them, and a use from elsewhere meanwhile is refused
 (`Status.WouldBlock`).
 
+## The clock of the domain from outside: `clock`
+
+```ts
+import { clock } from '@crom/node';
+clock.pin('sim');                            // what crom clock pin does
+clock.pinned();                              // 'sim', or null
+clock.unpin();
+const { before, after } = clock.restart();   // crom fault clock-reset
+```
+
+A pin lasts while the daemon of the domain lives (an error without one): `system`, `sim`, `gazebo` or `gazebo <world>`. Restarting the time is for a clock left behind: refused while a source holds it, and in a domain sealed without `faults: allowed`. The domain is the one of `ROS_DOMAIN_ID` and `CROM_SHM_DIR`. Example: `clock_pin_ts`.
+
 ## Modes
 
 ```ts

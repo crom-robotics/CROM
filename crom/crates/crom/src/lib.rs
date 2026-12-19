@@ -56,7 +56,7 @@
 mod action;
 mod activity;
 pub mod bridge;
-mod clock;
+pub mod clock;
 mod component;
 mod control;
 mod error;

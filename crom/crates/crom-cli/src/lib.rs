@@ -717,13 +717,8 @@ fn command_of(p: &grammar::Parsed<'_>) -> Result<Command, String> {
         }
         ["clock"] => Command::Clock,
         ["clock", "pin"] => match (first().as_str(), p.arg(1)) {
-            ("gazebo", Some(world)) if world_name(world) => Command::ClockPin(Some(format!("gazebo {world}"))),
-            ("gazebo", Some(world)) => {
-                return Err(format!(
-                    "'{world}' is not the name of a world (letters, digits and '_', not starting with a digit)"
-                ))
-            }
-            (which, None) => Command::ClockPin(Some(which.to_string())),
+            ("gazebo", Some(world)) => Command::ClockPin(Some(checked_pin(&format!("gazebo {world}"))?)),
+            (which, None) => Command::ClockPin(Some(checked_pin(which)?)),
             (_, Some(_)) => return Err("clock pin: a world only for gazebo".to_string()),
         },
         ["clock", "unpin"] => Command::ClockPin(None),
@@ -737,46 +732,27 @@ pub fn clock_report(domain: &Domain) -> Result<String, String> {
 }
 
 // Whether `world` can name a world of Gazebo in a name of ROS 2.
-fn world_name(world: &str) -> bool {
-    let mut chars = world.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+// A pin as the core reads it, kept as text for the command.
+fn checked_pin(text: &str) -> Result<String, String> {
+    crom::clock::Pin::parse(text).map(|p| p.to_string()).map_err(|e| e.to_string())
 }
 
 /// `crom clock pin system|sim|gazebo [<world>]` and `crom clock unpin`: what the daemon of
 /// `domain` keeps the clock with, for as long as it lives.
 pub fn clock_pin(domain: &Domain, pin: Option<&str>) -> Result<String, String> {
-    if !crom::daemon::held(domain) {
-        return Err(format!(
-            "no cromd serves domain {}: a pin lasts as long as the daemon, start a component first",
+    let pin = pin.map(crom::clock::Pin::parse).transpose().map_err(|e| e.to_string())?;
+    crom::clock::pin(domain, pin.as_ref()).map_err(|e| match e {
+        crom::Error::Unanswered { reason, .. } => format!("{reason}, start a component first"),
+        e => format!("cannot pin the clock: {e}"),
+    })?;
+    Ok(match pin {
+        Some(crom::clock::Pin::Gazebo(world)) => format!(
+            "the clock of domain {} is pinned to gazebo world '{world}', driven in lockstep while its cromd lives\n",
             domain.id()
-        ));
-    }
-    let path = domain.daemon_clock_pin();
-    // The daemon sleeps until something changes (D-96): told now, not at its next look.
-    let tell = || crom::daemon::tell(domain);
-    let said = match pin {
-        Some(which) => {
-            crom_shm::files::write_atomic(&path, format!("{which}\n").as_bytes(), crom_shm::files::Durable::No)
-                .map_err(|e| format!("cannot pin the clock: {e}"))?;
-            let what = match which.strip_prefix("gazebo").map(str::trim) {
-                Some("") => "gazebo world 'default', driven in lockstep".to_string(),
-                Some(world) => format!("gazebo world '{world}', driven in lockstep"),
-                None => which.to_string(),
-            };
-            Ok(format!("the clock of domain {} is pinned to {what} while its cromd lives\n", domain.id()))
-        }
-        None => {
-            match std::fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("cannot unpin the clock: {e}")),
-            }
-            Ok(format!("the clock of domain {} follows /clock while a node publishes it\n", domain.id()))
-        }
-    };
-    tell();
-    said
+        ),
+        Some(pin) => format!("the clock of domain {} is pinned to {pin} while its cromd lives\n", domain.id()),
+        None => format!("the clock of domain {} follows /clock while a node publishes it\n", domain.id()),
+    })
 }
 
 /// `crom generate cpp`: writes the C++ headers of `types` (or, with `all`, of every installed
