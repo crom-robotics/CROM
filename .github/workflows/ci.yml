@@ -141,6 +141,9 @@ jobs:
       - name: Test
         working-directory: crom
         run: cargo build -p crom-sys && cargo test --no-fail-fast --workspace
+      - name: Memory budgets (D-31), as it runs on a robot
+        working-directory: crom
+        run: cargo test --release -p crom -p cromd --test budgets -- --nocapture
       - name: Benchmark
         working-directory: crom_bench
         run: cargo test --no-fail-fast

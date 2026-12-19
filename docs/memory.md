@@ -33,3 +33,14 @@ Any other topic keeps one buffer for each of those readers, and two more: `wait_
 ## What comes from outside
 
 `cromd` writes what arrives from other machines into topics of the same kind. If a message from outside does not fit, the topic grows. Nothing is dropped for its size, up to the largest message its type allows. For a type without a largest message, the limit is 64 MiB, so the network cannot make a topic grow without end. What goes past the limit is counted as dropped.
+
+## What CROM itself takes
+
+Besides what its topics declare, a component costs about 30 KiB of memory of its own (its
+records, its ports, what it keeps of its writers), measured with an input and an output each,
+once the first component of the process made what a process makes once. The daemon at rest
+takes about 7.5 MiB as its share of memory (PSS): most of what `ps` shows as resident (about
+14 MiB) is the code of `libzenohc` and of the C library, shared with every process that maps
+it, and dropped when memory is short; what is only its own and written is about 1.2 MiB. The
+CI checks both on every change, built as it runs on a robot: less than 1 MiB per component,
+and less than 10 MiB for the daemon.
