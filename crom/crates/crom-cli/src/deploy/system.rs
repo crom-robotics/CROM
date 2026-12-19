@@ -78,6 +78,9 @@ pub struct System {
     pub blackbox: Option<crom::blackbox::Settings>,
     /// Topics whose messages are signed and checked, on every machine (D-110).
     pub integrity: Vec<String>,
+    /// How long the messages of some topics are good for after they are published, on every
+    /// machine (Aud-8): what `Options::valid_for` says, for every writer of the topic.
+    pub valid_for: BTreeMap<String, std::time::Duration>,
     /// The components put back to work when they fall, and how often (D-112).
     pub restart: crom::supervise::Table,
     /// How often systemd may start each process again, by machine and process: found by
@@ -315,6 +318,7 @@ impl System {
             "faults",
             "blackbox",
             "integrity",
+            "valid_for",
             "restart",
         ];
         let Some(f) = Fields::new("the file", &root, &top, &mut errors) else { return Err(errors) };
@@ -441,6 +445,7 @@ impl System {
                 errors.push(format!("integrity: '{topic}' is not the full name of a topic: {e}"));
             }
         }
+        let valid_for = f.map.get("valid_for").map(|node| valid_for(node, &mut errors)).unwrap_or_default();
         let restart = f.map.get("restart").map(|node| restart(node, &mut errors)).unwrap_or_default();
         let system = System {
             name,
@@ -466,6 +471,7 @@ impl System {
             faults,
             blackbox,
             integrity,
+            valid_for,
             restart,
             restart_units: BTreeMap::new(),
         };
@@ -640,6 +646,31 @@ fn budgets(node: &Yaml, errors: &mut Vec<String>) -> std::collections::BTreeMap<
                 _ => errors.push(format!("budgets.{activity}: '{text}' is not a duration, as 2ms")),
             },
             _ => errors.push(format!("budgets.{activity}: expected a duration, as 2ms")),
+        }
+    }
+    out
+}
+
+// `valid_for:` (Aud-8): topics by full name, each with how long its messages are good for.
+fn valid_for(node: &Yaml, errors: &mut Vec<String>) -> BTreeMap<String, std::time::Duration> {
+    let mut out = BTreeMap::new();
+    let Yaml::Map(entries) = node else {
+        errors.push("valid_for: expected topics and durations, as /cmd_vel: 300ms".into());
+        return out;
+    };
+    for (topic, value) in entries {
+        if let Err(e) = crom::names::validate_fqn(topic) {
+            errors.push(format!("valid_for: '{topic}' is not the full name of a topic: {e}"));
+            continue;
+        }
+        match value {
+            Yaml::Scalar(text) => match crate::check::duration(&unquoted(text)) {
+                Ok(d) if !d.is_zero() => {
+                    out.insert(topic.clone(), d);
+                }
+                _ => errors.push(format!("valid_for.{topic}: '{text}' is not a duration, as 300ms")),
+            },
+            _ => errors.push(format!("valid_for.{topic}: expected a duration, as 300ms")),
         }
     }
     out

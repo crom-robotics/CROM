@@ -82,6 +82,7 @@ crom_out_set(out, bytes, len, NULL);
 | `crom_ns_add`, `crom_ns_sub`, `crom_ns_scale`, `crom_ns_from_seconds`, `crom_ns_to_msg`, `crom_ns_from_msg` | the rules of time every language uses: saturated arithmetic, seconds and factors rounded to the nanosecond (NaN refused), and the seconds and non-negative nanoseconds of `builtin_interfaces` |
 | `crom_log`, `crom_log_n` (a text with its length), `crom_log_set_level` | messages for people: console and `/rosout`. One rule for every language: a NUL shows as a space and what is not UTF-8 as U+FFFD; logging never fails because of what it says |
 | `crom_in_age` | the age of what an input took, by the clock of the domain (simulated or recorded time too) |
+| `crom_in_expired` | whether what an input took is past what its writer said it is good for (`valid_for_ns`): a binding that keeps the value does not hand it out then |
 | `crom_client_call_wait`, `crom_action_client_ask` (with a callback for the news) | ask and wait, in the core: the wait ends early on shutdown, and a goal that runs out of time is stopped |
 | `crom_rate_create_hz`, `crom_rate_create`, `crom_rate_sleep`, `crom_rate_missed`, `crom_rate_period_ns`, `crom_rate_destroy` | a loop at a fixed rate outside the cycles, and the ticks it missed |
 | `crom_throttle_create`, `crom_throttle_allow`, `crom_throttle_destroy` | at most once per period (for messages that repeat) |

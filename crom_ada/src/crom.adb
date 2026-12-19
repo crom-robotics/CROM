@@ -24,7 +24,7 @@ package body Crom is
    use type System.Address;
    use type Interfaces.Integer_64;
 
-   ABI_Version : constant := 27;
+   ABI_Version : constant := 28;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -62,6 +62,7 @@ package body Crom is
       --  The defaults of a connection are the core's (D-118): Default_Options says them too.
       declare
          use type Interfaces.Unsigned_32;
+         use type Interfaces.Unsigned_64;
          use type Interfaces.C.size_t;
          use type Interfaces.C.unsigned_char;
          Core : constant Crom.C.Options := Crom.C.Options_Default;
@@ -78,6 +79,7 @@ package body Crom is
            or else Core.Wait_Free /= Interfaces.Unsigned_32 (D.Wait_Free_Readers)
            or else B (Core.Fixed) /= D.Fixed
            or else B (Core.Integrity) /= D.Integrity
+           or else Core.Valid_For_Ns /= 0 or else D.Valid_For /= 0.0
          then
             raise Internal_Error with "Crom.Default_Options are not the defaults of libcrom_c";
          end if;
@@ -728,6 +730,7 @@ package body Crom is
       Field ("crom_options_t.wait_free_readers", R0.Wait_Free'Position, R0.Wait_Free'Size / 8);
       Field ("crom_options_t.fixed", R0.Fixed'Position, R0.Fixed'Size / 8);
       Field ("crom_options_t.integrity", R0.Integrity'Position, R0.Integrity'Size / 8);
+      Field ("crom_options_t.valid_for_ns", R0.Valid_For_Ns'Position, R0.Valid_For_Ns'Size / 8);
       Size ("crom_sample_info_t", C.Sample_Info'Object_Size / 8, C.Sample_Info'Alignment);
       Field ("crom_sample_info_t.seq", R1.Seq'Position, R1.Seq'Size / 8);
       Field ("crom_sample_info_t.stamp_ns", R1.Stamp_Ns'Position, R1.Stamp_Ns'Size / 8);

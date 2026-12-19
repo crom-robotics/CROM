@@ -96,6 +96,22 @@ def test_only_what_is_signed_is_read(domain):
     assert reader.get().data == 'signed'
 
 
+def test_a_message_is_good_for_what_its_writer_says(domain):
+    # Aud-8: past what its writer said, a message is as none, whatever its reader asks.
+    component = domain.component('node')
+    out = component.connect_out(String, '/cmd', crom.Options(valid_for=0.04))
+    reader = component.connect_in(String, '/cmd')
+    out.set(String(data='go'))
+    assert reader.get().data == 'go'
+    time.sleep(0.07)
+    assert reader.get() is None, 'past its 40 ms'
+    out.set(String(data='again'))
+    assert reader.get().data == 'again'
+    for bad in (-1, 'soon', True, float('nan'), 1e12):
+        with pytest.raises(crom.Error):
+            component.connect_out(String, '/bad', crom.Options(valid_for=bad))
+
+
 def test_values_outlive_their_writer_and_freshness_tells(domain):
     component = domain.component('node')
     reader = component.connect_in(String, '/t')

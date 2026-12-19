@@ -93,6 +93,10 @@ struct Options
   /// does not match (damaged, of another topic, not signed) as if it had not come. Every
   /// writer of the topic must sign: declare it where it is written too, or in the system.
   bool integrity{crom_options_default().integrity};
+  /// For an output: how long each message is good for after it is published. Older, the
+  /// readers of CROM take it as none: get gives nothing, and a cycle that reads it is held,
+  /// as with a stale input. Zero (the default): for ever.
+  std::chrono::nanoseconds valid_for{static_cast<std::int64_t>(crom_options_default().valid_for_ns)};
 
   /// Default options with another message capacity.
   static Options with_capacity(std::size_t capacity)
@@ -115,6 +119,15 @@ struct Options
   {
     Options options = *this;
     options.integrity = true;
+    return options;
+  }
+
+  /// These options, for an output whose messages are good for `valid_for` after they are
+  /// published.
+  Options with_valid_for(std::chrono::nanoseconds valid_for) const
+  {
+    Options options = *this;
+    options.valid_for = valid_for;
     return options;
   }
 };
@@ -144,6 +157,8 @@ inline crom_options_t to_c(const Options & options)
   c.wait_free_readers = options.wait_free_readers;
   c.fixed = options.fixed;
   c.integrity = options.integrity;
+  // A negative one is none, as zero.
+  c.valid_for_ns = options.valid_for.count() > 0 ? static_cast<std::uint64_t>(options.valid_for.count()) : 0;
   return c;
 }
 
@@ -549,7 +564,12 @@ public:
       keep(data, size);
       info_ = SampleInfo{info.seq, Time::from_nanoseconds(info.stamp_ns), info.writer};
     }
-    return value_ ? &*value_ : nullptr;
+    // Past what its writer said it is good for (Options::valid_for), the core says: none.
+    bool expired = false;
+    if (value_) {
+      detail::check(crom_in_expired(handle_.get(), &expired));
+    }
+    return value_ && !expired ? &*value_ : nullptr;
   }
 
   /// The latest value read in place, or nothing if nothing was ever written (D-128).

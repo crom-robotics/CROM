@@ -124,6 +124,8 @@ pub struct Shape {
     pub limit: Option<usize>,
     /// Whether its capacity was declared or said by its type, not a start.
     pub known: bool,
+    /// How long each message is good for after it is published (Aud-8).
+    pub valid_for: Option<std::time::Duration>,
 }
 
 impl Shape {
@@ -152,6 +154,7 @@ impl Shape {
             fixed: options.fixed,
             limit: capacity.limit,
             known: capacity.known,
+            valid_for: options.valid_for,
         })
     }
 
@@ -261,7 +264,8 @@ impl Shape {
 
     /// How the store makes it.
     pub fn config(&self) -> WriterConfig {
-        let config = WriterConfig::new(self.capacity, self.readers).with_buffers(self.buffers);
+        let config =
+            WriterConfig::new(self.capacity, self.readers).with_buffers(self.buffers).valid_for(self.valid_for);
         if self.fixed {
             config.with_help()
         } else {

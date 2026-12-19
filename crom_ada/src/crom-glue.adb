@@ -53,7 +53,10 @@ package body Crom.Glue is
          History         => Interfaces.Unsigned_32 (Opt.History),
          Wait_Free       => Interfaces.Unsigned_32 (Opt.Wait_Free_Readers),
          Fixed           => Boolean'Pos (Opt.Fixed),
-         Integrity       => Boolean'Pos (Opt.Integrity));
+         Integrity       => Boolean'Pos (Opt.Integrity),
+         --  A negative one is none, as zero.
+         Valid_For_Ns    =>
+           (if Opt.Valid_For > 0.0 then Interfaces.Unsigned_64 (Crom.C.To_Ns (Opt.Valid_For)) else 0));
    end To_C;
 
    function Checked (Handle : System.Address; What : String) return System.Address is

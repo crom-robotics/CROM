@@ -242,6 +242,7 @@ mod tests {
             fixed: false,
             limit: None,
             known: false,
+            valid_for: None,
         };
         assert_eq!(bounded(shape(1024, 100), 64 * 1024).history, 64);
         assert_eq!(bounded(shape(1024, 10), 64 * 1024).history, 10);

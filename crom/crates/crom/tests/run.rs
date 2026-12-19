@@ -240,6 +240,114 @@ fn what_a_cycle_took_and_did_not_read_is_not_lost() {
 }
 
 #[test]
+fn a_message_is_good_for_what_its_writer_says_whatever_its_readers_ask() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let ms = Duration::from_millis;
+    let good = Options::default().valid_for(ms(40));
+    let mut out = c.connect_out_with::<Text>("/cmd", good).unwrap();
+    // Readers that declare nothing: the writer's word holds.
+    let mut input = c.connect_in::<Text>("/cmd").unwrap();
+    let mut dynamic = c.connect_in_dyn("/cmd", TEXT, Options::default()).unwrap();
+    let mut bytes = c.connect_in_bytes("/cmd", TEXT, Options::default()).unwrap();
+    out.set(&text("forward")).unwrap();
+    assert_eq!(input.get().unwrap(), Some(&text("forward")));
+    assert!(dynamic.get().unwrap().is_some());
+    assert!(bytes.latest().unwrap().is_some());
+    std::thread::sleep(ms(70));
+    assert_eq!(input.get().unwrap(), None, "past its 40 ms");
+    assert_eq!(input.get_fresh(Duration::from_secs(60)).unwrap(), None);
+    assert!(dynamic.get().unwrap().is_none());
+    assert!(bytes.latest().unwrap().is_none() && !bytes.fresh(Duration::from_secs(60)));
+    // A new one is good again.
+    out.set(&text("again")).unwrap();
+    assert_eq!(input.get().unwrap(), Some(&text("again")));
+    assert_eq!(bytes.take().unwrap().map(|(_, info)| info.seq), Some(2));
+
+    // A cycle is held while its input is past it, as with a stale one, counted for the
+    // reactions; a new message brings it back.
+    std::thread::sleep(ms(70));
+    let mut ran = 0;
+    let report = c
+        .run(every(2).max_cycles(5), &mut input, |_, _| {
+            ran += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!((ran, report.steps, report.held), (0, 0, 5));
+    out.set(&text("go")).unwrap();
+    let report = c
+        .run(every(1).max_cycles(1), &mut input, |_, input| {
+            assert_eq!(input.get()?, Some(&text("go")));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!((report.steps, report.held), (1, 0));
+
+    // A reader that comes when the message is already past it gets none.
+    std::thread::sleep(ms(70));
+    let mut late = c.connect_in::<Text>("/cmd").unwrap();
+    assert_eq!(late.get().unwrap(), None);
+    let mut late_bytes = c.connect_in_bytes("/cmd", TEXT, Options::default()).unwrap();
+    assert!(late_bytes.take().unwrap().is_none());
+
+    // The writer goes: its last message still expires for whoever kept it.
+    out.set(&text("last")).unwrap();
+    assert_eq!(input.get().unwrap(), Some(&text("last")));
+    drop(out);
+    std::thread::sleep(ms(70));
+    assert_eq!(input.get().unwrap(), None);
+}
+
+#[test]
+fn what_the_system_declares_holds_for_every_writer_and_the_shorter_wins() {
+    use crom::DomainTable as _;
+    let t = TestDomain::new();
+    let ms = Duration::from_millis;
+    // Before any writer: what `crom deploy` gives its domain (valid_for: of the system).
+    crom::validity::ValidFor([("/cmd".to_string(), ms(40)), ("/slow".to_string(), ms(40))].into())
+        .write(&Domain::with_dir(7, &t.dir).unwrap())
+        .unwrap();
+    let mut c = t.component("node");
+    // A writer that says nothing: the system's 40 ms.
+    let mut out = c.connect_out::<Text>("/cmd").unwrap();
+    let mut input = c.connect_in::<Text>("/cmd").unwrap();
+    out.set(&text("go")).unwrap();
+    assert!(input.get().unwrap().is_some());
+    std::thread::sleep(ms(70));
+    assert_eq!(input.get().unwrap(), None);
+    // One that says more: still the system's 40 ms, the shorter.
+    let mut slow = c.connect_out_with::<Text>("/slow", Options::default().valid_for(Duration::from_secs(60))).unwrap();
+    let mut read = c.connect_in::<Text>("/slow").unwrap();
+    slow.set(&text("go")).unwrap();
+    std::thread::sleep(ms(70));
+    assert_eq!(read.get().unwrap(), None);
+    // A topic the system does not name: as the code says.
+    let mut free = c.connect_out::<Text>("/free").unwrap();
+    let mut kept = c.connect_in::<Text>("/free").unwrap();
+    free.set(&text("kept")).unwrap();
+    std::thread::sleep(ms(70));
+    assert_eq!(kept.get().unwrap(), Some(&text("kept")));
+}
+
+#[test]
+fn without_valid_for_a_message_is_good_for_ever() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut out = c.connect_out::<Text>("/state").unwrap();
+    let mut input = c.connect_in::<Text>("/state").unwrap();
+    out.set(&text("kept")).unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(input.get().unwrap(), Some(&text("kept")));
+    // Zero is the same as none.
+    let mut zero = c.connect_out_with::<Text>("/zero", Options::default().valid_for(Duration::ZERO)).unwrap();
+    let mut read = c.connect_in::<Text>("/zero").unwrap();
+    zero.set(&text("kept")).unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(read.get().unwrap(), Some(&text("kept")));
+}
+
+#[test]
 fn a_step_never_sees_an_input_that_breaks_its_contract() {
     let t = TestDomain::new();
     let mut c = t.component("node");

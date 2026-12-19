@@ -446,6 +446,31 @@ fn several_writers_only_when_meant_and_one_server_always() {
 }
 
 #[test]
+fn what_a_message_is_good_for_is_checked_against_the_rate_of_its_writer() {
+    // The writer: every 100 ms, done within 20 ms. Good for 120 ms or more is enough.
+    let good_for = |code: Option<u64>, system: Option<u64>| {
+        let mut writer = output(cycle(comp("/teleop"), 100, 20), "/cmd_vel");
+        port(&mut writer, "outputs", "/cmd_vel").valid_for = code.map(MS);
+        let mut s = setup(vec![writer, input(cycle(comp("/base"), 10, 5), "/cmd_vel")]);
+        if let Some(ms) = system {
+            s.valid_for.insert("/cmd_vel".into(), MS(ms));
+        }
+        s
+    };
+    let e = errors(&good_for(Some(50), None));
+    assert_eq!(e.len(), 1, "{e:#?}");
+    assert!(e[0].contains("/teleop writes /cmd_vel every 100ms, each message good for 50ms"), "{e:?}");
+    let w = warnings(&good_for(Some(110), None));
+    assert!(w.iter().any(|t| t.contains("up to 120ms apart when it runs late")), "{w:?}");
+    assert!(check(&good_for(Some(300), None)).is_empty());
+    assert!(check(&good_for(None, None)).is_empty());
+    // The system's holds too, and the shorter of the two.
+    assert_eq!(errors(&good_for(None, Some(50))).len(), 1);
+    assert_eq!(errors(&good_for(Some(300), Some(50))).len(), 1);
+    assert!(errors(&good_for(Some(50), Some(300))).len() == 1, "the code's 50 ms still");
+}
+
+#[test]
 fn freshness_is_checked_against_the_rate_and_the_deadline_of_the_writer() {
     // The writer: every 100 ms, done within 20 ms. Fresh enough from 120 ms on.
     let fresh = |age: u64| {

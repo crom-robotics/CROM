@@ -38,7 +38,7 @@ pub const DEFAULT_MAX_READERS: u32 = 64;
 pub(crate) const DATA_MAGIC: u64 = u64::from_le_bytes(*b"CROMDATA");
 pub(crate) const REG_MAGIC: u64 = u64::from_le_bytes(*b"CROMREGS");
 pub(crate) const HAZ_MAGIC: u64 = u64::from_le_bytes(*b"CROMHAZD");
-pub(crate) const VERSION: u32 = 5;
+pub(crate) const VERSION: u32 = 6;
 
 /// Bytes reserved for the data header.
 pub(crate) const HEADER_SIZE: usize = 384;
@@ -79,6 +79,9 @@ pub(crate) struct DataHeader {
     pub notify: AtomicU32,
     /// Readers the writer helps (wait-free readers, Aud-1); 0 when it does not.
     pub help_entries: u32,
+    /// How long each message is good for after its publication, in nanoseconds (Aud-8);
+    /// 0: for ever.
+    pub valid_for_ns: u64,
 }
 
 /// Header of one buffer; written by the writer before publishing it.

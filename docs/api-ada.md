@@ -209,7 +209,10 @@ real time), `Wait_Free_Readers`, and the QoS announced to ROS 2. With `Local => 
 not sent outside, an input is not fed from outside, even when a ROS 2 node publishes it.
 With `Integrity => True` an output signs what it writes and an input refuses what does not
 match (damaged, of another topic, not signed) as if it had not come; every writer of the
-topic must sign ([features](features.md#signed-messages)).
+topic must sign ([features](features.md#signed-messages)). With `Valid_For => 0.3` each
+message of an output is good for 0.3 s after it is published: older, every reader of CROM
+takes it as none, and `Get` says it is not available (`deadman` in the examples)
+([features](features.md#messages-that-expire)).
 
 ## Inputs
 

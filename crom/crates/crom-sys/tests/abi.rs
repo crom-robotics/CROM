@@ -107,6 +107,7 @@ fn versions_and_defaults() {
     let o = crom_options_default();
     assert_eq!((o.capacity, o.max_readers, o.depth, o.reliable, o.transient_local), (0, 64, 10, true, false));
     assert_eq!((o.wait_free_readers, o.fixed, o.history, o.local, o.integrity), (0, false, 0, false, false));
+    assert_eq!(o.valid_for_ns, 0, "a message is good for ever unless its writer says");
 }
 
 #[test]
@@ -199,6 +200,21 @@ fn set_take_latest_and_drain() {
         crom_out_destroy(other);
         crom_component_destroy(component);
     }
+}
+
+#[test]
+fn a_message_is_good_for_what_its_writer_says() {
+    let t = TestDir::new();
+    let component = t.component("node");
+    let options = crom_options_t { valid_for_ns: 40_000_000, ..crom_options_default() };
+    let out = connect_out(component, "/cmd", Some(options));
+    let input = connect_in(component, "/cmd");
+    set(out, b"go");
+    assert_eq!(sample(crom_in_latest, input).unwrap().0, b"go");
+    std::thread::sleep(std::time::Duration::from_millis(70));
+    assert_eq!(sample(crom_in_latest, input), None, "past its 40 ms");
+    set(out, b"again");
+    assert_eq!(sample(crom_in_take, input).unwrap().0, b"again");
 }
 
 #[test]

@@ -60,7 +60,7 @@
 //!
 //! | Item | Bytes |
 //! |---|---|
-//! | Slot: data header | 384 (256 of them the name; 376 used) |
+//! | Slot: data header | 384 (256 of them the name; all used) |
 //! | Slot: registry header | 64 |
 //! | Buffer: header | 64, plus the payload rounded up to 64 |
 //! | Reader: registry entry + hazard segment | 16 + 64 |
@@ -176,7 +176,7 @@ mod writer;
 /// another does not join it (`crom` says so, once, instead of failing segment by segment). It
 /// goes up with the format of any of its segments ([`formats`]); a test keeps the two in step,
 /// and `docs/formats.md` says what changed.
-pub const STORE_FORMAT: u32 = 4;
+pub const STORE_FORMAT: u32 = 5;
 
 /// Each kind of segment of the store and the version of its format. Those without a version
 /// of their own in the segment (the clock, the lifelines, the faults, the ring of the black

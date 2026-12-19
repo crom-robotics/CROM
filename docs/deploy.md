@@ -292,6 +292,21 @@ code and a writer does not. `crom deploy` carries the list to every machine
 (`crom.integrity`) and `cromd` gives it to the domain before anything starts; a sealed
 system keeps it. In code, the same per port: `Options::integrity()`.
 
+## Messages that expire: `valid_for:`
+
+```yaml
+valid_for:
+  /cmd_vel: 300ms
+```
+
+Each message of these topics is good for that long after it is published, whoever writes
+it, on every machine; older, every reader of CROM takes it as none
+([features](features.md#messages-that-expire)). With `Options::valid_for` in the code too,
+the shorter holds. `crom check` says it is an error when a writer writes the topic less often
+than that, and warns when nothing writes it. `crom deploy` carries it to every machine
+(`crom.valid_for`) and `cromd` gives it to the domain before anything starts; a sealed system
+keeps it.
+
 ## Built here, or on the robot: `build_on`
 
 With `build_on: robot` the sources are built on the robot, with colcon, in the environment

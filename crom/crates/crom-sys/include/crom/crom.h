@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 27u
+#define CROM_ABI_VERSION 28u
 
 /* Every wait of this interface (`timeout_ns`, `wait_ns`) is from 0 (do not wait) to
  * CROM_WAIT_FOREVER (no limit); a negative one is CROM_ERR_ARGUMENT, never "do not wait". */
@@ -127,6 +127,10 @@ typedef struct crom_options_t
    * does not match (damaged, of another topic, not signed) as if it had not come. Every
    * writer of the topic must sign. */
   bool integrity;
+  /* For an output: how long each message is good for after it is published, in
+   * nanoseconds. Older, the readers of CROM take it as none: get gives nothing, and a
+   * cycle that reads it is held, as with a stale input. 0 (the default): for ever. */
+  uint64_t valid_for_ns;
 } crom_options_t;
 
 /* Where a sample comes from. */
@@ -471,9 +475,15 @@ crom_status_t crom_in_wait(crom_in_t * input, int64_t timeout_ns, bool * updated
  * drive it); 0 if it is stamped ahead. `available` is false before any sample. */
 crom_status_t crom_in_age(const crom_in_t * input, int64_t * age_ns, bool * available);
 
-/* Whether the sample handed out last is at most `max_age_ns` old, as crom_in_age() counts:
- * false before any sample. What `get_fresh` is in every language. */
+/* Whether the sample handed out last is at most `max_age_ns` old, as crom_in_age() counts,
+ * and still good by what its writer said (valid_for_ns): false before any sample. What
+ * `get_fresh` is in every language. Inside a cycle, as when it began. */
 crom_status_t crom_in_fresh(const crom_in_t * input, int64_t max_age_ns, bool * fresh);
+
+/* Whether the value handed out last is past what its writer said it is good for
+ * (valid_for_ns): a value a binding keeps is not handed out by its `get` then. False before
+ * any sample, and for a writer that said nothing. Inside a cycle, as when it began. */
+crom_status_t crom_in_expired(const crom_in_t * input, bool * expired);
 
 /* The newest sample, if it has not been taken yet: `*available` tells. `*data` points
  * into shared memory and stays valid and unchanged until the next call on this input. */

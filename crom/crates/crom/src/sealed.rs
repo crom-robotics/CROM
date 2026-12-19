@@ -71,6 +71,8 @@ pub struct Sealed {
     pub blackbox: bool,
     /// Topics whose messages are signed and checked (D-110).
     pub integrity: Vec<String>,
+    /// How long the messages of some topics are good for after they are published (Aud-8).
+    pub valid_for: BTreeMap<String, std::time::Duration>,
 }
 
 const KINDS: [&str; 6] = ["inputs", "outputs", "services", "clients", "actions", "action_clients"];
@@ -96,6 +98,12 @@ impl Sealed {
         // Only when there are some: a seal without them keeps its fingerprint.
         if !self.integrity.is_empty() {
             let _ = writeln!(out, "  integrity: {}", list(&self.integrity));
+        }
+        if !self.valid_for.is_empty() {
+            let _ = writeln!(out, "  valid_for:");
+            for (topic, d) in &self.valid_for {
+                let _ = writeln!(out, "    {topic}: {}", crom_core::units::duration_text(*d));
+            }
         }
         for (node, c) in &self.components {
             let _ = writeln!(out, "{node}:\n  machine: {}", c.machine);
@@ -164,6 +172,18 @@ impl Sealed {
                             "external" => sealed.external = list(v),
                             "multi" => sealed.multi = list(v),
                             "integrity" => sealed.integrity = list(v),
+                            "valid_for" => {
+                                let Node::Map(topics) = v else {
+                                    return Err("crom__system: valid_for: expected topics and durations".into());
+                                };
+                                for (topic, d) in topics {
+                                    let d = crom_core::units::duration(&scalar(d), crom_core::units::Bare::Refused)
+                                        .ok()
+                                        .filter(|d| !d.is_zero())
+                                        .ok_or_else(|| format!("crom__system: valid_for.{topic}: not a duration"))?;
+                                    sealed.valid_for.insert(topic.clone(), d);
+                                }
+                            }
                             "faults" if scalar(v) == "allowed" => sealed.faults = true,
                             "blackbox" if scalar(v) == "on" => sealed.blackbox = true,
                             "faults" => {
@@ -418,9 +438,11 @@ mod tests {
         // Topics signed are part of it; none, a seal as before they existed.
         let mut signed = s.clone();
         signed.integrity = vec!["/scan".into(), "/cmd_vel".into()];
+        signed.valid_for.insert("/cmd_vel".into(), std::time::Duration::from_millis(300));
         assert_ne!(signed.fingerprint(), s.fingerprint());
         assert!(signed.body().contains("  integrity: [/cmd_vel, /scan]\n"));
-        assert!(!s.body().contains("integrity"));
+        assert!(signed.body().contains("  valid_for:\n    /cmd_vel: 300ms\n"));
+        assert!(!s.body().contains("integrity") && !s.body().contains("valid_for"));
         let back = Sealed::parse(&signed.text()).unwrap();
         let mut sorted = back.integrity.clone();
         sorted.sort();

@@ -190,6 +190,15 @@ package body Crom.Topics is
       Take (I);
       Available := I.Has_Value;
       if I.Has_Value then
+         --  Past what its writer said it is good for (Valid_For), the core says: none.
+         declare
+            Expired : aliased Interfaces.C.unsigned_char := 0;
+         begin
+            Check (Integer (Crom.C.In_Expired (Checked (I.Handle, "input"), Expired'Access)));
+            Available := Expired = 0;
+         end;
+      end if;
+      if Available then
          M := I.Value;
       end if;
    end Get;

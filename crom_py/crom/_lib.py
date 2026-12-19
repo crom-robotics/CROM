@@ -19,7 +19,7 @@ import enum
 import math
 import os
 
-ABI_VERSION = 27
+ABI_VERSION = 28
 
 
 class Status(enum.IntEnum):
@@ -63,6 +63,7 @@ class COptions(ctypes.Structure):
         ('wait_free_readers', ctypes.c_uint32),
         ('fixed', ctypes.c_bool),
         ('integrity', ctypes.c_bool),
+        ('valid_for_ns', ctypes.c_uint64),
     ]
 
 
@@ -298,6 +299,7 @@ def _declare(lib):
         'crom_in_age': (c.c_int, [void_p, c.POINTER(c.c_int64), c.POINTER(c.c_bool)]),
         'crom_in_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_bool)]),
         'crom_in_fresh': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_bool)]),
+        'crom_in_expired': (c.c_int, [void_p, c.POINTER(c.c_bool)]),
         'crom_in_take': (c.c_int, [
             void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(CSampleInfo),
             c.POINTER(c.c_bool)]),

@@ -99,6 +99,8 @@ pub struct Reader {
     held: Arc<Lending>,
     // Its token for the next pin, in a slot whose writer helps (Aud-1).
     token: u64,
+    // How long a message of its writer is good for after its publication (Aud-8); 0: ever.
+    valid_for_ns: u64,
 }
 
 // The samples a reader lent, and the bell that rings when one comes back.
@@ -201,6 +203,8 @@ impl Reader {
         let geometry = validate(&data, name, type_hash)?;
         let header = data.view::<DataHeader>(0);
         let (nonce, writer_pid, writer_start) = (header.nonce, header.writer_pid, header.writer_start);
+        // Written once, before the slot could be found.
+        let valid_for_ns = header.valid_for_ns;
         // The memory of the process the slot says wrote it, not of another.
         if sealed_by.is_some_and(|pid| pid != writer_pid) {
             return Err(Error::Corrupt("the slot is the memory of another process than its writer"));
@@ -239,6 +243,7 @@ impl Reader {
             last_seq: 0,
             held: Arc::default(),
             token: protocol::NO_TOKEN,
+            valid_for_ns,
         })
     }
 
@@ -567,6 +572,20 @@ impl Reader {
     #[must_use]
     pub fn writer_watched_by(&self, generation: u32) -> bool {
         self.lifeline.as_ref().is_some_and(|line| line.watched_by(generation))
+    }
+
+    /// How long a message of its writer is good for after its publication (Aud-8); `None`:
+    /// for ever.
+    #[must_use]
+    pub fn valid_for(&self) -> Option<Duration> {
+        (self.valid_for_ns != 0).then(|| Duration::from_nanos(self.valid_for_ns))
+    }
+
+    /// Whether a message published at `write_time` (see [`Sample::write_time`]) is past
+    /// what its writer said it is good for, now. No system call.
+    #[must_use]
+    pub fn expired(&self, write_time: u64) -> bool {
+        self.valid_for_ns != 0 && proc::monotonic_ns().saturating_sub(write_time) > self.valid_for_ns
     }
 
     /// Largest payload of the slot.

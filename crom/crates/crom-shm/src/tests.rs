@@ -178,7 +178,8 @@ fn header_layout_is_stable_and_small() {
     assert_eq!(off!(DataHeader, name), 112);
     assert_eq!(off!(DataHeader, notify), 368);
     assert_eq!(off!(DataHeader, help_entries), 372);
-    assert_eq!(std::mem::size_of::<DataHeader>(), 376);
+    assert_eq!(off!(DataHeader, valid_for_ns), 376);
+    assert_eq!(std::mem::size_of::<DataHeader>(), HEADER_SIZE);
     assert_eq!(std::mem::size_of::<BufHeader>(), 40);
     assert_eq!(off!(BufHeader, check), 32);
     assert_eq!(std::mem::size_of::<RegHeader>(), 40);
@@ -190,11 +191,38 @@ fn header_layout_is_stable_and_small() {
     assert_eq!(off!(HazHeader, ann), 48);
     assert_eq!(off!(HazHeader, retries), 56);
     assert_eq!(std::mem::size_of::<HazHeader>(), HAZ_SIZE);
-    assert_eq!(VERSION, 5);
+    assert_eq!(VERSION, 6);
     // Per-slot overhead, reported in the crate docs.
     assert_eq!((HEADER_SIZE, BUF_HEADER_SIZE, REG_HEADER_SIZE, REG_ENTRY_SIZE, HAZ_SIZE), (384, 64, 64, 16, 64));
     assert_eq!(registry_size(0), 64);
     assert_eq!(registry_size(10), 224);
+}
+
+#[test]
+fn a_message_is_good_for_what_its_writer_says_after_its_publication() {
+    let dir = TestDir::new("validfor");
+    let ms = std::time::Duration::from_millis;
+    let config = WriterConfig::new(64, 2).valid_for(Some(ms(40)));
+    let mut writer = Writer::create(dir.path(), "/s", &HASH, config).unwrap();
+    let mut reader = Reader::connect(dir.path(), "/s", &HASH).unwrap();
+    assert_eq!(reader.valid_for(), Some(ms(40)));
+    writer.set(b"go", 1).unwrap();
+    let written = reader.get().unwrap().write_time();
+    assert!(!reader.expired(written), "just published");
+    std::thread::sleep(ms(60));
+    assert!(reader.expired(written), "60 ms after, of 40");
+    // A new one is good again.
+    writer.set(b"go", 2).unwrap();
+    let written = reader.get().unwrap().write_time();
+    assert!(!reader.expired(written));
+    // Without it, or with zero: for ever.
+    for (valid_for, name) in [(None, "/t"), (Some(ms(0)), "/u")] {
+        let config = WriterConfig::new(64, 2).valid_for(valid_for);
+        let _w = Writer::create(dir.path(), name, &HASH, config).unwrap();
+        let r = Reader::connect(dir.path(), name, &HASH).unwrap();
+        assert_eq!(r.valid_for(), None);
+        assert!(!r.expired(0), "{valid_for:?}");
+    }
 }
 
 #[test]
@@ -1346,8 +1374,8 @@ fn the_format_of_the_store_follows_the_formats_of_its_segments() {
     // A segment whose format changes changes this list: raise STORE_FORMAT, and say what
     // changed in docs/formats.md (a domain is of one format; another does not join it).
     let now = crate::formats();
-    let at_format_4 = [
-        ("slot", 5),
+    let at_format_5 = [
+        ("slot", 6),
         ("history", 2),
         ("status", 6),
         ("control", 2),
@@ -1361,7 +1389,7 @@ fn the_format_of_the_store_follows_the_formats_of_its_segments() {
     ];
     assert_eq!(
         (crate::STORE_FORMAT, now),
-        (4, at_format_4),
+        (5, at_format_5),
         "a format of the store changed: raise STORE_FORMAT and write it in docs/formats.md"
     );
 }

@@ -225,6 +225,8 @@ impl Domain {
         schedule_table: ".schedule", Owner::Tools, Class::Table;
         /// The topics the system signs (D-110).
         integrity_table: ".integrity", Owner::Tools, Class::Table;
+        /// How long the messages of some topics are good for (Aud-8).
+        valid_for_table: ".valid_for", Owner::Tools, Class::Table;
         /// The settings of the black box.
         blackbox_settings: ".blackbox", Owner::Tools, Class::Table;
         /// Where the black box keeps what it saves.

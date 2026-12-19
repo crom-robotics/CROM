@@ -141,6 +141,9 @@ that grows), `max_readers` (64), `fixed` (memory reserved whole and never grown,
 time; see [memory](memory.md)), `wait_free_readers`, and the QoS announced to ROS 2 (`depth`, `reliable`, `transient_local`). `Options::default().local()`
 keeps a topic on this machine: an output is not sent outside, an input is not fed from
 outside, even when a ROS 2 node publishes the topic (`local_talker` in the examples).
+`Options::default().valid_for(d)` makes each message of an output good for `d` after it is
+published: older, every reader of CROM takes it as none, whether it declared a `max_age` or
+not (`deadman` in the examples) ([features](features.md#messages-that-expire)).
 
 A topic does not need to exist to connect to it: an input returns `None` until someone
 writes it.

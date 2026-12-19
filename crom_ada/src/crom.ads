@@ -100,6 +100,10 @@ package Crom is
       --  what does not match (damaged, of another topic, not signed) as if it had not
       --  come. Every writer of the topic must sign: declare it where it is written too.
       Integrity : Boolean := False;
+      --  For an output: how long each message is good for after it is published. Older,
+      --  the readers of CROM take it as none: Get gives nothing, and a cycle that reads it
+      --  is held, as with a stale input. Zero (the default): for ever.
+      Valid_For : Duration := 0.0;
    end record;
 
    Default_Options : constant Options := (others => <>);

@@ -103,6 +103,10 @@ class Options:
     #: does not match (damaged, of another topic, not signed) as if it had not come. Every
     #: writer of the topic must sign: declare it where it is written too, or in the system.
     integrity: bool = _DEFAULTS.integrity
+    #: For an output: how long each message is good for after it is published, in seconds.
+    #: Older, the readers of CROM take it as none: ``get`` gives nothing, and a cycle that
+    #: reads it is held, as with a stale input. ``None`` (the default): for ever.
+    valid_for: float | None = None
 
     def _to_c(self):
         for name, limit in (
@@ -116,7 +120,15 @@ class Options:
             reliable=bool(self.reliable), transient_local=bool(self.transient_local),
             local=bool(self.local), history=self.history,
             wait_free_readers=self.wait_free_readers, fixed=bool(self.fixed),
-            integrity=bool(self.integrity))
+            integrity=bool(self.integrity), valid_for_ns=self._valid_for_ns())
+
+    def _valid_for_ns(self):
+        if self.valid_for is None:
+            return 0
+        if isinstance(self.valid_for, bool) or not isinstance(self.valid_for, (int, float)) or not (
+                0 <= self.valid_for < 2**63 / 1e9):
+            raise Error(Status.ARGUMENT, 'options: valid_for must be a number of seconds, not negative')
+        return round(self.valid_for * 1e9)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -288,7 +300,12 @@ class In(_Handle):
         value published last, whoever wrote it; see :meth:`drain` to get one from each.
         """
         self._sample(_lib.lib.crom_in_take)
-        return self._value
+        if self._value is None:
+            return None
+        # Past what its writer said it is good for (Options.valid_for), the core says: none.
+        expired = ctypes.c_bool()
+        _lib.check(_lib.lib.crom_in_expired(self._get(), ctypes.byref(expired)))
+        return None if expired.value else self._value
 
     def get_fresh(self, max_age):
         """Like :meth:`get`, but only if the value is at most ``max_age`` seconds old (see

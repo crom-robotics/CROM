@@ -48,7 +48,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 27;
+pub const ABI_VERSION: u32 = 28;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -158,6 +158,9 @@ pub struct crom_options_t {
     pub fixed: bool,
     /// Signed and checked (D-110).
     pub integrity: bool,
+    /// For an output: how long each message is good for after it is published, in
+    /// nanoseconds (Aud-8); 0: for ever.
+    pub valid_for_ns: u64,
 }
 
 /// Where a sample comes from.
@@ -390,7 +393,19 @@ unsafe fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
     // Field by field and the flags as bytes: a C caller may leave in a `bool` something
     // that is neither 0 nor 1, which Rust must never read as a `bool`.
     // SAFETY: a non-null pointer refers to a readable crom_options_t, as the header requires.
-    let (history, capacity, max_readers, depth, reliable, transient_local, local, wait_free_readers, fixed, integrity) = unsafe {
+    let (
+        history,
+        capacity,
+        max_readers,
+        depth,
+        reliable,
+        transient_local,
+        local,
+        wait_free_readers,
+        fixed,
+        integrity,
+        valid_for_ns,
+    ) = unsafe {
         (
             std::ptr::addr_of!((*pointer).history).read(),
             std::ptr::addr_of!((*pointer).capacity).read(),
@@ -402,6 +417,7 @@ unsafe fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
             std::ptr::addr_of!((*pointer).wait_free_readers).read(),
             std::ptr::addr_of!((*pointer).fixed).cast::<u8>().read(),
             std::ptr::addr_of!((*pointer).integrity).cast::<u8>().read(),
+            std::ptr::addr_of!((*pointer).valid_for_ns).read(),
         )
     };
     if reliable > 1 || transient_local > 1 || local > 1 || fixed > 1 || integrity > 1 {
@@ -418,6 +434,7 @@ unsafe fn options(pointer: *const crom_options_t) -> Result<Options, Fail> {
         wait_free_readers,
         fixed: fixed == 1,
         integrity: integrity == 1,
+        valid_for: (valid_for_ns != 0).then(|| Duration::from_nanos(valid_for_ns)),
     })
 }
 
@@ -465,6 +482,7 @@ pub extern "C" fn crom_options_default() -> crom_options_t {
         wait_free_readers: o.wait_free_readers,
         fixed: o.fixed,
         integrity: o.integrity,
+        valid_for_ns: o.valid_for.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)),
     }
 }
 
@@ -1274,6 +1292,17 @@ pub unsafe extern "C" fn crom_in_fresh(input: *const crom_in_t, max_age_ns: i64,
         // SAFETY: the header's contract: a handle made by this library and a writable output.
         let (mut fresh, input) = unsafe { (out(fresh, "fresh")?, shared(input, "input")?) };
         fresh.put(input.inner.fresh(timeout(max_age_ns, "max_age")?));
+        Ok(())
+    })
+}
+
+/// Whether the value handed out last is past what its writer said it is good for (Aud-8).
+#[no_mangle]
+pub unsafe extern "C" fn crom_in_expired(input: *const crom_in_t, expired: *mut bool) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a writable output.
+        let (mut expired, input) = unsafe { (out(expired, "expired")?, shared(input, "input")?) };
+        expired.put(input.inner.expired());
         Ok(())
     })
 }

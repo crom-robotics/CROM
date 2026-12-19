@@ -142,7 +142,9 @@ this machine: an output is not sent outside, an input is not fed from outside, e
 ROS 2 node publishes the topic. `crom.Options(integrity=True)` signs what an output writes and
 makes an input refuse what does not match (damaged, of another topic, not signed) as if it
 had not come; every writer of the topic must sign
-([features](features.md#signed-messages)).
+([features](features.md#signed-messages)). `crom.Options(valid_for=0.3)` makes each message
+of an output good for 0.3 s after it is published: older, every reader of CROM takes it as
+none (`deadman` in the examples) ([features](features.md#messages-that-expire)).
 
 ## Inputs
 

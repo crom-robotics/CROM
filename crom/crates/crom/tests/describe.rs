@@ -82,7 +82,8 @@ fn run_program(which: &str) {
             let mut odom = text_in(&mut c, "odom");
             odom.set_max_age(Some(Duration::from_micros(1500)));
             let _plain = text_in(&mut c, "/plain");
-            let mut cmd = c.connect_out_dyn("/cmd_vel", "t/msg/Text", Options::default().local()).unwrap();
+            let good_for = Options::default().local().valid_for(Duration::from_millis(300));
+            let mut cmd = c.connect_out_dyn("/cmd_vel", "t/msg/Text", good_for).unwrap();
             let _speed = c.param("max_speed", 1.5).unwrap();
             let _gain = c.param_with("gain", 2_i64, ParamOptions::new().range(0.0, 10.0).read_only()).unwrap();
             let _label = c.param("label", "a \"quoted\" one".to_string()).unwrap();
@@ -330,6 +331,7 @@ fn a_component_says_its_cycle_ports_and_parameters_and_nothing_runs() {
         assert!(get(&y, &[c[0], c[1], "inputs", "/plain", "max_age"]).is_none());
         assert_eq!(keys(&y, &[c[0], c[1], "outputs"]), ["/cmd_vel"]);
         assert_eq!(scalar(&y, &[c[0], c[1], "outputs", "/cmd_vel", "local"]), "true");
+        assert_eq!(scalar(&y, &[c[0], c[1], "outputs", "/cmd_vel", "valid_for"]), "300ms");
         assert!(get(&y, &[c[0], c[1], "outputs", "/scan"]).is_none());
         // Limits under crom, values as a parameter file has them.
         assert_eq!(keys(&y, &[c[0], c[1], "parameters"]), ["gain"]);

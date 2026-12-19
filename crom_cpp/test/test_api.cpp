@@ -166,6 +166,24 @@ TEST(Api, only_what_is_signed_is_read)
   EXPECT_EQ(input.get()->data, "signed");
 }
 
+// Aud-8: a message is good for what its writer says, whatever its readers ask.
+TEST(Api, a_message_is_good_for_what_its_writer_says)
+{
+  Domain domain;
+  auto component = domain.component("node");
+  auto out = component.connect_out<String>(
+    "/cmd", crom::Options{}.with_valid_for(std::chrono::milliseconds(40)));
+  auto input = component.connect_in<String>("/cmd");
+  out.set(text("go"));
+  ASSERT_NE(input.get(), nullptr);
+  std::this_thread::sleep_for(std::chrono::milliseconds(70));
+  EXPECT_EQ(input.get(), nullptr) << "past its 40 ms";
+  out.set(text("again"));
+  ASSERT_NE(input.get(), nullptr);
+  EXPECT_EQ(input.get()->data, "again");
+  EXPECT_EQ(crom::Options{}.valid_for.count(), 0) << "for ever unless said";
+}
+
 TEST(Api, values_outlive_their_writer_and_freshness_tells)
 {
   Domain domain;

@@ -1300,6 +1300,30 @@ procedure Test_Api is
       Check (Fresh and then M = Text ("signed"), "a signed message is read");
    end Only_What_Is_Signed_Is_Read;
 
+   --  Aud-8: past what its writer said, a message is as none, whatever its reader asks.
+   procedure A_Message_Is_Good_For_What_Its_Writer_Says is
+      Node  : Crom.Component;
+      Out_1 : Strings.Output;
+      In_1  : Strings.Input;
+      M     : Std_Msgs.String_Msg.Message := Text ("untouched");
+      Good  : Boolean;
+      Seq   : Interfaces.Unsigned_64;
+   begin
+      Create (Node, New_Domain, "node");
+      Strings.Connect (Out_1, Node, "/cmd", (Valid_For => 0.04, others => <>));
+      Strings.Connect (In_1, Node, "/cmd");
+      Strings.Set (Out_1, Text ("go"), Seq);
+      Strings.Get (In_1, M, Good);
+      Check (Good and then M = Text ("go"), "just published");
+      delay 0.07;
+      M := Text ("untouched");
+      Strings.Get (In_1, M, Good);
+      Check (not Good and then M = Text ("untouched"), "past its 40 ms");
+      Strings.Set (Out_1, Text ("again"), Seq);
+      Strings.Get (In_1, M, Good);
+      Check (Good and then M = Text ("again"), "a new one is good again");
+   end A_Message_Is_Good_For_What_Its_Writer_Says;
+
    procedure T1 is new Test (Set_Then_Get);
    procedure T2 is new Test (Values_Outlive_Their_Writer);
    procedure T3 is new Test (Several_Writers_And_Drain);
@@ -2537,6 +2561,7 @@ procedure Test_Api is
 
    procedure T27 is new Test (The_Modes_From_A_Program);
    procedure T28 is new Test (Only_What_Is_Signed_Is_Read);
+   procedure T40 is new Test (A_Message_Is_Good_For_What_Its_Writer_Says);
 
    --  The records given to the C library are laid out as the header says (D-118): what the
    --  binding says of each is the layout kept under the version of the interface, line by line.
@@ -2622,6 +2647,7 @@ begin
    T37 ("generic ports carry bytes");
    T38 ("installed types and their definitions");
    T39 ("the clock from outside");
+   T40 ("a message is good for what its writer says");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

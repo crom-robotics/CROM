@@ -25,6 +25,7 @@ A format left by processes that are all gone is taken over by the next one. A te
 | 2 | 0.0.1 | status 6: what guarded states did to the steps of each cycle (waits, longest wait, longest hold) |
 | 3 | 0.0.1 | control 2: each rule of a remap has one fate (answered or given up), decided once, so a quick next request never undoes an answer |
 | 4 | 0.0.1 | slot 5: the writer of a fixed topic helps its readers so that they never wait (a word per reader in its segment, and two in each reader's), and readers count their retries |
+| 5 | 0.0.1 | slot 6: how long each message of its writer is good for (`valid_for`, Aud-8) |
 
 ## On disk: every version reads what came before
 
@@ -93,6 +94,7 @@ version always has its line here: a test of `crom-sys` compares it with the head
 
 | ABI | What changed |
 |---|---|
+| 28 | `crom_options_t.valid_for_ns`: how long each message of an output is good for after it is published, and `crom_in_expired`, whether a value a binding keeps is past it (Aud-8) |
 | 27 | starting and stopping a program (D-129): `crom_init`, `crom_ok`, `crom_shutdown`, `crom_why`; `crom_shutdown_requested`, `crom_shutdown_request` and `crom_shutdown_take_signals` are gone |
 | 26 | the clock of the domain from outside: `crom_clock_pin`, `crom_clock_pinned`, `crom_clock_restart` |
 | 25 | installed types: `crom_type_definition`, `crom_types_installed` |

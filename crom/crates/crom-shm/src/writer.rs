@@ -47,13 +47,24 @@ pub struct WriterConfig {
     /// Whether the writer helps its readers, so that they too never wait (Aud-1): each
     /// reader can then hold two buffers, so the writer never waits with `2 * readers + 2`.
     pub help: bool,
+    /// How long each message is good for after it is published (Aud-8): older, its readers
+    /// treat it as none. `None`: for ever.
+    pub valid_for: Option<std::time::Duration>,
 }
 
 impl WriterConfig {
     /// Slot of `capacity` bytes for up to `max_readers` readers.
     #[must_use]
     pub fn new(capacity: usize, max_readers: u32) -> Self {
-        Self { capacity, max_readers, n_buffers: None, help: false }
+        Self { capacity, max_readers, n_buffers: None, help: false, valid_for: None }
+    }
+
+    /// Each message is good for `valid_for` after it is published (Aud-8); a zero
+    /// duration is the same as none.
+    #[must_use]
+    pub fn valid_for(mut self, valid_for: Option<std::time::Duration>) -> Self {
+        self.valid_for = valid_for.filter(|d| !d.is_zero());
+        self
     }
 
     /// Makes its readers wait-free too (Aud-1): a reader pins in at most two tries, and
@@ -152,7 +163,7 @@ impl Writer {
         let lifeline = crate::lifeline::own(base);
         for _attempt in 0..2 {
             let epoch = Epoch::open(base)?;
-            match Self::try_create(&paths, name, type_hash, geometry, config.max_readers, epoch) {
+            match Self::try_create(&paths, name, type_hash, geometry, &config, epoch) {
                 Err(Error::AlreadyExists) => {
                     if !remove_stale(base, name)? {
                         return Err(Error::AlreadyExists);
@@ -191,7 +202,7 @@ impl Writer {
         // Dropped, and its file with it, if the slot cannot be made.
         let history = HistoryWriter::create(&history_path(base, name)?, geometry.capacity, depth)?;
         let epoch = Epoch::open(base)?;
-        let mut writer = Self::try_create(&paths, name, type_hash, geometry, config.max_readers, epoch)?;
+        let mut writer = Self::try_create(&paths, name, type_hash, geometry, &config, epoch)?;
         writer.lifeline = lifeline;
         // Readers of the topic find the new slot without polling.
         writer.epoch.bump();
@@ -210,9 +221,10 @@ impl Writer {
         name: &str,
         type_hash: &[u8; TYPE_HASH_LEN],
         geometry: Geometry,
-        max_readers: u32,
+        config: &WriterConfig,
         epoch: Epoch,
     ) -> Result<Self> {
+        let max_readers = config.max_readers;
         let nonce = proc::nonce();
         let pid = proc::own_pid();
         let start = proc::start_time(pid).ok_or(Error::Corrupt("cannot read own start time"))?;
@@ -253,6 +265,7 @@ impl Writer {
                 name: name_bytes,
                 notify: AtomicU32::new(0),
                 help_entries: geometry.help_entries,
+                valid_for_ns: config.valid_for.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)),
             };
             map.write(0, header);
             let meta = file.metadata()?;

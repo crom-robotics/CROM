@@ -56,6 +56,8 @@ pub struct Port {
     pub hash: String,
     /// How old a value it reads may be (inputs).
     pub max_age: Option<Duration>,
+    /// For an output: how long each message is good for after it is published (Aud-8).
+    pub valid_for: Option<Duration>,
     /// Its memory is reserved whole and never grows (outputs, D-85).
     pub fixed: bool,
     /// Its code asks for its messages to be signed and checked (D-110).
@@ -234,6 +236,11 @@ fn port(node: &Yaml, at: &str, kind: &str, errors: &mut Vec<String>) -> Port {
             ("max_age", Some(t)) if kind == "inputs" => match duration(&t) {
                 Ok(d) => port.max_age = Some(d),
                 Err(e) => errors.push(format!("{at}.max_age: {e}")),
+            },
+            ("valid_for", Some(t)) if kind == "outputs" => match duration(&t) {
+                Ok(d) if !d.is_zero() => port.valid_for = Some(d),
+                Ok(_) => errors.push(format!("{at}.valid_for: zero is none: leave it out")),
+                Err(e) => errors.push(format!("{at}.valid_for: {e}")),
             },
             ("local", Some(_)) => {}
             ("fixed", Some(f)) if kind == "outputs" => port.fixed = f == "true",
@@ -430,6 +437,8 @@ pub struct Setup {
     pub blackbox: bool,
     /// Topics whose messages are signed and checked (D-110): the seal carries them.
     pub integrity: Vec<String>,
+    /// How long the messages of some topics are good for (Aud-8): the seal carries them.
+    pub valid_for: std::collections::BTreeMap<String, Duration>,
     /// The components put back to work when they fall (D-112).
     pub restart: crom::supervise::Table,
 }
@@ -686,6 +695,39 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
             if family == "topic" {
                 out.extend(integrity(setup, name, &owners, &users));
             }
+            // Good for long enough (Aud-8): a message that expires before the next one
+            // comes leaves the readers with none between them.
+            if family == "topic" && setup.ages_known {
+                for writer in &owners {
+                    let said = writer.ports.get("outputs").and_then(|p| p.get(name)).and_then(|p| p.valid_for);
+                    let Some(good_for) = crom::validity::of(said, setup.valid_for.get(name).copied()) else {
+                        continue;
+                    };
+                    let output = format!("output {name}");
+                    let owning: Vec<&Cycle> = writer.cycles.iter().filter(|c| c.owns.contains(&output)).collect();
+                    let writing: Vec<&Cycle> = if owning.is_empty() { writer.cycles.iter().collect() } else { owning };
+                    let Some(fastest) = writing.iter().map(|c| c.period).min() else { continue };
+                    let worst = writing.iter().map(|c| c.period + c.deadline).max().unwrap_or(fastest);
+                    if good_for < fastest {
+                        out.push(error(format!(
+                            "{} writes {name} every {}, each message good for {}: its readers are left with none \
+                             between them",
+                            writer.fqn,
+                            duration_text(fastest),
+                            duration_text(good_for)
+                        )));
+                    } else if good_for < worst {
+                        out.push(warning(format!(
+                            "{} writes {name} every {}, each message good for {}: up to {} apart when it runs late, \
+                             its readers are left with none",
+                            writer.fqn,
+                            duration_text(fastest),
+                            duration_text(good_for),
+                            duration_text(worst)
+                        )));
+                    }
+                }
+            }
             // Fresh enough.
             if family == "topic" && setup.ages_known {
                 for reader in &users {
@@ -734,6 +776,11 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
     for topic in &setup.integrity {
         if !cs.iter().any(|c| c.has("outputs", topic) || c.has("inputs", topic)) {
             out.push(warning(format!("integrity: nothing here writes or reads {topic}")));
+        }
+    }
+    for topic in setup.valid_for.keys() {
+        if !cs.iter().any(|c| c.has("outputs", topic)) {
+            out.push(warning(format!("valid_for: nothing here writes {topic}")));
         }
     }
     for pattern in &setup.multi {
@@ -1128,6 +1175,7 @@ fn setup_of(system: Option<&crate::deploy::system::System>) -> Setup {
         setup.faults = s.faults;
         setup.blackbox = s.blackbox.is_some();
         setup.integrity.clone_from(&s.integrity);
+        setup.valid_for.clone_from(&s.valid_for);
         setup.restart.clone_from(&s.restart);
         for m in &s.machines {
             if let Some(n) = m.cores {
@@ -1189,6 +1237,7 @@ pub fn seal_of(setup: &Setup) -> crom::sealed::Sealed {
         faults: setup.faults,
         blackbox: setup.blackbox,
         integrity: setup.integrity.clone(),
+        valid_for: setup.valid_for.clone(),
         ..crom::sealed::Sealed::default()
     };
     for c in setup.components.iter().filter(|c| !c.ros2) {

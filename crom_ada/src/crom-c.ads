@@ -40,6 +40,7 @@ private package Crom.C is
       Wait_Free       : Unsigned_32;
       Fixed           : unsigned_char;
       Integrity       : unsigned_char;
+      Valid_For_Ns    : Unsigned_64;
    end record
      with Convention => C;
 
@@ -169,6 +170,9 @@ private package Crom.C is
 
    function In_Fresh (Input : System.Address; Max_Age_Ns : Integer_64; Fresh : access unsigned_char) return int
      with Import, Convention => C, External_Name => "crom_in_fresh";
+
+   function In_Expired (Input : System.Address; Expired : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_in_expired";
 
    function In_Take
      (Input     : System.Address;

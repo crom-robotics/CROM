@@ -151,6 +151,10 @@ pub fn cromd_script(system: &System, machine: &Machine) -> String {
             if !system.integrity.is_empty() {
                 flags.push_str(" --integrity \"$release/crom.integrity\"");
             }
+            // How long the messages of its topics are good for, from the start (Aud-8).
+            if !system.valid_for.is_empty() {
+                flags.push_str(" --valid-for \"$release/crom.valid_for\"");
+            }
             for (flag, list) in [("--export", &machine.export), ("--import", &machine.import)] {
                 if let Some(names) = list {
                     flags.push_str(&format!(" {flag} '{}'", names.join(",")));

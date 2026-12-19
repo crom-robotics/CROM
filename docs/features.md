@@ -580,6 +580,20 @@ receives, and signs again what it brings; `crom check` says which writer would n
 ROS 2 node cannot), and `crom topic info` what each reader refused
 ([deploy](deploy.md#signed-messages-integrity)).
 
+## Messages that expire
+
+A topic holds its latest value, also after its writer stopped: what freshness (`max_age`)
+is for, on the side of the reader. But a speed command must not be acted on by a reader that
+forgot to declare it. An output can say how long each of its messages is good for after it
+is published, in the code (`Options::valid_for`) or in the system file
+(`valid_for: {/cmd_vel: 300ms}`); with both, the shorter holds. Older, every reader of CROM
+on this machine takes it as none, whatever it declared: `get` gives nothing, and a cycle that
+reads it is held, as with a stale input, and counts for the reactions. Its writer may stop
+publishing, block, or die: the message expires all the same. `crom check` says it is an
+error when a message expires before its writer writes the next one. Readers outside this
+machine, and ROS 2 nodes, do not see it: a ROS 2 driver keeps its own timeout. The `deadman`
+example is a teleop whose operator lets go, and a driver that stops.
+
 ## More than one component in a process
 
 Several components can share a process and run one after the other, in an order the

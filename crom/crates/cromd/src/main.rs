@@ -50,13 +50,14 @@ fn time_var(variable: &str) -> Option<Duration> {
 
 fn main() {
     let usage = "usage: cromd [--autostarted] [--clock auto|system|sim|gazebo[:<world>]] [--time-reference] \
-                 [--pretend-clock-offset MS] [--export NAMES] [--import NAMES] [--sealed FILE [--machine M]] [--modes FILE] [--blackbox FILE] [--integrity FILE] [--restart FILE]";
+                 [--pretend-clock-offset MS] [--export NAMES] [--import NAMES] [--sealed FILE [--machine M]] [--modes FILE] [--blackbox FILE] [--integrity FILE] [--valid-for FILE] [--restart FILE]";
     let (mut autostarted, mut clock, mut reference, mut pretend) = (false, ClockPolicy::Auto, false, 0i64);
     let mut policy = cromd::policy::Policy::default();
     let (mut sealed, mut machine) = (None, None);
     let mut modes: Option<String> = None;
     let mut blackbox: Option<String> = None;
     let mut integrity: Option<String> = None;
+    let mut valid_for: Option<String> = None;
     let mut restart: Option<String> = None;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut rest = args.iter();
@@ -120,6 +121,14 @@ fn main() {
                 Some(file) => integrity = Some(file.clone()),
                 None => {
                     eprintln!("cromd: --integrity takes the file of its topics ({usage})");
+                    std::process::exit(2);
+                }
+            },
+            // How long the messages of its topics are good for (Aud-8), from the start.
+            "--valid-for" => match rest.next() {
+                Some(file) => valid_for = Some(file.clone()),
+                None => {
+                    eprintln!("cromd: --valid-for takes the file of its topics ({usage})");
                     std::process::exit(2);
                 }
             },
@@ -232,6 +241,19 @@ fn main() {
             .and_then(|t| t.write(&domain).map_err(|e| format!("cannot give them to the domain: {e}")));
         if let Err(e) = put {
             eprintln!("cromd: --integrity: {e}");
+            std::process::exit(2);
+        }
+    }
+    if let Some(file) = &valid_for {
+        let put = std::fs::read_to_string(file)
+            .map_err(|e| format!("cannot read {file}: {e}"))
+            .and_then(|text| {
+                <crom::validity::ValidFor as crom::DomainTable>::decode(&text)
+                    .map_err(|e| format!("{file}: valid_for: {e}"))
+            })
+            .and_then(|t| t.write(&domain).map_err(|e| format!("cannot give them to the domain: {e}")));
+        if let Err(e) = put {
+            eprintln!("cromd: --valid-for: {e}");
             std::process::exit(2);
         }
     }

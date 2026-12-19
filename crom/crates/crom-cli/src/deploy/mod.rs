@@ -273,6 +273,13 @@ pub fn write_release_files(system: &System, machine: &str, dir: &Path) -> Result
             false,
         ));
     }
+    if !system.valid_for.is_empty() {
+        files.push((
+            "crom.valid_for".to_string(),
+            crom::DomainTable::encode(&crom::validity::ValidFor(system.valid_for.clone())),
+            false,
+        ));
+    }
     if let Some(settings) = &system.blackbox {
         files.push(("crom.blackbox".to_string(), settings.encode(), false));
     }

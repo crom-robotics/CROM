@@ -366,6 +366,14 @@ impl Sources {
         Ok(())
     }
 
+    // When the sample `index` holds stops being good, if its writer said (Aud-8).
+    fn expiry(&self, index: usize) -> Option<u64> {
+        let source = self.list.get(index)?;
+        let valid_for = source.reader.valid_for()?;
+        let written = source.reader.current()?.write_time();
+        Some(written.saturating_add(u64::try_from(valid_for.as_nanos()).unwrap_or(u64::MAX)))
+    }
+
     fn sample(&self, index: usize) -> Option<(&[u8], SampleInfo)> {
         let source = self.list.get(index)?;
         let sample = source.reader.current()?;
@@ -580,6 +588,9 @@ struct Snapshot {
     fresh: bool,
     // A sample taken at the start of a cycle and not decoded yet.
     pending: Option<SampleInfo>,
+    // Whether, when the cycle began, its value was past what its writer said it is good
+    // for (Aud-8): none for the whole step.
+    expired: bool,
 }
 
 impl Snapshot {
@@ -593,6 +604,10 @@ impl Snapshot {
 
     // Whether the contract holds at `now` for a value with this information.
     fn state(&self, now: Time, decoded: Option<SampleInfo>) -> PortState {
+        // Its writer's word holds whether this input asked for freshness or not.
+        if self.expired {
+            return PortState::Stale;
+        }
         let Some(max_age) = self.max_age else { return PortState::Ready };
         match self.pending.or(decoded) {
             None => PortState::Missing,
@@ -626,6 +641,10 @@ pub(crate) struct RawIn {
     waiting: Option<(Taken, Sources, Instant)>,
     // Who says what this input refuses (D-110).
     teller: Teller,
+    // When what it handed out last stops being good, as its writer said (Aud-8): the
+    // monotonic time of this machine. Kept here, not asked of the slot: a writer that
+    // stops or dies may take its slot with it, and its last message must still expire.
+    expires_at: Option<u64>,
 }
 
 impl RawIn {
@@ -664,6 +683,7 @@ impl RawIn {
             control,
             waiting: None,
             teller,
+            expires_at: None,
         })
     }
 
@@ -800,15 +820,34 @@ impl RawIn {
         f: impl FnOnce(&[u8]) -> Result<R, Error>,
     ) -> Result<Option<(R, SampleInfo)>, Error> {
         // The sample counts as taken even if `f` fails: a bad one must not be retried forever.
-        match self.sources.take()? {
-            Some((bytes, info)) => Ok(Some((f(bytes)?, info))),
+        let taken = self.sources.take()?.map(|(bytes, info)| (f(bytes), info));
+        if taken.is_some() {
+            self.note_expiry();
+        }
+        match taken {
+            Some((value, info)) => Ok(Some((value?, info))),
             None => Ok(None),
         }
     }
 
     /// The newest sample if it has not been taken yet, borrowed from shared memory.
     pub(crate) fn take_borrowed(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
-        self.sources.take()
+        if self.sources.take()?.is_none() {
+            return Ok(None);
+        }
+        self.note_expiry();
+        Ok(self.held())
+    }
+
+    // What it handed out now stops being good when its writer said (Aud-8).
+    fn note_expiry(&mut self) {
+        self.expires_at = self.sources.current.and_then(|index| self.sources.expiry(index));
+    }
+
+    /// Whether what it handed out last is past what its writer said it is good for
+    /// (Aud-8). No system call.
+    pub(crate) fn expired(&self) -> bool {
+        self.expires_at.is_some_and(|at| crom_shm::monotonic_now_ns() > at)
     }
 
     /// Calls `f` with the sample of each writer that has not been taken yet, oldest first.
@@ -824,7 +863,11 @@ impl RawIn {
     /// The newest sample, borrowed from shared memory. It stays pinned (and so
     /// unchanged) until the next call on this reader.
     pub(crate) fn latest(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
-        self.sources.latest()
+        if self.sources.latest()?.is_some() {
+            self.note_expiry();
+            return Ok(self.held());
+        }
+        Ok(None)
     }
 
     /// The sample handed out last, still pinned; nothing is looked at.
@@ -1233,7 +1276,21 @@ impl<T: Message> In<T> {
                 self.info = Some(info);
             }
         }
+        // Past what its writer said it is good for (Options::valid_for): none.
+        if self.expired() {
+            return Ok(None);
+        }
         Ok(self.value.as_ref())
+    }
+
+    // Whether its value is past what its writer said it is good for (Aud-8): as of the
+    // start of the cycle inside one, now otherwise.
+    fn expired(&self) -> bool {
+        if self.cycle.frozen {
+            self.cycle.expired
+        } else {
+            self.raw.expired()
+        }
     }
 
     // Decodes the sample taken when the cycle began, if that is still to be done.
@@ -1266,7 +1323,7 @@ impl<T: Message> In<T> {
     /// it is only as good as their clock synchronization.
     pub fn get_fresh(&mut self, max_age: Duration) -> Result<Option<&T>, Error> {
         self.get()?;
-        Ok(if fresh(self.age(), max_age) { self.value.as_ref() } else { None })
+        Ok(if fresh(self.age(), max_age) && !self.expired() { self.value.as_ref() } else { None })
     }
 
     /// True when a value newer than the one last returned by [`In::get`] is available.
@@ -1427,6 +1484,7 @@ impl<T: Message> Port for In<T> {
         self.outside();
         let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
         self.cycle.begin(taken);
+        self.cycle.expired = self.raw.expired();
         Ok(self.cycle.state(now, self.info))
     }
 
@@ -1533,6 +1591,11 @@ impl DynIn {
                 self.value = Some(value);
                 self.info = Some(info);
             }
+        }
+        // Past what its writer said it is good for (Options::valid_for): none.
+        let expired = if self.cycle.frozen { self.cycle.expired } else { self.raw.expired() };
+        if expired {
+            return Ok(None);
         }
         Ok(self.value.as_ref())
     }
@@ -1665,6 +1728,7 @@ impl Port for DynIn {
         self.outside();
         let taken = self.raw.take_borrowed()?.map(|(_, info)| info);
         self.cycle.begin(taken);
+        self.cycle.expired = self.raw.expired();
         Ok(self.cycle.state(now, self.info))
     }
 
@@ -1747,9 +1811,21 @@ impl BytesIn {
         self.last.map(|info| self.raw.clock().age_of(info.stamp))
     }
 
-    /// Whether the sample handed out last is at most `max_age` old (see [`In::get_fresh`]).
+    /// Whether the sample handed out last is at most `max_age` old (see [`In::get_fresh`]),
+    /// and still good by what its writer said (see [`crate::Options::valid_for`]).
     pub fn fresh(&self, max_age: Duration) -> bool {
-        fresh(self.age(), max_age)
+        fresh(self.age(), max_age) && !self.expired()
+    }
+
+    /// Whether the sample handed out last is past what its writer said it is good for (see
+    /// [`crate::Options::valid_for`]). Inside a cycle, as when it began: the same all
+    /// through the step.
+    pub fn expired(&self) -> bool {
+        if self.cycle.frozen {
+            self.cycle.expired
+        } else {
+            self.raw.expired()
+        }
     }
 
     /// Fully qualified topic name.
@@ -1797,7 +1873,7 @@ impl BytesIn {
     pub fn take(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
         self.outside();
         if self.cycle.frozen {
-            if !self.owed {
+            if !self.owed || self.cycle.expired {
                 return Ok(None);
             }
             self.owed = false;
@@ -1806,14 +1882,18 @@ impl BytesIn {
         if self.owed {
             self.owed = false;
             if !self.raw.updated()? {
-                return Ok(self.raw.held());
+                return Ok(if self.raw.expired() { None } else { self.raw.held() });
             }
         }
-        let sample = self.raw.take_borrowed()?;
-        if let Some((_, info)) = &sample {
-            self.last = Some(*info);
+        let info = self.raw.take_borrowed()?.map(|(_, info)| info);
+        if info.is_some() {
+            self.last = info;
         }
-        Ok(sample)
+        // Past what its writer said it is good for (Options::valid_for): none.
+        if info.is_none() || self.raw.expired() {
+            return Ok(None);
+        }
+        Ok(self.raw.held())
     }
 
     /// The newest sample the topic holds, taken before or not, borrowed from shared memory.
@@ -1821,13 +1901,16 @@ impl BytesIn {
     pub fn latest(&mut self) -> Result<Option<(&[u8], SampleInfo)>, Error> {
         self.outside();
         if self.cycle.frozen {
-            return Ok(self.raw.held());
+            return Ok(if self.cycle.expired { None } else { self.raw.held() });
         }
-        let sample = self.raw.latest()?;
-        if let Some((_, info)) = &sample {
-            self.last = Some(*info);
+        let info = self.raw.latest()?.map(|(_, info)| info);
+        if info.is_some() {
+            self.last = info;
         }
-        Ok(sample)
+        if info.is_none() || self.raw.expired() {
+            return Ok(None);
+        }
+        Ok(self.raw.held())
     }
 
     /// Calls `f` with the new sample of every writer of the topic, oldest first. See [`In::drain`].
@@ -1906,6 +1989,7 @@ impl Port for BytesIn {
             self.owed = true;
         }
         self.cycle.begin(taken);
+        self.cycle.expired = self.raw.expired();
         // Nothing is left to decode here: the bytes are handed out as they are.
         self.cycle.pending = None;
         Ok(self.cycle.state(now, self.last))

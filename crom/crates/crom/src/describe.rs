@@ -111,6 +111,8 @@ struct Registry {
     // What each output takes in the store, by component and topic: now, at most, and once
     // a real-time cycle fixes it (D-102).
     memory: BTreeMap<(String, String), Bytes>,
+    // How long the messages of each output are good for (Aud-8), by component and topic.
+    valid_fors: BTreeMap<(String, String), Duration>,
     // The guarded states of the process and who shares each (D-98).
     guarded: BTreeMap<String, Vec<crate::activity::Described>>,
     changed: Option<Instant>,
@@ -268,7 +270,12 @@ pub(crate) fn max_age(node: &str, topic: &str, max_age: Option<Duration>) {
 pub(crate) fn memory(record: &EndpointRecord, shape: &crate::shape::Shape) {
     let Ok(node) = crom_core::names::node_fqn(&record.namespace, &record.node) else { return };
     let mut r = registry();
-    r.memory.insert((node, record.topic.clone()), (shape.bytes(), shape.most_bytes(), shape.realtime_bytes()));
+    let key = (node, record.topic.clone());
+    match shape.valid_for {
+        Some(d) => r.valid_fors.insert(key.clone(), d),
+        None => r.valid_fors.remove(&key),
+    };
+    r.memory.insert(key, (shape.bytes(), shape.most_bytes(), shape.realtime_bytes()));
     touch(&mut r);
 }
 
@@ -426,6 +433,7 @@ struct Port {
     ros_type: String,
     hash: String,
     max_age: Option<Duration>,
+    valid_for: Option<Duration>,
     local: bool,
     fixed: bool,
     integrity: bool,
@@ -514,13 +522,26 @@ fn text(r: &Registry) -> String {
         for rec in mine {
             let Some((kind, name, ros_type)) = port(rec, fqn) else { continue };
             let hash = if kind.starts_with("action") { String::new() } else { rec.type_hash.to_string() };
+            let key = (fqn.to_string(), rec.topic.clone());
             let age = match kind {
-                "inputs" => r.max_ages.get(&(fqn.to_string(), rec.topic.clone())).copied(),
+                "inputs" => r.max_ages.get(&key).copied(),
+                _ => None,
+            };
+            let valid_for = match kind {
+                "outputs" => r.valid_fors.get(&key).copied(),
                 _ => None,
             };
             kinds.entry(kind).or_default().insert(
                 name,
-                Port { ros_type, hash, max_age: age, local: rec.local, fixed: rec.fixed, integrity: rec.integrity },
+                Port {
+                    ros_type,
+                    hash,
+                    max_age: age,
+                    valid_for,
+                    local: rec.local,
+                    fixed: rec.fixed,
+                    integrity: rec.integrity,
+                },
             );
         }
         for kind in ["inputs", "outputs", "services", "clients", "actions", "action_clients"] {
@@ -533,6 +554,9 @@ fn text(r: &Registry) -> String {
                 }
                 if let Some(age) = p.max_age {
                     let _ = writeln!(out, "        max_age: {}", duration_text(age));
+                }
+                if let Some(d) = p.valid_for {
+                    let _ = writeln!(out, "        valid_for: {}", duration_text(d));
                 }
                 if p.local {
                     out.push_str("        local: true\n");

@@ -71,6 +71,12 @@ pub struct Options {
     /// it where it is written too, or in the system (`integrity:`). It costs a CRC of each
     /// message, written and read: nothing in small ones, about 0.1 ms in an image of 230 KB.
     pub integrity: bool,
+    /// For an output: how long each message is good for after it is published (Aud-8).
+    /// Older, the readers of CROM take it as none: `get` gives nothing, and a cycle that
+    /// reads it is held as with a stale input, whether they declared a `max_age` or not.
+    /// For what must not be acted on when its writer stops, such as a speed command.
+    /// `None` (the default): for ever. Readers outside this machine do not see it.
+    pub valid_for: Option<std::time::Duration>,
 }
 
 impl Default for Options {
@@ -88,6 +94,7 @@ impl Default for Options {
             history: 0,
             local: false,
             integrity: false,
+            valid_for: None,
         }
     }
 }
@@ -113,6 +120,12 @@ impl Options {
     /// [`Options::integrity`]).
     pub fn integrity(self) -> Self {
         Options { integrity: true, ..self }
+    }
+
+    /// These options, for an output whose messages are good for `valid_for` after they are
+    /// published (see [`Options::valid_for`]).
+    pub fn valid_for(self, valid_for: std::time::Duration) -> Self {
+        Options { valid_for: Some(valid_for), ..self }
     }
 }
 
@@ -563,7 +576,10 @@ impl<S: Source> Component<S> {
         class: Class,
     ) -> Result<(EndpointRecord, Shape), Error> {
         let (record, capacity) = self.endpoint(Direction::Publisher, name, ros_type, options, 0)?;
-        let shape = Shape::new(class, capacity, options, &record.topic)?;
+        let mut shape = Shape::new(class, capacity, options, &record.topic)?;
+        // What the system declares holds too: the shorter (Aud-8).
+        let declared = crate::validity::declared(&self.domain).get(&record.topic).copied();
+        shape.valid_for = crate::validity::of(options.valid_for, declared);
         Ok((record, shape))
     }
 
