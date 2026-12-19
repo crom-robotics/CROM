@@ -254,7 +254,10 @@ pub static ROOT: Cmd = group(
                 ("seal --off", "lift the seal"),
             ],
         ),
-        group("node", &[leaf("list", &[], &[], &[("node list", "nodes of the domain")])]),
+        group(
+            "node",
+            &[leaf("list", &[], &[JSON], &[("node list [--json]", "nodes of the domain: of CROM and of ROS 2")])],
+        ),
         group(
             "topic",
             &[
@@ -290,8 +293,8 @@ pub static ROOT: Cmd = group(
             &[leaf(
                 "list",
                 &[],
-                &[TYPES],
-                &[("service list [-t]", "services: of this machine, of ROS 2 nodes and of other machines")],
+                &[TYPES, JSON],
+                &[("service list [-t] [--json]", "services: of this machine, of ROS 2 nodes and of other machines")],
             )],
         ),
         group(
@@ -299,8 +302,8 @@ pub static ROOT: Cmd = group(
             &[leaf(
                 "list",
                 &[],
-                &[TYPES],
-                &[("action list [-t]", "actions: of this machine, of ROS 2 nodes and of other machines")],
+                &[TYPES, JSON],
+                &[("action list [-t] [--json]", "actions: of this machine, of ROS 2 nodes and of other machines")],
             )],
         ),
         group(

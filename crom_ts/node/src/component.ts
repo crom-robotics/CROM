@@ -531,7 +531,8 @@ export class Component {
 
   /** What `crom <what> --json` says of its domain, read (D-125): `'ps'`, `'graph'`, `'topic
    * list'`, `'topic info'` (of the topic `argument`), `'clock'`, `'lifecycle list'`,
-   * `'lifecycle get'` (of the component `argument`). The other machines are asked: outside a step. */
+   * `'lifecycle get'` (of the component `argument`), `'node list'`, `'service list'`, `'action list'`
+   * (with where each comes from: crom or ros2). The other machines are asked: outside a step. */
   systemView<K extends keyof SystemAnswers>(what: K, argument?: string): SystemAnswers[K] {
     if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
     return systemViewOf(this.handle, what, argument);

@@ -38,10 +38,22 @@ pub trait Answer {
     }
 }
 
+/// Where a node, a topic, a service or an action comes from: `crom` (a component, here or on
+/// another machine) or `ros2` (a node of ROS 2, seen through the daemon).
+pub fn origin_of(entry: &crom_core::graph::GraphEntry) -> &'static str {
+    if entry.is_crom() {
+        "crom"
+    } else {
+        "ros2"
+    }
+}
+
 /// `crom topic list`: every topic and its types.
 pub struct TopicList {
     /// Each topic and the types it is declared with.
     pub topics: BTreeMap<String, BTreeSet<String>>,
+    /// Who declares each topic: `crom`, `ros2`, or both.
+    pub origins: BTreeMap<String, BTreeSet<&'static str>>,
     /// Whether the text says the types.
     pub with_types: bool,
 }
@@ -50,13 +62,21 @@ impl TopicList {
     /// The topics of `domain`: of this machine and those seen outside; parts of services and
     /// actions are not shown as topics (`action list` shows the action).
     pub fn take(domain: &Domain, with_types: bool) -> Result<Self, String> {
-        let mut topics: BTreeMap<String, BTreeSet<String>> =
-            crate::system::monitor::outside_topics(&View::take(domain)?);
+        let view = View::take(domain)?;
+        let mut topics: BTreeMap<String, BTreeSet<String>> = crate::system::monitor::outside_topics(&view);
+        let mut origins: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
+        for e in view.outside_entries() {
+            if matches!(e.kind, crom_core::graph::GraphKind::Publisher | crom_core::graph::GraphKind::Subscription) {
+                origins.entry(e.name.clone()).or_default().insert(origin_of(e));
+            }
+        }
         for r in crate::system::topic_records(domain)? {
+            origins.entry(r.topic.clone()).or_default().insert("crom");
             topics.entry(r.topic).or_default().insert(r.ros_type);
         }
         topics.retain(|topic, _| !crate::system::monitor::hidden(topic));
-        Ok(TopicList { topics, with_types })
+        origins.retain(|topic, _| topics.contains_key(topic));
+        Ok(TopicList { topics, origins, with_types })
     }
 }
 
@@ -81,9 +101,165 @@ impl Answer for TopicList {
         let list = self
             .topics
             .iter()
-            .map(|(name, types)| Value::obj(vec![("name", Value::Str(name.clone())), ("types", texts(types.clone()))]))
+            .map(|(name, types)| {
+                let origins: Vec<String> =
+                    self.origins.get(name).map(|o| o.iter().map(|s| s.to_string()).collect()).unwrap_or_default();
+                Value::obj(vec![
+                    ("name", Value::Str(name.clone())),
+                    ("types", texts(types.clone())),
+                    ("origins", texts(origins)),
+                ])
+            })
             .collect();
         Value::answer(vec![("topics", Value::List(list))])
+    }
+}
+
+/// `crom node list`: every node of the domain: the components of this machine, those of the
+/// other machines of CROM, and the nodes of ROS 2 the daemon sees.
+pub struct NodeList {
+    /// Each node, where it comes from (`crom`, `ros2`), and its machine when it is known
+    /// (`local`, or the machine of another daemon; a node of ROS 2 does not say where it runs).
+    pub nodes: BTreeMap<String, (&'static str, Option<String>)>,
+}
+
+impl NodeList {
+    /// The nodes of `domain`.
+    pub fn take(domain: &Domain) -> Result<Self, String> {
+        let view = View::take(domain)?;
+        let mut nodes = BTreeMap::new();
+        for e in view.outside_entries() {
+            let machine = (!e.host.is_empty()).then(|| e.host.clone());
+            nodes.entry(e.node.clone()).or_insert((origin_of(e), machine));
+        }
+        for r in crate::system::records(domain)? {
+            if let Ok(name) = crate::names::node_fqn(&r.namespace, &r.node) {
+                nodes.insert(name, ("crom", Some("local".to_string())));
+            }
+        }
+        Ok(NodeList { nodes })
+    }
+}
+
+impl Answer for NodeList {
+    fn shape(&self) -> &'static crate::system::shape::Shape {
+        &crate::system::shape::NODE_LIST
+    }
+
+    fn text(&self) -> String {
+        self.nodes.keys().map(|n| format!("{n}\n")).collect()
+    }
+
+    fn json(&self) -> Value {
+        let list = self
+            .nodes
+            .iter()
+            .map(|(name, (origin, machine))| {
+                Value::obj(vec![
+                    ("name", Value::Str(name.clone())),
+                    ("origin", Value::Str((*origin).to_string())),
+                    ("machine", Value::maybe(machine.as_deref())),
+                ])
+            })
+            .collect();
+        Value::answer(vec![("nodes", Value::List(list))])
+    }
+}
+
+/// `crom service list` and `crom action list`: each name, its types, and who serves it.
+pub struct ServedList {
+    /// `services` or `actions`.
+    pub what: &'static str,
+    /// Each name, its types and where its servers come from (`crom`, `ros2`).
+    pub found: BTreeMap<String, (BTreeSet<String>, BTreeSet<&'static str>)>,
+    /// Whether the text says the types.
+    pub with_types: bool,
+}
+
+impl ServedList {
+    /// The services served in `domain`: by the components of this machine, by other machines
+    /// and by ROS 2 nodes. Parts of actions and hidden names are left out.
+    pub fn services(domain: &Domain, with_types: bool) -> Result<Self, String> {
+        Ok(Self::services_of(&View::take(domain)?, with_types))
+    }
+
+    /// The same, of a view already taken.
+    pub fn services_of(view: &View, with_types: bool) -> Self {
+        let mut found: BTreeMap<String, (BTreeSet<String>, BTreeSet<&'static str>)> = BTreeMap::new();
+        for (name, ros_type, origin) in servers(view) {
+            if !crate::system::monitor::hidden(&name) {
+                let entry = found.entry(name).or_default();
+                entry.0.insert(ros_type);
+                entry.1.insert(origin);
+            }
+        }
+        ServedList { what: "services", found, with_types }
+    }
+
+    /// The actions served in `domain`: an action server serves `<action>/_action/send_goal`
+    /// of type `<pkg>/action/<Name>_SendGoal`.
+    pub fn actions(domain: &Domain, with_types: bool) -> Result<Self, String> {
+        Ok(Self::actions_of(&View::take(domain)?, with_types))
+    }
+
+    /// The same, of a view already taken.
+    pub fn actions_of(view: &View, with_types: bool) -> Self {
+        let mut found: BTreeMap<String, (BTreeSet<String>, BTreeSet<&'static str>)> = BTreeMap::new();
+        for (name, ros_type, origin) in servers(view) {
+            let Some(action) = name.strip_suffix("/_action/send_goal") else { continue };
+            let ros_type = ros_type.strip_suffix("_SendGoal").unwrap_or(&ros_type).replacen("/srv/", "/action/", 1);
+            let entry = found.entry(action.to_string()).or_default();
+            entry.0.insert(ros_type);
+            entry.1.insert(origin);
+        }
+        ServedList { what: "actions", found, with_types }
+    }
+}
+
+// Every service server of the domain: name, type and origin.
+fn servers(view: &View) -> Vec<(String, String, &'static str)> {
+    let local = view.services.iter().filter(|r| r.direction == Direction::ServiceServer && view.is_alive(r.pid));
+    let mut out: Vec<_> = local.map(|r| (r.topic.clone(), r.ros_type.clone(), "crom")).collect();
+    for e in view.outside_entries().iter().filter(|e| e.kind == crom_core::graph::GraphKind::ServiceServer) {
+        out.push((e.name.clone(), e.ros_type.clone(), origin_of(e)));
+    }
+    out
+}
+
+impl Answer for ServedList {
+    fn shape(&self) -> &'static crate::system::shape::Shape {
+        if self.what == "services" {
+            &crate::system::shape::SERVICE_LIST
+        } else {
+            &crate::system::shape::ACTION_LIST
+        }
+    }
+
+    fn text(&self) -> String {
+        let mut out = String::new();
+        for (name, (types, _)) in &self.found {
+            if self.with_types {
+                let _ = writeln!(out, "{name} [{}]", types.iter().cloned().collect::<Vec<_>>().join(", "));
+            } else {
+                let _ = writeln!(out, "{name}");
+            }
+        }
+        out
+    }
+
+    fn json(&self) -> Value {
+        let list = self
+            .found
+            .iter()
+            .map(|(name, (types, origins))| {
+                Value::obj(vec![
+                    ("name", Value::Str(name.clone())),
+                    ("types", texts(types.clone())),
+                    ("origins", texts(origins.iter().map(|s| s.to_string()))),
+                ])
+            })
+            .collect();
+        Value::answer(vec![(self.what, Value::List(list))])
     }
 }
 

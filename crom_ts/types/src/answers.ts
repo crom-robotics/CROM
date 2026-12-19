@@ -18,11 +18,19 @@ export interface GraphAnswer { version: 1; daemon: boolean; connections: { from:
 
 export interface ClockAnswer { version: 1; source: string; now_ns: number; pace: number; resets: number; daemon: string | null; common: string | null; outside: string[]; }
 
-export interface TopicListAnswer { version: 1; topics: { name: string; types: string[]; }[]; }
+export interface TopicListAnswer { version: 1; topics: { name: string; types: string[]; origins: string[]; }[]; }
 
 export interface TopicInfoAnswer { version: 1; topic: string; types: string[]; type_hash: string; publishers: TopicEndpoint[]; subscribers: TopicEndpoint[]; }
 
 export interface TopicEndpoint { node: string; pid: number; capacity: number; fixed: boolean; grown: number; reliable: boolean; transient_local: boolean; depth: number; integrity: boolean; refused: number; }
+
+export interface NodeListAnswer { version: 1; nodes: { name: string; origin: string; machine: string | null; }[]; }
+
+export interface ServiceListAnswer { version: 1; services: Served[]; }
+
+export interface Served { name: string; types: string[]; origins: string[]; }
+
+export interface ActionListAnswer { version: 1; actions: Served[]; }
 
 export interface LifecycleListAnswer { version: 1; components: { node: string; where: string; pid: number; state: string; }[]; }
 

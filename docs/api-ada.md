@@ -604,7 +604,7 @@ Crom.Manage.Create (Top, Component);                                          --
 Changed : constant String := Crom.Manage.Look (Top);
 ```
 
-What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. The text is read with a JSON library (GNATCOLL.JSON, for one).
+What `crom ps`, `crom graph`, `crom topic list`, `crom topic info`, `crom node list`, `crom service list`, `crom action list`, `crom clock` and `crom lifecycle list|get` say, as their `--json` says it (the same text, with its "version"; its types in TypeScript are in `@crom/types`), comes from the core, so that a tool written in any language sees the system as `crom` does. The other machines of the domain are asked: outside a step. `look_around` in `crom_examples` is a complete program. The text is read with a JSON library (GNATCOLL.JSON, for one).
 
 A tool that looks without being a component calls `Crom.Manage.System_View (What)` and `Create (W)` without one: the domain of the environment (see [Extending crom](extending.md)).
 

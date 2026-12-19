@@ -3291,7 +3291,8 @@ public:
 
   /// What `crom <what> --json` says of its domain, as the same JSON text (D-125): "ps",
   /// "graph", "topic list", "topic info" (of the topic `argument`), "clock",
-  /// "lifecycle list", "lifecycle get" (of the component `argument`). The other machines of
+  /// "lifecycle list", "lifecycle get" (of the component `argument`), "node list",
+  /// "service list", "action list" (with `origin`: crom or ros2). The other machines of
   /// the domain are asked: outside a step.
   std::string system_view(const std::string & what, const std::optional<std::string> & argument = std::nullopt) const
   {

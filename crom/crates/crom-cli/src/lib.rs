@@ -20,10 +20,9 @@
 
 #![forbid(unsafe_code)]
 
-use crom::names::node_fqn;
 use crom::picture::{Direction, EndpointRecord};
 pub use crom::system::refused_by;
-use crom::system::{records, topic_records};
+use crom::system::topic_records;
 pub use crom::types::{format_message, installed_interfaces, installed_types};
 use crom::types::{Registry, Source};
 use crom::{Component, Domain, Options, SampleInfo};
@@ -66,10 +65,8 @@ pub fn usage() -> String {
 
 /// `crom node list`: the components of this machine and, with cromd running, the nodes outside it.
 pub fn node_list(domain: &Domain) -> Result<String, String> {
-    let mut nodes: BTreeSet<String> =
-        records(domain)?.iter().filter_map(|r| node_fqn(&r.namespace, &r.node).ok()).collect();
-    nodes.extend(monitor::outside_nodes(&View::take(domain)?));
-    Ok(nodes.into_iter().map(|n| n + "\n").collect())
+    use crom::system::answers::Answer as _;
+    Ok(crom::system::answers::NodeList::take(domain)?.text())
 }
 
 /// `crom topic list`: the topics of this machine and, with cromd running, those outside it.

@@ -1148,3 +1148,77 @@ fn a_component_taken_out_by_its_misses_says_why() {
     crom_shm::request(&path, crom::Transition::Shutdown as u64, Duration::from_secs(5)).unwrap();
     assert_eq!(thread.join().unwrap().stop, crom::Stop::Finalized);
 }
+
+#[test]
+fn programs_are_told_every_node_service_action_and_topic_and_where_it_comes_from() {
+    // D-125: what `crom node list`, `service list`, `action list` and `topic list` say with
+    // --json, for a tool: a component here, a ROS 2 node, and a component of another machine.
+    let t = TestDomain::new();
+    let mut here = t.component("/", "planner");
+    let _plan = here.connect_out_dyn("/plan", "t/msg/Count", Options::default()).unwrap();
+    t.outside(vec![
+        entry(GraphKind::Node, "", "/ros_driver", "", ""),
+        entry(GraphKind::Publisher, "", "/ros_driver", "/plan", "t/msg/Count"),
+        entry(GraphKind::Publisher, "", "/ros_driver", "/odom", "nav_msgs/msg/Odometry"),
+        entry(GraphKind::ServiceServer, "", "/ros_driver", "/reset", "std_srvs/srv/Empty"),
+        entry(GraphKind::Node, "robot2", "/far", "", ""),
+        entry(GraphKind::ServiceServer, "robot2", "/far", "/reset", "std_srvs/srv/Empty"),
+        entry(GraphKind::ServiceServer, "", "/ros_driver", "/dock/_action/send_goal", "nav2_msgs/srv/Dock_SendGoal"),
+    ]);
+    let ask = |what: &str| crom::system::json::parse(&crom::system::answer(&t.domain(), what, None).unwrap()).unwrap();
+    let field = |v: &crom::system::json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
+    let strs = |v: &crom::system::json::Value, k: &str| -> Vec<String> {
+        v.get(k)
+            .and_then(|x| x.as_list())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|s| s.as_str().map(str::to_string))
+            .collect()
+    };
+
+    let nodes = ask("node list");
+    let nodes: Vec<(String, String, Option<String>)> = nodes
+        .get("nodes")
+        .and_then(|n| n.as_list())
+        .unwrap()
+        .iter()
+        .map(|n| (field(n, "name").unwrap(), field(n, "origin").unwrap(), field(n, "machine")))
+        .collect();
+    assert_eq!(
+        nodes,
+        [
+            ("/far".to_string(), "crom".to_string(), Some("robot2".to_string())),
+            ("/planner".to_string(), "crom".to_string(), Some("local".to_string())),
+            ("/ros_driver".to_string(), "ros2".to_string(), None),
+        ]
+    );
+
+    let services = ask("service list");
+    let reset = &services.get("services").and_then(|s| s.as_list()).unwrap()[0];
+    assert_eq!(field(reset, "name").as_deref(), Some("/reset"));
+    assert_eq!(strs(reset, "types"), ["std_srvs/srv/Empty"]);
+    assert_eq!(strs(reset, "origins"), ["crom", "ros2"], "served by both");
+    assert_eq!(
+        services.get("services").and_then(|s| s.as_list()).unwrap().len(),
+        1,
+        "parts of actions are no services"
+    );
+
+    let actions = ask("action list");
+    let dock = &actions.get("actions").and_then(|s| s.as_list()).unwrap()[0];
+    assert_eq!(
+        (field(dock, "name").as_deref(), strs(dock, "types")),
+        (Some("/dock"), vec!["nav2_msgs/action/Dock".to_string()])
+    );
+    assert_eq!(strs(dock, "origins"), ["ros2"]);
+
+    let topics = ask("topic list");
+    let topics = topics.get("topics").and_then(|s| s.as_list()).unwrap();
+    let origins_of =
+        |name: &str| strs(topics.iter().find(|t| field(t, "name").as_deref() == Some(name)).unwrap(), "origins");
+    assert_eq!(origins_of("/plan"), ["crom", "ros2"]);
+    assert_eq!(origins_of("/odom"), ["ros2"]);
+
+    // The text of the commands comes from the same answers.
+    assert_eq!(node_list(&t.domain()).unwrap(), "/far\n/planner\n/ros_driver\n");
+}

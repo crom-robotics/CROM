@@ -90,7 +90,8 @@ package Crom.Manage is
 
    --  What `crom <What> --json` says of the domain of C, as the same JSON text (D-125):
    --  "ps", "graph", "topic list", "topic info" (of the topic Argument), "clock",
-   --  "lifecycle list", "lifecycle get" (of the component Argument). The other machines of
+   --  "lifecycle list", "lifecycle get" (of the component Argument), "node list", "service list",
+   --  "action list" (with where each comes from: crom or ros2). The other machines of
    --  the domain are asked: outside a step. Argument_Error for a What it does not know or a
    --  wrong Argument.
    function System_View (C : Component'Class; What : String; Argument : String := "") return String;

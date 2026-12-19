@@ -1083,51 +1083,23 @@ fn unreached(n: &crate::daemon_state::NetworkStatus) -> String {
     format!("cromd does not reach the router ({}): ROS 2 nodes and other machines are out of reach; {why}", n.at)
 }
 
-fn names_with_types(found: BTreeMap<String, BTreeSet<String>>, with_types: bool) -> String {
-    let mut out = String::new();
-    for (name, types) in found {
-        if with_types {
-            let _ = writeln!(out, "{name} [{}]", types.into_iter().collect::<Vec<_>>().join(", "));
-        } else {
-            let _ = writeln!(out, "{name}");
-        }
-    }
-    out
-}
-
 /// Parts of services and actions, and hidden names: lists leave them out (`names::kind_of`).
 pub fn hidden(name: &str) -> bool {
     !crate::names::kind_of(name).listed()
 }
 
 /// `crom service list`: services served by the components of this machine, by ROS 2
-/// nodes and by other machines.
+/// nodes and by other machines (the text of [`crate::system::answers::ServedList`]).
 pub fn service_list(view: &View, with_types: bool) -> String {
-    let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let local = view.services.iter().filter(|r| r.direction == Direction::ServiceServer && view.is_alive(r.pid));
-    for r in local.filter(|r| !hidden(&r.topic)) {
-        found.entry(r.topic.clone()).or_default().insert(r.ros_type.clone());
-    }
-    for e in view.outside_entries().iter().filter(|e| e.kind == GraphKind::ServiceServer && !hidden(&e.name)) {
-        found.entry(e.name.clone()).or_default().insert(e.ros_type.clone());
-    }
-    names_with_types(found, with_types)
+    use crate::system::answers::Answer as _;
+    crate::system::answers::ServedList::services_of(view, with_types).text()
 }
 
 /// `crom action list`: actions served by the components of this machine, by ROS 2 nodes
-/// and by other machines.
+/// and by other machines (the text of [`crate::system::answers::ServedList`]).
 pub fn action_list(view: &View, with_types: bool) -> String {
-    let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    // An action server serves `<action>/_action/send_goal` with type `<pkg>/action/<Name>_SendGoal`.
-    let local = view.services.iter().filter(|r| r.direction == Direction::ServiceServer && view.is_alive(r.pid));
-    let outside = view.outside_entries().iter().filter(|e| e.kind == GraphKind::ServiceServer);
-    let servers = local.map(|r| (&r.topic, &r.ros_type)).chain(outside.map(|e| (&e.name, &e.ros_type)));
-    for (name, ros_type) in servers {
-        let Some(action) = name.strip_suffix("/_action/send_goal") else { continue };
-        let ros_type = ros_type.strip_suffix("_SendGoal").unwrap_or(ros_type).replacen("/srv/", "/action/", 1);
-        found.entry(action.to_string()).or_default().insert(ros_type);
-    }
-    names_with_types(found, with_types)
+    use crate::system::answers::Answer as _;
+    crate::system::answers::ServedList::actions_of(view, with_types).text()
 }
 
 /// Nodes outside this machine, for `crom node list`.

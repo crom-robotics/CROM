@@ -234,9 +234,46 @@ pub const TOPIC_LIST: Shape = Shape::Named(
     "TopicListAnswer",
     &Shape::Obj(&[
         VERSION,
-        ("topics", Shape::List(&Shape::Obj(&[("name", Shape::Str), ("types", Shape::List(&Shape::Str))]))),
+        (
+            "topics",
+            Shape::List(&Shape::Obj(&[
+                ("name", Shape::Str),
+                ("types", Shape::List(&Shape::Str)),
+                ("origins", Shape::List(&Shape::Str)),
+            ])),
+        ),
     ]),
 );
+
+/// `crom node list --json`: every node, where it comes from (`crom`, `ros2`) and its machine
+/// when it is known.
+pub const NODE_LIST: Shape = Shape::Named(
+    "NodeListAnswer",
+    &Shape::Obj(&[
+        VERSION,
+        (
+            "nodes",
+            Shape::List(&Shape::Obj(&[
+                ("name", Shape::Str),
+                ("origin", Shape::Str),
+                ("machine", Shape::Opt(&Shape::Str)),
+            ])),
+        ),
+    ]),
+);
+
+const SERVED: Shape = Shape::Named(
+    "Served",
+    &Shape::Obj(&[("name", Shape::Str), ("types", Shape::List(&Shape::Str)), ("origins", Shape::List(&Shape::Str))]),
+);
+
+/// `crom service list --json`: each service, its types and where its servers come from.
+pub const SERVICE_LIST: Shape =
+    Shape::Named("ServiceListAnswer", &Shape::Obj(&[VERSION, ("services", Shape::List(&SERVED))]));
+
+/// `crom action list --json`: each action, its types and where its servers come from.
+pub const ACTION_LIST: Shape =
+    Shape::Named("ActionListAnswer", &Shape::Obj(&[VERSION, ("actions", Shape::List(&SERVED))]));
 
 const ENDPOINT: Shape = Shape::Named(
     "TopicEndpoint",
@@ -458,6 +495,9 @@ pub const ANSWERS: &[&Shape] = &[
     &CLOCK,
     &TOPIC_LIST,
     &TOPIC_INFO,
+    &NODE_LIST,
+    &SERVICE_LIST,
+    &ACTION_LIST,
     &LIFECYCLE_LIST,
     &LIFECYCLE_GET,
     &PARAM_LIST,

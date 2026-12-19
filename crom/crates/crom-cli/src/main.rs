@@ -109,6 +109,9 @@ fn run() -> Result<(), String> {
             // What the core says, as any tool gets it (D-125).
             Command::TopicList { .. } => crom::system::answer(&domain, "topic list", None)?,
             Command::TopicInfo { topic } => crom::system::answer(&domain, "topic info", Some(topic))?,
+            Command::NodeList => crom::system::answer(&domain, "node list", None)?,
+            Command::ServiceList { .. } => crom::system::answer(&domain, "service list", None)?,
+            Command::ActionList { .. } => crom::system::answer(&domain, "action list", None)?,
             Command::Graph { .. } => crom::system::answer(&domain, "graph", None)?,
             Command::Clock => crom::system::answer(&domain, "clock", None)?,
             Command::LifecycleList => crom::system::answer(&domain, "lifecycle list", None)?,

@@ -55,6 +55,10 @@ come from the same answer, so they always say the same things. The commands that
 `blackbox`, `check`, `trace stats` (`{"version", "spans": [...]}`) and:
 - `topic list`, `topic info`;
 - `lifecycle list`, `lifecycle get`;
+- `node list`, `service list`, `action list`: each with where it comes from (`"origin"` or
+  `"origins"`: `crom`, `ros2`) and, for nodes, their machine (`local`, another machine of
+  CROM, or `null` for a node of ROS 2, which does not say where it runs). `topic list` says
+  the `"origins"` of each topic too;
 - `param list`, `param get`;
 - `blackbox incidents`, `blackbox show`.
 

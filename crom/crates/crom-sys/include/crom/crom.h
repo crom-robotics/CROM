@@ -1262,8 +1262,9 @@ void crom_observed_free(crom_observed_t * answer);
 /* What the commands of `crom` say of the domain of `component`, as their `--json` says it
  * (the same text, with its "version" and shape; their types in TypeScript are in
  * @crom/types): `what` is "ps", "graph", "topic list", "topic info", "clock",
- * "lifecycle list" or "lifecycle get"; `argument` is the topic of "topic info" and the
- * component of "lifecycle get", NULL for the others. `*json` is freed with
+ * "lifecycle list", "lifecycle get", "node list", "service list" or "action list" (each
+ * node, service, action and topic with where it comes from: "crom" or "ros2"); `argument`
+ * is the topic of "topic info" and the component of "lifecycle get", NULL for the others. `*json` is freed with
  * crom_string_free(). The other machines of the domain are asked: not inside a step
  * (CROM_ERR_WOULD_BLOCK). A `what` it does not know, or a wrong argument, is
  * CROM_ERR_ARGUMENT. `component` may be NULL: then the domain of ROS_DOMAIN_ID and

@@ -65,11 +65,14 @@ pub fn refused_by(domain: &Domain, topic: &str) -> BTreeMap<u32, u64> {
 
 /// The answers [`answer`] gives, and whether each takes an argument: the topic of `topic
 /// info`, the component of `lifecycle get`.
-pub const ANSWERS: [(&str, bool); 7] = [
+pub const ANSWERS: [(&str, bool); 10] = [
     ("ps", false),
     ("graph", false),
     ("topic list", false),
     ("topic info", true),
+    ("node list", false),
+    ("service list", false),
+    ("action list", false),
     ("clock", false),
     ("lifecycle list", false),
     ("lifecycle get", true),
@@ -98,6 +101,9 @@ pub fn answer(domain: &Domain, what: &str, argument: Option<&str>) -> Result<Str
         "graph" => shape::say(&shape::GRAPH, &answers::graph(&View::take_all(domain)?)),
         "topic list" => answers::TopicList::take(domain, true)?.said(),
         "topic info" => answers::TopicInfo::take(domain, argument)?.said(),
+        "node list" => answers::NodeList::take(domain)?.said(),
+        "service list" => answers::ServedList::services(domain, true)?.said(),
+        "action list" => answers::ServedList::actions(domain, true)?.said(),
         "clock" => answers::ClockAnswer::take(domain)?.said(),
         "lifecycle list" => answers::LifecycleList::of(&View::take_all(domain)?).said(),
         _ => shape::say(&shape::LIFECYCLE_GET, &answers::lifecycle_get(&View::take_all(domain)?, argument)?),

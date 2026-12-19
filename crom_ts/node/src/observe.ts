@@ -27,6 +27,9 @@ import {
   type TopAnswer,
   type TopicInfoAnswer,
   type TopicListAnswer,
+  type NodeListAnswer,
+  type ServiceListAnswer,
+  type ActionListAnswer,
 } from '@crom/types';
 import { check, koffi, lib, taken, text, toldError } from './lib.ts';
 import { HOW } from './modes.ts';
@@ -371,6 +374,9 @@ export interface SystemAnswers {
   graph: GraphAnswer;
   'topic list': TopicListAnswer;
   'topic info': TopicInfoAnswer;
+  'node list': NodeListAnswer;
+  'service list': ServiceListAnswer;
+  'action list': ActionListAnswer;
   clock: ClockAnswer;
   'lifecycle list': LifecycleListAnswer;
   'lifecycle get': LifecycleGetAnswer;

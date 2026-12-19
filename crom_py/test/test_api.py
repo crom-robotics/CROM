@@ -2557,6 +2557,11 @@ def test_a_tool_sees_the_domain_without_being_a_component(domain, monkeypatch):
     names = [t['name'] for t in crom.system_view('topic list')['topics']]
     assert '/seen' in names
     assert '/tool' not in [n['node'] for n in crom.system_view('ps')['nodes']]
+    nodes = {n['name']: (n['origin'], n['machine']) for n in crom.system_view('node list')['nodes']}
+    assert nodes['/talker'] == ('crom', 'local'), nodes
+    assert crom.system_view('service list')['version'] == 1
+    assert crom.system_view('action list')['actions'] == []
+    assert [t['origins'] for t in crom.system_view('topic list')['topics'] if t['name'] == '/seen'] == [['crom']]
     assert status_of(crom.system_view, 'nonsense') == crom.Status.ARGUMENT
     crom.system_watch().look()
     del seen

@@ -2055,7 +2055,8 @@ class Component(_Handle):
     def system_view(self, what, argument=None):
         """What ``crom <what> --json`` says of its domain, read (D-125): ``'ps'``, ``'graph'``,
         ``'topic list'``, ``'topic info'`` (of the topic ``argument``), ``'clock'``,
-        ``'lifecycle list'``, ``'lifecycle get'`` (of the component ``argument``). The other
+        ``'lifecycle list'``, ``'lifecycle get'`` (of the component ``argument``), ``'node list'``,
+        ``'service list'``, ``'action list'`` (with where each comes from: crom or ros2). The other
         machines of the domain are asked: outside a step."""
         return _system_view(self._get(), what, argument)
 
