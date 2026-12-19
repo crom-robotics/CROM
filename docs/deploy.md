@@ -85,7 +85,7 @@ chains:                     # paths that must be quick enough (crom check)
     network: 2ms            # what the network adds where it goes from machine to machine
 faults: allowed             # its components take the faults of crom fault, sealed too (off by default)
 blackbox: on                # what happens, kept on each machine (below; off by default)
-integrity: [/cmd_vel]       # topics whose messages are signed and checked (below; none by default)
+integrity: [/cmd_vel]       # topics whose messages carry a check (below; none by default)
 restart:                    # what falls is put back to work, a bounded number of times (below)
   /pilot:
     max: 3
@@ -285,17 +285,17 @@ component is not there, is a ROS 2 node, or its process is not known. `crom depl
 the list (`crom.restart`) and `cromd --restart` takes it from the start; on this computer,
 `crom restart load` ([CLI](cli.md#crom-restart)).
 
-## Signed messages: `integrity:`
+## Checked messages: `integrity:`
 
 ```yaml
 integrity: [/cmd_vel, /scan]
 ```
 
-The messages of these topics are signed by every writer and checked by every reader, on
-every machine, whatever their code says: what does not match (damaged, of another topic, not
-signed, a number that goes back) is refused as if it had not come, and the freshness
+The messages of these topics carry a check (a CRC-32C) added by every writer and verified by
+every reader, on every machine, whatever their code says: what does not match (damaged, of
+another topic, without a check, a number that goes back) is refused as if it had not come, and the freshness
 contract and the modes react if it goes on. `crom check` says it is an error when a writer
-cannot sign (a ROS 2 node) and when, without the declaration, a reader asks for it in its
+cannot add the check (a ROS 2 node) and when, without the declaration, a reader asks for it in its
 code and a writer does not. `crom deploy` carries the list to every machine
 (`crom.integrity`) and `cromd` gives it to the domain before anything starts; a sealed
 system keeps it. In code, the same per port: `Options::integrity()`.

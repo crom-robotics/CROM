@@ -84,16 +84,16 @@ def test_set_then_get(domain):
 
 
 def test_only_what_is_signed_is_read(domain):
-    # Integrity (D-110): what a writer that signs publishes is read; what one that does not
+    # Integrity (D-110): what a writer that adds a check publishes is read; what one that does not
     # publishes, refused as if it had not come.
     component = domain.component('node')
     reader = component.connect_in(String, '/cmd', crom.Options(integrity=True))
     plain = component.connect_out(String, '/cmd')
-    plain.set(String(data='not signed'))
-    assert reader.get() is None, 'an unsigned message is refused'
-    signed = component.connect_out(String, '/cmd', crom.Options(integrity=True))
-    signed.set(String(data='signed'))
-    assert reader.get().data == 'signed'
+    plain.set(String(data='without a check'))
+    assert reader.get() is None, 'a message without a check is refused'
+    checked = component.connect_out(String, '/cmd', crom.Options(integrity=True))
+    checked.set(String(data='checked'))
+    assert reader.get().data == 'checked'
 
 
 def test_a_message_is_good_for_what_its_writer_says(domain):

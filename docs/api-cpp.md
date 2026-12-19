@@ -249,9 +249,9 @@ reserved whole and never grown, for real time; `.as_fixed()`), `wait_free_reader
 the QoS announced to ROS 2. With
 `local = true` the topic stays on this machine: an output is not sent outside, an input is
 not fed from outside, even when a ROS 2 node publishes the topic. With `integrity = true`
-(`.with_integrity()`) an output signs what it writes and an input refuses what does not
-match (damaged, of another topic, not signed) as if it had not come; every writer of the
-topic must sign ([features](features.md#signed-messages)). With `valid_for`
+(`.with_integrity()`) an output adds a check to what it writes and an input refuses what does not
+match (damaged, of another topic, without a check) as if it had not come; every writer of the
+topic must add it ([features](features.md#checked-messages)). With `valid_for`
 (`.with_valid_for(std::chrono::milliseconds(300))`) each message of an output is good for
 that long after it is published: older, every reader of CROM takes it as none (`deadman` in
 the examples) ([features](features.md#messages-that-expire)).

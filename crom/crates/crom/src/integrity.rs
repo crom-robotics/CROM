@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The integrity of what topics carry (D-110): which topics are signed, and what a reader
+//! The integrity of what topics carry (D-110): which topics are checked, and what a reader
 //! does with a message whose check does not match. The check itself is in
 //! `crom_shm::integrity`.
 //!
-//! A topic is signed when the code of a port asks for it ([`crate::Options::integrity`]),
+//! A topic is checked when the code of a port asks for it ([`crate::Options::integrity`]),
 //! when its system declares it (`integrity:` in the system file, which deploy gives to the
 //! domain), or when its seal does. A message that does not match is as if it had not come:
 //! counted, said, kept in the black box; the freshness contract and the modes that already
@@ -36,11 +36,11 @@ pub use crom_shm::integrity::{topic_id, Check, Verdict};
 /// How often a reader says that it keeps refusing messages, at most.
 const SAY_EVERY: Duration = Duration::from_secs(10);
 
-/// The topics a system signs (its table in the domain, D-110), one per line.
+/// The topics a system checks (its table in the domain, D-110), one per line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Signed(pub Vec<String>);
+pub struct Checked(pub Vec<String>);
 
-impl crom_core::table::DomainTable for Signed {
+impl crom_core::table::DomainTable for Checked {
     const KIND: &'static str = "integrity";
 
     fn path(domain: &Domain) -> std::path::PathBuf {
@@ -65,23 +65,23 @@ impl crom_core::table::DomainTable for Signed {
             crom_core::names::validate_fqn(t).map_err(|e| format!("'{t}' is not a topic: {e}"))?;
             topics.push(t.to_string());
         }
-        Ok(Signed(topics))
+        Ok(Checked(topics))
     }
 }
 
-// What `domain` declares now: its table and its seal. A table that does not read signs
+// What `domain` declares now: its table and its seal. A table that does not read checks
 // nothing more (one that is wrong was refused when it was written; one damaged since is
 // said by `crom check`).
 fn read(domain: &Domain) -> BTreeSet<String> {
     use crom_core::table::DomainTable as _;
-    let mut topics: BTreeSet<String> = Signed::read(domain).ok().flatten().unwrap_or_default().0.into_iter().collect();
+    let mut topics: BTreeSet<String> = Checked::read(domain).ok().flatten().unwrap_or_default().0.into_iter().collect();
     if let Ok(Some(seal)) = crate::sealed::of_domain(domain) {
         topics.extend(seal.integrity);
     }
     topics
 }
 
-/// The topics `domain` signs by declaration, for this process: read once per domain.
+/// The topics `domain` checks by declaration, for this process: read once per domain.
 pub fn declared(domain: &Domain) -> Arc<BTreeSet<String>> {
     type Read = Mutex<HashMap<PathBuf, Arc<BTreeSet<String>>>>;
     static READ: OnceLock<Read> = OnceLock::new();
@@ -95,8 +95,8 @@ pub fn declared(domain: &Domain) -> Arc<BTreeSet<String>> {
 pub enum Refusal {
     /// Its check does not match: damaged, or of another topic.
     Wrong,
-    /// It has no check: its writer does not sign.
-    Unsigned,
+    /// It has no check: its writer adds no check.
+    Unchecked,
     /// Its number goes back: a message of before, again.
     Back,
 }
@@ -106,7 +106,7 @@ impl Refusal {
     pub fn of(verdict: crom_shm::integrity::Verdict) -> Option<Refusal> {
         match verdict {
             crom_shm::integrity::Verdict::Good => None,
-            crom_shm::integrity::Verdict::Unsigned => Some(Refusal::Unsigned),
+            crom_shm::integrity::Verdict::Unchecked => Some(Refusal::Unchecked),
             crom_shm::integrity::Verdict::Wrong => Some(Refusal::Wrong),
         }
     }
@@ -115,7 +115,7 @@ impl Refusal {
     pub fn text(self) -> &'static str {
         match self {
             Refusal::Wrong => "its check does not match: damaged, or of another topic",
-            Refusal::Unsigned => "it is not signed: integrity must be declared where it is written too",
+            Refusal::Unchecked => "it carries no check: integrity must be declared where it is written too",
             Refusal::Back => "its number goes back: a message of before, again",
         }
     }
@@ -204,14 +204,14 @@ mod tests {
     #[test]
     fn a_list_reads_back_and_a_bad_name_is_refused() {
         use crom_core::table::DomainTable as T;
-        let topics = Signed(vec!["/scan".to_string(), "/cmd_vel".to_string(), "/scan".to_string()]);
+        let topics = Checked(vec!["/scan".to_string(), "/cmd_vel".to_string(), "/scan".to_string()]);
         assert_eq!(T::encode(&topics), "crom-integrity\t1\n/cmd_vel\n/scan\n");
-        let back = <Signed as T>::decode(&T::encode(&topics)).unwrap();
+        let back = <Checked as T>::decode(&T::encode(&topics)).unwrap();
         assert_eq!(back.0, vec!["/cmd_vel".to_string(), "/scan".to_string()]);
-        assert_eq!(<Signed as T>::decode("\n  /a/b \n\n").unwrap().0, vec!["/a/b".to_string()]);
-        assert!(<Signed as T>::decode("cmd_vel\n").unwrap_err().contains("'cmd_vel' is not a topic"));
-        assert!(<Signed as T>::decode("/a b\n").is_err());
-        assert_eq!(<Signed as T>::decode("").unwrap(), Signed::default());
+        assert_eq!(<Checked as T>::decode("\n  /a/b \n\n").unwrap().0, vec!["/a/b".to_string()]);
+        assert!(<Checked as T>::decode("cmd_vel\n").unwrap_err().contains("'cmd_vel' is not a topic"));
+        assert!(<Checked as T>::decode("/a b\n").is_err());
+        assert_eq!(<Checked as T>::decode("").unwrap(), Checked::default());
     }
 
     #[test]
@@ -221,7 +221,7 @@ mod tests {
         r.note(Refusal::Wrong);
         assert_eq!(r.total(), 1);
         assert_eq!(r.rarely.clone().due(), None, "the first, said at once");
-        r.note(Refusal::Unsigned);
+        r.note(Refusal::Unchecked);
         r.note(Refusal::Back);
         assert_eq!((r.total(), r.last), (3, Some(Refusal::Back)), "the next ones wait");
         std::thread::sleep(every + Duration::from_millis(10));

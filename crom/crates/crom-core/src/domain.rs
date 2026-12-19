@@ -223,7 +223,7 @@ impl Domain {
         restart_table: ".restart", Owner::Tools, Class::Table;
         /// The schedule of the activities of the system.
         schedule_table: ".schedule", Owner::Tools, Class::Table;
-        /// The topics the system signs (D-110).
+        /// The topics the system checks (D-110).
         integrity_table: ".integrity", Owner::Tools, Class::Table;
         /// How long the messages of some topics are good for (Aud-8).
         valid_for_table: ".valid_for", Owner::Tools, Class::Table;

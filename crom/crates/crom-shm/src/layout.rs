@@ -92,7 +92,7 @@ pub(crate) struct BufHeader {
     pub stamp: i64,
     pub write_mono: u64,
     pub len: u64,
-    /// Its check, if its writer signs (see [`crate::integrity::Check`]; D-110).
+    /// Its check, if its writer adds one (see [`crate::integrity::Check`]; D-110).
     pub check: u64,
 }
 

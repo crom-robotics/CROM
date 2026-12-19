@@ -147,7 +147,7 @@ pub fn cromd_script(system: &System, machine: &Machine) -> String {
             if !system.restart.components.is_empty() {
                 flags.push_str(" --restart \"$release/crom.restart\"");
             }
-            // Its signed topics, from the start (D-110).
+            // Its checked topics, from the start (D-110).
             if !system.integrity.is_empty() {
                 flags.push_str(" --integrity \"$release/crom.integrity\"");
             }

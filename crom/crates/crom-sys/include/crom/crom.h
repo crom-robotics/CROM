@@ -123,9 +123,9 @@ typedef struct crom_options_t
   /* The memory of a written topic is reserved whole from the start and never made again:
    * what does not fit is an error. What real time needs. */
   bool fixed;
-  /* Its messages are signed and checked: an output signs each one, an input refuses what
-   * does not match (damaged, of another topic, not signed) as if it had not come. Every
-   * writer of the topic must sign. */
+  /* Its messages are checked: an output adds a check to each one, an input refuses what
+   * does not match (damaged, of another topic, without a check) as if it had not come. Every
+   * writer of the topic must add it. */
   bool integrity;
   /* For an output: how long each message is good for after it is published, in
    * nanoseconds. Older, the readers of CROM take it as none: get gives nothing, and a

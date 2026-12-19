@@ -14,7 +14,7 @@
 
 //! The integrity of a message (D-110): a CRC-32C over what says which message it is (its
 //! topic, number, stamp and length) and its bytes. Who reads checks it and refuses what
-//! does not match: a damaged message, one of another topic, one that is not signed.
+//! does not match: a damaged message, one of another topic, one that carries no check.
 //!
 //! Pure: no system call, no allocation. CRC-32C by software, slicing by eight, no `unsafe`.
 
@@ -87,14 +87,14 @@ const MARK: u32 = 0x4352_4331;
 pub struct Check(u64);
 
 impl Check {
-    /// A message that is not signed.
+    /// A message that carries no check.
     pub const NONE: Check = Check(0);
 
     /// The check of message `seq` of topic `topic` (see [`topic_id`]), stamped `stamp`,
     /// made of `bytes`.
     #[must_use]
     pub fn of(topic: u32, seq: u64, stamp: i64, bytes: &[u8]) -> Check {
-        Check::signed(Self::crc(topic, seq, stamp, bytes))
+        Check::with_crc(Self::crc(topic, seq, stamp, bytes))
     }
 
     fn crc(topic: u32, seq: u64, stamp: i64, bytes: &[u8]) -> u32 {
@@ -107,14 +107,14 @@ impl Check {
 
     /// A check with this CRC (as it travels between machines).
     #[must_use]
-    pub fn signed(crc: u32) -> Check {
+    pub fn with_crc(crc: u32) -> Check {
         Check((u64::from(MARK) << 32) | u64::from(crc))
     }
 
     /// A check with this CRC, or none (as it travels between machines, if it does).
     #[must_use]
     pub fn from_crc(crc: Option<u32>) -> Check {
-        crc.map_or(Check::NONE, Check::signed)
+        crc.map_or(Check::NONE, Check::with_crc)
     }
 
     /// Its CRC, if it is a check.
@@ -140,7 +140,7 @@ impl Check {
     #[must_use]
     pub fn verify(self, topic: u32, seq: u64, stamp: i64, bytes: &[u8]) -> Verdict {
         match self.value() {
-            None => Verdict::Unsigned,
+            None => Verdict::Unchecked,
             Some(crc) if crc == Self::crc(topic, seq, stamp, bytes) => Verdict::Good,
             Some(_) => Verdict::Wrong,
         }
@@ -150,11 +150,11 @@ impl Check {
 /// What a check says of a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
-    /// It is what was signed.
+    /// It is what its writer wrote.
     Good,
-    /// It carries no check: its writer does not sign.
-    Unsigned,
-    /// It is not what was signed: damaged, of another topic, or another message.
+    /// It carries no check: its writer gives none.
+    Unchecked,
+    /// It is not what its writer wrote: damaged, of another topic, or another message.
     Wrong,
 }
 
@@ -220,21 +220,21 @@ mod tests {
         let other = topic_id("/cmd_vel_safe", &[7u8; 32]);
         assert_eq!(check.verify(other, 5, 1_000, &bytes), Verdict::Wrong, "another topic, same type");
         assert_ne!(topic_id("/cmd_vel", &[8u8; 32]), topic, "another type");
-        // An empty message is signed too.
+        // An empty message is checked too.
         assert_eq!(Check::of(topic, 1, 0, &[]).verify(topic, 1, 0, &[]), Verdict::Good);
     }
 
     #[test]
     fn what_is_not_a_check_is_unsigned() {
-        assert_eq!(Check::NONE.verify(1, 1, 1, b"x"), Verdict::Unsigned);
+        assert_eq!(Check::NONE.verify(1, 1, 1, b"x"), Verdict::Unchecked);
         assert_eq!(Check::NONE.value(), None);
         // A word without the mark, whatever its low half says.
         assert_eq!(Check::from_word(0x1234_5678_9ABC_DEF0).value(), None);
-        let check = Check::signed(0xDEAD_BEEF);
+        let check = Check::with_crc(0xDEAD_BEEF);
         assert_eq!(check.value(), Some(0xDEAD_BEEF));
         assert_eq!(Check::from_word(check.word()), check);
         // The CRC of a check may be any value, zero and all ones too.
-        assert_eq!(Check::signed(0).value(), Some(0));
-        assert_eq!(Check::signed(u32::MAX).value(), Some(u32::MAX));
+        assert_eq!(Check::with_crc(0).value(), Some(0));
+        assert_eq!(Check::with_crc(u32::MAX).value(), Some(u32::MAX));
     }
 }

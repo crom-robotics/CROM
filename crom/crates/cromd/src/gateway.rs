@@ -226,9 +226,9 @@ counters! {
     services_served,
     /// Services served outside that local clients can ask right now.
     services_called,
-    /// Samples of signed topics refused as they came, their check not matching (D-110).
+    /// Samples of checked topics refused as they came, their check not matching (D-110).
     refused_in,
-    /// Samples of signed topics not sent, their check not matching here (D-110).
+    /// Samples of checked topics not sent, their check not matching here (D-110).
     refused_out,
     /// Samples of a topic with a history that were gone before they could be sent: the
     /// writer kept its last ones and the forwarder fell further behind (said in the log).
@@ -476,7 +476,7 @@ struct Inbound {
     depth: u32,
     // A local reader wants what was published before it arrived.
     latched: bool,
-    // A local reader wants it signed (D-110).
+    // A local reader wants it checked (D-110).
     integrity: bool,
     // Where the samples travel on Zenoh, and the publishers outside already asked for
     // what they keep.
@@ -1316,7 +1316,7 @@ impl State {
                     first.limit = first.limit.max(r.limit);
                     first.depth = first.depth.max(r.depth);
                     first.transient_local |= r.transient_local;
-                    // One reader that wants it signed is enough for what comes to be checked.
+                    // One reader that wants it checked is enough for what comes to be checked.
                     first.integrity |= r.integrity;
                 }
                 Some(_) => {}
@@ -1503,7 +1503,7 @@ const LEND_FROM: usize = 16 * 1024;
 /// How often the gateway says that it keeps refusing messages of a topic, at most.
 const REFUSALS_SAID_EVERY: Duration = Duration::from_secs(10);
 
-// Messages of a signed topic the gateway refused because their check did not match (D-110):
+// Messages of a checked topic the gateway refused because their check did not match (D-110):
 // counted, said at most every `REFUSALS_SAID_EVERY` (the first at once), kept in the box.
 struct Refusals {
     voice: crate::blackbox::Voice,
@@ -1536,7 +1536,7 @@ struct Forwarder {
     counters: Arc<Counters>,
     // How far it went, for whoever drives a simulator (D-62 (2)).
     outflow: Arc<crate::conduct::Outflow>,
-    // For a signed topic (D-110): what it is in the checks, and what was refused.
+    // For a checked topic (D-110): what it is in the checks, and what was refused.
     check: Option<u32>,
     refused: Refusals,
     // What it says when messages of a history were gone before they could be sent.
@@ -1593,7 +1593,7 @@ impl Forwarder {
             let read = r.read_each(|m| {
                 let (message, stamp, seq, check) = (m.bytes, m.stamp, m.seq, m.check);
                 // What does not match its check here is not sent: it would be refused there.
-                let signed = match self.check {
+                let checked = match self.check {
                     None => None,
                     Some(topic) => match check.verify(topic, seq, stamp, message) {
                         Verdict::Good => Some(topic),
@@ -1605,8 +1605,8 @@ impl Forwarder {
                     },
                 };
                 sequence += 1;
-                // Signed again for the way, with the number it travels with (u64: never negative).
-                let crc = signed.and_then(|t| Check::of(t, sequence as u64, stamp, message).value());
+                // Checked again for the way, with the number it travels with (u64: never negative).
+                let crc = checked.and_then(|t| Check::of(t, sequence as u64, stamp, message).value());
                 let attachment = Attachment { sequence, timestamp_ns: stamp, gid: self.gid, check: crc };
                 // A large sample of the slot itself goes without a copy: lent to Zenoh, which
                 // gives it back when it is done (D-115). A small one, or one of the history, is
@@ -1672,7 +1672,7 @@ struct InboundSink {
     told: std::sync::atomic::AtomicBool,
     // The stamps of what came, while a simulator is driven (D-62 (2)).
     arrivals: Arc<crate::conduct::Arrivals>,
-    // For a signed topic (D-110): what it is in the checks, and what was refused.
+    // For a checked topic (D-110): what it is in the checks, and what was refused.
     check: Option<u32>,
     refused: Refusals,
     // What it says, in the log and the box.
@@ -1847,12 +1847,12 @@ impl InboundSink {
             if !fill(buffer) {
                 return false;
             }
-            // A signed topic: what its writer signed, as it came, before anything here changes
-            // it (D-110). Published, it is signed again for the readers of this machine.
+            // A checked topic: what its writer checked, as it came, before anything here changes
+            // it (D-110). Published, it is checked again for the readers of this machine.
             if let Some(topic) = self.check {
                 let verdict = match &attachment {
                     Some(a) => Check::from_crc(a.check).verify(topic, a.sequence as u64, a.timestamp_ns, buffer),
-                    None => Verdict::Unsigned,
+                    None => Verdict::Unchecked,
                 };
                 if verdict != Verdict::Good {
                     refused = Some(verdict);

@@ -93,13 +93,13 @@ impl GatewaySlot {
     }
 
     /// Publishes what `fill` writes into a buffer of `len` bytes, if it says it did.
-    /// `Ok(None)` when it did not: nothing is published. With `sign` (what the topic is
-    /// in the checks), the message is signed as it is published (D-110).
+    /// `Ok(None)` when it did not: nothing is published. With `check_topic` (what the topic is
+    /// in the checks), the message is checked as it is published (D-110).
     pub(crate) fn publish(
         &mut self,
         len: usize,
         stamp: i64,
-        sign: Option<u32>,
+        check_topic: Option<u32>,
         fill: impl FnOnce(&mut [u8]) -> bool,
     ) -> Result<Option<u64>, crom_shm::Error> {
         let mut fill = Some(fill);
@@ -111,7 +111,7 @@ impl GatewaySlot {
                     if !fill(&mut loan) {
                         return Ok(None);
                     }
-                    let check = sign.map_or(Check::NONE, |topic| Check::of(topic, number, stamp, &loan));
+                    let check = check_topic.map_or(Check::NONE, |topic| Check::of(topic, number, stamp, &loan));
                     if let Some(history) = &self.history {
                         // It fits: the topic is about to take it.
                         let _ = history.push_checked(&loan, number, stamp, check);

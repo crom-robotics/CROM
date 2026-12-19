@@ -282,9 +282,9 @@ crom check: 4 components in 5 processes (not described: camera)
 ```
 
 `crom check a.yaml b.yaml` adds descriptions written before (or checks them alone);
-Of a signed topic (`integrity:`, or `Options::integrity()` in code) it says who would not
-sign: a ROS 2 node that writes it, or a writer whose code does not ask for it when the system
-does not declare it. `crom topic info` marks the signed ports and says what each reader
+Of a checked topic (`integrity:`, or `Options::integrity()` in code) it says who would add
+no check: a ROS 2 node that writes it, or a writer whose code does not ask for it when the system
+does not declare it. `crom topic info` marks the checked ports and says what each reader
 refused, and `crom why` says it as a problem.
 
 `--timeout S` gives each process more time (15 s by default); `--live` checks the running

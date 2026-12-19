@@ -27,7 +27,7 @@ pub const LIVELINESS_PREFIX: &str = "@ros2_lv";
 /// Size of the attachment `rmw_zenoh` adds to every sample.
 pub const ATTACHMENT_LEN: usize = 33;
 
-/// What a CROM writer of a signed topic adds after it (D-110): a mark and the CRC of the
+/// What a CROM writer of a checked topic adds after it (D-110): a mark and the CRC of the
 /// message. `rmw_zenoh` reads its own fields and leaves what follows.
 pub const CHECK_LEN: usize = 5;
 
@@ -528,7 +528,7 @@ pub struct Attachment {
     pub timestamp_ns: i64,
     /// GID of the publisher.
     pub gid: [u8; 16],
-    /// The CRC of the message, for a topic whose messages are signed (D-110); only
+    /// The CRC of the message, for a topic whose messages are checked (D-110); only
     /// between CROM machines.
     pub check: Option<u32>,
 }
@@ -549,7 +549,7 @@ impl std::ops::Deref for AttachmentBytes {
 
 impl Attachment {
     /// Wire form: two little-endian `int64`, then the GID prefixed by its length; then,
-    /// for a signed message, its mark and its CRC (little-endian `uint32`).
+    /// for a checked message, its mark and its CRC (little-endian `uint32`).
     pub fn encode(&self) -> AttachmentBytes {
         let mut bytes = [0u8; ATTACHMENT_LEN + CHECK_LEN];
         bytes[..8].copy_from_slice(&self.sequence.to_le_bytes());
@@ -939,7 +939,7 @@ mod tests {
         for (seq, ts) in [(0, 0), (1, 1), (i64::MAX, i64::MAX), (i64::MIN, i64::MIN), (-1, -1)] {
             let a = Attachment { sequence: seq, timestamp_ns: ts, gid: [0xff; 16], check: None };
             assert_eq!(Attachment::decode(&a.encode()), Ok(a));
-            // Signed: the same, and its CRC after, whatever it is.
+            // Checked: the same, and its CRC after, whatever it is.
             for crc in [0, 1, 0xDEAD_BEEF, u32::MAX] {
                 let a = Attachment { check: Some(crc), ..a };
                 assert_eq!(a.encode().len(), ATTACHMENT_LEN + CHECK_LEN);

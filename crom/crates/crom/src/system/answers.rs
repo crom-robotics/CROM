@@ -319,15 +319,15 @@ impl Answer for TopicInfo {
                     (Direction::Publisher, false, n) => format!(", grows, made again {n} times"),
                     _ => String::new(),
                 };
-                // Signed (D-110): and what a reader refused, counted in its process.
-                let signed = if r.integrity { ", signed" } else { "" };
+                // Checked (D-110): and what a reader refused, counted in its process.
+                let checked = if r.integrity { ", checked" } else { "" };
                 let refusals = match self.refused.get(&r.pid) {
                     Some(n) if r.direction == Direction::Subscription => format!(", refused {n} in its process"),
                     _ => String::new(),
                 };
                 let _ = writeln!(
                     out,
-                    "  {} (pid {}, capacity {} B{memory}, {qos}{signed}{refusals})",
+                    "  {} (pid {}, capacity {} B{memory}, {qos}{checked}{refusals})",
                     node_of(r),
                     r.pid,
                     r.capacity

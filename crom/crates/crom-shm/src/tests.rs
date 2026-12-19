@@ -1266,15 +1266,15 @@ fn a_signed_sample_carries_its_check_and_a_byte_changed_in_the_file_shows() {
     patch(&dir.data("/s"), at, &[0xFF]);
     let s = r.current().unwrap();
     assert_eq!(s.check().verify(topic, s.seq(), s.stamp(), s.bytes()), Verdict::Wrong);
-    // What a writer that does not sign publishes is unsigned.
+    // What a writer that adds no check publishes has no check.
     w.set(&bytes, 78).unwrap();
     let s = r.try_get().unwrap().unwrap();
-    assert_eq!(s.check().verify(topic, s.seq(), s.stamp(), s.bytes()), Verdict::Unsigned);
+    assert_eq!(s.check().verify(topic, s.seq(), s.stamp(), s.bytes()), Verdict::Unchecked);
     // The loan gives the number its commit gives.
     let loan = w.loan(3).unwrap();
     assert_eq!(loan.seq(), 3);
-    assert_eq!(loan.commit_checked(5, Check::signed(9)), 3);
-    assert_eq!(r.try_get().unwrap().unwrap().check(), Check::signed(9));
+    assert_eq!(loan.commit_checked(5, Check::with_crc(9)), 3);
+    assert_eq!(r.try_get().unwrap().unwrap().check(), Check::with_crc(9));
     // The count of refused samples is there for the tools.
     r.note_rejected();
     r.note_rejected();
@@ -1295,15 +1295,15 @@ fn a_history_keeps_the_check_of_each_message() {
         let stamp = i64::from(n) * 10;
         let check = Check::of(topic, u64::from(n) + 1, stamp, &bytes);
         let seq = w.set_checked(&bytes, stamp, |_| check).unwrap();
-        // One message unsigned, among the others.
+        // One message without a check, among the others.
         let kept = if n == 3 { Check::NONE } else { check };
         history.push_checked(&bytes, seq, stamp, kept).unwrap();
     }
     let mut reader = crate::HistoryReader::open(history.path(), true).unwrap().unwrap();
     let mut verdicts = Vec::new();
     reader.read(|p| verdicts.push(p.check.verify(topic, p.seq, p.stamp, p.bytes)));
-    use Verdict::{Good, Unsigned};
-    assert_eq!(verdicts, vec![Good, Good, Good, Unsigned, Good]);
+    use Verdict::{Good, Unchecked};
+    assert_eq!(verdicts, vec![Good, Good, Good, Unchecked, Good]);
     drop(reader);
     drop(history);
     drop(w);

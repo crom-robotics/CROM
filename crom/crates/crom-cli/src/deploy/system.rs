@@ -76,7 +76,7 @@ pub struct System {
     pub faults: bool,
     /// Its black box, on every machine (D-109); off if not declared.
     pub blackbox: Option<crom::blackbox::Settings>,
-    /// Topics whose messages are signed and checked, on every machine (D-110).
+    /// Topics whose messages are checked, on every machine (D-110).
     pub integrity: Vec<String>,
     /// How long the messages of some topics are good for after they are published, on every
     /// machine (Aud-8): what `Options::valid_for` says, for every writer of the topic.
@@ -438,7 +438,7 @@ impl System {
             }
         };
         let blackbox = f.map.get("blackbox").and_then(|node| blackbox(node, &mut errors));
-        // Topics by their full names: what is signed is said one by one, no patterns.
+        // Topics by their full names: what is checked is said one by one, no patterns.
         let integrity = f.list("integrity", &mut errors);
         for topic in &integrity {
             if let Err(e) = crom::names::validate_fqn(topic) {

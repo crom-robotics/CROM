@@ -150,7 +150,7 @@ TEST(Api, set_then_get)
   EXPECT_EQ(input.info()->seq, 2u);
 }
 
-// Integrity (D-110): what a writer that signs publishes is read; what one that does not
+// Integrity (D-110): what a writer that adds a check publishes is read; what one that does not
 // publishes, refused as if it had not come.
 TEST(Api, only_what_is_signed_is_read)
 {
@@ -158,12 +158,12 @@ TEST(Api, only_what_is_signed_is_read)
   auto component = domain.component("node");
   auto input = component.connect_in<String>("/cmd", crom::Options{}.with_integrity());
   auto plain = component.connect_out<String>("/cmd");
-  plain.set(text("not signed"));
-  EXPECT_EQ(input.get(), nullptr) << "an unsigned message is refused";
-  auto signed_out = component.connect_out<String>("/cmd", crom::Options{}.with_integrity());
-  signed_out.set(text("signed"));
+  plain.set(text("without a check"));
+  EXPECT_EQ(input.get(), nullptr) << "a message without a check is refused";
+  auto checked_out = component.connect_out<String>("/cmd", crom::Options{}.with_integrity());
+  checked_out.set(text("checked"));
   ASSERT_NE(input.get(), nullptr);
-  EXPECT_EQ(input.get()->data, "signed");
+  EXPECT_EQ(input.get()->data, "checked");
 }
 
 // Aud-8: a message is good for what its writer says, whatever its readers ask.

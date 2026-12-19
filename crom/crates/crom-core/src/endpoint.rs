@@ -99,7 +99,7 @@ pub struct EndpointRecord {
     pub fixed: bool,
     /// How many times a writer made its memory again (larger, or fixed for real time).
     pub grown: u32,
-    /// Its messages are signed and checked (D-110): a writer signs, a reader refuses what
+    /// Its messages are checked (D-110): a writer adds a check, a reader refuses what
     /// does not match.
     pub integrity: bool,
 }
@@ -453,9 +453,9 @@ mod tests {
         assert_eq!(EndpointRecord::parse(&grown.to_text()), Ok(grown));
         assert!(EndpointRecord::parse(&format!("{}grown=4294967296\n", record().to_text())).is_err());
         // Integrity only when it is: the records without it read the same as before it existed.
-        let signed = EndpointRecord { integrity: true, ..record() };
-        assert!(signed.to_text().ends_with("integrity=true\n"));
-        assert_eq!(EndpointRecord::parse(&signed.to_text()), Ok(signed));
+        let checked = EndpointRecord { integrity: true, ..record() };
+        assert!(checked.to_text().ends_with("integrity=true\n"));
+        assert_eq!(EndpointRecord::parse(&checked.to_text()), Ok(checked));
         assert!(!record().to_text().contains("integrity"));
         assert_eq!(EndpointRecord::parse(&format!("{}integrity=false\n", record().to_text())), Ok(record()));
         assert!(EndpointRecord::parse(&format!("{}integrity=1\n", record().to_text())).is_err());

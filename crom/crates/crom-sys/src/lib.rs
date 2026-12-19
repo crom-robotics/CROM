@@ -156,7 +156,7 @@ pub struct crom_options_t {
     pub wait_free_readers: u32,
     /// Reserved whole, never made again.
     pub fixed: bool,
-    /// Signed and checked (D-110).
+    /// Checked (D-110).
     pub integrity: bool,
     /// For an output: how long each message is good for after it is published, in
     /// nanoseconds (Aud-8); 0: for ever.

@@ -345,7 +345,7 @@ impl Sources {
                 let why = match verdict {
                     Verdict::Good if seq < source.good => Some(Refusal::Back),
                     Verdict::Good => None,
-                    Verdict::Unsigned => Some(Refusal::Unsigned),
+                    Verdict::Unchecked => Some(Refusal::Unchecked),
                     Verdict::Wrong => Some(Refusal::Wrong),
                 };
                 if let Some(why) = why {
@@ -429,7 +429,7 @@ impl Sources {
                     // What does not match its check is not handed out (D-110).
                     let why = match check.map(|t| past.check.verify(t, past.seq, past.stamp, past.bytes)) {
                         None | Some(Verdict::Good) => None,
-                        Some(Verdict::Unsigned) => Some(Refusal::Unsigned),
+                        Some(Verdict::Unchecked) => Some(Refusal::Unchecked),
                         Some(Verdict::Wrong) => Some(Refusal::Wrong),
                     };
                     if let Some(why) = why {
@@ -946,7 +946,7 @@ pub(crate) struct RawOut {
     asked: u64,
 }
 
-// What a topic is in the checks of its messages, if they are signed (D-110).
+// What a topic is in the checks of its messages, if they are checked (D-110).
 fn signer(record: &EndpointRecord) -> Option<u32> {
     record.integrity.then(|| crate::integrity::topic_id(&record.topic, &record.type_hash.0))
 }
@@ -1127,15 +1127,15 @@ impl RawOut {
             bytes
         };
         let stamp = self.clock.now().nanos().saturating_add(fault.stamp_ns);
-        // Signed as it was given: a fault that changed its bytes is a damage the check shows.
+        // Checked as it was given: a fault that changed its bytes is a damage the check shows.
         let (signer, given) = (signer(&self.record), good);
         let mut check = Check::NONE;
         let seq = loop {
-            let sign = |seq| {
+            let check_of = |seq| {
                 check = signer.map_or(Check::NONE, |topic| Check::of(topic, seq, stamp, given));
                 check
             };
-            match self.writer.set_checked(bytes, stamp, sign) {
+            match self.writer.set_checked(bytes, stamp, check_of) {
                 Ok(seq) => break seq,
                 // Not room enough: an elastic slot is made larger, and it goes there.
                 Err(e) => match self.shape.grow_for(&e) {
@@ -1191,7 +1191,7 @@ impl RawOut {
         };
         loan.truncate(len);
         let stamp = self.clock.now().nanos().saturating_add(fault.stamp_ns);
-        // Signed as it was encoded, before a fault changes it (D-110).
+        // Checked as it was encoded, before a fault changes it (D-110).
         let check = signer(&self.record).map_or(Check::NONE, |topic| Check::of(topic, loan_seq, stamp, &loan));
         if fault.corrupt {
             let changed = corrupt(&loan);

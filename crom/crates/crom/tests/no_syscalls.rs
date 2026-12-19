@@ -512,11 +512,11 @@ fn with_integrity_signing_checking_and_refusing_in_a_step_make_no_system_calls()
     let dir = format!("/dev/shm/crom-nosyscall-{}-integrity", std::process::id());
     let _ = std::fs::remove_dir_all(&dir);
     let mut c = component(&dir, "node");
-    let signed = Options { history: 4, ..Options::default().integrity() };
-    let mut out = c.connect_out_with::<Reading>("/reading", signed).unwrap();
-    // A writer that does not sign, next to it: what it writes is refused.
+    let checked = Options { history: 4, ..Options::default().integrity() };
+    let mut out = c.connect_out_with::<Reading>("/reading", checked).unwrap();
+    // A writer that adds no check, next to it: what it writes is refused.
     // Fixed, as in real time: its first message makes no memory again.
-    let mut unsigned = c.connect_out_bytes("/reading", Reading::TYPE, Options::default().fixed()).unwrap();
+    let mut unchecked = c.connect_out_bytes("/reading", Reading::TYPE, Options::default().fixed()).unwrap();
     let mut input = c.connect_in_with::<Reading>("/reading", Options::default().integrity()).unwrap();
     let mut bytes = c.connect_in_bytes("/reading", Reading::TYPE, Options::default().integrity()).unwrap();
     let watcher = crom_shm::lifeline::Watcher::start(std::path::Path::new(&dir)).unwrap();
@@ -524,7 +524,7 @@ fn with_integrity_signing_checking_and_refusing_in_a_step_make_no_system_calls()
     let mut encoded = Vec::new();
     Reading { count: 0, value: 9.0 }.encode(&mut encoded).unwrap();
     // A writer maps its readers on its first loan: one that publishes nothing, here.
-    assert!(unsigned.set_with(|_| Err(MessageError("not yet".into()))).is_err());
+    assert!(unchecked.set_with(|_| Err(MessageError("not yet".into()))).is_err());
     let schedule = Schedule::every(Duration::from_millis(1)).unwrap().handle_signals(false);
     let (counted, calls) = watch::calls(|gate| {
         let mut cycle = Cycle::for_component(&c, schedule).unwrap();
@@ -539,12 +539,12 @@ fn with_integrity_signing_checking_and_refusing_in_a_step_make_no_system_calls()
                     }
                     out.set(&Reading { count: n, value: 0.5 }).unwrap();
                     assert_eq!(input.get().unwrap().unwrap().count, n);
-                    assert!(bytes.take().unwrap().is_some_and(|(b, _)| b != encoded.as_slice()), "the signed one");
+                    assert!(bytes.take().unwrap().is_some_and(|(b, _)| b != encoded.as_slice()), "the checked one");
                     // Only where the calls are counted: the first refusal is the one that
                     // would be said at once outside a step.
                     if n > 20 {
-                        unsigned.set(&encoded).unwrap();
-                        assert!(bytes.take().unwrap().is_none(), "the unsigned one is refused");
+                        unchecked.set(&encoded).unwrap();
+                        assert!(bytes.take().unwrap().is_none(), "the unchecked one is refused");
                     }
                     let mut drained = 0;
                     input.drain(|m, _| drained += u64::from(m.count == n)).unwrap();
@@ -560,8 +560,8 @@ fn with_integrity_signing_checking_and_refusing_in_a_step_make_no_system_calls()
     });
     assert_eq!(counted, 180);
     assert_eq!(unexpected(&calls, |_| false), Vec::<String>::new(), "integrity in a step made system calls");
-    assert_eq!(bytes.refused(), 180, "each unsigned message refused once");
-    drop((out, unsigned, input, bytes, c, watcher));
+    assert_eq!(bytes.refused(), 180, "each unchecked message refused once");
+    drop((out, unchecked, input, bytes, c, watcher));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

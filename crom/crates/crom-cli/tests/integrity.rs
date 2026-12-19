@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Signed topics in the system (D-110): `integrity:` in the system file, what `crom check`
+//! Checked topics in the system (D-110): `integrity:` in the system file, what `crom check`
 //! says of how they are written, the seal, the release and the daemon that gives them to the
 //! domain.
 
@@ -70,26 +70,26 @@ fn crom_check_says_who_would_not_sign_a_signed_topic() {
         integrity: declared.iter().map(|t| (*t).to_string()).collect(),
         ..Setup::default()
     };
-    // Every writer signs: nothing to say.
+    // Every writer adds its check: nothing to say.
     let ok = check(&setup(vec![reader.clone(), signer.clone()], &[]));
     assert!(said(&ok, Level::Error).is_empty(), "{ok:?}");
     // A writer whose code does not ask for it, and the system does not declare it.
     let e = said(&check(&setup(vec![reader.clone(), signer.clone(), plain.clone()], &[])), Level::Error);
     assert_eq!(e.len(), 1, "{e:?}");
     assert!(e[0].starts_with("/base read /cmd_vel with integrity, and /teleop writes it without"), "{e:?}");
-    // Declared in the system: every writer signs it, whatever its code says.
+    // Declared in the system: every writer adds its check, whatever its code says.
     let declared = check(&setup(vec![reader.clone(), plain.clone()], &["/cmd_vel"]));
     assert!(said(&declared, Level::Error).is_empty(), "{declared:?}");
-    // A ROS 2 node cannot sign.
+    // A ROS 2 node cannot add a check.
     let ros = component("/joy_teleop", &[("outputs", "/cmd_vel", false)], true);
     let e = said(&check(&setup(vec![reader.clone(), signer.clone(), ros], &["/cmd_vel"])), Level::Error);
     assert_eq!(e.len(), 1, "{e:?}");
-    assert!(e[0].contains("/joy_teleop writes it: a ROS 2 node cannot sign"), "{e:?}");
+    assert!(e[0].contains("/joy_teleop writes it: a ROS 2 node cannot add a check"), "{e:?}");
     // Coming from outside too: said.
     let mut outside = setup(vec![reader.clone()], &["/cmd_vel"]);
     outside.external = vec!["/cmd_vel".into()];
     let w = said(&check(&outside), Level::Warning);
-    assert!(w.iter().any(|t| t.contains("/cmd_vel is signed (integrity) and comes from outside")), "{w:?}");
+    assert!(w.iter().any(|t| t.contains("/cmd_vel is checked (integrity) and comes from outside")), "{w:?}");
     // Declared and used by nobody: a mistake in the file.
     let w = said(&check(&setup(vec![reader, signer], &["/cmd_vel", "/nowhere"])), Level::Warning);
     assert!(w.iter().any(|t| t == "integrity: nothing here writes or reads /nowhere"), "{w:?}");
@@ -165,8 +165,8 @@ fn the_tools_say_what_is_signed_and_what_each_reader_refused() {
     let mut source = crom_idl::MemorySource::new();
     source.insert("test_msgs/msg/Num", "uint32 n");
     let mut c = crom::Component::builder("base").domain(domain.clone()).interfaces(source).build().unwrap();
-    let signed = crom::Options::default().integrity();
-    let mut input = c.connect_in_bytes("/cmd_vel", "test_msgs/msg/Num", signed).unwrap();
+    let checked = crom::Options::default().integrity();
+    let mut input = c.connect_in_bytes("/cmd_vel", "test_msgs/msg/Num", checked).unwrap();
     let mut rogue = c.connect_out_bytes("/cmd_vel", "test_msgs/msg/Num", crom::Options::default()).unwrap();
     for n in 0..3u32 {
         let mut bytes = vec![0, 1, 0, 0];
@@ -176,7 +176,7 @@ fn the_tools_say_what_is_signed_and_what_each_reader_refused() {
     }
     assert_eq!(input.refused(), 3);
     let text = crom_cli::topic_info(&domain, "/cmd_vel").unwrap();
-    assert!(text.contains(", signed, refused 3 in its process)"), "{text}");
+    assert!(text.contains(", checked, refused 3 in its process)"), "{text}");
     let json = {
         use crom_cli::views::Answer as _;
         crom_cli::views::TopicInfo::take(&domain, "/cmd_vel").unwrap().json()

@@ -176,7 +176,7 @@ pub fn ns_of(d: std::time::Duration) -> u64 {
     u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
 }
 
-/// A span in signed nanoseconds; beyond what they hold (292 years), the most they do.
+/// A span in checked nanoseconds; beyond what they hold (292 years), the most they do.
 #[must_use]
 pub fn signed_ns_of(d: std::time::Duration) -> i64 {
     i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)

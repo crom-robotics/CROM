@@ -451,7 +451,7 @@ fn every_message_of_a_writer_that_keeps_them_goes_out() {
     assert_eq!(f.stats().errors, 0);
 }
 
-// Large messages go out lent from the store, uncopied (D-115): the same bytes, signed, each
+// Large messages go out lent from the store, uncopied (D-115): the same bytes, checked, each
 // once, in order with a history and never out of order without one.
 #[test]
 fn large_messages_go_out_lent_each_once_and_signed() {
@@ -2698,23 +2698,23 @@ fn a_signed_topic_from_outside_is_checked_before_it_is_read() {
         let a = attachment(sequence, &payload).map(|a| a.encode());
         publisher.put(&payload, a.as_deref()).unwrap();
     };
-    // What its writer signed arrives, signed again here for the readers of this machine.
+    // What its writer checked arrives, checked again here for the readers of this machine.
     let good = |n: i64, p: &[u8]| Some(signed_attachment("/cmd", n, 1_000 + n, p));
-    let first = eventually("a signed sample", || {
+    let first = eventually("a checked sample", || {
         send("go", &good);
         std::thread::sleep(Duration::from_millis(20));
         input.get().unwrap().cloned()
     });
     assert_eq!(first.0, "go");
-    assert_eq!(input.refused(), 0, "signed again here: it matches");
+    assert_eq!(input.refused(), 0, "checked again here: it matches");
     let refused_before = f.stats().refused_in;
     // Damaged on its way: the check is of other bytes.
     send("stop", &|n, _| Some(signed_attachment("/cmd", n, 1_000 + n, &encode_text("st0p"))));
     // Of another topic of the same type.
     send("left", &|n, p| Some(signed_attachment("/cmd_other", n, 1_000 + n, p)));
-    // Another number or time than what was signed.
+    // Another number or time than what was checked.
     send("right", &|n, p| Some(Attachment { sequence: n + 1, ..signed_attachment("/cmd", n, 1_000 + n, p) }));
-    // Not signed: a ROS 2 node, or a CROM writer without integrity.
+    // Not checked: a ROS 2 node, or a CROM writer without integrity.
     send("back", &|n, _| Some(Attachment { sequence: n, timestamp_ns: 1, gid: [7; 16], check: None }));
     send("up", &|_, _| None);
     let refused = f.wait_stats("five refused", |s| s.refused_in >= refused_before + 5).refused_in;
@@ -2736,20 +2736,20 @@ fn a_signed_topic_goes_out_signed_and_what_does_not_match_stays_here() {
     let f = Fixture::new();
     let mut c = f.component("/", "controller");
     let mut out = c.connect_out_with::<Text>("/cmd", Options::default().integrity()).unwrap();
-    let mut unsigned = c.connect_out::<Text>("/plain").unwrap();
+    let mut unchecked = c.connect_out::<Text>("/plain").unwrap();
     let (_t, _s, rx) = f.external_subscriber("/cmd", TEXT);
     let (_t2, _s2, plain_rx) = f.external_subscriber("/plain", TEXT);
     f.wait_stats("both forwarded", |s| s.outbound == 2);
     f.settle();
     out.set(&Text("go".into())).unwrap();
-    let (payload, attachment) = rx.recv_timeout(TIMEOUT).expect("the signed sample");
+    let (payload, attachment) = rx.recv_timeout(TIMEOUT).expect("the checked sample");
     let a = Attachment::decode(&attachment.unwrap()).unwrap();
-    // Signed for the way: its number and stamp as it travels, its topic, its bytes.
+    // Checked for the way: its number and stamp as it travels, its topic, its bytes.
     let id = crom::integrity::topic_id("/cmd", &hash_of(TEXT).0);
     let check = crom::integrity::Check::from_crc(a.check);
     assert_eq!(check.verify(id, a.sequence as u64, a.timestamp_ns, &payload), crom::integrity::Verdict::Good);
-    // What is not signed travels as rmw_zenoh sends it.
-    unsigned.set(&Text("plain".into())).unwrap();
+    // What carries no check travels as rmw_zenoh sends it.
+    unchecked.set(&Text("plain".into())).unwrap();
     let (_, attachment) = plain_rx.recv_timeout(TIMEOUT).expect("the plain sample");
     let attachment = attachment.unwrap();
     assert_eq!(attachment.len(), crom_zenoh::protocol::ATTACHMENT_LEN);
@@ -2786,26 +2786,26 @@ fn between_two_systems_a_signed_topic_is_checked_from_end_to_end() {
     let gateway_b = Gateway::start(config).unwrap();
 
     let mut on_a = a.component("/", "planner");
-    let mut signed = on_a.connect_out_with::<Text>("/cmd", Options::default().integrity()).unwrap();
+    let mut checked = on_a.connect_out_with::<Text>("/cmd", Options::default().integrity()).unwrap();
     let mut on_b = Component::builder("driver").domain(domain_b).interfaces(interfaces()).build().unwrap();
     let mut input = on_b.connect_in_with::<Text>("/cmd", Options::default().integrity()).unwrap();
-    let got = eventually("signed data from the other machine", || {
-        signed.set(&Text("go".into())).unwrap();
+    let got = eventually("checked data from the other machine", || {
+        checked.set(&Text("go".into())).unwrap();
         std::thread::sleep(Duration::from_millis(20));
         input.get().unwrap().cloned()
     });
     assert_eq!(got.0, "go");
     assert_eq!((input.refused(), gateway_b.stats().refused_in, a.stats().refused_out), (0, 0, 0));
-    // A writer of the topic on A that does not sign: B refuses what it sends.
-    let mut unsigned = on_a.connect_out::<Text>("/cmd").unwrap();
-    eventually("B to refuse the unsigned writer", || {
-        unsigned.set(&Text("rogue".into())).unwrap();
+    // A writer of the topic on A that adds no check: B refuses what it sends.
+    let mut unchecked = on_a.connect_out::<Text>("/cmd").unwrap();
+    eventually("B to refuse the unchecked writer", || {
+        unchecked.set(&Text("rogue".into())).unwrap();
         std::thread::sleep(Duration::from_millis(20));
         (gateway_b.stats().refused_in > 0).then_some(())
     });
-    signed.set(&Text("still signed".into())).unwrap();
-    let got = eventually("the signed one", || input.get().unwrap().filter(|t| t.0 == "still signed").cloned());
-    assert_eq!(got.0, "still signed");
+    checked.set(&Text("still checked".into())).unwrap();
+    let got = eventually("the checked one", || input.get().unwrap().filter(|t| t.0 == "still checked").cloned());
+    assert_eq!(got.0, "still checked");
     let mut all = Vec::new();
     input.drain(|t, _| all.push(t.0.clone())).unwrap();
     assert!(!all.iter().any(|t| t == "rogue"), "{all:?}");

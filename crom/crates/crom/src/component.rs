@@ -65,9 +65,9 @@ pub struct Options {
     /// outside, even when a node outside publishes the topic. For what must stay here
     /// whatever the network does, such as the speed command of a controller.
     pub local: bool,
-    /// Its messages are signed and checked (D-110): an output signs each one with a CRC of
+    /// Its messages are checked (D-110): an output adds a check to each one with a CRC of
     /// what it is and says; an input refuses what does not match (damaged, of another
-    /// topic, not signed) as if it had not come. Every writer of the topic must sign: declare
+    /// topic, without a check) as if it had not come. Every writer of the topic must add it: declare
     /// it where it is written too, or in the system (`integrity:`). It costs a CRC of each
     /// message, written and read: nothing in small ones, about 0.1 ms in an image of 230 KB.
     pub integrity: bool,
@@ -116,7 +116,7 @@ impl Options {
         Options { fixed: true, ..self }
     }
 
-    /// These options, for a topic whose messages are signed and checked (see
+    /// These options, for a topic whose messages are checked (see
     /// [`Options::integrity`]).
     pub fn integrity(self) -> Self {
         Options { integrity: true, ..self }

@@ -576,22 +576,22 @@ shared memory, without system calls or waiting, at the cost of publishing a shor
 the daemon puts it on disk, at once when it is grave, and keeps a copy around each incident.
 It is off unless declared ([deploy](deploy.md#a-black-box-blackbox), [CLI](cli.md#crom-blackbox)).
 
-## Signed messages
+## Checked messages
 
 Freshness says whether a value is recent, and its number whether one was lost; neither says
 whether its bytes are the ones that were written. With integrity, each message of a topic
 carries a CRC-32C of its topic, number, stamp, length and bytes, made by its writer, and a
 reader refuses what does not match: a byte changed in memory by a faulty process, a message
-of another topic, one damaged on the network, one whose writer does not sign, one whose number
+of another topic, one damaged on the network, one whose writer adds no check, one whose number
 goes back. What is refused is as if it had not come: counted, said (at most every ten
 seconds, never inside a step), kept in the black box; if it goes on, the freshness contract
 and the modes react as they do to a topic that stops. It is declared per topic, in the code
 (`Options::integrity()`) or in the system file (`integrity: [/cmd_vel]`), and off unless
 declared: the CRC costs about a microsecond on a small message and 0.1 ms on an image of
 230 KB, written and read. Between machines the gateway checks what it sends and what it
-receives, and signs again what it brings; `crom check` says which writer would not sign (a
-ROS 2 node cannot), and `crom topic info` what each reader refused
-([deploy](deploy.md#signed-messages-integrity)).
+receives, and checks again what it brings; `crom check` says which writer would add no
+check (a ROS 2 node cannot), and `crom topic info` what each reader refused
+([deploy](deploy.md#checked-messages-integrity)).
 
 ## Messages that expire
 

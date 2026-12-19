@@ -89,9 +89,9 @@ struct Options
   /// Never leaves this machine: an output is not sent outside, an input is not fed from
   /// outside, even when a node outside publishes the topic.
   bool local{crom_options_default().local};
-  /// Its messages are signed and checked: an output signs each one, an input refuses what
-  /// does not match (damaged, of another topic, not signed) as if it had not come. Every
-  /// writer of the topic must sign: declare it where it is written too, or in the system.
+  /// Its messages are checked: an output adds a check to each one, an input refuses what
+  /// does not match (damaged, of another topic, without a check) as if it had not come. Every
+  /// writer of the topic must add it: declare it where it is written too, or in the system.
   bool integrity{crom_options_default().integrity};
   /// For an output: how long each message is good for after it is published. Older, the
   /// readers of CROM take it as none: get gives nothing, and a cycle that reads it is held,
@@ -114,7 +114,7 @@ struct Options
     return options;
   }
 
-  /// These options, for a topic whose messages are signed and checked.
+  /// These options, for a topic whose messages are checked.
   Options with_integrity() const
   {
     Options options = *this;

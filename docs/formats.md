@@ -57,7 +57,7 @@ memory), so a domain runs one version of them, as it runs one version of the sto
 | Modes (`.modes`) | `modes` | 2 (fallbacks, settle) | `crom mode load`, cromd |
 | Restarts (`.restart`) | `restart` | 1 | `crom restart load`, cromd |
 | Schedule (`.schedule`, `CROM_SCHEDULE`) | `schedule` | 1 | `crom schedule set` / a release, components |
-| Signed topics (`.integrity`, `crom.integrity`) | `integrity` | 1 | `crom deploy` / cromd, components |
+| Checked topics (`.integrity`, `crom.integrity`) | `integrity` | 1 | `crom deploy` / cromd, components |
 | Black box (`.blackbox`) | `blackbox` | 1 | `crom blackbox on` / cromd, components |
 | Faults (shared memory page) | `faults` | 1 | `crom fault`, components |
 | Mode asked (`.cromd.mode_request`) | `mode-request` | 1 | `crom mode set`, cromd |
@@ -81,8 +81,8 @@ different installations) instead of misreading it.
 ## Between machines: only additions
 
 What crosses the network is the protocol of `rmw_zenoh`, which ROS 2 nodes speak too. CROM
-only adds to it what the others ignore: the check of a signed message after the attachment
-(signed messages), its own liveliness tokens (`@crom/...`). A version of CROM reads what an older one
+only adds to it what the others ignore: the check of a checked message after the attachment
+(checked messages), its own liveliness tokens (`@crom/...`). A version of CROM reads what an older one
 sends, and the other way round. What daemons tell each other beyond it (pictures of a
 machine, traces, modes, rewiring) escapes its fields as the texts between processes do.
 
@@ -102,5 +102,5 @@ version always has its line here: a test of `crom-sys` compares it with the head
 | 24 | what `crom` says of a domain: `crom_system_view`, `crom_system_watch_create`, `_look`, `_destroy` |
 | 23 | `char ** error` last in `crom_asked_wait` too |
 | 22 | `char ** error` last in the calls that wait (`crom_client_ask`, `crom_action_client_ask`, `crom_mode_request_wait`, `crom_bridge_next`) |
-| 17 | `crom_options_t.integrity` (signed messages) |
+| 17 | `crom_options_t.integrity` (checked messages) |
 | 16 | the modes of the system |

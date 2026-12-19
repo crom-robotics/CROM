@@ -99,9 +99,9 @@ class Options:
     #: The memory of a written topic is reserved whole from the start and never made
     #: again: what does not fit is an error. What real time needs.
     fixed: bool = _DEFAULTS.fixed
-    #: Its messages are signed and checked: an output signs each one, an input refuses what
-    #: does not match (damaged, of another topic, not signed) as if it had not come. Every
-    #: writer of the topic must sign: declare it where it is written too, or in the system.
+    #: Its messages are checked: an output adds a check to each one, an input refuses what
+    #: does not match (damaged, of another topic, without a check) as if it had not come. Every
+    #: writer of the topic must add it: declare it where it is written too, or in the system.
     integrity: bool = _DEFAULTS.integrity
     #: For an output: how long each message is good for after it is published, in seconds.
     #: Older, the readers of CROM take it as none: ``get`` gives nothing, and a cycle that

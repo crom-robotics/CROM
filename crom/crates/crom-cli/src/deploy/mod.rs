@@ -269,7 +269,7 @@ pub fn write_release_files(system: &System, machine: &str, dir: &Path) -> Result
     if !system.integrity.is_empty() {
         files.push((
             "crom.integrity".to_string(),
-            crom::DomainTable::encode(&crom::integrity::Signed(system.integrity.clone())),
+            crom::DomainTable::encode(&crom::integrity::Checked(system.integrity.clone())),
             false,
         ));
     }

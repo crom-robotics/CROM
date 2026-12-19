@@ -116,7 +116,7 @@ fn main() {
                     std::process::exit(2);
                 }
             },
-            // The signed topics of the system (D-110), from the start.
+            // The checked topics of the system (D-110), from the start.
             "--integrity" => match rest.next() {
                 Some(file) => integrity = Some(file.clone()),
                 None => {
@@ -230,12 +230,12 @@ fn main() {
             std::process::exit(2);
         }
     }
-    // The signed topics into the domain before anything runs: every process signs and checks them.
+    // The checked topics into the domain before anything runs: every process adds and verifies their check.
     if let Some(file) = &integrity {
         let put = std::fs::read_to_string(file)
             .map_err(|e| format!("cannot read {file}: {e}"))
             .and_then(|text| {
-                <crom::integrity::Signed as crom::DomainTable>::decode(&text)
+                <crom::integrity::Checked as crom::DomainTable>::decode(&text)
                     .map_err(|e| format!("{file}: integrity: {e}"))
             })
             .and_then(|t| t.write(&domain).map_err(|e| format!("cannot give them to the domain: {e}")));

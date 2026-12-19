@@ -441,12 +441,12 @@ impl Writer {
         self.set_checked(bytes, stamp, |_| Check::NONE)
     }
 
-    /// [`Writer::set`] with the check `sign` makes from the sequence number the message
-    /// gets (D-110). The check is of what `sign` saw: changed afterwards, it does not match.
-    pub fn set_checked(&mut self, bytes: &[u8], stamp: i64, sign: impl FnOnce(u64) -> Check) -> Result<u64> {
+    /// [`Writer::set`] with the check `check_of` makes from the sequence number the message
+    /// gets (D-110). The check is of what `check_of` saw: changed afterwards, it does not match.
+    pub fn set_checked(&mut self, bytes: &[u8], stamp: i64, check_of: impl FnOnce(u64) -> Check) -> Result<u64> {
         let mut loan = self.loan(bytes.len())?;
         loan.copy_from_slice(bytes);
-        let check = sign(loan.seq());
+        let check = check_of(loan.seq());
         Ok(loan.commit_checked(stamp, check))
     }
 

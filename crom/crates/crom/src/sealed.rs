@@ -69,7 +69,7 @@ pub struct Sealed {
     pub faults: bool,
     /// Its black box is on, and cannot be turned off (D-109).
     pub blackbox: bool,
-    /// Topics whose messages are signed and checked (D-110).
+    /// Topics whose messages are checked (D-110).
     pub integrity: Vec<String>,
     /// How long the messages of some topics are good for after they are published (Aud-8).
     pub valid_for: BTreeMap<String, std::time::Duration>,
@@ -435,19 +435,19 @@ mod tests {
         let mut other = s.clone();
         other.external = vec!["/scan".into(), "/scan".into()];
         assert_eq!(other.fingerprint(), s.fingerprint());
-        // Topics signed are part of it; none, a seal as before they existed.
-        let mut signed = s.clone();
-        signed.integrity = vec!["/scan".into(), "/cmd_vel".into()];
-        signed.valid_for.insert("/cmd_vel".into(), std::time::Duration::from_millis(300));
-        assert_ne!(signed.fingerprint(), s.fingerprint());
-        assert!(signed.body().contains("  integrity: [/cmd_vel, /scan]\n"));
-        assert!(signed.body().contains("  valid_for:\n    /cmd_vel: 300ms\n"));
+        // Topics checked are part of it; none, a seal as before they existed.
+        let mut checked = s.clone();
+        checked.integrity = vec!["/scan".into(), "/cmd_vel".into()];
+        checked.valid_for.insert("/cmd_vel".into(), std::time::Duration::from_millis(300));
+        assert_ne!(checked.fingerprint(), s.fingerprint());
+        assert!(checked.body().contains("  integrity: [/cmd_vel, /scan]\n"));
+        assert!(checked.body().contains("  valid_for:\n    /cmd_vel: 300ms\n"));
         assert!(!s.body().contains("integrity") && !s.body().contains("valid_for"));
-        let back = Sealed::parse(&signed.text()).unwrap();
+        let back = Sealed::parse(&checked.text()).unwrap();
         let mut sorted = back.integrity.clone();
         sorted.sort();
         assert_eq!(sorted, vec!["/cmd_vel".to_string(), "/scan".to_string()]);
-        assert_eq!(back.fingerprint(), signed.fingerprint());
+        assert_eq!(back.fingerprint(), checked.fingerprint());
         // Anything else does.
         let mut other = s.clone();
         other.components.get_mut("/controller").unwrap().machine = "laptop".into();

@@ -1277,11 +1277,11 @@ procedure Test_Api is
       end;
    end A_Group_Runs_The_Code_Of_Each_Member_In_Order;
 
-   --  Integrity (D-110): what a writer that signs publishes is read; what one that does not
+   --  Integrity (D-110): what a writer that adds a check publishes is read; what one that does not
    --  publishes, refused as if it had not come.
    procedure Only_What_Is_Signed_Is_Read is
       Node   : Crom.Component;
-      Signed : Strings.Output;
+      Checked : Strings.Output;
       Plain  : Strings.Output;
       In_1   : Strings.Input;
       M      : Std_Msgs.String_Msg.Message := Text ("untouched");
@@ -1291,13 +1291,13 @@ procedure Test_Api is
       Create (Node, New_Domain, "node");
       Strings.Connect (In_1, Node, "/cmd", (Integrity => True, others => <>));
       Strings.Connect (Plain, Node, "/cmd");
-      Strings.Set (Plain, Text ("not signed"), Seq);
+      Strings.Set (Plain, Text ("without a check"), Seq);
       Strings.Get (In_1, M, Fresh);
-      Check (not Fresh and then M = Text ("untouched"), "an unsigned message is refused");
-      Strings.Connect (Signed, Node, "/cmd", (Integrity => True, others => <>));
-      Strings.Set (Signed, Text ("signed"), Seq);
+      Check (not Fresh and then M = Text ("untouched"), "a message without a check is refused");
+      Strings.Connect (Checked, Node, "/cmd", (Integrity => True, others => <>));
+      Strings.Set (Checked, Text ("checked"), Seq);
       Strings.Get (In_1, M, Fresh);
-      Check (Fresh and then M = Text ("signed"), "a signed message is read");
+      Check (Fresh and then M = Text ("checked"), "a checked message is read");
    end Only_What_Is_Signed_Is_Read;
 
    --  Aud-8: past what its writer said, a message is as none, whatever its reader asks.
@@ -2646,7 +2646,7 @@ begin
    T25 ("shared values and mailboxes say what does not fit");
    T26 ("time follows the rules of the core");
    T27 ("the modes of the system from a program");
-   T28 ("only what is signed is read");
+   T28 ("only what is checked is read");
    T29 ("records are laid out as the header says");
    T30 ("a guarded state is shared by the activities declared only");
    T31 ("other components are seen and asked");

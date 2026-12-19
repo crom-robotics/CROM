@@ -60,7 +60,7 @@ pub struct Port {
     pub valid_for: Option<Duration>,
     /// Its memory is reserved whole and never grows (outputs, D-85).
     pub fixed: bool,
-    /// Its code asks for its messages to be signed and checked (D-110).
+    /// Its code asks for its messages to be checked (D-110).
     pub integrity: bool,
     /// Bytes it takes in the store now, at most, and once a real-time cycle fixes it
     /// (outputs, D-102); `None` when not said or unbounded.
@@ -435,7 +435,7 @@ pub struct Setup {
     pub faults: bool,
     /// Its black box is declared (D-109): the seal keeps it on.
     pub blackbox: bool,
-    /// Topics whose messages are signed and checked (D-110): the seal carries them.
+    /// Topics whose messages are checked (D-110): the seal carries them.
     pub integrity: Vec<String>,
     /// How long the messages of some topics are good for (Aud-8): the seal carries them.
     pub valid_for: std::collections::BTreeMap<String, Duration>,
@@ -467,7 +467,7 @@ fn restarts(setup: &Setup) -> Vec<Finding> {
     out
 }
 
-// What is wrong with how topic `name` is signed (D-110): a writer that cannot sign (a ROS 2
+// What is wrong with how topic `name` is checked (D-110): a writer that cannot add a check (a ROS 2
 // node) or does not (its code does not ask, and the system does not declare it).
 fn integrity(setup: &Setup, name: &str, owners: &[&Component], users: &[&Component]) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -483,25 +483,25 @@ fn integrity(setup: &Setup, name: &str, owners: &[&Component], users: &[&Compone
     ros.sort_unstable();
     if !ros.is_empty() {
         out.push(error(format!(
-            "{name} is signed (integrity), and {} writes it: a ROS 2 node cannot sign, its readers that check              refuse what it writes",
+            "{name} is checked (integrity), and {} writes it: a ROS 2 node cannot add a check, its readers that check              refuse what it writes",
             list(&ros)
         )));
     }
     if !declared {
-        let mut unsigned: Vec<&str> =
+        let mut unchecked: Vec<&str> =
             owners.iter().filter(|c| !c.ros2 && !asked(c, "outputs")).map(|c| c.fqn.as_str()).collect();
-        unsigned.sort_unstable();
-        if !readers.is_empty() && !unsigned.is_empty() {
+        unchecked.sort_unstable();
+        if !readers.is_empty() && !unchecked.is_empty() {
             out.push(error(format!(
                 "{} read {name} with integrity, and {} writes it without: what it writes is refused; declare                  {name} in integrity: of the system, or ask for it in the code of every writer",
                 list(&readers),
-                list(&unsigned)
+                list(&unchecked)
             )));
         }
     }
     if matches_any(&setup.external, name) {
         out.push(warning(format!(
-            "{name} is signed (integrity) and comes from outside too: only what CROM writers sign is read"
+            "{name} is checked (integrity) and comes from outside too: only what CROM writers check is read"
         )));
     }
     out
@@ -691,7 +691,7 @@ pub fn check(setup: &Setup) -> Vec<Finding> {
                     }
                 }
             }
-            // Signed (D-110): every writer must sign, or its readers refuse what it writes.
+            // Checked (D-110): every writer must add it, or its readers refuse what it writes.
             if family == "topic" {
                 out.extend(integrity(setup, name, &owners, &users));
             }

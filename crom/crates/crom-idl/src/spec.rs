@@ -292,7 +292,7 @@ pub struct Field {
 pub enum ConstValue {
     /// `bool`
     Bool(bool),
-    /// Signed integers.
+    /// Checked integers.
     Int(i64),
     /// Unsigned integers, `byte` and `char`.
     Uint(u64),

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Integrity of what a topic carries (D-110): a reader with integrity takes what its writer
-//! signed and refuses the rest (damaged, of another topic, not signed, a number that goes
+//! checked and refuses the rest (damaged, of another topic, without a check, a number that goes
 //! back) as if it had not come, counting it. Every way of breaking a message is made here.
 
 use crom::faults::{declare, Fault, Kind};
@@ -85,7 +85,7 @@ fn read_num(bytes: &[u8]) -> u32 {
     u32::from_le_bytes(bytes[4..8].try_into().unwrap())
 }
 
-fn signed() -> Options {
+fn checked() -> Options {
     Options::default().integrity()
 }
 
@@ -127,7 +127,7 @@ fn damage(dir: &Path, pattern: &[u8]) -> usize {
 fn what_its_writer_signed_is_read_as_any_message() {
     let t = TestDomain::new();
     let mut c = t.component("both");
-    let (mut out, mut input) = pair(&mut c, "/cmd_vel", signed(), signed());
+    let (mut out, mut input) = pair(&mut c, "/cmd_vel", checked(), checked());
     for n in 1..=50 {
         out.set(&num(n)).unwrap();
         assert_eq!(take(&mut input), Some(n));
@@ -140,7 +140,7 @@ fn what_its_writer_signed_is_read_as_any_message() {
     .unwrap();
     assert_eq!(take(&mut input), Some(51));
     assert_eq!(input.refused(), 0);
-    // A reader without integrity reads a signed topic as any other.
+    // A reader without integrity reads a checked topic as any other.
     let mut plain = c.connect_in_bytes("/cmd_vel", NUM, Options::default()).unwrap();
     assert_eq!(plain.latest().unwrap().map(|(b, _)| read_num(b)), Some(51));
 }
@@ -149,9 +149,9 @@ fn what_its_writer_signed_is_read_as_any_message() {
 fn a_writer_that_does_not_sign_is_not_read() {
     let t = TestDomain::new();
     let mut c = t.component("mixed");
-    let (mut out, mut input) = pair(&mut c, "/cmd_vel", Options::default(), signed());
+    let (mut out, mut input) = pair(&mut c, "/cmd_vel", Options::default(), checked());
     out.set(&num(1)).unwrap();
-    assert_eq!(take(&mut input), None, "not signed: as if it had not come");
+    assert_eq!(take(&mut input), None, "without a check: as if it had not come");
     assert_eq!(input.refused(), 1);
     // Read again, it is not counted again.
     assert!(input.latest().unwrap().is_none());
@@ -160,8 +160,8 @@ fn a_writer_that_does_not_sign_is_not_read() {
     out.set(&num(2)).unwrap();
     assert_eq!(take(&mut input), None);
     assert_eq!(input.refused(), 2);
-    // A writer that signs, next to it, is read.
-    let mut good = c.connect_out_bytes("/cmd_vel", NUM, signed()).unwrap();
+    // A writer that adds a check, next to it, is read.
+    let mut good = c.connect_out_bytes("/cmd_vel", NUM, checked()).unwrap();
     good.set(&num(3)).unwrap();
     assert_eq!(take(&mut input), Some(3));
     assert_eq!(input.refused(), 2);
@@ -171,7 +171,7 @@ fn a_writer_that_does_not_sign_is_not_read() {
 fn a_message_corrupted_on_its_way_is_refused_never_decoded() {
     let t = TestDomain::new();
     let mut c = t.component("victim");
-    let (mut out, mut input) = pair(&mut c, "/scan", signed(), signed());
+    let (mut out, mut input) = pair(&mut c, "/scan", checked(), checked());
     let mut plain = c.connect_in_bytes("/scan", NUM, Options::default()).unwrap();
     out.set(&num(1)).unwrap();
     assert_eq!(take(&mut input), Some(1));
@@ -203,7 +203,7 @@ fn a_message_corrupted_on_its_way_is_refused_never_decoded() {
 fn a_byte_changed_in_shared_memory_is_refused() {
     let t = TestDomain::new();
     let mut c = t.component("victim");
-    let (mut out, mut input) = pair(&mut c, "/odom", signed(), signed());
+    let (mut out, mut input) = pair(&mut c, "/odom", checked(), checked());
     // A value nothing else in the files has.
     let n = 0x5EED_F00D;
     out.set(&num(n)).unwrap();
@@ -221,8 +221,8 @@ fn a_byte_changed_in_shared_memory_is_refused() {
 fn a_message_of_another_topic_is_refused() {
     let t = TestDomain::new();
     let mut c = t.component("victim");
-    let mut input = c.connect_in_bytes("/cmd_vel", NUM, signed()).unwrap();
-    // A writer of the topic that signs as another topic of the same type: what is written
+    let mut input = c.connect_in_bytes("/cmd_vel", NUM, checked()).unwrap();
+    // A writer of the topic that adds a check as another topic of the same type: what is written
     // where it does not belong (a remap gone wrong, a process writing the wrong slot).
     let hash = crom_idl::Registry::new({
         let mut s = MemorySource::new();
@@ -240,7 +240,7 @@ fn a_message_of_another_topic_is_refused() {
     w.announce();
     assert_eq!(take(&mut input), None);
     assert_eq!(input.refused(), 1);
-    // Signed as this topic, it is read.
+    // Checked as this topic, it is read.
     let this = topic_id("/cmd_vel", &hash.0);
     w.set_checked(&bytes, 2, |seq| Check::of(this, seq, 2, &bytes)).unwrap();
     assert_eq!(take(&mut input), Some(7));
@@ -250,13 +250,13 @@ fn a_message_of_another_topic_is_refused() {
 fn a_number_that_goes_back_is_refused() {
     let t = TestDomain::new();
     let mut c = t.component("victim");
-    let (mut out, mut input) = pair(&mut c, "/joint", signed(), signed());
+    let (mut out, mut input) = pair(&mut c, "/joint", checked(), checked());
     for n in 1..=3 {
         out.set(&num(n)).unwrap();
         assert_eq!(take(&mut input), Some(n));
     }
     // The newest-sample word of the slot made to point at an older buffer, still intact and
-    // well signed: what was said before, said again.
+    // well checked: what was said before, said again.
     let slots = crom_shm::writers(&t.dir, "/joint").unwrap();
     let slot = crom_shm::slot_name("/joint", &slots[0]).unwrap();
     let encoded = slot.trim_start_matches('/').replace('/', "%2F");
@@ -284,8 +284,8 @@ fn a_number_that_goes_back_is_refused() {
 fn a_drain_skips_what_does_not_match_and_keeps_the_rest() {
     let t = TestDomain::new();
     let mut c = t.component("drainer");
-    let history = Options { history: 16, ..signed() };
-    let (mut out, mut input) = pair(&mut c, "/events", history, signed());
+    let history = Options { history: 16, ..checked() };
+    let (mut out, mut input) = pair(&mut c, "/events", history, checked());
     for n in 1..=10 {
         // Every third message damaged on its way.
         if n % 3 == 0 {
@@ -308,12 +308,12 @@ fn a_drain_skips_what_does_not_match_and_keeps_the_rest() {
 #[test]
 fn a_topic_declared_in_the_domain_is_signed_without_a_word_in_the_code() {
     let t = TestDomain::new();
-    crom::DomainTable::write(&crom::integrity::Signed(vec!["/cmd_vel".to_string()]), &t.domain()).unwrap();
+    crom::DomainTable::write(&crom::integrity::Checked(vec!["/cmd_vel".to_string()]), &t.domain()).unwrap();
     let mut c = t.component("declared");
     // Neither port asks for it: the domain does.
     let (mut out, mut input) = pair(&mut c, "/cmd_vel", Options::default(), Options::default());
-    let mut unsigned = c.connect_out_bytes("/cmd_vel", NUM, Options::default()).unwrap();
-    drop(unsigned.set(&num(0)));
+    let mut unchecked = c.connect_out_bytes("/cmd_vel", NUM, Options::default()).unwrap();
+    drop(unchecked.set(&num(0)));
     out.set(&num(1)).unwrap();
     assert_eq!(take(&mut input), Some(1));
     // Another topic is not.
@@ -350,7 +350,7 @@ fn what_is_refused_goes_to_the_black_box() {
     let t = TestDomain::new();
     std::fs::write(crom::Domain::file_in(&t.dir, crom::Domain::blackbox_settings), "ring\t262144\n").unwrap();
     let mut c = t.component("boxed");
-    let (mut out, mut input) = pair(&mut c, "/cmd_vel", Options::default(), signed());
+    let (mut out, mut input) = pair(&mut c, "/cmd_vel", Options::default(), checked());
     out.set(&num(1)).unwrap();
     assert_eq!(take(&mut input), None);
     let ring = crom_shm::blackbox::BoxRing::open(&t.dir, 0).unwrap();
@@ -365,6 +365,6 @@ fn what_is_refused_goes_to_the_black_box() {
     }
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].level, crom::Level::Error);
-    assert!(found[0].text.contains("refused 1 message(s) of /cmd_vel: it is not signed"), "{:?}", found[0]);
+    assert!(found[0].text.contains("refused 1 message(s) of /cmd_vel: it carries no check"), "{:?}", found[0]);
     assert_eq!(found[0].source, "/boxed");
 }

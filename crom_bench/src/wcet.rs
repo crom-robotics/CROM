@@ -56,13 +56,13 @@ const WHAT: [&str; 10] = [
     "set, 320x240 rgb8 image",
     "get, 320x240 rgb8 image",
     "late start of a cycle",
-    "set, 64-byte string, signed",
-    "get, 64-byte string, signed",
-    "set, 320x240 rgb8 image, signed",
-    "get, 320x240 rgb8 image, signed",
+    "set, 64-byte string, checked",
+    "get, 64-byte string, checked",
+    "set, 320x240 rgb8 image, checked",
+    "get, 320x240 rgb8 image, checked",
     "black box event",
 ];
-/// The rows timed once per cycle, not [`PER_CYCLE`] times: the late start, and the signed
+/// The rows timed once per cycle, not [`PER_CYCLE`] times: the late start, and the checked
 /// ones (D-110), whose CRC of the image would not fit ten times in a cycle of 1 ms.
 const ONCE: [usize; 5] = [4, 5, 6, 7, 8];
 
@@ -78,13 +78,13 @@ pub fn measure(seconds: f64, realtime: bool) -> Result<Measure, crom::Error> {
     let image_options = Options::with_capacity(256 * 1024);
     let mut image_out = component.connect_out_with::<Image>("/crom_bench/wcet/image", image_options)?;
     let mut image_in = component.connect_in_with::<Image>("/crom_bench/wcet/image", image_options)?;
-    // The same, signed and checked (D-110).
-    let signed = Options::default().integrity();
-    let mut small_signed_out = component.connect_out_with::<StdString>("/crom_bench/wcet/small_signed", signed)?;
-    let mut small_signed_in = component.connect_in_with::<StdString>("/crom_bench/wcet/small_signed", signed)?;
-    let image_signed = Options { integrity: true, ..image_options };
-    let mut image_signed_out = component.connect_out_with::<Image>("/crom_bench/wcet/image_signed", image_signed)?;
-    let mut image_signed_in = component.connect_in_with::<Image>("/crom_bench/wcet/image_signed", image_signed)?;
+    // The same, checked (D-110).
+    let checked = Options::default().integrity();
+    let mut small_checked_out = component.connect_out_with::<StdString>("/crom_bench/wcet/small_checked", checked)?;
+    let mut small_checked_in = component.connect_in_with::<StdString>("/crom_bench/wcet/small_checked", checked)?;
+    let image_checked = Options { integrity: true, ..image_options };
+    let mut image_checked_out = component.connect_out_with::<Image>("/crom_bench/wcet/image_checked", image_checked)?;
+    let mut image_checked_in = component.connect_in_with::<Image>("/crom_bench/wcet/image_checked", image_checked)?;
     let small = StdString::new("x".repeat(64));
     let image = Image {
         header: Header { frame_id: "camera".into(), ..Header::default() },
@@ -111,19 +111,19 @@ pub fn measure(seconds: f64, realtime: bool) -> Result<Measure, crom::Error> {
     let report = component.run(schedule, (), |ctx, ()| {
         times[4].push(ns(ctx.late()));
         let at = Instant::now();
-        small_signed_out.set(&small)?;
+        small_checked_out.set(&small)?;
         times[5].push(ns(at.elapsed()));
         let at = Instant::now();
-        let got = small_signed_in.get()?.is_some();
+        let got = small_checked_in.get()?.is_some();
         times[6].push(ns(at.elapsed()));
         let at = Instant::now();
-        image_signed_out.set(&image)?;
+        image_checked_out.set(&image)?;
         times[7].push(ns(at.elapsed()));
         let at = Instant::now();
-        let got = got && image_signed_in.get()?.is_some();
+        let got = got && image_checked_in.get()?.is_some();
         times[8].push(ns(at.elapsed()));
         if !got {
-            return Err(crom::Error::Io(std::io::Error::other("a signed value written was not read back")));
+            return Err(crom::Error::Io(std::io::Error::other("a checked value written was not read back")));
         }
         for _ in 0..PER_CYCLE {
             let at = Instant::now();
@@ -285,7 +285,7 @@ mod tests {
         // Without the black box, its row is not there.
         assert_eq!(m.rows.iter().map(|r| r.what).collect::<Vec<_>>(), WHAT[..9]);
         for row in &m.rows {
-            let once = row.what.starts_with("late") || row.what.ends_with("signed");
+            let once = row.what.starts_with("late") || row.what.ends_with("checked");
             let expected = if once { 200 } else { 200 * PER_CYCLE };
             assert_eq!(row.samples, expected, "{row:?}");
             assert!(row.p50 <= row.p99 && row.p99 <= row.p9999 && row.p9999 <= row.max, "{row:?}");
