@@ -273,7 +273,7 @@ impl Shared {
 
     // What a program of this machine asks.
     fn handle(&self, request: &str, stop: &crom_shm::Stop) -> Result<String, String> {
-        let request = Request::parse(request).ok_or_else(|| format!("not a request: {request:?}"))?;
+        let request = Request::parse(request).ok_or_else(|| wire::refusal(request))?;
         match &request {
             Request::Ports => {
                 let mut all = remote::ports_here(&self.domain, &self.host);

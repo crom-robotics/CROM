@@ -481,6 +481,31 @@ pub mod wire {
     use super::{ComponentPorts, PortKind, PortView, Remapped};
     use std::time::Duration;
 
+    /// The version of the requests to a daemon (D-125 (7)): internal to one installation,
+    /// written first in each request (`v1\t...`), so that a `crom` and a `cromd` that do not
+    /// match say why instead of misreading each other.
+    pub const VERSION: u32 = 1;
+
+    /// The version a request text says it is, if it says one.
+    pub fn version_of(text: &str) -> Option<u32> {
+        text.strip_prefix('v')?.split('\t').next()?.parse().ok()
+    }
+
+    /// Why a daemon cannot read `text`, for whoever sent it.
+    pub fn refusal(text: &str) -> String {
+        match version_of(text) {
+            Some(v) if v != VERSION => format!(
+                "the request is of version {v} of the mailbox and this cromd speaks version {VERSION}: crom and \
+                 cromd come from different installations"
+            ),
+            None => format!(
+                "a request without a version (this cromd speaks version {VERSION}): crom and cromd come from \
+                 different installations"
+            ),
+            Some(_) => format!("not a request: {text:?}"),
+        }
+    }
+
     /// What is asked.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Request {
@@ -543,6 +568,10 @@ pub mod wire {
     impl Request {
         /// As it travels: one line, fields by tabs.
         pub fn text(&self) -> String {
+            format!("v{VERSION}\t{}", self.body())
+        }
+
+        fn body(&self) -> String {
             match self {
                 Request::Ports => "ports".to_string(),
                 Request::Pictures => "pictures".to_string(),
@@ -572,6 +601,7 @@ pub mod wire {
 
         /// What `text` asks; `None` if it is not a request.
         pub fn parse(text: &str) -> Option<Request> {
+            let text = text.strip_prefix(&format!("v{VERSION}\t"))?;
             let f: Vec<&str> = text.split('\t').collect();
             let machine = |m: &str| (!m.is_empty()).then(|| m.to_string());
             let duration = |n: &str| n.parse::<u64>().ok().map(Duration::from_nanos);
@@ -700,8 +730,19 @@ pub mod wire {
                 assert_eq!(Request::parse(&r.text()), Some(r.clone()), "{}", r.text());
             }
             for bad in ["", "ports\tx", "remap\t\t/l\tx\t1\t", "remap\t\t/l\t0\t1\ta=b", "reset\t\t/l", "fly"] {
-                assert_eq!(Request::parse(bad), None, "{bad:?}");
+                assert_eq!(Request::parse(&format!("v1\t{bad}")), None, "{bad:?}");
             }
+            // Of another version, or of none: not read, and the daemon says why.
+            assert!(Request::Ports.text().starts_with("v1\t"));
+            assert_eq!(Request::parse("ports"), None, "no version");
+            assert_eq!(Request::parse("v2\tports"), None, "another version");
+            assert_eq!(
+                (version_of("v2\tports"), version_of("ports"), version_of("v1\tports")),
+                (Some(2), None, Some(1))
+            );
+            assert!(refusal("v2\tports").contains("version 2 of the mailbox and this cromd speaks version 1"));
+            assert!(refusal("ports").contains("without a version"));
+            assert!(refusal("v1\tfly").starts_with("not a request"));
             let ports = vec![
                 ComponentPorts {
                     machine: "a".into(),

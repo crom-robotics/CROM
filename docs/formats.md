@@ -68,6 +68,14 @@ memory), so a domain runs one version of them, as it runs one version of the sto
 The history of the modes (`.modes.log`) and the refusals of a seal (`sealed.refused`) are
 journals of escaped lines without a header, of which the last ones are kept.
 
+The mailbox of the daemon (`.cromd.mailbox`) carries what the tools and the programs ask
+of `cromd`, and what one `cromd` asks of another: `ports`, `pictures`, `trace`, `remap`,
+`reset`, `modes` and `mode`. It is internal to one installation, not an interface: a
+program asks through the API that wraps it (`crom::remote`, the modes, the view of the
+system, and their C functions). Each request starts with its version (`v1`); a `cromd` that
+gets another one, or none, answers why it cannot read it (a `crom` and a `cromd` of
+different installations) instead of misreading it.
+
 ## Between machines: only additions
 
 What crosses the network is the protocol of `rmw_zenoh`, which ROS 2 nodes speak too. CROM
