@@ -127,9 +127,13 @@ fn run() -> Result<(), String> {
     let err = |e: crom::Error| e.to_string();
     let started = Instant::now();
     let mut c = match workload.kind {
-        Kind::Image => {
-            collect(component.connect_in_with::<Image>(&topic, options).map_err(err)?, zero_copy, warmup, idle, timeout)?
-        }
+        Kind::Image => collect(
+            component.connect_in_with::<Image>(&topic, options).map_err(err)?,
+            zero_copy,
+            warmup,
+            idle,
+            timeout,
+        )?,
         Kind::Cloud => collect(
             component.connect_in_with::<PointCloud2>(&topic, options).map_err(err)?,
             zero_copy,

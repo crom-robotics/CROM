@@ -78,11 +78,16 @@ machine, traces, modes, rewiring) escapes its fields as the texts between proces
 
 ## The C interface
 
-A program of C, C++, Python or Ada is built for one version of the interface
-(`CROM_ABI_VERSION`), and refuses a library of another one when it loads it.
+A program of C, C++, Python, Ada or TypeScript is built for one version of the interface
+(`CROM_ABI_VERSION`), and refuses a library of another one when it loads it. The newest
+version always has its line here: a test of `crom-sys` compares it with the header.
 
 | ABI | What changed |
 |---|---|
+| 27 | starting and stopping a program (D-129): `crom_init`, `crom_ok`, `crom_shutdown`, `crom_why`; `crom_shutdown_requested`, `crom_shutdown_request` and `crom_shutdown_take_signals` are gone |
+| 26 | the clock of the domain from outside: `crom_clock_pin`, `crom_clock_pinned`, `crom_clock_restart` |
+| 25 | installed types: `crom_type_definition`, `crom_types_installed` |
+| 24 | what `crom` says of a domain: `crom_system_view`, `crom_system_watch_create`, `_look`, `_destroy` |
 | 23 | `char ** error` last in `crom_asked_wait` too |
 | 22 | `char ** error` last in the calls that wait (`crom_client_ask`, `crom_action_client_ask`, `crom_mode_request_wait`, `crom_bridge_next`) |
 | 17 | `crom_options_t.integrity` (signed messages) |

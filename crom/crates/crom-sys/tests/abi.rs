@@ -647,6 +647,23 @@ fn type_descriptions() {
 }
 
 #[test]
+fn the_newest_interface_has_its_line_in_the_formats_document() {
+    // docs/formats.md says what changed in each version; a raise without its line is caught.
+    let doc = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/formats.md");
+    let Ok(text) = std::fs::read_to_string(&doc) else {
+        // Built from the installed sources, without the documents: nothing to compare.
+        return;
+    };
+    let newest = text
+        .lines()
+        .skip_while(|l| !l.starts_with("| ABI |"))
+        .take_while(|l| l.starts_with('|'))
+        .filter_map(|l| l.strip_prefix("| ")?.split(' ').next()?.parse::<u32>().ok())
+        .max();
+    assert_eq!(newest, Some(ABI_VERSION), "docs/formats.md: the newest ABI is not {ABI_VERSION}");
+}
+
+#[test]
 fn installed_types_and_their_definitions() {
     let text_of = |p: *mut c_char| {
         let t = unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_string();
