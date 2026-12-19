@@ -2465,3 +2465,18 @@ def test_generic_ports_carry_the_bytes_of_any_type(domain):
     assert status_of(component.connect_generic, '/x', 'no_such_pkg/msg/Nothing') == crom.Status.TYPE
     assert status_of(component.connect_generic, '/typed', 'std_msgs/msg/Empty') == crom.Status.TYPE_MISMATCH
     assert not raw_in.wait(0.05), 'nothing new'
+
+
+def test_installed_types_and_their_definitions():
+    text = crom.type_definition('std_msgs/msg/Header')
+    assert 'string frame_id' in text and 'MSG: builtin_interfaces/Time' in text
+    for bad, status in (('std_msgs/msg/NoSuchType', crom.Status.TYPE), ('not a type', crom.Status.TYPE),
+                        ('std_srvs/srv/SetBool_Request', crom.Status.ARGUMENT), (3, crom.Status.ARGUMENT),
+                        ('a\0b', crom.Status.ARGUMENT)):
+        assert status_of(crom.type_definition, bad) == status, bad
+    installed = crom.installed_types()
+    assert installed['version'] == 1
+    assert 'std_srvs/srv/SetBool' in installed['interfaces']
+    assert 'std_srvs/srv/SetBool' not in installed['types'], 'a whole service is no type'
+    assert {'std_msgs/msg/Header', 'std_srvs/srv/SetBool_Request'} <= set(installed['types'])
+    assert installed['types'] == sorted(installed['types'])

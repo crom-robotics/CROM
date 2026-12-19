@@ -2198,6 +2198,28 @@ inline void request_shutdown() {crom_shutdown_request();}
 /// Forgets the request, for a program that handled it and goes on.
 inline void clear_shutdown() {crom_shutdown_clear();}
 
+/// The text of an installed message type and of the types it contains, as ROS 2 bags keep
+/// it (D-125). Throws if it is not installed.
+inline std::string type_definition(const std::string & ros_type)
+{
+  char * text = nullptr;
+  detail::check(crom_type_definition(ros_type.c_str(), &text));
+  std::string said(text);
+  crom_string_free(text);
+  return said;
+}
+
+/// What is installed, as JSON (D-125): {"version":1,"interfaces":[...],"types":[...]},
+/// sorted; types are what a topic can carry.
+inline std::string installed_types()
+{
+  char * json = nullptr;
+  detail::check(crom_types_installed(&json));
+  std::string said(json);
+  crom_string_free(json);
+  return said;
+}
+
 /// A rigid transform between two frames: a rotation, then a translation.
 struct Transform
 {

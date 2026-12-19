@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 24u
+#define CROM_ABI_VERSION 25u
 
 /* Every wait of this interface (`timeout_ns`, `wait_ns`) is from 0 (do not wait) to
  * CROM_WAIT_FOREVER (no limit); a negative one is CROM_ERR_ARGUMENT, never "do not wait". */
@@ -245,6 +245,16 @@ crom_status_t crom_type_description(crom_component_t * component, const char * r
  * contains, as JSON text: what a language that builds its message classes at run time
  * needs. Free it with crom_string_free(). */
 crom_status_t crom_describe_type(const char * ros_type, char ** json);
+
+/* The text of an installed message type and of every type it contains, as ROS 2 bags keep
+ * it (D-125). CROM_ERR_TYPE if it is not installed; CROM_ERR_ARGUMENT for a part of a
+ * service or action, which has no text of its own. Free it with crom_string_free(). */
+crom_status_t crom_type_definition(const char * ros_type, char ** text);
+
+/* What is installed in the environment, as JSON: {"version":1,"interfaces":[...],
+ * "types":[...]}, each sorted; types are the messages and the parts of services and
+ * actions. Free it with crom_string_free(). */
+crom_status_t crom_types_installed(char ** json);
 
 /* The one rule for the text of a CDR string, for the codecs of every language: UTF-8
  * without NUL, else CROM_ERR_MESSAGE and crom_last_error() says which. `*characters` (when

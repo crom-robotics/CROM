@@ -27,6 +27,20 @@ package body Crom.Glue is
       return Interfaces.C.To_C (Text);
    end To_C;
 
+   function Taken (P : Interfaces.C.Strings.chars_ptr) return String is
+      use type Interfaces.C.Strings.chars_ptr;
+   begin
+      if P = Interfaces.C.Strings.Null_Ptr then
+         return "";
+      end if;
+      declare
+         Said : constant String := Interfaces.C.Strings.Value (P);
+      begin
+         Crom.C.String_Free (P);
+         return Said;
+      end;
+   end Taken;
+
    function To_C (Opt : Options) return Crom.C.Options is
    begin
       return

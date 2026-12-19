@@ -3013,3 +3013,15 @@ TEST(Activities, of_the_process_without_a_component)
   unsetenv("ROS_DOMAIN_ID");
   unsetenv("CROM_AUTOSTART");
 }
+
+TEST(Types, installed_and_their_definitions)
+{
+  const std::string text = crom::type_definition("std_msgs/msg/Header");
+  EXPECT_NE(text.find("string frame_id"), std::string::npos) << text;
+  EXPECT_NE(text.find("MSG: builtin_interfaces/Time"), std::string::npos) << text;
+  EXPECT_EQ(status_of([] {crom::type_definition("std_msgs/msg/NoSuchType");}), crom::Status::Type);
+  EXPECT_EQ(status_of([] {crom::type_definition("std_srvs/srv/SetBool_Request");}), crom::Status::Argument);
+  const std::string json = crom::installed_types();
+  EXPECT_EQ(json.rfind("{\"version\":1,", 0), 0u) << json;
+  EXPECT_NE(json.find("\"std_srvs/srv/SetBool_Request\""), std::string::npos);
+}

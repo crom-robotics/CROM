@@ -28,6 +28,13 @@ private with System;
 
 package Crom.Generic_Topics is
 
+   --  The text of an installed message type and of the types it contains, as ROS 2 bags
+   --  keep it. Type_Error if it is not installed.
+   function Type_Definition (Type_Name : String) return String;
+
+   --  What is installed, as JSON: {"version":1,"interfaces":[...],"types":[...]}, sorted.
+   function Installed_Types return String;
+
    type Generic_Input is new Ada.Finalization.Limited_Controlled with private;
 
    --  Reads Topic, of type Type_Name ("nav_msgs/msg/Odometry"). It does not need to exist yet.

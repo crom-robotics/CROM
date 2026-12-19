@@ -19,7 +19,30 @@ import { Codec, codecs, type ConstantsOf, type MessageOf, type TypeDescription }
 import { check, lib, taken, text } from './lib.ts';
 
 const describeType = lib.func('int crom_describe_type(const char *, _Out_ void **)');
+const definitionOf = lib.func('int crom_type_definition(const char *, _Out_ void **)');
+const typesInstalled = lib.func('int crom_types_installed(_Out_ void **)');
 const known = new Map<string, Codec>();
+
+/** What is installed: whole interfaces, and the types a topic can carry, each sorted. */
+export interface InstalledTypes {
+  version: number;
+  interfaces: string[];
+  types: string[];
+}
+
+/** The text of an installed message type and of the types it contains, as ROS 2 bags keep it. */
+export function typeDefinition(rosType: string): string {
+  const out: unknown[] = [null];
+  check(definitionOf(text(rosType, 'the type'), out));
+  return taken(out[0]);
+}
+
+/** What is installed in the environment. */
+export function installedTypes(): InstalledTypes {
+  const out: unknown[] = [null];
+  check(typesInstalled(out));
+  return JSON.parse(taken(out[0])) as InstalledTypes;
+}
 
 /** The description of an installed type, as JSON text (what a browser is sent). */
 export function describe(rosType: string): TypeDescription {

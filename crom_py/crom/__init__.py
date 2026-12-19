@@ -61,7 +61,7 @@ __all__ = [
     'SharedReader', 'SharedWriter',
     'shutdown_requested', 'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket',
     'Transform',
-    'action', 'activity', 'message', 'now', 'service',
+    'action', 'activity', 'installed_types', 'message', 'now', 'service', 'type_definition',
 ]
 
 # Longest uninterrupted sleep inside the library, so that Ctrl-C is answered promptly.
@@ -2406,6 +2406,22 @@ class _Span:
 
     def __exit__(self, *_):
         self._trace(self._pointer, self._name, self._start, _lib.lib.crom_monotonic_ns())
+
+
+def type_definition(ros_type):
+    """The text of an installed message type and of the types it contains, as ROS 2 bags
+    keep it."""
+    pointer = ctypes.c_void_p()
+    _lib.check(_lib.lib.crom_type_definition(_lib.text(ros_type, 'the type'), ctypes.byref(pointer)))
+    return _lib.taken_text(pointer)
+
+
+def installed_types():
+    """What is installed: ``{'version': 1, 'interfaces': [...], 'types': [...]}``, sorted.
+    Interfaces are whole messages, services and actions; types, what a topic can carry."""
+    pointer = ctypes.c_void_p()
+    _lib.check(_lib.lib.crom_types_installed(ctypes.byref(pointer)))
+    return json.loads(_lib.taken_text(pointer))
 
 
 def shutdown_requested():

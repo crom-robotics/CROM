@@ -43,7 +43,9 @@ every field at its default, `encode` and `decode` turn it into CDR and back. 64-
 are `bigint`, byte arrays `Uint8Array`; a misspelled field, a value of another type or a
 number that does not fit is a `CromError` with `Status.Message`. `describe('package/msg/Name')`
 gives the description itself, as JSON: what a browser is sent to make the same codec with
-`codecs()` from `@crom/types`.
+`codecs()` from `@crom/types`. `typeDefinition('package/msg/Name')` is its text with the types
+it contains, as ROS 2 bags keep it, and `installedTypes()` what is installed
+(`{version, interfaces, types}`). Example: `type_info_ts`.
 
 ### Static types
 

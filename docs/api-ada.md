@@ -539,6 +539,11 @@ messages are CDR bytes with their header. `Set` refuses bytes that do not start 
 little-endian CDR header (`Argument_Error`). `Wait` sleeps until something new is there,
 outside a step. `raw_relay_ada` in `crom_examples` is a complete program.
 
+`Crom.Generic_Topics.Type_Definition ("sensor_msgs/msg/LaserScan")` is the text of an
+installed type with the types it contains, as ROS 2 bags keep it (`Type_Error` if it is not
+installed), and `Crom.Generic_Topics.Installed_Types` is what is installed, as JSON:
+`{"version":1,"interfaces":[...],"types":[...]}`. Example: `type_info_ada`.
+
 ## The system as `crom` sees it: `Crom.Manage.System_View`
 
 ```ada

@@ -140,7 +140,11 @@ crom::GenericIn in = component.connect_generic("/cmd_vel", "geometry_msgs/msg/Tw
 in.drain([](const std::uint8_t * data, std::size_t size, const crom::SampleInfo & info) {...});
 ```
 
-`crom_dds_bridge` is made of them.
+`crom_dds_bridge` is made of them. `crom::type_definition("sensor_msgs/msg/LaserScan")` is
+the text of an installed type with the types it contains, as ROS 2 bags keep it, and
+`crom::installed_types()` what is installed, as JSON
+(`{"version":1,"interfaces":[...],"types":[...]}`): what a recorder needs. Example:
+`type_info_cpp`.
 
 For an interface package of your own, or one that has no companion yet, one call does it
 (`crom_idl`):

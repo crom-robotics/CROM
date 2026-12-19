@@ -106,12 +106,7 @@ package body Crom.Manage is
    end Finalize;
 
    --  A text the library gave, taken and freed.
-   function Taken (P : Interfaces.C.Strings.chars_ptr) return String is
-      Said : constant String := To_String (Text (P));
-   begin
-      Crom.C.String_Free (P);
-      return Said;
-   end Taken;
+   function Taken (P : Interfaces.C.Strings.chars_ptr) return String renames Crom.Glue.Taken;
 
    function System_View (C : Component'Class; What : String; Argument : String := "") return String is
       Json  : aliased Interfaces.C.Strings.chars_ptr := Interfaces.C.Strings.Null_Ptr;

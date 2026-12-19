@@ -140,3 +140,30 @@ pub fn definition<S: Source>(registry: &mut Registry<S>, ros_type: &str) -> Stri
     }
     out
 }
+
+/// The definition of an installed message type, as [`definition`] gives it, from the
+/// share directories of the environment; an error if it is not installed or has no text
+/// of its own (a part of a service or action).
+pub fn installed_definition(ros_type: &str) -> Result<String, crate::Error> {
+    let mut registry = Registry::new(ShareDirs::from_env());
+    registry.spec(ros_type)?;
+    let text = definition(&mut registry, ros_type);
+    if text.is_empty() {
+        return Err(crate::Error::Argument(format!("{ros_type}: no .msg text (a part of a service or action)")));
+    }
+    Ok(text)
+}
+
+/// What is installed in the environment, as JSON: `interfaces` ([`installed_interfaces`])
+/// and `types` ([`installed_types`]), each sorted.
+pub fn installed_json() -> String {
+    use crate::system::json::Value;
+    let dirs = ShareDirs::from_env();
+    let list = |mut names: Vec<String>| {
+        names.sort();
+        names.dedup();
+        Value::List(names.into_iter().map(Value::Str).collect())
+    };
+    Value::answer(vec![("interfaces", list(installed_interfaces(&dirs))), ("types", list(installed_types(&dirs)))])
+        .line()
+}

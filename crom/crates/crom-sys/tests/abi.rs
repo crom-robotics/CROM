@@ -647,6 +647,49 @@ fn type_descriptions() {
 }
 
 #[test]
+fn installed_types_and_their_definitions() {
+    let text_of = |p: *mut c_char| {
+        let t = unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_string();
+        unsafe { crom_string_free(p) };
+        t
+    };
+    // The text of a message, with the types it contains after it, as bags keep it.
+    let ty = c("std_msgs/msg/Header");
+    let mut text: *mut c_char = null_mut();
+    assert_eq!(unsafe { crom_type_definition(ty.as_ptr(), &mut text) }, CROM_OK, "{}", last_error());
+    let text = text_of(text);
+    assert!(text.contains("string frame_id"), "{text}");
+    assert!(text.contains("MSG: builtin_interfaces/Time") && text.contains("int32 sec"), "{text}");
+    // Not installed, a part of a service, bad arguments: an error and a null answer.
+    let mut answer: *mut c_char = 1 as *mut c_char;
+    for (ty, status) in [
+        ("std_msgs/msg/NoSuchType", CROM_ERR_TYPE),
+        ("not a type", CROM_ERR_TYPE),
+        ("std_srvs/srv/SetBool_Request", CROM_ERR_ARGUMENT),
+    ] {
+        let ty = c(ty);
+        assert_eq!(unsafe { crom_type_definition(ty.as_ptr(), &mut answer) }, status, "{}", last_error());
+        assert!(answer.is_null());
+    }
+    unsafe {
+        assert_eq!(crom_type_definition(null(), &mut answer), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_type_definition(ty.as_ptr(), null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_types_installed(null_mut()), CROM_ERR_ARGUMENT);
+    }
+
+    // What is installed: whole interfaces, and every message-like type, sorted.
+    let mut json: *mut c_char = null_mut();
+    assert_eq!(unsafe { crom_types_installed(&mut json) }, CROM_OK, "{}", last_error());
+    let json = text_of(json);
+    assert!(json.starts_with("{\"version\":1,\"interfaces\":["), "{json}");
+    for name in ["\"std_msgs/msg/Header\"", "\"std_srvs/srv/SetBool\"", "\"std_srvs/srv/SetBool_Request\""] {
+        assert!(json.contains(name), "{name} missing");
+    }
+    let types = &json[json.find("\"types\"").unwrap()..];
+    assert!(!types.contains("\"std_srvs/srv/SetBool\""), "a whole service is not a type");
+}
+
+#[test]
 fn handles_outlive_their_component_and_work_across_threads() {
     let t = TestDir::new();
     let component = t.component("node");

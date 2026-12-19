@@ -20,7 +20,7 @@ import assert = require('node:assert/strict');
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CromError, Status, codecs } from '@crom/types';
-import { describe, message } from '@crom/node';
+import { describe, installedTypes, message, typeDefinition } from '@crom/node';
 
 function fixtures(): string {
   const prefixes = (process.env['AMENT_PREFIX_PATH'] ?? '').split(':').filter((p) => p !== '');
@@ -93,4 +93,26 @@ test('a message has its fields, its defaults and its constants, and refuses what
     assert.throws(() => Header.decode(junk), isMessageError);
   }
   assert.throws(() => message('nope/msg/Nope'), (e) => e instanceof CromError && e.status === Status.Type);
+});
+
+test('what is installed, and the text of a type as bags keep it', () => {
+  const text = typeDefinition('std_msgs/msg/Header');
+  assert.ok(text.includes('string frame_id') && text.includes('MSG: builtin_interfaces/Time'), text);
+  const status = (t: string) => {
+    try {
+      typeDefinition(t);
+    } catch (e) {
+      return e instanceof CromError ? e.status : undefined;
+    }
+    return undefined;
+  };
+  assert.equal(status('std_msgs/msg/NoSuchType'), Status.Type);
+  assert.equal(status('std_srvs/srv/SetBool_Request'), Status.Argument);
+  assert.equal(status('a\0b'), Status.Argument);
+  const installed = installedTypes();
+  assert.equal(installed.version, 1);
+  assert.ok(installed.interfaces.includes('std_srvs/srv/SetBool'));
+  assert.ok(!installed.types.includes('std_srvs/srv/SetBool'), 'a whole service is no type');
+  assert.ok(installed.types.includes('std_msgs/msg/Header') && installed.types.includes('std_srvs/srv/SetBool_Request'));
+  assert.deepEqual(installed.types, [...installed.types].sort());
 });

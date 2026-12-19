@@ -481,6 +481,13 @@ private package Crom.C is
       return int
      with Import, Convention => C, External_Name => "crom_system_view";
 
+   --  Installed types (D-125).
+   function Type_Definition (Ros_Type : char_array; Text : access Strings.chars_ptr) return int
+     with Import, Convention => C, External_Name => "crom_type_definition";
+
+   function Types_Installed (Json : access Strings.chars_ptr) return int
+     with Import, Convention => C, External_Name => "crom_types_installed";
+
    function System_Watch_Create (Component : System.Address; Watch : access System.Address) return int
      with Import, Convention => C, External_Name => "crom_system_watch_create";
 

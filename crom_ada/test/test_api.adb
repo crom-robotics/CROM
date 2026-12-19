@@ -1948,6 +1948,25 @@ procedure Test_Api is
       end;
    end Generic_Ports_Carry_Bytes;
 
+   procedure Installed_Types_And_Definitions is
+      use Ada.Strings.Fixed;
+      Text : constant String := Crom.Generic_Topics.Type_Definition ("std_msgs/msg/Header");
+      Json : constant String := Crom.Generic_Topics.Installed_Types;
+   begin
+      Check (Index (Text, "string frame_id") > 0 and then Index (Text, "MSG: builtin_interfaces/Time") > 0, "text");
+      Check (Index (Json, """std_srvs/srv/SetBool_Request""") > 0, "installed");
+      begin
+         Check (Crom.Generic_Topics.Type_Definition ("std_msgs/msg/NoSuchType") = "", "not installed");
+      exception
+         when Crom.Type_Error => null;
+      end;
+      begin
+         Check (Crom.Generic_Topics.Type_Definition ("std_srvs/srv/SetBool_Request") = "", "a part");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end Installed_Types_And_Definitions;
+
    Refused : Natural := 0 with Atomic;
 
    type Writes_Its_Own is new Crom.Activities.Step_Handler with null record;
@@ -2406,6 +2425,7 @@ procedure Test_Api is
    procedure T35 is new Test (Actions_Say_What_They_Cannot_Do);
    procedure T36 is new Test (The_Answers_Of_Crom);
    procedure T37 is new Test (Generic_Ports_Carry_Bytes);
+   procedure T38 is new Test (Installed_Types_And_Definitions);
 
    procedure T23 is new Test (Activities_Sequences_Shared_Values_And_Mailboxes);
    procedure T24 is new Test (Outputs_Belong_To_Their_Activity_And_Exceptions_Leave_Run);
@@ -2555,6 +2575,7 @@ begin
    T35 ("actions say what they cannot do");
    T36 ("the answers of crom, as their json");
    T37 ("generic ports carry bytes");
+   T38 ("installed types and their definitions");
    Ada.Directories.Delete_Tree (To_String (Root));
    if Failures = 0 then
       Ada.Text_IO.Put_Line ("ok");

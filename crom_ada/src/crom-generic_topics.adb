@@ -13,6 +13,7 @@
 --  limitations under the License.
 
 with Interfaces.C;
+with Interfaces.C.Strings;
 with Crom.C;
 with Crom.Glue;
 
@@ -24,6 +25,20 @@ package body Crom.Generic_Topics is
    use type Ada.Streams.Stream_Element_Offset;
 
    function To_C (Text : String; What : String) return Interfaces.C.char_array renames Crom.Glue.To_C;
+   function Type_Definition (Type_Name : String) return String is
+      Text : aliased Interfaces.C.Strings.chars_ptr := Interfaces.C.Strings.Null_Ptr;
+   begin
+      Check (Integer (Crom.C.Type_Definition (To_C (Type_Name, "the type"), Text'Access)));
+      return Crom.Glue.Taken (Text);
+   end Type_Definition;
+
+   function Installed_Types return String is
+      Json : aliased Interfaces.C.Strings.chars_ptr := Interfaces.C.Strings.Null_Ptr;
+   begin
+      Check (Integer (Crom.C.Types_Installed (Json'Access)));
+      return Crom.Glue.Taken (Json);
+   end Installed_Types;
+
    function Checked (Handle : System.Address; What : String) return System.Address renames Crom.Glue.Checked;
 
    procedure Connect

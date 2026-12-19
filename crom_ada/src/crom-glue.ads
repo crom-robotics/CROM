@@ -17,6 +17,7 @@
 
 with Ada.Streams;
 with Interfaces.C;
+with Interfaces.C.Strings;
 with System;
 with Crom.C;
 with Crom.CDR;
@@ -28,6 +29,9 @@ private package Crom.Glue is
 
    --  The options of a connection, as the C interface takes them.
    function To_C (Opt : Options) return Crom.C.Options;
+
+   --  A text the library gave, freed here; "" for none.
+   function Taken (P : Interfaces.C.Strings.chars_ptr) return String;
 
    --  Handle, or Argument_Error if it was never made or was closed.
    function Checked (Handle : System.Address; What : String) return System.Address;

@@ -737,6 +737,9 @@ What `crom topic echo`, `crom bag` and the completion of names use: the types in
 text of a definition with the types it contains (what MCAP keeps), and a message as `ros2
 topic echo` prints it. The registry reads the installed definitions, or others
 (`MemorySource`). Its hash and fields are in `crom::describe_type`.
+`installed_definition(type)` and `installed_json()` do the same from the environment
+alone, and are what the other languages get. `type_info` in `crom_examples` is a complete
+program.
 
 ## The shared memory of a domain: `crom::inspect`
 

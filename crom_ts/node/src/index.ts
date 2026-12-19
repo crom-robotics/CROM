@@ -31,7 +31,8 @@ export type {
   Services,
 } from '@crom/types';
 export { ABI_VERSION } from './lib.ts';
-export { describe, message } from './messages.ts';
+export { describe, installedTypes, message, typeDefinition } from './messages.ts';
+export type { InstalledTypes } from './messages.ts';
 export { Component, Cycle, Input, Output, LAYOUT, now, run } from './component.ts';
 export type { RunOptions, RunReport, State, Transition } from './component.ts';
 export { Client, Server } from './service.ts';

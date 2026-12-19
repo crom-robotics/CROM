@@ -48,7 +48,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 24;
+pub const ABI_VERSION: u32 = 25;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -749,6 +749,34 @@ pub unsafe extern "C" fn crom_describe_type(ros_type: *const c_char, json: *mut 
         let (mut json, ros_type) = unsafe { (out(json, "json")?, text(ros_type, "type")?) };
         let description = crom::describe_type(ros_type)?;
         let c = CString::new(description).map_err(|_| Fail(CROM_ERR_TYPE, "description contains NUL".into()))?;
+        json.put(c.into_raw());
+        Ok(())
+    })
+}
+
+/// The text of an installed message type and of the types it contains, as `ros2 bag`
+/// keeps it (D-125).
+#[no_mangle]
+pub unsafe extern "C" fn crom_type_definition(ros_type: *const c_char, text_out: *mut *mut c_char) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a NUL-terminated text and a writable `text_out`.
+        let (mut text_out, ros_type) = unsafe { (out(text_out, "text")?, text(ros_type, "type")?) };
+        text_out.put(std::ptr::null_mut());
+        let definition = crom::types::installed_definition(ros_type)?;
+        let c = CString::new(definition).map_err(|_| Fail(CROM_ERR_TYPE, "definition contains NUL".into()))?;
+        text_out.put(c.into_raw());
+        Ok(())
+    })
+}
+
+/// The installed interfaces and message types, as JSON (D-125).
+#[no_mangle]
+pub unsafe extern "C" fn crom_types_installed(json: *mut *mut c_char) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a writable `json`.
+        let mut json = unsafe { out(json, "json")? };
+        let c = CString::new(crom::types::installed_json())
+            .map_err(|_| Fail(CROM_ERR_IO, "a name with a NUL in it".into()))?;
         json.put(c.into_raw());
         Ok(())
     })

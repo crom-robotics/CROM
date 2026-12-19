@@ -13,11 +13,12 @@
 # raised 2026-12-17: D-123 (fmrico OK 2026-12-17): 12 functions of the C interface to see and ask other components (crom_observe_*, crom_topic_watch_*, crom_manager_*, crom_asked_*)
 # raised 2026-12-18: D-120 bridge (fmrico OK 2026-12-17 for about 10; it is 12): crom_bridge_start/next/done/stop/destroy and the Send of its ports, so that no thread of CROM calls JavaScript
 # raised 2026-12-18: D-125 (2): crom_system_view and crom_system_watch_create/look/destroy, the answers of crom to C as their --json (fmrico approved 454 -> 462, 2026-12-18)
+# raised 2026-12-19: D-125 step 3: crom_type_definition and crom_types_installed in C (approved by fmrico 2026-12-19)
 crom 0
 crom-cli 0
 crom-core 0
 cromd 0
 crom-idl 0
 crom-shm 59
-crom-sys 462
+crom-sys 466
 crom-zenoh 54

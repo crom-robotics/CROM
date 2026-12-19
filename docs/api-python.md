@@ -562,6 +562,15 @@ For a bridge or a recorder: any type installed, without a class for it. `set` re
 do not start with a little-endian CDR header. `wait(timeout)` sleeps until something new is
 there, outside a step. `raw_relay_py` in `crom_examples` is a complete program.
 
+```python
+text = crom.type_definition('sensor_msgs/msg/LaserScan')   # as ROS 2 bags keep it
+installed = crom.installed_types()   # {'version': 1, 'interfaces': [...], 'types': [...]}
+```
+
+The types installed and the text of one, with the types it contains (what MCAP keeps):
+what a recorder needs. A type not installed is `crom.Status.TYPE`; a part of a service or
+action has no text of its own (`crom.Status.ARGUMENT`). Example: `type_info_py`.
+
 ## The system as `crom` sees it
 
 ```python
