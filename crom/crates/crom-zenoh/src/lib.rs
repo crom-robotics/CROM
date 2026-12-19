@@ -22,6 +22,19 @@
 //! `libzenohc`, the library ROS ships in `zenoh_cpp_vendor`: the same Zenoh
 //! version `rmw_zenoh` uses in that distribution.
 
+// No panic outside tests (Aud-13): what would be an invariant is written so that it cannot
+// fail, or is an error; the few allowed say why (docs/api-rust.md, Panics).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(unsafe_code)]
 

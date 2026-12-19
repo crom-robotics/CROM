@@ -19,6 +19,19 @@
 //! panic never unwinds into foreign code, and a failed call leaves its output
 //! arguments untouched.
 
+// No panic outside tests (Aud-13): what would be an invariant is written so that it cannot
+// fail, or is an error; the few allowed say why (docs/api-rust.md, Panics).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![allow(non_camel_case_types)]
 // Every function here is the documented C interface: its safety contract is the header's.

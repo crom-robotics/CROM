@@ -231,8 +231,8 @@ impl EndpointRecord {
             }
         }
         let get = |key: &str| -> Result<&str, RecordError> {
-            let i = KEYS.iter().position(|k| *k == key).expect("known key");
-            values[i].ok_or_else(|| RecordError(format!("missing key '{key}'")))
+            let at = KEYS.iter().position(|k| *k == key);
+            at.and_then(|i| values[i]).ok_or_else(|| RecordError(format!("missing key '{key}'")))
         };
         let number = |key: &str| -> Result<u64, RecordError> {
             let v = get(key)?;

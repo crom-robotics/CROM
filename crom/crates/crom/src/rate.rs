@@ -27,11 +27,15 @@ pub struct Rate {
 impl Rate {
     /// A rate of `hz` cycles per second. Panics if `hz` is not a positive finite number
     /// (see [`Rate::try_new`]).
+    // Documented: a literal rate that is not one is a mistake of the code; try_new for the rest.
+    #[allow(clippy::panic)]
     pub fn new(hz: f64) -> Self {
         Self::try_new(hz).unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// A rate given by its period. Panics on a zero period (see [`Rate::try_from_period`]).
+    // Documented: a literal period that is not one is a mistake of the code; try_from_period otherwise.
+    #[allow(clippy::panic)]
     pub fn from_period(period: Duration) -> Self {
         Self::try_from_period(period).unwrap_or_else(|e| panic!("{e}"))
     }

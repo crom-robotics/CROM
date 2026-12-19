@@ -326,7 +326,8 @@ pub fn run(domain: &Domain, all: bool) -> Result<(), String> {
                 views.remove(0);
             }
         }
-        let now = views.last().expect("a view");
+        // One was taken before the loop and they are only ever trimmed to two.
+        let Some(now) = views.last() else { break };
         let before = if views.len() > 1 { views.first() } else { None };
         let (model, layout) = map(before, now, state.all, &state.filter);
         // A choice that is gone is forgotten.

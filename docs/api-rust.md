@@ -77,6 +77,18 @@ println!("stopped: {}", crom::why().map(|w| w.to_string()).unwrap_or_default());
 **Errors** are values (`Result<_, crom::Error>`): `main` returns one, and `?` takes it out.
 Rust says it as `Error: ...` with code 1; there is nothing to hook.
 
+**Panics.** CROM does not panic on what it is given, or on what it finds: anything that can go
+wrong is an `Error`, and what would be an internal invariant is written so that it cannot
+fail. The CI checks it (no `unwrap`, `expect`, `panic!` or `unreachable!` outside tests).
+The exceptions are said where they are: `Rate::new` and `Rate::from_period` panic on a rate
+that is not one, written in the code (`try_new` and `try_from_period` for one that comes
+from outside), and `crom::testing` fails as assertions do. A panic in your own code is
+yours, as in any Rust program, with two places where CROM catches it: in the code of a
+transition of the life cycle, which then fails with the panic as its cause (the component
+does not change state), and at the C interface, which no panic crosses (the other
+languages get an error). In an activity that panics, the others of its run are told and
+end. CROM is not built with `panic = "abort"`, so that these catches can work.
+
 ## Building
 
 A ROS 2 package with Rust programs is built by colcon through CMake, against the crates the

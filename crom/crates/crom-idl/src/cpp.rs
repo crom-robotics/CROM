@@ -246,14 +246,19 @@ pub fn ros_header_path(full_name: &str) -> Result<String, Error> {
 
 // `::crom::<package>::<kind>::<Name>` (D-93): the name of ROS 2, inside `crom`.
 fn cpp_name(full_name: &str) -> String {
-    let t = TypeName::parse(full_name).expect("names come from the registry");
-    format!("::crom::{}::{}::{}", t.package, t.kind.as_str(), t.name)
+    // Names come from the registry, which parsed them: the other way is only for its form.
+    match TypeName::parse(full_name) {
+        Ok(t) => format!("::crom::{}::{}::{}", t.package, t.kind.as_str(), t.name),
+        Err(_) => format!("::crom::{}", full_name.replace('/', "::")),
+    }
 }
 
 // `::<package>::<kind>::<Name>`: the type of ROS 2 (rosidl) with the same name.
 fn ros_name(full_name: &str) -> String {
-    let t = TypeName::parse(full_name).expect("names come from the registry");
-    format!("::{}::{}::{}", t.package, t.kind.as_str(), t.name)
+    match TypeName::parse(full_name) {
+        Ok(t) => format!("::{}::{}::{}", t.package, t.kind.as_str(), t.name),
+        Err(_) => format!("::{}", full_name.replace('/', "::")),
+    }
 }
 
 struct Generator {

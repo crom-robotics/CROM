@@ -139,7 +139,8 @@ impl Clocks {
         // is apart, it is that clock that changed (it was set).
         let agrees =
             own.is_some_and(|k| self.clocks.get(&k).is_some_and(|c| (measured - c.applied).abs() <= SAME_SOURCE_NS));
-        let p = self.publishers.get_mut(&gid).expect("just inserted");
+        // It was put there above; entry() says so without a way to fail.
+        let p = self.publishers.entry(gid).or_default();
         p.apart_since = if agrees || own.is_none() { None } else { Some(p.apart_since.unwrap_or(second)) };
         let stays = own.is_some() && p.apart_since.map_or(agrees, |since| second - since < APART_SECONDS);
         let clock = match own {

@@ -2764,10 +2764,8 @@ impl<'a> Sequence<'a> {
         let make = stage_maker(component, name.clone(), ports, managed, on_event);
         let make: MakeStage<'a> = Box::new(move |schedule, setup| Ok(make(schedule, setup)? as Box<dyn Stage + 'a>));
         self.stages.push((name, StageSetup::default(), make));
-        match self.stages.last_mut() {
-            Some((_, setup, _)) => Ok(setup),
-            None => unreachable!("a stage was just pushed"),
-        }
+        let last = self.stages.len() - 1;
+        Ok(&mut self.stages[last].1)
     }
 
     /// Adds a stage made of `cycle`, which the caller made for its component (the

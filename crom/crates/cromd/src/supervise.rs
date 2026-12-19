@@ -237,7 +237,7 @@ impl Keeper {
                     if let Some(pulse) = &self.pulse {
                         pulse.done();
                     }
-                    let watch = self.watches.get_mut(&component).expect("looked at above");
+                    let Some(watch) = self.watches.get_mut(&component) else { continue };
                     match restored {
                         Ok(()) => {
                             let (n, p) = (watch.restarts(Instant::now()), watch.policy());

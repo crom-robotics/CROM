@@ -66,8 +66,10 @@ impl Inner {
         })
     }
 
-    fn buffer(&self, idx: u32) -> &Words {
-        self.buffers[idx as usize].get().expect("a buffer is made before the writer or a reader can use it")
+    // A buffer is made before the writer or a reader can use it: `None` would be a bug, and
+    // is an error, not a panic (Aud-13).
+    fn buffer(&self, idx: u32) -> Option<&Words> {
+        self.buffers.get(idx as usize)?.get()
     }
 
     fn seq(&self) -> u64 {
@@ -105,10 +107,11 @@ impl Inner {
         let readers = usize::try_from(self.readers.load(SeqCst)).unwrap_or(MAX_READERS).min(MAX_READERS);
         let latest = protocol::idx_of(self.latest.load(SeqCst));
         let mut busy = [0u64; protocol::busy_words(BUFFERS as u32)];
+        // readers + 2 buffers always leave one free (wait-free); if not, an error says it.
         let idx = protocol::pick_free(readers as u32 + 2, latest, self.hazards[..readers].iter(), &mut busy)
-            .expect("readers + 2 buffers always leave one free");
+            .ok_or(Error::Shm(crom_shm::Error::NoFreeBuffer))?;
         // Neither the latest nor pinned: nobody reads it until it is published.
-        self.buffer(idx).write(bytes);
+        self.buffer(idx).ok_or(Error::Shm(crom_shm::Error::NoFreeBuffer))?.write(bytes);
         protocol::publish(&self.latest, seq, idx);
         Ok(())
     }
@@ -118,9 +121,9 @@ impl Inner {
         let hazard = &self.hazards[slot];
         let word = protocol::pin(&self.latest, hazard)?;
         // Pinned: the writer does not touch it until it is let go.
-        self.buffer(protocol::idx_of(word)).read_into(out);
+        let read = self.buffer(protocol::idx_of(word)).map(|buffer| buffer.read_into(out));
         protocol::unpin(hazard);
-        Some(protocol::seq_of(word))
+        read.map(|()| protocol::seq_of(word))
     }
 }
 

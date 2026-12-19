@@ -100,6 +100,8 @@ fn at(value: &Value, shape: &Shape, path: &str) -> Result<(), String> {
 
 /// The line that says `value`. In a debug build, an answer that has not got its shape is a
 /// bug of this crate: it stops there, so that every test of the command finds it.
+// Only in a debug build: a bug of this crate, found by its tests.
+#[allow(clippy::panic)]
 pub fn say(shape: &Shape, value: &Value) -> String {
     if cfg!(debug_assertions) {
         if let Err(why) = check(value, shape) {

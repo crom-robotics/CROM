@@ -324,10 +324,8 @@ impl<'a> Loop<'a> {
         let make: MakeSendStage<'a> =
             Box::new(move |schedule, setup| Ok(make(schedule, setup)? as Box<dyn Stage + Send + 'a>));
         self.stages.push((name, StageSetup::default(), make));
-        match self.stages.last_mut() {
-            Some((_, setup, _)) => Ok(setup),
-            None => unreachable!("a stage was just pushed"),
-        }
+        let last = self.stages.len() - 1;
+        Ok(&mut self.stages[last].1)
     }
 }
 
@@ -383,7 +381,10 @@ pub fn run_all<S: Source>(
 /// The cycles that drive the life cycle of `component` in a run: what [`drive`] needs.
 #[doc(hidden)]
 pub fn driver<S: Source>(component: &Component<S>, start: State) -> Result<Cycle, Error> {
-    let schedule = Schedule::every(DRIVE_PERIOD).expect("a valid period").managed(true).start_in(start);
+    let schedule = Schedule::every(DRIVE_PERIOD)
+        .ok_or_else(|| Error::Argument("the period of the driver is not one".into()))?
+        .managed(true)
+        .start_in(start);
     Cycle::for_component(component, schedule)
 }
 
@@ -397,8 +398,13 @@ pub fn drive(
     activities: Vec<Activity<'_>>,
     loops: Vec<Loop<'_>>,
 ) -> Result<Reports, Error> {
-    if let Some(idle) = activities.iter().find(|a| a.steps.is_none()) {
-        return Err(Error::Cycle { name: idle.cycle.label().to_string(), reason: "it has no step".into() });
+    // Each with its step: one without is an error, and the rest go on with theirs.
+    let mut ready = Vec::with_capacity(activities.len());
+    for Activity { owner, cycle, steps } in activities {
+        let Some(steps) = steps else {
+            return Err(Error::Cycle { name: cycle.label().to_string(), reason: "it has no step".into() });
+        };
+        ready.push((owner, cycle, steps));
     }
     if let Some(empty) = loops.iter().find(|l| l.stages.is_empty()) {
         return Err(Error::Cycle { name: empty.owner.name.clone(), reason: "a loop with no stages".into() });
@@ -406,10 +412,11 @@ pub fn drive(
     // An activity runs with the component it was made of: another one would drive a life
     // cycle that is not its own (the component of the process included, D-124).
     let owner = driver.label().to_string();
-    if let Some(stranger) = activities.iter().find(|a| !a.cycle.label().starts_with(&format!("{owner}:"))) {
+    if let Some((_, stranger, _)) = ready.iter().find(|(_, cycle, _)| !cycle.label().starts_with(&format!("{owner}:")))
+    {
         return Err(Error::Argument(format!(
             "activity {} is not of {owner}: it runs with the component it was made of",
-            stranger.cycle.label()
+            stranger.label()
         )));
     }
     // Ends the run of everybody when dropped: when an activity ends, however it ends.
@@ -423,11 +430,9 @@ pub fn drive(
     driver.end_with(&together);
     driver.set_role("drives the life cycle");
     std::thread::scope(|threads| {
-        let activity_threads: Vec<_> = activities
+        let activity_threads: Vec<_> = ready
             .into_iter()
-            .map(|activity| {
-                let Activity { owner, mut cycle, steps } = activity;
-                let mut steps = steps.expect("checked above");
+            .map(|(owner, mut cycle, mut steps)| {
                 cycle.end_with(&together);
                 let together = together.clone();
                 threads.spawn(move || {

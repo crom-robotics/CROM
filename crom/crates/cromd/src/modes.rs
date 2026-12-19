@@ -315,11 +315,7 @@ impl Keeper {
         };
         let how = match (Seen::of(Some(&look)), look.state) {
             (Seen::Working, _) => return None,
-            (seen @ Seen::Stuck(_), _) => {
-                let Seen::Stuck(why) = &seen else { unreachable!() };
-                let why = why.clone();
-                return Some((seen, why));
-            }
+            (Seen::Stuck(why), _) => return Some((Seen::Stuck(why.clone()), why)),
             (seen, Some(state)) if look.cause.is_empty() => (seen, format!("it is {}", state.name())),
             (seen, Some(state)) => (seen, format!("it is {} ({})", state.name(), look.cause)),
             (seen, None) => (seen, look.cause.clone()),

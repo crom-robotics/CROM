@@ -18,6 +18,19 @@
 //! topics in shared memory. `echo` and `hz` join the domain as a component, so
 //! they also work on topics published by ROS 2 nodes while `cromd` is running.
 
+// No panic outside tests (Aud-13): what would be an invariant is written so that it cannot
+// fail, or is an error; the few allowed say why (docs/api-rust.md, Panics).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 #![forbid(unsafe_code)]
 
 use crom::picture::{Direction, EndpointRecord};

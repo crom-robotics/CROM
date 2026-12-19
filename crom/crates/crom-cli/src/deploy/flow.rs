@@ -371,7 +371,8 @@ pub fn deploy(system: &System, machine: &Machine, workspace: &Path, out: &mut dy
             format!("not everything sealed for {} ran after {} s ({seal})", machine.name, system.start_timeout),
             super::units::service_name(system, "cromd"),
         ),
-        Came::Up => unreachable!(),
+        // Up returned above; said as it is, if it ever came here.
+        Came::Up => ("it came up after all".to_string(), super::units::service_name(system, "cromd")),
     };
     let logs = remote::script(&target, &start::bad_script(system, machine, n, &unit), Duration::from_secs(60))
         .map(|o| o.stdout)

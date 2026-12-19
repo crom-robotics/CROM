@@ -28,6 +28,19 @@
 //! configuration to start from, as ROS 2 nodes do; by default the one of `crom security
 //! enable` while security is on, CROM's own otherwise).
 
+// No panic outside tests (Aud-13): what would be an invariant is written so that it cannot
+// fail, or is an error; the few allowed say why (docs/api-rust.md, Panics).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 use crom::DomainTable as _;
 use crom_core::domain::Domain;
 use crom_zenoh::session::Config;

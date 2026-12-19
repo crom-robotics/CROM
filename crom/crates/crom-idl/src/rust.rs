@@ -129,8 +129,11 @@ impl<S: Source> Generator<'_, S> {
 
     // Path of a type from inside any generated `pkg::kind` module.
     fn path(full: &str) -> String {
-        let t = TypeName::parse(full).expect("names come from the registry");
-        format!("super::super::{}::{}::{}", t.package, t.kind.as_str(), t.name)
+        // Names come from the registry, which parsed them: the other way is only for its form.
+        match TypeName::parse(full) {
+            Ok(t) => format!("super::super::{}::{}::{}", t.package, t.kind.as_str(), t.name),
+            Err(_) => format!("super::super::{}", full.replace('/', "::")),
+        }
     }
 
     fn owned_base(&self, base: &BaseType) -> String {

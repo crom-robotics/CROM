@@ -104,6 +104,19 @@
 
 // Unsafe code only where it is allowed below, module by module, each block with its
 // SAFETY comment (D-89): the list is what remains to be made safe or kept on purpose.
+// No panic outside tests (Aud-13): what would be an invariant is written so that it cannot
+// fail, or is an error; the few allowed say why (docs/api-rust.md, Panics).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
