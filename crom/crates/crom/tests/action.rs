@@ -16,8 +16,8 @@
 
 use crom::msg::{Fibonacci, FibonacciFeedback, FibonacciGoal, FibonacciResult, FibonacciSequence};
 use crom::{
-    ActionClient, ActionEvent, Component, Domain, Error, GoalId, GoalStatus, GoalsServer, Options, Outcome, Value,
-    WhenBusy,
+    ActionClient, ActionEvent, Component, Domain, Error, GoalId, GoalStatus, GoalsServer, Options, Outcome, Schedule,
+    Value, WhenBusy,
 };
 use crom_core::endpoint::{scan, Direction};
 use crom_idl::MemorySource;
@@ -977,4 +977,171 @@ fn a_goal_followed_when_its_client_is_pointed_elsewhere_ends_saying_why() {
     let (busy, reason) = said.lock().unwrap().clone().unwrap();
     assert!(!busy, "still busy with a goal nobody will end");
     assert!(reason.contains("pointed elsewhere before the goal ended"), "{reason}");
+}
+
+// Until `f` gives something, or too long.
+fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + LONG;
+    loop {
+        if let Some(found) = f() {
+            return found;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+// Fibonacci in CDR: a goal of `order`, and a sequence (result or news).
+fn goal_bytes(order: i32) -> Vec<u8> {
+    [&[0u8, 1, 0, 0][..], &order.to_le_bytes()].concat()
+}
+
+fn sequence_bytes(sequence: &[i32]) -> Vec<u8> {
+    let mut out = vec![0u8, 1, 0, 0];
+    out.extend((sequence.len() as u32).to_le_bytes());
+    sequence.iter().for_each(|n| out.extend(n.to_le_bytes()));
+    out
+}
+
+#[test]
+fn one_goal_at_a_time_in_bytes_as_other_languages_serve_it() {
+    let t = TestDomain::new();
+    let (mut s, mut c, mut d) = (t.component("server"), t.component("client"), t.component("other"));
+    let mut server = s.serve_goal_bytes("/fib", FIBONACCI, Options::default()).unwrap();
+    let mut client = c.action_client::<Fibonacci>("/fib").unwrap();
+    let mut other = d.action_client::<Fibonacci>("/fib").unwrap();
+    // Nothing to offer, decide, say or end.
+    server.poll().unwrap();
+    assert_eq!(server.offer().unwrap(), None);
+    assert!(reason(server.decide(true).unwrap_err()).contains("no goal waits to be decided on"));
+    assert!(reason(server.finish(GoalStatus::Succeeded, &sequence_bytes(&[])).unwrap_err()).contains("no goal"));
+    assert!(reason(server.feedback(&sequence_bytes(&[])).unwrap_err()).contains("no goal"));
+    assert!(!server.stop_requested().unwrap() && server.goal().is_none() && !server.started());
+
+    // Offered as it came, and not taken: whoever asked is told.
+    client.send(&FibonacciGoal { order: -1 }).unwrap();
+    let offered = until("a goal", || {
+        server.poll().unwrap();
+        server.offer().unwrap().map(<[u8]>::to_vec)
+    });
+    assert_eq!(offered, goal_bytes(-1));
+    server.decide(false).unwrap();
+    let refused = until("the refusal", || {
+        server.poll().unwrap();
+        client.result().err()
+    });
+    assert!(matches!(refused, Error::Unanswered { ref reason, .. } if reason.contains("rejected")), "{refused}");
+
+    // Taken: pursued, with news, ended only as a goal ends.
+    client.send(&FibonacciGoal { order: 2 }).unwrap();
+    until("a goal", || {
+        server.poll().unwrap();
+        server.offer().unwrap().map(|_| ())
+    });
+    server.decide(true).unwrap();
+    assert!(server.started() && server.goal() == Some(goal_bytes(2).as_slice()));
+    server.poll().unwrap();
+    assert!(!server.started(), "started is of the step that took it");
+    assert_eq!(server.offer().unwrap(), None, "busy: nothing offered");
+    server.feedback(&sequence_bytes(&[0, 1])).unwrap();
+    let said = until("news", || {
+        server.poll().unwrap();
+        client.feedback().unwrap()
+    });
+    assert_eq!(said, news(&[0, 1]));
+    let e = server.finish(GoalStatus::Executing, &sequence_bytes(&[0])).unwrap_err();
+    assert!(reason(e).contains("a goal ends as succeeded, canceled or aborted"));
+    server.finish(GoalStatus::Succeeded, &sequence_bytes(&[0, 1, 1])).unwrap();
+    let outcome = until("the end", || {
+        server.poll().unwrap();
+        client.result().unwrap()
+    });
+    assert_eq!(outcome, Outcome { status: GoalStatus::Succeeded, result: result(&[0, 1, 1]) });
+
+    // Busy, three ways: say no to the newcomer, let it wait, or give up for it.
+    for busy in [WhenBusy::Reject, WhenBusy::Queue, WhenBusy::Replace] {
+        server.when_busy(busy);
+        client.send(&FibonacciGoal { order: 5 }).unwrap();
+        until("a goal", || {
+            server.poll().unwrap();
+            server.offer().unwrap().map(|_| ())
+        });
+        server.decide(true).unwrap();
+        other.send(&FibonacciGoal { order: 7 }).unwrap();
+        // The newcomer arrives while the first is pursued.
+        let stop = until("the newcomer", || {
+            server.poll().unwrap();
+            match busy {
+                WhenBusy::Reject => other.result().err().map(|_| false),
+                WhenBusy::Replace => server.stop_requested().unwrap().then_some(true),
+                WhenBusy::Queue => {
+                    std::thread::sleep(Duration::from_millis(20));
+                    Some(server.stop_requested().unwrap())
+                }
+            }
+        });
+        assert_eq!(stop, busy == WhenBusy::Replace, "{busy:?}");
+        // Ended as asked: given up for another is aborted for whoever asked for it.
+        server.finish(GoalStatus::Canceled, &sequence_bytes(&[])).unwrap();
+        let first = until("the first", || {
+            server.poll().unwrap();
+            client.result().unwrap()
+        });
+        assert_eq!(first.status, GoalStatus::Aborted, "{busy:?}");
+        if busy != WhenBusy::Reject {
+            // The newcomer is next.
+            let next = until("the newcomer offered", || {
+                server.poll().unwrap();
+                server.offer().unwrap().map(<[u8]>::to_vec)
+            });
+            assert_eq!(next, goal_bytes(7), "{busy:?}");
+            server.decide(true).unwrap();
+            server.finish(GoalStatus::Aborted, &sequence_bytes(&[])).unwrap();
+            let theirs = until("the newcomer's end", || {
+                server.poll().unwrap();
+                other.result().unwrap()
+            });
+            assert_eq!(theirs.status, GoalStatus::Aborted);
+        }
+    }
+    assert!(format!("{client:?}").contains("/fib"));
+}
+
+#[test]
+fn servers_and_clients_of_actions_take_their_memory_before_a_real_time_cycle() {
+    let t = TestDomain::new();
+    let rt = || {
+        Schedule::every(Duration::from_millis(2))
+            .unwrap()
+            .handle_signals(false)
+            .realtime(crom::Realtime::IfPermitted)
+            .max_cycles(3)
+    };
+    // Without a capacity, the parts whose types have no largest size are refused before the
+    // first cycle, saying what to do.
+    let mut c = t.component("unbounded");
+    let server = c.serve_action::<Fibonacci>("/fibonacci").unwrap();
+    match c.run(rt(), server, |_, server| server.goal().map(|_| ())) {
+        Err(Error::Options { reason, .. }) => assert!(reason.contains("declare its capacity"), "{reason}"),
+        other => panic!("{:?}", other.map(|r| r.steps)),
+    }
+    // Declared: every part of servers and clients ready first, and the cycles run.
+    let mut c = t.component("rt");
+    let options = Options { capacity: 4096, ..Options::default() };
+    let server = c.serve_action_with::<Fibonacci>("/fibonacci", options).unwrap();
+    let client = c.action_client_with::<Fibonacci>("/fibonacci", options).unwrap();
+    let goals = c.serve_goal_bytes("/raw", FIBONACCI, options).unwrap();
+    let raw = c.action_client_bytes("/raw", FIBONACCI, options).unwrap();
+    let mut sent = false;
+    let report = c
+        .run(rt(), (server, client, goals, raw), |_, (server, client, goals, _)| {
+            if !sent {
+                client.send(&FibonacciGoal { order: 1 })?;
+                sent = true;
+            }
+            server.goal()?;
+            goals.poll()
+        })
+        .unwrap();
+    assert_eq!(report.steps, 3);
 }

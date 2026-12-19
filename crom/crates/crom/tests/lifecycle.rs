@@ -333,3 +333,60 @@ fn a_component_of_a_sequence_that_is_not_active_sits_out() {
         assert!(b_steps >= 4 && a_steps >= b_steps + 5, "{a_steps} and {b_steps}");
     });
 }
+
+// One run of `c` from where it is to `start`: what its code was told, and how it ended. While
+// it waits in `start`, asked `then` from outside.
+fn run_to(
+    t: &TestDomain,
+    c: &mut Component<MemorySource>,
+    start: State,
+    then: Option<Transition>,
+) -> (Vec<&'static str>, Stop) {
+    let asker = then.map(|transition| {
+        let dir = t.dir.clone();
+        std::thread::spawn(move || {
+            let t = TestDomain { dir };
+            wait_for("the starting state", || t.state_of("/again") == Some(start));
+            let answer = t.ask("/again", transition);
+            std::mem::forget(t);
+            answer
+        })
+    });
+    let mut log = Vec::new();
+    let report = c
+        .run_managed(every(1).managed(true).start_in(start).max_cycles(2), (), |event, _| {
+            log.push(match event {
+                Event::Transition(t) => t.name(),
+                Event::Step(_) => "step",
+            });
+            Ok(())
+        })
+        .unwrap();
+    if let Some(asker) = asker {
+        assert_eq!(asker.join().unwrap(), TRANSITION_OK);
+    }
+    (log, report.stop)
+}
+
+#[test]
+fn run_again_a_component_goes_from_where_it_is_to_where_it_starts() {
+    let t = TestDomain::new();
+    let mut c = t.component("again");
+    let (log, _) = run_to(&t, &mut c, State::Active, None);
+    assert_eq!(log, ["configure", "activate", "step", "step"]);
+    // Active, to start inactive: deactivated, and it waits to be activated.
+    let (log, _) = run_to(&t, &mut c, State::Inactive, Some(Transition::Activate));
+    assert_eq!(log, ["deactivate", "activate", "step", "step"]);
+    // Active, to start unconfigured: deactivated and cleaned up, both; shut down from there.
+    let (log, stop) = run_to(&t, &mut c, State::Unconfigured, Some(Transition::Shutdown));
+    assert_eq!((log, stop), (vec!["deactivate", "cleanup", "shutdown"], Stop::Finalized));
+    // Finalized: it starts over, as a new one.
+    let (log, _) = run_to(&t, &mut c, State::Inactive, Some(Transition::Activate));
+    assert_eq!(log, ["configure", "activate", "step", "step"]);
+    // A run leaves it where it got to (active): to start inactive, deactivated; shut down there.
+    let (log, stop) = run_to(&t, &mut c, State::Inactive, Some(Transition::Shutdown));
+    assert_eq!((log, stop), (vec!["deactivate", "shutdown"], Stop::Finalized));
+    // Zero cycles makes no run.
+    let e = c.run_managed(every(1).max_cycles(0), (), |_, _| Ok(())).unwrap_err();
+    assert!(e.to_string().contains("max_cycles: zero cycles makes no sense"), "{e}");
+}

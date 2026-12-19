@@ -240,3 +240,88 @@ fn help_and_mistakes() {
     p.says("generate ts --out DIR/ts --answers", &["/ts/answers.ts"]);
     assert!(std::fs::read_to_string(p.dir.join("ts/answers.ts")).unwrap().contains("export"));
 }
+
+// `crom __complete`, as the shell asks while `words` are typed, the last one half.
+fn complete(p: &Place, words: &[&str]) -> Vec<String> {
+    let out = Command::new(env!("CARGO_BIN_EXE_crom"))
+        .arg("__complete")
+        .arg((words.len() - 1).to_string())
+        .args(words)
+        .env("ROS_DOMAIN_ID", ID.to_string())
+        .env("CROM_SHM_DIR", &p.dir)
+        .env("CROM_AUTOSTART", "0")
+        .env("HOME", p.dir.join("home"))
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("CROM_ROUTERS_FILE")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "completion never fails");
+    String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect()
+}
+
+#[test]
+fn completion_offers_what_the_domain_has_now() {
+    let p = Place::new();
+    let _two = p.two();
+    let domain = Domain::with_dir(ID, &p.dir).unwrap();
+    std::fs::write(domain.modes_table(), "mode\tnominal\nmode\tsafe_stop\n").unwrap();
+    std::fs::create_dir_all(p.dir.join("home/.config/crom")).unwrap();
+    std::fs::write(p.dir.join("home/.config/crom/routers"), "7 tcp/kobuki.local:7447 kobuki\n").unwrap();
+    // A component that runs cycles and has a parameter.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let runner = {
+        // With the types installed here: its parameters are served as ROS 2 serves them.
+        let domain = Domain::with_dir(ID, &p.dir).unwrap();
+        let (mut robot, stop) = (Component::builder("robot").domain(domain).build().unwrap(), stop.clone());
+        std::thread::spawn(move || {
+            let _speed = robot.param("max_speed", 1.0).unwrap();
+            let schedule = crom::Schedule::every(std::time::Duration::from_millis(2)).unwrap().handle_signals(false);
+            robot
+                .run(schedule, (), |ctx, _| {
+                    if stop.load(Ordering::SeqCst) {
+                        ctx.stop();
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        })
+    };
+    let deadline = Instant::now() + std::time::Duration::from_secs(20);
+    while complete(&p, &["lifecycle", "get", ""]).is_empty() {
+        assert!(Instant::now() < deadline, "/robot never ran its cycles");
+    }
+    // Where ROS 2 is installed (rcl_interfaces), its parameters are offered by name.
+    let ros = std::env::var_os("AMENT_PREFIX_PATH").is_some();
+    while ros && !complete(&p, &["param", "get", "/robot", ""]).contains(&"max_speed".to_string()) {
+        assert!(Instant::now() < deadline, "the parameters of /robot never came");
+    }
+    let topics = complete(&p, &["topic", "info", ""]);
+    assert!(topics.contains(&"/chatter".to_string()), "{topics:?}");
+    assert_eq!(complete(&p, &["topic", "info", "/ch"]), ["/chatter"]);
+    assert_eq!(complete(&p, &["topic", "echo", "/chatter", ""]), ["t/msg/Text"], "the types of that topic");
+    assert_eq!(complete(&p, &["mode", "set", ""]), ["nominal", "safe_stop"]);
+    assert_eq!(complete(&p, &["mode", "set", "sa"]), ["safe_stop"]);
+    assert_eq!(complete(&p, &["lifecycle", "get", ""]), ["/robot"], "only what runs cycles");
+    if ros {
+        assert_eq!(complete(&p, &["param", "get", ""]), ["/robot"], "only what has parameters");
+    }
+    assert!(complete(&p, &["remap", ""]).contains(&"/talker".to_string()));
+    assert_eq!(complete(&p, &["remap", "/talker", ""]), ["/chatter:="]);
+    assert_eq!(complete(&p, &["remap", "nobody", ""]), Vec::<String>::new());
+    assert_eq!(complete(&p, &["shell", ""]), ["kobuki"], "the machines deployed to");
+    assert_eq!(complete(&p, &["env", "ko"]), ["kobuki"]);
+    // What is installed here, where ROS 2 is.
+    let types = complete(&p, &["generate", "cpp", "--out", "x", "std_msgs/msg/Str"]);
+    let packages = complete(&p, &["generate", "cpp", "--out", "x", "--package", "std_"]);
+    if !types.is_empty() {
+        assert_eq!(types, ["std_msgs/msg/String"]);
+        assert!(
+            packages.contains(&"std_msgs".to_string()) && packages.iter().all(|p| p.starts_with("std_")),
+            "{packages:?}"
+        );
+    }
+    stop.store(true, Ordering::SeqCst);
+    runner.join().unwrap();
+    // Gone: nothing to offer of it, and no error.
+    assert_eq!(complete(&p, &["lifecycle", "get", ""]), Vec::<String>::new());
+}

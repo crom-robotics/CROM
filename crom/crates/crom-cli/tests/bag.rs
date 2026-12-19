@@ -64,7 +64,10 @@ fn interfaces() -> MemorySource {
     let mut s = MemorySource::new();
     s.insert("t/msg/Text", "string data")
         .insert("t/msg/Stamp", "int32 sec\nuint32 nanosec")
-        .insert("t/msg/Stamped", "Stamp stamp\nText[] texts");
+        .insert("t/msg/Stamped", "Stamp stamp\nText[] texts")
+        // What /clock is told with while a recording is played as the time.
+        .insert("builtin_interfaces/msg/Time", "int32 sec\nuint32 nanosec")
+        .insert("rosgraph_msgs/msg/Clock", "builtin_interfaces/Time clock");
     s
 }
 
@@ -913,4 +916,64 @@ fn the_command_line_of_bag() {
         assert!(parse(&args(wrong)).is_err(), "{wrong:?}");
     }
     assert!(crom_cli::usage().contains("bag record") && crom_cli::usage().contains("bag play"));
+}
+
+#[test]
+fn played_as_the_time_it_says_the_time_on_clock_not_the_clock_it_recorded() {
+    let t = TestDomain::new();
+    let file = t.file("with_clock.mcap");
+    let mut registry = Registry::new(interfaces());
+    let codec = crom::cdr::Codec::new(&mut registry, "t/msg/Text").unwrap();
+    let mut bag = BagWriter::new(std::fs::File::create(&file).unwrap(), "test").unwrap();
+    let data = bag.add_channel(Channel { qos: Qos::default(), ..channel("/data", "t/msg/Text") }).unwrap();
+    let recorded =
+        bag.add_channel(Channel { qos: Qos::default(), ..channel("/clock", "rosgraph_msgs/msg/Clock") }).unwrap();
+    let start = 1_600_000_000_000_000_000u64;
+    for i in 0..10u64 {
+        bag.write(data, i as u32, start + i * 10_000_000, 0, &codec.encode(&text("x")).unwrap()).unwrap();
+        // A /clock that says something else: it must not be what the domain is told.
+        bag.write(recorded, i as u32, start + i * 10_000_000, 0, &[0, 1, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    }
+    bag.finish().unwrap();
+    let mut reader = t.component("clock_reader");
+    let clock = std::cell::RefCell::new(
+        reader.connect_in_bytes("/clock", "rosgraph_msgs/msg/Clock", Options::default()).unwrap(),
+    );
+    let told = std::cell::RefCell::new(Vec::new());
+    let watch = || {
+        clock
+            .borrow_mut()
+            .drain(|bytes, _| {
+                let seconds = i32::from_le_bytes(bytes[4..8].try_into().unwrap()) as i64;
+                let nanos = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as i64;
+                told.borrow_mut().push(seconds * 1_000_000_000 + nanos);
+            })
+            .unwrap();
+        false
+    };
+    for lockstep in [false, true] {
+        told.borrow_mut().clear();
+        let options = PlayOptions {
+            file: file.clone(),
+            rate: 2.0,
+            looping: false,
+            delay: Duration::from_millis(30),
+            topics: vec![],
+            clock: true,
+            lockstep,
+        };
+        let mut said = Vec::new();
+        let done = bag::play(&mut t.component(if lockstep { "p2" } else { "p1" }), &options, &watch, |line| {
+            said.push(line.to_string())
+        })
+        .unwrap();
+        watch();
+        assert_eq!(done.messages, 10, "only /data is played: {said:?}");
+        assert!(said.iter().any(|l| l.contains("/clock of the recording is not played")), "{said:?}");
+        let told = told.borrow();
+        assert!(!told.is_empty(), "lockstep {lockstep}: /clock was not told");
+        let (first, last) = (start as i64, (start + 90_000_000) as i64);
+        assert!(told.iter().all(|now| *now >= first && *now <= last + 20_000_000), "lockstep {lockstep}: {told:?}");
+        assert!(told.windows(2).all(|w| w[1] >= w[0]), "never back: {told:?}");
+    }
 }
