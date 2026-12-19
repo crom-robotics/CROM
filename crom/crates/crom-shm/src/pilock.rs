@@ -40,6 +40,14 @@ fn tid() -> u32 {
     })
 }
 
+impl PiLock {
+    /// The thread id a lock taken by this thread holds in its word (see [`PiLock::holder`]).
+    #[must_use]
+    pub fn this_thread() -> u32 {
+        tid()
+    }
+}
+
 /// A lock with priority inheritance. It does not hold data: whoever uses it keeps what it
 /// protects, and takes it around every access. The same thread taking it twice without
 /// giving it back first is refused by the kernel (`EDEADLK`), never a deadlock.

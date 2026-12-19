@@ -25,7 +25,7 @@ use crate::run::{
 };
 use crom_idl::Source;
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,6 +41,8 @@ pub struct Owner {
     id: u64,
     name: String,
     running: AtomicBool,
+    // The thread that runs it, as a lock it takes says (`PiLock::holder`): 0 while none.
+    thread: AtomicU32,
     // Where the description of the program says it (D-98: what it shares).
     described: Described,
 }
@@ -61,8 +63,14 @@ impl Owner {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             name: name.to_string(),
             running: AtomicBool::new(false),
+            thread: AtomicU32::new(0),
             described,
         })
+    }
+
+    /// The thread that runs it now, as a lock it holds says; 0 while none does.
+    pub(crate) fn thread(&self) -> u32 {
+        self.thread.load(Ordering::Acquire)
     }
 
     // Where the description of the program says it.
@@ -110,6 +118,7 @@ struct Running(Arc<Owner>);
 impl Running {
     fn enter(owner: &Arc<Owner>) -> Self {
         CURRENT.with(|c| c.set(owner.id));
+        owner.thread.store(crom_shm::PiLock::this_thread(), Ordering::Release);
         owner.running.store(true, Ordering::Release);
         Running(owner.clone())
     }
@@ -118,6 +127,7 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.0.running.store(false, Ordering::Release);
+        self.0.thread.store(0, Ordering::Release);
         CURRENT.with(|c| c.set(0));
     }
 }

@@ -203,7 +203,9 @@ impl<T> Guarded<T> {
             }
         }
         if !inner.lock.try_lock() {
-            // Who holds it, as it was before waiting: what a late cycle says.
+            // Who holds it, as it was before waiting: what a late cycle says. Its thread is in
+            // the lock from the instant it took it; its activity, a moment later.
+            let holder_thread = inner.lock.holder();
             let holder_id = inner.holder.load(Ordering::Relaxed);
             let start_ns = crom_shm::monotonic_now_ns();
             inner.lock.lock().map_err(Error::Io)?;
@@ -217,7 +219,11 @@ impl<T> Guarded<T> {
                 h.max_wait_ns = h.max_wait_ns.max(waited);
                 if h.step.as_ref().map_or(true, |w| w.end_ns - w.start_ns < waited) {
                     let users = inner.users.read().unwrap_or_else(PoisonError::into_inner);
-                    let holder = users.iter().find(|u| holder_id != 0 && u.id() == holder_id).cloned();
+                    let holder = users
+                        .iter()
+                        .find(|u| holder_thread != 0 && u.thread() == holder_thread)
+                        .or_else(|| users.iter().find(|u| holder_id != 0 && u.id() == holder_id))
+                        .cloned();
                     h.step =
                         Some(Wait { span: inner.span.clone(), name: inner.name.clone(), holder, start_ns, end_ns });
                 }
