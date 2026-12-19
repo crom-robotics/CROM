@@ -25,8 +25,9 @@ jobs:
     timeout-minutes: 60
     container: &container
       image: ros:rolling
-      # The CROM store lives in /dev/shm; Docker gives only 64 MB by default
-      options: --shm-size=2g
+      # The CROM store lives in /dev/shm; Docker gives only 64 MB by default. Real time for
+      # the unprivileged user of the tests (SCHED_FIFO, locked memory): its tests run, not skip.
+      options: --shm-size=2g --ulimit rtprio=99 --ulimit memlock=-1
     steps:
       - &apt
         name: System packages
@@ -111,6 +112,8 @@ jobs:
     container: *container
     env:
       RUST_TOOLCHAIN: stable
+      # The tests of real time fail instead of skipping where it is not allowed.
+      CROM_REQUIRE_RT: "1"
     steps:
       - *apt
       - *checkout

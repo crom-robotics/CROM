@@ -96,6 +96,23 @@ pub fn ordinary() -> io::Result<()> {
     Ok(())
 }
 
+/// How much of its stack a thread touches on entering real time ([`prefault_stack`]).
+pub const PREFAULT_STACK: usize = 256 * 1024;
+
+/// Touches [`PREFAULT_STACK`] bytes of the stack of the calling thread, one write per page,
+/// so that a step that uses that much never page-faults on its stack (D-46: with the memory
+/// locked, a page is kept once it is there; it is not there until it is touched). What
+/// [`RealTime::enter`] does; for a thread that locks memory by other means.
+#[inline(never)]
+pub fn prefault_stack() {
+    let mut stack = [0u8; PREFAULT_STACK];
+    for page in stack.iter_mut().step_by(4096) {
+        *page = 1;
+    }
+    // Not optimized away: the writes are what this is for.
+    std::hint::black_box(&mut stack);
+}
+
 fn with(what: &str, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{what}: {e}"))
 }
@@ -132,6 +149,8 @@ impl RealTime {
         // Memory first: a page fault inside a real-time step is a missed deadline.
         crate::sys::lock_all_memory()
             .map_err(|e| with("cannot keep the memory of the process in RAM (see `ulimit -l`)", e))?;
+        // And the stack the steps will use, touched now, so that its pages are there (D-46).
+        prefault_stack();
         // Undone on failure below, when it drops.
         let pinned = cpu.map(Pinned::enter).transpose()?;
         let param = libc::sched_param { sched_priority: priority };

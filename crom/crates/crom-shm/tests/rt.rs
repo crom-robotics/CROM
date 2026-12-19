@@ -20,8 +20,14 @@ use std::io::ErrorKind;
 use std::process::{Command, Stdio};
 
 // Whether this machine lets us ask for real time at all (a build farm usually does not).
+// With CROM_REQUIRE_RT set (the CI), a machine without it is a failure, not a skip.
 fn permitted() -> bool {
-    std::thread::spawn(|| RealTime::enter(1, None).is_ok()).join().unwrap()
+    let ok = std::thread::spawn(|| RealTime::enter(1, None).is_ok()).join().unwrap();
+    assert!(
+        ok || std::env::var_os("CROM_REQUIRE_RT").is_none(),
+        "CROM_REQUIRE_RT: this machine does not allow real time"
+    );
+    ok
 }
 
 #[test]
@@ -164,4 +170,40 @@ fn a_limit_on_locked_memory_is_refused_before_it_hurts() {
         return;
     }
     assert!(output.status.success() && text.contains("refused as expected"), "{text}");
+}
+
+// Minor page faults of the calling thread (field 10 of /proc/thread-self/stat).
+fn minor_faults() -> u64 {
+    let stat = std::fs::read_to_string("/proc/thread-self/stat").unwrap();
+    // After the name in parentheses, which may hold spaces.
+    let rest = &stat[stat.rfind(')').unwrap() + 2..];
+    rest.split(' ').nth(7).unwrap().parse().unwrap()
+}
+
+#[inline(never)]
+fn use_stack(bytes: usize) {
+    let mut big = [0u8; 200 * 1024];
+    for page in big.iter_mut().take(bytes).step_by(4096) {
+        *page = 2;
+    }
+    std::hint::black_box(&mut big);
+}
+
+#[test]
+fn the_stack_a_step_uses_is_there_before_it_runs() {
+    // D-46: what entering real time touches does not fault again; without it, it does.
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            // (Whether a fresh stack faults the first time is not asserted: glibc may hand a
+            // thread the stack of one that ended, already touched.)
+            crom_shm::rt::prefault_stack();
+            let before = minor_faults();
+            use_stack(200 * 1024);
+            let after = minor_faults() - before;
+            assert!(after <= 2, "the stack faulted again after it was touched: {after} faults");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

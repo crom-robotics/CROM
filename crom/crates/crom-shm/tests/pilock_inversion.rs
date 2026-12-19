@@ -39,7 +39,13 @@ fn work(work: Duration) {
 }
 
 fn real_time_here() -> bool {
-    std::thread::spawn(|| RealTime::enter(1, Some(0)).is_ok()).join().unwrap()
+    let ok = std::thread::spawn(|| RealTime::enter(1, Some(0)).is_ok()).join().unwrap();
+    // With CROM_REQUIRE_RT set (the CI), a machine without it is a failure, not a skip.
+    assert!(
+        ok || std::env::var_os("CROM_REQUIRE_RT").is_none(),
+        "CROM_REQUIRE_RT: this machine does not allow real time"
+    );
+    ok
 }
 
 // Sleeps until `flag` is up: a sleeping real-time thread leaves the processor to the others.
