@@ -21,6 +21,11 @@ on a private port, own ROS domain, own shared memory directory.
 Run inside the `bench` Pixi environment, after building the release binaries:
     tools/cargo.sh build --release -p cromd --bins && CROM_PKG=crom_bench tools/cargo.sh build --release
     pixi run -e bench python3 tools/bench/run_bench.py --plan full --out <dir>
+
+The whole plan runs --repeat times (3 for full, 1 for quick), one pass after another, so
+that whatever the machine does meanwhile falls on every combination alike. The CPU governor
+must be `performance` (sudo cpupower frequency-set -g performance); the bench changes
+nothing of the system, and --any-governor runs it anyway, said in the report.
 """
 
 import argparse
@@ -304,7 +309,18 @@ def main():
                         help='comma-separated combo indexes to keep (0 CROM->CROM, 1 CROM->ROS 2, ...)')
     parser.add_argument('--cromd', choices=['peer', 'client'], default='peer',
                         help='how cromd reaches the router: as a peer of every node or as a client')
+    parser.add_argument('--repeat', type=int, default=None, help='passes of the whole plan (3 full, 1 quick)')
+    parser.add_argument('--any-governor', action='store_true',
+                        help='run even if the CPU governor is not performance (said in the report)')
     args = parser.parse_args()
+    repeat = args.repeat or (3 if args.plan == 'full' else 1)
+    if repeat < 1:
+        parser.error('--repeat: at least 1')
+    governor = machine_info()['governor']
+    if governor not in ('performance', 'unknown') and not args.any_governor:
+        print(f'the CPU governor is {governor}: figures would follow the frequency, not CROM. '
+              'sudo cpupower frequency-set -g performance (or --any-governor, said in the report)', file=sys.stderr)
+        return 2
     duration = args.duration or (3.0 if args.plan == 'quick' else 10.0)
     warmup = 1.0
     if args.plan == 'languages':
@@ -325,24 +341,27 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     info = machine_info()
     (args.out / 'machine.json').write_text(json.dumps(info, indent=2))
-    estimate = len(runs) * (duration + warmup + 5.5)
-    print(f'{len(runs)} runs, about {estimate / 60:.0f} min', flush=True)
+    estimate = repeat * len(runs) * (duration + warmup + 5.5)
+    print(f'{repeat} x {len(runs)} runs, about {estimate / 60:.0f} min', flush=True)
 
     info['crom_read'] = args.crom_read
     info['cromd'] = args.cromd
+    info['repeat'] = repeat
+    info['plan'] = args.plan
     session = Session(args.out, args.crom_read, args.cromd)
     start = time.time()
     try:
         with open(args.out / 'results.jsonl', 'w') as results:
-            for i, (combo, workload, rate, subs) in enumerate(runs):
-                record = run_one(session, i, combo, workload, rate, subs, duration, warmup)
+            for rep, (i, (combo, workload, rate, subs)) in ((r, x) for r in range(repeat) for x in enumerate(runs)):
+                record = run_one(session, rep * len(runs) + i, combo, workload, rate, subs, duration, warmup)
+                record['rep'] = rep
                 record['summary'] = summarize(record)
                 results.write(json.dumps(record) + '\n')
                 results.flush()
                 s = record['summary']
                 figures = (f"p50 {s['p50_us']:.0f} us, p99 {s['p99_us']:.0f} us, max {s['max_us']:.0f} us, "
                            f"delivered {100 * s['delivered']:.1f}%") if s else f"FAILED {record['errors']}"
-                print(f'[{i + 1}/{len(runs)}] {combo[3]:28} {workload:14} {rate:>5} Hz x{subs:<2} {figures}', flush=True)
+                print(f'[{rep + 1}.{i + 1}/{len(runs)}] {combo[3]:28} {workload:14} {rate:>5} Hz x{subs:<2} {figures}', flush=True)
     finally:
         session.close()
     info['loadavg_end'] = Path('/proc/loadavg').read_text().strip()

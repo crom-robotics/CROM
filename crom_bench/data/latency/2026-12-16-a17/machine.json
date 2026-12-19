@@ -1,0 +1,15 @@
+{
+  "kernel": "7.1.1-070101-generic",
+  "preempt_rt": false,
+  "cpu": "Intel(R) Core(TM) Ultra 9 285H",
+  "cores": 16,
+  "governor": "powersave",
+  "loadavg_start": "3.85 2.37 1.89 2/3488 2067041",
+  "date": "2026-12-16 22:22:35",
+  "crom_read": "view",
+  "cromd": "peer",
+  "loadavg_end": "1.70 1.49 1.54 2/3268 2072057",
+  "elapsed_s": 695.0,
+  "repeat": 3,
+  "note": "Three rounds of the A/B of D-115 (with lending), alternated with three rounds without it; passes merged afterwards."
+}
