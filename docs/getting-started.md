@@ -763,13 +763,14 @@ ament_package()
 #include "crom/crom.hpp"
 #include "crom/std_msgs/msg/string.hpp"
 
-int main()
+int main(int argc, char ** argv)
 {
+  crom::init(argc, argv);
   crom::Component component("talker");
   auto chatter = component.connect_out<crom::std_msgs::msg::String>("/chatter");
   crom::Rate rate(2.0);
   crom::std_msgs::msg::String message;
-  for (int count = 1;; ++count) {
+  for (int count = 1; crom::ok(); ++count) {
     message.data = "Hello from C++: " + std::to_string(count);
     std::cout << "Publishing: " << message.data << std::endl;
     chatter.set(message);
@@ -786,12 +787,13 @@ int main()
 #include "crom/crom.hpp"
 #include "crom/std_msgs/msg/string.hpp"
 
-int main()
+int main(int argc, char ** argv)
 {
+  crom::init(argc, argv);
   crom::Component component("listener");
   auto chatter = component.connect<crom::std_msgs::msg::String>("/chatter");
   crom::Rate rate(100.0);
-  while (true) {
+  while (crom::ok()) {
     chatter.drain(
       [](const crom::std_msgs::msg::String & message, const crom::SampleInfo &) {
         std::cout << "I heard: " << message.data << std::endl;
@@ -819,12 +821,13 @@ In Python there is nothing to build: a script is a component.
 ```python
 import crom
 
+crom.init()
 String = crom.message('std_msgs/msg/String')
 component = crom.Component('py_talker')
 chatter = component.connect_out(String, '/chatter')
 rate = crom.Rate(2.0)
 count = 0
-while True:
+while crom.ok():
     count += 1
     message = String(data=f'Hello from Python: {count}')
     print(f'Publishing: {message.data}', flush=True)
@@ -837,11 +840,12 @@ while True:
 ```python
 import crom
 
+crom.init()
 String = crom.message('std_msgs/msg/String')
 component = crom.Component('py_listener')
 chatter = component.connect(String, '/chatter')
 rate = crom.Rate(100.0)
-while True:
+while crom.ok():
     for message, _info in chatter.drain():
         print(f'I heard: {message.data}', flush=True)
     rate.sleep()

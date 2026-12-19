@@ -16,6 +16,8 @@
 
 #include <unistd.h>
 
+#include <csignal>
+
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -1600,10 +1602,11 @@ TEST(Run, a_request_to_shut_down_ends_the_run)
 {
   Domain domain;
   auto component = domain.component("node");
-  EXPECT_FALSE(crom::shutdown_requested());
+  EXPECT_TRUE(crom::ok());
+  EXPECT_FALSE(crom::why().has_value());
   std::thread asker([] {
       std::this_thread::sleep_for(100ms);
-      crom::request_shutdown();
+      crom::shutdown("the test is over");
     });
   int steps = 0;
   const auto start = std::chrono::steady_clock::now();
@@ -1612,9 +1615,61 @@ TEST(Run, a_request_to_shut_down_ends_the_run)
   EXPECT_EQ(report.stop, crom::Stop::Shutdown);
   EXPECT_EQ(steps, 1);
   EXPECT_LT(std::chrono::steady_clock::now() - start, 2s);
-  EXPECT_TRUE(crom::shutdown_requested());
+  EXPECT_FALSE(crom::ok());
+  auto why = crom::why();
+  ASSERT_TRUE(why.has_value());
+  EXPECT_EQ(why->kind, crom::Why::Kind::Requested);
+  EXPECT_EQ(why->text, "the test is over");
+  crom::shutdown("another");
+  EXPECT_EQ(crom::why()->text, "the test is over") << "the first cause stays";
   crom::clear_shutdown();
-  EXPECT_FALSE(crom::shutdown_requested());
+  EXPECT_TRUE(crom::ok());
+  EXPECT_FALSE(crom::why().has_value());
+}
+
+TEST(Run, ctrl_c_asks_for_an_orderly_stop_and_says_so)
+{
+  crom::init();
+  ASSERT_EQ(::kill(::getpid(), SIGINT), 0);
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (crom::ok() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(1ms);
+  }
+  ASSERT_FALSE(crom::ok());
+  auto why = crom::why();
+  ASSERT_TRUE(why.has_value());
+  EXPECT_EQ(why->kind, crom::Why::Kind::Signal);
+  EXPECT_EQ(why->signal, SIGINT);
+  EXPECT_EQ(why->text, "SIGINT (Ctrl-C)");
+  crom::clear_shutdown();
+  crom::init();  // the first signal took the handler with it
+}
+
+// A program that starts with crom::init and lets a crom::Error go.
+[[noreturn]] void uncaught_crom_error()
+{
+  char name[] = "/some/where/listener";
+  char * argv[] = {name, nullptr};
+  crom::init(1, argv);
+  throw crom::Error(crom::Status::Type, "topic '/chatter' exists with another type");
+}
+
+TEST(Run, a_crom_error_nobody_catches_is_said_in_one_line)
+{
+  // In a child: the program ends, with 1 and the error said, as a terminal shows it.
+  // From a thread: gtest catches what escapes its statement; a thread sends it to terminate.
+  EXPECT_EXIT(
+    std::thread(uncaught_crom_error).join(), ::testing::ExitedWithCode(1),
+    "^listener: topic '/chatter' exists with another type\n$");
+  // A try of the program gets it first: nothing changes for it.
+  bool caught = false;
+  try {
+    crom::init();
+    throw crom::Error(crom::Status::Argument, "mine");
+  } catch (const crom::Error &) {
+    caught = true;
+  }
+  EXPECT_TRUE(caught);
 }
 
 using crom::example_interfaces::srv::AddTwoInts;

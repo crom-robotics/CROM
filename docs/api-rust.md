@@ -9,15 +9,17 @@ use crom::msg::ExampleString;
 use crom::{Component, Rate};
 
 fn main() -> Result<(), crom::Error> {
+    crom::init();
     let mut component = Component::new("talker")?;
     let mut chatter = component.connect_out::<ExampleString>("/chatter")?;
     let mut rate = Rate::new(1.0);
     let mut count = 0u64;
-    loop {
+    while crom::ok() {
         count += 1;
         chatter.set(&ExampleString::new(format!("Hello World: {count}")))?;
         rate.sleep();
     }
+    Ok(())
 }
 ```
 
@@ -26,15 +28,54 @@ use crom::msg::ExampleString;
 use crom::{Component, Rate};
 
 fn main() -> Result<(), crom::Error> {
+    crom::init();
     let mut component = Component::new("listener")?;
     let mut chatter = component.connect::<ExampleString>("/chatter")?;
     let mut rate = Rate::new(100.0);
-    loop {
+    while crom::ok() {
         chatter.drain(|message, _| println!("I heard: [{}]", message.data))?;
         rate.sleep();
     }
+    Ok(())
 }
 ```
+
+## Starting, stopping and errors
+
+A program starts and ends as in ROS 2: `crom::init()` first, then work while `crom::ok()`.
+
+- **`crom::init()`** takes SIGINT (Ctrl-C) and SIGTERM (what systemd, `crom deploy stop`
+  and `kill` send) for an orderly stop. `crom::init_with(args)` also gives the components a
+  command line of their own instead of that of the process (`--ros-args -r __node:=other`,
+  `-p name:=value`). Both are optional and may be called again: without them, the first
+  `crom::ok()` takes the signals.
+- **`crom::ok()`** is true until something asks the program to stop. It is one atomic load:
+  call it as often as you like, in a real-time loop too.
+- **What asks for a stop.** The first SIGINT or SIGTERM: the loop sees `ok()` false at its
+  next turn, and every wait of CROM (`Rate::sleep`, a client waiting for its answer, a run
+  between two cycles) wakes at once. A **second** signal ends the process at once: the way
+  out of a program that does not look at `ok()`. And `crom::shutdown("reason")` from the
+  program itself, from any thread.
+- **`crom::why()`** says what stopped it: `None`, or `Some(crom::Why::Signal(2))` (SIGINT;
+  15 is SIGTERM) or `Some(crom::Why::Requested(reason))`. It is `Display`: `SIGINT
+  (Ctrl-C)`, `asked by the program: reason`. The first cause stays.
+- **Runs.** `component.run(...)` and `crom::run(...)` end in order with the same signals
+  (`Stop::Shutdown`) and leave `ok()` false. A step that calls `ctx.stop()` ends its run
+  alone: that does not stop the program.
+
+```rust
+crom::init();
+while crom::ok() {
+    if battery_low() {
+        crom::shutdown("battery low");
+    }
+    rate.sleep();
+}
+println!("stopped: {}", crom::why().map(|w| w.to_string()).unwrap_or_default());
+```
+
+**Errors** are values (`Result<_, crom::Error>`): `main` returns one, and `?` takes it out.
+Rust says it as `Error: ...` with code 1; there is nothing to hook.
 
 ## Building
 
@@ -214,7 +255,7 @@ instead of overflowing, and `to_msg()` / `from_msg()` give the seconds and nanos
   `Schedule::max_cycles(n)`, with the first error, or on SIGINT or SIGTERM: the cycle in
   progress finishes, `run` returns, and the component releases what it holds. A second
   signal terminates the process as usual. `Schedule::handle_signals(false)` leaves the
-  signals alone.
+  signals alone. See Starting, stopping and errors.
 
 - **Real time.** `Schedule::realtime(Realtime::Required)` (or `IfPermitted`) runs the
   cycles under real-time scheduling, with the memory of the process kept in RAM. The

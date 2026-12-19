@@ -13,7 +13,6 @@
 --  limitations under the License.
 
 with Crom.Glue;
-with Ada.Strings.Unbounded;
 with GNAT.Threads;
 with System.Address_To_Access_Conversions;
 with Crom.C;
@@ -25,7 +24,7 @@ package body Crom is
    use type System.Address;
    use type Interfaces.Integer_64;
 
-   ABI_Version : constant := 26;
+   ABI_Version : constant := 27;
 
    procedure Check (Status : Integer) is
       Text : constant String := Interfaces.C.Strings.Value (Crom.C.Last_Error);
@@ -489,16 +488,33 @@ package body Crom is
       when others => null;
    end Finalize;
 
-   function Shutdown_Requested return Boolean is
+   procedure Init is
+   begin
+      Check (Integer (Crom.C.Init (0, System.Null_Address)));
+   end Init;
+
+   function Ok return Boolean is
       use type Interfaces.C.unsigned_char;
    begin
-      return Crom.C.Shutdown_Requested /= 0;
-   end Shutdown_Requested;
+      return Crom.C.Ok /= 0;
+   end Ok;
 
-   procedure Request_Shutdown is
+   procedure Request_Shutdown (Reason : String := "") is
    begin
-      Crom.C.Shutdown_Request;
+      Check (Integer (Crom.C.Shutdown (To_C (Reason, "the reason"))));
    end Request_Shutdown;
+
+   function Why return Stop_Why is
+      Kind, Signal : aliased Interfaces.Integer_32 := 0;
+      Text         : aliased Interfaces.C.Strings.chars_ptr := Interfaces.C.Strings.Null_Ptr;
+      Said         : Stop_Why;
+   begin
+      Check (Integer (Crom.C.Why (Kind'Access, Signal'Access, Text'Access)));
+      Said.Kind := (case Kind is when 1 => By_Signal, when 2 => By_Request, when others => Not_Stopped);
+      Said.Signal := Integer (Signal);
+      Said.Text := Ada.Strings.Unbounded.To_Unbounded_String (Crom.Glue.Taken (Text));
+      return Said;
+   end Why;
 
    procedure Clear_Shutdown is
    begin

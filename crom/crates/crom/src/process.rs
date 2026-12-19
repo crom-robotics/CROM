@@ -24,7 +24,7 @@ use crom_idl::ShareDirs;
 /// it (letters, digits and `_`; a leading digit or nothing at all gets `p`). For a program
 /// run by an interpreter (Python, Node), that of its script, or its module (`python3 -m`).
 pub fn name() -> String {
-    let args: Vec<String> = std::env::args().collect();
+    let args = crate::lifetime::arguments();
     name_of(&program(&args))
 }
 

@@ -37,6 +37,7 @@ import { ActionClient, ActionServer, type ActionCodecs, type ServeActionOptions 
 import { Param, PARAM_LAYOUT, type ParamOptions } from './param.ts';
 import { Tf, TfBroadcaster, TF_LAYOUT } from './tf.ts';
 import { REMOTE_LAYOUT } from './remote.ts';
+import { takeSignals } from './lifetime.ts';
 import { Modes, MODES_LAYOUT } from './modes.ts';
 import {
   Manager,
@@ -317,33 +318,10 @@ export interface RunOptions {
   /** Code for each transition of its life cycle: whether it is accepted. Without it, they
    * are simply made. */
   onTransition?: (transition: string) => boolean | Promise<boolean>;
-  /** Whether SIGINT and SIGTERM end the run in order (true if not given); a second one
-   * ends the process as usual. */
+  /** Whether SIGINT and SIGTERM end the run in order (true if not given): the core takes
+   * them for the whole program, as init() does; a second one ends the process at once.
+   * false for a program that listens to them itself. */
   handleSignals?: boolean;
-}
-
-const shutdownRequest = lib.func('void crom_shutdown_request(void)');
-
-// SIGINT and SIGTERM while runs that take them go on: heard in Node's thread, they ask
-// the core to shut down, and every cycle ends in order. Only the first: the listeners
-// go, so a second signal ends the process as it would.
-let takingSignals = 0;
-function onSignal(): void {
-  process.off('SIGINT', onSignal);
-  process.off('SIGTERM', onSignal);
-  shutdownRequest();
-}
-function takeSignals(): () => void {
-  if (takingSignals++ === 0) {
-    process.on('SIGINT', onSignal);
-    process.on('SIGTERM', onSignal);
-  }
-  return () => {
-    if (--takingSignals === 0) {
-      process.off('SIGINT', onSignal);
-      process.off('SIGTERM', onSignal);
-    }
-  };
 }
 
 function nextTurn(bridge: unknown): Promise<{ kind: number; stop: number; cycle: number; now_ns: number; late_ns: number; time_reset: number; mode_changed: number }> {
@@ -420,7 +398,7 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
   const bridge = bridgeOut[0];
   owner.runs++;
   for (const i of given) i.runs++;
-  const giveBack = options.handleSignals === false ? () => undefined : takeSignals();
+  if (options.handleSignals !== false) takeSignals();
   let thrown: unknown = undefined;
   try {
     for (;;) {
@@ -453,7 +431,6 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
       }
     }
   } finally {
-    giveBack();
     owner.runs--;
     for (const i of given) i.runs--;
     const report: Record<string, number> = {};

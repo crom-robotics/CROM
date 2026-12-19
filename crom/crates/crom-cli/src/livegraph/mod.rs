@@ -281,7 +281,7 @@ impl Machines {
 
 /// `crom graph`: the live map, until `q` or Ctrl-C.
 pub fn run(domain: &Domain, all: bool) -> Result<(), String> {
-    crom::shutdown::install().map_err(|e| e.to_string())?;
+    crom::init();
     let terminal = Terminal::enter()?;
     let start = Instant::now();
     // The other machines are asked by a thread of their own: one that does not answer
@@ -313,7 +313,7 @@ pub fn run(domain: &Domain, all: bool) -> Result<(), String> {
     let mut looked = Instant::now();
     let mut state = State { selected: None, scroll: (0, 0), paused: false, all, filter: String::new(), typing: None };
     loop {
-        if crom::shutdown::requested() {
+        if !crom::ok() {
             break;
         }
         if looked.elapsed() >= LOOK_EVERY {

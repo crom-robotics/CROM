@@ -61,11 +61,12 @@ impl Rate {
     }
 
     /// Sleeps until the next cycle. If one or more cycles were already missed,
-    /// returns at once and realigns to the present instead of bursting to catch up.
+    /// returns at once and realigns to the present instead of bursting to catch up. A stop
+    /// asked meanwhile ([`crate::shutdown`], Ctrl-C) wakes it at once (D-129).
     pub fn sleep(&mut self) {
         let now = Instant::now();
         if now < self.next {
-            std::thread::sleep(self.next - now);
+            crom_shm::shutdown::wait(self.next - now);
             self.next += self.period;
         } else {
             let behind = now - self.next;

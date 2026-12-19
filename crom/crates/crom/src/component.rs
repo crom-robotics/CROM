@@ -195,7 +195,7 @@ impl<S: Source> ComponentBuilder<S> {
     /// Creates the component. Its command line may move it, as in ROS 2: `--ros-args -r
     /// __ns:=/robot1` (its namespace) and `-r __node:=name` (its name).
     pub fn build(mut self) -> Result<Component<S>, Error> {
-        let arguments = self.arguments.take().unwrap_or_else(|| std::env::args().collect());
+        let arguments = self.arguments.take().unwrap_or_else(crate::lifetime::arguments);
         let given = self.name.clone();
         // Read once: the node, its names and its parameters all take the same rules.
         let arguments = crom_core::ros_args::parse(&arguments)?;

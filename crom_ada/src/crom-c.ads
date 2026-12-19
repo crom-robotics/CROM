@@ -357,11 +357,17 @@ private package Crom.C is
       Answer : access System.Address; Answer_Len : access size_t; Error : System.Address) return int
      with Import, Convention => C, External_Name => "crom_client_ask";
 
-   function Shutdown_Requested return unsigned_char
-     with Import, Convention => C, External_Name => "crom_shutdown_requested";
+   function Init (Argc : int; Argv : System.Address) return int
+     with Import, Convention => C, External_Name => "crom_init";
 
-   procedure Shutdown_Request
-     with Import, Convention => C, External_Name => "crom_shutdown_request";
+   function Ok return unsigned_char
+     with Import, Convention => C, External_Name => "crom_ok";
+
+   function Shutdown (Reason : char_array) return int
+     with Import, Convention => C, External_Name => "crom_shutdown";
+
+   function Why (Kind, Signal : access Integer_32; Text : access Strings.chars_ptr) return int
+     with Import, Convention => C, External_Name => "crom_why";
 
    procedure Shutdown_Clear
      with Import, Convention => C, External_Name => "crom_shutdown_clear";

@@ -19,7 +19,7 @@ import enum
 import math
 import os
 
-ABI_VERSION = 26
+ABI_VERSION = 27
 
 
 class Status(enum.IntEnum):
@@ -428,8 +428,10 @@ def _declare(lib):
         'crom_transform_from_xy_yaw': (c.c_int, [
             c.c_double, c.c_double, c.c_double, c.POINTER(CTransform)]),
         'crom_transform_yaw': (c.c_double, [c.POINTER(CTransform)]),
-        'crom_shutdown_requested': (c.c_bool, []),
-        'crom_shutdown_take_signals': (c.c_int, []),
+        'crom_init': (c.c_int, [c.c_int, c.POINTER(char_p)]),
+        'crom_ok': (c.c_bool, []),
+        'crom_shutdown': (c.c_int, [char_p]),
+        'crom_why': (c.c_int, [c.POINTER(c.c_int32), c.POINTER(c.c_int32), c.POINTER(void_p)]),
         'crom_schedule_hz': (c.c_int, [c.c_double, c.POINTER(CSchedule)]),
         'crom_schedule_every': (c.c_int, [c.c_int64, c.POINTER(CSchedule)]),
         'crom_schedule_check': (c.c_int, [c.POINTER(CSchedule)]),
@@ -443,7 +445,6 @@ def _declare(lib):
         'crom_throttle_create': (c.c_int, [c.c_int64, out_ptr]),
         'crom_throttle_allow': (c.c_bool, [void_p]),
         'crom_throttle_destroy': (None, [void_p]),
-        'crom_shutdown_request': (None, []),
         'crom_shutdown_clear': (None, []),
         'crom_loop_create': (c.c_int, [char_p, c.POINTER(CSchedule), out_ptr]),
         'crom_loop_add': (c.c_int, [void_p, c.POINTER(CStage)]),

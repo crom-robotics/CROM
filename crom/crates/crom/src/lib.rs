@@ -64,12 +64,15 @@ mod group;
 mod guarded;
 mod io;
 mod lifecycle;
+mod lifetime;
 mod log;
 mod mailbox;
 pub mod msg;
 pub mod param;
 mod param_file;
 pub mod process;
+#[doc(hidden)]
+pub use lifetime::clear as clear_shutdown;
 /// The part of YAML that parameter files and system descriptions are written in.
 pub mod yaml {
     pub use crate::param_file::{parse, quoted, unquoted, Node as Yaml};
@@ -125,7 +128,11 @@ pub use crom_core::table::DomainTable;
 pub use crom_idl::cdr::{self, Value};
 pub use crom_shm::monotonic_now_ns;
 pub use crom_shm::rt;
-pub use crom_shm::shutdown;
+pub use lifetime::{init, init_with, ok, shutdown, why, Why};
+/// Signals to other processes: what a tool that starts programs needs to end them.
+pub mod signals {
+    pub use crom_shm::shutdown::{ask, group_gone, kill_group};
+}
 pub use error::{Error, MessageError};
 pub use group::fail_transition;
 pub use guarded::{Guarded, GuardedStats};

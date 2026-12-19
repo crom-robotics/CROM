@@ -71,7 +71,7 @@ pub(crate) fn wait_for_server(
 const LOOK: Duration = Duration::from_millis(50);
 
 pub(crate) fn interrupted(name: &str) -> Result<(), Error> {
-    if crate::shutdown::requested() {
+    if crom_shm::shutdown::requested() {
         return Err(Error::Unanswered { name: name.to_string(), reason: "the process is shutting down".to_string() });
     }
     Ok(())

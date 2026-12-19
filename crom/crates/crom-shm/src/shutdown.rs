@@ -14,15 +14,31 @@
 
 //! Orderly shutdown: SIGINT and SIGTERM become a flag that loops look at.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 // Rung with every request, for [`wait`].
 static BELL: AtomicU32 = AtomicU32::new(0);
+// The first cause, kept: 0 none, a signal number, or REQUEST.
+static CAUSE: AtomicI32 = AtomicI32::new(0);
+const REQUEST: i32 = -1;
+// What the program said when it asked (D-129).
+static REASON: Mutex<String> = Mutex::new(String::new());
 
-extern "C" fn on_signal(_signal: libc::c_int) {
-    // An atomic store and a futex wake (one system call, safe in a handler): nothing else.
+/// Why a shutdown was requested: the first cause, kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cause {
+    /// A signal: SIGINT (Ctrl-C) or SIGTERM.
+    Signal(i32),
+    /// The program asked, with what it said.
+    Requested(String),
+}
+
+extern "C" fn on_signal(signal: libc::c_int) {
+    // Atomics and a futex wake (one system call, safe in a handler): nothing else.
+    let _ = CAUSE.compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst);
     REQUESTED.store(true, Ordering::SeqCst);
     BELL.fetch_add(1, Ordering::SeqCst);
     crate::futex::wake_all(&BELL);
@@ -67,14 +83,39 @@ pub fn requested() -> bool {
 
 /// Requests a shutdown from the program itself.
 pub fn request() {
+    request_because("");
+}
+
+/// Requests a shutdown from the program itself, saying why. The first cause is kept.
+pub fn request_because(reason: &str) {
+    // Held across the swap: whoever reads REQUEST finds the reason written.
+    let mut said = REASON.lock().unwrap_or_else(PoisonError::into_inner);
+    if CAUSE.compare_exchange(0, REQUEST, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        *said = reason.to_string();
+    }
+    drop(said);
     REQUESTED.store(true, Ordering::SeqCst);
     BELL.fetch_add(1, Ordering::SeqCst);
     crate::futex::wake_all(&BELL);
 }
 
-/// Forgets a request, for a program that handled it and goes on.
+/// The first cause of the shutdown, if one was requested.
+pub fn cause() -> Option<Cause> {
+    if !requested() {
+        return None;
+    }
+    match CAUSE.load(Ordering::SeqCst) {
+        0 => None,
+        REQUEST => Some(Cause::Requested(REASON.lock().unwrap_or_else(PoisonError::into_inner).clone())),
+        signal => Some(Cause::Signal(signal)),
+    }
+}
+
+/// Forgets a request and its cause, for a program that handled it and goes on (and for tests).
 pub fn clear() {
     REQUESTED.store(false, Ordering::SeqCst);
+    CAUSE.store(0, Ordering::SeqCst);
+    REASON.lock().unwrap_or_else(PoisonError::into_inner).clear();
 }
 
 /// Asks process `pid` for an orderly shutdown (SIGTERM), or ends it at once (`now`: SIGKILL).

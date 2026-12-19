@@ -302,18 +302,18 @@ fn run() -> Result<(), String> {
             let now = crom_shm::system_now_ns();
             let out = out.unwrap_or_else(|| bag::default_name(now));
             // Ctrl-C ends the recording in order: the file is closed.
-            crom::shutdown::install().map_err(|e| e.to_string())?;
+            crom::init();
             let mut registry = Registry::new(ShareDirs::from_env());
             let options = bag::RecordOptions { out, topics, all, duration };
             println!("Recording to {} (Ctrl-C to stop)", options.out);
-            let done = bag::record(&mut component()?, &mut registry, &options, &crom::shutdown::requested, |line| {
+            let done = bag::record(&mut component()?, &mut registry, &options, &|| !crom::ok(), |line| {
                 println!("{line}");
             })?;
             print!("{}", done.report());
         }
         Command::BagPlay(options) => {
-            crom::shutdown::install().map_err(|e| e.to_string())?;
-            let done = crom_cli::bag::play(&mut component()?, &options, &crom::shutdown::requested, |line| {
+            crom::init();
+            let done = crom_cli::bag::play(&mut component()?, &options, &|| !crom::ok(), |line| {
                 println!("{line}");
             })?;
             println!("{} messages of {} topics played", done.messages, done.topics);

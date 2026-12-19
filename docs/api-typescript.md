@@ -12,8 +12,9 @@ with programs in TypeScript checks `crom_ts_AVAILABLE` (see below).
 ## A talker and a listener
 
 ```ts
-import { Component } from '@crom/node';
+import { Component, init } from '@crom/node';
 
+init();
 const component = new Component('talker');
 const chatter = component.connectOut('/chatter', 'example_interfaces/msg/String');
 await component.run({ hz: 1 }, (cycle) => {
@@ -22,8 +23,9 @@ await component.run({ hz: 1 }, (cycle) => {
 ```
 
 ```ts
-import { Component } from '@crom/node';
+import { Component, init } from '@crom/node';
 
+init();
 const component = new Component('listener');
 const chatter = component.connect('/chatter', 'example_interfaces/msg/String');
 await component.run({ hz: 100 }, () => {
@@ -34,6 +36,49 @@ await component.run({ hz: 100 }, () => {
 
 These are `talker_ts` and `listener_ts` in `crom_examples`. They talk to the programs of
 every other language and to ROS 2 nodes.
+
+## Starting, stopping and errors
+
+A program starts and ends as in ROS 2: `init()` first, then work while `ok()` (or in a
+`run`, which ends by itself).
+
+- **`init(args?)`** takes SIGINT (Ctrl-C) and SIGTERM (what systemd, `crom deploy stop`
+  and `kill` send) for an orderly stop, for the whole program, and gives `args` (the
+  script and its arguments by default) to the components, which take their settings from
+  them (`--ros-args -r __node:=other`, `-p name:=value`). It is optional and may be called
+  again: without it, the first `ok()` or `run` takes the signals.
+- **The signals belong to the core, not to Node.** A program that listens to them itself
+  (`process.on('SIGINT', ...)`) does not call `init()` and runs with `handleSignals: false`:
+  both cannot have them.
+- **`ok()`** is true until something asks the program to stop.
+- **What asks for a stop.** The first SIGINT or SIGTERM: `ok()` turns false, every run ends
+  in order (the cycle in progress finishes) and every wait of CROM wakes. A **second**
+  signal ends the process at once. And `shutdown('reason')` from the program itself.
+- **`why()`** says what stopped it: `null`, or `{ kind: 'signal' | 'requested', signal,
+  text }`, with `text` ready to print: `'SIGINT (Ctrl-C)'`, `'SIGTERM'`, or the reason
+  given. The first cause stays.
+
+```ts
+init();
+const robot = new Component('robot');
+await robot.run({ hz: 10 }, () => {
+  if (batteryLow()) shutdown('battery low');
+});
+console.log(`stopped: ${why()?.text}`);   // SIGINT (Ctrl-C), battery low
+```
+
+**Errors.** Every failure is a `CromError` (with `status` and `message`). After `init()`,
+one that nobody catches, thrown or rejected, is said in one line, `program: what happened`,
+and the program ends with 1, instead of a stack trace:
+
+```
+$ listener_ts
+listener: topic '/chatter' exists with type std_msgs/msg/String, not example_interfaces/msg/String
+```
+
+A `try`/`catch` (or `.catch`) of the program still gets its errors first: catch them where
+you want to do something about them. Any other error is told as Node tells it, with its
+stack, and also ends the program with 1.
 
 ## Messages
 
@@ -131,7 +176,7 @@ follower to call from it); `group_ts` in `crom_examples` does it in order, and t
 the ones that went up when one refuses.
 
 SIGINT and SIGTERM end every run in order (`handleSignals: false` leaves them alone); a
-second one ends the process as usual. A component closes what it made with it, and the
+second one ends the process as usual (see Starting, stopping and errors). A component closes what it made with it, and the
 components still open are closed when the process ends, so what they had in the domain
 goes with them. Closing a component, or an input, while a run uses it is refused.
 

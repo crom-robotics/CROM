@@ -34,7 +34,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <exception>
 #include <functional>
@@ -2190,12 +2192,103 @@ struct RunReport
   std::uint64_t budget_overruns{0};
 };
 
-/// Whether the process was asked to shut down: by SIGINT or SIGTERM while a run handles
-/// them, or by request_shutdown().
-inline bool shutdown_requested() {return crom_shutdown_requested();}
-/// Asks every run of the process to end.
-inline void request_shutdown() {crom_shutdown_request();}
-/// Forgets the request, for a program that handled it and goes on.
+/// What stopped the program (D-129): the first cause, kept.
+struct Why
+{
+  enum class Kind
+  {
+    Signal,     ///< SIGINT (Ctrl-C) or SIGTERM: `signal` says which.
+    Requested,  ///< The program asked, with crom::shutdown(): `text` is what it said.
+  };
+  Kind kind{Kind::Requested};
+  int signal{0};
+  /// What it says, ready to print: "SIGINT (Ctrl-C)", or the reason given.
+  std::string text;
+};
+
+namespace detail
+{
+
+inline std::string & program_name()
+{
+  static std::string name = program_invocation_short_name;
+  return name;
+}
+
+inline std::terminate_handler & previous_terminate()
+{
+  static std::terminate_handler previous = nullptr;
+  return previous;
+}
+
+// A crom::Error nobody caught: said in one line, and the program ends with 1. Anything
+// else goes to the handler there was before.
+[[noreturn]] inline void on_terminate()
+{
+  if (std::exception_ptr error = std::current_exception()) {
+    try {
+      std::rethrow_exception(error);
+    } catch (const Error & e) {
+      std::fprintf(stderr, "%s: %s\n", program_name().c_str(), e.what());
+      std::fflush(stderr);
+      std::_Exit(1);
+    } catch (...) {
+    }
+  }
+  if (std::terminate_handler previous = previous_terminate()) {
+    previous();
+  }
+  std::abort();
+}
+
+inline void take_terminate()
+{
+  static std::once_flag once;
+  std::call_once(once, [] {previous_terminate() = std::set_terminate(on_terminate);});
+}
+
+}  // namespace detail
+
+/// Starts a program as in ROS 2 (D-129): SIGINT and SIGTERM ask for an orderly stop (a
+/// second one ends the process at once), the components take their settings from `argv`
+/// (`--ros-args ...`), and a crom::Error nobody catches is said in one line and ends the
+/// program with 1. A `try`/`catch` of the program still gets its errors first.
+inline void init(int argc, char ** argv)
+{
+  if (argc > 0 && argv != nullptr && argv[0] != nullptr) {
+    const std::string first = argv[0];
+    detail::program_name() = first.substr(first.find_last_of('/') + 1);
+  }
+  detail::check(crom_init(argc, argv));
+  detail::take_terminate();
+}
+
+/// The same, with the command line of the process.
+inline void init() {init(0, nullptr);}
+
+/// Whether to go on: no stop was asked (Ctrl-C, SIGTERM, crom::shutdown()). One atomic load;
+/// without crom::init(), the first call takes the signals.
+inline bool ok() {return crom_ok();}
+
+/// Asks the program to stop, saying why: crom::ok() turns false and every wait of CROM wakes.
+inline void shutdown(const std::string & reason = "") {detail::check(crom_shutdown(reason.c_str()));}
+
+/// What stopped the program, if something did.
+inline std::optional<Why> why()
+{
+  std::int32_t kind = CROM_WHY_NONE;
+  std::int32_t signal = 0;
+  char * text = nullptr;
+  detail::check(crom_why(&kind, &signal, &text));
+  if (kind == CROM_WHY_NONE) {
+    return std::nullopt;
+  }
+  Why said{kind == CROM_WHY_SIGNAL ? Why::Kind::Signal : Why::Kind::Requested, signal, text ? text : ""};
+  crom_string_free(text);
+  return said;
+}
+
+/// Forgets a stop and its cause: for tests, and a program that handled it and goes on.
 inline void clear_shutdown() {crom_shutdown_clear();}
 
 /// The text of an installed message type and of the types it contains, as ROS 2 bags keep

@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 26u
+#define CROM_ABI_VERSION 27u
 
 /* Every wait of this interface (`timeout_ns`, `wait_ns`) is from 0 (do not wait) to
  * CROM_WAIT_FOREVER (no limit); a negative one is CROM_ERR_ARGUMENT, never "do not wait". */
@@ -674,7 +674,7 @@ typedef enum crom_stop_t
 {
   /* crom_cycle_stop() was called. */
   CROM_STOP_STEP = 0,
-  /* SIGINT, SIGTERM or crom_shutdown_request(). */
+  /* SIGINT, SIGTERM or crom_shutdown(). */
   CROM_STOP_SHUTDOWN = 1,
   /* The cycles of the schedule were done. */
   CROM_STOP_MAX_CYCLES = 2,
@@ -1686,17 +1686,29 @@ crom_status_t crom_throttle_create(int64_t period_ns, crom_throttle_t ** throttl
 bool crom_throttle_allow(const crom_throttle_t * throttle);
 void crom_throttle_destroy(crom_throttle_t * throttle);
 
-/* Makes SIGINT and SIGTERM request a shutdown (crom_shutdown_requested()) instead of what
- * they did, until the first one arrives: the second ends the process as usual. A binding
- * whose language runs its own handlers only between calls (Python) takes the signals
- * this way around a call that waits in the library, which then ends at once. */
-crom_status_t crom_shutdown_take_signals(void);
+/* Starting and stopping a program, as in ROS 2 (D-129):
+ *
+ *   crom_init(argc, argv);
+ *   while (crom_ok()) { ... }
+ *
+ * crom_init takes SIGINT and SIGTERM: the first asks for an orderly stop, a second ends the
+ * process at once. `argv` (`argc` texts; NULL: those of the process) is the command line of
+ * the components made without one. Optional, and may be called again: crom_ok() takes the
+ * signals on its first call. Every wait of the library wakes when a stop is asked. */
+crom_status_t crom_init(int argc, const char * const * argv);
+/* Whether to go on: no stop was asked. One atomic load. */
+bool crom_ok(void);
+/* Asks the program to stop, saying why (NULL: nothing said): every cycle of the process
+ * ends and crom_ok() turns false. The first cause is kept. */
+crom_status_t crom_shutdown(const char * reason);
 
-/* Whether a shutdown was requested, by a signal a cycle handles or by crom_shutdown_request(). */
-bool crom_shutdown_requested(void);
-/* Requests it from the program itself: every cycle of the process ends. */
-void crom_shutdown_request(void);
-/* Forgets the request, for a program that handled it and goes on. */
+#define CROM_WHY_NONE 0      /* no stop asked */
+#define CROM_WHY_SIGNAL 1    /* a signal: `signal` is its number (2 SIGINT, 15 SIGTERM) */
+#define CROM_WHY_REQUESTED 2 /* crom_shutdown(): `text` is what it said */
+/* What stopped the program, the first cause. `text` (NULL with CROM_WHY_NONE) says it; free
+ * it with crom_string_free(). */
+crom_status_t crom_why(int32_t * kind, int32_t * signal, char ** text);
+/* Forgets a stop and its cause: for tests, and a program that handled it and goes on. */
 void crom_shutdown_clear(void);
 
 #ifdef __cplusplus

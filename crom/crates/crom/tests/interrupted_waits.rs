@@ -47,19 +47,19 @@ fn component(dir: &PathBuf, name: &str) -> Component<MemorySource> {
 fn shut_down_after(after: Duration) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         std::thread::sleep(after);
-        crom::shutdown::request();
+        crom::shutdown("test");
     })
 }
 
 // Runs `wait`, asking to shut down meanwhile: it ends soon after, saying why.
 fn ends_at_once(what: &str, wait: impl FnOnce() -> Result<(), Error>) {
-    crom::shutdown::clear();
+    crom::clear_shutdown();
     let asker = shut_down_after(Duration::from_millis(150));
     let started = Instant::now();
     let result = wait();
     let took = started.elapsed();
     asker.join().unwrap();
-    crom::shutdown::clear();
+    crom::clear_shutdown();
     match result {
         Err(Error::Unanswered { reason, .. }) => assert!(reason.contains("shutting down"), "{what}: {reason}"),
         other => panic!("{what}: expected a wait ended by the shutdown, got {other:?}"),
@@ -110,7 +110,7 @@ fn a_shutdown_ends_every_wait_of_a_client() {
     assert!(!fibonacci.busy(), "the client follows no goal any more");
 
     // Without a shutdown the same waits run their time: nothing is left asked.
-    assert!(!crom::shutdown::requested());
+    assert!(crom::ok());
     let started = Instant::now();
     assert_eq!(client.call_wait(&request, Duration::from_millis(100)).unwrap(), None);
     assert!(started.elapsed() >= Duration::from_millis(100));

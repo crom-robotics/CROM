@@ -26,7 +26,11 @@ declare const process: {
   env: Record<string, string | undefined>;
   pid: number;
   execPath: string;
+  argv: string[];
+  stderr: { write(text: string): unknown };
+  exit(code?: number): never;
   on(event: 'SIGINT' | 'SIGTERM', handler: () => void): unknown;
+  on(event: 'uncaughtException', handler: (error: unknown) => void): unknown;
   once(event: 'exit', handler: () => void): unknown;
   off(event: 'SIGINT' | 'SIGTERM' | 'exit', handler: () => void): unknown;
 };

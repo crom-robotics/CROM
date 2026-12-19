@@ -8,12 +8,13 @@ The `crom_py` package: `import crom`. Every failure is a `crom.Error` with a `st
 ```python
 import crom
 
+crom.init()
 String = crom.message('example_interfaces/msg/String')
 component = crom.Component('talker')
 chatter = component.connect_out(String, '/chatter')
 rate = crom.Rate(1.0)
 count = 0
-while True:
+while crom.ok():
     count += 1
     chatter.set(String(data=f'Hello World: {count}'))
     rate.sleep()
@@ -22,11 +23,12 @@ while True:
 ```python
 import crom
 
+crom.init()
 String = crom.message('example_interfaces/msg/String')
 component = crom.Component('listener')
 chatter = component.connect(String, '/chatter')
 rate = crom.Rate(100.0)
-while True:
+while crom.ok():
     for message, info in chatter.drain():
         print(f'I heard: [{message.data}]')
     rate.sleep()
@@ -34,6 +36,58 @@ while True:
 
 These are `talker_py` and `listener_py` in `crom_examples`. They talk to the Rust and C++
 ones and to ROS 2 nodes.
+
+## Starting, stopping and errors
+
+A program starts and ends as in ROS 2: `crom.init()` first, then work while `crom.ok()`.
+
+- **`crom.init(args=None)`** takes SIGINT (Ctrl-C) and SIGTERM (what systemd,
+  `crom deploy stop` and `kill` send) for an orderly stop, for the whole program, and gives
+  `args` (`sys.argv` if not given) to the components, which take their settings from them
+  (`--ros-args -r __node:=other`, `-p name:=value`). It is optional, and may be called
+  again: without it, the first `crom.ok()` calls it.
+- **`crom.ok()`** is true until something asks the program to stop.
+- **What asks for a stop.** The first SIGINT or SIGTERM: the loop sees `ok()` false at its
+  next turn, and every wait of CROM (`rate.sleep()`, a client waiting for its answer, a
+  run between two cycles) wakes at once. There is no `KeyboardInterrupt`: the loop ends
+  where you wrote it, not in the middle of a line. A **second** signal ends the process at
+  once: the way out of a program that does not look at `ok()`. And
+  `crom.shutdown('reason')` from the program itself, from any thread.
+- **`crom.why()`** says what stopped it, after the loop: `None` if nothing did, or a
+  `crom.Why` with `kind` (`'signal'` or `'requested'`), `signal` (2 or 15) and `text`;
+  `str(why)` is ready to print: `'SIGINT (Ctrl-C)'`, or `'asked by the program: reason'`.
+  The first cause stays: a `shutdown()` after a Ctrl-C does not hide it.
+- **Runs.** `component.run(...)` and `crom.run(...)` end in order with the same signals
+  (`report.stop == crom.Stop.SHUTDOWN`) and leave `ok()` false. A step that calls
+  `cycle.stop()` ends its run alone: that does not stop the program.
+
+```python
+crom.init()
+robot = crom.Component('robot')
+while crom.ok():
+    if battery_low():
+        crom.shutdown('battery low')
+    rate.sleep()
+print('stopped:', crom.why())   # SIGINT (Ctrl-C), or: asked by the program: battery low
+```
+
+**Errors.** Every failure is a `crom.Error` (with `status` and its message). After
+`crom.init()`, one that nobody catches is said in one line, `program: what happened`, and
+the program ends with 1, instead of a traceback:
+
+```
+$ listener.py
+listener.py: topic '/chatter' exists with type std_msgs/msg/String, not example_interfaces/msg/String
+```
+
+A `try`/`except` of the program still gets its errors first, as always: catch them where
+you want to do something about them. Only `crom.Error` is said this way: any other
+exception keeps its traceback (the `sys.excepthook` there was before `crom.init()` gets
+it).
+
+Without `crom.init()` (a library, or a program with its own signal handling), CROM takes
+the signals only while it waits inside a call, and gives them back to the interpreter
+after: Ctrl-C then raises `KeyboardInterrupt`, as Python always does.
 
 ## Messages
 
@@ -190,8 +244,9 @@ report = component.run(step, hz=20.0, inputs=[scan])
   `max_cycles=`, on SIGINT or SIGTERM, or when the step raises: the exception leaves
   `run()`. On a signal the cycle in progress finishes and `run()` returns with
   `report.stop == crom.Stop.SHUTDOWN`, instead of a `KeyboardInterrupt` in the middle of
-  the step; afterwards the interpreter has its own handlers back. This needs the main
-  thread; elsewhere, or with `handle_signals=False`, signals are left alone.
+  the step. Without `crom.init()` the interpreter has its own handlers back afterwards.
+  This needs the main thread; elsewhere, or with `handle_signals=False`, signals are left
+  alone.
 
 - **Traces.** Every step is traced without asking. `with cycle.span('plan'):` marks a
   stretch inside the step. `crom trace` shows both.
@@ -200,7 +255,7 @@ report = component.run(step, hz=20.0, inputs=[scan])
 `crom.Time`, an instant of the clock of the domain; what is between two is a `crom.Duration`
 (`crom.Duration(0.5)` is half a second), with a sign. Their arithmetic saturates instead of
 overflowing, and `to_msg()` / `from_msg()` convert to and from `builtin_interfaces`.
-`crom.request_shutdown()` ends every run of the process. Python is never real time, and
+`crom.shutdown('reason')` ends every run of the process. Python is never real time, and
 real-time scheduling is not offered in it: expect a jitter of the order of a millisecond
 (`metronome_py` in `crom_examples` measures it).
 

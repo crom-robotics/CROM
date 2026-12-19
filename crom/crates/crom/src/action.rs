@@ -696,7 +696,7 @@ impl BytesActionClient {
                     .ok_or(Error::Unanswered { name, reason: "the goal ended without an outcome".to_string() });
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() || crate::shutdown::requested() {
+            if left.is_zero() || crom_shm::shutdown::requested() {
                 // Nobody is waiting for it any more.
                 self.stop()?;
                 self.followed = None;

@@ -48,7 +48,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 26;
+pub const ABI_VERSION: u32 = 27;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -1553,7 +1553,7 @@ pub const CROM_STOP_FINALIZED: i32 = 3;
 
 /// The step asked for the end.
 pub const CROM_STOP_STEP: i32 = 0;
-/// SIGINT, SIGTERM or `crom_shutdown_request`.
+/// SIGINT, SIGTERM or `crom_shutdown`.
 pub const CROM_STOP_SHUTDOWN: i32 = 1;
 /// The cycles of the schedule were done.
 pub const CROM_STOP_MAX_CYCLES: i32 = 2;
@@ -2177,28 +2177,83 @@ pub unsafe extern "C" fn crom_cycle_report(cycle: *mut crom_cycle_t, report: *mu
     })
 }
 
-/// Whether a shutdown was requested, by a signal or by `crom_shutdown_request`.
+/// Takes SIGINT and SIGTERM for an orderly stop (D-129), with `argv` (`argc` texts, or
+/// none: those of the process) as the command line of the components.
 #[no_mangle]
-pub extern "C" fn crom_shutdown_requested() -> bool {
-    crom::shutdown::requested()
+pub unsafe extern "C" fn crom_init(argc: i32, argv: *const *const c_char) -> crom_status_t {
+    guard(|| {
+        let count = usize::try_from(argc).map_err(|_| argument("argc is negative"))?;
+        if argv.is_null() || count == 0 {
+            crom::init();
+            return Ok(());
+        }
+        // SAFETY: the header's contract: `argc` NUL-terminated texts in `argv`.
+        let arguments = unsafe {
+            std::slice::from_raw_parts(argv, count)
+                .iter()
+                .map(|&pointer| text(pointer, "argv").map(str::to_string))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        crom::init_with(arguments);
+        Ok(())
+    })
 }
 
-/// Makes SIGINT and SIGTERM request a shutdown, which every wait of the library sees.
+/// Whether to go on: no stop was asked. The first call takes the signals if crom_init did not.
 #[no_mangle]
-pub extern "C" fn crom_shutdown_take_signals() -> crom_status_t {
-    guard(|| crom::shutdown::install().map_err(|e| Fail(CROM_ERR_IO, format!("cannot take the signals: {e}"))))
+pub extern "C" fn crom_ok() -> bool {
+    crom::ok()
 }
 
-/// Requests a shutdown from the program itself.
+/// Asks the program to stop, saying why (null: nothing said).
 #[no_mangle]
-pub extern "C" fn crom_shutdown_request() {
-    crom::shutdown::request();
+pub unsafe extern "C" fn crom_shutdown(reason: *const c_char) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: null or a NUL-terminated text.
+        let reason = unsafe { maybe_text(reason, "reason")? };
+        crom::shutdown(reason.unwrap_or(""));
+        Ok(())
+    })
 }
 
-/// Forgets a request to shut down.
+/// What stopped the program: `kind` CROM_WHY_NONE, CROM_WHY_SIGNAL (`signal` its number) or
+/// CROM_WHY_REQUESTED; `text` says it (free it with crom_string_free).
+#[no_mangle]
+pub unsafe extern "C" fn crom_why(kind: *mut i32, signal: *mut i32, text_out: *mut *mut c_char) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: three writable outputs.
+        let (mut kind, mut signal, mut text_out) =
+            unsafe { (out(kind, "kind")?, out(signal, "signal")?, out(text_out, "text")?) };
+        text_out.put(std::ptr::null_mut());
+        let why = crom::why();
+        let (k, n, said) = match &why {
+            None => (CROM_WHY_NONE, 0, String::new()),
+            Some(crom::Why::Signal(n)) => {
+                (CROM_WHY_SIGNAL, *n, why.as_ref().map(ToString::to_string).unwrap_or_default())
+            }
+            Some(crom::Why::Requested(reason)) => (CROM_WHY_REQUESTED, 0, reason.clone()),
+        };
+        kind.put(k);
+        signal.put(n);
+        if why.is_some() {
+            let c = CString::new(said).map_err(|_| Fail(CROM_ERR_ARGUMENT, "a reason with a NUL in it".into()))?;
+            text_out.put(c.into_raw());
+        }
+        Ok(())
+    })
+}
+
+/// No stop asked.
+pub const CROM_WHY_NONE: i32 = 0;
+/// A signal.
+pub const CROM_WHY_SIGNAL: i32 = 1;
+/// The program asked (crom_shutdown).
+pub const CROM_WHY_REQUESTED: i32 = 2;
+
+/// Forgets a stop and its cause: for tests, and a program that handled it and goes on.
 #[no_mangle]
 pub extern "C" fn crom_shutdown_clear() {
-    crom::shutdown::clear();
+    crom::clear_shutdown();
 }
 
 /// The monotonic clock the execution traces use, in nanoseconds.

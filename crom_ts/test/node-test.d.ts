@@ -39,6 +39,11 @@ declare module 'node:child_process' {
     kill(signal: string): boolean;
     on(event: 'exit', f: (code: number | null, signal: string | null) => void): void;
   };
+  export function spawnSync(
+    command: string,
+    args: string[],
+    options: { env: Record<string, string | undefined>; encoding: 'utf8'; timeout: number },
+  ): { status: number | null; stdout: string; stderr: string };
 }
 declare const Buffer: { from(text: string, encoding: 'hex'): Uint8Array };
 declare function setInterval(f: () => void, ms: number): unknown;

@@ -83,13 +83,12 @@ crom_out_set(out, bytes, len, NULL);
 | `crom_log`, `crom_log_n` (a text with its length), `crom_log_set_level` | messages for people: console and `/rosout`. One rule for every language: a NUL shows as a space and what is not UTF-8 as U+FFFD; logging never fails because of what it says |
 | `crom_in_age` | the age of what an input took, by the clock of the domain (simulated or recorded time too) |
 | `crom_client_call_wait`, `crom_action_client_ask` (with a callback for the news) | ask and wait, in the core: the wait ends early on shutdown, and a goal that runs out of time is stopped |
-| `crom_shutdown_take_signals` | for languages with their own signal handlers (Python): the core handles Ctrl-C while it waits |
 | `crom_rate_create_hz`, `crom_rate_create`, `crom_rate_sleep`, `crom_rate_missed`, `crom_rate_period_ns`, `crom_rate_destroy` | a loop at a fixed rate outside the cycles, and the ticks it missed |
 | `crom_throttle_create`, `crom_throttle_allow`, `crom_throttle_destroy` | at most once per period (for messages that repeat) |
 | `crom_schedule_hz`, `crom_schedule_every`, `crom_schedule_check` | a schedule built and checked by the core: languages build one and ask, with no rules of their own |
 | `crom_cdr_text` | the one rule for the text of a CDR string, for the codecs of every language: UTF-8 without NUL, and its characters for bounds |
 | `crom_monotonic_ns`, `crom_cycle_trace` | a stretch of a step with a name, in the execution trace |
-| `crom_shutdown_requested`, `crom_shutdown_request`, `crom_shutdown_clear` | ending the cycles of the process in order |
+| `crom_init`, `crom_ok`, `crom_shutdown`, `crom_why`, `crom_shutdown_clear` | starting and stopping a program as in ROS 2 (D-129): `crom_init(argc, argv)` takes SIGINT and SIGTERM (a second one ends the process) and gives `argv` to the components; `while (crom_ok())`; `crom_shutdown(reason)` asks for the stop and every wait of the library wakes; `crom_why` says what stopped it (a signal and its number, or the reason given), the first cause kept. A language with its own signal handlers (Python, Node) calls `crom_init` when the program asks, or around a call that waits |
 | `crom_options_default`, `crom_abi_version`, `crom_last_error` | |
 
 The header documents each one. `CROM_ABI_VERSION` in the header must match

@@ -25,10 +25,11 @@ procedure Talker is
    Message   : Example_Interfaces.String_Msg.Message;
    Count     : Natural := 1;
 begin
+   Crom.Init;
    Crom.Create (Component, "talker");
    Strings.Connect (Chatter, Component, "/chatter");
    Crom.Start (Rate, 1.0);
-   loop
+   while Crom.Ok loop
       Message.data := To_Unbounded_String ("Hello World:" & Natural'Image (Count));
       Strings.Set (Chatter, Message);
       Count := Count + 1;
@@ -61,10 +62,11 @@ procedure Listener is
    Rate      : Crom.Rate;
    Count     : Natural;
 begin
+   Crom.Init;
    Crom.Create (Component, "listener");
    Strings.Connect (Chatter, Component, "/chatter");
    Crom.Start (Rate, 100.0);
-   loop
+   while Crom.Ok loop
       Drain (Chatter, Count);
       Crom.Sleep (Rate);
    end loop;
@@ -73,6 +75,43 @@ end Listener;
 
 These are `talker_ada` and `listener_ada` in `crom_examples`. They talk to the ones in the
 other languages and to ROS 2 nodes.
+
+## Starting, stopping and errors
+
+A program starts and ends as in ROS 2: `Crom.Init` first, then work `while Crom.Ok loop`.
+
+- **`Crom.Init`** takes SIGINT (Ctrl-C) and SIGTERM (what systemd, `crom deploy stop` and
+  `kill` send) for an orderly stop. It is optional, and may be called again: without it,
+  the first `Crom.Ok` takes the signals. The components read their settings from the
+  command line of the program (`--ros-args -r __node:=other`, `-p name:=value`).
+- **`Crom.Ok`** is True until something asks the program to stop.
+- **What asks for a stop.** The first SIGINT or SIGTERM: the loop sees `Ok` False at its
+  next turn, and every wait of CROM (`Crom.Sleep`, a client waiting for its answer, a run
+  between two cycles) wakes at once. A **second** signal ends the program at once: the way
+  out of a program that does not look at `Ok`. And `Crom.Request_Shutdown ("reason")` from
+  the program itself, from any task (`Shutdown` is already a `Crom.Transition`).
+- **`Crom.Why`** says what stopped it: a `Crom.Stop_Why` with `Kind` (`Not_Stopped`,
+  `By_Signal` or `By_Request`), `Signal` (2 or 15) and `Text`, ready to print:
+  `SIGINT (Ctrl-C)`, `SIGTERM`, or the reason given. The first cause stays.
+- **Runs.** `Crom.Run` and `Crom.Activities.Run` end in order with the same signals
+  (`Report.Reason = Crom.By_Shutdown`) and leave `Ok` False. A step that calls `Crom.Stop`
+  ends its run alone: that does not stop the program.
+
+```ada
+Crom.Init;
+while Crom.Ok loop
+   if Battery_Low then
+      Crom.Request_Shutdown ("battery low");
+   end if;
+   Crom.Sleep (Rate);
+end loop;
+Ada.Text_IO.Put_Line ("stopped: " & Ada.Strings.Unbounded.To_String (Crom.Why.Text));
+```
+
+**Errors** are exceptions of the `Crom` package (`Crom.Type_Error`, `Crom.Argument_Error`...)
+with a message that explains it. One that nobody handles already ends an Ada program with
+its name and message and exit code 1; handle it (`exception when ...`) where you want to
+do something about it.
 
 ## Building
 
@@ -272,8 +311,9 @@ Run (Component, Crom.Hz (100.0), Inputs, Report);
 `Crom.Run_Alone` is the same for a step that reads no inputs. `Cycle.Number`,
 `Cycle.Now` (a `Crom.Time`) and `Cycle.Late` tell the step about its cycle. As in
 `Ada.Real_Time`, a span between two instants is a `Crom.Time_Span`, with a sign; their arithmetic
-saturates, and `Split` / `To_Time` convert to and from `builtin_interfaces`. `Crom.Request_Shutdown`
-ends every run of the program.
+saturates, and `Split` / `To_Time` convert to and from `builtin_interfaces`.
+`Crom.Request_Shutdown ("reason")` ends every run of the program (see Starting, stopping and
+errors).
 
 An Ada component has the same life cycle as the others, and `crom lifecycle` drives it from
 outside. Its code for the transitions goes to `Crom.Activities.Run` (`On_Transition`), to a

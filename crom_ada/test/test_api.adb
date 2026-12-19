@@ -1017,16 +1017,30 @@ procedure Test_Api is
       task body Asker is
       begin
          delay 0.1;
-         Crom.Request_Shutdown;
+         Crom.Request_Shutdown ("the test is over");
       end Asker;
    begin
       Create (Node, New_Domain, "node");
       Run (Node, Every (5.0), Report);
       Check (Report.Reason = Crom.By_Shutdown and then Steps = 1, "ended by the request");
       Check (Ada.Calendar.Clock - Start < 2.0, "the request did not wait for the next cycle");
-      Check (Crom.Shutdown_Requested, "the request stands");
+      Check (not Crom.Ok, "the request stands");
+      declare
+         use type Crom.Why_Kind;
+         Why : constant Crom.Stop_Why := Crom.Why;
+      begin
+         Check (Why.Kind = Crom.By_Request
+                and then Ada.Strings.Unbounded.To_String (Why.Text) = "the test is over", "what it said");
+      end;
+      Crom.Request_Shutdown ("another");
+      Check (Ada.Strings.Unbounded.To_String (Crom.Why.Text) = "the test is over", "the first stays");
       Crom.Clear_Shutdown;
-      Check (not Crom.Shutdown_Requested, "until it is cleared");
+      Check (Crom.Ok, "until it is cleared");
+      declare
+         use type Crom.Why_Kind;
+      begin
+         Check (Crom.Why.Kind = Crom.Not_Stopped, "nothing to say");
+      end;
    end A_Request_To_Shut_Down_Ends_The_Run;
 
    procedure Real_Time_When_Asked_For is

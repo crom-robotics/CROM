@@ -358,24 +358,40 @@ fn a_request_to_shut_down_ends_the_cycles() {
         on_stuck: 0,
     };
     let cycle = create(t.component, slow);
-    assert!(!crom_shutdown_requested());
+    assert!(crom_ok());
     assert_eq!(begin(cycle, &[]).kind, CROM_TICK_STEP);
     end(cycle, &[]);
     let asker = std::thread::spawn(|| {
         std::thread::sleep(Duration::from_millis(100));
-        crom_shutdown_request();
+        let reason = std::ffi::CString::new("the test is over").unwrap();
+        assert_eq!(unsafe { crom_shutdown(reason.as_ptr()) }, CROM_OK);
     });
     let start = Instant::now();
     let tick = begin(cycle, &[]);
     asker.join().unwrap();
     assert_eq!((tick.kind, tick.stop), (CROM_TICK_STOP, CROM_STOP_SHUTDOWN));
     assert!(start.elapsed() < Duration::from_secs(2), "the request waited for the next cycle");
-    assert!(crom_shutdown_requested());
+    assert!(!crom_ok());
     assert_eq!(report(cycle).stop, CROM_STOP_SHUTDOWN);
+    // What stopped it: the first cause, what it said.
+    let (mut kind, mut signal, mut text) = (-1, -1, std::ptr::null_mut());
+    assert_eq!(unsafe { crom_why(&mut kind, &mut signal, &mut text) }, CROM_OK);
+    assert_eq!((kind, signal), (CROM_WHY_REQUESTED, 0));
+    assert_eq!(unsafe { std::ffi::CStr::from_ptr(text) }.to_str().unwrap(), "the test is over");
+    unsafe { crom_string_free(text) };
+    assert_eq!(unsafe { crom_shutdown(std::ptr::null()) }, CROM_OK);
+    let (mut kind, mut text) = (-1, std::ptr::null_mut());
+    assert_eq!(unsafe { crom_why(&mut kind, &mut signal, &mut text) }, CROM_OK);
+    assert_eq!(unsafe { std::ffi::CStr::from_ptr(text) }.to_str().unwrap(), "the test is over", "the first stays");
+    unsafe { crom_string_free(text) };
+    assert_eq!(unsafe { crom_why(std::ptr::null_mut(), &mut signal, &mut text) }, CROM_ERR_ARGUMENT);
     // New cycles do not start while the request stands, and do once it is cleared.
     let second = create_named(t.component, "second", schedule(1, 0));
     assert_eq!(begin(second, &[]).kind, CROM_TICK_STOP);
     crom_shutdown_clear();
+    let (mut kind, mut text) = (-1, 1 as *mut std::ffi::c_char);
+    assert_eq!(unsafe { crom_why(&mut kind, &mut signal, &mut text) }, CROM_OK);
+    assert!(kind == CROM_WHY_NONE && text.is_null(), "cleared");
     let third = create_named(t.component, "third", schedule(1, 0));
     assert_eq!(begin(third, &[]).kind, CROM_TICK_STEP);
     unsafe {

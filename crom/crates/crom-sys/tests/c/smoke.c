@@ -160,7 +160,19 @@ int main(int argc, char ** argv)
   }
   CHECK(crom_cycle_report(cycle, &report) == CROM_OK && report.steps == 3 && report.held == 0);
   CHECK(crom_cycle_begin(NULL, &in, 1, &tick) == CROM_ERR_ARGUMENT);
-  CHECK(!crom_shutdown_requested());
+  /* Starting and stopping as in ROS 2 (D-129): init, ok, shutdown with a reason, why. */
+  const char * args[] = {"smoke", "--ros-args"};
+  CHECK(crom_init(2, args) == CROM_OK && crom_init(0, NULL) == CROM_OK && crom_init(-1, NULL) == CROM_ERR_ARGUMENT);
+  CHECK(crom_ok());
+  int32_t why_kind = -1, why_signal = -1;
+  char * why_text = NULL;
+  CHECK(crom_why(&why_kind, &why_signal, &why_text) == CROM_OK && why_kind == CROM_WHY_NONE && why_text == NULL);
+  CHECK(crom_shutdown("smoke test") == CROM_OK && !crom_ok());
+  CHECK(crom_why(&why_kind, &why_signal, &why_text) == CROM_OK && why_kind == CROM_WHY_REQUESTED);
+  CHECK(why_text != NULL && strcmp(why_text, "smoke test") == 0 && why_signal == 0);
+  crom_string_free(why_text);
+  crom_shutdown_clear();
+  CHECK(crom_ok());
   crom_cycle_destroy(cycle);
   crom_cycle_destroy(NULL);
   CHECK(crom_in_take(in, &data, &len, &info, &flag) == CROM_OK && flag);

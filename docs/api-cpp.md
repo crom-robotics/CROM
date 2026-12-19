@@ -9,13 +9,14 @@ The `crom_cpp` package: headers only, C++17. Every failure is a `crom::Error` wi
 #include "crom/crom.hpp"
 #include "crom/example_interfaces/msg/string.hpp"
 
-int main()
+int main(int argc, char ** argv)
 {
+  crom::init(argc, argv);
   crom::Component component("talker");
   auto chatter = component.connect_out<crom::example_interfaces::msg::String>("/chatter");
   crom::Rate rate(1.0);
   crom::example_interfaces::msg::String message;
-  for (std::uint64_t count = 1;; ++count) {
+  for (std::uint64_t count = 1; crom::ok(); ++count) {
     message.data = "Hello World: " + std::to_string(count);
     chatter.set(message);
     rate.sleep();
@@ -27,12 +28,13 @@ int main()
 #include "crom/crom.hpp"
 #include "crom/example_interfaces/msg/string.hpp"
 
-int main()
+int main(int argc, char ** argv)
 {
+  crom::init(argc, argv);
   crom::Component component("listener");
   auto chatter = component.connect<crom::example_interfaces::msg::String>("/chatter");
   crom::Rate rate(100.0);
-  while (true) {
+  while (crom::ok()) {
     chatter.drain(
       [](const crom::example_interfaces::msg::String & message, const crom::SampleInfo &) {
         std::cout << "I heard: [" << message.data << "]" << std::endl;
@@ -44,6 +46,81 @@ int main()
 
 These are `talker_cpp` and `listener_cpp` in `crom_examples`. They talk to the Rust ones
 and to ROS 2 nodes.
+
+## Starting, stopping and errors
+
+A program starts and ends as in ROS 2: `crom::init(argc, argv)` first, then work while
+`crom::ok()`.
+
+- **`crom::init(argc, argv)`** takes SIGINT (Ctrl-C) and SIGTERM (what systemd,
+  `crom deploy stop` and `kill` send) for an orderly stop, and gives `argv` to the
+  components, which take their settings from it (`--ros-args -r __node:=other`,
+  `-p name:=value`). It is optional, and may be called again: without it, the first
+  `crom::ok()` takes the signals, and the components read the command line of the process.
+  `crom::init()` with no arguments does the same with that command line.
+- **`crom::ok()`** is true until something asks the program to stop. It is one atomic load:
+  call it as often as you like, in a real-time loop too.
+- **What asks for a stop.** The first SIGINT or SIGTERM: the loop sees `ok()` false at its
+  next turn, and every wait of CROM (`Rate::sleep()`, a client waiting for its answer, a
+  run between two cycles) wakes at once instead of finishing its time. A **second** signal
+  ends the process at once, as it would without CROM: the way out of a program that does
+  not look at `ok()`. And `crom::shutdown("reason")` from the program itself, from any
+  thread.
+- **`crom::why()`** says what stopped it, after the loop: nothing (`std::nullopt`) if
+  nothing did, or a `crom::Why` with `kind` (`Signal` or `Requested`), `signal` (2 or 15)
+  and `text`, ready to print: `"SIGINT (Ctrl-C)"`, `"SIGTERM"`, or the reason given. The
+  first cause stays: a `shutdown()` after a Ctrl-C does not hide it.
+- **Runs.** `component.run(...)` and `crom::run(...)` end in order with the same signals
+  (`report.stop == crom::Stop::Shutdown`) and leave `ok()` false. A run whose step calls
+  `cycle.stop()` ends alone: that does not stop the program.
+
+```cpp
+int main(int argc, char ** argv)
+{
+  crom::init(argc, argv);
+  crom::Component robot("robot");
+  // ...
+  while (crom::ok()) {
+    if (battery_low()) {
+      crom::shutdown("battery low");
+    }
+    rate.sleep();
+  }
+  std::cout << "stopped: " << crom::why()->text << std::endl;  // "SIGINT (Ctrl-C)", "battery low"
+}
+```
+
+**Errors.** Every failure is a `crom::Error` (with `status()` and `what()`). After
+`crom::init`, one that nobody catches is said in one line, `program: what happened`, and
+the program ends with 1, instead of `terminate called after throwing an instance of...`
+and an abort:
+
+```
+$ listener
+listener: topic '/chatter' exists with type std_msgs/msg/String, not example_interfaces/msg/String
+```
+
+A `try`/`catch` of the program still gets its errors first, as always: catch them where
+you want to do something about them (try again, use a default, close something of your own).
+Two things to know:
+
+- Without a `try`, C++ does not promise that destructors run before the program ends. For
+  an error while starting it does not matter; for an orderly end after an error, catch it.
+- Only `crom::Error` is said this way. Any other exception goes on to the handler there was
+  before `crom::init` (`std::terminate` by default), so nothing of yours is hidden.
+
+**With rclcpp in the same program**, leave the signals to CROM and look at `crom::ok()`:
+
+```cpp
+crom::init(argc, argv);
+rclcpp::init(argc, argv, rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
+// ...
+while (crom::ok()) { executor.spin_some(); /* ... */ }
+rclcpp::shutdown();
+```
+
+If both took the signals, the last one would win and the other would never see Ctrl-C.
+`ros2_with_crom` in `crom_examples` is a complete program.
 
 ## Building
 
@@ -284,7 +361,8 @@ const auto report = component.run(
   A `std::string` is copied.
 
 `cycle.number()`, `cycle.now()` (the same for the whole step) and `cycle.late()` tell
-the step about its cycle. `crom::request_shutdown()` ends every run of the process.
+the step about its cycle. `crom::shutdown("reason")` ends every run of the process (see
+Starting, stopping and errors).
 
 `cycle.now()` is a `crom::Time`: an instant of the clock of the domain (the system's, a
 simulator's or a recording's). What is between two is a `crom::Duration`, with a sign, like

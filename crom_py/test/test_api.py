@@ -17,6 +17,7 @@
 import itertools
 import os
 import shutil
+import sys
 import threading
 import time
 
@@ -546,14 +547,16 @@ def test_stopping_deadlines_and_exceptions(domain):
 def test_requests_and_signals_end_a_run_in_order(domain):
     import signal
     component = domain.component('node')
-    assert not crom.shutdown_requested()
-    threading.Timer(0.1, crom.request_shutdown).start()
+    assert crom.why() is None
+    threading.Timer(0.1, crom.shutdown, ('the test is over',)).start()
     start = time.monotonic()
     report = component.run(step_nothing, period=5.0, handle_signals=False)
     assert (report.stop, report.steps) == (crom.Stop.SHUTDOWN, 1)
-    assert time.monotonic() - start < 2.0 and crom.shutdown_requested()
+    assert time.monotonic() - start < 2.0
+    assert crom.why() == crom.Why('requested', 0, 'the test is over')
+    assert str(crom.why()) == 'asked by the program: the test is over'
     crom.clear_shutdown()
-    assert not crom.shutdown_requested()
+    assert crom.why() is None
 
     # A real signal: the cycle in progress finishes, run() returns, and afterwards the
     # interpreter has its own handlers back.
@@ -564,7 +567,7 @@ def test_requests_and_signals_end_a_run_in_order(domain):
         def step(cycle, number=number, finished=finished):
             os.kill(os.getpid(), number)
             deadline = time.monotonic() + 5.0
-            while not crom.shutdown_requested() and time.monotonic() < deadline:
+            while crom.why() is None and time.monotonic() < deadline:
                 time.sleep(0.001)
             finished.append(cycle.number)
 
@@ -572,6 +575,7 @@ def test_requests_and_signals_end_a_run_in_order(domain):
         report = component.run(step, period=5.0)
         assert (report.stop, report.steps, finished) == (crom.Stop.SHUTDOWN, 1, [1]), number
         assert time.monotonic() - start < 2.0
+        assert (crom.why().kind, crom.why().signal) == ('signal', number)
         crom.clear_shutdown()
         assert signal.getsignal(signal.SIGINT) is before
     with pytest.raises(KeyboardInterrupt):
@@ -1906,7 +1910,7 @@ def test_ctrl_c_ends_a_wait_in_the_library_at_once(domain):
         client.ask(AddTwoInts.Request(a=1, b=2), timeout=30.0)
     assert 0.15 < time.monotonic() - started < 2.0
     assert signal.getsignal(signal.SIGINT) is before
-    assert not crom._lib.lib.crom_shutdown_requested()
+    assert crom.why() is None
     # Without a signal it waits its time, and says nobody serves.
     with pytest.raises(crom.Error) as caught:
         client.ask(AddTwoInts.Request(a=1, b=2), timeout=0.1)
@@ -2495,3 +2499,51 @@ def test_the_clock_of_the_domain_from_outside(domain, monkeypatch):
     before, after = crom.clock.restart()
     assert after > before
     assert crom.clock.restart()[0] == after
+
+
+def test_a_program_started_with_init_stops_in_order_and_says_why(tmp_path):
+    # Its own process: init() takes the signals for the whole program.
+    import subprocess
+    script = tmp_path / 'stopper.py'
+    script.write_text(
+        'import os, signal, time, crom\n'
+        'crom.init()\n'
+        'assert crom.ok() and crom.why() is None\n'
+        'os.kill(os.getpid(), signal.SIGINT)\n'
+        'deadline = time.monotonic() + 5\n'
+        'while crom.ok() and time.monotonic() < deadline:\n'
+        '    time.sleep(0.001)\n'
+        'print(crom.why())\n'
+        'crom.clear_shutdown()\n'
+        'crom.init()\n'
+        'rate = crom.Rate(0.2)\n'
+        'rate.sleep()\n'
+        'import threading\n'
+        'threading.Timer(0.1, crom.shutdown, ("enough",)).start()\n'
+        'start = time.monotonic()\n'
+        'rate.sleep()\n'
+        'print("woke" if time.monotonic() - start < 2 else "slept on", crom.why())\n')
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == ['SIGINT (Ctrl-C)', 'woke asked by the program: enough'], done.stdout
+
+
+def test_a_crom_error_nobody_catches_is_said_in_one_line(tmp_path):
+    import subprocess
+    script = tmp_path / 'listener.py'
+    script.write_text(
+        'import crom\n'
+        'crom.init()\n'
+        'try:\n'
+        '    crom.Rate(-1)\n'
+        'except crom.Error:\n'
+        '    print("caught first")\n'
+        'crom.Rate(-1)\n')
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 1
+    assert done.stdout == 'caught first\n'
+    assert done.stderr == 'listener.py: a rate is a positive number of hertz, not -1\n', done.stderr
+    # Other errors keep their traceback.
+    script.write_text('import crom\ncrom.init()\nraise ValueError("not ours")\n')
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 1 and 'Traceback' in done.stderr and 'ValueError: not ours' in done.stderr

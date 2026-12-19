@@ -31,6 +31,7 @@
 
 with Ada.Exceptions;
 with Ada.Finalization;
+with Ada.Strings.Unbounded;
 with Interfaces;
 with System;
 
@@ -382,7 +383,7 @@ package Crom is
 
    type Stop_Reason is
      (By_Step,        --  the step called Stop
-      By_Shutdown,    --  SIGINT, SIGTERM or Request_Shutdown
+      By_Shutdown,    --  SIGINT, SIGTERM or Request_Shutdown (see Why)
       By_Max_Cycles,  --  the cycles of the schedule were done
       By_Finalized,   --  the component (its group) was shut down
       By_Deadline_Missed,  --  On_Miss is Stop, and the deadline was missed that often
@@ -432,12 +433,40 @@ package Crom is
       with procedure Step (C : in out Cycle);
    procedure Run_Alone (Node : in out Component'Class; S : Schedule; Report : out Run_Report);
 
-   --  Whether the program was asked to shut down: by a signal while a run handles them,
-   --  or by Request_Shutdown.
-   function Shutdown_Requested return Boolean;
-   --  Asks every run of the program to end.
-   procedure Request_Shutdown;
-   --  Forgets the request, for a program that handled it and goes on.
+   --  Starting and stopping a program, as in ROS 2 (D-129):
+   --
+   --     Crom.Init;
+   --     while Crom.Ok loop
+   --        ...
+   --     end loop;
+   --
+   --  Init takes SIGINT and SIGTERM: the first asks for an orderly stop, a second ends the
+   --  program at once. Optional (Ok takes them on its first call) and may be called again.
+   --  An exception nobody handles already ends an Ada program with its message and 1.
+   procedure Init;
+
+   --  Whether to go on: no stop was asked (Ctrl-C, SIGTERM, Request_Shutdown).
+   function Ok return Boolean;
+
+   --  Asks the program to stop, saying why: Ok turns False and every wait of CROM wakes.
+   --  (Named so because Shutdown is already a Transition.)
+   procedure Request_Shutdown (Reason : String := "");
+
+   type Why_Kind is
+     (Not_Stopped,  --  nothing asked
+      By_Signal,    --  SIGINT (Ctrl-C) or SIGTERM: Signal says which
+      By_Request);  --  Request_Shutdown: Text is what it said
+
+   --  What stopped the program: the first cause, kept.
+   type Stop_Why is record
+      Kind   : Why_Kind := Not_Stopped;
+      Signal : Integer := 0;
+      Text   : Ada.Strings.Unbounded.Unbounded_String;  --  ready to print
+   end record;
+
+   function Why return Stop_Why;
+
+   --  Forgets a stop and its cause: for tests, and a program that handled it and goes on.
    procedure Clear_Shutdown;
 
    --  Keeps a period without drift: Sleep waits until the next tick, not "what is left".

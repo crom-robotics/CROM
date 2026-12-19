@@ -35,7 +35,9 @@ import functools
 import gc
 import json
 import math
+import os
 import signal
+import sys
 import threading
 import time
 
@@ -53,15 +55,16 @@ _DEFAULTS = _lib.lib.crom_options_default()
 
 __all__ = [
     'BytesView',
-    'Action', 'ActionClient', 'ActionServer', 'Activity', 'clear_shutdown', 'Client', 'Component',
+    'Action', 'ActionClient', 'ActionServer', 'Activity', 'Client', 'Component',
     'Duration', 'Time',
     'GenericIn', 'GenericOut', 'GoalsServer', 'Outcome', 'Cycle', 'Error', 'In', 'Loop', 'Mailbox', 'MailboxReceiver',
-    'MailboxSender', 'Message', 'Options', 'Out', 'Param', 'Rate', 'request_shutdown', 'run',
+    'MailboxSender', 'Message', 'Options', 'Out', 'Param', 'Rate', 'run', 'Why',
     'RunReport', 'RunReports', 'SampleInfo', 'Sequence', 'Server', 'Service', 'Shared',
     'SharedReader', 'SharedWriter',
-    'shutdown_requested', 'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket',
+    'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket',
     'Transform',
-    'action', 'activity', 'installed_types', 'message', 'now', 'service', 'type_definition',
+    'action', 'activity', 'init', 'installed_types', 'message', 'now', 'ok', 'service', 'shutdown',
+    'type_definition', 'why',
 ]
 
 # Longest uninterrupted sleep inside the library, so that Ctrl-C is answered promptly.
@@ -2312,7 +2315,7 @@ class Stop(enum.IntEnum):
 
     #: The step asked for it with ``cycle.stop()``.
     STEP = 0
-    #: SIGINT, SIGTERM or :func:`request_shutdown`.
+    #: SIGINT, SIGTERM or :func:`shutdown`.
     SHUTDOWN = 1
     #: The cycles given as ``max_cycles`` were done.
     MAX_CYCLES = 2
@@ -2424,18 +2427,94 @@ def installed_types():
     return json.loads(_lib.taken_text(pointer))
 
 
-def shutdown_requested():
-    """Tell whether the process was asked to shut down (a signal, or request_shutdown())."""
-    return bool(_lib.lib.crom_shutdown_requested())
+# Whether the signals belong to CROM for the whole program (crom.init()): then no wait
+# gives them back to the interpreter.
+_taken = False
 
 
-def request_shutdown():
-    """Ask every run of the process to end."""
-    _lib.lib.crom_shutdown_request()
+@dataclasses.dataclass(frozen=True)
+class Why:
+    """What stopped the program (D-129): the first cause, kept."""
+
+    #: ``'signal'`` (SIGINT, Ctrl-C, or SIGTERM) or ``'requested'`` (:func:`shutdown`).
+    kind: str
+    #: The number of the signal; 0 when the program asked.
+    signal: int
+    #: What it says, ready to print: ``'SIGINT (Ctrl-C)'``, or the reason given.
+    text: str
+
+    def __str__(self):
+        return self.text if self.kind == 'signal' or not self.text else f'asked by the program: {self.text}'
+
+
+def init(args=None):
+    """Starts a program as in ROS 2 (D-129).
+
+    SIGINT and SIGTERM ask for an orderly stop (:func:`ok` turns false; a second signal ends
+    the process at once), the components take their settings from ``args`` (``sys.argv`` by
+    default: ``--ros-args ...``), and a :class:`crom.Error` nobody catches is said in one
+    line, ``program: what happened``, instead of a traceback. A ``try`` of the program
+    still gets its errors first. May be called again.
+    """
+    global _taken
+    args = list(sys.argv if args is None else args)
+    for arg in args:
+        _lib.text(arg, 'an argument')
+    array = (ctypes.c_char_p * max(len(args), 1))(*[a.encode('utf-8') for a in args])
+    _lib.check(_lib.lib.crom_init(len(args), array if args else None))
+    _taken = True
+    if sys.excepthook is not _excepthook:
+        global _previous_excepthook
+        _previous_excepthook = sys.excepthook
+        sys.excepthook = _excepthook
+
+
+_previous_excepthook = sys.__excepthook__
+
+
+def _excepthook(kind, error, trace):
+    if isinstance(error, Error):
+        program = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else 'python'
+        print(f'{program}: {error}', file=sys.stderr)
+        return
+    _previous_excepthook(kind, error, trace)
+
+
+def ok():
+    """Whether to go on: no stop was asked (Ctrl-C, SIGTERM, :func:`shutdown`). The first
+    call takes the signals if :func:`init` did not."""
+    if not _taken:
+        init()
+    return bool(_lib.lib.crom_ok())
+
+
+def shutdown(reason=''):
+    """Asks the program to stop, saying why: :func:`ok` turns false and every wait of CROM
+    wakes. The first cause is kept."""
+    _lib.check(_lib.lib.crom_shutdown(_lib.text(reason, 'the reason')))
+
+
+def why():
+    """What stopped the program (a :class:`Why`), or ``None``."""
+    kind, signal_number, pointer = ctypes.c_int32(), ctypes.c_int32(), ctypes.c_void_p()
+    _lib.check(_lib.lib.crom_why(ctypes.byref(kind), ctypes.byref(signal_number), ctypes.byref(pointer)))
+    if kind.value == 0:
+        return None
+    text = _lib.taken_text(pointer) if pointer.value else ''
+    return Why('signal' if kind.value == 1 else 'requested', signal_number.value, text)
+
+
+def _stopped():
+    # Whether a stop was asked, without taking the signals (what crom_ok does first).
+    kind, number, pointer = ctypes.c_int32(), ctypes.c_int32(), ctypes.c_void_p()
+    _lib.check(_lib.lib.crom_why(ctypes.byref(kind), ctypes.byref(number), ctypes.byref(pointer)))
+    if pointer.value:
+        _lib.lib.crom_string_free(pointer)
+    return kind.value != 0
 
 
 def clear_shutdown():
-    """Forget the request, for a program that handled it and goes on."""
+    """Forgets a stop and its cause: for tests, and a program that handled it and goes on."""
     _lib.lib.crom_shutdown_clear()
 
 
@@ -2536,10 +2615,11 @@ class _WaitInTheCore:
 
     def __enter__(self):
         self._previous = {}
-        if threading.current_thread() is threading.main_thread():
+        # After crom.init() the signals are CROM's already: nothing to take or give back.
+        if not _taken and threading.current_thread() is threading.main_thread():
             self._previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
-            self._before = _lib.lib.crom_shutdown_requested()
-            _lib.check(_lib.lib.crom_shutdown_take_signals())
+            self._before = _stopped()
+            _lib.check(_lib.lib.crom_init(0, None))
         return self
 
     def __exit__(self, kind, error, trace):
@@ -2548,7 +2628,7 @@ class _WaitInTheCore:
         for number, handler in self._previous.items():
             if handler is not None:
                 signal.signal(number, handler)
-        if not self._before and _lib.lib.crom_shutdown_requested():
+        if not self._before and _stopped():
             # The signal was for this program: as Python would have said it.
             _lib.lib.crom_shutdown_clear()
             raise KeyboardInterrupt
@@ -2565,7 +2645,7 @@ class _Signals:
         self._previous = {}
         takes = bool(handle_signals) and threading.current_thread() is threading.main_thread()
         schedule.handle_signals = takes
-        if takes:
+        if takes and not _taken:
             self._previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
 
     def __enter__(self):
@@ -2953,7 +3033,7 @@ def run(component, activities=(), loops=(), *, start='active', on_transition=Non
     runner = _Runner()
     made_activities, made_loops = [], []
     previous = {}
-    if threading.current_thread() is threading.main_thread():
+    if not _taken and threading.current_thread() is threading.main_thread():
         previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
     try:
         for activity in activities:

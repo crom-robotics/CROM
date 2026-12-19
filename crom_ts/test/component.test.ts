@@ -83,7 +83,7 @@ const RUNNER = `
 const { Component } = require('@crom/node');
 const node = new Component('ts_signalled');
 node.run({ hz: 100 }, (cycle) => { if (cycle.number === 3) console.log('running'); })
-  .then((r) => { console.log('stop ' + r.stop); node.close(); });
+  .then((r) => { console.log('stop ' + r.stop + ', ' + require('@crom/node').why().text); node.close(); });
 `;
 
 function signalled(signals: string[]): Promise<{ code: number | null; signal: string | null; out: string }> {
@@ -104,7 +104,7 @@ test('SIGINT and SIGTERM end a run in order', async () => {
   for (const s of ['SIGINT', 'SIGTERM']) {
     const r = await signalled([s]);
     assert.equal(r.code, 0, `${s}: ${r.code} ${r.signal} ${r.out}`);
-    assert(r.out.includes('stop shutdown'), r.out);
+    assert(r.out.includes(`stop shutdown, ${s === 'SIGINT' ? 'SIGINT (Ctrl-C)' : 'SIGTERM'}`), r.out);
   }
 });
 

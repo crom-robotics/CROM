@@ -14,7 +14,7 @@
 
 //! Stopping a run in order. Alone in its file: the request to stop belongs to the process.
 
-use crom::{shutdown, Component, Domain, Schedule, Stop};
+use crom::{Component, Domain, Schedule, Stop};
 use crom_idl::MemorySource;
 use std::time::{Duration, Instant};
 
@@ -33,7 +33,7 @@ fn signals_and_requests_stop_a_run_in_order() {
     // A request from the program: seen while sleeping between two cycles of a slow rate.
     let asker = std::thread::spawn(|| {
         std::thread::sleep(Duration::from_millis(100));
-        shutdown::request();
+        crom::shutdown("test");
     });
     let start = Instant::now();
     let report = c.run(slow, (), |_, _| Ok(())).unwrap();
@@ -42,11 +42,11 @@ fn signals_and_requests_stop_a_run_in_order() {
     assert!(start.elapsed() < Duration::from_secs(2), "the request waited for the next cycle");
 
     // While it stands, nothing runs.
-    assert!(shutdown::requested());
+    assert!(!crom::ok());
     let report = c.run(slow, (), |_, _| Ok(())).unwrap();
     assert_eq!((report.stop, report.steps), (Stop::Shutdown, 0));
-    shutdown::clear();
-    assert!(!shutdown::requested());
+    crom::clear_shutdown();
+    assert!(crom::ok());
 
     // SIGTERM and SIGINT, as the system and the terminal send them. The cycle in
     // progress finishes first.
@@ -61,7 +61,7 @@ fn signals_and_requests_stop_a_run_in_order() {
                     assert!(status.success());
                     // The signal is here by now; the step goes on to its end.
                     let deadline = Instant::now() + Duration::from_secs(5);
-                    while !shutdown::requested() && Instant::now() < deadline {
+                    while crom::ok() && Instant::now() < deadline {
                         std::thread::sleep(Duration::from_millis(1));
                     }
                     std::thread::sleep(Duration::from_millis(20));
@@ -71,18 +71,20 @@ fn signals_and_requests_stop_a_run_in_order() {
             })
             .unwrap();
         assert_eq!((report.stop, report.steps, finished), (Stop::Shutdown, 1, 1), "{signal}");
+        let number = if signal == "-TERM" { 15 } else { 2 };
+        assert_eq!(crom::why(), Some(crom::Why::Signal(number)), "what stopped it");
         assert!(start.elapsed() < Duration::from_secs(2));
-        shutdown::clear();
+        crom::clear_shutdown();
     }
 
     // A run told to leave signals alone does not touch them, but still obeys a request.
     let quiet = Schedule::every(Duration::from_millis(1)).unwrap().handle_signals(false);
     let report = c.run(quiet.max_cycles(3), (), |_, _| Ok(())).unwrap();
     assert_eq!((report.stop, report.steps), (Stop::MaxCycles, 3));
-    shutdown::request();
+    crom::shutdown("test");
     let report = c.run(quiet, (), |_, _| Ok(())).unwrap();
     assert_eq!(report.stop, Stop::Shutdown);
-    shutdown::clear();
+    crom::clear_shutdown();
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }

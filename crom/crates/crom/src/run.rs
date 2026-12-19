@@ -739,7 +739,7 @@ impl Ctx<'_> {
 pub enum Stop {
     /// The step asked for it with [`Ctx::stop`] (or [`Cycle::stop`]).
     Step,
-    /// SIGINT, SIGTERM or `crom_shm::shutdown::request`.
+    /// SIGINT, SIGTERM or [`crate::shutdown`].
     Shutdown,
     /// The cycles given to [`Schedule::max_cycles`] were done.
     MaxCycles,
