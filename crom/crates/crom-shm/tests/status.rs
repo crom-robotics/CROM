@@ -258,9 +258,11 @@ fn readers_never_see_half_an_update() {
             value += 1;
             writer.write(&all(value));
             // Far busier than any real cycle, but with gaps: a writer that never pauses
-            // would only show that readers give up, which is allowed.
+            // would only show that readers give up, which is allowed. A real pause, not a
+            // yield: on a machine with few processors (the CI, measuring coverage) a yield
+            // leaves no gap for readers on other ones, and they hardly ever got a copy.
             if value % 8 == 0 {
-                std::thread::yield_now();
+                std::thread::sleep(Duration::from_micros(20));
             }
         }
         // The readers are stopped before anything is asserted.
