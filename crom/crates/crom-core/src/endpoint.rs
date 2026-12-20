@@ -102,6 +102,9 @@ pub struct EndpointRecord {
     /// Its messages are checked (D-110): a writer adds a check, a reader refuses what
     /// does not match.
     pub integrity: bool,
+    /// For a writer: how long each message is good for after it is published (Aud-8), in
+    /// ns; 0: for ever. Announced to ROS 2 as the lifespan (D-132).
+    pub valid_for_ns: u64,
 }
 
 /// How the writer ids of what `cromd` brings from outside into a topic start:
@@ -174,9 +177,11 @@ impl EndpointRecord {
         let grown = if self.grown > 0 { format!("grown={}\n", self.grown) } else { String::new() };
         let integrity = if self.integrity { "integrity=true\n" } else { "" };
         let start = if self.start > 0 { format!("start={}\n", self.start) } else { String::new() };
+        let valid_for =
+            if self.valid_for_ns > 0 { format!("valid_for_ns={}\n", self.valid_for_ns) } else { String::new() };
         format!(
             "direction={}\npid={}\nnamespace={}\nnode={}\ntopic={}\ntype={}\nhash={}\ncapacity={}\ndepth={}\n\
-             reliable={}\ntransient_local={}\nbyte_buffer={}\nslot={}\n{local}{limit}{fixed}{grown}{integrity}{start}",
+             reliable={}\ntransient_local={}\nbyte_buffer={}\nslot={}\n{local}{limit}{fixed}{grown}{integrity}{start}{valid_for}",
             match self.direction {
                 Direction::Publisher => "pub",
                 Direction::Subscription => "sub",
@@ -199,9 +204,10 @@ impl EndpointRecord {
     }
 
     /// Parses the text form. Every key must appear exactly once, but `local`, `limit`,
-    /// `fixed`, `grown`, `integrity` and `start`, which may be missing; unknown keys are errors.
+    /// `fixed`, `grown`, `integrity`, `start` and `valid_for_ns`, which may be missing; unknown
+    /// keys are errors.
     pub fn parse(text: &str) -> Result<Self, RecordError> {
-        const KEYS: [&str; 19] = [
+        const KEYS: [&str; 20] = [
             "direction",
             "pid",
             "namespace",
@@ -221,8 +227,9 @@ impl EndpointRecord {
             "grown",
             "integrity",
             "start",
+            "valid_for_ns",
         ];
-        let mut values: [Option<&str>; 19] = [None; 19];
+        let mut values: [Option<&str>; 20] = [None; 20];
         for line in text.lines() {
             let (key, value) = line.split_once('=').ok_or_else(|| RecordError(format!("line '{line}'")))?;
             let i = KEYS.iter().position(|k| *k == key).ok_or_else(|| RecordError(format!("unknown key '{key}'")))?;
@@ -287,6 +294,7 @@ impl EndpointRecord {
                 Some("true") => true,
                 Some(v) => return Err(RecordError(format!("integrity '{v}'"))),
             },
+            valid_for_ns: if values[19].is_some() { number("valid_for_ns")? } else { 0 },
         };
         record.validate()?;
         Ok(record)
@@ -383,6 +391,7 @@ mod tests {
             slot: "1234-0".into(),
             local: false,
             integrity: false,
+            valid_for_ns: 0,
         }
     }
 
@@ -459,6 +468,18 @@ mod tests {
         assert!(!record().to_text().contains("integrity"));
         assert_eq!(EndpointRecord::parse(&format!("{}integrity=false\n", record().to_text())), Ok(record()));
         assert!(EndpointRecord::parse(&format!("{}integrity=1\n", record().to_text())).is_err());
+        // What a writer is good for, only when it says (D-132); the largest a u64 holds.
+        let lasting = EndpointRecord { valid_for_ns: 250_000_000, ..record() };
+        assert!(lasting.to_text().ends_with("valid_for_ns=250000000\n"));
+        assert_eq!(EndpointRecord::parse(&lasting.to_text()), Ok(lasting));
+        assert!(!record().to_text().contains("valid_for"));
+        let longest = EndpointRecord { valid_for_ns: u64::MAX, ..record() };
+        assert_eq!(EndpointRecord::parse(&longest.to_text()), Ok(longest));
+        assert_eq!(EndpointRecord::parse(&format!("{}valid_for_ns=0\n", record().to_text())), Ok(record()));
+        for bad in ["valid_for_ns=-1\n", "valid_for_ns=1s\n", "valid_for_ns=\n", "valid_for_ns=18446744073709551616\n"]
+        {
+            assert!(EndpointRecord::parse(&format!("{}{bad}", record().to_text())).is_err(), "{bad}");
+        }
         for bad in ["limit=-1\n", "limit=x\n", "limit=1\nlimit=1\n"] {
             assert!(EndpointRecord::parse(&format!("{}{bad}", record().to_text())).is_err(), "{bad}");
         }

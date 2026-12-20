@@ -385,6 +385,27 @@ fn crom_and_ros_writers_share_a_topic() {
 
 #[test]
 #[ignore = "needs a ROS 2 environment"]
+fn ros2_sees_what_a_crom_writer_is_good_for_as_its_lifespan() {
+    // As rmw_zenoh announces a lifespan, and with the same words in `ros2 topic info` (D-132).
+    let world = World::start();
+    let mut c = world.component("crom_commander");
+    let options = crom::Options::default().valid_for(Duration::from_millis(250));
+    let _out = c.connect_out_with::<ExampleString>("/cmd", options).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    let info = loop {
+        let info = world.cli(&["topic", "info", "/cmd", "-v", "--no-daemon"]);
+        if info.contains("Node name: crom_commander") {
+            break info;
+        }
+        assert!(Instant::now() < deadline, "ROS 2 never saw the writer: {info}");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert!(info.contains("Lifespan: 250000000 nanoseconds"), "{info}");
+    assert!(info.contains("Deadline: Infinite"), "{info}");
+}
+
+#[test]
+#[ignore = "needs a ROS 2 environment"]
 fn a_signed_crom_topic_is_heard_by_a_ros_listener() {
     // The check travels after the attachment of rmw_zenoh (D-110): a ROS 2 node reads its own
     // fields and leaves the rest.

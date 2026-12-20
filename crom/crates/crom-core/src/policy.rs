@@ -156,6 +156,7 @@ mod tests {
             slot: if direction == Direction::Publisher { "1-0".into() } else { String::new() },
             local,
             integrity: false,
+            valid_for_ns: 0,
         }
     }
 

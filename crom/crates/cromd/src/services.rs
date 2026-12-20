@@ -76,6 +76,9 @@ pub(crate) struct Message<'a> {
     // The reader whose pinned sample this is, which can lend it (D-115); `None` for a message
     // of the history, which the reader already copied.
     pub(crate) slot: Option<&'a Reader>,
+    // Past what its writer said it is good for (Aud-8); only the pinned sample knows when it
+    // was written, a message of the history never is.
+    pub(crate) expired: bool,
 }
 
 /// One slot of a topic, read whole: every message its writer publishes, in order,
@@ -159,7 +162,14 @@ impl SlotReader {
                 if past.seq > *taken {
                     gap(past.seq, *taken);
                     *taken = past.seq;
-                    f(Message { bytes: past.bytes, stamp: past.stamp, seq: past.seq, check: past.check, slot: None });
+                    f(Message {
+                        bytes: past.bytes,
+                        stamp: past.stamp,
+                        seq: past.seq,
+                        check: past.check,
+                        slot: None,
+                        expired: false,
+                    });
                 }
             });
         }
@@ -169,7 +179,8 @@ impl SlotReader {
                 gap(seq, *taken);
                 *taken = seq;
                 let (bytes, stamp, check) = (sample.bytes(), sample.stamp(), sample.check());
-                f(Message { bytes, stamp, seq, check, slot: Some(&self.reader) });
+                let expired = self.reader.expired(sample.write_time());
+                f(Message { bytes, stamp, seq, check, slot: Some(&self.reader), expired });
             }
         }
         Ok(())
@@ -874,6 +885,7 @@ mod tests {
             slot: slot.into(),
             local: false,
             integrity: false,
+            valid_for_ns: 0,
         }
     }
 

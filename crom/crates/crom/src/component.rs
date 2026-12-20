@@ -75,7 +75,8 @@ pub struct Options {
     /// Older, the readers of CROM take it as none: `get` gives nothing, and a cycle that
     /// reads it is held as with a stale input, whether they declared a `max_age` or not.
     /// For what must not be acted on when its writer stops, such as a speed command.
-    /// `None` (the default): for ever. Readers outside this machine do not see it.
+    /// `None` (the default): for ever. Readers outside this machine do not apply it: ROS 2
+    /// sees it as the lifespan of the topic, and what expired is not sent outside (D-132).
     pub valid_for: Option<std::time::Duration>,
 }
 
@@ -575,11 +576,13 @@ impl<S: Source> Component<S> {
         options: &Options,
         class: Class,
     ) -> Result<(EndpointRecord, Shape), Error> {
-        let (record, capacity) = self.endpoint(Direction::Publisher, name, ros_type, options, 0)?;
+        let (mut record, capacity) = self.endpoint(Direction::Publisher, name, ros_type, options, 0)?;
         let mut shape = Shape::new(class, capacity, options, &record.topic)?;
         // What the system declares holds too: the shorter (Aud-8).
         let declared = crate::validity::declared(&self.domain).get(&record.topic).copied();
         shape.valid_for = crate::validity::of(options.valid_for, declared);
+        // Announced to ROS 2 as the lifespan (D-132).
+        record.valid_for_ns = shape.valid_for.map_or(0, crom_shm::ns_of);
         Ok((record, shape))
     }
 
@@ -621,6 +624,7 @@ impl<S: Source> Component<S> {
             slot: String::new(),
             local: options.local,
             integrity,
+            valid_for_ns: 0,
         };
         Ok((record, capacity))
     }

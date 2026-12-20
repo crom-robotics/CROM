@@ -129,6 +129,12 @@ if it is not running: only the ROS 2 side and the cleaning up after crashes need
   (`ros2 service list|call` work on it), and a component calls a service of a ROS 2 node.
 - Two CROM systems on different machines see each other the same way: a client on one
   machine asks a server on another.
+- **QoS** as with `rmw_zenoh`: reliability, durability and history depth are announced and
+  applied, and no two QoS are incompatible. Deadline, lifespan and liveliness are announced
+  and not applied, in ROS 2 over Zenoh as here; what a CROM output is good for (see
+  [Messages that expire](#messages-that-expire)) is announced as its lifespan, and `cromd`
+  says once, for each ROS 2 node that asks for them on a topic of its machine, what CROM
+  has instead (`max_age`, `valid_for`, the watcher of each writer).
 
 - **Namespaces and names** come from the command line as in ROS 2: `--ros-args -r
   __ns:=/robot1` moves a component (and every relative name it uses) to a namespace, and
@@ -607,7 +613,8 @@ on this machine takes it as none, whatever it declared: `get` gives nothing, and
 reads it is held, as with a stale input, and counts for the reactions. Its writer may stop
 publishing, block, or die: the message expires all the same. `crom check` says it is an
 error when a message expires before its writer writes the next one. Readers outside this
-machine, and ROS 2 nodes, do not see it: a ROS 2 driver keeps its own timeout. The `deadman`
+machine, and ROS 2 nodes, do not apply it (ROS 2 sees it as the lifespan of the topic; a
+message already expired is not sent outside): a ROS 2 driver keeps its own timeout. The `deadman`
 example is a teleop whose operator lets go, and a driver that stops.
 
 ## More than one component in a process

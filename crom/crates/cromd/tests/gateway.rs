@@ -20,7 +20,7 @@ use crom::{Component, Domain, Message, MessageError, Options};
 use crom_core::graph::{GraphEntry, GraphKind, GraphSnapshot};
 use crom_idl::{MemorySource, Registry, TypeHash};
 use crom_zenoh::protocol::{
-    topic_key, Attachment, Durability, Endpoint, Entity, EntityKind, Qos, Reliability, LIVELINESS_PREFIX,
+    topic_key, Attachment, Durability, Endpoint, Entity, EntityKind, Qos, QosDuration, Reliability, LIVELINESS_PREFIX,
 };
 use crom_zenoh::session::{Config, SampleKind, Session, Subscriber, Token};
 use cromd::{ClockPolicy, Gateway, GatewayConfig, Stats};
@@ -586,6 +586,33 @@ fn a_latched_topic_sends_its_value_to_a_late_subscriber() {
     assert_eq!(payload, encode_text("the map"));
     assert_eq!(Attachment::decode(&attachment.unwrap()).unwrap().sequence, 1);
     assert_eq!(rx.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout), "sent once");
+}
+
+#[test]
+fn a_value_past_what_it_is_good_for_does_not_go_out_and_its_lifespan_is_announced() {
+    let f = Fixture::new();
+    let mut c = f.component("/", "commander");
+    let good_for = Duration::from_millis(100);
+    let options = Options { transient_local: true, depth: 1, ..Options::default() }.valid_for(good_for);
+    let mut out = c.connect_out_with::<Text>("/cmd", options).unwrap();
+    // Announced as rmw_zenoh announces a lifespan (D-132).
+    let entities = eventually("the publisher", || {
+        Some(f.gateway_entities()).filter(|e| find(e, EntityKind::Publisher, "/cmd").is_some())
+    });
+    let ep = find(&entities, EntityKind::Publisher, "/cmd").unwrap().endpoint.clone().unwrap();
+    assert_eq!(ep.qos.lifespan, Some(QosDuration { sec: 0, nsec: 100_000_000 }));
+    assert_eq!(ep.qos.deadline, None);
+
+    // Kept, but too old by the time someone outside asks: not sent.
+    out.set(&Text("old".into())).unwrap();
+    std::thread::sleep(good_for * 3);
+    let (_token, _sub, rx) = f.external_subscriber("/cmd", TEXT);
+    f.wait_stats("the forwarder", |s| s.outbound == 1);
+    assert_eq!(rx.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout), "an expired value went out");
+    // A fresh one goes.
+    out.set(&Text("fresh".into())).unwrap();
+    let (payload, _) = rx.recv_timeout(TIMEOUT).expect("the fresh value");
+    assert_eq!(payload, encode_text("fresh"));
 }
 
 #[test]

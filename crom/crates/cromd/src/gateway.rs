@@ -28,7 +28,8 @@ use crom_core::names::node_fqn;
 use crom_idl::sha256;
 use crom_shm::integrity::{Check, Verdict};
 use crom_zenoh::protocol::{
-    topic_key, Attachment, Durability, Endpoint, Entity, EntityKind, Qos, Reliability, CPU_BACKEND, LIVELINESS_PREFIX,
+    topic_key, Attachment, Durability, Endpoint, Entity, EntityKind, Liveliness, Qos, QosDuration, Reliability,
+    CPU_BACKEND, LIVELINESS_PREFIX,
 };
 use crom_zenoh::session::{Config, Publisher, Queryable, SampleKind, Session, SessionError, Subscriber, Token};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -412,6 +413,7 @@ impl Gateway {
             services: Services::default(),
             service_gid: None,
             reported: BTreeSet::new(),
+            told_qos: BTreeSet::new(),
             orphans: BTreeSet::new(),
         };
         let control = crom_shm::Worker::spawn("cromd-control", move |stop_flag| {
@@ -571,6 +573,8 @@ struct State {
     service_gid: Option<[u8; 16]>,
     // Problems already printed, so a persistent one is not repeated every scan.
     reported: BTreeSet<String>,
+    // The endpoints outside whose QoS that CROM does not apply was told (D-132), by token.
+    told_qos: BTreeSet<String>,
     // Slots of dead writers kept because someone was reading them: (topic, writer id).
     orphans: BTreeSet<(String, String)>,
 }
@@ -601,6 +605,7 @@ impl State {
         self.sweep();
         self.sync_outbound();
         self.sync_inbound();
+        self.tell_unapplied_qos();
         self.write_graph();
         self.sync_clock();
         self.sync_blackbox();
@@ -1118,6 +1123,11 @@ impl State {
             reliability: if record.reliable { Reliability::Reliable } else { Reliability::BestEffort },
             durability: if record.transient_local { Durability::TransientLocal } else { Durability::Volatile },
             depth: record.depth,
+            // What a writer of CROM is good for, announced as rmw_zenoh does: not applied by ROS 2 (D-132).
+            lifespan: (record.valid_for_ns > 0).then_some(QosDuration {
+                sec: record.valid_for_ns / 1_000_000_000,
+                nsec: record.valid_for_ns % 1_000_000_000,
+            }),
             ..Qos::default()
         }
     }
@@ -1466,6 +1476,19 @@ impl State {
         self.ask_for_the_past();
     }
 
+    // Deadline, lifespan and liveliness of an endpoint outside, on a topic of this machine:
+    // not applied, as in rmw_zenoh; said once per endpoint, with what CROM has (D-132).
+    fn tell_unapplied_qos(&mut self) {
+        let external = self.external.lock().unwrap_or_else(|e| e.into_inner());
+        let locals = &self.locals;
+        let texts =
+            still_untold_qos(&external, &mut self.told_qos, |topic| locals.values().any(|l| l.record.topic == topic));
+        drop(external);
+        for text in texts {
+            self.voice.say(Kind::Log, crom::Level::Warn, &text);
+        }
+    }
+
     // A local reader that wants what was published before it arrived: every publisher
     // outside that keeps its messages is asked for them, once, as a subscriber of
     // rmw_zenoh does.
@@ -1548,6 +1571,67 @@ fn observed_within(domain: &Domain, within: Duration) -> bool {
 const GID_SESSION_LEN: usize = 12;
 
 // What every publisher id of one session starts with.
+// What is to be told of the endpoints outside on topics `here` (D-132): each once while it
+// is there; `told` forgets the ones that left, so one that comes back is told again.
+fn still_untold_qos(
+    external: &BTreeMap<String, Entity>,
+    told: &mut BTreeSet<String>,
+    here: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    told.retain(|token| external.contains_key(token));
+    let mut texts = Vec::new();
+    for (token, entity) in external {
+        let Some(ep) = entity.endpoint.as_ref() else { continue };
+        if told.contains(token) || !here(&ep.name) {
+            continue;
+        }
+        if let Some(text) = unapplied_qos(entity, ep) {
+            told.insert(token.clone());
+            texts.push(text);
+        }
+    }
+    texts
+}
+
+// What an endpoint outside asks of its QoS that CROM does not apply, and what CROM has
+// instead (D-132); `None` when it asks nothing of it.
+fn unapplied_qos(entity: &Entity, ep: &Endpoint) -> Option<String> {
+    let q = &ep.qos;
+    let seconds = |d: &QosDuration| d.sec as f64 + d.nsec as f64 / 1e9;
+    let mut asked = Vec::new();
+    let mut instead = Vec::new();
+    if let Some(d) = &q.deadline {
+        asked.push(format!("deadline {}s", seconds(d)));
+        instead.push("max_age where it is read");
+    }
+    if let Some(d) = &q.lifespan {
+        asked.push(format!("lifespan {}s", seconds(d)));
+        instead.push("valid_for where it is written, max_age where it is read");
+    }
+    if q.liveliness != Liveliness::Automatic || q.liveliness_lease.is_some() {
+        asked.push("liveliness".to_string());
+        instead.push("the watcher of each writer");
+    }
+    if asked.is_empty() {
+        return None;
+    }
+    instead.dedup();
+    let who = match entity.kind {
+        EntityKind::Publisher => "publisher",
+        EntityKind::Subscription => "subscription",
+        _ => "endpoint",
+    };
+    Some(format!(
+        "{} of {} in node {}/{} asks {}: not applied, as in rmw_zenoh; CROM has {}",
+        who,
+        ep.name,
+        entity.namespace.trim_end_matches('/'),
+        entity.node_name,
+        asked.join(", "),
+        instead.join("; "),
+    ))
+}
+
 fn gid_prefix(zid: &str) -> [u8; GID_SESSION_LEN] {
     let digest = sha256::digest(zid.as_bytes());
     let mut prefix = [0u8; GID_SESSION_LEN];
@@ -1663,6 +1747,10 @@ impl Forwarder {
             let missed_before = r.missed();
             let read = r.read_each(|m| {
                 let (message, stamp, seq, check) = (m.bytes, m.stamp, m.seq, m.check);
+                // Past what it is good for: no reader of CROM would take it, none outside either (D-132).
+                if m.expired {
+                    return;
+                }
                 // What does not match its check here is not sent: it would be refused there.
                 let checked = match self.check {
                     None => None,
@@ -2138,11 +2226,136 @@ mod tests {
             slot: "1-0".into(),
             local: false,
             integrity: false,
+            valid_for_ns: 0,
         };
         assert_eq!(State::qos(&record(true, false, 10)), Qos::default());
         let q = State::qos(&record(false, true, 3));
         assert_eq!((q.reliability, q.durability, q.depth), (Reliability::BestEffort, Durability::TransientLocal, 3));
         assert_eq!(q.encode(), "2:1:,3:,:,:,,");
+        // What a writer is good for goes as its lifespan (D-132), seconds and nanoseconds.
+        let q = State::qos(&EndpointRecord { valid_for_ns: 2_500_000_000, ..record(true, false, 1) });
+        assert_eq!(q.lifespan, Some(QosDuration { sec: 2, nsec: 500_000_000 }));
+        assert_eq!((q.deadline, q.liveliness_lease), (None, None));
+        assert_eq!(Qos::decode(&q.encode()).unwrap(), q);
+    }
+
+    #[test]
+    fn what_ros_2_asks_of_its_qos_and_crom_does_not_apply_is_told_with_what_crom_has() {
+        let qos = |deadline, lifespan, liveliness, lease| Qos {
+            deadline,
+            lifespan,
+            liveliness,
+            liveliness_lease: lease,
+            ..Qos::default()
+        };
+        let d = |sec, nsec| Some(QosDuration { sec, nsec });
+        let at = |kind, qos| {
+            let entity = Entity {
+                domain_id: 0,
+                zid: "1".into(),
+                node_id: 1,
+                entity_id: 2,
+                kind,
+                enclave: "/".into(),
+                namespace: "/robot".into(),
+                node_name: "planner".into(),
+                endpoint: None,
+            };
+            let ep = Endpoint {
+                name: "/plan".into(),
+                ros_type: "a/msg/B".into(),
+                type_hash: crom_idl::TypeHash([0; 32]),
+                qos,
+                backends: Vec::new(),
+            };
+            unapplied_qos(&entity, &ep)
+        };
+        // The default asks nothing.
+        assert_eq!(at(EntityKind::Publisher, Qos::default()), None);
+        assert_eq!(at(EntityKind::Subscription, qos(None, None, Liveliness::Automatic, None)), None);
+        // Each one, alone, says what CROM has instead.
+        let text = at(EntityKind::Subscription, qos(d(0, 250_000_000), None, Liveliness::Automatic, None)).unwrap();
+        assert!(text.starts_with("subscription of /plan in node /robot/planner asks deadline 0.25s"), "{text}");
+        assert!(text.ends_with("CROM has max_age where it is read"), "{text}");
+        let text = at(EntityKind::Publisher, qos(None, d(1, 0), Liveliness::Automatic, None)).unwrap();
+        assert!(
+            text.contains("publisher of /plan") && text.contains("lifespan 1s") && text.contains("valid_for"),
+            "{text}"
+        );
+        let text = at(EntityKind::Publisher, qos(None, None, Liveliness::ManualByTopic, None)).unwrap();
+        assert!(text.contains("asks liveliness") && text.contains("the watcher of each writer"), "{text}");
+        // A lease alone is asking for liveliness too.
+        assert!(at(EntityKind::Publisher, qos(None, None, Liveliness::Automatic, d(5, 0)))
+            .unwrap()
+            .contains("liveliness"));
+        // All of them, in one line, rmw_zenoh named.
+        let text = at(EntityKind::Publisher, qos(d(1, 0), d(2, 0), Liveliness::ManualByTopic, d(3, 0))).unwrap();
+        assert!(text.contains("deadline 1s, lifespan 2s, liveliness: not applied, as in rmw_zenoh"), "{text}");
+        // A node in the root namespace.
+        let entity = Entity {
+            domain_id: 0,
+            zid: "1".into(),
+            node_id: 1,
+            entity_id: 2,
+            kind: EntityKind::ServiceClient,
+            enclave: "/".into(),
+            namespace: "/".into(),
+            node_name: "n".into(),
+            endpoint: None,
+        };
+        let ep = Endpoint {
+            name: "/s".into(),
+            ros_type: "a/srv/B".into(),
+            type_hash: crom_idl::TypeHash([0; 32]),
+            qos: qos(d(1, 0), None, Liveliness::Automatic, None),
+            backends: Vec::new(),
+        };
+        assert!(unapplied_qos(&entity, &ep).unwrap().starts_with("endpoint of /s in node /n asks"));
+    }
+
+    #[test]
+    fn what_is_not_applied_is_told_once_per_endpoint_of_a_topic_of_here() {
+        let entity = |topic: &str, deadline: bool| Entity {
+            domain_id: 0,
+            zid: "1".into(),
+            node_id: 1,
+            entity_id: 2,
+            kind: EntityKind::Publisher,
+            enclave: "/".into(),
+            namespace: "/".into(),
+            node_name: "n".into(),
+            endpoint: Some(Endpoint {
+                name: topic.into(),
+                ros_type: "a/msg/B".into(),
+                type_hash: crom_idl::TypeHash([0; 32]),
+                qos: Qos { deadline: deadline.then_some(QosDuration { sec: 1, nsec: 0 }), ..Qos::default() },
+                backends: Vec::new(),
+            }),
+        };
+        let node = Entity { kind: EntityKind::Node, endpoint: None, ..entity("/x", false) };
+        let mut external: BTreeMap<String, Entity> = BTreeMap::new();
+        external.insert("a".into(), entity("/here", true));
+        external.insert("b".into(), entity("/elsewhere", true));
+        external.insert("c".into(), entity("/here", false));
+        external.insert("d".into(), node);
+        let here = |topic: &str| topic == "/here";
+        let mut told = BTreeSet::new();
+        // Only the one on a topic of here that asks for something.
+        let texts = still_untold_qos(&external, &mut told, here);
+        assert_eq!(texts.len(), 1);
+        assert!(texts[0].starts_with("publisher of /here"), "{texts:?}");
+        assert_eq!(told, BTreeSet::from(["a".to_string()]));
+        // Once.
+        assert!(still_untold_qos(&external, &mut told, here).is_empty());
+        // Gone, and back: told again.
+        let back = external.remove("a").unwrap();
+        assert!(still_untold_qos(&external, &mut told, here).is_empty());
+        assert!(told.is_empty());
+        external.insert("a".into(), back);
+        assert_eq!(still_untold_qos(&external, &mut told, here).len(), 1);
+        // A topic that becomes one of here.
+        assert_eq!(still_untold_qos(&external, &mut told, |_| true).len(), 1);
+        assert_eq!(told.len(), 2);
     }
 
     #[test]
@@ -2197,6 +2410,7 @@ mod tests {
             slot: "1-0".into(),
             local: false,
             integrity: false,
+            valid_for_ns: 0,
         };
         let plain = State::data_key(7, &record(false)).unwrap();
         assert!(plain.starts_with("7/camera/image/sensor_msgs::msg::dds_::Image_/RIHS01_abab"), "{plain}");
