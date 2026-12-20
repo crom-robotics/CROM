@@ -202,6 +202,7 @@ fn header_layout_is_stable_and_small() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_message_is_good_for_what_its_writer_says_after_its_publication() {
     let dir = TestDir::new("validfor");
     let ms = std::time::Duration::from_millis;
@@ -229,6 +230,7 @@ fn a_message_is_good_for_what_its_writer_says_after_its_publication() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_slot_with_help_has_twice_the_buffers_and_a_help_per_reader_after_them() {
     let dir = TestDir::new("geomh");
     let writer = Writer::create(dir.path(), "/s", &HASH, WriterConfig::new(100, 3).with_help()).unwrap();
@@ -248,6 +250,7 @@ fn a_slot_with_help_has_twice_the_buffers_and_a_help_per_reader_after_them() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_reader_of_a_slot_with_help_reads_what_is_written() {
     let dir = TestDir::new("helped");
     let mut writer = Writer::create(dir.path(), "/s", &HASH, WriterConfig::new(64, 2).with_help()).unwrap();
@@ -265,6 +268,7 @@ fn a_reader_of_a_slot_with_help_reads_what_is_written() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_new_reader_in_the_place_of_another_is_not_given_its_help() {
     let dir = TestDir::new("helpreset");
     let mut writer = Writer::create(dir.path(), "/s", &HASH, WriterConfig::new(64, 1).with_help()).unwrap();
@@ -281,6 +285,7 @@ fn a_new_reader_in_the_place_of_another_is_not_given_its_help() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_slot_that_says_more_helped_readers_than_it_has_room_for_is_refused() {
     crate::sealed::files_in_this_thread();
     let dir = TestDir::new("helpsaid");
@@ -296,6 +301,7 @@ fn a_slot_that_says_more_helped_readers_than_it_has_room_for_is_refused() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn real_segment_matches_the_geometry() {
     let dir = TestDir::new("geom");
     let writer = Writer::create(dir.path(), "/s", &HASH, WriterConfig::new(100, 3)).unwrap();
@@ -310,6 +316,7 @@ fn real_segment_matches_the_geometry() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn file_permissions_enforce_who_writes() {
     use std::os::unix::fs::PermissionsExt;
     let dir = TestDir::new("perms");
@@ -434,6 +441,7 @@ fn stale_tentative_hazard_cannot_starve_the_writer() {
 // ---------- sequence exhaustion ----------
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_writer_that_takes_over_continues_the_numbering() {
     let dir = TestDir::new("seqcont");
     let mut writer = slot(&dir, 1);
@@ -453,6 +461,7 @@ fn a_writer_that_takes_over_continues_the_numbering() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn sequence_counter_stops_at_its_maximum_instead_of_wrapping() {
     let dir = TestDir::new("seqmax");
     let mut writer = slot(&dir, 1);
@@ -491,6 +500,7 @@ fn connect_after(tag: &str, damage: impl FnOnce(&Path)) -> Error {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn corrupt_magic_is_rejected() {
     let err = connect_after("magic", |p| patch(p, off!(DataHeader, magic), b"NOTCROM!"));
     assert!(matches!(err, Error::BadMagic));
@@ -499,6 +509,7 @@ fn corrupt_magic_is_rejected() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn other_versions_are_rejected() {
     for version in [0u32, VERSION - 1, VERSION + 1, u32::MAX] {
         let err = connect_after("version", |p| patch(p, off!(DataHeader, version), &version.to_le_bytes()));
@@ -507,6 +518,7 @@ fn other_versions_are_rejected() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn truncated_files_are_rejected() {
     let truncate =
         |len: u64| move |p: &Path| std::fs::OpenOptions::new().write(true).open(p).unwrap().set_len(len).unwrap();
@@ -520,6 +532,7 @@ fn truncated_files_are_rejected() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn inconsistent_headers_are_rejected() {
     let cases: [(&str, usize, Vec<u8>); 8] = [
         ("header_size", off!(DataHeader, header_size), 0u32.to_le_bytes().to_vec()),
@@ -545,6 +558,7 @@ fn inconsistent_headers_are_rejected() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn name_stored_in_the_segment_must_match() {
     // It damages the segment from outside: files, as where memory cannot be sealed (D-113).
     crate::sealed::files_in_this_thread();
@@ -562,6 +576,7 @@ fn name_stored_in_the_segment_must_match() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn type_hash_differing_in_any_byte_is_rejected() {
     for byte in [0, 15, 31] {
         let err = connect_after("hash", |p| patch(p, off!(DataHeader, type_hash) + byte, &[0xAA]));
@@ -570,6 +585,7 @@ fn type_hash_differing_in_any_byte_is_rejected() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn corrupt_latest_word_is_reported_not_followed() {
     // It damages the segment from outside: files, as where memory cannot be sealed (D-113).
     crate::sealed::files_in_this_thread();
@@ -590,6 +606,7 @@ fn corrupt_latest_word_is_reported_not_followed() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn buffer_length_beyond_capacity_is_reported() {
     // It damages the segment from outside: files, as where memory cannot be sealed (D-113).
     crate::sealed::files_in_this_thread();
@@ -617,6 +634,7 @@ fn writer_latest(dir: &TestDir) -> u64 {
 // ---------- corrupt registry and hazard segments ----------
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn corrupt_registry_is_rejected() {
     let reg_path = |dir: &TestDir, w: &Writer| Paths::new(dir.path(), "/s").unwrap().registry(w.nonce());
     let attempt = |damage: &dyn Fn(&Path)| {
@@ -648,6 +666,7 @@ fn corrupt_registry_is_rejected() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn missing_or_bad_hazard_segment_stops_the_writer() {
     for case in ["missing", "magic", "short", "id"] {
         let dir = TestDir::new("haz");
@@ -677,6 +696,7 @@ fn missing_or_bad_hazard_segment_stops_the_writer() {
 // ---------- registration ----------
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn writer_maps_readers_only_when_the_generation_changes() {
     let dir = TestDir::new("gen");
     let mut writer = slot(&dir, 3);
@@ -704,6 +724,7 @@ fn writer_maps_readers_only_when_the_generation_changes() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn reader_ids_are_never_reused() {
     let dir = TestDir::new("ids");
     let writer = slot(&dir, 1);
@@ -720,6 +741,7 @@ fn reader_ids_are_never_reused() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn registry_claim_and_free_edges() {
     let dir = TestDir::new("claim");
     let path = dir.path().join("r.reg");
@@ -750,6 +772,7 @@ fn registry_claim_and_free_edges() {
 // ---------- liveness ----------
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn dead_reader_is_reclaimed_in_every_state() {
     let dir = TestDir::new("reclaim");
     let mut writer = Writer::create(dir.path(), "/s", &HASH, WriterConfig::new(64, 2).with_buffers(2)).unwrap();
@@ -793,6 +816,7 @@ fn dead_reader_is_reclaimed_in_every_state() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn live_pid_with_another_start_time_is_a_dead_reader() {
     let dir = TestDir::new("pidreuse");
     let _writer = slot(&dir, 1);
@@ -808,6 +832,7 @@ fn live_pid_with_another_start_time_is_a_dead_reader() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn reader_dropped_after_being_reclaimed_does_not_free_its_successor() {
     let dir = TestDir::new("succ");
     let mut writer = slot(&dir, 1);
@@ -830,6 +855,7 @@ fn reader_dropped_after_being_reclaimed_does_not_free_its_successor() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn stale_writer_is_replaced_and_its_drop_spares_the_new_slot() {
     // It damages the segment from outside: files, as where memory cannot be sealed (D-113).
     crate::sealed::files_in_this_thread();
@@ -857,6 +883,7 @@ fn stale_writer_is_replaced_and_its_drop_spares_the_new_slot() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn garbage_data_file_counts_as_stale() {
     let dir = TestDir::new("garbage");
     for contents in [&b""[..], &b"short"[..], &[0u8; 1000][..]] {
@@ -874,6 +901,7 @@ fn garbage_data_file_counts_as_stale() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn closed_flag_alone_marks_the_writer_dead() {
     // It damages the segment from outside: files, as where memory cannot be sealed (D-113).
     crate::sealed::files_in_this_thread();
@@ -891,6 +919,7 @@ fn closed_flag_alone_marks_the_writer_dead() {
 // ---------- mappings and small accessors ----------
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn mapping_rejects_what_the_kernel_would() {
     use crate::map::Map;
     let dir = TestDir::new("map");
@@ -927,6 +956,7 @@ fn mapping_rejects_what_the_kernel_would() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn debug_output_and_accessors() {
     let dir = TestDir::new("debug");
     let mut writer = slot(&dir, 1);
@@ -951,6 +981,7 @@ fn writer_buffers(dir: &TestDir) -> u32 {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn failed_hazard_creation_gives_the_registry_entry_back() {
     let dir = TestDir::new("hazfail");
     let mut writer = slot(&dir, 1);
@@ -971,6 +1002,7 @@ fn failed_hazard_creation_gives_the_registry_entry_back() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn reclaim_refuses_a_damaged_data_file() {
     let dir = TestDir::new("reclaimbad");
     std::fs::write(dir.data("/s"), b"short").unwrap();
@@ -984,6 +1016,7 @@ fn reclaim_refuses_a_damaged_data_file() {
 // ---------- blocking wait: white-box ----------
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn notify_counter_moves_once_per_publication_and_on_close() {
     // It damages the segment from outside: files, as where memory cannot be sealed (D-113).
     crate::sealed::files_in_this_thread();
@@ -1082,6 +1115,7 @@ fn futex_wait_returns_for_every_benign_reason() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "starts a process, which Miri cannot")]
 fn a_process_reads_its_own_start_as_the_others_do() {
     // Through the file of its main thread: the value the others read in /proc/<pid>/stat.
     // What the others read is asked to another process (cat, of the system): an emulator
@@ -1126,6 +1160,7 @@ fn the_writers_of_many_topics_come_from_one_reading_and_match_those_of_each() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn the_bell_of_the_daemon_and_a_stop_wake_at_once_and_only_then() {
     use std::time::{Duration, Instant};
     let dir = TestDir::new("bell");
@@ -1168,6 +1203,7 @@ fn the_bell_of_the_daemon_and_a_stop_wake_at_once_and_only_then() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_stop_ends_a_wait_for_data_that_never_comes() {
     use std::time::{Duration, Instant};
     let dir = TestDir::new("stop-wait");
@@ -1253,6 +1289,7 @@ fn a_relay_wakes_who_waits_at_once() {
 // ---------- integrity (D-110) ----------
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_signed_sample_carries_its_check_and_a_byte_changed_in_the_file_shows() {
     // It damages the segment from outside: files, as where memory cannot be sealed (D-113).
     crate::sealed::files_in_this_thread();
@@ -1293,6 +1330,7 @@ fn a_signed_sample_carries_its_check_and_a_byte_changed_in_the_file_shows() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
 fn a_history_keeps_the_check_of_each_message() {
     use crate::integrity::{topic_id, Check, Verdict};
     let dir = TestDir::new("hcheck");
@@ -1320,6 +1358,7 @@ fn a_history_keeps_the_check_of_each_message() {
 // ---------- sealed memory (D-113) ----------
 
 #[test]
+#[cfg_attr(miri, ignore = "calls memfd_create, which Miri does not emulate")]
 fn a_sealed_slot_cannot_be_written_from_outside_and_its_readers_keep_reading() {
     if !crate::sealed::on() {
         eprintln!("this system cannot seal memory: not tried");
@@ -1353,6 +1392,7 @@ fn a_sealed_slot_cannot_be_written_from_outside_and_its_readers_keep_reading() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls memfd_create, which Miri does not emulate")]
 fn a_dead_sealed_writer_leaves_a_link_that_is_cleaned_and_replaced() {
     if !crate::sealed::on() {
         return;

@@ -461,6 +461,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn a_process_has_one_while_it_has_writers_and_it_reads_alive() {
         let dir = Dir::new("own");
         let (first, second) = (own(&dir.0).unwrap(), own(&dir.0).unwrap());
@@ -485,6 +486,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "starts a process, which Miri cannot")]
     fn whoever_finds_a_process_dead_marks_it_for_everybody() {
         let dir = Dir::new("check");
         let (mut child, pid, start) = sleeper();
@@ -500,6 +502,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "starts a process, which Miri cannot")]
     fn what_dead_processes_left_is_swept_when_a_process_makes_its_own() {
         let dir = Dir::new("sweep");
         let (mut child, pid, start) = sleeper();
@@ -515,6 +518,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn a_truncated_or_foreign_file_is_no_lifeline() {
         let dir = Dir::new("bad");
         std::fs::create_dir_all(dir.0.join(DIR)).unwrap();
@@ -526,6 +530,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "starts a process, which Miri cannot")]
     fn the_watcher_marks_a_death_as_soon_as_it_happens_and_says_it_watches() {
         let dir = Dir::new("watch");
         let (mut child, pid, start) = sleeper();
@@ -557,6 +562,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn a_beat_that_stops_coming_is_not_believed() {
         let dir = Dir::new("stale");
         let watch = Watch::create(&dir.0).unwrap();
@@ -576,6 +582,7 @@ mod generations {
     use std::time::{Duration, Instant};
 
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn what_a_watcher_had_in_hand_is_not_believed_of_the_next_one() {
         let dir = PathBuf::from(format!("/dev/shm/crom-lifeline-{}-generations", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

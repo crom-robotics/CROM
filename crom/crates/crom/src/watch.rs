@@ -244,6 +244,7 @@ mod tests {
     // A step over its time is said once; one that ended is never said, however late the
     // look (D-118: the mark goes on the very step that was looked at).
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn a_stuck_step_is_said_once_and_an_ended_one_never() {
         let dir = std::env::temp_dir().join(format!("crom-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

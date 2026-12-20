@@ -1,0 +1,39 @@
+# Miri over the libraries of the core (D-89, Aud-20): undefined behaviour in what their tests
+# run. Slow (Miri interprets every instruction): every week and by hand, one job per crate.
+# What Miri does not emulate is marked in the tests themselves (cfg_attr(miri, ignore)).
+name: Miri
+
+on:
+  schedule:
+    - cron: "41 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  miri:
+    name: Miri ${{ matrix.crate }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [crom-idl, crom-shm, crom]
+    # libzenohc comes from ROS (zenoh_cpp_vendor), as in every other job.
+    container:
+      image: ros:rolling
+    steps:
+      - name: System packages
+        run: apt-get update && apt-get install -y --no-install-recommends curl git ros-rolling-zenoh-cpp-vendor
+      - uses: actions/checkout@v4
+      - name: Unprivileged user with nightly and Miri
+        run: |
+          useradd --create-home --uid 1001 ci
+          chown -R ci:ci "$GITHUB_WORKSPACE"
+          runuser -u ci -- env HOME=/home/ci bash -c \
+            'curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain nightly -c miri -c rust-src'
+      - name: Miri
+        run: |
+          runuser -u ci -- env HOME=/home/ci PATH=/home/ci/.cargo/bin:$PATH bash -c \
+            "source /opt/ros/rolling/setup.bash && tools/miri.sh ${{ matrix.crate }}"

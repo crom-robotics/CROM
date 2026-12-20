@@ -94,6 +94,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "calls getppid, which Miri does not emulate")]
     fn another_format_in_use_is_refused_with_why() {
         let d = domain("used");
         std::fs::write(d.format_mark(), "999\n").unwrap();

@@ -203,6 +203,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "calls fsync, which Miri does not emulate")]
     fn writes_whole_only_for_this_user_and_replaces() {
         let d = dir("whole");
         let path = d.join(".cromd.mode");
@@ -282,6 +283,7 @@ mod tests {
 
     // Many writers adding one each to a counter: none is lost (read-change-write locked).
     #[test]
+    #[cfg_attr(miri, ignore = "calls fcntl in a way Miri does not emulate")]
     fn changes_in_place_from_many_threads_are_never_lost() {
         let d = dir("update");
         let path = d.join(".counter");
@@ -307,6 +309,7 @@ mod tests {
     // A journal from many threads: no line lost before it is cut back, the last ones kept
     // after, and a line never cut in two.
     #[test]
+    #[cfg_attr(miri, ignore = "calls fcntl in a way Miri does not emulate")]
     fn a_journal_keeps_every_line_and_then_the_last_ones() {
         let d = dir("journal");
         let j = Journal::new(d.join(".modes.log"), 1000);

@@ -176,6 +176,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "calls memfd_create, which Miri does not emulate")]
     fn sealed_memory_is_read_by_all_and_written_by_nobody_else() {
         if !supported() {
             eprintln!("this system cannot seal memory: not tried");
@@ -215,6 +216,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "calls memfd_create, which Miri does not emulate")]
     fn what_is_not_sealed_memory_is_refused() {
         if !on() {
             return;

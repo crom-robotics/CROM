@@ -337,6 +337,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn an_answer_longer_than_the_mailbox_comes_whole_and_leaves_nothing_behind() {
         let p = path("long");
         let mb = Arc::new(Mailbox::create(&p).unwrap());
@@ -385,6 +386,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn a_request_is_answered_by_the_owner_with_texts_of_every_length() {
         let p = path("answer");
         let mb = Arc::new(Mailbox::create(&p).unwrap());
@@ -441,6 +443,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn a_request_being_written_is_not_read_and_one_left_half_written_does_not_stop_the_next() {
         let p = path("writing");
         let mb = Mailbox::create(&p).unwrap();
@@ -466,6 +469,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn the_owner_sleeps_until_a_request_rings_and_each_side_rings_its_bell() {
         let p = path("bell");
         let mb = Arc::new(Mailbox::create(&p).unwrap());
@@ -495,6 +499,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn a_requester_or_an_owner_that_does_not_ring_is_still_heard() {
         let p = path("silent");
         let mb = Arc::new(Mailbox::create(&p).unwrap());
@@ -523,6 +528,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn a_requester_that_died_holding_it_does_not_block_it_and_a_dead_owner_is_said() {
         let p = path("dead");
         let mb = Mailbox::create(&p).unwrap();

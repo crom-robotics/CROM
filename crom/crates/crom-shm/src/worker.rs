@@ -114,6 +114,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     #[test]
+    #[cfg_attr(miri, ignore = "asks the scheduler, which Miri does not emulate")]
     fn a_worker_is_named_stopped_at_once_and_joined() {
         let turns = Arc::new(AtomicU32::new(0));
         let seen = turns.clone();
@@ -134,6 +135,7 @@ mod tests {
 
     // A panic in it is kept, said by died(), and does not reach whoever owns it.
     #[test]
+    #[cfg_attr(miri, ignore = "asks the scheduler, which Miri does not emulate")]
     fn a_worker_that_panics_says_why() {
         let w = Worker::spawn("crom-test-panic", |_| panic!("the thread of the restarts broke")).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);

@@ -214,6 +214,7 @@ mod tests {
 
     // Who a process is: itself, not one that took its pid, not one that ended.
     #[test]
+    #[cfg_attr(miri, ignore = "starts a process, which Miri cannot")]
     fn a_process_is_its_pid_and_its_start() {
         let me = Identity::me();
         assert!(me.alive() && me.start > 0 && pid_runs(me.pid));

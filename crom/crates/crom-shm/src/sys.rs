@@ -448,6 +448,7 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     #[test]
+    #[cfg_attr(miri, ignore = "opens a pidfd, which Miri does not emulate")]
     fn the_calls_answer_as_the_system_does() {
         // The clock moves forward.
         let (a, b) = (monotonic(), monotonic());
@@ -485,6 +486,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "calls fcntl in a way Miri does not emulate")]
     fn locks_on_files_belong_to_the_open_file() {
         let path = std::env::temp_dir().join(format!("crom-sys-lock-{}", std::process::id()));
         let open = || std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path);

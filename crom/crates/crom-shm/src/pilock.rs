@@ -113,6 +113,7 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    #[cfg_attr(miri, ignore = "waits on a futex, which Miri does not emulate")]
     fn taken_and_given_back_by_its_holder_only() {
         let lock = PiLock::new();
         assert_eq!(lock.holder(), 0);
@@ -134,6 +135,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "waits on a futex, which Miri does not emulate")]
     fn threads_that_contend_take_it_one_at_a_time() {
         let lock = Arc::new(PiLock::new());
         // A counter changed in two steps: torn if two held it at once.
@@ -161,6 +163,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "waits on a futex, which Miri does not emulate")]
     fn a_waiter_gets_it_when_given_back_with_waiters() {
         let lock = Arc::new(PiLock::new());
         lock.lock().unwrap();

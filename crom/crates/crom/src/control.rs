@@ -194,6 +194,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn a_request_that_comes_while_a_cycle_begins_its_ports_waits_for_the_next_cycle_for_all() {
         let dir = std::env::temp_dir().join(format!("crom-frozen-{}", std::process::id()));
         let page = Arc::new(Control::create(&dir, "/pair").unwrap());
@@ -237,6 +238,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn more_pages_than_room_in_one_cycle_are_read_live() {
         let dir = std::env::temp_dir().join(format!("crom-frozen-many-{}", std::process::id()));
         let pages: Vec<Arc<Control>> =

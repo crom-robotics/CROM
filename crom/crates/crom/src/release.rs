@@ -136,6 +136,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "hashes megabytes, far too slow under Miri")]
     fn a_large_file_is_hashed_in_pieces_as_at_once() {
         let d = release("large");
         let big: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();

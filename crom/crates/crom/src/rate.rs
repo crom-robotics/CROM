@@ -90,6 +90,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "measures real time, and Miri runs far slower")]
     fn keeps_the_rate_without_drift() {
         let mut rate = Rate::new(200.0);
         assert_eq!(rate.period(), Duration::from_millis(5));
@@ -106,6 +107,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "measures real time, and Miri runs far slower")]
     fn overruns_are_counted_and_not_replayed() {
         let mut rate = Rate::from_period(Duration::from_millis(5));
         std::thread::sleep(Duration::from_millis(23));

@@ -1258,6 +1258,7 @@ mod tests {
 
     // A reason goes with who asks; one too long fails the request at once (D-121).
     #[test]
+    #[cfg_attr(miri, ignore = "leaves a helper thread running when it ends, which Miri reports")]
     fn a_reason_goes_with_who_asks_and_one_too_long_is_refused() {
         assert_eq!(with_reason("crom mode set (me@pc)", ""), "crom mode set (me@pc)");
         assert_eq!(with_reason("planner", "camera lost"), "planner: camera lost");
@@ -1271,6 +1272,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "calls fcntl in a way Miri does not emulate")]
     fn the_history_keeps_the_last_changes() {
         let dir = std::env::temp_dir().join(format!("crom-modes-log-{}", std::process::id()));
         let domain = Domain::with_dir(9, &dir).unwrap();

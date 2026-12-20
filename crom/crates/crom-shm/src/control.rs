@@ -633,6 +633,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn every_kind_of_port_is_seen_as_it_is_and_an_unknown_one_is_not_shown() {
         let d = dir("kinds");
         let c = Control::create(&d, "/robot/all").unwrap();
@@ -652,6 +653,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn ports_are_seen_from_outside_as_they_are_and_go_with_the_page() {
         let d = dir("ports");
         let c = Control::create(&d, "/robot/fusion").unwrap();
@@ -706,6 +708,7 @@ mod tests {
 
     // The page of a process that is gone is not listed, and only the sweep removes it.
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn looking_removes_nothing_and_the_pages_of_the_dead_are_swept() {
         use std::os::unix::fs::FileExt;
         let d = dir("dead");
@@ -728,6 +731,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn a_request_is_answered_by_each_port_and_one_not_answered_in_time_is_withdrawn() {
         let d = dir("ask");
         let c = std::sync::Arc::new(Control::create(&d, "/n").unwrap());
@@ -798,6 +802,7 @@ mod tests {
     // D-127: once every port answered, the next request comes at once; a port that was
     // still saying its answer must not take it for giving up (and undo what it did).
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn an_answer_that_landed_is_kept_however_soon_the_next_request_comes() {
         let d = dir("soon");
         let c = std::sync::Arc::new(Control::create(&d, "/pair").unwrap());
@@ -851,6 +856,7 @@ mod tests {
 
     // D-127: a rule answered and given up at the same moment has one fate, the same for both.
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn an_answer_and_giving_up_agree_on_who_came_first() {
         let d = dir("fate");
         let c = std::sync::Arc::new(Control::create(&d, "/n").unwrap());
@@ -884,6 +890,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "maps shared memory, which Miri does not emulate")]
     fn a_requester_that_died_holding_the_mailbox_does_not_block_it() {
         let d = dir("claim");
         let c = Control::create(&d, "/n").unwrap();
