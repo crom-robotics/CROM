@@ -295,10 +295,19 @@ function putNumber(w: Writer, f: Field, value: unknown, where: string): void {
   w.number(f.base, value as number | bigint);
 }
 
+// A lone surrogate, which neither UTF-8 nor UTF-16 can carry.
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+// `String.prototype.isWellFormed`, which Node 18 (Jazzy) does not have.
+function wellFormed(value: string): boolean {
+  const own = (value as { isWellFormed?: () => boolean }).isWellFormed;
+  return own !== undefined ? own.call(value) : !LONE_SURROGATE.test(value);
+}
+
 function putString(w: Writer, f: Field, value: unknown, where: string): void {
   if (typeof value !== 'string') fail(`${where}: expected a string, got ${kind(value)}`);
   if (value.includes('\0')) fail(`${where}: a string cannot contain a NUL character`);
-  if (!value.isWellFormed()) fail(`${where}: the string cannot be encoded as UTF-8`);
+  if (!wellFormed(value)) fail(`${where}: the string cannot be encoded as UTF-8`);
   // The bound counts characters, as in Python and the core (code points).
   if (f.stringBound !== null && [...value].length > f.stringBound) {
     fail(`${where}: length ${[...value].length} exceeds the bound ${f.stringBound}`);
@@ -314,7 +323,7 @@ function putString(w: Writer, f: Field, value: unknown, where: string): void {
 function putWString(w: Writer, f: Field, value: unknown, where: string): void {
   if (typeof value !== 'string') fail(`${where}: expected a string, got ${kind(value)}`);
   if (value.includes('\0')) fail(`${where}: a string cannot contain a NUL character`);
-  if (!value.isWellFormed()) fail(`${where}: the string cannot be encoded as UTF-16`);
+  if (!wellFormed(value)) fail(`${where}: the string cannot be encoded as UTF-16`);
   if (f.stringBound !== null && value.length > f.stringBound) {
     fail(`${where}: length ${value.length} exceeds the bound ${f.stringBound}`);
   }
@@ -371,7 +380,7 @@ function getWString(r: Reader, f: Field, where: string): string {
   }
   let value = '';
   for (let i = 0; i < units; i += 8192) value += String.fromCharCode(...code.slice(i, i + 8192));
-  if (!value.isWellFormed()) fail('a wstring that is not UTF-16');
+  if (!wellFormed(value)) fail('a wstring that is not UTF-16');
   if (value.includes('\0')) fail('a string cannot contain a NUL character');
   return value;
 }

@@ -137,3 +137,29 @@ test('what is installed, and the text of a type as bags keep it', () => {
   assert.ok(installed.types.includes('std_msgs/msg/Header') && installed.types.includes('std_srvs/srv/SetBool_Request'));
   assert.deepEqual(installed.types, [...installed.types].sort());
 });
+
+test('a string with a lone surrogate is refused, with and without isWellFormed (Node 18)', () => {
+  const codec = message('std_msgs/msg/String');
+  const check = () => {
+    for (const good of ['', 'plain', 'año', '😀', 'a😀b']) {
+      assert.equal(codec.decode(codec.encode({ data: good }))['data'], good, good);
+    }
+    for (const bad of ['\uD800', 'a\uDC00b', '\uDC00\uD800', 'x\uD83D', '\uDE00y']) {
+      assert.throws(
+        () => codec.encode({ data: bad }),
+        (e: unknown) => e instanceof CromError && e.message.includes('cannot be encoded as UTF-8'),
+        JSON.stringify(bad),
+      );
+    }
+  };
+  check();
+  // As in Node 18, which has no String.prototype.isWellFormed.
+  const proto = String.prototype as { isWellFormed?: unknown };
+  const own = proto.isWellFormed;
+  delete proto.isWellFormed;
+  try {
+    check();
+  } finally {
+    if (own !== undefined) proto.isWellFormed = own;
+  }
+});
