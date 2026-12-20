@@ -108,6 +108,9 @@ pub struct Clocks {
     publishers: HashMap<[u8; 16], Publisher>,
     clocks: BTreeMap<u32, Clock>,
     next: u32,
+    // The last second settled: what is measured goes by seconds, and so does what is
+    // decided from it, once a second and not once a message (D-131).
+    settled: Option<i64>,
 }
 
 impl Clocks {
@@ -115,6 +118,9 @@ impl Clocks {
     /// at `arrival` by this one; returns the offset of its clock (add it to go from there to
     /// here) and what changed.
     pub fn observe(&mut self, gid: [u8; 16], topic: &str, sent: i64, arrival: i64) -> (i64, Vec<Change>) {
+        // What `settle` reads of this publisher, before this sample: settled again at once
+        // if it changes, otherwise once a second.
+        let before = self.publishers.get(&gid).map(|p| (p.measured(), p.clock));
         let difference = arrival.saturating_sub(sent);
         let second = arrival.div_euclid(1_000_000_000);
         let p = self.publishers.entry(gid).or_default();
@@ -158,7 +164,11 @@ impl Clocks {
         if let Some(p) = self.publishers.get_mut(&gid) {
             p.clock = Some(clock);
         }
-        let changes = self.settle(second);
+        let after = self.publishers.get(&gid).map(|p| (p.measured(), p.clock));
+        if after != before {
+            self.settled = None;
+        }
+        let changes = self.settle_once(second);
         (self.clocks.get(&clock).map_or(measured, |c| c.applied), changes)
     }
 
@@ -173,12 +183,15 @@ impl Clocks {
             } else {
                 p.run = (same, 1);
             }
-            if p.run.1 >= SAME_CLOCK_RUN {
+            if p.run.1 >= SAME_CLOCK_RUN && p.headers_same != Some(same) {
                 p.headers_same = Some(same);
+                // What its headers go by changed: decided again now.
+                self.settled = None;
             }
         }
+        let Some(p) = self.publishers.get(&gid) else { return Vec::new() };
         let second = p.last_second;
-        self.settle(second)
+        self.settle_once(second)
     }
 
     /// The offset of the clock of `gid`, if it was seen.
@@ -193,6 +206,15 @@ impl Clocks {
         let p = self.publishers.get(gid)?;
         let c = self.clocks.get(&p.clock?)?;
         (c.moving && p.headers_same == Some(true)).then_some(c.applied)
+    }
+
+    // `settle`, the first time each second is seen: nothing changes between two.
+    fn settle_once(&mut self, second: i64) -> Vec<Change> {
+        if self.settled == Some(second) {
+            return Vec::new();
+        }
+        self.settled = Some(second);
+        self.settle(second)
     }
 
     // Each clock: what its publishers measure, the offset held or changed, whether its

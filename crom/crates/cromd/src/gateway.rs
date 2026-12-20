@@ -1716,7 +1716,35 @@ enum Headers {
     Unknown,
     // Its definition could not be read, at that time.
     Missing(Instant),
-    Known(crom_idl::cdr::Codec),
+    Known(crom_idl::cdr::Codec, HeaderLayout),
+}
+
+// Where a type has its headers, known once from its definition: most messages need no walk
+// to find the first one (D-131).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HeaderLayout {
+    // None at all: nothing to look for.
+    Without,
+    // Its first field is one: its stamp right after the encapsulation.
+    First,
+    // Somewhere else: found by walking the message.
+    Inside,
+}
+
+// Where the stamp of a header that is the first field of a message is.
+const FIRST_STAMP_AT: usize = 4;
+
+fn header_layout(description: &crom_idl::TypeDescription) -> HeaderLayout {
+    let main = &description.type_description;
+    let is_header = |name: &str| name == HEADER_TYPE;
+    let first_is = main.fields.first().is_some_and(|f| f.ty.type_id() == 1 && is_header(f.ty.nested_type_name()));
+    if is_header(&main.type_name) || first_is {
+        HeaderLayout::First
+    } else if description.referenced_type_descriptions.iter().any(|t| is_header(&t.type_name)) {
+        HeaderLayout::Inside
+    } else {
+        HeaderLayout::Without
+    }
 }
 
 // How long a definition that could not be read waits before it is read again.
@@ -1936,7 +1964,7 @@ impl InboundSink {
                 self.move_stamps(buffer, a, live);
             }
             if self.arrivals.active() {
-                first = self.headers_in(buffer).first().and_then(|at| timeline::stamp_at(buffer, *at));
+                first = self.first_header(buffer).and_then(|at| timeline::stamp_at(buffer, at));
             }
             true
         });
@@ -1963,40 +1991,60 @@ impl InboundSink {
     // publisher's goes by another one (see `timeline`): by the offset of that clock, the
     // same for every topic that comes from it.
     // Where the headers of a message of this topic are.
-    fn headers_in(&self, bytes: &[u8]) -> Vec<usize> {
+    // Where the headers of a message of this type are, the definition read the first time.
+    fn with_headers<R>(&self, f: impl FnOnce(Option<(&crom_idl::cdr::Codec, HeaderLayout)>) -> R) -> R {
         let mut headers = self.headers.lock().unwrap_or_else(|e| e.into_inner());
         // A definition that could not be read (being installed, or written at that very
         // moment) is read again a while later, not given up for good.
         let retry = match &*headers {
             Headers::Unknown => true,
             Headers::Missing(since) => since.elapsed() >= HEADERS_RETRY,
-            Headers::Known(_) => false,
+            Headers::Known(..) => false,
         };
         if retry {
             let mut registry = crom_idl::Registry::new(self.interfaces.clone());
-            *headers = match crom_idl::cdr::Codec::new(&mut registry, &self.record.ros_type) {
-                Ok(codec) => Headers::Known(codec),
-                Err(_) => Headers::Missing(Instant::now()),
+            let layout = registry.description(&self.record.ros_type).map(|d| header_layout(&d));
+            *headers = match (crom_idl::cdr::Codec::new(&mut registry, &self.record.ros_type), layout) {
+                (Ok(codec), Ok(layout)) => Headers::Known(codec, layout),
+                _ => Headers::Missing(Instant::now()),
             };
         }
         match &*headers {
-            Headers::Known(codec) => codec.find(bytes, HEADER_TYPE).unwrap_or_default(),
-            _ => Vec::new(),
+            Headers::Known(codec, layout) => f(Some((codec, *layout))),
+            _ => f(None),
         }
     }
 
+    // Every header of `bytes`: a walk of the message, for when their stamps are moved.
+    fn headers_in(&self, bytes: &[u8]) -> Vec<usize> {
+        self.with_headers(|known| match known {
+            Some((_, HeaderLayout::Without)) | None => Vec::new(),
+            Some((codec, _)) => codec.find(bytes, HEADER_TYPE).unwrap_or_default(),
+        })
+    }
+
+    // The first header of `bytes`, without walking the message where its type has it first.
+    fn first_header(&self, bytes: &[u8]) -> Option<usize> {
+        self.with_headers(|known| match known? {
+            (_, HeaderLayout::Without) => None,
+            (_, HeaderLayout::First) => (bytes.len() >= FIRST_STAMP_AT + 8).then_some(FIRST_STAMP_AT),
+            (codec, HeaderLayout::Inside) => codec.find(bytes, HEADER_TYPE).ok()?.first().copied(),
+        })
+    }
+
     fn move_stamps(&self, bytes: &mut [u8], attachment: &Attachment, live: bool) {
-        let found = self.headers_in(bytes);
-        if found.is_empty() {
-            return;
-        }
-        let mut clocks = self.clocks.lock().unwrap_or_else(|e| e.into_inner());
-        if live {
-            let first = timeline::stamp_at(bytes, found[0]);
-            say(&self.voice, &clocks.judge(attachment.gid, first, attachment.timestamp_ns));
-        }
-        if let Some(shift) = clocks.shift(&attachment.gid) {
-            timeline::shift_stamps(bytes, &found, shift);
+        let Some(first) = self.first_header(bytes) else { return };
+        let shift = {
+            let mut clocks = self.clocks.lock().unwrap_or_else(|e| e.into_inner());
+            if live {
+                let stamp = timeline::stamp_at(bytes, first);
+                say(&self.voice, &clocks.judge(attachment.gid, stamp, attachment.timestamp_ns));
+            }
+            clocks.shift(&attachment.gid)
+        };
+        // Moved (a clock off by more than a little): every header, found by a walk.
+        if let Some(shift) = shift {
+            timeline::shift_stamps(bytes, &self.headers_in(bytes), shift);
         }
     }
 
@@ -2095,6 +2143,36 @@ mod tests {
         let q = State::qos(&record(false, true, 3));
         assert_eq!((q.reliability, q.durability, q.depth), (Reliability::BestEffort, Durability::TransientLocal, 3));
         assert_eq!(q.encode(), "2:1:,3:,:,:,,");
+    }
+
+    #[test]
+    fn where_the_headers_of_a_type_are_is_known_once_and_agrees_with_a_walk() {
+        let mut registry = crom_idl::Registry::new(crom_idl::ShareDirs::from_env());
+        if registry.description("sensor_msgs/msg/Image").is_err() {
+            eprintln!("the ROS 2 messages are not installed here: not tried");
+            return;
+        }
+        for (ros_type, layout) in [
+            ("std_msgs/msg/String", HeaderLayout::Without),
+            ("geometry_msgs/msg/Twist", HeaderLayout::Without),
+            ("std_msgs/msg/Header", HeaderLayout::First),
+            ("sensor_msgs/msg/Image", HeaderLayout::First),
+            ("nav_msgs/msg/Odometry", HeaderLayout::First),
+            ("tf2_msgs/msg/TFMessage", HeaderLayout::Inside),
+            ("visualization_msgs/msg/MarkerArray", HeaderLayout::Inside),
+        ] {
+            let description = registry.description(ros_type).unwrap();
+            assert_eq!(header_layout(&description), layout, "{ros_type}");
+            // Where it says the first stamp is, a walk of a message of that type says so too.
+            let codec = crom_idl::cdr::Codec::new(&mut registry, ros_type).unwrap();
+            let bytes = codec.encode(&codec.zero()).unwrap();
+            let walked = codec.find(&bytes, HEADER_TYPE).unwrap();
+            match layout {
+                HeaderLayout::First => assert_eq!(walked.first(), Some(&FIRST_STAMP_AT), "{ros_type}"),
+                HeaderLayout::Without => assert!(walked.is_empty(), "{ros_type}"),
+                HeaderLayout::Inside => {}
+            }
+        }
     }
 
     #[test]
