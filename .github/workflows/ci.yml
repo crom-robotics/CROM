@@ -156,6 +156,47 @@ jobs:
           # The secured rmw_zenohd with nodes of ROS 2 (Aud-17).
           cargo test --no-fail-fast -p crom-cli -p cromd --test security -- --ignored
 
+  cross:
+    name: ARM (aarch64, armv7), cross compiled
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: *container
+    env:
+      RUST_TOOLCHAIN: stable
+      # Linked with the cross compilers of Ubuntu; the tests run under qemu-user.
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -L /usr/aarch64-linux-gnu
+      CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
+      CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUNNER: qemu-arm -L /usr/arm-linux-gnueabihf
+    steps:
+      - *apt
+      - name: Cross compilers and qemu
+        shell: bash
+        run: |
+          apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf \
+            libc6-dev-arm64-cross libc6-dev-armhf-cross qemu-user
+      - *checkout
+      - *rosdep
+      - *user
+      # D-31, Aud-28: a robot of 64-bit ARM, and one of 32-bit ARM (usize and atomics of
+      # another width). libzenohc of those machines is not here: the daemon and the CLI are
+      # checked, not linked; the shim of Zenoh is compiled with the compiler of each.
+      - name: Everything compiles for each
+        working-directory: crom
+        run: |
+          rustup target add aarch64-unknown-linux-gnu armv7-unknown-linux-gnueabihf
+          CC=aarch64-linux-gnu-gcc cargo check --workspace --all-targets --target aarch64-unknown-linux-gnu
+          CC=arm-linux-gnueabihf-gcc cargo check --workspace --all-targets --target armv7-unknown-linux-gnueabihf
+      # The store, its protocol and the core on each machine. Only the unit tests: the
+      # integration tests start their own executable again, which qemu-user does not follow.
+      # qemu on x86 does not imitate the weak memory order of ARM: that is loom's, and the robot's.
+      - name: The tests of the core run on each
+        working-directory: crom
+        run: |
+          for target in aarch64-unknown-linux-gnu armv7-unknown-linux-gnueabihf; do
+            cargo test --no-fail-fast --target $target -p crom-shm -p crom-core -p crom-idl -p crom-formats --lib
+          done
+
   reproducible:
     name: Reproducible build
     runs-on: ubuntu-latest

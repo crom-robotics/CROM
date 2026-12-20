@@ -27,6 +27,13 @@ use std::time::Duration;
 mod watch {
     use super::*;
 
+    /// A system call number as the watch keeps it: `c_long` is 64 bits on some machines and
+    /// 32 on others (armv7).
+    #[allow(clippy::useless_conversion)] // the same type on 64-bit machines only
+    pub fn sys(n: libc::c_long) -> i64 {
+        n.into()
+    }
+
     #[repr(C)]
     struct SeccompData {
         nr: i32,
@@ -149,7 +156,7 @@ mod watch {
                 // The thread is stopped in this call: its gate cannot change meanwhile.
                 if gate.counting.load(SeqCst) {
                     let nr = i64::from(notif.data.nr);
-                    if nr == libc::SYS_openat {
+                    if nr == sys(libc::SYS_openat) {
                         // Same address space, and the thread waits in this call: its path
                         // can be read, for the message of a failure.
                         // SAFETY: the second argument of openat is a C string of the thread.
@@ -168,12 +175,21 @@ mod watch {
         }
     }
 
+    // The calls with a 64-bit time of 32-bit Linux (glibc uses them), the same numbers on
+    // every 32-bit architecture; libc does not name them yet.
+    #[cfg(target_arch = "arm")]
+    const CLOCK_GETTIME64: libc::c_long = 403;
+    #[cfg(target_arch = "arm")]
+    const CLOCK_NANOSLEEP_TIME64: libc::c_long = 407;
+    #[cfg(target_arch = "arm")]
+    const FUTEX_TIME64: libc::c_long = 422;
+
     /// The files opened while counting, by the last watch.
     pub static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     /// The name of a system call, for the message of a failure.
     pub fn name(nr: i64) -> String {
-        let known = [
+        let mut known = vec![
             (libc::SYS_futex, "futex"),
             (libc::SYS_clock_nanosleep, "clock_nanosleep"),
             (libc::SYS_clock_gettime, "clock_gettime"),
@@ -181,28 +197,41 @@ mod watch {
             (libc::SYS_read, "read"),
             (libc::SYS_write, "write"),
             (libc::SYS_close, "close"),
-            (libc::SYS_mmap, "mmap"),
             (libc::SYS_munmap, "munmap"),
             (libc::SYS_madvise, "madvise"),
             (libc::SYS_getdents64, "getdents64"),
             (libc::SYS_statx, "statx"),
-            (libc::SYS_newfstatat, "newfstatat"),
             (libc::SYS_getpid, "getpid"),
             (libc::SYS_gettid, "gettid"),
             (libc::SYS_sched_yield, "sched_yield"),
             (libc::SYS_kill, "kill"),
             (libc::SYS_getrandom, "getrandom"),
         ];
-        known.iter().find(|(n, _)| *n == nr).map_or_else(|| format!("syscall {nr}"), |(_, s)| s.to_string())
+        // Their names on 64-bit machines, and on 32-bit ARM (with the 64-bit time of glibc).
+        #[cfg(target_pointer_width = "64")]
+        known.extend([(libc::SYS_mmap, "mmap"), (libc::SYS_newfstatat, "newfstatat")]);
+        #[cfg(target_arch = "arm")]
+        known.extend([
+            (libc::SYS_mmap2, "mmap2"),
+            (libc::SYS_fstatat64, "fstatat64"),
+            (CLOCK_GETTIME64, "clock_gettime64"),
+            (CLOCK_NANOSLEEP_TIME64, "clock_nanosleep_time64"),
+            (FUTEX_TIME64, "futex_time64"),
+        ]);
+        known.iter().find(|(n, _)| sys(*n) == nr).map_or_else(|| format!("syscall {nr}"), |(_, s)| s.to_string())
     }
 
     /// What sleeping until the next cycle uses: the wait, not the primitive.
     pub fn sleeps(nr: i64) -> bool {
         #[cfg(target_arch = "x86_64")]
-        if nr == libc::SYS_nanosleep {
+        if nr == sys(libc::SYS_nanosleep) {
             return true;
         }
-        nr == libc::SYS_clock_nanosleep
+        #[cfg(target_arch = "arm")]
+        if nr == sys(CLOCK_NANOSLEEP_TIME64) {
+            return true;
+        }
+        nr == sys(libc::SYS_clock_nanosleep)
     }
 }
 
@@ -366,10 +395,10 @@ fn the_cycles_of_a_component_make_no_system_calls_but_to_wait() {
     assert_eq!(steps.0, 600);
     // A late cycle is said on the console, at once and then at most every ten seconds: that
     // one line is the only other call, and only on a busy machine.
-    let said = calls.iter().filter(|&&nr| nr == libc::SYS_write).count();
+    let said = calls.iter().filter(|&&nr| nr == watch::sys(libc::SYS_write)).count();
     assert!(said == 0 || (steps.1 > 0 && said == 1), "{said} lines for {} late cycles", steps.1);
     assert_eq!(
-        unexpected(&calls, |nr| watch::sleeps(nr) || nr == libc::SYS_write),
+        unexpected(&calls, |nr| watch::sleeps(nr) || nr == watch::sys(libc::SYS_write)),
         Vec::<String>::new(),
         "a cycle made system calls (opened: {:?})",
         watch::OPENED.lock().unwrap()
@@ -432,7 +461,7 @@ fn the_watch_sees_every_call_and_only_while_asked() {
         gate.off();
         unsafe { libc::getpid() };
     });
-    assert_eq!(calls, vec![libc::SYS_getppid, libc::SYS_sched_yield]);
+    assert_eq!(calls, vec![watch::sys(libc::SYS_getppid), watch::sys(libc::SYS_sched_yield)]);
 }
 
 // With the black box on (D-109), what a step says goes to memory only: the daemon is woken

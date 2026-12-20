@@ -153,9 +153,12 @@ fn geometry_rejects_out_of_range_values() {
     assert!(Geometry::new(MAX_CAPACITY, 2).is_ok());
     assert!(Geometry::new(MAX_CAPACITY + 1, 2).is_err());
     assert!(Geometry::new(usize::MAX, 2).is_err());
-    // Largest legal geometry does not overflow.
-    let g = Geometry::new(MAX_CAPACITY, MAX_BUFFERS).unwrap();
-    assert!(g.total > MAX_CAPACITY);
+    // The largest legal geometry does not overflow: on a 64-bit machine it is made, on a
+    // 32-bit one (65535 buffers of 1 GiB) it is refused as too large, never wrapped around.
+    match Geometry::new(MAX_CAPACITY, MAX_BUFFERS) {
+        Ok(g) => assert!(cfg!(target_pointer_width = "64") && g.total > MAX_CAPACITY),
+        Err(why) => assert!(cfg!(not(target_pointer_width = "64")) && why == "segment too large", "{why}"),
+    }
 }
 
 #[test]

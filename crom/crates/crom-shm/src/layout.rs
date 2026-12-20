@@ -52,8 +52,16 @@ pub(crate) const REG_ENTRY_SIZE: usize = 16;
 pub(crate) const HELP_ENTRY_SIZE: usize = 16;
 /// Bytes of a hazard segment.
 pub(crate) const HAZ_SIZE: usize = 64;
-/// Largest payload capacity accepted (1 TiB), keeps arithmetic far from overflow.
+/// Largest payload capacity accepted: 1 TiB on 64-bit machines, 1 GiB on 32-bit ones (whose
+/// whole address space is 4 GiB). It keeps the arithmetic of a buffer far from overflow; the
+/// size of a whole slot is checked on its own.
+#[cfg(target_pointer_width = "64")]
 pub const MAX_CAPACITY: usize = 1 << 40;
+/// Largest payload capacity accepted: 1 TiB on 64-bit machines, 1 GiB on 32-bit ones (whose
+/// whole address space is 4 GiB). It keeps the arithmetic of a buffer far from overflow; the
+/// size of a whole slot is checked on its own.
+#[cfg(not(target_pointer_width = "64"))]
+pub const MAX_CAPACITY: usize = 1 << 30;
 
 /// Header of a data segment. Plain fields are immutable once published.
 #[repr(C)]

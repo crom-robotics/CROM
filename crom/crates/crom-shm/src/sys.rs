@@ -338,9 +338,9 @@ pub(crate) fn free_bytes(file: &File) -> Option<u64> {
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
     // SAFETY: a descriptor this process owns, and a valid place for the answer.
     zero(unsafe { libc::fstatvfs(file.as_raw_fd(), &mut s) }).ok()?;
-    // Their widths depend on the target (32 bits on some): converted on every one.
+    // Their widths depend on the target (32 bits on armv7): widened on every one.
     #[allow(clippy::useless_conversion)]
-    let (blocks, size) = (u64::try_from(s.f_bavail).ok()?, u64::try_from(s.f_frsize).ok()?);
+    let (blocks, size) = (u64::from(s.f_bavail), u64::from(s.f_frsize));
     blocks.checked_mul(size)
 }
 
