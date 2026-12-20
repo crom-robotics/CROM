@@ -890,6 +890,10 @@ pub fn graph(view: &View, dot: bool) -> String {
     out
 }
 
+// How long what comes from outside may be silent, with nobody outside publishing it, before
+// `why` says it stopped.
+const SILENT_OUTSIDE_NS: u64 = 5_000_000_000;
+
 /// `crom why <topic>`: what is going on with a topic, in plain sentences.
 pub fn why(view: &View, topic: &str) -> String {
     let mut out = why_here(view, topic);
@@ -966,6 +970,19 @@ fn why_here(view: &View, topic: &str) -> String {
                 slot.info.seq,
                 human_bytes(slot.info.len)
             ));
+            // What came from outside, read here, whose publisher is no longer seen: it stopped,
+            // and nothing will come until the link to it is back.
+            let silent_ns = view.mono_ns.saturating_sub(slot.info.write_time);
+            if is_gateway(&slot.writer)
+                && outside_pubs.is_empty()
+                && !readers.is_empty()
+                && silent_ns > SILENT_OUTSIDE_NS
+            {
+                problems.push(format!(
+                    "what comes from outside stopped {age} ago, and no publisher of it is seen outside now: \
+                     its node left, or the link to it was lost"
+                ));
+            }
         }
         let taken = slot.info.readers.len();
         if slot.info.max_readers > 0 && taken as u32 >= slot.info.max_readers {

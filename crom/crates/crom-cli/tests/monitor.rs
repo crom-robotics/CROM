@@ -616,6 +616,25 @@ fn connections_with_the_outside_go_through_the_daemon() {
     let from_ros = row(&rows, "/from_ros", |r| &r.topic);
     assert_eq!((from_ros.writers, from_ros.outside_writers, from_ros.size), (0, 1, Some(10)));
     assert!(monitor::why(&view, "/from_ros").starts_with("/from_ros: nothing wrong found\n"));
+
+    // Its publisher outside is no longer seen and what it sent is old: it stopped, and says so.
+    let mut lost = t.view();
+    if let Some(graph) = lost.outside.as_mut() {
+        graph.entries.retain(|e| !(e.kind == GraphKind::Publisher && e.name == "/from_ros"));
+    }
+    let fresh = monitor::why(&lost, "/from_ros");
+    assert!(fresh.starts_with("/from_ros: nothing wrong found\n"), "a moment without it is not a problem: {fresh}");
+    lost.mono_ns += 6_000_000_000;
+    let stopped = monitor::why(&lost, "/from_ros");
+    assert!(stopped.starts_with("/from_ros: problems found\n"), "{stopped}");
+    assert!(
+        stopped.contains("what comes from outside stopped 6 s ago, and no publisher of it is seen outside now"),
+        "{stopped}"
+    );
+    // With its publisher still seen, a quiet topic is only quiet.
+    let mut quiet = t.view();
+    quiet.mono_ns += 6_000_000_000;
+    assert!(monitor::why(&quiet, "/from_ros").starts_with("/from_ros: nothing wrong found\n"));
 }
 
 fn interfaces_hash(ros_type: &str) -> [u8; 32] {
