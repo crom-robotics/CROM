@@ -20,6 +20,7 @@ declare module 'node:fs' {
 }
 declare module 'node:path' {
   export function join(...parts: string[]): string;
+  export function dirname(path: string): string;
 }
 declare function require(id: string): unknown;
 declare const process: {

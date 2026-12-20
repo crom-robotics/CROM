@@ -20,7 +20,7 @@
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Component, installedTypes, message, type MessageOf, type Message } from '@crom/node';
 import type { CheckAnswer, ModeAnswer, PsAnswer } from '@crom/types';
 
@@ -87,11 +87,17 @@ test('what the generator says every field is, the codec gives, in every fixture'
   // Only the types installed here (the fixtures were written on Rolling; messages.test.ts
   // says which are left out, and how many may be).
   const here = new Set(installedTypes().types);
+  const recorded = new Map(
+    readFileSync(join(dirname(fixtures()), 'cdr_fixture_hashes.txt'), 'utf8')
+      .split('\n')
+      .filter((l) => l.includes('\t') && !l.startsWith('#'))
+      .map((l) => l.split('\t') as [string, string]),
+  );
   const lines = readFileSync(fixtures(), 'utf8')
     .split('\n')
     .filter((l) => l.includes('\t'))
     .map((l) => l.split('\t') as [string, string])
-    .filter(([type]) => here.has(type));
+    .filter(([type]) => here.has(type) && [undefined, message(type as string).hash].includes(recorded.get(type)));
   const types = new Set<string>();
   for (const [type, hex] of lines) {
     const codec = message(type as string);

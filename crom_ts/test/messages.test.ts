@@ -18,7 +18,7 @@
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { CromError, Status, codecs } from '@crom/types';
 import { describe, installedTypes, message, typeDefinition } from '@crom/node';
 
@@ -37,9 +37,17 @@ const all = readFileSync(fixtures(), 'utf8')
   .split('\n')
   .filter((l) => l.includes('\t'))
   .map((l) => l.split('\t') as [string, string]);
-const here = new Set(installedTypes().types);
-const missing = [...new Set(all.map(([type]) => type).filter((type) => !here.has(type)))].sort();
-const lines = all.filter(([type]) => here.has(type));
+// And one with another definition of a type (another hash) is not of these fixtures.
+const recorded = new Map(
+  readFileSync(join(dirname(fixtures()), 'cdr_fixture_hashes.txt'), 'utf8')
+    .split('\n')
+    .filter((l) => l.includes('\t') && !l.startsWith('#'))
+    .map((l) => l.split('\t') as [string, string]),
+);
+const installed = new Set(installedTypes().types);
+const sameHere = (type: string) => installed.has(type) && [undefined, describe(type).hash].includes(recorded.get(type));
+const missing = [...new Set(all.map(([type]) => type).filter((type) => !sameHere(type)))].sort();
+const lines = all.filter(([type]) => !missing.includes(type));
 
 test('the fixtures are of types installed here', () => {
   const types = new Set(all.map(([type]) => type));

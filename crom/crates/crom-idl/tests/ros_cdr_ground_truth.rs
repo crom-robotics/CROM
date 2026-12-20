@@ -23,6 +23,13 @@ use crom_idl::cdr::{CdrError, Codec, Value};
 use crom_idl::{Arity, BaseType, Error, Registry, ShareDirs, Source};
 
 const FIXTURES: &str = include_str!("data/cdr_fixtures.txt");
+// The hash of each type where the fixtures were made: a distribution with another
+// definition of a type has another hash, and its fixtures are not of that definition.
+const HASHES: &str = include_str!("data/cdr_fixture_hashes.txt");
+
+fn recorded_hashes() -> std::collections::BTreeMap<&'static str, &'static str> {
+    HASHES.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once('\t')).collect()
+}
 
 fn unhex(s: &str) -> Vec<u8> {
     assert!(s.len() % 2 == 0, "odd hex length");
@@ -94,6 +101,8 @@ fn codec_matches_ros_serialization() {
     let (mut checked, mut skipped, mut padded, mut bounded) = (0usize, 0usize, 0usize, 0usize);
     let mut types = std::collections::BTreeSet::new();
     let mut failures = Vec::new();
+    let recorded = recorded_hashes();
+    let mut other_definition = std::collections::BTreeSet::new();
 
     for (n, line) in FIXTURES.lines().enumerate() {
         let mut cols = line.split('\t');
@@ -109,6 +118,12 @@ fn codec_matches_ros_serialization() {
             }
             Err(e) => panic!("{ty}: {e}"),
         };
+        // Defined otherwise here than where the fixtures were made: not of this definition.
+        let here = reg.hash(ty).map(|h| h.to_string()).unwrap_or_default();
+        if recorded.get(ty).is_some_and(|r| *r != here) {
+            other_definition.insert(ty);
+            continue;
+        }
         let ros = unhex(cdr);
         let (value, used) = match codec.decode_prefix(&ros) {
             Ok(v) => v,
@@ -150,8 +165,15 @@ fn codec_matches_ros_serialization() {
 
     println!(
         "CDR cases checked: {checked} over {} types ({padded} with unused bytes at the end, {bounded} of a bounded \
-         type), skipped: {skipped}",
+         type), skipped: {skipped}; defined otherwise here: {other_definition:?}",
         types.len()
+    );
+    // A few types of another release of ROS 2; more would be a codec that misreads them.
+    assert!(
+        other_definition.len() * 20 <= recorded.len(),
+        "{} of {} types defined otherwise here: {other_definition:?}",
+        other_definition.len(),
+        recorded.len()
     );
     assert!(bounded >= 20, "too few cases of a bounded type: {bounded}");
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
@@ -170,4 +192,10 @@ fn fixture_file_is_well_formed() {
         lines += 1;
     }
     assert!(lines >= 500, "only {lines} fixtures");
+    // Every type has the hash it had where the fixtures were made (made with them).
+    let recorded = recorded_hashes();
+    for line in FIXTURES.lines() {
+        let ty = line.split('\t').next().unwrap();
+        assert!(recorded.get(ty).is_some_and(|h| h.starts_with("RIHS01_")), "{ty} has no recorded hash");
+    }
 }

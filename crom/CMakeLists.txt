@@ -112,7 +112,8 @@ ament_environment_hooks(crates/crom-cli/completion/crom.bash crates/crom-cli/com
 install(FILES crates/crom-cli/completion/crom.fish DESTINATION share/fish/vendor_completions.d)
 
 # Messages serialized by ROS 2 itself, for the tests of the language APIs
-install(FILES crates/crom-idl/tests/data/cdr_fixtures.txt crates/crom-idl/tests/data/text_cases.txt
+install(FILES crates/crom-idl/tests/data/cdr_fixtures.txt crates/crom-idl/tests/data/cdr_fixture_hashes.txt
+  crates/crom-idl/tests/data/text_cases.txt
   DESTINATION share/${PROJECT_NAME}/test)
 # The layout of the C interface, for the bindings to compare theirs with (D-118)
 install(FILES crates/crom-sys/abi/layout.txt DESTINATION share/${PROJECT_NAME}/test RENAME abi_layout.txt)

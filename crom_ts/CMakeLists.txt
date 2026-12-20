@@ -135,12 +135,22 @@ if(BUILD_TESTING)
       -DOUT=${CMAKE_CURRENT_BINARY_DIR}/answers_now -P ${CMAKE_CURRENT_SOURCE_DIR}/test/answers_up_to_date.cmake
     GENERATE_RESULT_FOR_RETURN_CODE_ZERO
     TIMEOUT 60)
+  # The tests by name: a pattern would be Node's to expand, and Node before 21 (Jazzy's
+  # 18) does not.
+  set(TEST_FILES "")
+  foreach(source ${TEST_SOURCES})
+    get_filename_component(name ${source} NAME)
+    if(name MATCHES "\\.test\\.ts$")
+      string(REGEX REPLACE "\\.ts$" ".js" js ${name})
+      list(APPEND TEST_FILES ${CMAKE_CURRENT_BINARY_DIR}/test/${js})
+    endif()
+  endforeach()
   set(RESULT ${CMAKE_BINARY_DIR}/test_results/${PROJECT_NAME}/crom_ts_test.xunit.xml)
   ament_add_test(crom_ts_test
     RESULT_FILE ${RESULT}
     COMMAND ${NODE_EXECUTABLE} --test --test-reporter=junit --test-reporter-destination=${RESULT}
       --test-reporter=spec --test-reporter-destination=stdout
-      ${CMAKE_CURRENT_BINARY_DIR}/test/*.test.js
+      ${TEST_FILES}
     ENV NODE_PATH=${OUT} CROM_TS_TEST_TYPES=${generated}/crom-types.d.ts
     TIMEOUT 300)
 endif()
