@@ -451,6 +451,37 @@ fn a_service_served_here_is_announced_and_answers_whoever_asks_outside() {
     });
 }
 
+// The voluntary switches of the threads of this process called `name`: how often they woke.
+fn wakeups_of(name: &str) -> u64 {
+    let mut total = 0;
+    for task in std::fs::read_dir("/proc/self/task").unwrap().flatten() {
+        let comm = std::fs::read_to_string(task.path().join("comm")).unwrap_or_default();
+        if comm.trim() == name {
+            let status = std::fs::read_to_string(task.path().join("status")).unwrap_or_default();
+            let n = status.lines().find_map(|l| l.strip_prefix("voluntary_ctxt_switches:"));
+            total += n.map_or(0, |n| n.trim().parse::<u64>().unwrap_or(0));
+        }
+    }
+    total
+}
+
+#[test]
+fn a_service_nobody_has_called_yet_costs_its_reader_no_wakeups() {
+    // Its server has never replied, so its slot of replies does not exist yet: the reader
+    // waits for the slots to change, it does not look again every few milliseconds.
+    let f = Fixture::new();
+    let mut component = f.component("idle");
+    let _server = component.serve::<Add>("/add").unwrap();
+    eventually("the service to be offered outside", || f.announced(EntityKind::ServiceServer, "/add"));
+    f.wait_stats("the bridge to open", |s| s.services_served == 1);
+    std::thread::sleep(Duration::from_millis(500));
+    let before = wakeups_of("cromd-replies");
+    std::thread::sleep(Duration::from_secs(3));
+    let woke = wakeups_of("cromd-replies") - before;
+    // Its wait ends at most once a second (and when something changes): polling was 150.
+    assert!(woke <= 8, "the reader of replies woke {woke} times in 3 s");
+}
+
 #[test]
 fn what_is_asked_while_no_server_is_alive_waits_for_the_next_one() {
     // A client outside saw the service a moment ago and asks just when its server is

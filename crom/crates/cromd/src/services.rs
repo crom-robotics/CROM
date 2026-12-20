@@ -455,32 +455,42 @@ impl Drop for Served {
 // Reads the replies of the local servers of a service.
 fn read_replies(base: PathBuf, wanted: Vec<Slot>, shared: Arc<ServedShared>, stop: &Stop) {
     let mut readers: Vec<Option<SlotReader>> = wanted.iter().map(|_| None).collect();
+    // A missing slot is looked for again only when the slots of the domain change (their
+    // epoch), never by polling: a reply slot that has not been made yet costs nothing.
+    let epoch = Epoch::open(&base).ok();
+    let mut looked: Option<u32> = None;
     while !stop.stopped() {
-        for (slot, reader) in wanted.iter().zip(readers.iter_mut()) {
-            if reader.is_none() {
-                // From the oldest: a reply written before we got here answers a query too.
-                *reader = SlotReader::connect(&base, &slot.name, &slot.type_hash, true);
+        let now = epoch.as_ref().map(Epoch::value);
+        if looked.is_none() || now != looked {
+            for (slot, reader) in wanted.iter().zip(readers.iter_mut()) {
+                if reader.is_none() {
+                    // From the oldest: a reply written before we got here answers a query too.
+                    *reader = SlotReader::connect(&base, &slot.name, &slot.type_hash, true);
+                }
             }
+            looked = now;
         }
         let connected: Vec<&Reader> = readers.iter().flatten().map(SlotReader::reader).collect();
-        if connected.is_empty() {
-            until_slots_change(&base, stop);
-            continue;
-        }
-        let waited = Reader::wait_any_or(&connected, None, Some(stop), WAIT);
+        // Until a reply, a change of the slots, or the stop.
+        let waited = Reader::wait_any_or(&connected, epoch.as_ref().zip(now), Some(stop), WAIT);
         drop(connected);
-        let mut missing = false;
+        let came = *waited.as_ref().unwrap_or(&false);
         for reader in readers.iter_mut() {
+            // What is known without looking each pass; /proc only when the wait found nothing (D-131).
             let gone = match reader {
-                Some(r) => r.read(|message, _| shared.answer(message)).is_err() || !r.writer_alive(),
-                None => true,
+                Some(r) => {
+                    r.read(|message, _| shared.answer(message)).is_err()
+                        || r.writer_known_gone()
+                        || (!came && !r.writer_alive())
+                }
+                None => false,
             };
             if gone {
                 *reader = None;
-                missing = true;
+                // Its writer may make it again: looked for at the next change of the slots.
             }
         }
-        if waited.is_err() || missing {
+        if waited.is_err() || epoch.is_none() {
             std::thread::sleep(RETRY);
         }
     }
