@@ -490,6 +490,41 @@ pub const TRACE_STATS: Shape = Shape::Named(
     ]),
 );
 
+/// `crom tf tree --json` and `crom tf list --json` (D-90).
+pub const TF_FRAMES: Shape = Shape::Named(
+    "TfFramesAnswer",
+    &Shape::Obj(&[
+        VERSION,
+        (
+            "frames",
+            Shape::List(&Shape::Obj(&[
+                ("frame", Shape::Str),
+                ("parent", Shape::Opt(&Shape::Str)),
+                ("static", Shape::Bool),
+                ("hz", Shape::Opt(&Shape::Num)),
+                ("age_s", Shape::Opt(&Shape::Num)),
+            ])),
+        ),
+    ]),
+);
+
+/// Each line of `crom tf echo --json` (D-90).
+pub const TF_ECHO: Shape = Shape::Named(
+    "TfEchoAnswer",
+    &Shape::Obj(&[
+        VERSION,
+        ("source", Shape::Str),
+        ("target", Shape::Str),
+        ("static", Shape::Bool),
+        ("stamp_s", Shape::Opt(&Shape::Num)),
+        ("age_s", Shape::Opt(&Shape::Num)),
+        ("extrapolated", Shape::Bool),
+        ("translation", Shape::List(&Shape::Num)),
+        ("quaternion", Shape::List(&Shape::Num)),
+        ("rpy", Shape::List(&Shape::Num)),
+    ]),
+);
+
 /// Every answer, as TypeScript names them.
 pub const ANSWERS: &[&Shape] = &[
     &PS,
@@ -511,6 +546,8 @@ pub const ANSWERS: &[&Shape] = &[
     &BLACKBOX_SHOW,
     &CHECK,
     &TRACE_STATS,
+    &TF_FRAMES,
+    &TF_ECHO,
 ];
 
 // TypeScript of `shape`; its named parts are added to `named` (once each).

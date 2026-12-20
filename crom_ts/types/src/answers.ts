@@ -59,3 +59,7 @@ export interface BlackboxShowAnswer { version: 1; events: BlackboxEvent[]; }
 export interface CheckAnswer { version: 1; fits: boolean; errors: number; components: string[]; findings: { level: 'error' | 'warning' | 'note'; text: string; }[]; sealed: string | null; }
 
 export interface TraceStatsAnswer { version: 1; spans: { span: string; count: number; hz: number | null; time_avg_ns: number | null; time_max_ns: number; time_p99_ns: number; period_avg_ns: number | null; period_min_ns: number | null; period_max_ns: number | null; late_max_ns: number | null; }[]; }
+
+export interface TfFramesAnswer { version: 1; frames: { frame: string; parent: string | null; static: boolean; hz: number | null; age_s: number | null; }[]; }
+
+export interface TfEchoAnswer { version: 1; source: string; target: string; static: boolean; stamp_s: number | null; age_s: number | null; extrapolated: boolean; translation: number[]; quaternion: number[]; rpy: number[]; }

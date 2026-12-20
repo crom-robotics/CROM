@@ -60,7 +60,8 @@ come from the same answer, so they always say the same things. The commands that
   CROM, or `null` for a node of ROS 2, which does not say where it runs). `topic list` says
   the `"origins"` of each topic too;
 - `param list`, `param get`;
-- `blackbox incidents`, `blackbox show`.
+- `blackbox incidents`, `blackbox show`;
+- `tf tree`, `tf list` (`{"version", "frames": [...]}`), and `tf echo`, one object per line.
 
 Any other command refuses `--json` as it refuses any flag it does not take.
 
@@ -508,6 +509,39 @@ What ROS 2 nodes and other machines publish comes through `cromd`: these command
 when it is not running, as any component does (`CROM_AUTOSTART=0` says no). When nothing
 arrives before `--timeout`, `echo` says so, and that no `cromd` serves the domain if that
 is why.
+
+## `crom tf`
+
+The frames of the transforms (`/tf`, `/tf_static`), as the components see them: those of
+CROM, and those of ROS 2 nodes through `cromd`. `tree` and `list` listen for a second
+(`--wait`) and say what they saw; static frames are there at once.
+
+```
+$ crom tf tree
+map
+└── odom  static
+    └── base_link  50.0 Hz, 3 ms old
+        ├── camera  static
+        └── laser  static
+
+$ crom tf tree --horizontal
+map ── odom ── base_link ─┬─ camera
+                          └─ laser
+```
+
+`--root <frame>` draws the tree from that frame; frames that do not hang from one another are
+drawn as separate trees, and said: it is a usual mistake. `list` gives one line per frame:
+its parent, and whether it is static or its rate and age.
+
+`crom tf echo <source> <target>` says where `<target>` is in `<source>`, as `tf2_echo`:
+translation, rotation (quaternion, and roll, pitch and yaw in radians and degrees) and age,
+once per second (`--rate`); while there is no transform, it says why once (a frame that does
+not exist, frames that are not joined) and keeps waiting.
+
+`crom tf static set <parent> <child> --x --y --z --roll --pitch --yaw` (metres and radians, 0
+if not given) tells where `<child>` is in `<parent>`, for good, until Ctrl-C, as
+`static_transform_publisher`. What must be there always belongs in a component or in what
+the system starts. Frames complete in the shell, from what is told at that moment.
 
 ## `crom service list`, `crom action list`
 

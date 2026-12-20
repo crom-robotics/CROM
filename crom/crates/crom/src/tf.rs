@@ -197,6 +197,35 @@ impl Transform {
         (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z))
     }
 
+    /// A transform from a translation and a rotation in roll, pitch and yaw (radians, about
+    /// the fixed x, y and z axes, in that order), as `tf2` takes them.
+    pub fn from_xyz_rpy(translation: [f64; 3], roll: f64, pitch: f64, yaw: f64) -> Self {
+        let (sr, cr) = (roll / 2.0).sin_cos();
+        let (sp, cp) = (pitch / 2.0).sin_cos();
+        let (sy, cy) = (yaw / 2.0).sin_cos();
+        let rotation = [
+            sr * cp * cy - cr * sp * sy,
+            cr * sp * cy + sr * cp * sy,
+            cr * cp * sy - sr * sp * cy,
+            cr * cp * cy + sr * sp * sy,
+        ];
+        Transform { translation, rotation }
+    }
+
+    /// Its rotation in roll, pitch and yaw (radians), as [`Transform::from_xyz_rpy`] takes
+    /// them; at a pitch of ±90° (gimbal lock) the roll is 0 and the yaw takes it all.
+    pub fn rpy(&self) -> [f64; 3] {
+        let [x, y, z, w] = normalized(self.rotation).unwrap_or(Self::IDENTITY.rotation);
+        let sin_pitch = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0);
+        if sin_pitch.abs() > 1.0 - 1e-12 {
+            let pitch = std::f64::consts::FRAC_PI_2.copysign(sin_pitch);
+            return [0.0, pitch, -2.0 * sin_pitch.signum() * x.atan2(w)];
+        }
+        let roll = (2.0 * (w * x + y * z)).atan2(1.0 - 2.0 * (x * x + y * y));
+        let yaw = (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z));
+        [roll, sin_pitch.asin(), yaw]
+    }
+
     /// This transform after `other`: what takes a point through `other` and then
     /// through this one.
     pub fn then(&self, other: &Transform) -> Transform {
@@ -299,6 +328,21 @@ impl std::fmt::Display for TfError {
 }
 
 impl std::error::Error for TfError {}
+
+/// What is known of one frame: where it hangs, whether it moves, how often it is told.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameInfo {
+    /// Its name.
+    pub name: String,
+    /// The frame it hangs from; `None` for a root.
+    pub parent: Option<String>,
+    /// Never moves with respect to its parent (`/tf_static`).
+    pub fixed: bool,
+    /// Transforms per second, by their stamps (the last few); `None` if fixed, a root, or told once.
+    pub hz: Option<f64>,
+    /// The stamp of its newest transform; `None` if fixed or a root.
+    pub newest: Option<Time>,
+}
 
 /// A transform between two frames at an instant.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -529,6 +573,20 @@ impl TfTree {
     /// The frames that are known, sorted.
     pub fn frames(&self) -> Vec<&str> {
         self.ids.keys().map(String::as_str).collect()
+    }
+
+    /// What is known of `frame`; `None` if nothing was ever said about it.
+    pub fn frame_info(&self, frame: &str) -> Option<FrameInfo> {
+        let f = &self.frames[*self.ids.get(clean(frame))?];
+        let fixed = f.fixed.is_some();
+        let hz = f.interval().filter(|ns| *ns > 0).map(|ns| 1e9 / ns as f64).filter(|_| !fixed);
+        Some(FrameInfo {
+            name: f.name.clone(),
+            parent: f.parent().map(|p| self.frames[p].name.clone()),
+            fixed,
+            hz,
+            newest: f.samples.back().map(|s| Time::from_nanos(s.stamp)).filter(|_| !fixed),
+        })
     }
 
     /// The frame `frame` hangs from, if it is known to hang from one.
@@ -1331,5 +1389,75 @@ mod tests {
         let mut empty = Vec::new();
         encode_tf_message(&[], &mut empty).unwrap();
         decode_tf_message(&empty, |_, _, _, _| panic!("no transforms")).unwrap();
+    }
+
+    #[test]
+    fn roll_pitch_and_yaw_go_both_ways_and_agree_with_a_turn_about_z() {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let angles = [-3.0, -FRAC_PI_2 + 0.01, -1.0, -0.1, 0.0, 0.1, 1.0, FRAC_PI_2 - 0.01, 3.0];
+        for roll in angles {
+            for pitch in angles.iter().map(|p| p.clamp(-FRAC_PI_2 + 0.01, FRAC_PI_2 - 0.01)) {
+                for yaw in angles {
+                    let t = Transform::from_xyz_rpy([1.0, -2.0, 3.0], roll, pitch, yaw);
+                    let q = t.rotation;
+                    assert!(close(q.iter().map(|v| v * v).sum::<f64>(), 1.0), "a unit quaternion");
+                    let [r, p, y] = t.rpy();
+                    assert!(close(r, roll) && close(p, pitch) && close(y, yaw), "{roll} {pitch} {yaw}: {r} {p} {y}");
+                    assert_eq!(t.translation, [1.0, -2.0, 3.0]);
+                }
+            }
+        }
+        // A turn about z is a yaw, as from_xy_yaw says.
+        let turned = Transform::from_xyz_rpy([0.5, 0.25, 0.0], 0.0, 0.0, 1.2);
+        let same = Transform::from_xy_yaw(0.5, 0.25, 1.2);
+        assert!(turned.rotation.iter().zip(same.rotation).all(|(a, b)| close(*a, b)));
+        assert!(close(turned.yaw(), 1.2));
+        // In order: roll about x first, then pitch about y, then yaw about z (fixed axes).
+        let t = Transform::from_xyz_rpy([0.0; 3], FRAC_PI_2, 0.0, FRAC_PI_2);
+        let p = t.apply([0.0, 1.0, 0.0]);
+        assert!(close(p[0], 0.0) && close(p[1], 0.0) && close(p[2], 1.0), "{p:?}");
+        // Pitched straight up or down: the roll goes into the yaw.
+        for yaw in [-2.0, 0.0, 0.7] {
+            for pitch in [FRAC_PI_2, -FRAC_PI_2] {
+                let [r, p, y] = Transform::from_xyz_rpy([0.0; 3], 0.0, pitch, yaw).rpy();
+                assert!(close(r, 0.0) && close(p, pitch) && close(y, yaw), "{pitch} {yaw}: {r} {p} {y}");
+            }
+        }
+        // Not unit: read as the rotation it is.
+        let big =
+            Transform { translation: [0.0; 3], rotation: [0.0, 0.0, 2.0 * (PI / 4.0).sin(), 2.0 * (PI / 4.0).cos()] };
+        assert!(close(big.rpy()[2], FRAC_PI_2));
+        assert_eq!(Transform::IDENTITY.rpy(), [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn what_is_known_of_each_frame_is_its_parent_whether_it_moves_and_how_often() {
+        let mut tree = TfTree::new();
+        assert_eq!(tree.frame_info("map"), None);
+        tree.set("map", "odom", Time::from_nanos(0), Transform::IDENTITY, true);
+        for i in 0..20 {
+            tree.set("odom", "base_link", Time::from_nanos(1_000_000_000 + i * 50_000_000), Transform::IDENTITY, false);
+        }
+        tree.set("base_link", "laser", Time::from_nanos(2_000_000_000), Transform::IDENTITY, false);
+        let map = tree.frame_info("map").unwrap();
+        assert_eq!((map.parent, map.fixed, map.hz, map.newest), (None, false, None, None));
+        let odom = tree.frame_info("/odom").unwrap();
+        assert_eq!(
+            (odom.name.as_str(), odom.parent.as_deref(), odom.fixed, odom.hz),
+            ("odom", Some("map"), true, None)
+        );
+        assert_eq!(odom.newest, None);
+        let base = tree.frame_info("base_link").unwrap();
+        assert_eq!((base.parent.as_deref(), base.fixed), (Some("odom"), false));
+        assert!((base.hz.unwrap() - 20.0).abs() < 1e-9, "{:?}", base.hz);
+        assert_eq!(base.newest, Some(Time::from_nanos(1_950_000_000)));
+        // Told once: no rate yet.
+        let laser = tree.frame_info("laser").unwrap();
+        assert_eq!((laser.hz, laser.newest), (None, Some(Time::from_nanos(2_000_000_000))));
+        // A moving frame that becomes fixed says so.
+        tree.set("odom", "base_link", Time::from_nanos(0), Transform::IDENTITY, true);
+        let base = tree.frame_info("base_link").unwrap();
+        assert_eq!((base.fixed, base.hz, base.newest), (true, None, None));
     }
 }

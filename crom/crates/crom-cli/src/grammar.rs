@@ -51,6 +51,8 @@ pub enum Kind {
     Process,
     /// A mode of the domain.
     Mode,
+    /// A frame of the transforms (`/tf`, `/tf_static`).
+    Frame,
     /// One of these words, and nothing else.
     Fixed(&'static [&'static str]),
     /// A file, of this extension if given.
@@ -172,6 +174,8 @@ const fn timeout(max: Duration) -> Flag {
     valued(&["--timeout"], N, Value::Time(SOME, max))
 }
 const JSON: Flag = flag(&["--json"]);
+// How long `crom tf` listens before it says what it saw.
+const LISTEN: Flag = valued(&["--wait"], N, Value::Time(SOME, MINUTES_10));
 const MACHINE: Flag = text(&["--machine"], N);
 const SECONDS: Flag = valued(&["--seconds"], N, Value::Time(Duration::ZERO, DAY));
 const TRACE_FILE: Flag = text(&["--file"], Kind::Files(None));
@@ -284,6 +288,60 @@ pub static ROOT: Cmd = group(
                     &[(
                         "topic hz <topic> [<type>] [--window N] [--timeout T]",
                         "measure the publishing rate of a topic",
+                    )],
+                ),
+            ],
+        ),
+        group(
+            "tf",
+            &[
+                leaf(
+                    "tree",
+                    &[],
+                    &[flag(&["--horizontal"]), text(&["--root"], Kind::Frame), LISTEN, JSON],
+                    &[(
+                        "tf tree [--horizontal] [--root <frame>] [--wait T] [--json]",
+                        "the frames as trees: each with how it is told (static,\nits rate and age); --horizontal, from left to right",
+                    )],
+                ),
+                leaf(
+                    "list",
+                    &[],
+                    &[LISTEN, JSON],
+                    &[("tf list [--wait T] [--json]", "one line per frame: its parent, static or its rate and age")],
+                ),
+                leaf(
+                    "echo",
+                    &[arg("source", Kind::Frame), arg("target", Kind::Frame)],
+                    &[
+                        valued(&["--rate"], N, Value::Real(0.01, 1000.0)),
+                        valued(&["--count"], N, Value::Count(1, u64::MAX)),
+                        timeout(DAY),
+                        JSON,
+                    ],
+                    &[(
+                        "tf echo <source> <target> [--rate HZ] [--count N] [--timeout T] [--json]",
+                        "where <target> is in <source>, as tf2_echo: translation,\nrotation (quaternion and roll, pitch, yaw), age; 1 Hz",
+                    )],
+                ),
+                group(
+                    "static",
+                    &[leaf(
+                        "set",
+                        &[arg("parent", Kind::Frame), arg("child", Kind::Nothing)],
+                        &[
+                            valued(&["--x"], N, Value::Real(-1e9, 1e9)),
+                            valued(&["--y"], N, Value::Real(-1e9, 1e9)),
+                            valued(&["--z"], N, Value::Real(-1e9, 1e9)),
+                            valued(&["--roll"], N, Value::Real(-1e3, 1e3)),
+                            valued(&["--pitch"], N, Value::Real(-1e3, 1e3)),
+                            valued(&["--yaw"], N, Value::Real(-1e3, 1e3)),
+                            timeout(DAY),
+                        ],
+                        &[(
+                            "tf static set <parent> <child> [--x M] [--y M] [--z M]\n    [--roll R] [--pitch R] [--yaw R] [--timeout T]",
+                            "tell where <child> is in <parent>, for good (radians), until\nCtrl-C: as static_transform_publisher",
+                        )],
                     )],
                 ),
             ],

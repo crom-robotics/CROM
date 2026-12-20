@@ -139,6 +139,30 @@ fn run() -> Result<(), String> {
                 crom_cli::mode::answer(&domain, machine.as_deref(), Some(*all))?.said()
             }
             Command::Blackbox(request) => crom_cli::blackbox::json(request, &domain)?,
+            Command::TfFrames { wait, .. } => {
+                let mut c = component()?;
+                let tf = crom_cli::tf::listen(&mut c, *wait)?;
+                crom_cli::tf::frames_json(&crom_cli::tf::frames(tf.tree()), c.now())
+            }
+            Command::TfEcho { source, target, every, limits } => {
+                let mut c = component()?;
+                let said = crom_cli::tf::echo(
+                    &mut c,
+                    source,
+                    target,
+                    *every,
+                    *limits,
+                    |found, now| {
+                        print!("{}", crom_cli::tf::echo_json(source, target, found, now));
+                        let _ = std::io::stdout().flush();
+                    },
+                    |why| eprintln!("crom: waiting for {target} in {source}: {why}"),
+                )?;
+                if said == 0 {
+                    return Err(format!("no transform from {source} to {target}"));
+                }
+                String::new()
+            }
             _ => return Err("--json is not offered by this command".into()),
         };
         print!("{said}");
@@ -351,6 +375,41 @@ fn run() -> Result<(), String> {
             if printed == 0 {
                 return Err(crom_cli::nothing_arrived(&domain, &topic, limits.timeout));
             }
+        }
+        Command::TfFrames { wait, tree, horizontal, root } => {
+            let mut c = component()?;
+            let tf = crom_cli::tf::listen(&mut c, wait)?;
+            let frames = crom_cli::tf::frames(tf.tree());
+            let text = if tree {
+                crom_cli::tf::tree_text(&frames, root.as_deref(), horizontal, c.now())?
+            } else {
+                crom_cli::tf::list_text(&frames, c.now())?
+            };
+            print!("{text}");
+        }
+        Command::TfEcho { source, target, every, limits } => {
+            let mut c = component()?;
+            let said = crom_cli::tf::echo(
+                &mut c,
+                &source,
+                &target,
+                every,
+                limits,
+                |found, now| {
+                    print!("{}", crom_cli::tf::echo_text(&source, &target, found, now));
+                    let _ = std::io::stdout().flush();
+                },
+                |why| eprintln!("crom: waiting for {target} in {source}: {why}"),
+            )?;
+            if said == 0 {
+                return Err(format!("no transform from {source} to {target}"));
+            }
+        }
+        Command::TfStatic { parent, child, transform, timeout } => {
+            let mut c = component()?;
+            println!("telling {child} in {parent}, for good; Ctrl-C to stop");
+            let _ = std::io::stdout().flush();
+            crom_cli::tf::static_set(&mut c, &parent, &child, transform, timeout)?;
         }
         Command::TopicHz { topic, ros_type, limits } => {
             print!("{}", topic_hz(&mut component()?, &topic, ros_type.as_deref(), limits)?.report());

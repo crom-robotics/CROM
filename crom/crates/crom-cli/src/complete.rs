@@ -72,6 +72,10 @@ pub trait Live {
     fn modes(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The frames told on `/tf` and `/tf_static` (D-90).
+    fn frames(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// The extensions installed (D-107): `foo` for `crom-foo`.
     fn extensions(&self) -> Vec<String> {
         Vec::new()
@@ -241,6 +245,7 @@ fn kinds(kind: Kind, current: &str, c: &Context<'_>) -> Reply {
         Kind::Machine => c.live.machines(&file()).into_iter().map(|(m, _)| m).collect(),
         Kind::Deployed => c.live.deployed(),
         Kind::Mode => c.live.modes(),
+        Kind::Frame => c.live.frames(),
         Kind::Process => {
             let target = (c.value_of)(&["--target"]);
             let machines = c.live.machines(&file());
@@ -315,6 +320,21 @@ impl Live for System {
 
     fn parameter_nodes(&self) -> Vec<String> {
         self.view().map_or_else(Vec::new, crate::param::nodes_with_parameters)
+    }
+
+    fn frames(&self) -> Vec<String> {
+        let Some(domain) = &self.domain else { return Vec::new() };
+        let component = crom::Component::builder(&format!("crom_complete_{}", std::process::id()))
+            .domain(domain.clone())
+            .autostart(false)
+            .build();
+        // The static ones are there at once; the moving ones, told often, in a moment.
+        match component {
+            Ok(mut c) => crate::tf::listen(&mut c, Duration::from_millis(300))
+                .map(|tf| tf.tree().frames().into_iter().map(str::to_string).collect())
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
     }
 
     fn parameters(&self, node: &str) -> Vec<String> {
@@ -445,6 +465,9 @@ mod tests {
         fn modes(&self) -> Vec<String> {
             s(&["nominal", "degraded", "safe_stop"])
         }
+        fn frames(&self) -> Vec<String> {
+            s(&["base_link", "laser", "map", "odom"])
+        }
 
         fn machines(&self, file: &Path) -> Vec<(String, Vec<String>)> {
             if file == Path::new("other.yaml") {
@@ -479,7 +502,9 @@ mod tests {
         {
             assert!(top.contains(&cmd.to_string()), "{cmd}");
         }
-        assert_eq!(w("t"), s(&["top", "topic", "trace"]));
+        assert_eq!(w("t"), s(&["tf", "top", "topic", "trace"]));
+        assert_eq!(w("tf "), s(&["echo", "list", "static", "tree"]));
+        assert_eq!(w("tf static "), s(&["set"]));
         assert_eq!(w("topic "), s(&["echo", "hz", "info", "list"]));
         assert_eq!(w("topic e"), s(&["echo"]));
         assert_eq!(w("daemon "), s(&["restart", "status", "stop"]));
@@ -495,6 +520,11 @@ mod tests {
         assert_eq!(w("mode "), s(&["--json", "--machine", "clear", "load", "log", "set"]));
         // The modes of the domain.
         assert_eq!(w("mode set "), s(&["degraded", "nominal", "safe_stop"]));
+        // The frames told, for the frames of crom tf.
+        assert_eq!(w("tf echo "), s(&["base_link", "laser", "map", "odom"]));
+        assert_eq!(w("tf echo map b"), s(&["base_link"]));
+        assert_eq!(w("tf tree --root o"), s(&["odom"]));
+        assert_eq!(w("tf static set "), s(&["base_link", "laser", "map", "odom"]));
         assert_eq!(w("mode set d"), s(&["degraded"]));
         assert_eq!(w("completion "), s(&["bash", "fish", "zsh"]));
         // Nothing after a subcommand that is not one.

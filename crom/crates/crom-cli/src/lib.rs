@@ -65,6 +65,7 @@ pub mod seal;
 pub mod security;
 pub mod shape;
 pub mod shell;
+pub mod tf;
 pub mod trace;
 pub mod views;
 pub use monitor::View;
@@ -322,6 +323,39 @@ pub enum Command {
         ros_type: Option<String>,
         /// When to stop.
         limits: Limits,
+    },
+    /// `tf tree|list`: what is known of each frame, after listening `wait`.
+    TfFrames {
+        /// Listening this long first.
+        wait: Duration,
+        /// As trees (`tree`) rather than a list.
+        tree: bool,
+        /// Trees from left to right.
+        horizontal: bool,
+        /// Only the tree from this frame.
+        root: Option<String>,
+    },
+    /// `tf echo <source> <target>`.
+    TfEcho {
+        /// The frame it is seen from.
+        source: String,
+        /// The frame seen.
+        target: String,
+        /// How often it is said.
+        every: Duration,
+        /// When to stop.
+        limits: Limits,
+    },
+    /// `tf static set <parent> <child>`.
+    TfStatic {
+        /// The frame it hangs from.
+        parent: String,
+        /// The frame placed.
+        child: String,
+        /// Where.
+        transform: crom::Transform,
+        /// Stop after this long; `None`: until Ctrl-C.
+        timeout: Option<Duration>,
     },
     /// `topic hz ...`
     TopicHz {
@@ -599,6 +633,32 @@ fn command_of(p: &grammar::Parsed<'_>) -> Result<Command, String> {
                 Command::TopicEcho { topic, ros_type, limits }
             } else {
                 Command::TopicHz { topic, ros_type, limits }
+            }
+        }
+        ["tf", verb @ ("tree" | "list")] => Command::TfFrames {
+            wait: p.time("--wait").unwrap_or(Duration::from_secs(1)),
+            tree: *verb == "tree",
+            horizontal: p.has("--horizontal"),
+            root: p.text("--root").map(str::to_string),
+        },
+        ["tf", "echo"] => Command::TfEcho {
+            source: first(),
+            target: arg(1).unwrap_or_default(),
+            every: Duration::from_secs_f64(1.0 / p.real("--rate").unwrap_or(1.0)),
+            limits: Limits { count: p.count("--count"), timeout: p.time("--timeout") },
+        },
+        ["tf", "static", "set"] => {
+            let get = |name| p.real(name).unwrap_or(0.0);
+            Command::TfStatic {
+                parent: first(),
+                child: arg(1).unwrap_or_default(),
+                transform: crom::Transform::from_xyz_rpy(
+                    [get("--x"), get("--y"), get("--z")],
+                    get("--roll"),
+                    get("--pitch"),
+                    get("--yaw"),
+                ),
+                timeout: p.time("--timeout"),
             }
         }
         ["service", "list"] => Command::ServiceList { with_types: p.has("-t") },
