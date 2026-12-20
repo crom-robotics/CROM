@@ -181,6 +181,7 @@ pub(crate) fn gettid() -> u32 {
 
 // One entry of futex_waitv(2).
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct WaitV {
     val: u64,
     uaddr: u64,
@@ -194,15 +195,15 @@ const WAITV_U32: u32 = 2;
 /// Sleeps while every word holds its expected value, until `deadline` on the monotonic
 /// clock. The answer of the system as it is.
 pub(crate) fn futex_waitv(words: &[(&AtomicU32, u32)], deadline: Duration) -> io::Result<()> {
-    let waiters: Vec<WaitV> = words
-        .iter()
-        .map(|(word, expected)| WaitV {
-            val: u64::from(*expected),
-            uaddr: word.as_ptr() as usize as u64,
-            flags: WAITV_U32,
-            reserved: 0,
-        })
-        .collect();
+    // On the stack: nothing reserved on a wait (the data path, D-131).
+    let mut waiters = [WaitV { val: 0, uaddr: 0, flags: 0, reserved: 0 }; crate::futex::WAIT_MANY_MAX];
+    let Some(waiters) = waiters.get_mut(..words.len()) else {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    };
+    for (waiter, (word, expected)) in waiters.iter_mut().zip(words) {
+        *waiter =
+            WaitV { val: u64::from(*expected), uaddr: word.as_ptr() as usize as u64, flags: WAITV_U32, reserved: 0 };
+    }
     let count = libc::c_uint::try_from(waiters.len()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     let ts = timespec(deadline);
     // SAFETY: `waiters` describes valid, aligned 32-bit words borrowed for the call (`words`

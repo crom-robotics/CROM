@@ -261,7 +261,7 @@ fn wait_any_times_out() {
     for with_epoch in [false, true] {
         let e = with_epoch.then(|| (&epoch, epoch.value()));
         let start = Instant::now();
-        assert!(!Reader::wait_any(&[], e, Duration::from_millis(60)).unwrap());
+        assert!(!Reader::wait_any::<&Reader>(&[], e, Duration::from_millis(60)).unwrap());
         let took = start.elapsed();
         assert!(took >= Duration::from_millis(50) && took < PROMPT, "{took:?}");
     }

@@ -188,6 +188,13 @@ fn validate(map: &Map, name: &str, type_hash: &[u8; TYPE_HASH_LEN]) -> Result<Ge
     Ok(geometry)
 }
 
+// A reader is one: lists of readers, and of what holds one, are waited on alike.
+impl AsRef<Reader> for Reader {
+    fn as_ref(&self) -> &Reader {
+        self
+    }
+}
+
 impl Reader {
     /// Connects to the slot `name` under `base`, checking its type.
     pub fn connect(base: &Path, name: &str, type_hash: &[u8; TYPE_HASH_LEN]) -> Result<Self> {
@@ -413,57 +420,89 @@ impl Reader {
     ///
     /// Sleeps in the kernel on every slot at once (Linux 5.16 or newer);
     /// otherwise it polls every millisecond.
-    pub fn wait_any(readers: &[&Reader], epoch: Option<(&Epoch, u32)>, timeout: Duration) -> Result<bool> {
+    pub fn wait_any<R: AsRef<Reader>>(readers: &[R], epoch: Option<(&Epoch, u32)>, timeout: Duration) -> Result<bool> {
         Self::wait_any_or(readers, epoch, None, timeout)
     }
 
     /// [`Reader::wait_any`] that `stop` also ends (it returns `Ok(false)`): a thread that
     /// waits for data without end is stopped at once (D-96).
-    pub fn wait_any_or(
-        readers: &[&Reader],
+    pub fn wait_any_or<R: AsRef<Reader>>(
+        readers: &[R],
         epoch: Option<(&Epoch, u32)>,
         stop: Option<&crate::topic::Stop>,
         timeout: Duration,
     ) -> Result<bool> {
+        // Nothing reserved on the way (the data path, D-131): what the kernel is given lives on
+        // the stack, as many words as it takes at once.
+        const MAX: usize = futex::WAIT_MANY_MAX;
+        static UNUSED: AtomicU32 = AtomicU32::new(0);
         let start = Instant::now();
-        let updated = || readers.iter().any(|r| r.updated());
-        let open: Vec<&Reader> = readers.iter().copied().filter(|r| r.header().closed.load(SeqCst) == 0).collect();
+        let updated = || readers.iter().any(|r| r.as_ref().updated());
+        // Which were open when the wait began: one of them closing ends it. Beyond what the
+        // kernel takes the wait is polled, and their closing is left to the caller.
+        let mut was_open = [false; MAX];
+        for (open, r) in was_open.iter_mut().zip(readers) {
+            *open = r.as_ref().header().closed.load(SeqCst) == 0;
+        }
+        let open = |i: usize| was_open.get(i).copied().unwrap_or(false);
+        let closed =
+            || readers.iter().enumerate().any(|(i, r)| open(i) && r.as_ref().header().closed.load(SeqCst) != 0);
+        // More words than the kernel waits on at once: polled, every slot looked at each time.
+        let polled = readers.len() + usize::from(epoch.is_some()) + usize::from(stop.is_some()) > MAX;
         loop {
             if updated() {
                 return Ok(true);
             }
             let moved = epoch.is_some_and(|(e, seen)| e.value() != seen) || stop.is_some_and(|s| s.stopped());
-            let closed = open.iter().any(|r| r.header().closed.load(SeqCst) != 0);
             let remaining = timeout.saturating_sub(start.elapsed());
-            if moved || closed || remaining.is_zero() {
+            if moved || closed() || remaining.is_zero() {
                 return Ok(false);
             }
             // Announce the sleep on every slot, then load what to sleep on, then look again.
-            for r in &open {
-                r.waiting().store(1, SeqCst);
+            for (i, r) in readers.iter().enumerate() {
+                if open(i) {
+                    r.as_ref().waiting().store(1, SeqCst);
+                }
             }
             protocol::barrier();
-            let mut words: Vec<(&AtomicU32, u32)> = Vec::with_capacity(open.len() + 1);
-            for r in &open {
-                let notify = &r.header().notify;
-                words.push((notify, notify.load(SeqCst)));
+            // What to sleep on: each open slot as it is now, the epoch and the stop as the
+            // caller last saw them.
+            let mut words: [(&AtomicU32, u32); MAX] = [(&UNUSED, 0); MAX];
+            let mut count = 0usize;
+            {
+                let mut add = |word, value| {
+                    if let Some(slot) = words.get_mut(count) {
+                        *slot = (word, value);
+                    }
+                    count += 1;
+                };
+                for (i, r) in readers.iter().enumerate() {
+                    if open(i) {
+                        let notify = &r.as_ref().header().notify;
+                        add(notify, notify.load(SeqCst));
+                    }
+                }
+                if let Some((e, seen)) = epoch {
+                    add(e.futex_word(), seen);
+                }
+                if let Some(stop) = stop {
+                    add(stop.futex_word(), 0);
+                }
             }
-            if let Some((e, seen)) = epoch {
-                words.push((e.futex_word(), seen));
-            }
-            if let Some(stop) = stop {
-                words.push((stop.futex_word(), 0));
-            }
-            let slept = if updated() || open.iter().any(|r| r.header().closed.load(SeqCst) != 0) {
+            let slept = if updated() || closed() {
                 Ok(true)
-            } else if words.is_empty() {
+            } else if count == 0 {
                 std::thread::sleep(remaining);
                 Ok(true)
+            } else if polled {
+                Ok(false)
             } else {
-                futex::wait_many(&words, remaining)
+                futex::wait_many(&words[..count], remaining)
             };
-            for r in &open {
-                protocol::finish_wait(r.waiting());
+            for (i, r) in readers.iter().enumerate() {
+                if open(i) {
+                    protocol::finish_wait(r.as_ref().waiting());
+                }
             }
             if !slept? {
                 std::thread::sleep(remaining.min(POLL_PERIOD));

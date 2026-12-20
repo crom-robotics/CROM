@@ -288,7 +288,20 @@ impl WatchView {
     /// The beat under `base`, if somebody ever watched there.
     #[must_use]
     pub fn open(base: &Path) -> Option<Self> {
-        let file = OpenOptions::new().read(true).open(base.join(WATCH)).ok()?;
+        Self::open_at(&Self::path(base))
+    }
+
+    /// Where the beat under `base` is: kept by whoever looks for it again and again, so that
+    /// looking reserves nothing ([`WatchView::open_at`]).
+    #[must_use]
+    pub fn path(base: &Path) -> PathBuf {
+        base.join(WATCH)
+    }
+
+    /// The beat at `path` (see [`WatchView::path`]), if somebody ever watched there.
+    #[must_use]
+    pub fn open_at(path: &Path) -> Option<Self> {
+        let file = OpenOptions::new().read(true).open(path).ok()?;
         if file.metadata().ok()?.len() < SIZE as u64 {
             return None;
         }

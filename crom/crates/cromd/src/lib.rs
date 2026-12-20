@@ -56,5 +56,6 @@ mod services;
 mod slot;
 mod supervise;
 pub mod timeline;
+mod type_description;
 
 pub use gateway::{in_use, ClockPolicy, Gateway, GatewayConfig, GatewayError, Stats, DAEMON_PREFIX, GATEWAY_WRITER};

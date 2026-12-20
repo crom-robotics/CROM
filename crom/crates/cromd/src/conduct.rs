@@ -26,7 +26,7 @@ use crom_zenoh::protocol::Attachment;
 use crom_zenoh::session::{Session, Subscriber};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -63,6 +63,9 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) struct Outflow {
     flows: Mutex<Vec<Weak<Flow>>>,
     moved: Condvar,
+    // Who waits in `wait` (only while a simulator is driven): with none, a forwarder tells
+    // how far it went with one store, no lock and no wake-up (the data path, D-131).
+    waiting: AtomicUsize,
 }
 
 /// One forwarder: the slot it reads and the number of the last message it sent.
@@ -86,9 +89,12 @@ impl Outflow {
     /// The forwarder of `flow` sent everything up to message `number`.
     pub(crate) fn forwarded(&self, flow: &Flow, number: u64) {
         flow.forwarded.store(number, Ordering::SeqCst);
-        // Under the lock: the waiter cannot miss it between its look and its wait.
-        let _flows = locked(&self.flows);
-        self.moved.notify_all();
+        // A waiter counts itself, under the lock, before it looks: one not counted yet sees
+        // this store when it looks (both SeqCst); one counted is woken under the lock.
+        if self.waiting.load(Ordering::SeqCst) > 0 {
+            let _flows = locked(&self.flows);
+            self.moved.notify_all();
+        }
     }
 
     // Waits until every forwarder sent what its writer published, for at most `patience`.
@@ -113,6 +119,15 @@ impl Outflow {
         }
         let until = Instant::now() + patience;
         let mut flows = locked(&self.flows);
+        // Counted while it waits, whatever way it leaves.
+        struct Counted<'a>(&'a AtomicUsize);
+        impl Drop for Counted<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let _counted = Counted(&self.waiting);
         loop {
             let behind: Vec<String> = targets
                 .iter()

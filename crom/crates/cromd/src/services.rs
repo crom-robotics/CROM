@@ -114,6 +114,11 @@ impl SlotReader {
         self.reader.writer_alive()
     }
 
+    /// Whether its writer closed the slot or was found dead, without looking (no system call).
+    pub(crate) fn writer_known_gone(&self) -> bool {
+        self.reader.writer_known_gone()
+    }
+
     /// The number of the last message handed out.
     pub(crate) fn taken(&self) -> u64 {
         self.taken
@@ -204,7 +209,7 @@ pub(crate) fn until_slots_change(base: &Path, stop: &Stop) {
     match Epoch::open(base) {
         Ok(epoch) => {
             let seen = epoch.value();
-            let _ = Reader::wait_any_or(&[], Some((&epoch, seen)), Some(stop), WAIT);
+            let _ = Reader::wait_any_or::<&Reader>(&[], Some((&epoch, seen)), Some(stop), WAIT);
         }
         Err(_) => std::thread::sleep(RETRY),
     }

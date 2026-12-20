@@ -398,7 +398,8 @@ const DAEMON_LOOK_EVERY: Duration = Duration::from_secs(2);
 // What a cycle knows of the daemon of its domain (Aud-9).
 #[derive(Debug, Default)]
 struct DaemonWatch {
-    base: Option<std::path::PathBuf>,
+    // Where its beat is (computed once: looking again reserves nothing).
+    beat: Option<std::path::PathBuf>,
     view: Option<crom_shm::lifeline::WatchView>,
     tried: Option<Instant>,
     seen: bool,
@@ -1298,7 +1299,7 @@ impl Cycle {
             StatusWriter::create_with(&component.domain().status_dir(), &name, Some(&initial)).map_err(Error::Shm)?;
         cycle.status = Some(Arc::new(writer));
         cycle.daemon_bell = crate::record::bell(component.domain().shm_dir());
-        cycle.daemon.base = Some(component.domain().shm_dir().to_path_buf());
+        cycle.daemon.beat = Some(crom_shm::lifeline::WatchView::path(component.domain().shm_dir()));
         // What the schedule of the system makes of it, said where crom ps shows the role.
         if let Some(planned) = &cycle.planned {
             cycle.set_role(&planned.describe());
@@ -1443,14 +1444,14 @@ impl Cycle {
     // read without a system call. Said when it goes (after the schedule's time) and when it
     // comes back; a reaction other than a warning acts as on a stale input.
     fn watch_daemon(&mut self) {
-        let Some(base) = &self.daemon.base else { return };
+        let Some(beat) = &self.daemon.beat else { return };
         if self.daemon.view.is_none() {
             // Opening is a system call: tried at most every few seconds, until it is there.
             if self.daemon.tried.is_some_and(|at| at.elapsed() < DAEMON_LOOK_EVERY) {
                 return;
             }
             self.daemon.tried = Some(Instant::now());
-            self.daemon.view = crom_shm::lifeline::WatchView::open(base);
+            self.daemon.view = crom_shm::lifeline::WatchView::open_at(beat);
         }
         let Some(view) = &self.daemon.view else { return };
         let (miss, after) = self.schedule.daemon_lost;

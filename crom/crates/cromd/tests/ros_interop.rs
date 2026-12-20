@@ -409,3 +409,29 @@ fn a_signed_crom_topic_is_heard_by_a_ros_listener() {
     let stats = world.gateway.stats();
     assert!(stats.forwarded_out >= 5 && stats.refused_out == 0 && stats.errors == 0, "{stats:?}");
 }
+
+#[test]
+#[ignore = "needs a ROS 2 environment"]
+fn ros2_asks_a_crom_node_for_the_description_of_its_types() {
+    let world = World::start();
+    let mut talker = world.component("crom_talker");
+    let _chatter = talker.connect_out::<ExampleString>("/chatter").unwrap();
+    let ask = |type_name: &str| {
+        let request = format!("{{type_name: '{type_name}', type_hash: '', include_type_sources: true}}");
+        world.cli(&[
+            "service",
+            "call",
+            "/crom_talker/get_type_description",
+            "type_description_interfaces/srv/GetTypeDescription",
+            &request,
+        ])
+    };
+    // A type it uses: described by the daemon, as a ROS 2 node describes its own.
+    let said = ask("example_interfaces/msg/String");
+    assert!(said.contains("successful=True"), "{said}");
+    assert!(said.contains("type_name='example_interfaces/msg/String'") && said.contains("name='data'"), "{said}");
+    assert!(said.contains("raw_file_contents="), "its source: {said}");
+    // One it does not: refused, saying why.
+    let said = ask("geometry_msgs/msg/Twist");
+    assert!(said.contains("successful=False") && said.contains("does not use type geometry_msgs/msg/Twist"), "{said}");
+}

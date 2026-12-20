@@ -30,7 +30,7 @@ use crom_shm::integrity::{Check, Verdict};
 use crom_zenoh::protocol::{
     topic_key, Attachment, Durability, Endpoint, Entity, EntityKind, Qos, Reliability, CPU_BACKEND, LIVELINESS_PREFIX,
 };
-use crom_zenoh::session::{Config, Publisher, SampleKind, Session, SessionError, Subscriber, Token};
+use crom_zenoh::session::{Config, Publisher, Queryable, SampleKind, Session, SessionError, Subscriber, Token};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
@@ -360,6 +360,8 @@ impl Gateway {
         let voice = crate::blackbox::Voice::default();
         let common = Common::start(&session, &config, &zid, &host, clock.clone(), voice.clone())
             .map_err(GatewayError::Session)?;
+        // The descriptions of the types of the nodes of this machine, for ROS 2 (Aud-31).
+        let describer = crate::type_description::Describer::new(config.interfaces.clone()).map(Arc::new);
 
         let mut state = State {
             config,
@@ -402,6 +404,8 @@ impl Gateway {
             written_graph: None,
             next_id: 0,
             nodes: BTreeMap::new(),
+            describer,
+            described_stale: true,
             locals: BTreeMap::new(),
             outbound: BTreeMap::new(),
             inbound: BTreeMap::new(),
@@ -456,6 +460,8 @@ struct NodeEntry {
     id: u32,
     refs: usize,
     _token: Token,
+    // Its `get_type_description`, answered here (Aud-31): its token and its queryable.
+    _described: Option<(Token, Queryable)>,
 }
 
 struct Local {
@@ -552,6 +558,10 @@ struct State {
     written_graph: Option<String>,
     next_id: u32,
     nodes: BTreeMap<String, NodeEntry>,
+    // What answers `get_type_description` for them; `None` without type_description_interfaces.
+    describer: Option<Arc<crate::type_description::Describer>>,
+    // Whether the local endpoints changed since the describer was told: told only then.
+    described_stale: bool,
     locals: BTreeMap<PathBuf, Local>,
     // One forwarder per local writer, by the path of its record.
     outbound: BTreeMap<PathBuf, Outbound>,
@@ -584,6 +594,7 @@ impl State {
         // A service can be asked before it is announced, and until after it stops being so.
         self.sync_services(Step::Open, &records);
         self.sync_locals(&records);
+        self.sync_described();
         self.sync_services(Step::Close, &records);
         self.clean_after(&dead);
         self.clean_orphans();
@@ -1118,11 +1129,25 @@ impl State {
     }
 
     // Announces new endpoints (and their nodes) and withdraws the ones that are gone.
+    // The types each node of this machine uses now, for `get_type_description` (Aud-31).
+    fn sync_described(&mut self) {
+        if !std::mem::take(&mut self.described_stale) {
+            return;
+        }
+        let Some(describer) = &self.describer else { return };
+        let mut nodes = crate::type_description::NodeTypes::new();
+        for local in self.locals.values() {
+            nodes.entry(local.node.clone()).or_default().insert(local.record.ros_type.clone(), local.record.type_hash);
+        }
+        describer.set_nodes(nodes);
+    }
+
     fn sync_locals(&mut self, records: &BTreeMap<PathBuf, EndpointRecord>) {
         let gone: Vec<PathBuf> = self.locals.keys().filter(|p| !records.contains_key(*p)).cloned().collect();
         for path in gone {
             if let Some(local) = self.locals.remove(&path) {
                 self.release_node(&local.node);
+                self.described_stale = true;
             }
         }
         for (path, record) in records {
@@ -1166,6 +1191,7 @@ impl State {
             match token {
                 Some(token) => {
                     self.locals.insert(path.clone(), Local { record: record.clone(), node, entity_id, _token: token });
+                    self.described_stale = true;
                 }
                 None => {
                     self.release_node(&node);
@@ -1194,7 +1220,8 @@ impl State {
         };
         match entity.token().ok().and_then(|t| self.session.declare_token(&t).ok()) {
             Some(token) => {
-                self.nodes.insert(node.to_string(), NodeEntry { id, refs: 1, _token: token });
+                let described = self.describe(node, id, record);
+                self.nodes.insert(node.to_string(), NodeEntry { id, refs: 1, _token: token, _described: described });
                 Some(id)
             }
             None => {
@@ -1202,6 +1229,50 @@ impl State {
                 None
             }
         }
+    }
+
+    // Offers `<node>/get_type_description` for a node of this machine, answered by the
+    // daemon from the types the node uses (Aud-31). Nothing if it cannot: said once.
+    fn describe(&mut self, node: &str, node_id: u32, record: &EndpointRecord) -> Option<(Token, Queryable)> {
+        let describer = self.describer.clone()?;
+        let name = format!("{node}/{}", crate::type_description::SERVICE);
+        let entity = Entity {
+            domain_id: self.config.domain.id(),
+            zid: self.zid.clone(),
+            node_id,
+            entity_id: self.next_id(),
+            kind: EntityKind::ServiceServer,
+            enclave: "/".into(),
+            namespace: record.namespace.clone(),
+            node_name: record.node.clone(),
+            endpoint: Some(Endpoint {
+                name: name.clone(),
+                ros_type: crate::type_description::SERVICE_TYPE.to_string(),
+                type_hash: describer.hash,
+                qos: Qos { reliability: Reliability::Reliable, durability: Durability::Volatile, ..Qos::default() },
+                backends: vec![],
+            }),
+        };
+        let key =
+            topic_key(self.config.domain.id(), &name, crate::type_description::SERVICE_TYPE, &describer.hash, None);
+        let (owner, replied) = (node.to_string(), key.clone());
+        let served = key.ok().and_then(|key| {
+            let queryable = self.session.declare_queryable(&key, move |query| {
+                let asker = query.attachment.and_then(|a| Attachment::decode(a).ok());
+                let (Some(asker), Some(pending), Ok(key)) = (asker, query.keep(), &replied) else { return };
+                if let Some(answer) = describer.answer(&owner, query.payload) {
+                    let attachment =
+                        Attachment { sequence: asker.sequence, timestamp_ns: now_ns(), gid: asker.gid, check: None };
+                    let _ = pending.reply(key, &answer, Some(&attachment.encode()));
+                }
+            });
+            let token = entity.token().ok().and_then(|t| self.session.declare_token(&t).ok());
+            Some((token?, queryable.ok()?))
+        });
+        if served.is_none() {
+            self.problem(format!("described {node}"), &format!("cannot offer {name}"));
+        }
+        served
     }
 
     fn release_node(&mut self, node: &str) {
@@ -1586,7 +1657,7 @@ impl Forwarder {
                 continue;
             }
             // Until data comes, its writer closes, or the forwarder is stopped (D-96).
-            let _ = crom_shm::Reader::wait_any_or(&[r.reader()], None, Some(stop), FORWARD_WAIT);
+            let came = crom_shm::Reader::wait_any_or(&[r.reader()], None, Some(stop), FORWARD_WAIT).unwrap_or(false);
             // Every message, not only the one that is there when we look, if the writer
             // keeps the ones before.
             let missed_before = r.missed();
@@ -1598,7 +1669,7 @@ impl Forwarder {
                     Some(topic) => match check.verify(topic, seq, stamp, message) {
                         Verdict::Good => Some(topic),
                         verdict => {
-                            self.counters.refused_out.fetch_add(1, Ordering::SeqCst);
+                            self.counters.refused_out.fetch_add(1, Ordering::Relaxed);
                             self.refused.note(verdict);
                             return;
                         }
@@ -1614,21 +1685,23 @@ impl Forwarder {
                 let lent = m.slot.filter(|_| message.len() >= LEND_FROM).and_then(crom_shm::Reader::hold);
                 let put = match lent {
                     Some(held) => {
-                        self.counters.lent_out.fetch_add(1, Ordering::SeqCst);
+                        self.counters.lent_out.fetch_add(1, Ordering::Relaxed);
                         self.publisher.put_owned(held, Some(&attachment.encode()))
                     }
                     None => self.publisher.put(message, Some(&attachment.encode())),
                 };
                 if put.is_ok() {
-                    self.counters.forwarded_out.fetch_add(1, Ordering::SeqCst);
+                    self.counters.forwarded_out.fetch_add(1, Ordering::Relaxed);
                 } else {
-                    self.counters.errors.fetch_add(1, Ordering::SeqCst);
+                    self.counters.errors.fetch_add(1, Ordering::Relaxed);
                 }
             });
             self.outflow.forwarded(&flow, r.taken());
             self.note_missed(r.missed() - missed_before);
-            // If the writer is gone, so will be its record, and this forwarder.
-            if read.is_err() || !r.writer_alive() {
+            // If the writer is gone, so will be its record, and this forwarder. While data comes,
+            // what is known without looking (a closed slot, a death the daemon saw); the
+            // process is looked at only when the wait ended without data (D-131).
+            if read.is_err() || r.writer_known_gone() || (!came && !r.writer_alive()) {
                 reader = None;
                 std::thread::sleep(RETRY);
             }

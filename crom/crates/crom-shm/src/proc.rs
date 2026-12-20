@@ -26,9 +26,33 @@ pub(crate) fn start_time(pid: u32) -> Option<u64> {
     // that an emulator (qemu-user, running an arm64 robot here) does not make up. qemu
     // answers for `/proc/<own pid>/stat`, a clock tick off half of the times, and the
     // process would look dead to the others.
-    let path = if pid == own_pid() { format!("/proc/{pid}/task/{pid}/stat") } else { format!("/proc/{pid}/stat") };
-    let stat = std::fs::read_to_string(path).ok()?;
-    parse_stat(&stat)
+    // On the stack, path and text: looking reserves nothing (it is done between messages).
+    use std::io::{Read, Write};
+    let mut path = [0u8; 64];
+    let len = {
+        let mut cursor = std::io::Cursor::new(&mut path[..]);
+        let written = if pid == own_pid() {
+            write!(cursor, "/proc/{pid}/task/{pid}/stat")
+        } else {
+            write!(cursor, "/proc/{pid}/stat")
+        };
+        written.ok()?;
+        usize::try_from(cursor.position()).ok()?
+    };
+    let path = std::str::from_utf8(path.get(..len)?).ok()?;
+    let mut file = std::fs::File::open(path).ok()?;
+    // The start time is the 22nd field: well inside the first few hundred bytes.
+    let mut stat = [0u8; 4096];
+    let mut filled = 0;
+    while let Some(rest) = stat.get_mut(filled..).filter(|r| !r.is_empty()) {
+        match file.read(rest) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    parse_stat(std::str::from_utf8(stat.get(..filled)?).ok()?)
 }
 
 /// Extracts the start time from a `/proc/<pid>/stat` line; zombies count as gone.

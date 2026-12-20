@@ -122,6 +122,9 @@ if it is not running: only the ROS 2 side and the cleaning up after crashes need
 - Data flows **both ways**, and only when needed: a topic is sent to the network only while
   somebody outside subscribes to it.
 - Messages are the standard ROS 2 ones (`.msg` definitions), with the same type identity.
+  Every component answers `<node>/get_type_description`, as a ROS 2 node does: the
+  description of the types it uses, and their `.msg` text (`cromd` answers for all the
+  components of its machine, at no cost to them).
 - **Services** work both ways too: a ROS 2 client calls a service that a component serves
   (`ros2 service list|call` work on it), and a component calls a service of a ROS 2 node.
 - Two CROM systems on different machines see each other the same way: a client on one

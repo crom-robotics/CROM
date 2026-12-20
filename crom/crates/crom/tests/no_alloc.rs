@@ -352,3 +352,43 @@ fn a_guarded_state_does_not_allocate() {
     });
     assert_eq!(n, 0, "allocations in with()");
 }
+
+#[test]
+fn waiting_for_data_does_not_allocate() {
+    let dir = format!("/dev/shm/crom-noalloc-{}-wait", std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = component(&dir, "reader");
+    let mut input = c.connect_in::<Reading>("/beat").unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = {
+        let (dir, stop) = (dir.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut w = component(&dir, "writer");
+            let mut out = w.connect_out::<Reading>("/beat").unwrap();
+            let mut n = 0;
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                n += 1;
+                out.set(&Reading { count: n, value: 0.0 }).unwrap();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+    };
+    // The first waits find the writer and size what is reused afterwards.
+    for _ in 0..20 {
+        assert!(input.wait(Duration::from_secs(5)).unwrap());
+        input.get().unwrap();
+    }
+    // Then, waiting and reading, message after message (with the liveness of the writer looked
+    // at now and then, as it is between messages): nothing reserved.
+    let allocations = allocations_in(|| {
+        for _ in 0..300 {
+            assert!(input.wait(Duration::from_secs(5)).unwrap());
+            input.get().unwrap();
+        }
+    });
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    writer.join().unwrap();
+    assert_eq!(allocations, 0, "waiting for data allocated");
+    drop((input, c));
+    let _ = std::fs::remove_dir_all(&dir);
+}

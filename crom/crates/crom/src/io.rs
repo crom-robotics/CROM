@@ -118,6 +118,13 @@ fn shm_error(topic: &str, ros_type: &str, e: crom_shm::Error) -> Error {
     }
 }
 
+// A source is waited on as the reader it holds.
+impl AsRef<Reader> for Source {
+    fn as_ref(&self) -> &Reader {
+        &self.reader
+    }
+}
+
 /// One writer of a topic, as a reader sees it.
 #[derive(Debug)]
 struct Source {
@@ -170,6 +177,8 @@ struct Sources {
     // The beat of the daemon that watches the writers (D-47): while it is fresh, the
     // lifelines say who died, without looking at /proc.
     watch: std::cell::RefCell<Option<crom_shm::lifeline::WatchView>>,
+    // Where the daemon's beat is: looked for again without reserving anything.
+    watch_path: PathBuf,
     // What a drain is delivering, and the bytes of what came from histories; reused.
     events: Vec<Event>,
     arena: Vec<u8>,
@@ -212,6 +221,7 @@ impl Sources {
             alive: std::cell::Cell::new(None),
             // Found when connecting, not in a cycle; looked for again off the data path.
             watch: std::cell::RefCell::new(crom_shm::lifeline::WatchView::open(base)),
+            watch_path: crom_shm::lifeline::WatchView::path(base),
             events: Vec::new(),
             arena: Vec::new(),
             backlog: record.transient_local,
@@ -523,11 +533,13 @@ impl Sources {
             if left.is_zero() {
                 return Ok(false);
             }
-            // Sleeps in the kernel until any writer publishes or a writer appears; in
-            // slices, so that a writer that was killed stops counting.
-            let live: Vec<&Reader> = self.list.iter().map(|s| &s.reader).filter(|r| r.writer_alive()).collect();
+            // Whether its writers live: at most every LIVENESS_PERIOD, and not at all while the
+            // daemon watches them; never per message (the data path, D-131).
+            self.check_writers();
+            // Sleeps in the kernel until any writer publishes or a writer appears; in slices.
+            // The slot of a writer that was killed never rings: waiting on it changes nothing.
             let epoch = self.seen.map(|seen| (&self.epoch, seen));
-            Reader::wait_any(&live, epoch, left.min(ORPHAN_CHECK)).map_err(Error::Shm)?;
+            Reader::wait_any(&self.list, epoch, left.min(ORPHAN_CHECK)).map_err(Error::Shm)?;
         }
     }
 
@@ -569,7 +581,7 @@ impl Sources {
             }
         }
         if self.watch.borrow().is_none() {
-            *self.watch.borrow_mut() = crom_shm::lifeline::WatchView::open(&self.base);
+            *self.watch.borrow_mut() = crom_shm::lifeline::WatchView::open_at(&self.watch_path);
         }
         let count = self.list.iter().filter(|s| s.reader.writer_alive()).count();
         self.alive.set(Some((at, count)));

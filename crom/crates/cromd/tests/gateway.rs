@@ -107,6 +107,14 @@ fn encode_text(s: &str) -> Vec<u8> {
     out
 }
 
+// Whether the daemon answers `get_type_description` for its nodes here (Aud-31): where
+// type_description_interfaces is installed, each node announces that service too.
+fn described() -> bool {
+    crom::types::Registry::new(crom::types::ShareDirs::from_env())
+        .description("type_description_interfaces/srv/GetTypeDescription")
+        .is_ok()
+}
+
 fn eventually<R>(what: &str, mut f: impl FnMut() -> Option<R>) -> R {
     let deadline = Instant::now() + TIMEOUT;
     loop {
@@ -984,18 +992,19 @@ fn a_restarted_gateway_announces_everything_again() {
             }
         })
         .unwrap();
+    // Everything again: the node, its publisher, its subscription, and (where it is
+    // answered) its get_type_description.
+    let mut wanted = vec![EntityKind::Node, EntityKind::Publisher, EntityKind::Subscription];
+    if described() {
+        wanted.push(EntityKind::ServiceServer);
+    }
     let mut seen = Vec::new();
-    while seen.len() < 3 {
+    while !wanted.iter().all(|k| seen.contains(k)) {
         let e: Entity = rx.recv_timeout(TIMEOUT).expect("re-announced entity");
         assert_eq!(e.zid, second.zid());
         assert_eq!(e.node_name, "survivor");
         seen.push(e.kind);
     }
-    assert!(
-        seen.contains(&EntityKind::Node)
-            && seen.contains(&EntityKind::Publisher)
-            && seen.contains(&EntityKind::Subscription)
-    );
 }
 
 #[test]
@@ -1243,7 +1252,8 @@ fn gateways_tell_each_other_which_machine_they_are() {
     let _odom = on_b.connect_out::<Text>("/odom").unwrap();
 
     // Machine A sees the component of B, and knows where it runs.
-    let seen_a = outside(&a.dir, "B's component from A", |g| g.entries.len() == 3);
+    let extra = usize::from(described());
+    let seen_a = outside(&a.dir, "B's component from A", |g| g.entries.len() == 3 + extra);
     assert_eq!(seen_a.host, "machine_a");
     for e in &seen_a.entries {
         assert_eq!(
@@ -1254,9 +1264,15 @@ fn gateways_tell_each_other_which_machine_they_are() {
     }
     let mut kinds: Vec<(GraphKind, &str)> = seen_a.entries.iter().map(|e| (e.kind, e.name.as_str())).collect();
     kinds.sort();
-    assert_eq!(kinds, [(GraphKind::Node, ""), (GraphKind::Publisher, "/odom"), (GraphKind::Subscription, "/plan")]);
+    let mut expected = vec![(GraphKind::Node, ""), (GraphKind::Publisher, "/odom"), (GraphKind::Subscription, "/plan")];
+    if described() {
+        expected.push((GraphKind::ServiceServer, "/base/driver/get_type_description"));
+    }
+    assert_eq!(kinds, expected);
 
     // And B sees the component of A.
+    // The gateway of A knows only the types of the tests: it describes nothing, and offers
+    // no get_type_description.
     let seen_b = outside(&dir_b, "A's component from B", |g| g.entries.len() == 2);
     assert_eq!(seen_b.host, "robot-b");
     assert!(seen_b.entries.iter().all(|e| e.host == "machine_a" && e.node == "/planner"), "{seen_b:?}");
