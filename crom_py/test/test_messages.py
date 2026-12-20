@@ -39,7 +39,27 @@ def fixtures():
         return [(line.split('\t')[0], bytes.fromhex(line.split('\t')[1])) for line in file if '\t' in line]
 
 
-FIXTURES = fixtures()
+def installed(ros_type):
+    try:
+        crom.message(ros_type)
+        return True
+    except crom.Error as error:
+        if 'not found' not in str(error):
+            raise
+        return False
+
+
+# The fixtures were written on Rolling: a distribution without some of their types (a newer
+# service of rosbag2 in Lyrical) checks the others, and says which were left out.
+ALL = fixtures()
+MISSING = sorted({ros_type for ros_type, _ in ALL if not installed(ros_type)})
+FIXTURES = [(ros_type, ros) for ros_type, ros in ALL if ros_type not in MISSING]
+
+
+def test_the_fixtures_are_of_types_installed_here():
+    types = {ros_type for ros_type, _ in ALL}
+    print(f'types of the fixtures not installed here: {MISSING}')
+    assert len(MISSING) <= len(types) // 50, f'{len(MISSING)} of {len(types)} types missing: {MISSING}'
 
 
 def test_every_fixture_survives_the_round_trip():
@@ -59,7 +79,7 @@ def test_every_fixture_survives_the_round_trip():
         types.add(ros_type)
         checked += 1
     print(f'fixtures checked: {checked} over {len(types)} types')
-    assert checked == len(FIXTURES) and len(types) >= 250
+    assert checked == len(FIXTURES) and len(types) >= 250 - len(MISSING)
 
 
 def test_every_shortening_of_a_message_is_an_error():

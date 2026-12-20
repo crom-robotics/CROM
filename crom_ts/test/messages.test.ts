@@ -31,10 +31,20 @@ function fixtures(): string {
   throw new Error('cdr_fixtures.txt not found in AMENT_PREFIX_PATH');
 }
 
-const lines = readFileSync(fixtures(), 'utf8')
+// The fixtures were written on Rolling: a distribution without some of their types (a newer
+// service of rosbag2 in Lyrical) checks the others, and says which were left out.
+const all = readFileSync(fixtures(), 'utf8')
   .split('\n')
   .filter((l) => l.includes('\t'))
   .map((l) => l.split('\t') as [string, string]);
+const here = new Set(installedTypes().types);
+const missing = [...new Set(all.map(([type]) => type).filter((type) => !here.has(type)))].sort();
+const lines = all.filter(([type]) => here.has(type));
+
+test('the fixtures are of types installed here', () => {
+  const types = new Set(all.map(([type]) => type));
+  assert(missing.length <= Math.floor(types.size / 50), `${missing.length} of ${types.size} types missing: ${missing}`);
+});
 
 const isMessageError = (e: unknown) => e instanceof CromError && e.status === Status.Message;
 
@@ -61,7 +71,10 @@ test('every fixture survives the round trip, and every cut is an error', () => {
     types.add(type);
     checked++;
   });
-  assert(checked >= 700 && types.size >= 250 && cuts >= 3000, `${checked} over ${types.size} types, ${cuts} cuts`);
+  assert(
+    checked >= 700 && types.size >= 250 - missing.length && cuts >= 3000,
+    `${checked} over ${types.size} types (${missing.length} not installed: ${missing}), ${cuts} cuts`,
+  );
 });
 
 test('a message has its fields, its defaults and its constants, and refuses what is not one', () => {

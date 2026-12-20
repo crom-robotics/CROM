@@ -21,7 +21,7 @@ import { test } from 'node:test';
 import assert = require('node:assert/strict');
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Component, message, type MessageOf, type Message } from '@crom/node';
+import { Component, installedTypes, message, type MessageOf, type Message } from '@crom/node';
 import type { CheckAnswer, ModeAnswer, PsAnswer } from '@crom/types';
 
 const generated = readFileSync(process.env['CROM_TS_TEST_TYPES'] ?? '', 'utf8');
@@ -84,10 +84,14 @@ function fixtures(): string {
 }
 
 test('what the generator says every field is, the codec gives, in every fixture', () => {
+  // Only the types installed here (the fixtures were written on Rolling; messages.test.ts
+  // says which are left out, and how many may be).
+  const here = new Set(installedTypes().types);
   const lines = readFileSync(fixtures(), 'utf8')
     .split('\n')
     .filter((l) => l.includes('\t'))
-    .map((l) => l.split('\t') as [string, string]);
+    .map((l) => l.split('\t') as [string, string])
+    .filter(([type]) => here.has(type));
   const types = new Set<string>();
   for (const [type, hex] of lines) {
     const codec = message(type as string);
@@ -98,7 +102,7 @@ test('what the generator says every field is, the codec gives, in every fixture'
     assert.equal(mismatch(codec.create(), `Messages["${type}"]`, `${type} (defaults)`), undefined);
     types.add(type);
   }
-  assert(types.size >= 250, `${types.size} types`);
+  assert(types.size >= 245, `${types.size} types`);
 });
 
 test('the constants are the literal types the generator wrote', () => {
