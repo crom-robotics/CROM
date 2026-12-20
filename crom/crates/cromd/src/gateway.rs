@@ -432,13 +432,17 @@ impl Gateway {
             // looked at again. Otherwise only what has its time (clock, modes, restarts, network),
             // and everything again at most every FULL_EVERY, for what does not ring (D-135).
             let mut rang = true;
+            let mut again = false;
             let mut full_at: Option<Instant> = None;
             while !stop_flag.stopped() {
                 pulse.answer();
                 // Read before looking: what rings while it looks is not missed.
                 let seen = news.daemon_bell();
-                let full = rang || full_at.map_or(true, |at| at.elapsed() >= FULL_EVERY);
+                // A change is looked at twice, at once and on the next look: what it starts
+                // ends after the first (a forwarder that stops leaves an orphan slot behind).
+                let full = rang || again || full_at.map_or(true, |at| at.elapsed() >= FULL_EVERY);
                 state.tick(full);
+                again = rang;
                 if full {
                     full_at = Some(Instant::now());
                 }
@@ -618,9 +622,9 @@ impl State {
         }
     }
 
-    // One look. The records are read again, and what dead processes left is swept, only when
-    // `full` (something rang, or every FULL_EVERY); every look works on what is known, so what
-    // has its time (bridges kept a while, clock, modes, restarts) keeps it (D-135).
+    // One look. The records are read again only when `full` (something rang, or every
+    // FULL_EVERY); every look works on what is known, so what has its time (bridges kept a
+    // while, clock, modes, restarts, what dead processes left) keeps it (D-135).
     fn tick(&mut self, full: bool) {
         let (records, dead) = if full {
             let (all, dead) = self.read_records();
@@ -634,11 +638,11 @@ impl State {
         self.sync_described();
         self.sync_services(Step::Close, &records);
         self.known_records = records;
-        if full {
-            self.clean_after(&dead);
-            self.clean_orphans();
-            self.sweep();
-        }
+        // What dead processes left is looked at every time: cheap, and what the restarts and
+        // the cleaning after a death wait for, in more than one step.
+        self.clean_after(&dead);
+        self.clean_orphans();
+        self.sweep();
         self.sync_outbound();
         self.sync_inbound();
         self.tell_unapplied_qos();
