@@ -1,0 +1,172 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Options of a connection and what an input knows of its value (Aud-11): the same as in
+// every other language, through the core.
+
+import { test } from 'node:test';
+import assert = require('node:assert/strict');
+import { Component, CromError, Status } from '@crom/node';
+import type { Options } from '@crom/node';
+
+const dir = `/dev/shm/crom-ts-options-${process.pid}`;
+process.env['CROM_SHM_DIR'] = dir;
+process.env['ROS_DOMAIN_ID'] = '45';
+process.env['CROM_AUTOSTART'] = '0';
+
+const TEXT = 'std_msgs/msg/String';
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function refused(f: () => unknown, words: string): void {
+  assert.throws(f, (e: unknown) => e instanceof CromError && e.status === Status.Argument && e.message.includes(words));
+}
+
+test('options that cannot be are refused, each with its name', () => {
+  const c = new Component('ts_options_refused');
+  const bad: [unknown, string][] = [
+    [{ depth: -1 }, 'depth'],
+    [{ depth: 1.5 }, 'depth'],
+    [{ depth: 2 ** 32 }, 'depth'],
+    [{ capacity: '64' }, 'capacity'],
+    [{ maxReaders: Number.NaN }, 'maxReaders'],
+    [{ history: -3 }, 'history'],
+    [{ waitFreeReaders: 2 ** 32 }, 'waitFreeReaders'],
+    [{ reliable: 1 }, 'reliable'],
+    [{ transientLocal: 'yes' }, 'transientLocal'],
+    [{ local: null }, 'local'],
+    [{ fixed: 0 }, 'fixed'],
+    [{ integrity: 'true' }, 'integrity'],
+    [{ validFor: -0.1 }, 'validFor'],
+    [{ validFor: Number.POSITIVE_INFINITY }, 'validFor'],
+    [{ validFor: '1s' }, 'validFor'],
+    [{ deadline: 1 }, "unknown setting 'deadline'"],
+    [null, 'not an object'],
+    [7, 'not an object'],
+  ];
+  for (const [options, words] of bad) {
+    refused(() => c.connectOut('/ts_bad', TEXT, options as Options), words);
+    refused(() => c.connectIn('/ts_bad', TEXT, options as Options), words);
+  }
+  // The edges that are good.
+  c.connectOut('/ts_edges', TEXT, { depth: 0, history: 0, validFor: 0, capacity: 0, waitFreeReaders: 0 }).close();
+  c.connectOut('/ts_edges_max', TEXT, { depth: 2 ** 32 - 1 }).close();
+  c.close();
+});
+
+test('a message past what its writer said it is good for is none to its readers', async () => {
+  const c = new Component('ts_valid_for');
+  const out = c.connectOut('/ts_cmd', TEXT, { validFor: 0.1, depth: 1, reliable: false });
+  const input = c.connectIn('/ts_cmd', TEXT);
+  assert.equal(input.age(), undefined);
+  assert.equal(input.info(), undefined);
+  out.set({ data: 'go' });
+  assert.equal(input.get()?.['data'], 'go');
+  assert.equal(input.getFresh(10)?.['data'], 'go');
+  await sleep(250);
+  assert.equal(input.get(), undefined, 'expired, but read');
+  assert.equal(input.getFresh(10), undefined);
+  out.set({ data: 'again' });
+  assert.equal(input.get()?.['data'], 'again');
+  c.close();
+});
+
+test('an input tells how old its value is, where it comes from and who writes', async () => {
+  const c = new Component('ts_info');
+  const input = c.connectIn('/ts_info', TEXT);
+  assert.equal(input.hasWriter(), false);
+  assert.equal(input.writers(), 0);
+  const a = c.connectOut('/ts_info', TEXT);
+  const b = c.connectOut('/ts_info', TEXT);
+  a.set({ data: 'one' });
+  b.set({ data: 'two' });
+  assert.equal(input.get()?.['data'], 'two');
+  const info = input.info();
+  assert(info !== undefined);
+  assert.equal(info.seq, 1n);
+  assert(info.stampNs > 0n);
+  assert.equal(input.hasWriter(), true);
+  assert.equal(input.writers(), 2);
+  await sleep(120);
+  const age = input.age();
+  assert(age !== undefined && age >= 0.1 && age < 10, `age ${age}`);
+  assert.equal(input.getFresh(0.05), undefined, 'older than asked');
+  assert.equal(input.getFresh(5)?.['data'], 'two');
+  refused(() => input.getFresh(-1), 'maxAge');
+  // The next one, from the other writer: its own count.
+  a.set({ data: 'three' });
+  input.get();
+  assert.equal(input.info()?.seq, 2n);
+  assert.notEqual(input.info()?.writer, info.writer);
+  c.close();
+});
+
+test('a freshness contract holds the cycles while the input is old, and is taken away', async () => {
+  const writer = new Component('ts_fresh_writer');
+  const reader = new Component('ts_fresh_reader');
+  const out = writer.connectOut('/ts_fresh', TEXT);
+  const input = reader.connectIn('/ts_fresh', TEXT);
+  assert.equal(input.maxAge, undefined);
+  input.maxAge = 0.05;
+  assert.equal(input.maxAge, 0.05);
+  refused(() => {
+    input.maxAge = -1;
+  }, 'maxAge');
+  assert.equal(input.maxAge, 0.05, 'a refused contract leaves the one before');
+  // Nothing written: every cycle held.
+  let steps = 0;
+  const held = await reader.run({ hz: 100, maxCycles: 10, inputs: [input] }, () => {
+    steps++;
+  });
+  assert.equal(steps, 0);
+  assert.equal(held.held, 10);
+  // Written now: the cycles run.
+  out.set({ data: 'fresh' });
+  const ran = await reader.run({ hz: 200, maxCycles: 3, inputs: [input] }, () => {
+    steps++;
+  });
+  assert.equal(ran.steps, 3);
+  // Without the contract, an old value is good again.
+  await sleep(100);
+  input.maxAge = undefined;
+  assert.equal(input.maxAge, undefined);
+  const free = await reader.run({ hz: 200, maxCycles: 3, inputs: [input] }, () => {});
+  assert.equal(free.steps, 3);
+  writer.close();
+  reader.close();
+});
+
+test('checked messages pass between a writer and a reader that both check', () => {
+  const c = new Component('ts_integrity');
+  const out = c.connectOut('/ts_checked', TEXT, { integrity: true });
+  const checked = c.connectIn('/ts_checked', TEXT, { integrity: true });
+  out.set({ data: 'whole' });
+  assert.equal(checked.get()?.['data'], 'whole');
+  // A writer that does not check: what it writes is refused where it is checked.
+  const plain = c.connectOut('/ts_checked_plain', TEXT);
+  const strict = c.connectIn('/ts_checked_plain', TEXT, { integrity: true });
+  plain.set({ data: 'unchecked' });
+  assert.equal(strict.get(), undefined);
+  c.close();
+});
+
+test('a local topic, kept history and a fixed capacity work as in every language', () => {
+  const c = new Component('ts_more_options');
+  const out = c.connectOut('/ts_events', TEXT, { local: true, history: 4, capacity: 256, fixed: true });
+  const input = c.connectIn('/ts_events', TEXT, { local: true });
+  for (const word of ['a', 'b', 'c']) out.set({ data: word });
+  assert.equal(input.get()?.['data'], 'c');
+  // Larger than its fixed capacity: refused, not grown.
+  assert.throws(() => out.set({ data: 'x'.repeat(1000) }), (e: unknown) => e instanceof CromError);
+  c.close();
+});

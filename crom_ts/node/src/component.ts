@@ -92,6 +92,19 @@ const Report = koffi.struct('crom_run_report_t', {
   budget_overruns: 'uint64_t',
 });
 const SampleInfo = koffi.struct('crom_sample_info_t', { seq: 'uint64_t', stamp_ns: 'int64_t', writer: 'uint64_t' });
+const COptions = koffi.struct('crom_options_t', {
+  capacity: 'size_t',
+  max_readers: 'uint32_t',
+  depth: 'uint32_t',
+  reliable: 'bool',
+  transient_local: 'bool',
+  local: 'bool',
+  history: 'uint32_t',
+  wait_free_readers: 'uint32_t',
+  fixed: 'bool',
+  integrity: 'bool',
+  valid_for_ns: 'uint64_t',
+});
 
 /** The layout of each struct this package hands to the library: checked against the header. */
 export const LAYOUT: Record<string, unknown> = {
@@ -99,6 +112,7 @@ export const LAYOUT: Record<string, unknown> = {
   crom_tick_t: Tick,
   crom_run_report_t: Report,
   crom_sample_info_t: SampleInfo,
+  crom_options_t: COptions,
   ...SERVICE_LAYOUT,
   ...PARAM_LAYOUT,
   ...TF_LAYOUT,
@@ -116,8 +130,18 @@ const componentTransition = lib.func(
 const componentState = lib.func('int crom_component_state(void *, _Out_ int32_t *)');
 const componentFollow = lib.func('int crom_component_follow(void *, void *)');
 const transitionFail = lib.func('int crom_transition_fail(const char *)');
-const connectIn = lib.func('int crom_connect_in(void *, const char *, const char *, void *, _Out_ void **)');
-const connectOut = lib.func('int crom_connect_out(void *, const char *, const char *, void *, _Out_ void **)');
+const connectIn = lib.func(
+  'int crom_connect_in(void *, const char *, const char *, const crom_options_t *, _Out_ void **)',
+);
+const connectOut = lib.func(
+  'int crom_connect_out(void *, const char *, const char *, const crom_options_t *, _Out_ void **)',
+);
+const optionsDefault = lib.func('crom_options_t crom_options_default()');
+const inAge = lib.func('int crom_in_age(void *, _Out_ int64_t *, _Out_ bool *)');
+const inFresh = lib.func('int crom_in_fresh(void *, int64_t, _Out_ bool *)');
+const inSetMaxAge = lib.func('int crom_in_set_max_age(void *, int64_t)');
+const inHasWriter = lib.func('bool crom_in_has_writer(void *)');
+const inWriters = lib.func('size_t crom_in_writers(void *)');
 const inDestroy = lib.func('void crom_in_destroy(void *)');
 const outDestroy = lib.func('void crom_out_destroy(void *)');
 const inUpdated = lib.func('int crom_in_updated(void *, _Out_ bool *)');
@@ -191,12 +215,103 @@ export class Cycle {
 
 /** Reads a topic: the latest message, or the new one. While a run takes pictures of it, it
  * is used in the steps of that run only: the thread of the cycle uses it between them. */
+/** Settings of one connection; what is not given takes its default. */
+export interface Options {
+  /** Largest message in bytes. 0 (the default): what its type says if it has a largest
+   * size, and otherwise a small start that grows when a message does not fit. */
+  capacity?: number;
+  /** How many readers a written topic admits at once. */
+  maxReaders?: number;
+  /** History depth announced on the ROS graph. */
+  depth?: number;
+  /** Reliable (default) or best effort, as announced on the ROS graph. */
+  reliable?: boolean;
+  /** Transient local or volatile (default), as announced on the ROS graph. */
+  transientLocal?: boolean;
+  /** For an output: how many of its last messages are kept besides the latest one, so that
+   * a reader that drains the topic misses none. 0 keeps only the latest value. */
+  history?: number;
+  /** Never leaves this machine: an output is not sent outside, an input is not fed from it. */
+  local?: boolean;
+  /** How many readers reading at once the writer never waits for. 0: a few, more if needed. */
+  waitFreeReaders?: number;
+  /** The memory of a written topic is reserved whole from the start: what real time needs. */
+  fixed?: boolean;
+  /** Its messages are checked: an output adds a check, an input refuses what does not match.
+   * Every writer of the topic must add it. */
+  integrity?: boolean;
+  /** For an output: seconds each message is good for after it is published. Older, the
+   * readers of CROM take it as none. Not given: for ever. */
+  validFor?: number;
+}
+
+const OPTION_KEYS = new Set([
+  'capacity', 'maxReaders', 'depth', 'reliable', 'transientLocal', 'history', 'local',
+  'waitFreeReaders', 'fixed', 'integrity', 'validFor',
+]);
+
+// Seconds to nanoseconds, refused unless a finite number, zero or more.
+function nanos(seconds: unknown, what: string): bigint {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0 || seconds >= 2 ** 63 / 1e9) {
+    throw new CromError(Status.Argument, `${what}: ${String(seconds)} is not a number of seconds, zero or more`);
+  }
+  return BigInt(Math.round(seconds * 1e9));
+}
+
+/** @internal The C options of `options`, every value checked; `null` for none. */
+export function cOptions(options: Options | undefined): Record<string, unknown> | null {
+  if (options === undefined) return null;
+  if (typeof options !== 'object' || options === null) throw new CromError(Status.Argument, 'options: not an object');
+  for (const key of Object.keys(options)) {
+    if (!OPTION_KEYS.has(key)) throw new CromError(Status.Argument, `options: unknown setting '${key}'`);
+  }
+  const c = optionsDefault() as Record<string, unknown>;
+  const whole = (key: keyof Options, field: string, limit: number) => {
+    const value = options[key];
+    if (value === undefined) return;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value >= limit) {
+      throw new CromError(Status.Argument, `options: ${key} must be a whole number, zero or more`);
+    }
+    c[field] = value;
+  };
+  const flag = (key: keyof Options, field: string) => {
+    const value = options[key];
+    if (value === undefined) return;
+    if (typeof value !== 'boolean') throw new CromError(Status.Argument, `options: ${key} must be true or false`);
+    c[field] = value;
+  };
+  whole('capacity', 'capacity', Number.MAX_SAFE_INTEGER);
+  whole('maxReaders', 'max_readers', 2 ** 32);
+  whole('depth', 'depth', 2 ** 32);
+  whole('history', 'history', 2 ** 32);
+  whole('waitFreeReaders', 'wait_free_readers', 2 ** 32);
+  flag('reliable', 'reliable');
+  flag('transientLocal', 'transient_local');
+  flag('local', 'local');
+  flag('fixed', 'fixed');
+  flag('integrity', 'integrity');
+  if (options.validFor !== undefined) c['valid_for_ns'] = nanos(options.validFor, 'options: validFor');
+  return c;
+}
+
+/** Where the value last read comes from. */
+export interface SampleInfo {
+  /** Given by its writer, from 1; each writer counts on its own. */
+  seq: bigint;
+  /** Source timestamp, in nanoseconds of the clock of the domain. */
+  stampNs: bigint;
+  /** Which writer wrote it. */
+  writer: bigint;
+}
+
 export class Input<T = Message> {
   topic: string;
   readonly codec: Codec<T>;
   /** @internal */ handle: unknown;
   /** @internal */ runs = 0;
   /** @internal */ stepping = 0;
+  private last: SampleInfo | undefined;
+  private contract: number | undefined;
 
   constructor(handle: unknown, topic: string, codec: Codec<T>) {
     this.handle = handle;
@@ -222,10 +337,15 @@ export class Input<T = Message> {
   private read(fn: typeof inLatest): T | undefined {
     const data: unknown[] = [null];
     const len = [0];
-    const info = {};
+    const info: Record<string, unknown> = {};
     const available = [false];
     check(fn(this.use(), data, len, info, available));
     if (!available[0]) return undefined;
+    this.last = {
+      seq: BigInt(info['seq'] as number | bigint),
+      stampNs: BigInt(info['stamp_ns'] as number | bigint),
+      writer: BigInt(info['writer'] as number | bigint),
+    };
     // A copy out of shared memory: valid after the next read too.
     return this.codec.decode(copied(data[0], len[0] as number));
   }
@@ -238,6 +358,51 @@ export class Input<T = Message> {
   /** The newest message if it was not taken yet. */
   take(): T | undefined {
     return this.read(inTake);
+  }
+
+  /** Like `get`, but only if the value is at most `maxAge` seconds old (see `age`) and still
+   * good by what its writer said. */
+  getFresh(maxAge: number): T | undefined {
+    const limit = nanos(maxAge, 'maxAge');
+    const value = this.get();
+    const fresh = [false];
+    check(inFresh(this.use(), limit, fresh));
+    return fresh[0] === true ? value : undefined;
+  }
+
+  /** Seconds the value last read is old, by its source timestamp and the clock of the domain;
+   * 0 if it is stamped ahead; `undefined` before any value. */
+  age(): number | undefined {
+    const ns = [0n];
+    const available = [false];
+    check(inAge(this.use(), ns, available));
+    return available[0] === true ? Number(ns[0]) / 1e9 : undefined;
+  }
+
+  /** Where the value last read comes from; `undefined` before any value. */
+  info(): SampleInfo | undefined {
+    return this.last;
+  }
+
+  /** The freshness contract, in seconds: a cycle runs its step only if this input has a
+   * value at most this old. `undefined`: none. */
+  get maxAge(): number | undefined {
+    return this.contract;
+  }
+
+  set maxAge(seconds: number | undefined) {
+    check(inSetMaxAge(this.use(), seconds === undefined ? -1n : nanos(seconds, 'maxAge')));
+    this.contract = seconds;
+  }
+
+  /** Whether the topic has a live writer now. */
+  hasWriter(): boolean {
+    return inHasWriter(this.use()) === true;
+  }
+
+  /** How many live writers the topic has, as of the last read. */
+  writers(): number {
+    return Number(inWriters(this.use()));
   }
 
   /** Points it at another topic of the same type, at once; or, with `whenReady` seconds,
@@ -475,18 +640,18 @@ export class Component {
   }
 
   /** Reads `topic`, of type `rosType` (`std_msgs/msg/String`). */
-  connectIn<K extends string>(topic: string, rosType: K): Input<MessageOf<K>> {
+  connectIn<K extends string>(topic: string, rosType: K, options?: Options): Input<MessageOf<K>> {
     const codec = message(rosType);
     const out: unknown[] = [null];
-    check(connectIn(this.handle, text(topic, 'topic'), text(rosType, 'type'), null, out));
+    check(connectIn(this.handle, text(topic, 'topic'), text(rosType, 'type'), cOptions(options), out));
     return this.keep(new Input(out[0], topic, codec));
   }
 
   /** Writes `topic`, of type `rosType`. */
-  connectOut<K extends string>(topic: string, rosType: K): Output<MessageOf<K>> {
+  connectOut<K extends string>(topic: string, rosType: K, options?: Options): Output<MessageOf<K>> {
     const codec = message(rosType);
     const out: unknown[] = [null];
-    check(connectOut(this.handle, text(topic, 'topic'), text(rosType, 'type'), null, out));
+    check(connectOut(this.handle, text(topic, 'topic'), text(rosType, 'type'), cOptions(options), out));
     return this.keep(new Output(out[0], topic, codec));
   }
 

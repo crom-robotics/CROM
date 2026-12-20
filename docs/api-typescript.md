@@ -37,6 +37,33 @@ await component.run({ hz: 100 }, () => {
 These are `talker_ts` and `listener_ts` in `crom_examples`. They talk to the programs of
 every other language and to ROS 2 nodes.
 
+## Topics
+
+`connectIn(topic, rosType, options?)` gives an `Input`, `connectOut(topic, rosType,
+options?)` an `Output`. The options are those of every language, each one checked (a wrong
+one is a `CromError` with `Status.Argument` that names it): `capacity` (largest message: by
+default what its type allows, or a small start that grows), `maxReaders` (64), `fixed`
+(memory reserved whole and never grown, for real time), `waitFreeReaders`, `history` (for
+an output: how many of its last messages are kept for readers that drain it), and the QoS
+announced to ROS 2 (`depth`, `reliable`, `transientLocal`). `{ local: true }` keeps a topic
+on this machine; `{ integrity: true }` checks what passes ([features](features.md#checked-messages));
+`{ validFor: 0.3 }` makes each message of an output good for 0.3 s after it is published:
+older, every reader of CROM takes it as none ([features](features.md#messages-that-expire)).
+
+| `Input` | |
+|---|---|
+| `get()` | the latest value, or `undefined` if nothing was ever written (or it expired) |
+| `take()` | the newest value if it was not taken yet |
+| `updated()` | whether a value newer than the last one read is there |
+| `getFresh(maxAge)` | the value only if it is at most that many seconds old |
+| `age()` | how many seconds old the last value read is, by the clock of the domain |
+| `info()` | where the last value read comes from: `seq`, `stampNs`, `writer` |
+| `maxAge` | the freshness contract, in seconds: a cycle runs its step only if the input is at most that old (else it is held); `undefined` for none |
+| `hasWriter()`, `writers()` | whether the topic has a live writer, and how many |
+| `remap(topic, whenReady?)` | points it at another topic of the same type |
+
+An `Output` has `set(value)` (fields not given take their defaults) and `remap(topic)`.
+
 ## Starting, stopping and errors
 
 A program starts and ends as in ROS 2: `init()` first, then work while `ok()` (or in a
