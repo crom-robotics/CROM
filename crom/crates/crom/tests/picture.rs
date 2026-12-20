@@ -113,6 +113,8 @@ fn what_is_in_a_name_and_in_a_cycle_comes_back_whole() {
             lock_waits: 2,
             lock_max_wait_ns: 1_800_000,
             lock_max_hold_ns: u64::MAX,
+            // Not carried to other machines: read back as 0.
+            cpu: 0,
         },
         cause: "deadline\tmissed".into(),
         role: "loop rt".into(),

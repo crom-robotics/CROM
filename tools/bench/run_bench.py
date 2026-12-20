@@ -101,9 +101,10 @@ def cpu_seconds(pid):
 class Session:
     """Router, daemon and environments shared by every run."""
 
-    def __init__(self, out, crom_read='view', cromd_mode='peer'):
+    def __init__(self, out, crom_read='view', cromd_mode='peer', pub_cpu=None, cromd_bin=None):
         self.out = out
         self.crom_read = crom_read
+        self.pub_cpu = pub_cpu
         self.prefix = Path(os.environ['CONDA_PREFIX'])
         self.port = free_port()
         self.shm = Path(f'/dev/shm/crom-bench-{os.getpid()}')
@@ -147,7 +148,7 @@ class Session:
                     if time.time() > deadline:
                         raise RuntimeError('the Zenoh router did not start')
                     time.sleep(0.1)
-            self.cromd = self.spawn([RUST_BIN / 'cromd'], cromd_env, 'cromd.log')
+            self.cromd = self.spawn([cromd_bin or RUST_BIN / 'cromd'], cromd_env, 'cromd.log')
             time.sleep(0.5)
         except BaseException:
             self.close()
@@ -164,7 +165,9 @@ class Session:
         """Command of the publisher or subscriber of an implementation."""
         installed = self.prefix / 'lib' / 'crom_bench'
         if impl in ('crom', 'crom_view'):
-            return [BENCH_BIN / f'crom_bench_{role}']
+            # From cycles tied to a processor, when asked: what a component with real time does.
+            tied = ['--cpu', str(self.pub_cpu)] if role == 'pub' and self.pub_cpu is not None else []
+            return [BENCH_BIN / f'crom_bench_{role}'] + tied
         if impl == 'crom_cpp':
             return [installed / f'crom_bench_{role}_cpp']
         if impl == 'crom_py':
@@ -310,6 +313,9 @@ def main():
     parser.add_argument('--cromd', choices=['peer', 'client'], default='peer',
                         help='how cromd reaches the router: as a peer of every node or as a client')
     parser.add_argument('--repeat', type=int, default=None, help='passes of the whole plan (3 full, 1 quick)')
+    parser.add_argument('--pub-cpu', type=int, default=None,
+                        help='CROM publishers send from cycles tied to this processor')
+    parser.add_argument('--cromd-bin', type=Path, default=None, help='the cromd to run (default: the release one built here)')
     parser.add_argument('--any-governor', action='store_true',
                         help='run even if the CPU governor is not performance (said in the report)')
     args = parser.parse_args()
@@ -346,9 +352,11 @@ def main():
 
     info['crom_read'] = args.crom_read
     info['cromd'] = args.cromd
+    info['pub_cpu'] = args.pub_cpu
+    info['cromd_bin'] = str(args.cromd_bin) if args.cromd_bin else None
     info['repeat'] = repeat
     info['plan'] = args.plan
-    session = Session(args.out, args.crom_read, args.cromd)
+    session = Session(args.out, args.crom_read, args.cromd, args.pub_cpu, args.cromd_bin)
     start = time.time()
     try:
         with open(args.out / 'results.jsonl', 'w') as results:

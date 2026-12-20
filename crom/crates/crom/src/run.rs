@@ -1417,6 +1417,13 @@ impl Cycle {
             lock_waits: self.locks.0,
             lock_max_wait_ns: self.locks.1,
             lock_max_hold_ns: self.locks.2,
+            // The processor the cycles are tied to, plus one (D-134).
+            cpu: self
+                .rt
+                .as_ref()
+                .and_then(|rt| rt.cpu())
+                .or_else(|| self.pinned.as_ref().map(|p| p.cpu()))
+                .map_or(0, |cpu| cpu as u64 + 1),
         }
     }
 

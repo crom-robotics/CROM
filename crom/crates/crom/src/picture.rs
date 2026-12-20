@@ -333,6 +333,8 @@ impl Picture {
                             lock_waits: locks[0],
                             lock_max_wait_ns: locks[1],
                             lock_max_hold_ns: locks[2],
+                            // Where they run on their machine is of no use here.
+                            cpu: 0,
                         },
                         cause: unesc(cause),
                         role: unesc(role),

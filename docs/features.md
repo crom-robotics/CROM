@@ -120,7 +120,9 @@ if it is not running: only the ROS 2 side and the cleaning up after crashes need
 - Every component appears as a **node**, with its publishers and subscriptions: `ros2 node
   list`, `ros2 topic list|info|echo|hz` work on them.
 - Data flows **both ways**, and only when needed: a topic is sent to the network only while
-  somebody outside subscribes to it.
+  somebody outside subscribes to it. What a component whose cycles are tied to a processor
+  writes is sent from that same processor, which is awake and has the message in its cache:
+  nothing to declare.
 - Messages are the standard ROS 2 ones (`.msg` definitions), with the same type identity.
   Every component answers `<node>/get_type_description`, as a ROS 2 node does: the
   description of the types it uses, and their `.msg` text (`cromd` answers for all the

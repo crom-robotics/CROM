@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
 const MAGIC: u32 = 0x5453_5243; // "CRST"
-pub(crate) const VERSION: u32 = 6;
+pub(crate) const VERSION: u32 = 7;
 const SIZE: usize = 4096;
 const EXTENSION: &str = "status";
 /// Longest component name a status file holds.
@@ -43,7 +43,7 @@ const OFF_START: usize = 24;
 const OFF_NAME_LEN: usize = 32;
 const OFF_NAME: usize = 40;
 const OFF_WORDS: usize = 304;
-const WORDS: usize = 18;
+const WORDS: usize = 19;
 // The mailbox for requests to the component: who holds it, the state of the request
 // (`crate::request`: number and phase), its code, and the answer.
 const OFF_CLAIM: usize = 512;
@@ -126,6 +126,9 @@ pub struct CycleStatus {
     pub lock_max_wait_ns: u64,
     /// Longest a step held a guarded state.
     pub lock_max_hold_ns: u64,
+    /// The processor the cycles are tied to, plus one; zero when they are not tied to one
+    /// (D-134: cromd sends what they write from that processor).
+    pub cpu: u64,
 }
 
 impl CycleStatus {
@@ -149,6 +152,7 @@ impl CycleStatus {
             self.lock_waits,
             self.lock_max_wait_ns,
             self.lock_max_hold_ns,
+            self.cpu,
         ]
     }
 
@@ -172,6 +176,7 @@ impl CycleStatus {
             lock_waits: w[15],
             lock_max_wait_ns: w[16],
             lock_max_hold_ns: w[17],
+            cpu: w[18],
         }
     }
 }

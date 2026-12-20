@@ -26,6 +26,7 @@ A format left by processes that are all gone is taken over by the next one. A te
 | 3 | 0.0.1 | control 2: each rule of a remap has one fate (answered or given up), decided once, so a quick next request never undoes an answer |
 | 4 | 0.0.1 | slot 5: the writer of a fixed topic helps its readers so that they never wait (a word per reader in its segment, and two in each reader's), and readers count their retries |
 | 5 | 0.0.1 | slot 6: how long each message of its writer is good for (`valid_for`, Aud-8) |
+| 6 | 0.0.1 | status 7: the processor the cycles are tied to, so that cromd sends what they write from it (D-134) |
 
 ## On disk: every version reads what came before
 

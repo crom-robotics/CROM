@@ -495,6 +495,11 @@ struct Local {
 // A forwarder: its thread stopped and joined when dropped.
 struct Outbound {
     _worker: crom_shm::Worker,
+    // The processor its writer's cycles are tied to, plus one; 0: none. The forwarder runs
+    // there (D-134).
+    cpu: Arc<AtomicU64>,
+    // Who writes it: the process and the node whose cycles are looked at.
+    writer: (u32, String),
 }
 
 struct Inbound {
@@ -1396,8 +1401,11 @@ impl State {
             };
             let check = record.integrity.then(|| crom_shm::integrity::topic_id(&record.topic, &record.type_hash.0));
             let refused = Refusals::new(self.voice.clone(), &record.topic, "to send outside");
+            let cpu = Arc::new(AtomicU64::new(0));
+            let writer = (record.pid, node_fqn(&record.namespace, &record.node).unwrap_or_default());
             let job = Forwarder {
                 base: self.config.domain.shm_dir().to_path_buf(),
+                cpu: cpu.clone(),
                 record,
                 publisher,
                 gid: gid(&self.zid, entity_id),
@@ -1410,10 +1418,26 @@ impl State {
             };
             match crom_shm::Worker::spawn("cromd-forward", move |stop| job.run(stop)) {
                 Ok(worker) => {
-                    self.outbound.insert(path, Outbound { _worker: worker });
+                    self.outbound.insert(path, Outbound { _worker: worker, cpu, writer });
                 }
                 Err(e) => self.problem(format!("thread {topic}"), &format!("cannot start a forwarder: {e}")),
             }
+        }
+        self.place_forwarders();
+    }
+
+    // Each forwarder next to its writer: on the processor the writer's cycles are tied to, when
+    // they are all tied to the same one; otherwise anywhere (D-134). Their pages of status say
+    // it; a cycle ties itself when it starts, after its outputs were made, so this is looked at
+    // on every look, not only when the records change.
+    fn place_forwarders(&self) {
+        if self.outbound.is_empty() {
+            return;
+        }
+        let Ok(pages) = crom_shm::scan_status(&self.config.domain.status_dir()) else { return };
+        for out in self.outbound.values() {
+            let (pid, node) = &out.writer;
+            out.cpu.store(writer_cpu(&pages, *pid, node), Ordering::Relaxed);
         }
     }
 
@@ -1669,6 +1693,22 @@ fn unapplied_qos(entity: &Entity, ep: &Endpoint) -> Option<String> {
     ))
 }
 
+// The processor (plus one) the cycles of `node` of process `pid` are all tied to; 0 when they
+// are not, are tied to different ones, or it has none (D-134).
+fn writer_cpu(pages: &[(PathBuf, crom_shm::StatusInfo)], pid: u32, node: &str) -> u64 {
+    let mut cpus = pages
+        .iter()
+        .filter(|(_, p)| p.alive && p.pid == pid)
+        .filter(|(_, p)| p.name == node || p.name.strip_prefix(node).is_some_and(|rest| rest.starts_with(':')))
+        .map(|(_, p)| p.status.cpu);
+    let Some(first) = cpus.next() else { return 0 };
+    if cpus.all(|c| c == first) {
+        first
+    } else {
+        0
+    }
+}
+
 fn gid_prefix(zid: &str) -> [u8; GID_SESSION_LEN] {
     let digest = sha256::digest(zid.as_bytes());
     let mut prefix = [0u8; GID_SESSION_LEN];
@@ -1722,6 +1762,8 @@ impl Refusals {
 // Reads the slot of one local writer and publishes each new sample on Zenoh.
 struct Forwarder {
     base: PathBuf,
+    // Where its writer's cycles run, plus one (0: anywhere), as the control thread found it (D-134).
+    cpu: Arc<AtomicU64>,
     record: EndpointRecord,
     publisher: Publisher,
     gid: [u8; 16],
@@ -1759,7 +1801,18 @@ impl Forwarder {
         let mut sequence = 0i64;
         let Ok(slot) = crom_shm::slot_name(&self.record.topic, &self.record.slot) else { return };
         let flow = self.outflow.flow(self.base.clone(), slot.clone(), self.record.type_hash.0);
+        // Next to its writer when it is tied to a processor (D-134): one load each turn, a
+        // system call only when the processor changes.
+        let (mut on, mut _pinned) = (0u64, None::<crom_shm::rt::Pinned>);
         while !stop.stopped() {
+            let want = self.cpu.load(Ordering::Relaxed);
+            if want != on {
+                _pinned = None;
+                if let Some(cpu) = want.checked_sub(1).and_then(|c| usize::try_from(c).ok()) {
+                    _pinned = crom_shm::rt::Pinned::enter(cpu).ok();
+                }
+                on = want;
+            }
             let Some(r) = reader.as_mut() else {
                 // A volatile topic starts from now; a latched one sends what it holds.
                 match SlotReader::connect(&self.base, &slot, &self.record.type_hash.0, self.record.transient_local) {
@@ -2274,6 +2327,40 @@ mod tests {
         assert_eq!(q.lifespan, Some(QosDuration { sec: 2, nsec: 500_000_000 }));
         assert_eq!((q.deadline, q.liveliness_lease), (None, None));
         assert_eq!(Qos::decode(&q.encode()).unwrap(), q);
+    }
+
+    #[test]
+    fn a_forwarder_goes_where_all_the_cycles_of_its_writer_are_tied() {
+        let page = |name: &str, pid: u32, cpu: u64, alive: bool| {
+            let info = crom_shm::StatusInfo {
+                name: name.into(),
+                pid,
+                alive,
+                status: crom_shm::CycleStatus { cpu, ..Default::default() },
+                cause: String::new(),
+                role: String::new(),
+                stuck: None,
+            };
+            (PathBuf::from(name), info)
+        };
+        // One cycle tied to processor 3 (said as 4).
+        assert_eq!(writer_cpu(&[page("/pilot", 7, 4, true)], 7, "/pilot"), 4);
+        // Its activities too, all on the same one.
+        let same = [page("/pilot", 7, 4, true), page("/pilot:fast", 7, 4, true)];
+        assert_eq!(writer_cpu(&same, 7, "/pilot"), 4);
+        // On two processors, or one of them free: nowhere in particular.
+        let two = [page("/pilot", 7, 4, true), page("/pilot:fast", 7, 2, true)];
+        assert_eq!(writer_cpu(&two, 7, "/pilot"), 0);
+        let free = [page("/pilot", 7, 4, true), page("/pilot:fast", 7, 0, true)];
+        assert_eq!(writer_cpu(&free, 7, "/pilot"), 0);
+        // Not tied, no cycles, or the cycles of another process or of another node.
+        assert_eq!(writer_cpu(&[page("/pilot", 7, 0, true)], 7, "/pilot"), 0);
+        assert_eq!(writer_cpu(&[], 7, "/pilot"), 0);
+        assert_eq!(writer_cpu(&[page("/pilot", 8, 4, true)], 7, "/pilot"), 0);
+        assert_eq!(writer_cpu(&[page("/pilot2", 7, 4, true)], 7, "/pilot"), 0);
+        // A page left by a dead run says nothing.
+        let dead = [page("/pilot", 7, 4, true), page("/pilot:old", 7, 2, false)];
+        assert_eq!(writer_cpu(&dead, 7, "/pilot"), 4);
     }
 
     #[test]
