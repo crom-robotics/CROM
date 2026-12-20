@@ -533,12 +533,26 @@ Every component that hands its loop to CROM has the life cycle of a ROS 2 manage
 for it. One that says nothing is active from its first cycle. Its step only runs while it
 is active, and that is enforced by CROM, not left to the component. `crom lifecycle` shows
 the states and asks for transitions from outside; a component can have code of its own for
-each transition, and refuse it (Rust, C++ and Python for now).
+each transition, and refuse it, in every language.
 
 A component written to be driven (one with code for its transitions, or one that does not
 start active) is also a managed node for ROS 2: it offers the services and the topic of
 `lifecycle_msgs`, so `ros2 lifecycle nodes|get|list|set` and the lifecycle managers of
 ROS 2 work on it. They are answered between cycles, never inside a step.
+
+The life cycle is exactly the one of ROS 2: there are no states of a component's own, which
+the tools of ROS 2 would not understand. What they are usually wanted for is done with what
+there is:
+
+- **Paused** is inactive: `crom lifecycle set /pilot deactivate` (or `ros2 lifecycle set`, or
+  a mode that leaves it out) and its step stops and its outputs stop publishing; `activate`
+  resumes it. What it does on pausing, such as braking, goes in its code for `deactivate`.
+- **Calibrating**, **docking** and the like are what the component does while it is active:
+  its own state, kept in its code. If others must know it, it publishes it on a topic of its
+  own (`/imu/status`); while it publishes no data, its readers' `max_age` and a rule of the
+  modes (`{stale: /imu, for: 300ms, go: degraded}`) react on their own; a parameter or a
+  service of its own asks it to start again.
+- **Degraded** and **safe stop** are modes of the whole system (see below).
 
 ## Modes: what the whole system does when a part fails
 
