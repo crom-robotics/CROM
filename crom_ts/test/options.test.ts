@@ -170,3 +170,89 @@ test('a local topic, kept history and a fixed capacity work as in every language
   assert.throws(() => out.set({ data: 'x'.repeat(1000) }), (e: unknown) => e instanceof CromError);
   c.close();
 });
+
+// A step that takes `ms` milliseconds, without leaving the thread.
+function busy(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+test('reactions and limits of a run that cannot be are refused, each with its name', async () => {
+  const c = new Component('ts_reactions_refused');
+  const bad: [Record<string, unknown>, string][] = [
+    [{ deadline: -0.001 }, 'deadline'],
+    [{ deadline: Number.NaN }, 'deadline'],
+    [{ budget: '5ms' }, 'budget'],
+    [{ onMiss: 'explode' }, 'onMiss'],
+    [{ onMiss: ['stop', 2] }, 'onMiss'],
+    [{ onMiss: ['stop', 2, 1.5] }, 'onMiss'],
+    [{ onMiss: ['stop', -1, 5] }, 'onMiss'],
+    [{ onStale: ['stop', 1, 2] }, 'onStale'],
+    [{ onStale: 3 }, 'onStale'],
+    [{ onStuck: [1, 'boom'] }, 'onStuck'],
+    [{ onStuck: 1 }, 'onStuck'],
+    [{ onStuck: [-1, 'warn'] }, 'onStuck'],
+    [{ onDaemonLost: ['stop', 'soon'] }, 'onDaemonLost'],
+    [{ onDaemonLost: [] }, 'onDaemonLost'],
+  ];
+  for (const [extra, words] of bad) {
+    await assert.rejects(
+      c.run({ hz: 100, maxCycles: 1, ...extra }, () => {}),
+      (e: unknown) => e instanceof CromError && e.status === Status.Argument && e.message.includes(words),
+      JSON.stringify(extra),
+    );
+  }
+  // The library judges what holds together: more misses than cycles to count them in.
+  await assert.rejects(c.run({ hz: 100, maxCycles: 1, onMiss: ['stop', 5, 2] }, () => {}), (e: unknown) => e instanceof CromError);
+  // Every one of them, good, at once.
+  const report = await c.run(
+    {
+      hz: 100,
+      maxCycles: 2,
+      deadline: 0.009,
+      budget: 0.008,
+      onMiss: ['warn', 2, 5],
+      onStale: ['warn', 3],
+      onStuck: [5, 'warn'],
+      onDaemonLost: ['warn', 10],
+    },
+    () => {},
+  );
+  assert.equal(report.steps, 2);
+  assert.equal(report.budgetOverruns, 0);
+  c.close();
+});
+
+test('a deadline missed twice in five cycles stops the run when it says so', async () => {
+  const c = new Component('ts_misses');
+  let steps = 0;
+  const report = await c.run({ hz: 50, deadline: 0.005, onMiss: ['stop', 2, 5], maxCycles: 50 }, () => {
+    steps++;
+    busy(15);
+  });
+  assert.equal(report.stop, 'deadline_missed');
+  assert.equal(steps, 2);
+  assert(report.deadlineMisses >= 2, `${report.deadlineMisses} misses`);
+  c.close();
+});
+
+test('a step over its budget is counted', async () => {
+  const c = new Component('ts_budget');
+  const report = await c.run({ hz: 20, budget: 0.002, maxCycles: 3 }, () => busy(10));
+  assert.equal(report.budgetOverruns, 3);
+  assert.equal(report.stop, 'max_cycles');
+  c.close();
+});
+
+test('an input that stays stale stops the run after the cycles it says', async () => {
+  const c = new Component('ts_stale');
+  const input = c.connectIn('/ts_never_written', TEXT);
+  input.maxAge = 0.01;
+  let steps = 0;
+  const report = await c.run({ hz: 100, inputs: [input], onStale: ['stop', 3], maxCycles: 100 }, () => {
+    steps++;
+  });
+  assert.equal(report.stop, 'stale_input');
+  assert.equal(report.held, 3);
+  assert.equal(steps, 0);
+  c.close();
+});

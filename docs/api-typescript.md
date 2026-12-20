@@ -157,7 +157,7 @@ keeps exact: read them as approximate, or parse the text yourself if every nanos
 
 ## Cycles
 
-`component.run({ hz, maxCycles, inputs, start, onTransition }, step)` runs `step(cycle)` at its rate
+`component.run({ hz, maxCycles, inputs, start, onTransition, ... }, step)` runs `step(cycle)` at its rate
 until a step calls `cycle.stop()`, the cycles given are done, or the component is shut down,
 and resolves to what the run did. A thread of CROM keeps the rate, the deadline and the life
 cycle of the component; the step runs in the thread of Node, and may be `async` (the next
@@ -167,6 +167,23 @@ thread of Node, so the event loop goes on meanwhile. A slow step only delays its
 whose deadline counts it. The inputs given take a picture when the cycle begins: `get()`
 gives what they held then for the whole step. What a step throws ends the run and leaves
 `run`. There is no real time in TypeScript: it has one thread of JavaScript, like Python.
+
+The contract of the cycles is that of every language:
+
+- **`deadline`** (seconds, by default the period): how long a cycle may take before it counts
+  as late. **`budget`**: how long the step takes at most; `crom check` counts on it, and a step
+  that takes longer is counted (`budgetOverruns` in the report) and said.
+- **`onMiss`**: what a missed deadline does: `'warn'` (the default: said, at most every ten
+  seconds), `'deactivate'`, `'fault'` (`onTransition` gets `'error'`) or `'stop'` (the run
+  ends with `'deadline_missed'`); `['stop', 2, 5]` reacts after 2 misses in the last 5 cycles.
+- **`onStale`**: the same when an input with `maxAge` keeps being stale: `['stop', 3]` after
+  3 held cycles in a row (`'stale_input'`).
+- **`onStuck`**: `[seconds, 'warn' | 'exit']`, a step that goes on that long is said stuck,
+  or ends the process. **`onDaemonLost`**: `['stop', 5]` ends the run (`'daemon_lost'`) when
+  the daemon it saw is gone 5 s; by default `'warn'` after 3 s.
+
+A value that cannot be is a `CromError` with `Status.Argument` that names it; whether the
+values hold together (more misses than cycles to count them in) the core says.
 
 ### The life cycle
 

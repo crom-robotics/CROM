@@ -152,6 +152,16 @@ const REMAP_AT_ONCE = -1n;
 const inTake = lib.func('int crom_in_take(void *, _Out_ void **, _Out_ size_t *, _Out_ crom_sample_info_t *, _Out_ bool *)');
 const outSet = lib.func('int crom_out_set(void *, const uint8_t *, size_t, void *)');
 const scheduleHz = lib.func('int crom_schedule_hz(double, _Out_ crom_schedule_t *)');
+const scheduleSet = lib.func('int crom_schedule_set(_Inout_ crom_schedule_t *, int32_t, int64_t)');
+const scheduleCheck = lib.func('int crom_schedule_check(const crom_schedule_t *)');
+// What crom_schedule_set sets, the library judging it (D-118).
+const SCHEDULE_DEADLINE = 1;
+const SCHEDULE_BUDGET = 2;
+const SCHEDULE_STUCK_WARN = 4;
+const SCHEDULE_STUCK_EXIT = 5;
+/** What the cycles do when they miss their deadline, an input stays stale, or the daemon is gone. */
+export type Reaction = 'warn' | 'deactivate' | 'fault' | 'stop';
+const REACTIONS: Record<Reaction, number> = { warn: 0, deactivate: 1, fault: 2, stop: 3 };
 const cycleCreate = lib.func('int crom_cycle_create(void *, const crom_schedule_t *, _Out_ void **)');
 const cycleCreateNamed = lib.func('int crom_cycle_create_named(void *, const char *, const crom_schedule_t *, _Out_ void **)');
 const bridgeStart = lib.func('int crom_bridge_start(void *, void **, size_t, _Out_ void **)');
@@ -166,7 +176,7 @@ const TICK_STOP = 2;
 const TICK_TRANSITION = 3;
 const TICK_REST = 4;
 const WAIT_FOREVER = 9223372036854775807n;
-const STOPS = ['step', 'shutdown', 'max_cycles', 'finalized', 'deadline_missed', 'stale_input', 'together', 'stuck'];
+const STOPS = ['step', 'shutdown', 'max_cycles', 'finalized', 'deadline_missed', 'stale_input', 'together', 'daemon_lost'];
 const TRANSITIONS: Record<number, string> = { 1: 'configure', 2: 'cleanup', 3: 'activate', 4: 'deactivate', 5: 'shutdown', 60: 'error' };
 /** Where a component is in its life. */
 export type State = 'unconfigured' | 'inactive' | 'active' | 'finalized';
@@ -184,6 +194,8 @@ export interface RunReport {
   skipped: number;
   maxStep: number;
   maxLate: number;
+  /** Steps that took longer than the budget. */
+  budgetOverruns: number;
 }
 
 /** A cycle while its step runs: its number, its time, and how to end the run. */
@@ -489,6 +501,86 @@ export interface RunOptions {
    * them for the whole program, as init() does; a second one ends the process at once.
    * false for a program that listens to them itself. */
   handleSignals?: boolean;
+  /** Seconds a cycle may take before it counts as late (the period if not given). */
+  deadline?: number;
+  /** Seconds the step takes at most: `crom check` counts on it, and a step that takes longer
+   * is counted (`budgetOverruns`) and said. Node is never real time: a note for the check. */
+  budget?: number;
+  /** What to do when the deadline is missed: 'warn' (the default: said, at most every ten
+   * seconds), 'deactivate', 'fault' (onTransition gets 'error') or 'stop' (the run ends with
+   * 'deadline_missed'); [reaction, misses, within] reacts after that many misses in the last
+   * `within` cycles (at most 64). */
+  onMiss?: Reaction | [Reaction, number, number];
+  /** The same when an input with a freshness contract keeps being stale: [reaction, cycles]
+   * after that many held cycles in a row; 'stop' ends with 'stale_input'. */
+  onStale?: Reaction | [Reaction, number];
+  /** A step that goes on this many seconds is said stuck ('warn', once) or ends the process
+   * ('exit'); without it, after ten times its deadline, at least a second. */
+  onStuck?: [number, 'warn' | 'exit'];
+  /** The same when the daemon of the domain is gone, once it was seen: [reaction, seconds];
+   * 'stop' ends with 'daemon_lost'. By default 'warn' after 3 s. */
+  onDaemonLost?: Reaction | [Reaction, number];
+}
+
+// Seconds as nanoseconds for the schedule: a finite number, zero or more.
+function scheduleNanos(seconds: unknown, what: string): bigint {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0 || seconds >= 2 ** 63 / 1e9) {
+    throw new CromError(Status.Argument, `${what}: ${String(seconds)} is not a number of seconds, zero or more`);
+  }
+  return BigInt(Math.round(seconds * 1e9));
+}
+
+// A reaction as given to run: its name, or its name and `counts` whole numbers; what is
+// not given counts as 1. Whether the numbers make sense is the library's to say.
+function reaction(value: unknown, what: string, counts: number): number[] {
+  const parts = Array.isArray(value) ? value : [value];
+  const usage =
+    `${what} is 'warn', 'deactivate', 'fault' or 'stop', or [one of them, ` +
+    (counts === 2 ? 'misses, within]' : 'cycles in a row]');
+  const [name, ...numbers] = parts;
+  if (typeof name !== 'string' || !(name in REACTIONS) || (numbers.length !== 0 && numbers.length !== counts)) {
+    throw new CromError(Status.Argument, usage);
+  }
+  if (!numbers.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < 2 ** 32)) {
+    throw new CromError(Status.Argument, usage);
+  }
+  while (numbers.length < counts) numbers.push(1);
+  return [REACTIONS[name as Reaction], ...(numbers as number[])];
+}
+
+// The schedule of a run: rate, limits and reactions, judged by the library.
+function scheduleOf(options: RunOptions): Record<string, unknown> {
+  const schedule: Record<string, unknown> = {};
+  check(scheduleHz(options.hz, schedule));
+  schedule['handle_signals'] = false;
+  if (options.maxCycles !== undefined) schedule['max_cycles'] = options.maxCycles;
+  if (options.deadline !== undefined) check(scheduleSet(schedule, SCHEDULE_DEADLINE, scheduleNanos(options.deadline, 'deadline')));
+  if (options.budget !== undefined) check(scheduleSet(schedule, SCHEDULE_BUDGET, scheduleNanos(options.budget, 'budget')));
+  if (options.onStuck !== undefined) {
+    const stuck = options.onStuck as unknown;
+    if (!Array.isArray(stuck) || stuck.length !== 2 || (stuck[1] !== 'warn' && stuck[1] !== 'exit')) {
+      throw new CromError(Status.Argument, "onStuck is [seconds, 'warn' or 'exit']");
+    }
+    const after = scheduleNanos(stuck[0], 'onStuck: the time a step may go on');
+    check(scheduleSet(schedule, stuck[1] === 'exit' ? SCHEDULE_STUCK_EXIT : SCHEDULE_STUCK_WARN, after));
+  }
+  if (options.onMiss !== undefined) {
+    [schedule['on_miss'], schedule['miss_after'], schedule['miss_within']] = reaction(options.onMiss, 'onMiss', 2);
+  }
+  if (options.onStale !== undefined) {
+    [schedule['on_stale'], schedule['stale_after']] = reaction(options.onStale, 'onStale', 1);
+  }
+  if (options.onDaemonLost !== undefined) {
+    const lost = options.onDaemonLost as unknown;
+    const parts = Array.isArray(lost) ? lost : [lost];
+    if (parts.length < 1 || parts.length > 2 || typeof parts[0] !== 'string' || !(parts[0] in REACTIONS)) {
+      throw new CromError(Status.Argument, "onDaemonLost is 'warn', 'deactivate', 'fault' or 'stop', or [one of them, seconds]");
+    }
+    schedule['on_daemon_lost'] = REACTIONS[parts[0] as Reaction];
+    if (parts.length === 2) schedule['daemon_lost_after_ns'] = scheduleNanos(parts[1], 'onDaemonLost: the time the daemon may be gone');
+  }
+  check(scheduleCheck(schedule));
+  return schedule;
 }
 
 function nextTurn(bridge: unknown): Promise<{ kind: number; stop: number; cycle: number; now_ns: number; late_ns: number; time_reset: number; mode_changed: number }> {
@@ -535,10 +627,7 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
   if (!process && !owner.handle) throw new CromError(Status.Closed, `${owner.name} is closed`);
   const given = options.inputs ?? [];
   for (const i of given) if (!i.handle) throw new CromError(Status.Closed, `${i.topic} is closed`);
-  const schedule: Record<string, unknown> = {};
-  check(scheduleHz(options.hz, schedule));
-  schedule['handle_signals'] = false;
-  if (options.maxCycles !== undefined) schedule['max_cycles'] = options.maxCycles;
+  const schedule = scheduleOf(options);
   if (options.name !== undefined && (options.start !== undefined || options.onTransition !== undefined)) {
     throw new CromError(Status.Argument, `${options.name}: an activity follows the life cycle of the main run; start and onTransition are for it`);
   }
@@ -612,6 +701,7 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
         skipped: Number(report['skipped']),
         maxStep: Number(report['max_step_ns']) / 1e9,
         maxLate: Number(report['max_late_ns']) / 1e9,
+        budgetOverruns: Number(report['budget_overruns']),
       };
     }
   }
