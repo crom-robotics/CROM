@@ -246,7 +246,7 @@ struct Described {
     reply_reader: Option<EndpointRecord>,
 }
 
-fn describe(records: &BTreeMap<PathBuf, EndpointRecord>) -> BTreeMap<String, Described> {
+fn describe(records: &BTreeMap<crate::gateway::RecordKey, EndpointRecord>) -> BTreeMap<String, Described> {
     let mut services: BTreeMap<String, Described> = BTreeMap::new();
     for record in records.values() {
         let hidden = |suffix: &str| record.topic.strip_suffix(suffix).map(str::to_string);
@@ -630,7 +630,7 @@ impl Services {
         &mut self,
         step: Step,
         context: &Context<'_>,
-        records: &BTreeMap<PathBuf, EndpointRecord>,
+        records: &BTreeMap<crate::gateway::RecordKey, EndpointRecord>,
         external: &BTreeMap<String, Entity>,
     ) -> Vec<(String, String)> {
         let mut problems = Vec::new();
@@ -965,7 +965,7 @@ mod tests {
     fn records_are_sorted_into_the_services_they_belong_to() {
         let mut records = BTreeMap::new();
         let mut add = |r: EndpointRecord| {
-            records.insert(PathBuf::from(format!("{}", records.len())), r);
+            records.insert(std::ffi::OsString::from(format!("{}", records.len())), r);
         };
         add(record(Direction::ServiceServer, "/add", "p/srv/Add", ""));
         add(record(Direction::Subscription, "/add/_crom_request", "p/srv/Add_Request", ""));

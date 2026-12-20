@@ -35,6 +35,11 @@ use crom_zenoh::session::{Config, Publisher, Queryable, SampleKind, Session, Ses
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
+
+// Where a record is, as the key of the maps of records: its path as bytes, which compare at
+// once (a `PathBuf` compares component by component, a cost the control thread paid on every
+// look, D-135).
+pub(crate) type RecordKey = std::ffi::OsString;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -42,6 +47,9 @@ use std::time::{Duration, Instant};
 /// How soon after a change outside the gateway looks again: at once for a person, and
 /// long enough for the changes that come together to be seen together.
 const REACT_AFTER: Duration = Duration::from_millis(2);
+// The longest the control thread goes without looking at everything again, for what does not
+// ring the bell of the domain (D-135).
+const FULL_EVERY: Duration = Duration::from_secs(10);
 /// How long a forwarder sleeps at most before checking whether it must stop.
 const FORWARD_WAIT: Duration = Duration::from_secs(60);
 // How long a forwarder waits at a time for a sample it lent to come back (D-115).
@@ -413,23 +421,34 @@ impl Gateway {
             services: Services::default(),
             service_gid: None,
             reported: BTreeSet::new(),
+            known_records: BTreeMap::new(),
             told_qos: BTreeSet::new(),
             orphans: BTreeSet::new(),
         };
         let control = crom_shm::Worker::spawn("cromd-control", move |stop_flag| {
             // An essential thread: it looks at least every scan period, and answers then (Aud-9).
             let pulse = crate::health::register("control", || {});
+            // What changes rings the bell (records, deaths, the graph outside): then everything is
+            // looked at again. Otherwise only what has its time (clock, modes, restarts, network),
+            // and everything again at most every FULL_EVERY, for what does not ring (D-135).
+            let mut rang = true;
+            let mut full_at: Option<Instant> = None;
             while !stop_flag.stopped() {
                 pulse.answer();
                 // Read before looking: what rings while it looks is not missed.
                 let seen = news.daemon_bell();
-                state.tick();
+                let full = rang || full_at.map_or(true, |at| at.elapsed() >= FULL_EVERY);
+                state.tick(full);
+                if full {
+                    full_at = Some(Instant::now());
+                }
                 // Until something changes (the bell), at most a scan period (what has its
-                // time: the network, the common clock; and programs that do not ring).
+                // time: the network, the common clock).
                 // Never back to back: a burst of changes is one look, a moment later.
                 let wait =
                     state.common.wake_within().map_or(state.config.scan_period, |w| w.min(state.config.scan_period));
-                if news.wait_daemon(seen, Some(stop_flag), wait) {
+                rang = news.wait_daemon(seen, Some(stop_flag), wait);
+                if rang {
                     std::thread::sleep(REACT_AFTER);
                 }
             }
@@ -530,7 +549,7 @@ struct State {
     // Topics read here by endpoints that stay on this machine: what they read is not freed.
     kept_readers: BTreeSet<String>,
     // The endpoints kept here, already said in the log.
-    kept_said: BTreeSet<PathBuf>,
+    kept_said: BTreeSet<RecordKey>,
     // Whether the router was reached when last said, and when that was written.
     router_reached: Option<bool>,
     network_written: Option<Instant>,
@@ -564,15 +583,17 @@ struct State {
     describer: Option<Arc<crate::type_description::Describer>>,
     // Whether the local endpoints changed since the describer was told: told only then.
     described_stale: bool,
-    locals: BTreeMap<PathBuf, Local>,
+    locals: BTreeMap<RecordKey, Local>,
     // One forwarder per local writer, by the path of its record.
-    outbound: BTreeMap<PathBuf, Outbound>,
+    outbound: BTreeMap<RecordKey, Outbound>,
     inbound: BTreeMap<String, Inbound>,
     // The services bridged, and who the gateway is when it asks outside for a local client.
     services: Services,
     service_gid: Option<[u8; 16]>,
     // Problems already printed, so a persistent one is not repeated every scan.
     reported: BTreeSet<String>,
+    // The records as the last full look read them (D-135).
+    known_records: BTreeMap<RecordKey, EndpointRecord>,
     // The endpoints outside whose QoS that CROM does not apply was told (D-132), by token.
     told_qos: BTreeSet<String>,
     // Slots of dead writers kept because someone was reading them: (topic, writer id).
@@ -592,17 +613,27 @@ impl State {
         }
     }
 
-    fn tick(&mut self) {
-        let (all, dead) = self.read_records();
-        let records = self.crossing(all);
+    // One look. The records are read again, and what dead processes left is swept, only when
+    // `full` (something rang, or every FULL_EVERY); every look works on what is known, so what
+    // has its time (bridges kept a while, clock, modes, restarts) keeps it (D-135).
+    fn tick(&mut self, full: bool) {
+        let (records, dead) = if full {
+            let (all, dead) = self.read_records();
+            (self.crossing(all), dead)
+        } else {
+            (std::mem::take(&mut self.known_records), Vec::new())
+        };
         // A service can be asked before it is announced, and until after it stops being so.
         self.sync_services(Step::Open, &records);
         self.sync_locals(&records);
         self.sync_described();
         self.sync_services(Step::Close, &records);
-        self.clean_after(&dead);
-        self.clean_orphans();
-        self.sweep();
+        self.known_records = records;
+        if full {
+            self.clean_after(&dead);
+            self.clean_orphans();
+            self.sweep();
+        }
         self.sync_outbound();
         self.sync_inbound();
         self.tell_unapplied_qos();
@@ -947,7 +978,7 @@ impl State {
     }
 
     // Valid records of live processes, and the records of dead ones (already removed from disk).
-    fn read_records(&mut self) -> (BTreeMap<PathBuf, EndpointRecord>, Vec<EndpointRecord>) {
+    fn read_records(&mut self) -> (BTreeMap<RecordKey, EndpointRecord>, Vec<EndpointRecord>) {
         let mut out = BTreeMap::new();
         let mut dead = Vec::new();
         let found = match scan(&self.config.domain.endpoints_dir()) {
@@ -960,7 +991,7 @@ impl State {
         for (path, record) in found {
             match record {
                 Ok(r) if r.alive() => {
-                    out.insert(path, r);
+                    out.insert(path.into_os_string(), r);
                 }
                 Ok(r) => {
                     self.log(&format!("removing the record of dead process {}: {}", r.pid, path.display()));
@@ -1023,7 +1054,7 @@ impl State {
 
     // The records of what crosses the border of the machine; what stays is said once in the log
     // and its readers are remembered. The hidden topics of a service go with their service.
-    fn crossing(&mut self, all: BTreeMap<PathBuf, EndpointRecord>) -> BTreeMap<PathBuf, EndpointRecord> {
+    fn crossing(&mut self, all: BTreeMap<RecordKey, EndpointRecord>) -> BTreeMap<RecordKey, EndpointRecord> {
         self.kept_readers.clear();
         let mut out = BTreeMap::new();
         let mut kept_now = BTreeSet::new();
@@ -1152,8 +1183,8 @@ impl State {
         describer.set_nodes(nodes);
     }
 
-    fn sync_locals(&mut self, records: &BTreeMap<PathBuf, EndpointRecord>) {
-        let gone: Vec<PathBuf> = self.locals.keys().filter(|p| !records.contains_key(*p)).cloned().collect();
+    fn sync_locals(&mut self, records: &BTreeMap<RecordKey, EndpointRecord>) {
+        let gone: Vec<RecordKey> = self.locals.keys().filter(|p| !records.contains_key(*p)).cloned().collect();
         for path in gone {
             if let Some(local) = self.locals.remove(&path) {
                 self.release_node(&local.node);
@@ -1205,7 +1236,10 @@ impl State {
                 }
                 None => {
                     self.release_node(&node);
-                    self.problem(format!("token {}", path.display()), &format!("cannot announce {}", record.topic));
+                    self.problem(
+                        format!("token {}", std::path::Path::new(path).display()),
+                        &format!("cannot announce {}", record.topic),
+                    );
                 }
             }
         }
@@ -1299,7 +1333,7 @@ impl State {
     }
 
     // The records of the local writers: (path, record, entity id).
-    fn local_publishers(&self) -> Vec<(PathBuf, EndpointRecord, u32)> {
+    fn local_publishers(&self) -> Vec<(RecordKey, EndpointRecord, u32)> {
         self.locals
             .iter()
             .filter(|(_, local)| local.record.direction == Direction::Publisher)
@@ -1317,7 +1351,7 @@ impl State {
 
     // A bridge per local service that can be asked from outside, and per outside service
     // that a local client asks.
-    fn sync_services(&mut self, step: Step, records: &BTreeMap<PathBuf, EndpointRecord>) {
+    fn sync_services(&mut self, step: Step, records: &BTreeMap<RecordKey, EndpointRecord>) {
         let gid = match self.service_gid {
             Some(gid) => gid,
             None => {
@@ -1342,7 +1376,7 @@ impl State {
 
     // A forwarder per local writer of a topic that someone outside subscribes to.
     fn sync_outbound(&mut self) {
-        let wanted: Vec<(PathBuf, EndpointRecord, u32)> =
+        let wanted: Vec<(RecordKey, EndpointRecord, u32)> =
             self.local_publishers().into_iter().filter(|(_, record, _)| self.has_external_subscriber(record)).collect();
         // A record that is gone (its writer left, died or moved) takes its forwarder with it.
         self.outbound.retain(|path, _| wanted.iter().any(|(p, _, _)| p == path));
@@ -1354,7 +1388,10 @@ impl State {
             let key = Self::data_key(self.config.domain.id(), &record);
             let publisher = key.ok().and_then(|k| self.session.declare_publisher(&k).ok());
             let Some(publisher) = publisher else {
-                self.problem(format!("publisher {}", path.display()), &format!("cannot publish {topic} on Zenoh"));
+                self.problem(
+                    format!("publisher {}", std::path::Path::new(&path).display()),
+                    &format!("cannot publish {topic} on Zenoh"),
+                );
                 continue;
             };
             let check = record.integrity.then(|| crom_shm::integrity::topic_id(&record.topic, &record.type_hash.0));
