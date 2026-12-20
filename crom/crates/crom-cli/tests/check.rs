@@ -15,6 +15,8 @@
 //! `crom check`: descriptions read, every check with its limits, processes asked (ending,
 //! failing, hanging, leaving children), real CROM programs, and a running domain.
 
+#[path = "support/executable.rs"]
+mod executable;
 use crom::{Component as CromComponent, Domain, Options, Schedule};
 use crom_cli::check::collect::collect;
 use crom_cli::check::{
@@ -759,10 +761,8 @@ fn system(processes: &str) -> System {
 // A process whose command is a script of the workspace (a run line is one command, as
 // deploy runs it).
 fn script(ws: &Path, name: &str, body: &str) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let path = ws.join(format!("{name}.sh"));
-    std::fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable::write_executable(&path, &format!("#!/bin/bash\n{body}\n"));
     format!("      {name}:\n        run: ./{name}.sh\n")
 }
 

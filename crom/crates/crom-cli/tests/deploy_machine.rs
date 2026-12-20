@@ -17,6 +17,8 @@
 //! the state of the units in files. Status, stop, start, boot, rollback, logs and remove,
 //! as they are typed, end to end.
 
+#[path = "support/executable.rs"]
+mod executable;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -193,8 +195,7 @@ impl Machine {
         ] {
             let path = dir.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, text).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            executable::write_executable(&path, text);
         }
         // The workspace deployed from, apart from the machine and this computer's home.
         let ws = dir.join("ws");

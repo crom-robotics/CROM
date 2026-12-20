@@ -15,11 +15,12 @@
 //! Commands of one's own (D-107): `crom foo` runs `crom-foo`, with the context of `crom`;
 //! and what the commands that look at the system say with `--json`.
 
+#[path = "support/executable.rs"]
+mod executable;
 use crom::DomainTable as _;
 use crom::{Component, Domain, Options};
 use crom_cli::json::{parse, Value};
 use crom_idl::MemorySource;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -50,8 +51,7 @@ impl Drop for Dir {
 
 fn script(dir: &Path, name: &str, body: &str) {
     let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable::write_executable(&path, &format!("#!/bin/sh\n{body}\n"));
 }
 
 // `crom` with these words, in a domain of its own, with `path` first on the PATH.

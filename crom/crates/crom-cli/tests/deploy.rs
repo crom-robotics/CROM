@@ -14,6 +14,8 @@
 
 //! `crom deploy`: the description of a system, and what a release of it holds.
 
+#[path = "support/executable.rs"]
+mod executable;
 use crom_cli::deploy::doctor::{self, Level};
 use crom_cli::deploy::release;
 use crom_cli::deploy::remote::{self, Target};
@@ -1231,14 +1233,11 @@ impl FakeMachine {
         std::fs::create_dir_all(home.join("bin")).unwrap();
         std::fs::create_dir_all(home.join(".config/systemd/user")).unwrap();
         let systemctl = home.join("bin/systemctl");
-        std::fs::write(
+        executable::write_executable(
             &systemctl,
             "#!/bin/bash\necho \"$*\" >> \"$HOME/systemctl.log\"\n\
              case \"$2\" in is-active) echo inactive;; is-enabled) echo disabled;; esac\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         FakeMachine { home }
     }
 

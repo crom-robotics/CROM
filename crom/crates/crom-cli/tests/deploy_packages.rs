@@ -15,6 +15,8 @@
 //! `build_on: here`: the packages of a workspace, their order, and how each is built here
 //! for the robot.
 
+#[path = "support/executable.rs"]
+mod executable;
 use crom_cli::deploy::packages::{
     build_pins, closure, conda_name, conda_names, discover, distro_of, manifest, pack_manifest, parse_manifest,
     source_hash, unpacker_name, workspace_manifest, Package,
@@ -382,8 +384,10 @@ fn the_scripts_of_the_robot_clean_what_failed_and_keep_what_is_good() {
     assert!(root.join("envs/good/.complete").exists(), "the current one never goes");
     // An unpacker that fails half way: neither its environment nor its cache stay.
     let unpacker = root.join("tools/pixi-unpack");
-    std::fs::write(&unpacker, "#!/bin/bash\nmkdir -p \"$2\" \"$TMPDIR/.tmpX\"; echo x > \"$2/f\"; exit 1\n").unwrap();
-    std::fs::set_permissions(&unpacker, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    executable::write_executable(
+        &unpacker,
+        "#!/bin/bash\nmkdir -p \"$2\" \"$TMPDIR/.tmpX\"; echo x > \"$2/f\"; exit 1\n",
+    );
     let out = run_in_root(&release::unpack_tar_script(m, "new", None), &root);
     assert!(!out.status.success());
     assert!(!root.join("envs/new").exists(), "the half environment is gone");
