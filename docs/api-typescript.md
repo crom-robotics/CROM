@@ -63,7 +63,13 @@ older, every reader of CROM takes it as none ([features](features.md#messages-th
 | `hasWriter()`, `writers()` | whether the topic has a live writer, and how many |
 | `remap(topic, whenReady?)` | points it at another topic of the same type |
 
-An `Output` has `set(value)` (fields not given take their defaults) and `remap(topic)`.
+An `Output` has `set(value)` (fields not given take their defaults), `remap(topic)` and
+`capacity`: how large a message fits now. An elastic topic grows when one does not; a fixed
+one refuses it with `Status.TooLarge` (`memory_ts` in the examples).
+
+A component says what it has to say as a node of ROS 2 does: `component.info(text)`, and
+`debug`, `warn`, `error`, `fatal`, or `log(level, text)`; on the standard error in the format
+of ROS 2, and on `/rosout`.
 
 ## Starting, stopping and errors
 

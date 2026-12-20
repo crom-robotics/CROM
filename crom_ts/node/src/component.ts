@@ -137,6 +137,11 @@ const connectOut = lib.func(
   'int crom_connect_out(void *, const char *, const char *, const crom_options_t *, _Out_ void **)',
 );
 const optionsDefault = lib.func('crom_options_t crom_options_default()');
+const outCapacity = lib.func('size_t crom_out_capacity(void *)');
+const logN = lib.func('int crom_log_n(void *, int32_t, const uint8_t *, size_t)');
+const LOG_LEVELS = { debug: 10, info: 20, warn: 30, error: 40, fatal: 50 } as const;
+/** How serious a message of a component is. */
+export type LogLevel = keyof typeof LOG_LEVELS;
 const inAge = lib.func('int crom_in_age(void *, _Out_ int64_t *, _Out_ bool *)');
 const inFresh = lib.func('int crom_in_fresh(void *, int64_t, _Out_ bool *)');
 const inSetMaxAge = lib.func('int crom_in_set_max_age(void *, int64_t)');
@@ -496,6 +501,12 @@ export class Output<T = Message> {
     this.topic = topic;
   }
 
+  /** How large a message fits now, in bytes: an elastic topic grows when one does not; a
+   * fixed one refuses it (`Status.TooLarge`). */
+  get capacity(): number {
+    return Number(outCapacity(this.open()));
+  }
+
   private open(): unknown {
     if (!this.handle) throw new CromError(Status.Closed, `${this.topic} is closed`);
     return this.handle;
@@ -791,6 +802,36 @@ export class Component {
    * (integer), a number (double), a string, a Uint8Array, or an array of one of those. */
   param(name: string, defaultValue: unknown, options: ParamOptions = {}): Param {
     return this.keep(new Param(this.handle, text(name, 'the name of the parameter'), defaultValue, options));
+  }
+
+  /** Says `message` as the component, at `level`: on the standard error in the format of
+   * ROS 2, and on /rosout. Text is taken as it is (a NUL shows as a space). */
+  log(level: LogLevel, message: string): void {
+    if (!(level in LOG_LEVELS)) throw new CromError(Status.Argument, `log: '${String(level)}' is not a level`);
+    if (typeof message !== 'string') throw new CromError(Status.Argument, 'log: the message is not a string');
+    if (!this.handle) throw new CromError(Status.Closed, `${this.name} is closed`);
+    const bytes = new TextEncoder().encode(message);
+    check(logN(this.handle, LOG_LEVELS[level], bytes, bytes.length));
+  }
+
+  debug(message: string): void {
+    this.log('debug', message);
+  }
+
+  info(message: string): void {
+    this.log('info', message);
+  }
+
+  warn(message: string): void {
+    this.log('warn', message);
+  }
+
+  error(message: string): void {
+    this.log('error', message);
+  }
+
+  fatal(message: string): void {
+    this.log('fatal', message);
   }
 
   /** The transforms between frames, kept up to date by the cycles of this component. */

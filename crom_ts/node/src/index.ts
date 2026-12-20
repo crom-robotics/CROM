@@ -34,7 +34,7 @@ export { ABI_VERSION } from './lib.ts';
 export { describe, installedTypes, message, typeDefinition } from './messages.ts';
 export type { InstalledTypes } from './messages.ts';
 export { Component, Cycle, Input, Output, LAYOUT, now, run } from './component.ts';
-export type { Options, Reaction, RunOptions, RunReport, SampleInfo, State, Transition } from './component.ts';
+export type { LogLevel, Options, Reaction, RunOptions, RunReport, SampleInfo, State, Transition } from './component.ts';
 export { Client, Server } from './service.ts';
 export type { Request } from './service.ts';
 export { ActionClient, ActionServer } from './action.ts';

@@ -275,3 +275,47 @@ test('drain takes the new value of every writer, oldest first, and nothing twice
   assert.deepEqual(input.drain().map(([m]) => m['data']), ['again b']);
   c.close();
 });
+
+test('an elastic output grows when a message does not fit, a fixed one refuses it', () => {
+  const c = new Component('ts_capacity');
+  const elastic = c.connectOut('/ts_notes', TEXT);
+  const fixed = c.connectOut('/ts_notes_fixed', TEXT, { capacity: 2048, fixed: true });
+  const before = elastic.capacity;
+  assert(before > 0);
+  assert(fixed.capacity >= 2048);
+  const note = { data: 'x'.repeat(20000) };
+  elastic.set(note);
+  assert(elastic.capacity >= 20000, `${before} -> ${elastic.capacity}`);
+  assert.throws(
+    () => fixed.set(note),
+    (e: unknown) => e instanceof CromError && e.status === Status.TooLarge,
+  );
+  const fixedCapacity = fixed.capacity;
+  assert(fixedCapacity < 20000, 'a fixed topic never grows');
+  elastic.close();
+  assert.throws(() => elastic.capacity, (e: unknown) => e instanceof CromError && e.status === Status.Closed);
+  c.close();
+});
+
+test('a component says what it has to say at its level, as a node of ROS 2 does', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const script = `
+    const { Component } = require('@crom/node');
+    const c = new Component('ts_logger');
+    c.debug('not shown'); c.info('hello'); c.warn('careful'); c.error('broken'); c.fatal('gone');
+    c.log('info', 'a\\u0000b é');
+    c.close();
+  `;
+  const run = spawnSync(process.execPath, ['-e', script], { env: process.env, encoding: 'utf8', timeout: 30000 });
+  assert.equal(run.status, 0, run.stderr);
+  const lines = run.stderr.split('\n').filter((l) => l.includes('[ts_logger]'));
+  assert.deepEqual(
+    lines.map((l) => l.replace(/^\[(\w+)\] \[[\d.]+\] \[ts_logger\]: /, '$1 ')),
+    ['INFO hello', 'WARN careful', 'ERROR broken', 'FATAL gone', 'INFO a b é'],
+  );
+  const c = new Component('ts_logger_refused');
+  refused(() => c.log('loud' as never, 'x'), "'loud' is not a level");
+  refused(() => c.info(7 as never), 'not a string');
+  c.close();
+  assert.throws(() => c.info('closed'), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
+});
