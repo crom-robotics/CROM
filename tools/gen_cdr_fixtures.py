@@ -23,6 +23,11 @@ Leaves are the values in declaration order, comma separated:
 Usage (inside the Pixi env): python3 tools/gen_cdr_fixtures.py > .../cdr_fixtures.txt
 With type names (`example_interfaces/msg/WString`), only those: to add the cases of new
 types to the file without changing the rest (which depends on what is installed).
+
+The hash of each type where the fixtures are made goes with them, in
+`cdr_fixture_hashes.txt` (type TAB RIHS01 hash, from `crom.message(type).TYPE_HASH`): a
+distribution that defines a type otherwise is not compared with these bytes. Write it again
+whenever cases are added; the tests fail if a type of the fixtures has no hash.
 """
 
 import random
