@@ -205,6 +205,9 @@ A component can hand its loop to CROM (`run`, in every language). The step then
 runs at a fixed rate, without drift, on a picture of its inputs taken when the cycle
 begins: two reads in one step never disagree. An input can declare how old its value may
 be, and the step does not run while that does not hold, so it never works on stale data.
+The same bounds how far apart in time the inputs of one step are: with `max_age` d on each,
+they were all published within d of each other. Aligning sensors more finely, to a common
+instant, is what `message_filters` of ROS 2 does: use it alongside.
 Late and skipped cycles are counted, and SIGINT or SIGTERM end the loop in order. See the
 API page of each language.
 
@@ -818,8 +821,10 @@ version, and what crosses the network only adds ([formats](formats.md),
 
 ## Languages and platforms
 
-- **Rust**, **C++**, **Python** and **Ada** APIs, with the same model in all of them, and a **C**
-  interface as the stable boundary underneath. A component in one language talks to
+- **Rust**, **C++**, **Python**, **Ada** and **TypeScript** APIs, with the same model in all of
+  them, and a **C** interface as the stable boundary underneath. A component in one language talks to
   components in the others.
 - **Linux**. macOS and Windows are planned, without real-time guarantees.
-- ROS 2 **Rolling**.
+- ROS 2 **Rolling**, **Lyrical** and **Jazzy**, each built and tested in the CI. Not Humble: it
+  has no type hashes, which the protocol of `rmw_zenoh` uses to tell types apart, and its
+  support ends in May 2027.

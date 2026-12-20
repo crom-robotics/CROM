@@ -6,7 +6,7 @@ nodes, and shows the tools to look at the running system.
 ## Requirements
 
 - Linux.
-- ROS 2 Rolling, with `rosdep` and `colcon`.
+- ROS 2 Rolling, Lyrical or Jazzy, with `rosdep` and `colcon`.
 - An Ada compiler (`gnat` and `gprbuild`) only for the Ada examples.
 
 ## Build
