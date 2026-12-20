@@ -36,7 +36,8 @@ const char * const USAGE =
   "  --to-crom   topics that DDS publishers write, to CROM\n"
   "  --to-dds    topics that CROM writers write, to DDS subscribers\n"
   "  --name      the name of its CROM component (dds_bridge)\n"
-  "Its DDS side is the RMW of the process (RMW_IMPLEMENTATION), never rmw_zenoh.\n";
+  "Its DDS side is the RMW of the process (RMW_IMPLEMENTATION), never rmw_zenoh.\n"
+  "Topics only: services and actions of DDS do not pass.\n";
 
 struct Arguments
 {
