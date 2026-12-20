@@ -1083,10 +1083,15 @@ fn futex_wait_returns_for_every_benign_reason() {
 
 #[test]
 fn a_process_reads_its_own_start_as_the_others_do() {
-    // Through the file of its main thread: the value the others read in /proc/<pid>/stat
-    // (an emulator answers the other path for the process itself, a tick off at times).
+    // Through the file of its main thread: the value the others read in /proc/<pid>/stat.
+    // What the others read is asked to another process (cat, of the system): an emulator
+    // answers that path itself when the process reads it about itself (qemu-user, seconds off).
     let own = crate::proc::own_pid();
-    let theirs = std::fs::read_to_string(format!("/proc/{own}/stat")).ok().and_then(|s| crate::proc::parse_stat(&s));
+    let theirs = std::process::Command::new("cat")
+        .arg(format!("/proc/{own}/stat"))
+        .output()
+        .ok()
+        .and_then(|out| crate::proc::parse_stat(&String::from_utf8_lossy(&out.stdout)));
     assert_eq!(crate::proc::start_time(own), theirs);
     assert!(theirs.is_some());
 }
