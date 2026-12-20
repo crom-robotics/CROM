@@ -10,13 +10,14 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# Every job runs in the official ROS 2 Rolling image, dependencies from the package.xml files.
+# Every job runs in the official ROS 2 Rolling image (CROM_ROS names another distribution for
+# a job), dependencies from the package.xml files.
 # Packages are installed as root; builds and tests run as the unprivileged user `ci`, as a
 # user would run them (root has no limits on real time or locked memory and owns everything,
 # which some tests check).
 defaults:
   run:
-    shell: runuser -u ci -- bash -c "export HOME=/home/ci PATH=/home/ci/.cargo/bin:$PATH && source /opt/ros/rolling/setup.bash && bash -eo pipefail {0}"
+    shell: runuser -u ci -- bash -c "export HOME=/home/ci PATH=/home/ci/.cargo/bin:$PATH && source /opt/ros/${CROM_ROS:-rolling}/setup.bash && bash -eo pipefail {0}"
 
 jobs:
   colcon:
@@ -44,12 +45,12 @@ jobs:
         run: |
           # The image lags behind the repository: what rosdep adds must match what it has.
           apt-get update && apt-get upgrade -y --no-install-recommends
-          rosdep update --rosdistro rolling
-          rosdep install --from-paths . --ignore-src -y --rosdistro rolling
+          rosdep update --rosdistro ${CROM_ROS:-rolling}
+          rosdep install --from-paths . --ignore-src -y --rosdistro ${CROM_ROS:-rolling}
           # Rolling's rclpy needs a module of rosidl_generator_py 0.29 that the packages lack yet:
           # add that one file, pinned. Does nothing once the packages agree.
-          source /opt/ros/rolling/setup.bash
-          if ! python3 -c 'import rosidl_generator_py.interface_base_classes' 2>/dev/null; then
+          source /opt/ros/${CROM_ROS:-rolling}/setup.bash
+          if [ "${CROM_ROS:-rolling}" = rolling ] && ! python3 -c 'import rosidl_generator_py.interface_base_classes' 2>/dev/null; then
             d=$(python3 -c 'import os, rosidl_generator_py as m; print(os.path.dirname(m.__file__))')
             curl -sSfL -o "$d/interface_base_classes.py" \
               https://raw.githubusercontent.com/ros2/rosidl_python/0.29.0/rosidl_generator_py/rosidl_generator_py/interface_base_classes.py
@@ -82,6 +83,30 @@ jobs:
           # Here Ada must be built: without this, a missing compiler only skips it.
           CROM_REQUIRE_ADA: "1"
         # cargo from Ubuntu, as on the ROS buildfarm
+        run: colcon build --event-handlers console_direct+
+      - name: Test
+        run: |
+          colcon test --parallel-workers 1 --event-handlers console_direct+
+          colcon test-result --verbose
+
+  lyrical:
+    name: colcon build and test, Lyrical
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Aud-29: the LTS of 2026 besides Rolling. The same as the job of Rolling, in its image.
+    container:
+      image: ros:lyrical
+      options: --shm-size=2g --ulimit rtprio=99 --ulimit memlock=-1 --cap-add=SYS_NICE --cap-add=SYS_RESOURCE
+    env:
+      CROM_ROS: lyrical
+    steps:
+      - *apt
+      - *checkout
+      - *rosdep
+      - *user
+      - name: Build
+        env:
+          CROM_REQUIRE_ADA: "1"
         run: colcon build --event-handlers console_direct+
       - name: Test
         run: |

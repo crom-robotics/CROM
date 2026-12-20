@@ -1990,7 +1990,8 @@ private:
     c_ = next;
     return *this;
   }
-  crom_schedule_t c_{0, 0, 0, true, false, CROM_REALTIME_OFF, 0, 0, false, CROM_MISS_WARN, 0, 0, CROM_MISS_WARN, 0};
+  crom_schedule_t c_{0, 0, 0, true, false, CROM_REALTIME_OFF, 0, 0, false, CROM_MISS_WARN, 0, 0, CROM_MISS_WARN, 0,
+                     0, 0, CROM_STUCK_WARN, CROM_MISS_WARN, 0};
 };
 
 /// The inputs whose picture a cycle takes: `crom::Inputs(scan, odom)`.

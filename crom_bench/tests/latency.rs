@@ -13,7 +13,8 @@
 // limitations under the License.
 
 //! The latency gate of the CI (Aud-25): the publisher and the subscriber of the bench, CROM
-//! to CROM through shared memory, under the loads and limits of `limits/latency_ci.csv`.
+//! to CROM through shared memory, under the loads and limits of `limits/latency_ci.csv`: in
+//! order, nearly all of them, and in time.
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -100,7 +101,11 @@ fn every_message_arrives_in_order_and_in_time() {
         let p99 = field(&report, "p99_us");
         eprintln!("{} at {} Hz: {count} messages, p99 {p99:.0} us (limit {:.0})", l.workload, l.rate_hz, l.p99_us);
         assert!(count >= f64::from(l.rate_hz * l.seconds) * 0.5, "{}: too few: {report}", l.workload);
-        assert_eq!((lost, disorder), (0.0, 0.0), "{}: every message, in order: {report}", l.workload);
+        // A plain topic keeps its latest value: a reader that wakes up late (a busy machine)
+        // gets the newest one and not the one before. Never one that goes back, and never
+        // more than a few gone (a lost wake-up would lose them all).
+        assert_eq!(disorder, 0.0, "{}: in order: {report}", l.workload);
+        assert!(lost <= (count + lost) * 0.01, "{}: more than 1 % gone: {report}", l.workload);
         if p99 > l.p99_us {
             over.push(format!("{} at {} Hz: p99 {p99:.0} us, over {:.0}", l.workload, l.rate_hz, l.p99_us));
         }

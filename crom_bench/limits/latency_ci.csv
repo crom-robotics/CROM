@@ -1,8 +1,10 @@
 # The latency gate of the CI (Aud-25): CROM to CROM through shared memory, no daemon, a
 # debug build on a shared machine. What it catches is a call that blocks, a look at a file or
 # a copy too many in the path of the data, not microseconds: the limits are some twenty times
-# what a laptop measures in debug. Every message must arrive, in order. The comparisons with
-# ROS 2 are not made here (a shared machine is too noisy for them): crom_bench/data/latency.
+# what a laptop measures in debug. Messages arrive in order, 99 % of them at least: a plain
+# topic keeps its latest value, and a reader that wakes up late skips to the newest. The
+# comparisons with ROS 2 are not made here (a shared machine is too noisy for them):
+# crom_bench/data/latency.
 workload,rate_hz,seconds,p99_us
 blob:1024,1000,3,2000
 image_vga,30,3,8000
