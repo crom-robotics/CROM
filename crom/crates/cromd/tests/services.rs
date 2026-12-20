@@ -451,18 +451,19 @@ fn a_service_served_here_is_announced_and_answers_whoever_asks_outside() {
     });
 }
 
-// The voluntary switches of the threads of this process called `name`: how often they woke.
-fn wakeups_of(name: &str) -> u64 {
-    let mut total = 0;
+// The voluntary switches of each thread of this process called `name`, by thread: how often
+// each woke. Tests run in parallel: threads of other tests come and go.
+fn wakeups_of(name: &str) -> BTreeMap<String, u64> {
+    let mut out = BTreeMap::new();
     for task in std::fs::read_dir("/proc/self/task").unwrap().flatten() {
         let comm = std::fs::read_to_string(task.path().join("comm")).unwrap_or_default();
         if comm.trim() == name {
             let status = std::fs::read_to_string(task.path().join("status")).unwrap_or_default();
             let n = status.lines().find_map(|l| l.strip_prefix("voluntary_ctxt_switches:"));
-            total += n.map_or(0, |n| n.trim().parse::<u64>().unwrap_or(0));
+            out.insert(task.file_name().to_string_lossy().into_owned(), n.map_or(0, |n| n.trim().parse().unwrap_or(0)));
         }
     }
-    total
+    out
 }
 
 #[test]
@@ -477,9 +478,12 @@ fn a_service_nobody_has_called_yet_costs_its_reader_no_wakeups() {
     std::thread::sleep(Duration::from_millis(500));
     let before = wakeups_of("cromd-replies");
     std::thread::sleep(Duration::from_secs(3));
-    let woke = wakeups_of("cromd-replies") - before;
-    // Its wait ends at most once a second (and when something changes): polling was 150.
-    assert!(woke <= 8, "the reader of replies woke {woke} times in 3 s");
+    let after = wakeups_of("cromd-replies");
+    // Each reader that lived through the 3 s: its wait ends at most once a second (and when
+    // something changes); polling was 150.
+    let woke: Vec<u64> = before.iter().filter_map(|(tid, b)| after.get(tid).map(|a| a.saturating_sub(*b))).collect();
+    assert!(!woke.is_empty(), "no reader of replies lived through the 3 s");
+    assert!(woke.iter().all(|w| *w <= 8), "readers of replies woke {woke:?} times in 3 s");
 }
 
 #[test]
