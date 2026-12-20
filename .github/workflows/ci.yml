@@ -10,6 +10,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# The distribution of ROS 2 of every job; a job names another one in its own env. (The shell of
+# the jobs is a template where braces are its own: $CROM_ROS, never with braces there.)
+env:
+  CROM_ROS: rolling
+
 # Every job runs in the official ROS 2 Rolling image (CROM_ROS names another distribution for
 # a job), dependencies from the package.xml files.
 # Packages are installed as root; builds and tests run as the unprivileged user `ci`, as a
@@ -17,7 +22,7 @@ concurrency:
 # which some tests check).
 defaults:
   run:
-    shell: runuser -u ci -- bash -c "export HOME=/home/ci PATH=/home/ci/.cargo/bin:$PATH && source /opt/ros/${CROM_ROS:-rolling}/setup.bash && bash -eo pipefail {0}"
+    shell: runuser -u ci -- bash -c "export HOME=/home/ci PATH=/home/ci/.cargo/bin:$PATH && source /opt/ros/$CROM_ROS/setup.bash && bash -eo pipefail {0}"
 
 jobs:
   colcon:
@@ -45,12 +50,12 @@ jobs:
         run: |
           # The image lags behind the repository: what rosdep adds must match what it has.
           apt-get update && apt-get upgrade -y --no-install-recommends
-          rosdep update --rosdistro ${CROM_ROS:-rolling}
-          rosdep install --from-paths . --ignore-src -y --rosdistro ${CROM_ROS:-rolling}
+          rosdep update --rosdistro $CROM_ROS
+          rosdep install --from-paths . --ignore-src -y --rosdistro $CROM_ROS
           # Rolling's rclpy needs a module of rosidl_generator_py 0.29 that the packages lack yet:
           # add that one file, pinned. Does nothing once the packages agree.
-          source /opt/ros/${CROM_ROS:-rolling}/setup.bash
-          if [ "${CROM_ROS:-rolling}" = rolling ] && ! python3 -c 'import rosidl_generator_py.interface_base_classes' 2>/dev/null; then
+          source /opt/ros/$CROM_ROS/setup.bash
+          if [ "$CROM_ROS" = rolling ] && ! python3 -c 'import rosidl_generator_py.interface_base_classes' 2>/dev/null; then
             d=$(python3 -c 'import os, rosidl_generator_py as m; print(os.path.dirname(m.__file__))')
             curl -sSfL -o "$d/interface_base_classes.py" \
               https://raw.githubusercontent.com/ros2/rosidl_python/0.29.0/rosidl_generator_py/rosidl_generator_py/interface_base_classes.py
