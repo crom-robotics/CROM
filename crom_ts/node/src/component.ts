@@ -142,6 +142,8 @@ const inFresh = lib.func('int crom_in_fresh(void *, int64_t, _Out_ bool *)');
 const inSetMaxAge = lib.func('int crom_in_set_max_age(void *, int64_t)');
 const inHasWriter = lib.func('bool crom_in_has_writer(void *)');
 const inWriters = lib.func('size_t crom_in_writers(void *)');
+const SampleFn = koffi.proto('void crom_sample_fn(const uint8_t *data, size_t len, const crom_sample_info_t *info, void *user)');
+const inDrain = lib.func('int crom_in_drain(void *, crom_sample_fn *, void *, _Out_ size_t *)');
 const inDestroy = lib.func('void crom_in_destroy(void *)');
 const outDestroy = lib.func('void crom_out_destroy(void *)');
 const inUpdated = lib.func('int crom_in_updated(void *, _Out_ bool *)');
@@ -370,6 +372,33 @@ export class Input<T = Message> {
   /** The newest message if it was not taken yet. */
   take(): T | undefined {
     return this.read(inTake);
+  }
+
+  /** The new value of every writer of the topic, oldest first, with where each comes from:
+   * none is lost when several publish between two reads. If one cannot be decoded, the
+   * others are still taken and the first failure is thrown at the end. */
+  drain(): [T, SampleInfo][] {
+    const handle = this.use();
+    const taken: [T, SampleInfo][] = [];
+    let failed: unknown = undefined;
+    // Called before crom_in_drain returns, in this thread.
+    const receive = koffi.register((data: unknown, len: number | bigint, info: unknown) => {
+      try {
+        const i = koffi.decode(info, SampleInfo) as Record<string, number | bigint>;
+        const sample = { seq: BigInt(i['seq']!), stampNs: BigInt(i['stamp_ns']!), writer: BigInt(i['writer']!) };
+        taken.push([this.codec.decode(copied(data, len as number)), sample]);
+      } catch (e) {
+        if (failed === undefined) failed = e ?? new Error('a value could not be taken');
+      }
+    }, koffi.pointer(SampleFn));
+    try {
+      check(inDrain(handle, receive, null, [0]));
+    } finally {
+      koffi.unregister(receive);
+    }
+    if (taken.length > 0) this.last = taken[taken.length - 1]![1];
+    if (failed !== undefined) throw failed;
+    return taken;
   }
 
   /** Like `get`, but only if the value is at most `maxAge` seconds old (see `age`) and still

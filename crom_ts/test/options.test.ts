@@ -256,3 +256,22 @@ test('an input that stays stale stops the run after the cycles it says', async (
   assert.equal(steps, 0);
   c.close();
 });
+
+test('drain takes the new value of every writer, oldest first, and nothing twice', () => {
+  const c = new Component('ts_drain');
+  const input = c.connectIn('/ts_drained', TEXT);
+  assert.deepEqual(input.drain(), []);
+  const a = c.connectOut('/ts_drained', TEXT);
+  const b = c.connectOut('/ts_drained', TEXT);
+  a.set({ data: 'from a' });
+  b.set({ data: 'from b' });
+  const taken = input.drain();
+  assert.deepEqual(taken.map(([m]) => m['data']), ['from a', 'from b']);
+  assert.notEqual(taken[0]![1].writer, taken[1]![1].writer);
+  assert(taken[0]![1].stampNs <= taken[1]![1].stampNs);
+  assert.deepEqual(input.info(), taken[1]![1], 'info is that of the last one');
+  assert.deepEqual(input.drain(), [], 'nothing twice');
+  b.set({ data: 'again b' });
+  assert.deepEqual(input.drain().map(([m]) => m['data']), ['again b']);
+  c.close();
+});

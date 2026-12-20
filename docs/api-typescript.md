@@ -54,6 +54,7 @@ older, every reader of CROM takes it as none ([features](features.md#messages-th
 |---|---|
 | `get()` | the latest value, or `undefined` if nothing was ever written (or it expired) |
 | `take()` | the newest value if it was not taken yet |
+| `drain()` | the new value of every writer, oldest first, as `[message, info]` pairs: none lost when several publish between two reads |
 | `updated()` | whether a value newer than the last one read is there |
 | `getFresh(maxAge)` | the value only if it is at most that many seconds old |
 | `age()` | how many seconds old the last value read is, by the clock of the domain |
