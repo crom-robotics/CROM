@@ -29,7 +29,7 @@ use crate::error::{Error, Result};
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// `CROM_SEAL=0` in a process: it neither seals what it writes nor asks for seals in what it
@@ -120,9 +120,7 @@ pub(crate) fn open(path: &Path, name: &str) -> Result<(File, Option<u32>)> {
     if !on() {
         return Ok((file, None));
     }
-    let target = std::fs::read_link(path).map_err(|_| Error::Corrupt("not the sealed memory of a process"))?;
-    let pid = writer_of(&target).ok_or(Error::Corrupt("not the sealed memory of a process"))?;
-    let made_for = std::fs::read_link(&target).map_err(|_| Error::Corrupt("not the sealed memory of a process"))?;
+    let (pid, made_for) = identify(path)?;
     let expected = format!("/memfd:{} (deleted)", shown(name));
     if made_for.as_os_str() != expected.as_str() {
         return Err(Error::Corrupt("the sealed memory of something else"));
@@ -133,6 +131,23 @@ pub(crate) fn open(path: &Path, name: &str) -> Result<(File, Option<u32>)> {
         return Err(Error::Corrupt("memory that is not sealed"));
     }
     Ok((file, Some(pid)))
+}
+
+// The process whose memory the link at `path` leads to, and what that memory was made for.
+// Its writer may end between the opening and this: then it is gone, not corrupt.
+fn identify(path: &Path) -> Result<(u32, PathBuf)> {
+    const NOT_SEALED: Error = Error::Corrupt("not the sealed memory of a process");
+    let target = match std::fs::read_link(path) {
+        Ok(target) => target,
+        Err(_) if std::fs::symlink_metadata(path).is_err() => return Err(Error::NotFound),
+        Err(_) => return Err(NOT_SEALED),
+    };
+    let pid = writer_of(&target).ok_or(NOT_SEALED)?;
+    match std::fs::read_link(&target) {
+        Ok(made_for) => Ok((pid, made_for)),
+        Err(_) if !Path::new(&format!("/proc/{pid}")).exists() => Err(Error::NotFound),
+        Err(_) => Err(NOT_SEALED),
+    }
 }
 
 // The process of a link `/proc/<pid>/fd/<n>`.
@@ -165,6 +180,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "reads links under /proc, which Miri does not emulate")]
+    fn a_writer_that_ended_after_the_opening_is_gone_not_corrupt() {
+        let d = dir("gone");
+        // The memory of a process that has ended: its link leads nowhere any more.
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        let link = d.join("gone");
+        std::os::unix::fs::symlink(format!("/proc/{dead}/fd/3"), &link).unwrap();
+        assert!(matches!(identify(&link), Err(Error::NotFound)));
+        // The link removed meanwhile: gone too.
+        assert!(matches!(identify(&d.join("removed")), Err(Error::NotFound)));
+        // A live process, but not one of its descriptors: that is not sealed memory.
+        let own = d.join("own");
+        std::os::unix::fs::symlink(format!("/proc/{}/fd/999999", std::process::id()), &own).unwrap();
+        assert!(matches!(identify(&own), Err(Error::Corrupt(_))));
+        // Not a link at all.
+        let plain = d.join("plain");
+        std::fs::write(&plain, b"x").unwrap();
+        assert!(matches!(identify(&plain), Err(Error::Corrupt(_))));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
