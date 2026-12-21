@@ -343,6 +343,7 @@ fn talker_relay_listener() -> Vec<Component> {
     ]
 }
 
+// Verifies TL-2.
 #[test]
 fn a_system_that_fits_together_has_nothing_to_say() {
     let found = check(&setup(talker_relay_listener()));
@@ -1083,6 +1084,7 @@ fn the_command_line_of_check() {
     assert!(matches!(crom_cli::parse(&["check".to_string()]), Ok(crom_cli::Command::Check(_))));
 }
 
+// Verifies TL-2.
 #[test]
 fn the_command_says_the_report_and_fails_on_errors() {
     let ws = Dir::new("cmd");

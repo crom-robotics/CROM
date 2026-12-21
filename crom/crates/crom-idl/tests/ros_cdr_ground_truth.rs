@@ -90,6 +90,7 @@ fn leaf<S: Source>(reg: &mut Registry<S>, base: &BaseType, v: &Value, out: &mut 
     }
 }
 
+// Verifies TL-1.
 #[test]
 fn codec_matches_ros_serialization() {
     let dirs = ShareDirs::from_env();

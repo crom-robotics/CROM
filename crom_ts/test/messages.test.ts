@@ -57,6 +57,7 @@ test('the fixtures are of types installed here', () => {
 
 const isMessageError = (e: unknown) => e instanceof CromError && e.status === Status.Message;
 
+// Verifies TL-1.
 test('every fixture survives the round trip, and every cut is an error', () => {
   const known = new Map();
   let checked = 0;

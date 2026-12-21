@@ -1,0 +1,40 @@
+# The tools of CROM whose output goes into a system or verifies it (TL-n), and the rules of
+# crom check (CK-n), each with the test that makes its error happen (D-138, IEC 61508-3 7.4.4).
+#
+# TL-n:
+#   name: "crom check"
+#   class: T2                  # T1 (no effect), T2 (may miss an error), T3 (its output runs)
+#   trust: "how confidence in it is had"
+#   code: ["crom/crates/crom-cli/src/check/mod.rs#check"]   # optional
+#   analysis: "why"            # optional: when no test can show it
+# CK-n:
+#   tool: [TL-2]
+#   finding: error             # error or warning
+#   text: "what it finds"
+#   code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+#
+# A test that makes the error of a rule happen says so: `// Verifies CK-1.`
+#
+# Checked by crom/crates/crom/tests/safety_trace.rs, which writes docs/safety-analysis.md.
+
+TL-1:
+  name: "crom generate"
+  class: T3
+  trust: "What it makes is verified against ROS 2 itself, independent of CROM: in every language the generated code decodes the bytes rclpy wrote to the values it put in, and encodes those values to those bytes (tools/gen_cdr_fixtures.py), and every type hash is the one ROS 2 generated; the Ada check is crom_ada/test/test_fixtures.adb."
+  code:
+    - "crom/crates/crom-idl/src/rust.rs#generate"
+    - "crom/crates/crom-idl/src/cpp.rs#generate_to_dir"
+    - "crom/crates/crom-idl/src/ts.rs#generate_all"
+    - "crom/crates/crom-idl/src/ada.rs#generate_to_dir"
+TL-2:
+  name: "crom check"
+  class: T2
+  trust: "Every rule it applies (CK-n) is shown by a test that makes its error happen in a system otherwise right, and a system without errors gives no finding."
+  code: ["crom/crates/crom-cli/src/check/mod.rs#check"]
+TL-3:
+  name: "crom deploy"
+  class: T3
+  trust: "What it puts on the robot is verified there: a release is signed, and the daemon checks its fingerprint each time it starts, refusing it with rigor (D-114)."
+  code:
+    - "crom/crates/crom-cli/src/deploy/mod.rs#sign_release"
+    - "crom/crates/crom-cli/src/deploy/mod.rs#run"

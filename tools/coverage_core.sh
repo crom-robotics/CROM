@@ -28,7 +28,7 @@ for line in sys.stdin:
 "$bin/llvm-profdata" merge -sparse "$prof"/*.profraw -o "$target/core.profdata"
 # Each test binary on its own: functions with one name in several of them (#[no_mangle], the
 # C interface) would otherwise be read from one binary only. The files of the core only.
-mapfile -t core < <(python3 -c "import sys; sys.path.insert(0, '$root/tools'); import coverage_core; print('\n'.join(coverage_core.CORE))")
+mapfile -t core < <(python3 -c "import sys; sys.path.insert(0, '$root/tools'); import coverage_core; print('\n'.join(coverage_core.CORE + coverage_core.INFORM))")
 sources=()
 for f in "${core[@]}"; do sources+=("$root/$f"); done
 : > "$target/branches.txt"

@@ -26,6 +26,7 @@ fn unhex(s: &str) -> Vec<u8> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
 }
 
+// Verifies TL-1.
 #[test]
 fn generated_code_matches_ros_for_every_fixture() {
     let mut registry = Registry::new(ShareDirs::from_env());
@@ -66,6 +67,7 @@ fn generated_code_matches_ros_for_every_fixture() {
     assert!(checked >= 700 && types.len() >= 250, "too few: {checked} cases over {} types", types.len());
 }
 
+// Verifies TL-1.
 #[test]
 fn everything_installed_was_generated_or_explicitly_skipped() {
     println!("generated {} types; skipped {:?}", crom_gentest::GENERATED.len(), crom_gentest::SKIPPED);

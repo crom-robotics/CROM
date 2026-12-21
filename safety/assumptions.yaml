@@ -33,3 +33,5 @@ AoU-8:
 AoU-9:
   text: "A program that uses the C interface directly keeps the contract of the header on its handles: none is used after it is destroyed, nor from two threads at once unless the header says it may be. The bindings of CROM keep it for their users."
   controls: [FM-46]
+AoU-10:
+  text: "The compilers that build a system (Rust, C++, Ada) are chosen and qualified by its integrator for its standard; CROM builds with stable Rust, without nightly features, so that a qualified compiler can be used."

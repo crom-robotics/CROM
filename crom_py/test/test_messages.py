@@ -72,6 +72,7 @@ def test_the_fixtures_are_of_types_installed_here():
         f'{len(MISSING)} of {len(types)} types missing or defined otherwise: {MISSING}'
 
 
+# Verifies TL-1.
 def test_every_fixture_survives_the_round_trip():
     checked, types = 0, set()
     # Every type of the fixtures has a class (wstring too, since D-128).

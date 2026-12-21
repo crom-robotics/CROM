@@ -41,6 +41,7 @@ fn check(anchor: &Path, release: &Path) -> (bool, String) {
     (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
+// Verifies TL-3.
 #[test]
 fn a_signed_release_is_what_runs_and_nothing_else() {
     if !has_openssl() {
@@ -89,6 +90,7 @@ fn a_signed_release_is_what_runs_and_nothing_else() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+// Verifies TL-3.
 #[test]
 fn cromd_checks_its_release_each_time_it_starts_and_with_rigor_refuses_to() {
     let plain = System::parse(BASE).unwrap();

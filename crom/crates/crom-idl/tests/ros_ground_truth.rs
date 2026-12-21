@@ -42,6 +42,7 @@ fn quoted(s: &str) -> &str {
     &s[a..b]
 }
 
+// Verifies TL-1.
 #[test]
 fn hashes_match_every_installed_ros_interface() {
     let dirs = ShareDirs::from_env();

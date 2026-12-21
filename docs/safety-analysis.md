@@ -227,6 +227,7 @@ tests, or an assumption of use that the integrator must make true.
 | AoU-7 | The system declares a safe mode that brings the robot to rest (for example a component that publishes zero velocity), and rules that lead to it. | H-6, UCA-12 |
 | AoU-8 | On the robot, components run under systemd as crom deploy writes their units, so that a process that dies or ends a stuck step is started again within its limits. | FM-31, FM-38 |
 | AoU-9 | A program that uses the C interface directly keeps the contract of the header on its handles: none is used after it is destroyed, nor from two threads at once unless the header says it may be. The bindings of CROM keep it for their users. | FM-46 |
+| AoU-10 | The compilers that build a system (Rust, C++, Ada) are chosen and qualified by its integrator for its standard; CROM builds with stable Rust, without nightly features, so that a qualified compiler can be used. |  |
 
 ## Coverage exceptions
 
@@ -347,3 +348,15 @@ tests, or an assumption of use that the integrator must make true.
 | CE-113 | `crom/crates/crom-sys/src/observe.rs` | `cycles: if built.cycles.is_empty() { std::ptr::null() } else { built.cycles.as_ptr() },` | true | defensive: A component is seen by the status page of a cycle of its own: it has at least one. |  |
 | CE-114 | `crom/crates/crom/src/run.rs` | `return Ok(self.finish(if finalized { Stop::Finalized } else { Stop::Together }));` | true | interleaving: An activity that sees the run end together before or after its component is finalized: either order is right. | `crom/crates/crom/tests/activities.rs::shutting_the_component_down_ends_every_activity` |
 | CE-115 | `crom/crates/crom-sys/src/lib.rs` | `while owned.inner.report().is_none() && std::time::Instant::now() < deadline {` | false | interleaving: A bridge destroyed while its caller keeps its cycle from coming back for five seconds. | `crom/crates/crom-sys/tests/bridge.rs::a_managed_bridge_answers_its_transitions_and_ends_when_destroyed_running` |
+
+## Tools
+
+| Id | Tool | Class | How it is trusted | Shown by |
+|---|---|---|---|---|
+| TL-1 | `crom generate` | T3 | What it makes is verified against ROS 2 itself, independent of CROM: in every language the generated code decodes the bytes rclpy wrote to the values it put in, and encodes those values to those bytes (tools/gen_cdr_fixtures.py), and every type hash is the one ROS 2 generated; the Ada check is crom_ada/test/test_fixtures.adb. | `codec_matches_ros_serialization` (crom/crates/crom-idl/tests/ros_cdr_ground_truth.rs)<br>`hashes_match_every_installed_ros_interface` (crom/crates/crom-idl/tests/ros_ground_truth.rs)<br>`generated_code_matches_ros_for_every_fixture` (crom/gentest/tests/fixtures.rs)<br>`everything_installed_was_generated_or_explicitly_skipped` (crom/gentest/tests/fixtures.rs)<br>`Fixtures.generated_code_matches_ros_for_every_fixture` (crom_cpp/test/test_fixtures.cpp)<br>`test_every_fixture_survives_the_round_trip` (crom_py/test/test_messages.py)<br>`every fixture survives the round trip, and every cut is an error` (crom_ts/test/messages.test.ts) |
+| TL-2 | `crom check` | T2 | Every rule it applies (CK-n) is shown by a test that makes its error happen in a system otherwise right, and a system without errors gives no finding. | `a_system_that_fits_together_has_nothing_to_say` (crom/crates/crom-cli/tests/check.rs)<br>`the_command_says_the_report_and_fails_on_errors` (crom/crates/crom-cli/tests/check.rs) |
+| TL-3 | `crom deploy` | T3 | What it puts on the robot is verified there: a release is signed, and the daemon checks its fingerprint each time it starts, refusing it with rigor (D-114). | `a_signed_release_is_what_runs_and_nothing_else` (crom/crates/crom-cli/tests/supply.rs)<br>`cromd_checks_its_release_each_time_it_starts_and_with_rigor_refuses_to` (crom/crates/crom-cli/tests/supply.rs) |
+
+## Rules of crom check
+
+None yet.

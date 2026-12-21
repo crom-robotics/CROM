@@ -24,13 +24,17 @@ use std::path::{Path, PathBuf};
 
 // The files of `safety/`, the kinds each one holds and the fields of each kind
 // (required, optional).
-const FILES: [(&str, &[&str]); 5] = [
+const FILES: [(&str, &[&str]); 6] = [
     ("hazards.yaml", &["H", "UCA"]),
     ("fmea.yaml", &["FM"]),
     ("requirements.yaml", &["SR"]),
     ("assumptions.yaml", &["AoU"]),
     ("coverage_exceptions.yaml", &["CE"]),
+    ("tools.yaml", &["TL", "CK"]),
 ];
+
+// What a test may say it verifies: requirements, tools and the rules of a tool (D-138).
+const VERIFIED: [&str; 3] = ["SR", "TL", "CK"];
 
 // Why a branch of the safety core may stay without a test that takes it (CE-n).
 const EXCEPTION_KINDS: [&str; 4] = ["interleaving", "system", "defensive", "outside"];
@@ -43,6 +47,8 @@ fn fields(kind: &str) -> (&'static [&'static str], &'static [&'static str]) {
         "SR" => (&["text", "controls", "code"], &["from", "analysis"]),
         "AoU" => (&["text"], &["controls"]),
         "CE" => (&["file", "condition", "never", "kind", "reason"], &["shown_by"]),
+        "TL" => (&["name", "class", "trust"], &["code", "analysis"]),
+        "CK" => (&["tool", "finding", "text", "code"], &[]),
         _ => unreachable!("{kind}"),
     }
 }
@@ -53,6 +59,7 @@ fn may_cite(kind: &str, field: &str) -> &'static [&'static str] {
         ("UCA", "hazards") => &["H"],
         ("FM", "hazards") => &["H", "UCA"],
         ("SR" | "AoU", "controls") => &["H", "UCA", "FM"],
+        ("CK", "tool") => &["TL"],
         _ => &[],
     }
 }
@@ -186,16 +193,25 @@ impl Evidence {
             if item.kind == "CE" {
                 errors.extend(exception_errors(root, &id, item));
             }
-            if item.kind == "SR" {
+            if VERIFIED.contains(&item.kind) {
                 for code in item.list("code") {
                     if let Err(e) = code_is_there(root, code) {
                         errors.push(format!("{id}.code: {e}"));
                     }
                 }
                 let tested = self.tags.iter().any(|t| t.ids.contains(&id));
-                if !tested && item.text("analysis").is_empty() {
+                // A rule of a tool is shown by a test that makes its error happen, never argued.
+                if !tested && item.kind == "CK" {
+                    errors.push(format!("{id} is shown by no test that makes its error happen (`// Verifies {id}.`)"));
+                } else if !tested && item.text("analysis").is_empty() {
                     errors.push(format!("{id} is verified by no test (`// Verifies {id}.`) and has no analysis"));
                 }
+            }
+            if item.kind == "TL" && !["T1", "T2", "T3"].contains(&item.text("class")) {
+                errors.push(format!("{id}.class is T1, T2 or T3 (IEC 61508-3), not '{}'", item.text("class")));
+            }
+            if item.kind == "CK" && !["error", "warning"].contains(&item.text("finding")) {
+                errors.push(format!("{id}.finding is error or warning, not '{}'", item.text("finding")));
             }
         }
         for (key, item) in &self.items {
@@ -209,8 +225,11 @@ impl Evidence {
             }
         }
         for tag in &self.tags {
-            for id in tag.ids.iter().filter(|id| !self.has(id, &["SR"])) {
-                errors.push(format!("{}:{} says it verifies {id}, which is not a requirement", tag.file, tag.line));
+            for id in tag.ids.iter().filter(|id| !self.has(id, &VERIFIED)) {
+                errors.push(format!(
+                    "{}:{} says it verifies {id}, which is not a requirement, tool or rule",
+                    tag.file, tag.line
+                ));
             }
         }
         errors
@@ -319,6 +338,37 @@ impl Evidence {
                 ]
             },
         );
+        let verified = |id: &str, i: &Item| {
+            let mut v: Vec<String> = self
+                .tags
+                .iter()
+                .filter(|t| t.ids.iter().any(|x| x == id))
+                .map(|t| format!("`{}` ({})", t.test, t.file))
+                .collect();
+            if !i.text("analysis").is_empty() {
+                v.push(format!("Analysis: {}", i.text("analysis")));
+            }
+            v.join("<br>")
+        };
+        table(&mut d, "Tools", "TL", &["Id", "Tool", "Class", "How it is trusted", "Shown by"], &|id, i| {
+            vec![
+                id.into(),
+                format!("`{}`", i.text("name")),
+                i.text("class").into(),
+                i.text("trust").into(),
+                verified(id, i),
+            ]
+        });
+        table(
+            &mut d,
+            "Rules of crom check",
+            "CK",
+            &["Id", "Finding", "What it finds", "Code", "Shown by"],
+            &|id, i| {
+                let code: Vec<String> = i.list("code").iter().map(|c| format!("`{c}`")).collect();
+                vec![id.into(), i.text("finding").into(), i.text("text").into(), code.join("<br>"), verified(id, i)]
+            },
+        );
         d
     }
 }
@@ -388,8 +438,11 @@ fn tags_in(file: &str, text: &str) -> Result<Vec<Tag>, String> {
             return Err(format!("{file}:{}: write 'Verifies SR-1, SR-2.'", at + 1));
         };
         let ids: Vec<String> = list.split(", ").map(str::to_string).collect();
-        if ids.iter().any(|id| id_of(id, &["SR"]).is_none()) {
-            return Err(format!("{file}:{}: '{list}' is not a list of requirements (SR-n)", at + 1));
+        if ids.iter().any(|id| id_of(id, &VERIFIED).is_none()) {
+            return Err(format!(
+                "{file}:{}: '{list}' is not a list of requirements (SR-n), tools (TL-n) or rules (CK-n)",
+                at + 1
+            ));
         }
         let test = lines[at + 1..].iter().take(6).find_map(|l| test_name(l));
         let Some(test) = test else {
@@ -561,7 +614,10 @@ fn what_goes_wrong_and_is_controlled_by_nothing_is_a_gap() {
     let errors = e.check(&repository());
     assert!(errors.iter().any(|x| x == "UCA-1 is controlled by no requirement and no assumption of use"), "{errors:?}");
     assert!(errors.iter().any(|x| x == "FM-1 is controlled by no requirement and no assumption of use"), "{errors:?}");
-    assert!(errors.iter().any(|x| x.contains("says it verifies SR-1, which is not a requirement")), "{errors:?}");
+    assert!(
+        errors.iter().any(|x| x.contains("says it verifies SR-1, which is not a requirement, tool or rule")),
+        "{errors:?}"
+    );
     // An assumption of use controls as a requirement does.
     let aou = "AoU-1:\n  text: \"the integrator declares freshness\"\n  controls: [UCA-1, FM-1]\n";
     e.read("assumptions.yaml", &["AoU"], aou).unwrap();
@@ -669,9 +725,12 @@ fn tests_say_what_they_verify_in_every_language() {
     assert_eq!(tags("// Verifies SR-1\nfn x() {}\n"), Err("f:1: write 'Verifies SR-1, SR-2.'".into()));
     assert_eq!(
         tags("// Verifies SR-1,SR-2.\nfn x() {}\n"),
-        Err("f:1: 'SR-1,SR-2' is not a list of requirements (SR-n)".into())
+        Err("f:1: 'SR-1,SR-2' is not a list of requirements (SR-n), tools (TL-n) or rules (CK-n)".into())
     );
-    assert_eq!(tags("// Verifies H-1.\nfn x() {}\n"), Err("f:1: 'H-1' is not a list of requirements (SR-n)".into()));
+    assert_eq!(
+        tags("// Verifies H-1.\nfn x() {}\n"),
+        Err("f:1: 'H-1' is not a list of requirements (SR-n), tools (TL-n) or rules (CK-n)".into())
+    );
     assert_eq!(
         tags("// Verifies SR-1.\n\n\n\n\n\n\nfn too_far() {}\n"),
         Err("f:1: 'Verifies' is not right above a test".into())
@@ -722,6 +781,38 @@ fn a_coverage_exception_names_what_is_there_and_why() {
         format!("CE-3.shown_by: no test '{me}::not_a_test' (path::name)"),
     ] {
         assert!(errors.contains(&expected), "missing '{expected}' in {errors:?}");
+    }
+}
+
+#[test]
+fn a_tool_and_its_rules_are_of_a_class_and_shown_by_tests() {
+    let me = "crom/crates/crom/tests/safety_trace.rs";
+    let mut e = complete();
+    let tools = format!(
+        "TL-1:\n  name: crom check\n  class: T2\n  trust: \"each rule shown\"\n  analysis: \"a\"\n\
+         CK-1:\n  tool: [TL-1]\n  finding: error\n  text: \"two writers\"\n  code: [\"{me}#tags_in\"]\n"
+    );
+    e.read("tools.yaml", &["TL", "CK"], &tools).unwrap();
+    // A rule is never argued: without a test that makes its error happen, a gap.
+    assert_eq!(
+        e.check(&repository()),
+        vec!["CK-1 is shown by no test that makes its error happen (`// Verifies CK-1.`)"]
+    );
+    e.tags.extend(tags_in("c.rs", "// Verifies CK-1.\n#[test]\nfn two_writers_are_found() {}\n").unwrap());
+    assert_eq!(e.check(&repository()), Vec::<String>::new());
+    let d = e.document();
+    assert!(d.contains("| TL-1 | `crom check` | T2 | each rule shown | Analysis: a |"), "{d}");
+    assert!(d.contains("| CK-1 | error | two writers |"), "{d}");
+    let wrong = "TL-1:\n  name: x\n  class: T4\n  trust: t\n  analysis: a\nCK-1:\n  tool: [TL-9]\n  finding: maybe\n  text: t\n  code: [\"nowhere.rs#x\"]\n";
+    e.read("tools.yaml", &["TL", "CK"], wrong).unwrap();
+    let errors = e.check(&repository());
+    for expected in [
+        "TL-1.class is T1, T2 or T3 (IEC 61508-3), not 'T4'",
+        "CK-1.finding is error or warning, not 'maybe'",
+        "CK-1.tool cites TL-9, which is not a TL there is",
+        "CK-1.code: nowhere.rs: No such file or directory (os error 2)",
+    ] {
+        assert!(errors.iter().any(|x| x == expected), "missing '{expected}' in {errors:?}");
     }
 }
 

@@ -59,6 +59,7 @@ std::vector<Fixture> fixtures()
 
 }  // namespace
 
+// Verifies TL-1.
 TEST(Fixtures, generated_code_matches_ros_for_every_fixture)
 {
   const std::vector<Fixture> all = fixtures();

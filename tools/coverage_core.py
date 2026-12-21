@@ -41,6 +41,15 @@ CORE = [
 ]
 
 
+# The tools (D-138), measured for information only: their output is verified, not their code.
+INFORM = [
+    f'crom/crates/crom-cli/src/check/{m}.rs' for m in ['mod', 'collect', 'live', 'modes', 'resources', 'schedule', 'timing']
+] + [
+    f'crom/crates/crom-idl/src/{m}.rs'
+    for m in ['ada', 'cdr', 'cpp', 'describe', 'lib', 'parse', 'registry', 'rust', 'spec', 'ts', 'typedesc']
+]
+
+
 def exceptions(path):
     """The coverage exceptions: id -> fields, as the safety files write them."""
     found, current = {}, None
@@ -70,6 +79,25 @@ def test_lines(lines):
             if depth == 0 and '}' in line:
                 inside = False
     return found
+
+
+def taken_of(show, root, files):
+    """Every branch of `files`, joined over every instantiation: (taken true, taken false)."""
+    taken = collections.defaultdict(lambda: [False, False])
+    current = None
+    for line in Path(show).read_text(errors='replace').splitlines():
+        m = re.match(r'^(/\S+\.rs):$', line.strip())
+        if m:
+            current = m.group(1)
+            continue
+        m = re.search(r'Branch \((\d+):(\d+)\): \[True: ([^,]+), False: ([^\]]+)\]', line)
+        if m and current:
+            rel = str(Path(current).resolve().relative_to(root.resolve()))
+            if rel in files:
+                key = (rel, int(m.group(1)), int(m.group(2)))
+                taken[key][0] |= m.group(3).strip() != '0'
+                taken[key][1] |= m.group(4).strip() != '0'
+    return taken
 
 
 def gaps(show, root):
@@ -120,6 +148,11 @@ def main():
     for i in sorted(set(unused) - set(stale)):
         print(f'{i} ({known[i].get("kind")}) was taken this time')
     print(f'{len(unexcused)} branches of the core not covered; {len(used)} exceptions used, {len(stale)} stale')
+    tools = taken_of(show, root, INFORM)
+    if tools:
+        both = sum(1 for t, f in tools.values() if t and f)
+        print(f'tools, for information: {both} of {len(tools)} branches taken both ways '
+              f'({100 * both / len(tools):.1f} %)')
     return 1 if unexcused or stale else 0
 
 
