@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const MS: Duration = Duration::from_millis(1);
+const SECOND: Duration = Duration::from_secs(1);
 
 struct TestDomain {
     dir: PathBuf,
@@ -86,6 +87,7 @@ fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
     }
 }
 
+// Verifies SR-26.
 #[test]
 fn reactions_that_make_no_sense_are_refused() {
     let t = TestDomain::new();
@@ -104,6 +106,7 @@ fn reactions_that_make_no_sense_are_refused() {
     }
 }
 
+// Verifies SR-26.
 #[test]
 fn a_cycle_that_keeps_missing_its_deadline_stops_when_asked() {
     let t = TestDomain::new();
@@ -125,6 +128,7 @@ fn a_cycle_that_keeps_missing_its_deadline_stops_when_asked() {
     assert!(report.deadline_misses >= 2);
 }
 
+// Verifies SR-26.
 #[test]
 fn misses_out_of_the_window_do_not_count() {
     let t = TestDomain::new();
@@ -144,6 +148,7 @@ fn misses_out_of_the_window_do_not_count() {
     assert!(report.deadline_misses >= 5, "{report:?}");
 }
 
+// Verifies SR-26.
 #[test]
 fn a_cycle_deactivated_by_its_misses_says_why_and_works_again_when_activated() {
     let t = TestDomain::new();
@@ -184,6 +189,7 @@ fn a_cycle_deactivated_by_its_misses_says_why_and_works_again_when_activated() {
     assert_eq!(runner.join().unwrap().unwrap().stop, Stop::Finalized);
 }
 
+// Verifies SR-26.
 #[test]
 fn a_fault_runs_the_error_processing_of_ros_2_recovered_or_not() {
     for recovers in [true, false] {
@@ -236,6 +242,7 @@ fn a_fault_runs_the_error_processing_of_ros_2_recovered_or_not() {
     }
 }
 
+// Verifies SR-26.
 #[test]
 fn an_input_that_keeps_being_stale_reacts_with_its_name() {
     let t = TestDomain::new();
@@ -266,6 +273,7 @@ fn program() {
         Ok("slow") => slow_program(),
         Ok("stale") => stale_program(),
         Ok("missing") => missing_program(),
+        Ok("daemon") => daemon_program(),
         _ => {}
     }
 }
@@ -282,6 +290,29 @@ fn stale_program() {
     let report = c.run(every(2).on_stale(Miss::Warn, 3).max_cycles(30), &mut scan, |_, _| Ok(())).unwrap();
     assert_eq!(report.stop, Stop::MaxCycles, "a warning only: it goes on");
     assert_eq!(report.held, 30);
+}
+
+// A daemon that beats, falls silent for two and a half seconds and beats again, under a cycle that
+// only warns.
+fn daemon_program() {
+    let t = TestDomain::new();
+    let mut c = t.component("watcher");
+    let watch = Arc::new(crom_shm::lifeline::Watch::create(&t.dir).unwrap());
+    let beats = watch.clone();
+    let beater = std::thread::spawn(move || {
+        let started = Instant::now();
+        while started.elapsed() < 5 * SECOND {
+            let silent = (300 * MS..2800 * MS).contains(&started.elapsed());
+            if !silent {
+                beats.beat();
+            }
+            std::thread::sleep(50 * MS);
+        }
+    });
+    let schedule = every(10).on_daemon_lost(Miss::Warn, 500 * MS).max_cycles(420);
+    let report = c.run(schedule, (), |_, ()| Ok(())).unwrap();
+    assert_eq!(report.stop, Stop::MaxCycles, "a warning only: it goes on");
+    beater.join().unwrap();
 }
 
 fn missing_program() {
@@ -308,6 +339,25 @@ fn slow_program() {
     assert_eq!(report.stop, Stop::MaxCycles, "nothing declared: it goes on");
 }
 
+// Verifies SR-33.
+#[test]
+fn a_daemon_that_goes_is_said_once_and_so_is_its_return() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "program", "--nocapture", "--test-threads", "1", "--quiet"])
+        .env("CROM_TEST_PROGRAM", "daemon")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let err = String::from_utf8_lossy(&out.stderr);
+    let gone: Vec<&str> = err.lines().filter(|l| l.contains("the daemon of the domain is gone for")).collect();
+    let back: Vec<&str> = err.lines().filter(|l| l.contains("the daemon of the domain is back")).collect();
+    assert_eq!((gone.len(), back.len()), (1, 1), "{err}");
+    assert!(gone[0].starts_with("[WARN] [") && gone[0].contains("[/watcher]"), "{}", gone[0]);
+    let (at_gone, at_back) = (err.find(gone[0]).unwrap(), err.find(back[0]).unwrap());
+    assert!(at_gone < at_back, "gone, then back: {err}");
+}
+
+// Verifies SR-26.
 #[test]
 fn with_nothing_declared_a_missed_deadline_is_only_said_and_not_too_often() {
     let out = Command::new(std::env::current_exe().unwrap())
@@ -323,6 +373,7 @@ fn with_nothing_declared_a_missed_deadline_is_only_said_and_not_too_often() {
     assert!(warnings[0].contains("[/slow]: 1 cycle(s) over their deadline of 5ms (the worst took "), "{}", warnings[0]);
 }
 
+// Verifies SR-26.
 #[test]
 fn a_stale_input_with_a_warning_declared_is_said_once_with_its_name() {
     let out = Command::new(std::env::current_exe().unwrap())
@@ -338,6 +389,7 @@ fn a_stale_input_with_a_warning_declared_is_said_once_with_its_name() {
     assert!(warnings[0].contains("[/planner]: stale /scan: 3 cycle(s) in a row without fresh data"), "{}", warnings[0]);
 }
 
+// Verifies SR-25.
 #[test]
 fn an_input_that_never_had_data_is_named_too() {
     let out = Command::new(std::env::current_exe().unwrap())

@@ -1116,6 +1116,7 @@ mod tests {
         assert_eq!((t.initial.as_str(), t.safe.as_str(), t.within), ("a", "b", WITHIN));
     }
 
+    // Verifies SR-34.
     #[test]
     fn a_table_that_does_not_hold_together_says_why() {
         let bad = |text: &str, says: &str| {
@@ -1145,6 +1146,7 @@ mod tests {
 
     // Where a failed change goes (D-121): its fallback, or the safe mode; and the time the
     // rules wait after a change, kept.
+    // Verifies SR-34.
     #[test]
     fn a_failed_change_goes_to_the_fallback_or_to_the_safe_mode() {
         let mut t = table();
@@ -1162,6 +1164,7 @@ mod tests {
         assert_eq!((t.fallback_of("a"), t.settle), ("b", Duration::ZERO));
     }
 
+    // Verifies SR-34.
     #[test]
     fn a_change_deactivates_first_in_reverse_and_activates_in_order() {
         let t = table();

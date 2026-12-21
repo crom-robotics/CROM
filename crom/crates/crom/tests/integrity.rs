@@ -145,6 +145,7 @@ fn what_its_writer_signed_is_read_as_any_message() {
     assert_eq!(plain.latest().unwrap().map(|(b, _)| read_num(b)), Some(51));
 }
 
+// Verifies SR-12.
 #[test]
 fn a_writer_that_does_not_sign_is_not_read() {
     let t = TestDomain::new();
@@ -167,6 +168,7 @@ fn a_writer_that_does_not_sign_is_not_read() {
     assert_eq!(input.refused(), 2);
 }
 
+// Verifies SR-12.
 #[test]
 fn a_message_corrupted_on_its_way_is_refused_never_decoded() {
     let t = TestDomain::new();
@@ -199,6 +201,7 @@ fn a_message_corrupted_on_its_way_is_refused_never_decoded() {
     assert_eq!(input.refused(), 2);
 }
 
+// Verifies SR-12, SR-25.
 #[test]
 fn a_byte_changed_in_shared_memory_is_refused() {
     let t = TestDomain::new();
@@ -217,6 +220,7 @@ fn a_byte_changed_in_shared_memory_is_refused() {
     assert_eq!(info.readers.iter().map(|r| r.rejected).sum::<u64>(), 1);
 }
 
+// Verifies SR-12.
 #[test]
 fn a_message_of_another_topic_is_refused() {
     let t = TestDomain::new();
@@ -246,6 +250,7 @@ fn a_message_of_another_topic_is_refused() {
     assert_eq!(take(&mut input), Some(7));
 }
 
+// Verifies SR-12.
 #[test]
 fn a_number_that_goes_back_is_refused() {
     let t = TestDomain::new();
@@ -280,6 +285,7 @@ fn a_number_that_goes_back_is_refused() {
     assert_eq!(input.refused(), 1);
 }
 
+// Verifies SR-12.
 #[test]
 fn a_drain_skips_what_does_not_match_and_keeps_the_rest() {
     let t = TestDomain::new();
@@ -305,6 +311,7 @@ fn a_drain_skips_what_does_not_match_and_keeps_the_rest() {
     assert_eq!(input.refused(), 3);
 }
 
+// Verifies SR-12.
 #[test]
 fn a_topic_declared_in_the_domain_is_signed_without_a_word_in_the_code() {
     let t = TestDomain::new();

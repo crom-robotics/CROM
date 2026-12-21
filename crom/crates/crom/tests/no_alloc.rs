@@ -105,6 +105,7 @@ fn component(dir: &str, name: &str) -> Component<MemorySource> {
     Component::builder(name).domain(domain).interfaces(source).build().unwrap()
 }
 
+// Verifies SR-30.
 #[test]
 fn reading_and_writing_do_not_allocate() {
     let dir = format!("/dev/shm/crom-noalloc-{}-io", std::process::id());
@@ -148,6 +149,7 @@ fn reading_and_writing_do_not_allocate() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Verifies SR-30.
 #[test]
 fn the_cycles_of_a_component_do_not_allocate() {
     let dir = format!("/dev/shm/crom-noalloc-{}-cycle", std::process::id());
@@ -200,6 +202,7 @@ fn the_cycles_of_a_component_do_not_allocate() {
 
 // Saying that a cycle missed its deadline, or that an input keeps being stale, is done when
 // the machine is already struggling: it must not allocate either.
+// Verifies SR-30.
 #[test]
 fn saying_a_missed_deadline_or_a_stale_input_does_not_allocate() {
     let dir = format!("/dev/shm/crom-noalloc-{}-said", std::process::id());
@@ -239,6 +242,7 @@ fn saying_a_missed_deadline_or_a_stale_input_does_not_allocate() {
 
 // Messages with strings and sequences: once what the input keeps is large enough, reading
 // them reuses it (D-47).
+// Verifies SR-30.
 #[test]
 fn reading_messages_with_strings_and_sequences_does_not_allocate() {
     use crom::testing::msg::sensor::{Header, Image, PointCloud2, PointField, Time};
@@ -313,6 +317,7 @@ fn reading_messages_with_strings_and_sequences_does_not_allocate() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Verifies SR-30.
 #[test]
 fn shared_states_and_mailboxes_do_not_allocate_once_warm() {
     let shared = crom::Shared::with_capacity("/state", Reading { count: 0, value: 0.0 }, 64).unwrap();
@@ -354,6 +359,7 @@ fn a_guarded_state_does_not_allocate() {
     assert_eq!(n, 0, "allocations in with()");
 }
 
+// Verifies SR-30.
 #[test]
 fn waiting_for_data_does_not_allocate() {
     let dir = format!("/dev/shm/crom-noalloc-{}-wait", std::process::id());

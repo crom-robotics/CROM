@@ -159,3 +159,87 @@ FM-25:
   effect: "A reader misses a new writer, or keeps one that left."
   detection: "The epoch of the domain moves with every slot made or closed; readers look at it on each read and sleep on it."
   hazards: [UCA-5]
+FM-26:
+  module: "crom/io"
+  failure: "The writer of an input stops or slows down: its value gets older than the input accepts."
+  effect: "A step would act on an old value."
+  detection: "Checked at the start of every cycle against max_age: the step is not run, the cycle is held and counted, and on_stale reacts."
+  hazards: [UCA-9]
+FM-27:
+  module: "crom/io"
+  failure: "A sample that fails its integrity check arrives."
+  effect: "A damaged value would reach the step."
+  detection: "Refused when the snapshot is taken, counted, never decoded; it refreshes nothing, so freshness reacts if it goes on."
+  hazards: [UCA-3, UCA-9]
+FM-28:
+  module: "crom/io"
+  failure: "A sample cannot be decoded."
+  effect: "A step would see a half-decoded value."
+  detection: "Decoded into a spare value and taken only if decoding succeeded; the error is said by the cycle that reads it."
+  hazards: [UCA-3]
+FM-29:
+  module: "crom/io"
+  failure: "An input would change while a step runs."
+  effect: "The step computes with values of two instants."
+  detection: "None needed: the inputs are fixed at the start of each cycle (the snapshot)."
+  hazards: [UCA-15]
+FM-30:
+  module: "crom/run"
+  failure: "A step takes longer than its deadline, or a cycle starts late."
+  effect: "The control loop misses its time."
+  detection: "Checked when the step ends with the monotonic clock: counted, said, and on_miss reacts after its count within its window."
+  hazards: [UCA-10]
+FM-31:
+  module: "crom/watch"
+  failure: "A step never ends (an endless loop, a call that never returns)."
+  effect: "No deadline is ever checked and no transition can be made."
+  detection: "The watcher of the process sees it past its threshold, says it with the cause in the status page, and with on_stuck exit ends the process."
+  hazards: [UCA-10, UCA-11]
+FM-32:
+  module: "crom/run"
+  failure: "The bookkeeping between cycles does not fit in the waits."
+  effect: "An input never finds a new writer, or never learns one died."
+  detection: "Done at least once a second even when it does not fit: one late cycle, counted, instead of a blind input."
+  hazards: [UCA-4, UCA-5]
+FM-33:
+  module: "crom/run"
+  failure: "A port of a real-time cycle would grow, map memory or find writers inside a step."
+  effect: "The step takes a time that depends on the machine."
+  detection: "Ports are made fixed before the real-time regime; one that cannot be (an unbounded type without capacity) stops the run before it starts; writers are found only between cycles."
+  hazards: [UCA-8]
+FM-34:
+  module: "crom/run"
+  failure: "The daemon of the domain dies or hangs."
+  effect: "Modes, restarts and the network stop, while components go on."
+  detection: "Every cycle reads the beat of the daemon without a system call and reacts as declared (on_daemon_lost) after the time given."
+  hazards: [UCA-11]
+FM-35:
+  module: "crom/modes"
+  failure: "A step of a change of mode fails: a transition or a parameter refused, the time of the change spent."
+  effect: "The system would stay between two modes."
+  detection: "The change goes to the fallback of the mode asked and down to the safe mode, and says why; what is reached and what is missing is always shown."
+  hazards: [UCA-12]
+FM-36:
+  module: "crom/manage"
+  failure: "A transition asked during a change of mode is still under way when the change times out."
+  effect: "It could be done after the safe mode and undo it."
+  detection: "Each transition is withdrawn, and then never done, or known to be under way, and the change to safe waits for it."
+  hazards: [UCA-13]
+FM-37:
+  module: "crom/modes"
+  failure: "A rule takes the system to a less safe mode, or rules make it go back and forth."
+  effect: "The system leaves its safe mode, or never settles."
+  detection: "Prevented: rules only go to safer modes, going up is only on request, and rules wait for the system to settle after a change; checked by crom check."
+  hazards: [H-6]
+FM-38:
+  module: "crom/supervise"
+  failure: "A component falls again and again, or its process does not come back."
+  effect: "It is put back for ever, or it is gone and nobody says so."
+  detection: "A bounded number of restarts in a window; then, or after its grace without coming back, it is lost, said, and the lost rule of the modes fires."
+  hazards: [UCA-14]
+FM-39:
+  module: "crom/run"
+  failure: "The code of a transition fails or panics."
+  effect: "The component would be taken for one that moved, or that only refused."
+  detection: "The failure is answered as such (not as a refusal), the run ends, and managers report that its code failed."
+  hazards: [UCA-11]

@@ -106,6 +106,7 @@ mod tests {
         }
     }
 
+    // Verifies SR-5.
     #[test]
     fn the_shorter_of_the_code_and_the_system_holds() {
         let ms = Duration::from_millis;

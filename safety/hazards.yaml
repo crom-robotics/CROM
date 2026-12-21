@@ -43,3 +43,27 @@ UCA-7:
 UCA-8:
   text: "The data path of a real-time step takes a time that depends on the rest of the machine: memory reserved, the kernel entered, a lock held by a thread of lower priority."
   hazards: [H-4]
+H-6:
+  text: "The robot is not brought to its declared safe state when a fault calls for it, or does not stay there."
+
+UCA-9:
+  text: "The cycle runs a step with an input that breaks its freshness contract: no value, or one older than it accepts."
+  hazards: [H-1]
+UCA-10:
+  text: "A step starts late, takes longer than its deadline or never ends, and nobody is told."
+  hazards: [H-4]
+UCA-11:
+  text: "A fault that was detected (stale input, missed deadlines, a stuck step, a lost writer, a lost daemon, a failed transition) gets no reaction, or not the one declared, or too late."
+  hazards: [H-3, H-6]
+UCA-12:
+  text: "A change of mode is left half done, or one that fails does not end in a declared mode on the way to the safe one."
+  hazards: [H-6]
+UCA-13:
+  text: "Something asked during a change of mode is done after the safe mode was reached, and undoes it."
+  hazards: [H-6]
+UCA-14:
+  text: "A component that keeps falling is put back for ever, or one that cannot be put back is not said lost, so the modes do not react."
+  hazards: [H-3, H-6]
+UCA-15:
+  text: "An input changes in the middle of a step: the step computes with values of two instants."
+  hazards: [H-2]

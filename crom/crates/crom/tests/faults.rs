@@ -215,6 +215,7 @@ fn steps_of_a_component_take_longer_and_a_transition_from_outside_is_refused() {
     assert!(shut.is_ok(), "shutdown is not refused: {shut:?}");
 }
 
+// Verifies SR-28.
 #[test]
 fn a_step_that_stalls_is_seen_stuck() {
     let t = TestDomain::new();

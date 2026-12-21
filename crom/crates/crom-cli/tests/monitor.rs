@@ -803,6 +803,7 @@ fn a_component_that_only_runs_cycles_is_listed() {
     assert_eq!(thread.join().unwrap().stop, crom::Stop::Step);
 }
 
+// Verifies SR-38.
 #[test]
 fn the_life_cycle_of_a_component_is_seen_and_changed_from_outside() {
     use crom::{Error, Event, Schedule, State, Transition};
@@ -1147,6 +1148,7 @@ fn why_says_when_the_access_rules_keep_out_what_a_machine_publishes() {
     assert!(!why.contains("tablet"), "the tablet may publish /cmd_*: {why}");
 }
 
+// Verifies SR-26.
 #[test]
 fn a_component_taken_out_by_its_misses_says_why() {
     let t = TestDomain::new();

@@ -1936,6 +1936,7 @@ fn mode_is(domain: &Domain, number: u64, mode: &str) -> crom::modes::ModeStatus 
 
 // A failed change goes to the fallback of the mode asked for, and down the chain of
 // fallbacks to the safe mode (D-121).
+// Verifies SR-34.
 #[test]
 fn a_failed_change_goes_down_the_chain_of_fallbacks() {
     use crom::State::Active;
@@ -1992,6 +1993,7 @@ fn a_failed_change_goes_down_the_chain_of_fallbacks() {
 }
 
 // Right after a mode is reached its rules wait while the system settles, then act (D-121).
+// Verifies SR-36.
 #[test]
 fn the_rules_wait_while_the_system_settles() {
     use crom::State::Active;
@@ -2252,6 +2254,65 @@ fn the_daemon_keeps_the_modes_of_the_system() {
     }
 }
 
+// A rule never leads up: in a mode safer than where it goes, it does nothing (D-105).
+// Verifies SR-36.
+#[test]
+fn a_rule_never_takes_the_system_from_a_safer_mode_to_its_own() {
+    use std::sync::atomic::AtomicBool;
+    let f = Fixture::new();
+    let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+    let publishing = Arc::new(AtomicBool::new(true));
+    let mut lidar = Component::builder("lidar").domain(domain.clone()).build().unwrap();
+    let on = publishing.clone();
+    let lidar = std::thread::spawn(move || {
+        let mut scan = lidar.connect_out::<crom::testing::msg::StdString>("/scan").unwrap();
+        let _ = lidar.run(crom::Schedule::hz(50.0), &mut scan, |_, scan| {
+            if on.load(Ordering::SeqCst) {
+                scan.set(&crom::testing::msg::StdString::new("scan"))?;
+            }
+            Ok(())
+        });
+    });
+    let stopper = runner(&f, "stopper", Arc::new(Mutex::new(0.0)));
+    for n in ["/lidar", "/stopper"] {
+        eventually(&format!("{n} to run"), || life(&domain, n).filter(|s| *s == crom::State::Active));
+    }
+    crom::modes::Table::decode(
+        "mode\tnormal\nactive\tnormal\t/lidar\n\
+         mode\tdegraded\nactive\tdegraded\t/lidar\n\
+         mode\tsafe_stop\nactive\tsafe_stop\t/lidar\nactive\tsafe_stop\t/stopper\n\
+         within\t2000000000\nstale\t/scan\t200000000\tdegraded\n",
+    )
+    .unwrap()
+    .write(&domain)
+    .unwrap();
+    crom_shm::Epoch::open(domain.shm_dir()).unwrap().ring_daemon();
+    mode_is(&domain, 0, "normal");
+
+    // From normal the rule goes down to degraded: it is there and it works.
+    publishing.store(false, Ordering::SeqCst);
+    let s = mode_is(&domain, 0, "degraded");
+    assert!(s.cause.starts_with("rule stale /scan 200ms"), "{}", s.cause);
+    // Asked to safe_stop, with /scan still stale: the rule would lead up, and it does not.
+    ask_mode(&domain, 1, "safe_stop");
+    mode_is(&domain, 1, "safe_stop");
+    let changes = crom::modes::history(&domain).len();
+    std::thread::sleep(Duration::from_millis(800));
+    let s = crom::modes::ModeStatus::read(&domain).unwrap();
+    assert_eq!((s.asked.as_str(), s.reached.as_deref()), ("safe_stop", Some("safe_stop")), "{s:?}");
+    assert_eq!(crom::modes::history(&domain).len(), changes, "nothing moved after safe_stop");
+    assert_eq!(life(&domain, "/stopper"), Some(crom::State::Active));
+
+    crom::modes::Table::remove(&domain).unwrap();
+    for n in ["/lidar", "/stopper"] {
+        let _ = crom::manage::transition(&domain, n, crom::Transition::Shutdown, Duration::from_secs(3));
+    }
+    for t in [lidar, stopper] {
+        t.join().unwrap();
+    }
+}
+
+// Verifies SR-34, SR-36.
 #[test]
 fn a_mode_goes_safe_when_a_topic_turns_stale_or_a_change_is_refused() {
     use crom::modes::Phase;
@@ -2339,6 +2400,7 @@ fn a_mode_goes_safe_when_a_topic_turns_stale_or_a_change_is_refused() {
     }
 }
 
+// Verifies SR-35.
 #[test]
 fn a_change_that_takes_longer_than_it_may_goes_safe_and_safe_stays_as_it_is() {
     use crom::State::{Active, Inactive};
@@ -2620,6 +2682,7 @@ fn said(domain: &Domain, component: &str) -> Option<crom::supervise::Said> {
     crom::supervise::Said::read(domain).into_iter().find(|s| s.component == component)
 }
 
+// Verifies SR-37.
 #[test]
 fn a_component_that_falls_is_put_back_to_work_until_its_restarts_run_out() {
     use crom::State::{Active, Inactive, Unconfigured};
@@ -2673,6 +2736,7 @@ fn a_component_that_falls_is_put_back_to_work_until_its_restarts_run_out() {
     pilot.join().unwrap();
 }
 
+// Verifies SR-36, SR-37.
 #[test]
 fn with_modes_a_fall_that_is_put_back_does_not_go_safe_and_one_that_is_lost_does() {
     use crom::State::Active;
@@ -2730,6 +2794,7 @@ fn restart_worker_entry() {
     std::process::exit(3);
 }
 
+// Verifies SR-37.
 #[test]
 fn a_process_that_dies_and_comes_back_is_put_to_work_and_one_that_does_not_is_lost() {
     use crom::State::{Active, Inactive};

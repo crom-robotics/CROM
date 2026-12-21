@@ -18,3 +18,15 @@ AoU-3:
 AoU-4:
   text: "Real-time cycles run on a kernel with PREEMPT_RT, as a user allowed to lock memory and to take real-time priorities."
   controls: [FM-24]
+AoU-5:
+  text: "No safety function depends on data that crosses the network or the gateway to ROS 2: those carry observation and commands that the robot can do without."
+  controls: [H-3]
+AoU-6:
+  text: "Every input that a safety function reads declares a freshness contract (max_age) and a reaction for when it persists (on_stale), and every safety loop declares its deadline and on_miss."
+  controls: [UCA-9, UCA-10, UCA-11]
+AoU-7:
+  text: "The system declares a safe mode that brings the robot to rest (for example a component that publishes zero velocity), and rules that lead to it."
+  controls: [H-6, UCA-12]
+AoU-8:
+  text: "On the robot, components run under systemd as crom deploy writes their units, so that a process that dies or ends a stuck step is started again within its limits."
+  controls: [FM-31, FM-38]

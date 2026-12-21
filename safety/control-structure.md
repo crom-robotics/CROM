@@ -11,8 +11,11 @@ the code that watches it.
 
 Outside the core, each for a reason:
 
-- `cromd` is not in the data path (D-1). Components keep exchanging data without it, and its
-  loss is seen by every cycle (Aud-9).
+- `cromd`, but for what it applies of the core: it is not in the data path (D-1), components
+  keep exchanging data without it, and its loss is seen by every cycle (Aud-9). The policies
+  it applies (modes, supervised restart, requests of transitions) are code of the core
+  (`crom::modes`, `crom::supervise`, `crom::manage`) and are analysed; so is what `cromd`
+  does with them, through its tests.
 - The gateway to Zenoh and the network are not a path for safety functions (an assumption of
   use).
 - The `crom` command, the tools, traces and the black box observe; they never take part.

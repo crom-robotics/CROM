@@ -440,6 +440,7 @@ mod tests {
         assert!(w.lost().is_none());
     }
 
+    // Verifies SR-37.
     #[test]
     fn what_falls_is_restored_until_the_window_is_spent_then_it_is_lost() {
         let mut w = Watch::new(policy(2));
@@ -463,6 +464,7 @@ mod tests {
         assert_eq!(w.look(&fell, Some(7), true, t0 + Duration::from_secs(202)), Action::Restore("fault: x".into()));
     }
 
+    // Verifies SR-37.
     #[test]
     fn restarts_older_than_the_window_do_not_count() {
         let mut w = Watch::new(policy(1));
@@ -475,6 +477,7 @@ mod tests {
         assert!(matches!(w.look(&fell, Some(7), true, t0 + Duration::from_secs(61)), Action::GiveUp(_)));
     }
 
+    // Verifies SR-37.
     #[test]
     fn what_is_taken_aside_on_purpose_or_not_wanted_is_left_alone() {
         let mut w = Watch::new(policy(1));
@@ -499,6 +502,7 @@ mod tests {
         assert!(matches!(w.look(&Seen::Working, Some(9), true, t0), Action::GiveUp(_)));
     }
 
+    // Verifies SR-37.
     #[test]
     fn what_has_not_started_yet_has_not_fallen() {
         let mut w = Watch::new(policy(2));
@@ -513,6 +517,7 @@ mod tests {
         assert_eq!(w.restarts(t0 + Duration::from_secs(61)), 0);
     }
 
+    // Verifies SR-37.
     #[test]
     fn a_process_that_comes_back_counts_and_one_that_does_not_is_lost() {
         let mut w = Watch::new(policy(2));

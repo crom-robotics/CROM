@@ -301,6 +301,7 @@ fn unexpected(calls: &[i64], allowed: impl Fn(i64) -> bool) -> Vec<String> {
     calls.iter().filter(|&&nr| !allowed(nr)).map(|&nr| watch::name(nr)).collect()
 }
 
+// Verifies SR-30.
 #[test]
 fn reading_and_writing_make_no_system_calls() {
     let dir = format!("/dev/shm/crom-nosyscall-{}-io", std::process::id());
@@ -347,6 +348,7 @@ fn reading_and_writing_make_no_system_calls() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Verifies SR-30.
 #[test]
 fn the_cycles_of_a_component_make_no_system_calls_but_to_wait() {
     let dir = format!("/dev/shm/crom-nosyscall-{}-cycle", std::process::id());
@@ -409,6 +411,7 @@ fn the_cycles_of_a_component_make_no_system_calls_but_to_wait() {
 
 // Without the daemon, the writers are looked at between cycles, when there is time; a step
 // asks without a system call.
+// Verifies SR-30.
 #[test]
 fn without_the_daemon_a_step_still_makes_no_system_calls() {
     let dir = format!("/dev/shm/crom-nosyscall-{}-alone", std::process::id());
@@ -466,6 +469,7 @@ fn the_watch_sees_every_call_and_only_while_asked() {
 
 // With the black box on (D-109), what a step says goes to memory only: the daemon is woken
 // after the step, between cycles.
+// Verifies SR-30.
 #[test]
 fn with_the_black_box_on_a_step_that_warns_makes_no_system_calls() {
     let dir = format!("/dev/shm/crom-nosyscall-{}-box", std::process::id());
@@ -536,6 +540,7 @@ fn with_the_black_box_on_a_step_that_warns_makes_no_system_calls() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Verifies SR-30.
 #[test]
 fn with_integrity_signing_checking_and_refusing_in_a_step_make_no_system_calls() {
     let dir = format!("/dev/shm/crom-nosyscall-{}-integrity", std::process::id());
@@ -594,6 +599,7 @@ fn with_integrity_signing_checking_and_refusing_in_a_step_make_no_system_calls()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Verifies SR-30.
 #[test]
 fn a_guarded_state_free_makes_no_system_calls() {
     let guarded = crom::Guarded::new("costmap", [0u8; 64], &[]).unwrap();

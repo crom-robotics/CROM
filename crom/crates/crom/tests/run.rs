@@ -111,6 +111,7 @@ fn schedules_that_make_no_sense_are_refused() {
     assert_eq!(Schedule::every(Duration::from_secs(86_400)).period(), Duration::from_secs(86_400));
 }
 
+// Verifies SR-27.
 #[test]
 fn the_step_runs_at_the_rate_without_drift() {
     let t = TestDomain::new();
@@ -136,6 +137,7 @@ fn the_step_runs_at_the_rate_without_drift() {
     assert!(report.max_step >= Duration::from_micros(900) && report.max_step < Duration::from_millis(5));
 }
 
+// Verifies SR-29.
 #[test]
 fn a_cycle_works_on_a_picture_of_its_inputs() {
     let t = TestDomain::new();
@@ -211,6 +213,7 @@ fn a_cycle_without_news_says_so_and_keeps_the_value() {
     );
 }
 
+// Verifies SR-29.
 #[test]
 fn what_a_cycle_took_and_did_not_read_is_not_lost() {
     let t = TestDomain::new();
@@ -247,6 +250,7 @@ fn what_a_cycle_took_and_did_not_read_is_not_lost() {
     assert_eq!(input.get().unwrap(), Some(&text("for drain")));
 }
 
+// Verifies SR-5.
 #[test]
 fn a_message_is_good_for_what_its_writer_says_whatever_its_readers_ask() {
     let t = TestDomain::new();
@@ -307,6 +311,7 @@ fn a_message_is_good_for_what_its_writer_says_whatever_its_readers_ask() {
     assert_eq!(input.get().unwrap(), None);
 }
 
+// Verifies SR-5.
 #[test]
 fn what_the_system_declares_holds_for_every_writer_and_the_shorter_wins() {
     use crom::DomainTable as _;
@@ -338,6 +343,7 @@ fn what_the_system_declares_holds_for_every_writer_and_the_shorter_wins() {
     assert_eq!(kept.get().unwrap(), Some(&text("kept")));
 }
 
+// Verifies SR-5.
 #[test]
 fn without_valid_for_a_message_is_good_for_ever() {
     let t = TestDomain::new();
@@ -355,6 +361,7 @@ fn without_valid_for_a_message_is_good_for_ever() {
     assert_eq!(read.get().unwrap(), Some(&text("kept")));
 }
 
+// Verifies SR-33.
 #[test]
 fn a_cycle_reacts_when_the_daemon_it_saw_is_gone() {
     let t = TestDomain::new();
@@ -394,6 +401,7 @@ fn a_cycle_reacts_when_the_daemon_it_saw_is_gone() {
     assert_eq!(report.stop, Stop::MaxCycles);
 }
 
+// Verifies SR-33.
 #[test]
 fn a_cycle_without_a_daemon_from_the_start_says_nothing_of_it() {
     let t = TestDomain::new();
@@ -406,6 +414,7 @@ fn a_cycle_without_a_daemon_from_the_start_says_nothing_of_it() {
     assert!(e.to_string().contains("on_daemon_lost"), "{e}");
 }
 
+// Verifies SR-25.
 #[test]
 fn a_step_never_sees_an_input_that_breaks_its_contract() {
     let t = TestDomain::new();
@@ -453,6 +462,7 @@ fn a_step_never_sees_an_input_that_breaks_its_contract() {
     assert_eq!((report.steps, report.held), (2, 0));
 }
 
+// Verifies SR-25.
 #[test]
 fn the_contract_holds_for_every_kind_of_input() {
     let t = TestDomain::new();
@@ -486,6 +496,7 @@ fn the_contract_holds_for_every_kind_of_input() {
     assert_eq!((report.steps, report.held), (0, 1));
 }
 
+// Verifies SR-27.
 #[test]
 fn late_cycles_are_counted_and_not_replayed() {
     let t = TestDomain::new();
@@ -518,6 +529,7 @@ fn late_cycles_are_counted_and_not_replayed() {
     assert!((240..256).contains(&at(4)) && (280..296).contains(&at(5)), "{starts:?}");
 }
 
+// Verifies SR-27.
 #[test]
 fn a_budget_is_checked_and_a_step_over_it_is_counted() {
     let t = TestDomain::new();
@@ -592,6 +604,7 @@ fn an_error_in_the_step_ends_the_run_and_frees_the_inputs() {
     assert_eq!(input.get().unwrap(), Some(&text("two")));
 }
 
+// Verifies SR-29.
 #[test]
 fn a_message_that_cannot_be_decoded_is_an_error_of_the_cycle_that_reads_it() {
     let t = TestDomain::new();
@@ -1076,6 +1089,7 @@ fn a_step_looks_at_its_inputs_it_does_not_wait_for_them() {
     assert!(started.elapsed() >= Duration::from_millis(30));
 }
 
+// Verifies SR-32.
 #[test]
 fn a_real_time_cycle_takes_the_memory_of_its_outputs_before_it_starts() {
     let t = TestDomain::new();
@@ -1129,6 +1143,7 @@ fn a_real_time_cycle_takes_the_memory_of_its_outputs_before_it_starts() {
     assert!(elastic.capacity() >= 100);
 }
 
+// Verifies SR-32.
 #[test]
 fn a_real_time_input_looks_for_new_writers_only_between_cycles() {
     let t = TestDomain::new();
@@ -1158,6 +1173,7 @@ fn a_real_time_input_looks_for_new_writers_only_between_cycles() {
     drop(kept);
 }
 
+// Verifies SR-32.
 #[test]
 fn a_real_time_run_never_misses_what_a_growing_writer_publishes() {
     let t = TestDomain::new();
@@ -1222,6 +1238,7 @@ fn a_drain_in_a_step_gets_what_arrived_between_cycles() {
     assert_eq!(kept.drain(|_, _| panic!("handed out twice")).unwrap(), 0);
 }
 
+// Verifies SR-31.
 #[test]
 fn a_stage_of_a_real_time_sequence_finds_a_writer_that_comes_later() {
     // The sequence waits for all its stages: what their inputs do between cycles (look for
@@ -1279,6 +1296,7 @@ impl Port for Slow {
     }
 }
 
+// Verifies SR-31.
 #[test]
 fn bookkeeping_that_does_not_fit_in_the_wait_still_happens_now_and_then() {
     // A cycle of 5 ms whose ports take 4 ms to look for new writers: it never fits with room
@@ -1303,6 +1321,7 @@ fn bookkeeping_that_does_not_fit_in_the_wait_still_happens_now_and_then() {
     assert!(looks < 100, "{looks}");
 }
 
+// Verifies SR-31.
 #[test]
 fn a_real_time_sequence_finds_a_writer_that_comes_after_it_started() {
     // A stage whose input has a freshness contract, in a sequence in real time: the input
@@ -1339,6 +1358,7 @@ fn a_real_time_sequence_finds_a_writer_that_comes_after_it_started() {
     });
 }
 
+// Verifies SR-32.
 #[test]
 fn a_real_time_input_keeps_up_with_two_writers_whose_memory_grows() {
     // What the controller of EasyNav sees: its pose comes from two writers of the localizer
@@ -1396,6 +1416,7 @@ fn causes(t: &TestDomain) -> Vec<String> {
     crom_shm::scan_status(&status).unwrap().into_iter().map(|(_, i)| i.cause).collect()
 }
 
+// Verifies SR-28.
 #[test]
 fn a_step_that_does_not_end_is_said_and_its_cause_is_seen() {
     let t = TestDomain::new();
@@ -1431,6 +1452,7 @@ fn a_step_that_does_not_end_is_said_and_its_cause_is_seen() {
     assert!(!seen.lock().unwrap().is_empty(), "the cause was never seen");
 }
 
+// Verifies SR-28.
 #[test]
 fn a_long_step_within_what_it_may_take_says_nothing() {
     let t = TestDomain::new();
@@ -1460,6 +1482,7 @@ fn child_stuck_for_ever() {
     unreachable!("the step never ends");
 }
 
+// Verifies SR-28.
 #[test]
 fn a_stuck_step_that_says_exit_ends_its_process() {
     let t = TestDomain::new();
@@ -1528,6 +1551,7 @@ fn child_component_made_on_a_pinned_thread() {
     .unwrap();
 }
 
+// Verifies SR-28.
 #[test]
 fn the_watch_keeps_nothing_of_the_thread_that_made_it_and_sleeps_without_cycles() {
     let t = TestDomain::new();

@@ -104,6 +104,7 @@ fn fallbacks_and_settling_may_be_said() {
     assert_eq!(crom::modes::Table::decode(&t.encode()).unwrap(), t);
 }
 
+// Verifies SR-36.
 #[test]
 fn every_mistake_in_the_modes_is_said_where_it_is() {
     let says = |modes: &str, what: &[&str]| {
@@ -213,6 +214,7 @@ mod against_the_components {
         assert!(found.is_empty(), "{found:?}");
     }
 
+    // Verifies SR-34.
     #[test]
     fn a_mode_without_a_writer_for_what_it_needs_is_an_error() {
         // In degraded the lidar is off: the pilot, with a contract on /scan, has nobody.
@@ -532,6 +534,7 @@ fn crom_mode_says_what_it_is_asked_and_what_it_cannot_do_without_a_daemon() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Verifies SR-34.
 #[test]
 fn crom_mode_with_its_daemon_changes_shows_and_logs() {
     use crom_cli::mode::{run, Request};

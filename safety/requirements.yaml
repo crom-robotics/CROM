@@ -172,3 +172,94 @@ SR-24:
   from: [D-38]
   code:
     - "crom/crates/crom-shm/src/topic.rs#bump"
+SR-25:
+  text: "A step never runs with an input that breaks its declared freshness contract: the cycle is held, counted and shown with the name of the input, and a sample that is refused or past its validity refreshes nothing."
+  controls: [UCA-9, FM-26, FM-27]
+  from: [D-6, D-110]
+  code:
+    - "crom/crates/crom/src/io.rs#fresh"
+    - "crom/crates/crom/src/run.rs#begin_cycle"
+SR-26:
+  text: "What persists is reacted to as declared: after a number of held cycles (on_stale) or of missed deadlines within a window (on_miss), the cycle warns, deactivates, faults or stops, and leaves its cause in the status page; with nothing declared it warns, at most every 10 s."
+  controls: [UCA-11, FM-26, FM-30]
+  from: [D-82]
+  code:
+    - "crom/crates/crom/src/run.rs#react"
+    - "crom/crates/crom/src/run.rs#watch_deadline"
+SR-27:
+  text: "A step that ends after its deadline is counted and said, and a late cycle is not run again to catch up."
+  controls: [UCA-10, FM-30]
+  from: [D-46, D-82]
+  code:
+    - "crom/crates/crom/src/run.rs#watch_deadline"
+SR-28:
+  text: "A step that does not end is seen by a watcher outside it, said with its cause, and, if declared, ends its process so that it is started again."
+  controls: [UCA-10, UCA-11, FM-31]
+  from: [D-104]
+  code:
+    - "crom/crates/crom/src/watch.rs#overdue"
+SR-29:
+  text: "During a step its inputs do not change: they are fixed when the cycle starts; a sample is decoded into a spare value and taken only if decoding succeeded."
+  controls: [UCA-15, FM-28, FM-29]
+  from: [D-7, D-47]
+  code:
+    - "crom/crates/crom/src/io.rs#begin_cycle"
+    - "crom/crates/crom/src/io.rs#decode_into"
+SR-30:
+  text: "In steady state a cycle and its ports make no system call, except the wait itself and the line that says a cycle was late, and reserve no memory."
+  controls: [UCA-8, FM-22]
+  from: [D-47]
+  code:
+    - "crom/crates/crom/src/run.rs#begin_cycle"
+SR-31:
+  text: "The bookkeeping between cycles (new writers, dead writers, requests) is done in every kind of wait, and at least once a second even when it does not fit."
+  controls: [UCA-4, UCA-5, FM-32]
+  from: [D-47]
+  code:
+    - "crom/crates/crom/src/run.rs#between_cycles"
+SR-32:
+  text: "The ports of a real-time cycle are made fixed before it enters real time, or it does not start and says what to declare; a real-time input finds writers only between cycles and misses nothing of a writer whose memory grows."
+  controls: [UCA-8, FM-33]
+  from: [D-85]
+  code:
+    - "crom/crates/crom/src/run.rs#prepare_realtime"
+    - "crom/crates/crom/src/io.rs#prepare_realtime"
+SR-33:
+  text: "Every cycle knows, without a system call, whether the daemon it saw still beats, and when it stops it reacts as declared and says so, and says when it comes back."
+  controls: [UCA-11, FM-34]
+  code:
+    - "crom/crates/crom/src/run.rs#watch_daemon"
+    - "crom/crates/crom/src/run.rs#on_daemon_lost"
+SR-34:
+  text: "A change of mode deactivates first what leaves, then sets parameters, then activates in chain order; any failure goes to the fallback and down to the safe mode, and the mode asked, the mode reached and what is missing are always said."
+  controls: [UCA-12, FM-35]
+  from: [D-105, D-121]
+  code:
+    - "crom/crates/crom/src/modes.rs#change"
+    - "crom/crates/crom/src/modes.rs#fallback_of"
+    - "crom/crates/cromd/src/modes.rs#change"
+SR-35:
+  text: "When a change of mode runs out of time, every transition it asked is either withdrawn and never done, or known to be under way and waited for before the safe mode is reached."
+  controls: [UCA-13, FM-36]
+  from: [D-108]
+  code:
+    - "crom/crates/crom/src/manage.rs#transition"
+SR-36:
+  text: "Rules only lead to safer modes, wait for the system to settle after a change, and only a request leads up; a stale topic or a lost component leads where its rule says."
+  controls: [UCA-11, FM-37]
+  from: [D-105, D-121]
+  code:
+    - "crom/crates/cromd/src/modes.rs#rule"
+SR-37:
+  text: "A component that falls is put back a bounded number of times within a window; then, or when its process does not come back in its grace, it is lost, said, and the lost rule of the modes fires; what was taken aside on purpose is left alone."
+  controls: [UCA-14, FM-38]
+  from: [D-112]
+  code:
+    - "crom/crates/crom/src/supervise.rs#lost"
+    - "crom/crates/cromd/src/supervise.rs#act"
+SR-38:
+  text: "A transition whose code fails is answered as a failure, not as a refusal: the run ends and whoever manages the component is told that its code failed."
+  controls: [UCA-11, FM-39]
+  from: [D-42]
+  code:
+    - "crom/crates/crom/src/run.rs#finish_transition"

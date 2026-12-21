@@ -346,6 +346,7 @@ fn refusing_is_said_with_refuse_and_any_other_error_is_a_failure() {
     assert_eq!(crom::refuse("why").to_string(), "refused: why");
 }
 
+// Verifies SR-38.
 #[test]
 fn code_that_says_it_failed_ends_the_run_and_only_its_own_transition() {
     // What a binding does for an exception of its language: `fail_transition`, then false.
