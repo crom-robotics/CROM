@@ -67,6 +67,13 @@ An `Out` has `set(value)` (fields not given take their defaults), `remap(topic)`
 `capacity`: how large a message fits now. An elastic topic grows when one does not; a fixed
 one refuses it with `Status.TooLarge` (`memory_ts` in the examples).
 
+`connectInGeneric(topic, rosType, options?)` and `connectOutGeneric(topic, rosType,
+options?)` read and write a topic by the name of its type, its messages as CDR bytes with
+their header (`Uint8Array`): what a bridge or a recorder needs, for any installed type,
+without its codec. The core checks the type against the topic; bytes that do not start with
+a little-endian CDR header are refused with `Status.Argument` (`raw_relay_ts` in the
+examples).
+
 A component says what it has to say as a node of ROS 2 does: `component.info(text)`, and
 `debug`, `warn`, `error`, `fatal`, or `log(level, text)`; on the standard error in the format
 of ROS 2, and on `/rosout`.
@@ -418,6 +425,37 @@ and lag. Both outside a step.
 made and then `{ done }` or `{ done: false, how, why }`; it never waits, also in a step.
 `wait(timeout)` waits away from the thread of Node, and ends with the text of the core if no
 answer came in time. This is `supervisor_ts` in `crom_examples`.
+
+## What TypeScript does not have
+
+Every step runs in the one thread of JavaScript, and no thread of CROM calls JavaScript.
+What needs either is not offered, by design:
+
+- **Real time**: no `realtime` or `cpu` in a schedule, as in Python. `crom check` says so
+  of a TypeScript component in a critical chain.
+- **`Guarded`, `Shared`, `Mailbox`**: activities of one component share plain variables;
+  their steps never run at once.
+- **Loops and sequences** (`Loop`, `Sequence`): their stages are called one after another
+  by a thread of CROM. In TypeScript each stage is a run of its own (`two_rates_ts`), and an
+  order between components is declared in the system file (`ordered_ts`). The `pipeline`
+  example has no TypeScript version.
+- **`follow` with code** (`follow_with`): the code of a follower would be called by the
+  thread of its leader; it goes in the `onTransition` of the leader.
+- **A node of ROS 2 in the same process**: `ros2_with_crom` puts an executor of ROS 2 and a
+  real-time loop of CROM in one program, which needs the threads above. A program of Node
+  talks to ROS 2 through the topics of CROM, as every component does.
+- **Named stretches in the trace** (`cycle.span`): not yet. The cycle belongs to the bridge
+  while a run goes on, so a stretch needs the bridge to record it, which the C interface does
+  not offer yet. Steps are traced as in every language.
+
+The examples in TypeScript (`crom_examples/ts`) are the others: talker and listener, services
+and actions, cycles (`relay_ts`, `lockstep_ts`, `metronome_ts`, `camera_ts`), activities,
+groups and life cycle (`activities_ts`, `group_ts`, `heater_ts`, `two_rates_ts`), modes and
+their parts (`rover_ts`, `mode_manager_ts`, `switchboard_ts`), an order declared outside
+(`ordered_ts`), contracts (`deadman_ts`, `checked_talker_ts`, `guarded_listener_ts`,
+`watchdog_ts`, `local_talker_ts`, `memory_ts`), transforms, parameters, the clock, other
+components (`supervisor_ts`, `type_info_ts`) and bytes (`raw_relay_ts`). Each runs in the
+tests of every language.
 
 ## Programs in a package
 
