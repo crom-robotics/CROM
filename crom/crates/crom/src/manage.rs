@@ -149,7 +149,11 @@ pub fn bring_up(domain: &Domain, node: &str, deadline: Instant, unmanaged: Unman
             Some(State::Unconfigured) => Transition::Configure,
             Some(State::Finalized) => return Err(not_up("is finalized")),
         };
-        transition(domain, node, step, left)?;
+        match transition(domain, node, step, left) {
+            // It moved by itself since it was looked at (its own start, D-129): look again.
+            Ok(_) | Err(Refused::Invalid(..)) => {}
+            Err(e) => return Err(e),
+        }
     }
 }
 
