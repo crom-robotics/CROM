@@ -266,6 +266,7 @@ impl<S: Source> ComponentBuilder<S> {
             follows: false,
             member: None,
             hidden: self.hidden,
+            log: Mutex::new(None),
         })
     }
 }
@@ -330,6 +331,9 @@ pub struct Component<S = ShareDirs> {
     member: Option<u64>,
     // Out of the graph of ROS 2 (D-124): no services of parameters or of a managed node.
     hidden: bool,
+    // Its own logger, for `info` and the rest, made the first time it is used (D-136).
+    // Behind a lock only to be `Sync`: it is used through `&mut self`, never locked.
+    pub(crate) log: Mutex<Option<crate::log::Logger>>,
 }
 
 impl<S> Drop for Component<S> {

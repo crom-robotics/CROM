@@ -137,6 +137,28 @@ fn messages_reach_rosout_as_ros_defines_them() {
 }
 
 #[test]
+fn a_component_says_things_itself_through_one_writer() {
+    let dir = dir();
+    let mut planner = component(&dir, "/", "planner", true);
+    let mut watcher = component(&dir, "/", "watcher", true);
+    let mut rosout = watcher.connect_in::<Log>("/rosout").unwrap();
+    // As in the other languages: the component says it, at each level.
+    assert!(planner.info("ready") && planner.warn("late") && planner.error("lost") && planner.fatal("gone"));
+    assert!(!planner.debug("noise"), "below the level");
+    let mut said = Vec::new();
+    assert_eq!(rosout.drain(|m, _| said.push((m.level, m.msg.clone()))).unwrap(), 4);
+    assert_eq!(said, [(20, "ready".into()), (30, "late".into()), (40, "lost".into()), (50, "gone".into())]);
+    // One writer of /rosout however many times it says something.
+    assert_eq!(rosout.writers(), 1);
+    planner.set_log_level(Level::Debug);
+    assert!(planner.debug("now it counts"));
+    planner.set_log_level(Level::Error);
+    assert!(!planner.warn("left out") && planner.error("this one"));
+    assert_eq!(rosout.writers(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn logging_never_fails_the_component() {
     let dir = dir();
     // The type of /rosout is not installed: the console still gets everything.

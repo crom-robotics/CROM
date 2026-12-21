@@ -727,19 +727,20 @@ same way. Changes from outside are applied between cycles by the thread that run
 parameter services with it (`rcl_interfaces`), and every change is told on
 `/parameter_events`. `cruise.rs` in `crom_examples` is a complete program.
 
-## Messages for people: `Logger`
+## Messages for people: `component.info` and `Logger`
 
 ```rust
-let mut log = component.logger();
-log.info("ready");
-log.warn(&format!("the map is {age} s old"));
+component.info("ready");
+component.warn(&format!("the map is {age} s old"));
+let mut log = component.logger();   // for a step: made before run, used inside
 ```
 
 `debug`, `info`, `warn`, `error` and `fatal` print on the standard error of the program, in
-the format of ROS 2, and publish on `/rosout`. Messages below `info` are left out unless
-`set_level` or the environment (`CROM_LOG_LEVEL=debug`) says otherwise. Logging never fails
-the component, and it allocates: it is not for a step that runs in real time. A logger is
-made before `run`, like the inputs and outputs, and used inside the step.
+the format of ROS 2, and publish on `/rosout`, as in the other languages. Messages below
+`info` are left out unless `set_log_level` or the environment (`CROM_LOG_LEVEL=debug`) says
+otherwise. Logging never fails the component, and it allocates: it is not for a step that
+runs in real time. A step has the component lent to its run, so it logs with a `Logger`
+made before `run`, like the inputs and outputs (its own `set_level` for its level).
 
 ## Events: outputs that keep their messages
 

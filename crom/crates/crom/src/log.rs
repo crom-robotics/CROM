@@ -144,7 +144,50 @@ pub(crate) fn shown(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 impl<S: Source> Component<S> {
-    /// The logger of this component. Messages below `info` are left out unless the
+    // Its own logger, made the first time.
+    fn own_logger(&mut self) -> &mut Logger {
+        let had = self.log.get_mut().unwrap_or_else(|e| e.into_inner()).take();
+        let log = match had {
+            Some(log) => log,
+            None => self.logger(),
+        };
+        self.log.get_mut().unwrap_or_else(|e| e.into_inner()).insert(log)
+    }
+
+    /// Says `text` at level debug, as ROS 2 does: on the console and in `/rosout`. Whether
+    /// it was said (not below the level of the component).
+    pub fn debug(&mut self, text: &str) -> bool {
+        self.own_logger().debug(text)
+    }
+
+    /// Says `text` at level info; see [`Component::debug`].
+    pub fn info(&mut self, text: &str) -> bool {
+        self.own_logger().info(text)
+    }
+
+    /// Says `text` at level warn; see [`Component::debug`].
+    pub fn warn(&mut self, text: &str) -> bool {
+        self.own_logger().warn(text)
+    }
+
+    /// Says `text` at level error; see [`Component::debug`].
+    pub fn error(&mut self, text: &str) -> bool {
+        self.own_logger().error(text)
+    }
+
+    /// Says `text` at level fatal; see [`Component::debug`].
+    pub fn fatal(&mut self, text: &str) -> bool {
+        self.own_logger().fatal(text)
+    }
+
+    /// The level below which [`Component::info`] and the rest say nothing.
+    pub fn set_log_level(&mut self, level: Level) {
+        self.own_logger().set_level(level);
+    }
+
+    /// A logger of this component, for a step: the step has the component lent to its run,
+    /// so it takes one made before (`let mut log = component.logger();`). Each is one more
+    /// writer of `/rosout`: one per step that logs is enough. Messages below `info` are left out unless the
     /// environment says otherwise (`CROM_LOG_LEVEL=debug`, or `warn`, `error`, `fatal`).
     pub fn logger(&mut self) -> Logger {
         // What ROS 2 uses for /rosout: the last thousand messages for whoever comes late.
