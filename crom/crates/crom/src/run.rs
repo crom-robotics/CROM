@@ -1345,7 +1345,13 @@ impl Cycle {
             StatusWriter::create_with(&component.domain().status_dir(), &name, Some(&initial)).map_err(Error::Shm)?;
         cycle.status = Some(Arc::new(writer));
         cycle.daemon_bell = crate::record::bell(component.domain().shm_dir());
-        cycle.daemon.beat = Some(crom_shm::lifeline::WatchView::path(component.domain().shm_dir()));
+        let beat = crom_shm::lifeline::WatchView::path(component.domain().shm_dir());
+        // Opened now, as the inputs do: a daemon already there costs no call between cycles.
+        cycle.daemon.view = crom_shm::lifeline::WatchView::open_at(&beat);
+        if cycle.daemon.view.is_none() {
+            cycle.daemon.tried = Some(Instant::now());
+        }
+        cycle.daemon.beat = Some(beat);
         // What the schedule of the system makes of it, said where crom ps shows the role.
         if let Some(planned) = &cycle.planned {
             cycle.set_role(&planned.describe());
