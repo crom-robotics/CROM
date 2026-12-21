@@ -368,6 +368,8 @@ fn several_goals_are_pursued_at_once_through_the_c_interface() {
         assert_ne!(crom_goals_server_feedback(server, &zero, news.as_ptr(), news.len()), CROM_OK);
         assert_eq!(crom_goals_server_take_goal(server, null_mut(), &mut data, &mut len, &mut any), CROM_ERR_ARGUMENT);
         assert_eq!(crom_goals_server_pursued(server, null_mut(), 1, &mut len), CROM_ERR_ARGUMENT);
+        // Room for none, and no room: how many there are, all the same.
+        assert_eq!(crom_goals_server_pursued(server, null_mut(), 0, &mut len), CROM_OK);
         assert_eq!(crom_goals_server_poll(null_mut()), CROM_ERR_ARGUMENT);
         assert_eq!(crom_goals_server_poll(server), CROM_OK);
 
@@ -436,6 +438,22 @@ fn asking_for_a_goal_and_waiting_for_it_is_one_call_of_the_core() {
         );
         assert_eq!(code, CROM_OK, "{}", last_error());
         assert_eq!((status, numbers(std::slice::from_raw_parts(data, len))), (CROM_GOAL_SUCCEEDED, vec![0, 1, 1, 7]));
+        // Asked again without wanting the news: they come, and are let go.
+        let again = goal(5);
+        let code = crom_action_client_ask(
+            client,
+            again.as_ptr(),
+            again.len(),
+            20_000_000_000,
+            None,
+            null_mut(),
+            &mut status,
+            &mut data,
+            &mut len,
+            null_mut(),
+        );
+        assert_eq!(code, CROM_OK, "{}", last_error());
+        assert_eq!((status, numbers(std::slice::from_raw_parts(data, len))), (CROM_GOAL_SUCCEEDED, vec![0, 1, 1, 5]));
     }
     done.store(true, Ordering::SeqCst);
     pursuer.join().unwrap();

@@ -243,3 +243,45 @@ FM-39:
   effect: "The component would be taken for one that moved, or that only refused."
   detection: "The failure is answered as such (not as a refusal), the run ends, and managers report that its code failed."
   hazards: [UCA-11]
+FM-40:
+  module: "crom-sys"
+  failure: "A call of the C interface is given a null pointer, a length or a count out of range, or a text that is not UTF-8."
+  effect: "The library would read where it must not, and the process would fault."
+  detection: "Every argument is turned into a reference, slice or text at the entry of the call; what is not valid is an error with its reason."
+  hazards: [H-5]
+FM-41:
+  module: "crom-sys"
+  failure: "The library panics during a call."
+  effect: "Unwinding into C, C++, Python or Ada is undefined: the process could go on in a broken state."
+  detection: "Every call runs under a guard that catches the panic: an internal error with its text."
+  hazards: [H-5]
+FM-42:
+  module: "crom-sys"
+  failure: "A program built against another 1.x header passes a struct shorter or longer than the library's."
+  effect: "The library would read or write past the caller's struct."
+  detection: "Structs that may grow start with their size; the library reads and writes no further than it, and refuses one shorter than in 1.0."
+  hazards: [H-2, H-5]
+FM-43:
+  module: "crom-sys"
+  failure: "A call fails after it wrote part of its outputs, or its error text is read by another thread."
+  effect: "The caller acts on half an answer, or on the reason of another failure."
+  detection: "Outputs are written only once the call succeeded; the text of a failure belongs to the thread that called, and calls that wait give it in an output."
+  hazards: [H-2]
+FM-44:
+  module: "crom-sys"
+  failure: "The header and the library are of different versions of the interface."
+  effect: "Every struct and code would be read with another meaning."
+  detection: "The library says its major and minor version; the layout of every struct is checked against the one kept for its version."
+  hazards: [H-2]
+FM-45:
+  module: "crom-sys"
+  failure: "A language binding does again what the core does (a contract, a schedule, a rate, a text) in its own way."
+  effect: "The same component behaves otherwise in another language: a freshness contract or a deadline not kept."
+  detection: "The C interface gives the cycle of the core (begin and end), its schedules, rates, texts and time; bindings only adapt (D-88)."
+  hazards: [UCA-9, UCA-10]
+FM-46:
+  module: "crom-sys"
+  failure: "A handle is used after it was destroyed, or from two threads at once where the header does not allow it."
+  effect: "The library works on freed or shared memory: undefined."
+  detection: "Not detectable by the library: the contract of the header, kept by the bindings."
+  hazards: [H-5]

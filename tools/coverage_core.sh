@@ -26,10 +26,16 @@ for line in sys.stdin:
     if m.get("reason") == "compiler-artifact" and m.get("executable") and m.get("profile", {}).get("test"):
         print(m["executable"])')
 "$bin/llvm-profdata" merge -sparse "$prof"/*.profraw -o "$target/core.profdata"
-objects=()
-for t in "${tests[@]:1}"; do objects+=(-object "$t"); done
-"$bin/llvm-cov" show "${tests[0]}" "${objects[@]}" --instr-profile="$target/core.profdata" \
-  --show-branches=count --use-color=false > "$target/branches.txt"
+# Each test binary on its own: functions with one name in several of them (#[no_mangle], the
+# C interface) would otherwise be read from one binary only. The files of the core only.
+mapfile -t core < <(python3 -c "import sys; sys.path.insert(0, '$root/tools'); import coverage_core; print('\n'.join(coverage_core.CORE))")
+sources=()
+for f in "${core[@]}"; do sources+=("$root/$f"); done
+: > "$target/branches.txt"
+for t in "${tests[@]}"; do
+  "$bin/llvm-cov" show "$t" --instr-profile="$target/core.profdata" --show-branches=count --use-color=false \
+    "${sources[@]}" >> "$target/branches.txt" 2>/dev/null || true
+done
 covered=0
 python3 "$root/tools/coverage_core.py" "$target/branches.txt" "$root" || covered=$?
 [ "$tested" -eq 0 ] || echo "some tests failed"

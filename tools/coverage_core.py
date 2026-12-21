@@ -35,6 +35,8 @@ CORE = [
 ] + [
     f'crom/crates/crom/src/{m}.rs' for m in ['run', 'io', 'modes', 'supervise', 'watch', 'manage', 'validity']
 ] + [
+    f'crom/crates/crom-sys/src/{m}.rs' for m in ['lib', 'activities', 'modes', 'observe']
+] + [
     f'crom/crates/cromd/src/{m}.rs' for m in ['modes', 'supervise']
 ]
 

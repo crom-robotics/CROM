@@ -15,7 +15,7 @@
 //! The cycles of a component through the C interface: good use and misuse.
 
 use crom_c::*;
-use std::ffi::{CStr, CString};
+use std::ffi::{c_void, CStr, CString};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -1093,4 +1093,79 @@ fn a_group_runs_the_code_of_each_member_in_order() {
         crom_component_destroy(a);
         crom_component_destroy(b);
     }
+}
+
+unsafe extern "C" fn accept(_: *mut c_void, _: i32) -> bool {
+    true
+}
+
+// The edges of the arguments of cycles, schedules and the process: what is not valid is
+// refused, what may be left out is taken as nothing.
+// Verifies SR-39, SR-41.
+#[test]
+fn cycles_schedules_and_the_process_refuse_what_is_not_valid() {
+    let t = Test::new();
+    let mut cycle = null_mut();
+    // Managed is a flag: 2 is neither.
+    let twice = crom_schedule_t { managed: 2, ..schedule(2, 1) };
+    assert_eq!(unsafe { crom_cycle_create(t.component, &twice, &mut cycle) }, CROM_ERR_ARGUMENT);
+    assert!(cycle.is_null());
+    // Warnings that say when are taken as they are.
+    let warned = crom_schedule_t { miss_after: 2, miss_within: 4, stale_after: 3, ..schedule(2, 1) };
+    let named = c("warned");
+    assert_eq!(
+        unsafe { crom_cycle_create_named(t.component, named.as_ptr(), &warned, &mut cycle) },
+        CROM_OK,
+        "{}",
+        last_error()
+    );
+    // A cycle cannot lead itself; it leads another.
+    assert_eq!(unsafe { crom_cycle_lead(cycle, cycle) }, CROM_ERR_ARGUMENT);
+    let (other_name, mut other) = (c("led"), null_mut());
+    assert_eq!(
+        unsafe { crom_cycle_create_named(t.component, other_name.as_ptr(), &schedule(2, 1), &mut other) },
+        CROM_OK
+    );
+    assert_eq!(unsafe { crom_cycle_lead(cycle, other) }, CROM_OK, "{}", last_error());
+    unsafe {
+        crom_cycle_destroy(other);
+        crom_cycle_destroy(cycle);
+    }
+    // A schedule shorter than the one of 1.0 is not written.
+    let mut short = schedule(2, 0);
+    short.size = 8;
+    assert_eq!(unsafe { crom_schedule_set(&mut short, CROM_SCHEDULE_MAX_CYCLES, 3) }, CROM_ERR_ARGUMENT);
+    // A component cannot follow itself, nor can nothing follow.
+    assert_eq!(
+        unsafe { crom_component_follow_with(t.component, t.component, Some(accept), null_mut()) },
+        CROM_ERR_ARGUMENT
+    );
+    assert_eq!(
+        unsafe { crom_component_follow_with(null_mut(), t.component, Some(accept), null_mut()) },
+        CROM_ERR_ARGUMENT
+    );
+    // Arguments of a program: none is fine, too many are not.
+    assert_eq!(unsafe { crom_init(0, null()) }, CROM_OK, "{}", last_error());
+    let program = c("program");
+    assert_eq!(unsafe { crom_init(0, [program.as_ptr()].as_ptr()) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_init(-1, null()) }, CROM_ERR_ARGUMENT);
+    let (name, dummy, mut made) = (c("args"), c("x"), null_mut());
+    let list = [dummy.as_ptr()];
+    assert_eq!(
+        unsafe { crom_component_create_with(name.as_ptr(), null(), list.as_ptr(), usize::MAX, &mut made) },
+        CROM_ERR_ARGUMENT
+    );
+    assert!(made.is_null());
+}
+
+// The main cycles of the component of the process, made without naming a component.
+// Verifies SR-44.
+#[test]
+fn the_main_cycles_of_the_process_are_made_without_a_component() {
+    let _t = Test::new();
+    let mut cycle = null_mut();
+    let status = unsafe { crom_cycle_create_named(null_mut(), null(), &schedule(2, 1), &mut cycle) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert!(!cycle.is_null());
+    unsafe { crom_cycle_destroy(cycle) };
 }

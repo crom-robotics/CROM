@@ -104,6 +104,7 @@ fn set(out: *mut crom_out_t, bytes: &[u8]) -> u64 {
     seq
 }
 
+// Verifies SR-43.
 #[test]
 fn versions_and_defaults() {
     assert_eq!((crom_abi_major(), crom_abi_minor()), (ABI_MAJOR, ABI_MINOR));
@@ -119,6 +120,7 @@ fn versions_and_defaults() {
     assert_eq!(o.valid_for_ns, 0, "a message is good for ever unless its writer says");
 }
 
+// Verifies SR-43.
 #[test]
 fn the_header_declares_every_exported_function_and_status() {
     let header = include_str!("../include/crom/crom.h");
@@ -226,6 +228,7 @@ fn a_message_is_good_for_what_its_writer_says() {
     assert_eq!(sample(crom_in_take, input).unwrap().0, b"again");
 }
 
+// Verifies SR-42.
 #[test]
 fn writing_in_place() {
     let t = TestDir::new();
@@ -373,6 +376,7 @@ fn waiting_and_remapping() {
     }
 }
 
+// Verifies SR-39.
 #[test]
 fn null_pointers_are_errors_not_crashes() {
     let t = TestDir::new();
@@ -465,6 +469,7 @@ fn null_pointers_are_errors_not_crashes() {
     }
 }
 
+// Verifies SR-39.
 #[test]
 fn bad_text_and_bad_values_are_refused() {
     let t = TestDir::new();
@@ -587,6 +592,7 @@ fn bad_text_and_bad_values_are_refused() {
     }
 }
 
+// Verifies SR-39.
 #[test]
 fn type_clashes_and_full_topics() {
     let t = TestDir::new();
@@ -617,6 +623,7 @@ fn type_clashes_and_full_topics() {
     }
 }
 
+// Verifies SR-42.
 #[test]
 fn the_error_text_belongs_to_the_thread_and_survives_until_the_next_failure() {
     let t = TestDir::new();
@@ -646,6 +653,7 @@ fn the_error_text_belongs_to_the_thread_and_survives_until_the_next_failure() {
     }
 }
 
+// Verifies SR-42.
 #[test]
 fn type_descriptions() {
     let t = TestDir::new();
@@ -807,6 +815,7 @@ fn crom_c_slots(t: &TestDir) -> Vec<String> {
         .collect()
 }
 
+// Verifies SR-44.
 #[test]
 fn the_age_of_what_was_taken_comes_from_the_core() {
     let t = TestDir::new();
@@ -830,6 +839,7 @@ fn the_age_of_what_was_taken_comes_from_the_core() {
     }
 }
 
+// Verifies SR-44.
 #[test]
 fn rates_and_throttles_are_the_cores() {
     unsafe {
@@ -887,6 +897,7 @@ fn rates_and_throttles_are_the_cores() {
     }
 }
 
+// Verifies SR-44.
 #[test]
 fn schedules_are_built_and_checked_by_the_core() {
     unsafe {
@@ -944,6 +955,7 @@ fn schedules_are_built_and_checked_by_the_core() {
     }
 }
 
+// Verifies SR-44.
 #[test]
 fn texts_of_messages_follow_one_rule_in_the_core() {
     let t = TestDir::new();
@@ -976,6 +988,7 @@ fn texts_of_messages_follow_one_rule_in_the_core() {
     }
 }
 
+// Verifies SR-44.
 #[test]
 fn the_text_of_a_string_has_one_rule_for_every_language() {
     let cases = include_str!("../../crom-idl/tests/data/text_cases.txt");
@@ -1005,6 +1018,7 @@ fn the_text_of_a_string_has_one_rule_for_every_language() {
     }
 }
 
+// Verifies SR-44.
 #[test]
 fn time_has_one_set_of_rules_for_every_language() {
     // D-92: what C++, Python and Ada use for crom::Time and crom::Duration.
@@ -1061,6 +1075,7 @@ fn fields_whose_zero_means_not_said_are_given_through_the_library() {
     assert_eq!(unsafe { crom_schedule_check(&s) }, CROM_OK);
 }
 
+// Verifies SR-41.
 #[test]
 fn structs_are_read_and_written_no_further_than_their_size() {
     // Aud-23: a program built against a later 1.x passes a longer struct, one built against

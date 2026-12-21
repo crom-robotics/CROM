@@ -247,6 +247,8 @@ fn misuse_is_an_error_code_never_a_crash() {
         assert_eq!(crom_modes_set(modes, null(), null(), &mut request), CROM_ERR_ARGUMENT);
         assert_eq!(crom_modes_set(modes, mode.as_ptr(), null(), null_mut()), CROM_ERR_ARGUMENT);
         assert_eq!(crom_modes_set(modes, bad.as_ptr().cast(), null(), &mut request), CROM_ERR_ARGUMENT);
+        let empty = c("");
+        assert_eq!(crom_modes_set(modes, empty.as_ptr(), null(), &mut request), CROM_ERR_ARGUMENT);
         let (mut phase, mut now, mut why, mut how) = (0, null_mut(), null_mut(), 0);
         assert_eq!(crom_mode_request_outcome(null_mut(), &mut phase, &mut now, &mut why, &mut how), CROM_ERR_ARGUMENT);
         let request = set(modes, "safe_stop", None);
@@ -355,6 +357,11 @@ fn a_daemon_that_keeps_them_says_how_each_change_went() {
     let (status_code, phase, now, how, _) = wait(request2, Duration::from_secs(10));
     assert_eq!((status_code, phase, how), (CROM_OK, CROM_MODE_FAILED, CROM_MODE_HOW_FAILED));
     assert_eq!(now.as_deref(), Some("safe_stop"), "it stays in the safe mode");
+    // Asked again, without wanting to know how: the same, and `how` left alone.
+    let (mut phase, mut now_out, mut why) = (-1, null_mut(), null_mut());
+    let again = unsafe { crom_mode_request_outcome(request2, &mut phase, &mut now_out, &mut why, null_mut()) };
+    assert_eq!((again, phase), (CROM_OK, CROM_MODE_FAILED));
+    let _ = (taken(now_out), taken(why));
     // The history, oldest first: the failed start and its fall to the safe mode, the change
     // asked to it, and the failed one with its own fall.
     let all = history(modes, 100);
@@ -387,4 +394,24 @@ fn a_daemon_that_keeps_them_says_how_each_change_went() {
         crom_modes_destroy(modes);
         crom_component_destroy(component);
     }
+}
+
+// A safe mode that cannot be reached: a change that fails says no mode where it is.
+// Verifies SR-42.
+#[test]
+fn a_change_that_ends_in_no_mode_says_none() {
+    let Some(cromd) = cromd() else { return };
+    let t = TestDir::new();
+    let table = t.0.join("table.modes");
+    std::fs::write(&table, "mode\tnominal\nmode\tsafe_stop\nactive\tsafe_stop\t/nobody\nwithin\t500000000\n").unwrap();
+    let _daemon = daemon(&cromd, &t.0, &table);
+    let component = t.component("manager");
+    let modes = t.modes(component);
+    until("the first change to end", || {
+        let s = try_status(modes)?;
+        (!s.asked.is_empty() && s.phase != CROM_MODE_CHANGING).then_some(s)
+    });
+    let request = set(modes, "safe_stop", None);
+    let (status_code, phase, now, _, _) = wait(request, Duration::from_secs(10));
+    assert_eq!((status_code, phase, now), (CROM_OK, CROM_MODE_FAILED, None), "in no mode");
 }

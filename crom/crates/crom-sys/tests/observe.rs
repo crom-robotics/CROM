@@ -263,3 +263,30 @@ fn the_answers_of_crom_are_given_to_c_as_their_json() {
     assert_eq!(unsafe { crom_system_watch_look(null_mut(), &mut json) }, CROM_ERR_ARGUMENT);
     unsafe { crom_component_destroy(c_side) };
 }
+
+// What would wait for the other machines is refused inside a step; null handles are
+// destroyed as nothing.
+// Verifies SR-39.
+#[test]
+fn asking_the_system_from_a_step_is_refused_and_null_handles_are_nothing() {
+    unsafe {
+        crom_topic_watch_destroy(null_mut());
+        crom_manager_destroy(null_mut());
+        crom_asked_destroy(null_mut());
+    }
+    let dir = TestDir::new();
+    let domain = crom::Domain::with_dir(5, &dir.0).unwrap();
+    let mut stepper = crom::Component::builder("stepper").domain(domain).build().unwrap();
+    let said = std::cell::Cell::new(CROM_OK);
+    let schedule = crom::Schedule::every(std::time::Duration::from_millis(2)).handle_signals(false).max_cycles(1);
+    let report = stepper
+        .run(schedule, (), |_, ()| {
+            let (what, mut json) = (c("topic list"), null_mut());
+            said.set(unsafe { crom_system_view(null(), what.as_ptr(), null(), &mut json) });
+            assert!(json.is_null());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!((report.steps, said.get()), (1, CROM_ERR_WOULD_BLOCK));
+    assert!(last_error().contains("not inside a step"), "{}", last_error());
+}

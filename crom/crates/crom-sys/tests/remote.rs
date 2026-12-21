@@ -117,6 +117,10 @@ fn components_are_rewired_from_outside_through_the_c_interface() {
     let (name, ty, topic) = (c("listener"), c("std_msgs/msg/String"), c("/chatter"));
     let mut component = null_mut();
     assert_eq!(unsafe { crom_component_create(name.as_ptr(), null(), &mut component) }, CROM_OK, "{}", last_error());
+    // Before it has a port: listed, with none.
+    let bare = ports();
+    assert!(bare.iter().any(|l| l.starts_with("/listener ")), "{bare:?}");
+    assert!(!bare.iter().any(|l| l.starts_with("  ")), "no port yet: {bare:?}");
     let mut input = null_mut();
     assert_eq!(
         unsafe { crom_connect_in(component, topic.as_ptr(), ty.as_ptr(), null(), &mut input) },

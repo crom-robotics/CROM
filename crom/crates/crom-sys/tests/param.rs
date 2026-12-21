@@ -279,6 +279,17 @@ fn misuse_is_refused_and_harms_nobody() {
         max: 0.0,
     };
     assert!(t.refused("x", &good, &bad_flag).contains("neither true nor false"));
+    for (has_range, required) in [(7, 0), (0, 7)] {
+        let bad = crom_param_options_t { read_only: 0, has_range, required, ..bad_flag };
+        assert!(t.refused("x", &good, &bad).contains("neither true nor false"));
+    }
+    // Required and given by nobody: refused, saying so.
+    let needed = crom_param_options_t { read_only: 0, required: 1, ..bad_flag };
+    let said = t.refused("needed", &good, &needed);
+    assert!(said.contains("needed"), "{said}");
+    // An empty array may come without a pointer.
+    let empty = t.declare("empty", &value(CROM_PARAM_DOUBLE_ARRAY), null());
+    unsafe { crom_param_destroy(empty) };
     // None of that declared anything.
     let x = t.declare("x", &good, null());
 

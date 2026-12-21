@@ -40,6 +40,7 @@ What the system must make true. Each one has its identifier in the
 | AoU-6 | Every input of a safety function declares `max_age` and `on_stale`; every safety loop declares its deadline and `on_miss`. | In the code of each component: see [cycles with a contract](features.md#cycles-with-a-contract). |
 | AoU-7 | The system declares a safe mode that brings the robot to rest, and rules that lead to it. | `modes:` with `safe:` and `when:` ([deploy](deploy.md#modes-of-the-system-modes)); the safe mode activates a component that stops the robot. |
 | AoU-8 | On the robot, components run under systemd as `crom deploy` writes their units. | Deploy with `crom deploy`; do not start safety components by hand. |
+| AoU-9 | A program that uses the C interface directly keeps the contract of the header on its handles: none used after it is destroyed, nor from two threads at once unless the header allows it. | Use the bindings of CROM (C++, Python, TypeScript, Ada), which keep it; in C, follow `crom.h`. |
 
 ## What CROM detects, and how soon
 

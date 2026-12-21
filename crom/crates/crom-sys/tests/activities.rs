@@ -520,3 +520,142 @@ fn a_guarded_state_is_shared_from_c_by_the_activities_declared_only() {
         crom_component_destroy(component);
     }
 }
+
+unsafe extern "C" fn trace_unnamed(_: *mut c_void, step: *mut crom_step_t, _: *const crom_tick_t) -> crom_status_t {
+    let empty = c("");
+    // A span without a name is refused, and the step goes on.
+    assert_eq!(unsafe { crom_step_trace(step, empty.as_ptr(), 1, 2) }, CROM_ERR_ARGUMENT);
+    assert_eq!(unsafe { crom_step_stop(step) }, CROM_OK);
+    CROM_OK
+}
+
+// What activities and loops are given that is not valid is refused, saying what; outputs
+// that may be null are; code that refuses a transition refuses the run.
+// Verifies SR-39, SR-42.
+#[test]
+fn activities_and_loops_refuse_what_is_not_valid_and_take_null_outputs() {
+    let t = TestDir::new();
+    let component = t.component("robot");
+    let book = Book::default();
+    let (name, schedule) = (c("work"), every_ms(2));
+    let mut made = null_mut();
+    let create = |stage: *const crom_stage_t, made: &mut *mut crom_activity_t| unsafe {
+        crom_activity_create(component, name.as_ptr(), &schedule, stage, made)
+    };
+    assert_eq!(create(null(), &mut made), CROM_ERR_ARGUMENT);
+    let mut no_ports = stage(&book, &[]);
+    no_ports.port_count = 1;
+    assert_eq!(create(&no_ports, &mut made), CROM_ERR_ARGUMENT);
+    let one = [crom_port_t { kind: 0, handle: null_mut() }];
+    let mut too_many = stage(&book, &one);
+    too_many.port_count = usize::MAX;
+    assert_eq!(create(&too_many, &mut made), CROM_ERR_ARGUMENT);
+    assert_eq!(create(&stage(&book, &one), &mut made), CROM_ERR_ARGUMENT, "a port without a handle");
+    assert!(made.is_null(), "nothing made on failure");
+    // A list of activities with a null in it.
+    let a = activity(component, "work", 2, &stage(&book, &[]));
+    let with_null = [a, null_mut()];
+    let refused = unsafe { crom_run(component, 0, None, null_mut(), with_null.as_ptr(), 2, null(), 0, null_mut(), 0) };
+    assert_eq!(refused, CROM_ERR_ARGUMENT);
+    // Code of a stage of a loop that refuses to activate: the stage sits out, the loop runs.
+    let refusing = Book::default();
+    refusing.refuse.store(3, Ordering::SeqCst);
+    let (picky_name, mut picky_loop) = (c("picky"), null_mut());
+    let mut three = every_ms(2);
+    three.max_cycles = 3;
+    assert_eq!(unsafe { crom_loop_create(picky_name.as_ptr(), &three, &mut picky_loop) }, CROM_OK);
+    let picky_component = t.component("picky");
+    // Its step and its transitions share one user: the book that refuses.
+    let mut picky = stage(&refusing, &[]);
+    picky.component = picky_component;
+    picky.transition = Some(record_transition);
+    assert_eq!(unsafe { crom_loop_add(picky_loop, &picky) }, CROM_OK, "{}", last_error());
+    let mut stage_report = [crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() }];
+    let status = unsafe { crom_loop_run(picky_loop, null_mut(), stage_report.as_mut_ptr(), 1) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert!(refusing.transitions.lock().unwrap().contains(&3), "it was asked to activate");
+    assert_eq!(refusing.steps.load(Ordering::SeqCst), 0, "refused: it sat out");
+    unsafe {
+        crom_loop_destroy(picky_loop);
+        crom_component_destroy(picky_component);
+    }
+    // Null and null-free destructions.
+    unsafe {
+        crom_activity_destroy(null_mut());
+        crom_loop_destroy(null_mut());
+        crom_activity_destroy(a);
+    }
+    // A loop alone in a run (no activity), its reports not asked for, in a namespace; its
+    // step names a span with nothing.
+    let (ns_name, ns) = (c("inner"), c("/ns"));
+    let (dir, mut nsed) = (c(t.0.to_str().unwrap()), null_mut());
+    assert_eq!(unsafe { crom_component_create_in(ns_name.as_ptr(), ns.as_ptr(), 5, dir.as_ptr(), &mut nsed) }, CROM_OK);
+    let (loop_name, mut looped) = (c("alone"), null_mut());
+    let mut bounded = every_ms(2);
+    bounded.max_cycles = 3;
+    assert_eq!(unsafe { crom_loop_create(loop_name.as_ptr(), &bounded, &mut looped) }, CROM_OK);
+    let mut backwards = stage(&book, &[]);
+    backwards.component = nsed;
+    backwards.period_ns = -1;
+    assert_eq!(unsafe { crom_loop_add(looped, &backwards) }, CROM_ERR_ARGUMENT);
+    // A cycle of its own: the main one is the run's, which drives the life cycle.
+    let in_loop = c("in_loop");
+    let mut s = stage(&book, &[]);
+    s.component = nsed;
+    s.cycle = in_loop.as_ptr();
+    s.step = Some(trace_unnamed);
+    assert_eq!(unsafe { crom_loop_add(looped, &s) }, CROM_OK, "{}", last_error());
+    let status = unsafe { crom_run(nsed, 0, None, null_mut(), null(), 0, [looped].as_ptr(), 1, null_mut(), 3) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    // A loop run alone, with no report asked for.
+    let (again, mut second) = (c("again"), null_mut());
+    let mut limited = every_ms(2);
+    limited.max_cycles = 2;
+    assert_eq!(unsafe { crom_loop_create(again.as_ptr(), &limited, &mut second) }, CROM_OK);
+    let mut s = stage(&book, &[]);
+    s.component = component;
+    assert_eq!(unsafe { crom_loop_add(second, &s) }, CROM_OK, "{}", last_error());
+    assert_eq!(unsafe { crom_loop_run(second, null_mut(), null_mut(), 1) }, CROM_OK, "{}", last_error());
+    unsafe {
+        crom_loop_destroy(looped);
+        crom_loop_destroy(second);
+        crom_component_destroy(nsed);
+        crom_component_destroy(component);
+    }
+}
+
+// Where a run writes its reports: the size of the first says the step, and one shorter
+// than in 1.0, not aligned, or too many to address is refused; none at all is fine.
+// Verifies SR-41.
+#[test]
+fn the_reports_of_a_run_are_written_no_further_than_their_size() {
+    let t = TestDir::new();
+    let component = t.component("robot");
+    let report = crom_run_report_t { size: std::mem::size_of::<crom_run_report_t>(), ..Default::default() };
+    for (size, count) in
+        [(8usize, 1usize), (std::mem::size_of::<crom_run_report_t>() + 1, 1), (report.size, usize::MAX / 2)]
+    {
+        let book = Book::default();
+        let a = activity(component, "work", 2, &stage(&book, &[]));
+        let mut reports = [crom_run_report_t { size, ..report }];
+        let status = unsafe {
+            crom_run(component, 0, None, null_mut(), [a].as_ptr(), 1, null(), 0, reports.as_mut_ptr(), count)
+        };
+        assert_eq!(status, CROM_ERR_ARGUMENT, "size {size}, count {count}");
+        assert_eq!(book.steps.load(Ordering::SeqCst), 0, "nothing ran");
+        unsafe { crom_activity_destroy(a) };
+    }
+    // Room for none: the run goes, and nothing is written.
+    let book = Book::default();
+    book.stop_after.store(2, Ordering::SeqCst);
+    let a = activity(component, "work", 2, &stage(&book, &[]));
+    let mut reports = [report];
+    let status =
+        unsafe { crom_run(component, 0, None, null_mut(), [a].as_ptr(), 1, null(), 0, reports.as_mut_ptr(), 0) };
+    assert_eq!(status, CROM_OK, "{}", last_error());
+    assert_eq!(reports[0].steps, 0, "not written");
+    unsafe {
+        crom_activity_destroy(a);
+        crom_component_destroy(component);
+    }
+}

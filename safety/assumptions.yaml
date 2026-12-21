@@ -30,3 +30,6 @@ AoU-7:
 AoU-8:
   text: "On the robot, components run under systemd as crom deploy writes their units, so that a process that dies or ends a stuck step is started again within its limits."
   controls: [FM-31, FM-38]
+AoU-9:
+  text: "A program that uses the C interface directly keeps the contract of the header on its handles: none is used after it is destroyed, nor from two threads at once unless the header says it may be. The bindings of CROM keep it for their users."
+  controls: [FM-46]

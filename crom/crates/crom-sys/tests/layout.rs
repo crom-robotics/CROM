@@ -140,6 +140,7 @@ fn parse_layout(text: &str) -> Layout {
     Layout { version, structs }
 }
 
+// Verifies SR-43.
 #[test]
 fn the_layout_of_the_header_is_the_one_kept_under_its_version() {
     let found = structs(&header());
@@ -179,6 +180,7 @@ fn the_layout_of_the_header_is_the_one_kept_under_its_version() {
     panic!("the version of the C interface is new: write abi/layout.txt with CROM_ABI_LAYOUT=write");
 }
 
+// Verifies SR-41.
 #[test]
 fn the_structs_that_grow_start_with_their_size_and_the_others_are_fixed() {
     // Aud-23: these start with `size_t size`; the others never grow, as each says.
@@ -210,6 +212,7 @@ fn the_structs_that_grow_start_with_their_size_and_the_others_are_fixed() {
     }
 }
 
+// Verifies SR-43.
 #[test]
 fn the_structs_of_the_library_are_as_the_header_says() {
     // What Rust makes of each: the same size and alignment as C.
@@ -262,6 +265,7 @@ fn the_structs_of_the_library_are_as_the_header_says() {
     assert_eq!(rust.len(), sizes.len(), "a struct checked here is not in the header any more");
 }
 
+// Verifies SR-43.
 #[test]
 fn the_header_is_read_as_a_compiler_reads_it() {
     let found = structs(

@@ -4542,3 +4542,32 @@ pub unsafe extern "C" fn crom_schedule_every(period_ns: i64, schedule: *mut crom
         Ok(())
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said() -> String {
+        LAST_ERROR.with(|slot| slot.borrow().to_string_lossy().into_owned())
+    }
+
+    // A panic of the library never unwinds into whoever called: it is an internal error that
+    // says what it was, whatever was thrown.
+    // Verifies SR-40.
+    #[test]
+    fn a_panic_in_a_call_is_an_internal_error_and_stays_on_this_side() {
+        assert_eq!(guard(|| panic!("a text")), CROM_ERR_INTERNAL);
+        assert_eq!(said(), "internal error: a text");
+        assert_eq!(guard(|| panic!("{}", String::from("a string"))), CROM_ERR_INTERNAL);
+        assert_eq!(said(), "internal error: a string");
+        assert_eq!(guard(|| std::panic::panic_any(7u32)), CROM_ERR_INTERNAL);
+        assert_eq!(said(), "internal error: unknown failure");
+        // A failure is its status, a success leaves the text of the last failure.
+        assert_eq!(guard(|| Err(argument("x is null"))), CROM_ERR_ARGUMENT);
+        assert_eq!(guard(|| Ok(())), CROM_OK);
+        assert_eq!(said(), "x is null");
+        // A text with a NUL inside is still said, without it.
+        remember("a\0b");
+        assert_eq!(said(), "a b");
+    }
+}

@@ -688,3 +688,41 @@ CE-109:
   never: "false"
   kind: defensive
   reason: "The transitions of a follower are made by its leader, never finished by a cycle of its own."
+CE-110:
+  file: "crom/crates/crom-sys/src/activities.rs"
+  condition: "if let Some(port) = port {"
+  never: "false"
+  kind: defensive
+  reason: "Every port of a stage was checked to have a handle when the stage was given."
+CE-111:
+  file: "crom/crates/crom-sys/src/lib.rs"
+  condition: "if i >= self.len {"
+  never: "true"
+  kind: defensive
+  reason: "Callers write at most as many as there is room for (take(len))."
+CE-112:
+  file: "crom/crates/crom-sys/src/lib.rs"
+  condition: "if let Some(input) = unsafe { pointer.as_mut() } {"
+  never: "false"
+  kind: defensive
+  reason: "Every pointer of the list was checked to be non-null at the entry of the call."
+CE-113:
+  file: "crom/crates/crom-sys/src/observe.rs"
+  condition: "cycles: if built.cycles.is_empty() { std::ptr::null() } else { built.cycles.as_ptr() },"
+  never: "true"
+  kind: defensive
+  reason: "A component is seen by the status page of a cycle of its own: it has at least one."
+CE-114:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "return Ok(self.finish(if finalized { Stop::Finalized } else { Stop::Together }));"
+  never: "true"
+  kind: interleaving
+  reason: "An activity that sees the run end together before or after its component is finalized: either order is right."
+  shown_by: ["crom/crates/crom/tests/activities.rs::shutting_the_component_down_ends_every_activity"]
+CE-115:
+  file: "crom/crates/crom-sys/src/lib.rs"
+  condition: "while owned.inner.report().is_none() && std::time::Instant::now() < deadline {"
+  never: "false"
+  kind: interleaving
+  reason: "A bridge destroyed while its caller keeps its cycle from coming back for five seconds."
+  shown_by: ["crom/crates/crom-sys/tests/bridge.rs::a_managed_bridge_answers_its_transitions_and_ends_when_destroyed_running"]

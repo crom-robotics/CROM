@@ -263,3 +263,45 @@ SR-38:
   from: [D-42]
   code:
     - "crom/crates/crom/src/run.rs#finish_transition"
+SR-39:
+  text: "Every pointer, text, length and count a call of the C interface is given is checked at its entry: what is not valid is the error CROM_ERR_ARGUMENT with its reason, never a fault."
+  controls: [FM-40]
+  from: [D-16, D-43]
+  code:
+    - "crom/crates/crom-sys/src/lib.rs#text"
+    - "crom/crates/crom-sys/src/lib.rs#bytes"
+    - "crom/crates/crom-sys/src/lib.rs#array"
+    - "crom/crates/crom-sys/src/lib.rs#handle"
+SR-40:
+  text: "A panic of the library during a call never unwinds into its caller: the call ends with CROM_ERR_INTERNAL and says what it was."
+  controls: [FM-41]
+  from: [D-43]
+  code:
+    - "crom/crates/crom-sys/src/lib.rs#guard"
+SR-41:
+  text: "A struct that starts with its size is read and written no further than that size, and one shorter than the struct of 1.0 is refused."
+  controls: [FM-42]
+  code:
+    - "crom/crates/crom-sys/src/lib.rs#read"
+    - "crom/crates/crom-sys/src/lib.rs#too_small"
+SR-42:
+  text: "A call that fails leaves its outputs as they were; the text of its failure belongs to the thread that called, and a call that waits gives it in an output too."
+  controls: [FM-43]
+  from: [D-120]
+  code:
+    - "crom/crates/crom-sys/src/lib.rs#out"
+    - "crom/crates/crom-sys/src/lib.rs#remember"
+    - "crom/crates/crom-sys/src/lib.rs#tell"
+SR-43:
+  text: "The library says the version of its interface, and the layout of every struct of the header is the one kept for that version."
+  controls: [FM-44]
+  code:
+    - "crom/crates/crom-sys/src/lib.rs#crom_abi_major"
+    - "crom/crates/crom-sys/src/lib.rs#crom_abi_minor"
+SR-44:
+  text: "The C interface gives what the core does (the cycle as begin and end, schedules, rates, texts of messages, time), so that no binding does it again its own way."
+  controls: [FM-45]
+  from: [D-88]
+  code:
+    - "crom/crates/crom-sys/src/lib.rs#crom_cycle_begin"
+    - "crom/crates/crom-sys/src/lib.rs#crom_cycle_end"

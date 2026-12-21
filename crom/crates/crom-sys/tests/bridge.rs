@@ -81,3 +81,46 @@ fn the_caller_makes_the_steps_of_a_bridged_cycle() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// A managed bridged cycle: its transitions are answered as transitions; destroyed while it
+// runs, with no report asked for, it ends.
+// Verifies SR-38, SR-42.
+#[test]
+fn a_managed_bridge_answers_its_transitions_and_ends_when_destroyed_running() {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = format!("/dev/shm/crom-sys-bridge-m-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+    let (name, d) = (c("managed"), c(&dir));
+    let mut component = null_mut();
+    assert_eq!(unsafe { crom_component_create_in(name.as_ptr(), null(), 5, d.as_ptr(), &mut component) }, CROM_OK);
+    let mut schedule = crom_schedule_t { size: std::mem::size_of::<crom_schedule_t>(), ..Default::default() };
+    assert_eq!(unsafe { crom_schedule_every(10_000_000, &mut schedule) }, CROM_OK);
+    schedule.handle_signals = 0;
+    schedule.managed = 1;
+    let (mut cycle, mut bridge) = (null_mut(), null_mut());
+    assert_eq!(unsafe { crom_cycle_create(component, &schedule, &mut cycle) }, CROM_OK);
+    assert_eq!(unsafe { crom_bridge_start(cycle, null(), 0, &mut bridge) }, CROM_OK);
+    let mut tick = crom_tick_t { size: std::mem::size_of::<crom_tick_t>(), ..Default::default() };
+    let mut transitions = 0;
+    let mut steps = 0;
+    while steps < 3 {
+        assert_eq!(unsafe { crom_bridge_next(bridge, 5_000_000_000, &mut tick, null_mut()) }, CROM_OK);
+        match tick.kind {
+            CROM_TICK_TRANSITION => {
+                transitions += 1;
+                assert_eq!(unsafe { crom_bridge_done(bridge, true, true) }, CROM_OK);
+            }
+            CROM_TICK_STEP => {
+                steps += 1;
+                assert_eq!(unsafe { crom_bridge_done(bridge, true, false) }, CROM_OK);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(transitions, 2, "configure and activate, answered as transitions");
+    // Not stopped: destroying it stops it, and nothing is written.
+    unsafe {
+        crom_bridge_destroy(bridge, null_mut());
+        crom_component_destroy(component);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
