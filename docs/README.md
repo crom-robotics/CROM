@@ -10,6 +10,7 @@ CROM is in its first steps: these pages describe what works today, and they chan
 | [Memory of a topic](memory.md) | How much shared memory a topic takes, how it grows, and fixed topics for real time |
 | [Threat model](threat-model.md) | What CROM protects, who it trusts, and what it does not protect against |
 | [Safety analysis](safety-analysis.md) | The evidence for certification: hazards, failure modes, requirements, the code and tests of each, assumptions of use (written from `safety/`) |
+| [Safety manual](safety-manual.md) | For whoever builds a safety system with CROM: what it guarantees, the assumptions of use, what it detects and how soon, and how to configure for safety |
 | [The `crom` command](cli.md) | Monitoring and inspection from the terminal |
 | [C++ API](api-cpp.md) | Components, inputs and outputs, generated messages |
 | [Python API](api-python.md) | Components, inputs and outputs, messages built at run time |

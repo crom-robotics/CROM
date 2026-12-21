@@ -218,7 +218,8 @@ impl Evidence {
              modes of its safety core (FMEA), the requirements that control them, with the code that\n\
              implements each one and the tests that verify it, and the assumptions of use that the\n\
              integrator must make true. Its reference is IEC 61508-3, with SIL 2 as the target of the\n\
-             evidence; CROM is designed to be certifiable and does not claim a certificate.\n\n\
+             evidence; CROM is designed to be certifiable and does not claim a certificate. How to\n\
+             meet the assumptions of use is in the [safety manual](safety-manual.md).\n\n\
              Every row is checked in each test run: what can go wrong is controlled by a requirement\n\
              or an assumption of use, every requirement is verified by a test or an analysis, and\n\
              the code and tests cited exist.\n",
@@ -417,6 +418,20 @@ fn evidence_of(root: &Path) -> Evidence {
     evidence
 }
 
+// The safety manual explains every assumption of use, and only those there are.
+fn manual_gaps(evidence: &Evidence, manual: &str) -> Vec<String> {
+    let mut cited = BTreeSet::new();
+    for (at, _) in manual.match_indices("AoU-") {
+        let digits: String = manual[at + 4..].chars().take_while(char::is_ascii_digit).collect();
+        cited.insert(format!("AoU-{digits}"));
+    }
+    let there: BTreeSet<String> = evidence.items.keys().filter(|k| k.0 == "AoU").map(id_text).collect();
+    let mut gaps: Vec<String> =
+        there.difference(&cited).map(|id| format!("the manual does not explain {id}")).collect();
+    gaps.extend(cited.difference(&there).map(|id| format!("the manual cites {id}, which is not an assumption of use")));
+    gaps
+}
+
 #[test]
 fn the_safety_evidence_is_complete_and_its_document_says_it() {
     let root = repository();
@@ -429,6 +444,12 @@ fn the_safety_evidence_is_complete_and_its_document_says_it() {
     let evidence = evidence_of(&root);
     let errors = evidence.check(&root);
     assert!(errors.is_empty(), "the safety evidence has gaps:\n  {}", errors.join("\n  "));
+    let manual = std::fs::read_to_string(root.join("docs/safety-manual.md")).unwrap();
+    assert_eq!(
+        manual_gaps(&evidence, &manual),
+        Vec::<String>::new(),
+        "docs/safety-manual.md and safety/assumptions.yaml disagree"
+    );
     let document = evidence.document();
     let kept = root.join("docs/safety-analysis.md");
     if std::env::var_os("CROM_SAFETY_WRITE").is_some() {
@@ -601,6 +622,17 @@ fn tests_say_what_they_verify_in_every_language() {
     );
     // Words in a sentence are not a tag.
     assert_eq!(tags("// It verifies SR-1 too.\nfn x() {}\n"), Ok(vec![]));
+}
+
+#[test]
+fn the_manual_explains_every_assumption_of_use_and_no_other() {
+    let mut e = complete();
+    e.read("assumptions.yaml", &["AoU"], "AoU-1:\n  text: t\nAoU-2:\n  text: u\n").unwrap();
+    assert_eq!(manual_gaps(&e, "| AoU-1 | a |\n| AoU-2 | b |\n"), Vec::<String>::new());
+    assert_eq!(
+        manual_gaps(&e, "| AoU-1 | a |\nsee AoU-7.\n"),
+        vec!["the manual does not explain AoU-2", "the manual cites AoU-7, which is not an assumption of use"]
+    );
 }
 
 #[test]

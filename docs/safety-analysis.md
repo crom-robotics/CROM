@@ -8,7 +8,8 @@ hazards of the middleware, the unsafe control actions that lead to them (STPA), 
 modes of its safety core (FMEA), the requirements that control them, with the code that
 implements each one and the tests that verify it, and the assumptions of use that the
 integrator must make true. Its reference is IEC 61508-3, with SIL 2 as the target of the
-evidence; CROM is designed to be certifiable and does not claim a certificate.
+evidence; CROM is designed to be certifiable and does not claim a certificate. How to
+meet the assumptions of use is in the [safety manual](safety-manual.md).
 
 Every row is checked in each test run: what can go wrong is controlled by a requirement
 or an assumption of use, every requirement is verified by a test or an analysis, and
