@@ -1670,6 +1670,24 @@ class Server(_Handle):
         _lib.check(_lib.lib.crom_server_reply(
             self._get(), ctypes.byref(c_ticket), data, len(data)))
 
+    def wait(self, timeout):
+        """Block until a request is there, for at most ``timeout`` seconds; ``False`` on
+        timeout. With it a server serves without a rate of its own::
+
+            while crom.ok():
+                if add.wait(1.0):
+                    add.serve(answer)
+        """
+        left = _lib.ns(timeout, 'timeout')
+        pending = ctypes.c_bool()
+        while True:
+            # In slices: Ctrl-C is answered promptly.
+            piece = min(left, int(_WAIT_SLICE * 1e9))
+            _lib.check(_lib.lib.crom_server_wait(self._get(), piece, ctypes.byref(pending)))
+            left -= piece
+            if pending.value or left <= 0:
+                return pending.value
+
     def serve(self, answer):
         """Answer every request that arrived with ``answer(request)``; return how many.
 

@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; crom_abi_version() gives the one of the library in use. */
-#define CROM_ABI_VERSION 29u
+#define CROM_ABI_VERSION 30u
 
 /* Every wait of this interface (`timeout_ns`, `wait_ns`) is from 0 (do not wait) to
  * CROM_WAIT_FOREVER (no limit); a negative one is CROM_ERR_ARGUMENT, never "do not wait". */
@@ -893,6 +893,11 @@ void crom_server_destroy(crom_server_t * server);
 crom_status_t crom_server_take(
   crom_server_t * server, const uint8_t ** data, size_t * len, crom_ticket_t * ticket,
   bool * available);
+
+/* Sleeps until a request is there to be taken, for at most `timeout_ns`: `*pending` tells.
+ * A server that serves without a rate of its own: wait, then take and reply what is there.
+ * Refused inside a step, which keeps its pace. */
+crom_status_t crom_server_wait(crom_server_t * server, int64_t timeout_ns, bool * pending);
 
 /* Answers the request `ticket` came with. */
 crom_status_t crom_server_reply(

@@ -69,6 +69,11 @@ package Crom.Services is
       with function Answer (R : Request) return Response;
    procedure Answer_All (S : in out Server);
 
+   --  Sleeps until a request is there, for at most Timeout; False after it. With it a server
+   --  serves without a rate of its own: while Crom.Ok loop if Wait (S, 1.0) then Answer_All.
+   --  Not for a step (Would_Block_Error there).
+   function Wait (S : in out Server; Timeout : Duration) return Boolean;
+
    --  Releases it now; closing twice is harmless.
    procedure Close (S : in out Server);
 

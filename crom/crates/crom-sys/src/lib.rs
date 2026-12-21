@@ -58,7 +58,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// Version of the interface; must match `CROM_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 29;
+pub const ABI_VERSION: u32 = 30;
 
 /// Result of every call.
 pub type crom_status_t = i32;
@@ -2488,6 +2488,21 @@ pub unsafe extern "C" fn crom_server_take(
             ticket.put(crom_ticket_t { client, seq });
         }
         Lent { data, len, available }.put(taken.map(|(bytes, _)| bytes));
+        Ok(())
+    })
+}
+
+/// Blocks until a request is there to be taken, for at most `timeout_ns` (D-136, B-3).
+#[no_mangle]
+pub unsafe extern "C" fn crom_server_wait(
+    server: *mut crom_server_t,
+    timeout_ns: i64,
+    pending: *mut bool,
+) -> crom_status_t {
+    guard(|| {
+        // SAFETY: the header's contract: a handle made by this library and a writable output.
+        let (mut pending, server) = unsafe { (out(pending, "pending")?, handle(server, "server")?) };
+        pending.put(server.inner.wait(timeout(timeout_ns, "timeout")?)?);
         Ok(())
     })
 }

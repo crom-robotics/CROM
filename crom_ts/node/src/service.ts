@@ -25,6 +25,7 @@ const serve = lib.func('int crom_serve(void *, const char *, const char *, void 
 const serverDestroy = lib.func('void crom_server_destroy(void *)');
 const serverTake = lib.func('int crom_server_take(void *, _Out_ void **, _Out_ size_t *, _Out_ crom_ticket_t *, _Out_ bool *)');
 const serverReply = lib.func('int crom_server_reply(void *, const crom_ticket_t *, const uint8_t *, size_t)');
+const serverWait = lib.func('int crom_server_wait(void *, int64_t, _Out_ bool *)');
 const clientCreate = lib.func('int crom_client_create(void *, const char *, const char *, void *, _Out_ void **)');
 const clientDestroy = lib.func('void crom_client_destroy(void *)');
 const clientReady = lib.func('int crom_client_ready(void *, _Out_ bool *)');
@@ -32,6 +33,15 @@ const clientCall = lib.func('int crom_client_call(void *, const uint8_t *, size_
 const clientAnswer = lib.func('int crom_client_answer(void *, _Out_ void **, _Out_ size_t *, _Out_ bool *)');
 const clientAsk = lib.func('int crom_client_ask(void *, const uint8_t *, size_t, int64_t, _Out_ void **, _Out_ size_t *, _Out_ void **)');
 
+
+// Seconds of a wait, as nanoseconds: a finite number, zero or more.
+/** @internal */
+export function waitNanos(seconds: unknown): bigint {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0 || seconds >= 2 ** 63 / 1e9) {
+    throw new CromError(Status.Argument, `wait: ${String(seconds)} is not a number of seconds, zero or more`);
+  }
+  return BigInt(Math.round(seconds * 1e9));
+}
 
 /** A request a server took, and what its answer needs. */
 export interface Request<Req = Message> {
@@ -45,6 +55,7 @@ export class Server<Req = Message, Res = Message> {
   /** @internal */ handle: unknown;
   private readonly request: Codec<Req>;
   private readonly response: Codec<Res>;
+  private waiting = 0;
 
   /** @internal */
   constructor(component: unknown, name: string, type: string, request: Codec<Req>, response: Codec<Res>) {
@@ -73,13 +84,57 @@ export class Server<Req = Message, Res = Message> {
     check(serverReply(this.open(), taken.ticket, bytes, bytes.length));
   }
 
+  /** Answers every request that arrived with `answer(request)`, and returns how many there
+   * were. A request for which `answer` throws gets no answer: the others are still answered
+   * and the first error is thrown at the end. */
+  serve(answer: (request: Req) => Draft<Res>): number {
+    if (typeof answer !== 'function') throw new CromError(Status.Argument, 'answer is not a function');
+    let count = 0;
+    let failed: unknown = undefined;
+    for (let taken = this.take(); taken !== undefined; taken = this.take()) {
+      try {
+        this.reply(taken, answer(taken.request));
+        count++;
+      } catch (e) {
+        if (failed === undefined) failed = e;
+      }
+    }
+    if (failed !== undefined) throw failed;
+    return count;
+  }
+
+  /** Resolves when a request is there (true), or after `seconds` (false), without holding up
+   * the event loop: a server that serves without a rate of its own (D-136).
+   * `while (ok()) if (await add.wait(1)) add.serve(answer);` */
+  wait(seconds: number): Promise<boolean> {
+    const ns = waitNanos(seconds);
+    const handle = this.open();
+    this.waiting++;
+    return new Promise((resolve, reject) => {
+      const pending = [false];
+      serverWait.async(handle, ns, pending, (error: unknown, code: number) => {
+        this.waiting--;
+        if (error) return reject(error);
+        try {
+          check(code);
+          resolve(pending[0] === true);
+        } catch (e) {
+          reject(e);
+        }
+      });
+    });
+  }
+
   close(): void {
+    if (this.waiting > 0) throw new CromError(Status.WouldBlock, `server of ${this.name}: closed while it waits`);
     if (this.handle) serverDestroy(this.handle);
     this.handle = null;
   }
 
   private open(): unknown {
     if (!this.handle) throw new CromError(Status.Closed, `server of ${this.name} is closed`);
+    // The wait uses the handle in another thread: one call at a time.
+    if (this.waiting > 0) throw new CromError(Status.WouldBlock, `server of ${this.name}: it waits for requests`);
     return this.handle;
   }
 }

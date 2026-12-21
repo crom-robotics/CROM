@@ -68,6 +68,14 @@ package body Crom.Services is
       end if;
    end Take;
 
+   function Wait (S : in out Server; Timeout : Duration) return Boolean is
+      Pending : aliased Interfaces.C.unsigned_char := 0;
+   begin
+      Check
+        (Integer (Crom.C.Server_Wait (Checked (S.Handle, "server"), Crom.C.To_Ns (Timeout), Pending'Access)));
+      return Pending /= 0;
+   end Wait;
+
    procedure Reply (S : in out Server; T : Ticket; A : Response) is
       Bytes : aliased constant Ada.Streams.Stream_Element_Array := Response_Bytes (A);
       Given : aliased constant Crom.C.Ticket := T.Value;

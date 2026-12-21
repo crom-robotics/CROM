@@ -197,6 +197,75 @@ fn a_request_is_answered_and_the_answer_reaches_who_asked() {
 }
 
 #[test]
+fn a_server_waits_for_requests_without_a_rate_of_its_own() {
+    let t = TestDomain::new();
+    let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));
+    let mut server = server_side.serve::<Add>("/add").unwrap();
+    let mut client = client_side.client::<Add>("/add").unwrap();
+
+    // Nothing asked: it waits its time, and zero does not wait.
+    let started = Instant::now();
+    assert!(!server.wait(Duration::from_millis(60)).unwrap());
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(60) && took < Duration::from_millis(500), "{took:?}");
+    assert!(!server.wait(Duration::ZERO).unwrap());
+
+    // Something asked: at once, and it stays so until served.
+    client.call(&AddRequest { a: 1, b: 2 }).unwrap();
+    let started = Instant::now();
+    assert!(server.wait(LONG).unwrap());
+    assert!(server.wait(LONG).unwrap());
+    assert!(started.elapsed() < Duration::from_millis(500));
+    assert_eq!(server.serve(add).unwrap(), 1);
+    assert!(!server.wait(Duration::from_millis(20)).unwrap(), "served: waits for the next one");
+    assert_eq!(client.take().unwrap(), Some((1, AddResponse { sum: 3 })));
+
+    // Taken but not answered yet: nothing more to wait for.
+    client.call(&AddRequest { a: 5, b: 5 }).unwrap();
+    assert!(server.wait(LONG).unwrap());
+    let (request, ticket) = server.take().unwrap().unwrap();
+    assert!(!server.wait(Duration::from_millis(20)).unwrap());
+    server.reply(ticket, &add(&request)).unwrap();
+
+    // Woken by every request a client asks from another thread.
+    let asker = std::thread::spawn(move || {
+        for n in 0..20 {
+            std::thread::sleep(Duration::from_millis(3));
+            client.call(&AddRequest { a: n, b: 1 }).unwrap();
+        }
+        client
+    });
+    let mut served = 0;
+    while served < 20 {
+        assert!(server.wait(LONG).unwrap(), "stuck after {served}");
+        served += server.serve(add).unwrap();
+    }
+    assert_eq!(served, 20);
+    let _client = asker.join().unwrap();
+}
+
+#[test]
+fn a_step_does_not_wait_for_requests() {
+    let t = TestDomain::new();
+    let mut server_side = t.component("server");
+    let mut server = server_side.serve::<Add>("/add").unwrap();
+    let schedule = crom::Schedule::every(Duration::from_millis(2)).unwrap().handle_signals(false).max_cycles(3);
+    let mut refused = 0;
+    server_side
+        .run(schedule, &mut server, |_, server| {
+            match server.wait(Duration::from_millis(5)) {
+                Err(Error::WouldBlock { what, .. }) if what.contains("serve()") => refused += 1,
+                other => panic!("a step waited: {other:?}"),
+            }
+            // Zero does not wait: a step may ask whether there is something.
+            assert!(!server.wait(Duration::ZERO)?);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(refused, 3);
+}
+
+#[test]
 fn an_answer_outlives_the_server_that_gave_it() {
     let t = TestDomain::new();
     let (mut server_side, mut client_side) = (t.component("server"), t.component("client"));

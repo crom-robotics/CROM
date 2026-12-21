@@ -19,7 +19,7 @@ import enum
 import math
 import os
 
-ABI_VERSION = 29
+ABI_VERSION = 30
 
 
 class Status(enum.IntEnum):
@@ -339,6 +339,7 @@ def _declare(lib):
             void_p, c.POINTER(void_p), c.POINTER(size_t), c.POINTER(CTicket),
             c.POINTER(c.c_bool)]),
         'crom_server_reply': (c.c_int, [void_p, c.POINTER(CTicket), char_p, size_t]),
+        'crom_server_wait': (c.c_int, [void_p, c.c_int64, c.POINTER(c.c_bool)]),
         'crom_client_create': (c.c_int, [void_p, char_p, char_p, c.POINTER(COptions), out_ptr]),
         'crom_client_destroy': (None, [void_p]),
         'crom_client_ready': (c.c_int, [void_p, c.POINTER(c.c_bool)]),

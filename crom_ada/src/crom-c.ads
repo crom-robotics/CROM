@@ -338,6 +338,9 @@ private package Crom.C is
      (Server : System.Address; T : access constant Ticket; Data : System.Address; Len : size_t) return int
      with Import, Convention => C, External_Name => "crom_server_reply";
 
+   function Server_Wait (Server : System.Address; Timeout_Ns : Integer_64; Pending : access unsigned_char) return int
+     with Import, Convention => C, External_Name => "crom_server_wait";
+
    function Client_Create
      (Component : System.Address; Name : char_array; Service_Type : char_array; Opt : access constant Options;
       Client    : access System.Address) return int

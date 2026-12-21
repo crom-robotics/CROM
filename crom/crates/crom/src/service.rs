@@ -341,6 +341,21 @@ impl BytesServer {
         Ok(())
     }
 
+    /// Blocks until a request is there to be taken, for at most `timeout`: a server that
+    /// serves without a rate of its own sleeps in the kernel until it is asked (D-136, B-3).
+    /// Returns `false` on timeout. Not in a step, which keeps its pace: there it serves what
+    /// is there.
+    pub fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+        self.outside();
+        if !self.inbox.items.is_empty() {
+            return Ok(true);
+        }
+        if !timeout.is_zero() {
+            crate::run::may_wait(self.name(), "wait()", "serve()")?;
+        }
+        self.requests.wait(timeout)
+    }
+
     /// The next request that was not taken yet, oldest first, with the ticket its answer
     /// has to carry. `None` when there is none.
     pub fn take(&mut self) -> Result<Option<(&[u8], Ticket)>, Error> {
@@ -643,6 +658,12 @@ impl<S: Service> Server<S> {
         self.buffer.clear();
         response.encode(&mut self.buffer).map_err(|e| message_error(self.raw.name(), e))?;
         self.raw.reply(ticket, &self.buffer)
+    }
+
+    /// Blocks until a request is there, for at most `timeout`; `false` on timeout. With it a
+    /// server serves without a rate: `while crom::ok() { if s.wait(t)? { s.serve(f)?; } }`.
+    pub fn wait(&mut self, timeout: Duration) -> Result<bool, Error> {
+        self.raw.wait(timeout)
     }
 
     /// Answers every request that arrived, with `answer`, and returns how many there

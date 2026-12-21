@@ -116,6 +116,37 @@ fn reply(server: *mut crom_server_t, ticket: &crom_ticket_t, values: &[i64]) {
     assert_eq!(status, CROM_OK, "{}", last_error());
 }
 
+fn wait(server: *mut crom_server_t, timeout_ns: i64) -> bool {
+    let mut pending = false;
+    assert_eq!(unsafe { crom_server_wait(server, timeout_ns, &mut pending) }, CROM_OK, "{}", last_error());
+    pending
+}
+
+#[test]
+fn a_server_waits_for_a_request() {
+    let t = Test::new();
+    let (server, client) = (t.server("/add"), t.client("/add"));
+    let started = std::time::Instant::now();
+    assert!(!wait(server, 50_000_000));
+    assert!(started.elapsed() >= std::time::Duration::from_millis(50));
+    assert!(!wait(server, 0));
+    call(client, &[2, 3]);
+    assert!(wait(server, 5_000_000_000));
+    assert!(wait(server, 0), "pending until taken");
+    let (numbers, ticket) = take_request(server).unwrap();
+    reply(server, &ticket, &[numbers[0] + numbers[1]]);
+    assert!(!wait(server, 0));
+    let mut pending = true;
+    unsafe {
+        assert_eq!(crom_server_wait(null_mut(), 0, &mut pending), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_server_wait(server, 0, null_mut()), CROM_ERR_ARGUMENT);
+        assert_eq!(crom_server_wait(server, -1, &mut pending), CROM_ERR_ARGUMENT);
+        assert!(last_error().contains("negative"), "{}", last_error());
+        crom_server_destroy(server);
+        crom_client_destroy(client);
+    }
+}
+
 fn ready(client: *mut crom_client_t) -> bool {
     let mut ready = false;
     assert_eq!(unsafe { crom_client_ready(client, &mut ready) }, CROM_OK, "{}", last_error());

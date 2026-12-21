@@ -100,6 +100,40 @@ function signalled(signals: string[]): Promise<{ code: number | null; signal: st
   });
 }
 
+test('a listener waits for messages without a rate of its own, and is not used meanwhile', async () => {
+  const node = new Component('ts_waiting_listener');
+  const input = node.connectIn('/ts_waited', 'std_msgs/msg/String');
+  const out = node.connectOut('/ts_waited', 'std_msgs/msg/String');
+  const started = Date.now();
+  assert.equal(await input.wait(0.1), false);
+  assert(Date.now() - started >= 90, `took ${Date.now() - started} ms`);
+  assert.equal(await input.wait(0), false);
+  assert.throws(() => input.wait(-1), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
+  // While it waits: other calls, closing it and a run that would take it are refused.
+  const waiting = input.wait(5);
+  const busy = (e: unknown) => e instanceof CromError && e.status === Status.WouldBlock;
+  assert.throws(() => input.get(), busy);
+  assert.throws(() => input.close(), busy);
+  await assert.rejects(node.run({ hz: 100, maxCycles: 1, inputs: [input] }, () => undefined), busy);
+  out.set({ data: 'hello' });
+  assert.equal(await waiting, true);
+  assert.deepEqual(input.drain().map(([m]) => m['data']), ['hello']);
+  assert.equal(await input.wait(0.01), false, 'drained: waits for the next one');
+  // A run that takes pictures of it: there the step looks, it does not wait.
+  let refused = 0;
+  await node.run({ hz: 200, maxCycles: 2, inputs: [input] }, () => {
+    try {
+      void input.wait(0.01);
+    } catch (e) {
+      if (busy(e)) refused++;
+    }
+  });
+  assert.equal(refused, 2);
+  input.close();
+  assert.throws(() => input.wait(1), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
+  node.close();
+});
+
 test('SIGINT and SIGTERM end a run in order', async () => {
   for (const s of ['SIGINT', 'SIGTERM']) {
     const r = await signalled([s]);

@@ -585,7 +585,9 @@ no answer, the others are answered, and the exception is raised at the end.
 `Client.server_ready()` tells whether somebody serves: a request made while nobody does is
 asked to nobody, and a server does not do what was asked before it started. Every client
 gets only its own answers. `Options.capacity` is the largest request and the largest
-response. `add_two_ints_server.py` and `add_two_ints_client.py` in `crom_examples` are
+response. A server with no rate of its own waits for its requests:
+`while crom.ok(): if service.wait(1.0): service.serve(add)` (refused inside a step, which
+looks with `serve`). `add_two_ints_server.py` and `add_two_ints_client.py` in `crom_examples` are
 complete programs.
 
 ## Rewiring from outside: `crom.remote`

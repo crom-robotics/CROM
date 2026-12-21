@@ -129,3 +129,51 @@ test('a step asks with call and looks at answer in later cycles', async () => {
   adder.close();
   asker.close();
 });
+
+test('a server waits for requests without a rate of its own, and is not used meanwhile', async () => {
+  const node = new Component('ts_waiter');
+  const server = node.serve('/ts_waited', TYPE);
+  const client = node.client('/ts_waited', TYPE);
+  // Nothing asked: it waits its time, without holding up the event loop.
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 5);
+  const started = Date.now();
+  assert.equal(await server.wait(0.2), false);
+  clearInterval(timer);
+  assert(Date.now() - started >= 190, `took ${Date.now() - started} ms`);
+  assert(ticks >= 10, `the event loop ticked ${ticks} times`);
+  assert.equal(await server.wait(0), false);
+  for (const t of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(() => server.wait(t), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
+  }
+  // While it waits the handle is the wait's: other calls are refused, and so is closing it.
+  const waiting = server.wait(5);
+  assert.throws(() => server.take(), (e: unknown) => e instanceof CromError && e.status === Status.WouldBlock);
+  assert.throws(() => server.serve(() => ({ sum: 0n })), (e: unknown) => e instanceof CromError && e.status === Status.WouldBlock);
+  assert.throws(() => server.close(), (e: unknown) => e instanceof CromError && e.status === Status.WouldBlock);
+  // A request ends the wait; serve answers it, and the first error of an answer is thrown.
+  client.call({ a: 2n, b: 3n });
+  assert.equal(await waiting, true);
+  assert.equal(await server.wait(0), true, 'pending until served');
+  assert.equal(server.serve((r) => ({ sum: (r['a'] as bigint) + (r['b'] as bigint) })), 1);
+  assert.equal(await server.wait(0.01), false);
+  client.call({ a: 1n, b: 1n });
+  client.call({ a: 2n, b: 2n });
+  assert.equal(await server.wait(5), true);
+  let answered = 0;
+  assert.throws(
+    () =>
+      server.serve((r) => {
+        if (r['a'] === 1n) throw new Error('unlucky');
+        answered++;
+        return { sum: 4n };
+      }),
+    (e: unknown) => e instanceof Error && /unlucky/.test(e.message),
+  );
+  assert.equal(answered, 1, 'the other request was still answered');
+  assert.throws(() => server.serve(42 as never), (e: unknown) => e instanceof CromError && e.status === Status.Argument);
+  client.close();
+  server.close();
+  assert.throws(() => server.wait(1), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
+  node.close();
+});

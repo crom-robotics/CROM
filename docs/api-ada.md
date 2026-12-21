@@ -457,7 +457,8 @@ Reply := Adders.Ask (Client, (a => 2, b => 3), Timeout => 10.0);
 ```
 
 There are no callbacks. `Take` and `Reply` answer one request at a time (the `Ticket` of a
-request goes with its answer); `Answer_All` answers all, in order. `Ready` says whether a
+request goes with its answer); `Answer_All` answers all, in order; a server with no rate of its own waits for its requests
+with `Wait (Server, 1.0)` (`True` when one is there). `Ready` says whether a
 server is there. `Ask` waits for a server and for the answer, at most `Timeout`
 (`Unanswered_Error` after) and is refused inside a step (`Would_Block_Error`): a step uses
 `Call` and `Answer`. With `crom_ada_add_executable`, give the parts of the service in `TYPES`

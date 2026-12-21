@@ -1802,6 +1802,40 @@ TEST(Service, a_request_is_answered_and_the_answer_reaches_who_asked)
   EXPECT_EQ(answer->second.sum, 42);
 }
 
+TEST(Service, a_server_waits_for_requests_without_a_rate_of_its_own)
+{
+  Domain domain;
+  auto node = domain.component("node");
+  auto server = node.serve<AddTwoInts>("/add");
+  auto client = node.client<AddTwoInts>("/add");
+  // Nothing asked: it waits its time; zero does not wait; a negative one is a mistake.
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_FALSE(server.wait(50ms));
+  EXPECT_GE(std::chrono::steady_clock::now() - start, 50ms);
+  EXPECT_FALSE(server.wait(0ms));
+  EXPECT_THROW(server.wait(-1s), crom::Error);
+  // Something asked: at once, until served.
+  client.call(numbers(2, 3));
+  EXPECT_TRUE(server.wait(5s));
+  EXPECT_TRUE(server.wait(0ms));
+  EXPECT_EQ(server.serve(add), 1u);
+  EXPECT_FALSE(server.wait(10ms));
+  // Woken by a client of another thread.
+  std::thread asker([&] {
+      for (std::int64_t n = 0; n < 20; ++n) {
+        std::this_thread::sleep_for(2ms);
+        client.call(numbers(n, 1));
+      }
+    });
+  std::size_t served = 0;
+  while (served < 20) {
+    ASSERT_TRUE(server.wait(20s)) << served;
+    served += server.serve(add);
+  }
+  asker.join();
+  EXPECT_EQ(served, 20u);
+}
+
 TEST(Service, waiting_for_an_answer)
 {
   Domain domain;

@@ -535,7 +535,9 @@ There are no callbacks. `Server::serve` answers every request that arrived, in o
 request goes with its answer). `Client::server_ready` tells whether somebody serves: a
 request made while nobody does is asked to nobody, and a server does not do what was asked
 before it started. An answer is not lost because the server that gave it has left. Every client gets only its own answers. `Options::capacity` is the
-largest request and the largest response.
+largest request and the largest response. A server with no rate of its own waits for its
+requests: `while crom::ok() { if service.wait(Duration::from_secs(1))? { service.serve(add)?; } }`
+(`wait` is refused inside a step, which looks with `serve` and does not wait).
 
 Inside a step (`crom::in_step()`), the calls that wait for somebody else (`ask`,
 `call_wait`, `wait`, and `ask` and `wait` of an action client) are refused with

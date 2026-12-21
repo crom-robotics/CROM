@@ -1074,6 +1074,16 @@ public:
     detail::check(crom_server_reply(handle_.get(), &c, buffer_.data(), buffer_.size()));
   }
 
+  /// Sleeps until a request is there, for at most `timeout`; false on timeout. With it a
+  /// server serves without a rate of its own:
+  /// `while (crom::ok()) { if (add.wait(1s)) { add.serve(answer); } }`.
+  bool wait(std::chrono::nanoseconds timeout)
+  {
+    bool pending = false;
+    detail::check(crom_server_wait(handle_.get(), detail::to_ns(timeout), &pending));
+    return pending;
+  }
+
   /// Answers every request that arrived with `answer(const Request &) -> Response`, and
   /// returns how many there were. A request that cannot be decoded, or for which
   /// `answer` throws, gets no answer: the others are still answered and the first

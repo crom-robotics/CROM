@@ -32,7 +32,7 @@ import {
 } from '@crom/types';
 import { check, copied, koffi, lib, text, toldError } from './lib.ts';
 import { message } from './messages.ts';
-import { Client, SERVICE_LAYOUT, Server } from './service.ts';
+import { Client, SERVICE_LAYOUT, Server, waitNanos } from './service.ts';
 import { ActionClient, ActionServer, type ActionCodecs, type ServeActionOptions } from './action.ts';
 import { Param, PARAM_LAYOUT, type ParamOptions } from './param.ts';
 import { Tf, TfBroadcaster, TF_LAYOUT } from './tf.ts';
@@ -152,6 +152,7 @@ const inDrain = lib.func('int crom_in_drain(void *, crom_sample_fn *, void *, _O
 const inDestroy = lib.func('void crom_in_destroy(void *)');
 const outDestroy = lib.func('void crom_out_destroy(void *)');
 const inUpdated = lib.func('int crom_in_updated(void *, _Out_ bool *)');
+const inWait = lib.func('int crom_in_wait(void *, int64_t, _Out_ bool *)');
 const inLatest = lib.func('int crom_in_latest(void *, _Out_ void **, _Out_ size_t *, _Out_ crom_sample_info_t *, _Out_ bool *)');
 const inRemap = lib.func('int crom_in_remap(void *, const char *, int64_t, _Out_ bool *)');
 const outRemap = lib.func('int crom_out_remap(void *, const char *)');
@@ -330,6 +331,7 @@ export class Input<T = Message> {
   /** @internal */ runs = 0;
   /** @internal */ stepping = 0;
   private last: SampleInfo | undefined;
+  private waiting = 0;
   private contract: number | undefined;
 
   constructor(handle: unknown, topic: string, codec: Codec<T>) {
@@ -338,12 +340,44 @@ export class Input<T = Message> {
     this.codec = codec;
   }
 
+  /** @internal Whether a wait uses its handle now. */
+  busy(): boolean {
+    return this.waiting > 0;
+  }
+
   private use(): unknown {
     if (!this.handle) throw new CromError(Status.Closed, `${this.topic} is closed`);
+    // The wait uses the handle in another thread: one call at a time.
+    if (this.waiting > 0) throw new CromError(Status.WouldBlock, `${this.topic}: it waits for a message`);
     if (this.runs > 0 && this.stepping === 0) {
       throw new CromError(Status.WouldBlock, `${this.topic}: used outside the steps of the run that takes pictures of it`);
     }
     return this.handle;
+  }
+
+  /** Resolves when a message newer than the last one taken is there (true), or after
+   * `seconds` (false), without holding up the event loop: a listener with no rate of its own
+   * (D-136). Not while a run takes pictures of it: there `updated()` and `get()` keep its pace. */
+  wait(seconds: number): Promise<boolean> {
+    const ns = waitNanos(seconds);
+    if (this.runs > 0) {
+      throw new CromError(Status.WouldBlock, `${this.topic}: a run takes pictures of it; its step looks with updated()`);
+    }
+    const handle = this.use();
+    this.waiting++;
+    return new Promise((resolve, reject) => {
+      const updated = [false];
+      inWait.async(handle, ns, updated, (error: unknown, code: number) => {
+        this.waiting--;
+        if (error) return reject(error);
+        try {
+          check(code);
+          resolve(updated[0] === true);
+        } catch (e) {
+          reject(e);
+        }
+      });
+    });
   }
 
   /** Whether a message newer than the last one taken is there. */
@@ -472,6 +506,7 @@ export class Input<T = Message> {
   /** Refused while a run takes pictures of it. */
   close(): void {
     if (this.runs > 0) throw new CromError(Status.WouldBlock, `${this.topic}: closed while a run uses it`);
+    if (this.waiting > 0) throw new CromError(Status.WouldBlock, `${this.topic}: closed while it waits`);
     if (this.handle) inDestroy(this.handle);
     this.handle = null;
   }
@@ -667,6 +702,7 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
   if (!process && !owner.handle) throw new CromError(Status.Closed, `${owner.name} is closed`);
   const given = options.inputs ?? [];
   for (const i of given) if (!i.handle) throw new CromError(Status.Closed, `${i.topic} is closed`);
+  for (const i of given) if (i.busy()) throw new CromError(Status.WouldBlock, `${i.topic}: it waits for a message`);
   const schedule = scheduleOf(options);
   if (options.name !== undefined && (options.start !== undefined || options.onTransition !== undefined)) {
     throw new CromError(Status.Argument, `${options.name}: an activity follows the life cycle of the main run; start and onTransition are for it`);

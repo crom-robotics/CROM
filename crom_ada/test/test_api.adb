@@ -1746,6 +1746,55 @@ procedure Test_Api is
       Check (Answer.sum = 0, "nothing was answered");
    end Services_Say_What_They_Cannot_Do;
 
+   --  D-136: a server that serves without a rate of its own waits for its requests.
+   function Add (R : Example_Interfaces.AddTwoInts_Request.Message)
+     return Example_Interfaces.AddTwoInts_Response.Message is (sum => R.a + R.b);
+
+   procedure Servers_Wait_For_Requests is
+      procedure Answer_All is new Adders.Answer_All (Add);
+      Node      : Crom.Component;
+      Server    : Adders.Server;
+      Client    : Adders.Client;
+      Answer    : Example_Interfaces.AddTwoInts_Response.Message;
+      Available : Boolean;
+      Started   : Ada.Calendar.Time;
+   begin
+      Create (Node, New_Domain, "node");
+      Adders.Serve (Server, Node, "/waited");
+      Adders.Connect (Client, Node, "/waited");
+      --  Nothing asked: it waits its time; zero does not wait.
+      Started := Ada.Calendar.Clock;
+      Check (not Adders.Wait (Server, 0.05), "nothing asked");
+      Check (Ada.Calendar."-" (Ada.Calendar.Clock, Started) >= 0.05, "it waited its time");
+      Check (not Adders.Wait (Server, 0.0), "zero does not wait");
+      begin
+         Available := Adders.Wait (Server, -1.0);
+         Check (False, "a negative wait");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+      --  Something asked: at once, until answered.
+      Adders.Call (Client, (a => 2, b => 3));
+      Check (Adders.Wait (Server, 5.0), "a request is there");
+      Check (Adders.Wait (Server, 0.0), "still there until answered");
+      Answer_All (Server);
+      Check (not Adders.Wait (Server, 0.01), "answered: nothing more");
+      Started := Ada.Calendar.Clock;
+      loop
+         Adders.Answer (Client, Answer, Available);
+         exit when Available or else Ada.Calendar."-" (Ada.Calendar.Clock, Started) > 5.0;
+         delay 0.001;
+      end loop;
+      Check (Available and then Answer.sum = 5, "the answer arrived");
+      Adders.Close (Server);
+      begin
+         Available := Adders.Wait (Server, 0.0);
+         Check (False, "a closed server waited");
+      exception
+         when Crom.Argument_Error => null;
+      end;
+   end Servers_Wait_For_Requests;
+
    --  Parameters of every type: their defaults come back as they were given, a change is
    --  checked against what was declared, and what cannot be done is said.
    procedure Parameters_Keep_Their_Type_And_Limits is
@@ -2501,6 +2550,7 @@ procedure Test_Api is
    procedure T31 is new Test (Other_Components_Are_Seen_And_Asked);
    procedure T32 is new Test (Activities_Of_The_Process);
    procedure T33 is new Test (Services_Say_What_They_Cannot_Do);
+   procedure T33b is new Test (Servers_Wait_For_Requests);
    procedure T34 is new Test (Parameters_Keep_Their_Type_And_Limits);
    procedure T35 is new Test (Actions_Say_What_They_Cannot_Do);
    procedure T36 is new Test (The_Answers_Of_Crom);
@@ -2652,6 +2702,7 @@ begin
    T31 ("other components are seen and asked");
    T32 ("activities of the process, without a component");
    T33 ("services say what they cannot do");
+   T33b ("servers wait for requests");
    T34 ("parameters keep their type and limits");
    T35 ("actions say what they cannot do");
    T36 ("the answers of crom, as their json");

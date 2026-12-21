@@ -1128,6 +1128,39 @@ def add(request):
     return AddTwoInts.Response(sum=request.a + request.b)
 
 
+def test_a_server_waits_for_requests_without_a_rate_of_its_own(domain):
+    node = domain.component('node')
+    server = node.serve(AddTwoInts, '/add')
+    client = node.client(AddTwoInts, '/add')
+    # Nothing asked: it waits its time; zero does not wait; a negative one is a mistake.
+    start = time.monotonic()
+    assert not server.wait(0.05)
+    assert time.monotonic() - start >= 0.05
+    assert not server.wait(0)
+    with pytest.raises((crom.Error, ValueError)):
+        server.wait(-1)
+    # Something asked: at once, until served.
+    client.call(AddTwoInts.Request(a=2, b=3))
+    assert server.wait(5)
+    assert server.wait(0)
+    assert server.serve(add) == 1
+    assert not server.wait(0.01)
+    # Woken by a client of another thread.
+
+    def ask():
+        for n in range(20):
+            time.sleep(0.002)
+            client.call(AddTwoInts.Request(a=n, b=1))
+    asker = threading.Thread(target=ask)
+    asker.start()
+    served = 0
+    while served < 20:
+        assert server.wait(20), served
+        served += server.serve(add)
+    asker.join()
+    assert served == 20
+
+
 def test_a_request_is_answered_and_the_answer_reaches_who_asked(domain):
     node = domain.component('node')
     one = node.client(AddTwoInts, '/add')
