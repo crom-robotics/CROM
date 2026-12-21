@@ -134,6 +134,26 @@ test('a listener waits for messages without a rate of its own, and is not used m
   node.close();
 });
 
+test('get takes the message: updated says whether a newer one came, in a step and outside', async () => {
+  const node = new Component('ts_taker');
+  const out = node.connectOut('/ts_taken', 'std_msgs/msg/String');
+  const input = node.connectIn('/ts_taken', 'std_msgs/msg/String');
+  out.set({ data: 'one' });
+  assert.equal(input.updated(), true);
+  assert.equal(input.get()?.data, 'one');
+  assert.equal(input.updated(), false, 'taken: nothing newer');
+  assert.equal(input.get()?.data, 'one', 'the value stays');
+  out.set({ data: 'two' });
+  // In a run: new in the cycle after it was written, then the same again.
+  const seen: [boolean, string | undefined][] = [];
+  await node.run({ hz: 100, maxCycles: 4, inputs: [input] }, (cycle) => {
+    seen.push([input.updated(), input.get()?.data]);
+    if (cycle.number === 2) out.set({ data: 'three' });
+  });
+  assert.deepEqual(seen, [[true, 'two'], [false, 'two'], [true, 'three'], [false, 'three']]);
+  node.close();
+});
+
 test('a topic by the name of its type: CDR bytes in and out, checked by the core', async () => {
   const node = new Component('ts_raw');
   const String = message('std_msgs/msg/String');

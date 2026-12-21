@@ -148,6 +148,7 @@ const LOG_LEVELS = { debug: 10, info: 20, warn: 30, error: 40, fatal: 50 } as co
 export type LogLevel = keyof typeof LOG_LEVELS;
 const inAge = lib.func('int crom_in_age(void *, _Out_ int64_t *, _Out_ bool *)');
 const inFresh = lib.func('int crom_in_fresh(void *, int64_t, _Out_ bool *)');
+const inExpired = lib.func('int crom_in_expired(void *, _Out_ bool *)');
 const inSetMaxAge = lib.func('int crom_in_set_max_age(void *, int64_t)');
 const inHasWriter = lib.func('bool crom_in_has_writer(void *)');
 const inWriters = lib.func('size_t crom_in_writers(void *)');
@@ -336,6 +337,8 @@ export class In<T = Message> {
   /** @internal */ runs = 0;
   /** @internal */ stepping = 0;
   private last: SampleInfo | undefined;
+  // What get() took last: it stays after its writer is gone.
+  private value: T | undefined;
   private waiting = 0;
   private contract: number | undefined;
 
@@ -408,9 +411,16 @@ export class In<T = Message> {
     return this.codec.decode(copied(data[0], len[0] as number));
   }
 
-  /** The latest message the topic holds; in a step, the one of the start of its cycle. */
+  /** The latest message the topic holds; in a step, the one of the start of its cycle. It
+   * takes it, as in every language: `updated()` then says whether a newer one came. It stays
+   * after its writer is gone, and is none once past what its writer said it is good for. */
   get(): T | undefined {
-    return this.read(inLatest);
+    const taken = this.read(inTake);
+    if (taken !== undefined) this.value = taken;
+    if (this.value === undefined) return undefined;
+    const expired = [false];
+    check(inExpired(this.use(), expired));
+    return expired[0] ? undefined : this.value;
   }
 
   /** The newest message if it was not taken yet. */
