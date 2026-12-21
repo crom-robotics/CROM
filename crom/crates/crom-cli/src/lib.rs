@@ -922,6 +922,7 @@ pub fn generate_ada<S: Source>(
     let mut registry = Registry::new(source);
     let wanted: Vec<String> = if all { installed.to_vec() } else { types.to_vec() };
     let mut done = String::new();
+    let mut made: Vec<&str> = Vec::new();
     for name in &wanted {
         let generated = crom_idl::ada::generate_to_dir(&mut registry, &[name.as_str()], out)
             .map_err(|e| e.to_string())
@@ -929,11 +930,14 @@ pub fn generate_ada<S: Source>(
         match generated {
             Ok(unit) => {
                 let _ = writeln!(done, "{name} {unit}");
+                made.push(name);
             }
             Err(e) if all => skipped(&format!("{name}: {e}")),
             Err(e) => return Err(e),
         }
     }
+    // The services and actions whose parts were all generated, instantiated (D-136).
+    crom_idl::ada::instances_to_dir(&made, out).map_err(|e| e.to_string())?;
     Ok(done)
 }
 

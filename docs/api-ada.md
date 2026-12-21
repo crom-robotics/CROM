@@ -11,13 +11,10 @@ is not. The rest of the workspace builds either way. The Pixi packages do not in
 
 ```ada
 with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
-with Crom.Topics;
-with Example_Interfaces.String_Msg;
+with Example_Interfaces.String_Msg.Topics;
 
 procedure Talker is
-   package Strings is new Crom.Topics
-     (Example_Interfaces.String_Msg.Message, Example_Interfaces.String_Msg.Type_Name,
-      Example_Interfaces.String_Msg.Encode, Example_Interfaces.String_Msg.Decode);
+   package Strings renames Example_Interfaces.String_Msg.Topics;
 
    Component : Crom.Component;
    Chatter   : Strings.Output;
@@ -41,13 +38,10 @@ end Talker;
 ```ada
 with Ada.Strings.Unbounded;
 with Ada.Text_IO;
-with Crom.Topics;
-with Example_Interfaces.String_Msg;
+with Example_Interfaces.String_Msg.Topics;
 
 procedure Listener is
-   package Strings is new Crom.Topics
-     (Example_Interfaces.String_Msg.Message, Example_Interfaces.String_Msg.Type_Name,
-      Example_Interfaces.String_Msg.Encode, Example_Interfaces.String_Msg.Decode);
+   package Strings renames Example_Interfaces.String_Msg.Topics;
 
    procedure Print (Message : Example_Interfaces.String_Msg.Message; Info : Crom.Sample_Info) is
       pragma Unreferenced (Info);
@@ -195,8 +189,10 @@ Crom.Create (Component, "planner");               --  root namespace
 Crom.Create (Component, "planner", "/robot1");
 ```
 
-`Crom.Topics` is instantiated once per message type. It gives `Input` and `Output`, and
-both are connected through a component:
+`Crom.Topics` is the generic of a message type; `crom generate ada` (and
+`crom_ada_add_executable`) gives it already instantiated for each type asked, as
+`<Package>.<Type>.Topics`. It gives `Input` and `Output`, and both are connected through a
+component:
 
 ```ada
 Scans.Connect (Laser, Component, "/scan");
@@ -432,19 +428,17 @@ running. `group_ada` in `crom_examples` is a complete program.
 
 ## Services: `Crom.Services`
 
-A generic over the generated packages of the request and the response of a service:
+A generic over the generated packages of the request and the response of a service, given
+already instantiated as `<Package>.<Service>_Service` when both parts are asked:
 
 ```ada
-with Crom.Services;
 with Example_Interfaces.AddTwoInts_Request;
 with Example_Interfaces.AddTwoInts_Response;
+with Example_Interfaces.AddTwoInts_Service;
 ...
 package Request renames Example_Interfaces.AddTwoInts_Request;
 package Response renames Example_Interfaces.AddTwoInts_Response;
-package Adders is new Crom.Services
-  ("example_interfaces/srv/AddTwoInts",
-   Request.Message, Request.Encode, Request.Decode,
-   Response.Message, Response.Encode, Response.Decode);
+package Adders renames Example_Interfaces.AddTwoInts_Service;
 
 --  A server: its step answers every request that arrived.
 function Add (R : Request.Message) return Response.Message is ((sum => R.a + R.b));
@@ -498,14 +492,11 @@ complete program.
 
 ## Actions: `Crom.Actions`
 
-A generic over the generated packages of the goal, the result and the news of an action:
+A generic over the generated packages of the goal, the result and the news of an action,
+given already instantiated as `<Package>.<Action>_Action` when its three parts are asked:
 
 ```ada
-package Fibonacci is new Crom.Actions
-  ("example_interfaces/action/Fibonacci",
-   Goal.Message, Goal.Encode, Goal.Decode,
-   Result.Message, Result.Encode, Result.Decode,
-   Feedback.Message, Feedback.Encode, Feedback.Decode);
+package Fibonacci renames Example_Interfaces.Fibonacci_Action;
 
 --  A server pursues one goal at a time; its step takes the goals it wants and moves on.
 function Fits (G : Goal.Message) return Boolean is (G.order in 0 .. 45);
