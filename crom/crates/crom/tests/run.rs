@@ -1653,3 +1653,155 @@ fn the_watch_keeps_nothing_of_the_thread_that_made_it_and_sleeps_without_cycles(
     // Nothing to look at: it does not wake.
     assert_eq!(field("wakes="), "0", "{line}");
 }
+
+// A clock driven by a simulator that does not wait for the cycles (not lockstep): the
+// cycles follow it as they follow the system's.
+// Verifies SR-27.
+#[test]
+fn cycles_follow_a_simulated_clock_that_does_not_wait_for_them() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    std::fs::create_dir_all(&t.dir).unwrap();
+    let source = crom_shm::ClockWriter::claim(&t.dir, crom_shm::ClockSource::Simulation, 1_000_000_000_000, 1.0)
+        .unwrap()
+        .unwrap();
+    let report = c.run(every(2).max_cycles(3), (), |_, ()| Ok(())).unwrap();
+    assert_eq!((report.stop, report.steps), (Stop::MaxCycles, 3));
+    drop(source);
+}
+
+// A daemon that goes while the component is not at work: nothing to take out of work.
+// Verifies SR-33.
+#[test]
+fn a_daemon_lost_while_not_at_work_takes_nothing_out() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    std::fs::create_dir_all(&t.dir).unwrap();
+    let watch = Arc::new(crom_shm::lifeline::Watch::create(&t.dir).unwrap());
+    let (beats, beating) = (watch.clone(), Arc::new(AtomicBool::new(true)));
+    let on = beating.clone();
+    let beater = std::thread::spawn(move || {
+        while on.load(Ordering::SeqCst) {
+            beats.beat();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let domain = Domain::with_dir(7, &t.dir).unwrap();
+    let ender = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        beating.store(false, Ordering::SeqCst);
+        // Lost a second after its last beat and half a second more, seen by a look that an
+        // inactive component makes once a second: then ended by hand.
+        std::thread::sleep(Duration::from_millis(5000));
+        crom::manage::transition(&domain, "/node", crom::Transition::Shutdown, Duration::from_secs(3)).unwrap();
+    });
+    let schedule =
+        every(10).start_in(crom::State::Inactive).managed(true).on_daemon_lost(Miss::Stop, Duration::from_millis(500));
+    let report = c.run_managed(schedule, (), |_, ()| Ok(())).unwrap();
+    assert_eq!(report.stop, Stop::Finalized, "not stopped for the daemon: {report:?}");
+    ender.join().unwrap();
+    beater.join().unwrap();
+}
+
+// A stage of a sequence whose component is shut down sits out for good; the others go on.
+// Verifies SR-38.
+#[test]
+fn a_stage_whose_component_is_shut_down_sits_out_and_the_others_go_on() {
+    let t = TestDomain::new();
+    let (mut a, b) = (t.component("first"), t.component("second"));
+    let mut out = a.connect_out::<Text>("/s").unwrap();
+    let mut sequence = Sequence::new();
+    sequence.add(&a, &mut out, |_, out| out.set(&text("x")).map(|_| ())).unwrap();
+    sequence.add(&b, (), |_, ()| Ok(())).unwrap();
+    let domain = Domain::with_dir(7, &t.dir).unwrap();
+    let ender = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        crom::manage::transition(&domain, "/second", crom::Transition::Shutdown, Duration::from_secs(3)).unwrap();
+    });
+    let report = sequence.run(every(2).max_cycles(300)).unwrap();
+    ender.join().unwrap();
+    let steps = |stage: &str| report.stages.iter().find(|(name, _)| name == stage).unwrap().1.steps;
+    assert_eq!((report.whole.stop, steps("/first")), (Stop::MaxCycles, 300), "{report:?}");
+    assert!(steps("/second") < 150, "it stopped when it was shut down: {report:?}");
+    drop(a);
+}
+
+// Two inputs without data: the cycle is held for the first, and named by it once.
+// Verifies SR-25.
+#[test]
+fn of_two_stale_inputs_the_first_is_named() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut one = c.connect_in::<Text>("/one").unwrap();
+    let mut two = c.connect_in::<Text>("/two").unwrap();
+    one.set_max_age(Some(Duration::from_millis(5)));
+    two.set_max_age(Some(Duration::from_millis(5)));
+    let report = c.run(every(2).on_stale(Miss::Stop, 3).max_cycles(100), (&mut one, &mut two), |_, _| Ok(())).unwrap();
+    assert_eq!((report.stop, report.held), (Stop::Stale, 3));
+}
+
+// A writer of another type on the topic of an input: the cycle says so, it does not read.
+// Verifies SR-11.
+#[test]
+fn a_writer_of_another_type_ends_the_run_of_who_reads_it() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut input = c.connect_in::<Text>("/mixed").unwrap();
+    let mut other = t.component("other");
+    let mut wrong = other.connect_out_dyn("/mixed", TINY, Options::default()).unwrap();
+    wrong.set(&crom::Value::Struct(vec![crom::Value::String("x".into())])).unwrap();
+    let result = c.run(every(2).max_cycles(10), &mut input, |_, _| Ok(()));
+    assert!(result.is_err(), "{result:?}");
+}
+
+// Without the services of ROS 2 for its life cycle, a component still obeys from outside.
+// Verifies SR-38.
+#[test]
+fn without_life_cycle_services_a_component_still_obeys_from_outside() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let domain = Domain::with_dir(7, &t.dir).unwrap();
+    let ender = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        crom::manage::transition(&domain, "/node", crom::Transition::Shutdown, Duration::from_secs(3)).unwrap();
+    });
+    let schedule = every(2).managed(true).lifecycle_services(false).max_cycles(5000);
+    let report = c.run_managed(schedule, (), |_, ()| Ok(())).unwrap();
+    ender.join().unwrap();
+    assert_eq!(report.stop, Stop::Finalized);
+}
+
+// An output that is fixed already keeps its memory when a real-time cycle prepares it.
+// Verifies SR-32.
+#[test]
+fn a_fixed_output_is_kept_as_it_is_by_a_real_time_cycle() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut out = c.connect_out_with::<Text>("/fixed", Options::with_capacity(64).fixed()).unwrap();
+    let schedule = every(2).realtime(Realtime::IfPermitted).max_cycles(3);
+    let report = c.run(schedule, &mut out, |_, out| out.set(&text("x")).map(|_| ())).unwrap();
+    assert_eq!((report.stop, report.steps), (Stop::MaxCycles, 3));
+}
+
+// A component not at work under a simulated clock that does not wait for the cycles: it
+// waits on the wall, and does what it is asked.
+// Verifies SR-27.
+#[test]
+fn a_component_not_at_work_under_a_simulated_clock_waits_and_obeys() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    std::fs::create_dir_all(&t.dir).unwrap();
+    let source = crom_shm::ClockWriter::claim(&t.dir, crom_shm::ClockSource::Simulation, 1_000_000_000_000, 1.0)
+        .unwrap()
+        .unwrap();
+    let domain = Domain::with_dir(7, &t.dir).unwrap();
+    let ender = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        crom::manage::transition(&domain, "/node", crom::Transition::Shutdown, Duration::from_secs(3)).unwrap();
+    });
+    let schedule = every(10).start_in(crom::State::Inactive).managed(true);
+    let report = c.run_managed(schedule, (), |_, ()| Ok(())).unwrap();
+    ender.join().unwrap();
+    assert_eq!((report.stop, report.steps), (Stop::Finalized, 0));
+    drop(source);
+}

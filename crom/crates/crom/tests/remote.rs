@@ -511,3 +511,31 @@ fn a_component_that_looks_like_a_ros_2_node_here_is_still_looked_for_on_other_ma
     assert!(e.contains("/camera is a ROS 2 node"), "{e}");
     owner.join().unwrap();
 }
+
+// An input of values read outside any cycle takes a remap asked from outside when it is
+// used next, and forgets what the old topic gave.
+// Verifies SR-29.
+#[test]
+fn an_input_of_values_out_of_cycles_takes_a_remap_from_outside() {
+    let t = TestDomain::new();
+    let mut c = t.component("dyn");
+    let mut writer = t.component("writer");
+    let mut a = writer.connect_out_dyn("/a", "test_msgs/msg/Text", Options::default()).unwrap();
+    a.set(&crom::Value::Struct(vec![crom::Value::String("old".into())])).unwrap();
+    let mut input = c.connect_in_dyn("/a", "test_msgs/msg/Text", Options::default()).unwrap();
+    assert!(input.get().unwrap().is_some());
+    let seen = Arc::new(std::sync::Mutex::new(String::new()));
+    let s = seen.clone();
+    let busy = Busy::run(move || {
+        let had = input.get().ok().flatten().is_some();
+        *s.lock().unwrap() = format!("{} {had}", input.topic());
+    });
+    let done = remote::remap(&t.domain(), "/dyn", &[("/a", "/b")], None, WAIT).unwrap();
+    assert_eq!(done[0].now, "/b");
+    let start = Instant::now();
+    while seen.lock().unwrap().as_str() != "/b false" {
+        assert!(start.elapsed() < WAIT, "{}", seen.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(busy);
+}

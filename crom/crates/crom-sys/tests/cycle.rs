@@ -859,6 +859,55 @@ fn a_stage_with_a_longer_period_goes_at_its_own_rate() {
     }
 }
 
+// A binding that is handed a transition and begins again without answering it: the
+// transition counts as refused, and the component does not move on as if it were made.
+// Verifies SR-38.
+#[test]
+fn a_transition_never_answered_counts_as_refused() {
+    let t = Test::new();
+    let cycle = create(t.component, crom_schedule_t { managed: 1, ..schedule(2, 0) });
+    let tick = begin(cycle, &[]);
+    assert_eq!((tick.kind, tick.stop), (CROM_TICK_TRANSITION, CROM_TRANSITION_CONFIGURE));
+    // Not answered: begun again, it waits unconfigured; somebody shuts it down meanwhile.
+    let domain = crom::Domain::with_dir(4, &t.dir).unwrap();
+    let asker = std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        while crom::manage::look(&domain, "/node").ok().and_then(|l| l.state) != Some(crom::State::Unconfigured) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "never seen unconfigured");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let _ =
+            crom::manage::transition(&domain, "/node", crom::Transition::Shutdown, std::time::Duration::from_secs(5));
+    });
+    let again = begin(cycle, &[]);
+    assert_eq!((again.kind, again.stop), (CROM_TICK_TRANSITION, CROM_TRANSITION_SHUTDOWN), "not activated");
+    assert_eq!(unsafe { crom_cycle_transition_done(cycle, true) }, CROM_OK);
+    asker.join().unwrap();
+    unsafe { crom_cycle_destroy(cycle) };
+}
+
+// A stage begun again without being ended is ended first; one with its own number of
+// cycles stops at it, and says so to whoever drives it.
+// Verifies SR-27.
+#[test]
+fn a_stage_begun_again_is_ended_first_and_stops_at_its_own_count() {
+    let t = Test::new();
+    let whole = create(null_mut(), schedule(2, 0));
+    let stage = create(t.component, schedule(2, 2));
+    assert_eq!(begin(whole, &[]).kind, CROM_TICK_STEP);
+    assert_eq!(begin_within(stage, whole).kind, CROM_TICK_STEP);
+    // Not ended: begun again, it ends the step first, and that is its second.
+    assert_eq!(begin_within(stage, whole).kind, CROM_TICK_STEP);
+    end(whole, &[]);
+    assert_eq!(begin(whole, &[]).kind, CROM_TICK_STEP);
+    assert_eq!(begin_within(stage, whole).kind, CROM_TICK_STOP, "its two cycles are done");
+    end(whole, &[]);
+    unsafe {
+        crom_cycle_destroy(stage);
+        crom_cycle_destroy(whole);
+    }
+}
+
 #[test]
 fn a_stage_is_handed_its_transitions() {
     let t = Test::new();

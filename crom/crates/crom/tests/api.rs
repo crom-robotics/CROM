@@ -557,6 +557,29 @@ fn several_writers_and_readers_under_load() {
     });
 }
 
+// In a step the view is of the picture taken when the cycle began, as get is.
+// Verifies SR-29.
+#[test]
+fn in_a_step_the_view_is_of_the_picture_of_the_cycle() {
+    let t = TestDomain::new();
+    let mut c = t.component("camera");
+    let options = Options::with_capacity(4096);
+    let mut out = c.connect_out_with::<crom::testing::msg::sensor::Image>("/image", options).unwrap();
+    let mut input = c.connect_in_with::<crom::testing::msg::sensor::Image>("/image", options).unwrap();
+    out.set(&image(7, 10)).unwrap();
+    let seen = std::cell::Cell::new(0u8);
+    let schedule = crom::Schedule::every(Duration::from_millis(2)).handle_signals(false).max_cycles(1);
+    let report = c
+        .run(schedule, (&mut input, &mut out), |_, (input, out)| {
+            // A publication in the step is for the next cycle: the view still shows 7.
+            out.set(&image(8, 10))?;
+            seen.set(input.view()?.map_or(0, |v| v.data[0]));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!((report.steps, seen.get()), (1, 7));
+}
+
 #[test]
 fn the_view_shows_the_newest_value_of_any_writer() {
     let t = TestDomain::new();

@@ -102,6 +102,12 @@ In `crom.system.yaml` ([deploy](deploy.md)):
   and a test of CROM fails when a hazard, an unsafe control action or a failure mode is left
   without control, when a requirement has no test, or when the code or a test it cites is
   gone. The analysis is written from the data, never by hand.
+- Every branch and every condition of the safety core is taken both ways by a test, or is
+  excused one by one in the [analysis](safety-analysis.md#coverage-exceptions): an
+  interleaving with the tests that show it, an error of the system that a test cannot cause,
+  a check that cannot fail while the rest holds, or code run in a process the measure does
+  not see. The CI measures it on every change (`tools/coverage_core.sh`). The compiler no
+  longer measures MC/DC; this condition coverage is what stands for it.
 - The lock-free structures of the store are checked against a reference model and, for every
   interleaving, with `loom`; parsers are fuzzed; the data path is shown to reserve no memory
   and to make no system call.

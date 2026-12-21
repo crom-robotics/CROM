@@ -381,3 +381,88 @@ fn without_a_schedule_a_component_runs_as_its_code_says() {
     let mut c = t.component("plain2");
     assert_eq!(c.run(every(10).max_cycles(3), (), |_, _| Ok(())).unwrap().steps, 3);
 }
+
+// The one before in the order goes away: the next no longer says it is relayed, and keeps
+// its own place.
+// Verifies SR-27.
+#[test]
+fn when_the_one_before_in_the_order_goes_the_next_is_no_longer_relayed() {
+    let t = TestDomain::new();
+    let _period = order_of_two(&t, "/first", "/second");
+    let roles: Arc<Mutex<Vec<(u64, String)>>> = Arc::default();
+    std::thread::scope(|scope| {
+        let td = &t;
+        scope.spawn(move || {
+            let mut first = td.component("first");
+            let out = first.connect_out::<ExampleString>("/count").unwrap();
+            first
+                .run(every(50).max_cycles(10), out, |ctx, out| {
+                    out.set(&ExampleString::new(ctx.number().to_string())).map(|_| ())
+                })
+                .unwrap();
+        });
+        let r = roles.clone();
+        scope.spawn(move || {
+            let mut second = td.component("second");
+            let input = second.connect_in::<ExampleString>("/count").unwrap();
+            second
+                .run(every(50).max_cycles(40), input, |ctx, _| {
+                    if ctx.number() == 5 || ctx.number() == 39 {
+                        let all = crom_shm::scan_status(&td.domain().status_dir()).unwrap();
+                        let mine =
+                            all.into_iter().find(|(_, i)| i.name == "/second").map(|(_, i)| i.role).unwrap_or_default();
+                        r.lock().unwrap().push((ctx.number(), mine));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        });
+    });
+    let roles = roles.lock().unwrap().clone();
+    assert_eq!(roles.len(), 2, "{roles:?}");
+    assert!(roles[0].1.ends_with(", relayed"), "{roles:?}");
+    assert_eq!(roles[1].1, "order c #2, +6 ms", "{roles:?}");
+}
+
+// An activity on the data of one of its inputs, not the first one: it runs as that one
+// gets data, and the other input does not wake it.
+// Verifies SR-27.
+#[test]
+fn an_activity_on_data_runs_on_the_input_it_names_among_others() {
+    let t = TestDomain::new();
+    Table { entries: vec![Entry::On { activity: "/listener".into(), topic: "/news".into() }] }
+        .write(&t.domain())
+        .unwrap();
+    let steps = Arc::new(AtomicU32::new(0));
+    std::thread::scope(|scope| {
+        let (td, n) = (&t, steps.clone());
+        let listener = scope.spawn(move || {
+            let mut listener = td.component("listener");
+            let other = listener.connect_in::<ExampleString>("/other").unwrap();
+            let news = listener.connect_in::<ExampleString>("/news").unwrap();
+            // A second input of that topic: the first one that has data wakes it.
+            let again = listener.connect_in::<ExampleString>("/news").unwrap();
+            // Once every ten seconds by its code: it runs at each message instead.
+            let start = std::time::Instant::now();
+            listener
+                .run(every(10_000).max_cycles(4), (other, news, again), |_, _| {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+                .unwrap();
+            start.elapsed()
+        });
+        std::thread::sleep(ms(200));
+        let mut talker = td.component("talker");
+        let mut out = talker.connect_out::<ExampleString>("/news").unwrap();
+        for i in 0..20 {
+            out.set(&ExampleString::new(i.to_string())).unwrap();
+            std::thread::sleep(ms(20));
+            if steps.load(Ordering::SeqCst) >= 4 {
+                break;
+            }
+        }
+        let took = listener.join().unwrap();
+        assert!(took < Duration::from_secs(5), "it ran on the data, not at its period: {took:?}");
+    });
+}

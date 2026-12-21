@@ -247,3 +247,28 @@ fn a_fault_for_a_while_ends_by_itself() {
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(delivered(&t, "/brief", 5).len(), 5);
 }
+
+// Written in place (set_with, the way of large messages): lost all the same.
+// Verifies SR-25.
+#[test]
+fn what_is_written_in_place_is_lost_as_any_other() {
+    let t = TestDomain::new();
+    t.fault("/inplace", Kind::DropEvery(4), 0, None);
+    let mut c = t.component("writer");
+    let mut out = c.connect_out_bytes("/inplace", NUM, Options::default()).unwrap();
+    let mut reader = c.connect_in_bytes("/inplace", NUM, Options::default()).unwrap();
+    let mut seen = Vec::new();
+    for n in 1..=100u32 {
+        let bytes = num(n);
+        out.set_with(|buf| {
+            buf[..bytes.len()].copy_from_slice(&bytes);
+            Ok(bytes.len())
+        })
+        .unwrap();
+        if let Some((got, _)) = reader.take().unwrap() {
+            seen.push(read_num(got));
+        }
+    }
+    assert_eq!(seen.len(), 75);
+    assert!(seen.iter().all(|n| n % 4 != 0));
+}

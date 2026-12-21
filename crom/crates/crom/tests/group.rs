@@ -664,3 +664,78 @@ fn code_for_a_transition_that_touches_its_own_group_is_told_no_and_hangs_nobody(
     assert_eq!(leader.state(), State::Active);
     drop(meddler);
 }
+
+// A leader without code of its own (not managed) is undone too when a follower refuses:
+// the cycle makes its way back by itself.
+// Verifies SR-38.
+#[test]
+fn a_leader_without_code_is_undone_when_a_follower_refuses() {
+    let t = TestDomain::new();
+    let g = Group::new(&t, &["a", "b"]);
+    g.refuse("b:activate");
+    let stop = Arc::new(AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        let (quit, leader) = (stop.clone(), &g.leader);
+        let main = scope.spawn(move || {
+            let mut sequence = Sequence::new();
+            sequence
+                .add(leader, (), move |ctx, ()| {
+                    if quit.load(Ordering::SeqCst) {
+                        ctx.stop();
+                    }
+                    Ok(())
+                })
+                .unwrap()
+                .start_in(State::Inactive);
+            sequence.run(every(2)).unwrap()
+        });
+        wait_for("the group to be configured", || g.log.lock().unwrap().len() >= 2);
+        g.said();
+        assert_eq!(t.ask("/system", Transition::Activate), TRANSITION_FAILED);
+        wait_for("the follower to be undone", || g.log.lock().unwrap().len() >= 3);
+        assert_eq!(g.said(), ["a:activate", "b:activate", "a:deactivate"]);
+        assert_eq!(g.states(), [State::Inactive; 3]);
+        stop.store(true, Ordering::SeqCst);
+        g.allow_all();
+        assert_eq!(t.ask("/system", Transition::Activate), TRANSITION_OK);
+        assert_eq!(main.join().unwrap().whole.stop, Stop::Step);
+    });
+}
+
+// A leader alone, with no follower yet: its transitions are made as any other's.
+// Verifies SR-38.
+#[test]
+fn a_leader_alone_makes_its_transitions() {
+    let t = TestDomain::new();
+    let g = Group::new(&t, &[]);
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let main = scope.spawn(|| lead(&g, State::Inactive, None, &stop));
+        wait_for("the leader to be configured", || !g.log.lock().unwrap().is_empty());
+        g.said();
+        assert_eq!(t.ask("/system", Transition::Activate), TRANSITION_OK);
+        assert_eq!(g.said(), ["system:activate"]);
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(main.join().unwrap().whole.stop, Stop::Step);
+    });
+}
+
+// A group whose only follower went away: its leader goes on making its transitions, and
+// asks nobody.
+// Verifies SR-38.
+#[test]
+fn a_leader_whose_followers_all_went_makes_its_transitions_alone() {
+    let t = TestDomain::new();
+    let mut g = Group::new(&t, &["a"]);
+    drop(g.followers.remove(0));
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let main = scope.spawn(|| lead(&g, State::Inactive, None, &stop));
+        wait_for("the leader to be configured", || !g.log.lock().unwrap().is_empty());
+        g.said();
+        assert_eq!(t.ask("/system", Transition::Activate), TRANSITION_OK);
+        assert_eq!(g.said(), ["system:activate"]);
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(main.join().unwrap().whole.stop, Stop::Step);
+    });
+}

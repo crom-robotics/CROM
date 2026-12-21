@@ -250,3 +250,441 @@ CE-38:
   never: "true"
   kind: system
   reason: "memfd_create fails only without memory or on a kernel without it."
+CE-39:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "Ok(reader) if !reader.writer_alive() => {}"
+  never: "true"
+  kind: system
+  reason: "Only with memory as files (a kernel without sealing): the sealed memory of a dead writer cannot even be opened."
+CE-40:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if !matches!(crom_shm::remove_stale(&self.base, &slot), Ok(true)) {"
+  never: "false"
+  kind: system
+  reason: "Only with memory as files: what a dead writer of another type left is opened, then removed."
+CE-41:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if seq > source.refused || (why == Refusal::Back && seq != source.refused) {"
+  never: "true"
+  kind: defensive
+  reason: "A writer of the store never sends its numbers back; only a damaged or foreign one would, and more than once: the integrity tests imitate it once."
+CE-42:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "let Some((_, info)) = self.sample(index) else { return false };"
+  never: "false"
+  kind: defensive
+  reason: "A delay is looked at only for a source that holds a sample."
+CE-43:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if past.seq > highest {"
+  never: "false"
+  kind: defensive
+  reason: "A history gives each message once: one refused is not read again."
+CE-44:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if let Some((bytes, info)) = found {"
+  never: "false"
+  kind: defensive
+  reason: "An event found names a source that holds a sample."
+CE-45:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if crate::describe::requested() {"
+  never: "true"
+  kind: outside
+  reason: "Taken when a program runs with --crom-describe: the program the test runs, not the test."
+  shown_by: ["crom/crates/crom/tests/describe.rs::a_component_says_its_cycle_ports_and_parameters_and_nothing_runs"]
+CE-46:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if let Ok(node) = crom_core::names::node_fqn(&self.record.namespace, &self.record.node) {"
+  never: "true"
+  kind: outside
+  reason: "Taken when a program runs with --crom-describe: the program the test runs, not the test."
+  shown_by: ["crom/crates/crom/tests/describe.rs::a_component_says_its_cycle_ports_and_parameters_and_nothing_runs"]
+CE-47:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if record.direction == crom_core::endpoint::Direction::Subscription"
+  never: "false"
+  kind: defensive
+  reason: "The record of an input is always a subscription."
+CE-48:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "let topic = record.direction == crom_core::endpoint::Direction::Publisher"
+  never: "false"
+  kind: defensive
+  reason: "The record of an output is always a publisher."
+CE-49:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if let Some(control) = &self.control {"
+  never: "false"
+  kind: system
+  reason: "Every port has its control page, unless the system could not make it."
+CE-50:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if result.is_ok() && !kept && self.record.topic != previous {"
+  never: "false"
+  kind: interleaving
+  reason: "A remap asked from outside whose asker gives up before the answer: undone."
+  shown_by: ["crom/crates/crom/tests/remote.rs::all_or_nothing_a_rule_that_cannot_be_done_undoes_the_others"]
+CE-51:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if result.is_ok() && !kept && self.record.topic != previous {"
+  never: "true"
+  kind: interleaving
+  reason: "A remap asked from outside whose asker gives up before the answer: undone."
+  shown_by: ["crom/crates/crom/tests/remote.rs::all_or_nothing_a_rule_that_cannot_be_done_undoes_the_others"]
+CE-52:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "Some(had) if !Arc::ptr_eq(had, owner) => Err(Error::Activity {"
+  never: "false"
+  kind: defensive
+  reason: "An output is adopted once, when its activity is made with it."
+CE-53:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if let Ok(slot) = crom_shm::slot_name(&record.topic, &other) {"
+  never: "false"
+  kind: defensive
+  reason: "The writers listed have valid names, made the same way."
+CE-54:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "let Some((bytes, _)) = self.raw.held() else { return Ok(()) };"
+  never: "false"
+  kind: defensive
+  reason: "A sample pending to decode is the one held since the cycle began."
+CE-55:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if let Some(decoded) = value.as_ref() {"
+  never: "false"
+  kind: defensive
+  reason: "keep leaves a value, or returns its error before this."
+CE-56:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "if !self.owed || self.cycle.expired {"
+  never: "true"
+  kind: defensive
+  reason: "An input past its validity holds the cycle as one that never came: no step sees it (tested: the step does not run)."
+CE-57:
+  file: "crom/crates/crom/src/io.rs"
+  condition: "return Ok(if self.cycle.expired { None } else { self.raw.held() });"
+  never: "true"
+  kind: defensive
+  reason: "An input past its validity holds the cycle as one that never came: no step sees it (tested: the step does not run)."
+CE-58:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if let Some(trace) = self.trace {"
+  never: "false"
+  kind: system
+  reason: "A cycle's trace ring is made with it; missing only when the system could not make it."
+CE-59:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if let Some(trace) = &self.trace {"
+  never: "false"
+  kind: system
+  reason: "A cycle's trace ring is made with it; missing only when the system could not make it."
+CE-60:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if let Some(status) = &self.status {"
+  never: "false"
+  kind: system
+  reason: "A cycle's status page is made with it; missing only when the system could not make it."
+CE-61:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if let Some(status) = &stage.status {"
+  never: "false"
+  kind: system
+  reason: "A stage's status page is made with it; missing only when the system could not make it."
+CE-62:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if let Some(index) = cycle.described {"
+  never: "true"
+  kind: outside
+  reason: "Taken when a program runs with --crom-describe: the program the test runs, not the test."
+  shown_by: ["crom/crates/crom/tests/describe.rs::a_component_says_its_cycle_ports_and_parameters_and_nothing_runs"]
+CE-63:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if let Some(index) = stage.described {"
+  never: "true"
+  kind: outside
+  reason: "Taken when a program runs with --crom-describe: the program the test runs, not the test."
+  shown_by: ["crom/crates/crom/tests/describe.rs::a_component_says_its_cycle_ports_and_parameters_and_nothing_runs"]
+CE-64:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if let Some(index) = self.described {"
+  never: "true"
+  kind: outside
+  reason: "Taken when a program runs with --crom-describe: the program the test runs, not the test."
+  shown_by: ["crom/crates/crom/tests/describe.rs::a_component_says_its_cycle_ports_and_parameters_and_nothing_runs"]
+CE-65:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if self.rt.is_none() && self.schedule.realtime != Realtime::Off {"
+  never: "false"
+  kind: defensive
+  reason: "Real time is entered on the first cycle only, when it was not entered yet."
+CE-66:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if let Some(lifecycle) = &mut self.lifecycle {"
+  never: "false"
+  kind: defensive
+  reason: "A transition asked through the life-cycle services of ROS 2 exists only when the cycle offers them."
+CE-67:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "let Some((request, transition, mut target)) = self.awaiting.take() else { return };"
+  never: "false"
+  kind: defensive
+  reason: "A transition is finished only after it was handed out."
+CE-68:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if self.entered {"
+  never: "true"
+  kind: defensive
+  reason: "A step is entered once, at its start, and left at its end."
+CE-69:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if self.holding {"
+  never: "true"
+  kind: defensive
+  reason: "A transition holds the steps of the group once; the next waits for it to end."
+CE-70:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if let Some(life) = &self.life {"
+  never: "false"
+  kind: defensive
+  reason: "Holding and entering are only done by a cycle that belongs to a group."
+CE-71:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if self.failed.is_none() {"
+  never: "false"
+  kind: defensive
+  reason: "A failure is given by the next begin, and no other transition is made before it."
+CE-72:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if let Some(planned) = &self.planned {"
+  never: "false"
+  kind: defensive
+  reason: "A relay is looked for only by a cycle with a place in the order."
+CE-73:
+  file: "crom/crates/crom/src/manage.rs"
+  condition: "if answered == number {"
+  never: "false"
+  kind: interleaving
+  reason: "An answer to an earlier call that gave up arrives before the one waited for."
+  shown_by: ["crom/crates/crom/tests/observe.rs::other_components_are_asked_without_waiting"]
+CE-74:
+  file: "crom/crates/crom/src/modes.rs"
+  condition: "if done.is_none() && host == here && !daemon_here(&self.domain) {"
+  never: "false"
+  kind: system
+  reason: "A request followed on another machine: needs a second machine of the domain."
+CE-75:
+  file: "crom/crates/crom/src/modes.rs"
+  condition: "(None, Some(table)) | (Some(_), Some(table)) if machine.map_or(true, |m| m == host) => {"
+  never: "false"
+  kind: system
+  reason: "A request for another machine while this one has modes: needs a second machine of the domain."
+CE-76:
+  file: "crom/crates/crom/src/modes.rs"
+  condition: "if host == crate::remote::machine_label(None) {"
+  never: "false"
+  kind: system
+  reason: "The modes of another machine: needs a second machine of the domain."
+CE-77:
+  file: "crom/crates/crom/src/modes.rs"
+  condition: "if let Some(here) = Look::here(domain, host, false) {"
+  never: "false"
+  kind: system
+  reason: "This machine without modes of its own while another has them: needs a second machine."
+CE-78:
+  file: "crom/crates/crom/src/modes.rs"
+  condition: "if here && !daemon_here(domain) {"
+  never: "false"
+  kind: system
+  reason: "Waiting for a change on another machine: needs a second machine of the domain."
+CE-79:
+  file: "crom/crates/crom/src/modes.rs"
+  condition: "std::thread::sleep(Duration::from_millis(if here { 20 } else { 100 }));"
+  never: "false"
+  kind: system
+  reason: "Waiting for a change on another machine: needs a second machine of the domain."
+CE-80:
+  file: "crom/crates/crom/src/modes.rs"
+  condition: "if let Some(s) = work.sent.get_mut(&key) {"
+  never: "false"
+  kind: interleaving
+  reason: "A request let go while it was being sent or followed."
+  shown_by: ["crom/crates/crom/tests/observe.rs::a_change_whose_daemon_does_not_answer_or_goes_is_told_so"]
+CE-81:
+  file: "crom/crates/crom/src/modes.rs"
+  condition: "if following && work.to_send.is_empty() {"
+  never: "false"
+  kind: interleaving
+  reason: "A new request that arrives while another is followed."
+  shown_by: ["crom/crates/crom/tests/observe.rs::a_change_whose_daemon_does_not_answer_or_goes_is_told_so"]
+CE-82:
+  file: "crom/crates/crom/src/watch.rs"
+  condition: "if let Some(status) = &self.status {"
+  never: "false"
+  kind: system
+  reason: "A watched cycle has its status page, unless the system could not make it."
+CE-83:
+  file: "crom/crates/crom/src/watch.rs"
+  condition: "if let Some(status) = &w.status {"
+  never: "false"
+  kind: system
+  reason: "A watched cycle has its status page, unless the system could not make it."
+CE-84:
+  file: "crom/crates/crom/src/watch.rs"
+  condition: "if let Some(bell) = base.and_then(crate::record::bell) {"
+  never: "false"
+  kind: system
+  reason: "The bell of the daemon cannot be opened only on an error of the system."
+CE-85:
+  file: "crom/crates/crom/src/watch.rs"
+  condition: "if let Err(e) = crom_shm::rt::ordinary() {"
+  never: "true"
+  kind: system
+  reason: "Going back to ordinary scheduling fails only on an error of the system."
+CE-86:
+  file: "crom/crates/cromd/src/modes.rs"
+  condition: "if !*poked && !self.stop.load(Ordering::SeqCst) {"
+  never: "false"
+  kind: defensive
+  reason: "Stopping always pokes: the stop is never seen while not poked."
+CE-87:
+  file: "crom/crates/cromd/src/modes.rs"
+  condition: "if let Some(w) = self.watched.get_mut(topic) {"
+  never: "false"
+  kind: defensive
+  reason: "The topic was just found among those watched."
+CE-88:
+  file: "crom/crates/cromd/src/modes.rs"
+  condition: "if let Some(pulse) = &self.pulse {"
+  never: "false"
+  kind: defensive
+  reason: "The pulse of the worker is set before its work starts."
+CE-89:
+  file: "crom/crates/cromd/src/modes.rs"
+  condition: "if let Some(trace) = &self.trace {"
+  never: "false"
+  kind: system
+  reason: "The trace ring of the modes is made at start; missing only when the system could not make it."
+CE-90:
+  file: "crom/crates/cromd/src/modes.rs"
+  condition: "if let Some(epoch) = &self.epoch {"
+  never: "false"
+  kind: system
+  reason: "The epoch of the domain is opened at start; missing only when the system could not open it."
+CE-91:
+  file: "crom/crates/cromd/src/modes.rs"
+  condition: "if left.is_zero() {"
+  never: "true"
+  kind: interleaving
+  reason: "The time of a change runs out exactly between two of its steps."
+  shown_by: ["crom/crates/cromd/tests/gateway.rs::a_change_that_takes_longer_than_it_may_goes_safe_and_safe_stays_as_it_is"]
+CE-92:
+  file: "crom/crates/cromd/src/modes.rs"
+  condition: "if let Err(e) = crom::modes::log(&self.domain, &event) {"
+  never: "true"
+  kind: system
+  reason: "Writing the log of the modes fails only on an error of the file system."
+CE-93:
+  file: "crom/crates/cromd/src/modes.rs"
+  condition: "if let Err(e) = self.said.set(&ModeText::new(mode.clone())) {"
+  never: "true"
+  kind: system
+  reason: "Publishing the mode fails only on an error of the store."
+CE-94:
+  file: "crom/crates/cromd/src/supervise.rs"
+  condition: "if let Some(pulse) = pulse {"
+  never: "false"
+  kind: defensive
+  reason: "The keeper is given its pulse before it acts."
+CE-95:
+  file: "crom/crates/cromd/src/supervise.rs"
+  condition: "if let Some(pulse) = &self.pulse {"
+  never: "false"
+  kind: defensive
+  reason: "The pulse of the keeper is set before its work starts."
+CE-96:
+  file: "crom/crates/cromd/src/supervise.rs"
+  condition: "let Ok(board) = crom::manage::Board::take(&self.domain) else { return };"
+  never: "false"
+  kind: system
+  reason: "Reading the status pages of the domain fails only on an error of the file system."
+CE-97:
+  file: "crom/crates/cromd/src/supervise.rs"
+  condition: "let Some(watch) = self.watches.get_mut(&component) else { continue };"
+  never: "false"
+  kind: defensive
+  reason: "The components walked are the keys of the watches, taken from them."
+CE-98:
+  file: "crom/crates/cromd/src/supervise.rs"
+  condition: "if let Action::GiveUp(why) = watch.failed(&e.to_string()) {"
+  never: "false"
+  kind: defensive
+  reason: "A putting back that fails always gives up (D-112): the component is lost."
+CE-99:
+  file: "crom/crates/cromd/src/supervise.rs"
+  condition: "if self.forget.load(Ordering::SeqCst) {"
+  never: "false"
+  kind: system
+  reason: "The keeper ends without being told to forget only when the daemon itself stops."
+CE-100:
+  file: "crom/crates/cromd/src/modes.rs"
+  condition: "if let Err(e) ="
+  never: "true"
+  kind: system
+  reason: "Writing what the modes say fails only on an error of the file system."
+CE-101:
+  file: "crom/crates/cromd/src/supervise.rs"
+  condition: "if let Err(e) ="
+  never: "true"
+  kind: system
+  reason: "Writing how the components are fails only on an error of the file system."
+CE-102:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "Some(crate::schedule::Entry::Order { period, offset, .. }) if !self.driven => {"
+  never: "false"
+  kind: defensive
+  reason: "A stage takes its time from its sequence (begin_within): the order of the machine places the sequence, not its stages."
+CE-103:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if shutdown::requested() && !self.driven {"
+  never: "false"
+  kind: defensive
+  reason: "A stage is begun only within its sequence, whose own cycle answers the shutdown."
+CE-104:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "} else if self.stale_run >= after && self.state == State::Active && self.reaction.is_none() {"
+  never: "false"
+  kind: defensive
+  reason: "Freshness is looked at only for a step that would run, so while active; a reaction is applied at the next begin, before any other cycle."
+CE-105:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if missed && miss != Miss::Warn && self.misses.count_ones() >= after && self.state == State::Active {"
+  never: "false"
+  kind: defensive
+  reason: "A deadline is checked when a step ends, and steps run only while active."
+CE-106:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "if self.over.is_none() {"
+  never: "false"
+  kind: defensive
+  reason: "A reaction is taken in a cycle of a run that has not ended: an ended run makes no more cycles."
+CE-107:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "self.publish(if self.over.is_some() { CYCLE_STOPPED } else { CYCLE_RUNNING });"
+  never: "true"
+  kind: defensive
+  reason: "A run that has ended hands out no more transitions to finish."
+CE-108:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "} else if self.state == State::Active && self.reaction.is_none() {"
+  never: "false"
+  kind: interleaving
+  reason: "Two faults between the same two cycles: the daemon is found lost while another reaction waits for the next begin."
+  shown_by: ["crom/crates/crom/tests/run.rs::a_cycle_reacts_when_the_daemon_it_saw_is_gone", "crom/crates/crom/tests/reactions.rs::a_reaction_is_taken_once_while_what_caused_it_goes_on"]
+CE-109:
+  file: "crom/crates/crom/src/run.rs"
+  condition: "let group = self.life.as_ref().filter(|life| !self.follows && life.has_members()).cloned();"
+  never: "false"
+  kind: defensive
+  reason: "The transitions of a follower are made by its leader, never finished by a cycle of its own."

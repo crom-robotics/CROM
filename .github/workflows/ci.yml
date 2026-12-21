@@ -330,6 +330,24 @@ jobs:
         working-directory: crom
         run: cargo test --manifest-path gentest/Cargo.toml
 
+  coverage_core:
+    # Every branch and condition of the safety core taken both ways by a test, or excused in
+    # safety/coverage_exceptions.yaml (C-1, D-137). Nightly only to measure; CROM builds stable.
+    name: Branch coverage of the safety core
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    container: *container
+    env:
+      RUST_TOOLCHAIN: nightly
+      RUST_COMPONENTS: llvm-tools
+    steps:
+      - *apt
+      - *checkout
+      - *rosdep
+      - *user
+      - name: Measure
+        run: tools/coverage_core.sh
+
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
