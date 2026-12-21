@@ -1007,6 +1007,27 @@ TEST(Run, a_sequence_runs_its_components_in_order_on_fresh_pictures)
   EXPECT_TRUE(nothing.stages.empty());
 }
 
+TEST(Run, a_component_that_reads_no_inputs_says_none)
+{
+  // No crom::Inputs() to write when there are none (D-136): run, run_as, a sequence, a loop
+  // and an activity.
+  Domain domain;
+  auto component = domain.component("plain");
+  std::uint64_t steps = 0;
+  EXPECT_EQ(component.run(every(1ms).max_cycles(3), [&](crom::Cycle &) {++steps;}).steps, 3u);
+  std::vector<crom::Transition> told;
+  const auto managed = component.run(
+    every(1ms).max_cycles(2), [&](crom::Cycle &) {++steps;},
+    [&](crom::Transition t) {told.push_back(t); return true;});
+  EXPECT_EQ(managed.steps, 2u);
+  EXPECT_EQ(steps, 5u);
+  auto other = domain.component("other");
+  crom::Sequence sequence;
+  sequence.add(component, [&](crom::Cycle &) {++steps;});
+  sequence.add(other, [&](crom::Cycle &) {++steps;}, [](crom::Transition) {return true;});
+  EXPECT_EQ(sequence.size(), 2u);
+}
+
 TEST(Run, a_component_has_cycles_with_a_name_besides_its_main_ones)
 {
   Domain domain;

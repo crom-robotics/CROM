@@ -437,7 +437,7 @@ complete program.
 
 ```cpp
 crom::Sequence sequence;
-sequence.add(sensor, crom::Inputs(), [&](crom::Cycle & cycle) {raw.set(read(cycle));});
+sequence.add(sensor, [&](crom::Cycle & cycle) {raw.set(read(cycle));});
 sequence.add(filter, crom::Inputs(raw_in), [&](crom::Cycle &) {/* ... */});
 sequence.add(controller, crom::Inputs(filtered_in), [&](crom::Cycle &) {/* ... */});
 const auto report = sequence.run(crom::Schedule::hz(100.0));
@@ -457,7 +457,7 @@ What `add` returns says more about a component:
 ```cpp
 sequence.add(controller, crom::Inputs(scan), command).hz(30.0);          // its own rate
 sequence.add(planner, crom::Inputs(map), plan).every(500ms).deadline(200ms);
-sequence.add(driver, crom::Inputs(), work, [&](crom::Transition transition) {return ready(transition);});
+sequence.add(driver, work, [&](crom::Transition transition) {return ready(transition);});
 ```
 
 - **A rate of its own.** `.hz(f)` or `.every(period)`: the component runs in the first
@@ -581,7 +581,7 @@ using crom::example_interfaces::action::Fibonacci;
 // A server, one goal at a time: its step asks for the goal and works on it.
 auto fibonacci = component.serve_action<Fibonacci>("/fibonacci");
 fibonacci.accept_if([](const Fibonacci::Goal & goal) {return goal.order >= 0;});   // optional
-component.run(schedule, crom::Inputs(), [&](crom::Cycle &) {
+component.run(schedule, [&](crom::Cycle &) {
     const auto * goal = fibonacci.goal();
     if (goal == nullptr) {return;}
     if (fibonacci.started()) { /* a new goal: start from scratch */ }
@@ -643,7 +643,7 @@ told.send("odom", "base_link", cycle.now(), crom::Transform::from_xy_yaw(x, y, y
 
 // Asking.
 auto tf = component.tf();
-component.run(schedule, crom::Inputs(), [&](crom::Cycle & cycle) {
+component.run(schedule, [&](crom::Cycle & cycle) {
     if (const auto found = tf.at("map", "laser", cycle.now())) {
       // found->transform, found->stamp, found->extrapolated
     } else {
@@ -681,7 +681,7 @@ limits.range = {0.0, 2.0};
 auto max_speed = component.param("max_speed", 1.0, limits);
 auto label = component.param("label", "Cruising");
 
-component.run(schedule, crom::Inputs(), [&](crom::Cycle &) {
+component.run(schedule, [&](crom::Cycle &) {
     if (max_speed.updated()) { /* it changed since the last get() */ }
     const double limit = max_speed.get();
     // ...
@@ -742,7 +742,7 @@ using crom::example_interfaces::srv::AddTwoInts;
 
 // A server: its step answers what arrived.
 auto service = component.serve<AddTwoInts>("/add_two_ints");
-component.run(crom::Schedule::hz(100.0), crom::Inputs(), [&](crom::Cycle &) {
+component.run(crom::Schedule::hz(100.0), [&](crom::Cycle &) {
     service.serve([](const AddTwoInts::Request & request) {
         AddTwoInts::Response response;
         response.sum = request.a + request.b;

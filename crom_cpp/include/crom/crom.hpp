@@ -3528,6 +3528,22 @@ public:
     return run_cycles(managed, inputs, step, on_transition);
   }
 
+  /// run() for a component that reads no inputs: `component.run(schedule, step)` (D-136).
+  template<typename Step,
+    typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>>>
+  RunReport run(const Schedule & schedule, Step && step)
+  {
+    return run(schedule, Inputs(), std::forward<Step>(step));
+  }
+
+  /// The run() with code for the transitions, for a component that reads no inputs.
+  template<typename Step, typename OnTransition,
+    typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>>>
+  RunReport run(const Schedule & schedule, Step && step, OnTransition && on_transition)
+  {
+    return run(schedule, Inputs(), std::forward<Step>(step), std::forward<OnTransition>(on_transition));
+  }
+
   /// Runs other cycles of this component besides its main ones, with a name of their own
   /// (letters, digits and '_'): a fast loop next to a slow one, each in its thread, with
   /// its rate and its line in `crom ps` (`/component:name`).
@@ -3543,6 +3559,14 @@ public:
   RunReport run_as(const std::string & cycle, const Schedule & schedule, const Inputs & inputs, Step && step)
   {
     return run_cycles(schedule.c_, inputs, step, [](Transition) {return true;}, &cycle);
+  }
+
+  /// run_as() for cycles that read no inputs.
+  template<typename Step,
+    typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>>>
+  RunReport run_as(const std::string & cycle, const Schedule & schedule, Step && step)
+  {
+    return run_as(cycle, schedule, Inputs(), std::forward<Step>(step));
   }
 
   /// An activity of this component (D-87): one way it runs, with its schedule, called
@@ -3781,6 +3805,22 @@ private:
     return stage;
   }
 
+  /// add() for a component that reads no inputs (D-136).
+  template<typename Step,
+    typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>>>
+  Stage & add(Component & component, Step && step)
+  {
+    return add(component, Inputs(), std::forward<Step>(step));
+  }
+
+  /// add() with code for the transitions, for a component that reads no inputs.
+  template<typename Step, typename OnTransition,
+    typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>>>
+  Stage & add(Component & component, Step && step, OnTransition && on_transition)
+  {
+    return add(component, Inputs(), std::forward<Step>(step), std::forward<OnTransition>(on_transition));
+  }
+
   std::size_t size() const {return stages_.size();}
 
   /// Runs the sequence at the rate of `schedule` until it is told to stop, as
@@ -3959,6 +3999,22 @@ public:
     return stages_.add(component, ports, std::forward<Step>(step), std::forward<OnTransition>(on_transition));
   }
 
+  /// add() for a component that reads no inputs, as Sequence::add() does.
+  template<typename Step,
+    typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>>>
+  Sequence::Stage & add(Component & component, Step && step)
+  {
+    return stages_.add(component, std::forward<Step>(step));
+  }
+
+  /// add() with code for the transitions, for a component that reads no inputs.
+  template<typename Step, typename OnTransition,
+    typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>>>
+  Sequence::Stage & add(Component & component, Step && step, OnTransition && on_transition)
+  {
+    return stages_.add(component, std::forward<Step>(step), std::forward<OnTransition>(on_transition));
+  }
+
   /// Its name.
   const std::string & name() const {return name_;}
 
@@ -3997,6 +4053,14 @@ public:
     ports_ = ports.ports_;
     step_ = std::forward<Step>(step);
     return *this;
+  }
+
+  /// Its step, for an activity without ports of its own (D-136).
+  template<typename Step,
+    typename = std::enable_if_t<!std::is_same_v<std::decay_t<Step>, Inputs>>>
+  Activity & step(Step && step)
+  {
+    return this->step(Inputs(), std::forward<Step>(step));
   }
 
   /// Its name.
