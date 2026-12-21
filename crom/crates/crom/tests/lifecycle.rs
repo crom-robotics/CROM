@@ -114,6 +114,12 @@ fn the_table_of_states_and_transitions() {
         assert_eq!(Transition::from_name(transition.name()), Some(transition));
         assert_eq!(Transition::from_code(transition as u64), Some(transition));
     }
+    // The error processing of ROS 2: from anywhere but finalized, to unconfigured if its
+    // code recovers.
+    for state in [Unconfigured, Inactive, Active] {
+        assert_eq!(Transition::Error.from(state), Some(Unconfigured), "{state:?}");
+    }
+    assert_eq!(Transition::Error.from(Finalized), None);
     // The numbers are the ones of lifecycle_msgs.
     assert_eq!((Unconfigured as u64, Inactive as u64, Active as u64, Finalized as u64), (1, 2, 3, 4));
     assert_eq!(

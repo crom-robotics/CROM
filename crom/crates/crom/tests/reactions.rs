@@ -128,6 +128,76 @@ fn a_cycle_that_keeps_missing_its_deadline_stops_when_asked() {
     assert!(report.deadline_misses >= 2);
 }
 
+// A window of 64 cycles, the most a schedule takes: misses in all of it count.
+// Verifies SR-26.
+#[test]
+fn a_window_of_sixty_four_cycles_counts_them_all() {
+    let t = TestDomain::new();
+    let mut c = t.component("slow");
+    let n = AtomicU32::new(0);
+    let schedule = every(5).deadline(2 * MS).on_miss(Miss::Stop, 2, 64);
+    let report = c
+        .run(schedule, (), |_, ()| {
+            let i = n.fetch_add(1, Ordering::SeqCst);
+            // Two misses, sixty cycles apart: still in one window.
+            if i == 1 || i == 61 {
+                std::thread::sleep(6 * MS);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(report.stop, Stop::DeadlineMissed);
+    assert_eq!(n.load(Ordering::SeqCst), 62);
+}
+
+// A reaction is taken once: an input that stays stale after it deactivated its component
+// does not deactivate it again, nor say it again.
+// Verifies SR-26.
+#[test]
+fn a_reaction_is_taken_once_while_what_caused_it_goes_on() {
+    let t = TestDomain::new();
+    let mut c = t.component("planner");
+    let mut scan = c.connect_in_dyn("/never", "t/msg/Text", Options::default()).unwrap();
+    scan.set_max_age(Some(5 * MS));
+    // Out of work after three held cycles; looked at a while later, then shut down: bounded.
+    let watcher = std::thread::spawn(move || {
+        let start = Instant::now();
+        let mut first = None;
+        while start.elapsed() < 5 * SECOND {
+            if let Some(s) = t.status("/planner").filter(|s| !s.cause.is_empty()) {
+                first = Some(s.cause.clone());
+                break;
+            }
+            std::thread::sleep(2 * MS);
+        }
+        std::thread::sleep(200 * MS);
+        let later = t.status("/planner").map(|s| s.cause).unwrap_or_default();
+        t.ask("/planner", Transition::Shutdown);
+        (first, later)
+    });
+    let schedule = every(2).on_stale(Miss::Deactivate, 3).max_cycles(100_000);
+    let report = c.run(schedule, &mut scan, |_, _| Ok(())).unwrap();
+    let (first, later) = watcher.join().unwrap();
+    assert_eq!(report.stop, Stop::Finalized);
+    let first = first.expect("deactivated, with its cause");
+    assert!(first.starts_with("deactivated: stale /never: 3 cycle(s)"), "{first}");
+    assert_eq!(later, first, "taken once, not again while it goes on");
+}
+
+// A stale input said, fresh again, and stale again within ten seconds: said once.
+// Verifies SR-26.
+#[test]
+fn a_stale_input_said_is_not_said_again_within_ten_seconds() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "program", "--nocapture", "--test-threads", "1", "--quiet"])
+        .env("CROM_TEST_PROGRAM", "stale_twice")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(err.lines().filter(|l| l.contains("without fresh data")).count(), 1, "{err}");
+}
+
 // Verifies SR-26.
 #[test]
 fn misses_out_of_the_window_do_not_count() {
@@ -274,6 +344,7 @@ fn program() {
         Ok("stale") => stale_program(),
         Ok("missing") => missing_program(),
         Ok("daemon") => daemon_program(),
+        Ok("stale_twice") => stale_twice_program(),
         _ => {}
     }
 }
@@ -313,6 +384,32 @@ fn daemon_program() {
     let report = c.run(schedule, (), |_, ()| Ok(())).unwrap();
     assert_eq!(report.stop, Stop::MaxCycles, "a warning only: it goes on");
     beater.join().unwrap();
+}
+
+// A stale input, fresh again for a while, then stale again, within ten seconds.
+fn stale_twice_program() {
+    let t = TestDomain::new();
+    let mut writer = t.component("sensor");
+    let mut out = writer.connect_out_dyn("/scan", "t/msg/Text", Options::default()).unwrap();
+    let text = |s: &str| crom::Value::Struct(vec![crom::Value::String(s.into())]);
+    out.set(&text("old")).unwrap();
+    std::thread::sleep(20 * MS);
+    let mut c = t.component("planner");
+    let mut scan = c.connect_in_dyn("/scan", "t/msg/Text", Options::default()).unwrap();
+    scan.set_max_age(Some(5 * MS));
+    let fresh = std::thread::spawn(move || {
+        // Fresh from 60 ms to 120 ms after the start, stale before and after.
+        std::thread::sleep(60 * MS);
+        let start = Instant::now();
+        while start.elapsed() < 60 * MS {
+            out.set(&text("new")).unwrap();
+            std::thread::sleep(MS);
+        }
+    });
+    let report = c.run(every(2).on_stale(Miss::Warn, 3).max_cycles(100), &mut scan, |_, _| Ok(())).unwrap();
+    assert_eq!(report.stop, Stop::MaxCycles);
+    assert!(report.held < 100, "it was fresh for a while: {}", report.held);
+    fresh.join().unwrap();
 }
 
 fn missing_program() {

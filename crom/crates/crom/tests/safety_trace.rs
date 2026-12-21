@@ -33,7 +33,7 @@ const FILES: [(&str, &[&str]); 5] = [
 ];
 
 // Why a branch of the safety core may stay without a test that takes it (CE-n).
-const EXCEPTION_KINDS: [&str; 3] = ["interleaving", "system", "defensive"];
+const EXCEPTION_KINDS: [&str; 4] = ["interleaving", "system", "defensive", "outside"];
 
 fn fields(kind: &str) -> (&'static [&'static str], &'static [&'static str]) {
     match kind {
@@ -338,8 +338,8 @@ fn exception_errors(root: &Path, id: &str, item: &Item) -> Vec<String> {
     if !EXCEPTION_KINDS.contains(&item.text("kind")) {
         errors.push(format!("{id}.kind is one of {}, not '{}'", EXCEPTION_KINDS.join(", "), item.text("kind")));
     }
-    if item.text("kind") == "interleaving" && item.list("shown_by").is_empty() {
-        errors.push(format!("{id} is an interleaving: say which tests show it (shown_by)"));
+    if ["interleaving", "outside"].contains(&item.text("kind")) && item.list("shown_by").is_empty() {
+        errors.push(format!("{id} is an {}: say which tests show it (shown_by)", item.text("kind")));
     }
     for test in item.list("shown_by") {
         let found = test.split_once("::").is_some_and(|(path, name)| {
@@ -716,7 +716,7 @@ fn a_coverage_exception_names_what_is_there_and_why() {
     for expected in [
         format!("CE-1: {me} has no '{absent}'"),
         "CE-1.never is 'true' or 'false', not 'maybe'".to_string(),
-        "CE-1.kind is one of interleaving, system, defensive, not 'luck'".to_string(),
+        "CE-1.kind is one of interleaving, system, defensive, outside, not 'luck'".to_string(),
         "CE-2: nowhere.rs: No such file or directory (os error 2)".to_string(),
         "CE-2 is an interleaving: say which tests show it (shown_by)".to_string(),
         format!("CE-3.shown_by: no test '{me}::not_a_test' (path::name)"),

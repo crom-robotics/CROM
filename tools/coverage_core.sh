@@ -11,11 +11,13 @@ target="${1:-$root/crom/target/coverage-core}"
 prof="$target/profiles"
 rm -rf "$prof" && mkdir -p "$prof"
 bin="$(rustc +nightly --print sysroot)/lib/rustlib/$(rustc +nightly -vV | sed -n 's/^host: //p')/bin"
-crates=(-p crom-shm -p crom -p cromd -p crom-cli)
+crates=(-p crom-shm -p crom -p crom-sys -p cromd -p crom-cli)
 export RUSTFLAGS="-Cinstrument-coverage -Zcoverage-options=condition"
 export LLVM_PROFILE_FILE="$prof/%p-%m.profraw"
 export CARGO_TARGET_DIR="$target"
-cargo +nightly test --no-fail-fast "${crates[@]}"
+# A test that fails fails the job, after the report.
+tested=0
+cargo +nightly test --no-fail-fast "${crates[@]}" || tested=$?
 mapfile -t tests < <(cargo +nightly test --no-run --message-format=json "${crates[@]}" 2>/dev/null |
   python3 -c 'import sys, json
 for line in sys.stdin:
@@ -28,4 +30,7 @@ objects=()
 for t in "${tests[@]:1}"; do objects+=(-object "$t"); done
 "$bin/llvm-cov" show "${tests[0]}" "${objects[@]}" --instr-profile="$target/core.profdata" \
   --show-branches=count --use-color=false > "$target/branches.txt"
-python3 "$root/tools/coverage_core.py" "$target/branches.txt" "$root"
+covered=0
+python3 "$root/tools/coverage_core.py" "$target/branches.txt" "$root" || covered=$?
+[ "$tested" -eq 0 ] || echo "some tests failed"
+[ "$tested" -eq 0 ] && [ "$covered" -eq 0 ]

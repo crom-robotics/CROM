@@ -7,10 +7,11 @@
 #   condition: "help_token.load(SeqCst) != token"  # the text of the condition, in that file
 #   never: "true"              # the way no test takes it
 #   kind: interleaving         # interleaving (only some orders of threads), system (an error
-#                              # of the system that cannot be made to happen), defensive
-#                              # (cannot happen while the rest holds)
+#                              # of the system, or a machine, that a test cannot have),
+#                              # defensive (cannot happen while the rest holds), outside
+#                              # (taken in a process the measure does not see)
 #   reason: "why"
-#   shown_by: ["verify/tests/loom.rs::a_test"]   # what shows it; needed for an interleaving
+#   shown_by: ["verify/tests/loom.rs::a_test"]   # what shows it; needed for interleaving, outside
 #
 # Checked by crom/crates/crom/tests/safety_trace.rs, which writes docs/safety-analysis.md.
 

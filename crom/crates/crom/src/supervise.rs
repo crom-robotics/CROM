@@ -489,6 +489,19 @@ mod tests {
         assert!(w.lost().is_none());
     }
 
+    // A process that died and came back, aside, while its mode does not want it: counted
+    // and told, not put to work.
+    // Verifies SR-37.
+    #[test]
+    fn one_that_comes_back_while_not_wanted_is_told_not_restored() {
+        let mut w = Watch::new(policy(3));
+        let t0 = Instant::now();
+        assert_eq!(w.look(&Seen::Aside, Some(7), false, t0), Action::Nothing);
+        assert_eq!(w.look(&Seen::Down, Some(7), false, t0), Action::Nothing);
+        assert_eq!(w.look(&Seen::Aside, Some(8), false, t0), Action::CameBack);
+        assert_eq!(w.restarts(t0), 1);
+    }
+
     #[test]
     fn a_restart_too_quick_to_see_is_told_by_its_new_process() {
         let mut w = Watch::new(policy(1));
@@ -565,6 +578,9 @@ mod tests {
         assert_eq!(back[0].text(), "/pilot 1 of 3 in 60 s");
         assert_eq!(back[1].text(), "/camera lost (it fell\t(x))");
         assert!(Said::decode("garbage\n/a\tx\t1\t1\t1\t\n").is_empty());
+        // A text of another kind, or of a newer version: nothing is taken from it.
+        assert!(Said::decode("crom-modes\t1\n/a\t1\t3\t60\t5\t\n").is_empty());
+        assert!(Said::decode("crom-restart-said\t9\n").is_empty());
     }
 
     #[test]

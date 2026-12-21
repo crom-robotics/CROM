@@ -1142,6 +1142,18 @@ mod tests {
         bad("mode\ta\nmode\tb\nmode\tc\nfallback\ta\tb\nfallback\ta\tc\n", "two fallbacks");
         bad("mode\ta\nfallback\tz\ta\n", "not a fact");
         bad("mode\ta\nsettle\tsoon\n", "not a fact");
+        // Two parameters of one component, and the same one for two: fine.
+        assert!(Table::decode("mode\ta\nmode\tb\nparam\ta\t/x\tp\t1\nparam\ta\t/x\tq\t2\nparam\ta\t/y\tp\t3\n").is_ok());
+    }
+
+    // What does not read is left out, never half taken: a status with a line of more or
+    // fewer fields, a picture of machines with a line that is not tagged.
+    // Verifies SR-34.
+    #[test]
+    fn a_status_or_a_picture_that_does_not_read_is_left_out() {
+        assert_eq!(ModeStatus::decode("crom-mode-status\t1\nnumber\t3\textra\n"), None);
+        assert_eq!(ModeStatus::decode("crom-mode-status\t1\nnumber\n"), None);
+        assert!(Look::decode_all("not tagged\nneither\n").is_empty());
     }
 
     // Where a failed change goes (D-121): its fallback, or the safe mode; and the time the

@@ -2254,6 +2254,113 @@ fn the_daemon_keeps_the_modes_of_the_system() {
     }
 }
 
+// The safe mode that cannot be reached is said as fatal, with where each component ended;
+// and a rule about a component that the mode does not have at work never fires.
+// Verifies SR-34, SR-36.
+#[test]
+fn a_safe_mode_that_cannot_be_reached_is_said_and_a_rule_on_what_is_not_at_work_waits() {
+    use crom::modes::Phase;
+    let f = Fixture::new();
+    let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+    let mut picky = Component::builder("picky").domain(domain.clone()).build().unwrap();
+    let picky = std::thread::spawn(move || {
+        let schedule = crom::Schedule::hz(50.0).start_in(crom::State::Inactive).managed(true);
+        let _ = picky.run_managed(schedule, (), |event, _| match event {
+            crom::Event::Transition(crom::Transition::Activate) => Err(crom::refuse("not today")),
+            _ => Ok(()),
+        });
+    });
+    eventually("/picky to wait", || life(&domain, "/picky").filter(|s| *s == crom::State::Inactive));
+    // /camera is not at work in normal, and does not even run: its rule must wait.
+    crom::modes::Table::decode(
+        "mode\tnormal\nmode\tdegraded\nmode\tsafe_stop\nactive\tsafe_stop\t/picky\n\
+         within\t1000000000\nlost\t/camera\tdegraded\n",
+    )
+    .unwrap()
+    .write(&domain)
+    .unwrap();
+    crom_shm::Epoch::open(domain.shm_dir()).unwrap().ring_daemon();
+    mode_is(&domain, 0, "normal");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(crom::modes::ModeStatus::read(&domain).unwrap().reached.as_deref(), Some("normal"));
+    // The safe mode needs /picky at work, and it refuses: nowhere to go, said.
+    ask_mode(&domain, 1, "safe_stop");
+    let s = eventually("the change to fail", || {
+        crom::modes::ModeStatus::read(&domain).filter(|s| s.number >= 1 && s.phase == Phase::Failed)
+    });
+    assert_eq!((s.asked.as_str(), s.reached.as_deref()), ("safe_stop", None), "{s:?}");
+    assert!(s.missing.iter().any(|m| m.contains("/picky")), "{s:?}");
+    let failed = crom::modes::history(&domain).into_iter().filter(|e| e.phase == Phase::Failed).count();
+    assert_eq!(failed, 1, "no fallback below the safe mode");
+    crom::modes::Table::remove(&domain).unwrap();
+    let _ = crom::manage::transition(&domain, "/picky", crom::Transition::Shutdown, Duration::from_secs(3));
+    picky.join().unwrap();
+}
+
+// A component whose putting back fails (its code refuses) is lost at once, not tried for
+// ever (D-112).
+// Verifies SR-37.
+#[test]
+fn a_component_that_cannot_be_put_back_is_lost_at_once() {
+    use crom::State::{Active, Unconfigured};
+    let f = Fixture::new();
+    let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+    let (falls, stubborn) =
+        (Arc::new(std::sync::atomic::AtomicU32::new(0)), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let mut c = Component::builder("stubborn").domain(domain.clone()).build().unwrap();
+    let (fall, refuse) = (falls.clone(), stubborn.clone());
+    let worker = std::thread::spawn(move || {
+        let schedule = crom::Schedule::hz(100.0)
+            .deadline(Duration::from_millis(5))
+            .on_miss(crom::Miss::Fault, 1, 1)
+            .managed(true)
+            .handle_signals(false);
+        let _ = c.run_managed(schedule, (), |event, _| {
+            match event {
+                crom::Event::Transition(crom::Transition::Configure) if refuse.load(Ordering::SeqCst) => {
+                    return Err(crom::refuse("not again"));
+                }
+                crom::Event::Step(_) if fall.load(Ordering::SeqCst) > 0 => {
+                    fall.fetch_sub(1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                _ => {}
+            }
+            Ok(())
+        });
+    });
+    eventually("/stubborn to run", || life(&domain, "/stubborn").filter(|s| *s == Active));
+    supervise(&domain, "/stubborn", 3, Duration::from_secs(5));
+    eventually("cromd to look after /stubborn", || said(&domain, "/stubborn").filter(|s| s.restarts == 0));
+    stubborn.store(true, Ordering::SeqCst);
+    falls.store(1, Ordering::SeqCst);
+    let s = eventually("/stubborn lost", || said(&domain, "/stubborn").filter(|s| s.lost.is_some()));
+    assert!(s.restarts <= 1, "lost at the first failed putting back: {s:?}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(life(&domain, "/stubborn"), Some(Unconfigured), "nothing more is tried");
+    crom::supervise::Table::remove(&domain).unwrap();
+    let _ = crom::manage::transition(&domain, "/stubborn", crom::Transition::Shutdown, Duration::from_secs(3));
+    worker.join().unwrap();
+}
+
+// A topic that nobody writes, nor ever declared, is stale all the same: its rule fires.
+// Verifies SR-36.
+#[test]
+fn a_rule_on_a_topic_nobody_writes_fires() {
+    let f = Fixture::new();
+    let domain = Domain::with_dir(DOMAIN, &f.dir).unwrap();
+    crom::modes::Table::decode(
+        "mode\tnormal\nmode\tsafe_stop\nwithin\t1000000000\nstale\t/nobody\t200000000\tsafe_stop\n",
+    )
+    .unwrap()
+    .write(&domain)
+    .unwrap();
+    crom_shm::Epoch::open(domain.shm_dir()).unwrap().ring_daemon();
+    let s = mode_is(&domain, 0, "safe_stop");
+    assert!(s.cause.starts_with("rule stale /nobody 200ms"), "{}", s.cause);
+    crom::modes::Table::remove(&domain).unwrap();
+}
+
 // A rule never leads up: in a mode safer than where it goes, it does nothing (D-105).
 // Verifies SR-36.
 #[test]

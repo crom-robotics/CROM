@@ -414,6 +414,88 @@ fn a_cycle_without_a_daemon_from_the_start_says_nothing_of_it() {
     assert!(e.to_string().contains("on_daemon_lost"), "{e}");
 }
 
+// The byte-level input that every other language reads through: what its writer says is
+// good no longer is neither taken nor the latest, in a cycle and out of it.
+// Verifies SR-5.
+#[test]
+fn a_byte_input_hands_out_nothing_past_what_its_writer_said_it_is_good_for() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut out = c.connect_out_dyn("/t", TEXT, Options::default().valid_for(Duration::from_millis(20))).unwrap();
+    let mut bytes = c.connect_in_bytes("/t", TEXT, Options::default()).unwrap();
+    let value = crom::Value::Struct(vec![crom::Value::String("soon old".into())]);
+    out.set(&value).unwrap();
+    assert!(bytes.take().unwrap().is_some());
+    assert!(bytes.fresh(Duration::from_secs(1)) && !bytes.expired());
+    assert!(!bytes.fresh(Duration::ZERO), "older than a reader that takes nothing old");
+    std::thread::sleep(Duration::from_millis(60));
+    // Out of a cycle: past it, though younger than any age a reader asks.
+    assert!(bytes.expired() && !bytes.fresh(Duration::from_secs(1)));
+    assert!(bytes.latest().unwrap().is_none());
+    out.set(&value).unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    assert!(bytes.take().unwrap().is_none(), "new, but already past it");
+    // In a cycle: an input past it holds the cycle, as one that never came; a fresh one is
+    // seen in the step as it was when the cycle began.
+    out.set(&value).unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    let report = c.run(every(2).max_cycles(1), &mut bytes, |_, _| panic!("no step on an input past it")).unwrap();
+    assert_eq!((report.stop, report.steps, report.held), (Stop::MaxCycles, 0, 1));
+    // What the held cycle took and nobody read is not handed out later, past it as it is.
+    assert!(bytes.take().unwrap().is_none());
+    out.set(&value).unwrap();
+    let steps = AtomicU32::new(0);
+    let report = c
+        .run(every(2).max_cycles(1), &mut bytes, |_, bytes| {
+            steps.fetch_add(1, Ordering::SeqCst);
+            assert!(!bytes.expired());
+            assert!(bytes.latest()?.is_some());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!((report.stop, steps.load(Ordering::SeqCst)), (Stop::MaxCycles, 1), "{report:?}");
+}
+
+// Waiting no time is looking; pointing an input at the topic it reads changes nothing.
+// Verifies SR-29.
+#[test]
+fn waiting_no_time_looks_and_remapping_to_the_same_topic_keeps_what_was_read() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    let mut out = c.connect_out::<Text>("/t").unwrap();
+    let mut input = c.connect_in::<Text>("/t").unwrap();
+    assert!(!input.wait(Duration::ZERO).unwrap());
+    out.set(&text("one")).unwrap();
+    assert!(input.wait(Duration::ZERO).unwrap());
+    assert_eq!(input.get().unwrap().map(|t| t.0.clone()).as_deref(), Some("one"));
+    input.remap("/t").unwrap();
+    assert_eq!(input.get().unwrap().map(|t| t.0.clone()).as_deref(), Some("one"), "kept");
+    // The same for the input of values and the one of bytes.
+    let mut dynamic = c.connect_in_dyn("/t", TEXT, Options::default()).unwrap();
+    let mut bytes = c.connect_in_bytes("/t", TEXT, Options::default()).unwrap();
+    assert!(dynamic.wait(Duration::ZERO).unwrap() && bytes.wait(Duration::ZERO).unwrap());
+    assert!(dynamic.get().unwrap().is_some() && bytes.take().unwrap().is_some());
+    dynamic.remap("/t").unwrap();
+    bytes.remap("/t").unwrap();
+    assert!(dynamic.get().unwrap().is_some(), "kept");
+    assert!(bytes.latest().unwrap().is_some(), "kept");
+}
+
+// A daemon whose beat is already old when the cycles start was never seen: nothing is
+// said of it, and no reaction is taken.
+// Verifies SR-33.
+#[test]
+fn a_daemon_beat_that_was_old_before_the_cycles_is_not_a_daemon_lost() {
+    let t = TestDomain::new();
+    let mut c = t.component("node");
+    std::fs::create_dir_all(&t.dir).unwrap();
+    let watch = crom_shm::lifeline::Watch::create(&t.dir).unwrap();
+    watch.stop();
+    let schedule = every(10).max_cycles(200).on_daemon_lost(Miss::Stop, Duration::from_millis(500));
+    let report = c.run(schedule, (), |_, ()| Ok(())).unwrap();
+    assert_eq!(report.stop, Stop::MaxCycles, "{report:?}");
+}
+
 // Verifies SR-25.
 #[test]
 fn a_step_never_sees_an_input_that_breaks_its_contract() {

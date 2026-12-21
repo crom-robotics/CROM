@@ -183,3 +183,103 @@ fn other_components_are_asked_without_waiting() {
     let _ = crom::manage::transition(&domain, "/pilot", Transition::Shutdown, Duration::from_secs(3));
     pilot.join().unwrap();
 }
+
+// A manager that is given no time, a request out of time, a server that never answers and
+// one that answers less than it was asked: each is said, none is taken for done.
+// Verifies SR-34, SR-35.
+#[test]
+fn what_does_not_answer_or_answers_less_is_said_not_taken_for_done() {
+    let t = TestDomain::new();
+    let domain = t.domain();
+    assert!(matches!(crom::manage::Manager::new(&domain, Duration::ZERO), Err(crom::Error::Argument(_))));
+    let past = Instant::now();
+    match crom::manage::bring_up(&domain, "/nobody", past, crom::manage::Unmanaged::IsError) {
+        Err(Refused::NotUp(_, why)) => assert_eq!(why, "was not at work in time"),
+        other => panic!("{other:?}"),
+    }
+    // A live page that says nothing of a life cycle: up for whoever takes that as up, an
+    // error for whoever needs to know.
+    std::fs::create_dir_all(domain.status_dir()).unwrap();
+    let page = crom_shm::StatusWriter::create(&domain.status_dir(), "/plain").unwrap();
+    let later = Instant::now() + Duration::from_secs(2);
+    assert_eq!(crom::manage::bring_up(&domain, "/plain", later, crom::manage::Unmanaged::IsUp), Ok(()));
+    match crom::manage::bring_up(&domain, "/plain", later, crom::manage::Unmanaged::IsError) {
+        Err(Refused::NotUp(_, why)) => assert_eq!(why, "does not say where it is in its life cycle"),
+        other => panic!("{other:?}"),
+    }
+    drop(page);
+    // Two servers of parameters: /mute never answers, /liar answers with no results.
+    let stop = Arc::new(AtomicBool::new(false));
+    let servers: Vec<_> = [("mute", "get_parameters", "GetParameters"), ("liar", "set_parameters", "SetParameters")]
+        .into_iter()
+        .map(|(node, name, kind)| {
+            let mut c = t.component(node);
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let options = crom::Options::default();
+                let mut server =
+                    c.serve_bytes(&format!("/{node}/{name}"), &format!("rcl_interfaces/srv/{kind}"), options).unwrap();
+                while !stop.load(Ordering::SeqCst) {
+                    if node == "liar" {
+                        if let Some((_, ticket)) = server.take().unwrap() {
+                            // An empty answer: a sequence of no results.
+                            server.reply(ticket, &[0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            })
+        })
+        .collect();
+    let mut me = t.component("asker");
+    let quiet = crom::manage::get_parameter(&mut me, "/mute", "x", Duration::from_millis(300));
+    assert!(quiet.as_ref().is_err_and(|e| e.contains("did not answer")), "{quiet:?}");
+    let short =
+        crom::manage::set_parameters(&mut me, "/liar", &[("x", ParamValue::Integer(1))], Duration::from_secs(5));
+    assert_eq!(short, Err("/liar did not say whether it changed all of them".to_string()));
+    // Asked through a manager, and waited for too little: not answered, and not done.
+    let manager = crom::manage::Manager::new(&domain, Duration::from_secs(3)).unwrap();
+    let asked = manager.set_parameters("/mute", &[("x", ParamValue::Integer(1))]);
+    assert!(matches!(asked.wait(Duration::from_millis(50)), Err(crom::Error::Unanswered { .. })));
+    stop.store(true, Ordering::SeqCst);
+    for s in servers {
+        s.join().unwrap();
+    }
+}
+
+// A change of mode taken by a daemon that never answers, then goes: waiting gives up in
+// its time, and what was asked is told that no daemon will take it.
+// Verifies SR-33, SR-34.
+#[test]
+fn a_change_whose_daemon_does_not_answer_or_goes_is_told_so() {
+    let t = TestDomain::new();
+    let domain = t.domain();
+    crom::DomainTable::write(&crom::modes::Table::decode("mode\tnormal\nmode\tsafe\n").unwrap(), &domain).unwrap();
+    // A daemon as the others see it: it holds the lock of the domain, and answers nothing.
+    std::fs::create_dir_all(domain.daemon_lock().parent().unwrap()).unwrap();
+    let daemon = crom_shm::FileLock::try_acquire(&domain.daemon_lock()).unwrap().unwrap();
+    let c = t.component("pilot");
+    let modes = c.modes().unwrap();
+    let asked = modes.set("safe");
+    assert!(
+        matches!(asked.wait(Duration::from_millis(50)), Err(crom::Error::Mode(why)) if why == "no answer in 50 ms")
+    );
+    // Another while the first is followed, and one let go at once: neither disturbs it.
+    let second = modes.set("normal");
+    drop(modes.set("safe"));
+    assert!(second.outcome().unwrap().is_none());
+    let quick = crom::modes::set_and_wait(&domain, None, "safe", "test", Some(Duration::from_millis(100)));
+    assert_eq!(quick, Err("safe: not reached in 100 ms".to_string()));
+    // The daemon goes while one waits, and while a request is followed.
+    let gone = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        drop(daemon);
+    });
+    let waited = crom::modes::set_and_wait(&domain, None, "safe", "test", Some(Duration::from_secs(5)));
+    assert!(waited.as_ref().is_err_and(|e| e.contains("no daemon to take it")), "{waited:?}");
+    gone.join().unwrap();
+    match asked.wait(Duration::from_secs(5)) {
+        Err(crom::Error::Mode(why)) => assert!(why.contains("no daemon to take it"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}

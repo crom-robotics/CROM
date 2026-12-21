@@ -106,11 +106,15 @@ def main():
             used.update(why)
         else:
             unexcused.append(f'{f}:{l}:{c} never {never}: {text.strip()}')
-    stale = sorted(set(known) - used)
+    # An interleaving is taken in some runs and not in others: not using it is no error.
+    unused = sorted(set(known) - used)
+    stale = [i for i in unused if known[i].get('kind') != 'interleaving']
     for u in unexcused:
         print(f'not covered, and no exception says why: {u}')
     for s in stale:
         print(f'{s} excuses no branch any more: remove it')
+    for i in sorted(set(unused) - set(stale)):
+        print(f'{i} (an interleaving) was taken this time')
     print(f'{len(unexcused)} branches of the core not covered; {len(used)} exceptions used, {len(stale)} stale')
     return 1 if unexcused or stale else 0
 
