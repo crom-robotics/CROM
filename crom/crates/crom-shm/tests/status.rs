@@ -170,6 +170,26 @@ fn a_page_whose_writer_is_halfway_through_an_update_is_still_watched() {
 }
 
 #[test]
+fn a_page_whose_writer_gets_the_processor_back_soon_is_read_not_taken_for_gone() {
+    let dir = TestDir::new("status-resumed");
+    let writer = StatusWriter::create_with(dir.path(), "/robot/busy", Some(&all(5))).unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(writer.path()).unwrap();
+    // Halfway through an update, as a writer taken off the processor on a busy machine...
+    std::os::unix::fs::FileExt::write_at(&file, &1u32.to_ne_bytes(), 8).unwrap();
+    let resumed = std::thread::spawn(move || {
+        // ...that finishes it a few milliseconds later.
+        std::thread::sleep(Duration::from_millis(5));
+        std::os::unix::fs::FileExt::write_at(&file, &2u32.to_ne_bytes(), 8).unwrap();
+    });
+    let started = Instant::now();
+    let info = read_status(writer.path()).unwrap().expect("a page being written is there");
+    assert_eq!((info.name.as_str(), info.status), ("/robot/busy", all(5)));
+    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    assert_eq!(scan_status(dir.path()).unwrap().len(), 1);
+    resumed.join().unwrap();
+}
+
+#[test]
 fn names_have_limits() {
     let dir = TestDir::new("status-names");
     assert!(matches!(StatusWriter::create(dir.path(), ""), Err(crom_shm::Error::InvalidName)));

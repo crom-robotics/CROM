@@ -77,8 +77,12 @@ pub const MAX_ROLE: usize = 128;
 // room the earlier versions left at zero: an old component that does not ring is still seen.
 const OFF_BELL: usize = 1280;
 
-/// How a reader tries to get a copy that no update touched, before giving up.
+/// How a reader tries to get a copy that no update touched, spinning, before it yields.
 const READ_ATTEMPTS: usize = 64;
+/// How long a reader keeps trying, yielding, a page whose writer was taken off the processor
+/// in the middle of an update: a page being written is there, not gone. Readers are never on
+/// the data path (the daemon, `crom ps`, restarts, modes).
+const READ_BUSY_FOR: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// The cycle in progress, or the last one, ran its step.
 pub const CYCLE_RUNNING: u64 = 0;
@@ -614,32 +618,42 @@ fn header(map: &Map) -> Option<(String, u32)> {
 }
 
 /// Reads one status file. `None` if it is not a complete status file, or if no
-/// consistent copy could be taken (its writer kept updating it).
+/// consistent copy could be taken in [`READ_BUSY_FOR`] (its writer kept updating it).
 pub fn read_status(path: &Path) -> Result<Option<StatusInfo>> {
     let Some(map) = map_status(path)? else { return Ok(None) };
     let Some((name, pid)) = header(&map) else { return Ok(None) };
     let word32 = |offset: usize| map.word32(offset).load(SeqCst);
     let word64 = |offset: usize| map.word64(offset).load(SeqCst);
-    for _ in 0..READ_ATTEMPTS {
+    // One consistent copy of the words, if no update touched it.
+    let copy = || {
         let before = word32(OFF_SEQ);
         if before % 2 == 1 {
-            std::hint::spin_loop();
-            continue;
+            return None;
         }
         let mut words = [0u64; WORDS];
         for (index, word) in words.iter_mut().enumerate() {
             *word = word64(OFF_WORDS + index * 8);
         }
-        if word32(OFF_SEQ) == before {
-            let alive = proc::is_alive(pid, word64(OFF_START));
-            let cause = read_text(&word64, TextField::CAUSE);
-            let role = read_text(&word64, TextField::ROLE);
-            let stuck = Some(word64(OFF_STUCK)).filter(|ns| *ns > 0).map(std::time::Duration::from_nanos);
-            let status = CycleStatus::from_words(words);
-            return Ok(Some(StatusInfo { name, pid, alive, status, cause, role, stuck }));
-        }
+        (word32(OFF_SEQ) == before).then_some(words)
+    };
+    let mut words = (0..READ_ATTEMPTS).find_map(|_| {
+        copy().or_else(|| {
+            std::hint::spin_loop();
+            None
+        })
+    });
+    let started = std::time::Instant::now();
+    while words.is_none() && started.elapsed() < READ_BUSY_FOR {
+        std::thread::sleep(std::time::Duration::from_micros(100));
+        words = copy();
     }
-    Ok(None)
+    let Some(words) = words else { return Ok(None) };
+    let alive = proc::is_alive(pid, word64(OFF_START));
+    let cause = read_text(&word64, TextField::CAUSE);
+    let role = read_text(&word64, TextField::ROLE);
+    let stuck = Some(word64(OFF_STUCK)).filter(|ns| *ns > 0).map(std::time::Duration::from_nanos);
+    let status = CycleStatus::from_words(words);
+    Ok(Some(StatusInfo { name, pid, alive, status, cause, role, stuck }))
 }
 
 /// Every status file of `dir` that could be read, with its path. A directory that
