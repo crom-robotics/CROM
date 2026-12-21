@@ -18,7 +18,7 @@
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
 import { spawn } from 'node:child_process';
-import { Component, CromError, Status } from '@crom/node';
+import { Component, CromError, Status, message } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-test-${process.pid}`;
 process.env['CROM_SHM_DIR'] = dir;
@@ -131,6 +131,36 @@ test('a listener waits for messages without a rate of its own, and is not used m
   assert.equal(refused, 2);
   input.close();
   assert.throws(() => input.wait(1), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
+  node.close();
+});
+
+test('a topic by the name of its type: CDR bytes in and out, checked by the core', async () => {
+  const node = new Component('ts_raw');
+  const String = message('std_msgs/msg/String');
+  const typedOut = node.connectOut('/ts_raw', 'std_msgs/msg/String');
+  const rawIn = node.connectInGeneric('/ts_raw', 'std_msgs/msg/String');
+  const rawOut = node.connectOutGeneric('/ts_raw_copy', 'std_msgs/msg/String');
+  const typedIn = node.connectIn('/ts_raw_copy', 'std_msgs/msg/String');
+  assert.equal(rawIn.get(), undefined, 'nothing written yet');
+  typedOut.set({ data: 'hello' });
+  // What a typed writer wrote, as ROS 2 sends it; passed on unopened.
+  const bytes = rawIn.get();
+  assert(bytes instanceof Uint8Array);
+  assert.deepEqual([...bytes], [...String.encode({ data: 'hello' })]);
+  rawOut.set(bytes);
+  assert.equal(typedIn.get()?.data, 'hello');
+  assert.deepEqual(rawIn.drain().map(([b]) => b.length), [bytes.length]);
+  // Not CDR: too short, a big-endian or a wrong header, not bytes.
+  const refused = (e: unknown) => e instanceof CromError && e.status === Status.Argument && /CDR/.test(e.message);
+  for (const wrong of [new Uint8Array([0, 1]), new Uint8Array([0, 0, 0, 0, 1, 0, 0, 0]), new Uint8Array([7, 1, 0, 0])]) {
+    assert.throws(() => rawOut.set(wrong), refused);
+  }
+  // @ts-expect-error a string is not bytes
+  assert.throws(() => rawOut.set('hello'), refused);
+  // A type that is not installed, and another type than the topic has.
+  const status = (s: Status) => (e: unknown) => e instanceof CromError && e.status === s;
+  assert.throws(() => node.connectInGeneric('/ts_raw_none', 'no_such_pkg/msg/Nothing'), status(Status.Type));
+  assert.throws(() => node.connectInGeneric('/ts_raw', 'std_msgs/msg/Empty'), status(Status.TypeMismatch));
   node.close();
 });
 

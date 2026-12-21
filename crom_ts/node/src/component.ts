@@ -20,7 +20,7 @@
 import {
   CromError,
   Status,
-  type Codec,
+  Codec,
   type Draft,
   type FeedbackOf,
   type GoalOf,
@@ -789,6 +789,29 @@ async function runOf(owner: RunOwner, process: boolean, options: RunOptions, ste
   throw thrown;
 }
 
+// The messages of a type as CDR bytes, header included (D-94, D-125): what a bridge or a
+// recorder moves without looking inside. The core checks the type; bytes that do not start
+// with a little-endian CDR header are refused, as in every language.
+class Bytes extends Codec<Uint8Array> {
+  private readonly topic: string;
+
+  constructor(type: string, hash: string, topic: string) {
+    super(type, hash, [], {});
+    this.topic = topic;
+  }
+
+  override encode(message: Uint8Array): Uint8Array {
+    if (!(message instanceof Uint8Array) || message.length < 4 || message[0] !== 0 || message[1] !== 1) {
+      throw new CromError(Status.Argument, `${this.topic}: not a little-endian CDR message (its header)`);
+    }
+    return message;
+  }
+
+  override decode(data: Uint8Array): Uint8Array {
+    return data;
+  }
+}
+
 export class Component {
   /** @internal */ handle: unknown;
   readonly name: string;
@@ -821,6 +844,23 @@ export class Component {
   /** Writes `topic`, of type `rosType`. */
   connectOut<K extends string>(topic: string, rosType: K, options?: Options): Out<MessageOf<K>> {
     const codec = message(rosType);
+    const out: unknown[] = [null];
+    check(connectOut(this.handle, text(topic, 'topic'), text(rosType, 'type'), cOptions(options), out));
+    return this.keep(new Out(out[0], topic, codec));
+  }
+
+  /** Reads `topic` by the name of its type: its messages come as CDR bytes, header
+   * included. What a bridge or a recorder needs; the type must be installed. */
+  connectInGeneric(topic: string, rosType: string, options?: Options): In<Uint8Array> {
+    const codec = new Bytes(rosType, message(rosType).hash, topic);
+    const out: unknown[] = [null];
+    check(connectIn(this.handle, text(topic, 'topic'), text(rosType, 'type'), cOptions(options), out));
+    return this.keep(new In(out[0], topic, codec));
+  }
+
+  /** Writes `topic` by the name of its type: it publishes CDR bytes, header included. */
+  connectOutGeneric(topic: string, rosType: string, options?: Options): Out<Uint8Array> {
+    const codec = new Bytes(rosType, message(rosType).hash, topic);
     const out: unknown[] = [null];
     check(connectOut(this.handle, text(topic, 'topic'), text(rosType, 'type'), cOptions(options), out));
     return this.keep(new Out(out[0], topic, codec));
