@@ -98,7 +98,8 @@ fn components_appear_on_the_graph_and_leave_it() {
     assert!(find(&entities, EntityKind::Publisher, "/robot1/status").is_none());
     drop(input);
     eventually("everything to leave", || f.gateway_entities().is_empty().then_some(()));
-    assert_eq!((f.stats().nodes, f.stats().endpoints), (0, 0));
+    // The counters are taken at the end of a scan, after what it withdrew is seen outside.
+    f.wait_stats("nothing to be counted", |s| (s.nodes, s.endpoints) == (0, 0));
 }
 
 #[test]
@@ -619,7 +620,8 @@ fn a_killed_component_leaves_no_trace() {
     // Its topic is being forwarded to an external subscriber...
     let (_token, _sub, rx) = f.external_subscriber("/victim_out", TEXT);
     rx.recv_timeout(TIMEOUT).expect("data from the victim");
-    assert_eq!(f.stats().outbound, 1);
+    // Counted at the end of the scan that started it, which may come after its first message.
+    f.wait_stats("its forwarder to be counted", |s| s.outbound == 1);
     // ...and it holds the only reader place of /shared.
     assert!(matches!(owner.connect_in::<Text>("/shared"), Err(crom::Error::Shm(crom_shm::Error::TooManyReaders))));
 
@@ -721,15 +723,21 @@ fn a_restarted_gateway_announces_everything_again() {
     assert_eq!(input.get().unwrap(), Some(&Text("no gateway needed".into())));
 
     // A new gateway on the same domain finds the records and announces them again.
-    // On a port another test may take first: another one then.
-    let (second, endpoint) = (0..10)
+    // On a port another test may take first: another one then. The lock of the domain may
+    // still be held a moment by a child another test forks (see a_domain_admits_one_gateway).
+    let start = Instant::now();
+    let (second, endpoint) = (0..)
+        .take_while(|_| start.elapsed() < TIMEOUT)
         .find_map(|_| {
             let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
             let endpoint = format!("tcp/127.0.0.1:{port}");
             let mut config =
                 GatewayConfig::new(Domain::with_dir(DOMAIN, &f.dir).unwrap(), Config::listening_peer(&endpoint));
             config.scan_period = Duration::from_millis(10);
-            Gateway::start(config).ok().map(|g| (g, endpoint))
+            Gateway::start(config).ok().map(|g| (g, endpoint)).or_else(|| {
+                std::thread::sleep(Duration::from_millis(5));
+                None
+            })
         })
         .expect("second gateway");
     let ext = Session::open(&Config::connecting_peer(&endpoint)).unwrap();
@@ -886,7 +894,9 @@ fn a_domain_admits_one_gateway() {
     f.wait_stats("the first gateway still working", |s| s.endpoints == 1);
     // Once it stops, the domain is free again.
     f.gateway = None;
-    let replacement = second().expect("the domain is free");
+    // Free once nothing holds its lock: a child another test forks holds a copy of it until
+    // it execs, a moment that a busy machine can stretch (cromd retries for that too).
+    let replacement = eventually("the domain to be free", || second().ok());
     drop(replacement);
 }
 

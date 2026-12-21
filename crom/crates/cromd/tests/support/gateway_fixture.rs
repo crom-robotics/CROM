@@ -198,6 +198,8 @@ impl Fixture {
                 let domain = Domain::with_dir(DOMAIN, &dir).unwrap();
                 let mut config = GatewayConfig::new(domain, Config::listening_peer(&endpoint));
                 config.scan_period = scan;
+                // What the gateway does, on the console, to see why a test failed.
+                config.verbose = std::env::var_os("CROMD_TEST_VERBOSE").is_some();
                 config.host = Some("machine a".into());
                 config.clock = clock.clone();
                 config.conduct_patience = patience;
