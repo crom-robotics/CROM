@@ -19,7 +19,7 @@
     modes.names()                         # ['nominal', 'degraded', 'safe_stop']
     modes.current()                       # 'nominal'
     request = modes.set('degraded')       # never waits, also inside a step
-    request.outcome()                     # None while it changes; then an Outcome
+    request.outcome()                     # None while it changes; then a ModeOutcome
     request.wait(2.0)                     # outside a step
 
 ``component.modes(machine='robot')`` for those of another machine. The daemon makes each
@@ -32,7 +32,7 @@ import dataclasses
 from . import _lib
 from ._lib import Error, Status
 
-__all__ = ['Event', 'ModeRequest', 'Modes', 'ModeStatus', 'Outcome']
+__all__ = ['ModeEvent', 'ModeRequest', 'Modes', 'ModeStatus', 'ModeOutcome']
 
 CHANGING, REACHED, FAILED = 0, 1, 2
 # Why a change failed (D-121), as the library numbers it.
@@ -55,7 +55,7 @@ class ModeStatus:
 
 
 @dataclasses.dataclass(frozen=True)
-class Event:
+class ModeEvent:
     """A change in the history."""
 
     wall_ns: int
@@ -70,7 +70,7 @@ class Event:
 
 
 @dataclasses.dataclass(frozen=True)
-class Outcome:
+class ModeOutcome:
     """How a change ended: reached, or not, with the mode it is in (or None), why, and how:
     ``'failed'``, ``'withdrawn'`` (a transition not taken in time: it will never be made),
     ``'in_progress'`` (taken, not finished in time) or ``'superseded'`` (another change)."""
@@ -150,12 +150,12 @@ class Modes:
         return self._status()[1]
 
     def history(self, last=20):
-        """The last changes, oldest first: :class:`Event` each."""
+        """The last changes, oldest first: :class:`ModeEvent` each."""
         answer, events, count = ctypes.c_void_p(), ctypes.POINTER(_Event)(), ctypes.c_size_t()
         _lib.check(_lib.lib.crom_modes_history(
             self._get(), int(last), ctypes.byref(answer), ctypes.byref(events), ctypes.byref(count)))
         try:
-            return [Event(e.wall_ns, e.domain_ns, _text(e.from_mode), _text(e.to), _text(e.cause),
+            return [ModeEvent(e.wall_ns, e.domain_ns, _text(e.from_mode), _text(e.to), _text(e.cause),
                           _PHASES[e.phase], e.took_ns / 1e9, _list(e.detail, e.detail_count))
                     for e in (events[i] for i in range(count.value))]
         finally:
@@ -182,7 +182,7 @@ class ModeRequest:
             self._pointer = None
 
     def outcome(self):
-        """How it ended (an :class:`Outcome`), or None while it changes; never waits."""
+        """How it ended (a :class:`ModeOutcome`), or None while it changes; never waits."""
         return self._said(_lib.lib.crom_mode_request_outcome)
 
     def _said(self, ask, *before, after=()):
@@ -194,9 +194,9 @@ class ModeRequest:
             if phase.value == CHANGING:
                 return None
             if phase.value == REACHED:
-                return Outcome(True)
+                return ModeOutcome(True)
             take = lambda p: None if not p.value else ctypes.string_at(p.value).decode('utf-8')  # noqa: E731
-            return Outcome(False, take(now), take(why) or '', _HOWS.get(how.value, 'failed'))
+            return ModeOutcome(False, take(now), take(why) or '', _HOWS.get(how.value, 'failed'))
         finally:
             for p in (now, why):
                 if p.value:

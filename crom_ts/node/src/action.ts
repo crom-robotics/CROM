@@ -46,14 +46,14 @@ const clientAsk = lib.func(
 const BUSY = { replace: 0, queue: 1, reject: 2 } as const;
 const ENDS = { succeeded: 4, canceled: 5, aborted: 6 } as const;
 /** How a goal ended. */
-export type End = keyof typeof ENDS;
+export type GoalStatus = keyof typeof ENDS;
 /** How a goal ended, and its result. */
 export interface Outcome<R = Message> {
-  status: End;
+  status: GoalStatus;
   result: R;
 }
 
-function endOf(code: number): End {
+function endOf(code: number): GoalStatus {
   return code === ENDS.succeeded ? 'succeeded' : code === ENDS.canceled ? 'canceled' : 'aborted';
 }
 
@@ -178,7 +178,7 @@ export class ActionServer<G = Message, R = Message, F = Message> {
     this.handle = null;
   }
 
-  private finish(how: End, result: Draft<R>): void {
+  private finish(how: GoalStatus, result: Draft<R>): void {
     const bytes = this.codecs.result.encode(result);
     check(serverFinish(this.open(), ENDS[how], bytes, bytes.length));
     this.current = undefined;

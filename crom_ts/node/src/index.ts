@@ -33,12 +33,12 @@ export type {
 export { ABI_VERSION } from './lib.ts';
 export { describe, installedTypes, message, typeDefinition } from './messages.ts';
 export type { InstalledTypes } from './messages.ts';
-export { Component, Cycle, Input, Output, LAYOUT, now, run } from './component.ts';
-export type { LogLevel, Options, Reaction, RunOptions, RunReport, SampleInfo, State, Transition } from './component.ts';
+export { Component, Cycle, In, Out, LAYOUT, now, run } from './component.ts';
+export type { LogLevel, Options, Miss, RunOptions, RunReport, SampleInfo, State, Transition } from './component.ts';
 export { Client, Server, serviceTimeout } from './service.ts';
 export type { Request } from './service.ts';
 export { ActionClient, ActionServer } from './action.ts';
-export type { End, Outcome, ServeActionOptions } from './action.ts';
+export type { GoalStatus, Outcome, ServeActionOptions } from './action.ts';
 export { Param, PARAM_TYPES } from './param.ts';
 export type { ParamOptions, ParamType, ParamValue } from './param.ts';
 export { Tf, TfBroadcaster, Transform } from './tf.ts';

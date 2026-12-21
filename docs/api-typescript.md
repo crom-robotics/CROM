@@ -39,8 +39,8 @@ every other language and to ROS 2 nodes.
 
 ## Topics
 
-`connectIn(topic, rosType, options?)` gives an `Input`, `connectOut(topic, rosType,
-options?)` an `Output`. The options are those of every language, each one checked (a wrong
+`connectIn(topic, rosType, options?)` gives an `In`, `connectOut(topic, rosType,
+options?)` an `Out`. The options are those of every language, each one checked (a wrong
 one is a `CromError` with `Status.Argument` that names it): `capacity` (largest message: by
 default what its type allows, or a small start that grows), `maxReaders` (64), `fixed`
 (memory reserved whole and never grown, for real time), `waitFreeReaders`, `history` (for
@@ -50,7 +50,7 @@ on this machine; `{ integrity: true }` checks what passes ([features](features.m
 `{ validFor: 0.3 }` makes each message of an output good for 0.3 s after it is published:
 older, every reader of CROM takes it as none ([features](features.md#messages-that-expire)).
 
-| `Input` | |
+| `In` | |
 |---|---|
 | `get()` | the latest value, or `undefined` if nothing was ever written (or it expired) |
 | `take()` | the newest value if it was not taken yet |
@@ -63,7 +63,7 @@ older, every reader of CROM takes it as none ([features](features.md#messages-th
 | `hasWriter()`, `writers()` | whether the topic has a live writer, and how many |
 | `remap(topic, whenReady?)` | points it at another topic of the same type |
 
-An `Output` has `set(value)` (fields not given take their defaults), `remap(topic)` and
+An `Out` has `set(value)` (fields not given take their defaults), `remap(topic)` and
 `capacity`: how large a message fits now. An elastic topic grows when one does not; a fixed
 one refuses it with `Status.TooLarge` (`memory_ts` in the examples).
 

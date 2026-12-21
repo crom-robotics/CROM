@@ -168,8 +168,8 @@ const SCHEDULE_BUDGET = 2;
 const SCHEDULE_STUCK_WARN = 4;
 const SCHEDULE_STUCK_EXIT = 5;
 /** What the cycles do when they miss their deadline, an input stays stale, or the daemon is gone. */
-export type Reaction = 'warn' | 'deactivate' | 'fault' | 'stop';
-const REACTIONS: Record<Reaction, number> = { warn: 0, deactivate: 1, fault: 2, stop: 3 };
+export type Miss = 'warn' | 'deactivate' | 'fault' | 'stop';
+const MISSES: Record<Miss, number> = { warn: 0, deactivate: 1, fault: 2, stop: 3 };
 const cycleCreate = lib.func('int crom_cycle_create(void *, const crom_schedule_t *, _Out_ void **)');
 const cycleCreateNamed = lib.func('int crom_cycle_create_named(void *, const char *, const crom_schedule_t *, _Out_ void **)');
 const bridgeStart = lib.func('int crom_bridge_start(void *, void **, size_t, _Out_ void **)');
@@ -324,7 +324,7 @@ export interface SampleInfo {
   writer: bigint;
 }
 
-export class Input<T = Message> {
+export class In<T = Message> {
   topic: string;
   readonly codec: Codec<T>;
   /** @internal */ handle: unknown;
@@ -513,7 +513,7 @@ export class Input<T = Message> {
 }
 
 /** Writes a topic. */
-export class Output<T = Message> {
+export class Out<T = Message> {
   topic: string;
   readonly codec: Codec<T>;
   /** @internal */ handle: unknown;
@@ -560,7 +560,7 @@ export interface RunOptions {
   /** End after this many cycles. */
   maxCycles?: number;
   /** The inputs the cycle takes a picture of: each step sees what they held when it began. */
-  inputs?: Input[];
+  inputs?: In[];
   /** An activity: cycles of the component besides its main ones, with this name (letters,
    * digits and '_'), their own rate and their line in `crom ps` (/component:name). Several
    * run at once, each step in the thread of Node. They follow the life cycle the main run
@@ -585,16 +585,16 @@ export interface RunOptions {
    * seconds), 'deactivate', 'fault' (onTransition gets 'error') or 'stop' (the run ends with
    * 'deadline_missed'); [reaction, misses, within] reacts after that many misses in the last
    * `within` cycles (at most 64). */
-  onMiss?: Reaction | [Reaction, number, number];
+  onMiss?: Miss | [Miss, number, number];
   /** The same when an input with a freshness contract keeps being stale: [reaction, cycles]
    * after that many held cycles in a row; 'stop' ends with 'stale_input'. */
-  onStale?: Reaction | [Reaction, number];
+  onStale?: Miss | [Miss, number];
   /** A step that goes on this many seconds is said stuck ('warn', once) or ends the process
    * ('exit'); without it, after ten times its deadline, at least a second. */
   onStuck?: [number, 'warn' | 'exit'];
   /** The same when the daemon of the domain is gone, once it was seen: [reaction, seconds];
    * 'stop' ends with 'daemon_lost'. By default 'warn' after 3 s. */
-  onDaemonLost?: Reaction | [Reaction, number];
+  onDaemonLost?: Miss | [Miss, number];
 }
 
 // Seconds as nanoseconds for the schedule: a finite number, zero or more.
@@ -613,14 +613,14 @@ function reaction(value: unknown, what: string, counts: number): number[] {
     `${what} is 'warn', 'deactivate', 'fault' or 'stop', or [one of them, ` +
     (counts === 2 ? 'misses, within]' : 'cycles in a row]');
   const [name, ...numbers] = parts;
-  if (typeof name !== 'string' || !(name in REACTIONS) || (numbers.length !== 0 && numbers.length !== counts)) {
+  if (typeof name !== 'string' || !(name in MISSES) || (numbers.length !== 0 && numbers.length !== counts)) {
     throw new CromError(Status.Argument, usage);
   }
   if (!numbers.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < 2 ** 32)) {
     throw new CromError(Status.Argument, usage);
   }
   while (numbers.length < counts) numbers.push(1);
-  return [REACTIONS[name as Reaction], ...(numbers as number[])];
+  return [MISSES[name as Miss], ...(numbers as number[])];
 }
 
 // The schedule of a run: rate, limits and reactions, judged by the library.
@@ -648,10 +648,10 @@ function scheduleOf(options: RunOptions): Record<string, unknown> {
   if (options.onDaemonLost !== undefined) {
     const lost = options.onDaemonLost as unknown;
     const parts = Array.isArray(lost) ? lost : [lost];
-    if (parts.length < 1 || parts.length > 2 || typeof parts[0] !== 'string' || !(parts[0] in REACTIONS)) {
+    if (parts.length < 1 || parts.length > 2 || typeof parts[0] !== 'string' || !(parts[0] in MISSES)) {
       throw new CromError(Status.Argument, "onDaemonLost is 'warn', 'deactivate', 'fault' or 'stop', or [one of them, seconds]");
     }
-    schedule['on_daemon_lost'] = REACTIONS[parts[0] as Reaction];
+    schedule['on_daemon_lost'] = MISSES[parts[0] as Miss];
     if (parts.length === 2) schedule['daemon_lost_after_ns'] = scheduleNanos(parts[1], 'onDaemonLost: the time the daemon may be gone');
   }
   check(scheduleCheck(schedule));
@@ -806,19 +806,19 @@ export class Component {
   }
 
   /** Reads `topic`, of type `rosType` (`std_msgs/msg/String`). */
-  connectIn<K extends string>(topic: string, rosType: K, options?: Options): Input<MessageOf<K>> {
+  connectIn<K extends string>(topic: string, rosType: K, options?: Options): In<MessageOf<K>> {
     const codec = message(rosType);
     const out: unknown[] = [null];
     check(connectIn(this.handle, text(topic, 'topic'), text(rosType, 'type'), cOptions(options), out));
-    return this.keep(new Input(out[0], topic, codec));
+    return this.keep(new In(out[0], topic, codec));
   }
 
   /** Writes `topic`, of type `rosType`. */
-  connectOut<K extends string>(topic: string, rosType: K, options?: Options): Output<MessageOf<K>> {
+  connectOut<K extends string>(topic: string, rosType: K, options?: Options): Out<MessageOf<K>> {
     const codec = message(rosType);
     const out: unknown[] = [null];
     check(connectOut(this.handle, text(topic, 'topic'), text(rosType, 'type'), cOptions(options), out));
-    return this.keep(new Output(out[0], topic, codec));
+    return this.keep(new Out(out[0], topic, codec));
   }
 
   /** Serves service `name` of type `srvType` (`example_interfaces/srv/AddTwoInts`). */

@@ -21,7 +21,7 @@ param set`` ask.
     watch.look().hz                            # publications per second since the last look
     manager = component.manager()              # before the component runs
     asked = manager.set_parameters('/pilot', {'max_speed': 0.3})   # never waits
-    asked.outcome()                            # None while it is made; then an Asked
+    asked.outcome()                            # None while it is made; then an AskedOutcome
 """
 
 import ctypes
@@ -108,7 +108,7 @@ class TopicView:
 
 
 @dataclasses.dataclass(frozen=True)
-class Asked:
+class AskedOutcome:
     """How a request to another component went: done, or not, with how (``'failed'``,
     ``'withdrawn'``: it will never be made, ``'in_progress'``) and why."""
 
@@ -236,15 +236,15 @@ class AskedRequest:
             if phase.value == PENDING:
                 return None
             if phase.value == DONE:
-                return Asked(True)
+                return AskedOutcome(True)
             text = ctypes.string_at(why.value).decode('utf-8') if why.value else ''
-            return Asked(False, _HOWS.get(how.value, 'failed'), text)
+            return AskedOutcome(False, _HOWS.get(how.value, 'failed'), text)
         finally:
             if why.value:
                 _lib.lib.crom_string_free(why)
 
     def outcome(self):
-        """How it went (an :class:`Asked`), or None while it is made; never waits."""
+        """How it went (an :class:`AskedOutcome`), or None while it is made; never waits."""
         return self._said(_lib.lib.crom_asked_outcome)
 
     def wait(self, timeout):

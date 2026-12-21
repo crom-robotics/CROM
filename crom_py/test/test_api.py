@@ -2313,7 +2313,7 @@ def test_other_components_are_seen_measured_and_asked(domain):
         assert status_of(me.topic_watch, 'speed') == crom.Status.ARGUMENT
         # Asked without waiting.
         manager = me.manager(timeout=3.0)
-        assert manager.set_parameters('/pilot', {'max_speed': 0.5}).wait(5.0) == crom.manage.Asked(True)
+        assert manager.set_parameters('/pilot', {'max_speed': 0.5}).wait(5.0) == crom.manage.AskedOutcome(True)
         deadline = time.monotonic() + 5
         while not seen_speed or seen_speed[-1] != 0.5:
             assert time.monotonic() < deadline, 'max_speed never changed'
