@@ -523,7 +523,7 @@ if let Some((answered, response)) = service.take()? { /* `answered == number` */
 // Or, where waiting is allowed:
 // One call: it waits for the server, asks, and returns the answer (an
 // `Error::Unanswered` says what was missing).
-let response = service.ask(&request, Duration::from_secs(5))?;
+let response = service.ask(&request)?;   // crom::SERVICE_TIMEOUT (5 s); ask_within(&request, t)
 
 // In a step, which must not wait: ask in one cycle, look in the ones that follow.
 service.call(&request)?;

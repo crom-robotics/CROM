@@ -31,11 +31,17 @@ const clientDestroy = lib.func('void crom_client_destroy(void *)');
 const clientReady = lib.func('int crom_client_ready(void *, _Out_ bool *)');
 const clientCall = lib.func('int crom_client_call(void *, const uint8_t *, size_t, void *)');
 const clientAnswer = lib.func('int crom_client_answer(void *, _Out_ void **, _Out_ size_t *, _Out_ bool *)');
+const serviceTimeoutNs = lib.func('int64_t crom_service_timeout()');
 const clientAsk = lib.func('int crom_client_ask(void *, const uint8_t *, size_t, int64_t, _Out_ void **, _Out_ size_t *, _Out_ void **)');
 
 
 // Seconds of a wait, as nanoseconds: a finite number, zero or more.
 /** @internal */
+/** Seconds a call to a service waits when no time is given, in every language (5). */
+export function serviceTimeout(): number {
+  return Number(serviceTimeoutNs()) / 1e9;
+}
+
 export function waitNanos(seconds: unknown): bigint {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0 || seconds >= 2 ** 63 / 1e9) {
     throw new CromError(Status.Argument, `wait: ${String(seconds)} is not a number of seconds, zero or more`);
@@ -183,9 +189,10 @@ export class Client<Req = Message, Res = Message> {
   }
 
   /** Asks and gets the answer: waits for a server if there is none yet, and for at most
-   * `timeout` seconds in all (CromError with Status.Unanswered after). The wait is in a
-   * thread away from Node's; not for a step, which uses call() and answer(). */
-  ask(request: Draft<Req>, timeout = 5): Promise<Res> {
+   * `timeout` seconds in all (serviceTimeout() if none is given; CromError with
+   * Status.Unanswered after). The wait is in a thread away from Node's; not for a step,
+   * which uses call() and answer(). */
+  ask(request: Draft<Req>, timeout = serviceTimeout()): Promise<Res> {
     if (!(timeout > 0) || !Number.isFinite(timeout)) {
       return Promise.reject(new CromError(Status.Argument, `timeout: ${timeout} is not a number of seconds`));
     }

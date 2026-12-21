@@ -761,7 +761,7 @@ if (auto answer = service.take()) { /* answer->first == number, answer->second.s
 
 // Or, in a program that may block, one call: it waits for the server, asks, and
 // returns the answer (a crom::Error with Status::Unanswered says what was missing).
-const auto response = service.ask(request);       // 5 s by default; ask(request, 1s)
+const auto response = service.ask(request);       // crom::service_timeout() (5 s) by default; ask(request, 1s)
 
 // In a step, which must not wait: ask in one cycle, look in the ones that follow.
 service.call(request);

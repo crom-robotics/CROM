@@ -1128,6 +1128,15 @@ def add(request):
     return AddTwoInts.Response(sum=request.a + request.b)
 
 
+def test_a_call_without_a_time_waits_the_one_of_every_language(domain):
+    assert crom.service_timeout() == 5.0
+    client = domain.component('node').client(AddTwoInts, '/nobody_serves')
+    start = time.monotonic()
+    with pytest.raises(crom.Error):
+        client.ask(AddTwoInts.Request(a=1, b=1))
+    assert 5.0 <= time.monotonic() - start < 10.0
+
+
 def test_a_server_waits_for_requests_without_a_rate_of_its_own(domain):
     node = domain.component('node')
     server = node.serve(AddTwoInts, '/add')

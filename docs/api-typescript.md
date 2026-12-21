@@ -245,7 +245,7 @@ await component.run({ hz: 100 }, () => {
 
 ```ts
 const service = component.client('/add_two_ints', 'example_interfaces/srv/AddTwoInts');
-const response = await service.ask({ a: 2n, b: 3n }, 10);
+const response = await service.ask({ a: 2n, b: 3n }); // serviceTimeout() (5 s) by default
 ```
 
 A server takes the requests in its step and answers them, without a callback and without
@@ -253,7 +253,7 @@ waiting; `serve(answer)` answers all that arrived and says how many. A server wi
 of its own waits for them instead, without holding up the event loop:
 `while (ok()) if (await service.wait(1)) service.serve(add);`. An input waits the same way
 (`await input.wait(1)`, not while a run takes pictures of it). While a wait is in flight the
-other calls on its handle are refused (`Status.WouldBlock`). A client's `ask(request, timeout)` waits for a server if there is none yet, asks,
+other calls on its handle are refused (`Status.WouldBlock`). A client's `ask(request, timeout)` (5 s when none is given, as in every language) waits for a server if there is none yet, asks,
 and resolves to the answer; the wait is in a thread away from the one of Node, and after
 `timeout` seconds it is a `CromError` with `Status.Unanswered`. A step does not wait: it
 sends with `call(request)` and looks at `answer()` in the cycles that follow. A client is

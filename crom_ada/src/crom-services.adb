@@ -164,7 +164,8 @@ package body Crom.Services is
       end if;
    end Answer;
 
-   function Ask (Cl : in out Client; R : Request; Timeout : Duration := 5.0) return Response is
+   function Ask
+     (Cl : in out Client; R : Request; Timeout : Duration := Service_Timeout) return Response is
       Bytes : aliased constant Ada.Streams.Stream_Element_Array := Request_Bytes (R);
       Data  : aliased System.Address := System.Null_Address;
       Len   : aliased Interfaces.C.size_t := 0;

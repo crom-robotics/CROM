@@ -566,7 +566,7 @@ answer = service.take()             # (number, response), or None
 
 # Or, in a program that may block, one call: it waits for the server, asks, and returns
 # the answer (a crom.Error with Status.UNANSWERED says what was missing).
-response = service.ask(AddTwoInts.Request(a=2, b=3))               # timeout=5.0 by default
+response = service.ask(AddTwoInts.Request(a=2, b=3))               # crom.service_timeout() (5 s) by default
 
 # In a step, which must not wait: ask in one cycle, look in the ones that follow.
 service.call(AddTwoInts.Request(a=2, b=3))

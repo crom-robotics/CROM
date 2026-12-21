@@ -453,7 +453,7 @@ Adders.Serve (Service, Component, "/add_two_ints");
 
 --  A client: in a step, Call and, in the cycles that follow, Answer; outside, one Ask.
 Adders.Connect (Client, Component, "/add_two_ints");
-Reply := Adders.Ask (Client, (a => 2, b => 3), Timeout => 10.0);
+Reply := Adders.Ask (Client, (a => 2, b => 3));   --  Crom.Service_Timeout (5 s) by default
 ```
 
 There are no callbacks. `Take` and `Reply` answer one request at a time (the `Ticket` of a

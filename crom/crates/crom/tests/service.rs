@@ -337,13 +337,26 @@ fn what_is_asked_as_soon_as_a_server_is_seen_is_answered() {
 }
 
 #[test]
+fn asking_without_a_time_waits_the_one_of_every_language() {
+    assert_eq!(crom::SERVICE_TIMEOUT, Duration::from_secs(5));
+    let t = TestDomain::new();
+    let mut client_side = t.component("client");
+    let mut client = client_side.client::<Add>("/add").unwrap();
+    let started = Instant::now();
+    let nobody = client.ask(&AddRequest { a: 1, b: 1 });
+    let took = started.elapsed();
+    assert!(matches!(&nobody, Err(Error::Unanswered { reason, .. }) if reason.contains("5s")), "{nobody:?}");
+    assert!(took >= crom::SERVICE_TIMEOUT && took < crom::SERVICE_TIMEOUT * 2, "{took:?}");
+}
+
+#[test]
 fn asking_and_waiting_for_the_answer_all_in_one() {
     let t = TestDomain::new();
     let mut client_side = t.component("client");
     let mut client = client_side.client::<Add>("/add").unwrap();
     // Nobody serves: said after the time given, not for ever.
     let started = Instant::now();
-    let nobody = client.ask(&AddRequest { a: 1, b: 1 }, Duration::from_millis(60));
+    let nobody = client.ask_within(&AddRequest { a: 1, b: 1 }, Duration::from_millis(60));
     assert!(
         matches!(&nobody, Err(Error::Unanswered { name, reason }) if name == "/add" && reason.contains("nobody serves"))
     );
@@ -372,12 +385,14 @@ fn asking_and_waiting_for_the_answer_all_in_one() {
         std::mem::forget(t);
     });
     for n in 0..50 {
-        assert_eq!(client.ask(&AddRequest { a: n, b: 1000 }, LONG).unwrap(), AddResponse { sum: n + 1000 });
+        assert_eq!(client.ask_within(&AddRequest { a: n, b: 1000 }, LONG).unwrap(), AddResponse { sum: n + 1000 });
     }
     // An answer that does not come in time is said too; the late answer bothers nobody.
-    let late = client.ask(&AddRequest { a: -1, b: 0 }, Duration::from_millis(20));
+    let late = client.ask_within(&AddRequest { a: -1, b: 0 }, Duration::from_millis(20));
     assert!(matches!(late, Err(Error::Unanswered { reason, .. }) if reason.contains("no answer")));
-    assert_eq!(client.ask(&AddRequest { a: 2, b: 3 }, LONG).unwrap(), AddResponse { sum: 5 });
+    assert_eq!(client.ask_within(&AddRequest { a: 2, b: 3 }, LONG).unwrap(), AddResponse { sum: 5 });
+    // Without a time, the one of every language.
+    assert_eq!(client.ask(&AddRequest { a: 4, b: 4 }).unwrap(), AddResponse { sum: 8 });
 
     // In a step: ask in one cycle, look for the answer in the next ones. Only the answer
     // to the last request counts.
@@ -414,7 +429,7 @@ fn a_step_does_not_wait_for_an_answer_it_asks_and_looks_later() {
             if ctx.cycle() == 1 {
                 // What waits is refused, with what to use instead, and sends nothing.
                 for result in [
-                    client.ask(&AddRequest { a: 1, b: 1 }, LONG).map(|_| ()),
+                    client.ask_within(&AddRequest { a: 1, b: 1 }, LONG).map(|_| ()),
                     client.call_wait(&AddRequest { a: 1, b: 1 }, LONG).map(|_| ()),
                 ] {
                     match result {
@@ -455,7 +470,7 @@ fn a_step_does_not_wait_for_an_answer_it_asks_and_looks_later() {
                 std::thread::yield_now();
             }
         });
-        let asked = client.ask(&AddRequest { a: 2, b: 3 }, LONG);
+        let asked = client.ask_within(&AddRequest { a: 2, b: 3 }, LONG);
         stop.store(true, Ordering::Relaxed);
         assert_eq!(asked.unwrap(), AddResponse { sum: 5 });
     });

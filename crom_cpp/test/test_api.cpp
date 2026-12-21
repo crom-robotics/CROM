@@ -1802,6 +1802,19 @@ TEST(Service, a_request_is_answered_and_the_answer_reaches_who_asked)
   EXPECT_EQ(answer->second.sum, 42);
 }
 
+TEST(Service, a_call_without_a_time_waits_the_one_of_every_language)
+{
+  EXPECT_EQ(crom::service_timeout(), 5s);
+  Domain domain;
+  auto node = domain.component("node");
+  auto client = node.client<AddTwoInts>("/nobody_serves");
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_THROW(client.ask(numbers(1, 1)), crom::Error);
+  const auto took = std::chrono::steady_clock::now() - start;
+  EXPECT_GE(took, 5s);
+  EXPECT_LT(took, 10s);
+}
+
 TEST(Service, a_server_waits_for_requests_without_a_rate_of_its_own)
 {
   Domain domain;

@@ -63,7 +63,8 @@ __all__ = [
     'SharedReader', 'SharedWriter',
     'StampedTransform', 'Status', 'Stop', 'Tf', 'TfBroadcaster', 'Ticket',
     'Transform',
-    'action', 'activity', 'init', 'installed_types', 'message', 'now', 'ok', 'service', 'shutdown',
+    'action', 'activity', 'init', 'installed_types', 'message', 'now', 'ok', 'service',
+    'service_timeout', 'shutdown',
     'system_view', 'system_watch', 'type_definition', 'why',
 ]
 
@@ -1786,14 +1787,15 @@ class Client(_Handle):
             if arrived.value or left <= 0:
                 return arrived.value
 
-    def ask(self, request, timeout=5.0):
+    def ask(self, request, timeout=None):
         """Ask and wait for the answer, all in one.
 
             response = add.ask(AddTwoInts.Request(a=2, b=3))
 
         Waits for a server if there is none yet, sends the request and returns its
-        answer, within ``timeout`` seconds in all. Otherwise it raises a ``crom.Error``
-        (``Status.UNANSWERED``) that says what was missing.
+        answer, within ``timeout`` seconds in all (:func:`service_timeout` if none is
+        given). Otherwise it raises a ``crom.Error`` (``Status.UNANSWERED``) that says what
+        was missing.
 
         For a program without a cycle. Inside a step it is refused
         (``Status.WOULD_BLOCK``): a step must not wait, or it loses its pace. There,
@@ -1803,8 +1805,10 @@ class Client(_Handle):
         answer = ctypes.c_void_p()
         size = ctypes.c_size_t()
         with _WaitInTheCore():
+            nanoseconds = (_lib.lib.crom_service_timeout() if timeout is None
+                           else _lib.ns(timeout, 'timeout'))
             code = _lib.lib.crom_client_ask(
-                self._get(), data, len(data), _lib.ns(timeout, 'timeout'),
+                self._get(), data, len(data), nanoseconds,
                 ctypes.byref(answer), ctypes.byref(size), None)
         _lib.check(code)
         return _decode(self._service.Response, ctypes.string_at(answer.value or 0, size.value))
@@ -2514,6 +2518,11 @@ def _excepthook(kind, error, trace):
         print(f'{program}: {error}', file=sys.stderr)
         return
     _previous_excepthook(kind, error, trace)
+
+
+def service_timeout():
+    """Seconds a call to a service waits when no time is given, in every language (5)."""
+    return _lib.lib.crom_service_timeout() / 1e9
 
 
 def ok():

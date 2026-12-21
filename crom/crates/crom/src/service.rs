@@ -42,6 +42,10 @@ pub(crate) const HEADER: usize = 16;
 /// shut down (Ctrl-C): a wait is never longer than this past it.
 pub(crate) const WAIT_SLICE: Duration = Duration::from_millis(50);
 
+/// How long `ask` waits when no time is given, in every language (D-136): for a server, and
+/// for its answer.
+pub const SERVICE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// A wait of a client ends at once when the process is being shut down.
 /// Waits until `ready` (a server came), `deadline`, or a shutdown (D-118 C): asleep on the
 /// bell of the domain, which rings when a slot comes or goes, instead of looking every few
@@ -534,10 +538,15 @@ impl BytesClient {
     }
 
     /// Asks and waits for the answer, all in one: waits for a server if there is none
-    /// yet, sends the request and returns its answer. Within `timeout` in all, or it
-    /// is an [`Error::Unanswered`] that says what was missing. Not for a step that must
+    /// yet, sends the request and returns its answer. Within [`SERVICE_TIMEOUT`] in all, or
+    /// it is an [`Error::Unanswered`] that says what was missing. Not for a step that must
     /// not block: there, [`BytesClient::call`] and [`BytesClient::answer`].
-    pub fn ask(&mut self, request: &[u8], timeout: Duration) -> Result<&[u8], Error> {
+    pub fn ask(&mut self, request: &[u8]) -> Result<&[u8], Error> {
+        self.ask_within(request, SERVICE_TIMEOUT)
+    }
+
+    /// [`BytesClient::ask`], within `timeout` instead of [`SERVICE_TIMEOUT`].
+    pub fn ask_within(&mut self, request: &[u8], timeout: Duration) -> Result<&[u8], Error> {
         crate::run::may_wait(self.movable.name(), "ask()", "call() and, in a later cycle, answer()")?;
         let deadline = Instant::now() + timeout;
         let unanswered = |name: &str, reason: String| Error::Unanswered { name: name.to_string(), reason };
@@ -735,19 +744,24 @@ impl<S: Service> Client<S> {
     }
 
     /// Asks and waits for the answer, all in one: waits for a server if there is none
-    /// yet, sends the request and returns its answer. Within `timeout` in all, or it is
-    /// an [`Error::Unanswered`] that says what was missing.
+    /// yet, sends the request and returns its answer. Within [`SERVICE_TIMEOUT`] in all, or
+    /// it is an [`Error::Unanswered`] that says what was missing.
     ///
     /// ```ignore
-    /// let response = add.ask(&AddTwoIntsRequest { a: 2, b: 3 }, Duration::from_secs(5))?;
+    /// let response = add.ask(&AddTwoIntsRequest { a: 2, b: 3 })?;
     /// ```
     ///
     /// Not for a step that must not block: there, [`Client::call`] and [`Client::answer`].
-    pub fn ask(&mut self, request: &S::Request, timeout: Duration) -> Result<S::Response, Error> {
+    pub fn ask(&mut self, request: &S::Request) -> Result<S::Response, Error> {
+        self.ask_within(request, SERVICE_TIMEOUT)
+    }
+
+    /// [`Client::ask`], within `timeout` instead of [`SERVICE_TIMEOUT`].
+    pub fn ask_within(&mut self, request: &S::Request, timeout: Duration) -> Result<S::Response, Error> {
         self.buffer.clear();
         request.encode(&mut self.buffer).map_err(|e| message_error(self.raw.name(), e))?;
         let name = self.raw.name().to_string();
-        let bytes = self.raw.ask(&self.buffer, timeout)?;
+        let bytes = self.raw.ask_within(&self.buffer, timeout)?;
         S::Response::decode(bytes).map_err(|e| message_error(&name, e))
     }
 

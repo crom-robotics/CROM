@@ -77,12 +77,12 @@ fn a_shutdown_ends_every_wait_of_a_client() {
     // A service nobody serves: ask waits for a server.
     let mut client = asker.client_bytes("/add", ADD, Options::default()).unwrap();
     let request = [0u8, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0];
-    ends_at_once("ask without a server", || client.ask(&request, LONG).map(|_| ()));
+    ends_at_once("ask without a server", || client.ask_within(&request, LONG).map(|_| ()));
 
     // A server that never answers: ask and call_wait wait for the answer.
     let mut server_side = component(&dir, "server");
     let _silent = server_side.serve_bytes("/add", ADD, Options::default()).unwrap();
-    ends_at_once("ask without an answer", || client.ask(&request, LONG).map(|_| ()));
+    ends_at_once("ask without an answer", || client.ask_within(&request, LONG).map(|_| ()));
     ends_at_once("call_wait without an answer", || client.call_wait(&request, LONG).map(|_| ()));
 
     // An action nobody serves, and one whose goal never ends (it is told to stop).

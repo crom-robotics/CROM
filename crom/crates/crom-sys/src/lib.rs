@@ -2619,6 +2619,12 @@ pub unsafe extern "C" fn crom_client_take(
     })
 }
 
+/// How long a call to a service waits when no time is given, in nanoseconds (D-136).
+#[no_mangle]
+pub extern "C" fn crom_service_timeout() -> i64 {
+    crom::SERVICE_TIMEOUT.as_nanos() as i64
+}
+
 /// Asks and waits for the answer, all in one.
 #[no_mangle]
 pub unsafe extern "C" fn crom_client_ask(
@@ -2643,7 +2649,7 @@ pub unsafe extern "C" fn crom_client_ask(
                 handle(client, "client")?,
             )
         };
-        let bytes = client.inner.ask(request, timeout(timeout_ns, "timeout")?)?;
+        let bytes = client.inner.ask_within(request, timeout(timeout_ns, "timeout")?)?;
         answer.put(bytes.as_ptr());
         answer_len.put(bytes.len());
         Ok(())

@@ -35,7 +35,7 @@ export { describe, installedTypes, message, typeDefinition } from './messages.ts
 export type { InstalledTypes } from './messages.ts';
 export { Component, Cycle, Input, Output, LAYOUT, now, run } from './component.ts';
 export type { LogLevel, Options, Reaction, RunOptions, RunReport, SampleInfo, State, Transition } from './component.ts';
-export { Client, Server } from './service.ts';
+export { Client, Server, serviceTimeout } from './service.ts';
 export type { Request } from './service.ts';
 export { ActionClient, ActionServer } from './action.ts';
 export type { End, Outcome, ServeActionOptions } from './action.ts';

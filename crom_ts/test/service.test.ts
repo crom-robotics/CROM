@@ -17,7 +17,7 @@
 
 import { test } from 'node:test';
 import assert = require('node:assert/strict');
-import { Component, CromError, Status } from '@crom/node';
+import { Component, CromError, Status, serviceTimeout } from '@crom/node';
 
 const dir = `/dev/shm/crom-ts-svc-${process.pid}`;
 process.env['CROM_SHM_DIR'] = dir;
@@ -175,5 +175,17 @@ test('a server waits for requests without a rate of its own, and is not used mea
   client.close();
   server.close();
   assert.throws(() => server.wait(1), (e: unknown) => e instanceof CromError && e.status === Status.Closed);
+  node.close();
+});
+
+test('a call without a time waits the one of every language', async () => {
+  assert.equal(serviceTimeout(), 5);
+  const node = new Component('ts_default_time');
+  const client = node.client('/ts_nobody_default', TYPE);
+  const started = Date.now();
+  await assert.rejects(client.ask({ a: 1n, b: 1n }), (e: unknown) => e instanceof CromError && e.status === Status.Unanswered);
+  const took = Date.now() - started;
+  assert(took >= 4900 && took < 10000, `took ${took} ms`);
+  client.close();
   node.close();
 });

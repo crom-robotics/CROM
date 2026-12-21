@@ -1130,6 +1130,12 @@ private:
   std::vector<std::uint8_t> buffer_;
 };
 
+/// How long a call to a service waits when no time is given, in every language (5 s).
+inline std::chrono::nanoseconds service_timeout()
+{
+  return std::chrono::nanoseconds(crom_service_timeout());
+}
+
 /// A client of a service. `S` is a generated service type.
 ///
 ///   auto add = component.client<example_interfaces::srv::AddTwoInts>("/add_two_ints");
@@ -1213,14 +1219,15 @@ public:
   }
 
   /// Asks and waits for the answer, all in one: waits for a server if there is none yet,
-  /// sends the request and returns its answer, within `timeout` in all. Otherwise it
-  /// throws a crom::Error (Status::Unanswered) that says what was missing.
+  /// sends the request and returns its answer, within `timeout` in all (service_timeout()
+  /// if none is given). Otherwise it throws a crom::Error (Status::Unanswered) that says what
+  /// was missing.
   ///
   ///   const auto response = add.ask(request);
   ///
   /// For a program without a cycle. Inside a step it is refused (Status::WouldBlock): a
   /// step must not wait, or it loses its pace. There, call() and answer().
-  Response ask(const Request & request, std::chrono::nanoseconds timeout = std::chrono::seconds(5))
+  Response ask(const Request & request, std::chrono::nanoseconds timeout = service_timeout())
   {
     detail::encode_into(request, buffer_);
     const std::uint8_t * data = nullptr;

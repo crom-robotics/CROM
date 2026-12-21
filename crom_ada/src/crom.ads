@@ -458,6 +458,9 @@ package Crom is
    --  Whether to go on: no stop was asked (Ctrl-C, SIGTERM, Request_Shutdown).
    function Ok return Boolean;
 
+   --  How long a call to a service waits when no time is given, in every language (5 s).
+   function Service_Timeout return Duration;
+
    --  Asks the program to stop, saying why: Ok turns False and every wait of CROM wakes.
    --  (Named so because Shutdown is already a Transition.)
    procedure Request_Shutdown (Reason : String := "");

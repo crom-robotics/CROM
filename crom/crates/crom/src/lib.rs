@@ -165,7 +165,7 @@ pub use run::{
     SpanGuard, StageSetup, State, Stop, Tick, Transition, DAEMON_LOST_AFTER, DAEMON_LOST_AT_LEAST, MAX_MISS_WINDOW,
     TRANSITION_FAILED, TRANSITION_INVALID, TRANSITION_OK, TRANSITION_UNKNOWN,
 };
-pub use service::{BytesClient, BytesServer, Client, Server, Service, Ticket};
+pub use service::{BytesClient, BytesServer, Client, Server, Service, Ticket, SERVICE_TIMEOUT};
 pub use shared::{Shared, SharedBytes, SharedBytesReader, SharedBytesWriter, SharedReader, SharedWriter, MAX_READERS};
 pub use tf::{FrameInfo, Stamped, TfBroadcaster, TfBuffer, TfError, TfTree, Transform};
 pub use throttle::Throttle;

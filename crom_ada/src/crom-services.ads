@@ -101,7 +101,8 @@ package Crom.Services is
 
    --  Asks and waits for the answer: waits for a server if there is none yet, and for at most
    --  Timeout in all (Unanswered_Error after). Not for a step (Would_Block_Error there).
-   function Ask (Cl : in out Client; R : Request; Timeout : Duration := 5.0) return Response;
+   function Ask
+     (Cl : in out Client; R : Request; Timeout : Duration := Service_Timeout) return Response;
 
    --  Releases it now; closing twice is harmless.
    procedure Close (Cl : in out Client);

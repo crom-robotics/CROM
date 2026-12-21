@@ -1759,6 +1759,7 @@ procedure Test_Api is
       Available : Boolean;
       Started   : Ada.Calendar.Time;
    begin
+      Check (Crom.Service_Timeout = 5.0, "a call without a time waits 5 s");
       Create (Node, New_Domain, "node");
       Adders.Serve (Server, Node, "/waited");
       Adders.Connect (Client, Node, "/waited");

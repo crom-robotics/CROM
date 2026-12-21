@@ -503,6 +503,9 @@ package body Crom is
       return Crom.C.Ok /= 0;
    end Ok;
 
+   function Service_Timeout return Duration is
+     (Duration (Long_Float (Crom.C.Service_Timeout) / 1.0E9));
+
    procedure Request_Shutdown (Reason : String := "") is
    begin
       Check (Integer (Crom.C.Shutdown (To_C (Reason, "the reason"))));

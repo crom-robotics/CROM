@@ -934,6 +934,10 @@ crom_status_t crom_client_answer(
  * somebody else are refused there with CROM_ERR_WOULD_BLOCK: a step has a pace to keep. */
 bool crom_in_step(void);
 
+/* How long a call to a service waits when no time is given, in every language: the
+ * nanoseconds of crom_client_ask's `timeout_ns` by default (5 s). */
+int64_t crom_service_timeout(void);
+
 /* Asks and waits for the answer, all in one: waits for a server if there is none yet,
  * sends the request and gives its answer, within `timeout_ns` in all. Otherwise it is
  * CROM_ERR_UNANSWERED, and crom_last_error() says what was missing. `*answer` stays valid
